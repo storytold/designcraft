@@ -111,9 +111,10 @@ eight of the twelve (cs, da, el, en_GB, fi, hu, it, nb, nl, pl, ro, ru, sq, sv, 
 ## Document languages
 
 InDesign 2026 hyphenates and spell-checks ~40 languages (Hunspell and Duden dictionaries).
-DesignCraft hyphenates **English, Croatian, Danish, Dutch, Estonian, French, German (2006 reform), Greek, Italian, Norwegian, Portuguese and Spanish**, as well as **Hindi, Marathi, Bengali, Assamese, Gujarati, Punjabi, Odia, Tamil, Telugu, Kannada and Malayalam**, and spell-checks **English**, plus any language with an installed Hunspell dictionary (French and others; [spelling.md](spelling.md)). Text language
+DesignCraft hyphenates **English, Croatian, Danish, Dutch, Estonian, French, German (2006 reform), Greek, Italian, Norwegian, Portuguese, Spanish and Esperanto**, as well as **Hindi, Marathi, Bengali, Assamese, Gujarati, Punjabi, Odia, Tamil, Telugu, Kannada and Malayalam**, and spell-checks **English**, plus any language with an installed Hunspell dictionary (French and others; [spelling.md](spelling.md)). Text language
 can be set per paragraph and character (Properties, Character panel) and drives quotes and
-locale shaping; Esperanto is offered too (not hyphenated yet, #1201). See
+locale shaping. Esperanto (#1201) is hyphenated between morphemes (`mal-san-ul-ejo`), not syllables,
+with a root list from Wiktionary. See
 [typography-parity.md](typography-parity.md).
 German hyphenation accepts `German: 2006 Reform`, `German: Swiss 2006 Reform` and `de` locale
 codes without a spelling year or with `2006`. Traditional names, `de_DE_1901` and unknown
