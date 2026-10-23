@@ -166,7 +166,7 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
 - **Estimate:** 25–40 h.
 
 ### 13. Hyphenation and spelling languages (T, L)
-- **Missing:** hyphenation patterns for every language but English, Spanish, Portuguese, Norwegian, Danish, Estonian, Greek, German (2006 reform), French, Italian, Dutch, Croatian and 11 Indic languages; bundled spelling
+- **Missing:** hyphenation patterns for every language but English, Spanish, Portuguese, Norwegian, Danish, Estonian, Greek, German (2006 reform), French, Italian, Dutch, Croatian, Russian and 11 Indic languages; bundled spelling
   dictionaries for every language but English (others are checked only with an installed Hunspell
   dictionary, [spelling.md](spelling.md)). InDesign ships dictionaries for ~40 languages.
 - **Estimate:** 30–60 h (permissively licensed patterns exist for most; spelling word lists need
@@ -314,6 +314,7 @@ Cue. These are excluded from every percentage.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-30 | trivial | Gap 13 shrunk: Russian hyphenates (hyph-ru) |
 | 2026-12-08 | minor | Gap 4 shrunk: Optical kerning is fitted to InDesign's values on ten text faces (#2517); its dependence on type size is still missing (#1429) and optical estimate lowered to 2–5 h |
 | 2026-11-15 | trivial | Gap 7 closed: the quality gate already runs on every pull request and push to main (#1352) |
 | 2026-11-14 | minor | Gaps 19 and 20 shrunk: placed files are linked with proxies and a hash (save format 5); multi-image place cursor, grid and contact sheet |

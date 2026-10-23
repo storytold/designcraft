@@ -11,6 +11,8 @@
 //! Flipo, Bernard Gaulle, Arthur Reutenauer), MIT; Italian is `hyph-it.tex` 4.9 from hyph-utf8
 //! (Claudio Beccari), LPPL or MIT, taken under MIT. A word with an elision (`l'imprimerie`)
 //! hyphenates after its apostrophe.
+//! Russian uses `hyph-ru.tex` (2003/03/10) from hyph-utf8 (Alexander I. Lebedev),
+//! LPPL 1.2 or later (see NOTICE).
 //! Hindi, Marathi, Bengali, Assamese, Gujarati, Punjabi, Odia, Tamil, Telugu, Kannada and
 //! Malayalam are Santhosh Thottingal's `hyph-{hi,mr,bn,as,gu,pa,or,ta,te,kn,ml}.tex` 0.9.0 from
 //! hyph-utf8, MIT. Viramas, nuktas and the zero-width (non-)joiner count as word characters
@@ -1061,6 +1063,19 @@ mod tests {
     fn marked(w: &str, l: Lang) -> String {
         let pts = hyphen_points_in(w, &Limits::default(), l);
         w.chars().enumerate().map(|(i, c)| if pts.contains(&i) { format!("-{c}") } else { c.to_string() }).collect()
+    }
+
+    #[test]
+    fn russian_uses_the_hyph_ru_patterns() {
+        let ru = Lang::for_language("Russian").unwrap();
+        assert_eq!(ru, Lang::for_language("ru_RU").unwrap());
+        assert_eq!(ru, Lang::for_language("ru").unwrap());
+        assert_ne!(ru, Lang::for_language("Spanish").unwrap());
+        assert_eq!(marked("переносы", ru), "пе-ре-но-сы");
+        assert_eq!(marked("Типография", ru), "Ти-по-гра-фия");
+        assert_eq!(marked("трактование", ru), "трак-то-ва-ние");
+        assert_eq!(marked("пассажиры", ru), "пас-са-жи-ры");
+        assert_eq!(marked("объединение", ru), "объ-еди-не-ние", "the hard sign stays with its syllable");
     }
 
     #[test]
