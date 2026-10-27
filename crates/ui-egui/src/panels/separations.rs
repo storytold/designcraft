@@ -588,7 +588,9 @@ mod plate_action_tests {
                 assert_eq!(crate::canvas::current_spread(app), Some(designcraft_doc::SpreadRef::Doc(1)));
             }
             "sheet" => {
-                app.ui.pdf_export.compress_images = !app.ui.pdf_export.compress_images;
+                // What the preview separates with (Compression's colour JPEG) changes.
+                let jpeg = app.ui.pdf_export.color_compression == "jpeg";
+                app.ui.pdf_export.color_compression = if jpeg { "auto" } else { "jpeg" }.into();
             }
             "alias" => {
                 app.run("ink.options", json!({"ink": "Gold", "alias": SPOT})).unwrap();

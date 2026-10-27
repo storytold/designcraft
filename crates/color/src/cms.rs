@@ -261,6 +261,15 @@ pub fn profiles() -> Vec<ProfileInfo> {
     v
 }
 
+/// The ICC data of an RGB profile by name (built-in or loaded), to tag RGB written in that
+/// space. `None` for sRGB, which has no built-in profile here, and for unknown names.
+pub fn rgb_profile_bytes(name: &str) -> Option<Vec<u8>> {
+    match rgb_space(name).ok()? {
+        RgbSpace::Srgb => None,
+        RgbSpace::Icc(p) => Some(p.profile().to_bytes().to_vec()),
+    }
+}
+
 /// Register an ICC profile from bytes (named by its description unless `name` is given).
 /// Re-registering a name replaces the old profile.
 pub fn register_icc(bytes: &[u8], name: Option<String>) -> Result<ProfileInfo, CmsError> {
@@ -392,6 +401,25 @@ impl Cms {
     /// CMYK in the working space → display sRGB (`absolute` simulates the paper colour).
     pub fn cmyk_to_srgb(&self, cmyk: [f32; 4], absolute: bool) -> [f32; 3] {
         Self::cmyk_to_srgb_in(&self.cmyk, cmyk, absolute, self.settings.bpc)
+    }
+    /// CMYK in the working space → sRGB with `intent`, for output conversion. A profile without
+    /// tables for `intent` falls back as the CMS does; Generic CMYK tells only absolute from the
+    /// others.
+    pub fn cmyk_to_srgb_with(&self, cmyk: [f32; 4], intent: Intent) -> [f32; 3] {
+        let cmyk = cmyk.map(|v| v.clamp(0.0, 1.0));
+        let absolute = intent == Intent::AbsoluteColorimetric;
+        match &self.cmyk {
+            CmykSpace::Generic(g) => g.to_srgb(cmyk, absolute),
+            CmykSpace::Device => naive_cmyk_to_rgb(cmyk),
+            CmykSpace::Icc(p) => p.to_srgb(&cmyk, intent, self.settings.bpc && !absolute).unwrap_or_else(|| naive_cmyk_to_rgb(cmyk)),
+        }
+    }
+    /// Working RGB → sRGB with `intent`, for output conversion.
+    pub fn rgb_to_srgb_with(&self, rgb: [f32; 3], intent: Intent) -> [f32; 3] {
+        match &self.rgb {
+            RgbSpace::Srgb => rgb,
+            RgbSpace::Icc(p) => p.to_srgb(&rgb, intent, false).unwrap_or(rgb),
+        }
     }
     /// Display sRGB → working CMYK with `intent`.
     pub fn srgb_to_cmyk(&self, srgb: [f32; 3], intent: Intent) -> [f32; 4] {

@@ -79,7 +79,7 @@ pub fn open(app: &mut DesignApp) -> Result<(), String> {
         .unwrap_or_default();
     // The packaged PDF's preset: the one last used for Export PDF, as InDesign suggests it.
     let last = app.ui.pdf_export.preset.clone();
-    let preset = crate::dialogs::pdf_presets().find(|p| *p == last).unwrap_or("Desktop Printing");
+    let preset = crate::dialogs::pdf_presets(app).into_iter().find(|p| *p == last).unwrap_or_else(|| "Desktop Printing".to_string());
     let doc = app.session.active().map(|d| d.uid);
     app.ui.dialog = Some(Dialog::new(
         ID,
@@ -225,15 +225,16 @@ fn page_table(lang: &str, d: &Dialog, page: &str) -> Option<Listed> {
     })
 }
 
-/// The `pdf` of `file.package`: false, or the options of the chosen PDF preset.
-fn pdf_param(d: &Dialog) -> Value {
-    if d.b("pdf") { crate::dialogs::pdf_preset_params(&d.s("pdfPreset")) } else { json!(false) }
+/// The `pdf` of `file.package`: false, or the options of the chosen PDF preset (built-in or
+/// saved in Export PDF).
+fn pdf_param(app: &DesignApp, d: &Dialog) -> Result<Value, String> {
+    if d.b("pdf") { crate::dialogs::pdf_preset_params(app, &d.s("pdfPreset")) } else { Ok(json!(false)) }
 }
 
 /// Package…: the Printing Instructions first when asked for, else the folder.
 pub fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
     same_document(app, d)?;
-    let (idml, pdf) = (d.b("idml"), pdf_param(d));
+    let (idml, pdf) = (d.b("idml"), pdf_param(app, d)?);
     if d.b("instructions") {
         app.ui.dialog = Some(Dialog::new(INSTRUCTIONS, json!({"idml": idml, "pdf": pdf, "doc": d.fields.get("doc")})));
         return Ok(Value::Null);
@@ -461,7 +462,13 @@ mod framework_form {
                     let name = tr(app, "PDF Preset:");
                     Field::new(name.clone()).id_salt("package_pdf_preset_field").enabled(d.b("pdf")).show(ui, |ui, _| {
                         let current = d.s("pdfPreset");
-                        let entries: Vec<_> = crate::dialogs::pdf_presets().map(|p| Entry::new(p.to_string(), tr(app, p))).collect();
+                        let entries: Vec<_> = crate::dialogs::pdf_presets(app)
+                            .into_iter()
+                            .map(|p| {
+                                let caption = tr(app, &p);
+                                Entry::new(p, caption)
+                            })
+                            .collect();
                         let out =
                             Select::new(name.clone(), Bind::given(current), &entries).id_salt("package_pdf_preset").enabled(d.b("pdf")).show(ui);
                         if let Some(value) = out.events.committed() {
@@ -874,11 +881,11 @@ mod framework_tests {
         click(&mut h, Role::CheckBox, "Include PDF (Print)");
         assert!(!h.get_by_role_and_label(Role::ComboBox, "PDF Preset:").accesskit_node().is_disabled());
         pick_pdf(&mut h, "PDF/X-4");
-        assert_eq!(pdf_param(draft(&h)), crate::dialogs::pdf_preset_params("PDF/X-4"));
-        assert_eq!(pdf_param(draft(&h))["standard"], "x4");
+        assert_eq!(pdf_param(h.state(), draft(&h)).unwrap(), crate::dialogs::pdf_preset_params(h.state(), "PDF/X-4").unwrap());
+        assert_eq!(pdf_param(h.state(), draft(&h)).unwrap()["standard"], "x4");
         click(&mut h, Role::CheckBox, "Include PDF (Print)");
         assert_eq!(draft(&h).s("pdfPreset"), "PDF/X-4");
-        assert_eq!(pdf_param(draft(&h)), json!(false));
+        assert_eq!(pdf_param(h.state(), draft(&h)).unwrap(), json!(false));
         click(&mut h, Role::Button, "Cancel");
         assert!(h.state().ui.dialog.is_none());
         assert_quiet(&h, &before);
@@ -899,7 +906,7 @@ mod framework_tests {
         assert_eq!(draft(&h).id, INSTRUCTIONS);
         assert_eq!(draft(&h).fields["doc"], uid);
         assert!(!draft(&h).b("idml"));
-        assert_eq!(draft(&h).fields["pdf"], crate::dialogs::pdf_preset_params("PDF/X-4"));
+        assert_eq!(draft(&h).fields["pdf"], crate::dialogs::pdf_preset_params(h.state(), "PDF/X-4").unwrap());
         assert_eq!(requests.load(Ordering::SeqCst), 0, "stage one asks no folder when instructions were requested");
         for (key_name, label, text) in [
             ("contact", "Contact:", "Dana"),
@@ -1181,7 +1188,7 @@ mod framework_tests {
         let mut app = instructions_fixture();
         let mut pending = app.ui.dialog.take().unwrap();
         pending.fields.insert("idml".into(), json!(false));
-        pending.fields.insert("pdf".into(), crate::dialogs::pdf_preset_params("PDF/X-4"));
+        pending.fields.insert("pdf".into(), crate::dialogs::pdf_preset_params(&app, "PDF/X-4").unwrap());
         // Same explicit stale-document fixture as the existing both-stage validator journey.
         app.run("file.new", json!({"title":"Other document"})).unwrap();
         app.ui.dialog = Some(pending);
