@@ -342,8 +342,11 @@ impl Search {
             let inside = !range.is_empty() && spans.unwrap_or_default().iter().any(|s| s.start <= range.start && range.end <= s.end);
             return Ok(inside.then(|| (range.clone(), rep.to_string())));
         };
-        let found =
-            if grep { re.replacement_at(text, range.start, rep) } else { re.find_at(text, range.start).map(|m| m.map(|m| (m, rep.to_string()))) };
+        let found = if grep {
+            re.replacement_at(text, range.start, rep, MAX_CHANGE_BYTES)
+        } else {
+            re.find_at(text, range.start).map(|m| m.map(|m| (m, rep.to_string())))
+        };
         let found = found.map_err(|e| bad("find.change", e))?;
         Ok(found.filter(|(m, _)| m == range && spans.as_ref().is_none_or(|s| within(s, m))))
     }
