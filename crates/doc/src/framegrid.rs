@@ -21,6 +21,9 @@ use crate::cjk::CharacterAlignment;
 /// Largest character size and aki a frame grid may have (hostile files and parameters).
 pub const MAX_GRID_SIZE: f64 = 1000.0;
 
+/// Most characters per line or lines a frame grid is fitted to (hostile sizes).
+pub const MAX_GRID_COUNT: u32 = 10_000;
+
 /// How the lines of a frame grid's text line up (Frame Grid Options › Line Alignment), copied into
 /// the paragraphs by Apply Grid Format. "Justify" fills the line; its side says where the last
 /// line goes.
@@ -120,6 +123,29 @@ impl FrameGrid {
     pub fn row_pitch(&self, vertical: bool) -> f64 {
         self.cell(vertical).1 + self.line_aki
     }
+
+    /// Whole cells along a line of length `along` and whole rows across `across` (at least one of
+    /// each), as InDesign counts them when a frame becomes a frame grid: what fits, rounded down.
+    pub fn counts(&self, along: f64, across: f64, vertical: bool) -> (u32, u32) {
+        let g = self.sanitized();
+        let (cell_along, cell_across) = g.cell(vertical);
+        let fit = |room: f64, pitch: f64| {
+            let n = ((room + pitch) / pitch.max(1e-9) + 1e-6).floor();
+            if n.is_finite() { n.clamp(1.0, f64::from(MAX_GRID_COUNT)) as u32 } else { 1 }
+        };
+        // n cells take n · cell + (n − 1) · aki: (room + aki) / (cell + aki) of them fit.
+        let chars = fit(along - cell_along, cell_along + g.char_aki);
+        let lines = fit(across - cell_across, g.row_pitch(vertical));
+        (chars, lines)
+    }
+
+    /// The length of `chars` cells along a line and the depth of `lines` rows.
+    pub fn extent(&self, chars: u32, lines: u32, vertical: bool) -> (f64, f64) {
+        let g = self.sanitized();
+        let (cell_along, cell_across) = g.cell(vertical);
+        let (chars, lines) = (f64::from(chars.clamp(1, MAX_GRID_COUNT)), f64::from(lines.clamp(1, MAX_GRID_COUNT)));
+        (chars * cell_along + (chars - 1.0) * g.char_aki, (lines - 1.0) * g.row_pitch(vertical) + cell_across)
+    }
 }
 
 #[cfg(test)]
@@ -136,6 +162,27 @@ mod tests {
         // A flat cell can't take a line aki that runs the rows backwards.
         let flat = FrameGrid { size: 0.0, v_scale: 0.0, line_aki: -1e9, ..Default::default() }.sanitized();
         assert!(flat.row_pitch(false) > 0.0 && flat.row_pitch(true) > 0.0, "{flat:?}");
+    }
+
+    #[test]
+    fn counts_round_down_to_whole_cells_and_extents_follow_them() {
+        // InDesign: a 205 × 100 text frame becomes 22 cells × 6 rows of 13Q (9.213 pt) cells with
+        // a 0.75 em line aki, 202.677 × 89.823.
+        let q13 = 13.0 * 0.25 * 72.0 / 25.4;
+        let g = FrameGrid { size: q13, char_aki: 0.0, line_aki: 0.75 * q13, ..Default::default() };
+        assert_eq!(g.counts(205.0, 100.0, false), (22, 6));
+        let (w, h) = g.extent(22, 6, false);
+        assert!((w - 202.677).abs() < 1e-3 && (h - 89.823).abs() < 1e-3, "{w} {h}");
+        // 22 cells of 10 pt with a 2 pt aki: 262 (InDesign); exactly what fits counts.
+        let g = FrameGrid { size: 10.0, char_aki: 2.0, line_aki: 6.0, ..Default::default() };
+        assert_eq!(g.extent(22, 6, false), (262.0, 90.0));
+        assert_eq!(g.counts(262.0, 90.0, false), (22, 6));
+        assert_eq!(g.counts(261.9, 89.9, false), (21, 5));
+        // Vertical text runs along the cell's height; nothing is ever less than one cell.
+        let tall = FrameGrid { size: 10.0, h_scale: 0.5, v_scale: 2.0, ..Default::default() };
+        assert_eq!(tall.counts(40.0, 40.0, true), (2, 4));
+        assert_eq!(g.counts(-5.0, f64::NAN, false), (1, 1));
+        assert_eq!(g.counts(1e300, 1e300, false), (MAX_GRID_COUNT, MAX_GRID_COUNT));
     }
 
     #[test]

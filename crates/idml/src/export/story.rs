@@ -119,7 +119,7 @@ impl<'a> Ex<'a> {
         }
         el.push(preference);
         if let Some(g) = &s.frame_grid {
-            el.push(frame_grid_el(g));
+            el.push(grid_data_el("GridDataInformation", g));
         }
         for psr in self.story_paras(s) {
             el.push(psr);
@@ -645,11 +645,11 @@ impl Marks {
     }
 }
 
-/// A frame grid story's `GridDataInformation`, as InDesign writes it after the `StoryPreference`:
-/// scales in percent, the grid's font in its properties.
-fn frame_grid_el(g: &designcraft_doc::FrameGrid) -> El {
+/// A frame grid's `GridDataInformation` (after a story's `StoryPreference`) or the document's
+/// `StoryGridDataInformation`, as InDesign writes them: scales in percent, the font in properties.
+pub(super) fn grid_data_el(name: &str, g: &designcraft_doc::FrameGrid) -> El {
     let g = g.sanitized();
-    let mut el = El::new("GridDataInformation");
+    let mut el = El::new(name);
     if let Some(style) = &g.font_style {
         el = el.attr("FontStyle", style.as_str());
     }

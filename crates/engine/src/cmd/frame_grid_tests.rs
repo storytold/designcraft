@@ -180,3 +180,59 @@ fn apply_grid_format_takes_only_the_selected_text_and_only_in_a_frame_grid() {
     let _ = frame(&mut s, "text", json!({}));
     assert!(s.execute("type.applyGridFormat", &json!({})).is_err(), "a text frame has no grid format");
 }
+
+/// The text area of frame `id` (inner space).
+fn area(s: &Session, id: u64) -> designcraft_geom::Rect {
+    s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().text_area()
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+#[test]
+fn a_frame_becoming_a_frame_grid_fits_whole_cells_and_keeps_them() {
+    let mut s = session();
+    let (id, _) = frame(&mut s, "原稿", json!({"rect": [36, 36, 241, 136]}));
+    let before = area(&s, id);
+    s.execute("object.frameType", &json!({"type": "grid"})).unwrap();
+    // The document's grid: 12 pt cells, no character aki, 6 pt line aki (rows 18 apart). What fits
+    // of the text area, rounded down, as InDesign fits it.
+    let g = s.doc().unwrap().doc.settings.frame_grid.sanitized();
+    let (chars, lines) = g.counts(before.width(), before.height(), false);
+    let (w, h) = g.extent(chars, lines, false);
+    let a = area(&s, id);
+    assert!(close(a.width(), w) && close(a.height(), h) && close(a.x0, before.x0) && close(a.y0, before.y0), "{a:?} from {before:?}");
+    assert!(a.width() <= before.width() && a.height() <= before.height());
+    // A new size or character aki keeps the characters per line and the lines (InDesign: 22
+    // cells of 10 pt with a 2 pt aki take 262).
+    s.execute("object.frameGridOptions", &json!({"size": 10, "charAki": 2})).unwrap();
+    let a = area(&s, id);
+    assert!(close(a.width(), f64::from(chars) * 12.0 - 2.0) && close(a.height(), f64::from(lines - 1) * 16.0 + 10.0), "{a:?}");
+    // Back to a text frame: the frame keeps its size.
+    s.execute("object.frameType", &json!({"type": "text"})).unwrap();
+    assert_eq!(area(&s, id), a);
+}
+
+#[test]
+fn a_vertical_frame_grid_keeps_its_top_right_corner() {
+    let mut s = session();
+    let (id, _) = frame(&mut s, "原稿", json!({"rect": [100, 300, 305, 400], "vertical": true, "grid": {"size": 12, "charAki": 0, "lineAki": 6}}));
+    // Characters down the frame's 100 pt height (8), rows leftwards across its 205 pt width (11).
+    let a = area(&s, id);
+    let (w, h) = (a.width(), a.height());
+    assert!(close(h, 8.0 * 12.0) && close(w, 10.0 * 18.0 + 12.0), "{a:?}");
+    assert!(close(a.x1, 305.0) && close(a.y0, 300.0), "{a:?}");
+    s.execute("object.frameGridOptions", &json!({"size": 10})).unwrap();
+    let a = area(&s, id);
+    assert!(close(a.x1, 305.0) && close(a.height(), 80.0) && close(a.width(), 10.0 * 16.0 + 10.0), "{a:?}");
+}
+
+#[test]
+fn only_rectangular_frames_are_fitted() {
+    let mut s = session();
+    let (id, _) = frame(&mut s, "原稿", json!({"rect": [36, 36, 241, 136], "shape": "ellipse"}));
+    let before = area(&s, id);
+    s.execute("object.frameType", &json!({"type": "grid"})).unwrap();
+    assert_eq!(area(&s, id), before);
+}

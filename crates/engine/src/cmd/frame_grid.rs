@@ -6,7 +6,8 @@
 
 use designcraft_doc::cjk::CharacterAlignment;
 use designcraft_doc::framegrid::LineAlignment;
-use designcraft_doc::{Align, CharAttrs, Document, FrameGrid, GridAlign, ItemId, StoryId};
+use designcraft_doc::{Align, CharAttrs, Document, FrameGrid, GridAlign, Item, ItemId, Shape, StoryId};
+use designcraft_geom::{Rect, shapes};
 use serde_json::{Value, json};
 
 use super::text::{Target, apply_char_attrs, format_targets};
@@ -100,6 +101,46 @@ fn frame_stories(s: &Session, p: &Value) -> Result<Vec<(ItemId, StoryId)>> {
     Ok(out)
 }
 
+/// The room a frame grid's cells take in rectangular text frame `it`, as the composer sets its text:
+/// one column's length along the lines, the depth across them, the columns and their gutter, and
+/// whether the text is vertical (lines down, rows leftwards). `None` for other frames, which keep
+/// their shape.
+fn cell_room(d: &Document, it: &Item) -> Option<(f64, f64, u32, f64, bool)> {
+    let tf = it.text_frame().filter(|tf| it.shape == Shape::Rectangle && tf.options.path.is_none())?;
+    let a = it.text_area();
+    let vertical = d.frame_vertical(it);
+    let (along, across) = if vertical { (a.height(), a.width()) } else { (a.width(), a.height()) };
+    let columns = tf.options.columns.max(1);
+    let gutter = if tf.options.gutter.is_finite() { tf.options.gutter.max(0.0) } else { 0.0 };
+    let column = (along - f64::from(columns - 1) * gutter) / f64::from(columns);
+    Some((column, across, columns, gutter, vertical))
+}
+
+/// Resize the frames of story `sid` to whole cells of grid `new`, as InDesign does: to what fits of
+/// `old`'s cells (or of `new`'s, for a frame becoming a frame grid), rounded down, so changing the
+/// grid keeps each frame's characters per line and lines. A horizontal frame keeps its top-left
+/// corner, a vertical one its top-right, where its text starts.
+pub(crate) fn fit_story_frames(d: &mut Document, sid: StoryId, old: Option<&FrameGrid>, new: &FrameGrid) {
+    let frames = d.story(sid).map(|st| st.frames.clone()).unwrap_or_default();
+    for id in frames {
+        let Some(it) = d.item(id) else { continue };
+        let Some((column, across, columns, gutter, vertical)) = cell_room(d, it) else { continue };
+        let (chars, lines) = old.unwrap_or(new).counts(column, across, vertical);
+        let (cells, rows) = new.extent(chars, lines, vertical);
+        let along = f64::from(columns) * cells + f64::from(columns - 1) * gutter;
+        let total = f64::from(columns) * column + f64::from(columns - 1) * gutter;
+        let (grow_along, grow_across) = (along - total, rows - across);
+        let (dw, dh) = if vertical { (grow_across, grow_along) } else { (grow_along, grow_across) };
+        let r = it.inner_bounds();
+        let to = if vertical { Rect::new(r.x0 - dw, r.y0, r.x1, r.y1 + dh) } else { Rect::new(r.x0, r.y0, r.x1 + dw, r.y1 + dh) };
+        if [to.x0, to.y0, to.x1, to.y1].iter().all(|v| v.is_finite())
+            && let Some(it) = d.item_mut(id)
+        {
+            it.path = shapes::rectangle(to);
+        }
+    }
+}
+
 fn set_grid(d: &mut Document, sid: StoryId, grid: Option<FrameGrid>) {
     if let Some(st) = d.story_mut(sid)
         && st.frame_grid != grid
@@ -124,6 +165,10 @@ fn frame_type(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(move |d, _| {
         for (_, sid) in &stories {
             let keep = d.story(*sid).and_then(|st| st.frame_grid.clone());
+            // A frame becoming a frame grid fits to whole cells of it.
+            if grid && keep.is_none() {
+                fit_story_frames(d, *sid, None, &base);
+            }
             set_grid(d, *sid, grid.then(|| keep.unwrap_or_else(|| base.clone())));
         }
         Ok(json!({"stories": stories.iter().map(|(_, sid)| sid.0).collect::<Vec<_>>()}))
@@ -136,15 +181,17 @@ fn frame_grid_options(s: &mut Session, p: &Value) -> Result<Value> {
     let mut grids = Vec::new();
     for (id, sid) in frame_stories(s, p)? {
         if let Some(g) = d.story(sid).and_then(|st| st.frame_grid.as_ref()) {
-            grids.push((id, sid, grid_with(g, p, ID)?));
+            grids.push((id, sid, g.clone(), grid_with(g, p, ID)?));
         }
     }
     if grids.is_empty() {
         return Err(bad(ID, "no frame grid selected"));
     }
     s.edit(move |d, _| {
-        let out: Vec<Value> = grids.iter().map(|(id, sid, g)| json!({"id": id.0, "story": sid.0, "grid": g})).collect();
-        for (_, sid, g) in grids {
+        let out: Vec<Value> = grids.iter().map(|(id, sid, _, g)| json!({"id": id.0, "story": sid.0, "grid": g})).collect();
+        for (_, sid, old, g) in grids {
+            // The frames keep their characters per line and lines in the new cells.
+            fit_story_frames(d, sid, Some(&old), &g);
             set_grid(d, sid, Some(g));
         }
         Ok(json!({ "grids": out }))

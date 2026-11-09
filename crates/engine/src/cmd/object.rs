@@ -1103,6 +1103,9 @@ fn frame_create(s: &mut Session, p: &Value) -> Result<Value> {
                 it.shape = sh;
             }
             super::text::set_story_direction(d, &[sid], vertical);
+            if let Some(g) = &grid {
+                super::frame_grid::fit_story_frames(d, sid, None, g);
+            }
             if let Some(st) = d.story_mut(sid) {
                 st.frame_grid.clone_from(&grid);
             }

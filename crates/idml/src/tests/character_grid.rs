@@ -12,11 +12,17 @@ const NS: &str = r#"xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/pack
 /// A one-frame document whose story has the frame type `frame_type` and `grid` after its
 /// `StoryPreference`.
 fn grid_doc(frame_type: &str, grid: &str) -> Document {
+    grid_doc_with(frame_type, grid, "")
+}
+
+/// [`grid_doc`] with `prefs` added to its preferences.
+fn grid_doc_with(frame_type: &str, grid: &str, prefs: &str) -> Document {
     let designmap = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Document {NS} Self="d" StoryList="s1" Name="grid.indd"><idPkg:Graphic src="Resources/Graphic.xml"/><idPkg:Styles src="Resources/Styles.xml"/><idPkg:Preferences src="Resources/Preferences.xml"/><Layer Self="L1" Name="Layer 1" Visible="true" Locked="false"/><idPkg:Spread src="Spreads/Spread_sp1.xml"/><idPkg:Story src="Stories/Story_s1.xml"/></Document>"#
     );
-    let prefs = format!(r#"<idPkg:Preferences {NS}><DocumentPreference PageWidth="400" PageHeight="600" FacingPages="false"/></idPkg:Preferences>"#);
+    let prefs =
+        format!(r#"<idPkg:Preferences {NS}><DocumentPreference PageWidth="400" PageHeight="600" FacingPages="false"/>{prefs}</idPkg:Preferences>"#);
     let pts: String = [(50.0, 0.0), (50.0, 300.0), (250.0, 300.0), (250.0, 0.0)]
         .iter()
         .map(|(x, y)| format!(r#"<PathPointType Anchor="{x} {y}" LeftDirection="{x} {y}" RightDirection="{x} {y}"/>"#))
@@ -120,4 +126,27 @@ fn grid_tracking_round_trips() {
     let back = import_idml(&export_idml(&d)).unwrap();
     let tracking = |d: &Document| d.stories.values().next().unwrap().paras[0].para.cjk_grid_tracking;
     assert_eq!(tracking(&back), Some(true));
+}
+
+#[test]
+fn the_documents_frame_grid_round_trips() {
+    // InDesign's default: 13Q cells with a 0.75 em line aki (and view fields this doesn't keep).
+    let prefs = r#"<StoryGridDataInformation FontStyle="R" PointSize="9.21259842519685" CharacterAki="0" LineAki="6.909448818897637" HorizontalScale="100" VerticalScale="100" LineAlignment="LeftOrTopLineJustify" GridAlignment="AlignEmCenter" CharacterAlignment="AlignEmCenter" GridView="GridViewEnum" CharacterCountLocation="BottomAlign" CharacterCountSize="9.21259842519685"><Properties><AppliedFont type="string">Test Mincho</AppliedFont></Properties></StoryGridDataInformation>"#;
+    let d = grid_doc_with("TextFrameType", "", prefs);
+    let g = &d.settings.frame_grid;
+    assert!((g.size - 9.212_598).abs() < 1e-5 && (g.line_aki - 6.909_449).abs() < 1e-5, "{g:?}");
+    assert_eq!((g.font.as_deref(), g.font_style.as_deref(), g.grid_alignment), (Some("Test Mincho"), Some("R"), Some(A::EmCenter)));
+    let xml = zip_text(&export_idml(&d), "Resources/Preferences.xml");
+    assert!(xml.contains("<StoryGridDataInformation FontStyle=\"R\""), "{xml}");
+    // Lengths come back to the 9 decimals IDML numbers are written with; a second export is the same.
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let h = &back.settings.frame_grid;
+    assert!((h.size - g.size).abs() < 1e-6 && (h.line_aki - g.line_aki).abs() < 1e-6, "{h:?}");
+    assert_eq!(
+        (&h.font, &h.font_style, h.line_alignment, h.grid_alignment, h.character_alignment),
+        (&g.font, &g.font_style, g.line_alignment, g.grid_alignment, g.character_alignment)
+    );
+    assert_eq!(zip_text(&export_idml(&back), "Resources/Preferences.xml"), xml);
+    // Without one, the document keeps ours.
+    assert_eq!(grid_doc("TextFrameType", "").settings.frame_grid, FrameGrid::default());
 }

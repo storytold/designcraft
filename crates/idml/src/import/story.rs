@@ -527,12 +527,18 @@ fn frame_grid_in(story: &craft_idml::model::Story) -> Option<designcraft_doc::Fr
     if story.preference().and_then(|p| p.get("FrameType").map(str::to_string)).as_deref() != Some("FrameGridType") {
         return None;
     }
-    let mut g = designcraft_doc::FrameGrid::default();
     let data = story.children.iter().find_map(|c| match c {
         craft_idml::model::TextNode::Other(e) if e.local() == "GridDataInformation" => Some(crate::xml::from_craft(e.clone())),
         _ => None,
     });
-    if let Some(gd) = &data {
+    Some(grid_data_in(data.as_ref()))
+}
+
+/// A `GridDataInformation` (a story's) or `StoryGridDataInformation` (the document's default for new
+/// frame grids), with our defaults for what it leaves out.
+pub(super) fn grid_data_in(gd: Option<&El>) -> designcraft_doc::FrameGrid {
+    let mut g = designcraft_doc::FrameGrid::default();
+    if let Some(gd) = gd {
         let set = |v: &mut f64, k: &str, scale: f64| {
             if let Some(n) = gd.num(k) {
                 *v = n / scale;
@@ -555,5 +561,5 @@ fn frame_grid_in(story: &craft_idml::model::Story) -> Option<designcraft_doc::Fr
             g.character_alignment = v;
         }
     }
-    Some(g.sanitized())
+    g.sanitized()
 }
