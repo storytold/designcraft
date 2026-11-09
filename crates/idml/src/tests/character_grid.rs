@@ -109,3 +109,15 @@ fn a_plain_story_stays_a_text_frame_story() {
     let xml = story_xml(&grid_doc("TextFrameType", GRID));
     assert!(xml.contains(r#"FrameType="TextFrameType""#) && !xml.contains("GridDataInformation"), "{xml}");
 }
+
+#[test]
+fn grid_tracking_round_trips() {
+    let mut d = grid_doc("FrameGridType", GRID);
+    let sid = *d.stories.keys().next().unwrap();
+    d.story_mut(sid).unwrap().paras[0].para.cjk_grid_tracking = Some(true);
+    let xml = story_xml(&d);
+    assert!(xml.contains(r#"CjkGridTracking="true""#), "{xml}");
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let tracking = |d: &Document| d.stories.values().next().unwrap().paras[0].para.cjk_grid_tracking;
+    assert_eq!(tracking(&back), Some(true));
+}

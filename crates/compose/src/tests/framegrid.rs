@@ -583,3 +583,96 @@ mod vertical {
         assert!(close(at[1], 3.0) && close(at[5], 3.0), "the columns start on row 3: {at:?}");
     }
 }
+
+/// Grid tracking (InDesign, observed black-box with 12 pt cells and a 2 pt character aki): each
+/// full-width character's em grows by the aki, so 12 pt text advances 14 and lands on the cells;
+/// Latin keeps its width, and the mojikumi aki grows with the em.
+mod grid_tracking {
+    use super::*;
+
+    const FAMILY: &str = "Grid Tracking Test";
+
+    /// The glyphs of one-line `text` at 12 pt in a frame `width` wide: a frame grid of 12 pt cells
+    /// and a 2 pt aki when `grid`, with grid tracking `on` and the paragraph's mojikumi `set`.
+    fn line(text: &str, width: f64, grid: bool, on: bool, set: &str, vertical: bool) -> Vec<Vec<PlacedGlyph>> {
+        let font = designcraft_fonts::testing::font_mapping(FAMILY, &[('漢', '‰'), ('字', '‰'), ('（', '‰'), ('A', 'A')]).unwrap();
+        designcraft_fonts::FontDb::global().add_font(font);
+        let para = ParaAttrs { cjk_grid_tracking: Some(on), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, width, 400.0), para);
+        let st = d.story_mut(sid).unwrap();
+        st.vertical = vertical;
+        st.frame_grid = grid.then(|| FrameGrid { size: 12.0, char_aki: 2.0, ..Default::default() });
+        st.paras[0].para.mojikumi = Some(set.into());
+        st.format_chars(0..text.len(), |f| {
+            f.over.font_family = Some(FAMILY.into());
+            f.over.size = Some(12.0);
+        });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).iter().map(|l| l.glyphs.clone()).collect()
+    }
+
+    fn xs(glyphs: &[PlacedGlyph]) -> Vec<f64> {
+        glyphs.iter().filter(|g| g.adv > 0.0).map(|g| g.x).collect()
+    }
+
+    fn advance(glyphs: &[PlacedGlyph], c: char) -> f64 {
+        glyphs.iter().find(|g| g.rendered_char == c).map(|g| g.adv).unwrap()
+    }
+
+    #[test]
+    fn full_width_characters_advance_by_the_cell_and_start_on_the_first() {
+        for vertical in [false, true] {
+            let on = line("漢字漢字", 300.0, true, true, "Nothing", vertical);
+            let off = line("漢字漢字", 300.0, true, false, "Nothing", vertical);
+            let (on, off) = (xs(&on[0]), xs(&off[0]));
+            let em = off[1] - off[0];
+            assert!(close(on[0], off[0]), "the first glyph stays on the line start: {on:?} {off:?}");
+            for w in on.windows(2) {
+                assert!(close(w[1] - w[0], em + 2.0 * em / 12.0), "vertical {vertical}: {on:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_frame_grid_tracks() {
+        let plain = line("漢字漢字", 300.0, false, true, "Nothing", false);
+        let off = line("漢字漢字", 300.0, true, false, "Nothing", false);
+        assert_eq!(xs(&plain[0]), xs(&off[0]));
+    }
+
+    #[test]
+    fn latin_keeps_its_width_and_the_mojikumi_aki_grows_with_the_em() {
+        // Kana–Latin aki: 3 pt at 12 pt, 3.5 pt with a 2 pt grid aki (InDesign).
+        let set = "LineEndAllOneHalfEmEnum";
+        let on = &line("漢A漢", 300.0, true, true, set, false)[0];
+        let off = &line("漢A漢", 300.0, true, false, set, false)[0];
+        assert!(close(advance(on, 'A'), advance(off, 'A')), "Latin keeps its width");
+        // The kanji before the Latin: grown by the aki's share of its width, less the half it gives
+        // back at the line start, plus the grown kana–Latin aki.
+        let (glyph, em) = (advance(&line("漢", 300.0, true, false, set, false)[0], '漢'), 12.0);
+        let aki = advance(off, '漢') - glyph;
+        let grown = glyph * 14.0 / 12.0 - glyph * 2.0 / em / 2.0 + aki * 14.0 / 12.0;
+        assert!(close(advance(on, '漢'), grown), "{} {grown}", advance(on, '漢'));
+        // A half-width opening bracket at the line start grows by half the aki.
+        let on = &line("（漢", 300.0, true, true, set, false)[0];
+        let off = &line("（漢", 300.0, true, false, set, false)[0];
+        assert!(advance(off, '（') < 0.75 * advance(off, '漢'), "the set halves it at the line start");
+        // Grown with the em, less half of its own growth given back at the line start.
+        let (half, grown) = (advance(off, '（'), advance(off, '（') * 14.0 / 12.0);
+        assert!(close(advance(on, '（'), grown - (grown - half) / 2.0), "{} {half}", advance(on, '（'));
+    }
+
+    #[test]
+    fn a_frame_as_wide_as_its_cells_holds_that_many_characters() {
+        let em = {
+            let off = line("漢字", 300.0, true, false, "Nothing", false);
+            xs(&off[0])[1] - xs(&off[0])[0]
+        };
+        let pitch = em + 2.0 * em / 12.0;
+        // Five cells and the four aki between them: seven characters set five on the first line.
+        // (The break is inside the paragraph: at its end the last line's give-back needs #2501.)
+        let width = 5.0 * pitch - 2.0 * em / 12.0;
+        let lines = line("漢字漢字漢字漢", width, true, true, "Nothing", false);
+        assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), [5, 2]);
+    }
+}

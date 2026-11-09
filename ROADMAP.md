@@ -447,6 +447,7 @@ list) · [roadmap.md](docs/roadmap.md) (milestones, plan) · [parity-checklist.m
 
 Newest first.
 
+- **2026-11-30** · Grid tracking: in a frame grid, a paragraph with grid tracking (`cjkGridTracking`, IDML `CjkGridTracking`) grows each full-width character's em by the grid's character aki, as InDesign does: 12 pt text in 12 pt cells with a 2 pt aki advances 14 and lands on the cells, Latin keeps its width, and mojikumi aki grow with the em (kana–Latin 3 → 3.5 pt). No readiness percentage change.
 - **2026-11-30** · Frame grids in IDML: a story set as a frame grid (`FrameType="FrameGridType"`) imports and exports with its `GridDataInformation`: cell size, scales and aki, and the format Apply Grid Format copies (font, line, grid and character alignment). No readiness percentage change.
 - **2026-11-27** · Frame grids in vertical text: grid-aligned lines go on the rows from the frame's right edge leftwards, by the same rules as horizontal ones, and a vertical row is as wide as a cell across (its horizontal scale). No readiness percentage change.
 - **2026-11-19** · A placed TIFF drawn at a half, a quarter or an eighth of its pixel size or less (or past the 1 GiB full-size RGBA cap, #2381) is decoded a band at a time (`TiffBands`) into that reduced size, so large print TIFFs draw on the canvas, in page thumbnails and in linked-file proxies without a full-size decode. No readiness percentage change.
