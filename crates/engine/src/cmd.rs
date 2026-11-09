@@ -25,6 +25,7 @@ pub use edit::copied_objects_text;
 pub use find::same_find_domain;
 pub(crate) mod flex;
 mod fonts;
+mod frame_grid;
 pub(crate) mod guides;
 mod index;
 mod inspect;
@@ -254,6 +255,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(rulers::specs());
         v.extend(links::specs());
         v.extend(fonts::specs());
+        v.extend(frame_grid::specs());
         v.extend(spelling::specs());
         v.extend(datamerge::specs());
         v.extend(interactive::specs());

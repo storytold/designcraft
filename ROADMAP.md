@@ -447,6 +447,7 @@ list) · [roadmap.md](docs/roadmap.md) (milestones, plan) · [parity-checklist.m
 
 Newest first.
 
+- **2026-11-30** · Frame grid commands: `object.frameType` makes a story a frame grid (with the document's grid) or a text frame again, `object.frameGridOptions` and `object.frameGridInfo` set and read its grid, `type.applyGridFormat` sets the text from the grid as InDesign's Apply Grid Format does, and `frame.create {grid}` makes a frame grid, whose text starts in the grid's format, so what is typed in it sits on the rows. Menus and tools follow. No readiness percentage change.
 - **2026-11-30** · Grid tracking: in a frame grid, a paragraph with grid tracking (`cjkGridTracking`, IDML `CjkGridTracking`) grows each full-width character's em by the grid's character aki, as InDesign does: 12 pt text in 12 pt cells with a 2 pt aki advances 14 and lands on the cells, Latin keeps its width, and mojikumi aki grow with the em (kana–Latin 3 → 3.5 pt). No readiness percentage change.
 - **2026-11-30** · Frame grids in IDML: a story set as a frame grid (`FrameType="FrameGridType"`) imports and exports with its `GridDataInformation`: cell size, scales and aki, and the format Apply Grid Format copies (font, line, grid and character alignment). No readiness percentage change.
 - **2026-11-27** · Frame grids in vertical text: grid-aligned lines go on the rows from the frame's right edge leftwards, by the same rules as horizontal ones, and a vertical row is as wide as a cell across (its horizontal scale). No readiness percentage change.
