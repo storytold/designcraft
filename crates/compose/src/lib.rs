@@ -1252,7 +1252,7 @@ pub(crate) fn frame_specs_placed(doc: &Document, sid: StoryId, placed: &[(ItemId
         };
         // A frame grid's rows start at the top of the text area, in the turned box for vertical
         // text: there the first row is at the frame's right edge and rows follow leftwards.
-        let frame_grid = st.frame_grid.filter(|_| tf.options.path.is_none()).map(|g| {
+        let frame_grid = st.frame_grid.as_ref().filter(|_| tf.options.path.is_none()).map(|g| {
             let g = g.sanitized();
             FrameRows { top: area.y0, cell: g.cell(vertical).1, pitch: g.row_pitch(vertical) }
         });

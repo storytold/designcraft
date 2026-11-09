@@ -447,6 +447,7 @@ list) · [roadmap.md](docs/roadmap.md) (milestones, plan) · [parity-checklist.m
 
 Newest first.
 
+- **2026-11-30** · Frame grids in IDML: a story set as a frame grid (`FrameType="FrameGridType"`) imports and exports with its `GridDataInformation`: cell size, scales and aki, and the format Apply Grid Format copies (font, line, grid and character alignment). No readiness percentage change.
 - **2026-11-27** · Frame grids in vertical text: grid-aligned lines go on the rows from the frame's right edge leftwards, by the same rules as horizontal ones, and a vertical row is as wide as a cell across (its horizontal scale). No readiness percentage change.
 - **2026-11-19** · A placed TIFF drawn at a half, a quarter or an eighth of its pixel size or less (or past the 1 GiB full-size RGBA cap, #2381) is decoded a band at a time (`TiffBands`) into that reduced size, so large print TIFFs draw on the canvas, in page thumbnails and in linked-file proxies without a full-size decode. No readiness percentage change.
 - **2026-11-12** · An idle canvas frame no longer does work for the spreads out of view (part of #1343): page shadows, paper, guides, margins, frame edges and overset marks are painted for the spreads and objects in view, and only their stories are looked up. In a 400-page document with two frames a page, an idle frame painted 5,099 shapes and looked up 400 stories; it now paints 311 and looks up 1, the same as in a 4-page document. No readiness percentage change.

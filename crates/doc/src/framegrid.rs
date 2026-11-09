@@ -10,14 +10,47 @@
 //! The grid gives the rows a paragraph's Grid Alignment puts its lines on, in place of the baseline
 //! grid (see `designcraft-compose`); text whose paragraphs don't align to a grid follows its
 //! leading. Lengths are points.
+//!
+//! The grid also holds a format (font, alignments) that Apply Grid Format copies into the text; it
+//! doesn't change composition by itself (InDesign, observed black-box).
 
 use serde::{Deserialize, Serialize};
+
+use crate::cjk::CharacterAlignment;
 
 /// Largest character size and aki a frame grid may have (hostile files and parameters).
 pub const MAX_GRID_SIZE: f64 = 1000.0;
 
+/// How the lines of a frame grid's text line up (Frame Grid Options › Line Alignment), copied into
+/// the paragraphs by Apply Grid Format. "Justify" fills the line; its side says where the last
+/// line goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LineAlignment {
+    LeftOrTopAlign,
+    CenterAlign,
+    RightOrBottomAlign,
+    #[default]
+    LeftOrTopJustify,
+    CenterJustify,
+    RightOrBottomJustify,
+    FullJustify,
+}
+
+impl LineAlignment {
+    pub const ALL: [LineAlignment; 7] = [
+        LineAlignment::LeftOrTopAlign,
+        LineAlignment::CenterAlign,
+        LineAlignment::RightOrBottomAlign,
+        LineAlignment::LeftOrTopJustify,
+        LineAlignment::CenterJustify,
+        LineAlignment::RightOrBottomJustify,
+        LineAlignment::FullJustify,
+    ];
+}
+
 /// The grid of a frame grid story (Object › Frame Grid Options).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FrameGrid {
     /// Character size: the cell is this square, scaled by `h_scale` and `v_scale`.
@@ -29,11 +62,30 @@ pub struct FrameGrid {
     pub char_aki: f64,
     /// Line aki: space between rows.
     pub line_aki: f64,
+    /// The grid's font family and style; `None` leaves the text's own.
+    pub font: Option<String>,
+    pub font_style: Option<String>,
+    /// The format Apply Grid Format copies into the paragraphs: line alignment, the grid alignment
+    /// (`None`: lines don't align to the grid) and the character alignment.
+    pub line_alignment: LineAlignment,
+    pub grid_alignment: Option<CharacterAlignment>,
+    pub character_alignment: CharacterAlignment,
 }
 
 impl Default for FrameGrid {
     fn default() -> Self {
-        FrameGrid { size: 12.0, h_scale: 1.0, v_scale: 1.0, char_aki: 0.0, line_aki: 6.0 }
+        FrameGrid {
+            size: 12.0,
+            h_scale: 1.0,
+            v_scale: 1.0,
+            char_aki: 0.0,
+            line_aki: 6.0,
+            font: None,
+            font_style: None,
+            line_alignment: LineAlignment::default(),
+            grid_alignment: Some(CharacterAlignment::EmCenter),
+            character_alignment: CharacterAlignment::EmCenter,
+        }
     }
 }
 
@@ -54,6 +106,7 @@ impl FrameGrid {
             v_scale,
             char_aki: fin(self.char_aki, 0.0).clamp(overlap, MAX_GRID_SIZE),
             line_aki: fin(self.line_aki, 0.0).clamp(overlap, MAX_GRID_SIZE),
+            ..self.clone()
         }
     }
 
@@ -75,7 +128,7 @@ mod tests {
 
     #[test]
     fn hostile_grids_are_brought_into_range() {
-        let g = FrameGrid { size: f64::NAN, h_scale: 0.0, v_scale: f64::INFINITY, char_aki: -1e9, line_aki: 1e12 }.sanitized();
+        let g = FrameGrid { size: f64::NAN, h_scale: 0.0, v_scale: f64::INFINITY, char_aki: -1e9, line_aki: 1e12, ..Default::default() }.sanitized();
         assert_eq!(g.size, 12.0);
         assert_eq!((g.h_scale, g.v_scale), (0.01, 1.0));
         assert!(g.char_aki > -g.size && g.line_aki <= MAX_GRID_SIZE, "{g:?}");
@@ -87,7 +140,7 @@ mod tests {
 
     #[test]
     fn rows_follow_the_cell_across_lines() {
-        let g = FrameGrid { size: 10.0, h_scale: 0.8, v_scale: 1.2, char_aki: 1.0, line_aki: 6.0 };
+        let g = FrameGrid { size: 10.0, h_scale: 0.8, v_scale: 1.2, char_aki: 1.0, line_aki: 6.0, ..Default::default() };
         assert_eq!(g.cell(false), (8.0, 12.0));
         assert_eq!(g.row_pitch(false), 18.0);
         assert_eq!(g.cell(true), (12.0, 8.0));

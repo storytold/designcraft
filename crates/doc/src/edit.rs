@@ -340,14 +340,14 @@ impl Document {
         let pos_to = other.frames.iter().position(|f| *f == to).unwrap_or(0);
         let after = other.frames.split_off(pos_to);
         let before = std::mem::take(&mut other.frames);
-        let (vertical, direction, optical_margin, frame_grid) = (other.vertical, other.direction, other.optical_margin, other.frame_grid);
+        let (vertical, direction, optical_margin, frame_grid) = (other.vertical, other.direction, other.optical_margin, other.frame_grid.clone());
         let offset;
         {
             let st = self.story_mut(fs).ok_or(DocError::NoStory(fs))?;
             offset = if st.text.is_empty() { 0 } else { st.text.len().saturating_add(1) };
             // The story keeps its own direction and options, even when it was empty and takes the
             // other's text.
-            let own = (st.vertical, st.direction, st.optical_margin, st.frame_grid);
+            let own = (st.vertical, st.direction, st.optical_margin, st.frame_grid.take());
             st.append_story(other);
             (st.vertical, st.direction, st.optical_margin, st.frame_grid) = own;
             let at = st.frames.iter().position(|f| *f == from).map_or(st.frames.len(), |p| p + 1);
@@ -560,7 +560,7 @@ impl Document {
             let p = st.frames.iter().position(|f| *f == frame).ok_or(DocError::NoItem(frame))?;
             let tail = st.frames.split_off(p + 1);
             st.rev = st.rev.wrapping_add(1);
-            (tail, st.vertical, st.direction, st.optical_margin, st.frame_grid)
+            (tail, st.vertical, st.direction, st.optical_margin, st.frame_grid.clone())
         };
         if tail.is_empty() {
             return Ok(());
@@ -592,7 +592,7 @@ impl Document {
             }
             st.frames.retain(|f| *f != frame);
             st.rev = st.rev.wrapping_add(1);
-            (st.vertical, st.direction, st.optical_margin, st.frame_grid)
+            (st.vertical, st.direction, st.optical_margin, st.frame_grid.clone())
         };
         let nid = StoryId(self.alloc());
         let mut ns = Story::new(nid);
