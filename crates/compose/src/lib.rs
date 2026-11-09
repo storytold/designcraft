@@ -1222,12 +1222,8 @@ pub(crate) fn frame_specs_placed(doc: &Document, sid: StoryId, placed: &[(ItemId
         let grid = (inc > 0.0 && inc.is_finite() && start.is_finite()).then_some((start - ty, inc));
         // Type on a path: one line as long as the path (from the start offset).
         let (area, opts) = frame_text_area(doc, st, item, tf);
-        // A frame grid's rows start at the top of the text area and replace the baseline grid.
-        let frame_grid = st.frame_grid.filter(|_| tf.options.path.is_none()).map(|g| {
-            let g = g.sanitized();
-            FrameRows { top: area.y0, cell: g.cell(false).1, pitch: g.row_pitch(false) }
-        });
-        let grid = if frame_grid.is_some() { None } else { grid };
+        // A frame grid replaces the baseline grid.
+        let grid = if st.frame_grid.is_some() && tf.options.path.is_none() { None } else { grid };
         // A non-rectangular frame keeps the top inset inward from its outline; its rectangular text
         // area (all four insets) still bounds the lines.
         let outline = match &tf.options.path {
@@ -1248,8 +1244,12 @@ pub(crate) fn frame_specs_placed(doc: &Document, sid: StoryId, placed: &[(ItemId
         } else {
             (area, exclusions, grid, page_rect, outline)
         };
-        // Vertical frame grids aren't set on their rows yet.
-        let frame_grid = if vertical { None } else { frame_grid };
+        // A frame grid's rows start at the top of the text area, in the turned box for vertical
+        // text: there the first row is at the frame's right edge and rows follow leftwards.
+        let frame_grid = st.frame_grid.filter(|_| tf.options.path.is_none()).map(|g| {
+            let g = g.sanitized();
+            FrameRows { top: area.y0, cell: g.cell(vertical).1, pitch: g.row_pitch(vertical) }
+        });
         out.push(FrameSpec {
             id: fid,
             area,

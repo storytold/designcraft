@@ -105,7 +105,16 @@ fn the_first_line_is_on_the_first_row_with_an_ascent_first_baseline() {
 /// Lines of a `size` pt heading and a 12 pt body aligned by `r`, the heading's em box top on the
 /// frame top before the grid moves it (InDesign's Em Box Height first baseline in a frame grid).
 fn heading(size: f64, r: R) -> (Vec<Line>, FrameRows) {
-    let big = move |d: &mut Document, sid: StoryId| d.story_mut(sid).unwrap().format_chars(0..4, |f| f.over.size = Some(size));
+    heading_in(false, size, r)
+}
+
+/// [`heading`] in a horizontal or a vertical story.
+fn heading_in(vertical: bool, size: f64, r: R) -> (Vec<Line>, FrameRows) {
+    let big = move |d: &mut Document, sid: StoryId| {
+        let st = d.story_mut(sid).unwrap();
+        st.vertical = vertical;
+        st.format_chars(0..4, |f| f.over.size = Some(size));
+    };
     let (probe, _) = grid_lines_from(0.0, "Head\nBody", ParaAttrs::default(), big);
     let above = probe[0].baseline - em_box(&probe[0]).0;
     grid_lines_from(above, "Head\nBody", aligned(r), big)
@@ -395,5 +404,59 @@ fn hostile_grids_compose_without_panicking() {
         assert!(rows.pitch > 0.0 && rows.cell > 0.0, "{rows:?}");
         let cs = compose_story(&d, sid, &ComposeOptions::default());
         assert!(all_lines(&cs).iter().all(|l| l.baseline.is_finite()));
+    }
+}
+
+/// Vertical frame grids: the same rules in the turned box the composer sets vertical text in,
+/// where the frame's right edge is the top and rows follow leftwards.
+mod vertical {
+    use super::*;
+
+    fn upright(d: &mut Document, sid: StoryId) {
+        d.story_mut(sid).unwrap().vertical = true;
+    }
+
+    #[test]
+    fn rows_start_at_the_right_edge_and_are_as_wide_as_a_cell_across() {
+        let (mut d, sid, _) = doc_with("AB", Rect::new(0.0, 0.0, 300.0, 400.0), aligned(R::EmCenter));
+        // 10 pt cells at 80 % wide and 120 % high: horizontal rows are 12 high, vertical ones 8 wide.
+        d.story_mut(sid).unwrap().frame_grid = Some(FrameGrid { size: 10.0, h_scale: 0.8, v_scale: 1.2, line_aki: 6.0, ..Default::default() });
+        let across = |d: &Document| frame_specs(d, sid)[0].frame_grid.map(|r| (r.top, r.cell, r.pitch));
+        assert_eq!(across(&d), Some((0.0, 12.0, 18.0)));
+        upright(&mut d, sid);
+        // The turned box starts at the frame's right edge (its top); the text area here has no inset.
+        assert_eq!(across(&d), Some((0.0, 8.0, 14.0)));
+        assert!(frame_specs(&d, sid)[0].grid.is_none(), "no baseline grid in a frame grid");
+    }
+
+    #[test]
+    fn lines_go_on_the_rows_as_in_horizontal_text() {
+        for r in [R::EmTop, R::EmCenter, R::EmBottom, R::IcfTop, R::IcfBottom, R::Baseline] {
+            let (across, _) = grid_lines("AB\nCD\nEF", aligned(r), |_, _| {});
+            let (down, rows) = grid_lines("AB\nCD\nEF", aligned(r), upright);
+            assert_eq!(down.len(), 3);
+            let boxes = |ls: &[Line]| ls.iter().map(em_box).collect::<Vec<_>>();
+            let (a, b) = (boxes(&across), boxes(&down));
+            for (k, (h, v)) in a.iter().zip(&b).enumerate() {
+                assert!(close(h.0, v.0) && close(h.1, v.1), "{r:?} line {k}: {a:?} {b:?}");
+            }
+            assert!(close(b[1].0 - b[0].0, rows.pitch), "{r:?}: {b:?}");
+        }
+    }
+
+    #[test]
+    fn a_heading_takes_the_rows_from_the_right_as_indesign_sets_it() {
+        // InDesign, 20 pt in 12 pt cells with a 6 pt line aki, from the frame's right edge:
+        // Em Box Center 5..25, Em Box Top 0..20, Em Box Bottom 10..30.
+        for (r, from) in [(R::EmCenter, 5.0), (R::EmTop, 0.0), (R::EmBottom, 10.0)] {
+            let (lines, rows) = heading_in(true, 20.0, r);
+            let (right, left) = em_box(&lines[0]);
+            assert!(close(right, rows.top + from) && close(left, rows.top + from + 20.0), "{r:?}: {right}..{left}");
+        }
+        // Roman baseline: on the second row's roman baseline, as in horizontal text.
+        let (lines, rows) = heading_in(true, 20.0, R::Baseline);
+        let (top, bottom) = em_box(&lines[0]);
+        let roman = (lines[0].baseline - top) / (bottom - top);
+        assert!(close(lines[0].baseline, rows.top + rows.pitch + roman * rows.cell), "{}", lines[0].baseline);
     }
 }
