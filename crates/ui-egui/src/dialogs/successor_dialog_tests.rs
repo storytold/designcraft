@@ -1393,3 +1393,23 @@ fn character_style_options_form_malformed_numeric_edit_after_valid_prefix_keeps_
     assert_eq!(st.chars.tracking, Some(10.0), "section switch after `25+` must keep original Tracking");
     assert_eq!(st.chars.leading, Some(designcraft_doc::Leading::Points(14.0)), "OK after `18+` must keep original Leading");
 }
+
+/// Export PDF › Output › Load Profile… with the file dialog cancelled changes nothing: the preset stays as it was, not
+/// Custom, and so does the destination.
+#[test]
+fn pdf_export_form_load_profile_cancelled_keeps_the_preset() {
+    let mut app = kit::app(1, false);
+    crate::dialogs::open_pdf_export(&mut app);
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("colorConversion".into(), json!("destination"));
+    let fields = d.fields.clone();
+    assert_ne!(fields["preset"], json!("Custom"));
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(None));
+    let mut h = kit::harness_sized(app, vec2(1000.0, 1400.0));
+    kit::click(&mut h, &[Role::Button], "Load Profile\u{2026}", 0);
+    kit::steps(&mut h, 3);
+    let d = h.state().ui.dialog.as_ref().unwrap();
+    assert_eq!(d.id, "pdfExport", "the dialog stays open");
+    assert_eq!(d.fields["preset"], fields["preset"], "the preset stays");
+    assert_eq!(d.fields["destination"], fields["destination"]);
+}

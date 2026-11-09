@@ -5,7 +5,10 @@
 use super::find_forms::picker;
 use super::frame_forms::{captioned, check, field, select, text, text_chars, text_chars_named};
 use super::framework::Form;
-use super::{Bound, Dialog, PDF_COLOR_CONVERSIONS, PDF_EXPORT_PRESETS, PDF_IMAGE_CLASSES, apply_pdf_preset, pdf_images_error, set_epub_cover};
+use super::{
+    Bound, Dialog, PDF_COLOR_CONVERSIONS, PDF_EXPORT_PRESETS, PDF_IMAGE_CLASSES, apply_pdf_preset, load_cmyk_profile, load_pdf_destination,
+    pdf_images_error, set_epub_cover,
+};
 use crate::DesignApp;
 use craft_pdf::settings::{Choice, Downsample, ImageCodec, JpegQuality};
 use craft_theme::variant::Tone;
@@ -85,6 +88,9 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
     // The fields as they were, to see a manual edit after the controls ran.
     let before = d.fields.clone();
     let mut preset_clicked = false;
+    // Output › Destination: the installed profiles it lists, and whether Load Profile… was clicked.
+    let mut installed = Vec::new();
+    let mut load_profile = false;
     Stack::new().id_salt("pdf_export").fill_width().show(ui, |ui, _| {
         GroupBox::new(tr("General"), None).id_salt("pdf_export_general").show(ui, |ui, _| {
             FieldGroup::new(tr("General")).id_salt("pdf_export_general_fields").show(ui, |ui, _| {
@@ -156,18 +162,12 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
                 // The destination is greyed out without a conversion.
                 let converting = d.s("colorConversion") != "none" && !d.s("colorConversion").is_empty();
                 field(ui, &tr("Destination:"), "destination", |ui| {
-                    // The working CMYK once, first; then the other CMYK profiles the colour settings know.
-                    let working_cmyk = designcraft_color::cms::active_settings().cmyk;
-                    let working = format!("{} ({working_cmyk})", tr("Working CMYK"));
-                    let destinations: Vec<(String, String)> = std::iter::once((String::new(), working))
-                        .chain(
-                            designcraft_color::cms::profiles()
-                                .into_iter()
-                                .filter(|p| p.kind == designcraft_color::cms::ProfileKind::Cmyk && p.name != working_cmyk)
-                                .map(|p| (p.name.clone(), p.name)),
-                        )
-                        .collect();
-                    select(ui, d, "destination", &tr("Destination:"), &destinations, converting);
+                    Row::new().id_salt("pdf_export_destination_row").fill_width().show(ui, |ui, _| {
+                        let destinations = pdf_destinations(&lang, converting, &mut installed);
+                        select(ui, d, "destination", &tr("Destination:"), &destinations, converting);
+                        load_profile |=
+                            Button::new(tr("Load Profile\u{2026}")).id_salt("pdf_export_load_profile").enabled(converting).show(ui).clicked();
+                    });
                 });
             });
             // A remembered destination that isn't loaded: said here, apart from refusals of other fields.
@@ -191,6 +191,18 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
             Text::new(st.to_owned()).show(ui);
         }
     });
+    // An installed profile picked as the destination is loaded first; one that doesn't load leaves the destination as it
+    // was. Load Profile… changes nothing until a file is picked.
+    let destination = d.s("destination");
+    if destination != before.get("destination").and_then(Value::as_str).unwrap_or_default()
+        && let Some(p) = installed.iter().find(|p| p.name == destination)
+        && load_cmyk_profile(app, p.path.to_string_lossy().into_owned()).is_none()
+    {
+        d.fields.insert("destination".into(), before.get("destination").cloned().unwrap_or_else(|| json!("")));
+    }
+    if load_profile && let Err(e) = app.ask_open("icc", Bound::App, load_pdf_destination) {
+        app.status_error("Export PDF", e);
+    }
     // Any edit other than picking a preset means the settings are no longer that preset.
     if !preset_clicked && d.fields != before {
         d.fields.insert("preset".into(), json!("Custom"));
@@ -212,6 +224,30 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
         d.announce_status = false;
     }
     None
+}
+
+/// Output › Destination's choices: the working CMYK once, first; then the other CMYK profiles the colour settings know;
+/// then, while a conversion is chosen, the CMYK profiles installed on this machine that aren't loaded, marked as
+/// installed and kept in `installed` (picking one loads it). The installed profiles are scanned once per session, the
+/// first time the Destination menu can be used, as the scan reads every profile file.
+fn pdf_destinations(lang: &str, converting: bool, installed: &mut Vec<designcraft_engine::cmd::InstalledProfile>) -> Vec<(String, String)> {
+    use designcraft_color::cms::{ProfileKind, active_settings, profiles};
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+    let working_cmyk = active_settings().cmyk;
+    let known = profiles();
+    let mut destinations: Vec<(String, String)> = std::iter::once((String::new(), format!("{} ({working_cmyk})", tr("Working CMYK"))))
+        .chain(known.iter().filter(|p| p.kind == ProfileKind::Cmyk && p.name != working_cmyk).map(|p| (p.name.clone(), p.name.clone())))
+        .collect();
+    if converting {
+        installed.extend(
+            designcraft_engine::cmd::installed_profiles(false)
+                .iter()
+                .filter(|p| p.kind == ProfileKind::Cmyk && !known.iter().any(|k| k.name == p.name))
+                .cloned(),
+        );
+        destinations.extend(installed.iter().map(|p| (p.name.clone(), format!("{} \u{00b7} {}", p.name, tr("Installed")))));
+    }
+    destinations
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
