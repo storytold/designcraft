@@ -14,6 +14,7 @@
 //! The grid also holds a format (font, alignments) that Apply Grid Format copies into the text; it
 //! doesn't change composition by itself (InDesign, observed black-box).
 
+use designcraft_geom::Rect;
 use serde::{Deserialize, Serialize};
 
 use crate::cjk::CharacterAlignment;
@@ -146,6 +147,27 @@ impl FrameGrid {
         let (chars, lines) = (f64::from(chars.clamp(1, MAX_GRID_COUNT)), f64::from(lines.clamp(1, MAX_GRID_COUNT)));
         (chars * cell_along + (chars - 1.0) * g.char_aki, (lines - 1.0) * g.row_pitch(vertical) + cell_across)
     }
+
+    /// The cells of one column `col` of a frame, row by row, at most `max` of them: what the
+    /// screen draws. `col` is in the frame's text space (the turned box of vertical text, where
+    /// lines run along x), and the cells start at its top-left corner, as many whole ones as fit.
+    pub fn cells(&self, col: Rect, vertical: bool, max: usize) -> Vec<Rect> {
+        let g = self.sanitized();
+        let (chars, lines) = g.counts(col.width(), col.height(), vertical);
+        let (cell_along, cell_across) = g.cell(vertical);
+        let (step, pitch) = (cell_along + g.char_aki, g.row_pitch(vertical));
+        let mut out = Vec::new();
+        for r in 0..lines {
+            for k in 0..chars {
+                if out.len() >= max {
+                    return out;
+                }
+                let (x, y) = (col.x0 + f64::from(k) * step, col.y0 + f64::from(r) * pitch);
+                out.push(Rect::new(x, y, x + cell_along, y + cell_across));
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -162,6 +184,21 @@ mod tests {
         // A flat cell can't take a line aki that runs the rows backwards.
         let flat = FrameGrid { size: 0.0, v_scale: 0.0, line_aki: -1e9, ..Default::default() }.sanitized();
         assert!(flat.row_pitch(false) > 0.0 && flat.row_pitch(true) > 0.0, "{flat:?}");
+    }
+
+    #[test]
+    fn cells_fill_a_column_with_whole_cells_and_stop_at_the_cap() {
+        let g = FrameGrid { size: 10.0, char_aki: 2.0, line_aki: 4.0, ..Default::default() };
+        // 46 along: 4 cells of 10 with aki 2 take 46. 30 across: 2 rows of 10, 14 apart.
+        let cells = g.cells(Rect::new(5.0, 7.0, 51.0, 37.0), false, 100);
+        assert_eq!(cells.len(), 8);
+        assert_eq!(cells[0], Rect::new(5.0, 7.0, 15.0, 17.0));
+        assert_eq!(cells[3], Rect::new(41.0, 7.0, 51.0, 17.0));
+        assert_eq!(cells[4], Rect::new(5.0, 21.0, 15.0, 31.0));
+        assert_eq!(g.cells(Rect::new(0.0, 0.0, 1e9, 1e9), false, 50).len(), 50, "capped");
+        // Vertical text: a wide cell (h_scale 2) runs across the lines in the turned box.
+        let wide = FrameGrid { size: 10.0, h_scale: 2.0, ..Default::default() };
+        assert_eq!(wide.cells(Rect::new(0.0, 0.0, 30.0, 40.0), true, 100).first(), Some(&Rect::new(0.0, 0.0, 10.0, 20.0)));
     }
 
     #[test]

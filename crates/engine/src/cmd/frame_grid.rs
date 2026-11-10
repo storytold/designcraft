@@ -1,5 +1,5 @@
 //! Frame grids as commands: Object › Frame Type, Object › Frame Grid Options and Edit › Apply Grid
-//! Format (their menus come with the interface), and `frame.create {grid}`.
+//! Format (the interface shows them with CJK features only), and `frame.create {grid}`.
 //!
 //! The grid belongs to the story (see [`designcraft_doc::framegrid`]), so a command on one frame
 //! of a thread acts on every frame of it, as in InDesign.
@@ -47,7 +47,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.applyGridFormat",
             "Apply Grid Format",
             [],
-            None,
+            Some("Cmd+Alt+E"),
             "{} — the selected text, or the stories of the selected frames, takes its frame grid's format: font, size and scales; the paragraphs its line alignment, grid alignment and character alignment, grid tracking and 100 % auto leading. Text outside a frame grid is left as it is",
             has_text_or_frames,
             apply_grid_format

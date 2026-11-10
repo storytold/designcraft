@@ -363,6 +363,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                 ("guides", "view.guides"),
                 ("baselineGrid", "view.baselineGrid"),
                 ("documentGrid", "view.documentGrid"),
+                ("frameGrids", "view.frameGrids"),
                 ("textThreads", "view.textThreads"),
                 ("linkBadge", "view.linkBadge"),
             ] {
@@ -374,6 +375,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                         "baselineGrid" => app.ui.baseline_grid,
                         "documentGrid" => app.ui.document_grid,
                         "linkBadge" => app.ui.link_badge,
+                        "frameGrids" => app.ui.frame_grids,
                         _ => app.ui.text_threads,
                     };
                     if cur != want {

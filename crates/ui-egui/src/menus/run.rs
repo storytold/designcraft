@@ -890,6 +890,7 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.canvas.shown = None;
             flag(&mut app.ui.document_grid)
         }
+        "view.frameGrids" => flag(&mut app.ui.frame_grids),
         "view.textThreads" => flag(&mut app.ui.text_threads),
         "view.linkBadge" => flag(&mut app.ui.link_badge),
         "view.hiddenCharacters" => flag(&mut app.ui.hidden_characters),
