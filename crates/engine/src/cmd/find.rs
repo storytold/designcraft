@@ -364,17 +364,18 @@ impl Search {
         rep: &str,
         grep: bool,
         first_only: bool,
+        max_bytes: usize,
     ) -> Result<Vec<(Range<usize>, String)>> {
         let limit = if first_only { 1 } else { usize::MAX };
         match (&self.re, self.spans(d, sid, cell, r)) {
-            (Some(re), spans) if grep => re
-                .replacements(text, rep, first_only, MAX_CHANGE_BYTES, |m| spans.as_ref().is_none_or(|s| within(s, m)))
-                .map_err(|e| bad("find.change", e)),
+            (Some(re), spans) if grep => {
+                re.replacements(text, rep, first_only, max_bytes, |m| spans.as_ref().is_none_or(|s| within(s, m))).map_err(|e| bad("find.change", e))
+            }
             _ => {
                 let found = self.find_all(d, sid, cell, r, text, limit)?;
                 // Every match gets its own copy of the change: bounded before any is made.
                 let per_match = if rep.contains(designcraft_doc::is_break_char) { normalized_break_len(rep, Some('\n')) } else { rep.len() };
-                if found.len().saturating_mul(per_match) > MAX_CHANGE_BYTES {
+                if found.len().saturating_mul(per_match) > max_bytes {
                     return Err(bad(
                         "find.change",
                         format!("changing {} matches to {} bytes each would put more than {MAX_CHANGE_BYTES} bytes in", found.len(), per_match),
@@ -386,7 +387,7 @@ impl Search {
     }
 }
 
-/// The most text one Change All may put into a story: the matches times the change's length.
+/// The most text one Change All may put into a document across all its stories and cells.
 const MAX_CHANGE_BYTES: usize = 64 << 20;
 
 /// Byte length of `text` after [`designcraft_doc::end_paragraphs_at_breaks`] with following char `next`.
@@ -402,8 +403,8 @@ fn normalized_break_len(text: &str, next: Option<char>) -> usize {
 }
 
 /// Refuse a sorted, non-overlapping batch of replacements for `story_text` whose post-normalization
-/// byte count would exceed `max_bytes`, before mutating the story.
-fn check_normalized_budget(story_text: &str, edits: &[(Range<usize>, String)], max_bytes: usize) -> Result<()> {
+/// byte count would exceed `max_bytes`, before mutating the story. Returns the total byte count.
+fn check_normalized_budget(story_text: &str, edits: &[(Range<usize>, String)], max_bytes: usize) -> Result<usize> {
     let mut total = 0usize;
     let mut tail_start = story_text.len();
     let mut tail_first = None;
@@ -417,7 +418,7 @@ fn check_normalized_budget(story_text: &str, edits: &[(Range<usize>, String)], m
         tail_first = new.chars().next().or(next);
         tail_start = range.start;
     }
-    Ok(())
+    Ok(total)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -748,6 +749,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let (count, changed) = s.edit(|d, sel| {
         let styles = d.styles.clone();
         let mut count = 0usize;
+        let mut built = 0usize;
         let mut changed = None;
         for (sid, cell, r) in targets {
             if found.as_ref().is_some_and(|(at, in_cell, _)| *at != sid || *in_cell != cell) {
@@ -756,6 +758,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             let Some(story) = d.text_story(sid, cell) else { continue };
             // Collect matches first (positions refer to the original text), apply back to front.
             let text = story.text.get(r.clone()).ok_or_else(|| bad("find", "invalid selection bounds or UTF-8 boundary"))?;
+            let budget = MAX_CHANGE_BYTES.saturating_sub(built);
             let mut edits: Vec<(std::ops::Range<usize>, String)> = match (&found, &found_out) {
                 // Change: the found text alone, in the target it lies in.
                 (Some((_, _, range)), Some(out)) => {
@@ -766,7 +769,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                 }
                 _ => re
-                    .replacements(d, sid, cell, &r, text, &rep, grep, first_only)?
+                    .replacements(d, sid, cell, &r, text, &rep, grep, first_only, budget)?
                     .into_iter()
                     .map(|(m, out)| (r.start + m.start..r.start + m.end, out))
                     .collect(),
@@ -774,7 +777,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             edits.sort_by_key(|(range, _)| range.start);
             let Some(st) = d.text_story_mut(sid, cell) else { continue };
             if !format_only {
-                check_normalized_budget(&st.text, &edits, MAX_CHANGE_BYTES)?;
+                built = built.saturating_add(check_normalized_budget(&st.text, &edits, budget)?);
             }
             for (range, new) in edits.iter_mut().rev() {
                 let changed = if format_only {
@@ -937,6 +940,34 @@ mod object_find_tests {
     use serde_json::json;
 
     use crate::Session;
+
+    /// The Change All budget is shared across every story and table cell in one command, not reset
+    /// per target.
+    #[test]
+    fn change_all_budget_is_shared_across_stories() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = designcraft_doc::StoryId(
+            s.execute("frame.create", &json!({"rect": [36, 36, 200, 200], "content": "text", "text": "x"})).unwrap()["story"].as_u64().unwrap(),
+        );
+        let b = designcraft_doc::StoryId(
+            s.execute("frame.create", &json!({"rect": [260, 36, 420, 200], "content": "text", "text": "x"})).unwrap()["story"].as_u64().unwrap(),
+        );
+        // Each story alone puts 33 MiB (under 64 MiB), together 66 MiB (over).
+        let big = "y".repeat(33 << 20);
+        for grep in [false, true] {
+            let e = s.execute("find.change", &json!({"find": "x", "change": big, "grep": grep})).unwrap_err().to_string();
+            assert!(e.contains("would put more than"), "grep={grep}: {e}");
+            let doc = &s.doc().unwrap().doc;
+            assert_eq!(doc.story(a).unwrap().text, "x");
+            assert_eq!(doc.story(b).unwrap().text, "x");
+        }
+        let r = s.execute("find.change", &json!({"find": "x", "change": "yy"})).unwrap();
+        assert_eq!(r["count"], 2);
+        let doc = &s.doc().unwrap().doc;
+        assert_eq!(doc.story(a).unwrap().text, "yy");
+        assert_eq!(doc.story(b).unwrap().text, "yy");
+    }
 
     /// A GREP match that is empty (`^`, the start of each paragraph) gets the paragraph style:
     /// only character formatting needs characters.
