@@ -59,6 +59,10 @@ quiet fall back to the selection. Both are checked when both are given, and `sto
 text is refused, except by Fill with Placeholder Text, which converts it; a null or absent target uses the
 selection.
 
+`cloud.open` runs through `engine.execute` too. It answers with the signed-in account's note once a
+`CloudBackend` is connected, and refuses with "no cloud service is configured" otherwise ([cloud
+storage](cloud.md)). No backend ships in this repository today.
+
 Data merge runs through `engine.execute` like any command: `data.source.select`, `data.fields`, `data.placeholder.add` /
 `.remove`, `data.options`, `data.preview` / `data.preview.stop`, `data.merge`. `data.merge` creates and activates a new
 merged document; the template stays as it was ([agents.md](agents.md#data-merge)).

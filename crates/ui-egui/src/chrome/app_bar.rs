@@ -364,14 +364,27 @@ mod framework {
                     if crate::about::discord_framework(ui, "Discord".to_owned(), "app_bar_discord") {
                         asks.borrow_mut().push(Ask::Run("help.discord", json!({})));
                     }
-                    let share = {
-                        let face = TabGlyph("share");
-                        IconButton::new(IconSpec::glyph(&face)).id_salt("app_bar_share").label(tr("Share")).tooltip(tr("Share")).show(ui)
-                    };
-                    if share.clicked() {
-                        asks.borrow_mut().push(Ask::Share);
+                    // A connected backend's Share split button replaces the plain export
+                    // suggestion; the account note sits beside Search, the same pair the
+                    // start screen's own Cloud section draws. Neither appears without a
+                    // backend connected (crate::cloud::available, crate::cloud::shares).
+                    if crate::cloud::shares(app_ref) {
+                        if let Some(id) = crate::cloud::share_button(app_ref, ui, &crate::cloud::copies()) {
+                            asks.borrow_mut().push(Ask::Command(id, json!({})));
+                        }
+                    } else {
+                        let share = {
+                            let face = TabGlyph("share");
+                            IconButton::new(IconSpec::glyph(&face)).id_salt("app_bar_share").label(tr("Share")).tooltip(tr("Share")).show(ui)
+                        };
+                        if share.clicked() {
+                            asks.borrow_mut().push(Ask::Share);
+                        }
                     }
                     workspace_menu(app_ref, ui, &asks);
+                    if crate::cloud::available(app_ref) {
+                        crate::cloud::who(app_ref, ui);
+                    }
                     search(app_ref, ui, &asks);
                 },
             );
