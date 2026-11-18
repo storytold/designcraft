@@ -272,6 +272,9 @@ mod framework {
                         }
                     });
                 }
+                // Beside the local picker and never in place of it. Draws nothing
+                // without a connected cloud backend.
+                crate::cloud::open_section(app, ui);
                 Text::new(tr("Start a new document")).role(TypeRole::BodyStrong).sizing(Sizing::FillWidth).show(ui);
                 TileRow::new().id_salt("start_presets").show(ui, |ui, _| {
                     // A page tile: the panel colour behind a white page, the preset's name and size under it, and no

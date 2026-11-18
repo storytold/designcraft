@@ -129,7 +129,14 @@ craft-host = { git = "https://github.com/storytold/craft-libs", rev = "0be123b5f
 craft-window-sdk = { package = "craft-window", git = "https://github.com/storytold/craft-libs", rev = "0be123b5f29cd203a2beba10277c8c539ce528b4", features = ["ui", "appkit"] }
 # Shared frontend components; keep this dependency above the engine boundary.
 # The craft UI framework umbrella (contract, widgets, panels, patterns, shell).
-craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "0be123b5f29cd203a2beba10277c8c539ce528b4" }
+# `cloud` brings the Open and Save pages, the account badge and the share dialog
+# that every Craft app offers.
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "0be123b5f29cd203a2beba10277c8c539ce528b4", features = ["cloud"] }
+# The vendor-neutral cloud vocabulary the pages speak: a file entry, a
+# capability, a share. Contracts only, with no IO and no vendor, so the wasm
+# build is unaffected. Same revision as every other craft-libs crate above,
+# including craft-ui's cloud feature.
+craft-cloud = { git = "https://github.com/storytold/craft-libs", rev = "0be123b5f29cd203a2beba10277c8c539ce528b4" }
 egui = "0.37"
 # Resizable table columns (About ▸ Contributors / Models); no image loaders.
 egui_extras = { version = "0.37", default-features = false }
