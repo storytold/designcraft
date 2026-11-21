@@ -118,6 +118,8 @@ pub struct FontDb {
 use crate::mac_fonts::available_font_files as platform_font_files;
 
 mod db;
+#[cfg(not(target_arch = "wasm32"))]
+mod external;
 mod face;
 mod fallback;
 mod names;

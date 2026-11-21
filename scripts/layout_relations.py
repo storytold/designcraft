@@ -5,6 +5,11 @@ from __future__ import annotations
 from collections import defaultdict
 import math
 
+if __package__:
+    from .separator_spacing import new_budget, observe_page
+else:
+    from separator_spacing import new_budget, observe_page
+
 MAX_ITEMS = 50_000
 MAX_PAIRS = 200_000
 MAX_RELATIONS = 10_000
@@ -159,6 +164,9 @@ def extract_structure(report: dict, document_id: str) -> dict:
             item_pages[item].add(number)
             local.append(node)
         by_page[number] = local
+    spacing_budget = new_budget()
+    spacing_pages = [observe_page(page, number, report.get("separator_evidence_version") == 1, spacing_budget)
+                     for number, page in enumerate(pages, 1)]
     threads = []
     frame_total = 0
     for key, story in stories.items():
@@ -279,6 +287,7 @@ def extract_structure(report: dict, document_id: str) -> dict:
                        "characters": characters, "byte_start": story.get("rendered_overset_start")})
     available = report.get("layout_evidence_version") == 1 and all(item["layout"] is not None for item in instances.values())
     return {"schema_version": 1, "document_id": document_id, "layout_evidence_available": available,
+            "separator_spacing": {"pages": spacing_pages},
             "article_units": units, "reading_order": {"threads": threads, "between_stories": "unresolved"},
             "image_relationships": {"images": images, "links": relations}, "spatial": {"frame_overlaps": overlaps, "wrap_settings": wrapping,
                 "scope": "AABB observations and imported settings, not actual text-flow/collision validation"},
@@ -290,7 +299,7 @@ def extract_structure(report: dict, document_id: str) -> dict:
             "notes": ["Article units and semantic relations are candidates, never approved ownership or reading order between stories.",
                       "Source locks are not user editing permissions. Image source links are metadata, not resolved local file paths.",
                       "AABB overlap is not proof of glyph overlap; rotation, clipping and text wrap require rendering.",
-                      "Only visible printable document leaves are included; parent, anchored, table-cell and note content remains excluded."]}
+                      "Only visible printable document leaves are included, with separately scoped inherited separator evidence; parent text/graphics, anchored, table-cell and note content remains excluded."]}
 
 
 def structure_for_page(structure, number, page_elements):
@@ -311,6 +320,8 @@ def structure_for_page(structure, number, page_elements):
         threads.append({"story_id": thread["story_id"], "status": thread["status"], "source_frame_count": len(frames),
                         "page_numbers": thread["page_numbers"], "frames_on_page_in_source_order": sequence})
     return {"schema_version": 1, "document_id": structure["document_id"], "layout_evidence_available": structure["layout_evidence_available"],
+            "separator_spacing": next((p for p in structure.get("separator_spacing", {}).get("pages", []) if p["document_page_index"] == number),
+                                      {"separators": [], "text_clearances": [], "native_separator_evidence": False, "limits": {"truncated": False}}),
             "article_units": units, "reading_order": {"threads": threads, "between_stories": "unresolved"},
             "image_relationships": {"images": [item for item in structure["image_relationships"]["images"] if item["page_number"] == number],
                 "links": [link for link in structure["image_relationships"]["links"] if number in link["page_numbers"]]},

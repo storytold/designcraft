@@ -5,6 +5,7 @@ plan/
 /corpus
 /log
 /outputs/
+/tmp/
 .DS_Store
 /.claude/
 /target-*/

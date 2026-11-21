@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const MAX_FILE: u64 = 256 * 1024 * 1024;
-const USAGE: &str = "usage: idml-render --in FILE.idml [--png-dir DIR] [--pdf FILE.pdf] [--analysis FILE.json] [--fallback-font FAMILY] [--scale PIXELS_PER_POINT]\n       idml-render --in-dir DIR --analysis-dir DIR [--fallback-font FAMILY]";
+const USAGE: &str = "usage: idml-render --in FILE.idml [--png-dir DIR] [--pdf FILE.pdf] [--analysis FILE.json] [--font-dir DIR] [--fallback-font FAMILY] [--scale PIXELS_PER_POINT]\n       idml-render --in-dir DIR --analysis-dir DIR [--font-dir DIR] [--fallback-font FAMILY]";
 
 enum Job {
     File(Options),
@@ -33,6 +33,7 @@ struct Options {
     pdf: Option<PathBuf>,
     analysis: Option<PathBuf>,
     fallback: Option<String>,
+    font_dir: Option<PathBuf>,
     scale: f64,
 }
 
@@ -44,6 +45,7 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Job, String> {
     let mut pdf = None;
     let mut analysis = None;
     let mut fallback = None;
+    let mut font_dir = None;
     let mut scale = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -59,6 +61,7 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Job, String> {
             "--pdf" => pdf = Some(PathBuf::from(value)),
             "--analysis" => analysis = Some(PathBuf::from(value)),
             "--fallback-font" => fallback = Some(value),
+            "--font-dir" => font_dir = Some(PathBuf::from(value)),
             "--scale" => scale = Some(value.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or("--scale must be positive and finite")?),
             _ => return Err(format!("unknown option {arg}\n{USAGE}")),
         }
@@ -68,7 +71,7 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Job, String> {
             return Err(format!("--in-dir cannot be combined with --in, --png-dir, --pdf, --analysis or --scale\n{USAGE}"));
         }
         let analysis_dir = analysis_dir.ok_or_else(|| format!("--in-dir requires --analysis-dir\n{USAGE}"))?;
-        return Ok(Job::Batch(batch::Options { input_dir, analysis_dir, fallback }));
+        return Ok(Job::Batch(batch::Options { input_dir, analysis_dir, fallback, font_dir }));
     }
     if analysis_dir.is_some() {
         return Err(format!("--analysis-dir requires --in-dir\n{USAGE}"));
@@ -77,7 +80,7 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Job, String> {
     if png_dir.is_none() && pdf.is_none() && analysis.is_none() {
         return Err(format!("choose --png-dir, --pdf or --analysis\n{USAGE}"));
     }
-    Ok(Job::File(Options { input, png_dir, pdf, analysis, fallback, scale: scale.unwrap_or(1.0) }))
+    Ok(Job::File(Options { input, png_dir, pdf, analysis, fallback, font_dir, scale: scale.unwrap_or(1.0) }))
 }
 
 fn read_capped(path: &Path) -> Result<Vec<u8>, String> {
@@ -121,6 +124,10 @@ fn read_link(root: &Path, link: &str) -> Option<Vec<u8>> {
 }
 
 fn run(opts: Options) -> Result<(), String> {
+    if let Some(folder) = &opts.font_dir {
+        let added = designcraft_fonts::FontDb::global().load_external_fonts(folder, &|_| Ok(()))?;
+        eprintln!("external fonts: {added} faces loaded from {}", folder.display());
+    }
     let path = opts.input.canonicalize().map_err(|e| format!("{}: {e}", opts.input.display()))?;
     for output in [&opts.pdf, &opts.analysis].into_iter().flatten() {
         if output.canonicalize().ok().is_some_and(|p| p == path) {

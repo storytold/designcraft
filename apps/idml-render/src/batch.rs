@@ -11,6 +11,7 @@ pub(super) struct Options {
     pub input_dir: PathBuf,
     pub analysis_dir: PathBuf,
     pub fallback: Option<String>,
+    pub font_dir: Option<PathBuf>,
 }
 
 fn inputs(root: &Path) -> Result<Vec<PathBuf>, String> {
@@ -74,6 +75,9 @@ pub(super) fn run(opts: Options) -> Result<(), String> {
         // Fonts and renderer caches are process-local: memory is released after each file.
         let mut command = Command::new(&executable);
         command.arg("--in").arg(input).arg("--analysis").arg(output);
+        if let Some(folder) = &opts.font_dir {
+            command.arg("--font-dir").arg(folder);
+        }
         if let Some(family) = &opts.fallback {
             command.arg("--fallback-font").arg(family);
         }

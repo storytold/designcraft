@@ -10,6 +10,13 @@ No network access or AI credentials are needed. The first implementation provide
 inputs for a later AI role/relationship classifier and an evidence-backed review interface.
 It does not identify headlines or infer newspaper-wide rules from a single layout.
 
+Use `--font-dir PATH` in single-file or folder mode to load external TTF/OTF/TTC/OTC files
+before source-font availability checks, substitutions and rendering. The folder is flat and
+uses the document-font reader's file/byte caps plus a 10,000-entry scan cap. Invalid/skipped
+font files or links escaping the folder fail explicitly. No OS installation is needed.
+Document-scoped fonts take precedence. Old JSON availability measurements are not refreshed
+by repackaging guides: rerun analysis against the original IDML with the fonts available.
+
 ## Analyze a folder
 
 Windows CMD example, run from the repository root:
@@ -45,6 +52,12 @@ folder analysis does not aggregate cross-document rules or infer editorial polic
 | --- | --- |
 | `schema_version`, `analyzer_version` | JSON schema and application version |
 | `layout_evidence_version` | Additive source-layout evidence version (`1` in new reports; absent in older schema-v1 reports) |
+| `separator_evidence_version` | Additive separator geometry version (`1`); older reports do not contain this evidence |
+| `pages[].elements[].separator` | Candidate horizontal/vertical stroked line or thin rectangle, centreline and page-local painted AABB |
+| `pages[].elements[].border_edges` | Four labelled edges of an axis-aligned rectangular stroked frame; distinct from standalone divider objects |
+| `pages[].parent_separators` | Separately scoped inherited rules on the displayed page, respecting parent overrides and visibility |
+| `pages[].elements[].rendered.glyph_ink_bounds_pt` | Per-glyph composed-outline AABB estimates in page-local points |
+| `pages[].elements[].rendered.glyph_ink_bounds_complete` | False for truncated/unsupported glyph geometry; never interpret missing boxes as zero clearance |
 | `pages` | Document pages in order; dimensions, margin/column settings and visible printable elements |
 | `pages[].elements` | Imported item ID, nearest group ID, page-local frame bounds, object style, story or graphic asset reference; role remains null |
 | `stories` | Original IDML story `Self` when available, imported story ID, ordered frame IDs, bounded text excerpt and resolved format spans |
@@ -62,10 +75,35 @@ not verified local paths, and imported lock values are not user editing permissi
 Ancestor wrap presence is flagged, but its contour and offsets are not expanded onto each child.
 These additions do not alter rendering or the schema-v1 source-format fields.
 
+Separator candidates include straight axis-aligned stroked paths and thin filled/stroked rectangles
+(at least 12 pt long; thin rectangles at most 3 pt thick and at least 10:1). Diagonals, curved paths,
+paragraph decorations and arrowheads are not classified as standalone rules. Axis-aligned
+rectangular text/graphic/shape borders are recorded separately as `top/bottom/left/right` edge
+candidates, so text insets can be measured without confusing the whole box with one divider.
+Rounded/rotated frame borders are not expanded this way.
+Visible strokes with zero geometric area are now retained through their painted bounds. Parent
+separators use the same shown-parent chain/page placement and override exclusions as rendering;
+their IDs remain in the parent namespace and are not editable document-template bindings.
+
+Glyph measurements use the composed faces, including substituted fonts, and apply glyph skew,
+shatai, vertical-text and nested frame transforms. They are unclipped glyph-outline AABBs, not
+PDF/raster pixel bounds; text decorations, effects, table cells, ruby/kenten and text-on-path can
+be omitted or marked incomplete. Collection is bounded per document to 200,000 visited glyphs,
+100,000 ink boxes and 2,000,000 outline elements. Existing JSON size/intersection limits remain.
+The Python pipeline keeps the full boxes in raw analysis once and stores selected clearance
+evidence in structure/page observations instead of duplicating every glyph box into profiles.
+
 The [library pipeline](editorial-library.md#다섯-가지-구조-관찰) combines those observations with
 story threads, style hints and frame geometry to generate five structural categories. The native
 `--analysis` report records source facts; candidate grouping and geometric relationships are
 computed by the Python pipeline and stored in separate structure JSON files.
+
+Each page also carries `page_address`: zero-based document/spread/within-spread indices,
+`origin_in_spread_pt` and the document's displayed page label. `page_number` remains the
+one-based internal position, not a newspaper's printed page number. The Python pipeline maps
+printed numbers separately from source paths and folio evidence. Bounds remain page-local;
+spread-coordinate editing commands require adding the page origin. Older reports omit this
+address and require inspection of the live document. The added metadata does not change rendering.
 
 Source formats are captured **before** missing-font replacement. They resolve paragraph-style
 inheritance, paragraph overrides, character-style inheritance and character overrides. The

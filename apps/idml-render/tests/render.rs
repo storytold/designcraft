@@ -3,6 +3,63 @@ use designcraft_geom::Rect;
 use std::process::Command;
 
 #[test]
+fn external_fonts_reach_analysis_rendering_and_batch_children() {
+    let root = std::env::temp_dir().join(format!("idml-external-fonts-{}", std::process::id()));
+    let input = root.join("input");
+    let fonts = root.join("fonts");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::create_dir_all(&fonts).unwrap();
+    let family = "Renderer External Fixture";
+    let font = designcraft_fonts::testing::font_with(family, &['a']).unwrap();
+    std::fs::write(fonts.join("fixture.ttf"), &font).unwrap();
+    let mut doc = Document::new(&Default::default());
+    let layer = doc.layers[0].id;
+    doc.add_text_frame(
+        SpreadRef::Doc(0),
+        Rect::new(50.0, 60.0, 300.0, 300.0),
+        layer,
+        "aaa",
+        ParaFormat { chars: CharAttrs { font_family: Some(family.into()), ..Default::default() }, ..Default::default() },
+    )
+    .unwrap();
+    let source = input.join("fixture.idml");
+    std::fs::write(&source, designcraft_idml::export_idml(&doc)).unwrap();
+    let external = root.join("external");
+    let reports = root.join("reports");
+    let out = Command::new(env!("CARGO_BIN_EXE_idml-render"))
+        .arg("--in")
+        .arg(&source)
+        .arg("--font-dir")
+        .arg(&fonts)
+        .arg("--png-dir")
+        .arg(&external)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(env!("CARGO_BIN_EXE_idml-render"))
+        .arg("--in-dir")
+        .arg(&input)
+        .arg("--font-dir")
+        .arg(&fonts)
+        .arg("--analysis-dir")
+        .arg(&reports)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(reports.join("fixture.json")).unwrap()).unwrap();
+    assert_eq!(report["fonts"][0]["family_available"], true);
+    assert!(report["fonts"][0]["substituted_with"].is_null());
+    // The explicit folder must render identically to the same font packaged beside the IDML.
+    std::fs::create_dir(input.join("Document Fonts")).unwrap();
+    std::fs::write(input.join("Document Fonts/fixture.ttf"), font).unwrap();
+    let packaged = root.join("packaged");
+    let out = Command::new(env!("CARGO_BIN_EXE_idml-render")).arg("--in").arg(&source).arg("--png-dir").arg(&packaged).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::read(external.join("page-001.png")).unwrap(), std::fs::read(packaged.join("page-001.png")).unwrap());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn renders_idml_to_png_and_pdf_without_overwriting_input() {
     let root = std::env::temp_dir().join(format!("idml-render-test-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();

@@ -1424,6 +1424,7 @@ dependencies = [
  "designcraft-compose",
  "designcraft-doc",
  "designcraft-engine",
+ "designcraft-fonts",
  "designcraft-format",
  "designcraft-geom",
  "designcraft-mcp",
@@ -2607,6 +2608,7 @@ name = "idml-render"
 version = "0.21.0"
 dependencies = [
  "craft-atomic",
+ "designcraft-color",
  "designcraft-compose",
  "designcraft-doc",
  "designcraft-fonts",

@@ -5503,3 +5503,43 @@ fn only_exactly_generated_cross_reference_text_is_regenerated() {
     let got: Vec<Option<&str>> = s.xrefs.iter().map(|x| x.text.as_deref()).collect();
     assert_eq!(got, [Some("Page <pageNum />, revised"), None, Some("Seite <pageNum />")]);
 }
+
+#[test]
+fn korean_arbitrary_character_breaks_import_preserves_true_false_and_inheritance() {
+    for (value, expected) in [("true", Some(true)), ("false", Some(false)), ("invalid", None)] {
+        let story = STORY.replace("<ParagraphStyleRange ", &format!("<ParagraphStyleRange AllowArbitraryHyphenation=\"{value}\" "));
+        let d = import_idml(&fixture_with_story(&story)).unwrap();
+        for paragraph in &d.stories.values().next().unwrap().paras {
+            assert_eq!(paragraph.para.korean_char_breaks, expected);
+            assert_eq!(paragraph.para.roman_word_break, expected);
+        }
+    }
+    let d = import_idml(&fixture()).unwrap();
+    assert!(d.stories.values().flat_map(|s| &s.paras).all(|p| p.para.korean_char_breaks.is_none()));
+}
+
+#[test]
+fn korean_character_breaks_survive_idml_export_and_reopen() {
+    for enabled in [false, true] {
+        let mut d = import_idml(&fixture()).unwrap();
+        for story in d.stories.values_mut() {
+            for paragraph in &mut std::sync::Arc::make_mut(story).paras {
+                paragraph.para.korean_char_breaks = Some(enabled);
+                paragraph.para.roman_word_break = Some(!enabled);
+            }
+        }
+        let bytes = export_idml(&d);
+        assert!(zip_text(&bytes, "Stories/").contains(&format!("AllowArbitraryHyphenation=\"{enabled}\"")));
+        let back = import_idml(&bytes).unwrap();
+        assert!(back.stories.values().flat_map(|s| &s.paras).all(|p| p.para.korean_char_breaks == Some(enabled)));
+    }
+}
+
+#[test]
+fn korean_character_breaks_in_styles_survive_idml_export_and_reopen() {
+    let styles = STYLES.replace("<ParagraphStyle ", "<ParagraphStyle AllowArbitraryHyphenation=\"true\" ");
+    let d = import_idml(&fixture_with_styles(&styles)).unwrap();
+    assert_eq!(d.styles.para("Text/Body").unwrap().para.korean_char_breaks, Some(true));
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert_eq!(back.styles.para("Text/Body").unwrap().para.korean_char_breaks, Some(true));
+}

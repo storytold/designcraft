@@ -6,7 +6,7 @@
 //!                                      # .rtf and .txt hold the story being edited or of the selected frame
 //! designcraft-cli commands [FILTER]   # list commands (JSON), optionally only ids/labels/menus containing FILTER
 //! designcraft-cli describe ID          # one command: label, menu, shortcut, parameters
-//! designcraft-cli script [FILE|-] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]
+//! designcraft-cli script [FILE|-] [--font-dir DIR] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]
 //!                                      # run a command script (crates/engine/src/script.rs): `$N.path` references
 //! designcraft-cli app [--port PORT] COMMAND [JSON]   # run a command in the running app (designcraft --control PORT)
 //! designcraft-cli app [--port PORT] --method METHOD [JSON]   # any control-channel method (ui.screenshot, ui.render, …)
@@ -42,10 +42,10 @@ use designcraft_engine::Session;
 use serde_json::{Value, json};
 
 /// The usage block. Shared by `--help` (stdout, success) and an unknown command (stderr, failure).
-const USAGE: &str = "usage: designcraft-cli run [--in FILE | --sample] [--cmd ID[=JSON]]... [--page N] [--scale S] [--pdf-options JSON] [--export OUT] [--all-pages DIR]\n         (--page, --scale and --pdf-options apply to the exports that follow them)\n       designcraft-cli commands [FILTER]\n       designcraft-cli describe COMMAND\n       designcraft-cli script [FILE|-] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]\n       designcraft-cli app [--port PORT] COMMAND [JSON] | --method METHOD [JSON]\n       designcraft-cli mcp [--connect PORT] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...\n         the roots confine every file the agent's commands read (open, placed images, data sources, libraries) and\n         write (save, export, package) to those folders, links followed. Each may be given more than once; a kind\n         left out grants none of its access.\n         They run the in-process server, so they conflict with --connect (a running app is not confined by them).\n       designcraft-cli perf [--pages N] [--frames N] [--chars N] [--images N] [--runs N] [--strict]\n       designcraft-cli bench FILE [--runs N]\n       designcraft-cli validate-pdf FILE.pdf [--standard x4|x1a]  # built-in PDF/X checks (including visible unembedded fonts; the standard defaults to the file's own)\n       designcraft-cli thumbnail FILE.designcraft OUT.png [SIZE]  # the saved first-page preview, at most SIZE px\n       designcraft-cli links\n       designcraft-cli --version";
+const USAGE: &str = "usage: designcraft-cli run [--font-dir DIR] [--in FILE | --sample] [--cmd ID[=JSON]]... [--page N] [--scale S] [--pdf-options JSON] [--export OUT] [--all-pages DIR]\n         (--page, --scale and --pdf-options apply to the exports that follow them)\n       designcraft-cli commands [FILTER]\n       designcraft-cli describe COMMAND\n       designcraft-cli script [FILE|-] [--font-dir DIR] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]\n       designcraft-cli app [--port PORT] COMMAND [JSON] | --method METHOD [JSON]\n       designcraft-cli mcp [--connect PORT] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...\n         the roots confine every file the agent's commands read (open, placed images, data sources, libraries) and\n         write (save, export, package) to those folders, links followed. Each may be given more than once; a kind\n         left out grants none of its access.\n         They run the in-process server, so they conflict with --connect (a running app is not confined by them).\n       designcraft-cli perf [--pages N] [--frames N] [--chars N] [--images N] [--runs N] [--strict]\n       designcraft-cli bench FILE [--runs N]\n       designcraft-cli validate-pdf FILE.pdf [--standard x4|x1a]  # built-in PDF/X checks (including visible unembedded fonts; the standard defaults to the file's own)\n       designcraft-cli thumbnail FILE.designcraft OUT.png [SIZE]  # the saved first-page preview, at most SIZE px\n       designcraft-cli links\n       designcraft-cli --version";
 
 /// `script --help`: the script syntax, otherwise only in `describe script.run` and docs/agents.md.
-const SCRIPT_HELP: &str = r#"usage: designcraft-cli script [FILE|-] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]
+const SCRIPT_HELP: &str = r#"usage: designcraft-cli script [FILE|-] [--font-dir DIR] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]
 
 Runs a command script from FILE (stdin when FILE is `-` or missing), headless or, with
 --connect PORT, in the running app (designcraft --control PORT).
@@ -71,6 +71,7 @@ with `designcraft-cli describe COMMAND`.
 
 Options:
   --in FILE / --sample   open a document (.designcraft or .idml) or the sample first
+  --font-dir DIR         load external fonts for this local process before opening documents
   --save OUT             save as .designcraft after the script succeeds
   --export OUT           export after the script succeeds (.pdf, .idml, .epub, .pptx, .png, .jpg); repeatable
   --keep-going           run every step, recording failures as {"error": ...} results
@@ -101,7 +102,7 @@ fn stdout_failed(e: std::io::Error) -> ! {
 /// Options whose value is a path, and so can be written `./-name` when it starts with `-`, the
 /// shell's own way out. None of them has an `--opt=value` form (the automation roots, parsed in
 /// [`automation_args`], do and say so themselves).
-const PATH_OPTIONS: [&str; 4] = ["--in", "--export", "--all-pages", "--save"];
+const PATH_OPTIONS: [&str; 5] = ["--in", "--export", "--all-pages", "--save", "--font-dir"];
 
 /// An option's value, refusing the next token when it is another option: `--export --scale` used
 /// to write a file called `--scale`.
@@ -474,7 +475,39 @@ fn values_present(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Remove host font inputs before the ordered command parser. Skip other option
+/// values so a command or filename is never interpreted as a host option.
+fn font_args(args: &[String], value_options: &[&str]) -> Result<(Vec<String>, Option<String>), String> {
+    let mut remaining = Vec::new();
+    let mut folder = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--font-dir" {
+            if folder.is_some() {
+                return Err("--font-dir may only be specified once".into());
+            }
+            folder = Some(value(arg, it.next())?);
+        } else {
+            remaining.push(arg.clone());
+            if value_options.contains(&arg.as_str()) {
+                remaining.push(value(arg, it.next())?);
+            }
+        }
+    }
+    Ok((remaining, folder))
+}
+
+fn load_fonts(folder: Option<&str>) -> Result<(), String> {
+    if let Some(folder) = folder {
+        let added = designcraft_fonts::FontDb::global().load_external_fonts(std::path::Path::new(folder), &|_| Ok(()))?;
+        eprintln!("external fonts: {added} faces loaded from {folder}");
+    }
+    Ok(())
+}
+
 fn run(args: &[String]) -> Result<(), String> {
+    let (args, font_dir) = font_args(args, &["--in", "--cmd", "--export", "--all-pages", "--page", "--scale", "--pdf-options"])?;
+    let args = args.as_slice();
     // Before the order check and before any export: a value error is about the line as written,
     // and reporting it must not cost a file that was already there.
     values_present(args)?;
@@ -489,6 +522,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Export::of(&a[1])?;
         }
     }
+    load_fonts(font_dir.as_deref())?;
     let mut s = Session::new();
     let mut page = 0usize;
     let mut scale = 1.0f64;
@@ -632,6 +666,7 @@ fn describe(id: Option<&str>) -> Result<(), String> {
 /// `script`: run a command script headless (or in the running app with `--connect`).
 fn script(args: &[String]) -> Result<(), String> {
     use designcraft_mcp::{Backend, Headless, Remote, control_addr};
+    let (args, font_dir) = font_args(args, &["--in", "--connect", "--save", "--export"])?;
     let mut file: Option<String> = None;
     let mut setup: Vec<(String, Value)> = Vec::new();
     let mut connect: Option<String> = None;
@@ -663,6 +698,10 @@ fn script(args: &[String]) -> Result<(), String> {
             other => return Err(format!("unknown script option `{other}`")),
         }
     }
+    if connect.is_some() && font_dir.is_some() {
+        return Err("--font-dir is only available for local scripts, not --connect".into());
+    }
+    load_fonts(font_dir.as_deref())?;
     let text = match file.as_deref() {
         None | Some("-") => {
             let mut t = String::new();

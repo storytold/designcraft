@@ -70,6 +70,8 @@ pub struct Imported {
     /// Each story's IDML `Self` → its id in `document`, so a warning that names a story can
     /// point at it.
     pub story_ids: HashMap<String, StoryId>,
+    /// Each page item's IDML `Self` → its local id, for source/template correspondence.
+    pub item_ids: HashMap<String, ItemId>,
 }
 
 /// Import with a custom reader for linked files, reporting the problems that did not stop it.
@@ -107,6 +109,7 @@ pub fn import_idml_report_with_previews(
     }
     warnings.append(&mut im.warnings);
     let story_ids = im.story_ids.clone();
+    let item_ids = im.item_ids.clone();
     // `finish` resolves what needs the whole document (hyperlinks, #1446) and so reports its own
     // warnings; it is called after this append, so they come back with the document.
     let (mut document, finishing) = im.finish(&root).map_err(|e| match e {
@@ -117,7 +120,7 @@ pub fn import_idml_report_with_previews(
     warnings.extend(finishing);
     warnings.extend(document.fix_parent_bases());
     document.check().map_err(|e| IdmlError::Invalid(e.to_string()))?;
-    Ok(Imported { document, warnings, story_ids })
+    Ok(Imported { document, warnings, story_ids, item_ids })
 }
 
 struct ItemCtx {

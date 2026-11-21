@@ -16,6 +16,8 @@ import re
 import sys
 import uuid
 
+sys.pycache_prefix = sys.pycache_prefix or str(Path(__file__).resolve().parents[1] / "tmp/pycache")
+
 MAX_JSON = 32 * 1024 * 1024
 MAX_PAGES = 1000
 MAX_ITEMS = 50_000
@@ -28,7 +30,12 @@ def read_json(path: Path):
         data = stream.read(MAX_JSON + 1)
     if len(data) > MAX_JSON:
         raise ValueError(f"JSON exceeds 32 MiB: {path.name}")
-    value = json.loads(data.decode("utf-8-sig"))
+    return parse_json(data.decode("utf-8-sig"))
+
+
+def parse_json(data):
+    """Parse an object with the same depth, allocation and finite-number limits as file inputs."""
+    value = json.loads(data)
     pending, visited = [(value, 0)], 0
     while pending:
         item, depth = pending.pop()
@@ -131,6 +138,8 @@ def format_description(value: dict) -> tuple[str, str]:
 
 def load_library(path: Path):
     root, index_path = resolve_library(path)
+    if not (root / "rule_candidates.json").is_file():
+        raise ValueError("This is a page-guideline library. Read its page-guides/index.json, or explicitly rebuild with --legacy-context for a combined Markdown.")
     index = read_json(index_path)
     if index.get("schema_version") != 1:
         raise ValueError("unsupported library schema")

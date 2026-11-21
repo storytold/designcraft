@@ -175,6 +175,9 @@ impl<'r> Importer<'r> {
         a.auto_tcy_include_roman = cjk.auto_tcy_include_roman;
         a.rotate_roman = cjk.rotate_single_byte_characters;
         a.roman_word_break = cjk.allow_arbitrary_hyphenation;
+        // IDML arbitrary hyphenation permits character breaks in dictionary-less Korean
+        // words too; it is not limited to Roman scripts. Preserve absence for inheritance.
+        a.korean_char_breaks = cjk.allow_arbitrary_hyphenation;
         a.grid_gyoudori = cjk.grid_gyoudori.map(|value| value as u32);
         a.paragraph_gyoudori = cjk.paragraph_gyoudori;
         if let Some(k) = cjk.kinsoku_set {

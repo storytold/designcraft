@@ -8,6 +8,31 @@ fn cli() -> Command {
 }
 
 #[test]
+fn external_fonts_work_in_run_and_script_without_installation() {
+    let dir = std::env::temp_dir().join(format!("dc-cli-external-fonts-{}", std::process::id()));
+    let fonts = dir.join("fonts");
+    std::fs::create_dir_all(&fonts).unwrap();
+    let family = "CLI External Fixture";
+    std::fs::write(fonts.join("fixture.ttf"), designcraft_fonts::testing::font_with(family, &['a']).unwrap()).unwrap();
+    let script = dir.join("font.dcs");
+    std::fs::write(&script, format!("frame.create {{\"rect\":[72,72,400,220],\"content\":\"text\",\"text\":\"a\",\"caret\":true}}\ntext.select {{\"story\":\"$0.story\",\"anchor\":0,\"focus\":1}}\ntype.char {{\"attrs\":{{\"fontFamily\":\"{family}\",\"fontStyle\":\"Regular\"}}}}\nfont.list {{}}\n")).unwrap();
+    let doc = dir.join("fixture.idml");
+    let out = cli().args(["script"]).arg(&script).args(["--font-dir"]).arg(&fonts).arg("--export").arg(&doc).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["results"][3][0]["family"], family);
+    assert_eq!(result["results"][3][0]["matchStatus"], "exact");
+    // A fresh process must load external fonts before --in, even when --font-dir comes last.
+    let out = cli().arg("run").arg("--in").arg(&doc).args(["--cmd", "font.list", "--font-dir"]).arg(&fonts).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result[0]["matchStatus"], "exact");
+    let out = cli().args(["run", "--font-dir"]).arg(fonts.join("absent")).args(["--in"]).arg(&doc).output().unwrap();
+    assert!(!out.status.success());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn idml_can_be_edited_and_reopened_without_the_desktop_app() {
     let dir = std::env::temp_dir().join(format!("dc-cli-idml-roundtrip-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

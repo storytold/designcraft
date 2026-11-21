@@ -1,7 +1,65 @@
 # IDML renderer roadmap
 
+- 2026-11-20: page guides now expose per-graphic frame dimensions/aspect ratios separately
+  from imported natural artwork sizes/ratios, retaining crop/fitting evidence even for unmatched
+  frames. These remain observations, not required photo sizes. The editing harness records
+  article-width alignment and proportional vertical cropping under explicit user photo rules.
+
+- 2026-11-19: IDML arbitrary character breaking now restores Korean syllable breaks on import
+  and exports explicit Korean break settings through `AllowArbitraryHyphenation`; paragraph
+  and style round-trip regressions cover enabled, disabled and inherited settings.
+
 Current focus: a lightweight headless IDML-to-PNG/PDF renderer for an agent-assisted newspaper
 layout workflow. The source is derived from DesignCraft. See [known gaps](docs/gaps.md).
+
+- 2026-11-19: image correspondence now compares placement anchors without requiring matching
+  image dimensions; reference photo sizes remain flexible observations. Native analysis retains
+  horizontal/vertical separator candidates, including shown inherited parent rules, and bounded
+  composed-glyph AABBs. Python guides distinguish frame gaps from signed separator-to-letter
+  clearance, preserve same-page/ad-condition evidence and report old/partial geometry as unmeasured.
+  Rectangular frame borders are measured per edge, and template bindings retain zero-area
+  stroked dividers through painted-bounds membership checks.
+
+- 2026-11-19: added a separate newspaper-wide editorial-policy layer for user-authored rules only.
+  Users write one natural-language rule per line in `corpus/editorial-rules.txt`, read by default
+  by the Python CLIs. Text rules are preserved for agent review, not automatically translated
+  into numeric checks; the checker marks them as requiring manual review. Explicit JSON/JSONC
+  inputs remain compatible. Generated reports remain strict JSON.
+  It never infers global candidates or drafts from analysis; without user input its policy stays empty.
+  It supports explicitly approved global rules, field-level approved page
+  exceptions and provenance in effective rules. Both Python builders emit/link this layer;
+  `scripts/editorial_policy.py` can add it to an existing library without reanalysis and check
+  edited source-format reports. Page-level observations remain separate from user policy.
+
+- 2026-11-19: Python builders stage analysis and guide bundles under repository `tmp/`;
+  failed/blocked and byte-identical retry results remain there. Completed distinct bundles
+  publish by directory rename; diagnostic exports/logs and Python bytecode stay in `tmp/`.
+  The local ad-template generator lives in `scripts/build_ad_templates.py`, reads
+  `outputs/editorial-library/` by default (override with `--library`), and writes to `tmp/ad-templates/`.
+
+- 2026-11-19: the local `test/` editing harness can materialize a conservative ad-template
+  catalog from same-page original observations: one ad-free editing option plus combinations
+  repeated in at least two independent issues and 20% of analyzed issues, capped at four by default. It does not enumerate
+  unobserved combinations. Blank unlocked frames are adapted, freed ad space gains column
+  frames, and each IDML is reopened/rendered and checked; rare layouts remain observations.
+
+- 2026-11-19: added advertising metadata candidates, source-hash-scoped reviewed ad item
+  selections and clipped AABB union coverage relative to the trim page. Profiles/guides retain
+  ad presence/unknown state, regions and placement conditions; geometry recurrence and page
+  recommendations separate incompatible ad footprints. A blank template represents one
+  reference condition; advertising copy is excluded from fixed-text preservation candidates.
+
+- 2026-11-19: added explicit `--font-dir` inputs to local CLI run/script, renderer single/batch
+  analysis and Python analysis/template pipelines. Bounded external font loading avoids OS
+  installation and sandbox-redirected user-font paths; document fonts retain precedence.
+
+- 2026-11-18: replaced the default whole-newspaper handoff with preserved source/page
+  observations, explicit printed-page identity mapping and guides scoped to the same printed
+  page number across issues. Field-level common values, simultaneous variants, duplicate-aware
+  support and reference-backed template candidates retain provenance. Native analysis adds
+  page/spread addresses; blank single-page IDML template export verifies geometry and reopen,
+  preserves source sessions, and distinguishes source ids from exported ids. `test/` is reserved
+  for the future agent harness; no LLM or layout-quality claim is part of extraction.
 
 - 2026-11-18: integrated the supplied DesignCraft command-line editor into `cli/` as a root
   workspace member. It shares the existing rendering/analysis libraries and root lock file;
@@ -36,4 +94,4 @@ layout workflow. The source is derived from DesignCraft. See [known gaps](docs/g
   and missing/overset state. Library profiles, structure JSON and Markdown retain evidence,
   unresolved semantics, old-report availability and comparison-limit flags.
 - Next: validate on Linux with installed Korean fonts; improve linked artwork and typography
-  fidelity; implement direct IDML editing and an agent feedback loop as separate work.
+  fidelity; evaluate page-scoped rules and template fidelity through the separate future editing harness.

@@ -1,6 +1,6 @@
 //! Evidence-backed source-format observations. No editorial policies are inferred here.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::ops::Range;
 
@@ -8,6 +8,7 @@ use designcraft_doc::{Align, CharProps, Document, Item, ItemId, Leading, PageId,
 use designcraft_geom::{Affine, Rect};
 use serde::Serialize;
 
+mod geometry;
 mod layout;
 
 const MAX_PAGES: usize = 1_000;
@@ -24,6 +25,7 @@ const MAX_WORK: usize = 2_000_000;
 pub struct Analysis {
     schema_version: u32,
     layout_evidence_version: u32,
+    separator_evidence_version: u32,
     analyzer_version: &'static str,
     coordinate_system: &'static str,
     range_unit: &'static str,
@@ -39,11 +41,32 @@ pub struct Analysis {
 struct PageObservation {
     page_id: PageId,
     page_number: usize,
+    page_address: PageAddress,
     width_pt: f64,
     height_pt: f64,
     margins: designcraft_doc::Margins,
     column_guides: designcraft_doc::Columns,
     elements: Vec<Element>,
+    parent_separators: Vec<ParentSeparator>,
+}
+
+#[derive(Clone, Serialize)]
+struct ParentSeparator {
+    item_id: ItemId,
+    source_scope: &'static str,
+    parent_spread_index_0based: usize,
+    parent_page_index_0based: usize,
+    #[serde(flatten)]
+    geometry: geometry::Separator,
+}
+
+#[derive(Serialize)]
+struct PageAddress {
+    document_page_index_0based: usize,
+    spread_index_0based: usize,
+    page_index_in_spread_0based: usize,
+    origin_in_spread_pt: [f64; 2],
+    document_page_label: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -61,6 +84,10 @@ struct Element {
     asset_available: Option<bool>,
     role: Option<&'static str>,
     rendered: Option<FrameMeasurement>,
+    separator: Option<geometry::Separator>,
+    border_edges: Vec<geometry::Separator>,
+    #[serde(skip)]
+    text_transform: Option<Affine>,
     layout: layout::LayoutEvidence,
 }
 
@@ -68,6 +95,9 @@ struct Element {
 struct FrameMeasurement {
     line_count: usize,
     story_range: Range<usize>,
+    glyph_ink_bounds_pt: Vec<[f64; 4]>,
+    glyph_ink_bounds_complete: bool,
+    glyph_ink_measurement: &'static str,
 }
 
 #[derive(Serialize)]
@@ -193,7 +223,7 @@ impl SourceFormat {
 
 /// Collect document-spread leaves iteratively. Parent-page and anchored content are explicitly
 /// excluded in schema v1 rather than assigning them misleading document-page coordinates.
-fn elements(doc: &Document, roots: &[std::sync::Arc<Item>], visited: &mut usize) -> Result<Vec<Element>, String> {
+fn elements(doc: &Document, roots: &[std::sync::Arc<Item>], visited: &mut usize, excluded: &HashSet<ItemId>) -> Result<Vec<Element>, String> {
     if roots.len() > MAX_ITEMS {
         return Err("analysis: too many top-level items".into());
     }
@@ -203,6 +233,9 @@ fn elements(doc: &Document, roots: &[std::sync::Arc<Item>], visited: &mut usize)
         *visited += 1;
         if *visited > MAX_ITEMS || depth >= 64 {
             return Err("analysis: item count or nesting limit exceeded".into());
+        }
+        if excluded.contains(&item.id) {
+            continue;
         }
         if item.hidden || item.nonprinting || !doc.layer(item.layer).is_some_and(|l| l.visible && l.printable) {
             continue;
@@ -254,6 +287,9 @@ fn elements(doc: &Document, roots: &[std::sync::Arc<Item>], visited: &mut usize)
             asset_available: graphic.map(|g| doc.assets.get(&g.asset).is_some_and(|a| !a.data.is_empty())),
             role: None,
             rendered: None,
+            separator: geometry::separator(item, xf)?,
+            border_edges: geometry::border_edges(item, xf)?,
+            text_transform: text.filter(|tf| tf.options.path.is_none()).map(|_| xf * doc.text_local(item)),
             layout: layout::observe(doc, item, ancestor_locked, ancestor_wrap, out.len())?,
         });
     }
@@ -285,9 +321,9 @@ fn page_observations(doc: &Document) -> Result<Vec<PageObservation>, String> {
     let mut visited = 0;
     let mut work = 0;
     let mut instances = 0;
-    for spread in &doc.spreads {
-        let leaves = elements(doc, &spread.items, &mut visited)?;
-        for page in &spread.pages {
+    for (spread_index, spread) in doc.spreads.iter().enumerate() {
+        let leaves = elements(doc, &spread.items, &mut visited, &HashSet::new())?;
+        for (page_index, page) in spread.pages.iter().enumerate() {
             check_page(page)?;
             let mut page_elements = Vec::new();
             for element in &leaves {
@@ -296,7 +332,8 @@ fn page_observations(doc: &Document) -> Result<Vec<PageObservation>, String> {
                     return Err("analysis: page intersection budget exceeded".into());
                 }
                 let [x0, y0, x1, y1] = element.bounds_pt;
-                if Rect::new(x0, y0, x1, y1).intersect(page.bounds()).area() <= 0.0 {
+                let visible = element.separator.as_ref().map_or([x0, y0, x1, y1], |s| s.paint_bounds_pt);
+                if Rect::new(visible[0], visible[1], visible[2], visible[3]).intersect(page.bounds()).area() <= 0.0 {
                     continue;
                 }
                 instances += 1;
@@ -305,21 +342,90 @@ fn page_observations(doc: &Document) -> Result<Vec<PageObservation>, String> {
                 }
                 let mut local = element.clone();
                 local.bounds_pt = [x0 - page.x, y0, x1 - page.x, y1];
+                if let Some(separator) = &mut local.separator {
+                    separator.translate(page.x);
+                }
+                for border in &mut local.border_edges {
+                    border.translate(page.x);
+                }
+                local.text_transform = local.text_transform.map(|xf| Affine::translate((-page.x, 0.0)) * xf);
                 finite(&local.bounds_pt)?;
                 page_elements.push(local);
             }
             pages.push(PageObservation {
                 page_id: page.id,
                 page_number: pages.len() + 1,
+                page_address: PageAddress {
+                    document_page_index_0based: pages.len(),
+                    spread_index_0based: spread_index,
+                    page_index_in_spread_0based: page_index,
+                    origin_in_spread_pt: [page.x, 0.0],
+                    document_page_label: name(&doc.page_name(pages.len()))?,
+                },
                 width_pt: page.width,
                 height_pt: page.height,
                 margins: page.margins,
                 column_guides: page.columns.clone(),
                 elements: page_elements,
+                parent_separators: parent_separators(doc, spread_index, page_index, &mut visited, &mut work)?,
             });
         }
     }
     Ok(pages)
+}
+
+fn parent_separators(
+    doc: &Document,
+    spread_index: usize,
+    page_index: usize,
+    visited: &mut usize,
+    work: &mut usize,
+) -> Result<Vec<ParentSeparator>, String> {
+    let spread = doc.spreads.get(spread_index).ok_or("analysis: missing spread")?;
+    let page = spread.pages.get(page_index).ok_or("analysis: missing page")?;
+    if !page.show_parent_items {
+        return Ok(Vec::new());
+    }
+    let sr = designcraft_doc::SpreadRef::Doc(spread_index);
+    let chain = doc.shown_parent_pages(sr, page_index);
+    if chain.len() > MAX_PAGES {
+        return Err("analysis: parent chain exceeds 1000 entries".into());
+    }
+    let excluded = doc.overridden_parent_items(sr, page_index);
+    let mut result = Vec::new();
+    for (parent_index, parent_page_index) in chain {
+        let Some(parent) = doc.parents.get(parent_index) else { continue };
+        let Some(parent_page) = parent.pages.get(parent_page_index) else { continue };
+        for item in &parent.items {
+            *work += 1;
+            if *work > MAX_WORK {
+                return Err("analysis: parent intersection budget exceeded".into());
+            }
+            if excluded.contains(&item.id) || (parent.pages.len() > 1 && parent.page_at_x(item.bounds().center().x) != Some(parent_page_index)) {
+                continue;
+            }
+            for leaf in elements(doc, std::slice::from_ref(item), visited, &excluded)? {
+                for mut separator in leaf.separator.into_iter().chain(leaf.border_edges) {
+                    separator.translate(parent_page.x);
+                    let r = separator.paint_bounds_pt;
+                    if Rect::new(r[0], r[1], r[2], r[3]).intersect(Rect::new(0.0, 0.0, page.width, page.height)).area() <= 0.0 {
+                        continue;
+                    }
+                    if result.len() >= MAX_ITEMS {
+                        return Err("analysis: too many inherited separator instances".into());
+                    }
+                    result.push(ParentSeparator {
+                        item_id: leaf.item_id,
+                        source_scope: "parent_page",
+                        parent_spread_index_0based: parent_index,
+                        parent_page_index_0based: parent_page_index,
+                        geometry: separator,
+                    });
+                }
+            }
+        }
+    }
+    Ok(result)
 }
 
 fn validate_story(story: &designcraft_doc::Story, text_bytes: &mut usize) -> Result<(), String> {
@@ -472,16 +578,19 @@ pub fn extract(doc: &Document, story_ids: &HashMap<String, StoryId>) -> Result<A
     Ok(Analysis {
         schema_version: 1,
         layout_evidence_version: 1,
+        separator_evidence_version: 1,
         analyzer_version: env!("CARGO_PKG_VERSION"),
         coordinate_system: "page-local points; top-left origin; axis-aligned frame bounds; excludes bleed",
         range_unit: "UTF-8 byte offsets into the original story, not the excerpt",
         limitations: vec![
             "Single-document format observations only; no recurring practices or editorial policies inferred.",
             "Roles and article/photo/caption relationships are unresolved; no AI service is called.",
-            "Parent-page, anchored, table-cell and note content is excluded from source observations.",
+            "Parent-page content is excluded except for separately scoped parent_separators; anchored, table-cell and note content is excluded.",
             "Only visible printable document-spread leaves intersecting a page are included; group clipping is not resolved.",
             "Resolved formats include importer defaults; nested/GREP/line styles and composition-time typography are not expanded.",
             "Rendered measurements use available/substituted fonts and are not verified against a reference PDF.",
+            "Separator evidence covers straight axis-aligned stroked paths and thin filled rectangles; semantics remain candidates.",
+            "Glyph ink boxes are unclipped composed-outline AABBs, excluding decorations, effects, table cells and text-on-path; incomplete geometry is flagged.",
             "Font availability is checked by family; exact faces and glyph coverage are not certified.",
             "Candidate counts are formatted spans, not independent issues, pages or policy confidence.",
             "IDs are local to this import; evidence links through story/frame IDs to page element bounds.",
@@ -504,6 +613,7 @@ impl Analysis {
         warnings: Vec<String>,
     ) -> Result<(), String> {
         let mut frames = BTreeMap::new();
+        let mut ink_budget = geometry::InkBudget::default();
         for story in &mut self.stories {
             let composed = cache.get(doc, story.story_id, None);
             story.rendered_overset_start = composed.overset_at;
@@ -515,13 +625,34 @@ impl Analysis {
                 if frames.len() >= MAX_ITEMS {
                     return Err("analysis: too many composed frames".into());
                 }
-                frames.insert(frame.frame, (frame.lines.len(), frame.range.clone()));
+                let (glyph_ink_bounds_pt, glyph_ink_bounds_complete) = geometry::ink_boxes(&composed, frame, &mut ink_budget)?;
+                frames.insert(
+                    frame.frame,
+                    FrameMeasurement {
+                        line_count: frame.lines.len(),
+                        story_range: frame.range.clone(),
+                        glyph_ink_bounds_pt,
+                        glyph_ink_bounds_complete,
+                        glyph_ink_measurement: "composed_glyph_outline_aabb; unclipped; excludes decorations and effects",
+                    },
+                );
             }
         }
         for page in &mut self.pages {
             for element in &mut page.elements {
-                if let Some((line_count, range)) = frames.get(&element.item_id) {
-                    element.rendered = Some(FrameMeasurement { line_count: *line_count, story_range: range.clone() });
+                if let Some(measured) = frames.get(&element.item_id) {
+                    let mut measured = measured.clone();
+                    if let Some(xf) = element.text_transform {
+                        for value in &mut measured.glyph_ink_bounds_pt {
+                            let rect = xf.transform_rect_bbox(Rect::new(value[0], value[1], value[2], value[3]));
+                            *value = [rect.x0, rect.y0, rect.x1, rect.y1];
+                            finite(value)?;
+                        }
+                    } else {
+                        measured.glyph_ink_bounds_pt.clear();
+                        measured.glyph_ink_bounds_complete = false;
+                    }
+                    element.rendered = Some(measured);
                 }
             }
         }

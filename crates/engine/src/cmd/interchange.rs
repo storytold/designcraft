@@ -61,7 +61,7 @@ pub(crate) fn has_applicable_pdf_layer_overrides(doc: &Document) -> bool {
 /// quietly fall back to the file's defaults. Read and write walks also reach table-cell and
 /// note text. Endnote variants are prepared too, but IDML endnote structures/artwork are not
 /// serialized yet (see `docs/pdf-layer-visibility.md`).
-fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Document>> {
+pub(crate) fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Document>> {
     let choices: Vec<_> = doc
         .placed_items()
         .into_iter()
@@ -191,7 +191,7 @@ fn import_report_with_previews(
             None
         }
     };
-    let designcraft_idml::Imported { mut document, warnings, story_ids } =
+    let designcraft_idml::Imported { mut document, warnings, story_ids, .. } =
         designcraft_idml::import_idml_report_with_previews(bytes, &read, previews).map_err(|e| EngineError::Other(e.to_string()))?;
     resolve_pdf_crops(&mut document);
     #[cfg(not(target_arch = "wasm32"))]

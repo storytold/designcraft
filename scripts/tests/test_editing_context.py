@@ -12,11 +12,13 @@ import unittest
 
 from test_editorial_library import LIB, fixture
 import build_editing_context as CONTEXT
+from workspace_paths import TMP_ROOT
 
 
 class EditingContextTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
+        TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        self.temporary = tempfile.TemporaryDirectory(dir=TMP_ROOT)
         self.root = Path(self.temporary.name)
         self.inputs = self.root / "inputs"
         self.output = self.root / "library"
@@ -25,7 +27,7 @@ class EditingContextTests(unittest.TestCase):
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps(fixture(message, tracking), ensure_ascii=False), encoding="utf-8")
         args = argparse.Namespace(input=self.inputs, output=self.output, newspaper="Fixture Paper", input_format="json",
-                                  renderer=None, fallback_font=None, timeout=120, top_k=3)
+                                  renderer=None, fallback_font=None, timeout=120, top_k=3, legacy_context=True)
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             self.run, failed = LIB.build(args)
         self.assertEqual(failed, 0)

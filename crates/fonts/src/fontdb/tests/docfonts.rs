@@ -22,6 +22,27 @@ fn write_font(dir: &Path, file: &str, family: &str, chars: &[char]) -> PathBuf {
 }
 
 #[test]
+fn external_fonts_are_shared_without_installation_and_invalid_inputs_fail() {
+    let root = temp_dir("external");
+    let family = "External Fixture Sans";
+    write_font(&root, "fixture.ttf", family, &['a']);
+    let db = FontDb::with_font_dirs(vec![]);
+    assert!(!db.has_family(family));
+    assert!(db.load_external_fonts(&root, &|_| Err("denied by host".into())).is_err());
+    assert!(!db.has_family(family));
+    assert_eq!(db.load_external_fonts(&root, &|_| Ok(())).unwrap(), 1);
+    assert!(db.scoped(0).face(family, "Regular").covers('a'));
+    assert_eq!(db.load_external_fonts(&root, &|_| Ok(())).unwrap(), 0);
+    assert!(db.load_external_fonts(&root.join("absent"), &|_| Ok(())).is_err());
+    std::fs::write(root.join("broken.otf"), b"not a font").unwrap();
+    let other = FontDb::with_font_dirs(vec![]);
+    assert!(other.load_external_fonts(&root, &|_| Ok(())).is_err());
+    assert!(!other.has_family(family), "failed input must not publish partial fonts");
+    assert!(other.scopes.read().unwrap().is_empty(), "temporary scopes must be released");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn document_fonts_load_ahead_of_installed_ones() {
     let root = temp_dir("precedence");
     let system = root.join("system");

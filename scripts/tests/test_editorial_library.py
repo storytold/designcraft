@@ -16,6 +16,7 @@ sys.path.insert(0, str(SCRIPT.parent))
 SPEC = importlib.util.spec_from_file_location("editorial_library", SCRIPT)
 LIB = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(LIB)
+from workspace_paths import TMP_ROOT
 
 
 def fixture(text="Example", tracking=-20, shared=False):
@@ -46,7 +47,8 @@ def fixture(text="Example", tracking=-20, shared=False):
 
 class LibraryTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
+        TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        self.temporary = tempfile.TemporaryDirectory(dir=TMP_ROOT)
         self.root = Path(self.temporary.name)
         self.inputs = self.root / "신문자료"
         self.inputs.mkdir()
@@ -63,7 +65,7 @@ class LibraryTests(unittest.TestCase):
 
     def run_library(self, **overrides):
         options = dict(input=self.inputs, output=self.output, newspaper="테스트신문", input_format="json",
-                       renderer=None, fallback_font=None, timeout=120, top_k=3)
+                       renderer=None, fallback_font=None, timeout=120, top_k=3, legacy_context=True, idml_templates=False)
         options.update(overrides)
         run, failed = LIB.build(argparse.Namespace(**options))
         return run, failed, json.loads((run / "library.json").read_text(encoding="utf-8"))
@@ -73,7 +75,7 @@ class LibraryTests(unittest.TestCase):
         self.source("1231호/1면/analysis.JSON", fixture("다음 기사"))
         before = first.read_bytes()
         result = subprocess.run([sys.executable, str(SCRIPT), "--input", str(self.inputs), "--output", str(self.output),
-                                 "--newspaper", "테스트신문", "--input-format", "json"], capture_output=True, timeout=20)
+                                 "--newspaper", "테스트신문", "--input-format", "json", "--legacy-context"], capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
         latest = json.loads((self.output / "latest.json").read_text(encoding="utf-8"))
         run = self.output / latest["run"]
@@ -144,6 +146,7 @@ class LibraryTests(unittest.TestCase):
     def test_failed_sources_are_reported_and_repeated_runs_do_not_reuse_stale_results(self):
         path = self.source("1230호/1면.json", fixture())
         first, _, _ = self.run_library()
+        latest = (self.output / "latest.json").read_bytes()
         path.write_text('{"schema_version": 99}', encoding="utf-8")
         self.source("1231호/2면.json", fixture("valid"))
         second, failed, index = self.run_library()
@@ -152,6 +155,16 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(index["summary"]["succeeded"], 1)
         self.assertEqual(index["summary"]["pages"], 1)
         self.assertEqual(index["failures"][0]["relative_path"], "1230호/1면.json")
+        self.assertTrue(second.is_relative_to(TMP_ROOT.resolve()))
+        self.assertEqual((self.output / "latest.json").read_bytes(), latest)
+
+    def test_identical_pipeline_retry_reuses_final_bundle(self):
+        self.source("1230호/23면.json", fixture())
+        first, _, _ = self.run_library(legacy_context=False)
+        second, failed, _ = self.run_library(legacy_context=False)
+        self.assertEqual(failed, 0)
+        self.assertEqual(first, second)
+        self.assertEqual(len(list(self.output.glob("run-*"))), 1)
 
     def test_rejects_overlapping_trees_nonfinite_json_and_invalid_ranges(self):
         self.source("1230호/1면.json", fixture())

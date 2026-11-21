@@ -501,7 +501,9 @@ impl<'a> Ex<'a> {
             auto_tcy: a.auto_tcy.map(f64::from),
             auto_tcy_include_roman: a.auto_tcy_include_roman,
             rotate_single_byte_characters: a.rotate_roman,
-            allow_arbitrary_hyphenation: a.roman_word_break,
+            // IDML has one arbitrary-character-break switch. An explicit Korean setting
+            // takes precedence; otherwise retain the existing Roman-word setting.
+            allow_arbitrary_hyphenation: a.korean_char_breaks.or(a.roman_word_break),
             grid_gyoudori: a.grid_gyoudori.map(f64::from),
             paragraph_gyoudori: a.paragraph_gyoudori,
         };

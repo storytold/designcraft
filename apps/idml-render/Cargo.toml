@@ -9,6 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
+designcraft-color = { workspace = true }
 designcraft-doc = { workspace = true }
 designcraft-geom = { workspace = true }
 designcraft-fonts = { workspace = true }
@@ -19,3 +20,6 @@ designcraft-pdf = { workspace = true }
 craft-atomic = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+designcraft-fonts = { workspace = true, features = ["testing"] }

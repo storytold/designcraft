@@ -35,6 +35,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "the installed-font scan reads the platform's fixed font folders (`system_font_dirs`: no command parameter or document field names one), and `load_document_fonts` asks the caller's `allow` check about its folder and each font file before opening either",
     ),
     (
+        "fonts/src/fontdb/external.rs",
+        "explicit native-host font input: load_external_fonts asks the caller's allow check before probing the folder or each file and confines resolved files to that folder; only CLI run/script and the renderer expose --font-dir, not rooted MCP commands",
+    ),
+    (
         "mcp/src/tools.rs",
         "`screenshot` reads back the PNG the connected app just wrote. Connected mode cannot be combined with the roots (the CLI refuses the pair), and the app's own engine checks the path it writes",
     ),

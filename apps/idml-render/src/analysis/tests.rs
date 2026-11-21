@@ -12,6 +12,138 @@ fn fixture(text: &str) -> (Document, ItemId, StoryId) {
 }
 
 #[test]
+fn separator_evidence_keeps_zero_area_rules_and_rejects_diagonals_and_frame_borders() {
+    use designcraft_doc::{Fill, Stroke};
+    use designcraft_geom::{Point, shapes};
+    let mut doc = Document::new(&Default::default());
+    let layer = doc.layers[0].id;
+    for (id, a, b, stroke) in [
+        (80_001, Point::new(10.0, 20.0), Point::new(110.0, 20.0), true),
+        (80_002, Point::new(120.0, 20.0), Point::new(120.0, 120.0), true),
+        (80_003, Point::new(150.0, 20.0), Point::new(250.0, 120.0), true),
+        (80_004, Point::new(10.0, 150.0), Point::new(110.0, 150.0), false),
+    ] {
+        let mut item = Item::new(ItemId(id), layer, Shape::GraphicLine, shapes::line(a, b));
+        if stroke {
+            item.stroke = Stroke { weight: 2.0, ..Default::default() };
+        }
+        Arc::make_mut(&mut doc.spreads[0]).items.push(Arc::new(item));
+    }
+    let mut band = Item::new(ItemId(80_005), layer, Shape::Rectangle, shapes::rectangle(Rect::new(10.0, 180.0, 110.0, 181.0)));
+    band.fill = Fill { swatch: designcraft_color::swatch::BLACK.into(), ..Fill::none() };
+    Arc::make_mut(&mut doc.spreads[0]).items.push(Arc::new(band));
+    let mut border = Item::new(ItemId(80_006), layer, Shape::Rectangle, shapes::rectangle(Rect::new(10.0, 220.0, 110.0, 280.0)));
+    border.stroke = Stroke::default();
+    Arc::make_mut(&mut doc.spreads[0]).items.push(Arc::new(border));
+    let before = doc.clone();
+    let report = extract(&doc, &HashMap::new()).unwrap();
+    let elements = &report.pages[0].elements;
+    let horizontal = elements.iter().find(|e| e.item_id == ItemId(80_001)).unwrap();
+    assert_eq!(horizontal.bounds_pt, [10.0, 20.0, 110.0, 20.0]);
+    assert_eq!(horizontal.separator.as_ref().unwrap().paint_bounds_pt, [9.0, 19.0, 111.0, 21.0]);
+    assert_eq!(horizontal.separator.as_ref().unwrap().orientation, "horizontal");
+    assert_eq!(elements.iter().find(|e| e.item_id == ItemId(80_002)).unwrap().separator.as_ref().unwrap().orientation, "vertical");
+    assert_eq!(elements.iter().filter(|e| e.separator.is_some()).count(), 3);
+    let border = elements.iter().find(|e| e.item_id == ItemId(80_006)).unwrap();
+    assert!(border.separator.is_none(), "a box border is not one standalone divider");
+    assert_eq!(border.border_edges.len(), 4);
+    assert!(border.border_edges.iter().all(|e| e.source == "rectangular_frame_border" && e.edge.is_some()));
+    assert!(!elements.iter().any(|e| e.item_id == ItemId(80_004)));
+    assert_eq!(doc, before);
+    doc.item_mut(ItemId(80_006)).unwrap().path.subpaths[0].anchors[0].h_out.y += 10.0;
+    let curved = extract(&doc, &HashMap::new()).unwrap();
+    assert!(curved.pages[0].elements.iter().find(|e| e.item_id == ItemId(80_006)).unwrap().border_edges.is_empty());
+}
+
+#[test]
+fn inherited_parent_rules_use_displayed_page_coordinates_and_respect_overrides() {
+    let mut doc = Document::new(&designcraft_doc::build::NewDocument { facing_pages: false, ..Default::default() });
+    let (frame, _) = doc
+        .add_text_frame(
+            SpreadRef::Doc(0),
+            Rect::new(50.0, 60.0, 300.0, 400.0),
+            doc.layers[0].id,
+            "Parent rule beside document text",
+            ParaFormat::default(),
+        )
+        .unwrap();
+    let margins = doc.spreads[0].pages[0].margins;
+    let parent_id = doc.add_parent("A", "Rules", 1, 0.0, margins);
+    let parent_index = doc.parent_index(parent_id).unwrap();
+    doc.apply_parent(&[0], Some(parent_id)).unwrap();
+    let layer = doc.layers[0].id;
+    let mut rule = Item::new(
+        ItemId(80_007),
+        layer,
+        Shape::GraphicLine,
+        designcraft_geom::shapes::line(designcraft_geom::Point::new(120.0, 20.0), designcraft_geom::Point::new(220.0, 20.0)),
+    );
+    rule.stroke = designcraft_doc::Stroke::default();
+    let parent = Arc::make_mut(&mut doc.parents[parent_index]);
+    parent.pages[0].x = 100.0;
+    parent.items.push(Arc::new(rule));
+    Arc::make_mut(&mut doc.spreads[0]).pages[0].x = 10.0;
+    let before = doc.clone();
+    let report = extract(&doc, &HashMap::new()).unwrap();
+    assert_eq!(report.pages[0].elements.len(), 1);
+    assert_eq!(report.pages[0].elements[0].item_id, frame);
+    let observed = &report.pages[0].parent_separators[0];
+    assert_eq!(observed.item_id, ItemId(80_007));
+    assert_eq!(observed.source_scope, "parent_page");
+    assert_eq!(observed.geometry.centerline_pt, [[20.0, 20.0], [120.0, 20.0]]);
+    assert_eq!(doc, before);
+    Arc::make_mut(&mut doc.spreads[0]).pages[0].overridden.push(ItemId(80_007));
+    assert!(extract(&doc, &HashMap::new()).unwrap().pages[0].parent_separators.is_empty());
+    let page = &mut Arc::make_mut(&mut doc.spreads[0]).pages[0];
+    page.overridden.clear();
+    page.show_parent_items = false;
+    assert!(extract(&doc, &HashMap::new()).unwrap().pages[0].parent_separators.is_empty());
+}
+
+#[test]
+fn glyph_ink_measurements_use_page_local_group_transforms_and_not_frame_edges() {
+    let (mut doc, frame, _) = fixture("HH");
+    let mut first = extract(&doc, &HashMap::new()).unwrap();
+    first.measure(&doc, &designcraft_compose::Cache::new(), &[], Vec::new()).unwrap();
+    let original = first.pages[0].elements.iter().find(|e| e.item_id == frame).unwrap().rendered.as_ref().unwrap();
+    assert!(original.glyph_ink_bounds_complete);
+    assert_eq!(original.glyph_ink_bounds_pt.len(), 2);
+    let glyph = original.glyph_ink_bounds_pt[0];
+    assert!(glyph[2] > glyph[0] && glyph[3] > glyph[1]);
+    assert!(glyph[2] - glyph[0] < 50.0, "ink is a letter, not the 250pt frame");
+    let spread = Arc::make_mut(&mut doc.spreads[0]);
+    let child = spread.items.pop().unwrap();
+    let mut group = Item::new(ItemId(90_001), child.layer, Shape::Group, Default::default());
+    group.xf = Affine::translate((20.0, 30.0));
+    group.content = Content::Group { items: vec![child] };
+    spread.items.push(Arc::new(group));
+    spread.pages[0].x = 10.0;
+    let mut shifted = extract(&doc, &HashMap::new()).unwrap();
+    shifted.measure(&doc, &designcraft_compose::Cache::new(), &[], Vec::new()).unwrap();
+    let moved = shifted.pages[0].elements[0].rendered.as_ref().unwrap().glyph_ink_bounds_pt[0];
+    for index in 0..4 {
+        assert!((moved[index] - glyph[index] - if index % 2 == 0 { 10.0 } else { 30.0 }).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn page_addresses_distinguish_document_indices_spreads_and_local_coordinates() {
+    let doc = Document::new(&designcraft_doc::build::NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let report = extract(&doc, &HashMap::new()).unwrap();
+    assert_eq!(report.pages.len(), 3);
+    for (index, page) in report.pages.iter().enumerate() {
+        let (spread, within) = doc.page_loc(index).unwrap();
+        assert_eq!(page.page_number, index + 1);
+        assert_eq!(page.page_address.document_page_index_0based, index);
+        assert_eq!(page.page_address.spread_index_0based, spread);
+        assert_eq!(page.page_address.page_index_in_spread_0based, within);
+        assert_eq!(page.page_address.origin_in_spread_pt, [doc.page(index).unwrap().x, 0.0]);
+        assert_eq!(page.page_address.document_page_label, doc.page_name(index));
+    }
+    assert_ne!(report.pages[1].page_address.origin_in_spread_pt, report.pages[2].page_address.origin_in_spread_pt);
+}
+
+#[test]
 fn resolves_inherited_styles_and_overrides_with_utf8_evidence() {
     let (mut doc, frame, story) = fixture("한글 제목\n기사 본문");
     let styles = doc.styles_mut();

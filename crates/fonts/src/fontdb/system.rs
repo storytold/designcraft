@@ -482,9 +482,28 @@ impl FontDb {
             out.skipped.push(why);
             return out;
         }
-        let Ok(entries) = std::fs::read_dir(folder) else { return out };
+        let entries = match std::fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    out.skipped.push(error.to_string());
+                }
+                return out;
+            }
+        };
         let mut files: Vec<std::path::PathBuf> = Vec::new();
-        for path in entries.flatten().map(|e| e.path()) {
+        for (index, entry) in entries.enumerate() {
+            if index >= 10_000 {
+                out.skipped.push("font directory exceeds 10000 entries".into());
+                break;
+            }
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(error) => {
+                    out.skipped.push(error.to_string());
+                    continue;
+                }
+            };
             let ext = path.extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase);
             if !matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc" | "otc")) {
                 continue;
