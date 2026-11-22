@@ -246,6 +246,7 @@ mod framework {
             paragraph(app, ui, &attrs, &para, &tr);
         } else {
             character(app, ui, &attrs, &chars, &para, &tr);
+            trailing_paragraph_groups(app, ui, &attrs, &para, &tr);
         }
     }
 
@@ -391,8 +392,65 @@ mod framework {
         });
     }
 
+    /// The Paragraph Formatting Controls' groups, in the order the panel shows them: alignment (and the paragraph
+    /// direction); the indents, spacing and drop cap; the lists; shading and border; the paragraph style.
+    const PARA_GROUPS: usize = 5;
+
     /// The Paragraph Formatting Controls and the text commands they run.
     fn paragraph(app: &mut DesignApp, ui: &mut Ui, attrs: &Option<Value>, para: &Value, tr: &dyn Fn(&str) -> String) {
+        for group in 0..PARA_GROUPS {
+            if group > 0 {
+                separator(ui);
+            }
+            paragraph_group_measured(app, ui, attrs, para, tr, group);
+        }
+    }
+
+    /// The Paragraph Formatting Controls that fit after the Character Formatting Controls, as many whole groups as the
+    /// panel's visible width leaves room for, so a wide window shows the alignment (and more) without switching to ¶.
+    fn trailing_paragraph_groups(app: &mut DesignApp, ui: &mut Ui, attrs: &Option<Value>, para: &Value, tr: &dyn Fn(&str) -> String) {
+        let right = ui.clip_rect().right();
+        // The separator before each group and the spacing around it.
+        let sep = 4.0 + 2.0 * ui.spacing().item_spacing.x;
+        for group in 0..PARA_GROUPS {
+            let known: Option<f32> = ui.data(|d| d.get_temp(group_width_id(group)));
+            if known.is_some_and(|w| ui.cursor().min.x + sep + w > right) {
+                break;
+            }
+            separator(ui);
+            let end = paragraph_group_measured(app, ui, attrs, para, tr, group);
+            // A group drawn before its width was known that doesn't fit: lay the pass out again without it.
+            if known.is_none() && end > right {
+                ui.ctx().request_discard("the Control panel measured a paragraph group");
+                break;
+            }
+        }
+    }
+
+    fn group_width_id(group: usize) -> egui::Id {
+        egui::Id::unique(("ctl_para_group_width", group))
+    }
+
+    /// One of the [`PARA_GROUPS`], remembering its width for [`trailing_paragraph_groups`]: its right edge.
+    fn paragraph_group_measured(app: &mut DesignApp, ui: &mut Ui, attrs: &Option<Value>, para: &Value, tr: &dyn Fn(&str) -> String, group: usize) -> f32 {
+        let rect = ui.scope(|ui| paragraph_group(app, ui, attrs, para, tr, group)).response.rect;
+        ui.data_mut(|d| d.insert_temp(group_width_id(group), rect.width()));
+        rect.right()
+    }
+
+    /// The paragraph group `group` of the [`PARA_GROUPS`] and the text commands it runs.
+    fn paragraph_group(app: &mut DesignApp, ui: &mut Ui, attrs: &Option<Value>, para: &Value, tr: &dyn Fn(&str) -> String, group: usize) {
+        match group {
+            0 => alignment(app, ui, attrs, para, tr),
+            1 => indents_and_drop_cap(app, ui, para, tr),
+            2 => lists(app, ui, tr),
+            3 => shading_and_border(app, ui, para, tr),
+            _ => style_and_hyphenation(app, ui, attrs, para, tr),
+        }
+    }
+
+    /// The alignment buttons, then the paragraph direction where it shows.
+    fn alignment(app: &mut DesignApp, ui: &mut Ui, attrs: &Option<Value>, para: &Value, tr: &dyn Fn(&str) -> String) {
         let cur: Align = serde_json::from_value(para["align"].clone()).unwrap_or_default();
         let mut align = None;
         group(ui, "align", 116.0, |ui, rect| {
@@ -441,7 +499,10 @@ mod framework {
             }
             separator(ui);
         }
-        separator(ui);
+    }
+
+    /// The indents and space before and after, then the drop cap.
+    fn indents_and_drop_cap(app: &mut DesignApp, ui: &mut Ui, para: &Value, tr: &dyn Fn(&str) -> String) {
         let units = app.session.active().map(|d| d.doc.settings.horizontal_units).unwrap_or(Unit::Picas);
         // The indents and space before and after, two per group.
         for (k, ((ia, ta, ka), (ib, tb, kb))) in [
@@ -488,7 +549,9 @@ mod framework {
         if let Some((key, v)) = drop {
             crate::panels::properties::set_drop_cap(app, ui.ctx(), key, v.max(0.0) as u64);
         }
-        separator(ui);
+    }
+
+    fn lists(app: &mut DesignApp, ui: &mut Ui, tr: &dyn Fn(&str) -> String) {
         // Bulleted List over Numbered List: pressed when every selected paragraph has it, as Type › Apply Bullets
         // shows.
         use designcraft_doc::ListType;
@@ -507,7 +570,9 @@ mod framework {
         if let Some((cmd, on)) = list {
             let _ = app.run(cmd, json!({"on": on}));
         }
-        separator(ui);
+    }
+
+    fn shading_and_border(app: &mut DesignApp, ui: &mut Ui, para: &Value, tr: &dyn Fn(&str) -> String) {
         // Shading over Border: on or off, the Paragraph Borders and Shading dialog on its tab, and the colour.
         let doc = app.session.active().map(|d| d.doc.clone());
         let check_w = ["Shading", "Border"].iter().map(|l| text_width(ui, &tr(l))).fold(0.0, f32::max) + 28.0;
@@ -547,7 +612,9 @@ mod framework {
         if let Some(tab) = dialog {
             let _ = app.run("app.paragraphBordersDialog", json!({ "tab": tab }));
         }
-        separator(ui);
+    }
+
+    fn style_and_hyphenation(app: &mut DesignApp, ui: &mut Ui, attrs: &Option<Value>, para: &Value, tr: &dyn Fn(&str) -> String) {
         // The paragraph style, then Hyphenate and Align to Baseline Grid.
         let hyphenate = tr("Hyphenate");
         let hyphenate_w = text_width(ui, &hyphenate) + 28.0;
@@ -762,7 +829,9 @@ mod framework_tests {
     fn installed_type_control_panel_has_character_and_paragraph_modes() {
         let (app, _) = text_app("Bulbs");
         let mut h = harness(app);
-        assert!(has(&h, "Small Caps") && has(&h, "Vertical Scale") && !has(&h, "Drop Cap Number of Lines"));
+        // A wide window also shows paragraph controls after the character ones (see
+        // `a_wide_type_control_panel_also_shows_paragraph_controls` in `chrome/tests.rs`).
+        assert!(has(&h, "Small Caps") && has(&h, "Vertical Scale"));
         assert_eq!(button(&mut h, "Small Caps"), [("type.char".to_owned(), json!({"attrs": {"capitalization": "smallCaps"}}))]);
         assert!(button(&mut h, "Paragraph Formatting Controls").is_empty(), "the mode is the panel's own, no command");
         assert!(has(&h, "Drop Cap Number of Lines") && has(&h, "Space Before") && !has(&h, "Small Caps"));
