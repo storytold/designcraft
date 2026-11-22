@@ -413,7 +413,7 @@ mod framework {
         // The separator before each group and the spacing around it.
         let sep = 4.0 + 2.0 * ui.spacing().item_spacing.x;
         for group in 0..PARA_GROUPS {
-            let known: Option<f32> = ui.data(|d| d.get_temp(group_width_id(group)));
+            let known: Option<f32> = ui.data(|d| d.get_temp(group_width_id(group, &app.ui.language)));
             if known.is_some_and(|w| ui.cursor().min.x + sep + w > right) {
                 break;
             }
@@ -427,14 +427,16 @@ mod framework {
         }
     }
 
-    fn group_width_id(group: usize) -> egui::Id {
-        egui::Id::unique(("ctl_para_group_width", group))
+    /// Where a group's width is kept: per interface language, since the labels set it (a width measured in another
+    /// language would hide a group that fits, or show one that doesn't).
+    fn group_width_id(group: usize, lang: &str) -> egui::Id {
+        egui::Id::unique(("ctl_para_group_width", group, lang))
     }
 
     /// One of the [`PARA_GROUPS`], remembering its width for [`trailing_paragraph_groups`]: its right edge.
     fn paragraph_group_measured(app: &mut DesignApp, ui: &mut Ui, attrs: &Option<Value>, para: &Value, tr: &dyn Fn(&str) -> String, group: usize) -> f32 {
         let rect = ui.scope(|ui| paragraph_group(app, ui, attrs, para, tr, group)).response.rect;
-        ui.data_mut(|d| d.insert_temp(group_width_id(group), rect.width()));
+        ui.data_mut(|d| d.insert_temp(group_width_id(group, &app.ui.language), rect.width()));
         rect.right()
     }
 
