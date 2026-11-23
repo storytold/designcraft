@@ -1,5 +1,27 @@
 # 같은 면 번호별 가이드·IDML 템플릿
 
+## 기사 구성과 PDF 비교 근거
+
+완성 묶음 공개는 원자적 디렉토리 이동을 유지합니다. Windows의 일시적 공유 잠금은 최대 8회,
+약 1.25초 범위에서 재시도하며, 영구 오류나 기존 목적지가 있으면 복사·삭제로 우회하지 않고 실패합니다.
+
+관찰의 `editorial_structure.article_graph`는 기사 후보별 본문 story/thread와
+제목·부제·사진·캡션·기자명 연결을 구분합니다. source thread는 직접 근거이며 다른 story의
+소속은 용어·그룹·공간 신호를 남긴 후보입니다. 떨어진 본문도 유지하고 PDF 객체 순서를
+읽기 순서로 쓰지 않습니다. `rules.json.article_composition`은 원본별 근거 색인이며 호별 기사를
+자동 합치지 않습니다. 템플릿의 `publication_identity`는 기준 호·관찰·현재 작업 지시를 분리하고
+머리말 재사용 전 검토를 요구합니다. 기존 분석은 새 네이티브 줄/클립/부모 텍스트 근거를 얻으려면 재분석해야 합니다.
+
+별도 비교에는 번들 PDF Python으로 `scripts/compare_editorial.py`를 실행합니다.
+`--reference-analysis`, `--edited-analysis`, `--reference-pdf`, `--edited-pdf`, `--output tmp/작업/comparison.json`을
+지정하고, 네이티브 내부 페이지는 `--reference-page-index`/`--edited-page-index`, PDF 내부 페이지는
+`--reference-pdf-page-index`/`--edited-pdf-page-index`로 각각 1부터 지정합니다.
+`--assets-dir test/article`은 제공 파일의 픽셀 크기를 별도 기록합니다. `--job-context`는
+`current_instructions: [{field, value, source}]`와 `template_reference`를 가진 작업별 JSON입니다.
+이 지시와 비교 관찰은 사용자 전역 규칙·승인 예외를 수정하지 않습니다.
+`pdf_evidence.py --in 입력.pdf --output tmp/작업/pdf.json`으로 PDF만 판독할 수도 있습니다.
+내장 이미지 픽셀·변환된 영역·클립 후 영역은 별개이며, 임의 클립은 미측정입니다.
+
 기본 단위는 **신문 → 실제 면 번호 → 호수별 원본 관찰**입니다.
 면별 원본 관찰과 변형은 서로 분리합니다. 별도의 [신문 전역 규칙 계층](editorial-policy.md)이
 사용자가 직접 작성한 전역 규칙과 면별 예외를 관리합니다. 분석에서 전역 후보·초안을 만들지 않습니다.

@@ -5,6 +5,7 @@ import filecmp
 import json
 import re
 import uuid
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 TMP_ROOT = ROOT / "tmp"
@@ -82,5 +83,14 @@ def publish_run(result, output):
     if destination.exists():
         raise ValueError("final run already exists")
     # Same-filesystem rename publishes the whole bundle; a failure leaves it in tmp.
-    result.rename(destination)
+    for attempt in range(8):
+        try:
+            result.rename(destination)
+            break
+        except PermissionError as error:
+            # Windows indexers/virus scanners can briefly hold a completed directory.
+            # Never fall back to copying/deleting, overwrite a destination, or hide ACL errors.
+            if getattr(error, "winerror", None) not in (5, 32, 33) or attempt == 7 or destination.exists():
+                raise
+            time.sleep(min(.05 * (attempt + 1), .25))
     return destination

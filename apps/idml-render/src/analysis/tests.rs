@@ -12,6 +12,78 @@ fn fixture(text: &str) -> (Document, ItemId, StoryId) {
 }
 
 #[test]
+fn graphic_display_separates_pixels_drawing_and_rectangular_frame_clip() {
+    use designcraft_doc::{Asset, AssetId, Fitting, Graphic};
+    let (mut doc, id, _) = fixture("replaced by synthetic graphic");
+    let asset = AssetId(42);
+    doc.assets.insert(asset, Arc::new(Asset { id: asset, name: "synthetic.png".into(), pixels: Some((960, 720)), ..Default::default() }));
+    let item = doc.item_mut(id).unwrap();
+    item.path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 382.677, 195.0));
+    item.xf = Affine::translate((10.0, 20.0));
+    item.content = Content::Graphic(Graphic {
+        layer_options: None,
+        asset,
+        size: (960.0, 720.0),
+        xf: Affine::translate((0.0, -46.0)) * Affine::scale(382.677 / 960.0),
+        clip: None,
+        auto_fit: Fitting::FillProportionally,
+        fit_align: 4,
+        crop: [0.0; 4],
+        wrap: Default::default(),
+        fill: Default::default(),
+    });
+    let before = doc.clone();
+    let report = extract(&doc, &HashMap::new()).unwrap();
+    let display = report.pages[0].elements[0].graphic_display.as_ref().unwrap();
+    assert_eq!(display.source_asset_pixels, Some([960, 720]));
+    assert_eq!(display.pdf_embedded_pixels, None);
+    assert!((display.drawn_bounds_pt[3] - display.drawn_bounds_pt[1] - 287.00775).abs() < 0.001);
+    let visible = display.visible_bounds_pt.unwrap();
+    assert!((visible[3] - visible[1] - 195.0).abs() < 0.001);
+    assert_eq!(display.status, "measured_rectangular_frame_clip");
+    assert_eq!(doc, before);
+    doc.item_mut(id).unwrap().shape = Shape::Oval;
+    let report = extract(&doc, &HashMap::new()).unwrap();
+    assert_eq!(report.pages[0].elements[0].graphic_display.as_ref().unwrap().status, "unmeasured");
+    assert!(report.pages[0].elements[0].graphic_display.as_ref().unwrap().visible_bounds_pt.is_none());
+}
+
+#[test]
+fn inherited_header_text_and_document_override_keep_separate_origins() {
+    let mut doc = Document::new(&designcraft_doc::build::NewDocument { facing_pages: false, ..Default::default() });
+    let layer = doc.layers[0].id;
+    let parent_id = doc.add_parent("A", "Header", 1, 0.0, doc.spreads[0].pages[0].margins);
+    let parent_index = doc.parent_index(parent_id).unwrap();
+    doc.apply_parent(&[0], Some(parent_id)).unwrap();
+    let (header, _) =
+        doc.add_text_frame(SpreadRef::Parent(parent_index), Rect::new(120.0, 20.0, 220.0, 40.0), layer, "Education", ParaFormat::default()).unwrap();
+    Arc::make_mut(&mut doc.parents[parent_index]).pages[0].x = 100.0;
+    let report = extract(&doc, &HashMap::new()).unwrap();
+    assert_eq!(report.pages[0].parent_text[0].bounds_pt, [20.0, 20.0, 120.0, 40.0]);
+    assert_eq!(report.pages[0].parent_text[0].text_excerpt, "Education");
+    assert_eq!(report.pages[0].parent_text[0].source_scope, "parent_page");
+    let (current, _) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(20.0, 20.0, 120.0, 40.0), layer, "General", ParaFormat::default()).unwrap();
+    doc.item_mut(current).unwrap().overrides = Some(header);
+    Arc::make_mut(&mut doc.spreads[0]).pages[0].overridden.push(header);
+    let report = extract(&doc, &HashMap::new()).unwrap();
+    assert!(report.pages[0].parent_text.is_empty());
+    assert_eq!(report.pages[0].elements.iter().find(|e| e.item_id == current).unwrap().overrides_parent_item_id, Some(header));
+}
+
+#[test]
+fn line_measurements_keep_composition_ranges_and_widths() {
+    let (doc, _, _) = fixture("One line\nA second longer line");
+    let mut report = extract(&doc, &HashMap::new()).unwrap();
+    report.measure(&doc, &designcraft_compose::Cache::new(), &[], Vec::new()).unwrap();
+    let rendered = report.pages[0].elements[0].rendered.as_ref().unwrap();
+    assert!(rendered.lines_complete);
+    assert_eq!(rendered.lines.len(), rendered.line_count);
+    assert!(rendered.lines.len() >= 2);
+    assert!(rendered.lines[0].bounds_pt[2] - rendered.lines[0].bounds_pt[0] < rendered.lines[1].bounds_pt[2] - rendered.lines[1].bounds_pt[0]);
+    assert!(rendered.lines.windows(2).all(|l| l[0].source_range.end <= l[1].source_range.start));
+}
+
+#[test]
 fn separator_evidence_keeps_zero_area_rules_and_rejects_diagonals_and_frame_borders() {
     use designcraft_doc::{Fill, Stroke};
     use designcraft_geom::{Point, shapes};

@@ -23,6 +23,7 @@ import uuid
 sys.pycache_prefix = sys.pycache_prefix or str(Path(__file__).resolve().parents[1] / "tmp/pycache")
 
 if __package__:
+    from .article_graph import MAX_LIBRARY_GRAPH_RECORDS, graph_record_count
     from .separator_spacing import MAX_LIBRARY_RECORDS
     from .editorial_policy import default_policy_path
     from .workspace_paths import new_workspace, publish_run
@@ -31,6 +32,7 @@ if __package__:
     from .layout_relations import extract_structure, structure_for_page
     from .page_identity import resolve_pages
 else:
+    from article_graph import MAX_LIBRARY_GRAPH_RECORDS, graph_record_count
     from separator_spacing import MAX_LIBRARY_RECORDS
     from editorial_policy import default_policy_path
     from workspace_paths import new_workspace, publish_run
@@ -319,7 +321,7 @@ def make_profiles(report: dict, source: dict, structure: dict | None = None) -> 
                         cells[offset + row * 4 + column] = min(1.0, cells[offset + row * 4 + column] + overlap_x * overlap_y * 16)
             if element.get("story_id") is not None:
                 page_stories[element["story_id"]].append(element["item_id"])
-            elements.append({key: element.get(key) for key in ("item_id", "name", "kind", "story_id", "object_style", "text_columns", "text_gutter_pt", "asset_available", "asset_id", "group_id", "rendered", "layout", "separator")}
+            elements.append({key: element.get(key) for key in ("item_id", "name", "kind", "story_id", "object_style", "text_columns", "text_gutter_pt", "asset_available", "asset_id", "group_id", "rendered", "layout", "separator", "graphic_display", "overrides_parent_item_id")}
                             | {"bounds_pt": bounds, "bounds_normalized": normalized})
             if isinstance(elements[-1].get("rendered"), dict):
                 # Preserve detailed glyph boxes once in the raw native report, not in every profile copy.
@@ -515,7 +517,7 @@ def build(args) -> tuple[Path, int]:
     run.mkdir(parents=True)
     (run / "analyses").mkdir()
     sources, pages, failures = [], [], []
-    total_elements = total_formats = total_spacing = 0
+    total_elements = total_formats = total_spacing = total_graph = 0
     for index, path in enumerate(paths, 1):
         relative = path.relative_to(root)
         doc_id = "doc-" + digest(relative.as_posix().encode("utf-8"))[:20]
@@ -536,10 +538,13 @@ def build(args) -> tuple[Path, int]:
             element_count = sum(len(page["elements"]) for page in profiles)
             format_count = sum(len(page["formats"]) for page in profiles)
             spacing_count = sum(len(page["editorial_structure"]["separator_spacing"][k]) for page in profiles for k in ("separators", "text_clearances"))
+            graph_count = sum(graph_record_count(page['editorial_structure'].get('article_graph') or {}) for page in profiles)
             if len(pages) + len(profiles) > MAX_PAGES or total_elements + element_count > MAX_ELEMENTS or total_formats + format_count > MAX_FORMATS:
                 raise ValueError("library exceeds 1,000 pages, 50,000 elements or 50,000 format records")
             if total_spacing + spacing_count > MAX_LIBRARY_RECORDS:
                 raise ValueError("library exceeds 100000 separator/clearance records")
+            if total_graph + graph_count > MAX_LIBRARY_GRAPH_RECORDS:
+                raise ValueError("library exceeds 100000 article-graph records")
             if args.input_format == "json":
                 write_json(analysis_path, report)
             write_json(run / source["structure_path"], structure)
@@ -552,6 +557,7 @@ def build(args) -> tuple[Path, int]:
             total_elements += element_count
             total_formats += format_count
             total_spacing += spacing_count
+            total_graph += graph_count
         except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError) as error:
             failure = {"relative_path": relative.as_posix(), "document_id": doc_id, "error": str(error)[:2048]}
             failures.append(failure)

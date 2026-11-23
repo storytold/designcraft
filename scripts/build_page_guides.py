@@ -19,6 +19,7 @@ import sys
 sys.pycache_prefix = sys.pycache_prefix or str(Path(__file__).resolve().parents[1] / "tmp/pycache")
 
 if __package__:
+    from .article_graph import MAX_LIBRARY_GRAPH_RECORDS, graph_record_count
     from .separator_spacing import MAX_LIBRARY_RECORDS
     from .editorial_policy import default_policy_path
     from .workspace_paths import new_workspace, publish_run
@@ -27,6 +28,7 @@ if __package__:
     from .idml_template import create_idml
     from .page_identity import resolve_pages
 else:
+    from article_graph import MAX_LIBRARY_GRAPH_RECORDS, graph_record_count
     from separator_spacing import MAX_LIBRARY_RECORDS
     from editorial_policy import default_policy_path
     from workspace_paths import new_workspace, publish_run
@@ -248,6 +250,7 @@ def image_measurements(element):
         return value if math.isfinite(value) and value > 0 else None
 
     return {"frame_size_pt": [width, height], "frame_aspect_ratio": ratio(width, height),
+            "display_geometry": element.get("graphic_display"),
             "natural_size_pt": natural,
             "source_aspect_ratio": ratio(*natural) if natural is not None else None,
             "crop_amounts_pt": graphic.get("crop_amounts_pt"), "fitting": graphic.get("fitting"),
@@ -371,6 +374,11 @@ def template_candidate(examples, settings, styles):
                 for field, values in s["properties"].items() if any(v["status"] == "common" for v in values)} for s in styles},
             "style_definitions": [{field: s[field] for field in ("style_key", "paragraph_style", "character_style", "presence")} for s in styles],
             "reference_page_properties": page_settings(reference), "slots": slots,
+            "publication_identity": {"reference_issue": reference["issue"],
+                "reference_fields": ((reference.get("editorial_structure", {}).get("article_graph") or {}).get("page_identity") or {}),
+                "reference_observation_path": reference["observation_path"], "current_job_instructions": [],
+                "must_review_for_current_job": True,
+                "semantics": "section, folio, issue and date are separate source fields; retained template header text is not an instruction for the new issue"},
             "image_size_policy": "reference image dimensions are examples, not fixed requirements; preserve source crop/fitting evidence and follow user instructions",
             "geometry_matching": {"method": "one-to-one bounds for text/shapes; shared corner/centre anchor for graphics ignoring size; matching kind/object-style/source-style-pairs", "normalized_coordinate_tolerance": GEOMETRY_TOLERANCE,
                                   "comparisons": min(work, MAX_MATCH_WORK), "truncated": truncated, "meaning": "geometry recurrence only; not article ownership or permission to move an image"},
@@ -540,6 +548,15 @@ def render_guide(number, examples, rules, template):
         lines.append("| — | — | — | 관찰된 그래픽 없음 |")
     elif len(images) > 20:
         lines.append(f"\n표에는 {len(images)}개 항목 중 20개를 표시합니다. 전체 값과 근거는 rules.json을 확인하세요.")
+    lines += ["", "## 기사 구성과 읽기 흐름", "",
+              "각 관찰의 editorial_structure.article_graph에서 제목·부제·본문·사진·캡션·기자명 관계와 근거·확신도·미확정 상태를 확인하세요.",
+              "source_thread_next는 IDML story의 실제 연결이며 떨어진 프레임도 유지합니다. story 하나가 기사 하나라는 경계 해석은 별도 후보입니다.",
+              "서로 다른 story 사이의 기사 소속은 용어·그룹·공간 근거를 구분한 후보이며 가까운 사진을 자동 확정하지 않습니다. PDF 객체 순서를 읽기 순서로 사용하지 않습니다.",
+              "본문 시작은 source thread의 첫 프레임이며 최소 y가 아닙니다. 제목·부제 폭과 줄 수, 본문 단 묶음·사진 정렬, 주변 기사 영역도 글자 크기와 별도로 보존합니다.",
+              "면 번호·면명·호수·발행일과 부모/문서 재정의 출처는 page_identity에서 구분합니다. 현재 작업 지시와 기준 호수는 원본 관찰을 덮어쓰지 않습니다.",
+              "구분선의 실제 끝점과 인접 기사 후보를 보존하며 부분 폭 선으로 전체 지면을 나누지 않습니다.",
+              "editorial_quality의 빈 영역·짧은 본문 단 연속·제목 잔여 줄 진단은 검토 대상입니다. 여백의 용도는 미확정이며 기술적 넘침 0은 편집 품질 통과가 아닙니다.",
+              "이 기사 구성은 원본별 관찰이며 다른 호의 기사와 자동으로 합치거나 신문 전체 규칙으로 승격하지 않습니다."]
     lines += ["", "## 가로·세로 구분선과 글자 여백", "",
               "구분선은 원본 경로/가느다란 도형의 후보이며 글자 여백은 선의 칠해진 경계와 조판된 글리프 윤곽 AABB 사이의 수직 거리(pt)입니다.",
               "텍스트 프레임 경계까지의 거리와 실제 글자 경계까지의 거리를 구분합니다. 음수는 AABB 겹침 후보입니다.",
@@ -669,7 +686,7 @@ def write_bundle(library: Path, target: Path, page_map: Path | None = None, only
     used_overrides = set()
     target.mkdir(parents=True)
     groups, observations, all_sources, reviews = defaultdict(list), [], [], []
-    total_elements = total_formats = total_spacing = 0
+    total_elements = total_formats = total_spacing = total_graph = 0
     for source in sources:
         original = inside(source_run, source["analysis_path"])
         with original.open("rb") as stream:
@@ -730,6 +747,9 @@ def write_bundle(library: Path, target: Path, page_map: Path | None = None, only
                            "similar_pages": []}
             total_elements += len(page["elements"])
             total_formats += len(page["formats"])
+            total_graph += graph_record_count(page['editorial_structure'].get('article_graph') or {})
+            if total_graph > MAX_LIBRARY_GRAPH_RECORDS:
+                raise ValueError('page guide library exceeds 100000 article-graph records')
             total_spacing += sum(len(page["editorial_structure"]["separator_spacing"][k]) for k in ("separators", "text_clearances"))
             if total_spacing > MAX_LIBRARY_RECORDS:
                 raise ValueError("page guide library exceeds 100000 separator/clearance records")
@@ -766,6 +786,15 @@ def write_bundle(library: Path, target: Path, page_map: Path | None = None, only
         template = template_candidate(examples, settings, styles)
         rules["image_geometry"] = image_geometry_rules(examples)
         rules["separator_spacing"] = separator_rules(examples, template)
+        rules["article_composition"] = {"aggregation": "per-source observations only; article identities are not merged across issues",
+            "observations": [{"page_id": p["page_id"], "observation_path": p["observation_path"],
+                "article_candidates": len((p.get("editorial_structure", {}).get("article_graph") or {}).get("articles", [])),
+                "relationship_evidence_path": "editorial_structure.article_graph",
+                "editorial_quality_verdict": ((p.get("editorial_structure", {}).get("article_graph") or {}).get("editorial_quality") or {}).get("verdict", "unmeasured")}
+                for p in examples]}
+        rules["publication_identity_observations"] = [{"page_id": p["page_id"], "observation_path": p["observation_path"],
+            "source_issue_folder": p["issue"], "printed_page_mapping": p["page_identity"],
+            "observed_fields": ((p.get("editorial_structure", {}).get("article_graph") or {}).get("page_identity") or {})} for p in examples]
         rules["advertising_layout_conditions"] = template["layout_conditions"]
         base = f"pages/{number:04}"
         write_json(target / base / "rules.json", rules)

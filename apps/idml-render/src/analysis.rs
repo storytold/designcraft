@@ -26,6 +26,7 @@ pub struct Analysis {
     schema_version: u32,
     layout_evidence_version: u32,
     separator_evidence_version: u32,
+    article_evidence_version: u32,
     analyzer_version: &'static str,
     coordinate_system: &'static str,
     range_unit: &'static str,
@@ -48,6 +49,20 @@ struct PageObservation {
     column_guides: designcraft_doc::Columns,
     elements: Vec<Element>,
     parent_separators: Vec<ParentSeparator>,
+    parent_text: Vec<ParentText>,
+}
+
+#[derive(Clone, Serialize)]
+struct ParentText {
+    item_id: ItemId,
+    story_id: StoryId,
+    kind: &'static str,
+    source_scope: &'static str,
+    parent_spread_index_0based: usize,
+    parent_page_index_0based: usize,
+    bounds_pt: [f64; 4],
+    text_excerpt: String,
+    display_text_status: &'static str,
 }
 
 #[derive(Clone, Serialize)]
@@ -78,6 +93,7 @@ struct Element {
     bounds_pt: [f64; 4],
     object_style: String,
     story_id: Option<StoryId>,
+    overrides_parent_item_id: Option<ItemId>,
     text_columns: Option<u32>,
     text_gutter_pt: Option<f64>,
     asset_id: Option<designcraft_doc::AssetId>,
@@ -86,6 +102,7 @@ struct Element {
     rendered: Option<FrameMeasurement>,
     separator: Option<geometry::Separator>,
     border_edges: Vec<geometry::Separator>,
+    graphic_display: Option<geometry::GraphicDisplay>,
     #[serde(skip)]
     text_transform: Option<Affine>,
     layout: layout::LayoutEvidence,
@@ -98,6 +115,18 @@ struct FrameMeasurement {
     glyph_ink_bounds_pt: Vec<[f64; 4]>,
     glyph_ink_bounds_complete: bool,
     glyph_ink_measurement: &'static str,
+    lines: Vec<LineMeasurement>,
+    lines_complete: bool,
+    columns_pt: Vec<[f64; 4]>,
+}
+
+#[derive(Clone, Serialize)]
+struct LineMeasurement {
+    column_index: u32,
+    source_range: Range<usize>,
+    paragraph_index: usize,
+    bounds_pt: [f64; 4],
+    measurement: &'static str,
 }
 
 #[derive(Serialize)]
@@ -281,6 +310,7 @@ fn elements(doc: &Document, roots: &[std::sync::Arc<Item>], visited: &mut usize,
             bounds_pt,
             object_style: name(&item.object_style)?,
             story_id: text.map(|tf| tf.story),
+            overrides_parent_item_id: item.overrides,
             text_columns: text.map(|tf| tf.options.columns),
             text_gutter_pt: text.map(|tf| tf.options.gutter),
             asset_id: graphic.map(|g| g.asset),
@@ -289,6 +319,7 @@ fn elements(doc: &Document, roots: &[std::sync::Arc<Item>], visited: &mut usize,
             rendered: None,
             separator: geometry::separator(item, xf)?,
             border_edges: geometry::border_edges(item, xf)?,
+            graphic_display: geometry::graphic_display(doc, item, xf, group_id.is_some())?,
             text_transform: text.filter(|tf| tf.options.path.is_none()).map(|_| xf * doc.text_local(item)),
             layout: layout::observe(doc, item, ancestor_locked, ancestor_wrap, out.len())?,
         });
@@ -348,10 +379,14 @@ fn page_observations(doc: &Document) -> Result<Vec<PageObservation>, String> {
                 for border in &mut local.border_edges {
                     border.translate(page.x);
                 }
+                if let Some(display) = &mut local.graphic_display {
+                    display.translate(page.x);
+                }
                 local.text_transform = local.text_transform.map(|xf| Affine::translate((-page.x, 0.0)) * xf);
                 finite(&local.bounds_pt)?;
                 page_elements.push(local);
             }
+            let (parent_separators, parent_text) = parent_evidence(doc, spread_index, page_index, &mut visited, &mut work)?;
             pages.push(PageObservation {
                 page_id: page.id,
                 page_number: pages.len() + 1,
@@ -367,24 +402,25 @@ fn page_observations(doc: &Document) -> Result<Vec<PageObservation>, String> {
                 margins: page.margins,
                 column_guides: page.columns.clone(),
                 elements: page_elements,
-                parent_separators: parent_separators(doc, spread_index, page_index, &mut visited, &mut work)?,
+                parent_separators,
+                parent_text,
             });
         }
     }
     Ok(pages)
 }
 
-fn parent_separators(
+fn parent_evidence(
     doc: &Document,
     spread_index: usize,
     page_index: usize,
     visited: &mut usize,
     work: &mut usize,
-) -> Result<Vec<ParentSeparator>, String> {
+) -> Result<(Vec<ParentSeparator>, Vec<ParentText>), String> {
     let spread = doc.spreads.get(spread_index).ok_or("analysis: missing spread")?;
     let page = spread.pages.get(page_index).ok_or("analysis: missing page")?;
     if !page.show_parent_items {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let sr = designcraft_doc::SpreadRef::Doc(spread_index);
     let chain = doc.shown_parent_pages(sr, page_index);
@@ -393,6 +429,7 @@ fn parent_separators(
     }
     let excluded = doc.overridden_parent_items(sr, page_index);
     let mut result = Vec::new();
+    let mut text = Vec::new();
     for (parent_index, parent_page_index) in chain {
         let Some(parent) = doc.parents.get(parent_index) else { continue };
         let Some(parent_page) = parent.pages.get(parent_page_index) else { continue };
@@ -405,6 +442,27 @@ fn parent_separators(
                 continue;
             }
             for leaf in elements(doc, std::slice::from_ref(item), visited, &excluded)? {
+                if let Some(story_id) = leaf.story_id {
+                    let [x0, y0, x1, y1] = leaf.bounds_pt;
+                    let bounds_pt = [x0 - parent_page.x, y0, x1 - parent_page.x, y1];
+                    if Rect::new(bounds_pt[0], y0, bounds_pt[2], y1).intersect(Rect::new(0.0, 0.0, page.width, page.height)).area() > 0.0 {
+                        if text.len() >= MAX_ITEMS {
+                            return Err("analysis: too many parent text instances".into());
+                        }
+                        let story = doc.story(story_id).ok_or("analysis: missing parent story")?;
+                        text.push(ParentText {
+                            item_id: leaf.item_id,
+                            story_id,
+                            kind: "text",
+                            source_scope: "parent_page",
+                            parent_spread_index_0based: parent_index,
+                            parent_page_index_0based: parent_page_index,
+                            bounds_pt,
+                            text_excerpt: story.text.chars().take(MAX_EXCERPT_CHARS).collect(),
+                            display_text_status: "source_text; dynamic folios/variables not resolved for document page",
+                        });
+                    }
+                }
                 for mut separator in leaf.separator.into_iter().chain(leaf.border_edges) {
                     separator.translate(parent_page.x);
                     let r = separator.paint_bounds_pt;
@@ -425,7 +483,7 @@ fn parent_separators(
             }
         }
     }
-    Ok(result)
+    Ok((result, text))
 }
 
 fn validate_story(story: &designcraft_doc::Story, text_bytes: &mut usize) -> Result<(), String> {
@@ -579,6 +637,7 @@ pub fn extract(doc: &Document, story_ids: &HashMap<String, StoryId>) -> Result<A
         schema_version: 1,
         layout_evidence_version: 1,
         separator_evidence_version: 1,
+        article_evidence_version: 1,
         analyzer_version: env!("CARGO_PKG_VERSION"),
         coordinate_system: "page-local points; top-left origin; axis-aligned frame bounds; excludes bleed",
         range_unit: "UTF-8 byte offsets into the original story, not the excerpt",
@@ -614,6 +673,7 @@ impl Analysis {
     ) -> Result<(), String> {
         let mut frames = BTreeMap::new();
         let mut ink_budget = geometry::InkBudget::default();
+        let mut line_budget = 0usize;
         for story in &mut self.stories {
             let composed = cache.get(doc, story.story_id, None);
             story.rendered_overset_start = composed.overset_at;
@@ -626,6 +686,23 @@ impl Analysis {
                     return Err("analysis: too many composed frames".into());
                 }
                 let (glyph_ink_bounds_pt, glyph_ink_bounds_complete) = geometry::ink_boxes(&composed, frame, &mut ink_budget)?;
+                let mut lines = Vec::new();
+                for line in &frame.lines {
+                    if line_budget >= MAX_SPANS || frame.vertical {
+                        break;
+                    }
+                    let r = [line.x0.min(line.end_x), line.baseline - line.ascent, line.x0.max(line.end_x), line.baseline + line.descent];
+                    finite(&r)?;
+                    lines.push(LineMeasurement {
+                        column_index: line.column,
+                        source_range: line.range.clone(),
+                        paragraph_index: line.para,
+                        bounds_pt: r,
+                        measurement: "composed_line_advance_box; not glyph ink or PDF object order",
+                    });
+                    line_budget += 1;
+                }
+                let lines_complete = lines.len() == frame.lines.len() && !frame.vertical;
                 frames.insert(
                     frame.frame,
                     FrameMeasurement {
@@ -634,6 +711,9 @@ impl Analysis {
                         glyph_ink_bounds_pt,
                         glyph_ink_bounds_complete,
                         glyph_ink_measurement: "composed_glyph_outline_aabb; unclipped; excludes decorations and effects",
+                        lines,
+                        lines_complete,
+                        columns_pt: frame.columns.iter().take(1000).map(|r| [r.x0, r.y0, r.x1, r.y1]).collect(),
                     },
                 );
             }
@@ -648,9 +728,23 @@ impl Analysis {
                             *value = [rect.x0, rect.y0, rect.x1, rect.y1];
                             finite(value)?;
                         }
+                        for line in &mut measured.lines {
+                            let r = line.bounds_pt;
+                            let r = xf.transform_rect_bbox(Rect::new(r[0], r[1], r[2], r[3]));
+                            line.bounds_pt = [r.x0, r.y0, r.x1, r.y1];
+                            finite(&line.bounds_pt)?;
+                        }
+                        for r in &mut measured.columns_pt {
+                            let rect = xf.transform_rect_bbox(Rect::new(r[0], r[1], r[2], r[3]));
+                            *r = [rect.x0, rect.y0, rect.x1, rect.y1];
+                            finite(r)?;
+                        }
                     } else {
                         measured.glyph_ink_bounds_pt.clear();
                         measured.glyph_ink_bounds_complete = false;
+                        measured.lines.clear();
+                        measured.lines_complete = false;
+                        measured.columns_pt.clear();
                     }
                     element.rendered = Some(measured);
                 }

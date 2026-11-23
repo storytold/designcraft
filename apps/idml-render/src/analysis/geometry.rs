@@ -27,6 +27,128 @@ impl Separator {
     }
 }
 
+#[derive(Clone, Serialize)]
+pub(super) struct GraphicDisplay {
+    pub source_asset_pixels: Option<[u32; 2]>,
+    pub source_asset_pixel_provenance: &'static str,
+    pub pdf_embedded_pixels: Option<[u32; 2]>,
+    pub frame_bounds_pt: [f64; 4],
+    pub drawn_polygon_pt: Vec<[f64; 2]>,
+    pub drawn_bounds_pt: [f64; 4],
+    pub visible_polygon_pt: Option<Vec<[f64; 2]>>,
+    pub visible_bounds_pt: Option<[f64; 4]>,
+    pub status: &'static str,
+    pub reason: &'static str,
+}
+
+impl GraphicDisplay {
+    pub fn translate(&mut self, x: f64) {
+        for r in [&mut self.frame_bounds_pt, &mut self.drawn_bounds_pt] {
+            r[0] -= x;
+            r[2] -= x;
+        }
+        if let Some(r) = &mut self.visible_bounds_pt {
+            r[0] -= x;
+            r[2] -= x;
+        }
+        for p in self.drawn_polygon_pt.iter_mut().chain(self.visible_polygon_pt.iter_mut().flatten()) {
+            p[0] -= x;
+        }
+    }
+}
+
+pub(super) fn graphic_display(doc: &designcraft_doc::Document, item: &Item, xf: Affine, grouped: bool) -> Result<Option<GraphicDisplay>, String> {
+    let Some(g) = item.graphic() else { return Ok(None) };
+    finite(&[g.size.0, g.size.1])?;
+    let image_xf = xf * g.xf;
+    finite(&image_xf.as_coeffs())?;
+    let quad: Vec<[f64; 2]> = [(0.0, 0.0), (g.size.0, 0.0), (g.size.0, g.size.1), (0.0, g.size.1)]
+        .into_iter()
+        .map(|(x, y)| {
+            let p = image_xf * designcraft_geom::Point::new(x, y);
+            [p.x, p.y]
+        })
+        .collect();
+    for p in &quad {
+        finite(p)?;
+    }
+    let frame = xf.transform_rect_bbox(item.inner_bounds());
+    let drawn = image_xf.transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1));
+    let [a, b, c, d, _, _] = xf.as_coeffs();
+    let axis = (b.abs() < 1e-9 && c.abs() < 1e-9) || (a.abs() < 1e-9 && d.abs() < 1e-9);
+    let supported = !grouped
+        && axis
+        && item.shape == ItemShape::Rectangle
+        && rectangular_path(item)
+        && item.corners.is_none()
+        && g.clip.is_none()
+        && item.opacity == 1.0
+        && g.size.0 > 0.0
+        && g.size.1 > 0.0;
+    let visible = if supported { Some(clip_to_rect(quad.clone(), frame)?) } else { None };
+    let visible_bounds = visible.as_ref().filter(|p| !p.is_empty()).map(|points| {
+        [
+            points.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min),
+            points.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min),
+            points.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max),
+            points.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max),
+        ]
+    });
+    Ok(Some(GraphicDisplay {
+        source_asset_pixels: doc.assets.get(&g.asset).and_then(|a| a.pixels).map(|(w, h)| [w, h]),
+        source_asset_pixel_provenance: "imported asset metadata; not a PDF image or decoded-file verification",
+        pdf_embedded_pixels: None,
+        frame_bounds_pt: [frame.x0, frame.y0, frame.x1, frame.y1],
+        drawn_polygon_pt: quad,
+        drawn_bounds_pt: [drawn.x0, drawn.y0, drawn.x1, drawn.y1],
+        visible_polygon_pt: visible,
+        visible_bounds_pt: visible_bounds,
+        status: if !supported {
+            "unmeasured"
+        } else if visible_bounds.is_none() {
+            "clipped_out"
+        } else {
+            "measured_rectangular_frame_clip"
+        },
+        reason: if supported {
+            "geometric display footprint; alpha/ink occupancy and asset availability require rendering"
+        } else {
+            "grouped, rotated/nonrectangular frame, custom image clip, opacity or invalid natural size"
+        },
+    }))
+}
+
+fn clip_to_rect(mut points: Vec<[f64; 2]>, rect: Rect) -> Result<Vec<[f64; 2]>, String> {
+    for (axis, limit, less) in [(0, rect.x0, false), (0, rect.x1, true), (1, rect.y0, false), (1, rect.y1, true)] {
+        let Some(mut previous) = points.last().copied() else { break };
+        let inside = |p: [f64; 2]| if less { p[axis] <= limit } else { p[axis] >= limit };
+        let mut out = Vec::new();
+        for current in points {
+            if inside(current) != inside(previous) {
+                let t = (limit - previous[axis]) / (current[axis] - previous[axis]);
+                let p = [previous[0] + t * (current[0] - previous[0]), previous[1] + t * (current[1] - previous[1])];
+                finite(&p)?;
+                out.push(p);
+            }
+            if inside(current) {
+                out.push(current);
+            }
+            if out.len() > 32 {
+                return Err("analysis: clipped image polygon limit exceeded".into());
+            }
+            previous = current;
+        }
+        points = out;
+    }
+    if let Some(first) = points.first() {
+        let r = points.iter().fold(Rect::new(first[0], first[1], first[0], first[1]), |r, p| r.union_pt((p[0], p[1])));
+        if r.area() <= 0.0 {
+            points.clear();
+        }
+    }
+    Ok(points)
+}
+
 fn rectangular_path(item: &Item) -> bool {
     let [path] = item.path.subpaths.as_slice() else { return false };
     if !path.closed || path.anchors.len() != 4 {

@@ -7,18 +7,14 @@ import math
 
 if __package__:
     from .separator_spacing import new_budget, observe_page
+    from .article_graph import extract_article_graph, span_role
 else:
     from separator_spacing import new_budget, observe_page
+    from article_graph import extract_article_graph, span_role
 
 MAX_ITEMS = 50_000
 MAX_PAIRS = 200_000
 MAX_RELATIONS = 10_000
-ROLE_WORDS = {
-    "caption": ("사진설명", "사진 설명", "캡션", "caption"),
-    "byline": ("기자명", "byline"),
-    "heading": ("제목", "headline", "heading", "subtitle"),
-    "body": ("본문", "body"),
-}
 
 
 def identifier(value):
@@ -49,11 +45,10 @@ def role_hint(story):
         names = (span["paragraph_style"] + " " + span["character_style"]).casefold()
         if len(names) > 8193:
             raise ValueError("style name exceeds structure limit")
-        # A byline paragraph may reuse the caption character style.
-        for role in ("byline", "caption", "heading", "body"):
-            if any(word in names for word in ROLE_WORDS[role]):
-                weights[role] += max(1, span["range"]["end"] - span["range"]["start"])
-                break
+        # A subtitle contains '제목' too; classify it before the title role.
+        role = span_role(span)
+        if role != "unresolved":
+            weights[role] += max(1, span["range"]["end"] - span["range"]["start"])
     return max(weights, key=weights.get) if weights else "unresolved"
 
 
@@ -216,7 +211,7 @@ def extract_structure(report: dict, document_id: str) -> dict:
                 wrapping.append({"item_id": node["item_id"], "page_numbers": [number], "status": "observed_settings",
                                  "frame_wrap": layout["text_wrap"], "graphic_wrap": (layout.get("graphic") or {}).get("text_wrap"),
                                  "ancestor_wrap_present": layout["ancestor_wrap_present"], "effective_contour": "unresolved"})
-        for node in [item for item in text if hints[item["story_id"]] in {"heading", "byline"}] + images:
+        for node in [item for item in text if hints[item["story_id"]] in {"heading", "subheading", "byline"}] + images:
             matches = []
             for seed in seeds:
                 if seed["story_id"] == node["story_id"]:
@@ -287,6 +282,7 @@ def extract_structure(report: dict, document_id: str) -> dict:
                        "characters": characters, "byte_start": story.get("rendered_overset_start")})
     available = report.get("layout_evidence_version") == 1 and all(item["layout"] is not None for item in instances.values())
     return {"schema_version": 1, "document_id": document_id, "layout_evidence_available": available,
+            "article_graph": extract_article_graph(report, spacing_pages),
             "separator_spacing": {"pages": spacing_pages},
             "article_units": units, "reading_order": {"threads": threads, "between_stories": "unresolved"},
             "image_relationships": {"images": images, "links": relations}, "spatial": {"frame_overlaps": overlaps, "wrap_settings": wrapping,
@@ -320,6 +316,7 @@ def structure_for_page(structure, number, page_elements):
         threads.append({"story_id": thread["story_id"], "status": thread["status"], "source_frame_count": len(frames),
                         "page_numbers": thread["page_numbers"], "frames_on_page_in_source_order": sequence})
     return {"schema_version": 1, "document_id": structure["document_id"], "layout_evidence_available": structure["layout_evidence_available"],
+            "article_graph": next((p for p in structure.get("article_graph", {}).get("pages", []) if p["document_page_index"] == number), None),
             "separator_spacing": next((p for p in structure.get("separator_spacing", {}).get("pages", []) if p["document_page_index"] == number),
                                       {"separators": [], "text_clearances": [], "native_separator_evidence": False, "limits": {"truncated": False}}),
             "article_units": units, "reading_order": {"threads": threads, "between_stories": "unresolved"},

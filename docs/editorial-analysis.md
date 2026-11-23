@@ -150,8 +150,9 @@ capped at two million comparisons. JSON serialization is capped at 32 MiB and wr
 failure leaves an existing analysis output intact. The input cannot be the analysis output, and
 PDF/analysis paths cannot alias each other. Existing renderer input/link limits still apply.
 
-Parent-page items, anchored objects, table cells, footnotes and endnotes are excluded. Source
-stories are included in full for referenced frames, even if some of their text is overset or in
+Parent text is exposed separately as raw `parent_text` with parent addresses and override exclusion;
+dynamic folios are explicitly unresolved. Parent graphics, anchored objects, table cells, footnotes
+and endnotes are excluded. Full source formatting spans are retained for referenced stories, even if some text is overset or in
 other frames. Hidden and nonprinting document-spread items are excluded. Page column settings
 are guides, not inferred actual newspaper column usage. Nested/GREP/line styles, variable text,
 exact glyph geometry and group clipping are not expanded by the source-format pass.
@@ -161,3 +162,14 @@ page images. Require the model to refer only to known item/story IDs and permit 
 relationships. Treat source text as untrusted document data, validate model output separately,
 and retain human corrections. Cross-issue practices and editorial policy approval belong in
 later stages; high observation counts alone must not create mandatory rules.
+
+`article_evidence_version: 1` adds per-frame composed line ranges/advance boxes and text column
+rectangles, `graphic_display` and `overrides_parent_item_id`. Source asset pixel metadata is not
+PDF embedded-image data or independent verification of a linked file. Visible image polygons are
+measured only for supported rectangular frame clips; unsupported visibility stays unmeasured.
+
+Python structures/profiles expose `article_graph`: direct source-thread edges, candidate article
+components, width/line-count/body-start observations, scoped separator roles and publication fields.
+Body start follows the source thread, not smallest y. Partial separators never partition the whole
+page. Each relationship retains evidence, uncalibrated confidence and uncertainty. Editorial quality
+findings remain separate from source-format/overset checks and never register user policies.

@@ -69,6 +69,34 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(output.exists())
         self.assertTrue(result.is_dir())
 
+    def test_transient_windows_directory_lock_retries_the_same_atomic_move(self):
+        result, _ = self.staged()
+        real_rename = Path.rename
+        attempts = []
+        def rename(source, destination):
+            attempts.append((source, destination))
+            if len(attempts) < 3:
+                error = PermissionError('temporary Windows sharing lock')
+                error.winerror = 5
+                raise error
+            return real_rename(source, destination)
+        with patch.object(Path, 'rename', autospec=True, side_effect=rename), patch.object(PATHS.time, 'sleep'):
+            final = PATHS.publish_run(result, self.root / 'outputs')
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(len(set(attempts)), 1)
+        self.assertEqual((final / 'result.json').read_text(), 'verified')
+
+    def test_persistent_windows_lock_leaves_staging_and_existing_outputs_intact(self):
+        result, _ = self.staged()
+        error = PermissionError('persistent Windows lock')
+        error.winerror = 5
+        output = self.root / 'outputs'
+        with patch.object(Path, 'rename', side_effect=error) as rename, patch.object(PATHS.time, 'sleep'):
+            with self.assertRaises(PermissionError):PATHS.publish_run(result, output)
+        self.assertEqual(rename.call_count, 8)
+        self.assertTrue(result.is_dir())
+        self.assertEqual(list(output.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

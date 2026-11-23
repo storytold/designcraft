@@ -1,7 +1,9 @@
 # Known gaps
 
 - Image size/ratio observations use page-local frame AABBs and imported natural artwork sizes;
-  rotated frame dimensions and exact visible pixel crops are not reconstructed. Article photo
+  rotated frame dimensions and exact visible pixel crops are not reconstructed. Native rectangular,
+  ungrouped frame clips now expose geometric visible footprints separately from transformed artwork.
+  Group/custom/rounded clips remain unmeasured. Article photo
   ownership, body-edge alignment and preservation of subjects during cropping still require
   editing/PDF review. Historical ratios do not become required ratios for new photos.
 
@@ -90,8 +92,21 @@
   original IDML are still needed. No LLM or agent quality evaluation runs during extraction.
   A complete asset-inclusive editing ZIP and the future `test/` harness are not implemented.
   The old combined Markdown is an explicit legacy option, not the default guide.
-- Analysis v1 excludes parent-page text/graphics (separators are scoped separately), anchored objects, table-cell and note content. It
+- Analysis v1 exposes displayed parent text as scoped raw source excerpts, honoring overrides;
+  dynamic folios/variables are not resolved as document-page text. Parent graphics, anchored objects,
+  table-cell and note content remain excluded. It
   reports visible printable document-spread leaves and full source stories for their text frames;
   group clipping and exact visible glyph bounds are not resolved. Resolved source formats include
   importer defaults and do not expand nested/GREP/line styles or composition-time typography.
   Font checks certify family availability only; rendered measurements are not reference-PDF evidence.
+
+- Article graphs preserve source story order but do not certify one-story/one-article boundaries.
+  Cross-story title/subtitle/photo/caption/byline ownership remains a candidate with explicit signals,
+  not a calibrated probability. Whitespace, short-column and headline diagnostics need editorial
+  review; intended blank space and importance are unresolved, even when technical overset is zero.
+- The optional Python PDF adapter requires the bundled pypdf/pdfplumber runtime. It parses in a
+  1 GiB worker with time/content/operator budgets. Rectangular page/Form clips are measured;
+  curves, compound clips, masks, text clipping and rotated/UserUnit pages remain unmeasured.
+  Footprints are geometric, not pixel/alpha ink maps. PDF structure cannot recover IDML parent
+  ownership or source threads. Linked asset dimensions come from separate file-header evidence;
+  filename-based asset correspondence remains a candidate. Font subset prefixes alone are ignored.

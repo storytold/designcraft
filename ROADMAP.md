@@ -1,5 +1,14 @@
 # IDML renderer roadmap
 
+- 2026-11-22: added bounded per-source article graphs with direct story/thread evidence,
+  separately scored cross-story candidates, component geometry and independent publication
+  identity. Native analysis adds line/column geometry, rectangular graphic clipping footprints,
+  asset-pixel metadata and scoped parent header/override evidence without changing rendering.
+  Optional memory/time-bounded PDF evidence separates embedded pixels, transformed quads and
+  rectangular-clipped footprints, normalizes subset font prefixes and retains partial rules.
+  Comparison diagnostics keep technical overset separate from editorial whitespace/flow review;
+  user policy files and approved exceptions are never updated from these observations.
+
 - 2026-11-20: page guides now expose per-graphic frame dimensions/aspect ratios separately
   from imported natural artwork sizes/ratios, retaining crop/fitting evidence even for unmatched
   frames. These remain observations, not required photo sizes. The editing harness records
