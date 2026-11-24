@@ -62,3 +62,6 @@ npm --prefix frontend run dev
 배포할 때는 정적 파일과 `/api`, `/renders`를 같은 origin으로 라우팅합니다. 배포 작업은 포함하지 않습니다.
 
 [백엔드 실행·API 안내](backend/README.md)와 [프론트엔드 연결 기준](frontend/README.md)을 참고합니다.
+
+Docker 실행과 Caddy의 정적 파일/API 프록시, 선택적 도메인 HTTPS 설정은
+[배포 구성 안내](deploy/README.md)에 있습니다. 기본 Compose는 로컬 `127.0.0.1:8080`에만 연결합니다.

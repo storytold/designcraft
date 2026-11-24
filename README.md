@@ -294,6 +294,7 @@ Python 테스트는 별도로 실행합니다. 실제 신문 결과와 편집 �
 
 - [분석 JSON 스키마](docs/editorial-analysis.md)
 - [면별 가이드와 템플릿](docs/editorial-library.md)
+- [웹 편집 화면과 API](WEB.md) · [Docker + Caddy 실행](deploy/README.md)
 - [알려진 한계](docs/gaps.md) · [진행 상황](ROADMAP.md)
 - [에셋 출처](ASSETS.md) · [법적 고지](NOTICE) · [MIT](LICENSE-MIT) / [Apache-2.0](LICENSE-APACHE)
 

@@ -5,6 +5,32 @@ import pytest
 from render_api.config import ROOT, Settings
 
 
+def test_token_file_loads_without_environment_exposure(monkeypatch, tmp_path):
+    secret = tmp_path / "token"
+    secret.write_text("test-deployment-token\n", encoding="utf-8")
+    monkeypatch.delenv("IDML_API_TOKEN", raising=False)
+    monkeypatch.setenv("IDML_API_TOKEN_FILE", str(secret))
+    assert Settings.from_env().token == "test-deployment-token"
+    monkeypatch.setenv("IDML_API_TOKEN", "conflicting-token")
+    with pytest.raises(ValueError, match="only one"):
+        Settings.from_env()
+
+
+@pytest.mark.parametrize(
+    "value", [b"", b"\n", b"a b", b"a" * 4097, b"\xff", b"a\nb", b"a\0b", b"a\x7fb"]
+)
+def test_invalid_token_file_fails_closed(monkeypatch, tmp_path, value):
+    secret = tmp_path / "token"
+    secret.write_bytes(value)
+    monkeypatch.delenv("IDML_API_TOKEN", raising=False)
+    monkeypatch.setenv("IDML_API_TOKEN_FILE", str(secret))
+    with pytest.raises(ValueError):
+        Settings.from_env()
+    secret.unlink()
+    with pytest.raises(ValueError, match="Cannot read"):
+        Settings.from_env()
+
+
 @pytest.mark.parametrize("working_directory", ["backend", "tmp"])
 def test_settings_keep_repository_paths_when_working_directory_changes(
     monkeypatch, tmp_path, working_directory

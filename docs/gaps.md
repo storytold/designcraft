@@ -1,12 +1,16 @@
 # Known gaps
 
+- [Docker/Caddy configuration](../deploy/README.md) provides a single-tenant deployment scaffold.
+  Public DNS, certificate issuance, off-host backups, retention and volume capacity management
+  remain operator responsibilities. Container limits do not replace a per-document sandbox.
+
 - The local [web frontend](../frontend/README.md) now covers the automatic-layout/revision/PDF
   review workflow. Without a provider adapter, users submit structured plans; there is no freeform
   drag-and-drop editing canvas. Review verdicts are user-authored evidence, not independent
   certification. Counts of in-progress/review jobs explicitly refer to loaded records; lists
   support loading more. PDF display relies on the browser's viewer, with PDF-derived PNGs and
   authenticated downloads also available. The shared API token is held in memory and must be
-  reentered after a reload. Deployment and account/organization auth remain outside this work.
+  reentered after a reload. Account/organization auth remains outside this work.
 
 - The optional [editorial HTTP wrapper](../backend/README.md) is a single-tenant local
   service with a shared Bearer token, not an OS sandbox or deployed multi-user application.

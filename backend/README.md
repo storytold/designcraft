@@ -1,7 +1,8 @@
 # DesignCraft Editorial API
 
 신문 자료 분석부터 원고·사진 관리, 배치 계획, 실제 IDML 편집, PDF 검수와
-최종본 다운로드까지 연결하는 FastAPI 백엔드입니다. 배포 설정은 포함하지 않습니다.
+최종본 다운로드까지 연결하는 FastAPI 백엔드입니다.
+Docker·Caddy 구성은 [배포 안내](../deploy/README.md)에 있습니다.
 실제 연결된 웹 화면은 같은 저장소의 [`../frontend/`](../frontend/README.md)에 있으며,
 전체 구조는 [웹 모노레포 안내](../WEB.md)에 정리되어 있습니다.
 기존 `feat/fastapi-render-wrapper`의 렌더 작업 API를 가져와 확장했습니다.
@@ -45,6 +46,7 @@ Linux/macOS에서는 실행 파일의 `.exe`를 제외합니다.
 | `IDML_EDITORIAL_POLICY` | corpus/editorial-rules.txt: 프로젝트 정책이 없을 때 읽는 사용자 원문 |
 | `IDML_FONT_DIR` | 외부 폰트 디렉터리; 생략 가능 |
 | `IDML_API_TOKEN` | 설정하면 /api 및 /renders 전체에 Bearer 인증 |
+| `IDML_API_TOKEN_FILE` | 토큰 파일 경로. 4096 bytes 이하의 한 줄 ASCII 토큰, TOKEN과 동시 지정 불가. 읽기 실패·빈 파일은 시작 오류 |
 | `IDML_API_CORS_ORIGINS` | 쉼표로 구분한 정확한 프론트엔드 origin; 기본 허용 없음 |
 | `IDML_API_RENDER_WORKERS` | 렌더 큐와 편집 큐 각각 1개 작업자, 최대 8 |
 | `IDML_API_MAX_JOBS` | 각 큐의 작업 한도 16 |

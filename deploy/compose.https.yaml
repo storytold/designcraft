@@ -1,0 +1,9 @@
+# Requires Docker Compose >= 2.24.4. Base local port binding is replaced, not merged.
+services:
+  caddy:
+    environment:
+      CADDY_SITE: ${CADDY_DOMAIN:?Set CADDY_DOMAIN to your public hostname}
+    ports: !override
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"

@@ -1,5 +1,10 @@
 # IDML renderer roadmap
 
+- 2026-11-24: added source-built Docker images for the Python/native backend and React/Caddy
+  frontend, same-origin API routing, file-backed API secrets, persistent work/final/TLS volumes,
+  local-only HTTP defaults and optional domain HTTPS/external-input overrides. No model provider
+  or renderer behavior is changed; public deployment remains an operator action.
+
 - 2026-11-24: implemented the React/TypeScript frontend with project/article/asset/template
   management, explicit photo and ad checklists, user policy versions, model questions and
   structured plan submission, PDF-derived previews and evidence-based review/acceptance.

@@ -1,0 +1,31 @@
+{$CADDY_SITE::80} {
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options SAMEORIGIN
+	}
+	# 128 MiB upload plus multipart overhead. Backend enforces per-file limits.
+	request_body {
+		max_size 135266304
+	}
+	@backend path /api /api/* /renders /renders/* /healthz /docs /docs/* /redoc /openapi.json
+	handle @backend {
+		reverse_proxy backend:8000 {
+			transport http {
+				response_header_timeout 360s
+			}
+		}
+	}
+	handle /assets/* {
+		root * /srv
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+	handle {
+		root * /srv
+		header Cache-Control no-cache
+		try_files {path} /index.html
+		file_server
+	}
+}

@@ -85,7 +85,8 @@ npm --prefix frontend run build
 
 `npm run build`로 만든 정적 파일과 백엔드 `/api`, `/renders`, `/healthz`를 같은 origin으로 라우팅합니다.
 Vite 개발 프록시는 배포 서버를 대신하지 않습니다. API가 다른 origin이면 백엔드에 정확한 CORS origin을
-등록해야 합니다. 계정·조직별 인증과 배포는 별도 작업입니다.
+등록해야 합니다. [Docker + Caddy 구성](../deploy/README.md)으로 같은 origin을 연결할 수 있습니다.
+계정·조직별 인증과 실제 서버 배포는 별도 작업입니다.
 
 자연어 정책 준수와 PDF 시각 검수는 사용자의 기록입니다. 자동으로 편집 품질을 인증하지 않습니다.
 참고 PDF OCR, DOCX 원고 파싱, 드래그 편집 캔버스는 포함하지 않습니다. 연결 자산·복잡한 클리핑과

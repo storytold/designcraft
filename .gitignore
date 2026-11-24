@@ -21,5 +21,7 @@ node_modules/
 /frontend/.sites-runtime/
 /frontend/.env
 /frontend/.env.local
+/.env
+/deploy/secrets/
 
 test/

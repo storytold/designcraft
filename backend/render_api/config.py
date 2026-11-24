@@ -12,6 +12,26 @@ def repository_path(value: str) -> Path:
     return (path if path.is_absolute() else ROOT / path).resolve()
 
 
+def api_token() -> str:
+    token = os.getenv("IDML_API_TOKEN", "")
+    filename = os.getenv("IDML_API_TOKEN_FILE", "")
+    if not filename:
+        return token
+    if token:
+        raise ValueError("Set only one of IDML_API_TOKEN and IDML_API_TOKEN_FILE")
+    try:
+        with repository_path(filename).open("rb") as stream:
+            raw = stream.read(4097)
+        if len(raw) > 4096:
+            raise ValueError("API token file exceeds 4096 bytes")
+        value = raw.decode("utf-8").strip()
+    except (OSError, UnicodeError) as error:
+        raise ValueError("Cannot read API token file as UTF-8") from error
+    if not value or any(not 33 <= ord(character) <= 126 for character in value):
+        raise ValueError("API token file must contain one nonempty ASCII token")
+    return value
+
+
 @dataclass(frozen=True)
 class Settings:
     renderer: Path
@@ -58,7 +78,7 @@ class Settings:
         return cls(
             renderer=repository_path(os.getenv("IDML_RENDER_BIN", default)),
             data_dir=repository_path(os.getenv("IDML_API_DATA_DIR", "tmp/editorial-api")),
-            token=os.getenv("IDML_API_TOKEN", ""),
+            token=api_token(),
             workers=int(os.getenv("IDML_API_RENDER_WORKERS", "1")),
             max_jobs=int(os.getenv("IDML_API_MAX_JOBS", "16")),
             timeout_seconds=float(os.getenv("IDML_API_RENDER_TIMEOUT", "300")),

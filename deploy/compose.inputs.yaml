@@ -1,0 +1,19 @@
+# Paths must exist. Only fonts and the user-authored policy file are mounted.
+services:
+  backend:
+    environment:
+      IDML_FONT_DIR: /inputs/fonts
+      IDML_EDITORIAL_POLICY: /inputs/editorial-rules.txt
+    volumes:
+      - type: bind
+        source: ${FONT_DIR:?Set FONT_DIR to an existing font directory}
+        target: /inputs/fonts
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${EDITORIAL_RULES_FILE:?Set EDITORIAL_RULES_FILE to your existing rules file}
+        target: /inputs/editorial-rules.txt
+        read_only: true
+        bind:
+          create_host_path: false
