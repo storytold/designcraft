@@ -1,0 +1,30 @@
+name: Editorial frontend
+
+on:
+  push:
+    paths: ['frontend/**', 'backend/docs/openapi.json', '.github/workflows/editorial-frontend.yml']
+  pull_request:
+    paths: ['frontend/**', 'backend/docs/openapi.json', '.github/workflows/editorial-frontend.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      NPM_CONFIG_CACHE: ${{ github.workspace }}/tmp/npm-cache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run generate:api
+      - run: git diff --exit-code -- src/api/schema.d.ts
+      - run: npm test
+      - run: npm run build

@@ -17,5 +17,9 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .venv/
+node_modules/
+/frontend/.sites-runtime/
+/frontend/.env
+/frontend/.env.local
 
 test/

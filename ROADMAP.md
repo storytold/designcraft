@@ -1,5 +1,24 @@
 # IDML renderer roadmap
 
+- 2026-11-24: implemented the React/TypeScript frontend with project/article/asset/template
+  management, explicit photo and ad checklists, user policy versions, model questions and
+  structured plan submission, PDF-derived previews and evidence-based review/acceptance.
+  Frontend types generate from the backend OpenAPI contract; failed attempts remain selectable
+  and unsaved review changes block acceptance. Final ZIPs now include acceptance/attempt
+  metadata and a human-readable review report. Native rendering remains unchanged.
+
+- 2026-11-23: organized the web wrapper as root frontend/ and backend/ directories in
+  one repository. Backend configuration resolves relative paths against the repository root;
+  the future frontend consumes backend/docs/openapi.json without duplicating the Rust engine.
+
+- 2026-11-23: added an isolated FastAPI editorial wrapper under backend, reusing
+  the render-wrapper branch's bounded queue. It exposes versioned user policy, source/article/
+  photo/template resources, native source graphs, blank-template extraction, interchangeable
+  planner input, clarification/revision records, cumulative native edits and PDF-derived previews.
+  Explicit photo/ad checklists and immutable job snapshots precede editing; technical checks
+  remain separate from recorded PDF/editorial review. No provider, frontend or deployment is
+  bundled, and retained Rust/headless/WASM behavior is unchanged.
+
 - 2026-11-22: added bounded per-source article graphs with direct story/thread evidence,
   separately scored cross-story candidates, component geometry and independent publication
   identity. Native analysis adds line/column geometry, rectangular graphic clipping footprints,

@@ -1,5 +1,24 @@
 # Known gaps
 
+- The local [web frontend](../frontend/README.md) now covers the automatic-layout/revision/PDF
+  review workflow. Without a provider adapter, users submit structured plans; there is no freeform
+  drag-and-drop editing canvas. Review verdicts are user-authored evidence, not independent
+  certification. Counts of in-progress/review jobs explicitly refer to loaded records; lists
+  support loading more. PDF display relies on the browser's viewer, with PDF-derived PNGs and
+  authenticated downloads also available. The shared API token is held in memory and must be
+  reentered after a reload. Deployment and account/organization auth remain outside this work.
+
+- The optional [editorial HTTP wrapper](../backend/README.md) is a single-tenant local
+  service with a shared Bearer token, not an OS sandbox or deployed multi-user application.
+  No model is configured by default: jobs await structured plans, and provider adapters must
+  enforce network deadlines. It analyzes source IDML observations/graphs; cross-issue guide
+  aggregation remains in the existing scripts. DOCX import and PDF OCR are not implemented.
+  Native preflight and source-text preservation cannot certify natural-language policy or
+  visual quality; the API records a user's PDF review evidence separately. Template names and
+  registered ad slots govern editable areas; unlabelled/parent-page ads need template review.
+  Newly selected photos embed, but legacy linked template assets are not automatically
+  collected into the final ZIP. Fonts remain external inputs. No renderer changes are made.
+
 - Image size/ratio observations use page-local frame AABBs and imported natural artwork sizes;
   rotated frame dimensions and exact visible pixel crops are not reconstructed. Native rectangular,
   ungrouped frame clips now expose geometric visible footprints separately from transformed artwork.
