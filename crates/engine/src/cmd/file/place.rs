@@ -92,7 +92,8 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     // and SVGs keep their exact size: rounding it to whole points would stretch them unevenly.
     let (nw, nh) = eps_size.or_else(|| designcraft_render::natural_size(&bytes, pdf_page as usize)).unwrap_or((pw as f64, ph as f64));
     // Image Import Options › Crop to: the graphic spans that box of the PDF page.
-    let is_pdf = format == Some(craft_file_formats::Format::Pdf);
+    let is_pdf =
+        format == Some(craft_file_formats::Format::Pdf) || (format == Some(craft_file_formats::Format::Illustrator) && bytes.starts_with(b"%PDF"));
     let pdf_crop = match str_param(p, "pdfCrop") {
         Some(k) if is_pdf => PdfCrop::from_name(k)
             .ok_or_else(|| bad("file.place", format!("unknown pdfCrop `{k}` (crop, art, trim, bleed, media, contentVisible, contentAll)")))?,
