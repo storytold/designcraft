@@ -2955,3 +2955,15 @@ fn shown_rule(d: &Dialog, prefix: &str, which: &str, current: &Value) -> Value {
     }
     Value::Object(r)
 }
+
+/// The Document Setup dialog's payload carries the binding, and `layout.documentSetup` binds the document right to
+/// left from it: the field's path is good, so a failure in the toggles' test is in the control, not the command.
+#[test]
+fn document_setup_sends_the_binding_it_holds() {
+    let mut app = document_setup_app("points");
+    crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
+    app.ui.dialog.as_mut().unwrap().fields.insert("binding".into(), json!("rightToLeft"));
+    let sent = crate::dialogs::confirm(&mut app).unwrap();
+    assert_eq!(sent["binding"].as_str(), Some("rightToLeft"), "payload: {sent}");
+    assert!(app.session.active().unwrap().doc.settings.right_to_left_binding, "the document takes it");
+}
