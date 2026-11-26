@@ -24,7 +24,6 @@ mod text;
 mod typography;
 pub(crate) use typography::{direction_attrs, direction_icon};
 
-
 pub(crate) use document::{PAGE_PRESETS, preset_name};
 use document::{document_sections, page_sections};
 pub use flex::flex_panel;
