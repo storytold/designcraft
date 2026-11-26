@@ -272,6 +272,19 @@ fn document_setup_keeps_each_pages_margins_unless_they_are_edited() {
     assert_eq!(margins(&app), [12.0; 4]);
 }
 
+/// `count` frames, each through the app's input hook: the framework's runtime needs the pass's input (and the runtime
+/// installed on the context) before a dialog's controls take a press, as `table_layout_kit::steps` does for the other
+/// dialog tests.
+fn binding_steps(h: &mut egui_kittest::Harness<'_, DesignApp>, count: usize) {
+    for _ in 0..count {
+        let mut raw = std::mem::take(h.input_mut());
+        let ctx = h.ctx.clone();
+        h.state_mut().raw_input_hook(&ctx, &mut raw);
+        *h.input_mut() = raw;
+        h.step();
+    }
+}
+
 /// Document Setup's Binding is two buttons under Orientation, under Show Right-to-Left Features;
 /// Right to Left binds the document right to left on OK.
 #[test]
@@ -283,7 +296,13 @@ fn document_setup_binding_follows_show_right_to_left_features() {
     let mut app = document_setup_app("points");
     app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
     crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
+    let ctx = egui::Context::default();
+    // The framework's modal takes a press on its body only with its runtime installed on the context and the pass's
+    // input fed to it; without them the modal's cover layer answers every press in the dialog.
+    app.install_framework(&ctx);
+    app.raw_input_hook(&ctx, &mut egui::RawInput::default());
     let mut h = Harness::builder()
+        .with_context(ctx)
         .with_size(egui::vec2(1178.0, 900.0))
         // Document Setup's older fields have no accessible names yet; this test only needs Binding's.
         .with_accessibility_check(false)
@@ -299,15 +318,15 @@ fn document_setup_binding_follows_show_right_to_left_features() {
             },
             app,
         );
-    h.run_steps(3);
+    binding_steps(&mut h, 3);
     assert!(h.query_by_label("Right to Left").is_none(), "hidden while the preference is off");
     h.state_mut().run("prefs.set", json!({"rtlFeatures": true})).unwrap();
-    h.run_steps(3);
+    binding_steps(&mut h, 3);
     assert_eq!(h.get_by_label("Left to Right").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
     h.get_by_label("Right to Left").click();
-    h.run_steps(3);
+    binding_steps(&mut h, 3);
     h.get_by_label("OK").click();
-    h.run_steps(3);
+    binding_steps(&mut h, 3);
     assert!(h.state().session.active().unwrap().doc.settings.right_to_left_binding);
     // With the preference off in an English interface, a right-to-left bound document still shows it.
     h.state_mut().run("prefs.set", json!({"rtlFeatures": false})).unwrap();
