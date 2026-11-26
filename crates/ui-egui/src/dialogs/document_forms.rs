@@ -175,7 +175,23 @@ fn document_setup(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
             field(ui, &tr("Start Page #:"), "start_page", |ui| {
                 text(ui, d, "startPage", &tr("Start Page #:"), true);
             });
-            field(ui, &tr("Binding:"), "binding", |ui| select(ui, d, "binding", &tr("Binding:"), &bindings, true));
+            field(ui, &tr("Binding:"), "binding", |ui| {
+                // Under Show Right-to-Left Features (or for a document already bound right to left) the two bindings are
+                // toggle buttons named in words, as main draws them; otherwise the select lists the same two.
+                let right_to_left = d.s("binding") == "rightToLeft";
+                if crate::show_rtl_control(app, right_to_left) {
+                    let entries = [
+                        Entry::new(false, tr("Left to Right")),
+                        Entry::new(true, tr("Right to Left")),
+                    ];
+                    let out = Segmented::new(tr("Binding:"), Bind::given(right_to_left), &entries).id_salt("document_setup_binding").show(ui);
+                    if let Some(next) = out.events.committed().filter(|next| **next != right_to_left) {
+                        d.fields.insert("binding".into(), json!(if *next { "rightToLeft" } else { "leftToRight" }));
+                    }
+                } else {
+                    select(ui, d, "binding", &tr("Binding:"), &bindings, true);
+                }
+            });
             // A check box named by its own label sits straight in the group, in the control column: inside a `Field` the
             // field's label names it and its own text is not drawn.
             check(ui, d, "facingPages", &tr("Facing Pages"), true);

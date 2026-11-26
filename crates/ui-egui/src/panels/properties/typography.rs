@@ -9,6 +9,28 @@ pub fn show_typography_panel(app: &mut DesignApp) {
     let _ = app.run("window.panel", json!({"panel": "typography"}));
 }
 
+/// The icon and tooltip of a Paragraph Direction button (`leftToRight` or `rightToLeft`).
+pub(crate) fn direction_icon(dir: &str) -> (&'static str, &'static str) {
+    if dir == "rightToLeft" { ("pdir-rtl", "Right-to-Left Paragraph Direction") } else { ("pdir-ltr", "Left-to-Right Paragraph Direction") }
+}
+
+/// The paragraph attributes that switch paragraph `p` to direction `dir`: the direction, and its
+/// left or right alignment mirrored, as the Paragraph panel menu, the Control panel and Paragraph
+/// Style Options all switch it.
+pub(crate) fn direction_attrs(p: &Value, dir: &str) -> Value {
+    let align = mirrored_align(serde_json::from_value(p["align"].clone()).unwrap_or_default());
+    json!({"direction": dir, "align": align})
+}
+
+/// Left alignment for right, right for left; other alignments stay.
+pub(crate) fn mirrored_align(a: Align) -> Align {
+    match a {
+        Align::Left => Align::Right,
+        Align::Right => Align::Left,
+        a => a,
+    }
+}
+
 /// The paragraph alignments in InDesign's order, with their icons.
 const PARA_ALIGNS: [(Align, &str); 9] = [
     (Align::Left, "palign-left"),
@@ -227,7 +249,7 @@ pub(crate) fn para_field_min(key: &str) -> f64 {
 
 /// The Character and Paragraph panels on the craft UI framework: every control a framework component over the engine commands.
 mod framework {
-    use super::{
+    use super::{direction_attrs, direction_icon, 
         Align, DIGIT_OPTIONS, DesignApp, FIELD_H, GRID_BUTTONS, PANEL_FIELD_W, PARA_ALIGNS, PARA_DECORATIONS, PARA_ROWS, ParagraphAction,
         SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, full_width, json, para_field_min, paragraph_menu_rows,
         run_paragraph_action, show_typography_panel, sub, text_attrs, units, usable_axes, variable_font_style,
@@ -568,6 +590,19 @@ mod framework {
             .popup(craft_ui_widgets::contract::PopupKind::Menu)
             .show_at(ui, sub(b, fw - 20.0, 0.0, 20.0, 21.0));
         paragraph_menu(app, ui, &opener, &p);
+        // Paragraph Direction, right after alignment, under Show Right-to-Left Features or for a right-to-left
+        // paragraph (the panel menu has it either way).
+        let rtl = p["direction"] == "rightToLeft";
+        if crate::show_rtl_control(app, rtl) {
+            let b = block(ui, 21.0);
+            for (i, (on, dir)) in [(!rtl, "leftToRight"), (rtl, "rightToLeft")].into_iter().enumerate() {
+                let (icon, tip) = direction_icon(dir);
+                let (at, id) = (sub(b, i as f32 * pitch, 0.0, pitch, 21.0), cid(ui, ("direction", i)));
+                if icon_toggle(ui, at, id, icon, &tr(tip), on) && !on {
+                    let _ = app.run("type.para", json!({"attrs": direction_attrs(&p, dir)}));
+                }
+            }
+        }
         ui.add_space(6.0);
         // Indents, spacing and drop cap, two to a row as in InDesign.
         let row = FIELD_H + 5.0;

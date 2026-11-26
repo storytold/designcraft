@@ -422,6 +422,24 @@ mod framework {
         if let Some(a) = align {
             let _ = app.run("type.para", json!({"attrs": {"align": a}}));
         }
+        // Left-to-Right over Right-to-Left Paragraph Direction, right after alignment as in InDesign, under Show
+        // Right-to-Left Features or for a right-to-left paragraph.
+        let rtl = para["direction"] == "rightToLeft";
+        if crate::show_rtl_control(app, rtl) {
+            let mut dir = None;
+            group(ui, "direction", 48.0, |ui, rect| {
+                for (row, (on, d)) in [(!rtl, "leftToRight"), (rtl, "rightToLeft")].into_iter().enumerate() {
+                    let (icon, tip) = panels::properties::direction_icon(d);
+                    if cell(ui, rect, 0.0, row, 24.0, !on, |ui, r| kit::icon_button(ui, r, id(icon), icon, &tr(tip), on)) {
+                        dir = Some(d);
+                    }
+                }
+            });
+            if let Some(d) = dir {
+                let _ = app.run("type.para", json!({"attrs": panels::properties::direction_attrs(para, d)}));
+            }
+            separator(ui);
+        }
         separator(ui);
         let units = app.session.active().map(|d| d.doc.settings.horizontal_units).unwrap_or(Unit::Picas);
         // The indents and space before and after, two per group.

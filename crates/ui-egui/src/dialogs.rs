@@ -2447,6 +2447,9 @@ fn confirm_part4(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             if d.b("cjkFeatures") != d.b("cjkFeatures.initial") {
                 prefs["cjkFeatures"] = json!(d.b("cjkFeatures"));
             }
+            if d.b("rtlFeatures") != d.b("rtlFeatures.initial") {
+                prefs["rtlFeatures"] = json!(d.b("rtlFeatures"));
+            }
             // Save documents as (File Handling): only a format the dialog shows.
             if let Some(format) = Some(d.s("saveFormat")).filter(|f| f == "designcraft" || f == "idml") {
                 prefs["saveFormat"] = json!(format);

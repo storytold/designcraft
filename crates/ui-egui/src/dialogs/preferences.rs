@@ -416,6 +416,7 @@ fn type_options(ui: &mut Ui, d: &mut Dialog, lang: &str) {
         check(ui, d, "typographersQuotes", &tr("Use Typographer's Quotes"));
         check(ui, d, "showFontNamesInEnglish", &tr("Show Font Names in English"));
         check(ui, d, "cjkFeatures", &tr("Show CJK Features"));
+        check(ui, d, "rtlFeatures", &tr("Show Right-to-Left Features"));
     });
     group(ui, &tr("Smart Text Reflow"), |ui| {
         check(ui, d, "smartTextReflow", &tr("Add and remove pages as the primary text frame's story grows and shrinks"));

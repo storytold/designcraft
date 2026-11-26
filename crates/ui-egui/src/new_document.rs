@@ -37,6 +37,7 @@ fn fields_for(nd: &NewDocument) -> Map<String, Value> {
     f.insert("pages".into(), json!(nd.pages));
     f.insert("startPage".into(), json!(nd.start_page));
     f.insert("facingPages".into(), json!(nd.facing_pages));
+    f.insert("binding".into(), json!(if nd.right_to_left_binding { "rightToLeft" } else { "leftToRight" }));
     f.insert("primaryTextFrame".into(), json!(nd.primary_text_frame));
     f.insert("columns".into(), json!(nd.columns));
     f.insert("gutter".into(), m(nd.gutter));
@@ -106,6 +107,7 @@ pub(crate) fn params(d: &Dialog) -> Value {
         "pages": count(d, "pages"),
         "startPage": count(d, "startPage"),
         "facingPages": d.b("facingPages"),
+        "binding": if d.s("binding") == "rightToLeft" { "rightToLeft" } else { "leftToRight" },
         "columns": count(d, "columns"),
         "gutter": m("gutter", 12.0),
         "margins": {"top": margins[0], "bottom": margins[1], "inside": margins[2], "outside": margins[3]},
@@ -125,6 +127,10 @@ fn as_preset(p: &Value) -> Option<NewDocument> {
     let mut v = p.clone();
     let o = v.as_object_mut()?;
     o.remove("title");
+    // `file.new` takes `binding`; the preset keeps it as `rightToLeftBinding`.
+    if let Some(binding) = o.remove("binding") {
+        o.insert("rightToLeftBinding".into(), json!(binding.as_str() == Some("rightToLeft")));
+    }
     o.retain(|_, v| !v.is_null());
     if let Some(b) = o.get("bleed").and_then(Value::as_f64) {
         o.insert("bleed".into(), json!([b, b, b, b]));

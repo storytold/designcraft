@@ -491,6 +491,20 @@ pub(crate) mod framework {
                 let _ = app.run("type.para", json!({"attrs": {"align": al}}));
             }
         }
+        // Paragraph Direction, right after alignment, under Show Right-to-Left Features or for a right-to-left
+        // paragraph.
+        let para = a["para"].clone();
+        let rtl = para["direction"] == "rightToLeft";
+        if crate::show_rtl_control(app, rtl) {
+            let b = block(ui, 21.0);
+            for (k, (on, dir)) in [(!rtl, "leftToRight"), (rtl, "rightToLeft")].into_iter().enumerate() {
+                let (icon, tip) = crate::panels::properties::direction_icon(dir);
+                let (at, id) = (sub(b, k as f32 * pitch, 0.0, pitch.min(23.0), 21.0), cid(ui, ("direction", k)));
+                if icon_toggle(ui, at, id, icon, crate::i18n::tr(&lang, tip), on) && !on {
+                    let _ = app.run("type.para", json!({"attrs": crate::panels::properties::direction_attrs(&para, dir)}));
+                }
+            }
+        }
         let shown = temp_bool(ui, "props_para_more", false);
         if shown {
             paragraph_more(app, ui, &a["para"], fw);

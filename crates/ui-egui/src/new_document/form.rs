@@ -89,6 +89,8 @@ impl Glyph for AppIcon {
 static CLOCK: AppIcon = AppIcon("clock");
 static PORTRAIT: AppIcon = AppIcon("orient-portrait");
 static LANDSCAPE: AppIcon = AppIcon("orient-landscape");
+static BIND_LTR: AppIcon = AppIcon("bind-ltr");
+static BIND_RTL: AppIcon = AppIcon("bind-rtl");
 static LINKED: AppIcon = AppIcon("link");
 static UNLINKED: AppIcon = AppIcon("link-broken");
 static PRESET_SAVE: AppIcon = AppIcon("preset-save");
@@ -533,6 +535,23 @@ fn details(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
                 d.fields.insert("height".into(), w);
             }
         });
+        // Binding beside Orientation, under Show Right-to-Left Features, or for a preset or recent card already bound
+        // right to left, so it can be seen and changed.
+        if crate::show_rtl_control(app, d.s("binding") == "rightToLeft") {
+            cell(ui, tr(app, "Binding"), |ui| {
+                let right_to_left = d.s("binding") == "rightToLeft";
+                let entries = [
+                    Entry::new(false, tr(app, "Left to Right")).icon(IconSpec::glyph(&BIND_LTR)),
+                    Entry::new(true, tr(app, "Right to Left")).icon(IconSpec::glyph(&BIND_RTL)),
+                ];
+                let out = Segmented::new(tr(app, "Binding"), Bind::given(Mixed::Same(right_to_left)), &entries)
+                    .id_salt("new_document_binding")
+                    .show(ui);
+                if let Some(next) = out.events.committed().filter(|next| **next != right_to_left) {
+                    d.fields.insert("binding".into(), json!(if *next { "rightToLeft" } else { "leftToRight" }));
+                }
+            });
+        }
         cell(ui, tr(app, "Pages"), |ui| count_field(ui, d, "pages", tr(app, "Pages")));
         check(ui, d, "facingPages", tr(app, "Facing Pages"));
         cell(ui, tr(app, "Start #"), |ui| count_field(ui, d, "startPage", tr(app, "Start #")));

@@ -272,6 +272,50 @@ fn document_setup_keeps_each_pages_margins_unless_they_are_edited() {
     assert_eq!(margins(&app), [12.0; 4]);
 }
 
+/// Document Setup's Binding is two buttons under Orientation, under Show Right-to-Left Features;
+/// Right to Left binds the document right to left on OK.
+#[test]
+fn document_setup_binding_follows_show_right_to_left_features() {
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+    let mut app = document_setup_app("points");
+    app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+    crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1178.0, 900.0))
+        // Document Setup's older fields have no accessible names yet; this test only needs Binding's.
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, app: &mut DesignApp| {
+                let key = egui::Id::unique("document_setup_binding_fonts");
+                if ui.data(|d| d.get_temp::<bool>(key)).is_none() {
+                    crate::theme::install_fonts(ui.ctx(), "");
+                    ui.data_mut(|d| d.insert_temp(key, true));
+                    return;
+                }
+                show(app, ui.ctx());
+            },
+            app,
+        );
+    h.run_steps(3);
+    assert!(h.query_by_label("Right to Left").is_none(), "hidden while the preference is off");
+    h.state_mut().run("prefs.set", json!({"rtlFeatures": true})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("Left to Right").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    h.get_by_label("Right to Left").click();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(h.state().session.active().unwrap().doc.settings.right_to_left_binding);
+    // With the preference off in an English interface, a right-to-left bound document still shows it.
+    h.state_mut().run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+    crate::menus::activate(h.state_mut(), "layout.documentSetup", &Value::Null);
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("Right to Left").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+}
+
 #[test]
 fn document_setup_keeps_a_value_it_cannot_read_and_changes_nothing() {
     for (key, value) in [("width", "wide"), ("marginTop", "-"), ("pages", "0"), ("bleedTop", "x")] {

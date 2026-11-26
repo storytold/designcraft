@@ -340,6 +340,27 @@ mod framework {
         if let Some((w, h)) = preset_row(ui, &lang, "document", pw, ph) {
             let _ = app.run("layout.documentSetup", json!({"width": w, "height": h}));
         }
+        // Binding beside the size, under Show Right-to-Left Features or for a right-to-left bound document.
+        let mut binding = None;
+        let rtl_bound = d.settings.right_to_left_binding;
+        if crate::show_rtl_control(app, rtl_bound) {
+            let fw = full_width(ui);
+            let x = (fw - 52.0).max(186.0);
+            let b = block(ui, FIELD_H);
+            for (k, (icon, tip, value, on)) in
+                [("bind-ltr", "Left to Right", "leftToRight", !rtl_bound), ("bind-rtl", "Right to Left", "rightToLeft", rtl_bound)]
+                    .into_iter()
+                    .enumerate()
+            {
+                let (at, id) = (sub(b, x + k as f32 * 24.0, 0.0, 23.0, FIELD_H), cid(ui, ("binding", k)));
+                if icon_toggle(ui, at, id, icon, crate::i18n::tr(&lang, tip), on) && !on {
+                    binding = Some(value);
+                }
+            }
+        }
+        if let Some(v) = binding {
+            let _ = app.run("layout.documentSetup", json!({"binding": v}));
+        }
         ui.add_space(3.0);
         // W / H, page count, facing pages.
         let b = block(ui, 2.0 * FIELD_H + 5.0);
