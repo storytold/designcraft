@@ -249,10 +249,10 @@ pub(crate) fn para_field_min(key: &str) -> f64 {
 
 /// The Character and Paragraph panels on the craft UI framework: every control a framework component over the engine commands.
 mod framework {
-    use super::{direction_attrs, direction_icon, 
+    use super::{
         Align, DIGIT_OPTIONS, DesignApp, FIELD_H, GRID_BUTTONS, PANEL_FIELD_W, PARA_ALIGNS, PARA_DECORATIONS, PARA_ROWS, ParagraphAction,
-        SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, full_width, json, para_field_min, paragraph_menu_rows,
-        run_paragraph_action, show_typography_panel, sub, text_attrs, units, usable_axes, variable_font_style,
+        SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, direction_attrs, direction_icon, full_width, json,
+        para_field_min, paragraph_menu_rows, run_paragraph_action, show_typography_panel, sub, text_attrs, units, usable_axes, variable_font_style,
     };
     use crate::framework_transform::{
         Artwork, Letters, MenuRow, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle,

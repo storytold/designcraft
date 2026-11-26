@@ -180,10 +180,7 @@ fn document_setup(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
                 // toggle buttons named in words, as main draws them; otherwise the select lists the same two.
                 let right_to_left = d.s("binding") == "rightToLeft";
                 if crate::show_rtl_control(app, right_to_left) {
-                    let entries = [
-                        Entry::new(false, tr("Left to Right")),
-                        Entry::new(true, tr("Right to Left")),
-                    ];
+                    let entries = [Entry::new(false, tr("Left to Right")), Entry::new(true, tr("Right to Left"))];
                     let out = Segmented::new(tr("Binding:"), Bind::given(right_to_left), &entries).id_salt("document_setup_binding").show(ui);
                     if let Some(next) = out.events.committed().filter(|next| **next != right_to_left) {
                         d.fields.insert("binding".into(), json!(if *next { "rightToLeft" } else { "leftToRight" }));
