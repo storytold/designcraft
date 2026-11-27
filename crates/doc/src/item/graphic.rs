@@ -32,6 +32,22 @@ pub const GRAPHIC_LAYER_RENDERING_WARNING: &str =
     "Placed graphic layer visibility overrides are preserved but are not applied to rendering or PDF output";
 
 impl GraphicLayerOptions {
+    /// The layers this placement shows hidden (InDesign's Object Layer Options), by layer name,
+    /// when it overrides the file's visibility at all.
+    pub fn hidden_layer_names(&self) -> Option<Vec<String>> {
+        if !self.has_visibility_overrides() {
+            return None;
+        }
+        Some(
+            self.layers
+                .iter()
+                .filter(|layer| layer.get("CurrentVisibility").is_some_and(|v| v == "false"))
+                .filter_map(|layer| layer.get("Name"))
+                .map(|name| name.strip_prefix("$ID/").unwrap_or(name).to_string())
+                .collect(),
+        )
+    }
+
     pub fn has_visibility_overrides(&self) -> bool {
         self.layers.iter().any(|layer| {
             layer.get("CurrentVisibility").is_some_and(|v| Some(v) != layer.get("OriginalVisibility"))

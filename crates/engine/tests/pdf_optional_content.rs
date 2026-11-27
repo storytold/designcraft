@@ -236,3 +236,46 @@ fn source_xref_stream_preserves_layer_states() {
     assert_eq!(catalog(&bytes), [("Hidden".into(), true), ("Shown".into(), false)]);
     painted(&bytes, &[true, false]);
 }
+
+fn with_indesign_layers(doc: &mut designcraft_doc::Document, layers: &[(&str, &str, &str)]) {
+    let spread = std::sync::Arc::make_mut(&mut doc.spreads[0]);
+    for item in &mut spread.items {
+        if let designcraft_doc::Content::Graphic(g) = &mut std::sync::Arc::make_mut(item).content {
+            g.layer_options = Some(designcraft_doc::GraphicLayerOptions {
+                layers: layers
+                    .iter()
+                    .map(|(name, original, current)| {
+                        [("Name", *name), ("OriginalVisibility", *original), ("CurrentVisibility", *current)]
+                            .into_iter()
+                            .map(|(k, v)| (k.to_string(), v.to_string()))
+                            .collect()
+                    })
+                    .collect(),
+                ..Default::default()
+            });
+        }
+    }
+}
+
+/// A layer the InDesign placement hides (Object Layer Options, kept from IDML or INDD) stays
+/// hidden in the PDF, as InDesign prints it; without this a hidden layer showed through.
+#[test]
+fn indesign_hidden_layers_are_applied_to_placed_pdfs() {
+    let mut doc = document(fixture(DEFAULT, "Hidden"), &[&[]]);
+    with_indesign_layers(&mut doc, &[("$ID/Shown", "true", "false"), ("$ID/Hidden", "false", "false")]);
+    let report =
+        export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::PdfX4, created: Some(0), ..Default::default() }).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    painted(&report.bytes, &[false, false]);
+}
+
+/// Layer names the placed PDF doesn't have keep the file's defaults and the warning.
+#[test]
+fn indesign_layers_missing_from_the_pdf_keep_the_defaults_and_warn() {
+    let mut doc = document(fixture(DEFAULT, "Hidden"), &[&[]]);
+    with_indesign_layers(&mut doc, &[("$ID/Elsewhere", "true", "false")]);
+    let report =
+        export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
+    assert!(report.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING), "{:?}", report.warnings);
+    painted(&report.bytes, &[true, false]);
+}

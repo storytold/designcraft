@@ -167,9 +167,19 @@ impl Exporter<'_> {
     /// placed PDF's layer choice: `None` keeps the file's defaults, `Some(&[])` shows every layer.
     /// Retained IDML graphic-layer options are not applied when drawing, so they warn here.
     pub(crate) fn graphic(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, hidden: Option<&[String]>) {
-        if g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides) {
+        // No layer choice of our own: apply the one the placement kept from InDesign, when the
+        // placed PDF has those layers; otherwise keep the file's defaults and say so.
+        let kept = if hidden.is_none() { g.layer_options.as_ref().and_then(designcraft_doc::GraphicLayerOptions::hidden_layer_names) } else { None };
+        let kept = kept.filter(|names| {
+            self.asset_output(g.asset).is_some_and(|(bytes, _, proxied)| {
+                !proxied && bytes.starts_with(b"%PDF") && crate::optional_content::prepare(&bytes, Some(names)).is_ok()
+            })
+        });
+        if kept.is_none() && hidden.is_none() && g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
+        {
             self.warn(designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING);
         }
+        let hidden = hidden.or(kept.as_deref());
         match g.clip_region().map(|(region, even_odd)| (to_path(&region), even_odd)) {
             Some((Some(clip), even_odd)) => {
                 s.push_clip_path(&clip, if even_odd { &FillRule::EvenOdd } else { &FillRule::NonZero });
