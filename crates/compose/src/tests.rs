@@ -8115,7 +8115,15 @@ fn a_word_longer_than_the_line_breaks_at_the_column_edge() {
                 for l in &lines {
                     let ink: Vec<_> = l.glyphs.iter().filter(|g| g.visible && g.adv > 0.0).collect();
                     let right = ink.iter().map(|g| g.x + g.adv.min(natural[&g.byte])).fold(l.x0, f64::max);
-                    assert!(l.end_x <= l.x1 + 0.02 && right <= l.x1 + 0.02, "{what}: line {:?} ends at {} past {}", l.range, l.end_x, l.x1);
+                    // The tracking after a line's last glyph may pass the edge, as in InDesign.
+                    let track = tracking / 1000.0 * 12.0;
+                    assert!(
+                        l.end_x <= l.x1 + 0.02 + track && right <= l.x1 + 0.02 + track,
+                        "{what}: line {:?} ends at {} past {}",
+                        l.range,
+                        l.end_x,
+                        l.x1
+                    );
                     for w in ink.windows(2) {
                         assert!(w[1].x >= w[0].x + natural[&w[0].byte] - 1e-6, "{what}: glyphs overlap at {}", w[1].byte);
                     }
@@ -8123,6 +8131,38 @@ fn a_word_longer_than_the_line_breaks_at_the_column_edge() {
             }
         }
     }
+}
+
+/// InDesign fits a tracked line by its glyphs, not the tracking after its last one: "WORD" at
+/// 200 tracking in a frame as wide as its letters stays whole (its last letter wrapped).
+#[test]
+fn tracking_after_the_last_glyph_doesnt_push_it_off_the_line() {
+    let sum = |t: f64| tracked_lines("WORD", 1e5, ParaAttrs::default(), t)[0].glyphs.iter().map(|x| x.adv).sum::<f64>();
+    let (tracked, plain) = (sum(200.0), sum(0.0));
+    let body = tracked - (tracked - plain) / 4.0;
+    assert!(tracked > plain);
+    let (mut d, sid, _) = doc_with("WORD", Rect::new(0.0, 0.0, body + 0.05, 100.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..4, |f| f.over.tracking = Some(200.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "WORD overset in a frame {body} wide");
+    assert_eq!(all_lines(&cs).len(), 1);
+    let (mut d, sid, _) = doc_with("WORD", Rect::new(0.0, 0.0, body - 1.0, 100.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..4, |f| f.over.tracking = Some(200.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(cs.is_overset() || all_lines(&cs).len() > 1, "narrower than its glyphs still doesn't fit");
+}
+
+/// The same at a word space inside a paragraph: the line as wide as its glyphs keeps its last word.
+#[test]
+fn tracking_after_the_last_glyph_doesnt_push_a_word_to_the_next_line() {
+    let first = "TRACK THESE CAPITALS";
+    let sum = |t: f64| tracked_lines(first, 1e5, ParaAttrs::default(), t)[0].glyphs.iter().map(|x| x.adv).sum::<f64>();
+    let (tracked, plain) = (sum(200.0), sum(0.0));
+    let n = first.chars().count() as f64;
+    let body = tracked - (tracked - plain) / n;
+    let text = format!("{first} BRANDS");
+    let lines = tracked_lines(&text, body + 0.05, ParaAttrs::default(), 200.0);
+    assert_eq!(&text[lines[0].range.clone()].trim_end(), &first, "{:?}", lines.iter().map(|l| &text[l.range.clone()]).collect::<Vec<_>>());
 }
 
 #[test]

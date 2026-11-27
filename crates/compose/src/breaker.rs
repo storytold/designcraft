@@ -357,7 +357,14 @@ pub(crate) fn hang_right(g: &Glyph, sp: &Spacing) -> f64 {
 }
 
 fn right_hang(g: &Glyph, sp: &Spacing) -> f64 {
-    g.cjk_hang.max(hang_right(g, sp)) - g.moji.end
+    g.cjk_hang.max(hang_right(g, sp)) - g.moji.end + if sp.justify { 0.0 } else { trailing_space(g) }
+}
+
+/// The tracking (and kerning) after the last glyph on a line: InDesign doesn't count it when it
+/// fits a ragged line, so a tracked word as wide as its frame stays on one line. Justified lines
+/// keep counting it (the justifier would squeeze the letters to make room).
+fn trailing_space(g: &Glyph) -> f64 {
+    if g.is_space() || g.moji.active || is_cjk(g.ch) || g.moji.body <= 0.0 { 0.0 } else { (g.adv - g.moji.body).max(0.0) }
 }
 
 /// The part of a hyphen after `g` (of width `hw`) that hangs past the line's end.
@@ -449,8 +456,11 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
                 it.push(gl);
                 ig.push(i);
             } else {
-                // Ragged right (Knuth): glue(0, s, 0) penalty(0) glue(w, -s, 0).
-                it.push(Item::glue(0.0, sp.ragged_stretch, 0.0));
+                // Ragged right (Knuth): glue(0, s, 0) penalty(0) glue(w, -s, 0). The glue is a
+                // break too, so it hangs what the penalty hangs.
+                let mut gl = Item::glue(0.0, sp.ragged_stretch, 0.0);
+                gl.hang = prev_hang;
+                it.push(gl);
                 ig.push(i);
                 let mut p = Item::penalty(0.0, 0.0, false);
                 p.hang = prev_hang;
@@ -507,10 +517,13 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
         }
     }
     // Paragraph end: fill glue + forced break.
-    it.push(Item::glue(0.0, INF, 0.0));
+    let end_hang = if n > 0 { right_hang(&glyphs[n - 1], sp) } else { 0.0 };
+    let mut fill = Item::glue(0.0, INF, 0.0);
+    fill.hang = end_hang;
+    it.push(fill);
     ig.push(n);
     let mut p = Item::penalty(0.0, -INF, false);
-    p.hang = if n > 0 { right_hang(&glyphs[n - 1], sp) } else { 0.0 };
+    p.hang = end_hang;
     if let Some(g) = glyphs.last() {
         p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
     }
@@ -598,7 +611,7 @@ fn overlong_words(items: &[Item], ig: &[usize], glyphs: &[Glyph], measure: f64) 
             Kind::Penalty if it.p >= INF => {}
             Kind::Glue | Kind::Penalty => {
                 if let Some((a, b)) = seg.take()
-                    && w > measure + FIT_EPS
+                    && w - it.hang > measure + FIT_EPS
                 {
                     let marks = out.get_or_insert_with(|| vec![false; glyphs.len()]);
                     for i in a..b {
