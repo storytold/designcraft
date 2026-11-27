@@ -800,7 +800,23 @@ fn list(
                         (shown_w > 0.0).then(|| (pw as f64 / (shown_w / 72.0)).round())
                     })();
                     let page = u.page.map(|p| d.page_name(p));
-                    json!({"id": it.id.0, "page": page, "ppi": ppi})
+                    let mut out = json!({"id": it.id.0, "page": page, "ppi": ppi});
+                    // InDesign's Object Layer Options when this placement overrides the file's
+                    // layer visibility: each layer, as listed, and whether the placement shows it.
+                    if let Content::Graphic(g) = &it.content
+                        && let Some(o) = g.layer_options.as_ref().filter(|o| o.has_visibility_overrides())
+                    {
+                        let layers: Vec<Value> = o
+                            .layers
+                            .iter()
+                            .map(|l| {
+                                let name = l.get("Name").map(|n| n.strip_prefix("$ID/").unwrap_or(n)).unwrap_or("");
+                                json!({"name": name, "visible": l.get("CurrentVisibility").is_none_or(|v| v == "true")})
+                            })
+                            .collect();
+                        out["layers"] = Value::Array(layers);
+                    }
+                    out
                 })
                 .collect();
             let pdf_crop = (a.mime == "application/pdf").then(|| a.pdf_crop.name());
@@ -988,14 +1004,29 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let a = st.doc.assets.get(&aid).ok_or_else(|| bad("links.relink", "no such graphic"))?;
     // Build the replacement before the edit: a file that cannot be read leaves the document as it was.
     let fresh = relinked_asset(a, Path::new(&path), st.path.as_deref().map(Path::new))?;
+    let flat = flat_raster(&path);
     let r = s.edit(|d, _| {
         let name = fresh.name.clone();
         d.assets.insert(aid, fresh);
+        if flat {
+            for id in uses(d, aid) {
+                if let Some(Content::Graphic(g)) = d.item_mut(id).map(|it| &mut it.content) {
+                    g.layer_options = None;
+                }
+            }
+        }
         Ok(json!({"name": name}))
     });
     s.link_checks.images.clear();
     designcraft_doc::asset_data::links_changed();
     r
+}
+
+/// A file format with no layers to show or hide: the Object Layer Options kept for the old
+/// file name layers the new one doesn't have, so a relink drops them.
+fn flat_raster(path: &str) -> bool {
+    let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    matches!(ext.as_str(), "tif" | "tiff" | "jpg" | "jpeg" | "png")
 }
 
 /// `links.relinkFolder`: relink graphics to same-named files in a folder and/or with another
@@ -2202,6 +2233,62 @@ mod text_link_read_tests {
         assert_eq!(status_of(&big, 10), "modified");
         assert!(read(&big).unwrap_err().contains("larger than"));
         assert!(!super::checkable_size(MAX_TEXT_LINK_BYTES as usize + 1), "placing it doesn't link it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod relink_layer_options_tests {
+    use super::*;
+
+    fn with_hidden_layer(s: &mut Session) {
+        let ids: Vec<ItemId> = s.doc().unwrap().doc.spreads[0].items.iter().map(|it| it.id).collect();
+        s.edit(|d, _| {
+            for id in &ids {
+                if let Some(Content::Graphic(g)) = d.item_mut(*id).map(|it| &mut it.content) {
+                    g.layer_options = Some(designcraft_doc::GraphicLayerOptions {
+                        layers: vec![
+                            [("Name", "Background"), ("OriginalVisibility", "true"), ("CurrentVisibility", "false")]
+                                .into_iter()
+                                .map(|(k, v)| (k.to_string(), v.to_string()))
+                                .collect(),
+                        ],
+                        ..Default::default()
+                    });
+                }
+            }
+            Ok(json!({}))
+        })
+        .unwrap();
+    }
+
+    fn has_layer_options(s: &Session) -> bool {
+        s.doc().unwrap().doc.spreads[0].items.iter().any(|it| matches!(&it.content, Content::Graphic(g) if g.layer_options.is_some()))
+    }
+
+    #[test]
+    fn relinking_to_a_file_with_no_layers_drops_the_old_layer_options() {
+        let dir = std::env::temp_dir().join(format!("dc-relink-layers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200u8; 64] }.to_png();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"##;
+        let (a, b, c) = (dir.join("a.svg"), dir.join("b.svg"), dir.join("flat.png"));
+        std::fs::write(&a, svg).unwrap();
+        std::fs::write(&b, svg).unwrap();
+        std::fs::write(&c, &png).unwrap();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.place", &json!({"path": a.to_string_lossy()})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        let asset = s.doc().unwrap().doc.assets.keys().next().copied().unwrap();
+        with_hidden_layer(&mut s);
+        let listed = s.execute("links.list", &json!({})).unwrap();
+        assert_eq!(listed[0]["uses"][0]["layers"], json!([{"name": "Background", "visible": false}]), "{listed}");
+        s.execute("links.relink", &json!({"asset": asset.0, "path": b.to_string_lossy()})).unwrap();
+        assert!(has_layer_options(&s), "a file that can have layers keeps them");
+        s.execute("links.relink", &json!({"asset": asset.0, "path": c.to_string_lossy()})).unwrap();
+        assert!(!has_layer_options(&s), "a flat raster has no layers to hide");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
