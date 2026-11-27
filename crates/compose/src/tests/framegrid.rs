@@ -459,4 +459,64 @@ mod vertical {
         let roman = (lines[0].baseline - top) / (bottom - top);
         assert!(close(lines[0].baseline, rows.top + rows.pitch + roman * rows.cell), "{}", lines[0].baseline);
     }
+
+    #[test]
+    fn a_frame_as_wide_as_its_rows_holds_a_line_on_every_row() {
+        // 17 rows of 12 pt cells 18 pt apart are 300 pt: the last row ends at the frame's edge. The
+        // face's descender passes that edge, and the line still goes on the row, as a horizontal
+        // frame 300 pt high takes it.
+        let text = vec!["AB"; 30].join("\n");
+        let count = |vertical: bool| {
+            let rect = if vertical { Rect::new(0.0, 0.0, 300.0, 400.0) } else { Rect::new(0.0, 0.0, 400.0, 300.0) };
+            let (mut d, sid, fid) = doc_with(&text, rect, aligned(R::EmCenter));
+            let st = d.story_mut(sid).unwrap();
+            st.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+            st.vertical = vertical;
+            d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            all_lines(&cs).len()
+        };
+        assert_eq!((count(false), count(true)), (17, 17));
+    }
+
+    #[test]
+    fn an_empty_paragraph_takes_its_marks_rows_as_in_horizontal_text() {
+        let row_after = |vertical: bool, mark: f64| {
+            let (lines, rows) = grid_lines("AB\n\nCD", aligned(R::EmCenter), |d, sid| {
+                let st = d.story_mut(sid).unwrap();
+                st.vertical = vertical;
+                st.format_chars(3..4, |f| {
+                    f.over.size = Some(mark);
+                    f.over.leading = Some(designcraft_doc::Leading::Points(6.0));
+                });
+            });
+            ((em_box(lines.last().unwrap()).0 - rows.top) / rows.pitch).round()
+        };
+        for mark in [12.0, 36.0] {
+            assert_eq!(row_after(true, mark), row_after(false, mark), "{mark} pt mark");
+        }
+        assert!(row_after(true, 36.0) >= 4.0, "a 36 pt mark takes rows 1 to 3: {}", row_after(true, 36.0));
+    }
+
+    #[test]
+    fn vertical_justification_moves_lines_by_whole_rows() {
+        // The turned box is as deep as the frame is wide (300), so Bottom is the frame's left edge.
+        for vj in [designcraft_doc::VerticalJustification::Bottom, designcraft_doc::VerticalJustification::Center] {
+            let (lines, rows) = grid_lines("AB\nCD\nEF", aligned(R::EmCenter), |d, sid| {
+                upright(d, sid);
+                let fid = d.story(sid).unwrap().frames[0];
+                d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = vj;
+            });
+            for l in &lines {
+                let at = (em_box(l).0 - rows.top) / rows.pitch;
+                assert!((at - at.round()).abs() < 1e-6, "{vj:?}: a line between rows ({at})");
+            }
+            let last = (em_box(lines.last().unwrap()).0 - rows.top) / rows.pitch;
+            assert!(last.round() > 2.0, "{vj:?}: the lines moved ({last})");
+            if vj == designcraft_doc::VerticalJustification::Bottom {
+                let next = rows.top + (last.round() + 1.0) * rows.pitch + rows.cell;
+                assert!(next > 300.0 + 1e-6, "{vj:?}: a row is left beyond the last line ({last})");
+            }
+        }
+    }
 }
