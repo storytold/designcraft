@@ -444,6 +444,37 @@ mod tests {
     }
 
     #[test]
+    fn an_indesign_optical_size_style_is_the_variable_font_at_that_size() {
+        let base = crate::testing::font_with_names(
+            &[
+                (1, "Opsz Synth"),
+                (2, "Regular"),
+                (6, "OpszSynth-Regular"),
+                (256, "Optical size"),
+                (257, "Weight"),
+                (258, "Text ExtraBold"),
+                (259, "Display ExtraBold"),
+            ],
+            &['X'],
+        )
+        .unwrap();
+        let data = crate::testing::with_fvar(
+            &base,
+            &[(*b"opsz", 8.0, 12.0, 72.0, 256), (*b"wght", 100.0, 400.0, 900.0, 257)],
+            &[(258, None, vec![12.0, 800.0]), (259, None, vec![72.0, 800.0])],
+        )
+        .unwrap();
+        let db = FontDb::global();
+        db.add_font(data);
+        let style = "Optical Size-37.860 ExtraBold";
+        let face = db.face("Opsz Synth", style);
+        let at = |tag: &[u8; 4]| face.coords.iter().find(|(t, _)| t == tag).map(|(_, v)| *v);
+        assert_eq!((at(b"opsz"), at(b"wght")), (Some(37.86), Some(800.0)), "{:?}", face.coords);
+        assert_eq!(face.style, style);
+        assert!(db.scoped(0).has_style("Opsz Synth", style));
+    }
+
+    #[test]
     fn variable_font_named_instances_are_styles() {
         // Uses a variable system font when one is installed (macOS ships several).
         let Some(data) =

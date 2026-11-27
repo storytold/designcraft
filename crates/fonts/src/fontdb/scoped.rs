@@ -2,7 +2,7 @@
 use super::face::{BUNDLED, FontSource, enumerate_faces};
 use super::face::{FALLBACK_FAMILY, FontFace, last_resort_face, make_face};
 use super::fallback::{cjk_chain, script_chain};
-use super::names::{alternate_names, base_style, has_wws_family, known_as, norm, style_italic, style_weight};
+use super::names::{alternate_names, base_style, has_wws_family, indesign_optical_size, known_as, norm, style_italic, style_weight};
 use super::{Arc, BezPath, FamilyInfo, FontDb, MetadataProvider, PoisonError};
 
 /// One document's view of the [`FontDb`] ([`FontDb::scoped`]): the fonts of its `Document Fonts`
@@ -315,12 +315,18 @@ impl ScopedFonts<'_> {
 
     /// `Style {wght:650,wdth:90}`: the named style's font at those axis values, made on first use.
     fn instance(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
+        self.instance_named(family, style, style)
+    }
+
+    /// [`Self::instance`] for the axis settings in `spec`, the face named `label`.
+    fn instance_named(&self, family: &str, spec: &str, label: &str) -> Option<Arc<FontFace>> {
+        let style = spec;
         let open = style.find('{')?;
         let base = self.find(family, style[..open].trim())?;
         if base.skrifa().is_none_or(|f| f.axes().is_empty()) {
             return Some(base);
         }
-        let key = (base.id, style.to_string());
+        let key = (base.id, label.to_string());
         if let Some(f) = self.db.instances.read().unwrap_or_else(PoisonError::into_inner).get(&key) {
             return Some(f.clone());
         }
@@ -350,13 +356,18 @@ impl ScopedFonts<'_> {
                 None => {}
             }
         }
-        let f = make_face(base.bytes.clone(), base.source.clone(), base.index, base.family.clone(), style.to_string(), coords)?;
+        let f = make_face(base.bytes.clone(), base.source.clone(), base.index, base.family.clone(), label.to_string(), coords)?;
         Some(self.db.instances.write().unwrap_or_else(PoisonError::into_inner).entry(key).or_insert_with(|| Arc::new(f)).clone())
     }
 
     pub(super) fn find(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
         if style.contains('{') {
             return self.instance(family, style);
+        }
+        if let Some(spec) = indesign_optical_size(style)
+            && let Some(f) = self.instance_named(family, &spec, style)
+        {
+            return Some(f);
         }
         let faces = self.db.read_faces();
         // The document's fonts first: they stand in for other fonts of the same name.
