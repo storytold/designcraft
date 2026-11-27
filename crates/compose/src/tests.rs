@@ -8126,6 +8126,25 @@ fn a_word_longer_than_the_line_breaks_at_the_column_edge() {
 }
 
 #[test]
+fn a_web_address_breaks_after_a_dot_between_letters_but_a_decimal_stays_whole() {
+    use designcraft_doc::Composer;
+    let width = |t: &str| {
+        let l = &tracked_lines(t, 1e5, ParaAttrs::default(), 0.0)[0];
+        l.end_x - l.x0
+    };
+    let host = "visit example.org/x1";
+    let measure = width("visit example.") + 1.0;
+    for composer in [Composer::Paragraph, Composer::SingleLine] {
+        let para = ParaAttrs { composer: Some(composer), ..Default::default() };
+        let lines = tracked_lines(host, measure, para.clone(), 0.0);
+        assert_eq!(&host[lines[0].range.clone()].trim_end(), &"visit example.", "{composer:?}");
+        let dec = "pay 12.50 now";
+        let lines = tracked_lines(dec, width("pay 12.") + 1.0, para, 0.0);
+        assert!(lines.iter().all(|l| !dec[l.range.clone()].trim().ends_with('.')), "{composer:?}");
+    }
+}
+
+#[test]
 fn a_line_that_exactly_fills_the_measure_fits() {
     use designcraft_doc::Composer;
     let text = "#knowyourplastic";

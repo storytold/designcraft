@@ -360,6 +360,10 @@ fn right_hang(g: &Glyph, sp: &Spacing) -> f64 {
     g.cjk_hang.max(hang_right(g, sp)) - g.moji.end
 }
 
+fn dot_break(glyphs: &[Glyph], i: usize) -> bool {
+    glyphs[i].ch == '.' && i > 0 && glyphs[i - 1].ch.is_alphabetic() && glyphs.get(i + 1).is_some_and(|n| n.ch.is_alphabetic() && !is_cjk(n.ch))
+}
+
 /// The part of a hyphen after `g` (of width `hw`) that hangs past the line's end.
 fn hyphen_hang(g: &Glyph, hw: f64, sp: &Spacing) -> f64 {
     if sp.optical { hw * hang('-').1 * optical_scale(g, sp) } else { 0.0 }
@@ -487,7 +491,10 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
                 p.hang = right_hang(g, sp);
                 p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
                 push_inword(&mut it, &mut ig, p, i + 1, sp);
-            } else if matches!(g.ch, '\u{2013}' | '\u{2014}' | '/') || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp)) {
+            } else if matches!(g.ch, '\u{2013}' | '\u{2014}' | '/')
+                || dot_break(glyphs, i)
+                || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp))
+            {
                 let mut p = Item::penalty(0.0, 0.0, false);
                 p.hang = right_hang(g, sp);
                 p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
@@ -1012,6 +1019,7 @@ pub fn greedy(
                         }
                     }
                 } else if matches!(g.ch, '-' | '\u{2010}' | '\u{2013}' | '\u{2014}' | '/')
+                    || dot_break(glyphs, i)
                     || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp))
                 {
                     last_ok = Some((i + 1, false));
