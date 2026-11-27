@@ -519,4 +519,15 @@ mod vertical {
             }
         }
     }
+
+    #[test]
+    fn centre_and_bottom_take_the_rows_horizontal_text_takes() {
+        // Measured in InDesign 20.4.1: the rows are the same in both directions, and Bottom reaches
+        // the row that ends at the frame's left edge.
+        use designcraft_doc::VerticalJustification::{Bottom, Center};
+        for (extent, lines, centre, bottom) in JUSTIFIED_ROWS {
+            assert_eq!(justified_first_row(true, extent, lines, Center), centre, "Center, {extent} pt, {lines} lines");
+            assert_eq!(justified_first_row(true, extent, lines, Bottom), bottom, "Bottom, {extent} pt, {lines} lines");
+        }
+    }
 }
