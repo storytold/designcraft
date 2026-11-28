@@ -171,14 +171,15 @@ pub(super) const RULER_UNITS: [designcraft_geom::Unit; 9] = {
     [Points, Picas, Inches, InchesDecimal, Millimeters, Centimeters, Ciceros, Agates, Pixels]
 };
 
-/// The units a ruler's menu offers, in InDesign's order. Show CJK Features adds Q and H, as the
-/// Japanese edition's rulers list H (#1357); without it the English menus stay as #1074 left them.
-/// A document in a unit the list does not hold keeps that unit at the end.
+/// The units a ruler's menu offers, in InDesign's order. Show CJK Features adds H, as the Japanese
+/// edition's ruler list does (#1357); 級 (Q), the same length, is a text-size unit and stays out of
+/// the ruler list. Without Show CJK Features the English menus stay as #1074 left them. A document
+/// in a unit the list does not hold keeps that unit at the end.
 pub(crate) fn ruler_units(cjk: bool, current: Option<designcraft_geom::Unit>) -> Vec<designcraft_geom::Unit> {
     use designcraft_geom::Unit;
     let mut units: Vec<Unit> = RULER_UNITS.to_vec();
     if cjk {
-        units.extend([Unit::Q, Unit::Ha]);
+        units.push(Unit::Ha);
     }
     if let Some(cur) = current.filter(|u| !units.contains(u)) {
         units.push(cur);
