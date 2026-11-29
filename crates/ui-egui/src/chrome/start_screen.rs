@@ -74,6 +74,7 @@ mod framework {
 
     /// A start screen button with a document thumbnail for its face. The framework owns focus, input and its AX node.
     #[derive(craft_ui_widgets::contract::Component, craft_ui_widgets::contract::Props)]
+    #[component(content_painter)]
     struct StartTile<'a> {
         #[common]
         common: Common,
