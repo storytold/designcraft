@@ -1279,6 +1279,30 @@ mod size_bounds_tests {
         }
     }
 
+    /// A paragraph can be set to Auto Kashida Width when its style sets a width: `"auto"` is an
+    /// override of its own, while `null` removes the override and gives the style's width back.
+    /// Emptying the field sent `null`, so the style's width came back instead of Auto (#3213).
+    #[test]
+    fn a_paragraph_takes_auto_kashida_width_over_its_styles_width() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Wide", "para": {"paragraphKashidaWidth": 4}})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [20, 20, 400, 300], "content": "text", "text": "بسم الله"})).unwrap();
+        s.execute("text.select", &json!({"story": f["story"].clone(), "anchor": 0, "focus": 0})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Wide"})).unwrap();
+        let width = |s: &mut Session| s.execute("type.selectionAttrs", &json!({})).unwrap()["para"]["paragraphKashidaWidth"].as_f64();
+        assert_eq!(width(&mut s), Some(4.0), "the style's width");
+        s.execute("type.para", &json!({"attrs": {"paragraphKashidaWidth": 1}})).unwrap();
+        assert_eq!(width(&mut s), Some(1.0), "the paragraph's own width");
+        s.execute("type.para", &json!({"attrs": {"paragraphKashidaWidth": "auto"}})).unwrap();
+        assert_eq!(width(&mut s), None, "Auto, over the style's width");
+        s.execute("type.para", &json!({"attrs": {"paragraphKashidaWidth": null}})).unwrap();
+        assert_eq!(width(&mut s), Some(4.0), "null removes the override");
+        // Only an attribute that can be unset takes "auto".
+        let e = s.execute("type.para", &json!({"attrs": {"spaceBefore": "auto"}})).expect_err("refused").to_string();
+        assert!(e.contains("spaceBefore"), "{e}");
+    }
+
     /// `type.para` set any number for paragraph indents, spacing and justification: a negative
     /// left indent or Space Before, word spacing of 5000% and a Minimum above Maximum all went into the paragraph,
     /// and Single Word Justification took any alignment. Values outside the ranges are refused,

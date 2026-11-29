@@ -13,6 +13,23 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+/// The JSON value that sets an attribute that can hold an explicit unset (those deserialized with
+/// [`deserialize_explicit_value`], such as Kashida Width or Underline Weight) to its unset value,
+/// Auto, as an override of its own. `null` removes the override instead, so the paragraph or
+/// character goes back to its style's value.
+pub const ATTR_AUTO: &str = "auto";
+
+/// Whether an `attr_set!` field was declared with a deserializer: only fields that can hold an
+/// explicit unset are, and only they take [`ATTR_AUTO`].
+macro_rules! explicit_unset {
+    () => {
+        false
+    };
+    ($deserialize:literal) => {
+        true
+    };
+}
+
 macro_rules! attr_set {
     (
         $(#[$m:meta])*
@@ -69,6 +86,8 @@ macro_rules! attr_set {
                     if k == stringify!($field).replace('_', "") {
                         if value.is_null() {
                             self.$field = None;
+                        } else if explicit_unset!($($deserialize)?) && value.as_str() == Some($crate::ATTR_AUTO) {
+                            self.$field = Some(serde_json::from_value(serde_json::Value::Null).map_err(|e| format!("{key}: {e}"))?);
                         } else {
                             self.$field = Some(serde_json::from_value(value.clone()).map_err(|e| format!("{key}: {e}"))?);
                         }

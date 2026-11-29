@@ -8660,8 +8660,9 @@ fn justification(lang: &str, ui: &mut egui::Ui, d: &mut Dialog, prefix: &str, cu
     }
 }
 
-/// Kashida Width: the most tatweels a kashida takes at one join. Empty is Auto (up to 1.5 em), and
-/// emptying the field goes back to it.
+/// Kashida Width: the most tatweels a kashida takes at one join. Empty is Auto (up to 1.5 em).
+/// Emptying the field sets Auto as a value of its own, so a paragraph gets Auto even when its
+/// style sets a width (`null` would only remove the override, giving the style's width back).
 fn kashida_width(lang: &str, ui: &mut egui::Ui, d: &mut Dialog, prefix: &str, current: &Value) {
     let auto = crate::i18n::tr(lang, "Auto");
     ui.horizontal(|ui| {
@@ -8673,7 +8674,7 @@ fn kashida_width(lang: &str, ui: &mut egui::Ui, d: &mut Dialog, prefix: &str, cu
             .spinner()
             .width(72.0);
         if let Some(v) = field.show_or_clear(ui) {
-            d.fields.insert(format!("{prefix}paragraphKashidaWidth"), v.map_or(Value::Null, |v| json!(v.round())));
+            d.fields.insert(format!("{prefix}paragraphKashidaWidth"), v.map_or(json!(designcraft_doc::ATTR_AUTO), |v| json!(v.round())));
         }
         crate::rtl::label(ui, crate::i18n::tr(lang, "tatweels at a join"));
     });
