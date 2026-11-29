@@ -26,6 +26,7 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             st.selection.text.map(|selection| selection.story.0),
             st.selection.cells.map(|selection| selection.story.0),
             st.selection.items.to_vec(),
+            st.selected_story_ids(),
         )
     });
     // Stories that differ show unchecked, not as a dash; a click turns it on for all of them.

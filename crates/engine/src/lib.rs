@@ -27,7 +27,7 @@ mod tooling;
 use std::sync::Arc;
 
 use designcraft_compose::Cache;
-use designcraft_doc::{Document, LayerId, Selection};
+use designcraft_doc::{Document, LayerId, Selection, StoryId};
 use serde_json::Value;
 
 pub use cmd::params::{check_keys, check_params};
@@ -176,6 +176,20 @@ impl DocState {
             links: Default::default(),
         }
     }
+    /// The stories of the text selection, selected cells, and selected text frames, in target order without duplicates.
+    pub fn selected_story_ids(&self) -> Vec<StoryId> {
+        let mut stories: Vec<StoryId> = self.selection.text.map(|t| t.story).into_iter().chain(self.selection.cells.map(|c| c.story)).collect();
+        stories.dedup();
+        for id in &self.selection.items {
+            if let Some(tf) = self.doc.item(*id).and_then(|i| i.text_frame())
+                && !stories.contains(&tf.story)
+            {
+                stories.push(tf.story);
+            }
+        }
+        stories
+    }
+
     /// The document changed: it gets a revision no document state had before. A cancelled
     /// gesture puts back the revision it began at, so the numbers its previews used are never
     /// handed out again (a cache entry for one would show the cancelled preview).

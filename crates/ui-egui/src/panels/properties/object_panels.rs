@@ -488,31 +488,32 @@ mod framework {
         } else {
             active.doc.settings.new_object.to_stroke()
         };
-        let doc = Some(active.doc.clone());
+        let doc = active.doc.clone();
+        let owner = crate::framework_transform::object_edit_target(app);
         let label_w =
             caption_width(app, ui, &["Weight:", "Cap:", "Join:", "Miter Limit:", "Align Stroke:", "Type:", "Start/End:", "Gap Color:", "Color:"]);
         let wide = (full_width(ui) - label_w - 8.0).clamp(60.0, 220.0);
         let at = labelled(ui, &tr("Weight:"), label_w, 60.0);
-        let id = cid(ui, "weight");
+        let id = cid(ui, "weight").with(owner);
         if let Some(Some(v)) = number_field(ui, Some(at), id, Number::new(&tr("Weight:"), Some(st.weight), Quantity::Points)) {
             let _ = app.run("object.stroke", json!({"weight": v.clamp(0.0, 1000.0)}));
         }
         let at = labelled(ui, &tr("Cap:"), label_w, wide);
         let caps: Vec<(&str, &'static str)> = CAPS.iter().map(|(l, v, _)| (*l, *v)).collect();
         let cur = CAPS.iter().find(|c| c.2 == st.cap).map(|c| c.1);
-        let id = cid(ui, "cap");
+        let id = cid(ui, "cap").with(owner);
         if let Some(v) = segmented(app, ui, at, id, &tr("Cap:"), cur, &caps) {
             let _ = app.run("object.stroke", json!({"cap": v}));
         }
         let at = labelled(ui, &tr("Join:"), label_w, wide);
         let joins: Vec<(&str, &'static str)> = JOINS.iter().map(|(l, v, _)| (*l, *v)).collect();
         let cur = JOINS.iter().find(|c| c.2 == st.join).map(|c| c.1);
-        let id = cid(ui, "join");
+        let id = cid(ui, "join").with(owner);
         if let Some(v) = segmented(app, ui, at, id, &tr("Join:"), cur, &joins) {
             let _ = app.run("object.stroke", json!({"join": v}));
         }
         let at = labelled(ui, &tr("Miter Limit:"), label_w, 60.0);
-        let id = cid(ui, "miter");
+        let id = cid(ui, "miter").with(owner);
         // The miter limit is a multiple of the stroke weight: it shows its times sign ("4×"), as the old panel's "4 x".
         let miter = NumberField::new(tr("Miter Limit:"), Bind::given(Some(st.miter_limit)))
             .id(id)
@@ -527,7 +528,7 @@ mod framework {
         let at = labelled(ui, &tr("Align Stroke:"), label_w, wide);
         let aligns: Vec<(&str, &'static str)> = STROKE_ALIGNS.iter().map(|(l, v, _)| (*l, *v)).collect();
         let cur = STROKE_ALIGNS.iter().find(|c| c.2 == st.align).map(|c| c.1);
-        let id = cid(ui, "align");
+        let id = cid(ui, "align").with(owner);
         if let Some(v) = segmented(app, ui, at, id, &tr("Align Stroke:"), cur, &aligns) {
             let _ = app.run("object.stroke", json!({"align": v}));
         }
@@ -558,7 +559,7 @@ mod framework {
             StrokeType::Style { name } => name.clone(),
             k => tr(k.label()),
         };
-        let id = cid(ui, "type");
+        let id = cid(ui, "type").with(owner);
         let picked = Select::new(tr("Type"), Bind::given(held.map_or(Mixed::Mixed, Mixed::Same)), &entries)
             .id(id)
             .placeholder(shown)
@@ -574,7 +575,7 @@ mod framework {
         let ink = Tokens::get(ui.ctx()).text_strong;
         for (key, label, name, cur, flip) in [("start", "Start/End:", "Start/End", st.start, true), ("end", "", "End", st.end, false)] {
             let at = labelled(ui, &tr(label), label_w, wide.min(140.0));
-            let id = cid(ui, ("arrowhead", key));
+            let id = cid(ui, ("arrowhead", key)).with(owner);
             let picked = Select::new(tr(name), Bind::given(Mixed::Same(cur)), &arrows)
                 .id(id)
                 .picture(move |a: &Arrowhead, cx: &ContentPainterCx<'_>, rect: Rect| paint_arrow(&cx.painter, rect, *a, flip, ink))
@@ -586,13 +587,11 @@ mod framework {
                 let _ = app.run("object.stroke", json!({key: a}));
             }
         }
-        if let Some(doc) = &doc {
-            for (label, key, cur) in [("Gap Color:", "gapSwatch", st.gap_swatch.clone()), ("Color:", "swatch", st.swatch.clone())] {
-                let at = labelled(ui, &tr(label), label_w, wide.min(180.0));
-                let id = cid(ui, key);
-                if let Some(n) = swatch_select(ui, Some(at), id, &tr(label), doc, Some(&cur), Some(&cur)) {
-                    let _ = app.run("object.stroke", json!({key: n}));
-                }
+        for (label, key, cur) in [("Gap Color:", "gapSwatch", st.gap_swatch.clone()), ("Color:", "swatch", st.swatch.clone())] {
+            let at = labelled(ui, &tr(label), label_w, wide.min(180.0));
+            let id = cid(ui, key).with(owner);
+            if let Some(n) = swatch_select(ui, Some(at), id, &tr(label), &doc, Some(&cur), Some(&cur)) {
+                let _ = app.run("object.stroke", json!({key: n}));
             }
         }
     }
