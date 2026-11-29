@@ -205,6 +205,16 @@ mod visual_regressions {
         0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
     }
 
+    /// Finds the painted label, including when the dock's memoized paint is replayed as a chunk.
+    fn properties_tab_text(shape: &egui::Shape) -> Option<&egui::epaint::TextShape> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.job.text == "Properties" => Some(text),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(properties_tab_text),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().find_map(|shape| properties_tab_text(&shape.shape)),
+            _ => None,
+        }
+    }
+
     #[test]
     fn selected_dock_tab_has_readable_rendered_contrast_in_every_theme() {
         for brightness in crate::theme::Brightness::ALL {
@@ -229,14 +239,8 @@ mod visual_regressions {
                     let output = frame(&mut app);
                     assert_eq!(ctx.content_rect().size(), vec2(width, 640.0));
                     assert_eq!(ctx.pixels_per_point(), scale);
-                    let text = output
-                        .shapes
-                        .iter()
-                        .find_map(|shape| match &shape.shape {
-                            egui::Shape::Text(text) if text.galley.job.text == "Properties" => Some(text),
-                            _ => None,
-                        })
-                        .expect("the active Properties tab is painted");
+                    let text =
+                        output.shapes.iter().find_map(|shape| properties_tab_text(&shape.shape)).expect("the active Properties tab is painted");
                     let color = text.galley.job.sections.first().expect("tab text has a format").format.color;
                     let a = luminance(color);
                     let b = luminance(tokens.panel);
