@@ -1,3 +1,4 @@
+mod catalog;
 use crate::DesignApp;
 use craft_wingman::{Host, Tool};
 use serde_json::{Value, json};
@@ -68,6 +69,7 @@ fn arguments(name: &str, args: &Value) -> Result<Action, String> {
     for (key, value) in obj {
         let prop = action.schema["properties"].get(key).ok_or_else(|| format!("Unknown parameter {key}"))?;
         let valid = match prop["type"].as_str() {
+            Some("object") => value.is_object() && value.to_string().len() <= 65536,
             Some("integer") => value.is_i64() || value.is_u64(),
             Some("number") => value.is_number(),
             Some("string") => value.as_str().is_some_and(|s| s.len() <= 65536),
@@ -93,6 +95,30 @@ fn arguments(name: &str, args: &Value) -> Result<Action, String> {
 
 fn actions() -> Vec<Action> {
     vec![
+        action(
+            "find_design_command",
+            "",
+            "Design tools",
+            "Search by native command ID or menu label (e.g. path, gradient, table, style, layout). Returns current availability, parameter contract and access mode.",
+            json!({"query":{"type":"string"},"offset":{"type":"integer","minimum":0}}),
+            &[],
+        ),
+        action(
+            "read_design_command",
+            "",
+            "Design tools",
+            "Inspect a read command returned by find_design_command with its documented parameters.",
+            json!({"id":{"type":"string"},"parameters":{"type":"object"}}),
+            &["id", "parameters"],
+        ),
+        action(
+            "edit_design_command",
+            "wingman.native",
+            "Design tools",
+            "Execute one document operation returned by find_design_command with its documented parameters. Uses native selection, validation and history.",
+            json!({"id":{"type":"string"},"parameters":{"type":"object"}}),
+            &["id", "parameters"],
+        ),
         action(
             "format_text",
             "type.char",
@@ -279,6 +305,10 @@ impl Host for DesignApp {
                 for g in &s.guides {
                     (g.spread, g.page, g.index).hash(&mut h);
                 }
+                self.session.loaded.as_ref().map(|l| l.asset.0).hash(&mut h);
+                for next in &self.session.loaded_queue {
+                    next.asset.0.hash(&mut h);
+                }
                 self.view().map(|v| (v.origin.x.to_bits(), v.origin.y.to_bits(), v.zoom.to_bits())).hash(&mut h);
                 format!("{}:{}:{}:{}:{}", d.identity_epoch, d.uid, d.revision, d.active_layer.0, h.finish())
             },
@@ -294,7 +324,7 @@ impl Host for DesignApp {
                 json!({"count":d.doc.swatches.len(),"swatches":d.doc.swatches.iter().take(128).map(|s| json!({"name":s.name,"locked":s.locked})).collect::<Vec<_>>()})
             }
             "document" => {
-                json!({"title":d.doc.title,"pages":d.doc.page_count(),"spreads":d.doc.spreads.len(),"layers":d.doc.layers.len(),"revision":d.revision})
+                json!({"title":d.doc.title,"pages":d.doc.page_count(),"spreads":d.doc.spreads.len(),"layers":d.doc.layers.len(),"revision":d.revision,"loadedGraphic":self.session.loaded.as_ref().map(|l|json!({"id":l.asset.0,"name":d.doc.assets.get(&l.asset).map(|a|&a.name),"size":l.size}))})
             }
             "selection" => {
                 json!({"page":d.selection.page,"frames":d.selection.items.iter().take(80).filter_map(|id| d.doc.item(*id).map(frame)).collect::<Vec<_>>(),"count":d.selection.items.len(),"text":d.selection.text,"cells":d.selection.cells})
@@ -310,6 +340,11 @@ impl Host for DesignApp {
     }
     fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         let spec = arguments(name, args)?;
+        match name {
+            "find_design_command" => return Ok(catalog::browse(self, args)),
+            "read_design_command" | "edit_design_command" => return catalog::run(self, name == "edit_design_command", args),
+            _ => {}
+        }
         if name == "inspect_context" {
             return self.reference(args["view"].as_str().ok_or("Expected a view name")?).ok_or_else(|| "No active document".into());
         }
