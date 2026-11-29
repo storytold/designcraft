@@ -495,6 +495,52 @@ mod optical_margin_sdk_tests {
         assert_quiet(&h.state().app, &stable);
     }
 
+    fn type_size_draft(h: &mut Harness<'_, State>) {
+        let at = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Optical Margin Size").rect().center();
+        frame(h, Some(Event::PointerMoved(at)));
+        for pressed in [true, false] {
+            pointer(h, at, pressed);
+        }
+        for pressed in [true, false] {
+            frame(h, Some(Event::Key { key: Key::A, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND }));
+        }
+        frame(h, Some(Event::ModifiersChanged(Modifiers::NONE)));
+        frame(h, Some(Event::Text("24".into())));
+        idle(h, 2);
+        let values: Vec<_> = h
+            .query_all_by(|node| matches!(node.role(), egui::accesskit::Role::TextInput | egui::accesskit::Role::SpinButton))
+            .filter_map(|node| node.value())
+            .collect();
+        assert!(values.iter().any(|value| value.split_whitespace().next() == Some("24")), "the size editor shows the typed draft: {values:?}");
+    }
+
+    #[test]
+    fn story_size_draft_is_retired_when_the_same_frame_is_threaded_into_another_story() {
+        let (mut app, made) = fixture();
+        app.run("story.options", json!({"story": made.stories[1], "opticalMarginSize": 12.125})).unwrap();
+        app.run("selection.set", json!({"ids": [made.frames[1]]})).unwrap();
+        let mut h = harness(app, 380.0);
+        type_size_draft(&mut h);
+        h.state_mut().app.run("text.thread", json!({"from": made.frames[0], "to": made.frames[1]})).unwrap();
+        let owner = StoryId(made.stories[0]);
+        let st = h.state().app.session.active().unwrap();
+        let frame = designcraft_doc::ItemId(made.frames[1]);
+        assert_eq!(st.selection.items, [frame]);
+        assert_eq!(st.doc.item(frame).unwrap().text_frame().unwrap().story, owner);
+        let before = st.doc.story(owner).unwrap().optical_margin;
+        let undo_len = st.history.undo.len();
+        idle(&mut h, 2);
+        key(&mut h, Key::Enter);
+        let st = h.state().app.session.active().unwrap();
+        assert_eq!(st.doc.story(owner).unwrap().optical_margin, before, "the old story's draft cannot edit the thread");
+        assert_eq!(st.history.undo.len(), undo_len);
+        type_size_draft(&mut h);
+        key(&mut h, Key::Enter);
+        let st = h.state().app.session.active().unwrap();
+        assert_eq!(st.doc.story(owner).unwrap().optical_margin.size, 24.0);
+        assert_eq!(st.history.undo.len(), undo_len + 1);
+    }
+
     #[test]
     fn story_size_draft_cannot_commit_to_a_different_story() {
         let (mut app, made) = fixture();
@@ -505,26 +551,8 @@ mod optical_margin_sdk_tests {
             let st = h.state().app.session.active().unwrap();
             (made.stories.map(|id| st.doc.story(StoryId(id)).unwrap().optical_margin), st.history.undo.len(), st.history.redo.len())
         };
-        let type_size = |h: &mut Harness<'_, State>| {
-            let at = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Optical Margin Size").rect().center();
-            frame(h, Some(Event::PointerMoved(at)));
-            for pressed in [true, false] {
-                pointer(h, at, pressed);
-            }
-            for pressed in [true, false] {
-                frame(h, Some(Event::Key { key: Key::A, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND }));
-            }
-            frame(h, Some(Event::ModifiersChanged(Modifiers::NONE)));
-            frame(h, Some(Event::Text("24".into())));
-            idle(h, 2);
-            let values: Vec<_> = h
-                .query_all_by(|node| matches!(node.role(), egui::accesskit::Role::TextInput | egui::accesskit::Role::SpinButton))
-                .filter_map(|node| node.value())
-                .collect();
-            assert!(values.iter().any(|value| value.split_whitespace().next() == Some("24")), "the size editor shows the typed draft: {values:?}");
-        };
         let before = state(&h);
-        type_size(&mut h);
+        type_size_draft(&mut h);
         assert_eq!(state(&h), before, "typing has not committed");
         select_text(&mut h.state_mut().app, made.stories[1]);
         idle(&mut h, 2);
@@ -532,7 +560,7 @@ mod optical_margin_sdk_tests {
         key(&mut h, Key::Enter);
         assert_eq!(state(&h), before, "a draft for the old story cannot edit the newly selected story or its history");
 
-        type_size(&mut h);
+        type_size_draft(&mut h);
         key(&mut h, Key::Enter);
         let after = state(&h);
         assert_eq!(after.0[0], before.0[0]);

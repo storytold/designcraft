@@ -384,6 +384,46 @@ fn paragraph_panel_direction_buttons_follow_show_right_to_left_features() {
     assert_eq!((p["direction"].as_str(), p["align"].as_str()), (Some("leftToRight"), Some("left")));
 }
 
+#[test]
+fn stroke_panel_does_not_move_drafts_between_defaults_and_an_object() {
+    for (label, property, initial, draft, to_object) in [("Weight:", "weight", 1.0, "6", true), ("Miter Limit:", "miterLimit", 4.0, "6", false)] {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let id = designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [10, 10, 50, 50]})).unwrap()["id"].as_u64().unwrap());
+        let select = |app: &mut DesignApp, selected| {
+            let ids = if selected { vec![id.0] } else { Vec::new() };
+            app.run("selection.set", json!({"ids": ids})).unwrap();
+        };
+        let values = |h: &Harness<'_, DesignApp>| {
+            let st = h.state().session.active().unwrap();
+            let defaults = st.doc.settings.new_object.to_stroke();
+            let stroke = &st.doc.item(id).unwrap().stroke;
+            if property == "weight" { (defaults.weight, stroke.weight) } else { (defaults.miter_limit, stroke.miter_limit) }
+        };
+        select(&mut app, !to_object);
+        let mut h = panel_harness(app, stroke_panel);
+        h.run_steps(3);
+        assert_eq!(values(&h), (initial, initial));
+        let at = field_rect(&h, label);
+        type_field_draft(&mut h, at, draft);
+        h.run_steps(2);
+        let shown: Vec<_> = h.query_all_by(is_field).filter_map(|node| node.value()).collect();
+        assert!(shown.iter().any(|value| value.starts_with(draft)), "{label} shows a draft: {shown:?}");
+        assert_eq!(values(&h), (initial, initial));
+        select(h.state_mut(), to_object);
+        h.run_steps(2);
+        let before = h.state().session.active().unwrap().history.undo.len();
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(values(&h), (initial, initial), "{label} draft did not change ownership");
+        assert_eq!(h.state().session.active().unwrap().history.undo.len(), before);
+        let at = field_rect(&h, label);
+        type_in_field(&mut h, at, draft);
+        assert_eq!(values(&h), if to_object { (initial, 6.0) } else { (6.0, initial) });
+        assert_eq!(h.state().session.active().unwrap().history.undo.len(), before + 1);
+    }
+}
+
 /// With no selection, Stroke changes what the Pencil will draw without editing existing objects.
 #[test]
 fn stroke_panel_with_no_selection_edits_default_stroke_for_pencil_tool() {
@@ -1350,14 +1390,18 @@ fn click_in_text_frame(h: &mut Harness<'_, DesignApp>, label: &str) {
 }
 
 fn type_in_field(h: &mut Harness<'_, DesignApp>, at: egui::Rect, text: &str) {
+    type_field_draft(h, at, text);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+}
+
+fn type_field_draft(h: &mut Harness<'_, DesignApp>, at: egui::Rect, text: &str) {
     h.hover_at(at.center());
     h.drag_at(at.center());
     h.drop_at(at.center());
     h.run_steps(2);
     h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
     h.event(egui::Event::Text(text.into()));
-    h.key_press(egui::Key::Enter);
-    h.run_steps(3);
 }
 
 fn frame_options(app: &DesignApp, id: u64) -> designcraft_doc::TextFrameOptions {
