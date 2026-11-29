@@ -5824,11 +5824,19 @@ fn indian_language_text_hyphenates_between_syllables() {
         let n = st.len();
         st.format_chars(0..n, |f| f.over.language = Some(language.into()));
         let cs = compose_story(&d, sid, &ComposeOptions::default());
-        let breaks: Vec<&str> = all_lines(&cs).into_iter().filter(|l| l.hyphenated).map(|l| text[l.range.clone()].trim_end()).collect();
+        // The part of the word before each hyphenated line end: a line can start inside the word
+        // (वि / द्या / र्थी), so it is read from the word's start, not the line's.
+        let breaks: Vec<&str> = all_lines(&cs)
+            .into_iter()
+            .filter(|l| l.hyphenated)
+            .map(|l| {
+                let end = text[..l.range.end].trim_end().len();
+                &text[text[..end].rfind(' ').map_or(0, |s| s + 1)..end]
+            })
+            .collect();
         assert!(!breaks.is_empty(), "{language} text is hyphenated");
         for b in breaks {
-            let tail = b.rsplit(' ').next().unwrap_or(b);
-            assert!(prefixes.contains(&tail), "{language}: {b:?} ends in a syllable prefix of {word}");
+            assert!(prefixes.contains(&b), "{language}: {b:?} is a syllable prefix of {word}");
         }
         for l in all_lines(&cs).into_iter().filter(|l| l.hyphenated) {
             assert!(l.glyphs.iter().all(|g| g.rendered_char != '-'), "{language}: no hyphen drawn on {:?}", &text[l.range.clone()]);
