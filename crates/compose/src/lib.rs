@@ -5593,7 +5593,9 @@ fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &
     let glyph: Vec<f64> = line
         .iter()
         .map(|g| {
-            if g.is_justify_space() || g.adv <= 0.0 || g.locked_advance {
+            // A tate-chu-yoko glyph keeps its advance: scaling it would move the glyphs after it
+            // in its group off their centre.
+            if g.is_justify_space() || g.adv <= 0.0 || g.locked_advance || g.tcy.is_some() {
                 0.0
             } else {
                 let natural = g.adv / sp.glyph_desired.max(0.01);
