@@ -42,6 +42,8 @@ craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "33be356
 craft-prepress = { git = "https://github.com/storytold/craft-libs", rev = "33be35625e252cc4f06aa375b3b428521faea37d", version = "=0.1.0", features = ["flatten"] }
 # craft-update: app-specific pretend versions apply to startup and manual checks.
 craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "33be35625e252cc4f06aa375b3b428521faea37d", features = ["egui"] }
+# Shared nightly-v1 profile isolation, launch protocol, and security fence (craft-libs).
+craft-nightly = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "1f6c3a21f85ed96f8fd4ddd5a959d4e1edbedb24" }
 # internal
 designcraft-geom = { path = "crates/geom" }
 designcraft-color = { path = "crates/color" }
