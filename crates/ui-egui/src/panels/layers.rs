@@ -370,6 +370,7 @@ pub fn show(app: &mut DesignApp, ui: &mut Ui) {
     let Some(st) = app.session.active() else { return };
     let doc = st.doc.clone();
     let active = st.active_layer;
+    let st_editing_parents = st.editing_parents;
     let selected: Vec<ItemId> = st.selection.items.clone();
     let sel_layers: Vec<_> = selected.iter().filter_map(|i| doc.item(*i).map(|it| it.layer)).collect();
     let language = app.ui.language.clone();
@@ -384,8 +385,16 @@ pub fn show(app: &mut DesignApp, ui: &mut Ui) {
     let scrolled = std::cell::Cell::new(false);
     // Objects on the current spread, back to front.
     let cur = crate::canvas::current_page(app).unwrap_or(0);
-    let spread_items: Vec<std::sync::Arc<Item>> =
-        doc.page_loc(cur).and_then(|(si, _)| doc.spreads.get(si)).map(|sp| sp.items.clone()).unwrap_or_default();
+    // While parents are edited the spread in view is a parent's, and its objects are the ones listed.
+    let spread_items: Vec<std::sync::Arc<Item>> = if st_editing_parents {
+        crate::canvas::current_spread(app)
+            .or(Some(designcraft_doc::SpreadRef::Parent(0)))
+            .and_then(|r| doc.spread(r))
+            .map(|sp| sp.items.clone())
+            .unwrap_or_default()
+    } else {
+        doc.page_loc(cur).and_then(|(si, _)| doc.spreads.get(si)).map(|sp| sp.items.clone()).unwrap_or_default()
+    };
     let mut rows: Vec<Row> = Vec::new();
     let mut cmds: Vec<(&'static str, serde_json::Value)> = Vec::new();
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -545,7 +554,11 @@ pub fn show(app: &mut DesignApp, ui: &mut Ui) {
             egui::RichText::new(format!(
                 "{}: {}, {}",
                 crate::i18n::tr(&app.ui.language, "Page"),
-                app.session.page_label(cur),
+                if st_editing_parents {
+                    crate::canvas::page_box(app).map(|b| b.current_name().to_string()).unwrap_or_default()
+                } else {
+                    app.session.page_label(cur)
+                },
                 crate::i18n::count_label(&app.ui.language, if doc.layers.len() == 1 { "layer" } else { "layers" }, doc.layers.len())
             ))
             .size(11.0)
@@ -817,6 +830,26 @@ mod tests {
         click(&mut h);
         h.run_steps(2);
         assert!(renaming(&h), "a slow double-click renames");
+    }
+
+    #[test]
+    fn rows_list_the_parent_being_edited() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let named = |app: &mut DesignApp, spread: designcraft_doc::SpreadRef, name: &str| {
+            let id = app.run("frame.create", json!({"spread": spread, "rect": [36, 36, 100, 100]})).unwrap()["id"].clone();
+            app.run("object.rename", json!({"id": id, "name": name})).unwrap();
+        };
+        named(&mut app, designcraft_doc::SpreadRef::Doc(0), "Page object");
+        named(&mut app, designcraft_doc::SpreadRef::Parent(0), "Parent object");
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        app.run("layout.parents.edit", json!({"on": true})).unwrap();
+        let mut h = Harness::builder().with_size(egui::vec2(260.0, 400.0)).build_ui_state(|ui, app: &mut DesignApp| show(app, ui), app);
+        h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("layer_open", h.state().session.active().unwrap().active_layer.0)), true));
+        h.run_steps(2);
+        assert!(h.query_by_label("Parent object").is_some(), "the parent being edited lists its own object");
+        assert!(h.query_by_label("Page object").is_none(), "the document page's object is not listed");
     }
 
     #[test]
