@@ -44,6 +44,7 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
         let label = tr("Optical Margin Size");
         let out = NumberField::new(label.clone(), Bind::given(size))
             .id_salt("story_optical_margin_size")
+            .edit_target(&owner)
             .unit("pt".to_owned())
             .range(designcraft_doc::OpticalMargin::MIN_SIZE..=designcraft_doc::OpticalMargin::MAX_SIZE)
             .step(1.0)
