@@ -495,6 +495,45 @@ mod optical_margin_sdk_tests {
     }
 
     #[test]
+    fn story_size_draft_cannot_commit_to_a_different_story() {
+        let (app, made) = fixture();
+        let mut h = harness(app, 380.0);
+        let state = |h: &Harness<'_, State>| {
+            let st = h.state().app.session.active().unwrap();
+            (made.stories.map(|id| st.doc.story(StoryId(id)).unwrap().optical_margin), st.history.undo.len(), st.history.redo.len())
+        };
+        let type_size = |h: &mut Harness<'_, State>| {
+            let at = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Optical Margin Size").rect().center();
+            frame(h, Some(Event::PointerMoved(at)));
+            for pressed in [true, false] {
+                pointer(h, at, pressed);
+            }
+            for pressed in [true, false] {
+                frame(h, Some(Event::Key { key: Key::A, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND }));
+            }
+            frame(h, Some(Event::ModifiersChanged(Modifiers::NONE)));
+            frame(h, Some(Event::Text("24".into())));
+            idle(h, 2);
+        };
+        let before = state(&h);
+        type_size(&mut h);
+        assert_eq!(state(&h), before, "typing has not committed");
+        select_text(&mut h.state_mut().app, made.stories[1]);
+        idle(&mut h, 2);
+        assert_eq!(h.state().app.session.active().unwrap().selection.text.unwrap().story.0, made.stories[1]);
+        key(&mut h, Key::Enter);
+        assert_eq!(state(&h), before, "a draft for the old story cannot edit the newly selected story or its history");
+
+        type_size(&mut h);
+        key(&mut h, Key::Enter);
+        let after = state(&h);
+        assert_eq!(after.0[0], before.0[0]);
+        assert_eq!(after.0[1].size, 24.0);
+        assert_eq!(after.0[2], before.0[2]);
+        assert_eq!(after.1, before.1 + 1, "a new same-story draft is applied as one edit");
+    }
+
+    #[test]
     fn ui_story_optical_margin_pointer_targets_text_frames_mixed_stories_and_table_owner_with_exact_undo() {
         for mode in ["text", "frame", "mixed", "cells"] {
             let (mut app, made) = fixture();

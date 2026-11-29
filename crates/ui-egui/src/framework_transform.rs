@@ -756,7 +756,7 @@ fn length_field_for_target(
 
 /// Object fields keep same-target drafts through value changes, never across documents, objects, or direct selection.
 pub(crate) fn object_edit_target(app: &DesignApp) -> Option<egui::Id> {
-    app.session.active().map(|st| egui::Id::new((st.uid, st.identity_epoch, &st.selection.items, st.selection.content, &st.selection.anchors)))
+    app.session.active().map(|st| egui::Id::unique((st.uid, st.identity_epoch, &st.selection.items, st.selection.content, &st.selection.anchors)))
 }
 
 /// The four transform fields of the panel's block `block` and their captions, reporting what one of them committed as
