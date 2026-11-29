@@ -1439,27 +1439,22 @@ mod type_style_sdk_tests {
             }
             idle(&mut h, 2);
             let before = quiet(&h.state().app);
+            let record = craft_ui_widgets::runtime::inspect::recorded(&h.ctx, egui::Id::NULL.with(REGION)).unwrap();
+            let has_edges = record.elements.iter().any(|e| e.component == "EdgeProxy");
             if matches!(missing, "parent" | "edges") {
+                assert!(has_edges, "the cell form retains its edge proxy");
                 assert!(control(&h).facts.unwrap().disabled);
                 let label = name(&h);
                 click(&mut h, egui::accesskit::Role::ComboBox, &label);
+            } else if missing == "document" {
+                assert!(!has_edges);
+                assert!(!record.elements.iter().any(|e| e.component == "Select"));
             } else {
-                let record = craft_ui_widgets::runtime::inspect::recorded(&h.ctx, egui::Id::NULL.with(REGION)).unwrap();
-                if missing == "document" {
-                    assert!(!record.elements.iter().any(|e| e.component == "Select"));
-                } else {
-                    // With a document but no cells selected, the same host shows the new-object Stroke form.
-                    // Its "Type:" Select is distinct from the cell-only "Type" Select.
-                    let cell_name = name(&h);
-                    assert!(
-                        !record
-                            .elements
-                            .iter()
-                            .any(|e| { e.component == "Select" && e.facts.as_ref().and_then(|f| f.name.as_deref()) == Some(cell_name.as_str()) })
-                    );
-                    assert_eq!(h.get_all_by_role_and_label(egui::accesskit::Role::ComboBox, "Type").count(), 0);
-                    assert_eq!(h.get_all_by_role_and_label(egui::accesskit::Role::ComboBox, "Type:").count(), 1);
-                }
+                // Both forms name their Select "Type". The default form has arrowheads, not the table's edge proxy.
+                assert!(!has_edges, "no cell form without a cell selection");
+                assert_eq!(h.get_all_by_role_and_label(egui::accesskit::Role::ComboBox, &name(&h)).count(), 1);
+                let arrow = tr(&h.state().app.ui.language, "Start/End");
+                assert_eq!(h.get_all_by_role_and_label(egui::accesskit::Role::ComboBox, arrow).count(), 1);
             }
             key(&mut h, Key::Space);
             key(&mut h, Key::Enter);
