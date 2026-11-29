@@ -1,5 +1,11 @@
 # Known gaps
 
+- Web uploads default to 2 GiB per file, 8 GiB expanded per package and 2 GiB per
+  expanded file; operators can adjust these and the 900-second transfer deadline
+  through environment variables. Extraction still limits packages to 512 entries and
+  refuses outer ZIP64 layouts. Upload spooling, original and extracted copies require
+  adequate work-volume disk space; native parser/render budgets remain separate.
+
 - [Docker/Caddy configuration](../deploy/README.md) provides a single-tenant deployment scaffold.
   Public DNS, certificate issuance, off-host backups, retention and volume capacity management
   remain operator responsibilities. Container limits do not replace a per-document sandbox.

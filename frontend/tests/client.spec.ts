@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { ApiClient, ApiError, canonical } from '../src/api/client';
+import { ApiClient, ApiError, bytes, canonical } from '../src/api/client';
 
 const original = globalThis.fetch;
 test.afterEach(() => {
@@ -41,14 +41,30 @@ test('download URLs cannot forward the bearer token to another origin', async ()
 });
 
 test('multipart uploads preserve their boundary and original file', async () => {
-  globalThis.fetch = async (_path, init) => {
-    expect(new Headers(init?.headers).has('Content-Type')).toBe(false);
-    const form = init?.body as FormData;
-    expect(form.get('type')).toBe('photo');
-    expect((form.get('file') as File).name).toBe('synthetic.png');
-    return Response.json({ id: 'photo' });
+  const timeout = AbortSignal.timeout;
+  const deadlines: number[] = [];
+  AbortSignal.timeout = (milliseconds) => {
+    deadlines.push(milliseconds);
+    return timeout(milliseconds);
   };
-  await new ApiClient().upload('project', 'photo', new File(['synthetic'], 'synthetic.png'));
+  try {
+    globalThis.fetch = async (_path, init) => {
+      expect(new Headers(init?.headers).has('Content-Type')).toBe(false);
+      const form = init?.body as FormData;
+      expect(form.get('type')).toBe('photo');
+      expect((form.get('file') as File).name).toBe('synthetic.png');
+      return Response.json({ id: 'photo' });
+    };
+    await new ApiClient().upload('project', 'photo', new File(['synthetic'], 'synthetic.png'));
+    expect(deadlines).toEqual([3_720_000]);
+  } finally {
+    AbortSignal.timeout = timeout;
+  }
+});
+
+test('large upload limits display in gigabytes', () => {
+  expect(bytes(2 * 1024 ** 3)).toBe('2.0 GB');
+  expect(bytes(128 * 1024 ** 2)).toBe('128.0 MB');
 });
 
 test('version conflict is surfaced without retrying a mutation', async () => {

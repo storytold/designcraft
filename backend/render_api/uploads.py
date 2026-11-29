@@ -115,8 +115,8 @@ def unpack(path: Path, destination: Path, settings: Settings) -> Path:
                     raise InvalidPackage(
                         "Package files must be an IDML, Links/* or Document Fonts/*"
                     )
-                if info.file_size > 256 * MIB:
-                    raise InvalidPackage("An unpacked file exceeds 256 MiB")
+                if info.file_size > settings.max_unpacked_file_bytes:
+                    raise InvalidPackage("An unpacked file exceeds the size limit")
                 total += info.file_size
                 if total > settings.max_unpacked_bytes:
                     raise InvalidPackage("Unpacked package exceeds the size limit")

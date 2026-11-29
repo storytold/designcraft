@@ -5,10 +5,7 @@
 		Referrer-Policy strict-origin-when-cross-origin
 		X-Frame-Options SAMEORIGIN
 	}
-	# 128 MiB upload plus multipart overhead. Backend enforces per-file limits.
-	request_body {
-		max_size 135266304
-	}
+	# Backend enforces configurable request/file limits before multipart parsing.
 	@backend path /api /api/* /renders /renders/* /healthz /docs /docs/* /redoc /openapi.json
 	handle @backend {
 		reverse_proxy backend:8000 {

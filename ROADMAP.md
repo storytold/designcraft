@@ -1,5 +1,10 @@
 # IDML renderer roadmap
 
+- 2026-11-25: raised web upload defaults from 128 MiB to 2 GiB, with configurable
+  upload, expanded-package (8 GiB), expanded-file (2 GiB) and transfer-time (900 s)
+  limits. Removed the proxy's duplicate fixed cap, extended browser upload timeouts,
+  and moved container multipart spooling to the work volume. Native rendering is unchanged.
+
 - 2026-11-24: added source-built Docker images for the Python/native backend and React/Caddy
   frontend, same-origin API routing, file-backed API secrets, persistent work/final/TLS volumes,
   local-only HTTP defaults and optional domain HTTPS/external-input overrides. No model provider

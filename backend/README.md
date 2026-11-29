@@ -51,6 +51,15 @@ Linux/macOS에서는 실행 파일의 `.exe`를 제외합니다.
 | `IDML_API_RENDER_WORKERS` | 렌더 큐와 편집 큐 각각 1개 작업자, 최대 8 |
 | `IDML_API_MAX_JOBS` | 각 큐의 작업 한도 16 |
 | `IDML_API_RENDER_TIMEOUT` | 네이티브 명령당 300초, 최대 3600초 |
+| `IDML_API_MAX_UPLOAD_BYTES` | 파일당 2147483648 bytes (2 GiB) |
+| `IDML_API_MAX_UNPACKED_BYTES` | 패키지 압축 해제 총 8589934592 bytes (8 GiB) |
+| `IDML_API_MAX_UNPACKED_FILE_BYTES` | 압축 해제 파일당 2147483648 bytes (2 GiB) |
+| `IDML_API_UPLOAD_TIMEOUT` | 업로드 전송 제한 900초, 최대 3600초 |
+
+큰 IDML 패키지는 위 환경 변수로 한도를 조정한 뒤 서버를 재시작합니다. 크기 값은 양의 정수
+바이트 단위입니다. 요청 본문은 파일 한도에 multipart 여유 1 MiB를 더해 제한하며,
+파일을 메모리에 통째로 올리지 않고 디스크로 처리합니다. 압축 해제 항목 수는 최대 512개이고
+외부 패키지의 ZIP64는 지원하지 않습니다. 네이티브 IDML 파서와 렌더링 한도는 별도입니다.
 
 서버 프로세스와 Uvicorn worker는 **하나**만 실행합니다. 같은 저장소를 쓰는 중복 프로세스는
 인스턴스 잠금으로 거부합니다. SQLite는 재시작 후에도 자료와 기록을 유지합니다.

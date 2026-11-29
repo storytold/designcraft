@@ -105,7 +105,12 @@ export class ApiClient {
     body.set('type', type);
     body.set('file', file);
     return (
-      await this.response(`/api/projects/${project}/assets`, { method: 'POST', body })
+      await this.response(`/api/projects/${project}/assets`, {
+        method: 'POST',
+        body,
+        // Allow the server's configurable upload deadline (up to one hour).
+        signal: AbortSignal.timeout(3_720_000),
+      })
     ).json();
   }
 
@@ -163,6 +168,7 @@ export function dateLabel(value: string) {
   });
 }
 export function bytes(value: number) {
+  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GB`;
   return value < 1024 * 1024
     ? `${Math.max(1, Math.round(value / 1024))} KB`
     : `${(value / (1024 * 1024)).toFixed(1)} MB`;

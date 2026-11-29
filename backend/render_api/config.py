@@ -39,13 +39,14 @@ class Settings:
     token: str = ""
     workers: int = 1
     max_jobs: int = 16
-    max_upload_bytes: int = 128 * MIB
-    max_unpacked_bytes: int = 512 * MIB
+    max_upload_bytes: int = 2048 * MIB
+    max_unpacked_bytes: int = 8192 * MIB
+    max_unpacked_file_bytes: int = 2048 * MIB
     max_archive_entries: int = 512
     max_output_bytes: int = 256 * MIB
     max_output_files: int = 128
     timeout_seconds: float = 300
-    upload_timeout_seconds: float = 60
+    upload_timeout_seconds: float = 900
     max_log_bytes: int = 64 * 1024
     cli: Path | None = None
     font_dir: Path | None = None
@@ -61,6 +62,7 @@ class Settings:
         limits = (
             self.max_upload_bytes,
             self.max_unpacked_bytes,
+            self.max_unpacked_file_bytes,
             self.max_archive_entries,
             self.max_output_bytes,
             self.max_output_files,
@@ -81,6 +83,12 @@ class Settings:
             token=api_token(),
             workers=int(os.getenv("IDML_API_RENDER_WORKERS", "1")),
             max_jobs=int(os.getenv("IDML_API_MAX_JOBS", "16")),
+            max_upload_bytes=int(os.getenv("IDML_API_MAX_UPLOAD_BYTES", str(2048 * MIB))),
+            max_unpacked_bytes=int(os.getenv("IDML_API_MAX_UNPACKED_BYTES", str(8192 * MIB))),
+            max_unpacked_file_bytes=int(
+                os.getenv("IDML_API_MAX_UNPACKED_FILE_BYTES", str(2048 * MIB))
+            ),
+            upload_timeout_seconds=float(os.getenv("IDML_API_UPLOAD_TIMEOUT", "900")),
             timeout_seconds=float(os.getenv("IDML_API_RENDER_TIMEOUT", "300")),
             cli=repository_path(
                 os.getenv(
