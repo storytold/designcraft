@@ -1432,7 +1432,7 @@ fn fit_auto_tcy(glyphs: &mut [Glyph], auto: &[std::ops::Range<usize>]) {
 /// syllables at a line end without a hyphen, so nothing is drawn there and no room is kept for
 /// one. Latin and other scripts keep the hyphen.
 pub(crate) fn breaks_without_hyphen(g: &Glyph) -> bool {
-    matches!(g.ch as u32, 0x0900..=0x0DFF)
+    matches!(g.ch as u32, 0x0900..=0x0D7F)
 }
 
 /// A hyphen glyph in the face/size of `g`, placed after it (zero source length).

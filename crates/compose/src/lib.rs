@@ -2717,8 +2717,13 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             cur.last_descent = desc;
             cur.pending = 0.0;
             cur.grid_next = grid_end.map(|end| (baseline, end));
-            hyphen_at =
-                e.checked_sub(1).filter(|&i| b.hyphen && hyph_after.get(i) == Some(&true)).and_then(|i| glyphs.get(i)).map(|g| g.byte + g.len);
+            // The end of the cluster that owns the break glyph (a glyph without bytes of its own is
+            // part of the cluster before it), which is what `suppress_hyphens` compares against.
+            hyphen_at = e
+                .checked_sub(1)
+                .filter(|&i| b.hyphen && hyph_after.get(i) == Some(&true))
+                .and_then(|i| glyphs.get(..=i)?.iter().rev().find(|g| g.len > 0))
+                .map(|g| g.byte + g.len);
             line_no += 1;
             // An Indent to Here character in this line moves the start of the lines after it:
             // break them again with that indent (it holds into the next columns too).
@@ -6069,7 +6074,7 @@ fn hyphenation_points(
         }
         // A discretionary hyphen in a word (or right before it) replaces automatic hyphenation.
         let discretionary = glyphs[i..j].iter().any(|g| g.ch == shape::SOFT_HYPHEN) || (i > 0 && glyphs[i - 1].ch == shape::SOFT_HYPHEN);
-        let (a, b) = (glyphs[i].byte, glyphs[j - 1].byte + glyphs[j - 1].len);
+        let (a, b) = (glyphs[i].byte, glyphs[i..j].iter().map(|g| g.byte + g.len).max().unwrap_or(glyphs[i].byte));
         if !discretionary && b > a && b <= text.len() && text.is_char_boundary(a) && text.is_char_boundary(b) {
             let word = &text[a..b];
             // The whitespace-delimited token the word sits in: a Latin run with a Korean particle

@@ -5836,6 +5836,39 @@ fn indian_language_text_hyphenates_between_syllables() {
     }
 }
 
+/// With hyphenation across columns off, no column of Hindi text ends in a hyphenated break. The
+/// break goes after a syllable's last glyph, which has no bytes of its own (the vowel sign of वि
+/// is drawn before the consonant), so the rejected break is recorded at its cluster's end.
+#[test]
+fn hyphenate_across_column_off_holds_for_indian_scripts() {
+    let text = ["विद्यार्थी विश्वविद्यालय अंतरराष्ट्रीय प्रधानमंत्री स्वतंत्रता"; 6].join(" ");
+    let ends = |across: bool, composer: designcraft_doc::Composer| {
+        let mut ends = 0;
+        for h in (20..240).step_by(3) {
+            let para = ParaAttrs {
+                align: Some(Align::Left),
+                hyph_weight: Some(0.0),
+                hyph_across_column: Some(across),
+                composer: Some(composer),
+                ..Default::default()
+            };
+            let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 120.0, h as f64), para);
+            d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+            let st = d.story_mut(sid).unwrap();
+            let n = st.len();
+            st.format_chars(0..n, |f| f.over.language = Some("Hindi".into()));
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let col0: Vec<&Line> = all_lines(&cs).into_iter().filter(|l| l.column == 0).collect();
+            ends += usize::from(col0.last().is_some_and(|l| l.hyphenated));
+        }
+        ends
+    };
+    for c in [designcraft_doc::Composer::Paragraph, designcraft_doc::Composer::SingleLine] {
+        assert!(ends(true, c) > 0, "{c:?}: Hindi columns end in hyphenated breaks with it on");
+        assert_eq!(ends(false, c), 0, "{c:?}");
+    }
+}
+
 /// Latin text keeps its hyphen at a hyphenated line end.
 #[test]
 fn latin_text_still_draws_its_hyphen() {

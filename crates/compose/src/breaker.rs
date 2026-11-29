@@ -961,8 +961,14 @@ pub fn greedy(
         let mut last_space: Option<(usize, f64)> = None; // (break position, line width there)
         let mut i = start;
         let mut brk: Option<(usize, bool, bool)> = None;
+        // The last glyph before `i` that is not a soft hyphen, kept as `i` advances.
+        let mut plain = glyphs[..start].iter().rposition(|p| p.ch != SOFT_HYPHEN);
         while i < n {
             let g = &glyphs[i];
+            let before = plain;
+            if g.ch != SOFT_HYPHEN {
+                plain = Some(i);
+            }
             if is_forced(g.ch) {
                 brk = Some((i + 1, false, true));
                 break;
@@ -1013,9 +1019,8 @@ pub fn greedy(
                 if g.ch == SOFT_HYPHEN {
                     if may_hyphenate(hyphens) {
                         // The hyphen follows the last glyph before the soft hyphen(s), as in
-                        // Knuth–Plass and line layout.
-                        let base = glyphs[..i].iter().rev().find(|p| p.ch != SOFT_HYPHEN).unwrap_or(g);
-                        let hw = hyphen_width(base, &mut hy_cache);
+                        // Knuth–Plass (line layout inserts it after `line.last()`).
+                        let hw = hyphen_width(before.map_or(g, |b| &glyphs[b]), &mut hy_cache);
                         let hy = (hw - hyphen_hang(g, hw, sp)).max(0.0);
                         if x + hy <= w + shrink + FIT_EPS {
                             last_ok = Some((i + 1, true));
