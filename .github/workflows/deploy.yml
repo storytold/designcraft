@@ -15,10 +15,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Configure SSH Key
+        env:
+          RAW_SSH_KEY: ${{ secrets.AMPERE_SSH_KEY }}
         run: |
           mkdir -p ~/.ssh
-          echo "${{ secrets.AMPERE_SSH_KEY }}" | tr -d '\r' > ~/.ssh/id_deploy
+          echo "$RAW_SSH_KEY" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' > ~/.ssh/id_deploy
+          echo "" >> ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
+          ssh-keygen -l -f ~/.ssh/id_deploy
           ssh-keyscan -H -p ${{ secrets.AMPERE_PORT || 22 }} "${{ secrets.AMPERE_HOST }}" >> ~/.ssh/known_hosts
 
       - name: Execute Deployment via SSH
