@@ -530,4 +530,56 @@ mod vertical {
             assert_eq!(justified_first_row(true, extent, lines, Bottom), bottom, "Bottom, {extent} pt, {lines} lines");
         }
     }
+
+    #[test]
+    fn an_empty_paragraph_sits_where_a_character_typed_in_it_does() {
+        for r in [R::Baseline, R::IcfTop, R::IcfBottom, R::EmCenter] {
+            let second = |text: &str| grid_lines(text, aligned(r), upright).0[1].baseline;
+            assert!(close(second("AB\n\nCD"), second("AB\nX\nCD")), "{r:?}: empty {} typed {}", second("AB\n\nCD"), second("AB\nX\nCD"));
+        }
+    }
+
+    #[test]
+    fn justify_spreads_the_lines_between_the_first_and_last_rows() {
+        // Measured in InDesign 20.4.1 with the horizontal case: the first line on the row at the
+        // frame's right edge, the last on the row at its left edge, the rest evenly between, off
+        // the rows.
+        for (extent, lines, expected) in [(282.0, 3, vec![0.0, 135.0, 270.0]), (84.0, 4, vec![0.0, 24.0, 48.0, 72.0]), (300.0, 2, vec![0.0, 288.0])] {
+            let text = vec!["AB"; lines].join("\n");
+            let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, extent, 400.0), aligned(R::EmCenter));
+            let st = d.story_mut(sid).unwrap();
+            st.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+            st.vertical = true;
+            let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
+            tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+            tf.options.vertical_justification = designcraft_doc::VerticalJustification::Justify;
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let got: Vec<f64> = all_lines(&cs).iter().map(|l| em_box(l).0).collect();
+            assert!(got.len() == expected.len() && got.iter().zip(&expected).all(|(a, b)| close(*a, *b)), "{extent} pt, {lines} lines: {got:?}");
+        }
+    }
+
+    #[test]
+    fn every_column_under_a_spanning_paragraph_starts_on_the_row_after_its_rows() {
+        // Columns of a vertical frame are stacked from the top; a heading across both takes rows 0
+        // to 2 from the right edge, and the text starts on row 3 in each.
+        let text = format!("HEAD\n{}", ["AB"; 8].join("\n"));
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 120.0, 300.0), aligned(R::EmCenter));
+        let st = d.story_mut(sid).unwrap();
+        st.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+        st.vertical = true;
+        st.format_paras(0..4, |p| {
+            p.para.span_columns = Some(designcraft_doc::SpanColumns::Span(0));
+            p.para.grid_gyoudori = Some(3);
+        });
+        let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
+        tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+        tf.options.columns = 2;
+        let rows = frame_specs(&d, sid)[0].frame_grid.expect("a frame grid frame has rows");
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        let at: Vec<f64> = lines.iter().map(|l| (em_box(l).0 - rows.top) / rows.pitch).collect();
+        assert_eq!(lines.len(), 9, "{at:?}");
+        assert!(close(at[1], 3.0) && close(at[5], 3.0), "the columns start on row 3: {at:?}");
+    }
 }
