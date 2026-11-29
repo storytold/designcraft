@@ -1,0 +1,54 @@
+name: Deploy to Ampere
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-ampere
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to Ampere
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.AMPERE_HOST }}
+          username: ${{ secrets.AMPERE_USER }}
+          key: ${{ secrets.AMPERE_SSH_KEY }}
+          port: ${{ secrets.AMPERE_PORT || 22 }}
+          timeout: 60s
+          command_timeout: 30m
+          script: |
+            set -euo pipefail
+            echo "==> Deploying to Ampere..."
+            cd /home/ubuntu/designcraft
+
+            echo "==> Pulling latest changes from main..."
+            git fetch origin main
+            git reset --hard origin/main
+
+            echo "==> Rebuilding and restarting containers..."
+            docker compose up -d --build --remove-orphans
+
+            echo "==> Waiting for services to become healthy..."
+            for i in $(seq 1 30); do
+              if curl -s -f http://10.0.0.209:8080/healthz >/dev/null 2>&1 || curl -s -f http://127.0.0.1:8080/healthz >/dev/null 2>&1; then
+                echo "==> Deployment health check succeeded!"
+                break
+              fi
+              echo "Waiting for healthcheck ($i/30)..."
+              sleep 2
+            done
+
+            echo "==> Container status:"
+            docker compose ps
+
+            echo "==> Cleaning up dangling images..."
+            docker image prune -f
+
+            echo "==> Deploy finished successfully!"

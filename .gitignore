@@ -23,5 +23,7 @@ node_modules/
 /frontend/.env.local
 /.env
 /deploy/secrets/
+compose.override.yaml
+compose.override.yml
 
 test/
