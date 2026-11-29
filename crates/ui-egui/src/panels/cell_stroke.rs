@@ -1445,7 +1445,21 @@ mod type_style_sdk_tests {
                 click(&mut h, egui::accesskit::Role::ComboBox, &label);
             } else {
                 let record = craft_ui_widgets::runtime::inspect::recorded(&h.ctx, egui::Id::NULL.with(REGION)).unwrap();
-                assert!(!record.elements.iter().any(|e| e.component == "Select"));
+                if missing == "document" {
+                    assert!(!record.elements.iter().any(|e| e.component == "Select"));
+                } else {
+                    // With a document but no cells selected, the same host shows the new-object Stroke form.
+                    // Its "Type:" Select is distinct from the cell-only "Type" Select.
+                    let cell_name = name(&h);
+                    assert!(
+                        !record
+                            .elements
+                            .iter()
+                            .any(|e| { e.component == "Select" && e.facts.as_ref().and_then(|f| f.name.as_deref()) == Some(cell_name.as_str()) })
+                    );
+                    assert_eq!(h.get_all_by_role_and_label(egui::accesskit::Role::ComboBox, "Type").count(), 0);
+                    assert_eq!(h.get_all_by_role_and_label(egui::accesskit::Role::ComboBox, "Type:").count(), 1);
+                }
             }
             key(&mut h, Key::Space);
             key(&mut h, Key::Enter);
