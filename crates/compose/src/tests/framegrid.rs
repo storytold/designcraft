@@ -319,7 +319,7 @@ fn justify_keeps_the_first_and_last_lines_on_rows_and_spreads_the_rest() {
 fn every_column_under_a_spanning_paragraph_starts_on_the_row_after_its_rows() {
     // A heading across both columns takes rows 0 to 2 (gyoudori 3). The text under it starts on
     // row 3 in the first column and in the second.
-    let text = format!("HEAD\n{}", vec!["AB"; 8].join("\n"));
+    let text = format!("HEAD\n{}", ["AB"; 8].join("\n"));
     let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, 120.0), aligned(R::EmCenter));
     let st = d.story_mut(sid).unwrap();
     st.frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
