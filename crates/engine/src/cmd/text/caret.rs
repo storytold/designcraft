@@ -1,3 +1,5 @@
+use unicode_segmentation::UnicodeSegmentation;
+
 use super::{
     CellAddr, Content, ItemId, Point, Result, Selection, Session, StoryId, TextSel, Value, bad, bool_or, compose, floor_char_boundary, id_param,
     json, ok, point_param, str_param,
@@ -294,11 +296,23 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// The end of the character at `i`: a whole grapheme cluster, so a Thai letter with its vowel
+/// and tone mark (กี่), a letter with a combining accent or an emoji sequence is passed over and
+/// deleted as one.
 pub fn next_char(s: &str, i: usize) -> usize {
-    s[i.min(s.len())..].chars().next().map(|c| i + c.len_utf8()).unwrap_or(s.len())
+    let i = i.min(s.len());
+    s[i..].graphemes(true).next().map(|g| i + g.len()).unwrap_or(s.len())
 }
 
+/// The start of the character (grapheme cluster) before `i`.
 pub fn prev_char(s: &str, i: usize) -> usize {
+    let i = i.min(s.len());
+    s[..i].graphemes(true).next_back().map(|g| i - g.len()).unwrap_or(0)
+}
+
+/// The start of the code point before `i`: what Backspace removes, so a mistyped Thai vowel or
+/// tone mark goes without its letter.
+pub fn prev_code_point(s: &str, i: usize) -> usize {
     s[..i.min(s.len())].chars().next_back().map(|c| i - c.len_utf8()).unwrap_or(0)
 }
 
@@ -306,27 +320,33 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '\'' || c == '’'
 }
 
+/// A cluster that is part of a word: one whose first character is (its marks, such as a Thai
+/// tone mark, go with it).
+fn is_word_cluster(g: &str) -> bool {
+    g.chars().next().is_some_and(is_word)
+}
+
 pub fn next_word(s: &str, i: usize) -> usize {
     let mut j = i;
     let mut seen = false;
-    for (k, c) in s[i..].char_indices() {
-        if is_word(c) {
+    for (k, g) in s[i..].grapheme_indices(true) {
+        if is_word_cluster(g) {
             seen = true;
         } else if seen {
             return i + k;
         }
-        j = i + k + c.len_utf8();
+        j = i + k + g.len();
     }
     j
 }
 
 pub fn prev_word(s: &str, i: usize) -> usize {
     let mut seen = false;
-    for (k, c) in s[..i].char_indices().rev() {
-        if is_word(c) {
+    for (k, g) in s[..i].grapheme_indices(true).rev() {
+        if is_word_cluster(g) {
             seen = true;
         } else if seen {
-            return k + c.len_utf8();
+            return k + g.len();
         }
     }
     0
@@ -826,5 +846,44 @@ mod sentence_selection_tests {
         assert_eq!(para_bounds(s, 6), (5, 13));
         assert_eq!(para_bounds(s, 0), (0, 4));
         assert_eq!(para_bounds(s, s.len()), (s.len(), s.len()));
+    }
+}
+
+#[cfg(test)]
+mod thai_caret_tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    /// The caret steps over a Thai letter with its vowel and tone mark as one character, by
+    /// character and by word, and Delete removes all of it; Backspace removes only the last mark,
+    /// so a mistyped vowel or tone mark can be fixed without retyping its letter.
+    #[test]
+    fn thai_letters_with_their_marks_move_and_delete_as_one() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 200], "content": "text", "text": "กี่ปี น้ำ"})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        let at = |s: &mut Session, pos: usize| {
+            s.execute("text.select", &json!({"story": sid, "anchor": pos})).unwrap();
+        };
+        let mv = |s: &mut Session, dir: &str, word: bool| {
+            s.execute("text.move", &json!({"dir": dir, "word": word})).unwrap()["pos"].as_u64().unwrap() as usize
+        };
+        let text = |s: &Session| s.doc().unwrap().doc.story(designcraft_doc::StoryId(sid)).unwrap().text.clone();
+        at(&mut s, 0);
+        assert_eq!(mv(&mut s, "right", false), "กี่".len());
+        assert_eq!(mv(&mut s, "right", false), "กี่ปี".len());
+        assert_eq!(mv(&mut s, "left", false), "กี่".len());
+        at(&mut s, 0);
+        assert_eq!(mv(&mut s, "right", true), "กี่ปี".len(), "the tone mark doesn't end the word");
+        at(&mut s, "กี่ปี น้ำ".len());
+        assert_eq!(mv(&mut s, "left", true), "กี่ปี ".len());
+        at(&mut s, 0);
+        s.execute("text.delete", &json!({"forward": true})).unwrap();
+        assert_eq!(text(&s), "ปี น้ำ");
+        at(&mut s, "ปี น้ำ".len());
+        s.execute("text.delete", &json!({})).unwrap();
+        assert_eq!(text(&s), "ปี น้");
     }
 }

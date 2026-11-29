@@ -1,4 +1,4 @@
-use super::caret::{StoryTarget, next_char, next_word, prev_char, prev_word, story_of, story_target};
+use super::caret::{StoryTarget, next_char, next_word, prev_code_point, prev_word, story_of, story_target};
 use super::format::{apply_typing_format, format_targets, typing_format};
 use super::{Result, Session, TextSel, Value, bad, bool_or, compose, floor_char_boundary, json, ok, str_param};
 #[cfg(test)]
@@ -336,7 +336,7 @@ pub(super) fn delete(s: &mut Session, p: &Value) -> Result<Value> {
             let end = if word { next_word(&st.text, r.start) } else { next_char(&st.text, r.start) };
             r.start..end
         } else {
-            let start = if word { prev_word(&st.text, r.start) } else { prev_char(&st.text, r.start) };
+            let start = if word { prev_word(&st.text, r.start) } else { prev_code_point(&st.text, r.start) };
             start..r.start
         };
         let r = with_break_pair(&st.text, r);
