@@ -47,6 +47,15 @@ docker compose up -d --wait
 같은 `work` 볼륨에 백엔드를 여러 개 띄우지 않습니다. 업로드·최종 결과의 보관 기한 및 볼륨 총량은
 운영자가 관리해야 합니다. 사용자별 인증·권한 체계와 악성 문서용 독립 샌드박스는 없습니다.
 
+업로드 기본 한도는 파일당 **2 GiB**, 패키지 압축 해제 총 **8 GiB**, 압축 해제 파일당
+**2 GiB**이며 전송 제한 시간은 **900초**입니다. `.env.example`의
+`IDML_API_MAX_UPLOAD_BYTES`, `IDML_API_MAX_UNPACKED_BYTES`,
+`IDML_API_MAX_UNPACKED_FILE_BYTES`, `IDML_API_UPLOAD_TIMEOUT`으로 조정하고
+`docker compose up -d --build --wait`로 적용합니다. 크기는 양의 정수 바이트 단위이고
+시간은 최대 3600초입니다. Caddy는 백엔드의 크기 제한을 따릅니다. multipart 임시 파일은
+작은 `/tmp` tmpfs 대신 `work` 볼륨의 `/app/tmp`에 저장합니다. 요청 임시 파일·업로드 원본·
+압축 해제 사본이 함께 존재할 수 있으므로 볼륨 여유 공간을 확보해야 합니다.
+
 ## 외부 폰트와 사용자 전역 규칙
 
 기존 폰트 폴더와 **사용자가 직접 작성한** 규칙 파일을 읽기 전용으로 연결하려면 `.env`에

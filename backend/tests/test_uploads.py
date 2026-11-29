@@ -7,7 +7,7 @@ from zipfile import ZipFile, ZipInfo
 
 import pytest
 
-from render_api.config import Settings
+from render_api.config import MIB, Settings
 from render_api.uploads import InvalidPackage, unpack
 
 
@@ -94,3 +94,43 @@ def test_rejected_zip_request_is_removed(api):
         response = client.post("/renders", files={"file": ("bad.zip", content.getvalue())})
         assert response.status_code == 400
         assert list(manager.jobs_dir.iterdir()) == []
+
+
+def test_unpacked_file_limit_is_configurable_and_checked_before_extraction(tmp_path):
+    args = package(tmp_path, [("Links/photo.jpg", b"x" * 32)], max_unpacked_file_bytes=31)
+    with pytest.raises(InvalidPackage, match="unpacked file exceeds"):
+        unpack(*args)
+    assert list(args[1].iterdir()) == []
+    document = unpack(args[0], args[1], replace(args[2], max_unpacked_file_bytes=32))
+    assert document.read_bytes() == b"document"
+    assert (args[1] / "Links/photo.jpg").read_bytes() == b"x" * 32
+
+
+@pytest.mark.parametrize("endpoint", ["assets", "renders"])
+def test_package_above_old_upload_and_entry_limits(api, tmp_path, endpoint):
+    # Stream a stored ZIP so both HTTP bytes and one linked file exceed the old limits.
+    path = tmp_path / "large-package.zip"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("input.idml", b"PK\x03\x04synthetic")
+        with archive.open("Links/large.jpg", "w") as linked:
+            chunk = b"x" * MIB
+            for _ in range(257):
+                linked.write(chunk)
+    with api() as (client, manager):
+        if endpoint == "assets":
+            project = client.post("/api/projects", json={"name": "Large package"}).json()["id"]
+            url = f"/api/projects/{project}/assets"
+            data = {"type": "source"}
+            expected = 201
+        else:
+            url, data, expected = "/renders", {}, 202
+        assert client.get("/api/capabilities").json()["max_upload_bytes"] == 2 * 1024**3
+        with path.open("rb") as upload:
+            response = client.post(url, files={"file": (path.name, upload)}, data=data)
+        assert response.status_code == expected, response.text
+        if endpoint == "renders":
+            extracted = manager.directory(response.json()["id"]) / "input/Links/large.jpg"
+        else:
+            extracted = manager.settings.data_dir / "editorial/assets"
+            extracted = extracted / response.json()["id"] / "package/Links/large.jpg"
+        assert extracted.stat().st_size == 257 * MIB

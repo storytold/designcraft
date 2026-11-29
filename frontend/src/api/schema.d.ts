@@ -36,7 +36,7 @@ export interface paths {
         put?: never;
         /**
          * IDML 업로드 및 렌더 작업 접수
-         * @description multipart/form-data로 .idml 또는 패키지 .zip을 업로드합니다. ZIP 루트에는 IDML 1개, 선택적으로 Links/ 및 Document Fonts/를 넣습니다. 기본 업로드 한도는 128 MiB입니다. 응답의 status_url을 조회해 완료를 확인합니다.
+         * @description multipart/form-data로 .idml 또는 패키지 .zip을 업로드합니다. ZIP 루트에는 IDML 1개, 선택적으로 Links/ 및 Document Fonts/를 넣습니다. 기본 업로드 한도는 2 GiB이며 IDML_API_MAX_UPLOAD_BYTES로 조정할 수 있습니다. 응답의 status_url을 조회해 완료를 확인합니다.
          */
         post: operations["render_renders_post"];
         delete?: never;

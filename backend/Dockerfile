@@ -36,6 +36,7 @@ COPY licenses /app/licenses
 COPY assets/fonts/OFL-*.txt /app/licenses/fonts/
 RUN mkdir -p /app/tmp /app/test/output && chown -R 10001:10001 /app/tmp /app/test
 ENV PYTHONPATH=/app/backend \
+    TMPDIR=/app/tmp \
     PYTHONPYCACHEPREFIX=/app/tmp/pycache \
     PYTHONUNBUFFERED=1 \
     IDML_RENDER_BIN=/usr/local/bin/idml-render \

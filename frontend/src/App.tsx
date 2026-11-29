@@ -637,7 +637,7 @@ export default function App() {
           <UploadModal
             {...common}
             project={project}
-            maxBytes={caps?.max_upload_bytes || 128 * 1024 * 1024}
+            maxBytes={caps?.max_upload_bytes || 2 * 1024 * 1024 * 1024}
           />
         )}
         {modal?.type === 'article' && project && (
