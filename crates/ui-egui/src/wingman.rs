@@ -6,8 +6,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 #[cfg(test)]
 mod tests;
 
+fn available(app: &DesignApp) -> bool {
+    app.ui.show_wingman_pane && app.session.active().is_some() && app.ui.screen_mode != crate::ScreenMode::Presentation && app.ui.hidden_panels == 0
+}
+
 pub(super) fn launcher(app: &mut DesignApp, ui: &mut egui::Ui) {
-    if app.ui.show_wingman_pane {
+    if available(app) {
         craft_wingman::install(ui.ctx());
         let image = egui::Image::new(craft_wingman::icon()).fit_to_exact_size(egui::vec2(18.0, 18.0));
         if ui.add(egui::Button::image_and_text(image, "Wingman").selected(app.wingman_open)).on_hover_text("Open or close Wingman").clicked() {
@@ -23,10 +27,14 @@ fn toggle(app: &mut DesignApp) {
     }
 }
 
-pub(super) fn pane(app: &mut DesignApp, ui: &mut egui::Ui) {
-    if !app.ui.show_wingman_pane && app.wingman_open {
+pub(super) fn close_if_unavailable(app: &mut DesignApp) {
+    if app.wingman_open && !available(app) {
         toggle(app);
     }
+}
+
+pub(super) fn pane(app: &mut DesignApp, ui: &mut egui::Ui) {
+    close_if_unavailable(app);
     if !app.wingman_open {
         return;
     }

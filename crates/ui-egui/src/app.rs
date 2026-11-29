@@ -194,6 +194,8 @@ impl DesignApp {
             self.logic_tick_ticks += 1;
         }
         self.logic_tick(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::wingman::close_if_unavailable(self);
     }
 
     /// Lay out the whole window.
@@ -254,9 +256,7 @@ impl DesignApp {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if !presenting && self.ui.hidden_panels == 0 {
-            crate::wingman::pane(self, ui);
-        }
+        crate::wingman::pane(self, ui);
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.pasteboard)).show(ui, |ui| {
             // The panel layout holds the canvas as its protected `canvas` panel.
             if presenting || self.ui.hidden_panels != 0 {
