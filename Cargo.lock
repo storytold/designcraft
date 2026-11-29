@@ -1579,6 +1579,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-nightly"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=1f6c3a21f85ed96f8fd4ddd5a959d4e1edbedb24#1f6c3a21f85ed96f8fd4ddd5a959d4e1edbedb24"
+dependencies = [
+ "winsafe",
+]
+
+[[package]]
 name = "craft-offcrypto"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=81bca5c8e27893341003716a1a740ef05ae88dd8#81bca5c8e27893341003716a1a740ef05ae88dd8"
@@ -2270,6 +2278,7 @@ name = "designcraft"
 version = "0.22.0"
 dependencies = [
  "arboard",
+ "craft-nightly",
  "craft-update",
  "designcraft-engine",
  "designcraft-ui-egui",
