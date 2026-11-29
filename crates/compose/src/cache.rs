@@ -114,6 +114,7 @@ fn doc_signature(doc: &Document) -> u64 {
         (Arc::as_ptr(sp) as usize).hash(&mut h);
     }
     (Arc::as_ptr(&doc.styles) as usize).hash(&mut h);
+    doc.title.hash(&mut h);
     format!("{:?}", doc.text_variables).hash(&mut h);
     sections_hash(doc).hash(&mut h);
     // The compositions the indexes are built from also depend on these (see `signature`).
@@ -302,11 +303,12 @@ impl Cache {
         let with_vars = crate::vars::has_vars(story);
         let running = with_vars && crate::vars::has_running(doc, story);
         if with_vars {
-            // Variables depend on the page count, sections and definitions (and running headers on
-            // the whole document).
+            // Variables depend on the page count, title, sections and definitions (and running
+            // headers on the whole document).
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             format!("{:?}", doc.text_variables).hash(&mut h);
+            doc.title.hash(&mut h);
             sig.extend([doc.page_count(), h.finish() as usize]);
             if running {
                 sig.push(doc_signature(doc) as usize);
