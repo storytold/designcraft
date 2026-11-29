@@ -241,6 +241,8 @@ Save and Export download the file. The web build has no control channel.
 
 ### Wingman (desktop)
 
+See the [Wingman guide](docs/wingman.md) for context references, examples and configuration.
+
 Enable **Show Wingman pane** in **Preferences → Interface**, then select **Wingman** on the top bar. In the pane, open the configuration to choose a provider and model.
 
 Use `@document`, `@selection` or `@layers` to attach layout context. Wingman can read linked stories, create and position frames, edit text, define swatches and insert pages. Edits go through DesignCraft’s normal undo history. Image-capable models can request a preview of the active page with approval.
