@@ -441,19 +441,38 @@ fn the_type_control_panel_lists_font_sizes_and_leadings() {
     let leading_of = |h: &egui_kittest::Harness<'static, test_window::Window>| {
         h.state().app.session.doc().unwrap().doc.story(sid).unwrap().format_after(0).over.leading
     };
+    // The list only builds its visible rows. Wheel over the dropdown to reach later presets, then invoke the exact
+    // option by accessibility action as a screen reader would.
+    let pick_preset = |h: &mut egui_kittest::Harness<'static, test_window::Window>, field: &str, label: &str| {
+        use egui::accesskit::Role;
+        let list = h.get_by_role_and_label(Role::ListBox, field).rect();
+        let visible = |node: &egui_kittest::Node<'_>| list.expand(0.5).contains_rect(node.rect());
+        if !h.query_all_by_role_and_label(Role::ListBoxOption, label).any(|node| visible(&node)) {
+            h.hover_at(list.center());
+            h.run_steps(2);
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -400.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Unknown,
+            });
+            h.run_steps(4);
+        }
+        h.query_all_by_role_and_label(Role::ListBoxOption, label)
+            .find(visible)
+            .unwrap_or_else(|| panic!("{label:?} is not visible in the {field:?} presets list"))
+            .click_accesskit();
+        h.run_steps(3);
+    };
     // The size's list opens; choosing 72 pt sets the size.
     open_list(&mut h, "Font Size");
-    let rows: Vec<String> = h.query_all_by_label("72 pt").map(|n| format!("{:?} {:?}", n.accesskit_node().role(), n.rect())).collect();
-    // The row is the last of the list, below the dropdown's scroll viewport: the accessibility click activates it where a
-    // pointer press would land on the window under it.
-    h.query_all_by_label("72 pt").last().expect("the presets list's row").click_accesskit();
-    h.run_steps(3);
+    pick_preset(&mut h, "Font Size", "72 pt");
     let journal: Vec<String> = h.state().app.session.journal.iter().rev().take(4).map(|(id, params)| format!("{id} {params}")).collect();
-    assert_eq!(size_of(&h), Some(72.0), "the rows named 72 pt: {rows:?}; the last commands: {journal:?}");
+    assert_eq!(size_of(&h), Some(72.0), "the last commands: {journal:?}");
     // Auto leading has the same list beside it.
     open_list(&mut h, "Leading");
-    h.query_all_by_label("60 pt").last().expect("the presets list's row").click_accesskit();
-    h.run_steps(3);
+    pick_preset(&mut h, "Leading", "60 pt");
     assert_eq!(leading_of(&h), Some(designcraft_doc::Leading::Points(60.0)));
     // The arrow keys step the size by a point.
     focus(&mut h, "Font Size");
