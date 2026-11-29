@@ -170,6 +170,15 @@ fn numbering_signature(starts: &NumberStarts, story: &Story) -> Vec<usize> {
     sig
 }
 
+/// Document-level state a story's text variables depend on.
+fn vars_signature(doc: &Document) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    format!("{:?}", doc.text_variables).hash(&mut h);
+    doc.title.hash(&mut h);
+    h.finish() as usize
+}
+
 /// Everything page names and section markers are made from.
 fn sections_hash(doc: &Document) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -256,6 +265,9 @@ impl Cache {
                 if let Some(starts) = &starts {
                     sig.push(hash_of(&numbering_signature(starts, ns)));
                 }
+                if crate::vars::has_vars(ns) {
+                    sig.extend([doc.page_count(), vars_signature(doc)]);
+                }
                 keep_items.extend(k.into_iter().filter(|it| kept.insert(Arc::as_ptr(it))));
                 keep_stories.push(ns.clone());
             }
@@ -305,11 +317,7 @@ impl Cache {
         if with_vars {
             // Variables depend on the page count, title, sections and definitions (and running
             // headers on the whole document).
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            format!("{:?}", doc.text_variables).hash(&mut h);
-            doc.title.hash(&mut h);
-            sig.extend([doc.page_count(), h.finish() as usize]);
+            sig.extend([doc.page_count(), vars_signature(doc)]);
             if running {
                 sig.push(doc_signature(doc) as usize);
             }
