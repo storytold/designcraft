@@ -188,7 +188,9 @@ mod tests {
             std::fs::create_dir(confirmed.join(name)).unwrap();
         }
         assert_eq!(validate_and_prepare_root(&root, &s).unwrap(), confirmed);
-        assert_eq!(std::fs::read(confirmed.join("ui.json")).unwrap(), b"saved profile data");
+        for name in ["ui.json", "prefs.json", "nightly-session.lock", "nightly-session.json"] {
+            assert_eq!(std::fs::read(confirmed.join(name)).unwrap(), b"saved profile data", "{name} changed when reopening");
+        }
 
         for name in FOLDER_ONLY_ENTRIES {
             let path = confirmed.join(name);
@@ -198,6 +200,15 @@ mod tests {
             std::fs::remove_file(&path).unwrap();
             std::fs::create_dir(&path).unwrap();
         }
+
+        let invalid = confirmed.join("ordinary-file");
+        std::fs::write(&invalid, b"existing file").unwrap();
+        let argv = launch_arguments(&invalid, &[]);
+        assert!(craft_nightly::current().is_none());
+        let result = craft_nightly::prepare_launch(BuildFlavor::NightlyV1, &s, argv, &StartupOptions::new());
+        assert!(matches!(result, Err(ProfileError::NotADirectory(_))));
+        assert!(craft_nightly::current().is_none());
+        assert_eq!(std::fs::read(invalid).unwrap(), b"existing file");
 
         let _ = std::fs::remove_dir_all(&root);
     }
