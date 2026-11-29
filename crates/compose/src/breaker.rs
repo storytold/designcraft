@@ -790,6 +790,13 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             if !feasible || (r > tol && !forced) {
                 continue;
             }
+            // Push out first: a line that would have to be closed up is not taken while the
+            // paragraph can be set without one (InDesign, observed: the line is ended before the
+            // character, however much of its punctuation could close up). The last pass still
+            // takes it, rated as [`break_demerits`] rates it.
+            if sp.kinsoku_cjk && sp.kinsoku_priority == 2 && r < 0.0 && !forced && !emergency {
+                continue;
+            }
             if flagged && !hyphen_allowed(it, n, sp, &sw, items, target) {
                 continue;
             }
