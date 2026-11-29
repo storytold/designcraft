@@ -146,3 +146,26 @@ pub(super) fn run(app: &mut DesignApp, write: bool, args: &Value) -> Result<Valu
     app.after_engine();
     result
 }
+
+#[cfg(test)]
+#[test]
+fn wingman_index_matches_native_command_access() {
+    use std::collections::BTreeSet;
+    let expected: BTreeSet<_> =
+        [("Read", READ), ("Edit", EDIT)].into_iter().flat_map(|(access, ids)| ids.split_whitespace().map(move |id| (access, id))).collect();
+    let index = include_str!("../../../../docs/wingman-commands.md");
+    let documented: BTreeSet<_> = index
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.strip_prefix("| ")?.strip_suffix(" |")?.split(" | ");
+            let access = columns.next()?;
+            if !matches!(access, "Read" | "Edit") {
+                return None;
+            }
+            let ids = columns.nth(1)?;
+            Some(ids.split(", ").map(move |id| (access, id.trim_matches('`'))))
+        })
+        .flatten()
+        .collect();
+    assert_eq!(expected, documented, "update documented native command IDs and access together");
+}

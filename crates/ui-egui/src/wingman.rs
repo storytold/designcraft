@@ -1,4 +1,7 @@
 mod catalog;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod parity;
+
 use crate::DesignApp;
 use craft_wingman::{Host, Tool};
 use serde_json::{Value, json};
