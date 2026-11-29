@@ -307,8 +307,11 @@ fn escape_leaves_a_typed_draft_uncommitted() {
 /// even when the second object has exactly the same field value. A fresh edit on that object must still commit normally.
 #[test]
 fn properties_fields_do_not_commit_a_previous_objects_draft_to_the_new_selection() {
-    for (field, text, command) in [("opacity", "40", "object.opacity"), ("width", "310 pt", "transform.set")] {
+    for (field, text, command, units) in
+        [("opacity", "40", "object.opacity", "picas"), ("width", "310 pt", "transform.set", "picas"), ("width", "310 pt", "transform.set", "points")]
+    {
         let (mut app, a) = app_with_frame();
+        app.run("document.preferences", json!({"horizontalUnits": units})).unwrap();
         let b = designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [72, 272, 272, 372]})).unwrap()["id"].as_u64().unwrap());
         app.run("selection.set", json!({"ids": [a.0]})).unwrap();
         let mut h = window_harness(app);

@@ -496,7 +496,9 @@ mod optical_margin_sdk_tests {
 
     #[test]
     fn story_size_draft_cannot_commit_to_a_different_story() {
-        let (app, made) = fixture();
+        let (mut app, made) = fixture();
+        app.run("story.options", json!({"story": made.stories[1], "opticalMarginSize": 12.125})).unwrap();
+        // Give both stories the same value so any changed binding must come from target identity, not its value.
         let mut h = harness(app, 380.0);
         let state = |h: &Harness<'_, State>| {
             let st = h.state().app.session.active().unwrap();
