@@ -14,16 +14,16 @@ jobs:
     name: Deploy to Ampere
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.AMPERE_HOST }}
-          username: ${{ secrets.AMPERE_USER }}
-          key: ${{ secrets.AMPERE_SSH_KEY }}
-          port: ${{ secrets.AMPERE_PORT || 22 }}
-          timeout: 60s
-          command_timeout: 30m
-          script: |
+      - name: Configure SSH Key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.AMPERE_SSH_KEY }}" | tr -d '\r' > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H -p ${{ secrets.AMPERE_PORT || 22 }} "${{ secrets.AMPERE_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Execute Deployment via SSH
+        run: |
+          ssh -i ~/.ssh/id_deploy -p ${{ secrets.AMPERE_PORT || 22 }} -o StrictHostKeyChecking=accept-new "${{ secrets.AMPERE_USER }}@${{ secrets.AMPERE_HOST }}" bash << 'EOF'
             set -euo pipefail
             echo "==> Deploying to Ampere..."
             cd /home/ubuntu/designcraft
@@ -52,3 +52,4 @@ jobs:
             docker image prune -f
 
             echo "==> Deploy finished successfully!"
+          EOF
