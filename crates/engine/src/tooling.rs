@@ -76,8 +76,9 @@ impl Session {
             self.loaded = None;
             self.loaded_queue.clear();
         }
-        // Leaving the Type tool keeps the text frame selected.
-        if id != "type"
+        // Leaving a Type tool keeps the text frame selected; the Eyedropper keeps the text
+        // selection so clicking text or an image applies formatting or colour to it.
+        if !matches!(self.tool.id(), "type" | "verticalType" | "eyedropper")
             && let Some(st) = self.active_mut()
             && let Some(t) = st.selection.text.take()
             && let Some(f) = t.frame.or_else(|| st.doc.story(t.story).and_then(|s| s.frames.first().copied()))
