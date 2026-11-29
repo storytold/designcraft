@@ -606,6 +606,11 @@ fn main() -> std::process::ExitCode {
                 session.recovery_dir = profile::recovery_dir();
                 let recovered = session.execute("file.recovery.open", &serde_json::json!({})).ok();
                 let mut app = DesignApp::new(session, services());
+                if !no_prefs()
+                    && let Some(dir) = profile::config_dir()
+                {
+                    designcraft_ui_egui::set_wingman_config_dir(dir);
+                }
                 if nightly {
                     // Installed and updated by the Launcher: never check the stable feed from here.
                     app.set_updates_managed(Some("ArtCraft Launcher"));

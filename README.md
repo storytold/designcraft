@@ -239,6 +239,12 @@ through eframe's web runner on WebGPU, falling back to WebGL2 (`?webgl` forces i
 the sample magazine). Open and Place use the browser's file picker, and dropping files works too.
 Save and Export download the file. The web build has no control channel.
 
+### Wingman (desktop)
+
+Enable **Show Wingman pane** in **Preferences → Interface**, then select **Wingman** on the top bar. In the pane, open the configuration to choose a provider and model.
+
+Use `@document`, `@selection` or `@layers` to attach layout context. Wingman can read linked stories, create and position frames, edit text, define swatches and insert pages. Edits go through DesignCraft’s normal undo history. Image-capable models can request a preview of the active page with approval.
+
 ## Architecture
 
 DesignCraft is an engine-first Cargo workspace with enforced layering (`cargo xtask layers`). The

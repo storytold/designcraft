@@ -241,6 +241,8 @@ pub fn app_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
                         let size = vec2(tools_slot_width(ui.available_width(), tools_w), ui.available_height());
                         let tools = ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add_space(4.0);
+                            #[cfg(not(target_arch = "wasm32"))]
+                            crate::wingman::launcher(app, ui);
                             search_field(app, ui);
                             ui.add_space(8.0);
                             let current = app.ui.workspace.clone();

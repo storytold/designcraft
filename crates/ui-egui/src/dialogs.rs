@@ -2996,6 +2996,13 @@ fn preferences(app: &crate::DesignApp, ui: &mut egui::Ui, d: &mut Dialog, max_he
                 }
                 "interface" => {
                     let lang = app.ui.language.clone();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let mut on = d.fields.get("showWingmanPane").and_then(Value::as_bool).unwrap_or(app.ui.show_wingman_pane);
+                        if ui.checkbox(&mut on, crate::i18n::tr(&lang, "Show Wingman pane")).changed() {
+                            d.fields.insert("showWingmanPane".into(), json!(on));
+                        }
+                    }
                     let t = crate::theme::Tokens::get(ui.ctx());
                     crate::rtl::label(ui, egui::RichText::new(crate::i18n::tr(&lang, "Appearance")).font(semibold(12.0)));
                     // Color Theme: a swatch per theme, as InDesign's. A click shows it at once;
@@ -5550,6 +5557,9 @@ fn confirm_part4(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             // Interface: the theme (already showing, unless set without a click) and the Tools panel.
             if let Some(b) = d.fields.get("brightness").and_then(Value::as_str).filter(|b| *b != app.ui.brightness.id()) {
                 app.run("window.brightness", json!({"brightness": b}))?;
+            }
+            if let Some(on) = d.fields.get("showWingmanPane").and_then(Value::as_bool) {
+                app.ui.show_wingman_pane = on;
             }
             if d.fields.contains_key("toolsColumns") {
                 app.run("window.toolsDoubleColumn", json!({"on": d.s("toolsColumns") == "double"}))?;
