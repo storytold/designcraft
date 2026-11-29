@@ -60,6 +60,8 @@ pub struct NewDocument {
     pub pages: usize,
     pub start_page: u32,
     pub facing_pages: bool,
+    /// Binding: Right to Left (page 1 a left page, spreads laid out right to left), as Document
+    /// Setup sets it later.
     pub right_to_left_binding: bool,
     pub primary_text_frame: bool,
     pub columns: u32,
@@ -126,13 +128,6 @@ impl Document {
             glyph_fallback: false,
             ..Default::default()
         };
-        let mut styles = Styles::default();
-        if nd.right_to_left_binding
-            && let Some(basic) = styles.paragraph.iter_mut().find(|s| s.name == crate::BASIC_PARAGRAPH)
-        {
-            basic.para.direction = Some(crate::TextDirection::RightToLeft);
-            basic.para.align = Some(crate::Align::Right);
-        }
         let mut d = Document {
             title: nd.title.clone(),
             file_info: Default::default(),
@@ -141,7 +136,7 @@ impl Document {
             parents: vec![],
             layers: vec![],
             stories: BTreeMap::new(),
-            styles: Arc::new(styles),
+            styles: Arc::new(Styles::default()),
             swatches: designcraft_color::default_swatches(),
             color_groups: vec![],
             conditions: vec![],
