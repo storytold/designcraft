@@ -215,7 +215,10 @@ pub fn app_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
                 });
             }
             let scrolled = egui::Rect::from_min_max(full.min, egui::pos2(full.max.x - caption_w, full.max.y));
+            #[cfg(not(target_arch = "wasm32"))]
+            let scrolled = crate::wingman::launcher(app, ui, scrolled);
             ui.scope_builder(egui::UiBuilder::new().max_rect(scrolled), |ui| {
+                ui.shrink_clip_rect(scrolled);
                 // The right-hand controls' width, measured last frame: in a window too narrow for them
                 // and the menus they follow the menus, and the bar scrolls sideways.
                 let tools_w_id = ui.scope_id().with("tools_width");
@@ -241,8 +244,6 @@ pub fn app_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
                         let size = vec2(tools_slot_width(ui.available_width(), tools_w), ui.available_height());
                         let tools = ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add_space(4.0);
-                            #[cfg(not(target_arch = "wasm32"))]
-                            crate::wingman::launcher(app, ui);
                             search_field(app, ui);
                             ui.add_space(8.0);
                             let current = app.ui.workspace.clone();

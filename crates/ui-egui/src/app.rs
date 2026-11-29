@@ -44,6 +44,8 @@ impl DesignApp {
             wingman: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             wingman_open: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            wingman_launcher: None,
             pending_pdf: None,
             pending_pdf_rest: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]

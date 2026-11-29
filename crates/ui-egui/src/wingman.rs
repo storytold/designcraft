@@ -11,29 +11,31 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 mod tests;
 
 fn available(app: &DesignApp) -> bool {
-    app.ui.show_wingman_pane && app.session.active().is_some() && app.ui.screen_mode != crate::ScreenMode::Presentation && app.ui.hidden_panels == 0
+    app.ui.show_wingman_pane && app.ui.screen_mode != crate::ScreenMode::Presentation && app.ui.hidden_panels == 0
 }
 
-pub(super) fn launcher(app: &mut DesignApp, ui: &mut egui::Ui) {
-    if available(app) {
-        craft_wingman::install(ui.ctx());
-        let image = egui::Image::new(craft_wingman::icon()).fit_to_exact_size(egui::vec2(18.0, 18.0));
-        if ui.add(egui::Button::image_and_text(image, "Wingman").selected(app.wingman_open)).on_hover_text("Open or close Wingman").clicked() {
-            toggle(app);
+/// Reserve the trailing tile before laying out the scrollable title-bar controls.
+pub(super) fn launcher(app: &mut DesignApp, ui: &mut egui::Ui, band: egui::Rect) -> egui::Rect {
+    if !available(app) || band.width() < 128.0 {
+        app.wingman_launcher = None;
+        return band;
+    }
+    let tile = egui::Rect::from_min_max(egui::pos2(band.right() - 88.0, band.top()), band.max);
+    let label = crate::i18n::tr(&app.ui.language, "Wingman");
+    ui.scope_builder(egui::UiBuilder::new().max_rect(tile).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+        let response = craft_wingman::commands::ribbon_tile(ui, &mut app.wingman_open, &label, true);
+        app.wingman_launcher = Some(response.id);
+        if response.clicked() && !app.wingman_open {
+            app.wingman.close();
         }
-    }
-}
-
-fn toggle(app: &mut DesignApp) {
-    app.wingman_open = !app.wingman_open;
-    if !app.wingman_open {
-        app.wingman.close();
-    }
+    });
+    egui::Rect::from_min_max(band.min, egui::pos2(tile.left() - 6.0, band.bottom()))
 }
 
 pub(super) fn close_if_unavailable(app: &mut DesignApp) {
     if app.wingman_open && !available(app) {
-        toggle(app);
+        app.wingman_open = false;
+        app.wingman.close();
     }
 }
 
@@ -43,11 +45,26 @@ pub(super) fn pane(app: &mut DesignApp, ui: &mut egui::Ui) {
         return;
     }
     let max = (ui.available_width() * 0.65).max(1.0);
-    egui::Panel::right("wingman").resizable(true).min_size(max.min(195.0)).default_size(max.min(330.0)).max_size(max).show(ui, |ui| {
-        let mut chat = std::mem::take(&mut app.wingman);
-        chat.show(ui, app);
-        app.wingman = chat;
-    });
+    let frame = egui::Frame::NONE.fill(crate::theme::Tokens::get(ui.ctx()).app_bar).inner_margin(8);
+    let closed = egui::Panel::right("wingman")
+        .resizable(true)
+        .min_size(max.min(195.0))
+        .default_size(max.min(330.0))
+        .max_size(max)
+        .frame(frame)
+        .show(ui, |ui| {
+            let mut chat = std::mem::take(&mut app.wingman);
+            let closed = chat.show(ui, app);
+            app.wingman = chat;
+            closed
+        })
+        .inner;
+    if closed {
+        app.wingman_open = false;
+        if let Some(id) = app.wingman_launcher {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+    }
 }
 struct Action {
     tool: Tool,
@@ -339,7 +356,8 @@ impl Host for DesignApp {
         })
     }
     fn tools(&self) -> Vec<Tool> {
-        actions().into_iter().map(|s| s.tool).collect()
+        let has_document = self.session.active().is_some();
+        actions().into_iter().filter(|a| has_document || a.name == "find_design_command").map(|s| s.tool).collect()
     }
     fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         let spec = arguments(name, args)?;

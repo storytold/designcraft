@@ -159,6 +159,8 @@ pub struct DesignApp {
     wingman: craft_wingman::Wingman,
     #[cfg(not(target_arch = "wasm32"))]
     wingman_open: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman_launcher: Option<egui::Id>,
     pending_pdf: Option<ImportedFile>,
     /// The files of the batch after `pending_pdf`, which wait for its Import Options.
     pending_pdf_rest: Vec<ImportedFile>,

@@ -2,7 +2,7 @@
 
 [Command index](wingman-commands.md) · [Capability map](wingman-parity.md)
 
-Enable **Show Wingman pane** in **Preferences → Interface**, then select **Wingman** in the desktop app’s top bar. Drag the pane’s left edge to resize it.
+Enable **Show Wingman pane** in **Preferences → Interface**, then select the **Wingman** tile beside the window controls. It stays visible while the rest of the bar scrolls. You can configure a model and chat from Home; opening a layout also makes its document tools available. Drag the pane’s left edge to resize it.
 
 Use `@document`, `@selection`, `@layers` or `@swatches` to attach live context. Wingman can list a spread’s frames and their linked story IDs, read a story, format a text range, style frame outlines, group or resize frames, and insert pages. Page and spread indices start at zero. Frame rectangles are `[left, top, right, bottom]` in points. Story offsets are UTF-8 bytes, so a read returns the exact next offset for selecting or replacing text.
 

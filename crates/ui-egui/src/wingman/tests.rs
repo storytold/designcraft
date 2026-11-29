@@ -31,6 +31,29 @@ fn malformed_native_delete_does_not_fall_back_to_the_selection() {
 }
 
 #[test]
+fn compact_title_ribbon_stays_reachable_on_home_and_focus_returns_on_close() {
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::Queryable};
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.show_wingman_pane = true;
+    let mut h = Harness::builder().with_size(egui::vec2(740.0, 650.0)).build_ui_state(
+        |ui, app: &mut DesignApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::CheckBox, "Wingman").click();
+    h.run_steps(2);
+    assert!(h.state().wingman_open);
+    h.get_by_label("Close Wingman").click();
+    h.run_steps(2);
+    assert!(!h.state().wingman_open);
+    assert!(h.state().wingman_launcher.is_some_and(|id| h.ctx.memory(|m| m.has_focus(id))));
+}
+
+#[test]
 fn rejected_placement_preserves_loaded_artwork_and_selection() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
