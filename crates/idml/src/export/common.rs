@@ -27,6 +27,9 @@ pub(super) fn pct(v: f64) -> String {
 
 /// Use the coarsest decimal that still imports as the original normalized channel.
 fn color_units(value: f32, scale: f64) -> f64 {
+    if !value.is_finite() || value == 0.0 {
+        return 0.0;
+    }
     let scaled = f64::from(value) * scale;
     let mut factor = 1.0;
     for _ in 0..=9 {
@@ -76,5 +79,28 @@ pub(super) fn change_type(mark: Option<designcraft_doc::ChangeMark>) -> Option<&
         Some(designcraft_doc::ChangeMark::Deleted) => Some("DeletedText"),
         Some(designcraft_doc::ChangeMark::Inserted) => Some("InsertedText"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_and_tint_serialize_special_values_as_zero() {
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0] {
+            assert_eq!(color_value(&Color::Rgb { r: value, g: 127.125 / 255.0, b: value }), ("RGB", "0 127.125 0".to_owned()));
+            assert_eq!(color_value(&Color::Cmyk { c: value, m: 0.85, y: 0.9, k: value }), ("CMYK", "0 85 90 0".to_owned()));
+            assert_eq!(color_value(&Color::Gray { k: value }), ("CMYK", "0 0 0 0".to_owned()));
+            assert_eq!(tint_value(value), "0");
+        }
+        assert_eq!(tint_value(0.4), "40");
+    }
+
+    #[test]
+    fn tiny_tints_keep_their_round_trip_precision() {
+        let tint = 1e-12_f32;
+        let exported = tint_value(tint).parse::<f64>().unwrap();
+        assert_eq!((exported / 100.0) as f32, tint);
     }
 }
