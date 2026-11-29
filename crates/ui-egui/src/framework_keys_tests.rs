@@ -302,3 +302,48 @@ fn escape_leaves_a_typed_draft_uncommitted() {
     assert!((opacity(&h, id) - 1.0).abs() < 1e-9, "Escape left the document's opacity alone: {}", opacity(&h, id));
     assert_eq!(undo_steps(&h), steps_before, "and pushed no undo step");
 }
+
+/// A field may keep focus while an app command changes the selection. An uncommitted edit belongs to the first object,
+/// even when the second object has exactly the same field value. A fresh edit on that object must still commit normally.
+#[test]
+fn properties_fields_do_not_commit_a_previous_objects_draft_to_the_new_selection() {
+    for (field, text, command) in [("opacity", "40", "object.opacity"), ("width", "310 pt", "transform.set")] {
+        let (mut app, a) = app_with_frame();
+        let b = designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [72, 272, 272, 372]})).unwrap()["id"].as_u64().unwrap());
+        app.run("selection.set", json!({"ids": [a.0]})).unwrap();
+        let mut h = window_harness(app);
+        let rect = |h: &Harness<'_, DesignApp>| {
+            if field == "opacity" {
+                rect_of(h, field)
+            } else {
+                h.state().framework_fields.iter().find(|(key, _)| key == field).expect("live Transform field").1
+            }
+        };
+        let values = |h: &Harness<'_, DesignApp>| (bounds(h, a), bounds(h, b), opacity(h, a), opacity(h, b));
+        let before = values(&h);
+        let undo_before = undo_steps(&h);
+        let at = rect(&h).center();
+        type_draft(&mut h, at, text);
+        assert_eq!(values(&h), before, "{field}: typing has not yet changed either object");
+        h.state_mut().run("selection.set", json!({"ids": [b.0]})).unwrap();
+        steps(&mut h, 2);
+        assert_eq!(h.state().session.active().unwrap().selection.items, vec![b]);
+        let mark = journal(&h);
+        press(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(values(&h), before, "{field}: the old draft cannot change either object");
+        assert_eq!(undo_steps(&h), undo_before, "{field}: retiring a draft does not create undo");
+        assert!(h.state().session.journal[mark..].iter().all(|(id, _)| id != command));
+
+        let at = rect(&h).center();
+        type_draft(&mut h, at, text);
+        press(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(bounds(&h, a), before.0);
+        assert_eq!(opacity(&h, a), before.2);
+        if field == "opacity" {
+            assert_eq!(opacity(&h, b), f64::from(0.4_f32));
+        } else {
+            assert!((bounds(&h, b).width() - 310.0).abs() < 1e-6);
+        }
+        assert_eq!(undo_steps(&h), undo_before + 1, "{field}: a same-target edit still commits once");
+    }
+}
