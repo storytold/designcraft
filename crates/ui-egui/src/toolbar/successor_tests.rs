@@ -73,7 +73,7 @@ fn shown_node(node: &egui_kittest::Node<'_>) -> bool {
 fn flyout_row(h: &Win, label: &str) -> Option<egui::Rect> {
     h.query_all_by_label(label)
         .filter(shown_node)
-        .find(|node| matches!(node.accesskit_node().role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio))
+        .find(|node| node.accesskit_node().role() == egui::accesskit::Role::MenuItemCheckBox)
         .map(|node| node.rect())
 }
 

@@ -1333,7 +1333,7 @@ mod framework_tests {
         idle(&mut h, 3);
         let row = h
             .query_all_by_label(&tr(&h, group[2].label))
-            .find(|n| matches!(n.accesskit_node().role(), Role::MenuItem | Role::MenuItemRadio))
+            .find(|n| n.accesskit_node().role() == Role::MenuItemCheckBox)
             .expect("the flyout lists the group's third tool")
             .rect();
         let start = h.state().app.session.journal.len();

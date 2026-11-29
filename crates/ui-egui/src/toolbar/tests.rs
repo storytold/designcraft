@@ -85,9 +85,7 @@ fn a_tool_flyout_closes_on_escape_and_on_a_click_elsewhere() {
     let mut h = open(app, vec2(1400.0, 900.0));
     // The flyout lists the group's tools as menu rows; the rail's own buttons are not rows.
     let rows = |h: &egui_kittest::Harness<'static, crate::test_window::Window>| {
-        h.query_all_by_label("Ellipse Frame Tool")
-            .filter(|n| matches!(n.accesskit_node().role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio))
-            .count()
+        h.query_all_by_label("Ellipse Frame Tool").filter(|n| n.accesskit_node().role() == egui::accesskit::Role::MenuItemCheckBox).count()
     };
     let open = |h: &mut egui_kittest::Harness<'static, crate::test_window::Window>| {
         let at = rect(h, "Rectangle Frame Tool").center();
@@ -110,7 +108,7 @@ fn a_tool_flyout_closes_on_escape_and_on_a_click_elsewhere() {
     open(&mut h);
     let row = h
         .query_all_by_label("Ellipse Frame Tool")
-        .find(|n| matches!(n.accesskit_node().role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio))
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::MenuItemCheckBox)
         .expect("the flyout lists Ellipse Frame Tool")
         .rect();
     crate::test_window::click_at(&mut h, row.center());
@@ -431,8 +429,7 @@ fn alt_click_cycles_the_tool_flyout_group() {
     let at = rect(&h, "Rectangle Frame Tool").center();
     // The group's flyout lists its tools as menu rows; the rail's own buttons are not rows.
     let flyout_open = |h: &egui_kittest::Harness<'static, crate::test_window::Window>| {
-        h.query_all_by_label("Polygon Frame Tool")
-            .any(|n| matches!(n.accesskit_node().role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio))
+        h.query_all_by_label("Polygon Frame Tool").any(|n| n.accesskit_node().role() == egui::accesskit::Role::MenuItemCheckBox)
     };
     let alt = Modifiers { alt: true, ..Default::default() };
     // Clear i.modifiers before the release while keeping Alt on the release event, so a
