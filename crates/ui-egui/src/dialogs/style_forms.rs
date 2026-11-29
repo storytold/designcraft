@@ -158,7 +158,10 @@ fn paragraph_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> 
                     "grep" => paragraph_forms::grep_styles(lang, ui, d, &attrs, &cnames),
                     // The shared character sections (dialogs/char_sections.rs).
                     "chars" => crate::dialogs::char_sections::basic(app, ui, d, &cf),
-                    "indents" => indents(lang, ui, d, &attrs, units),
+                    "indents" => {
+                        let show_direction = crate::show_rtl_control(app, pv["direction"].as_str() == Some("rightToLeft"));
+                        indents(lang, ui, d, &attrs, units, show_direction);
+                    }
                     "tabs" => tabs_page(app, ui, d, &pv, &doc),
                     "rules" => text_forms::rules_form(app, ui, d, "p.", &pv),
                     "hyph" => text_forms::hyphenation_form(lang, ui, d, "p.", &pv, units),
@@ -253,8 +256,8 @@ fn paragraph_general(
     });
 }
 
-/// Indents and Spacing: alignment, the five distances, Align to Grid and Ignore Optical Margin.
-fn indents(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs, units: designcraft_geom::Unit) {
+/// Indents and Spacing: alignment, paragraph direction, the five distances, Align to Grid and Ignore Optical Margin.
+fn indents(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs, units: designcraft_geom::Unit, show_direction: bool) {
     use designcraft_doc::GridAlign;
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let aligns: Vec<(Value, String)> =
@@ -266,6 +269,19 @@ fn indents(lang: &str, ui: &mut Ui, d: &mut Dialog, a: &Attrs, units: designcraf
     Stack::new().id_salt("style_indents").fill_width().show(ui, |ui, _| {
         FieldGroup::new(tr("Indents and Spacing")).id_salt("style_indents_fields").show(ui, |ui, _| {
             text_forms::field(ui, &tr("Alignment:"), "align", |ui| text_forms::choice(ui, d, a, "align", &tr("Alignment:"), &aligns, true));
+            if show_direction {
+                let label = tr("Paragraph Direction:");
+                let choices = [tr("Left to Right"), tr("Right to Left")];
+                let current = usize::from(a.get(d, "direction").as_str() == Some("rightToLeft"));
+                text_forms::field(ui, &label, "direction", |ui| {
+                    if let Some(picked) = text_forms::select_at(ui, "p.direction", &label, &choices, Some(current), None, true) {
+                        let direction = [designcraft_doc::TextDirection::LeftToRight, designcraft_doc::TextDirection::RightToLeft][picked];
+                        let align = serde_json::from_value(a.get(d, "align")).unwrap_or_default();
+                        a.set(d, "direction", json!(direction));
+                        a.set(d, "align", json!(crate::panels::properties::mirrored_align(align)));
+                    }
+                });
+            }
             for (caption, key) in [
                 ("Left Indent:", "leftIndent"),
                 ("First Line Indent:", "firstLineIndent"),

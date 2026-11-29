@@ -338,14 +338,16 @@ mod framework {
             Divider::horizontal().show(ui);
             // Column order: right to left puts the first column on the right.
             let rtl = info["options"]["direction"] == "rightToLeft";
-            Row::new().id_salt("direction").wrap(true).show(ui, |ui, _| {
-                caption(ui, tr("Direction"));
-                for (on, label, dir) in [(!rtl, "Left to Right", "leftToRight"), (rtl, "Right to Left", "rightToLeft")] {
-                    if button(ui, identity, dir, tr(label), (true, on), None) && !on {
-                        run("table.options", json!({"direction": dir}), false);
+            if crate::show_rtl_control(app, rtl) {
+                Row::new().id_salt("direction").wrap(true).show(ui, |ui, _| {
+                    caption(ui, tr("Direction"));
+                    for (on, label, dir) in [(!rtl, "Left to Right", "leftToRight"), (rtl, "Right to Left", "rightToLeft")] {
+                        if button(ui, identity, dir, tr(label), (true, on), None) && !on {
+                            run("table.options", json!({"direction": dir}), false);
+                        }
                     }
-                }
-            });
+                });
+            }
             let alt = !info["options"]["altRows"].is_null();
             if let Some(on) = check(ui, identity, "alternating-rows", tr("Alternating Row Fills"), alt) {
                 let v = if on { json!({"first": 1, "firstColor": "[Black]", "firstTint": 0.1, "next": 1, "nextColor": "[None]"}) } else { Value::Null };
@@ -659,9 +661,26 @@ mod installed_action_tests {
         assert_ne!(h.state().app.ui.status, status, "the existing merged-row refusal is shown");
     }
 
+    /// The original main journey, with installed framework input and observable table state.
+    #[test]
+    fn table_panel_direction_follows_show_right_to_left_features() {
+        let (mut app, _) = table_app();
+        app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+        let mut h = harness(app);
+        assert!(h.query_by_label("Right to Left").is_none(), "hidden while the preference is off");
+        h.state_mut().app.run("prefs.set", json!({"rtlFeatures": true})).unwrap();
+        steps(&mut h, 3);
+        click(&mut h, "Button", "Right to Left");
+        assert_eq!(h.state_mut().app.run("table.get", json!({})).unwrap()["options"]["direction"], "rightToLeft");
+        h.state_mut().app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+        steps(&mut h, 3);
+        let _ = h.get_by_label("Right to Left");
+    }
+
     #[test]
     fn installed_direction_noop_and_option_toggles_keep_identity_payloads_and_undo() {
-        let (app, made) = table_app();
+        let (mut app, made) = table_app();
+        app.run("prefs.set", json!({"rtlFeatures": true})).unwrap();
         let mut h = harness(app);
         let before = table(&h.state().app, &made);
         let doc = h.state().app.session.active().unwrap().doc.clone();

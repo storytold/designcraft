@@ -264,6 +264,32 @@ fn paragraph_style_options_form_sets_ignore_optical_margin_on_ok() {
     assert_eq!(h.state().session.doc().unwrap().doc.styles.para("Flush").unwrap().para.ignore_optical_margin, Some(true));
 }
 
+/// Successor of `paragraph_style_options_direction_follows_show_right_to_left_features` on the framework form.
+#[test]
+fn paragraph_style_options_direction_follows_show_right_to_left_features() {
+    let mut app = kit::app(1, false);
+    app.run("style.paragraph.create", json!({"name": "Hebrew Body"})).unwrap();
+    app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+    let open = |app: &mut DesignApp| {
+        app.ui.dialog = Some(Dialog::new("paragraphStyleOptions", json!({"name": "Hebrew Body", "section": "indents"})));
+    };
+    open(&mut app);
+    let mut h = kit::harness_sized(app, vec2(1000.0, 800.0));
+    assert!(h.query_by_label("Paragraph Direction:").is_none(), "hidden while the preference is off");
+    h.state_mut().run("prefs.set", json!({"rtlFeatures": true})).unwrap();
+    kit::steps(&mut h, 3);
+    kit::pick(&mut h, "Paragraph Direction:", "Right to Left");
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    let para = &h.state().session.doc().unwrap().doc.styles.para("Hebrew Body").unwrap().para;
+    assert_eq!(para.direction, Some(designcraft_doc::TextDirection::RightToLeft));
+    assert_eq!(para.align, Some(designcraft_doc::Align::Right));
+    h.state_mut().run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+    open(h.state_mut());
+    kit::steps(&mut h, 3);
+    let _ = h.get_by_role_and_label(Role::ComboBox, "Paragraph Direction:");
+}
+
 /// Successor of `hyphenation_settings_mixed_slider_click_sets_the_step`: with the selection's paragraphs differing, a click on
 /// the Better Spacing to Fewer Hyphens slider sets the middle step.
 #[test]

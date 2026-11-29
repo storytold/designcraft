@@ -149,7 +149,7 @@ fn document_setup(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
     let units = super::setup_units(d);
     let intents = captioned(&lang, &[("print", "Print"), ("web", "Web"), ("mobile", "Mobile")]);
-    let bindings = captioned(&lang, &[("leftToRight", "Left to Right"), ("rightToLeft", "Right to Left")]);
+    let show_binding = crate::show_rtl_control(app, app.session.active().is_some_and(|s| s.doc.settings.right_to_left_binding));
     let (width, height) = (super::setup_measure(d, "width").unwrap_or(612.0), super::setup_measure(d, "height").unwrap_or(792.0));
     let presets: Vec<(String, String)> = designcraft_doc::build::PRESETS.iter().map(|p| (p.name.to_owned(), tr(p.name))).collect();
     let current_preset = designcraft_doc::build::PRESETS
@@ -175,20 +175,16 @@ fn document_setup(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
             field(ui, &tr("Start Page #:"), "start_page", |ui| {
                 text(ui, d, "startPage", &tr("Start Page #:"), true);
             });
-            field(ui, &tr("Binding:"), "binding", |ui| {
-                // Under Show Right-to-Left Features (or for a document already bound right to left) the two bindings are
-                // toggle buttons named in words, as main draws them; otherwise the select lists the same two.
-                let right_to_left = d.s("binding") == "rightToLeft";
-                if crate::show_rtl_control(app, right_to_left) {
+            if show_binding {
+                field(ui, &tr("Binding:"), "binding", |ui| {
+                    let right_to_left = d.s("binding") == "rightToLeft";
                     let entries = [Entry::new(false, tr("Left to Right")), Entry::new(true, tr("Right to Left"))];
                     let out = Segmented::new(tr("Binding:"), Bind::given(right_to_left), &entries).id_salt("document_setup_binding").show(ui);
                     if let Some(next) = out.events.committed().filter(|next| **next != right_to_left) {
                         d.fields.insert("binding".into(), json!(if *next { "rightToLeft" } else { "leftToRight" }));
                     }
-                } else {
-                    select(ui, d, "binding", &tr("Binding:"), &bindings, true);
-                }
-            });
+                });
+            }
             // A check box named by its own label sits straight in the group, in the control column: inside a `Field` the
             // field's label names it and its own text is not drawn.
             check(ui, d, "facingPages", &tr("Facing Pages"), true);

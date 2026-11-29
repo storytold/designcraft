@@ -319,6 +319,7 @@ fn document_setup_binding_follows_show_right_to_left_features() {
             app,
         );
     binding_steps(&mut h, 3);
+    assert!(h.query_by_label("Binding:").is_none(), "the whole binding field is hidden while the preference is off");
     assert!(h.query_by_label("Right to Left").is_none(), "hidden while the preference is off");
     h.state_mut().run("prefs.set", json!({"rtlFeatures": true})).unwrap();
     binding_steps(&mut h, 3);
