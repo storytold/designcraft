@@ -70,9 +70,11 @@ fn field(app: &mut DesignApp, ui: &mut egui::Ui, at: Rect, label: &str, opacity:
     // The value goes in and its edits come out as events (`Bind::given`); `percent_of` is the row's single
     // ratio-to-percent boundary, so the field is given the whole percent it shows.
     let percent = percent_of(opacity);
+    let target = crate::framework_transform::object_edit_target(app);
     let (out, recorded) = craft_ui_widgets::runtime::inspect::record(ui, region, |ui| {
         NumberField::new(label.to_owned(), Bind::given(Some(percent)))
             .id(region.with("field"))
+            .edit_target(target)
             .unit_kind(UnitKind::Percent)
             .range(0.0..=100.0)
             .step(1.0)

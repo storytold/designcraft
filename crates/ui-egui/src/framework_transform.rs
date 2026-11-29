@@ -704,6 +704,18 @@ pub(crate) struct Length {
 /// the framework laid it out (the element whose node is the spin button or the text input; the component's box for
 /// anything else), for the tests and the control channel.
 pub(crate) fn length_field(ui: &mut egui::Ui, at: Rect, id: egui::Id, label: &str, length: Length, enabled: bool) -> (Option<f64>, Rect) {
+    length_field_for_target(ui, at, id, label, length, enabled, None)
+}
+
+fn length_field_for_target(
+    ui: &mut egui::Ui,
+    at: Rect,
+    id: egui::Id,
+    label: &str,
+    length: Length,
+    enabled: bool,
+    target: Option<egui::Id>,
+) -> (Option<f64>, Rect) {
     let Length { value, unit, range } = length;
     let (committed, recorded) = craft_ui_widgets::runtime::inspect::record(ui, id.with("record"), |ui| match unit_kind(unit) {
         Some(shown) => {
@@ -718,9 +730,13 @@ pub(crate) fn length_field(ui: &mut egui::Ui, at: Rect, id: egui::Id, label: &st
             if let Some(range) = range.clone() {
                 field = field.range(range);
             }
+            if let Some(target) = target {
+                field = field.edit_target(target);
+            }
             field.show_at(ui, at).edit.events.committed().copied().flatten()
         }
-        None => measure_text(ui, Some(at), id, label, value, unit, enabled, false)
+        // TextField has no edit-target property in this pin. Give the text field and its step buttons a target-scoped ID.
+        None => measure_text(ui, Some(at), target.map_or(id, |target| id.with(target)), label, value, unit, enabled, false)
             .flatten()
             .map(|v| range.as_ref().map_or(v, |range| v.clamp(*range.start(), *range.end()))),
     });
@@ -738,12 +754,18 @@ pub(crate) fn length_field(ui: &mut egui::Ui, at: Rect, id: egui::Id, label: &st
     (committed.filter(|v| v.is_finite()), rect)
 }
 
+/// Object fields keep same-target drafts through value changes, never across documents, objects, or direct selection.
+pub(crate) fn object_edit_target(app: &DesignApp) -> Option<egui::Id> {
+    app.session.active().map(|st| egui::Id::new((st.uid, st.identity_epoch, &st.selection.items, st.selection.content, &st.selection.anchors)))
+}
+
 /// The four transform fields of the panel's block `block` and their captions, reporting what one of them committed as
 /// the params of `transform.set` (`{x?, y?, width?, height?}`, in points, about the reference point `rp`). Empty when
 /// no field committed this pass. A locked selection's fields are disabled: `transform.set` itself moves a locked
 /// frame, so the disabled field is the guard.
 pub(crate) fn rows(app: &mut DesignApp, ui: &mut egui::Ui, block: Rect, i: &SelInfo, rp: u8, constrain: bool) -> Map<String, Value> {
     let mut set = Map::new();
+    let target = object_edit_target(app);
     let unit = crate::panels::properties::units(app);
     let r = i.page_rect;
     let (fx, fy) = ((rp % 3) as f64 / 2.0, (rp / 3) as f64 / 2.0);
@@ -759,7 +781,7 @@ pub(crate) fn rows(app: &mut DesignApp, ui: &mut egui::Ui, block: Rect, i: &SelI
             let at = Rect::from_min_size(block.min + vec2(x, yy), vec2(54.0, crate::widgets::FIELD_H));
             let label = crate::i18n::tr(&app.ui.language, caption.trim_end_matches(':')).to_owned();
             let id = ui.scope_id().with(("framework-transform", key));
-            let (committed, rect) = length_field(ui, at, id, &label, Length { value: Some(value), unit, range: None }, !i.locked);
+            let (committed, rect) = length_field_for_target(ui, at, id, &label, Length { value: Some(value), unit, range: None }, !i.locked, target);
             app.framework_fields.push((key.to_string(), rect));
             let Some(committed) = committed else { continue };
             set.insert(key.into(), json!(committed));
