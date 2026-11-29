@@ -8749,6 +8749,38 @@ fn shatai_slants_glyphs_about_their_em_centre_and_fits_the_advance() {
     assert!(glyph(&d).0.shatai.is_none());
 }
 
+/// Justification adds nothing between the glyphs of a tate-chu-yoko group: they turn about one
+/// centre, so space between them set one digit lower than the other.
+#[test]
+fn justification_keeps_a_tate_chu_yoko_group_together() {
+    // The centre each digit of the group turns about, along the line; and the line's last glyph end.
+    let centres = |letter_space_max: f64| {
+        let mut d = Document::new(&designcraft_doc::build::NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d
+            .add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 200.0, 200.0), lid, "昭和の日本20年以降の政府は経済", ParaFormat::default())
+            .unwrap();
+        let at = "昭和の日本".len();
+        let st = d.story_mut(sid).unwrap();
+        st.format_chars(at..at + 2, |f| f.over.tate_chu_yoko = Some(true));
+        st.vertical = true;
+        st.paras[0].para.align = Some(designcraft_doc::Align::LeftJustified);
+        st.paras[0].para.letter_space_max = Some(letter_space_max);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let l = &cs.frames[0].lines[0];
+        let turned: Vec<f64> = l.glyphs.iter().filter_map(|g| g.tcy.map(|t| g.x + t[0])).collect();
+        (turned, l.glyphs.first().unwrap().x, l.glyphs[1].x)
+    };
+    // 0: the single-word spread over every gap; 0.5: letter spacing within its maximum.
+    for letter_space_max in [0.0, 0.5] {
+        let (turned, first, second) = centres(letter_space_max);
+        assert_eq!(turned.len(), 2);
+        assert!((turned[0] - turned[1]).abs() < 1e-6, "letter spacing {letter_space_max}: {turned:?}");
+        // The line is stretched: the other gaps took the room.
+        assert!(second - first > 12.0 + 0.1, "letter spacing {letter_space_max}: {first} {second}");
+    }
+}
+
 #[test]
 fn auto_tate_chu_yoko_takes_short_digit_runs_in_vertical_text() {
     let text = "令和12年と1234年と123";
