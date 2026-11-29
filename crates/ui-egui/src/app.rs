@@ -348,7 +348,7 @@ impl DesignApp {
         story_editor::show(self, &ctx);
         dialogs::show_in(self, &ctx, ui.is_enabled());
         about::show(self, &ctx);
-        updates_ui::show(self, &ctx);
+        updates_ui::show(self, ui);
         menus::palette(self, &ctx);
         // Nothing else holds egui focus: the canvas does, so the runtime leaves Escape, Tab and the clipboard to the app.
         canvas::take_key_focus(self, &ctx);
