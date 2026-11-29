@@ -47,6 +47,14 @@ fn compact_title_ribbon_stays_reachable_on_home_and_focus_returns_on_close() {
     h.get_by_role_and_label(Role::CheckBox, "Wingman").click();
     h.run_steps(2);
     assert!(h.state().wingman_open);
+    h.set_size(egui::vec2(1200.0, 760.0));
+    h.state_mut().run("file.new", json!({})).unwrap();
+    h.run_steps(3);
+    let message = h.get_by_label("Wingman message");
+    assert!(h.state().canvas_rect.unwrap().right() <= message.rect().left());
+    message.click();
+    h.run_steps(2);
+    assert!(h.state().wingman.composer_focused(&h.ctx));
     h.get_by_label("Close Wingman").click();
     h.run_steps(2);
     assert!(!h.state().wingman_open);
