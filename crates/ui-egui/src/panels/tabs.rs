@@ -225,8 +225,11 @@ fn show_contents(app: &mut DesignApp, ui: &mut Ui) {
     // Stops have index identity, scoped to the real selected paragraphs and their document.
     // A held action may not follow a different range, stop, story, cell or document.
     // Alignment/leader values are not identity: ordinary edits must keep the same focus stop.
-    let target =
-        app.session.active().map(|st| format!("{:?}", (st.uid, st.identity_epoch, &st.selection, selected, sel.map(|stop| stop.position.to_bits()))));
+    let owner = app.session.active().map(|st| format!("{:?}", (st.uid, st.identity_epoch, &st.selection)));
+    let target = owner.as_ref().map(|owner| format!("{:?}", (owner, selected, sel.map(|stop| stop.position.to_bits()))));
+    // A ruler drag captures a stop index. Retire its pointer owner if that list or the selection changes,
+    // but not when the gesture itself selects the stop it has just grabbed.
+    let ruler_target = (owner.as_deref(), tabs.iter().map(|stop| stop.position.to_bits()).collect::<Vec<_>>());
     let mut cmds: Vec<(&'static str, Value)> = Vec::new();
     let mut snap_now = false;
 
@@ -274,7 +277,7 @@ fn show_contents(app: &mut DesignApp, ui: &mut Ui) {
         });
         let out = TabRuler::new(tr("Tabs"), tabs.clone(), (left, first, right), width, unit, selected)
             .scale(snap_scale)
-            .id_salt("tabs_ruler")
+            .id_salt(("tabs_ruler", &ruler_target))
             .sizing(Sizing::FillWidth)
             .show(ui);
         edit = out.edit;
