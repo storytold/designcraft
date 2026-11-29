@@ -86,11 +86,27 @@ fn arguments(name: &str, args: &Value) -> Result<Action, String> {
 fn actions() -> Vec<Action> {
     vec![
         action(
+            "format_text",
+            "type.char",
+            "Text",
+            "Format the native text range or selected text frames. Size is points; tracking is thousandths of an em.",
+            json!({"fontFamily":{"type":"string"},"fontStyle":{"type":"string"},"size":{"type":"number","exclusiveMinimum":0,"minimum":0.1,"maximum":2000},"tracking":{"type":"number","minimum":-1000,"maximum":10000},"underline":{"type":"boolean"}}),
+            &[],
+        ),
+        action(
+            "stroke_frames",
+            "object.stroke",
+            "Color",
+            "Set the outline of selected frames in document points.",
+            json!({"weight":{"type":"number","minimum":0,"maximum":1000},"swatch":{"type":"string"},"align":{"type":"string","enum":["inside","center","outside"]}}),
+            &[],
+        ),
+        action(
             "inspect_context",
             "",
             "Document",
-            "Read the active document, selection or layers before editing.",
-            json!({"view":{"type":"string","enum":["document","selection","layers"]}}),
+            "Read the active document, selection, layers or named swatches before editing.",
+            json!({"view":{"type":"string","enum":["document","selection","layers","swatches"]}}),
             &["view"],
         ),
         action(
@@ -261,11 +277,14 @@ impl Host for DesignApp {
         )
     }
     fn references(&self) -> &'static [&'static str] {
-        &["document", "selection", "layers"]
+        &["document", "selection", "layers", "swatches"]
     }
     fn reference(&self, name: &str) -> Option<Value> {
         let d = self.session.active()?;
         Some(match name {
+            "swatches" => {
+                json!({"count":d.doc.swatches.len(),"swatches":d.doc.swatches.iter().take(128).map(|s| json!({"name":s.name,"locked":s.locked})).collect::<Vec<_>>()})
+            }
             "document" => {
                 json!({"title":d.doc.title,"pages":d.doc.page_count(),"spreads":d.doc.spreads.len(),"layers":d.doc.layers.len(),"revision":d.revision})
             }
