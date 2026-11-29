@@ -503,7 +503,7 @@ mod optical_margin_sdk_tests {
             (made.stories.map(|id| st.doc.story(StoryId(id)).unwrap().optical_margin), st.history.undo.len(), st.history.redo.len())
         };
         let type_size = |h: &mut Harness<'_, State>| {
-            let at = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Optical Margin Size").rect().center();
+            let at = h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Optical Margin Size").rect().center();
             frame(h, Some(Event::PointerMoved(at)));
             for pressed in [true, false] {
                 pointer(h, at, pressed);
