@@ -111,3 +111,51 @@ fn paragraph_break_marks_show_and_hide_from_the_view_menu() {
     h.run_steps(2);
     assert!(count(&h).is_empty(), "hiding them takes the marks away");
 }
+
+/// With both editor side columns visible, an RTL paragraph break must not paint into the depth ruler.
+#[test]
+fn rtl_paragraph_break_marks_stay_inside_the_story_text_column() {
+    fn collect(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(egui::Rect, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, clip, out)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|s| collect(&s.shape, clip.intersect(s.clip_rect), out)),
+            egui::Shape::Text(t) if t.galley.text() == super::PARAGRAPH_MARK => out.push((t.visual_bounding_rect(), clip)),
+            _ => {}
+        }
+    }
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({})).unwrap();
+    let text = format!("{}\nEnglish paragraph\nLast", "אבגדהוזחטיכלמנסעפצקרשת".repeat(2));
+    let story = app.run("frame.create", json!({"rect": [72, 72, 372, 620], "content": "text", "text": text})).unwrap()["story"].clone();
+    app.run("app.storyEditor", json!({"story": story})).unwrap();
+    app.ui.story_editor_style_column = true;
+    app.ui.story_editor_depth_ruler = true;
+    app.ui.story_editor_paragraph_marks = true;
+    let mut ready = false;
+    let mut h = crate::test_window::builder::<DesignApp>().with_size(egui::vec2(440.0, 700.0)).with_accessibility_check(false).build_ui_state(
+        move |ui, app: &mut DesignApp| {
+            if !ready {
+                crate::theme::install_fonts(ui.ctx(), &app.ui.language);
+                crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                ready = true;
+                return;
+            }
+            super::body(app, ui);
+        },
+        app,
+    );
+    h.input_mut().max_texture_side = Some(8192);
+    h.run_steps(4);
+    let divider = h.get_by_role_and_label(egui::accesskit::Role::Splitter, "Style name column divider").rect();
+    let left = divider.right() + super::RULER_WIDTH;
+    let mut marks = Vec::new();
+    for shape in &h.output().shapes {
+        collect(&shape.shape, shape.clip_rect, &mut marks);
+    }
+    assert_eq!(marks.len(), 2, "both newline-terminated paragraphs paint their mark");
+    assert!(marks[0].0.top() < marks[1].0.top(), "RTL paragraph mark is first");
+    for (rect, clip) in marks {
+        assert!(rect.left() >= left - 0.5, "mark at {rect:?} overlaps the side columns ending at {left}");
+        assert!(clip.contains_rect(rect), "mark at {rect:?} is clipped by {clip:?}");
+    }
+}
