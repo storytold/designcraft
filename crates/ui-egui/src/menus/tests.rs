@@ -2668,7 +2668,7 @@ fn page_break_shortcut_is_text_only_and_remappable() {
     app.select_tool("type");
     app.run("text.select", json!({"story": story, "anchor": 1, "focus": 2})).unwrap();
     press_keys(&mut app, &ctx, &page_break);
-    let broken = format!("a{}", designcraft_doc::PAGE_BREAK);
+    let broken = format!("a{}\n", designcraft_doc::PAGE_BREAK);
     assert_eq!(story_text(&app, story), broken);
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(story_text(&app, story), "ab");
