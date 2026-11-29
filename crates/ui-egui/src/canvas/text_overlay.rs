@@ -113,7 +113,7 @@ fn line_highlight_span(l: &compose::Line, range: &std::ops::Range<usize>) -> Opt
     let s = range.start.max(l.range.start);
     let e = range.end.min(l.range.end);
     let past = e == l.range.end && range.end > l.range.end;
-    (s < e || (s == e && past)).then_some((s, e, past))
+    (s < e || (s == e && past && l.last_in_para)).then_some((s, e, past))
 }
 
 /// Caret / text highlight inside a table cell (the cell's lines are offset by the cell origin).
