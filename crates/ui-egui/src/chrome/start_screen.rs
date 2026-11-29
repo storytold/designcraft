@@ -354,8 +354,11 @@ mod tests {
                     break;
                 }
                 let root = h.queryable_node();
-                let names: Vec<_> =
-                    root.children_recursive().filter(|node| node.accesskit_node().is_focused()).filter_map(|node| node.label()).collect();
+                let names: Vec<_> = root
+                    .children_recursive()
+                    .filter(|node| node.accesskit_node().is_focused())
+                    .filter_map(|node| node.accesskit_node().label().as_deref().map(str::to_owned))
+                    .collect();
                 visited.push(names);
                 key(&mut h, Key::Tab);
             }
