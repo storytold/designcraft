@@ -478,20 +478,23 @@ mod framework {
         }
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
-        let Some(i) = sel_info(app) else {
-            text(ui, None, &tr("Select an object."));
+        let Some(active) = app.session.active() else {
+            text(ui, None, &tr("No document open"));
             return;
         };
-        let Some(st) = app.session.active().and_then(|d| d.selection.items.first().and_then(|id| d.doc.item(*id)).map(|it| it.stroke.clone())) else {
-            return;
+        let st = if let Some(id) = active.selection.items.first() {
+            let Some(item) = active.doc.item(*id) else { return };
+            item.stroke.clone()
+        } else {
+            active.doc.settings.new_object.to_stroke()
         };
-        let doc = app.session.active().map(|d| d.doc.clone());
+        let doc = Some(active.doc.clone());
         let label_w =
             caption_width(app, ui, &["Weight:", "Cap:", "Join:", "Miter Limit:", "Align Stroke:", "Type:", "Start/End:", "Gap Color:", "Color:"]);
         let wide = (full_width(ui) - label_w - 8.0).clamp(60.0, 220.0);
         let at = labelled(ui, &tr("Weight:"), label_w, 60.0);
         let id = cid(ui, "weight");
-        if let Some(Some(v)) = number_field(ui, Some(at), id, Number::new(&tr("Weight:"), Some(i.stroke_weight), Quantity::Points)) {
+        if let Some(Some(v)) = number_field(ui, Some(at), id, Number::new(&tr("Weight:"), Some(st.weight), Quantity::Points)) {
             let _ = app.run("object.stroke", json!({"weight": v.clamp(0.0, 1000.0)}));
         }
         let at = labelled(ui, &tr("Cap:"), label_w, wide);

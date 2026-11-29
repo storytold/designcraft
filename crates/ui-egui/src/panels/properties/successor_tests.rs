@@ -358,6 +358,62 @@ fn more_options_expand_character_and_paragraph_in_place() {
     assert!(h.query_by_label("Small Caps").is_none());
 }
 
+/// The Paragraph panel's direction buttons follow Show Right-to-Left Features: hidden with the preference off in an
+/// English interface, shown and working with it on, and shown for a right-to-left paragraph even with it off.
+#[test]
+fn paragraph_panel_direction_buttons_follow_show_right_to_left_features() {
+    let mut app = text_app();
+    app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+    let mut h = panel_harness(app, paragraph_panel);
+    h.run_steps(3);
+    assert!(h.query_by_label("Right-to-Left Paragraph Direction").is_none(), "hidden while the preference is off");
+    h.state_mut().run("prefs.set", json!({"rtlFeatures": true})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("Left-to-Right Paragraph Direction").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    h.get_by_label("Right-to-Left Paragraph Direction").click();
+    h.run_steps(3);
+    let p = crate::panels::properties::text_attrs(h.state_mut()).unwrap()["para"].clone();
+    assert_eq!((p["direction"].as_str(), p["align"].as_str()), (Some("rightToLeft"), Some("right")));
+    // With the preference off in an English interface, a right-to-left paragraph still shows them.
+    h.state_mut().run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("Right-to-Left Paragraph Direction").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    h.get_by_label("Left-to-Right Paragraph Direction").click();
+    h.run_steps(3);
+    let p = crate::panels::properties::text_attrs(h.state_mut()).unwrap()["para"].clone();
+    assert_eq!((p["direction"].as_str(), p["align"].as_str()), (Some("leftToRight"), Some("left")));
+}
+
+/// With no selection, Stroke changes what the Pencil will draw without editing existing objects.
+#[test]
+fn stroke_panel_with_no_selection_edits_default_stroke_for_pencil_tool() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let existing = app.run("frame.create", json!({"rect": [10, 10, 50, 50], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+    app.run("selection.set", json!({"ids": []})).unwrap();
+
+    let mut h = panel_harness(app, stroke_panel);
+    h.run_steps(3);
+    let field = field_rect(&h, "Weight:");
+    type_in_field(&mut h, field, "6");
+
+    let app = h.state_mut();
+    assert_eq!(app.session.active().unwrap().doc.settings.new_object.stroke_weight, 6.0);
+    assert_eq!(app.session.active().unwrap().doc.item(designcraft_doc::ItemId(existing)).unwrap().stroke.weight, 1.0);
+
+    app.session.set_tool("pencil");
+    let v = designcraft_engine::ViewInfo::at_zoom(1.0);
+    app.session.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 100.0), v).unwrap();
+    for i in 1..=15 {
+        app.session.pointer(&PointerEvent::new(PointerKind::Drag, 100.0 + i as f64 * 4.0, 100.0 + i as f64 * 2.0), v).unwrap();
+    }
+    app.session.pointer(&PointerEvent::new(PointerKind::Up, 160.0, 130.0), v).unwrap();
+    let drawn = *app.session.active().unwrap().selection.items.first().unwrap();
+    assert_eq!(app.session.active().unwrap().doc.item(drawn).unwrap().stroke.weight, 6.0);
+}
+
 /// The Paragraph panel on a First Line Only paragraph: Align to Baseline Grid shows pressed
 /// and keeps First Line Only, and the panel menu checks Only Align First Line to Grid.
 /// Successor of `paragraph_panel_keeps_first_line_only` on the installed framework: the same steps and checks, in a window whose context has the craft UI runtime.

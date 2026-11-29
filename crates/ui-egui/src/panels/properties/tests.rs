@@ -262,30 +262,3 @@ fn relink_to_folder_asks_for_a_folder_and_relinks() {
     assert_eq!(rows[0]["status"], "ok", "{rows:?}");
     assert!(app.ui.status.contains("Relinked 1"), "status line says what happened: {:?}", app.ui.status);
 }
-
-/// The Paragraph panel's direction buttons follow Show Right-to-Left Features: hidden with the preference off in an
-/// English interface, shown and working with it on, and shown for a right-to-left paragraph even with it off.
-#[test]
-fn paragraph_panel_direction_buttons_follow_show_right_to_left_features() {
-    let mut app = text_app();
-    app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
-    crate::panels::properties::typography::show_typography_panel(&mut app);
-    let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
-    h.run_steps(3);
-    assert!(h.query_by_label("Right-to-Left Paragraph Direction").is_none(), "hidden while the preference is off");
-    h.state_mut().app.run("prefs.set", json!({"rtlFeatures": true})).unwrap();
-    h.run_steps(3);
-    assert_eq!(h.get_by_label("Left-to-Right Paragraph Direction").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
-    h.get_by_label("Right-to-Left Paragraph Direction").click();
-    h.run_steps(3);
-    let p = crate::panels::properties::text_attrs(&mut h.state_mut().app).unwrap()["para"].clone();
-    assert_eq!((p["direction"].as_str(), p["align"].as_str()), (Some("rightToLeft"), Some("right")));
-    // With the preference off in an English interface, a right-to-left paragraph still shows them.
-    h.state_mut().app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
-    h.run_steps(3);
-    assert_eq!(h.get_by_label("Right-to-Left Paragraph Direction").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
-    h.get_by_label("Left-to-Right Paragraph Direction").click();
-    h.run_steps(3);
-    let p = crate::panels::properties::text_attrs(&mut h.state_mut().app).unwrap()["para"].clone();
-    assert_eq!((p["direction"].as_str(), p["align"].as_str()), (Some("leftToRight"), Some("left")));
-}

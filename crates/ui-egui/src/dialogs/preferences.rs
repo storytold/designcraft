@@ -395,12 +395,13 @@ fn files(ui: &mut Ui, d: &mut Dialog, lang: &str) {
     });
     group(ui, &tr("Links"), |ui| check(ui, d, "linkTextFiles", &tr("Create Links When Placing Text Files")));
     group(ui, &tr("Saving"), |ui| {
+        let save_format = d.s("saveFormat");
         choose_text(
             ui,
             d,
             "saveFormat",
             &tr("Save documents as:"),
-            "designcraft",
+            &save_format,
             &[("designcraft", "DesignCraft (.designcraft)"), ("idml", "InDesign Markup (.idml)")],
             lang,
         );

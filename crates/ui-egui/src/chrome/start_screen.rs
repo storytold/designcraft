@@ -155,7 +155,8 @@ mod framework {
                             if let Some(tex) = &tex {
                                 let size = tex.size_vec2();
                                 let k = (page.width() / size.x).min(page.height() / size.y);
-                                ui.painter().image(tex.id(), egui::Rect::from_center_size(page.center(), size * k), page, egui::Color32::WHITE);
+                                let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+                                ui.painter().image(tex.id(), egui::Rect::from_center_size(page.center(), size * k), uv, egui::Color32::WHITE);
                             } else {
                                 ui.painter().rect_filled(page, 0.0, blank);
                             }
