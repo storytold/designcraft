@@ -1,4 +1,4 @@
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 
 use super::object::{preview_row, transform_anchors};
 use super::*;

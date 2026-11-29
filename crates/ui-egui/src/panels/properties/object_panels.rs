@@ -372,8 +372,8 @@ mod framework {
     use super::{
         ALIGN_EDGES, Arrowhead, BLEND_MODES, BUILT_IN_STROKES, CAPS, CONTOUR_SHOWN_ONLY, CONTOUR_TYPES, CONVERT_POINT, CONVERT_SHAPE, DISTRIBUTE,
         DesignApp, JOINS, PATHFINDER, PATHS, STROKE_ALIGNS, SelInfo, StrokeType, Tokens, Ui, Value, WRAP_SIDES, anchor_transform_section,
-        appearance_section, built_in_stroke, divider, full_width, json, paint_arrow, rule, section, sel_info, text_attrs, units, widgets,
-        wrap_link_id, wrap_linked, wrap_offsets_set,
+        appearance_section, built_in_stroke, divider, full_width, json, paint_arrow, rule, section, text_attrs, units, widgets, wrap_link_id,
+        wrap_linked, wrap_offsets_set,
     };
     use crate::framework_transform::{Letters, MenuRow, Number, Quantity, button, caption as text, check, choice, menu, number_field, swatch_select};
     use crate::panels::properties::{block, sub};
@@ -587,7 +587,7 @@ mod framework {
             }
         }
         if let Some(doc) = &doc {
-            for (label, key, cur) in [("Gap Color:", "gapSwatch", st.gap_swatch.clone()), ("Color:", "swatch", i.stroke.clone())] {
+            for (label, key, cur) in [("Gap Color:", "gapSwatch", st.gap_swatch.clone()), ("Color:", "swatch", st.swatch.clone())] {
                 let at = labelled(ui, &tr(label), label_w, wide.min(180.0));
                 let id = cid(ui, key);
                 if let Some(n) = swatch_select(ui, Some(at), id, &tr(label), doc, Some(&cur), Some(&cur)) {
