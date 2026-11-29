@@ -863,6 +863,15 @@ fn known(action: &Action<String>) -> bool {
         }
         Action::Open { panel, anchor, .. } => registered(panel) && anchor.as_ref().is_none_or(registered),
         Action::ResizeSplit { path, .. } => path.len() <= MAX_DEPTH,
+        Action::Restore { panel, location, .. } => {
+            registered(panel)
+                && location.anchor.as_ref().is_none_or(registered)
+                && tab(&location.placement)
+                && location.sibling.len() <= MAX_PANELS
+                && location.sibling.iter().all(registered)
+                && location.closed_with.len() <= MAX_PANELS
+                && location.closed_with.iter().all(registered)
+        }
         Action::MovePanel { panel, to, .. }
         | Action::MoveGroup { panel, to, .. }
         | Action::MoveColumn { panel, to, .. }

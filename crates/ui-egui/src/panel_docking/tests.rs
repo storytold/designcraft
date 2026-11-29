@@ -12,6 +12,26 @@ fn app() -> DesignApp {
     DesignApp::new(designcraft_engine::Session::new(), Default::default())
 }
 
+#[test]
+fn restore_checks_saved_panel_identities() {
+    let panel = "properties".to_string();
+    let registered = default_layout(&Default::default()).location(&panel).unwrap();
+    let known = |location| super::known(&Action::restore(panel.clone(), location));
+    assert!(known(registered.clone()));
+
+    let mut bad = registered.clone();
+    bad.anchor = Some("not-a-panel".into());
+    assert!(!known(bad));
+
+    let mut bad = registered.clone();
+    bad.sibling = vec!["not-a-panel".into()];
+    assert!(!known(bad));
+
+    let mut bad = registered;
+    bad.closed_with = vec!["not-a-panel".into()];
+    assert!(!known(bad));
+}
+
 // The framework's dock has no hit ids: a person finds each control by what the AccessKit tree calls it, and so do
 // these helpers. A panel's tab is a `Tab` named for the panel, a dock icon a `Button` named for the panel, a group's
 // drag band a `Button` named "Move tab group" level with the group's tabs, a floating window's title row a `Heading`
