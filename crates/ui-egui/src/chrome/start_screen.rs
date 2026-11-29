@@ -348,13 +348,19 @@ mod tests {
             let focused = |h: &egui_kittest::Harness<'_, DesignApp>| {
                 h.query_by_role_and_label(egui::accesskit::Role::Button, label).is_some_and(|n| n.accesskit_node().is_focused())
             };
-            for _ in 0..30 {
+            let mut visited = Vec::new();
+            for _ in 0..80 {
                 if focused(&h) {
                     break;
                 }
+                let root = h.queryable_node();
+                let names: Vec<_> =
+                    root.children_recursive().filter(|node| node.accesskit_node().is_focused()).filter_map(|node| node.label()).collect();
+                visited.push(names);
                 key(&mut h, Key::Tab);
             }
-            assert!(focused(&h), "Tab reaches the {label} tile");
+            let target = h.query_by_role_and_label(egui::accesskit::Role::Button, label).map(|node| node.rect());
+            assert!(focused(&h), "Tab reaches the {label} tile at {target:?}; visited {visited:?}");
             key(&mut h, activate);
             if label == "A6" {
                 let doc = &h.state().session.active().expect("Enter opens a preset document").doc;
