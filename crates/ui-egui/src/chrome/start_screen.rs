@@ -225,3 +225,64 @@ mod framework {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers};
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+    #[test]
+    fn start_screen_tiles_are_reachable_and_activatable_from_the_keyboard() {
+        for (label, activate) in [("missing-preview", Key::Space), ("A6", Key::Enter)] {
+            let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+            app.session.prefs.note_recent_file("/nonexistent/designcraft-start-test/missing-preview.designcraft");
+            let ctx = crate::test_window::context();
+            crate::theme::install_fonts(&ctx, "");
+            app.install_framework(&ctx);
+            app.raw_input_hook(&ctx, &mut egui::RawInput::default());
+            let mut h = egui_kittest::Harness::builder().with_context(ctx.clone()).with_size(egui::vec2(1440.0, 950.0)).build_ui_state(
+                |ui, app: &mut DesignApp| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                app,
+            );
+            let step = |h: &mut egui_kittest::Harness<'_, DesignApp>, event: Option<Event>| {
+                let mut raw = std::mem::take(h.input_mut());
+                raw.events.extend(event);
+                h.state_mut().raw_input_hook(&ctx, &mut raw);
+                *h.input_mut() = raw;
+                h.step();
+            };
+            let key = |h: &mut egui_kittest::Harness<'_, DesignApp>, key| {
+                for pressed in [true, false] {
+                    step(h, Some(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }));
+                }
+                step(h, None);
+            };
+            for _ in 0..3 {
+                step(&mut h, None);
+            }
+            let focused = |h: &egui_kittest::Harness<'_, DesignApp>| {
+                h.query_by_role_and_label(egui::accesskit::Role::Button, label).is_some_and(|n| n.accesskit_node().is_focused())
+            };
+            for _ in 0..30 {
+                if focused(&h) {
+                    break;
+                }
+                key(&mut h, Key::Tab);
+            }
+            assert!(focused(&h), "Tab reaches the {label} tile");
+            key(&mut h, activate);
+            if label == "A6" {
+                let doc = &h.state().session.active().expect("Enter opens a preset document").doc;
+                let p = designcraft_doc::build::PRESETS.iter().find(|p| p.name == "A6").unwrap();
+                assert!((doc.settings.page_width - p.width).abs() < 0.01, "Enter opens the named preset");
+            } else {
+                let dialog = h.state().ui.dialog.as_ref().expect("Space opens the recent-file error");
+                assert_eq!(dialog.fields["file"], "missing-preview.designcraft");
+            }
+        }
+    }
+}
