@@ -465,7 +465,7 @@ mod vertical {
         // 17 rows of 12 pt cells 18 pt apart are 300 pt: the last row ends at the frame's edge. The
         // face's descender passes that edge, and the line still goes on the row, as a horizontal
         // frame 300 pt high takes it.
-        let text = vec!["AB"; 30].join("\n");
+        let text = ["AB"; 30].join("\n");
         let count = |vertical: bool| {
             let rect = if vertical { Rect::new(0.0, 0.0, 300.0, 400.0) } else { Rect::new(0.0, 0.0, 400.0, 300.0) };
             let (mut d, sid, fid) = doc_with(&text, rect, aligned(R::EmCenter));
