@@ -216,7 +216,7 @@ fn frame(item: &designcraft_doc::Item) -> Value {
 
 impl Host for DesignApp {
     fn supports_visual(&self) -> bool {
-        crate::canvas::current_page(self).is_some()
+        self.canvas_rect.is_some() && self.session.active().is_some_and(|d| !d.editing_parents)
     }
     fn visual_png(&self) -> Result<Vec<u8>, String> {
         let d = self.session.active().ok_or("No layout is open")?;
@@ -244,10 +244,18 @@ impl Host for DesignApp {
             || "home".into(),
             |d| {
                 let mut h = DefaultHasher::new();
-                // Include table cells, text ranges, parent-page guides and selected anchors,
-                // not just frame IDs: two pending edits can target different parts of one frame.
-                serde_json::to_string(&d.selection).ok().hash(&mut h);
-                crate::canvas::current_page(self).hash(&mut h);
+                // This gate runs while a reply is pending. Hash native IDs without formatting
+                // selection JSON or rebuilding the entire spread layout on each UI pass.
+                let s = &d.selection;
+                s.items.hash(&mut h);
+                s.anchors.hash(&mut h);
+                (s.page, s.parent_page, s.key, s.content, d.editing_parents).hash(&mut h);
+                s.text.as_ref().map(|t| (t.story, t.anchor, t.focus, t.frame, t.cell.map(|c| (c.table, c.row, c.col)))).hash(&mut h);
+                s.cells.as_ref().map(|c| (c.story, c.table, c.range.r0, c.range.c0, c.range.r1, c.range.c1)).hash(&mut h);
+                for g in &s.guides {
+                    (g.spread, g.page, g.index).hash(&mut h);
+                }
+                self.view().map(|v| (v.origin.x.to_bits(), v.origin.y.to_bits(), v.zoom.to_bits())).hash(&mut h);
                 format!("{}:{}:{}:{}:{}", d.identity_epoch, d.uid, d.revision, d.active_layer.0, h.finish())
             },
         )
