@@ -603,6 +603,48 @@ mod framework_actions_tests {
     }
 
     #[test]
+    fn installed_ruler_does_not_finish_a_drag_on_another_paragraph() {
+        let (mut app, story) = text_app();
+        add_stops(&mut app, &[72.0, 144.0]);
+        app.run("text.select", json!({"story": story, "anchor": 10, "focus": 10})).unwrap();
+        add_stops(&mut app, &[48.0, 120.0]);
+        app.run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).unwrap();
+        let mut h = harness(app);
+        let from = ruler_at(&mut h, 144.0);
+        let to = ruler_at(&mut h, 200.0);
+        pointer(&mut h, from, true);
+        event(&mut h, Event::PointerMoved(to));
+        steps(&mut h, 2);
+        assert_eq!(h.state().app.ui.tabs_panel.selected, Some(1), "the real drag has grabbed the second tab");
+        assert_eq!(positions(&mut h), [72.0, 144.0], "drag remains uncommitted");
+        select(&mut h, &story, 10);
+        assert_eq!(positions(&mut h), [48.0, 120.0]);
+        let before = h.state().app.session.active().unwrap().doc.clone();
+        let history = undo_len(&h);
+        let mark = h.state().app.session.journal.len();
+        pointer(&mut h, to, false);
+        steps(&mut h, 2);
+        assert_eq!(positions(&mut h), [48.0, 120.0], "the release must not move the other paragraph's tab");
+        assert!(calls(&h, mark).is_empty());
+        assert_eq!(undo_len(&h), history);
+        assert!(Arc::ptr_eq(&h.state().app.session.active().unwrap().doc, &before));
+
+        let from = ruler_at(&mut h, 48.0);
+        let to = ruler_at(&mut h, 64.0);
+        pointer(&mut h, from, true);
+        event(&mut h, Event::PointerMoved(to));
+        steps(&mut h, 2);
+        assert_eq!(h.state().app.ui.tabs_panel.selected, Some(0), "the gesture may select a new tab before release");
+        pointer(&mut h, to, false);
+        steps(&mut h, 2);
+        assert_eq!(positions(&mut h), [64.0, 120.0]);
+        assert_eq!(calls(&h, mark), [call("type.tabs.move", json!({"index": 0, "position": 64.0}))]);
+        assert_eq!(undo_len(&h), history + 1);
+        undo(&mut h);
+        assert!(Arc::ptr_eq(&h.state().app.session.active().unwrap().doc, &before));
+    }
+
+    #[test]
     fn installed_default_alignment_uses_real_pointer_and_tab_without_document_edits_until_ruler_add() {
         let (app, _) = text_app();
         let mut h = harness(app);
