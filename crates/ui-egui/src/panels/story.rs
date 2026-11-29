@@ -514,6 +514,11 @@ mod optical_margin_sdk_tests {
             frame(h, Some(Event::ModifiersChanged(Modifiers::NONE)));
             frame(h, Some(Event::Text("24".into())));
             idle(h, 2);
+            let values: Vec<_> = h
+                .query_all_by(|node| matches!(node.role(), egui::accesskit::Role::TextInput | egui::accesskit::Role::SpinButton))
+                .filter_map(|node| node.value())
+                .collect();
+            assert!(values.iter().any(|value| value.split_whitespace().next() == Some("24")), "the size editor shows the typed draft: {values:?}");
         };
         let before = state(&h);
         type_size(&mut h);
