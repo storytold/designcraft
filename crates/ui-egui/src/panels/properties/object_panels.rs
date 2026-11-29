@@ -534,7 +534,7 @@ mod framework {
         }
         // Type: the built-in types, then the document's own stroke styles.
         let at = labelled(ui, &tr("Type:"), label_w, wide.min(140.0));
-        let custom: Vec<String> = doc.as_ref().map(|d| d.stroke_styles.iter().map(|x| x.name.clone()).collect()).unwrap_or_default();
+        let custom: Vec<String> = doc.stroke_styles.iter().map(|x| x.name.clone()).collect();
         let mut entries: Vec<Entry<Value>> = BUILT_IN_STROKES
             .iter()
             .map(|k| {
