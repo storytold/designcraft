@@ -318,6 +318,20 @@ impl ScopedFonts<'_> {
         self.instance_named(family, style, style)
     }
 
+    /// InDesign's optical size style (`spec` as [`indesign_optical_size`] gives it) when the font
+    /// can show it: it has an `opsz` axis and the named style it starts from has the weight and
+    /// slant asked for. Otherwise `None`, so the face is found, and reported, as a substitute.
+    fn optical_size_instance(&self, family: &str, spec: &str, label: &str) -> Option<Arc<FontFace>> {
+        let wanted = base_style(spec);
+        let base = self.find(family, wanted)?;
+        let has_opsz = base.skrifa().is_some_and(|f| f.axes().iter().any(|a| a.tag().to_be_bytes() == *b"opsz"));
+        let same = style_weight(&base.style) == style_weight(wanted) && style_italic(&base.style) == style_italic(wanted);
+        if !has_opsz || !same {
+            return None;
+        }
+        self.instance_named(family, spec, label)
+    }
+
     /// [`Self::instance`] for the axis settings in `spec`, the face named `label`.
     fn instance_named(&self, family: &str, spec: &str, label: &str) -> Option<Arc<FontFace>> {
         let style = spec;
@@ -365,7 +379,7 @@ impl ScopedFonts<'_> {
             return self.instance(family, style);
         }
         if let Some(spec) = indesign_optical_size(style)
-            && let Some(f) = self.instance_named(family, &spec, style)
+            && let Some(f) = self.optical_size_instance(family, &spec, style)
         {
             return Some(f);
         }

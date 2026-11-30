@@ -472,6 +472,17 @@ mod tests {
         assert_eq!((at(b"opsz"), at(b"wght")), (Some(37.86), Some(800.0)), "{:?}", face.coords);
         assert_eq!(face.style, style);
         assert!(db.scoped(0).has_style("Opsz Synth", style));
+        // A weight the font has no named style for is a substitute, not the style asked for.
+        assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 Thin"));
+        // A font with no optical size axis can't show one.
+        let base = crate::testing::font_with_names(
+            &[(1, "Wght Synth"), (2, "Regular"), (6, "WghtSynth-Regular"), (256, "Weight"), (257, "ExtraBold")],
+            &['X'],
+        )
+        .unwrap();
+        let data = crate::testing::with_fvar(&base, &[(*b"wght", 100.0, 400.0, 900.0, 256)], &[(257, None, vec![800.0])]).unwrap();
+        db.add_font(data);
+        assert!(!db.scoped(0).has_style("Wght Synth", "Optical Size-37.860 ExtraBold"));
     }
 
     #[test]
