@@ -2775,3 +2775,25 @@ fn place_gun_grid_preview_matches_the_release_on_a_rotated_spread() {
     let (Overlay::Marquee(first), Overlay::Marquee(second)) = (&shown[0], &shown[1]) else { panic!("{shown:?}") };
     assert!((first.x0 - second.x0).abs() < 1e-6, "{shown:?}");
 }
+
+#[test]
+fn grid_tools_draw_frame_grids() {
+    let d = Document::new(&NewDocument::default());
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    for (id, vertical) in [("horizontalGrid", false), ("verticalGrid", true)] {
+        let mut t = create(id);
+        assert_eq!(t.id(), id);
+        t.pointer(&cx, &PointerEvent::new(PointerKind::Down, 100.0, 100.0));
+        let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 200.0, 300.0));
+        assert!(a.contains(&Action::Begin("Create Frame Grid".into())));
+        let p = a.iter().find_map(|x| match x {
+            Action::Preview(id, p) if id == "frame.create" => Some(p.clone()),
+            _ => None,
+        });
+        let p = p.unwrap();
+        assert_eq!((p["grid"].clone(), p["vertical"].clone()), (serde_json::json!(true), serde_json::json!(vertical)));
+    }
+    assert_eq!(crate::tool_info("horizontalGrid").and_then(|t| t.shortcut), Some("Y"));
+    assert_eq!(crate::tool_info("verticalGrid").and_then(|t| t.shortcut), Some("Q"));
+}

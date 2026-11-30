@@ -3003,6 +3003,13 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Shape:", "Form:"),
     ("(no attributes)", "(inga attribut)"),
     ("Enter a style name.", "Ange ett stilnamn."),
+    ("Horizontal Grid Tool", "Horisontellt rutnätsverktyg"),
+    ("Vertical Grid Tool", "Vertikalt rutnätsverktyg"),
+    ("Frame Grid Options…", "Alternativ för ramrutnät…"),
+    ("Frame Type", "Ramtyp"),
+    ("Frame Grid", "Ramrutnät"),
+    ("Apply Grid Format", "Använd rutnätsformat"),
+    ("Show/Hide Frame Grids", "Visa/dölj ramrutnät"),
 ];
 
 pub(super) const CONTEXT: &[(&str, &str, &str)] = &[

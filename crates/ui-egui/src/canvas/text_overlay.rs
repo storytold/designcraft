@@ -358,6 +358,62 @@ pub(super) fn inverse_under(mask: &[u8], under: &[u8], back: [u8; 3]) -> Vec<u8>
     out
 }
 
+/// View › Grids & Guides › Show Frame Grids: the cells of each frame of a frame grid's story, in
+/// the frame's layer colour (screen only). Cells too small to see draw as each column's outline.
+pub(super) fn draw_frame_grids(painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
+    const MAX_CELLS: usize = 20_000;
+    let mut budget = MAX_CELLS;
+    for slot in &layout.slots {
+        let Some(sp) = doc.spread(slot.spread) else { continue };
+        let mut frames: Vec<&designcraft_doc::Item> = Vec::new();
+        for top in &sp.items {
+            top.walk(&mut |it: &designcraft_doc::Item| {
+                if !it.hidden
+                    && let Some(tf) = it.text_frame()
+                    && tf.options.path.is_none()
+                    && doc.story(tf.story).is_some_and(|st| st.frame_grid.is_some())
+                {
+                    frames.push(it);
+                }
+            });
+        }
+        for it in frames {
+            if doc.layer(it.layer).is_some_and(|l| !l.visible) {
+                continue;
+            }
+            let (Some((a, _)), Some(tf)) = (item_canvas_xf(doc, layout, it.id), it.text_frame()) else { continue };
+            let Some(g) = doc.story(tf.story).and_then(|st| st.frame_grid.as_ref()).map(|g| g.sanitized()) else { continue };
+            // Layout slots hold every spread: frames off screen make no cells.
+            if !xf.rect(a.transform_rect_bbox(it.xf.transform_rect_bbox(it.inner_bounds()))).intersects(painter.clip_rect()) {
+                continue;
+            }
+            let vertical = doc.frame_vertical(it);
+            let m = a * doc.text_xf(it);
+            let area = it.text_area();
+            // Text space: the turned box of vertical text (see `vertical_text_xf`).
+            let text_box = if vertical { designcraft_geom::Rect::new(0.0, 0.0, area.height(), area.width()) } else { area };
+            let col = layer_color(doc, it).gamma_multiply(0.55);
+            let stroke = Stroke::new(super::rulers::hair(painter), col);
+            let quad = |r: designcraft_geom::Rect| -> Vec<Pos2> {
+                [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].iter().map(|&(x, y)| xf.to_screen(m * Point::new(x, y))).collect()
+            };
+            let (along, across) = g.cell(vertical);
+            let small = along.min(across) * xf.zoom < 3.0;
+            for c in designcraft_doc::page::column_rects(text_box, tf.options.columns.max(1), tf.options.gutter) {
+                if small || budget == 0 {
+                    painter.add(egui::Shape::closed_line(quad(c), stroke));
+                    continue;
+                }
+                let cells = g.cells(c, vertical, budget);
+                budget -= cells.len();
+                for r in cells {
+                    painter.add(egui::Shape::closed_line(quad(r), stroke));
+                }
+            }
+        }
+    }
+}
+
 /// View → Show Hidden Characters: ¶ paragraph ends, » tabs, · spaces, ¬ forced line breaks, # end of story.
 /// As InDesign, every table cell shows its own marks (an empty cell its #), and a table's
 /// paragraph return sits after the table's bottom right corner.

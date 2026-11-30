@@ -17,6 +17,7 @@ pub(crate) mod document_forms;
 pub(crate) mod export_forms;
 pub(crate) mod find_forms;
 pub(crate) mod frame_forms;
+mod frame_grid;
 pub(crate) mod framework;
 pub(crate) mod import_forms;
 mod layout_forms;
@@ -41,6 +42,7 @@ mod table_forms;
 #[cfg(test)]
 pub(crate) mod table_layout_kit;
 pub(crate) mod text_forms;
+pub use frame_grid::open_frame_grid_options;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
 
 #[derive(Clone, Debug, Serialize)]
@@ -1462,6 +1464,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "createGuides" => crate::i18n::tr(&app.ui.language, "Create Guides"),
         "marginsAndColumns" => crate::i18n::tr(&app.ui.language, "Margins and Columns"),
         "textFrameOptions" => crate::i18n::tr(&app.ui.language, "Text Frame Options"),
+        "frameGridOptions" => crate::i18n::tr(&app.ui.language, "Frame Grid Options"),
         "colorTheme" => crate::i18n::tr(&app.ui.language, "Color Theme"),
         "documentSetup" => crate::i18n::tr(&app.ui.language, "Document Setup"),
         "fileInfo" => crate::i18n::tr(&app.ui.language, "File Info"),
@@ -2065,6 +2068,15 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             // On an error the dialog stays open to be corrected.
             let mut d = d;
             let r = confirm_text_frame_options(app, &mut d);
+            if let Err(e) = &r {
+                app.status(e.clone());
+                app.ui.dialog = Some(d);
+            }
+            r
+        }
+        "frameGridOptions" => {
+            // On an error the dialog stays open to be corrected.
+            let r = app.run("object.frameGridOptions", frame_grid::params(&d));
             if let Err(e) = &r {
                 app.status(e.clone());
                 app.ui.dialog = Some(d);

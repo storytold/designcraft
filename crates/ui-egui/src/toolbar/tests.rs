@@ -67,6 +67,10 @@ fn hungarian_tool_buttons_translate_every_tool_and_keep_shortcuts() {
             h.run_steps(3);
             let label = crate::i18n::tr("hu", tool.label);
             assert_ne!(label, tool.label, "untranslated tool: {}", tool.id);
+            // CJK-only tools (the grid tools) are left out of the panel without Show CJK Features.
+            if !crate::menus::tool_shown(&h.state().app, tool.id) {
+                continue;
+            }
             let shortcut = tool.shortcut.map(crate::menus::shortcut_text);
             assert_eq!(crate::menus::tool_shortcut_label(&h.state().app, tool.id), shortcut, "default binding for {}", tool.id);
             assert!(rect(&h, label).is_finite(), "{label} (double={double})");
