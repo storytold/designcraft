@@ -8586,6 +8586,28 @@ fn shading_is_a_box_per_paragraph_from_the_font_ascender_to_its_descender() {
     }
 }
 
+/// A drop cap does not set the top of a shaded paragraph's box: the box starts where the same
+/// paragraph's would without the cap (measured in InDesign 2026, 12 pt Arial with a three-line cap:
+/// the top is the first line's own, the box top of the plain paragraph).
+#[test]
+fn a_drop_cap_does_not_raise_the_top_of_a_shaded_box() {
+    let top_of = |cap: bool| {
+        let para = ParaAttrs { shading_on: Some(true), drop_cap_lines: cap.then_some(3), drop_cap_chars: cap.then_some(1), ..Default::default() };
+        let (d, sid, fid) = doc_with(
+            "Drop cap paragraph text that wraps over several lines so the cap has room to sit beside it all.",
+            Rect::new(36.0, 36.0, 300.0, 300.0),
+            para,
+        );
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let top = cs.frame(fid).unwrap().decos.iter().map(|dc| dc.rect.y0).fold(f64::INFINITY, f64::min);
+        let baseline = all_lines(&cs)[0].baseline;
+        (top, baseline)
+    };
+    let ((plain_top, plain_base), (cap_top, cap_base)) = (top_of(false), top_of(true));
+    assert!((cap_top - plain_top).abs() < 1e-6, "{cap_top} vs {plain_top}");
+    assert!(cap_base >= plain_base - 1e-6 && cap_top < cap_base, "box top {cap_top}, first baseline {cap_base}");
+}
+
 /// Every shaded paragraph of a long story gets its own box, in the frame's decorations before the
 /// others, whatever the number of paragraphs (the boxes are found from an index of each
 /// paragraph's lines, not by scanning the story once per box).

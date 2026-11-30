@@ -264,13 +264,21 @@ fn em_box(l: &Line) -> Option<(f64, f64)> {
 /// line's tallest glyph: where a box's Ascent top origin is (measured in InDesign 2026: 8.74 pt
 /// above the baseline for 12 pt Arial, where the line's own ascent is 10.86 pt).
 fn typo_ascent(l: &Line) -> Option<f64> {
-    l.glyphs.iter().filter(|g| g.visible && g.sy.is_finite() && g.sy > 0.0).map(|g| g.face.typo_ascent * g.sy).reduce(f64::max)
+    body_glyphs(l).map(|g| g.face.typo_ascent * g.sy).reduce(f64::max)
+}
+
+/// The visible glyphs a box's top and bottom come from: not the line's drop cap, which is set far
+/// larger than its line and hangs below it (measured in InDesign 2026: a shaded paragraph with a
+/// three-line drop cap has the box top of the same paragraph without one).
+fn body_glyphs(l: &Line) -> impl Iterator<Item = &crate::PlacedGlyph> {
+    let cap_end = l.drop_cap.map_or(0, |d| d.end);
+    l.glyphs.iter().filter(move |g| g.visible && g.sy.is_finite() && g.sy > 0.0 && !(g.len > 0 && g.byte < cap_end))
 }
 
 /// The font descender (OS/2 typographic descent) of a line's deepest glyph: the bottom of a box's
 /// Descent origin (0.188 em for Courier New, where the line's own descent is 0.300 em).
 fn typo_descent(l: &Line) -> Option<f64> {
-    l.glyphs.iter().filter(|g| g.visible && g.sy.is_finite() && g.sy > 0.0).map(|g| g.face.typo_descent * g.sy).reduce(f64::max)
+    body_glyphs(l).map(|g| g.face.typo_descent * g.sy).reduce(f64::max)
 }
 
 /// The box around `lines` before offsets: the column or the text across, from the top edge of the
