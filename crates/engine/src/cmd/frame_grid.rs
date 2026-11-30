@@ -87,6 +87,23 @@ pub(crate) fn grid_param(s: &Session, p: &Value, id: &str) -> Result<Option<Fram
     }
 }
 
+/// A new frame grid `g` that names no font takes the CJK font a reader of `language` (default: the
+/// interface's) sets text in, with its first style, when one is available: text typed in the grid
+/// is then not set in the document's Latin font. No language (no interface, none asked for) leaves
+/// the grid as it is.
+pub(crate) fn default_font(s: &Session, g: &mut FrameGrid, language: Option<&str>) -> Result<()> {
+    let language = language.unwrap_or(&s.interface_language);
+    if g.font.is_some() || language.is_empty() {
+        return Ok(());
+    }
+    let db = designcraft_fonts::FontDb::global().scoped(s.doc()?.doc.font_scope);
+    if let Some(family) = db.cjk_text_family(language) {
+        g.font_style = db.styles(&family).into_iter().next();
+        g.font = Some(family);
+    }
+    Ok(())
+}
+
 /// The stories of the selected (or given) text frames, each once.
 fn frame_stories(s: &Session, p: &Value) -> Result<Vec<(ItemId, StoryId)>> {
     let d = &s.doc()?.doc;

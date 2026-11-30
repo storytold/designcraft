@@ -95,6 +95,31 @@ fn frame_create_makes_a_frame_grid() {
     assert!(s.execute("frame.create", &json!({"rect": [0, 0, 10, 10], "content": "text", "grid": 3})).is_err());
 }
 
+/// A new frame grid that names no font takes a CJK font by the interface's language (or the one
+/// asked for) when one is available, and the text starts in it; a grid that names its font keeps
+/// it, and without a language the grid stays as the document's.
+#[test]
+fn a_new_frame_grid_takes_a_cjk_font_by_language() {
+    let mut s = session();
+    let font = |s: &Session, sid| grid(s, sid).unwrap().font;
+    let (_, sid) = frame(&mut s, "", json!({"grid": true}));
+    assert_eq!(font(&s, sid), None, "no interface, no language");
+    let available = designcraft_fonts::FontDb::global().scoped(s.doc().unwrap().doc.font_scope).cjk_text_family("ja");
+    for by_interface in [false, true] {
+        s.interface_language = if by_interface { "ja".into() } else { String::new() };
+        let (_, sid) = frame(&mut s, "", if by_interface { json!({"grid": true}) } else { json!({"grid": true, "gridLanguage": "ja"}) });
+        assert_eq!(font(&s, sid), available, "the first available Japanese face, or none on a machine without one");
+        if let Some(family) = &available {
+            let doc = &s.doc().unwrap().doc;
+            let st = doc.story(sid).unwrap();
+            let (_, base) = doc.styles.resolve_para(&st.paras[0]);
+            assert_eq!(&doc.styles.resolve_char(&base, st.char_format_at(0)).font_family, family, "typing starts in it");
+        }
+    }
+    let (_, sid) = frame(&mut s, "", json!({"grid": {"font": "Source Serif 4"}}));
+    assert_eq!(font(&s, sid).as_deref(), Some("Source Serif 4"), "a grid that names its font keeps it");
+}
+
 /// A new frame grid starts in its grid's format: what is typed in it is at the grid's size and its
 /// lines are on the rows, without Apply Grid Format. A frame made a frame grid later keeps its format.
 #[test]

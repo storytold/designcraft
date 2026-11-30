@@ -49,7 +49,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create Frame",
             [],
             None,
-            "{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, caret?: bool, vertical?: bool (text: a new vertical story), grid?: true | {object.frameGridOptions keys} (text: a frame grid, with the document's frame grid or those settings; its text starts in the grid's format, as after type.applyGridFormat)}",
+            "{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, caret?: bool, vertical?: bool (text: a new vertical story), grid?: true | {object.frameGridOptions keys} (text: a frame grid, with the document's frame grid or those settings; its text starts in the grid's format, as after type.applyGridFormat), gridLanguage?: BCP 47 tag (a grid that names no font takes the first available CJK font for a reader of this language; default: the interface's language, and no font without an interface)}",
             has_doc,
             frame_create
         ),
@@ -1083,7 +1083,10 @@ fn frame_create(s: &mut Session, p: &Value) -> Result<Value> {
     let text = super::text_param(p, "text");
     let caret = bool_or(p, "caret", content == "text");
     let vertical = bool_or(p, "vertical", false);
-    let grid = super::frame_grid::grid_param(s, p, "frame.create")?;
+    let mut grid = super::frame_grid::grid_param(s, p, "frame.create")?;
+    if let Some(g) = &mut grid {
+        super::frame_grid::default_font(s, g, str_param(p, "gridLanguage"))?;
+    }
     let sides = p.get("sides").and_then(Value::as_u64).unwrap_or(u64::from(s.prefs.polygon_sides)).clamp(3, 100) as u32;
     let inset = p.get("starInset").and_then(Value::as_f64).map_or(s.prefs.star_inset, |v| v / 100.0).clamp(0.0, 1.0);
     let rect = Rect::new(rect.x0, rect.y0, rect.x1.max(rect.x0 + 0.5), rect.y1.max(rect.y0 + 0.5));
