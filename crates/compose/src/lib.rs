@@ -4294,10 +4294,12 @@ fn keep_violation(ctx: &KeepCtx, pp: &ParaProps, info: &[ParaInfo], force_col: &
     if ctx.started_here && ctx.pi > 0 {
         let prev = &info[ctx.pi - 1];
         let need = (prev.keep_with_next as usize).min(total_lines);
-        if prev.keep_with_next > 0 && prev.end == ctx.here && ctx.line_no < need {
-            if let Some(a) = pull(ctx.pi) {
-                return Some(a);
-            }
+        if prev.keep_with_next > 0
+            && prev.end == ctx.here
+            && ctx.line_no < need
+            && let Some(a) = pull(ctx.pi)
+        {
+            return Some(a);
         }
     }
     if !pp.keep_lines_together || ctx.in_col == 0 {
