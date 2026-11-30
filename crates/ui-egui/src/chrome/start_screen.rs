@@ -61,13 +61,116 @@ fn recent_preview_texture(ctx: &egui::Context, path: &str, modified: Option<std:
 /// files and the presets as cards, with the same commands.
 mod framework {
     use super::{DesignApp, START_SCREEN_RECENT, Tokens, json, recent_file_stat, recent_preview_texture};
+    use craft_behavior::{Metrics, NavShape, Roving, Sense};
     use craft_ui_panels::sections::GroupBox;
     use craft_ui_widgets::buttons::{Button, Link};
-    use craft_ui_widgets::contract::{Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+    use craft_ui_widgets::contract::{
+        BodyLayout, Common, Component, Container, ContainerProps, Cx, MeasureCx, PaintUi, Pointer as _, Props as _, Role, Scroll, Show as _,
+        ShowContainer as _, Sizing, clicked,
+    };
     use craft_ui_widgets::display::{Picture, PictureSize, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::list::{ThumbAspect, ThumbSize};
-    use craft_ui_widgets::style::{TypeRole, Variant};
+    use craft_ui_widgets::runtime::env::Label;
+    use craft_ui_widgets::style::{ComponentStyle, FocusLook, StyleCx, TypeRole, Variant};
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct TileStyle(Option<FocusLook>);
+
+    impl ComponentStyle for TileStyle {
+        fn focus(&self) -> Option<&FocusLook> {
+            self.0.as_ref()
+        }
+
+        fn metrics(&self) -> Metrics {
+            Metrics::new()
+        }
+    }
+
+    /// A plain wrapping row, like `Row`, with one Tab stop and arrow navigation in tile order.
+    #[derive(craft_ui_widgets::contract::Component, craft_ui_widgets::contract::Props)]
+    #[component(container, unregistered)]
+    struct TileRow {
+        #[common]
+        common: Common,
+        #[container]
+        props: ContainerProps,
+    }
+
+    impl TileRow {
+        fn new() -> Self {
+            Self { common: Common::new(), props: ContainerProps::new().layout(BodyLayout::row().wrap(true)).roving(Roving::new(NavShape::Flat)) }
+        }
+    }
+
+    impl Component for TileRow {
+        const ROLE: Role = Role::None;
+        type Style = TileStyle;
+        type Output = egui::Response;
+
+        fn style(_: &StyleCx<'_>, _: TileRowStyleKey) -> TileStyle {
+            TileStyle(None)
+        }
+
+        fn sense(&self) -> Sense {
+            Sense::empty()
+        }
+
+        fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+            cx.response.clone()
+        }
+    }
+
+    impl Container for TileRow {}
+
+    /// The framework owns the button's hit target, name, real focus and activation. The app paints the flat face.
+    #[derive(craft_ui_widgets::contract::Component, craft_ui_widgets::contract::Props)]
+    #[component(content_painter, unregistered)]
+    struct Tile<'a> {
+        #[common]
+        common: Common,
+        face: &'a dyn Fn(&egui::Painter, egui::Rect),
+    }
+
+    impl<'a> Tile<'a> {
+        fn new(label: impl Into<Label>, face: &'a dyn Fn(&egui::Painter, egui::Rect)) -> Self {
+            Self { common: Common::new(), face }.label(label)
+        }
+    }
+
+    impl Component for Tile<'_> {
+        const ROLE: Role = Role::BUTTON;
+        const PARTS: bool = false;
+        type Style = TileStyle;
+        type Output = egui::Response;
+
+        fn style(cx: &StyleCx<'_>, _: TileStyleKey) -> TileStyle {
+            TileStyle(Some(cx.focus_look()))
+        }
+
+        fn measure(&mut self, _: &MeasureCx<'_, Self>) -> egui::Vec2 {
+            egui::vec2(120.0, 150.0)
+        }
+
+        fn sense(&self) -> Sense {
+            Sense::CLICK | Sense::FOCUS
+        }
+
+        fn update(&mut self, cx: &mut Cx<'_, Self>) {
+            cx.join_roving();
+        }
+
+        fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+            let content = ui.content_painter(cx);
+            let t = Tokens::get(content.painter.ctx());
+            content.painter.rect_filled(cx.rect, 6.0, if cx.hit() { t.hover } else { t.panel });
+            (self.face)(&content.painter, cx.rect);
+        }
+
+        fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+            cx.response.clone()
+        }
+    }
 
     /// What a click on the screen asks for.
     enum Ask {
@@ -137,7 +240,7 @@ mod framework {
                 });
                 if !rows.is_empty() {
                     Text::new(tr("Recent files")).role(TypeRole::BodyStrong).sizing(Sizing::FillWidth).show(ui);
-                    Row::new().id_salt("start_recent").wrap(true).show(ui, |ui, _| {
+                    TileRow::new().id_salt("start_recent").show(ui, |ui, _| {
                         for (i, path) in &rows {
                             let stat = recent_file_stat(&ctx, path);
                             let modified = stat.exists.then_some(stat.modified).flatten();
@@ -146,64 +249,62 @@ mod framework {
                             // The name without `.designcraft`.
                             let label = crate::menus::recent_label(path);
                             let name = label.strip_suffix(".designcraft").unwrap_or(&label).to_string();
-                            let (border, blank) = (t.border, if there { egui::Color32::from_gray(245) } else { egui::Color32::from_gray(110) });
-                            let (cr, resp) = ui.allocate_exact_size(egui::vec2(120.0, 150.0), egui::Sense::click());
-                            ui.painter().rect_filled(cr, 6.0, if resp.hovered() { t.hover } else { t.panel });
-                            resp.clone().on_hover_text(path.clone());
-                            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, false, name.clone()));
-                            let page = egui::Rect::from_center_size(cr.center() - egui::vec2(0.0, 14.0), egui::vec2(80.0, 100.0));
-                            if let Some(tex) = &tex {
-                                let size = tex.size_vec2();
-                                let k = (page.width() / size.x).min(page.height() / size.y);
-                                let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-                                ui.painter().image(tex.id(), egui::Rect::from_center_size(page.center(), size * k), uv, egui::Color32::WHITE);
-                            } else {
-                                ui.painter().rect_filled(page, 0.0, blank);
-                            }
-                            let _ = border;
-                            // The name is cut to the tile's width: a long file name must not run into its neighbour.
-                            let galley = crate::rtl::truncated(ui.ctx(), &name, crate::theme::semibold(11.0), t.text_strong, cr.width() - 12.0);
-                            ui.painter().galley(egui::pos2(cr.center().x - galley.size().x / 2.0, cr.max.y - 18.0), galley, t.text_strong);
-                            if resp.clicked() {
+                            let face = |painter: &egui::Painter, cr: egui::Rect| {
+                                let page = egui::Rect::from_center_size(cr.center() - egui::vec2(0.0, 14.0), egui::vec2(80.0, 100.0));
+                                if let Some(tex) = &tex {
+                                    let size = tex.size_vec2();
+                                    let k = (page.width() / size.x).min(page.height() / size.y);
+                                    let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+                                    painter.image(tex.id(), egui::Rect::from_center_size(page.center(), size * k), uv, egui::Color32::WHITE);
+                                } else {
+                                    let blank = egui::Color32::from_gray(if there { 245 } else { 110 });
+                                    painter.rect_filled(page, 0.0, blank);
+                                }
+                                // The name is cut to the tile's width: it must not run into its neighbour.
+                                let galley =
+                                    crate::rtl::truncated(painter.ctx(), &name, crate::theme::semibold(11.0), t.text_strong, cr.width() - 12.0);
+                                painter.galley(egui::pos2(cr.center().x - galley.size().x / 2.0, cr.max.y - 18.0), galley, t.text_strong);
+                            };
+                            let resp = Tile::new(name.clone(), &face).id_salt(path).tooltip(path.clone()).show(ui);
+                            if clicked(&resp) {
                                 asks.push(Ask::Recent(*i));
                             }
                         }
                     });
                 }
                 Text::new(tr("Start a new document")).role(TypeRole::BodyStrong).sizing(Sizing::FillWidth).show(ui);
-                Row::new().id_salt("start_presets").wrap(true).show(ui, |ui, _| {
+                TileRow::new().id_salt("start_presets").show(ui, |ui, _| {
                     // A page tile: the panel colour behind a white page, the preset's name and size under it, and no
                     // control chrome (as main draws them).
-                    let panel = Tokens::get(ui.ctx());
                     for p in designcraft_doc::build::PRESETS.iter().filter(|p| p.intent == designcraft_doc::Intent::Print) {
-                        let (cr, resp) = ui.allocate_exact_size(egui::vec2(120.0, 150.0), egui::Sense::click());
-                        ui.painter().rect_filled(cr, 6.0, if resp.hovered() { panel.hover } else { panel.panel });
-                        // The tile is its own button to the accessibility tree, as the button it replaced was.
-                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, false, p.name));
-                        let k = (80.0 / p.width.max(p.height)) as f32;
-                        let page =
-                            egui::Rect::from_center_size(cr.center() - egui::vec2(0.0, 14.0), egui::vec2(p.width as f32 * k, p.height as f32 * k));
-                        ui.painter().rect_filled(page, 0.0, egui::Color32::from_gray(245));
-                        ui.painter().text(
-                            egui::pos2(cr.center().x, cr.max.y - 26.0),
-                            egui::Align2::CENTER_CENTER,
-                            p.name,
-                            crate::theme::semibold(12.0),
-                            panel.text_strong,
-                        );
-                        let size = format!(
-                            "{} × {}",
-                            designcraft_geom::format_measure(p.width, p.units),
-                            designcraft_geom::format_measure(p.height, p.units)
-                        );
-                        ui.painter().text(
-                            egui::pos2(cr.center().x, cr.max.y - 11.0),
-                            egui::Align2::CENTER_CENTER,
-                            size,
-                            egui::FontId::proportional(10.0),
-                            panel.text_dim,
-                        );
-                        if resp.clicked() {
+                        let face = |painter: &egui::Painter, cr: egui::Rect| {
+                            let k = (80.0 / p.width.max(p.height)) as f32;
+                            let page = egui::Rect::from_center_size(
+                                cr.center() - egui::vec2(0.0, 14.0),
+                                egui::vec2(p.width as f32 * k, p.height as f32 * k),
+                            );
+                            painter.rect_filled(page, 0.0, egui::Color32::from_gray(245));
+                            painter.text(
+                                egui::pos2(cr.center().x, cr.max.y - 26.0),
+                                egui::Align2::CENTER_CENTER,
+                                p.name,
+                                crate::theme::semibold(12.0),
+                                t.text_strong,
+                            );
+                            let size = format!(
+                                "{} × {}",
+                                designcraft_geom::format_measure(p.width, p.units),
+                                designcraft_geom::format_measure(p.height, p.units)
+                            );
+                            painter.text(
+                                egui::pos2(cr.center().x, cr.max.y - 11.0),
+                                egui::Align2::CENTER_CENTER,
+                                size,
+                                egui::FontId::proportional(10.0),
+                                t.text_dim,
+                            );
+                        };
+                        if clicked(&Tile::new(p.name, &face).id_salt(p.name).show(ui)) {
                             asks.push(Ask::Preset(p.name));
                         }
                     }
@@ -234,9 +335,11 @@ mod tests {
 
     #[test]
     fn start_screen_tiles_are_reachable_and_activatable_from_the_keyboard() {
-        for (label, activate) in [("missing-preview", Key::Space), ("A6", Key::Enter)] {
+        for activate in [Key::Space, Key::Enter] {
             let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-            app.session.prefs.note_recent_file("/nonexistent/designcraft-start-test/missing-preview.designcraft");
+            for file in ["last-recent", "missing-preview", "first-recent"] {
+                app.session.prefs.note_recent_file(&format!("/nonexistent/designcraft-start-test/{file}.designcraft"));
+            }
             let ctx = crate::test_window::context();
             crate::theme::install_fonts(&ctx, "");
             app.install_framework(&ctx);
@@ -264,12 +367,12 @@ mod tests {
             for _ in 0..3 {
                 step(&mut h, None);
             }
-            let focused = |h: &egui_kittest::Harness<'_, DesignApp>| {
+            let focused = |h: &egui_kittest::Harness<'_, DesignApp>, label| {
                 h.query_by_role_and_label(egui::accesskit::Role::Button, label).is_some_and(|n| n.accesskit_node().is_focused())
             };
             let mut visited = Vec::new();
             for _ in 0..80 {
-                if focused(&h) {
+                if focused(&h, "first-recent") {
                     break;
                 }
                 let root = h.queryable_node();
@@ -281,16 +384,27 @@ mod tests {
                 visited.push(names);
                 key(&mut h, Key::Tab);
             }
-            let target = h.query_by_role_and_label(egui::accesskit::Role::Button, label).map(|node| node.rect());
-            assert!(focused(&h), "Tab reaches the {label} tile at {target:?}; visited {visited:?}");
-            key(&mut h, activate);
-            if label == "A6" {
+            assert!(focused(&h, "first-recent"), "Tab enters the recent tiles on the first file; visited {visited:?}");
+
+            if activate == Key::Space {
+                key(&mut h, Key::ArrowRight);
+                assert!(focused(&h, "missing-preview"), "Right focuses the next recent file");
+                key(&mut h, activate);
+                let dialog = h.state().ui.dialog.as_ref().expect("Space opens the recent-file error");
+                assert_eq!(dialog.fields["file"], "missing-preview.designcraft");
+            } else {
+                key(&mut h, Key::Tab);
+                assert!(focused(&h, "Letter"), "Tab leaves the recent group and enters the presets");
+                key(&mut h, Key::End);
+                assert!(focused(&h, "Postcard"), "End focuses the last preset");
+                for label in ["Business Card", "B5", "A6"] {
+                    key(&mut h, Key::ArrowLeft);
+                    assert!(focused(&h, label), "Left focuses the adjacent preset, {label}");
+                }
+                key(&mut h, activate);
                 let doc = &h.state().session.active().expect("Enter opens a preset document").doc;
                 let p = designcraft_doc::build::PRESETS.iter().find(|p| p.name == "A6").unwrap();
                 assert!((doc.settings.page_width - p.width).abs() < 0.01, "Enter opens the named preset");
-            } else {
-                let dialog = h.state().ui.dialog.as_ref().expect("Space opens the recent-file error");
-                assert_eq!(dialog.fields["file"], "missing-preview.designcraft");
             }
         }
     }
