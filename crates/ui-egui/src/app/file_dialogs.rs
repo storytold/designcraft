@@ -297,8 +297,14 @@ impl DesignApp {
                         self.continue_in(Held { doc, dialog, then, path: first });
                     }
                 }
-                (Step::Save { ext, then }, Answer::Paths(paths)) => {
-                    let Some(picked) = paths.into_iter().next() else { continue };
+                // A Save panel answers `Saved`; `Paths` is what a dialog answered by an override may still give.
+                (Step::Save { ext, then }, answer @ (Answer::Saved { .. } | Answer::Paths(_))) => {
+                    let picked = match answer {
+                        Answer::Saved { path, .. } => Some(path),
+                        Answer::Paths(paths) => paths.into_iter().next(),
+                        _ => None,
+                    };
+                    let Some(picked) = picked else { continue };
                     let path = picked_save_path(picked.clone(), ext.as_deref());
                     if path != picked && path.exists() {
                         self.ask_replace(key, dialog, path, then);
@@ -505,7 +511,7 @@ fn save_dialog_start(suggested: &str) -> (Option<std::path::PathBuf>, String) {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    use craft_dialogs::{Answer, MessageResult, Request};
+    use craft_dialogs::{Answer, Kind, MessageResult, Request};
 
     use super::DesignApp;
 
@@ -524,10 +530,12 @@ pub(crate) mod testing {
         }
     }
 
-    /// Every file dialog answers `path` (`None`: Cancel); every message box answers Yes.
+    /// Every file dialog answers `path` (`None`: Cancel) as its panel does, a Save with `Saved`; every message box
+    /// answers Yes.
     pub(crate) fn answer_with(path: Option<String>) -> impl FnMut(&Request) -> Answer + 'static {
         move |request| match (request, &path) {
             (Request::Message(_), _) => Answer::Message(MessageResult::Yes),
+            (Request::File(dialog), Some(path)) if dialog.kind == Kind::Save => Answer::Saved { path: path.into(), filter: None },
             (Request::File(_), Some(path)) => Answer::Paths(vec![path.into()]),
             (Request::File(_), None) => Answer::Cancelled,
         }
@@ -648,6 +656,21 @@ mod tests {
         app.handle_file_dialog_answers();
         assert_eq!(app.session.documents().len(), 1);
         assert!(!app.file_dialogs_pending());
+    }
+
+    /// File › Save As without a path writes the document where the Save panel says, on the frame its answer arrives.
+    #[test]
+    fn save_as_without_a_path_saves_where_the_save_panel_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Saved.designcraft");
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.answer_dialogs(answer_with(Some(path.to_string_lossy().to_string())));
+        app.run("file.new", serde_json::json!({})).unwrap();
+        app.run("app.saveDialog", serde_json::json!({})).unwrap();
+        assert!(!path.exists(), "nothing is written before the panel has answered");
+        app.settle_dialogs();
+        assert!(path.exists(), "the document is written to the chosen file");
+        assert_eq!(app.session.active().and_then(|d| d.path.clone()).map(PathBuf::from), Some(path));
     }
 
     /// File › Open without a path asks and returns at once; the document opens on a later frame,
