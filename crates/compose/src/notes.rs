@@ -219,11 +219,17 @@ impl Notes {
 
     /// After spanning notes were placed in column `col` of frame `fi`: whether a line of an earlier
     /// column now runs into their area. The area is then remembered for the frame, to re-lay it.
-    pub fn earlier_columns_collide(&mut self, lines: &[crate::Line], fi: usize, col: usize, cols: &[Rect], reserve: f64) -> bool {
+    ///
+    /// Lines clear the notes by their baseline, except in frames whose lines keep their descent
+    /// inside the text area when fitted (`descent`: vertical frames, text on a path).
+    pub fn earlier_columns_collide(&mut self, lines: &[crate::Line], fi: usize, col: usize, cols: &[Rect], reserve: f64, descent: bool) -> bool {
         if !self.span || col == 0 || reserve <= self.floor.get(&fi).copied().unwrap_or(0.0) + 0.01 {
             return false;
         }
-        let hit = lines.iter().any(|l| (l.column as usize) < col && cols.get(l.column as usize).is_some_and(|c| l.baseline > c.y1 - reserve + 0.01));
+        let hit = lines.iter().any(|l| {
+            (l.column as usize) < col
+                && cols.get(l.column as usize).is_some_and(|c| l.baseline + if descent { l.descent } else { 0.0 } > c.y1 - reserve + 0.01)
+        });
         if hit {
             self.floor.insert(fi, reserve);
         }

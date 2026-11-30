@@ -2706,8 +2706,14 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             // the frame with that room left.
             if placed_notes {
                 let r = notes.reserve(doc, note_column, &[], opts);
-                if notes.earlier_columns_collide(&out.frames[cur.fi].lines, cur.fi, cur.col, &cols[cur.fi], r)
-                    && let Some(j) = out.frames[cur.fi].lines.first().map(|l| l.para)
+                if notes.earlier_columns_collide(
+                    &out.frames[cur.fi].lines,
+                    cur.fi,
+                    cur.col,
+                    &cols[cur.fi],
+                    r,
+                    frames[cur.fi].vertical || frames[cur.fi].opts.path.is_some(),
+                ) && let Some(j) = out.frames[cur.fi].lines.first().map(|l| l.para)
                 {
                     rewind(j, snaps, note_snaps, notes, out, cur, list_counter, force_col, line_cap, no_hyph);
                     return LinePlacement::Restart(j);
@@ -6213,7 +6219,8 @@ fn vertical_justify(
         // objects, the descenders stay inside the text area.
         // `space`: the room under the bottom of the text.
         // Lines with inline objects keep the descent in the fit (see `fit_descent`).
-        let inside = f.vertical || (note_top <= f.area.y1 && !ft.objects.is_empty());
+        let inline_objects = ft.objects.iter().any(|o| !matches!(o.object.position, designcraft_doc::AnchorPosition::Custom { .. }));
+        let inside = f.vertical || (note_top <= f.area.y1 && inline_objects);
         let space = if inside { limit - ink_bottom } else { limit - last_baseline };
         // Center and Bottom move the lines together: the nearest text wrap under them is the
         // bottom of the room they move down into, so the room is the least any line has before a

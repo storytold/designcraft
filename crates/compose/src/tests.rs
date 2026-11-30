@@ -2899,6 +2899,69 @@ fn bottom_justification_puts_the_last_baseline_at_the_footnote_limit() {
     assert!((center - (top_last + bottom) / 2.0).abs() < 0.01, "center {center} between {top_last} and {bottom}");
 }
 
+/// An anchored object with a Custom position is not in the text's flow: a frame with only one still
+/// justifies by the baseline above its footnotes, like one without objects (as line fitting does).
+#[test]
+fn a_custom_anchored_object_does_not_keep_the_descent_clear_of_footnotes() {
+    use designcraft_doc::VerticalJustification as Vj;
+    let last = |custom: bool| {
+        let (mut d, sid, fid) =
+            doc_with("Alpha beta gamma delta epsilon zeta eta theta iota kappa.", Rect::new(0.0, 0.0, 120.0, 200.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().insert_note(5, "Short note.", ParaFormat::default());
+        if custom {
+            let it = designcraft_doc::Item::new(
+                ItemId(d.alloc()),
+                d.default_layer(),
+                designcraft_doc::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 6.0, 6.0)),
+            );
+            let pos = designcraft_doc::AnchorPosition::Custom {
+                x_relative: Default::default(),
+                y_relative: Default::default(),
+                x_offset: 0.0,
+                y_offset: 0.0,
+                object_point: 0,
+                ref_point: 0,
+                keep_within_column: false,
+                spine_relative: false,
+            };
+            d.story_mut(sid).unwrap().insert_object(0, designcraft_doc::AnchoredObject::new(it, pos));
+        }
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = Vj::Bottom;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = cs.frame(fid).unwrap();
+        assert_eq!(ft.objects.len(), usize::from(custom));
+        ft.lines.last().unwrap().baseline
+    };
+    assert!((last(true) - last(false)).abs() < 1e-6, "{} vs {}", last(true), last(false));
+}
+
+/// Vertical frames and text on a path keep their descent inside the text area when fitted, so a
+/// spanning note's area counts the descent of an earlier column's lines there, and nowhere else.
+#[test]
+fn spanning_notes_count_descent_in_vertical_frames_only() {
+    let (mut d, sid, fid) = doc_with(
+        "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron.",
+        Rect::new(0.0, 0.0, 100.0, 120.0),
+        ParaAttrs::default(),
+    );
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    d.footnote_options.span_columns = true;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines: Vec<Line> = cs.frame(fid).unwrap().lines.iter().filter(|l| l.column == 0).cloned().collect();
+    let last = lines.last().unwrap();
+    assert!(last.descent > 0.5);
+    let cols = [Rect::new(0.0, 0.0, 50.0, 120.0), Rect::new(50.0, 0.0, 100.0, 120.0)];
+    // The area's top halfway through the last line's descent.
+    let reserve = 120.0 - (last.baseline + last.descent / 2.0);
+    let collide = |descent: bool| {
+        let mut notes = crate::notes::Notes::new(&d, d.story(sid).unwrap(), || 1);
+        notes.earlier_columns_collide(&lines, 0, 1, &cols, reserve, descent)
+    };
+    assert!(!collide(false), "the baseline clears the notes");
+    assert!(collide(true), "the descent does not");
+}
+
 #[test]
 fn bottom_justified_paragraphs_clear_footnotes() {
     justified_content_clears_footnotes(designcraft_doc::VerticalJustification::Bottom, false);
