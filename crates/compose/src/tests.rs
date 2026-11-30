@@ -4574,11 +4574,79 @@ fn keep_chain_spanning_frames_does_not_empty_its_top_column() {
     paras[0].para.space_after = Some(2.0);
     paras[1].para.keep_with_next = Some(2);
     let cs = compose_story(&d, sid, &ComposeOptions::default());
-    // The keep chain cannot fit in either column. Fall back to flowing it, rather
-    // than moving a paragraph already at a column top and throwing that column away.
+    // The keep chain cannot fit in either column. Fall back to flowing it, rather than moving a
+    // paragraph already at a column top and throwing that column away; the last paragraph's last
+    // line still goes on with the overset text after it (measured in InDesign 2026: 4 lines in the
+    // first frame and 5 in the second, with the 10th line of the chain overset).
     assert_eq!(cs.frame(first).unwrap().lines.len(), 4);
-    assert_eq!(cs.frame(second).unwrap().lines.len(), 6);
-    assert_eq!(cs.overset_at, Some(a.len() + b.len() + 2));
+    assert_eq!(cs.frame(second).unwrap().lines.len(), 5);
+    // The overset text starts at the chain's last line, "Ten".
+    assert_eq!(cs.overset_at, Some(a.len() + 1 + "Seven\u{2028}Eight\u{2028}Nine\u{2028}".len()));
+}
+
+/// Keep options move as few lines as they can (measured in InDesign 2026 in two frames with one word
+/// per line, 29 cases): a keep-with-next paragraph gives up only its last line when it has lines to
+/// spare, a chain of them splits only at its last paragraph, and a keep-lines-together paragraph
+/// that moves whole pulls only the last line of the keep-with-next paragraph before it.
+#[test]
+fn keep_options_move_the_fewest_lines() {
+    // (lines in the first frame, [(lines, keep with next, keep lines together/all, first, last)]):
+    // the paragraph of each line that stays in the first frame.
+    type P = (usize, u32, bool, u32, u32);
+    let plain = |n| -> P { (n, 0, false, 0, 0) };
+    let kwn = |n, k| -> P { (n, k, false, 0, 0) };
+    let all = |n, k| -> P { (n, k, true, 0, 0) };
+    let widow = |n, k, first, last| -> P { (n, k, true, first, last) };
+    let cases: Vec<(usize, Vec<P>, Vec<usize>)> = vec![
+        // A chain: only the last paragraph of it splits.
+        (6, vec![plain(2), kwn(2, 1), kwn(2, 1), plain(4)], vec![0, 0, 1, 1, 2]),
+        (8, vec![plain(2), kwn(2, 1), kwn(2, 1), kwn(2, 1), plain(4)], vec![0, 0, 1, 1, 2, 2, 3]),
+        // Keep with next 2 lines needs two lines of the next paragraph beside it.
+        (6, vec![plain(2), kwn(2, 2), kwn(2, 1), plain(4)], vec![0, 0, 1]),
+        (6, vec![plain(2), kwn(2, 1), kwn(2, 2), plain(4)], vec![0, 0, 1, 1, 2]),
+        // Single lines cannot split: the chain moves whole, but one paragraph at a time.
+        (3, vec![plain(1), kwn(1, 1), kwn(1, 1), plain(3)], vec![0]),
+        (5, vec![plain(1), kwn(3, 1), kwn(1, 1), plain(4)], vec![0, 1, 1]),
+        // Keep lines together after keep with next: the paragraph before gives up its last line.
+        (6, vec![kwn(3, 1), all(5, 0)], vec![0, 0]),
+        (4, vec![kwn(3, 1), widow(5, 0, 2, 2)], vec![0, 0]),
+        (6, vec![plain(2), kwn(2, 1), kwn(2, 1), all(4, 0)], vec![0, 0, 1, 1, 2]),
+        (5, vec![kwn(4, 1), all(3, 0)], vec![0, 0, 0]),
+        (4, vec![plain(1), kwn(3, 1), widow(4, 0, 2, 2)], vec![0, 1, 1]),
+    ];
+    for (first_lines, paras, expect) in cases {
+        let text = paras
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (1..=p.0).map(|k| format!("{}{k}", (b'A' + i as u8) as char)).collect::<Vec<_>>().join("\u{2028}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let height = |n: usize| 14.0 * n as f64;
+        let (first, sid) =
+            d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, height(first_lines)), lid, &text, ParaFormat::default()).unwrap();
+        let (second, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(300.0, 0.0, 500.0, height(14)), lid, "", ParaFormat::default()).unwrap();
+        d.thread(first, second).unwrap();
+        let len = d.story(sid).unwrap().len();
+        d.story_mut(sid).unwrap().format_chars(0..len, |f| f.over.leading = Some(designcraft_doc::Leading::Points(14.0)));
+        for (i, p) in paras.iter().enumerate() {
+            let a = &mut d.story_mut(sid).unwrap().paras[i].para;
+            a.keep_with_next = Some(p.1);
+            if p.2 {
+                a.keep_lines_together = Some(true);
+                if p.3 == 0 {
+                    a.keep_all_lines = Some(true);
+                } else {
+                    a.keep_first = Some(p.3);
+                    a.keep_last = Some(p.4);
+                }
+            }
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let got: Vec<usize> = cs.frame(first).unwrap().lines.iter().map(|l| l.para).collect();
+        assert_eq!(got, expect, "{first_lines} lines in the first frame, paragraphs {paras:?}");
+    }
 }
 
 #[test]
