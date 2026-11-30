@@ -3804,6 +3804,67 @@ fn short_and_fast_frame_resizes_and_draws_succeed_on_first_attempt() {
     assert!(h.state().ui.dialog.is_none(), "short frame draw must not open the click size dialog");
 }
 
+/// Pointer movement arriving after a primary release in the same pass must not turn a click into
+/// a drag or extend a drag past the release position.
+#[test]
+fn post_release_movement_in_same_pass_does_not_drag_past_release() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [100, 100, 300, 200]})).unwrap()["id"].as_u64().unwrap());
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    app.session.set_tool("selection");
+    let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
+    h.run_steps(4);
+
+    let screen_of = |h: &Harness<'_, crate::test_window::Window>, x: f64, y: f64| {
+        let app = &h.state().app;
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        xf.to_screen(layout.slots[0].xf * Point::new(x, y))
+    };
+    let spread_x = |h: &Harness<'_, crate::test_window::Window>, p: Pos2| {
+        let app = &h.state().app;
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        layout.slots[0].to_spread(xf.to_canvas(p)).x
+    };
+    let right_edge = |h: &Harness<'_, crate::test_window::Window>| h.state().app.session.doc().unwrap().doc.item(id).unwrap().bounds().x1;
+
+    // 1) Release at the press point followed by movement in the same pass must not resize.
+    let handle = screen_of(&h, 300.0, 150.0);
+    h.hover_at(handle);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: handle, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerButton { pos: handle, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.event(egui::Event::PointerMoved(handle - vec2(80.0, 0.0)));
+    h.run_steps(2);
+    assert!((right_edge(&h) - 300.0).abs() < 1e-6, "post-release motion must not resize: {}", right_edge(&h));
+
+    // 2) Pre-release drag to `mid`, release at `mid`, then post-release move to `far`:
+    //    the frame stops at `mid`, not `far`.
+    let mid = handle - vec2(20.0, 0.0);
+    let far = handle - vec2(120.0, 0.0);
+    let expected_mid_x = spread_x(&h, mid);
+    let far_x = spread_x(&h, far);
+    h.hover_at(handle);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: handle, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerMoved(mid));
+    h.event(egui::Event::PointerButton { pos: mid, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.event(egui::Event::PointerMoved(far));
+    h.run_steps(2);
+    let after = right_edge(&h);
+    assert!(after < 300.0 - 5.0, "pre-release motion must still resize: {after}");
+    assert!(
+        (after - expected_mid_x).abs() < (after - far_x).abs(),
+        "resize must stop near release point {expected_mid_x}, not post-release {far_x}: got {after}"
+    );
+}
+
 /// Selection handles (Selection bounding-box handles, Direct Selection anchors, and handles
 /// extending past a frame edge) take priority over overlapping ruler and column guides (#3319, #2471).
 #[test]

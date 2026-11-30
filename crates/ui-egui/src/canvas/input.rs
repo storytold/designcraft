@@ -244,6 +244,20 @@ fn primary_release_before_press(events: &[egui::Event]) -> (Option<Pos2>, bool) 
     (before, after)
 }
 
+/// Where the primary button was last released in `events` (after its last primary press, if any).
+fn primary_release_pos(events: &[egui::Event]) -> Option<Pos2> {
+    events
+        .iter()
+        .rev()
+        .map_while(|event| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(Some(*pos)),
+            egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. } => None,
+            _ => Some(None),
+        })
+        .find_map(|pos| pos)
+        .filter(|pos| pos.is_finite())
+}
+
 /// Where the primary button went down this pass, if egui no longer holds the press origin. A pointer that left (or whose
 /// last event was malformed, which the input hook turns into `PointerGone`) ends the gesture: an earlier press of the pass
 /// is not recovered past it, so a later release cannot complete it.
@@ -440,10 +454,11 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         down = true;
         press = Some(CanvasPress { origin: o, last: o, dragging: false });
     }
+    let drag_pos = if released { ui.input(|i| primary_release_pos(&i.events)).or(latest) } else { latest };
     // Deliver drags from the tools' 3 px threshold instead of waiting for egui's 6 px
-    // `max_click_dist` (and also flush motion that arrives in the same pass as the release, when
-    // egui has already cleared `resp.dragged()`).
-    if down && let Some(p) = latest {
+    // `max_click_dist` (and flush pre-release motion up to the release position without pulling
+    // in movement that arrived after the release).
+    if down && let Some(p) = drag_pos {
         if press.is_some() {
             push_drag(&mut events, &mut press, p, resp.dragged());
         } else if resp.dragged() && resp.drag_delta() != egui::Vec2::ZERO {
@@ -458,8 +473,8 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         events.push(PointerEvent { kind: PointerKind::Down, pos: p, mods: Mods { alt: true, ..m }, clicks: 1 });
     }
     if down && released {
-        note_release(ui, clicks_id, latest, now, press.is_some_and(|st| st.dragging));
-        let p = latest.unwrap_or(rect.center());
+        note_release(ui, clicks_id, drag_pos, now, press.is_some_and(|st| st.dragging));
+        let p = drag_pos.unwrap_or(rect.center());
         events.push(PointerEvent { kind: PointerKind::Up, pos: pos(p), mods: m, clicks: 1 });
         down = false;
         press = None;
