@@ -120,6 +120,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{project_id}/article-packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Articles */
+        post: operations["import_articles_api_projects__project_id__article_packages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/capabilities": {
         parameters: {
             query?: never;
@@ -734,6 +751,16 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** ArticleImportResult */
+        ArticleImportResult: {
+            package: components["schemas"]["Resource_AssetData_"];
+            /** Articles */
+            articles: components["schemas"]["ImportedArticle"][];
+            /** Photo Count */
+            photo_count: number;
+            /** Warnings */
+            warnings: string[];
+        };
         /** ArticleInput */
         ArticleInput: {
             /** Title */
@@ -805,7 +832,7 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "source" | "template" | "photo" | "reference" | "font";
+            type: "source" | "template" | "photo" | "reference" | "font" | "article-package";
             /** Original Name */
             original_name: string;
             /** Entry */
@@ -840,6 +867,11 @@ export interface components {
             review?: components["schemas"]["ReviewInput"] | null;
         } & {
             [key: string]: unknown;
+        };
+        /** Body_import_articles_api_projects__project_id__article_packages_post */
+        Body_import_articles_api_projects__project_id__article_packages_post: {
+            /** File */
+            file: string;
         };
         /** Body_render_renders_post */
         Body_render_renders_post: {
@@ -913,7 +945,7 @@ export interface components {
             /** Photos */
             photos: components["schemas"]["PhotoDecision"][];
             /** Font Asset Ids */
-            font_asset_ids?: string[];
+            font_asset_ids?: string[] | null;
         };
         /** EditJobData */
         EditJobData: {
@@ -988,6 +1020,17 @@ export interface components {
             field: "issue" | "printed_page" | "section" | "publication_date";
             rect: components["schemas"]["Rect"];
             style?: components["schemas"]["Style"];
+        };
+        /** ImportedArticle */
+        ImportedArticle: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Source Path */
+            source_path: string;
+            /** Photo Count */
+            photo_count: number;
         };
         /** Photo */
         Photo: {
@@ -1920,6 +1963,41 @@ export interface operations {
                     "application/json": {
                         detail: string;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_articles_api_projects__project_id__article_packages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_import_articles_api_projects__project_id__article_packages_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArticleImportResult"];
                 };
             };
             /** @description Validation Error */

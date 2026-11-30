@@ -31,6 +31,43 @@ class NativeEngine:
     def __init__(self, settings):
         self.settings = settings
 
+    def with_fonts(self, assets, asset_path, work):
+        """Stage immutable project fonts alongside configured external fonts."""
+        fonts = work / "fonts"
+        fonts.mkdir()
+        count = 0
+        if self.settings.font_dir:
+            for path in self.settings.font_dir.rglob("*"):
+                count += 1
+                if count > 4096:
+                    raise ValueError("Configured font folder exceeds its entry limit")
+                if path.is_file() and path.suffix.lower() in {".ttf", ".otf", ".ttc"}:
+                    shutil.copyfile(path, fonts / f"server-{count}{path.suffix.lower()}")
+                    self.check_quota(work)
+        for asset in assets:
+            source = asset_path(asset)
+            members = asset["data"].get("font_files")
+            if members:
+                # Uploaded paths were validated at extraction; hashes freeze each member.
+                base = source
+                for _ in Path(asset["data"]["entry"]).parts:
+                    base = base.parent
+                sources = []
+                for member in members:
+                    path = (base / member["entry"]).resolve()
+                    if not path.is_relative_to(base.resolve()) or digest(path) != member["sha256"]:
+                        raise ValueError("Uploaded font ZIP member is missing or changed")
+                    sources.append(path)
+            else:
+                sources = [source]
+            for index, path in enumerate(sources):
+                count += 1
+                if count > 4224:
+                    raise ValueError("Font file count exceeds its limit")
+                shutil.copyfile(path, fonts / f"{asset['id']}-{index}{path.suffix.lower()}")
+                self.check_quota(work)
+        return NativeEngine(replace(self.settings, font_dir=fonts))
+
     def check_quota(self, directory):
         size = count = 0
         for base, dirs, files in os.walk(directory):
@@ -153,6 +190,10 @@ class NativeEngine:
 
     def analyze(self, snapshot, asset_path, work, cancel, records):
         """Reuse native observations and the existing article-graph extractor per source."""
+        if snapshot.get("fonts"):
+            return self.with_fonts(snapshot["fonts"], asset_path, work).analyze(
+                {**snapshot, "fonts": []}, asset_path, work, cancel, records
+            )
         if snapshot.get("extract_template"):
             request = snapshot["extract_template"]
             result = self.cli(
@@ -215,12 +256,7 @@ class NativeEngine:
     def edit(self, job, attempt, asset_path, work, cancel, records):
         snapshot = job["snapshot"]
         if snapshot.get("fonts"):
-            fonts = work / "fonts"
-            fonts.mkdir()
-            for asset in snapshot["fonts"]:
-                suffix = Path(asset["data"]["original_name"]).suffix.lower()
-                shutil.copyfile(asset_path(asset), fonts / (asset["id"] + suffix))
-            engine = NativeEngine(replace(self.settings, font_dir=fonts))
+            engine = self.with_fonts(snapshot["fonts"], asset_path, work)
             return engine.edit(
                 {**job, "snapshot": {**snapshot, "fonts": []}},
                 attempt,

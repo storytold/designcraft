@@ -36,6 +36,7 @@ import { ClientContext, Empty } from './components';
 import {
   AnalysisDialog,
   ArticleEditor,
+  ArticlePackageModal,
   ConnectionModal,
   EditWizard,
   ProjectModal,
@@ -43,7 +44,8 @@ import {
   UploadModal,
 } from './forms';
 import { JobView } from './JobView';
-import { ArticlesView, Dashboard, JobCard, LibraryView, PolicyView } from './views';
+import { Dashboard } from './Dashboard';
+import { ArticlesView, JobCard, LibraryView, PolicyView } from './views';
 
 type View = 'desk' | 'articles' | 'library' | 'policy' | 'history' | 'job';
 type Route = { view: View; id?: string };
@@ -56,7 +58,8 @@ type Workspace = {
 };
 type ModalState =
   | null
-  | { type: 'connection' | 'project' | 'upload' | 'new-job' | 'analyze' | 'extract' }
+  | { type: 'connection' | 'project' | 'article-package' | 'new-job' | 'analyze' | 'extract' }
+  | { type: 'upload'; initialType?: string }
   | { type: 'article'; article?: Article }
   | { type: 'template'; asset?: string };
 const views = [
@@ -309,7 +312,15 @@ export default function App() {
     }
   }, []);
   const open = (
-    type: 'project' | 'upload' | 'new-job' | 'article' | 'template' | 'analyze' | 'extract',
+    type:
+      | 'project'
+      | 'upload'
+      | 'article-package'
+      | 'new-job'
+      | 'article'
+      | 'template'
+      | 'analyze'
+      | 'extract',
   ) => {
     if (!connected) {
       setModal({ type: 'connection' });
@@ -357,14 +368,18 @@ export default function App() {
               <span />
             </span>
             <strong>
-              DesignCraft<span>EDITORIAL STUDIO</span>
+              DesignCraft<span>신문 편집실</span>
             </strong>
           </div>
+          <label className="project-label" htmlFor="project-select">
+            신문 프로젝트
+          </label>
           <div className="project-switch">
             <div className="project-symbol">
               <BookOpen size={18} />
             </div>
             <select
+              id="project-select"
               aria-label="신문 프로젝트"
               value={project}
               onChange={(e) => chooseProject(e.target.value)}
@@ -389,20 +404,29 @@ export default function App() {
           <span className="nav-label">워크스페이스</span>
           <nav aria-label="주 메뉴">
             {views.map(([key, title, Icon]) => (
-              <button
+              <a
+                href={`#/${key}`}
                 className={
                   route.view === key || (key === 'desk' && route.view === 'job') ? 'active' : ''
                 }
                 key={key}
-                onClick={() => navigate(key)}
-                disabled={busy}
+                aria-current={
+                  route.view === key || (key === 'desk' && route.view === 'job')
+                    ? 'page'
+                    : undefined
+                }
+                onClick={(event) => {
+                  event.preventDefault();
+                  if (!busy) navigate(key);
+                }}
+                aria-disabled={busy}
               >
                 <Icon size={19} />
                 <span>{title}</span>
                 {key === 'articles' && data.article.total > 0 && (
                   <small>{data.article.total}</small>
                 )}
-              </button>
+              </a>
             ))}
           </nav>
           <div className="sidebar-bottom">
@@ -447,6 +471,7 @@ export default function App() {
             <div className="topbar-actions">
               <button
                 className="connection-status"
+                aria-label={connected ? '서버 연결됨 · 연결 설정' : '서버 연결 확인 · 연결 설정'}
                 onClick={() => setModal({ type: 'connection' })}
               >
                 <span className={connected ? 'connected-dot' : 'offline-dot'} />
@@ -503,7 +528,7 @@ export default function App() {
                   <Empty
                     title="편집 작업을 불러오고 있습니다."
                     action={
-                      <button className="button" onClick={() => navigate('desk')}>
+                      <button className="btn button" onClick={() => navigate('desk')}>
                         편집실로 돌아가기
                       </button>
                     }
@@ -515,6 +540,7 @@ export default function App() {
                 <ArticlesView
                   articles={data.article}
                   create={() => open('article')}
+                  importArticles={() => open('article-package')}
                   edit={(article) => setModal({ type: 'article', article })}
                   run={run}
                   more={() => more('article')}
@@ -525,6 +551,7 @@ export default function App() {
                   templates={data.template}
                   analyses={data.analysis}
                   upload={() => open('upload')}
+                  uploadFonts={() => setModal({ type: 'upload', initialType: 'font' })}
                   newTemplate={() => open('template')}
                   analyze={() => open('analyze')}
                   extract={() => open('extract')}
@@ -558,7 +585,7 @@ export default function App() {
                   <Empty
                     title="프로젝트를 먼저 선택해주세요."
                     action={
-                      <button className="button" onClick={() => open('project')}>
+                      <button className="btn button" onClick={() => open('project')}>
                         프로젝트 만들기
                       </button>
                     }
@@ -595,7 +622,8 @@ export default function App() {
               ) : (
                 <Dashboard
                   jobs={data['edit-job']}
-                  articleTotal={data.article.total}
+                  articles={data.article}
+                  assets={data.asset}
                   templateTotal={data.template.total}
                   newJob={() => open('new-job')}
                   newProject={() => open('project')}
@@ -603,13 +631,20 @@ export default function App() {
                   openJob={openJob}
                   goArticles={() => navigate('articles')}
                   goLibrary={() => navigate('library')}
+                  uploadSources={() => open('upload')}
+                  uploadFonts={() =>
+                    connected && project
+                      ? setModal({ type: 'upload', initialType: 'font' })
+                      : open('upload')
+                  }
+                  importArticles={() => open('article-package')}
                   configured={!!caps?.model.configured}
                   more={() => more('edit-job')}
                 />
               )}
             </div>
             <footer className="main-footer">
-              <span>원고에서 지면까지, DesignCraft</span>
+              <span>DesignCraft 편집실</span>
               <span>사용자 정책 · 원본 관찰 · 작업 기록을 각각 보존합니다.</span>
             </footer>
           </main>
@@ -638,6 +673,18 @@ export default function App() {
             {...common}
             project={project}
             maxBytes={caps?.max_upload_bytes || 2 * 1024 * 1024 * 1024}
+            initialType={modal.initialType}
+          />
+        )}
+        {modal?.type === 'article-package' && project && (
+          <ArticlePackageModal
+            {...common}
+            project={project}
+            maxBytes={caps?.max_upload_bytes || 2 * 1024 * 1024 * 1024}
+            done={() => {
+              setModal(null);
+              navigate('articles');
+            }}
           />
         )}
         {modal?.type === 'article' && project && (
@@ -670,7 +717,6 @@ export default function App() {
             project={project}
             articles={data.article.items}
             templates={data.template.items}
-            assets={data.asset.items}
             saved={openJob}
           />
         )}

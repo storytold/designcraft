@@ -36,7 +36,7 @@ def package(tmp_path, entries, **overrides):
         "Links/dir./image",
         "Links//image",
         "Links/./image",
-        "outside.txt",
+        "outside.exe",
         "Links/" + "a" * 241,
     ],
 )
@@ -58,6 +58,33 @@ def test_reject_symlinks(tmp_path):
     info.external_attr = (stat.S_IFLNK | 0o777) << 16
     with pytest.raises(InvalidPackage, match="special"):
         unpack(*package(tmp_path, [(info, b"../../outside")]))
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_existing_indesign_package_preserves_links_fonts_and_companions(tmp_path, wrapped):
+    prefix = "기존 신문/" if wrapped else ""
+    path = tmp_path / "package.zip"
+    entries = {
+        prefix + "신문.idml": b"PK synthetic",
+        prefix + "신문.indd": b"original",
+        prefix + "신문.pdf": b"%PDF reference",
+        prefix + "인쇄 지침.txt": b"instructions",
+        prefix + "Links/사진.jpg": b"image",
+        prefix + "Document Fonts/font.ttf": b"font",
+        "__MACOSX/._신문.idml": b"ignored",
+    }
+    with ZipFile(path, "w") as archive:
+        archive.writestr(prefix + "Links/", b"")
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    destination = tmp_path / "input"
+    settings = Settings(renderer=Path("unused"), data_dir=tmp_path)
+    document = unpack(path, destination, settings)
+    assert document == destination / (prefix + "신문.idml")
+    assert document.read_bytes() == b"PK synthetic"
+    assert (document.parent / "Links/사진.jpg").read_bytes() == b"image"
+    assert (document.parent / "Document Fonts/font.ttf").read_bytes() == b"font"
+    assert (document.parent / "신문.indd").read_bytes() == b"original"
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Respon
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
+from .article_routes import register_article_import
 from .editorial_engine import digest
 from .editorial_models import (
     Accept,
@@ -37,12 +38,13 @@ from .editorial_models import (
     TemplateInput,
 )
 from .editorial_service import ACTIVE, EditorialService, payload
-from .uploads import CHUNK, InvalidPackage, unpack
+from .uploads import CHUNK, InvalidPackage, unpack, unpack_fonts
 
 
 def editorial_router(service: EditorialService, authenticate):
     router = APIRouter(prefix="/api", dependencies=[Depends(authenticate)], tags=["editorial"])
     store = service.store
+    register_article_import(router, service)
 
     @router.get("/capabilities")
     def capabilities():
@@ -141,7 +143,7 @@ def editorial_router(service: EditorialService, authenticate):
             "template": {".idml", ".zip"},
             "photo": {".png", ".jpg", ".jpeg"},
             "reference": {".pdf"},
-            "font": {".otf", ".ttf"},
+            "font": {".otf", ".ttf", ".zip"},
         }
         if suffix not in allowed[type]:
             raise HTTPException(415, "Unsupported file extension for asset type")
@@ -153,6 +155,7 @@ def editorial_router(service: EditorialService, authenticate):
         path = directory / ("upload" + suffix)
         download_entry = path.name
         committed = False
+        font_files = []
         try:
             size = 0
             with path.open("xb") as stream:
@@ -165,9 +168,15 @@ def editorial_router(service: EditorialService, authenticate):
                 raise HTTPException(400, "Empty file")
             if suffix == ".zip":
                 try:
-                    path = await run_in_threadpool(
-                        unpack, path, directory / "package", service.settings
-                    )
+                    if type == "font":
+                        font_files = await run_in_threadpool(
+                            unpack_fonts, path, directory / "package", service.settings
+                        )
+                        path = font_files[0]
+                    else:
+                        path = await run_in_threadpool(
+                            unpack, path, directory / "package", service.settings
+                        )
                 except (InvalidPackage, ValueError, OSError) as error:
                     raise HTTPException(400, str(error)) from error
             with path.open("rb") as stream:
@@ -190,6 +199,14 @@ def editorial_router(service: EditorialService, authenticate):
                 "download_entry": download_entry,
                 "download_sha256": await run_in_threadpool(digest, directory / download_entry),
             }
+            if font_files:
+                data["font_files"] = [
+                    {
+                        "entry": font.relative_to(directory).as_posix(),
+                        "sha256": await run_in_threadpool(digest, font),
+                    }
+                    for font in font_files
+                ]
             with store.transaction() as db:
                 result = store.create(db, project_id, "asset", data, key)
             committed = True
@@ -298,7 +315,11 @@ def editorial_router(service: EditorialService, authenticate):
                     "status": "queued",
                     "error": None,
                     "files": [],
-                    "snapshot": {"sources": sources, "policy": service.policy(db, project_id)},
+                    "snapshot": {
+                        "sources": sources,
+                        "policy": service.policy(db, project_id),
+                        "fonts": service.project_fonts(db, project_id),
+                    },
                 },
             )
         service.notify()
@@ -326,6 +347,7 @@ def editorial_router(service: EditorialService, authenticate):
                         "extract_template": payload(body),
                         "source": source,
                         "policy": service.policy(db, project_id),
+                        "fonts": service.project_fonts(db, project_id),
                     },
                 },
             )
@@ -408,7 +430,9 @@ def editorial_router(service: EditorialService, authenticate):
                 "policy": service.policy(db, project_id),
                 "fonts": [
                     service.asset(db, key, project_id, {"font"}) for key in body.font_asset_ids
-                ],
+                ]
+                if body.font_asset_ids is not None
+                else service.project_fonts(db, project_id),
             }
             return store.create(
                 db,

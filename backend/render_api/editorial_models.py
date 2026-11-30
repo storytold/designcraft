@@ -133,7 +133,8 @@ class EditInput(Input):
     ads: dict[str, bool] = Field(default_factory=dict, max_length=32)
     ads_reviewed: bool = False
     photos: list[PhotoDecision] = Field(min_length=1, max_length=64)
-    font_asset_ids: list[ID] = Field(default_factory=list, max_length=32)
+    # Omitted/null uses all project fonts. An explicit list overrides that default.
+    font_asset_ids: list[ID] | None = Field(default=None, max_length=128)
 
 
 class Style(Input):
@@ -265,11 +266,25 @@ class Output(BaseModel):
 
 
 class AssetData(Output):
-    type: Literal["source", "template", "photo", "reference", "font"]
+    type: Literal["source", "template", "photo", "reference", "font", "article-package"]
     original_name: str
     entry: str
     size: int
     sha256: str
+
+
+class ImportedArticle(BaseModel):
+    id: str
+    title: str
+    source_path: str
+    photo_count: int
+
+
+class ArticleImportResult(BaseModel):
+    package: Resource[AssetData]
+    articles: list[ImportedArticle]
+    photo_count: int
+    warnings: list[str]
 
 
 class PolicyData(Output):

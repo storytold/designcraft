@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowUpRight,
-  BookOpen,
-  CheckCircle2,
   Download,
   FileText,
   FolderOpen,
@@ -55,7 +53,7 @@ export function JobCard({ job, open }: { job: Job; open: () => void }) {
     request?: { photos?: { asset_ids: string[] }[] };
   };
   return (
-    <button className="job-card" onClick={open}>
+    <button className="job-card card" onClick={open}>
       <div className="job-card-top">
         <span className="paper-icon">
           <FileText size={19} />
@@ -102,230 +100,17 @@ export function JobCard({ job, open }: { job: Job; open: () => void }) {
   );
 }
 
-export function Dashboard({
-  jobs,
-  articleTotal,
-  templateTotal,
-  newJob,
-  newProject,
-  hasProject,
-  openJob,
-  goArticles,
-  goLibrary,
-  configured,
-  more,
-}: {
-  jobs: Collection<Job>;
-  articleTotal: number;
-  templateTotal: number;
-  newJob: () => void;
-  newProject: () => void;
-  hasProject: boolean;
-  openJob: (job: Job) => void;
-  goArticles: () => void;
-  goLibrary: () => void;
-  configured: boolean;
-  more: () => void;
-}) {
-  const [filter, setFilter] = useState('all');
-  const waiting = jobs.items.filter((j) => j.data.status === 'succeeded').length;
-  const working = jobs.items.filter((j) =>
-    ['awaiting_plan', 'awaiting_input', 'queued', 'running'].includes(j.data.status),
-  ).length;
-  const shown = jobs.items.filter(
-    (j) =>
-      filter === 'all' ||
-      (filter === 'review' && j.data.status === 'succeeded') ||
-      (filter === 'working' &&
-        ['awaiting_plan', 'awaiting_input', 'queued', 'running'].includes(j.data.status)),
-  );
-  return (
-    <>
-      <div className="page-heading">
-        <div>
-          <span className="eyebrow">EDITORIAL WORKSPACE</span>
-          <h1>오늘의 지면을 만듭니다.</h1>
-          <p>원고를 모으고, 지면을 편집하고, 마지막 한 줄까지 확인하세요.</p>
-        </div>
-        <button className="button primary" onClick={hasProject ? newJob : newProject}>
-          <Plus size={18} />
-          {hasProject ? '새 지면 만들기' : '신문 프로젝트 만들기'}
-        </button>
-      </div>
-      <div className="metrics">
-        <button onClick={goArticles}>
-          <span className="metric-icon">
-            <FileText size={21} />
-          </span>
-          <div>
-            <span>등록된 원고</span>
-            <strong>
-              {articleTotal}
-              <small>개</small>
-            </strong>
-          </div>
-          <span className="metric-label">원고 보관함</span>
-        </button>
-        <button onClick={() => setFilter('working')}>
-          <span className="metric-icon purple">
-            <Layers3 size={21} />
-          </span>
-          <div>
-            <span>편집 진행 중</span>
-            <strong>
-              {working}
-              <small>면</small>
-            </strong>
-          </div>
-          <span className="metric-label">불러온 작업 기준</span>
-        </button>
-        <button onClick={() => setFilter('review')}>
-          <span className="metric-icon green">
-            <FileText size={21} />
-          </span>
-          <div>
-            <span>검수 대기</span>
-            <strong>
-              {waiting}
-              <small>면</small>
-            </strong>
-          </div>
-          <span className="metric-label">불러온 작업 기준</span>
-        </button>
-      </div>
-      <div className="dashboard-grid">
-        <section className="jobs-section">
-          <div className="section-heading">
-            <h2>
-              편집 작업 <span>{jobs.total}</span>
-            </h2>
-            <div className="segmented">
-              {[
-                ['all', '전체'],
-                ['working', '진행 중'],
-                ['review', '검수 대기'],
-              ].map(([key, label]) => (
-                <button
-                  key={key}
-                  className={filter === key ? 'active' : ''}
-                  onClick={() => setFilter(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          {shown.length ? (
-            <div className="job-grid">
-              {shown.map((job) => (
-                <JobCard key={job.id} job={job} open={() => openJob(job)} />
-              ))}
-            </div>
-          ) : (
-            <div className="empty-workspace">
-              <Empty
-                title={
-                  hasProject
-                    ? filter === 'all'
-                      ? '첫 지면을 만들어보세요.'
-                      : '해당 상태의 작업이 없습니다.'
-                    : '첫 신문 프로젝트를 시작해보세요.'
-                }
-              >
-                {hasProject
-                  ? '등록한 원고와 템플릿으로 이번 호의 지면을 편집할 수 있습니다.'
-                  : '신문별로 자료와 편집 규칙, 작업 이력을 한곳에 모읍니다.'}
-              </Empty>
-              <div className="empty-action">
-                <button className="button" onClick={hasProject ? newJob : newProject}>
-                  <Plus size={16} />
-                  {hasProject ? '새 지면 만들기' : '프로젝트 만들기'}
-                </button>
-              </div>
-            </div>
-          )}
-          {jobs.items.length < jobs.total && (
-            <button className="load-more" onClick={more}>
-              작업 더 불러오기 ({jobs.items.length}/{jobs.total})
-            </button>
-          )}
-        </section>
-        <aside className="desk-aside">
-          <div className="workflow-card">
-            <div className="section-heading">
-              <h2>지면 완성까지</h2>
-              <BookOpen size={18} />
-            </div>
-            {[
-              {
-                icon: FileText,
-                title: '원고와 사진 준비',
-                detail: '기사의 원문과 관련 자료를 모읍니다.',
-              },
-              {
-                icon: Layers3,
-                title: '템플릿과 사용 여부 확인',
-                detail: '사진·광고에 필요한 공간을 정합니다.',
-              },
-              {
-                icon: WandSparkles,
-                title: '지면 편집',
-                detail: '배치 계획으로 실제 편집을 실행합니다.',
-              },
-              {
-                icon: CheckCircle2,
-                title: 'PDF 검수와 최종 채택',
-                detail: '직접 확인한 결과를 최종본으로 남깁니다.',
-              },
-            ].map(({ icon: Icon, title, detail }) => (
-              <div className="workflow-step" key={title}>
-                <span>
-                  <Icon size={18} />
-                </span>
-                <div>
-                  <strong>{title}</strong>
-                  <p>{detail}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-          <div className="model-card">
-            <span className="model-symbol">
-              <WandSparkles size={22} />
-            </span>
-            <h3>{configured ? '편집 모델 연결됨' : '모델 연결을 준비하고 있어요'}</h3>
-            <p>
-              {configured
-                ? '작업에서 자동 편집을 요청할 수 있습니다.'
-                : '모델 없이도 원고와 정책을 준비하고 외부 배치 계획으로 편집할 수 있습니다.'}
-            </p>
-            <span className={`badge ${configured ? 'status-accepted' : 'status-awaiting_plan'}`}>
-              {configured ? '사용 가능' : '모델 미연결'}
-            </span>
-          </div>
-          <button className="template-shortcut" onClick={goLibrary}>
-            <Layers3 size={20} />
-            <span>
-              <strong>편집 템플릿</strong>
-              <small>{templateTotal}개 등록됨</small>
-            </span>
-            <Plus size={17} />
-          </button>
-        </aside>
-      </div>
-    </>
-  );
-}
-
 export function ArticlesView({
   articles,
   create,
+  importArticles,
   edit,
   run,
   more,
 }: {
   articles: Collection<Article>;
   create: () => void;
+  importArticles: () => void;
   edit: (article: Article) => void;
   run: Run;
   more: () => void;
@@ -339,13 +124,20 @@ export function ArticlesView({
     <>
       <div className="page-heading">
         <div>
-          <span className="eyebrow">ARTICLE LIBRARY</span>
+          <span className="eyebrow">원고 관리</span>
           <h1>원고 보관함</h1>
-          <p>기사 원문과 사진·캡션을 준비합니다. 실제 지면의 사진 사용은 작업마다 선택합니다.</p>
+          <p>기사·사진 ZIP을 가져온 뒤 원고와 사진 연결·캡션을 확인합니다.</p>
         </div>
-        <button className="button primary" onClick={create}>
-          <Plus size={17} />새 원고 등록
-        </button>
+        <div className="heading-actions">
+          <button className="btn button" onClick={create}>
+            <Plus size={17} />
+            직접 입력
+          </button>
+          <button className="btn button primary" onClick={importArticles}>
+            <Upload size={17} />
+            기사·사진 ZIP 가져오기
+          </button>
+        </div>
       </div>
       <div className="list-toolbar">
         <strong>
@@ -409,7 +201,7 @@ export function ArticlesView({
         <Empty title={query ? '검색 결과가 없습니다.' : '아직 등록된 원고가 없습니다.'}>
           {query
             ? '다른 검색어를 입력하거나 원고를 더 불러오세요.'
-            : '제목과 본문을 입력하고 관련 사진을 함께 연결해보세요.'}
+            : '기사·사진 폴더를 ZIP으로 올리거나 원고를 직접 입력하세요.'}
         </Empty>
       )}
       {articles.items.length < articles.total && (
@@ -426,6 +218,7 @@ export function LibraryView({
   templates,
   analyses,
   upload,
+  uploadFonts,
   newTemplate,
   analyze,
   extract,
@@ -437,6 +230,7 @@ export function LibraryView({
   templates: Collection<Template>;
   analyses: Collection<Analysis>;
   upload: () => void;
+  uploadFonts: () => void;
   newTemplate: () => void;
   analyze: () => void;
   extract: () => void;
@@ -453,14 +247,19 @@ export function LibraryView({
     <>
       <div className="page-heading">
         <div>
-          <span className="eyebrow">SOURCE & TEMPLATES</span>
+          <span className="eyebrow">신문 공통 자료</span>
           <h1>자료·템플릿</h1>
-          <p>원본 자료를 분석하고 지면 편집을 시작할 템플릿을 준비합니다.</p>
+          <p>신문 프로젝트의 공통 폰트와 기존 IDML·패키지 ZIP을 보관하고 템플릿을 준비합니다.</p>
         </div>
-        <button className="button primary" onClick={upload}>
-          <Upload size={17} />
-          자료 업로드
-        </button>
+        <div className="heading-actions">
+          <button className="btn button" onClick={uploadFonts}>
+            공통 폰트 등록
+          </button>
+          <button className="btn button primary" onClick={upload}>
+            <Upload size={17} />
+            IDML · 패키지 ZIP 등록
+          </button>
+        </div>
       </div>
       <div className="tabs">
         <button className={tab === 'assets' ? 'active' : ''} onClick={() => setTab('assets')}>
@@ -489,11 +288,11 @@ export function LibraryView({
               ))}
             </select>
             <div className="heading-actions">
-              <button className="button" onClick={analyze}>
+              <button className="btn button" onClick={analyze}>
                 <WandSparkles size={16} />
                 원본 분석
               </button>
-              <button className="button" onClick={extract}>
+              <button className="btn button" onClick={extract}>
                 <Layers3 size={16} />빈 템플릿 추출
               </button>
             </div>
@@ -562,7 +361,7 @@ export function LibraryView({
             <p className="hint">
               원본의 관찰은 가이드로 보존하고, 템플릿은 필요한 경우에만 추가합니다.
             </p>
-            <button className="button" onClick={newTemplate}>
+            <button className="btn button" onClick={newTemplate}>
               <Plus size={16} />
               템플릿 등록
             </button>
@@ -607,7 +406,7 @@ export function LibraryView({
             <Empty
               title="편집 템플릿을 준비해주세요."
               action={
-                <button className="button" onClick={newTemplate}>
+                <button className="btn button" onClick={newTemplate}>
                   <Plus size={15} />
                   템플릿 등록
                 </button>
@@ -670,7 +469,7 @@ export function LibraryView({
                         .filter((f) => f.name.startsWith('structure-'))
                         .map((f) => (
                           <button
-                            className="button small"
+                            className="btn button small"
                             key={f.name}
                             onClick={() =>
                               setJson({
@@ -683,7 +482,10 @@ export function LibraryView({
                           </button>
                         ))}
                       {extract && a.data.status === 'succeeded' && (
-                        <button className="button primary small" onClick={() => importTemplate(a)}>
+                        <button
+                          className="btn button primary small"
+                          onClick={() => importTemplate(a)}
+                        >
                           추출 결과를 템플릿으로 등록
                         </button>
                       )}
@@ -754,7 +556,7 @@ export function PolicyView({
     <>
       <div className="page-heading">
         <div>
-          <span className="eyebrow">EDITORIAL POLICY</span>
+          <span className="eyebrow">사용자 편집 지침</span>
           <h1>편집 규칙</h1>
           <p>
             사용자가 직접 정한 규칙만 적용합니다. 분석 관찰을 전역 규칙으로 자동 등록하지 않습니다.
@@ -818,7 +620,7 @@ export function PolicyView({
             <h2>승인한 면별 예외</h2>
             <button
               type="button"
-              className="button small"
+              className="btn button small"
               onClick={() => setExceptions((p) => [...p, { page: '', text: '' }])}
             >
               <Plus size={14} />
@@ -891,7 +693,7 @@ export function PolicyView({
           <FormError message={error} />
           <div className="policy-actions">
             <span>{dirty ? '저장하지 않은 변경사항' : '서버 정책과 같습니다.'}</span>
-            <button className="button primary" disabled={busy || !dirty}>
+            <button className="btn button primary" disabled={busy || !dirty}>
               프로젝트 정책으로 저장
             </button>
           </div>

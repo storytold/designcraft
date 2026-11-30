@@ -97,6 +97,19 @@ class EditorialService:
             raise RuntimeError("Source asset is missing or changed since its snapshot")
         return path
 
+    def project_fonts(self, db, project):
+        rows = db.execute(
+            "SELECT * FROM resources WHERE project=? AND kind='asset' ORDER BY created,id",
+            (str(project).replace("-", ""),),
+        ).fetchall()
+        fonts = [
+            self.store.decode(row) for row in rows if json.loads(row["data"])["type"] == "font"
+        ]
+        count = sum(len(a["data"].get("font_files", [])) or 1 for a in fonts)
+        if count > 128:
+            raise HTTPException(422, "Project-wide fonts exceed 128 files; remove unused fonts")
+        return fonts
+
     def policy(self, db, project):
         items = self.store.list(db, project, "policy", 1, 0)["items"]
         if items:

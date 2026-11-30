@@ -1,5 +1,12 @@
 # IDML renderer roadmap
 
+- 2026-11-30: added article/photo folder ZIP import to the web editor, including bounded
+  TXT, DOCX, HWP 5.x and HWPX body extraction in a timed worker, conservative photo
+  association and atomic registration. Common project fonts (TTF/OTF or font ZIPs) now
+  snapshot into subsequent analyses and editing jobs by default. Existing IDML package
+  ZIPs accept enclosing folders and preserve INDD/PDF/report companions alongside Links
+  and Document Fonts. Native renderer behavior and user-authored policy are unchanged.
+
 - 2026-11-25: raised web upload defaults from 128 MiB to 2 GiB, with configurable
   upload, expanded-package (8 GiB), expanded-file (2 GiB) and transfer-time (900 s)
   limits. Removed the proxy's duplicate fixed cap, extended browser upload timeouts,

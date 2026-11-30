@@ -17,6 +17,7 @@ export type Template = Resource<Schema['TemplateInput']>;
 export type Job = Resource<Schema['EditJobData']>;
 export type Analysis = Resource<Schema['AnalysisData']>;
 export type Policy = { id: string; version: number; data: Schema['PolicyData'] };
+export type ArticleImportResult = Schema['ArticleImportResult'];
 export type FileInfo = Schema['FileInfo'];
 export type Attempt = Schema['AttemptData'];
 export type Kind = 'article' | 'asset' | 'template' | 'edit-job' | 'analysis';
@@ -114,6 +115,18 @@ export class ApiClient {
     ).json();
   }
 
+  async importArticles(project: string, file: File): Promise<ArticleImportResult> {
+    const body = new FormData();
+    body.set('file', file);
+    return (
+      await this.response(`/api/projects/${project}/article-packages`, {
+        method: 'POST',
+        body,
+        signal: AbortSignal.timeout(3_720_000),
+      })
+    ).json();
+  }
+
   async download(path: string, name: string) {
     const blob = await (await this.response(path)).blob();
     const url = URL.createObjectURL(blob);
@@ -132,11 +145,12 @@ export class ApiClient {
 export type Notice = { tone: 'success' | 'error'; message: string } | null;
 export type Run = (task: () => Promise<unknown>, success?: string) => Promise<boolean>;
 export const assetTypes: Record<string, string> = {
-  source: '원본 IDML',
-  template: '템플릿 IDML',
+  source: '기존 신문 IDML · 패키지 ZIP',
+  template: '템플릿 IDML · 패키지 ZIP',
   photo: '사진',
   reference: '참고 PDF',
-  font: '폰트',
+  font: '프로젝트 공통 폰트',
+  'article-package': '기사·사진 ZIP 원본',
 };
 export const statuses: Record<string, string> = {
   awaiting_plan: '배치 계획 대기',

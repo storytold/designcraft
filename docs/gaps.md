@@ -6,6 +6,24 @@
   refuses outer ZIP64 layouts. Upload spooling, original and extracted copies require
   adequate work-volume disk space; native parser/render budgets remain separate.
 
+- Article/photo ZIP import supports TXT (UTF-8, BOM-marked UTF-16 or CP949), DOCX,
+  HWP 5.x and HWPX body text with PNG/JPEG photo files. It does not reconstruct document
+  formatting, table layout, equations or embedded artwork; photos must be separate files.
+  HWP 3.x, encrypted/distribution/DRM HWP files and PDF OCR are unsupported. Titles start
+  from filenames; reporter, subtitle and captions require review. Photo association uses
+  the nearest manuscript folder or matching filenames, never semantic ownership; ambiguous
+  photos stay unassigned and are reported. Imports are atomic, limited to 64 manuscripts,
+  16 MiB per manuscript, 200,000 characters per article and 2,000,000 characters per ZIP.
+  Parsing runs in a 60-second child process with bounded archive/XML/HWP expansion;
+  POSIX memory/CPU limits do not provide an equivalent Windows OS sandbox.
+
+- Source/template packages accept exactly one IDML at the root or inside an enclosing
+  package folder, plus Links, Document Fonts and INDD/PDF/TXT/IDLK companions. INDD-only
+  and multiple-IDML packages are rejected explicitly. Font ZIPs accept up to 128 TTF/OTF
+  files plus licence documents. Project-wide fonts are snapshotted by default for new
+  analyses/extractions/edits; existing jobs retain their fonts. An explicit API font list
+  overrides the default. Fonts are scoped to the newspaper project, not other projects.
+
 - [Docker/Caddy configuration](../deploy/README.md) provides a single-tenant deployment scaffold.
   Public DNS, certificate issuance, off-host backups, retention and volume capacity management
   remain operator responsibilities. Container limits do not replace a per-document sandbox.
@@ -22,7 +40,7 @@
   service with a shared Bearer token, not an OS sandbox or deployed multi-user application.
   No model is configured by default: jobs await structured plans, and provider adapters must
   enforce network deadlines. It analyzes source IDML observations/graphs; cross-issue guide
-  aggregation remains in the existing scripts. DOCX import and PDF OCR are not implemented.
+  aggregation remains in the existing scripts. PDF OCR is not implemented.
   Native preflight and source-text preservation cannot certify natural-language policy or
   visual quality; the API records a user's PDF review evidence separately. Template names and
   registered ad slots govern editable areas; unlabelled/parent-page ads need template review.

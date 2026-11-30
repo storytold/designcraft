@@ -784,6 +784,64 @@
         }
       }
     },
+    "/api/projects/{project_id}/article-packages": {
+      "post": {
+        "tags": [
+          "editorial"
+        ],
+        "summary": "Import Articles",
+        "operationId": "import_articles_api_projects__project_id__article_packages_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_import_articles_api_projects__project_id__article_packages_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArticleImportResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/capabilities": {
       "get": {
         "tags": [
@@ -2831,6 +2889,39 @@
         ],
         "title": "Answers"
       },
+      "ArticleImportResult": {
+        "properties": {
+          "package": {
+            "$ref": "#/components/schemas/Resource_AssetData_"
+          },
+          "articles": {
+            "items": {
+              "$ref": "#/components/schemas/ImportedArticle"
+            },
+            "type": "array",
+            "title": "Articles"
+          },
+          "photo_count": {
+            "type": "integer",
+            "title": "Photo Count"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "package",
+          "articles",
+          "photo_count",
+          "warnings"
+        ],
+        "title": "ArticleImportResult"
+      },
       "ArticleInput": {
         "properties": {
           "title": {
@@ -3004,7 +3095,8 @@
               "template",
               "photo",
               "reference",
-              "font"
+              "font",
+              "article-package"
             ],
             "title": "Type"
           },
@@ -3117,6 +3209,20 @@
           "files"
         ],
         "title": "AttemptData"
+      },
+      "Body_import_articles_api_projects__project_id__article_packages_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_import_articles_api_projects__project_id__article_packages_post"
       },
       "Body_render_renders_post": {
         "properties": {
@@ -3284,12 +3390,19 @@
             "title": "Photos"
           },
           "font_asset_ids": {
-            "items": {
-              "type": "string",
-              "format": "uuid"
-            },
-            "type": "array",
-            "maxItems": 32,
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array",
+                "maxItems": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Font Asset Ids"
           }
         },
@@ -3509,6 +3622,34 @@
           "rect"
         ],
         "title": "IdentityPlacement"
+      },
+      "ImportedArticle": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "source_path": {
+            "type": "string",
+            "title": "Source Path"
+          },
+          "photo_count": {
+            "type": "integer",
+            "title": "Photo Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "source_path",
+          "photo_count"
+        ],
+        "title": "ImportedArticle"
       },
       "Photo": {
         "properties": {

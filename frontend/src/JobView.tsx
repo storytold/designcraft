@@ -124,7 +124,7 @@ export function JobView({
           <Badge status={job.data.status} />
           {['awaiting_plan', 'awaiting_input', 'queued', 'running'].includes(job.data.status) && (
             <button
-              className="button"
+              className="btn button"
               disabled={busy}
               onClick={() =>
                 void run(() => api.send(`/api/resources/${job.id}/cancel`), '취소를 요청했습니다.')
@@ -136,7 +136,7 @@ export function JobView({
           )}
           {accepted && final && (
             <button
-              className="button primary"
+              className="btn button primary"
               disabled={busy}
               onClick={() =>
                 void run(() =>
@@ -411,7 +411,7 @@ function PlanPanel({
       <div className="plan-actions">
         {configured && (
           <button
-            className="button primary"
+            className="btn button primary"
             disabled={busy}
             onClick={() =>
               void run(
@@ -425,7 +425,7 @@ function PlanPanel({
           </button>
         )}
         <button
-          className="button"
+          className="btn button"
           disabled={busy}
           onClick={() =>
             void run(() => api.download(`/api/edit-jobs/${job.id}/context`, 'editing-context.json'))
@@ -434,7 +434,7 @@ function PlanPanel({
           <Download size={15} />
           편집 자료 받기
         </button>
-        <button className="button" onClick={() => setShow((s) => !s)}>
+        <button className="btn button" onClick={() => setShow((s) => !s)}>
           {show ? '계획 입력 접기' : '배치 계획 제출'}
         </button>
       </div>
@@ -506,7 +506,7 @@ function PlanPanel({
             원문은 기사 필드로 참조합니다. 임의 편집 명령·셸 명령·로컬 경로는 받지 않습니다.
           </p>
           <FormError message={error} />
-          <button className="button primary" disabled={busy || !plan.trim()}>
+          <button className="btn button primary" disabled={busy || !plan.trim()}>
             계획 제출하고 편집 실행
           </button>
         </form>
@@ -550,7 +550,7 @@ function Questions({ job, run, busy }: { job: Job; run: Run; busy: boolean }) {
           </datalist>
         </Field>
       ))}
-      <button className="button primary" disabled={busy}>
+      <button className="btn button primary" disabled={busy}>
         답변 저장
       </button>
     </form>
@@ -762,7 +762,7 @@ function Review({
         </label>
         {!accepted && (
           <button
-            className="button full"
+            className="btn button full"
             disabled={busy || Object.values(items).some((i) => !i.evidence.trim())}
           >
             검수 기록 저장
@@ -790,7 +790,7 @@ function Review({
             </>
           )}
           <button
-            className="button primary full"
+            className="btn button primary full"
             disabled={
               busy ||
               active ||
@@ -896,7 +896,7 @@ function Revision({
           />
         </Field>
         <button
-          className="button"
+          className="btn button"
           disabled={busy || job.data.attempts.length >= 5 || !request.trim()}
         >
           수정 요청 저장

@@ -4,6 +4,7 @@ import {
   assetTypes,
   canonical,
   type Article,
+  type ArticleImportResult,
   type Asset,
   type Job,
   type Project,
@@ -45,10 +46,10 @@ export function ConnectionModal({
           />
         </Field>
         <div className="modal-actions">
-          <button type="button" className="button" onClick={close}>
+          <button type="button" className="btn button" onClick={close}>
             취소
           </button>
-          <button className="button primary">연결 확인</button>
+          <button className="btn button primary">연결 확인</button>
         </div>
       </form>
     </Modal>
@@ -90,10 +91,10 @@ export function ProjectModal({
           />
         </Field>
         <div className="modal-actions">
-          <button className="button" type="button" onClick={close}>
+          <button className="btn button" type="button" onClick={close}>
             취소
           </button>
-          <button className="button primary" disabled={busy || !name.trim()}>
+          <button className="btn button primary" disabled={busy || !name.trim()}>
             프로젝트 만들기
           </button>
         </div>
@@ -108,9 +109,10 @@ export function UploadModal({
   run,
   busy,
   maxBytes,
-}: Common & { project: string; maxBytes: number }) {
+  initialType = 'source',
+}: Common & { project: string; maxBytes: number; initialType?: string }) {
   const api = useApi();
-  const [type, setType] = useState('source');
+  const [type, setType] = useState(initialType);
   const [files, setFiles] = useState<File[]>([]);
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
@@ -119,12 +121,12 @@ export function UploadModal({
     template: '.idml,.zip',
     photo: '.png,.jpg,.jpeg',
     reference: '.pdf',
-    font: '.otf,.ttf',
+    font: '.otf,.ttf,.zip',
   };
   return (
     <Modal
-      title="자료 업로드"
-      description="원본을 보존하고 프로젝트의 편집 자료로 등록합니다."
+      title="공통 자료 등록"
+      description="신문 프로젝트에서 계속 사용할 기존 지면과 폰트를 준비합니다."
       close={close}
       dirty={files.length > 0}
     >
@@ -156,11 +158,13 @@ export function UploadModal({
               setFiles([]);
             }}
           >
-            {Object.entries(assetTypes).map(([key, name]) => (
-              <option key={key} value={key}>
-                {name}
-              </option>
-            ))}
+            {Object.entries(assetTypes)
+              .filter(([key]) => key !== 'article-package')
+              .map(([key, name]) => (
+                <option key={key} value={key}>
+                  {name}
+                </option>
+              ))}
           </select>
         </Field>
         <label className="drop-zone">
@@ -179,9 +183,16 @@ export function UploadModal({
             onChange={(e) => setFiles(Array.from(e.target.files || []))}
           />
         </label>
-        {type === 'source' && (
+        {['source', 'template'].includes(type) && (
           <p className="hint">
-            사진·폰트 연결이 있다면 IDML 한 개와 Links/, Document Fonts/를 포함한 ZIP을 올리세요.
+            IDML 파일이나 기존 패키지 ZIP을 그대로 올리세요. 패키지 폴더 안의 IDML 한 개와 Links/,
+            Document Fonts/를 함께 읽습니다. INDD만 있는 패키지는 IDML도 포함해주세요.
+          </p>
+        )}
+        {type === 'font' && (
+          <p className="hint">
+            TTF·OTF 파일 또는 폰트 폴더 ZIP을 올리세요. 등록한 폰트는 이후 지면 분석과 편집에 기본
+            적용되며, 작업마다 다시 선택하지 않아도 됩니다.
           </p>
         )}
         {files.length > 0 && (
@@ -201,14 +212,136 @@ export function UploadModal({
           </p>
         )}
         <div className="modal-actions">
-          <button type="button" className="button" onClick={close} disabled={busy}>
+          <button type="button" className="btn button" onClick={close} disabled={busy}>
             취소
           </button>
-          <button className="button primary" disabled={busy || !files.length}>
+          <button className="btn button primary" disabled={busy || !files.length}>
             {busy ? '업로드 중…' : `${files.length || ''}개 파일 등록`}
           </button>
         </div>
       </form>
+    </Modal>
+  );
+}
+
+export function ArticlePackageModal({
+  project,
+  close,
+  run,
+  busy,
+  maxBytes,
+  done,
+}: Common & {
+  project: string;
+  maxBytes: number;
+  done: () => void;
+}) {
+  const api = useApi();
+  const [file, setFile] = useState<File | null>(null);
+  const [result, setResult] = useState<ArticleImportResult | null>(null);
+  const [error, setError] = useState('');
+  return (
+    <Modal
+      title="기사·사진 ZIP 가져오기"
+      wide
+      close={close}
+      dirty={!!file && !result}
+      description="평소 보관하는 원고·사진 폴더를 ZIP으로 압축해 한 번에 등록합니다."
+    >
+      {result ? (
+        <>
+          <div className="summary-strip">
+            <CheckCircle2 size={24} />
+            <div>
+              <strong>
+                기사 {result.articles.length}개 · 사진 {result.photo_count}장을 등록했습니다.
+              </strong>
+              <span>원고 보관함에서 제목·본문·사진 연결·캡션을 확인해주세요.</span>
+            </div>
+          </div>
+          <div className="import-results">
+            {result.articles.map((article) => (
+              <div key={article.id}>
+                <strong>{article.title}</strong>
+                <span>
+                  {article.source_path} · 사진 {article.photo_count}장
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="import-notes">
+            {result.warnings.map((warning, i) => (
+              <p key={i}>{warning}</p>
+            ))}
+          </div>
+          <div className="modal-actions">
+            <button className="btn button primary" onClick={done}>
+              원고 확인하기
+            </button>
+          </div>
+        </>
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setError('');
+            if (!file || file.size > maxBytes) {
+              setError(`ZIP 파일은 ${Math.round(maxBytes / 1024 / 1024)} MB 이하로 올려주세요.`);
+              return;
+            }
+            void run(async () => {
+              try {
+                setResult(await api.importArticles(project, file));
+              } catch (error) {
+                setError((error as Error).message);
+                throw error;
+              }
+            }, '기사·사진 ZIP을 가져왔습니다.');
+          }}
+        >
+          <label className="drop-zone">
+            <Upload size={28} />
+            <strong>기사·사진 ZIP 선택</strong>
+            <span>TXT · DOCX · HWP · HWPX 원고 / JPG · PNG 사진</span>
+            <input
+              type="file"
+              accept=".zip"
+              required
+              disabled={busy}
+              onChange={(e) => setFile(e.target.files?.[0] || null)}
+            />
+          </label>
+          {file && <p className="hint">{file.name}</p>}
+          <p className="hint">
+            기사별 폴더에 원고와 사진을 함께 넣어주세요. 제목은 원고 파일명으로 채웁니다.
+          </p>
+          <details className="import-help">
+            <summary>원고 형식과 사진 연결 안내</summary>
+            <p className="hint">
+              한 폴더에 여러 원고가 있으면 원고와 같은 파일명 또는 파일명_01 형태의 사진을
+              연결합니다. 소속이 모호한 사진은 자료실에 보관하고 결과에 표시합니다.
+            </p>
+            <p className="hint">
+              본문은 일반 텍스트로 가져옵니다. 사진은 별도 파일로 넣어주세요. 문서 서식·내장 그림과
+              암호·DRM·배포용 HWP는 지원하지 않습니다.
+            </p>
+          </details>
+          {busy && (
+            <p role="status" className="hint">
+              ZIP을 업로드하고 원고와 사진을 읽고 있습니다…
+            </p>
+          )}
+          <FormError message={error} />
+          <div className="modal-actions">
+            <button type="button" className="btn button" disabled={busy} onClick={close}>
+              취소
+            </button>
+            <button className="btn button primary" disabled={busy || !file}>
+              {busy ? '가져오는 중…' : '기사·사진 가져오기'}
+            </button>
+          </div>
+        </form>
+      )}
     </Modal>
   );
 }
@@ -419,7 +552,7 @@ export function ArticleEditor({
         <FormError message={error} />
         <div className="modal-actions">
           <button
-            className="button"
+            className="btn button"
             type="button"
             onClick={() => {
               if (!dirty || confirm('작성 중인 원고를 닫을까요?')) close();
@@ -427,7 +560,7 @@ export function ArticleEditor({
           >
             취소
           </button>
-          <button className="button primary" disabled={busy}>
+          <button className="btn button primary" disabled={busy}>
             원고 저장
           </button>
         </div>
@@ -546,7 +679,7 @@ export function TemplateEditor({
           </span>
           <button
             type="button"
-            className="button small"
+            className="btn button small"
             disabled={ads.length >= 32}
             onClick={() =>
               setAds((prev) => [
@@ -621,10 +754,10 @@ export function TemplateEditor({
         </details>
         <FormError message={error} />
         <div className="modal-actions">
-          <button className="button" type="button" onClick={close}>
+          <button className="btn button" type="button" onClick={close}>
             취소
           </button>
-          <button className="button primary" disabled={busy}>
+          <button className="btn button primary" disabled={busy}>
             템플릿 등록
           </button>
         </div>
@@ -762,10 +895,10 @@ export function AnalysisDialog({
         )}
         <FormError message={error} />
         <div className="modal-actions">
-          <button type="button" className="button" onClick={close}>
+          <button type="button" className="btn button" onClick={close}>
             취소
           </button>
-          <button className="button primary" disabled={busy || !options.length}>
+          <button className="btn button primary" disabled={busy || !options.length}>
             작업 시작
           </button>
         </div>
@@ -779,7 +912,6 @@ export function EditWizard({
   project,
   articles,
   templates,
-  assets,
   close,
   run,
   busy,
@@ -788,7 +920,6 @@ export function EditWizard({
   project: string;
   articles: Article[];
   templates: Template[];
-  assets: Asset[];
   saved: (job: Job) => void;
 }) {
   const api = useApi();
@@ -805,7 +936,6 @@ export function EditWizard({
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
   const [ads, setAds] = useState<Record<string, string>>({});
   const [confirmed, setConfirmed] = useState(false);
-  const [fonts, setFonts] = useState<string[]>([]);
   const [error, setError] = useState('');
   const template = templates.find((t) => t.id === templateId);
   const chosen = articles.filter((a) => selected.includes(a.id));
@@ -877,7 +1007,7 @@ export function EditWizard({
           asset_ids: decisions[a.id].ids,
           reason: decisions[a.id].reason,
         })),
-        font_asset_ids: fonts,
+        font_asset_ids: null,
       });
       saved(job);
       close();
@@ -1115,28 +1245,7 @@ export function EditWizard({
               />
               원본과 광고 자리를 직접 확인했습니다.
             </label>
-            {assets.some((a) => a.data.type === 'font') && (
-              <details className="advanced">
-                <summary>이 작업에 사용할 업로드 폰트</summary>
-                <p className="hint">선택하지 않으면 서버의 기본 폰트 설정을 사용합니다.</p>
-                {assets
-                  .filter((a) => a.data.type === 'font')
-                  .map((a) => (
-                    <label className="check-line" key={a.id}>
-                      <input
-                        type="checkbox"
-                        checked={fonts.includes(a.id)}
-                        onChange={(e) =>
-                          setFonts((p) =>
-                            e.target.checked ? [...p, a.id] : p.filter((id) => id !== a.id),
-                          )
-                        }
-                      />
-                      {a.data.original_name}
-                    </label>
-                  ))}
-              </details>
-            )}
+            <p className="hint">공통 자료에 등록한 프로젝트 폰트가 기본 적용됩니다.</p>
             <div className="info-box">
               현재 원고·템플릿·사용자 정책은 작업 스냅샷으로 보존됩니다. 이후 원고를 고쳐도 이
               작업의 원문은 바뀌지 않습니다.
@@ -1147,18 +1256,18 @@ export function EditWizard({
         <div className="modal-actions">
           <button
             type="button"
-            className="button"
+            className="btn button"
             disabled={busy}
             onClick={() => (step ? (setStep((s) => s - 1), setError('')) : close())}
           >
             {step ? '이전' : '취소'}
           </button>
           {step < 2 ? (
-            <button type="button" className="button primary" onClick={next}>
+            <button type="button" className="btn button primary" onClick={next}>
               다음
             </button>
           ) : (
-            <button className="button primary" disabled={busy}>
+            <button className="btn button primary" disabled={busy}>
               편집 작업 만들기
             </button>
           )}

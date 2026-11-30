@@ -5,7 +5,9 @@ description = "Editorial workflow and rendering API for the headless DesignCraft
 requires-python = ">=3.11"
 license = "MIT OR Apache-2.0"
 dependencies = [
+    "defusedxml>=0.7.1,<1",
     "fastapi>=0.115,<1",
+    "olefile>=0.47,<1",
     "python-multipart>=0.0.20,<1",
     "uvicorn>=0.30,<1",
 ]

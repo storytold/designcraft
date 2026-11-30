@@ -76,8 +76,11 @@ Linux/macOS에서는 실행 파일의 `.exe`를 제외합니다.
 2. `POST /api/projects`로 신문 프로젝트를 만듭니다.
 3. `POST /api/projects/{id}/assets`에 multipart `type`, `file`을 전송합니다.
    `source`와 `template`은 IDML 또는 안전하게 제한된 패키지 ZIP, `photo`는 PNG/JPEG,
-   `reference`는 PDF, `font`는 TTF/OTF입니다. 패키지 ZIP은 루트의 IDML 한 개와
-   `Links/`, `Document Fonts/`만 허용합니다.
+   `reference`는 PDF, `font`는 TTF/OTF 또는 폰트 ZIP입니다. 패키지 ZIP은 루트나 상위 포장 폴더
+   안의 IDML 한 개와 같은 위치의 `Links/`, `Document Fonts/`, INDD/PDF/TXT/IDLK 동반 파일을
+   허용합니다. INDD만 있거나 IDML이 여러 개면 명시적으로 거부합니다.
+   등록한 폰트는 프로젝트 공통 자료로 새 분석·추출·편집 작업에 스냅샷됩니다. 편집 요청에서
+   `font_asset_ids`를 생략/null로 보내면 공통 폰트, 명시적 목록(빈 목록 포함)은 그 목록을 사용합니다.
 4. `POST /api/projects/{id}/analyses`로 `sources: [{asset_id, issue}]`를 접수합니다.
    `GET /api/analyses/{id}`를 폴링하고 완료된 파일의 `download_url`을 사용합니다.
    소스별 네이티브 수치와 기사 그래프가 제공됩니다. story/thread 직접 근거와 공간적 추정,
@@ -91,7 +94,15 @@ Linux/macOS에서는 실행 파일의 `.exe`를 제외합니다.
 6. `POST /api/projects/{id}/templates`에 빈 템플릿 `asset_id`와 이름을 등록합니다.
    `guide`, `observations`, `analysis_id`로 과거 관찰을 연결할 수 있습니다.
    자동으로 신문 전체 규칙이나 새 템플릿 종류를 늘리지 않습니다.
-7. `POST /api/projects/{id}/articles`에 기사 원문을 등록합니다.
+7. `POST /api/projects/{id}/article-packages`에 multipart `file`로 기사·사진 ZIP을 보냅니다.
+   TXT(UTF-8/UTF-16 BOM/CP949), DOCX, HWP 5.x, HWPX 원고와 PNG/JPEG 사진을 읽고 한 트랜잭션으로
+   등록합니다. 기사별 폴더 및 같은 파일명/파일명_01 사진을 연결하고, 모호한 사진은 연결하지 않고
+   경고로 보고합니다. 응답은 `package`, `articles`(ID·제목·원본 경로·사진 수), `photo_count`,
+   `warnings`입니다. 원본 ZIP도 내려받을 수 있습니다. 파일 하나라도 손상되면 등록 전체를 취소합니다.
+   최대 64개 원고, 원고 파일 16 MiB, 기사 200,000자, ZIP 본문 합계 2,000,000자입니다.
+   60초 제한 자식 프로세스에서 압축·XML·HWP를 읽고, 서식·표 구조·수식·내장 그림은 재현하지 않습니다.
+   암호·배포용·DRM HWP와 HWP 3.x는 거부합니다. 제목은 파일명으로 시작하므로 원고를 검토해야 합니다.
+   개별 등록은 기존 `POST /api/projects/{id}/articles`를 사용합니다.
    제목, 부제, 본문, 기자명, 중요도, 기사별 `photos: [{asset_id, caption}]`, 지시를 받습니다.
 8. `GET/PUT /api/projects/{id}/policy`로 사용자 정책을 확인하거나 명시적으로 저장합니다.
    `text`는 한 줄 한 규칙입니다. 빈 줄과 `#` 주석은 제외하고 원문과 해시도 보존합니다.
@@ -201,13 +212,15 @@ app = create_app(planner=MyPlanner())
 단일 사용자/공유 Bearer 인증의 로컬 서비스입니다. 사용자 계정·조직 격리·배포·외부 모델 연결은 포함하지 않습니다.
 인증을 구성해도 네이티브 실행은 OS 샌드박스가 아닙니다. 업로드 IDML의 링크는 서버 파일 경로를
 참조할 수 있으므로 공개 인터넷용 다중 사용자 서비스로 노출하려면 별도 프로세스/파일 접근 격리가 필요합니다.
-본문 필드와 사진은 구조화하여 등록합니다. DOCX 원고 파싱, PDF OCR, 의미 기반 자동 기사 분리는 제공하지 않습니다.
+본문 필드와 사진은 개별 입력이나 ZIP으로 등록합니다. ZIP은 TXT·DOCX·HWP 5.x·HWPX 본문을
+일반 텍스트로 읽습니다. PDF OCR과 의미 기반 자동 기사 분리는 제공하지 않습니다.
 참고 PDF는 원본 자산으로 보관·조회하며 PDF 객체 순서를 기사 읽기 순서로 사용하지 않습니다.
 분석은 소스별 엔진 관찰과 관계 그래프입니다. 호수 간 군집화·가이드 통합은 기존 scripts 빌더의 영역이며
 이 API가 분석 관찰을 자동으로 전역 규칙이나 새 템플릿으로 등록하지 않습니다.
 부모 페이지의 재정의, 복잡한 클리핑, 이름 없는 광고, 외부 링크 및 폰트 가용성은 기존 엔진의 한계를 따릅니다.
 선택한 신규 사진은 IDML에 임베드됩니다. 원본 템플릿의 외부 연결 자산은 최종 ZIP에 자동 수집하지 않으므로
-독립 배포 전 연결 누락을 검토해야 합니다. 업로드 폰트가 지정되면 해당 작업은 그 폰트 디렉터리를 사용합니다.
+독립 배포 전 연결 누락을 검토해야 합니다. 프로젝트 공통 폰트는 작업 생성 시 고정되고,
+서버 외부 폰트 폴더와 함께 작업용 폰트 폴더에 준비됩니다.
 
 ## 검증과 명세 생성
 
