@@ -360,8 +360,16 @@ fn right_hang(g: &Glyph, sp: &Spacing) -> f64 {
     g.cjk_hang.max(hang_right(g, sp)) - g.moji.end
 }
 
+/// May a line break after the dot at glyph `i`, as in a web address? It takes three letters right
+/// before the dot and two right after it, so that abbreviations ("e.g.", "U.S.A.", "Ph.D.") and
+/// decimals stay whole.
 fn dot_break(glyphs: &[Glyph], i: usize) -> bool {
-    glyphs[i].ch == '.' && i > 0 && glyphs[i - 1].ch.is_alphabetic() && glyphs.get(i + 1).is_some_and(|n| n.ch.is_alphabetic() && !is_cjk(n.ch))
+    let letter = |g: &&Glyph| g.ch.is_alphabetic() && !is_cjk(g.ch);
+    // A ligature is one glyph for several letters: its further bytes count too.
+    let letters = |g: &Glyph| 1 + g.len.saturating_sub(g.ch.len_utf8());
+    glyphs[i].ch == '.'
+        && glyphs[..i].iter().rev().take_while(letter).filter(|g| g.len > 0).take(3).map(letters).sum::<usize>() >= 3
+        && glyphs[i + 1..].iter().take_while(letter).filter(|g| g.len > 0).take(2).map(letters).sum::<usize>() >= 2
 }
 
 /// The part of a hyphen after `g` (of width `hw`) that hangs past the line's end.
