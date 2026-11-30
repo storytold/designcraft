@@ -3868,6 +3868,36 @@ fn file_menu_ends_with_quit_but_the_macos_menu_bar_leaves_it_to_the_app_menu() {
     assert!(!matches!(file_items.and_then(|e| e.last()), Some(Item::Sep)), "no separator left at the end of File");
 }
 
+/// Without a backend, `cloud.open` disappears from the File menu instead of staying there
+/// disabled. The static trees (`menu_tree`, the in-window bar; `native_menu_tree`, the macOS
+/// one) always carry the entry; `shown` is the one function both `menus::tree`'s `menu_items`
+/// and `apps/designcraft`'s `native_menu.rs` consult to draw or skip it, so checking `shown`
+/// here covers both renderers without needing a live OS menu bar. Once a backend connects, the
+/// row comes back in both trees.
+#[test]
+fn cloud_open_is_hidden_not_disabled_without_a_backend_in_both_menu_trees() {
+    let file_has_cloud_open = |tree: Vec<(&'static str, Vec<Item>)>| {
+        let mut out = Vec::new();
+        walk(&tree.into_iter().find(|(t, _)| *t == "File").map(|(_, e)| e).unwrap_or_default(), &mut out);
+        out.iter().any(|(_, id, _)| id == "cloud.open")
+    };
+    assert!(file_has_cloud_open(menu_tree()), "the entry must exist in the tree for `shown` to filter it");
+    assert!(file_has_cloud_open(native_menu_tree()), "the entry must exist in the tree for `shown` to filter it");
+
+    let app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    assert!(!crate::cloud::available(&app));
+    assert!(!shown(&app, "cloud.open"), "hidden, not just disabled, without a backend");
+
+    struct Noop;
+    impl crate::cloud::CloudBackend for Noop {
+        fn submit(&self, _job: crate::cloud::Job, _post: crate::cloud::Post) {}
+    }
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.cloud.connect(Noop);
+    assert!(crate::cloud::available(&app));
+    assert!(shown(&app, "cloud.open"), "shown again once a backend is connected");
+}
+
 #[test]
 fn zoom_commands_zoom_around_the_pointer_when_it_is_over_the_canvas() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());

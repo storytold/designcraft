@@ -673,6 +673,9 @@ fn nothing_cloud_shaped_is_offered_without_a_backend() {
     app.run("file.new", json!({})).unwrap();
     assert!(!cloud::available(&app));
     assert!(!designcraft_ui_egui::menus::menu_enabled(&app, "cloud.open"), "the File menu entry is dead without a backend");
+    // Hidden, not just greyed out: the in-window menu bar and the native macOS one both
+    // consult `shown` to decide whether to draw the row at all.
+    assert!(!designcraft_ui_egui::menus::shown(&app, "cloud.open"), "the File menu entry is gone, not merely disabled, without a backend");
     assert_eq!(app.run("cloud.open", json!({})).unwrap_err(), cloud::UNAVAILABLE);
     // Save As falls back to the system dialog, which is all it ever was.
     app.run("app.saveDialog", json!({})).unwrap();

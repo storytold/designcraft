@@ -4,9 +4,16 @@ use super::DesignApp;
 /// [`crate::cjk_features`]. The commands still run from scripts, the control channel and MCP.
 pub const CJK_ONLY: &[&str] = &["type.tateChuYoko", "app.rubyDialog", "type.kenten", "type.warichu"];
 
-/// Whether command `id` has a menu item or Quick Apply entry in the current interface (CJK-only
-/// ones need [`crate::cjk_features`]).
+/// Whether command `id` has a menu item or Quick Apply entry in the current interface. CJK-only
+/// ones need [`crate::cjk_features`]. A `cloud.*` one needs a connected backend: without one every
+/// row disappears instead of staying dead, the same question `cloud_enabled` in `state.rs` answers
+/// for enablement. Both the in-window menu bar (`menus::tree`) and the native macOS one
+/// (`native_menu.rs`) consult this one function to decide whether to draw a row at all, so fixing
+/// it here covers both representations.
 pub fn shown(app: &DesignApp, id: &str) -> bool {
+    if id.starts_with("cloud.") {
+        return crate::cloud::available(app);
+    }
     !CJK_ONLY.contains(&id) || crate::cjk_features(app)
 }
 
