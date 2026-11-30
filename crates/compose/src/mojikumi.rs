@@ -26,6 +26,8 @@ pub struct Metrics {
     pub at_start: bool,
     pub explicit_before: bool,
     pub explicit_after: bool,
+    /// Grid tracking ([`grid_track`]): what the glyph's em grows by.
+    pub grid_aki: f64,
 }
 
 fn eligible(g: &Glyph) -> bool {
@@ -36,8 +38,50 @@ fn eligible(g: &Glyph) -> bool {
         && !matches!(g.ch, '\u{e000}'..='\u{e1ff}')
 }
 fn em(g: &Glyph) -> f64 {
-    // Actual scaled em, including vertical and composite-font scaling.
-    g.face.units_per_em() * if g.upright { g.sy } else { g.sx }
+    // Actual scaled em, including vertical and composite-font scaling, grown by grid tracking.
+    g.face.units_per_em() * if g.upright { g.sy } else { g.sx } + g.moji.grid_aki
+}
+
+/// Grid tracking in a frame grid (InDesign, observed black-box): each full-width CJK character's
+/// em grows by the grid's character aki `aki`, and its advance by the same share of it (a
+/// half-width bracket by half), with the glyph centred in the room. Run before [`apply`], so the
+/// mojikumi aki is measured in the grown em too (a 3 pt kana–Latin aki at 12 pt becomes 3.5 with a
+/// 2 pt aki); [`grid_edges`] after it.
+pub fn grid_track(glyphs: &mut [Glyph], aki: f64) {
+    if !aki.is_finite() || aki == 0.0 {
+        return;
+    }
+    for g in glyphs.iter_mut().filter(|g| eligible(g) && crate::upright_in_vertical(g.ch)) {
+        let unit = em(g);
+        if !(unit > 0.0 && unit.is_finite()) {
+            continue;
+        }
+        // A negative aki may close cells up, never turn an advance backwards.
+        let aki = aki.max(-0.9 * unit);
+        let extra = aki * g.adv / unit;
+        if !extra.is_finite() {
+            continue;
+        }
+        g.moji.grid_aki = aki;
+        g.adv += extra;
+        g.dx += extra / 2.0;
+        g.moji.body += extra;
+    }
+}
+
+/// After [`apply`]: a grid-tracked character starting or ending a line gives back, on that side,
+/// half of what grid tracking added to its width as mojikumi set it (a bracket set half-width
+/// gives back half as much), so the line's first and last glyphs sit on its edges (on the first
+/// and last cell when the text is at the grid's size), as InDesign sets them.
+pub fn grid_edges(glyphs: &mut [Glyph]) {
+    for g in glyphs.iter_mut().filter(|g| g.moji.grid_aki != 0.0) {
+        let unit = em(g);
+        let own = if unit > 0.0 { (g.adv - g.moji.gap).max(0.0) * g.moji.grid_aki / unit } else { 0.0 };
+        if own.is_finite() {
+            g.moji.start -= own / 2.0;
+            g.moji.end -= own / 2.0;
+        }
+    }
 }
 
 pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {

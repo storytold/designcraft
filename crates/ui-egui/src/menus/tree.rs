@@ -1,7 +1,7 @@
 use super::bar::{Pick, row_label};
 use super::state::{checked, menu_enabled, shortcut_label};
 use super::tables::{MENUS, WORKSPACES};
-use super::ui_commands::shown;
+use super::ui_commands::{shown, sub_shown};
 use super::{DesignApp, Item, Value, cmd_item, json};
 
 pub(super) fn parse_entries(entries: &[&str]) -> Vec<Item> {
@@ -199,6 +199,7 @@ pub(super) fn menu_items(app: &DesignApp, ui: &mut egui::Ui, items: &[Item], pat
                     Divider::horizontal().show(ui);
                 }
             }
+            Item::Sub(_, children) if !sub_shown(app, children) => {}
             Item::Sub(name, children) => {
                 let sub = format!("{path}/{name}");
                 let label = row_label(crate::i18n::tr(&app.ui.language, name));

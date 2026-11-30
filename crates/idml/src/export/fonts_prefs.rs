@@ -162,6 +162,8 @@ impl<'a> Ex<'a> {
             craft_idml::model::StoryPreference { optical_margin_alignment: false, optical_margin_size: 12.0, vertical: false, right_to_left: false }
                 .to_el(),
         ));
+        // The grid new frame grids get.
+        root.push(super::story::grid_data_el("StoryGridDataInformation", &self.d.settings.frame_grid));
         document(&root)
     }
 }
