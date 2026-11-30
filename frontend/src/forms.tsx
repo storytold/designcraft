@@ -13,6 +13,7 @@ import {
   type Template,
 } from './api/client';
 import { AssetImage, Field, FormError, Modal, useApi } from './components';
+import { NasPhotoImport } from './NasPhotoImport';
 
 type Common = { close: () => void; run: Run; busy: boolean };
 export function ConnectionModal({
@@ -350,10 +351,11 @@ export function ArticleEditor({
   project,
   assets,
   article,
+  nasConfigured,
   close,
   run,
   busy,
-}: Common & { project: string; assets: Asset[]; article?: Article }) {
+}: Common & { project: string; assets: Asset[]; article?: Article; nasConfigured: boolean }) {
   const api = useApi();
   const [value, setValue] = useState<Schema['ArticleInput']>(
     article?.data || {
@@ -377,6 +379,16 @@ export function ArticleEditor({
     (a, i, all) => a.data.type === 'photo' && all.findIndex((b) => b.id === a.id) === i,
   );
   const selected = value.photos || [];
+  function attachPhoto(asset: Asset) {
+    setExtraPhotos((previous) => [...previous, asset]);
+    setDirty(true);
+    setValue((previous) => {
+      const attached = previous.photos || [];
+      if (attached.some((photo) => canonical(photo.asset_id) === canonical(asset.id)))
+        return previous;
+      return { ...previous, photos: [...attached, { asset_id: asset.id, caption: '' }] };
+    });
+  }
   async function importText(file?: File) {
     if (!file) return;
     if (file.size > 800_000) {
@@ -394,7 +406,9 @@ export function ArticleEditor({
     <Modal
       title={article ? '원고 수정' : '새 원고 등록'}
       description="기사 원문과 관련 사진·캡션을 함께 보관합니다."
-      close={close}
+      close={() => {
+        if (!busy) close();
+      }}
       wide
       dirty={dirty}
     >
@@ -488,8 +502,7 @@ export function ArticleEditor({
                 if (file)
                   void run(async () => {
                     const asset = await api.upload(project, 'photo', file);
-                    setExtraPhotos((p) => [...p, asset]);
-                    update({ photos: [...selected, { asset_id: asset.id, caption: '' }] });
+                    attachPhoto(asset);
                   }, '사진을 업로드했습니다.');
               }}
             />
@@ -498,6 +511,9 @@ export function ArticleEditor({
         <p className="hint">
           사진을 원고에 연결합니다. 실제 지면에 사용할지는 편집 작업에서 별도로 선택합니다.
         </p>
+        {nasConfigured && (
+          <NasPhotoImport project={project} busy={busy} run={run} attach={attachPhoto} />
+        )}
         <div className="photo-picker">
           {photos.map((photo) => {
             const attached = selected.find((p) => canonical(p.asset_id) === photo.id);

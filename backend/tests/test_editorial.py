@@ -58,6 +58,56 @@ def png():
     )
 
 
+def test_nas_import_registers_original_photo_once(api, monkeypatch):
+    monkeypatch.setenv("OKINEWS_NAS_ACCOUNT", "sample-account")
+    monkeypatch.setenv("OKINEWS_NAS_PASSWORD", "sample-password")
+
+    def list_photos(self, folder, offset, limit, *, subfolder=""):
+        assert (folder, offset, limit) == ("1867호", 0, 100)
+        if subfolder == "":
+            return {"names": [], "folders": ["마을"], "next_offset": None}
+        assert subfolder == "마을/행사"
+        return {"names": ["마을 사진.png"], "folders": [], "next_offset": None}
+
+    def download(self, folder, name, stream, max_bytes, *, subfolder=""):
+        assert (folder, name, subfolder) == ("1867호", "마을 사진.png", "마을/행사")
+        original = png()
+        assert max_bytes > len(original)
+        stream.write(original)
+        stream.seek(0)
+
+    monkeypatch.setattr("render_api.photo_nas.PhotoNas.list_photos", list_photos)
+    monkeypatch.setattr("render_api.photo_nas.PhotoNas.download", download)
+
+    with api(token="synthetic-token") as (client, _):
+        headers = {"Authorization": "Bearer synthetic-token"}
+        project = result(client.post("/api/projects", headers=headers, json={"name": "가상 신문"}), 201)
+        base = f"/api/projects/{project['id']}"
+        endpoint = base + "/imports/nas/photos"
+        folder = {"folder": "1867호"}
+        assert client.get(endpoint, params=folder).status_code == 401
+        invalid_path = client.get(endpoint, headers=headers, params={"folder": "../1867호"})
+        assert invalid_path.status_code == 422
+        root = result(client.get(endpoint, headers=headers, params=folder))
+        assert root == {"names": [], "folders": ["마을"], "next_offset": None}
+        nested = {**folder, "subfolder": "마을/행사"}
+        listing = result(client.get(endpoint, headers=headers, params=nested))
+        assert listing == {"names": ["마을 사진.png"], "folders": [], "next_offset": None}
+        invalid_nested = {**folder, "subfolder": "마을/../..", "name": "마을 사진.png"}
+        assert client.post(endpoint, headers=headers, params=invalid_nested).status_code == 422
+        params = {**nested, "name": listing["names"][0]}
+        first = result(client.post(endpoint, headers=headers, params=params), 201)
+        second = result(client.post(endpoint, headers=headers, params=params), 201)
+        assert first["id"] == second["id"]
+        assert first["data"]["original_name"] == "마을 사진.png"
+        original = client.get(f"/api/assets/{first['id']}/download", headers=headers)
+        assert original.status_code == 200
+        assert original.content == png()
+        article = {"title": "원고", "body": "본문", "photos": [{"asset_id": first["id"]}]}
+        saved = result(client.post(base + "/articles", headers=headers, json=article), 201)
+        assert saved["data"]["photos"][0]["asset_id"].replace("-", "") == first["id"]
+
+
 def setup_job(client, template_bytes=b"PK synthetic", with_photo=True, ad_slots=None):
     project = result(client.post("/api/projects", json={"name": "Synthetic newspaper"}), 201)["id"]
     base = f"/api/projects/{project}"

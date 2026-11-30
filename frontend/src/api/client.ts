@@ -28,9 +28,19 @@ export type Capabilities = {
   renderer_available: boolean;
   pdf_preview_available: boolean;
   max_upload_bytes: number;
+  okinews_nas_configured?: boolean;
 };
 export const canonical = (id: string) => id.replaceAll('-', '');
 export const isActive = (status: string) => ['queued', 'running', 'cancelling'].includes(status);
+
+export function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
 
 function detail(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -129,12 +139,7 @@ export class ApiClient {
 
   async download(path: string, name: string) {
     const blob = await (await this.response(path)).blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = name;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    saveBlob(blob, name);
   }
 
   async remove(id: string) {

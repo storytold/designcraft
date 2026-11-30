@@ -689,6 +689,7 @@ export default function App() {
         )}
         {modal?.type === 'article' && project && (
           <ArticleEditor
+            nasConfigured={!!caps?.okinews_nas_configured}
             {...common}
             project={project}
             assets={data.asset.items}

@@ -38,6 +38,7 @@ import {
   useApi,
   useBlob,
 } from './components';
+import { WebArticlePreview } from './WebArticlePreview';
 
 type QA = {
   source_text_preserved?: boolean;
@@ -122,6 +123,7 @@ export function JobView({
         </div>
         <div className="heading-actions">
           <Badge status={job.data.status} />
+          {accepted && <WebArticlePreview job={job} disabled={busy} />}
           {['awaiting_plan', 'awaiting_input', 'queued', 'running'].includes(job.data.status) && (
             <button
               className="btn button"

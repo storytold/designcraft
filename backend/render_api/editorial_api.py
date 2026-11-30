@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import os
 import shutil
 from pathlib import Path
+from tempfile import TemporaryFile
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -38,6 +40,14 @@ from .editorial_models import (
     TemplateInput,
 )
 from .editorial_service import ACTIVE, EditorialService, payload
+from .photo_nas import (
+    MAX_SUBFOLDER_LENGTH,
+    NasError,
+    NasLimitError,
+    PhotoNas,
+    issue_path,
+    photo_name,
+)
 from .uploads import CHUNK, InvalidPackage, unpack, unpack_fonts
 
 
@@ -45,6 +55,20 @@ def editorial_router(service: EditorialService, authenticate):
     router = APIRouter(prefix="/api", dependencies=[Depends(authenticate)], tags=["editorial"])
     store = service.store
     register_article_import(router, service)
+
+    def nas_configured():
+        return bool(os.getenv("OKINEWS_NAS_ACCOUNT") and os.getenv("OKINEWS_NAS_PASSWORD"))
+
+    def project_nas(project_id, folder, subfolder):
+        with store.transaction() as db:
+            store.get(db, project_id, "project")
+        try:
+            issue_path(folder, subfolder)
+        except NasError as error:
+            raise HTTPException(422, str(error)) from None
+        if not nas_configured():
+            raise HTTPException(503, "서버에 옥천신문 NAS 연결 정보가 설정되지 않았습니다.")
+        return PhotoNas(os.environ["OKINEWS_NAS_ACCOUNT"], os.environ["OKINEWS_NAS_PASSWORD"])
 
     @router.get("/capabilities")
     def capabilities():
@@ -57,6 +81,7 @@ def editorial_router(service: EditorialService, authenticate):
             "cli_available": bool(service.settings.cli and service.settings.cli.is_file()),
             "renderer_available": service.settings.renderer.is_file(),
             "pdf_preview_available": shutil.which(service.settings.pdftoppm) is not None,
+            "okinews_nas_configured": nas_configured(),
             "max_attempts": 5,
             "max_upload_bytes": service.settings.max_upload_bytes,
             "policy": "user-authored; natural-language checks require recorded review",
@@ -141,6 +166,9 @@ def editorial_router(service: EditorialService, authenticate):
         file: Annotated[UploadFile, File()],
         type: Annotated[Literal["source", "template", "photo", "reference", "font"], Form()],
     ):
+        return await register_asset(project_id, file, type)
+
+    async def register_asset(project_id, file, type, *, reuse_photo=False):
         suffix = Path(file.filename or "").suffix.lower()
         allowed = {
             "source": {".idml", ".zip"},
@@ -212,6 +240,19 @@ def editorial_router(service: EditorialService, authenticate):
                     for font in font_files
                 ]
             with store.transaction() as db:
+                if reuse_photo:
+                    existing = db.execute(
+                        "SELECT * FROM resources WHERE project=? AND kind='asset' "
+                        "AND json_extract(data, '$.type') = 'photo' "
+                        "AND json_extract(data, '$.original_name') = ? "
+                        "AND json_extract(data, '$.sha256') = ? LIMIT 1",
+                        (project_id.hex, data["original_name"], data["sha256"]),
+                    ).fetchone()
+                    if existing is not None:
+                        asset = store.decode(existing)
+                        original = store.path("assets", asset["id"], asset["data"]["entry"])
+                        if original.is_file():
+                            return asset
                 result = store.create(db, project_id, "asset", data, key)
             committed = True
             return result
@@ -219,6 +260,51 @@ def editorial_router(service: EditorialService, authenticate):
             await file.close()
             if not committed and directory.resolve().parent == store.path("assets"):
                 await run_in_threadpool(shutil.rmtree, directory)
+
+    @router.get("/projects/{project_id}/imports/nas/photos")
+    def nas_photos(
+        project_id: UUID,
+        folder: Annotated[str, Query(min_length=1, max_length=255)],
+        offset: Annotated[int, Query(ge=0, le=10000)] = 0,
+        subfolder: Annotated[str, Query(max_length=MAX_SUBFOLDER_LENGTH)] = "",
+    ):
+        nas = project_nas(project_id, folder, subfolder)
+        try:
+            return nas.list_photos(folder, offset, 100, subfolder=subfolder)
+        except NasError as error:
+            raise HTTPException(502, str(error)) from None
+
+    @router.post(
+        "/projects/{project_id}/imports/nas/photos",
+        response_model=Resource[AssetData],
+        status_code=201,
+    )
+    async def import_nas_photo(
+        project_id: UUID,
+        folder: Annotated[str, Query(min_length=1, max_length=255)],
+        name: Annotated[str, Query(min_length=1, max_length=255)],
+        subfolder: Annotated[str, Query(max_length=MAX_SUBFOLDER_LENGTH)] = "",
+    ):
+        if not photo_name(name):
+            raise HTTPException(422, "JPG 또는 PNG 사진 파일 이름을 입력해주세요.")
+        nas = await run_in_threadpool(project_nas, project_id, folder, subfolder)
+        with TemporaryFile(mode="w+b", dir=service.settings.data_dir) as stream:
+            try:
+                await run_in_threadpool(
+                    nas.download,
+                    folder,
+                    name,
+                    stream,
+                    service.settings.max_upload_bytes,
+                    subfolder=subfolder,
+                )
+            except NasLimitError as error:
+                raise HTTPException(413, str(error)) from None
+            except NasError as error:
+                raise HTTPException(502, str(error)) from None
+            return await register_asset(
+                project_id, UploadFile(stream, filename=name), "photo", reuse_photo=True
+            )
 
     @router.get("/assets/{asset_id}/download", response_class=FileResponse)
     def asset_download(asset_id: UUID):

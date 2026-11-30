@@ -3752,6 +3752,50 @@ nav :is(a, button) {
   }
 }
 
+.web-article-preview {
+  display: grid;
+  gap: 1rem;
+}
+.web-photo-picker,
+.web-article-copy {
+  min-width: 0;
+  margin: 0;
+  padding: 1rem;
+  border: 1px solid var(--border, #e3e6ee);
+  border-radius: 0.75rem;
+  overflow-wrap: anywhere;
+}
+.web-photo-picker legend {
+  padding-inline: 0.35rem;
+  font-weight: 600;
+}
+.web-photo-picker ul {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+.web-photo-picker li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.web-photo-picker .asset-image,
+.web-article-copy .asset-image {
+  width: 100%;
+  height: auto;
+  max-height: 20rem;
+  object-fit: contain;
+}
+.web-article-body {
+  white-space: pre-wrap;
+}
+.web-article-copy figure {
+  margin: 1rem 0 0;
+}
+
 @media (max-width: 1000px) {
   .sidebar {
     visibility: hidden;
