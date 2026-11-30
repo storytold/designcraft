@@ -811,7 +811,7 @@ fn list(
                             .iter()
                             .map(|l| {
                                 let name = l.get("Name").map(|n| n.strip_prefix("$ID/").unwrap_or(n)).unwrap_or("");
-                                json!({"name": name, "visible": l.get("CurrentVisibility").is_none_or(|v| v == "true")})
+                                json!({"name": name, "visible": l.get("CurrentVisibility").or_else(|| l.get("OriginalVisibility")).is_none_or(|v| v == "true")})
                             })
                             .collect();
                         out["layers"] = Value::Array(layers);
@@ -1004,7 +1004,7 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let a = st.doc.assets.get(&aid).ok_or_else(|| bad("links.relink", "no such graphic"))?;
     // Build the replacement before the edit: a file that cannot be read leaves the document as it was.
     let fresh = relinked_asset(a, Path::new(&path), st.path.as_deref().map(Path::new))?;
-    let flat = flat_raster(&path);
+    let flat = flat_raster(&fresh.mime);
     let r = s.edit(|d, _| {
         let name = fresh.name.clone();
         d.assets.insert(aid, fresh);
@@ -1012,6 +1012,17 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
             for id in uses(d, aid) {
                 if let Some(Content::Graphic(g)) = d.item_mut(id).map(|it| &mut it.content) {
                     g.layer_options = None;
+                }
+            }
+            for st in d.stories.values_mut() {
+                let mut found = false;
+                for o in &st.objects {
+                    o.item.walk(&mut |i| found |= matches!(&i.content, Content::Graphic(g) if g.asset == aid && g.layer_options.is_some()));
+                }
+                if found {
+                    for o in &mut Arc::make_mut(st).objects {
+                        drop_layer_options(&mut Arc::make_mut(o).item, aid);
+                    }
                 }
             }
         }
@@ -1022,11 +1033,22 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     r
 }
 
-/// A file format with no layers to show or hide: the Object Layer Options kept for the old
-/// file name layers the new one doesn't have, so a relink drops them.
-fn flat_raster(path: &str) -> bool {
-    let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    matches!(ext.as_str(), "tif" | "tiff" | "jpg" | "jpeg" | "png")
+/// A file format with no layers to show or hide, by the type read from its bytes: the Object
+/// Layer Options kept for the old file name layers the new one doesn't have, so a relink drops them.
+fn flat_raster(mime: &str) -> bool {
+    matches!(mime, "image/tiff" | "image/jpeg" | "image/png")
+}
+
+/// Drop the layer options of every graphic of `aid` in `it` (an anchored object, say).
+fn drop_layer_options(it: &mut Item, aid: AssetId) {
+    if let Content::Graphic(g) = &mut it.content
+        && g.asset == aid
+    {
+        g.layer_options = None;
+    }
+    for c in it.children_mut().into_iter().flatten() {
+        drop_layer_options(Arc::make_mut(c), aid);
+    }
 }
 
 /// `links.relinkFolder`: relink graphics to same-named files in a folder and/or with another
@@ -2241,25 +2263,51 @@ mod text_link_read_tests {
 mod relink_layer_options_tests {
     use super::*;
 
+    fn hidden_layer() -> designcraft_doc::GraphicLayerOptions {
+        let layer = |kv: &[(&str, &str)]| kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        designcraft_doc::GraphicLayerOptions {
+            layers: vec![
+                layer(&[("Name", "Background"), ("OriginalVisibility", "true"), ("CurrentVisibility", "false")]),
+                layer(&[("Name", "Notes"), ("OriginalVisibility", "false")]),
+            ],
+            ..Default::default()
+        }
+    }
+
     fn with_hidden_layer(s: &mut Session) {
         let ids: Vec<ItemId> = s.doc().unwrap().doc.spreads[0].items.iter().map(|it| it.id).collect();
         s.edit(|d, _| {
             for id in &ids {
                 if let Some(Content::Graphic(g)) = d.item_mut(*id).map(|it| &mut it.content) {
-                    g.layer_options = Some(designcraft_doc::GraphicLayerOptions {
-                        layers: vec![
-                            [("Name", "Background"), ("OriginalVisibility", "true"), ("CurrentVisibility", "false")]
-                                .into_iter()
-                                .map(|(k, v)| (k.to_string(), v.to_string()))
-                                .collect(),
-                        ],
-                        ..Default::default()
-                    });
+                    g.layer_options = Some(hidden_layer());
                 }
             }
             Ok(json!({}))
         })
         .unwrap();
+    }
+
+    /// The same graphic anchored in a story too.
+    fn anchor_a_copy(s: &mut Session) {
+        let host =
+            s.execute("frame.create", &json!({"rect": [36, 36, 400, 400], "content": "text", "text": "Host"})).unwrap()["id"].as_u64().unwrap();
+        s.edit(|d, _| {
+            let sid = d.item(ItemId(host)).and_then(|i| i.text_frame()).map(|t| t.story).unwrap();
+            let item = d.spreads[0].items.iter().find(|it| matches!(&it.content, Content::Graphic(_))).unwrap().as_ref().clone();
+            d.story_mut(sid).unwrap().insert_object(0, designcraft_doc::AnchoredObject { item, position: Default::default() });
+            Ok(json!({}))
+        })
+        .unwrap();
+    }
+
+    fn anchored_has_layer_options(s: &Session) -> bool {
+        s.doc()
+            .unwrap()
+            .doc
+            .stories
+            .values()
+            .flat_map(|st| st.objects.iter())
+            .any(|o| matches!(&o.item.content, Content::Graphic(g) if g.layer_options.is_some()))
     }
 
     fn has_layer_options(s: &Session) -> bool {
@@ -2273,7 +2321,8 @@ mod relink_layer_options_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200u8; 64] }.to_png();
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"##;
-        let (a, b, c) = (dir.join("a.svg"), dir.join("b.svg"), dir.join("flat.png"));
+        // Named for the other format: the bytes, not the name, say whether it has layers.
+        let (a, b, c) = (dir.join("a.svg"), dir.join("b.png"), dir.join("flat.svg"));
         std::fs::write(&a, svg).unwrap();
         std::fs::write(&b, svg).unwrap();
         std::fs::write(&c, &png).unwrap();
@@ -2284,11 +2333,17 @@ mod relink_layer_options_tests {
         let asset = s.doc().unwrap().doc.assets.keys().next().copied().unwrap();
         with_hidden_layer(&mut s);
         let listed = s.execute("links.list", &json!({})).unwrap();
-        assert_eq!(listed[0]["uses"][0]["layers"], json!([{"name": "Background", "visible": false}]), "{listed}");
+        assert_eq!(
+            listed[0]["uses"][0]["layers"],
+            json!([{"name": "Background", "visible": false}, {"name": "Notes", "visible": false}]),
+            "{listed}"
+        );
+        anchor_a_copy(&mut s);
         s.execute("links.relink", &json!({"asset": asset.0, "path": b.to_string_lossy()})).unwrap();
-        assert!(has_layer_options(&s), "a file that can have layers keeps them");
+        assert!(has_layer_options(&s) && anchored_has_layer_options(&s), "a file that can have layers keeps them");
         s.execute("links.relink", &json!({"asset": asset.0, "path": c.to_string_lossy()})).unwrap();
         assert!(!has_layer_options(&s), "a flat raster has no layers to hide");
+        assert!(!anchored_has_layer_options(&s), "an anchored copy drops them too");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
