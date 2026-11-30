@@ -969,7 +969,7 @@ mod ui223_links_tests {
         assert!(h.query_by_label("No placed graphics.").is_some());
         h.state_mut().run("edit.undo", json!({})).unwrap();
         idle(&mut h, 3);
-        assert!(h.query_by_label("studio-b/photo.svg").is_some(), "the same link has returned");
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "studio-b/photo.svg").is_some(), "the same link has returned");
         assert!(h.query_by_label("Choose a link.").is_some(), "the empty list retired the old selection");
         assert!(h.query_by_label("Go To").is_none(), "restoring the links does not select one");
 
