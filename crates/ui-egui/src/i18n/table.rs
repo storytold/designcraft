@@ -5101,4 +5101,74 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
             "按字母顺序排列条目",
         ],
     ),
+    (
+        "Horizontal Grid Tool",
+        ["Horizontales Rasterwerkzeug", "Outil Grille horizontale", "Herramienta Cuadrícula horizontal", "横組みグリッドツール", "水平网格工具"],
+    ),
+    (
+        "Vertical Grid Tool",
+        ["Vertikales Rasterwerkzeug", "Outil Grille verticale", "Herramienta Cuadrícula vertical", "縦組みグリッドツール", "垂直网格工具"],
+    ),
+    (
+        "Frame Grid Options…",
+        ["Rahmenrasteroptionen …", "Options de grille de bloc…", "Opciones de cuadrícula de marco…", "フレームグリッド設定…", "框架网格选项…"],
+    ),
+    ("Frame Type", ["Rahmenart", "Type de bloc", "Tipo de marco", "フレームの種類", "框架类型"]),
+    ("Frame Grid", ["Rahmenraster", "Grille de bloc", "Cuadrícula de marco", "フレームグリッド", "框架网格"]),
+    (
+        "Apply Grid Format",
+        ["Rasterformat anwenden", "Appliquer le format de grille", "Aplicar formato de cuadrícula", "グリッドフォーマットの適用", "应用网格格式"],
+    ),
+    (
+        "Show/Hide Frame Grids",
+        [
+            "Rahmenraster ein-/ausblenden",
+            "Afficher/Masquer les grilles de bloc",
+            "Mostrar/ocultar cuadrículas de marco",
+            "フレームグリッドを表示／隠す",
+            "显示/隐藏框架网格",
+        ],
+    ),
+    (
+        "Frame Grid Options",
+        ["Rahmenrasteroptionen", "Options de grille de bloc", "Opciones de cuadrícula de marco", "フレームグリッド設定", "框架网格选项"],
+    ),
+    ("Grid Attributes", ["Rasterattribute", "Attributs de grille", "Atributos de cuadrícula", "グリッド属性", "网格属性"]),
+    ("Font:", ["Schriftart:", "Police :", "Fuente:", "フォント:", "字体："]),
+    ("Character Aki:", ["Zeichenabstand:", "Espacement des caractères :", "Espaciado entre caracteres:", "字間:", "字间："]),
+    ("Line Aki:", ["Zeilenzwischenraum:", "Espacement des lignes :", "Espaciado entre líneas:", "行間:", "行间："]),
+    ("Alignment Options", ["Ausrichtungsoptionen", "Options d’alignement", "Opciones de alineación", "揃えオプション", "对齐选项"]),
+    ("Line Alignment:", ["Zeilenausrichtung:", "Alignement des lignes :", "Alineación de líneas:", "行揃え:", "行对齐："]),
+    ("Character Alignment:", ["Zeichenausrichtung:", "Alignement des caractères :", "Alineación de caracteres:", "文字揃え:", "字符对齐："]),
+    (
+        "Justify with Last Line Aligned Left",
+        [
+            "Blocksatz, letzte Zeile linksbündig",
+            "Justifier, dernière ligne alignée à gauche",
+            "Justificar con la última línea alineada a la izquierda",
+            "均等配置（最終行左／上揃え）",
+            "两端对齐，末行左对齐",
+        ],
+    ),
+    (
+        "Justify with Last Line Aligned Center",
+        [
+            "Blocksatz, letzte Zeile zentriert",
+            "Justifier, dernière ligne centrée",
+            "Justificar con la última línea centrada",
+            "均等配置（最終行中央揃え）",
+            "两端对齐，末行居中对齐",
+        ],
+    ),
+    (
+        "Justify with Last Line Aligned Right",
+        [
+            "Blocksatz, letzte Zeile rechtsbündig",
+            "Justifier, dernière ligne alignée à droite",
+            "Justificar con la última línea alineada a la derecha",
+            "均等配置（最終行右／下揃え）",
+            "两端对齐，末行右对齐",
+        ],
+    ),
+    ("Justify All Lines", ["Blocksatz, alle Zeilen", "Justifier toutes les lignes", "Justificar todas las líneas", "両端揃え", "所有行两端对齐"]),
 ];

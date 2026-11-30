@@ -453,6 +453,9 @@ pub struct Session {
     pub(crate) script_depth: usize,
     pub(crate) script_steps: usize,
     pub prefs: Prefs,
+    /// The language of the interface driving the session (a BCP 47 tag), which keeps it; empty
+    /// without one (the CLI, MCP). A new frame grid takes its font by it.
+    pub interface_language: String,
     pub cache: Arc<Cache>,
     pub(crate) tool: Box<dyn designcraft_tools::Tool>,
     /// The selection tool a Cmd-held press borrows for one gesture while another tool stays
@@ -539,6 +542,7 @@ impl Session {
             temp_tool: None,
             last_selection_tool: "selection",
             journal: vec![],
+            interface_language: String::new(),
             #[cfg(not(target_arch = "wasm32"))]
             staged_open: None,
             find_context: None,

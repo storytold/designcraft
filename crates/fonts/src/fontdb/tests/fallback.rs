@@ -225,3 +225,19 @@ fn the_sans_chain_puts_a_sans_face_before_batang() {
     // The serif chain still leads with serif faces, so a missing Myungjo is not made sans.
     assert_eq!(sans_by_name(serif[0]), Some(false), "the serif chain still leads serif: {:?}", serif[0]);
 }
+
+#[test]
+fn the_default_cjk_text_family_follows_the_readers_language() {
+    use crate::fontdb::fallback::cjk_text_family;
+    // One face of each language is installed: each reader gets their own.
+    let installed = ["Noto Serif CJK JP", "Noto Serif CJK SC", "Noto Serif CJK TC", "Noto Serif CJK KR"];
+    let has = |f: &str| installed.contains(&f);
+    for (language, family) in [("ja", "JP"), ("ja-JP", "JP"), ("zh", "SC"), ("zh-Hant-TW", "TC"), ("ko-KR", "KR")] {
+        assert_eq!(cjk_text_family(language, has), Some(installed.iter().copied().find(|f| f.ends_with(family)).unwrap()), "{language}");
+    }
+    // Another language still gets a CJK face, and a language whose faces are missing gets none
+    // rather than another language's.
+    assert!(cjk_text_family("en", has).is_some_and(|f| installed.contains(&f)));
+    assert_eq!(cjk_text_family("ko", |f| !f.contains("KR") && has(f)), None);
+    assert_eq!(cjk_text_family("en", |_| false), None);
+}

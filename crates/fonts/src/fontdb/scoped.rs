@@ -1,7 +1,7 @@
 #[cfg(test)]
 use super::face::{BUNDLED, FontSource, enumerate_faces};
 use super::face::{FALLBACK_FAMILY, FontFace, last_resort_face, make_face};
-use super::fallback::{cjk_chain, script_chain};
+use super::fallback::{cjk_chain, cjk_text_family, script_chain};
 use super::names::{alternate_names, base_style, has_wws_family, known_as, norm, style_italic, style_weight};
 use super::{Arc, BezPath, FamilyInfo, FontDb, MetadataProvider, PoisonError};
 
@@ -286,6 +286,13 @@ impl ScopedFonts<'_> {
     /// under an alternate name (see [`ScopedFonts::face`])?
     pub fn has_family(&self, family: &str) -> bool {
         self.canonical_family(family).is_some() || alternate_names(family).any(|f| self.canonical_family(f).is_some())
+    }
+
+    /// The available family CJK text is set in by default for a reader of `language` (a BCP 47
+    /// tag): the first of the language's fallback chain, serif first; another language tries
+    /// Japanese, Simplified Chinese, Traditional Chinese and Korean. None when none is available.
+    pub fn cjk_text_family(&self, language: &str) -> Option<String> {
+        cjk_text_family(language, |f| self.has_family(f)).map(str::to_owned)
     }
 
     /// A variable font's axes: (tag, name, min, default, max), empty for static fonts.

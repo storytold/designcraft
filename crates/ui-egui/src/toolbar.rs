@@ -182,8 +182,8 @@ mod framework {
 
     /// The rail's slots in `columns` columns: a slot per tool group (its current tool shown, the others in its
     /// flyout), or, in two columns, a slot per tool of a group InDesign lays out tool by tool. An empty group ends the
-    /// group of slots before it.
-    fn slots(columns: usize) -> Vec<ToolSlot<u8>> {
+    /// group of slots before it. A group of CJK-only tools (the grid tools) has a slot only with `cjk`, Show CJK Features.
+    fn slots(columns: usize, cjk: bool) -> Vec<ToolSlot<u8>> {
         let (all, art) = (tools(), artwork());
         let tool = |info: &ToolInfo| {
             let at = all.iter().position(|t| t.id == info.id).unwrap_or(0);
@@ -199,6 +199,9 @@ mod framework {
                 }
                 continue;
             };
+            if !cjk && group.iter().all(|info| crate::menus::CJK_TOOLS.contains(&info.id)) {
+                continue;
+            }
             let id = |k: usize| (gi * 16 + k) as u32;
             if columns == 2 && SPLIT_IN_TWO_COLUMNS.contains(&first.id) {
                 slots.extend(group.iter().enumerate().map(|(k, info)| ToolSlot::new(id(k), vec![tool(info)])));
@@ -210,8 +213,10 @@ mod framework {
     }
 
     thread_local! {
-        /// The slots in one and in two columns, kept so the rail's memoized grid replays while they stay the same.
-        static SLOTS: [Tracked<Vec<ToolSlot<u8>>>; 2] = [Tracked::new(slots(1)), Tracked::new(slots(2))];
+        /// The slots in one and in two columns, without and then with the CJK-only tools, kept so the rail's memoized
+        /// grid replays while they stay the same.
+        static SLOTS: [Tracked<Vec<ToolSlot<u8>>>; 4] =
+            [Tracked::new(slots(1, false)), Tracked::new(slots(2, false)), Tracked::new(slots(1, true)), Tracked::new(slots(2, true))];
         /// The tool each slot showed last: none, so a slot shows its current tool, else its first, as the native
         /// panel does.
         static LAST_USED: Tracked<LastUsed<u8>> = Tracked::new(LastUsed::default());
@@ -228,7 +233,9 @@ mod framework {
             app.session.active().map(|st| format!("{:?}", (st.uid, st.identity_epoch, &st.selection.items, &st.selection.text, &st.selection.cells)));
         // A held activation also belongs to one layout of the rail: a reflow to another column count is a new rail, so a
         // press held across it is retired rather than activating at its slot's new place.
-        let rail_id = |cols: usize| egui::Id::unique(("tools-rail", &target, cols));
+        // The slots with the CJK-only tools come after those without; another set of tools is a new rail too.
+        let set = if crate::cjk_features(app) { 2 } else { 0 };
+        let rail_id = |cols: usize| egui::Id::unique(("tools-rail", &target, set + cols));
         let toggle_h = 24.0;
         // The panel is filled and edged as main's were: without a frame the window's background showed through the rail
         // as a black strip, with the tools touching the window's edge.
@@ -239,12 +246,12 @@ mod framework {
                 let sizes = DockSizes::of_scope(ui);
                 // InDesign's tools are a control high (the native panel's 24 pt buttons), denser than the rail's regular
                 // step: the dense grid sizes the panel's columns as the dense rail lays them out.
-                let grid = |cols: usize| DockGrid::rail(slots[cols - 1].len()).density(RailDensity::Dense).resolved(&sizes);
+                let grid = |cols: usize| DockGrid::rail(slots[set + cols - 1].len()).density(RailDensity::Dense).resolved(&sizes);
                 // The rail in `cols` columns. The grid centres its buttons in the column's padding already, so the rail
                 // takes no padding of its own: its footer gets the column's whole width, which the Fill and Stroke pair
                 // (wider than a dense button) needs to show whole in one column, as the native panel's did.
                 let rail = |cols: usize| {
-                    ToolRail::new(tr("Tools"), &slots[cols - 1], &current, last).id(rail_id(cols)).density(RailDensity::Dense).pad(Pad::None)
+                    ToolRail::new(tr("Tools"), &slots[set + cols - 1], &current, last).id(rail_id(cols)).density(RailDensity::Dense).pad(Pad::None)
                 };
                 // A single column that doesn't fit the window's height becomes two, without changing the preference.
                 let crowded = !app.ui.tools_double_column && {

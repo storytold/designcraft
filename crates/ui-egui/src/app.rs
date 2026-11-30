@@ -224,6 +224,11 @@ impl DesignApp {
         {
             self.logic_tick_ticks += 1;
         }
+        // The engine picks a new frame grid's font by the interface's language; English has no code here.
+        let language = if self.ui.language.is_empty() { "en" } else { self.ui.language.as_str() };
+        if self.session.interface_language != language {
+            self.session.interface_language = language.to_owned();
+        }
         self.logic_tick(ctx);
     }
 

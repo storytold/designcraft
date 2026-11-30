@@ -232,8 +232,12 @@ pub(super) fn cjk_chain(c: char, language: Option<&str>, prefer_sans: Option<boo
         | 0x20000..=0x3FFFF => {}
         _ => return None,
     }
-    // The language decides, whatever the region (`ja-JP`, `ko-KR`).
-    let language = language?;
+    language_chain(language?, korean)
+}
+
+/// The CJK chain of `language` (a BCP 47 tag) with `korean` for Korean; none for another language.
+/// The language decides, whatever the region (`ja-JP`, `ko-KR`).
+fn language_chain(language: &str, korean: &'static [&'static str]) -> Option<&'static [&'static str]> {
     match language.split('-').next()? {
         "ja" => Some(japanese_chain()),
         "ko" => Some(korean),
@@ -241,4 +245,16 @@ pub(super) fn cjk_chain(c: char, language: Option<&str>, prefer_sans: Option<boo
         "zh" => Some(SIMPLIFIED_CHINESE_FALLBACKS),
         _ => None,
     }
+}
+
+/// The family CJK text is set in by default for a reader of `language` (a BCP 47 tag): the first
+/// of the language's chain that `has`. Another language has no chain of its own and tries
+/// Japanese, Simplified Chinese, Traditional Chinese and Korean in that order.
+pub(super) fn cjk_text_family(language: &str, has: impl Fn(&str) -> bool) -> Option<&'static str> {
+    let own = language_chain(language, KOREAN_FALLBACKS);
+    let chains = match own {
+        Some(chain) => vec![chain],
+        None => vec![japanese_chain(), SIMPLIFIED_CHINESE_FALLBACKS, TRADITIONAL_CHINESE_FALLBACKS, KOREAN_FALLBACKS],
+    };
+    chains.into_iter().flatten().copied().find(|f| has(f))
 }
