@@ -153,6 +153,8 @@ pub(crate) mod framework {
         let geometry = info.as_ref().map(|i| i.page_rect);
         // One ruler guide selected: X (vertical guide) or Y (horizontal guide) is where it is.
         let guide = panels::guide_field(app);
+        let object_target = kit::object_edit_target(app);
+        let geometry_target = guide.map_or(object_target, |guide| kit::guide_edit_target(app, guide));
         group(ui, "reference", 26.0, |ui, rect| {
             let proxy = Rect::from_center_size(rect.center(), vec2(26.0, 26.0));
             if let Some(point) = properties::reference_point(ui, proxy, id("reference"), &language, reference) {
@@ -174,7 +176,7 @@ pub(crate) mod framework {
                     let unit = on_guide.map_or(units, |g| g.unit);
                     let name = tr(label.trim_end_matches(':'));
                     let committed = cell(ui, rect, x + 15.0, row, 86.0, enabled, |ui, at| {
-                        kit::length_field(ui, at, id(key), &name, Length { value, unit, range: None }, enabled).0
+                        kit::length_field_for_target(ui, at, id(key), &name, Length { value, unit, range: None }, enabled, geometry_target).0
                     });
                     let Some(v) = committed else { continue };
                     if let Some(g) = on_guide {
@@ -207,7 +209,7 @@ pub(crate) mod framework {
                 let scale_label = tr(if row == 0 { "Scale X Percentage" } else { "Scale Y Percentage" });
                 cell(ui, rect, 0.0, row, 16.0, selected, |ui, at| kit::icon(ui, at, "tool-scale", Some(scale_label.as_str()), selected));
                 if let Some(v) = cell(ui, rect, 20.0, row, 78.0, selected, |ui, at| {
-                    number(ui, at, scale, Number::new(&scale_label, get(scale), Quantity::Percent).enabled(selected))
+                    number(ui, at, scale, Number::new(&scale_label, get(scale), Quantity::Percent).enabled(selected).edit_target(object_target))
                 }) {
                     let mut set = json!({scale: v, "ref": reference});
                     if constrain && let Some(old) = get(scale).filter(|v| v.abs() > 0.01) {
@@ -221,7 +223,7 @@ pub(crate) mod framework {
                 let angle_label = tr(if row == 0 { "Rotation Angle" } else { "Shear X Angle" });
                 cell(ui, rect, 126.0, row, 16.0, selected, |ui, at| kit::icon(ui, at, angle_icon, Some(angle_label.as_str()), selected));
                 if let Some(v) = cell(ui, rect, 146.0, row, 68.0, selected, |ui, at| {
-                    number(ui, at, angle, Number::new(&angle_label, get(angle), Quantity::Degrees).enabled(selected))
+                    number(ui, at, angle, Number::new(&angle_label, get(angle), Quantity::Degrees).enabled(selected).edit_target(object_target))
                 }) {
                     let _ = app.run("transform.set", json!({angle: v, "ref": reference}));
                 }
@@ -323,7 +325,16 @@ pub(crate) mod framework {
             cell(ui, rect, 0.0, 0, 16.0, selected, |ui, at| kit::icon(ui, at, "corner", Some(corner_label.as_str()), selected));
             let value = info.as_ref().map(|i| i.corner.1);
             if let Some(v) = cell(ui, rect, 22.0, 0, 80.0, selected, |ui, at| {
-                kit::length_field(ui, at, id("corner"), &corner_label, Length { value, unit: units, range: Some(0.0..=1000.0) }, selected).0
+                kit::length_field_for_target(
+                    ui,
+                    at,
+                    id("corner"),
+                    &corner_label,
+                    Length { value, unit: units, range: Some(0.0..=1000.0) },
+                    selected,
+                    object_target,
+                )
+                .0
             }) {
                 let shape = if shape == CornerShape::None { CornerShape::Rounded } else { shape };
                 let _ = app.run("object.cornerOptions", json!({"shape": shape, "size": v}));

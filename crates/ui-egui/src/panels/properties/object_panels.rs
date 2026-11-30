@@ -631,6 +631,7 @@ mod framework {
         let offsets = info.map(|i| i.wrap_offsets);
         let linked = wrap_linked(ui, offsets);
         let mut set = None;
+        let target = crate::framework_transform::object_edit_target(app);
         // Two rows: Top | Left, then Bottom | Right; the link between the columns. The columns share the panel's width,
         // so the right-hand fields end inside it at any width.
         let fw = full_width(ui);
@@ -647,7 +648,7 @@ mod framework {
             let (x, caption_w) = if right { (right_x, right_w) } else { (0.0, left_w) };
             text(ui, Some(sub(b, x, y, caption_w, FIELD_H)), &name);
             let id = cid(ui, ("wrap-offset", side));
-            let n = Number::new(&name, offsets.map(|o| o[side]), Quantity::Length(u)).enabled(enabled);
+            let n = Number::new(&name, offsets.map(|o| o[side]), Quantity::Length(u)).enabled(enabled).edit_target(target);
             if let Some(Some(v)) = number_field(ui, Some(sub(b, x + caption_w + gap, y, field_w, FIELD_H)), id, n) {
                 set = Some(wrap_offsets_set(linked, side, v));
             }

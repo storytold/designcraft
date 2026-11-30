@@ -74,6 +74,8 @@ mod framework_opacity;
 #[cfg(test)]
 mod framework_opacity_tests;
 #[cfg(test)]
+mod framework_review_numeric_owner_tests;
+#[cfg(test)]
 mod framework_tab_diagnostic_tests;
 #[cfg(test)]
 mod framework_tab_sdk_tests;

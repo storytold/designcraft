@@ -435,7 +435,9 @@ pub(super) mod framework {
         paint_corner_shape, paint_stroke_type, pick_align_to, reference_position, rotate_flip, set_temp_bool, show_panel, stroke_type_params, sub,
         swatch_target, temp_bool, transform_anchors, units, vec2, widgets, wrap_link_key, wrap_offsets_set,
     };
-    use crate::framework_transform::{Artwork, Length, icon, icon_button, length_field, swatch_icon};
+    use crate::framework_transform::{
+        Artwork, Length, guide_edit_target, icon, icon_button, length_field_for_target, object_edit_target, swatch_icon,
+    };
     use craft_behavior::{Anchor9, Mixed, Selection};
     use craft_theme::variant::Tone;
     use craft_ui_widgets::buttons::{Button, ButtonOutput, IconButton, Link};
@@ -563,6 +565,7 @@ pub(super) mod framework {
         }
         let mut set = serde_json::Map::new();
         let (single, w, h) = anchor_size(app, i);
+        let target = object_edit_target(app);
         for (row, (lx, vx, kx, lw, vw, kw)) in [("X:", x, "x", "W:", w, "width"), ("Y:", y, "y", "H:", h, "height")].into_iter().enumerate() {
             let yy = row as f32 * 25.0;
             for (caption_x, caption_w, field_x, text, value, key, enabled) in
@@ -572,7 +575,7 @@ pub(super) mod framework {
                 let label = crate::i18n::tr(&lang, text.trim_end_matches(':')).to_owned();
                 let id = control_id(ui, ("anchor", key));
                 let length = Length { value: Some(value), unit: u, range: None };
-                if let (Some(v), _) = length_field(ui, sub(b, field_x, yy, 54.0, FIELD_H), id, &label, length, enabled) {
+                if let (Some(v), _) = length_field_for_target(ui, sub(b, field_x, yy, 54.0, FIELD_H), id, &label, length, enabled, target) {
                     set.insert(key.into(), json!(v));
                 }
             }
@@ -588,6 +591,7 @@ pub(super) mod framework {
     pub(super) fn guide_section(app: &mut DesignApp, ui: &mut Ui) {
         let lang = app.ui.language.clone();
         let guide = crate::panels::guide_field(app);
+        let target = guide.and_then(|g| guide_edit_target(app, g));
         let b = block(ui, 2.0 * FIELD_H + 4.0);
         for (row, (text, key)) in [("X:", "gx"), ("Y:", "gy")].into_iter().enumerate() {
             let yy = row as f32 * 25.0;
@@ -596,7 +600,7 @@ pub(super) mod framework {
             let label = crate::i18n::tr(&lang, text.trim_end_matches(':')).to_owned();
             let length = Length { value: on.map(|g| g.value), unit: on.map_or_else(|| units(app), |g| g.unit), range: None };
             let id = control_id(ui, ("guide", key));
-            let (typed, _) = length_field(ui, sub(b, 59.0, yy, 135.0, FIELD_H), id, &label, length, on.is_some());
+            let (typed, _) = length_field_for_target(ui, sub(b, 59.0, yy, 135.0, FIELD_H), id, &label, length, on.is_some(), target);
             if let (Some(v), Some(g)) = (typed, on) {
                 let _ = app.run("guide.move", g.move_to(v));
             }
@@ -607,6 +611,7 @@ pub(super) mod framework {
     fn transform_angles(app: &mut DesignApp, ui: &mut Ui, rp: u8) {
         let lang = app.ui.language.clone();
         let tv = app.session.execute("transform.info", &json!({})).ok();
+        let target = object_edit_target(app);
         let tv_get = |k: &str| tv.as_ref().and_then(|v| v[k].as_f64());
         ui.add_space(4.0);
         let b = block(ui, 2.0 * FIELD_H + 4.0);
@@ -618,11 +623,14 @@ pub(super) mod framework {
                 let tip = crate::i18n::tr(&lang, tip);
                 icon(ui, sub(b, x, yy + 2.0, 17.0, 17.0), artwork, Some(tip), true);
                 let kind = if suffix == "%" { UnitKind::Percent } else { UnitKind::Degrees };
-                let out = NumberField::new(tip.to_owned(), Bind::given(tv_get(key)))
+                let mut field = NumberField::new(tip.to_owned(), Bind::given(tv_get(key)))
                     .id(control_id(ui, ("angle", key)))
                     .unit_kind(kind)
-                    .step_arrows(StepArrows::Leading)
-                    .show_at(ui, sub(b, x + 19.0, yy, 54.0, FIELD_H));
+                    .step_arrows(StepArrows::Leading);
+                if let Some(target) = target {
+                    field = field.edit_target(target);
+                }
+                let out = field.show_at(ui, sub(b, x + 19.0, yy, 54.0, FIELD_H));
                 if let Some(v) = out.edit.events.committed().copied().flatten().filter(|v| v.is_finite()) {
                     set.insert(key.into(), json!(v));
                 }
@@ -995,6 +1003,7 @@ pub(super) mod framework {
         let u = units(app);
         let enabled = i.wrap != "none";
         let offsets = i.wrap_offsets;
+        let target = object_edit_target(app);
         ui.add_space(4.0);
         let b = block(ui, 2.0 * FIELD_H + 5.0);
         let link_id = wrap_link_key(app);
@@ -1007,7 +1016,7 @@ pub(super) mod framework {
             icon(ui, sub(b, x, y + 2.0, 17.0, 17.0), artwork, Some(tip), enabled);
             let length = Length { value: Some(offsets[k]), unit: u, range: Some(-8000.0..=8000.0) };
             let id = control_id(ui, ("wrap-offset", key));
-            if let (Some(v), _) = length_field(ui, sub(b, x + 20.0, y, 76.0, FIELD_H), id, tip, length, enabled) {
+            if let (Some(v), _) = length_field_for_target(ui, sub(b, x + 20.0, y, 76.0, FIELD_H), id, tip, length, enabled, target) {
                 set = Some(wrap_offsets_set(linked, k, v));
             }
         }

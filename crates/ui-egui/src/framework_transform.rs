@@ -176,6 +176,7 @@ pub(crate) struct Number<'a> {
     ignore: Option<&'a str>,
     enabled: bool,
     derived: bool,
+    edit_target: Option<egui::Id>,
 }
 
 /// The presets row that empties a field that may be unset (`Number::ignore`).
@@ -184,7 +185,7 @@ const IGNORE: u32 = 0;
 impl<'a> Number<'a> {
     /// A field named `label` over `value` (`None` shows the blank), counting `quantity`.
     pub(crate) fn new(label: &'a str, value: Option<f64>, quantity: Quantity) -> Self {
-        Number { label, value, quantity, range: None, step: None, presets: &[], ignore: None, enabled: true, derived: false }
+        Number { label, value, quantity, range: None, step: None, presets: &[], ignore: None, enabled: true, derived: false, edit_target: None }
     }
 
     /// The range a committed value stays in (in points for a length).
@@ -214,6 +215,12 @@ impl<'a> Number<'a> {
     /// Whether the person may edit it.
     pub(crate) fn enabled(mut self, on: bool) -> Self {
         self.enabled = on;
+        self
+    }
+
+    /// The owner of an unfinished edit, independent of the displayed value.
+    pub(crate) fn edit_target(mut self, owner: Option<egui::Id>) -> Self {
+        self.edit_target = owner;
         self
     }
 
@@ -343,7 +350,7 @@ fn measure_step(ui: &mut egui::Ui, id: egui::Id, unit: Unit) -> Option<f64> {
 /// The number field `n` at `at` (or in the flow when `None`), with the id `id`: `Some(Some(v))` when it committed
 /// `v`, `Some(None)` when a field that may be unset (`Number::ignore`) was emptied or its Ignore row picked.
 pub(crate) fn number_field(ui: &mut egui::Ui, at: Option<Rect>, id: egui::Id, n: Number<'_>) -> Option<Option<f64>> {
-    let Number { label, value, quantity, range, step, presets, ignore, enabled, derived } = n;
+    let Number { label, value, quantity, range, step, presets, ignore, enabled, derived, edit_target } = n;
     let clamp = |v: f64| range.as_ref().map_or(v, |r| v.clamp(*r.start(), *r.end()));
     // A length the framework's field cannot spell in the app's way: a unit it has no kind for, or points, where the app
     // reads every unit it knows ("13Q", "5mm", "2H") and the framework's length field has no kind for Q or H. A points
@@ -354,7 +361,7 @@ pub(crate) fn number_field(ui: &mut egui::Ui, at: Option<Rect>, id: egui::Id, n:
         _ => None,
     };
     if let Some(unit) = spelled {
-        return match measure_text(ui, at, id, label, value, unit, enabled, derived)? {
+        return match measure_text(ui, at, edit_target.map_or(id, |owner| id.with(owner)), label, value, unit, enabled, derived)? {
             Some(v) => Some(Some(clamp(v))),
             None => ignore.map(|_| None),
         };
@@ -377,6 +384,9 @@ pub(crate) fn number_field(ui: &mut egui::Ui, at: Option<Rect>, id: egui::Id, n:
     };
     // The up and down step halves at the field's start, as the app's spinners had.
     let mut field = field.id(id).enabled(enabled).derived(derived).step_arrows(StepArrows::Leading);
+    if let Some(owner) = edit_target {
+        field = field.edit_target(owner);
+    }
     if let Some(range) = range.clone() {
         field = field.range(range);
     }
@@ -707,7 +717,7 @@ pub(crate) fn length_field(ui: &mut egui::Ui, at: Rect, id: egui::Id, label: &st
     length_field_for_target(ui, at, id, label, length, enabled, None)
 }
 
-fn length_field_for_target(
+pub(crate) fn length_field_for_target(
     ui: &mut egui::Ui,
     at: Rect,
     id: egui::Id,
@@ -757,6 +767,11 @@ fn length_field_for_target(
 /// Object fields keep same-target drafts through value changes, never across documents, objects, or direct selection.
 pub(crate) fn object_edit_target(app: &DesignApp) -> Option<egui::Id> {
     app.session.active().map(|st| egui::Id::unique((st.uid, st.identity_epoch, &st.selection.items, st.selection.content, &st.selection.anchors)))
+}
+
+/// Guide fields are tied to the guide's document incarnation and the locator used by `guide.move`, not its position.
+pub(crate) fn guide_edit_target(app: &DesignApp, guide: crate::panels::GuideField) -> Option<egui::Id> {
+    app.session.active().map(|st| egui::Id::unique(("guide-edit", st.uid, st.identity_epoch, guide.guide, guide.row())))
 }
 
 /// The four transform fields of the panel's block `block` and their captions, reporting what one of them committed as
