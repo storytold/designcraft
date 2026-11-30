@@ -298,10 +298,11 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The end of the character at `i`: a whole grapheme cluster, so a Thai letter with its vowel
 /// and tone mark (กี่), a letter with a combining accent or an emoji sequence is passed over and
-/// deleted as one.
+/// deleted as one. The clusters are those of the whole text, so a caret that Backspace left inside
+/// one (between two regional indicators of a flag) deletes through the end of it.
 pub fn next_char(s: &str, i: usize) -> usize {
     let i = i.min(s.len());
-    s[i..].graphemes(true).next().map(|g| i + g.len()).unwrap_or(s.len())
+    s.grapheme_indices(true).map(|(at, g)| at + g.len()).find(|&end| end > i).unwrap_or(s.len())
 }
 
 /// The start of the character (grapheme cluster) before `i`.
@@ -853,7 +854,20 @@ mod sentence_selection_tests {
 mod thai_caret_tests {
     use serde_json::json;
 
+    use super::next_char;
     use crate::Session;
+
+    #[test]
+    fn next_char_ends_the_cluster_of_the_whole_text() {
+        // Backspace removed the second flag letter, leaving a caret between `A` and `C`, which now
+        // pair up: Delete takes the pair, not the `C` alone.
+        let text = "\u{1F1E6}\u{1F1E8}\u{1F1E9}";
+        let i = "\u{1F1E6}".len();
+        assert_eq!(next_char(text, i), "\u{1F1E6}\u{1F1E8}".len());
+        assert_eq!(next_char(text, 0), "\u{1F1E6}\u{1F1E8}".len());
+        assert_eq!(next_char("กี่ป", 0), "กี่".len());
+        assert_eq!(next_char("กี่", "กี่".len()), "กี่".len());
+    }
 
     /// The caret steps over a Thai letter with its vowel and tone mark as one character, by
     /// character and by word, and Delete removes all of it; Backspace removes only the last mark,
