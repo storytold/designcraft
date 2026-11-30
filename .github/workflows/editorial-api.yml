@@ -34,4 +34,7 @@ jobs:
       - run: uv run --project backend --locked ruff format --check backend
       # The separate Rust gate builds/tests the engine. Native API tests also run locally
       # when DESIGNCRAFT_CLI_BIN, IDML_RENDER_BIN and pdftoppm are available.
-      - run: uv run --project backend --locked python -m pytest backend/tests -q
+      # pytest 9.2.0 rejects cache directories containing `..`.
+      - run: >-
+          uv run --project backend --locked python -m pytest backend/tests -q
+          -o "cache_dir=${{ github.workspace }}/tmp/pytest-cache/editorial-api"

@@ -24,7 +24,6 @@ packages = ["render_api"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-cache_dir = "../tmp/pytest-cache/editorial-api"
 
 [tool.ruff]
 target-version = "py311"
