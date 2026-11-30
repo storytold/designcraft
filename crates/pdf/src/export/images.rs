@@ -122,10 +122,8 @@ pub(super) fn jpeg(data: krilla::Data, icc: impl FnOnce() -> Option<Vec<u8>>, mo
         color,
         Some(craft_image_codecs::RasterColorType::Gray | craft_image_codecs::RasterColorType::Bitmap | craft_image_codecs::RasterColorType::Cmyk)
     );
-    if is_rgb
-        && own.as_deref().is_some_and(needs_srgb_conversion)
-        && let Some(rgba) = designcraft_images::decode_rgba(data.as_ref())
-    {
+    if is_rgb && own.as_deref().is_some_and(needs_srgb_conversion) {
+        let rgba = designcraft_images::decode_rgba(data.as_ref())?;
         return SrgbImage::new(rgba).and_then(|img| Image::from_custom(img, mode.interpolate).ok());
     }
     Image::from_jpeg_with_icc(data, Some(SRGB_ICC.into()), mode.interpolate).ok()
@@ -642,5 +640,34 @@ mod recompress_tests {
         assert_eq!(decodes(), start);
         assert!(recompress(&crate::tests::blank_png(9), mode).is_some());
         assert_eq!(decodes(), start + 1);
+    }
+
+    /// A wide-gamut RGB JPEG whose embedded profile PDF 1.6 drops cannot be silently tagged as
+    /// sRGB when `decode_rgba` fails; an sRGB-equivalent JPEG still passes through without decoding.
+    #[test]
+    fn wide_gamut_jpeg_conversion_failure_does_not_fall_back_to_srgb_passthrough() {
+        let img = craft_image_codecs::Image::from_raw(
+            4,
+            2,
+            craft_image_codecs::ChannelLayout::Rgb,
+            craft_image_codecs::SampleType::U8,
+            [60, 200, 60].repeat(8),
+        )
+        .unwrap();
+        let mut bad_scan = craft_image_codecs::encode(&img, craft_image_codecs::Format::Jpeg, &Default::default()).unwrap();
+        // Truncate right after the SOS header so header-only parsers succeed while full decode fails.
+        let sos = bad_scan.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+        let sos_len = usize::from(u16::from_be_bytes([bad_scan[sos + 2], bad_scan[sos + 3]]));
+        bad_scan.truncate(sos + 2 + sos_len);
+        assert!(designcraft_images::decode_rgba(&bad_scan).is_none());
+
+        let mode = RasterMode { interpolate: false, tag_rgb: true };
+        let p3 = craft_cms::Builtin::DisplayP3.profile().clone().with_encoded_bytes().to_bytes().to_vec();
+        assert!(jpeg(bad_scan.clone().into(), || Some(p3), mode).is_none());
+
+        let mut srgb_v44 = craft_cms::Builtin::Srgb.profile().clone().with_encoded_bytes().to_bytes().to_vec();
+        srgb_v44[8] = 4;
+        srgb_v44[9] = 0x40;
+        assert!(jpeg(bad_scan.into(), || Some(srgb_v44), mode).is_some());
     }
 }
