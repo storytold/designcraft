@@ -1,5 +1,5 @@
 //! Type tool (T): click in a frame to place the caret, drag in a frame to select text, drag on
-//! empty canvas to draw a new text frame. Keys move the caret / delete; typing goes through
+//! empty canvas to draw a new text frame, click on empty canvas to deselect. Keys move the caret / delete; typing goes through
 //! `text.insert` (sent by the UI as text input). Dragging a table's row or column border resizes
 //! it (`table.resizeBorder`).
 //!
@@ -46,6 +46,9 @@ pub struct TypeTool {
     preedit: Option<Preedit>,
     /// A press on a table row or column border: a drag resizes it.
     border: Option<BorderDrag>,
+    /// A press on empty page or pasteboard: a click (with or without Shift) deselects, as in
+    /// InDesign; a drag draws a new text frame instead.
+    deselect: bool,
 }
 
 /// A table border under the pointer, and the frame's canvas → inner-space mapping.
@@ -232,6 +235,7 @@ impl TypeTool {
         self.unit = None;
         self.border = None;
         self.convert = None;
+        self.deselect = false;
         if ev.kind == PointerKind::Down
             && let Some(b) = border_at(cx, ev.pos)
         {
@@ -273,6 +277,8 @@ impl TypeTool {
             let cmd = if ev.mods.shift { "text.extendTo" } else { "text.placeCaret" };
             return vec![Action::Exec(cmd.into(), json!({"frame": id.0, "point": [sp.x, sp.y]}))];
         }
+        // Nothing under the press: wait to see whether this is a click or a drag.
+        self.deselect = cx.hit(ev.pos).is_none();
         vec![]
     }
 
@@ -309,6 +315,7 @@ impl TypeTool {
         if !self.drawing {
             self.drawing = true;
             self.convert = None;
+            self.deselect = false;
             out.push(Action::Begin("Create Text Frame".into()));
         }
         out.push(Action::Preview(
@@ -344,6 +351,12 @@ impl TypeTool {
                 return vec![];
             }
             return vec![Action::Exec("text.placeCaret".into(), json!({"frame": fid, "point": [at.x, at.y]}))];
+        }
+        // A click on empty page or pasteboard drops the caret and the selected frame. Deselecting
+        // changes no content, so it's no undo step (`edit.deselectAll` keeps none).
+        if std::mem::take(&mut self.deselect) {
+            let moved = start.is_some_and(|a| (ev.pos - a).hypot() >= cx.tol(3.0));
+            return if moved || cx.selection.is_empty() { vec![] } else { vec![Action::Exec("edit.deselectAll".into(), json!({}))] };
         }
         // Ends a press in text: drops dragged text, or is ignored by the engine.
         if let Some(fid) = self.selecting.take() {
