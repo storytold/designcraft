@@ -282,8 +282,26 @@ pub fn install_fonts(ctx: &egui::Context, lang: &str) -> bool {
     if let Some(system) = &system {
         add_system_fallbacks(&mut defs, system, lang);
     }
+    note_framework_faces(ctx);
     ctx.set_fonts(defs);
     found
+}
+
+/// Tells the framework which faces the interface draws with. Its strong roles (section headings, titles, strong body
+/// text) draw in the `semibold` family only when the stack it installed has one, and its rows take the line height of
+/// the face that leads the proportional family; the app's own definitions, given to egui after this, do not tell it.
+/// So a framework stack of the app's three faces is installed first, and the app's full definitions (its CJK, Arabic
+/// and system fallbacks, under the same family names) replace it before the next pass.
+fn note_framework_faces(ctx: &egui::Context) {
+    use craft_ui_widgets::fonts::{Family, FontRef, I18nScripts, SEMIBOLD, SystemFonts, UiFonts};
+    let scripts = I18nScripts;
+    UiFonts::new(&scripts)
+        .app_face("ui", FontData::from_static(include_bytes!("../../../assets/fonts/SourceSans3-Regular.ttf")), &[FontRef::proportional()])
+        .app_face("ui-semibold", FontData::from_static(include_bytes!("../../../assets/fonts/SourceSans3-Semibold.ttf")), &[FontRef::named(SEMIBOLD)])
+        .app_face("mono", FontData::from_static(include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf")), &[FontRef::monospace()])
+        .family(Family::named(SEMIBOLD).weight(600))
+        .system_fonts(SystemFonts::Off)
+        .install(ctx);
 }
 
 /// Whether [`install_fonts`] would find the installed fonts cataloged.
@@ -296,6 +314,8 @@ pub fn system_fonts_ready() -> bool {
 pub(crate) struct SystemFont {
     /// The ISO 15924 code of the script it is for ("Jpan", "Kore", "Taml"…).
     script: &'static str,
+    /// Also selected for Arabic, even if this family was first found for another script.
+    arabic: bool,
     family: String,
     /// The face as egui takes it, on the UI face's baseline. Shared: installing the fonts again
     /// (another interface language) doesn't copy the file.
@@ -305,7 +325,7 @@ pub(crate) struct SystemFont {
 impl SystemFont {
     pub(crate) fn new(script: &'static str, family: String, bytes: Vec<u8>, index: u32) -> Self {
         let tweak = baseline_tweak(&bytes, index);
-        SystemFont { script, family, data: Arc::new(FontData { index, tweak, ..FontData::from_owned(bytes) }) }
+        SystemFont { script, arabic: script == "Arab", family, data: Arc::new(FontData { index, tweak, ..FontData::from_owned(bytes) }) }
     }
 }
 
@@ -350,6 +370,8 @@ const SYSTEM_UI_FONTS: &[(&str, char, &[&str])] = &[
     ("Khmr", 'ក', &["Khmer Sangam MN", "Leelawadee UI", "Khmer UI", "Noto Sans Khmer", "Khmer OS"]),
     ("Laoo", 'ກ', &["Lao Sangam MN", "Leelawadee UI", "Lao UI", "Noto Sans Lao", "Phetsarath OT"]),
     ("Mymr", 'က', &["Myanmar Sangam MN", "Myanmar Text", "Noto Sans Myanmar", "Padauk"]),
+    // Arabic UI runs need a real face even when the optional craft-fonts input is absent.
+    ("Arab", '\u{0645}', &["Geeza Pro", "Al Bayan", "Segoe UI", "Tahoma", "Noto Sans Arabic", "Noto Naskh Arabic", "DejaVu Sans"]),
     ("Hebr", 'א', &["Arial Hebrew", "Segoe UI", "Noto Sans Hebrew", "DejaVu Sans"]),
     ("Armn", 'Ա', &["Mshtakan", "Segoe UI", "Sylfaen", "Noto Sans Armenian", "DejaVu Sans"]),
     ("Geor", 'ა', &["Segoe UI", "Sylfaen", "Noto Sans Georgian", "DejaVu Sans"]),
@@ -402,7 +424,11 @@ fn installed_ui_fonts(db: &designcraft_fonts::FontDb, craft: &[designcraft_fonts
             .then_some((family, face))
         });
         let Some((family, face)) = found else { continue };
-        if !faces.iter().any(|f| f.family.eq_ignore_ascii_case(family)) {
+        if let Some(existing) = faces.iter_mut().find(|f| f.family.eq_ignore_ascii_case(family)) {
+            // A shared face retains its first script's ordering and its one allocation.
+            // Record Arabic separately so its shaping families can still prefer the face.
+            existing.arabic |= *script == "Arab";
+        } else {
             faces.push(SystemFont::new(script, (*family).to_string(), face.data().to_vec(), face.index()));
         }
     }
@@ -464,6 +490,13 @@ pub(crate) fn add_system_fallbacks(fonts: &mut FontDefinitions, system: &[System
         let at = if arabic { stack.len() } else { stack.iter().position(|n| n.starts_with("craft-")).unwrap_or(stack.len()) };
         stack.splice(at..at, preferred.iter().cloned());
         stack.extend(rest.iter().cloned());
+        if arabic {
+            // Keep Arabic letters and spaces in one face for shaping, as the craft stack does.
+            // Discovery omits scripts supplied by craft-fonts, so their precedence is unchanged.
+            let arabic_faces: Vec<_> = system.iter().filter(|f| f.arabic).map(name).collect();
+            stack.retain(|n| !arabic_faces.contains(n));
+            stack.splice(0..0, arabic_faces);
+        }
     }
 }
 
@@ -567,11 +600,19 @@ pub fn apply(ctx: &egui::Context, t: &Tokens) {
     v.selection.stroke = Stroke::new(1.0, t.text_strong);
     v.hyperlink_color = t.accent;
     v.override_text_color = Some(t.text);
-    craft_ui::theme::WidgetPalette { noninteractive: t.panel, inactive: t.button, hovered: t.hover, active: t.tool_active, open: t.hover }.apply_to(
-        &mut v.widgets,
-        r,
-        Stroke::new(1.0, t.text),
-    );
+    // Each widget state's fills, radius and foreground; the borders follow below.
+    for (widget, fill) in [
+        (&mut v.widgets.noninteractive, t.panel),
+        (&mut v.widgets.inactive, t.button),
+        (&mut v.widgets.hovered, t.hover),
+        (&mut v.widgets.active, t.tool_active),
+        (&mut v.widgets.open, t.hover),
+    ] {
+        widget.bg_fill = fill;
+        widget.weak_bg_fill = fill;
+        widget.corner_radius = r;
+        widget.fg_stroke = Stroke::new(1.0, t.text);
+    }
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, t.divider);
     v.widgets.inactive.bg_stroke = Stroke::new(1.0, t.field_border);
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, t.field_border);
@@ -595,6 +636,35 @@ impl Tokens {
     /// Tokens stored by [`apply`].
     pub fn get(ctx: &egui::Context) -> Tokens {
         ctx.data(|d| d.get_temp::<Tokens>(egui::Id::NULL)).unwrap_or_else(|| Tokens::for_brightness(Brightness::Dark))
+    }
+}
+
+#[cfg(test)]
+mod widget_visual_tests {
+    use super::{Brightness, Tokens, apply};
+    use egui::{Color32, CornerRadius, Stroke};
+
+    /// The theme gives each of egui's widget states its token fill, the token radius and the text foreground, then
+    /// its own borders, with the outline-only inactive button and input fill on top.
+    #[test]
+    fn each_widget_state_takes_its_token_fill_radius_and_foreground() {
+        for brightness in [Brightness::Dark, Brightness::Light] {
+            let t = Tokens::for_brightness(brightness);
+            let ctx = egui::Context::default();
+            apply(&ctx, &t);
+            let w = ctx.global_style().visuals.widgets.clone();
+            assert_eq!((w.noninteractive.bg_fill, w.noninteractive.weak_bg_fill), (t.panel, t.panel));
+            assert_eq!((w.hovered.bg_fill, w.hovered.weak_bg_fill), (t.hover, t.hover));
+            assert_eq!((w.active.bg_fill, w.active.weak_bg_fill), (t.tool_active, t.tool_active));
+            assert_eq!((w.open.bg_fill, w.open.weak_bg_fill), (t.hover, t.hover));
+            assert_eq!((w.inactive.bg_fill, w.inactive.weak_bg_fill), (t.input, Color32::TRANSPARENT));
+            for state in [&w.noninteractive, &w.inactive, &w.hovered, &w.active, &w.open] {
+                assert_eq!(state.corner_radius, CornerRadius::same(t.radius));
+                assert_eq!(state.fg_stroke, Stroke::new(1.0, t.text));
+            }
+            assert_eq!(w.noninteractive.bg_stroke, Stroke::new(1.0, t.divider));
+            assert_eq!(w.active.bg_stroke, Stroke::new(1.0, t.field_border));
+        }
     }
 }
 
@@ -787,6 +857,87 @@ mod japanese_font_tests {
                 assert!(fonts.has_glyph(&font, ch), "missing {ch}");
             }
         });
+    }
+
+    /// Discover Arabic from a controlled font directory, reject a named face without its
+    /// glyphs, and keep letters and spaces together in the Arabic-specific families.
+    #[test]
+    fn installed_arabic_fonts_cover_every_ui_family_without_craft_fonts() {
+        let dir = std::env::temp_dir().join(format!("dc-ui-arabic-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let chars = [' ', '\u{0627}', '\u{062e}', '\u{0645}'];
+        for (i, (family, glyphs)) in [("Geeza Pro", &['a'][..]), ("Noto Sans Arabic", &chars[..])].iter().enumerate() {
+            std::fs::write(dir.join(format!("font{i}.ttf")), designcraft_fonts::testing::font_with(family, glyphs).unwrap()).unwrap();
+        }
+        let db = designcraft_fonts::FontDb::with_font_dirs(vec![dir.clone()]);
+        let system = super::installed_ui_fonts(&db, &[]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(system.len(), 1);
+        assert_eq!((system[0].script, system[0].family.as_str()), ("Arab", "Noto Sans Arabic"));
+        for lang in ["ar", "en"] {
+            let mut defs = super::font_definitions(&[], lang);
+            super::add_system_fallbacks(&mut defs, &system, lang);
+            for family in ["arabic", "arabic-semibold"] {
+                assert_eq!(defs.families[&egui::FontFamily::Name(family.into())][0], "system-Noto Sans Arabic");
+            }
+            assert_eq!(defs.families[&egui::FontFamily::Proportional][0], "ui");
+            assert_eq!(defs.families[&egui::FontFamily::Name("semibold".into())][0], "ui-semibold");
+            let ctx = egui::Context::default();
+            ctx.set_fonts(defs);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+            output.textures_delta.clear();
+            ctx.fonts_mut(|fonts| {
+                for family in
+                    families().into_iter().chain([egui::FontFamily::Name("arabic".into()), egui::FontFamily::Name("arabic-semibold".into())])
+                {
+                    let font = egui::FontId::new(13.0, family);
+                    for ch in chars {
+                        assert!(fonts.has_glyph(&font, ch), "missing {ch} in {font:?}");
+                    }
+                    let galley = fonts.layout_no_wrap("\u{0627}\u{062e} \u{0645}".into(), font, egui::Color32::WHITE);
+                    assert!(galley.size().x > 0.0);
+                }
+            });
+        }
+    }
+
+    /// One family can serve an earlier script and Arabic: its bytes stay shared, but Arabic
+    /// still needs that face before Latin spaces in its dedicated shaping families.
+    #[test]
+    fn shared_system_face_keeps_arabic_shaping_priority() {
+        let dir = std::env::temp_dir().join(format!("dc-ui-shared-arabic-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes = designcraft_fonts::testing::font_with("Tahoma", &[' ', '\u{0e01}', '\u{0645}']).unwrap();
+        std::fs::write(dir.join("shared.ttf"), bytes).unwrap();
+        let db = designcraft_fonts::FontDb::with_font_dirs(vec![dir.clone()]);
+        let system = super::installed_ui_fonts(&db, &[]);
+        let craft = Box::leak(
+            vec![designcraft_fonts::CraftFont {
+                family: "Craft Arabic",
+                style: "Regular",
+                scripts: &["Arab"],
+                bytes: Box::leak(designcraft_fonts::testing::font_with("Craft Arabic", &[' ', '\u{0645}']).unwrap().into_boxed_slice()),
+            }]
+            .into_boxed_slice(),
+        );
+        let with_craft = super::installed_ui_fonts(&db, craft);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(system.len(), 1, "one font allocation for both scripts");
+        assert_eq!(system[0].script, "Thai", "the earlier script keeps its ordering");
+        let mut defs = super::font_definitions(&[], "ar");
+        super::add_system_fallbacks(&mut defs, &system, "ar");
+        for family in ["arabic", "arabic-semibold"] {
+            let stack = &defs.families[&egui::FontFamily::Name(family.into())];
+            assert_eq!(stack[0], "system-Tahoma");
+            assert_eq!(stack.iter().filter(|n| *n == "system-Tahoma").count(), 1);
+        }
+        assert!(std::sync::Arc::ptr_eq(&defs.font_data["system-Tahoma"], &system[0].data));
+        assert_eq!(defs.families[&egui::FontFamily::Proportional][0], "ui");
+        let mut defs = super::font_definitions(craft, "ar");
+        super::add_system_fallbacks(&mut defs, &with_craft, "ar");
+        for family in ["arabic", "arabic-semibold"] {
+            assert_eq!(defs.families[&egui::FontFamily::Name(family.into())][0], "craft-Craft Arabic-Regular");
+        }
     }
 
     #[test]
