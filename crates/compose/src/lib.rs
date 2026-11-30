@@ -1749,11 +1749,11 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
                     let ind = pp.left_indent + if j == 0 { pp.first_line_indent } else { 0.0 };
                     tab_advance(&pp.tabs, pp.left_indent, ind + x, gl.get(i + 1..).unwrap_or_default()).0
                 };
-                breaker::greedy(&gl, &hy, &spacing, &width, &tab)
+                breaker::greedy(&story.text, &gl, &hy, &spacing, &width, &tab)
             } else if pp.balance_ragged && !spacing.justify {
-                breaker::balanced(&gl, &hy, &spacing, &width)
+                breaker::balanced(&story.text, &gl, &hy, &spacing, &width)
             } else {
-                breaker::knuth_plass(&gl, &hy, &spacing, &width)
+                breaker::knuth_plass(&story.text, &gl, &hy, &spacing, &width)
             };
             // Byte where line `k` starts (the paragraph end past the last line).
             let byte_at =
@@ -1856,6 +1856,7 @@ enum LinePlacement {
 }
 
 struct PositionLineInput<'a, 'font> {
+    text: &'a str,
     frame: &'a FrameSpec,
     column: Rect,
     glyphs: &'a [Glyph],
@@ -1899,6 +1900,7 @@ struct LinePosition {
 
 fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
     let PositionLineInput {
+        text,
         frame: f,
         column: col,
         glyphs,
@@ -1936,7 +1938,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
     let need = if f.exclusions.is_empty() && f.outline.is_none() {
         0.0
     } else {
-        let w = breaker::first_word_width(glyphs.get(s..).unwrap_or_default(), hyph_after.get(s..).unwrap_or_default(), spacing);
+        let w = breaker::first_word_width(text, glyphs.get(s..).unwrap_or_default(), hyph_after.get(s..).unwrap_or_default(), spacing);
         if w > col.width() - ind { 0.0 } else { w }
     };
     let holds = |&(a, b): &(f64, f64)| b - a - ind + 0.01 >= need;
@@ -2036,6 +2038,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
 }
 
 struct BreakInput<'a> {
+    text: &'a str,
     glyphs: &'a [Glyph],
     hyphens: &'a [bool],
     props: &'a designcraft_doc::ParaProps,
@@ -2050,7 +2053,7 @@ struct BreakInput<'a> {
 }
 
 fn choose_paragraph_breaks(input: BreakInput<'_>) -> Vec<Break> {
-    let BreakInput { glyphs, hyphens, props: pp, slots, column: col, drop_cap, line_no, col_first_line, rtl, has_tabs, spacing } = input;
+    let BreakInput { text, glyphs, hyphens, props: pp, slots, column: col, drop_cap, line_no, col_first_line, rtl, has_tabs, spacing } = input;
     let width = |j: usize| -> f64 {
         let (x0, x1) = slots.get(j).copied().unwrap_or((col.x0, col.x1));
         let indent = pp.left_indent
@@ -2079,11 +2082,11 @@ fn choose_paragraph_breaks(input: BreakInput<'_>) -> Vec<Break> {
                 };
             tab_advance(&pp.tabs, pp.left_indent, x0 + indent + x - col.x0, glyphs.get(i + 1..).unwrap_or_default()).0
         };
-        breaker::greedy(glyphs, hyphens, spacing, &width, &tab)
+        breaker::greedy(text, glyphs, hyphens, spacing, &width, &tab)
     } else if pp.balance_ragged && !spacing.justify {
-        breaker::balanced(glyphs, hyphens, spacing, &width)
+        breaker::balanced(text, glyphs, hyphens, spacing, &width)
     } else {
-        breaker::knuth_plass(glyphs, hyphens, spacing, &width)
+        breaker::knuth_plass(text, glyphs, hyphens, spacing, &width)
     }
 }
 
@@ -2479,6 +2482,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         let est_jump = cur.jump(f, base_leading, est_asc, est_tops);
         let slots = estimate_slots(f, col, est_first, est_jump, base_leading, base_chars.size, est_band, &glyphs[g0..], rtl, &carry);
         let breaks = choose_paragraph_breaks(BreakInput {
+            text: &story.text,
             glyphs: &glyphs[g0..],
             hyphens: &hyph_after[g0..],
             props: pp,
@@ -2505,6 +2509,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             let (reference, model) = cjk_line_reference(line_glyphs);
             let advance = if cur.last_baseline.is_some() { cur.aki_below.unwrap_or(lead) } else { lead };
             let position = position_line(PositionLineInput {
+                text: &story.text,
                 frame: f,
                 column: col,
                 glyphs,
