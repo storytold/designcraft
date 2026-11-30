@@ -179,8 +179,9 @@ class PhotoNas:
         parent = issue_path(folder, subfolder)
         if not photo_name(name):
             raise NasError("JPG 또는 PNG 사진 파일 이름을 입력해주세요.")
-        with self.session("SYNO.FileStation.Download") as (endpoint, fields):
-            with self.request(
+        with (
+            self.session("SYNO.FileStation.Download") as (endpoint, fields),
+            self.request(
                 endpoint,
                 {
                     **fields,
@@ -189,13 +190,14 @@ class PhotoNas:
                     "mode": "download",
                 },
                 post=True,
-            ) as response:
-                size = 0
-                while chunk := response.read1(CHUNK):
-                    self.remaining()
-                    size += len(chunk)
-                    if size > max_bytes:
-                        raise NasLimitError("사진 크기가 업로드 제한을 초과했습니다.")
-                    stream.write(chunk)
+            ) as response,
+        ):
+            size = 0
+            while chunk := response.read1(CHUNK):
                 self.remaining()
+                size += len(chunk)
+                if size > max_bytes:
+                    raise NasLimitError("사진 크기가 업로드 제한을 초과했습니다.")
+                stream.write(chunk)
+            self.remaining()
         stream.seek(0)

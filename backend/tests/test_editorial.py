@@ -81,7 +81,9 @@ def test_nas_import_registers_original_photo_once(api, monkeypatch):
 
     with api(token="synthetic-token") as (client, _):
         headers = {"Authorization": "Bearer synthetic-token"}
-        project = result(client.post("/api/projects", headers=headers, json={"name": "가상 신문"}), 201)
+        project = result(
+            client.post("/api/projects", headers=headers, json={"name": "가상 신문"}), 201
+        )
         base = f"/api/projects/{project['id']}"
         endpoint = base + "/imports/nas/photos"
         folder = {"folder": "1867호"}

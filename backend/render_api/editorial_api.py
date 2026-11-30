@@ -86,9 +86,7 @@ def editorial_router(service: EditorialService, authenticate):
             "max_upload_bytes": service.settings.max_upload_bytes,
             "policy": "user-authored; natural-language checks require recorded review",
             "authentication": (
-                "none"
-                if not service.settings.token
-                else "single shared token; single tenant"
+                "none" if not service.settings.token else "single shared token; single tenant"
             ),
         }
 
