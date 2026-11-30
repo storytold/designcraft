@@ -407,6 +407,7 @@ list) · [roadmap.md](docs/roadmap.md) (milestones, plan) · [parity-checklist.m
 
 ## Progress log
 
+- **2026-11-30** · Nested styles: the delimiter of a Sentence is the space after its end mark, as in InDesign 2026 (measured with a 30 pt style on 12 pt text): "through 1 sentence" styles the sentence and the space after it, and "up to 1 sentence" stops after the end mark, where the mark itself was the delimiter (left unstyled by "up to", the space after it left unstyled by "through"), so the text after a sentence styled larger or smaller was set 1 to 5 pt off. No readiness percentage change.
 - **2026-11-18** · View › Extras › Show/Hide Link Badge: frames showing a linked picture carry a link badge on their top edge, a warning when the file changed and a stop when it is missing; hidden in Preview. No readiness percentage change.
 - **2026-11-16** · Fitting a bottom-aligned text frame from its top handle keeps its bottom edge and text in place (#2880): double-clicking any selection handle passes the opposite local reference point (`ref` 0..=8) to `object.fit`, menu/panel/scripting fits without `ref` anchor to vertical justification (`Bottom`/`Center`/`Top`/`Justify`), and `transform.resize` keeps unchanged edges pinned across its `1e-3` scale clamp and flips. No readiness percentage change.
 - **2026-11-13** · A placed Photoshop file comes in at its own resolution (ResolutionInfo), as other rasters do since #1991: a 300 ppi PSD was placed four times too large at 72 ppi. No readiness percentage change.
