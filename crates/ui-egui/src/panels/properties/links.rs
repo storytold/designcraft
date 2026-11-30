@@ -583,10 +583,6 @@ mod framework {
         if unavailable && !rows.is_empty() {
             small(ui, None, &tr("Link status is unavailable."), Shade::Muted, None);
         }
-        if rows.is_empty() {
-            Text::new(tr("No placed graphics.")).shade(Shade::Muted).show(ui);
-            return;
-        }
         // The chosen row belongs to the document it was chosen in, and holds only while that document still lists it: a
         // row of another document, or one gone from this list, is no choice.
         let row_id = |r: &Value| r["asset"].as_u64().or_else(|| r["story"].as_u64());
@@ -594,6 +590,10 @@ mod framework {
         let mut chosen: Option<u64> = ui.data(|d| d.get_temp(sel_key)).filter(|aid| rows.iter().any(|r| row_id(r) == Some(*aid)));
         if chosen.is_none() {
             ui.data_mut(|d| d.remove::<u64>(sel_key));
+        }
+        if rows.is_empty() {
+            Text::new(tr("No placed graphics.")).shade(Shade::Muted).show(ui);
+            return;
         }
         // Status and Page · PPI are as wide as their widest entry (a chip sized to its words, a short readout) and Name
         // takes the rest, so a file name stays readable and every column fits the panel; long source paths are cut.
