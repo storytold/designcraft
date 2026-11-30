@@ -58,6 +58,34 @@ pub(super) fn is_grey_icc(icc: &[u8]) -> bool {
     icc.get(16..20) == Some(b"GRAY".as_slice())
 }
 
+/// Whether an ICC profile describes CMYK.
+fn is_cmyk_icc(icc: &[u8]) -> bool {
+    icc.get(16..20) == Some(b"CMYK".as_slice())
+}
+
+/// Whether krilla embeds `icc` as `/ICCBased` in a PDF 1.6 (PDF/X-4) file.
+///
+/// krilla's `PdfVersion::Pdf16::supports_icc` checks `major <= 4 && minor <= 1`, so ICC v2.2–2.4
+/// and v4.2+ profiles (such as LittleCMS/Pillow sRGB v4.4 or sRGB2014 v2.4) are dropped to
+/// `/DeviceRGB` if passed through unchanged.
+fn pdf16_accepts_icc(icc: &[u8]) -> bool {
+    icc.get(8).is_some_and(|&major| major <= 4) && icc.get(9).is_some_and(|&minor| (minor >> 4) <= 1)
+}
+
+/// Whether krilla embeds `icc` as an RGB `/ICCBased` space in PDF 1.6.
+fn pdf16_accepts_rgb_icc(icc: &[u8]) -> bool {
+    is_rgb_icc(icc) && pdf16_accepts_icc(icc)
+}
+
+/// Whether `icc` is a readable RGB profile whose colours differ from sRGB (e.g. Display P3 or
+/// Adobe RGB), so tagging raw pixels with `SRGB_ICC` without converting them would shift colour.
+fn needs_srgb_conversion(icc: &[u8]) -> bool {
+    is_rgb_icc(icc)
+        && icc.len() <= designcraft_images::colour::MAX_ICC_BYTES
+        && craft_cms::Profile::parse(icc)
+            .is_ok_and(|p| p.color_space == craft_cms::ColorSpace::Rgb && !p.same_colors(craft_cms::Builtin::Srgb.profile()))
+}
+
 /// Whether `data` decodes to grey (with or without alpha), read from its header.
 pub(super) fn is_grey(data: &[u8]) -> bool {
     craft_image_codecs::inspect_raster(data).ok().flatten().is_some_and(|info| {
@@ -68,25 +96,47 @@ pub(super) fn is_grey(data: &[u8]) -> bool {
     })
 }
 
-/// A JPEG, passed through. With `tag_rgb`, a JPEG keeps its own profile, and one without gets
-/// sRGB. krilla uses a profile only when its channels match the JPEG's, so a grey or CMYK JPEG
-/// without a profile stays DeviceGray or DeviceCMYK.
+/// A JPEG, passed through. With `tag_rgb`, a JPEG keeps its own profile when PDF 1.6 accepts it
+/// and its colour space matches the JPEG's channels; an RGB JPEG whose profile PDF 1.6 drops is
+/// tagged with sRGB (after converting pixels to sRGB if the profile isn't sRGB), and an untagged
+/// RGB JPEG gets sRGB. Grey and CMYK JPEGs without an accepted matching profile stay DeviceGray
+/// or DeviceCMYK.
 pub(super) fn jpeg(data: krilla::Data, icc: impl FnOnce() -> Option<Vec<u8>>, mode: RasterMode) -> Option<Image> {
     if !mode.tag_rgb {
         return Image::from_jpeg(data, mode.interpolate).ok();
     }
-    let icc: krilla::Data = match icc() {
-        Some(own) => own.into(),
-        None => SRGB_ICC.into(),
-    };
-    Image::from_jpeg_with_icc(data, Some(icc), mode.interpolate).ok()
+    let color = craft_image_codecs::inspect_raster(data.as_ref()).ok().flatten().map(|info| info.color_type);
+    let own = icc();
+    let keep_own = own.as_deref().is_some_and(|p| {
+        pdf16_accepts_icc(p)
+            && match color {
+                Some(craft_image_codecs::RasterColorType::Gray | craft_image_codecs::RasterColorType::Bitmap) => is_grey_icc(p),
+                Some(craft_image_codecs::RasterColorType::Cmyk) => is_cmyk_icc(p),
+                _ => is_rgb_icc(p),
+            }
+    });
+    if keep_own {
+        return Image::from_jpeg_with_icc(data, own.map(Into::into), mode.interpolate).ok();
+    }
+    let is_rgb = !matches!(
+        color,
+        Some(craft_image_codecs::RasterColorType::Gray | craft_image_codecs::RasterColorType::Bitmap | craft_image_codecs::RasterColorType::Cmyk)
+    );
+    if is_rgb
+        && own.as_deref().is_some_and(needs_srgb_conversion)
+        && let Some(rgba) = designcraft_images::decode_rgba(data.as_ref())
+    {
+        return SrgbImage::new(rgba).and_then(|img| Image::from_custom(img, mode.interpolate).ok());
+    }
+    Image::from_jpeg_with_icc(data, Some(SRGB_ICC.into()), mode.interpolate).ok()
 }
 
-/// Whether krilla would write this PNG, GIF or WebP as untagged RGB: not grey, and no profile of
-/// its own. The header inspection doesn't read WebP, which has no grey form, so a file it can't
-/// read counts as colour.
+/// Whether krilla would write this PNG, GIF or WebP as untagged RGB in PDF 1.6: not grey, and
+/// either no profile of its own or one krilla drops (wrong colour space or ICC version past 4.1).
+/// The header inspection doesn't read WebP, which has no grey form, so a file it can't read counts
+/// as colour.
 fn untagged_rgb(data: &[u8]) -> bool {
-    !is_grey(data) && embedded_icc(data).is_none()
+    !is_grey(data) && !embedded_icc(data).is_some_and(|p| pdf16_accepts_rgb_icc(&p))
 }
 
 pub(super) fn lossless(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format>, mode: RasterMode) -> Option<Image> {
@@ -165,7 +215,8 @@ thread_local! {
 }
 
 /// Opaque raster → JPEG (quality 90). `None` when the image has transparency, is too large or
-/// can't be decoded. With `tag_rgb`, the JPEG keeps the source's RGB profile, or gets sRGB.
+/// can't be decoded. With `tag_rgb`, the JPEG keeps the source's profile when PDF 1.6 accepts it,
+/// or converts/tags to sRGB.
 pub(super) fn recompress(data: &[u8], mode: RasterMode) -> Option<Image> {
     if designcraft_images::too_large_to_decode(data) {
         return None;
@@ -181,14 +232,43 @@ pub(super) fn recompress(data: &[u8], mode: RasterMode) -> Option<Image> {
     }
     // A grey image stays a grey JPEG (#1426).
     let grey = img.layout().is_gray();
-    let jpeg_image = if grey {
-        img.convert(craft_image_codecs::ChannelLayout::Gray, craft_image_codecs::SampleType::U8)
+    let icc = img.icc.as_deref();
+    let (jpeg_image, out_icc) = if grey {
+        (
+            img.convert(craft_image_codecs::ChannelLayout::Gray, craft_image_codecs::SampleType::U8),
+            mode.tag_rgb.then(|| icc.filter(|p| is_grey_icc(p) && pdf16_accepts_icc(p)).map(<[u8]>::to_vec)).flatten(),
+        )
+    } else if mode.tag_rgb && icc.is_some_and(|p| !pdf16_accepts_rgb_icc(p) && needs_srgb_conversion(p)) {
+        let converted = image::RgbaImage::from_raw(img.width(), img.height(), rgba).and_then(|rgba_img| {
+            designcraft_images::colour::to_display_rgba(
+                designcraft_images::colour::Pixels::Rgb(rgba_img),
+                icc,
+                &designcraft_images::colour::DisplayColour::active(),
+            )
+        })?;
+        let pixels = usize::try_from(converted.width()).ok()?.checked_mul(usize::try_from(converted.height()).ok()?)?;
+        let mut rgb = Vec::with_capacity(pixels.checked_mul(3)?);
+        for p in converted.pixels() {
+            rgb.extend_from_slice(&p.0[..3]);
+        }
+        let converted_img = craft_image_codecs::Image::from_raw(
+            converted.width(),
+            converted.height(),
+            craft_image_codecs::ChannelLayout::Rgb,
+            craft_image_codecs::SampleType::U8,
+            rgb,
+        )
+        .ok()?;
+        (converted_img, None)
     } else {
-        img.convert(craft_image_codecs::ChannelLayout::Rgb, craft_image_codecs::SampleType::U8)
+        (
+            img.convert(craft_image_codecs::ChannelLayout::Rgb, craft_image_codecs::SampleType::U8),
+            mode.tag_rgb.then(|| icc.filter(|p| is_rgb_icc(p) && pdf16_accepts_icc(p)).map(<[u8]>::to_vec)).flatten(),
+        )
     };
     let options = craft_image_codecs::EncodeOptions { jpeg_quality: 90, ..Default::default() };
     let buf = craft_image_codecs::encode(&jpeg_image, craft_image_codecs::Format::Jpeg, &options).ok()?;
-    jpeg(buf.into(), || embedded_icc(data).filter(|p| if grey { is_grey_icc(p) } else { is_rgb_icc(p) }), mode)
+    jpeg(buf.into(), || out_icc, mode)
 }
 
 #[cfg(test)]
