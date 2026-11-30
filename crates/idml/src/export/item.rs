@@ -347,7 +347,12 @@ impl<'a> Ex<'a> {
         props.push(El::new("GraphicBounds").attr("Left", "0").attr("Top", "0").attr("Right", num(g.size.0)).attr("Bottom", num(g.size.1)));
         let mut el = with_props(el, props);
         if !g.wrap.is_default() {
-            el.push(text_wrap_pref(&g.wrap));
+            // A custom boundary is in the frame's space in the document and in the graphic's own in IDML.
+            let mut wrap = g.wrap.clone();
+            if g.xf.determinant().abs() > 1e-12 {
+                wrap.path = wrap.path.map(|p| p.transformed(g.xf.inverse()));
+            }
+            el.push(text_wrap_pref(&wrap));
         }
         if let Some(c) = &g.clip {
             el.push(clipping_settings(c));
