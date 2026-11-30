@@ -391,20 +391,28 @@ fn justify_lines(text: &Arc<ComposedStory>, height: f64) -> Arc<ComposedStory> {
     rows.sort_by(f64::total_cmp);
     rows.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     let (Some(&last), n) = (rows.last(), rows.len().saturating_sub(1)) else { return text.clone() };
+    // The lines are spread above the cell's own footnotes, which stay where they are composed.
+    let height = text.frames[0].notes.iter().map(|n| n.rect.y0).fold(height, f64::min);
     let space = height - last;
     if n == 0 || space <= 0.01 || !text.frames[0].decos.is_empty() {
         return text.clone();
     }
     let mut moved = (**text).clone();
+    let mut shifts = Vec::with_capacity(moved.frames[0].lines.len());
     for l in &mut moved.frames[0].lines {
         let k = rows.iter().position(|b| (b - l.baseline).abs() < 1e-9).unwrap_or(0);
         let dy = space * k as f64 / n as f64;
+        shifts.push(dy);
         l.baseline += dy;
         if let Some(dc) = &mut l.drop_cap {
             dc.baseline += dy;
             dc.rect.y0 += dy;
             dc.rect.y1 += dy;
         }
+    }
+    // Inline objects move with the line they sit on.
+    for o in &mut moved.frames[0].objects {
+        o.origin.y += shifts.get(o.line).copied().unwrap_or(0.0);
     }
     Arc::new(moved)
 }
