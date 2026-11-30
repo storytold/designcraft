@@ -7157,6 +7157,46 @@ fn mojikumi_kinsoku_push_in_and_push_out_select_different_legal_breaks() {
     }
 }
 
+/// Push Out First with the paragraph composer (InDesign 20.4.1, observed with its default
+/// mojikumi set in a measure of 10 ems): a line whose punctuation could close up to take the
+/// full stop in is ended before it all the same, where Push In First takes the full stop in.
+#[test]
+fn push_out_first_pushes_out_where_the_line_could_be_squeezed() {
+    use designcraft_fonts::testing::font_mapping;
+    // Every character an em wide (the em dash's glyph), so the punctuation has its half-em blanks.
+    let glyphs: Vec<(char, char)> = "国、。「」".chars().map(|c| (c, '\u{2014}')).collect();
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test Kinsoku Em", &glyphs).unwrap());
+    let face = designcraft_fonts::FontDb::global().face("DC Test Kinsoku Em", "Regular");
+    let em = face.advance(designcraft_fonts::first_glyph(&face, &['国'])) / face.upem * 20.0;
+    let first_line = |text: &str, kind: &str, align: Align| {
+        let (mut d, sid, _) = doc_with(
+            text,
+            Rect::new(0.0, 0.0, 10.0 * em, 300.0),
+            ParaAttrs { mojikumi: Some("LineEndAllOneHalfEmEnum".into()), kinsoku_type: Some(kind.into()), align: Some(align), ..Default::default() },
+        );
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.font_family = Some("DC Test Kinsoku Em".into());
+            f.over.size = Some(20.0);
+        });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let l = all_lines(&cs)[0];
+        (l.glyphs.len(), l.end_x)
+    };
+    // Brackets, and two commas: either line holds a full em of blanks to close up.
+    for text in ["国国「国国」国国国国。国国国国", "国国国、国国、国国国。国国国国"] {
+        for align in [Align::Left, Align::LeftJustified] {
+            let (pushed_in, end) = first_line(text, "KinsokuPushInFirst", align);
+            assert_eq!(pushed_in, 11, "{text} {align:?}");
+            assert!((end - 10.0 * em).abs() < 0.01, "{text} {align:?}: {end}");
+            let (pushed_out, end) = first_line(text, "KinsokuPushOutFirst", align);
+            assert_eq!(pushed_out, 9, "{text} {align:?}");
+            // The line pushed out is short in ragged text and stretched to the measure when justified.
+            let expected = if align == Align::Left { 9.0 * em } else { 10.0 * em };
+            assert!((end - expected).abs() < 0.01, "{text} {align:?}: {end}");
+        }
+    }
+}
+
 /// A paragraph that can compress: the Mojikumi table gives its ideographs shrinkable space, so
 /// a line ending before a 禁則 boundary can be pulled in (追い込み) or pushed out (追い出し).
 fn kinsoku_push_pull_doc(kind: Option<&str>) -> (Document, StoryId) {
