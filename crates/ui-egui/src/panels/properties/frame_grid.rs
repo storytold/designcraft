@@ -46,15 +46,14 @@ pub(super) fn sections(app: &mut DesignApp, ui: &mut Ui, info: &Value) {
     let full = full_width(ui);
     let b = block(ui, FIELD_H);
     let english = app.session.prefs.show_font_names_in_english;
-    let families: Vec<(String, String)> = crate::panels::font_menu(app).iter().map(|f| (f.family.clone(), f.label(english).to_string())).collect();
+    // A grid that names no font leaves the text's font as it is: [None], as in Frame Grid Options.
+    let mut families = vec![(String::new(), tr("[None]"))];
+    families.extend(crate::panels::font_menu(app).iter().map(|f| (f.family.clone(), f.label(english).to_string())));
     let family = grid["font"].as_str().map(str::to_owned);
-    let none = tr("[None]");
-    // A grid that names no font leaves the text's font as it is: the select shows none.
-    let held = family.clone().filter(|f| families.iter().any(|(name, _)| name == f));
-    if let Some(picked) =
-        choice(ui, Some(sub(b, 0.0, 0.0, full, FIELD_H)), cid(ui, "font"), &tr("Font"), held, &families, Some(family.as_deref().unwrap_or(&none)))
-    {
-        set(app, frame, "font", json!(picked));
+    // A font that is not installed shows by its name.
+    let held = family.clone().filter(|f| families.iter().any(|(name, _)| name == f)).or_else(|| family.is_none().then(String::new));
+    if let Some(picked) = choice(ui, Some(sub(b, 0.0, 0.0, full, FIELD_H)), cid(ui, "font"), &tr("Font"), held, &families, family.as_deref()) {
+        set(app, frame, "font", if picked.is_empty() { Value::Null } else { json!(picked) });
     }
     ui.add_space(4.0);
     let b = block(ui, FIELD_H);
@@ -154,6 +153,8 @@ mod tests {
         let mut h = kit::open(app, crate::panels::properties::show);
         // The grid's fields stand where a text frame's insets do.
         assert!(kit::has(&h, Role::ComboBox, "Line Alignment") && !kit::has(&h, Role::SpinButton, "Top"));
+        // A grid that names no font says so.
+        assert!(h.query_all_by(|n| n.role() == Role::ComboBox && n.value().as_deref() == Some("[None]")).next().is_some());
         // Lines of horizontal text go left and right.
         kit::pick(&mut h, "Line Alignment", "Right Justify");
         assert_eq!(info(&mut h)["grid"]["lineAlignment"], "rightOrBottomJustify");
