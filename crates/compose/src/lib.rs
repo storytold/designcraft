@@ -5343,7 +5343,7 @@ fn layout_line(
                     .enumerate()
                     .take(line.len() - 1)
                     .skip(seg)
-                    .filter(|(_, g)| !g.moji.active && (!g.locked_advance || g.break_after != Some(false)))
+                    .filter(|(i, g)| !g.moji.active && (!g.locked_advance || g.break_after != Some(false)) && !inside_tcy_group(&line, *i))
                     .map(|(i, _)| i)
                     .collect();
                 if !gaps.is_empty() {
@@ -5554,6 +5554,13 @@ fn tab_leader(tab: &Glyph, leader: &str, x: f64, w: f64, origin: f64, out: &mut 
     }
 }
 
+/// Whether the gap after glyph `i` is inside a tate-chu-yoko group: its glyphs turn about one
+/// centre ([`shape::collapse_tcy`]), so justification adds nothing between them. The gap after
+/// the group's last glyph is an ordinary one.
+fn inside_tcy_group(line: &[Glyph], i: usize) -> bool {
+    line.get(i).is_some_and(|g| g.tcy.is_some()) && line.get(i + 1).is_some_and(|g| g.tcy.is_some())
+}
+
 /// Share `extra` points among word spaces, letter gaps and glyph scaling (see [`layout_line`]).
 fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &mut [f64], scale: &mut [f64]) {
     let stretch = extra >= 0.0;
@@ -5572,7 +5579,9 @@ fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &
         .collect();
     // Letter gaps: between visible glyphs (not after the line's last glyph).
     let last_box = line.iter().rposition(|g| !g.is_justify_space() && g.adv > 0.0).unwrap_or(0);
-    let is_box = |i: usize, g: &Glyph| i < last_box && !g.is_justify_space() && g.adv > 0.0 && (!g.locked_advance || g.break_after != Some(false));
+    let is_box = |i: usize, g: &Glyph| {
+        i < last_box && !g.is_justify_space() && g.adv > 0.0 && (!g.locked_advance || g.break_after != Some(false)) && !inside_tcy_group(line, i)
+    };
     let letter: Vec<f64> = line
         .iter()
         .enumerate()
@@ -5589,7 +5598,9 @@ fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &
     let glyph: Vec<f64> = line
         .iter()
         .map(|g| {
-            if g.is_justify_space() || g.adv <= 0.0 || g.locked_advance {
+            // A tate-chu-yoko glyph keeps its advance: scaling it would move the glyphs after it
+            // in its group off their centre.
+            if g.is_justify_space() || g.adv <= 0.0 || g.locked_advance || g.tcy.is_some() {
                 0.0
             } else {
                 let natural = g.adv / sp.glyph_desired.max(0.01);
