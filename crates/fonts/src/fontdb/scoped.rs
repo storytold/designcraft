@@ -2,7 +2,7 @@
 use super::face::{BUNDLED, FontSource, enumerate_faces};
 use super::face::{FALLBACK_FAMILY, FontFace, last_resort_face, make_face};
 use super::fallback::{cjk_chain, script_chain};
-use super::names::{alternate_names, base_style, has_wws_family, indesign_optical_size, known_as, norm, style_italic, style_weight};
+use super::names::{alternate_names, base_style, has_wws_family, indesign_optical_size, known_as, norm, same_style, style_italic, style_weight};
 use super::{Arc, BezPath, FamilyInfo, FontDb, MetadataProvider, PoisonError};
 
 /// One document's view of the [`FontDb`] ([`FontDb::scoped`]): the fonts of its `Document Fonts`
@@ -319,13 +319,14 @@ impl ScopedFonts<'_> {
     }
 
     /// InDesign's optical size style (`spec` as [`indesign_optical_size`] gives it) when the font
-    /// can show it: it has an `opsz` axis and the named style it starts from has the weight and
-    /// slant asked for. Otherwise `None`, so the face is found, and reported, as a substitute.
+    /// can show it: it has an `opsz` axis and the named style it starts from is the one asked for. Otherwise `None`, so the face is found, and reported, as a substitute.
     fn optical_size_instance(&self, family: &str, spec: &str, label: &str) -> Option<Arc<FontFace>> {
         let wanted = base_style(spec);
         let base = self.find(family, wanted)?;
         let has_opsz = base.skrifa().is_some_and(|f| f.axes().iter().any(|a| a.tag().to_be_bytes() == *b"opsz"));
-        let same = style_weight(&base.style) == style_weight(wanted) && style_italic(&base.style) == style_italic(wanted);
+        // The named style itself, or one qualified by its optical size (`Text ExtraBold`), never a
+        // fallback to another weight, slant or width.
+        let same = same_style(&base.style, wanted) || norm(&base.style).ends_with(&norm(wanted));
         if !has_opsz || !same {
             return None;
         }
