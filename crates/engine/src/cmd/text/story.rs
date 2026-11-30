@@ -2,27 +2,12 @@ use super::caret::validated_story_of;
 use super::format::{Target, effective_char_format, format_targets};
 use super::{Result, Session, StoryId, Value, bad, bool_or, json};
 
-/// The stories of the text selection, the selected cells and the selected text frames.
-pub(super) fn selected_stories(s: &Session) -> Result<Vec<StoryId>> {
-    let st = s.doc()?;
-    let mut stories: Vec<StoryId> = st.selection.text.map(|t| t.story).into_iter().chain(st.selection.cells.map(|c| c.story)).collect();
-    stories.dedup();
-    for id in &st.selection.items {
-        if let Some(tf) = st.doc.item(*id).and_then(|i| i.text_frame())
-            && !stories.contains(&tf.story)
-        {
-            stories.push(tf.story);
-        }
-    }
-    Ok(stories)
-}
-
 /// Target stories for a story-wide command: explicit `story`/`frame` if provided, else the current selection.
 pub(super) fn target_stories(s: &Session, p: &Value, cmd: &str) -> Result<Vec<StoryId>> {
     if p.get("story").is_some_and(|v| !v.is_null()) || p.get("frame").is_some_and(|v| !v.is_null()) {
         return Ok(validated_story_of(s, p, cmd)?.into_iter().collect());
     }
-    selected_stories(s)
+    Ok(s.doc()?.selected_story_ids())
 }
 
 /// Type ▸ Story: the story-wide options (Optical Margin Alignment and its size).
@@ -65,7 +50,7 @@ pub(super) fn story_options(s: &mut Session, p: &Value) -> Result<Value> {
 /// Type ▸ Story Direction.
 pub(super) fn story_direction(s: &mut Session, p: &Value) -> Result<Value> {
     let vertical = p.get("vertical").and_then(Value::as_bool).ok_or_else(|| bad("type.storyDirection", "missing vertical"))?;
-    let stories = selected_stories(s)?;
+    let stories = s.doc()?.selected_story_ids();
     s.edit(|d, _| {
         set_story_direction(d, &stories, vertical);
         Ok(json!({"stories": stories.len()}))
@@ -121,7 +106,7 @@ pub(super) fn selection_attrs(s: &mut Session, p: &Value) -> Result<Value> {
         "paraOverrides": style_para.delta(&pp).count() + style_chars.delta(&base).count(),
         "charOverrides": char_delta.count(), "characterStyleOverrides": character_style_overrides,
         "selectedText": selected.trim()});
-    let mut stories = selected_stories(s)?;
+    let mut stories = s.doc()?.selected_story_ids();
     if stories.is_empty() {
         stories.push(sid);
     }
