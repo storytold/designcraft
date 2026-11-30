@@ -14,7 +14,9 @@ from render_api.jobs import JobManager
 
 def pytest_configure(config):
     if config.option.basetemp is None:
-        config.option.basetemp = Path(__file__).resolve().parents[2] / "tmp/pytest/editorial-api"
+        basetemp = Path(__file__).resolve().parents[2] / "tmp/pytest/editorial-api"
+        basetemp.parent.mkdir(parents=True, exist_ok=True)
+        config.option.basetemp = basetemp
 
 
 @pytest.fixture
