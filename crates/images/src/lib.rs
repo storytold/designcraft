@@ -319,7 +319,7 @@ pub fn svg_tree(bytes: &[u8]) -> Option<usvg::Tree> {
     craft_svg::tree::parse(&xml, &limits, &options).ok()
 }
 
-pub use resolution::raster_resolution;
+pub use resolution::{orientation, raster_resolution};
 
 /// Natural size of a placed graphic in points: rasters at their embedded resolution when sane
 /// (one pixel per point, 72 ppi, without usable metadata), PSDs likewise, SVGs from their
