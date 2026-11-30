@@ -8586,6 +8586,26 @@ fn shading_is_a_box_per_paragraph_from_the_font_ascender_to_its_descender() {
     }
 }
 
+/// Every shaded paragraph of a long story gets its own box, in the frame's decorations before the
+/// others, whatever the number of paragraphs (the boxes are found from an index of each
+/// paragraph's lines, not by scanning the story once per box).
+#[test]
+fn a_long_run_of_shaded_paragraphs_gets_a_box_each() {
+    let n = 400;
+    let text = vec!["Line"; n].join("\n");
+    let para = ParaAttrs { shading_on: Some(true), ..Default::default() };
+    let (d, sid, fid) = doc_with(&text, Rect::new(36.0, 36.0, 300.0, 100_000.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let decos = &cs.frame(fid).unwrap().decos;
+    assert_eq!(decos.len(), n);
+    let lines = all_lines(&cs);
+    let mut tops: Vec<f64> = decos.iter().map(|dc| dc.rect.y0).collect();
+    tops.sort_by(f64::total_cmp);
+    for (top, l) in tops.iter().zip(&lines) {
+        assert!(*top < l.baseline && l.baseline - *top < 20.0, "{top} vs baseline {}", l.baseline);
+    }
+}
+
 /// A Text width rule starts at the text, past the paragraph's left indent (measured in InDesign
 /// 2026: 20 pt in for a 20 pt left indent, where the rule's end is the text's end).
 #[test]
