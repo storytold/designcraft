@@ -301,3 +301,41 @@ fn indesign_options_that_show_a_hidden_layer_draw_it() {
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     painted(&report.bytes, &[true, true]);
 }
+
+/// A layer the file hides and the placement doesn't change, listed with no current visibility,
+/// stays hidden.
+#[test]
+fn indesign_layers_with_only_their_original_visibility_keep_it() {
+    let mut doc = document(fixture(DEFAULT, "Hidden"), &[&[]]);
+    let spread = std::sync::Arc::make_mut(&mut doc.spreads[0]);
+    for item in &mut spread.items {
+        if let designcraft_doc::Content::Graphic(g) = &mut std::sync::Arc::make_mut(item).content {
+            let layer = |kv: &[(&str, &str)]| kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            g.layer_options = Some(designcraft_doc::GraphicLayerOptions {
+                layers: vec![
+                    layer(&[("Name", "$ID/Shown"), ("OriginalVisibility", "true"), ("CurrentVisibility", "false")]),
+                    layer(&[("Name", "$ID/Hidden"), ("OriginalVisibility", "false")]),
+                ],
+                ..Default::default()
+            });
+        }
+    }
+    let report =
+        export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    painted(&report.bytes, &[false, false]);
+}
+
+/// A choice that would show layers it doesn't name (a layer the file hides but the options
+/// don't list, or a shown layer the PDF doesn't have) keeps the file's defaults and warns.
+#[test]
+fn indesign_choices_that_dont_cover_the_pdfs_hidden_layers_keep_the_defaults() {
+    for layers in [&[("$ID/Shown", "true", "false")][..], &[("$ID/Elsewhere", "false", "true")][..]] {
+        let mut doc = document(fixture(DEFAULT, "Hidden"), &[&[]]);
+        with_indesign_layers(&mut doc, layers);
+        let report =
+            export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
+        assert!(report.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING), "{layers:?}: {:?}", report.warnings);
+        painted(&report.bytes, &[true, false]);
+    }
+}

@@ -169,10 +169,10 @@ impl Exporter<'_> {
     pub(crate) fn graphic(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, hidden: Option<&[String]>) {
         // No layer choice of our own: apply the one the placement kept from InDesign, when the
         // placed PDF has those layers; otherwise keep the file's defaults and say so.
-        let kept = if hidden.is_none() { g.layer_options.as_ref().and_then(designcraft_doc::GraphicLayerOptions::hidden_layer_names) } else { None };
-        let kept = kept.filter(|names| self.takes_kept_layers(g.asset, names));
-        if kept.is_none() && hidden.is_none() && g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
-        {
+        let opts = g.layer_options.as_ref().filter(|_| hidden.is_none());
+        let kept = opts.and_then(designcraft_doc::GraphicLayerOptions::kept_layer_choice);
+        let kept = kept.and_then(|(hide, named)| self.takes_kept_layers(g.asset, &hide, &named).then_some(hide));
+        if opts.is_some_and(|o| o.has_visibility_overrides() && (kept.is_none() || o.has_state_overrides())) {
             self.warn(designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING);
         }
         let hidden = hidden.or(kept.as_deref());
@@ -192,11 +192,12 @@ impl Exporter<'_> {
         }
     }
 
-    /// Whether the placed PDF takes the layer choice a placement kept from InDesign. The prepared
-    /// choice is cached under the key `graphic_placed_pdf` looks up, so drawing it doesn't parse
-    /// the PDF again.
-    fn takes_kept_layers(&mut self, asset: AssetId, names: &[String]) -> bool {
-        let request = (asset, Some(names.to_vec()));
+    /// Whether the placed PDF takes the layer choice a placement kept from InDesign: every layer
+    /// it names is in the PDF, and every layer the PDF hides by default is named (a choice shows
+    /// every layer it doesn't hide). The prepared choice is cached under the key
+    /// `graphic_placed_pdf` looks up, so drawing it doesn't parse the PDF again.
+    fn takes_kept_layers(&mut self, asset: AssetId, hide: &[String], named: &[String]) -> bool {
+        let request = (asset, Some(hide.to_vec()));
         if self.variants.contains_key(&request) {
             return true;
         }
@@ -204,7 +205,12 @@ impl Exporter<'_> {
         if proxied || !bytes.starts_with(b"%PDF") {
             return false;
         }
-        match crate::optional_content::prepare(&bytes, Some(names)) {
+        let prepare = |choice| crate::optional_content::prepare(&bytes, choice);
+        let (Ok(all), Ok(defaults)) = (prepare(Some(named)), prepare(None)) else { return false };
+        if !defaults.hidden.iter().all(|id| all.hidden.contains(id)) {
+            return false;
+        }
+        match prepare(Some(hide)) {
             Ok(variant) => {
                 self.variants.insert(request, variant);
                 true
