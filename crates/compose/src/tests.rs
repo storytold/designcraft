@@ -5929,8 +5929,7 @@ fn cjk_center_leading_measures_em_centers_across_different_sizes() {
     assert_eq!(lines.len(), 2);
     let center = |l: &Line| {
         let g = &l.glyphs[0];
-        let (a, b) = g.face.vertical_metrics();
-        l.baseline + (b - a) / (2.0 * (a + b)) * g.face.units_per_em() * g.sy
+        l.baseline + em_top_of(g) + g.face.units_per_em() * g.sy / 2.0
     };
     assert!((center(&lines[1]) - center(&lines[0]) - 30.0).abs() < 1e-6);
     assert!((lines[1].baseline - lines[0].baseline - 30.0).abs() > 0.1);
@@ -5962,8 +5961,7 @@ fn cjk_aki_below_sets_the_upper_lines_leading_below_it() {
     // below the upper line's.
     let em_top = |l: &Line| {
         let g = &l.glyphs[0];
-        let (a, b) = g.face.vertical_metrics();
-        l.baseline - a / (a + b) * g.face.units_per_em() * g.sy
+        l.baseline + em_top_of(g)
     };
     let gap = em_top(&lines[1]) - em_top(&lines[0]);
     assert!((gap - 40.0).abs() < 1e-6, "{gap}");
@@ -5988,9 +5986,8 @@ fn cjk_aki_below_measures_em_tops_and_aki_above_em_bottoms() {
         // The em box edge below the baseline (y down): its top, or its bottom one em lower.
         let edge = |l: &Line| {
             let g = &l.glyphs[0];
-            let (a, b) = g.face.vertical_metrics();
             let em = g.face.units_per_em() * g.sy;
-            let em_top = l.baseline - em * a / (a + b);
+            let em_top = l.baseline + em_top_of(g);
             if top { em_top } else { em_top + em }
         };
         assert!((edge(lines[1]) - edge(lines[0]) - 30.0).abs() < 1e-6, "{model:?}");
@@ -8849,8 +8846,30 @@ fn grid_doc(text: &str, para: ParaAttrs, edit: impl FnOnce(&mut Document, StoryI
 /// The em box centre of a line's first glyph (as the composer measures it), y down.
 fn em_centre(l: &Line) -> f64 {
     let g = &l.glyphs[0];
+    l.baseline + g.y + em_top_of(g) + g.face.units_per_em() * g.sy / 2.0
+}
+
+/// A glyph's em box top below its baseline (negative: above), y down: the font's own ideographic
+/// em box, else placed by the ascender and descender proportions.
+fn em_top_of(g: &PlacedGlyph) -> f64 {
     let (a, b) = g.face.vertical_metrics();
-    l.baseline + g.y + (b - a) / (2.0 * (a + b)) * g.face.units_per_em() * g.sy
+    g.face.ideographic_em_box().map_or(-a / (a + b) * g.face.units_per_em() * g.sy, |(top, _)| -top * g.sy)
+}
+
+/// A line aligned by its em box is placed by the font's ideographic em box, not by its line
+/// metrics: the test font's `BASE` em box and its ascender and descender have other proportions,
+/// so the two would put the em centre at different heights.
+#[test]
+fn grid_alignment_places_the_em_box_the_font_declares() {
+    use designcraft_doc::cjk::CharacterAlignment as R;
+    let para = ParaAttrs { grid_align: Some(designcraft_doc::GridAlign::AllLines), grid_reference: Some(R::EmTop), ..Default::default() };
+    let (lines, grid) = grid_doc("AB\nCD", para, |_, _| {});
+    let g = &lines[0].glyphs[0];
+    let (top, _) = g.face.ideographic_em_box().expect("the test font declares its em box");
+    let (a, b) = g.face.vertical_metrics();
+    let by_line_metrics = a / (a + b) * g.face.units_per_em();
+    assert!((top - by_line_metrics).abs() > 1.0, "the two differ in this font: {top} {by_line_metrics}");
+    assert!(lines.iter().all(|l| on_grid(l.baseline - top * l.glyphs[0].sy, grid)), "the declared em top is on the grid");
 }
 
 fn on_grid(y: f64, (start, inc): (f64, f64)) -> bool {

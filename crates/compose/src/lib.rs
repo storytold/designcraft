@@ -4751,11 +4751,18 @@ fn em_box_top(face: &designcraft_fonts::FontFace, size: f64) -> f64 {
     em * size
 }
 
-/// Em box relative to the baseline. Font ascender/descender proportions locate it;
-/// the box's total extent is the em, rather than the font's optional line gap.
+/// Em box relative to the baseline (y down), one em tall. A font with an ideographic em box of
+/// its own ([`designcraft_fonts::FontFace::ideographic_em_box`]) has it there: its line metrics
+/// (`hhea` 1160 and -288 in Noto CJK and Shippori Mincho) have other proportions than its em box
+/// (880 and -120), and a line aligned by them sat 0.08 em too high. A font without one is placed
+/// by its ascender and descender proportions.
 fn cjk_em_box(g: &Glyph) -> (f64, f64) {
-    let height = g.face.units_per_em() * g.sy.abs();
-    let top = -height * g.ascent / (g.ascent + g.descent).max(1e-9);
+    let k = g.sy.abs();
+    let height = g.face.units_per_em() * k;
+    let top = match g.face.ideographic_em_box().map(|b| -b.0 * k).filter(|t| t.is_finite()) {
+        Some(top) => top,
+        None => -height * g.ascent / (g.ascent + g.descent).max(1e-9),
+    };
     (top, top + height)
 }
 /// The ideographic character face (ICF) box relative to the baseline: the em box of
