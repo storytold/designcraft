@@ -5,7 +5,7 @@
 //! of a thread acts on every frame of it, as in InDesign.
 
 use designcraft_doc::cjk::CharacterAlignment;
-use designcraft_doc::framegrid::LineAlignment;
+use designcraft_doc::framegrid::{LineAlignment, MAX_GRID_COUNT};
 use designcraft_doc::{Align, CharAttrs, Document, FrameGrid, GridAlign, Item, ItemId, Shape, StoryId};
 use designcraft_geom::{Rect, shapes};
 use serde_json::{Value, json};
@@ -30,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Frame Grid Options…",
             [],
             None,
-            "{size?, hScale?, vScale? (1 = 100 %), charAki?, lineAki?, font?: family|null, fontStyle?: string|null, lineAlignment?: leftOrTopAlign|centerAlign|rightOrBottomAlign|leftOrTopJustify|centerJustify|rightOrBottomJustify|fullJustify, gridAlignment?: none|baseline|emTop|emCenter|emBottom|icfTop|icfBottom, characterAlignment?: baseline|emTop|emCenter|emBottom|icfTop|icfBottom, ids?} → {grids} — the grid of the selected (or given) frame grids' stories",
+            "{size?, hScale?, vScale? (1 = 100 %), charAki?, lineAki?, font?: family|null, fontStyle?: string|null, lineAlignment?: leftOrTopAlign|centerAlign|rightOrBottomAlign|leftOrTopJustify|centerJustify|rightOrBottomJustify|fullJustify, gridAlignment?: none|baseline|emTop|emCenter|emBottom|icfTop|icfBottom, characterAlignment?: baseline|emTop|emCenter|emBottom|icfTop|icfBottom, chars?, lines? (whole cells: the named frames take that many characters per line and lines), columns? (1..40), gutter? (pt; each column keeps its characters per line), ids?} → {grids} — the grid of the selected (or given) frame grids' stories. Text in the grid's format follows the change; text set otherwise keeps its own",
             has_selection,
             frame_grid_options
         ),
@@ -39,7 +39,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Frame Grid Info",
             [],
             None,
-            "{ids?} → {grids: [{id, story, vertical, grid}]} — the frame grids among the selected (or given) frames",
+            "{ids?} → {grids: [{id, story, vertical, grid, chars?, lines?, columns?, gutter?, charPitch?, linePitch?, size?: [w, h]}]} — the frame grids among the selected (or given) frames; a rectangular frame has its cell counts, columns and the pitch of its characters and lines",
             has_doc,
             frame_grid_info
         ),
@@ -123,22 +123,86 @@ fn cell_room(d: &Document, it: &Item) -> Option<(f64, f64, u32, f64, bool)> {
 pub(crate) fn fit_story_frames(d: &mut Document, sid: StoryId, old: Option<&FrameGrid>, new: &FrameGrid) {
     let frames = d.story(sid).map(|st| st.frames.clone()).unwrap_or_default();
     for id in frames {
-        let Some(it) = d.item(id) else { continue };
-        let Some((column, across, columns, gutter, vertical)) = cell_room(d, it) else { continue };
+        let Some((column, across, _, _, vertical)) = d.item(id).and_then(|it| cell_room(d, it)) else { continue };
         let (chars, lines) = old.unwrap_or(new).counts(column, across, vertical);
-        let (cells, rows) = new.extent(chars, lines, vertical);
-        let along = f64::from(columns) * cells + f64::from(columns - 1) * gutter;
-        let total = f64::from(columns) * column + f64::from(columns - 1) * gutter;
-        let (grow_along, grow_across) = (along - total, rows - across);
-        let (dw, dh) = if vertical { (grow_across, grow_along) } else { (grow_along, grow_across) };
-        let r = it.inner_bounds();
-        let to = if vertical { Rect::new(r.x0 - dw, r.y0, r.x1, r.y1 + dh) } else { Rect::new(r.x0, r.y0, r.x1 + dw, r.y1 + dh) };
-        if [to.x0, to.y0, to.x1, to.y1].iter().all(|v| v.is_finite())
-            && let Some(it) = d.item_mut(id)
-        {
-            it.path = shapes::rectangle(to);
-        }
+        set_cells(d, id, new, chars, lines);
     }
+}
+
+/// Rectangular frame `id` takes `chars` cells of `g` along each column's lines and `lines` rows,
+/// keeping the corner its text starts at.
+fn set_cells(d: &mut Document, id: ItemId, g: &FrameGrid, chars: u32, lines: u32) {
+    let Some(it) = d.item(id) else { return };
+    let Some((column, across, columns, gutter, vertical)) = cell_room(d, it) else { return };
+    let (cells, rows) = g.extent(chars, lines, vertical);
+    let along = f64::from(columns) * cells + f64::from(columns - 1) * gutter;
+    let total = f64::from(columns) * column + f64::from(columns - 1) * gutter;
+    let (grow_along, grow_across) = (along - total, rows - across);
+    let (dw, dh) = if vertical { (grow_across, grow_along) } else { (grow_along, grow_across) };
+    let r = it.inner_bounds();
+    let to = if vertical { Rect::new(r.x0 - dw, r.y0, r.x1, r.y1 + dh) } else { Rect::new(r.x0, r.y0, r.x1 + dw, r.y1 + dh) };
+    if [to.x0, to.y0, to.x1, to.y1].iter().all(|v| v.is_finite())
+        && let Some(it) = d.item_mut(id)
+    {
+        it.path = shapes::rectangle(to);
+    }
+}
+
+/// The text of story `sid` that is in grid `old`'s format follows it to `new`'s: a character whose
+/// size, scale, font or character alignment is the old grid's takes the new grid's, and a paragraph
+/// whose alignment or grid alignment is the old grid's takes the new one's. Text set otherwise (a
+/// heading at its own size, a centred paragraph) keeps what it has.
+fn follow_grid(d: &mut Document, sid: StoryId, old: &FrameGrid, new: &FrameGrid) {
+    let (from, to) = (grid_char_format(old), grid_char_format(new));
+    if from == to && old.line_alignment == new.line_alignment && old.grid_alignment == new.grid_alignment {
+        return;
+    }
+    let Some(st) = d.story_mut(sid) else { return };
+    let chars = |o: &mut CharAttrs| {
+        if o.size == from.size {
+            o.size = to.size;
+        }
+        if o.h_scale == from.h_scale {
+            o.h_scale = to.h_scale;
+        }
+        if o.v_scale == from.v_scale {
+            o.v_scale = to.v_scale;
+        }
+        if o.character_alignment == from.character_alignment {
+            o.character_alignment = to.character_alignment;
+        }
+        if o.font_family == from.font_family {
+            o.font_family.clone_from(&to.font_family);
+        }
+        if o.font_style == from.font_style {
+            o.font_style.clone_from(&to.font_style);
+        }
+    };
+    let all = 0..st.text.len();
+    if st.is_empty() {
+        // An empty story: its one (empty) run is the format typing takes.
+        if let Some(run) = st.chars.first_mut() {
+            chars(&mut run.format.over);
+        }
+    } else {
+        st.format_chars(all.clone(), |f| chars(&mut f.over));
+    }
+    let aligned = |g: &FrameGrid| {
+        (
+            Some(if g.grid_alignment.is_some() { GridAlign::AllLines } else { GridAlign::None }),
+            Some(g.grid_alignment.unwrap_or(CharacterAlignment::Baseline)),
+        )
+    };
+    st.format_paras(all, |pf| {
+        let a = &mut pf.para;
+        if a.align == Some(paragraph_align(old.line_alignment)) {
+            a.align = Some(paragraph_align(new.line_alignment));
+        }
+        if (a.grid_align, a.grid_reference) == aligned(old) {
+            (a.grid_align, a.grid_reference) = aligned(new);
+        }
+    });
+    st.rev = st.rev.wrapping_add(1);
 }
 
 fn set_grid(d: &mut Document, sid: StoryId, grid: Option<FrameGrid>) {
@@ -178,6 +242,30 @@ fn frame_type(s: &mut Session, p: &Value) -> Result<Value> {
 fn frame_grid_options(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "object.frameGridOptions";
     let d = &s.doc()?.doc;
+    // Characters per line and lines, for the frames the command names (not the rest of their threads).
+    let count = |k: &str| match p.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => match v.as_f64().filter(|n| n.fract() == 0.0 && (1.0..=f64::from(MAX_GRID_COUNT)).contains(n)) {
+            Some(n) => Ok(Some(n as u32)),
+            None => Err(bad(ID, format!("{k} is a whole number from 1 to {MAX_GRID_COUNT}"))),
+        },
+    };
+    let (chars, lines) = (count("chars")?, count("lines")?);
+    let columns = match p.get("columns") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_f64().filter(|n| n.fract() == 0.0 && (1.0..=40.0).contains(n)) {
+            Some(n) => Some(n as u32),
+            None => return Err(bad(ID, "columns is a whole number from 1 to 40")),
+        },
+    };
+    let gutter = match p.get("gutter") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_f64().filter(|n| (0.0..=15552.0).contains(n)) {
+            Some(n) => Some(n),
+            None => return Err(bad(ID, "gutter is 0 to 15552 pt")),
+        },
+    };
+    let sized = if chars.is_some() || lines.is_some() || columns.is_some() || gutter.is_some() { targets(s, p)? } else { Vec::new() };
     let mut grids = Vec::new();
     for (id, sid) in frame_stories(s, p)? {
         if let Some(g) = d.story(sid).and_then(|st| st.frame_grid.as_ref()) {
@@ -192,6 +280,18 @@ fn frame_grid_options(s: &mut Session, p: &Value) -> Result<Value> {
         for (_, sid, old, g) in grids {
             // The frames keep their characters per line and lines in the new cells.
             fit_story_frames(d, sid, Some(&old), &g);
+            for id in &sized {
+                let Some(it) = d.item(*id).filter(|it| it.text_frame().is_some_and(|tf| tf.story == sid)) else { continue };
+                let Some((column, across, _, _, vertical)) = cell_room(d, it) else { continue };
+                let (now_chars, now_lines) = g.counts(column, across, vertical);
+                // New columns keep each column's characters per line: the frame takes the columns' and gutters' width.
+                if let Some(tf) = d.item_mut(*id).and_then(Item::text_frame_mut) {
+                    tf.options.columns = columns.unwrap_or(tf.options.columns);
+                    tf.options.gutter = gutter.unwrap_or(tf.options.gutter);
+                }
+                set_cells(d, *id, &g, chars.unwrap_or(now_chars), lines.unwrap_or(now_lines));
+            }
+            follow_grid(d, sid, &old, &g);
             set_grid(d, sid, Some(g));
         }
         Ok(json!({ "grids": out }))
@@ -205,7 +305,22 @@ fn frame_grid_info(s: &mut Session, p: &Value) -> Result<Value> {
         let Some(it) = d.item(id) else { continue };
         let Some(tf) = it.text_frame() else { continue };
         if let Some(g) = d.story(tf.story).and_then(|st| st.frame_grid.as_ref()) {
-            grids.push(json!({"id": id.0, "story": tf.story.0, "vertical": d.frame_vertical(it), "grid": g}));
+            let vertical = d.frame_vertical(it);
+            let mut info = json!({"id": id.0, "story": tf.story.0, "vertical": vertical, "grid": g});
+            // A rectangular frame's cells: the counts, the columns, and the pitch along and across the lines.
+            if let Some((column, across, columns, gutter, _)) = cell_room(d, it) {
+                let g = g.sanitized();
+                let (chars, lines) = g.counts(column, across, vertical);
+                let b = it.inner_bounds();
+                info["chars"] = json!(chars);
+                info["lines"] = json!(lines);
+                info["columns"] = json!(columns);
+                info["gutter"] = json!(gutter);
+                info["charPitch"] = json!(g.cell(vertical).0 + g.char_aki);
+                info["linePitch"] = json!(g.row_pitch(vertical));
+                info["size"] = json!([b.width(), b.height()]);
+            }
+            grids.push(info);
         }
     }
     Ok(json!({ "grids": grids }))

@@ -236,3 +236,60 @@ fn only_rectangular_frames_are_fitted() {
     s.execute("object.frameType", &json!({"type": "grid"})).unwrap();
     assert_eq!(area(&s, id), before);
 }
+
+/// Text in the grid's format follows a change of the grid; text set otherwise keeps its own.
+#[test]
+fn text_in_the_grid_format_follows_the_grid() {
+    let mut s = session();
+    let (_, sid) = frame(&mut s, "見出し\n本文", json!({"grid": {"size": 10}}));
+    // The first paragraph is set by hand: 18 pt and centred.
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": "見出し".len()})).unwrap();
+    s.execute("type.char", &json!({"size": 18})).unwrap();
+    s.execute("type.para", &json!({"align": "center"})).unwrap();
+    s.execute("selection.set", &json!({"ids": [s.doc().unwrap().doc.story(sid).unwrap().frames[0].0]})).unwrap();
+    s.execute("object.frameGridOptions", &json!({"size": 12, "lineAlignment": "rightOrBottomAlign", "gridAlignment": "emTop"})).unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let st = doc.story(sid).unwrap();
+    let size = |pos: usize| doc.styles.resolve_char(&doc.styles.resolve_para(&st.paras[st.para_at(pos)]).1, st.char_format_at(pos + 1)).size;
+    let para = |k: usize| doc.styles.resolve_para(&st.paras[k]).0;
+    assert_eq!((size(0), size(st.text.len() - 1)), (18.0, 12.0), "the body follows, the heading keeps its size");
+    assert_eq!((para(0).align, para(1).align), (Align::Center, Align::Right));
+    assert_eq!((para(0).grid_reference, para(1).grid_reference), (A::EmTop, A::EmTop), "both were on the grid's alignment");
+    // What is typed into an empty frame grid follows too.
+    let (_, sid) = frame(&mut s, "", json!({"grid": {"size": 10}}));
+    s.execute("object.frameGridOptions", &json!({"size": 14})).unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let st = doc.story(sid).unwrap();
+    assert_eq!(doc.styles.resolve_char(&doc.styles.resolve_para(&st.paras[0]).1, st.char_format_at(0)).size, 14.0);
+}
+
+/// `chars` and `lines` size a frame in whole cells, and the info reports them with the pitches.
+#[test]
+fn a_frame_grid_takes_its_characters_per_line_and_lines() {
+    let mut s = session();
+    let (id, _) = frame(&mut s, "", json!({"grid": {"size": 10, "charAki": 2, "lineAki": 6}}));
+    let info = |s: &mut Session| s.execute("object.frameGridInfo", &json!({})).unwrap()["grids"][0].clone();
+    s.execute("object.frameGridOptions", &json!({"chars": 20, "lines": 5})).unwrap();
+    let i = info(&mut s);
+    assert_eq!((i["chars"].as_u64(), i["lines"].as_u64(), i["columns"].as_u64()), (Some(20), Some(5), Some(1)));
+    assert_eq!((i["charPitch"].as_f64(), i["linePitch"].as_f64()), (Some(12.0), Some(16.0)));
+    // 20 cells of 10 with 19 aki of 2, and 5 rows of 10 with 4 aki of 6.
+    assert_eq!(i["size"], json!([238.0, 74.0]));
+    let top_left = |s: &Session| {
+        let b = s.doc().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().inner_bounds();
+        (b.x0, b.y0)
+    };
+    assert_eq!(top_left(&s), (36.0, 36.0), "a horizontal frame keeps its top-left corner");
+    // One of the two alone keeps the other.
+    s.execute("object.frameGridOptions", &json!({"lines": 8})).unwrap();
+    let i = info(&mut s);
+    assert_eq!((i["chars"].as_u64(), i["lines"].as_u64()), (Some(20), Some(8)));
+    // Two columns with a gutter keep 20 characters in each column.
+    s.execute("object.frameGridOptions", &json!({"columns": 2, "gutter": 10})).unwrap();
+    let i = info(&mut s);
+    assert_eq!((i["chars"].as_u64(), i["columns"].as_u64(), i["gutter"].as_f64()), (Some(20), Some(2), Some(10.0)));
+    assert_eq!(i["size"][0], json!(2.0 * 238.0 + 10.0));
+    for bad in [json!({"chars": 0}), json!({"lines": 2.5}), json!({"chars": "many"}), json!({"columns": 41}), json!({"gutter": -1})] {
+        assert!(s.execute("object.frameGridOptions", &bad).is_err(), "{bad}");
+    }
+}

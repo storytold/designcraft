@@ -43,6 +43,7 @@ mod table_forms;
 pub(crate) mod table_layout_kit;
 pub(crate) mod text_forms;
 pub use frame_grid::open_frame_grid_options;
+pub(crate) use frame_grid::{GRID_ALIGNMENTS, line_alignments};
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
 
 #[derive(Clone, Debug, Serialize)]

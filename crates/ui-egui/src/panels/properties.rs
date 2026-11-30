@@ -15,6 +15,7 @@ use crate::{DesignApp, icons};
 
 mod document;
 mod flex;
+mod frame_grid;
 #[cfg(test)]
 mod framework_test_kit;
 mod links;
@@ -127,7 +128,13 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let info = sel_info(app);
     let has_text = app.session.active().is_some_and(|s| s.selection.text.is_some());
     if !(info.is_none() && !has_text && app.session.tool_id() == "page") {
-        selection_band(ui, &selection_title(app, &info));
+        // One selected frame grid is named as one, as InDesign names it.
+        let one_frame = info.as_ref().is_some_and(|i| i.count == 1 && i.kind == "<text frame>");
+        let title = match one_frame.then(|| frame_grid::target(app)).flatten() {
+            Some(_) => crate::i18n::tr(&app.ui.language, "Frame Grid").to_owned(),
+            None => selection_title(app, &info),
+        };
+        selection_band(ui, &title);
     }
     if has_text {
         text_style_section(app, ui);
@@ -144,8 +151,10 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         section(ui, crate::i18n::tr(&app.ui.language, "Bullets and Numbering"), true);
         bullets_section(app, ui);
         divider(ui);
-        // The frame that shows the caret, as with the frame selected.
-        if text_frame_target(app).is_some() {
+        // The frame that shows the caret, as with the frame selected; a frame grid shows its grid.
+        if let Some(grid) = frame_grid::target(app) {
+            frame_grid::sections(app, ui, &grid);
+        } else if text_frame_target(app).is_some() {
             section(ui, crate::i18n::tr(&app.ui.language, "Text Frame"), true);
             text_frame_section(app, ui);
             divider(ui);
@@ -174,17 +183,22 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         anchor_point_sections(app, ui, &i);
         return;
     }
+    // One selected frame grid shows its grid after Appearance, where a text frame shows its text's character and
+    // paragraph settings and, further down, its columns and insets (as InDesign's panel does).
+    let grid = (i.is_text && i.count == 1).then(|| frame_grid::target(app)).flatten();
     section(ui, crate::i18n::tr(&app.ui.language, "Transform"), true);
     transform_section(app, ui, &i);
     divider(ui);
-    if i.is_text && i.count == 1 {
+    if i.is_text && i.count == 1 && grid.is_none() {
         text_style_section(app, ui);
         divider(ui);
     }
     section(ui, crate::i18n::tr(&app.ui.language, "Appearance"), true);
     appearance_section(app, ui, &i);
     divider(ui);
-    if i.is_text && i.count == 1 {
+    if let Some(grid) = &grid {
+        frame_grid::sections(app, ui, grid);
+    } else if i.is_text && i.count == 1 {
         section(ui, crate::i18n::tr(&app.ui.language, "Character"), true);
         character_section(app, ui);
         divider(ui);
@@ -204,9 +218,12 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         divider(ui);
     }
     if i.is_text && i.count == 1 {
-        section(ui, crate::i18n::tr(&app.ui.language, "Text Frame"), true);
-        text_frame_section(app, ui);
-        divider(ui);
+        // A frame grid's columns are in its grid's Lines and Columns.
+        if grid.is_none() {
+            section(ui, crate::i18n::tr(&app.ui.language, "Text Frame"), true);
+            text_frame_section(app, ui);
+            divider(ui);
+        }
     } else {
         if i.is_graphic {
             section(ui, crate::i18n::tr(&app.ui.language, "Frame Fitting"), true);
