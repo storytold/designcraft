@@ -157,8 +157,15 @@ fn list_signature(starts: &NumberStarts, sid: StoryId) -> impl Iterator<Item = u
 
 /// A neighbour's document-wide numbering (its lists, footnotes and endnotes), which sets how
 /// long its text is and so where its wrapping objects sit.
-fn numbering_signature(starts: &NumberStarts, story: &Story) -> Vec<usize> {
+fn numbering_signature(doc: &Document, starts: &NumberStarts, story: &Story) -> Vec<usize> {
     let mut sig = vec![usize::MAX - 2];
+    if !story.notes.is_empty() {
+        // The labels of its footnote references follow the document's footnote options.
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!("{:?}", doc.footnote_options).hash(&mut h);
+        sig.push(h.finish() as usize);
+    }
     if !story.endnotes.is_empty() {
         sig.push(starts.endnote(story.id) as usize);
     }
@@ -250,7 +257,7 @@ impl Cache {
                 sig.push(usize::MAX - 1);
                 sig.push(hash_of(&s));
                 if let Some(starts) = &starts {
-                    sig.push(hash_of(&numbering_signature(starts, ns)));
+                    sig.push(hash_of(&numbering_signature(doc, starts, ns)));
                 }
                 keep_items.extend(k.into_iter().filter(|it| kept.insert(Arc::as_ptr(it))));
                 keep_stories.push(ns.clone());

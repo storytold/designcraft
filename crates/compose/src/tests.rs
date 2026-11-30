@@ -10675,6 +10675,30 @@ fn a_neighbours_numbering_moves_the_text_its_objects_wrap() {
 }
 
 #[test]
+fn a_neighbours_footnote_options_move_the_text_its_objects_wrap() {
+    // A neighbour's footnote reference takes the width of its label: a Start At of 99999 sets it
+    // wider than 1 and pushes the anchored object that wraps the next story onto another line.
+    let long = [LOREM; 3].join(" ");
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..Default::default() });
+    let lid = d.default_layer();
+    let (_, a) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 55.0, 400.0), lid, "Anchor", ParaFormat::default()).unwrap();
+    d.story_mut(a).unwrap().insert_note(6, "Note.", ParaFormat::default());
+    let fa = d.story(a).unwrap().frames[0];
+    let (_, b) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(320.0, 0.0, 620.0, 400.0), lid, &long, ParaFormat::default()).unwrap();
+    let left = all_lines(&compose_story(&d, b, &ComposeOptions::default()))[0].x0;
+    let area = d.item(fa).unwrap().text_area();
+    let end = d.story(a).unwrap().len();
+    anchor_box(&mut d, a, end, left - area.x0, 20.0, true, WrapMode::BoundingBox);
+    let cache = Cache::new();
+    let before = line_layout(&cache.get(&d, b, None));
+    assert_eq!(before, line_layout(&compose_story(&d, b, &ComposeOptions::default())));
+    d.footnote_options.start_at = 99999;
+    let fresh = line_layout(&compose_story(&d, b, &ComposeOptions::default()));
+    assert_ne!(fresh, before, "the wider label moves the object");
+    assert_eq!(line_layout(&cache.get(&d, b, None)), fresh);
+}
+
+#[test]
 fn many_stories_in_continuing_lists_compose_quickly() {
     // Regression: each story's cache lookup searched the whole item tree per story and per list
     // to order the stories by page, so a 677-story book took 69 s to compose and a second per
