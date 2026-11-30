@@ -1950,7 +1950,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         carry.drain(..=i);
     } else {
         carry.clear();
-        baseline = cur.next_baseline(f, col, advance, asc, tops, pp);
+        baseline = cur.next_baseline(f, col, advance, asc, tops, (line_no == 0).then_some(&pp.rule_above));
         if cur.last_baseline.is_some() {
             baseline += cur.last_reference - reference;
         }
@@ -2475,7 +2475,11 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             (base_chars.size * 0.75, (base_chars.size * 0.8, 0.0))
         };
         let est_tops = Tops { typo_ascent: est_asc, cap: est_asc * 0.72, xh: est_asc * 0.5, em: base_chars.size * 0.88 };
-        let est_first = if carry.is_empty() { cur.next_baseline(f, col, base_leading, est_asc, est_tops, pp) } else { carry_baseline + base_leading };
+        let est_first = if carry.is_empty() {
+            cur.next_baseline(f, col, base_leading, est_asc, est_tops, (line_no == 0).then_some(&pp.rule_above))
+        } else {
+            carry_baseline + base_leading
+        };
         let est_jump = cur.jump(f, base_leading, est_asc, est_tops);
         let slots = estimate_slots(f, col, est_first, est_jump, base_leading, base_chars.size, est_band, &glyphs[g0..], rtl, &carry);
         let breaks = choose_paragraph_breaks(BreakInput {
@@ -3139,10 +3143,6 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
                 .map(|l| if r.column_width { (l.x0, l.x1) } else { (l.x0, l.end_x) })
                 .unwrap_or((0.0, 0.0));
             let (color, tint) = rule_color(r, above);
-            // Keep In Frame: not above the frame, as InDesign's (its top, not the text area's
-            // below the top inset).
-            let top = frames.get(fi).map_or(f64::NEG_INFINITY, |f| f.area.y0 - if f.vertical { 0.0 } else { f.opts.inset[0] });
-            let y = if r.keep_in_frame && y - r.weight < top { top + r.weight } else { y };
             let rect = Rect::new(col.0 + r.left_indent, y - r.weight, col.1 - r.right_indent, y);
             ft.decos.extend(rule_decos(doc, r, rect, (color, tint), above));
         }
@@ -4701,10 +4701,16 @@ impl Cursor {
     }
     /// Baseline for the next line with leading `lead`, ascent `asc` and first baseline heights
     /// `tops`.
-    fn next_baseline(&self, f: &FrameSpec, col: Rect, lead: f64, asc: f64, tops: Tops, _pp: &ParaProps) -> f64 {
+    fn next_baseline(&self, f: &FrameSpec, col: Rect, lead: f64, asc: f64, tops: Tops, above: Option<&designcraft_doc::Rule>) -> f64 {
         match self.last_baseline {
             Some(b) => b + lead + self.pending,
-            None => col.y0 + first_baseline_offset(f, lead, asc, tops),
+            None => {
+                let natural = first_baseline_offset(f, lead, asc, tops);
+                let offset = above
+                    .filter(|r| r.on && r.keep_in_frame && f.opts.first_baseline != FirstBaseline::Fixed)
+                    .map_or(natural, |r| natural.max(r.offset + r.weight));
+                col.y0 + offset
+            }
         }
     }
     /// How the next line clears a Jump Object wrap: by whole leadings below the line above, or, first
