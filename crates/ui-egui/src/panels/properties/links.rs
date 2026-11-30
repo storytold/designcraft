@@ -957,6 +957,29 @@ mod ui223_links_tests {
     }
 
     #[test]
+    fn ui223_links_empty_list_drops_the_selected_link_before_undo_restores_it() {
+        let (app, items, assets) = graphics();
+        let mut h = harness(app);
+        click(&mut h, "studio-b/photo.svg");
+        assert!(!button(&h, "Go To").facts.as_ref().unwrap().disabled);
+
+        let deleted = h.state_mut().run("edit.clear", json!({"ids": items})).unwrap();
+        assert_eq!(deleted["deleted"], 3);
+        idle(&mut h, 3);
+        assert!(h.query_by_label("No placed graphics.").is_some());
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        idle(&mut h, 3);
+        assert!(h.query_by_label("studio-b/photo.svg").is_some(), "the same link has returned");
+        assert!(h.query_by_label("Choose a link.").is_some(), "the empty list retired the old selection");
+        assert!(h.query_by_label("Go To").is_none(), "restoring the links does not select one");
+
+        click(&mut h, "studio-b/photo.svg");
+        let go = button(&h, "Go To");
+        click_at(&mut h, go.rect);
+        assert_last_command(h.state(), "links.goTo", json!({"asset": assets[1].0}));
+    }
+
+    #[test]
     fn ui223_links_pointer_go_to_preserves_same_named_asset_identity() {
         let (app, items, assets) = graphics();
         let mut h = harness(app);
