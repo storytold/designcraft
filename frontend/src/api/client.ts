@@ -78,7 +78,7 @@ export class ApiClient {
       const fallback = `서버가 요청을 처리하지 못했습니다 (HTTP ${response.status}). 백엔드 상태를 확인해주세요.`;
       const message =
         response.status === 401
-          ? 'API 인증이 필요합니다. 연결 설정에서 Bearer 토큰을 입력해주세요.'
+          ? 'API 인증이 필요합니다. 연결 설정에서 토큰을 입력해주세요.'
           : response.status === 409
             ? `다른 작업으로 상태가 바뀌었거나 현재 상태에서 실행할 수 없습니다. 새로고침 후 확인해주세요. ${detail(body.detail)}`
             : detail(body.detail || (Object.keys(body).length ? body : fallback));

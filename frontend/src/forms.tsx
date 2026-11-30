@@ -37,7 +37,7 @@ export function ConnectionModal({
         <div className="info-box">
           API는 개발 서버를 통해 연결됩니다. 인증 토큰은 현재 화면의 메모리에만 보관합니다.
         </div>
-        <Field label="Bearer 토큰" hint="서버에 인증이 설정되지 않았다면 비워두세요.">
+        <Field label="인증 토큰" hint="서버에 인증이 설정되지 않았다면 비워두세요.">
           <input
             type="password"
             autoComplete="off"

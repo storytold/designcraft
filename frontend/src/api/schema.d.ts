@@ -1557,7 +1557,7 @@ export interface operations {
                     "application/json": components["schemas"]["RenderJob"][];
                 };
             };
-            /** @description 설정된 Bearer 토큰이 없거나 일치하지 않음 */
+            /** @description 설정된 토큰이 없거나 일치하지 않음 */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -1612,7 +1612,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description 설정된 Bearer 토큰이 없거나 일치하지 않음 */
+            /** @description 설정된 토큰이 없거나 일치하지 않음 */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -1698,7 +1698,7 @@ export interface operations {
                     "application/json": components["schemas"]["RenderJob"];
                 };
             };
-            /** @description 설정된 Bearer 토큰이 없거나 일치하지 않음 */
+            /** @description 설정된 토큰이 없거나 일치하지 않음 */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -1749,7 +1749,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description 설정된 Bearer 토큰이 없거나 일치하지 않음 */
+            /** @description 설정된 토큰이 없거나 일치하지 않음 */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -1813,7 +1813,7 @@ export interface operations {
                     "application/json": components["schemas"]["Artifact"][];
                 };
             };
-            /** @description 설정된 Bearer 토큰이 없거나 일치하지 않음 */
+            /** @description 설정된 토큰이 없거나 일치하지 않음 */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -1879,7 +1879,7 @@ export interface operations {
                     "application/pdf": string;
                 };
             };
-            /** @description 설정된 Bearer 토큰이 없거나 일치하지 않음 */
+            /** @description 설정된 토큰이 없거나 일치하지 않음 */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -1943,7 +1943,7 @@ export interface operations {
                     "application/json": components["schemas"]["RenderJob"];
                 };
             };
-            /** @description 설정된 Bearer 토큰이 없거나 일치하지 않음 */
+            /** @description 설정된 토큰이 없거나 일치하지 않음 */
             401: {
                 headers: {
                     [name: string]: unknown;

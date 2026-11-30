@@ -60,7 +60,11 @@ def editorial_router(service: EditorialService, authenticate):
             "max_attempts": 5,
             "max_upload_bytes": service.settings.max_upload_bytes,
             "policy": "user-authored; natural-language checks require recorded review",
-            "authentication": "single shared bearer token; single tenant",
+            "authentication": (
+                "none"
+                if not service.settings.token
+                else "single shared token; single tenant"
+            ),
         }
 
     @router.post("/projects", response_model=Resource[ProjectInput], status_code=201)

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DesignCraft Editorial API",
-    "description": "원고·사진·사용자 정책 → 분석·템플릿 → 배치 계획 → 실제 CLI 편집·PDF 검수 API. 모델 미연결 시 계획 대기 상태이며 구조화된 계획을 제출할 수 있습니다. IDML_API_TOKEN이 설정된 서버에서는 /api 및 /renders 요청에 Authorization: Bearer <token>이 필요합니다. 202는 작업 접수 성공이며 렌더링 성공 여부는 작업 status로 확인합니다.",
+    "description": "원고·사진·사용자 정책 → 분석·템플릿 → 배치 계획 → 실제 CLI 편집·PDF 검수 API. 모델 미연결 시 계획 대기 상태이며 구조화된 계획을 제출할 수 있습니다. IDML_API_TOKEN이 설정된 서버에서는 /api 및 /renders 요청에 인증 토큰이 필요합니다. 202는 작업 접수 성공이며 렌더링 성공 여부는 작업 status로 확인합니다.",
     "version": "0.2.0"
   },
   "paths": {
@@ -112,7 +112,7 @@
             }
           },
           "401": {
-            "description": "설정된 Bearer 토큰이 없거나 일치하지 않음",
+            "description": "설정된 토큰이 없거나 일치하지 않음",
             "content": {
               "application/json": {
                 "schema": {
@@ -267,7 +267,7 @@
             }
           },
           "401": {
-            "description": "설정된 Bearer 토큰이 없거나 일치하지 않음",
+            "description": "설정된 토큰이 없거나 일치하지 않음",
             "content": {
               "application/json": {
                 "schema": {
@@ -333,7 +333,7 @@
             }
           },
           "401": {
-            "description": "설정된 Bearer 토큰이 없거나 일치하지 않음",
+            "description": "설정된 토큰이 없거나 일치하지 않음",
             "content": {
               "application/json": {
                 "schema": {
@@ -409,7 +409,7 @@
             "description": "Successful Response"
           },
           "401": {
-            "description": "설정된 Bearer 토큰이 없거나 일치하지 않음",
+            "description": "설정된 토큰이 없거나 일치하지 않음",
             "content": {
               "application/json": {
                 "schema": {
@@ -515,7 +515,7 @@
             }
           },
           "401": {
-            "description": "설정된 Bearer 토큰이 없거나 일치하지 않음",
+            "description": "설정된 토큰이 없거나 일치하지 않음",
             "content": {
               "application/json": {
                 "schema": {
@@ -633,7 +633,7 @@
             }
           },
           "401": {
-            "description": "설정된 Bearer 토큰이 없거나 일치하지 않음",
+            "description": "설정된 토큰이 없거나 일치하지 않음",
             "content": {
               "application/json": {
                 "schema": {
@@ -736,7 +736,7 @@
             }
           },
           "401": {
-            "description": "설정된 Bearer 토큰이 없거나 일치하지 않음",
+            "description": "설정된 토큰이 없거나 일치하지 않음",
             "content": {
               "application/json": {
                 "schema": {

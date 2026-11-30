@@ -7,7 +7,6 @@ services:
     init: true
     restart: unless-stopped
     environment:
-      IDML_API_TOKEN_FILE: /run/secrets/api_token
       IDML_API_RENDER_WORKERS: "1"
       IDML_API_MAX_JOBS: "16"
       IDML_API_MAX_UPLOAD_BYTES: "${IDML_API_MAX_UPLOAD_BYTES:-2147483648}"
@@ -15,8 +14,6 @@ services:
       IDML_API_MAX_UNPACKED_FILE_BYTES: "${IDML_API_MAX_UNPACKED_FILE_BYTES:-2147483648}"
       IDML_API_UPLOAD_TIMEOUT: "${IDML_API_UPLOAD_TIMEOUT:-900}"
       IDML_API_RENDER_TIMEOUT: "300"
-    secrets:
-      - api_token
     volumes:
       - work:/app/tmp
       - finals:/app/test/output
@@ -67,9 +64,6 @@ services:
     logging:
       driver: json-file
       options: {max-size: 10m, max-file: "3"}
-secrets:
-  api_token:
-    file: ./deploy/secrets/api-token
 volumes:
   work:
   finals:

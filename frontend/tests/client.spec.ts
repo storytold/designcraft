@@ -22,7 +22,7 @@ test('authentication stays in the header and request bodies use JSON', async () 
   expect(sent.body).toBe('{"name":"Synthetic"}');
 });
 
-test('download URLs cannot forward the bearer token to another origin', async () => {
+test('download URLs cannot forward the authorization token to another origin', async () => {
   let called = false;
   globalThis.fetch = async () => {
     called = true;
@@ -85,7 +85,7 @@ test('version conflict is surfaced without retrying a mutation', async () => {
 
 test('authentication and validation errors give readable messages', async () => {
   globalThis.fetch = async () => Response.json({ detail: 'Unauthorized' }, { status: 401 });
-  await expect(new ApiClient().get('/api/projects')).rejects.toThrow('Bearer 토큰');
+  await expect(new ApiClient().get('/api/projects')).rejects.toThrow('토큰');
   globalThis.fetch = async () =>
     Response.json(
       { detail: [{ loc: ['body', 'text'], msg: 'invalid source field' }] },

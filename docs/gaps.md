@@ -37,7 +37,7 @@
   reentered after a reload. Account/organization auth remains outside this work.
 
 - The optional [editorial HTTP wrapper](../backend/README.md) is a single-tenant local
-  service with a shared Bearer token, not an OS sandbox or deployed multi-user application.
+  service with a shared token, not an OS sandbox or deployed multi-user application.
   No model is configured by default: jobs await structured plans, and provider adapters must
   enforce network deadlines. It analyzes source IDML observations/graphs; cross-issue guide
   aggregation remains in the existing scripts. PDF OCR is not implemented.

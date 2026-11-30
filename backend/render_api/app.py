@@ -24,7 +24,7 @@ from .uploads import CHUNK, InvalidPackage, unpack
 
 ERROR_DETAILS = {
     400: "빈 파일, 잘못된 ZIP 패키지 또는 잘못된 요청 헤더",
-    401: "설정된 Bearer 토큰이 없거나 일치하지 않음",
+    401: "설정된 토큰이 없거나 일치하지 않음",
     404: "작업 또는 결과 파일을 찾을 수 없음",
     408: "업로드 제한 시간 초과",
     409: "현재 작업 상태에서 요청을 수행할 수 없음",
@@ -53,11 +53,11 @@ def error_responses(*codes):
 
 
 def authorized(header: str, token: str) -> bool:
+    if not token:
+        return True
     scheme, _, supplied = header.partition(" ")
-    return not token or (
-        scheme.lower() == "bearer"
-        and hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8"))
-    )
+    candidate = supplied if scheme.lower() == "bearer" else header
+    return hmac.compare_digest(candidate.encode("utf-8"), token.encode("utf-8"))
 
 
 class UploadGate:
@@ -81,9 +81,8 @@ class UploadGate:
             headers.get(b"authorization", b"").decode("latin-1"), self.settings.token
         ):
             await JSONResponse(
-                {"detail": "Invalid or missing bearer token"},
+                {"detail": "Invalid or missing token"},
                 status_code=401,
-                headers={"WWW-Authenticate": "Bearer"},
             )(scope, receive, send)
             return
         multipart = headers.get(b"content-type", b"").startswith(b"multipart/form-data")
@@ -189,7 +188,7 @@ def create_app(
             "원고·사진·사용자 정책 → 분석·템플릿 → 배치 계획 → 실제 CLI 편집·PDF 검수 API. "
             "모델 미연결 시 계획 대기 상태이며 구조화된 계획을 제출할 수 있습니다. "
             "IDML_API_TOKEN이 설정된 서버에서는 /api 및 /renders 요청에 "
-            "Authorization: Bearer <token>이 필요합니다. "
+            "인증 토큰이 필요합니다. "
             "202는 작업 접수 성공이며 렌더링 성공 여부는 작업 status로 확인합니다."
         ),
         lifespan=lifespan,
@@ -210,8 +209,7 @@ def create_app(
         if not authorized(header, settings.token):
             raise HTTPException(
                 status_code=401,
-                detail="Invalid or missing bearer token",
-                headers={"WWW-Authenticate": "Bearer"},
+                detail="Invalid or missing token",
             )
 
     router = APIRouter(dependencies=[Depends(authenticate)], tags=["renders"])
