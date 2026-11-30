@@ -422,6 +422,8 @@ mod document_fonts_tests {
         assert_eq!(r["missingFonts"].as_array().unwrap().len(), 9, "{r}");
         let warning = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).find(|w| w.contains("fonts are missing")).unwrap();
         assert!(warning.starts_with("9 fonts are missing: ") && warning.contains(" and 3 more."), "{warning}");
+        // Where to get the whole list from a command line too, not only from a menu.
+        assert!(warning.contains("font.list"), "{warning}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -162,7 +162,7 @@ pub(crate) fn missing_on_open(d: &Document) -> (Option<String>, Vec<Value>) {
     };
     let what = if fonts.len() == 1 { "font is" } else { "fonts are" };
     let warning = format!(
-        "{} {what} missing: {}{more}. The text is set in substitute fonts; Type › Find/Replace Font lists them.",
+        "{} {what} missing: {}{more}. The text is set in substitute fonts; Type › Find/Replace Font, or the font.list command, lists them all.",
         fonts.len(),
         named.join(", ")
     );
