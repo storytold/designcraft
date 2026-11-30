@@ -365,8 +365,8 @@ fn right_hang(g: &Glyph, sp: &Spacing) -> f64 {
 /// decimals stay whole.
 fn dot_break(glyphs: &[Glyph], i: usize) -> bool {
     let letter = |g: &&Glyph| g.ch.is_alphabetic() && !is_cjk(g.ch);
-    // A ligature is one glyph for several letters: its further bytes count too.
-    let letters = |g: &Glyph| 1 + g.len.saturating_sub(g.ch.len_utf8());
+    // A ligature is one glyph for several letters, and a letter with combining marks one letter.
+    let letters = |g: &Glyph| usize::from(g.letters);
     glyphs[i].ch == '.'
         && glyphs[..i].iter().rev().take_while(letter).filter(|g| g.len > 0).take(3).map(letters).sum::<usize>() >= 3
         && glyphs[i + 1..].iter().take_while(letter).filter(|g| g.len > 0).take(2).map(letters).sum::<usize>() >= 2

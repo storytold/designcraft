@@ -8142,9 +8142,13 @@ fn a_web_address_breaks_after_a_dot_between_letters_but_a_decimal_stays_whole() 
         let lines = tracked_lines(dec, width("pay 12.") + 1.0, para.clone(), 0.0);
         assert!(lines.iter().all(|l| !dec[l.range.clone()].trim().ends_with('.')), "{composer:?}");
         let para = ParaAttrs { hyphenate: Some(false), ..para };
-        for (text, head) in
-            [("see the e.g. note", "see the e."), ("made in the U.S.A. today", "made in the U."), ("she holds a Ph.D. now", "she holds a Ph.")]
-        {
+        // A decomposed accent is one letter with its base, not extra letters.
+        for (text, head) in [
+            ("see the e.g. note", "see the e."),
+            ("made in the U.S.A. today", "made in the U."),
+            ("she holds a Ph.D. now", "she holds a Ph."),
+            ("she holds a Pe\u{301}.Do now", "she holds a Pe\u{301}."),
+        ] {
             let lines = tracked_lines(text, width(head) + 1.0, para.clone(), 0.0);
             let words: Vec<_> = lines.iter().flat_map(|l| text[l.range.clone()].split_whitespace()).collect();
             assert_eq!(words, text.split_whitespace().collect::<Vec<_>>(), "{composer:?}");

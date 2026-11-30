@@ -16,6 +16,10 @@ pub struct Glyph {
     /// Story byte offset of the cluster and its byte length (0 for generated glyphs).
     pub byte: usize,
     pub len: usize,
+    /// Letters in the cluster's source text, counted as grapheme clusters that start with a letter:
+    /// a ligature is several, a letter with combining marks or vowel signs one (0 on glyphs that
+    /// own no bytes).
+    pub letters: u8,
     /// First source character of the cluster (special characters keep their code).
     pub ch: char,
     /// What a generated glyph (page number, list label) reads as in exported text, since its
@@ -1110,6 +1114,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         gid: face.glyph_for(' '),
         byte,
         len: ch.len_utf8(),
+        letters: cluster_letters(ch.encode_utf8(&mut [0; 4])),
         ch,
         generated_text: None,
         adv: 0.0,
@@ -1275,6 +1280,7 @@ fn shape_segment(
             gid: sg.gid,
             byte,
             len: if first_in_cluster || replacement.is_some() { len } else { 0 },
+            letters: if first_in_cluster && replacement.is_none() { cluster_letters(text.get(byte..byte + len).unwrap_or("")) } else { 0 },
             ch,
             generated_text,
             adv,
@@ -1427,6 +1433,13 @@ fn fit_auto_tcy(glyphs: &mut [Glyph], auto: &[std::ops::Range<usize>]) {
     }
 }
 
+/// Letters in a cluster's source text (see [`Glyph::letters`]).
+fn cluster_letters(text: &str) -> u8 {
+    use unicode_segmentation::UnicodeSegmentation;
+    let n = text.graphemes(true).filter(|g| g.chars().next().is_some_and(char::is_alphabetic)).count();
+    u8::try_from(n).unwrap_or(u8::MAX)
+}
+
 /// A hyphen glyph in the face/size of `g`, placed after it (zero source length).
 pub(crate) fn hyphen_after(g: &Glyph) -> Glyph {
     let gid = designcraft_fonts::first_glyph(&g.face, &['-', '\u{2010}']);
@@ -1437,6 +1450,7 @@ pub(crate) fn hyphen_after(g: &Glyph) -> Glyph {
     h.dy = 0.0;
     h.byte = g.byte + g.len;
     h.len = 0;
+    h.letters = 0;
     h.ch = '-';
     h.rendered_char = '-';
     h.moji = Default::default();
