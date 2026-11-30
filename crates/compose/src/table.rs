@@ -263,7 +263,7 @@ pub(crate) fn place_table(
                             return natural;
                         }
                         let ins = &table.cells[r * nc + c].insets;
-                        layouts[r * nc + c].as_ref().map_or(0.0, |l| capped_content(&l.line_heights, ins[0] + ins[2], row.max_height))
+                        layouts[r * nc + c].as_ref().map_or(0.0, |l| capped_content(&l.line_heights, ins[0] + ins[2], row.max_height, natural))
                     })
                     .fold(0.0, f64::max);
                 content.max(row.height)
@@ -394,7 +394,11 @@ pub(crate) fn place_table(
 /// without the insets, `insets` their top and bottom sum). The lines after the first one that does
 /// not fit are left out of the cell by [`clip_overset`] whatever their own height, so they do not
 /// count here either.
-fn capped_content(line_heights: &[f64], insets: f64, max: f64) -> f64 {
+fn capped_content(line_heights: &[f64], insets: f64, max: f64, natural: f64) -> f64 {
+    // A cell with no lines to cut at (its content is a note or an object) is capped at `max` whole.
+    if line_heights.is_empty() {
+        return natural.min(max);
+    }
     line_heights.iter().map(|h| h + insets).take_while(|h| *h <= max + 0.01).fold(0.0, f64::max)
 }
 
@@ -1033,10 +1037,12 @@ mod height_tests {
     fn a_capped_row_counts_only_the_prefix_of_lines_that_fits() {
         // A later short line does not count once an earlier line has not fit: the cell shows the
         // lines before the first one that does not.
-        assert_eq!(capped_content(&[20.0, 80.0, 40.0], 0.0, 50.0), 20.0);
-        assert_eq!(capped_content(&[20.0, 80.0, 40.0], 8.0, 50.0), 28.0);
-        assert_eq!(capped_content(&[20.0, 40.0, 60.0], 0.0, 50.0), 40.0, "increasing lines: the last whole line");
-        assert_eq!(capped_content(&[60.0, 80.0], 0.0, 50.0), 0.0, "no line fits");
+        assert_eq!(capped_content(&[20.0, 80.0, 40.0], 0.0, 50.0, 999.0), 20.0);
+        assert_eq!(capped_content(&[20.0, 80.0, 40.0], 8.0, 50.0, 999.0), 28.0);
+        assert_eq!(capped_content(&[20.0, 40.0, 60.0], 0.0, 50.0, 999.0), 40.0, "increasing lines: the last whole line");
+        assert_eq!(capped_content(&[60.0, 80.0], 0.0, 50.0, 999.0), 0.0, "no line fits");
+        assert_eq!(capped_content(&[], 4.0, 50.0, 120.0), 50.0, "no lines to cut at: capped whole, not collapsed to the minimum");
+        assert_eq!(capped_content(&[], 4.0, 50.0, 30.0), 30.0, "no lines, under the maximum");
     }
 
     #[test]
