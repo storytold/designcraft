@@ -2502,8 +2502,9 @@ fn a_justified_cell_keeps_its_lines_off_its_footnotes_and_moves_inline_objects()
     let (ft, fj) = (&top.frames[0], &just.frames[0]);
     assert_eq!(fj.notes[0].rect, ft.notes[0].rect, "the cell's footnote stays where it is");
     let limit = fj.notes[0].rect.y0 - space_before;
-    assert!(fj.lines.iter().all(|l| l.baseline <= limit + 0.01), "lines stay above the footnote: {limit}");
-    assert!((fj.lines.last().unwrap().baseline - limit).abs() < 0.01, "and reach it: {limit}");
+    assert!(fj.lines.iter().all(|l| l.baseline + l.descent <= limit + 0.01), "lines and their descenders stay above the footnote: {limit}");
+    let last = fj.lines.last().unwrap();
+    assert!((last.baseline + last.descent - limit).abs() < 0.01, "and the last one reaches it: {limit}");
     // Without a note, the object moves with the last line.
     let (top, _) = compose(VerticalJustification::Top, false, true);
     let (just, _) = compose(VerticalJustification::Justify, false, true);

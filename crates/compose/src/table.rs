@@ -391,8 +391,15 @@ fn justify_lines(text: &Arc<ComposedStory>, height: f64) -> Arc<ComposedStory> {
     rows.sort_by(f64::total_cmp);
     rows.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     let (Some(&last), n) = (rows.last(), rows.len().saturating_sub(1)) else { return text.clone() };
-    // The lines are spread above the cell's own footnotes, which stay where they are composed.
-    let height = text.frames[0].notes.iter().map(|n| n.rect.y0).fold(height, f64::min);
+    // The lines are spread above the cell's own footnotes, which stay where they are composed: the
+    // last line's descenders stay above them, where without notes they hang out of the cell.
+    let notes_top = text.frames[0].notes.iter().map(|n| n.rect.y0).fold(f64::INFINITY, f64::min);
+    let height = if notes_top.is_finite() {
+        let last_descent = lines.iter().filter(|l| (l.baseline - last).abs() < 1e-9).map(|l| l.descent).fold(0.0, f64::max);
+        height.min(notes_top - last_descent)
+    } else {
+        height
+    };
     let space = height - last;
     if n == 0 || space <= 0.01 || !text.frames[0].decos.is_empty() {
         return text.clone();
