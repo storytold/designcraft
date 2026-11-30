@@ -279,3 +279,25 @@ fn indesign_layers_missing_from_the_pdf_keep_the_defaults_and_warn() {
     assert!(report.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING), "{:?}", report.warnings);
     painted(&report.bytes, &[true, false]);
 }
+
+/// Options that hide nothing and show no hidden layer keep the file's defaults, and say so.
+#[test]
+fn indesign_options_that_hide_nothing_keep_the_defaults() {
+    let mut doc = document(fixture(DEFAULT, "Hidden"), &[&[]]);
+    with_indesign_layers(&mut doc, &[("$ID/Shown", "", "true")]);
+    let report =
+        export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
+    assert!(report.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING), "{:?}", report.warnings);
+    painted(&report.bytes, &[true, false]);
+}
+
+/// Showing a layer the file hides is a choice too: every layer is drawn.
+#[test]
+fn indesign_options_that_show_a_hidden_layer_draw_it() {
+    let mut doc = document(fixture(DEFAULT, "Hidden"), &[&[]]);
+    with_indesign_layers(&mut doc, &[("$ID/Hidden", "false", "true")]);
+    let report =
+        export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    painted(&report.bytes, &[true, true]);
+}

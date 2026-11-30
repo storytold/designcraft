@@ -170,11 +170,7 @@ impl Exporter<'_> {
         // No layer choice of our own: apply the one the placement kept from InDesign, when the
         // placed PDF has those layers; otherwise keep the file's defaults and say so.
         let kept = if hidden.is_none() { g.layer_options.as_ref().and_then(designcraft_doc::GraphicLayerOptions::hidden_layer_names) } else { None };
-        let kept = kept.filter(|names| {
-            self.asset_output(g.asset).is_some_and(|(bytes, _, proxied)| {
-                !proxied && bytes.starts_with(b"%PDF") && crate::optional_content::prepare(&bytes, Some(names)).is_ok()
-            })
-        });
+        let kept = kept.filter(|names| self.takes_kept_layers(g.asset, names));
         if kept.is_none() && hidden.is_none() && g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
         {
             self.warn(designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING);
@@ -193,6 +189,27 @@ impl Exporter<'_> {
                 }
             }
             None => self.graphic_unclipped(s, g, hidden),
+        }
+    }
+
+    /// Whether the placed PDF takes the layer choice a placement kept from InDesign. The prepared
+    /// choice is cached under the key `graphic_placed_pdf` looks up, so drawing it doesn't parse
+    /// the PDF again.
+    fn takes_kept_layers(&mut self, asset: AssetId, names: &[String]) -> bool {
+        let request = (asset, Some(names.to_vec()));
+        if self.variants.contains_key(&request) {
+            return true;
+        }
+        let Some((bytes, _, proxied)) = self.asset_output(asset) else { return false };
+        if proxied || !bytes.starts_with(b"%PDF") {
+            return false;
+        }
+        match crate::optional_content::prepare(&bytes, Some(names)) {
+            Ok(variant) => {
+                self.variants.insert(request, variant);
+                true
+            }
+            Err(_) => false,
         }
     }
 

@@ -33,19 +33,23 @@ pub const GRAPHIC_LAYER_RENDERING_WARNING: &str =
 
 impl GraphicLayerOptions {
     /// The layers this placement shows hidden (InDesign's Object Layer Options), by layer name,
-    /// when it overrides the file's visibility at all.
+    /// when it hides a layer or shows one the file hides; otherwise `None` keeps the file's
+    /// defaults.
     pub fn hidden_layer_names(&self) -> Option<Vec<String>> {
         if !self.has_visibility_overrides() {
             return None;
         }
-        Some(
-            self.layers
-                .iter()
-                .filter(|layer| layer.get("CurrentVisibility").is_some_and(|v| v == "false"))
-                .filter_map(|layer| layer.get("Name"))
-                .map(|name| name.strip_prefix("$ID/").unwrap_or(name).to_string())
-                .collect(),
-        )
+        let hidden: Vec<String> = self
+            .layers
+            .iter()
+            .filter(|layer| layer.get("CurrentVisibility").is_some_and(|v| v == "false"))
+            .filter_map(|layer| layer.get("Name"))
+            .map(|name| name.strip_prefix("$ID/").unwrap_or(name).to_string())
+            .collect();
+        let shows_a_hidden_one = self.layers.iter().any(|layer| {
+            layer.get("CurrentVisibility").is_some_and(|v| v == "true") && layer.get("OriginalVisibility").is_some_and(|v| v == "false")
+        });
+        (!hidden.is_empty() || shows_a_hidden_one).then_some(hidden)
     }
 
     pub fn has_visibility_overrides(&self) -> bool {
