@@ -7,7 +7,7 @@ fn control_bar_shows_its_second_row() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
     app.run("file.newSample", json!({})).unwrap();
     app.ui.control_bar = true;
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
+    let mut h = crate::test_window::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
         |ui, app: &mut DesignApp| {
             let ctx = ui.ctx().clone();
             app.logic(&ctx);
@@ -144,7 +144,7 @@ fn app_with_unsaved_document() -> DesignApp {
 /// gigabytes of linked files the window stopped answering for minutes after every edit.
 #[test]
 fn the_recovery_timer_writes_off_the_interface_thread() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     let dir = tempfile::tempdir().unwrap();
     app.session.recovery_dir = Some(dir.path().to_path_buf());
@@ -262,7 +262,7 @@ fn dialog_uid(app: &DesignApp) -> Option<u64> {
 /// Quitting closed the window at once, losing unsaved changes (#544).
 #[test]
 fn quitting_with_unsaved_changes_asks_and_cancel_keeps_everything() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     let cmds = quit_frame(&mut app, &ctx, true);
     assert!(cmds.contains(&egui::ViewportCommand::CancelClose), "{cmds:?}");
@@ -283,7 +283,7 @@ fn quitting_with_unsaved_changes_asks_and_cancel_keeps_everything() {
 
 #[test]
 fn quitting_asks_about_each_unsaved_document_then_closes() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     app.run("file.new", json!({})).unwrap();
     app.run("frame.create", json!({"rect": [36, 36, 136, 136]})).unwrap();
@@ -307,7 +307,7 @@ fn quitting_asks_about_each_unsaved_document_then_closes() {
 /// A later Cancel must not destroy documents already approved for discard.
 #[test]
 fn quitting_later_cancel_retains_every_document_and_active_tab() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     app.run("file.new", json!({})).unwrap();
     app.run("frame.create", json!({"rect": [20, 20, 120, 120]})).unwrap();
@@ -344,7 +344,7 @@ fn discard_quit_dialog(app: &mut DesignApp) {
 
 #[test]
 fn native_quit_prompts_restore_window_visibility_without_focusing_completed_quits() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     let commands = quit_frame(&mut app, &ctx, true);
     assert!(commands.contains(&egui::ViewportCommand::CancelClose));
@@ -377,7 +377,7 @@ fn native_quit_prompts_restore_window_visibility_without_focusing_completed_quit
 /// Dock Quit may arrive again while the first request's dialogs are still open.
 #[test]
 fn repeated_native_quit_requests_preserve_partial_approvals_and_cancel() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     second_unsaved_document(&mut app);
     let original_active = app.session.active().unwrap().uid;
@@ -412,7 +412,7 @@ fn repeated_native_quit_requests_preserve_partial_approvals_and_cancel() {
 
 #[test]
 fn repeated_native_quit_requests_save_and_discard_only_after_all_answers() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     second_unsaved_document(&mut app);
     let uids: Vec<_> = app.session.documents().iter().map(|d| d.uid).collect();
@@ -444,7 +444,7 @@ fn repeated_native_quit_requests_save_and_discard_only_after_all_answers() {
 
 #[test]
 fn quitting_first_cancel_restores_original_clean_active_document() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     app.run("file.new", json!({})).unwrap();
     let original_active = app.session.active().unwrap().uid;
@@ -458,7 +458,7 @@ fn quitting_first_cancel_restores_original_clean_active_document() {
 
 #[test]
 fn quitting_save_as_cancel_after_discard_keeps_all_documents() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     second_unsaved_document(&mut app);
     let active = app.session.active().unwrap().uid;
@@ -474,7 +474,7 @@ fn quitting_save_as_cancel_after_discard_keeps_all_documents() {
 
 #[test]
 fn quitting_save_failure_after_discard_keeps_documents_and_can_retry() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     second_unsaved_document(&mut app);
     let path = std::env::temp_dir()
@@ -502,7 +502,7 @@ fn quitting_save_failure_after_discard_keeps_documents_and_can_retry() {
 /// document stays open with its changes.
 #[test]
 fn quit_save_cancelled_in_the_save_dialog_stops_quitting() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(None));
     quit_frame(&mut app, &ctx, true);
@@ -531,7 +531,7 @@ fn close_save_cancelled_in_the_save_dialog_keeps_the_document_open() {
 
 #[test]
 fn quitting_save_then_later_cancel_keeps_saved_document_open() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     second_unsaved_document(&mut app);
     let first = app.session.documents()[0].uid;
@@ -554,7 +554,7 @@ fn quitting_save_then_later_cancel_keeps_saved_document_open() {
 
 #[test]
 fn quitting_rechecks_discard_approval_after_a_later_edit() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     second_unsaved_document(&mut app);
     let first = app.session.documents()[0].uid;
@@ -571,7 +571,7 @@ fn quitting_rechecks_discard_approval_after_a_later_edit() {
 
 #[test]
 fn quitting_final_close_rechecks_new_unsaved_document() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     quit_frame(&mut app, &ctx, true);
     discard_quit_dialog(&mut app);
@@ -585,7 +585,7 @@ fn quitting_final_close_rechecks_new_unsaved_document() {
 
 #[test]
 fn quitting_pending_save_uses_dialog_uid_after_tab_switch() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     second_unsaved_document(&mut app);
     let first = app.session.documents()[0].uid;
@@ -606,7 +606,7 @@ fn quitting_pending_save_uses_dialog_uid_after_tab_switch() {
 
 #[test]
 fn quitting_discard_preserves_recovery_until_final_commit() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     let uid = app.session.active().unwrap().uid;
     let dir = std::env::temp_dir().join(format!("designcraft-quit-recovery-{}-{uid}", std::process::id()));
@@ -625,7 +625,7 @@ fn quitting_discard_preserves_recovery_until_final_commit() {
 
 #[test]
 fn quitting_native_exit_commits_completed_approvals_before_close_event() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     quit_frame(&mut app, &ctx, true);
     discard_quit_dialog(&mut app);
@@ -638,7 +638,7 @@ fn quitting_native_exit_commits_completed_approvals_before_close_event() {
 #[test]
 fn quitting_native_exit_retains_incomplete_stale_and_new_document_plans() {
     for case in ["incomplete", "stale", "new document"] {
-        let ctx = egui::Context::default();
+        let ctx = crate::test_window::context();
         let mut app = app_with_unsaved_document();
         if case == "incomplete" {
             second_unsaved_document(&mut app);
@@ -674,7 +674,7 @@ fn quitting_native_exit_retains_incomplete_stale_and_new_document_plans() {
 
 #[test]
 fn quitting_without_unsaved_changes_closes_at_once() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({})).unwrap();
     // Quit (⌘Q) closes the window like its close button.
@@ -687,7 +687,7 @@ fn quitting_without_unsaved_changes_closes_at_once() {
 /// Scripts must not hang on a question: the control channel's quit never asks.
 #[test]
 fn control_channel_quit_does_not_ask() {
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let mut app = app_with_unsaved_document();
     let (req, _rx) = control::ControlRequest::new("app.quit", json!({}));
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -961,10 +961,20 @@ fn a_graphic_dropped_on_a_frame_fills_it() {
     let r = app.open_dropped_at(&path.to_string_lossy(), Some(inside));
     let _ = std::fs::remove_file(&path);
     assert_eq!(r.unwrap()["id"].as_u64(), Some(frame), "the frame under the pointer is filled");
+    assert!(app.session.loaded.is_none(), "nothing waits in the place cursor");
     let d = &app.session.doc().unwrap().doc;
     assert_eq!(d.spreads[0].items.len(), 1, "no new object");
     assert!(matches!(d.item(designcraft_doc::ItemId(frame)).unwrap().content, designcraft_doc::Content::Graphic(_)));
     assert!(canvas::drop_frame(&app, Some(outside)).is_none(), "an empty spot on the page is no frame");
+    // Dropped again, it replaces the image there rather than loading the place cursor.
+    let path = dropped_png("dropframe-again");
+    app.open_dropped_at(&path.to_string_lossy(), Some(inside)).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let d = &app.session.doc().unwrap().doc;
+    assert_eq!(d.spreads[0].items.len(), 1, "still no new object");
+    let designcraft_doc::Content::Graphic(g) = &d.item(designcraft_doc::ItemId(frame)).unwrap().content else { panic!("a graphic frame") };
+    assert!(d.assets[&g.asset].name.contains("dropframe-again"), "the frame shows the new image");
+    assert!(app.session.loaded.is_none(), "nothing waits in the place cursor");
     // Text dropped there gets a frame of its own and leaves the image in place.
     let text = std::env::temp_dir().join(format!("designcraft-ui-{}-dropframe.txt", std::process::id()));
     std::fs::write(&text, "Dropped words").unwrap();
@@ -974,6 +984,15 @@ fn a_graphic_dropped_on_a_frame_fills_it() {
     let d = &app.session.doc().unwrap().doc;
     assert_eq!(d.spreads[0].items.len(), 2, "the text has a new frame");
     assert!(matches!(d.item(designcraft_doc::ItemId(frame)).unwrap().content, designcraft_doc::Content::Graphic(_)));
+}
+
+/// The raw input of a drop without pointer events, with the window's content at `inner`.
+#[cfg(not(target_arch = "wasm32"))]
+fn pointerless_drop(path: &std::path::Path, inner: egui::Rect) -> egui::RawInput {
+    let mut raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, inner.size())), ..Default::default() };
+    raw.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { inner_rect: Some(inner), ..Default::default() });
+    raw.dropped_files.push(dropped_file(path));
+    raw
 }
 
 /// A file dragged in from the Finder brings no pointer events (winit sends none during a drag on
@@ -988,15 +1007,16 @@ fn a_file_dropped_without_pointer_events_fills_the_frame_under_the_system_pointe
         let window = egui::vec2(300.0, 200.0);
         app.services.pointer = Some(Box::new(move || Some(((inside + window).to_vec2() * zoom).to_pos2())));
         let path = dropped_png("drop-system-pointer");
-        app.pending_drops.push(crate::PendingDrop { path: path.to_string_lossy().into_owned(), pointer: None, generation: app.input_generation() });
-        let ctx = egui::Context::default();
+        let ctx = crate::test_window::context();
         ctx.set_zoom_factor(zoom);
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO + window, egui::vec2(1400.0, 900.0));
-        let mut raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, rect.size())), ..Default::default() };
-        raw.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { inner_rect: Some(rect), ..Default::default() });
-        ctx.run_ui(raw, |ui| app.take_pending_drops(ui.ctx())).textures_delta.clear();
+        // The zoom takes effect from the next pass, as it has by the time the system drops a file.
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        let mut raw = pointerless_drop(&path, egui::Rect::from_min_size(egui::Pos2::ZERO + window, egui::vec2(1400.0, 900.0)));
+        app.raw_input_hook(&ctx, &mut raw);
+        ctx.run_ui(raw, |_| app.take_pending_drops()).textures_delta.clear();
         let _ = std::fs::remove_file(&path);
         assert!(app.pending_drops.is_empty());
+        assert!(app.session.loaded.is_none(), "nothing waits in the place cursor at {zoom}");
         let d = &app.session.doc().unwrap().doc;
         assert_eq!(d.spreads[0].items.len(), 1, "no new object at {zoom}");
         let designcraft_doc::Content::Graphic(g) = &d.item(designcraft_doc::ItemId(frame)).unwrap().content else {
@@ -1006,9 +1026,99 @@ fn a_file_dropped_without_pointer_events_fills_the_frame_under_the_system_pointe
     }
 }
 
-/// A line encloses no area, so a graphic dropped on it gets a frame of its own at the drop point
-/// and the line stays a line, as with the place cursor (#2290). A second graphic of the same drop
-/// gets a frame of its own too, instead of replacing the first in the frame the first one got.
+/// A drop without pointer events keeps the place the system gave when its input arrived,
+/// converted with that input's window: the pointer and the window moving before the UI pass that
+/// places it don't move the drop.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_pointerless_drop_keeps_the_system_pointer_of_its_own_input() {
+    let (mut app, frame, inside, outside) = app_with_drop_frame();
+    let at = std::rc::Rc::new(std::cell::Cell::new(inside));
+    let reported = at.clone();
+    app.services.pointer = Some(Box::new(move || Some(reported.get())));
+    let ctx = crate::test_window::context();
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    let path = dropped_png("drop-own-input");
+    let mut raw = pointerless_drop(&path, window);
+    app.raw_input_hook(&ctx, &mut raw);
+    // Before the pass that places it, the window moves and the pointer leaves the frame; a later
+    // input with no drop doesn't ask the system again.
+    let moved = window.translate(egui::vec2(50.0, 40.0));
+    at.set(outside + moved.min.to_vec2());
+    let mut later = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, moved.size())), ..Default::default() };
+    later.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { inner_rect: Some(moved), ..Default::default() });
+    app.raw_input_hook(&ctx, &mut later);
+    ctx.run_ui(later, |_| app.take_pending_drops()).textures_delta.clear();
+    let _ = std::fs::remove_file(&path);
+    let d = &app.session.doc().unwrap().doc;
+    assert_eq!(d.spreads[0].items.len(), 1, "no new object");
+    let designcraft_doc::Content::Graphic(g) = &d.item(designcraft_doc::ItemId(frame)).unwrap().content else {
+        panic!("the file fills the frame it was dropped on")
+    };
+    assert!(d.assets[&g.asset].name.contains("drop-own-input"));
+}
+
+/// Two drops that arrive before one UI pass stay separate: the first still fills the frame it was
+/// dropped on, and the second, off any frame, is placed where it lands. Merged, they'd both be placed.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn separate_drops_before_one_pass_are_not_one_batch() {
+    let (mut app, frame, inside, outside) = app_with_drop_frame();
+    let at = std::rc::Rc::new(std::cell::Cell::new(inside));
+    let reported = at.clone();
+    app.services.pointer = Some(Box::new(move || Some(reported.get())));
+    let ctx = crate::test_window::context();
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    let (first, second) = (dropped_png("separate-drop-a"), dropped_png("separate-drop-b"));
+    let mut raw = pointerless_drop(&first, window);
+    app.raw_input_hook(&ctx, &mut raw);
+    at.set(outside);
+    let mut raw = pointerless_drop(&second, window);
+    app.raw_input_hook(&ctx, &mut raw);
+    assert_eq!(app.pending_drops.len(), 2);
+    ctx.run_ui(raw, |_| app.take_pending_drops()).textures_delta.clear();
+    let _ = std::fs::remove_file(&first);
+    let _ = std::fs::remove_file(&second);
+    let d = &app.session.doc().unwrap().doc;
+    let designcraft_doc::Content::Graphic(g) = &d.item(designcraft_doc::ItemId(frame)).unwrap().content else {
+        panic!("the first drop fills the frame it was dropped on")
+    };
+    assert!(d.assets[&g.asset].name.contains("separate-drop-a"));
+    assert!(app.session.loaded.is_none(), "nothing waits in the place cursor");
+    let item = d.spreads[0].items.last().unwrap();
+    let designcraft_doc::Content::Graphic(g) = &item.content else { panic!("the second drop is placed") };
+    assert!(d.assets[&g.asset].name.contains("separate-drop-b"));
+}
+
+/// A filled compound path (Object > Compound Paths > Make) is a frame a dropped image fills, as
+/// in InDesign, through its ring and not its hole.
+#[test]
+fn a_graphic_dropped_on_a_compound_path_fills_it() {
+    let (mut app, frame, _, _) = app_with_drop_frame();
+    let hole = app.run("frame.create", json!({"rect": [66, 66, 106, 106]})).unwrap()["id"].as_u64().unwrap();
+    assert_eq!(app.run("object.makeCompoundPath", json!({"ids": [frame, hole]})).unwrap()["id"].as_u64(), Some(frame));
+    app.run("object.fill", json!({"ids": [frame], "swatch": "[Black]"})).unwrap();
+    let (view, rect) = (app.view().unwrap(), app.canvas_rect.unwrap());
+    let st = app.session.active().unwrap();
+    let layout = designcraft_tools::CanvasLayout::new(&st.doc, false);
+    let slot = layout.slot(designcraft_doc::SpreadRef::Doc(0)).unwrap();
+    let screen = |x, y| canvas::Xf::new(rect, view).to_screen(slot.to_canvas(designcraft_geom::Point::new(x, y)));
+    // On the ring, between the outer edge (36) and the hole (66); the hole's middle is no frame.
+    let ring = screen(50.0, 50.0);
+    assert!(canvas::drop_frame(&app, Some(screen(86.0, 86.0))).is_none(), "the hole");
+    let path = dropped_png("drop-compound");
+    let r = app.open_dropped_at(&path.to_string_lossy(), Some(ring));
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(r.unwrap()["id"].as_u64(), Some(frame), "the compound path under the pointer is filled");
+    let d = &app.session.doc().unwrap().doc;
+    assert_eq!(d.spreads[0].items.len(), 1, "no new object");
+    let it = d.item(designcraft_doc::ItemId(frame)).unwrap();
+    assert!(matches!(it.content, designcraft_doc::Content::Graphic(_)));
+    assert_eq!(it.path.subpaths.len(), 2, "it keeps its hole");
+}
+
+/// A line encloses no area, so graphics dropped on it don't fill it (#2290): the line stays a line
+/// and, as on any spot that isn't a frame, each image is placed where it lands.
 #[test]
 fn graphics_dropped_on_a_line_leave_the_line_alone() {
     let (mut app, line, on_line, _) = app_with_drop_item("line.create", json!({"a": [36, 80], "b": [136, 80]}));
@@ -1017,22 +1127,13 @@ fn graphics_dropped_on_a_line_leave_the_line_alone() {
     assert!(canvas::drop_frame(&app, Some(on_line)).is_none(), "a line is no frame");
     let (first, second) = (dropped_png("drop-on-line-first"), dropped_png("drop-on-line-second"));
     let mut frame_free = true;
-    let a = app.place_dropped(&first.to_string_lossy(), Some(on_line), &mut frame_free);
-    assert!(!frame_free, "the first graphic is under the pointer now");
-    let b = app.place_dropped(&second.to_string_lossy(), Some(on_line), &mut frame_free);
+    app.place_dropped(&first.to_string_lossy(), Some(on_line), &mut frame_free).unwrap();
+    app.place_dropped(&second.to_string_lossy(), Some(on_line), &mut frame_free).unwrap();
     let _ = (std::fs::remove_file(&first), std::fs::remove_file(&second));
-    let a = designcraft_doc::ItemId(a.unwrap()["id"].as_u64().unwrap());
-    let b = designcraft_doc::ItemId(b.unwrap()["id"].as_u64().unwrap());
-    assert!(a != id && b != id && a != b, "each graphic has a new frame: {a:?} {b:?}");
     let d = &app.session.doc().unwrap().doc;
-    assert_eq!(d.spreads[0].items.len(), 3);
+    assert_eq!(d.spreads[0].items.len(), 3, "the line and the two images");
     assert_eq!(serde_json::to_value(d.item(id).unwrap()).unwrap(), before, "the line is unchanged");
-    for (placed, name) in [(a, "drop-on-line-first"), (b, "drop-on-line-second")] {
-        let it = d.item(placed).unwrap();
-        let designcraft_doc::Content::Graphic(g) = &it.content else { panic!("{name} is in its frame") };
-        assert!(d.assets[&g.asset].name.contains(name), "{name}");
-        assert!(it.path.encloses_area() && it.bounds().height() > 1.0, "a real frame, not a zero-height one: {:?}", it.bounds());
-    }
+    assert!(app.session.loaded.is_none(), "nothing waits in the place cursor");
 }
 
 #[test]
@@ -1046,7 +1147,8 @@ fn a_locked_frame_is_not_a_drop_target() {
     r.unwrap();
     let d = &app.session.doc().unwrap().doc;
     assert!(matches!(d.item(designcraft_doc::ItemId(frame)).unwrap().content, designcraft_doc::Content::Unassigned), "the locked frame stays empty");
-    assert_eq!(d.spreads[0].items.len(), 2, "the graphic became a new object");
+    assert_eq!(d.spreads[0].items.len(), 2, "the image got a frame of its own");
+    assert!(app.session.loaded.is_none(), "nothing waits in the place cursor");
 }
 
 #[test]
@@ -1060,8 +1162,10 @@ fn only_the_first_graphic_of_a_drop_fills_the_frame() {
     let _ = (std::fs::remove_file(&first), std::fs::remove_file(&second));
     assert_eq!(a.unwrap()["id"].as_u64(), Some(frame));
     assert_ne!(b.unwrap()["id"].as_u64(), Some(frame), "the second graphic doesn't replace the first");
+    // An image dropped off a frame that takes it is placed where it lands.
+    assert!(app.session.loaded.is_none(), "nothing waits in the place cursor");
     let d = &app.session.doc().unwrap().doc;
-    assert_eq!(d.spreads[0].items.len(), 2, "the second graphic is a new object");
+    assert_eq!(d.spreads[0].items.len(), 2, "the second image got a frame of its own");
     assert!(matches!(d.item(designcraft_doc::ItemId(frame)).unwrap().content, designcraft_doc::Content::Graphic(_)));
 }
 
@@ -1077,9 +1181,110 @@ fn a_file_dropped_while_a_parent_is_open_lands_on_the_parent() {
     let r = app.open_dropped(&path.to_string_lossy());
     let _ = std::fs::remove_file(&path);
     r.unwrap();
+    assert!(app.session.loaded.is_none(), "the image is placed at once");
     let d = &app.session.doc().unwrap().doc;
     assert_eq!(d.parents[0].items.len(), 1, "the graphic is on the parent spread");
     assert!(d.spreads.iter().all(|s| s.items.is_empty()), "no document page gets it");
+}
+
+/// The names of the images in the place cursor, the one a click places first.
+fn loaded_names(app: &DesignApp) -> Vec<String> {
+    let doc = &app.session.doc().unwrap().doc;
+    app.session.loaded.iter().chain(app.session.loaded_queue.iter()).map(|g| doc.assets[&g.asset].name.clone()).collect()
+}
+
+/// One image dropped where no frame can take it is placed at once where it lands; dropped while
+/// the place cursor holds images, it queues after them.
+#[test]
+fn a_single_image_dropped_off_a_frame_is_placed_unless_the_cursor_holds_images() {
+    let (mut app, frame, _, outside) = app_with_drop_frame();
+    app.run("selection.set", json!({"ids": []})).unwrap();
+    let first = dropped_png("drop-places-a");
+    let second = dropped_png("drop-places-b");
+    app.run("place.load", json!({"path": first.to_string_lossy()})).unwrap();
+    app.open_dropped_at(&second.to_string_lossy(), Some(outside)).unwrap();
+    let names = loaded_names(&app);
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names[1].contains("drop-places-b"), "{names:?}");
+    let d = &app.session.doc().unwrap().doc;
+    assert!(matches!(d.item(designcraft_doc::ItemId(frame)).unwrap().content, designcraft_doc::Content::Unassigned));
+    assert_eq!(d.spreads[0].items.len(), 1, "nothing placed yet");
+    app.run("place.cancel", json!({})).unwrap();
+    app.open_dropped_at(&second.to_string_lossy(), Some(outside)).unwrap();
+    let _ = (std::fs::remove_file(&first), std::fs::remove_file(&second));
+    assert!(app.session.loaded.is_none());
+    assert_eq!(app.session.doc().unwrap().doc.spreads[0].items.len(), 2, "placed at once");
+}
+
+/// Several images dropped together load the place cursor in the order they came, even over a
+/// frame; a file that isn't an image keeps its own drop behaviour (text gets a frame).
+#[test]
+fn several_dropped_images_load_the_place_cursor_in_order() {
+    let (mut app, frame, inside, _) = app_with_drop_frame();
+    app.run("selection.set", json!({"ids": []})).unwrap();
+    let a = dropped_png("drop-many-a");
+    let b = std::env::temp_dir().join(format!("designcraft-ui-{}-drop-many-b.svg", std::process::id()));
+    std::fs::write(&b, br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"##).unwrap();
+    let c = dropped_png("drop-many-c");
+    let text = std::env::temp_dir().join(format!("designcraft-ui-{}-drop-many.txt", std::process::id()));
+    std::fs::write(&text, "Dropped words").unwrap();
+    let paths = [&a, &text, &b, &c].map(|p| p.to_string_lossy().to_string());
+    app.open_dropped_batch(paths.iter().map(|p| (p.clone(), Some(inside))).collect());
+    for p in [&a, &b, &c, &text] {
+        let _ = std::fs::remove_file(p);
+    }
+    let names = loaded_names(&app);
+    assert_eq!(names.len(), 3, "{names:?}");
+    for (name, want) in names.iter().zip(["drop-many-a", "drop-many-b", "drop-many-c"]) {
+        assert!(name.contains(want), "{names:?}");
+    }
+    assert_eq!(app.session.tool_id(), "placeGun");
+    let d = &app.session.doc().unwrap().doc;
+    assert!(matches!(d.item(designcraft_doc::ItemId(frame)).unwrap().content, designcraft_doc::Content::Unassigned), "the frame isn't filled");
+    assert_eq!(d.spreads[0].items.len(), 2, "the text got a frame of its own");
+    // Clicks place them one by one; Escape drops the current one, and the last ends placing.
+    app.run("place.drop", json!({"x": 300, "y": 300})).unwrap();
+    assert_eq!(app.session.loaded_queue.len(), 1);
+    let mods = designcraft_tools::Mods::default();
+    let view = designcraft_engine::ViewInfo::at_zoom(1.0);
+    app.session.tool_key(designcraft_tools::ToolKey::Escape, mods, view).unwrap();
+    assert_eq!(loaded_names(&app).len(), 1);
+    assert_eq!(app.session.tool_id(), "placeGun");
+    app.session.tool_key(designcraft_tools::ToolKey::Escape, mods, view).unwrap();
+    assert!(app.session.loaded.is_none() && app.session.loaded_queue.is_empty());
+    assert_eq!(app.session.tool_id(), "selection");
+}
+
+/// A drop is handled in the order its files came, each at its own pointer: an image dropped on a
+/// frame before a document fills that frame in the document that was open, not in the one the
+/// drop opens after it.
+#[test]
+fn a_mixed_drop_keeps_its_order() {
+    let (mut app, frame, inside, outside) = app_with_drop_frame();
+    let mut other = DesignApp::new(Session::new(), Services::default());
+    other.run("file.new", json!({})).unwrap();
+    let document = std::env::temp_dir().join(format!("designcraft-ui-{}-drop-mixed.designcraft", std::process::id()));
+    other.run("file.saveAs", json!({"path": document})).unwrap();
+    let image = dropped_png("drop-mixed");
+    let text = std::env::temp_dir().join(format!("designcraft-ui-{}-drop-mixed.txt", std::process::id()));
+    std::fs::write(&text, "Dropped words").unwrap();
+    let drops = vec![
+        (image.to_string_lossy().to_string(), Some(inside)),
+        (text.to_string_lossy().to_string(), Some(outside)),
+        (document.to_string_lossy().to_string(), Some(outside)),
+    ];
+    app.open_dropped_batch(drops);
+    for p in [&image, &text, &document] {
+        let _ = std::fs::remove_file(p);
+    }
+    assert_eq!(app.session.documents().len(), 2, "the document opened last");
+    let d = &app.session.documents()[0].doc;
+    assert!(
+        matches!(d.item(designcraft_doc::ItemId(frame)).unwrap().content, designcraft_doc::Content::Graphic(_)),
+        "the image filled the frame in the document open before the drop"
+    );
+    assert_eq!(d.spreads[0].items.len(), 2, "the text got a frame of its own");
+    assert!(app.session.loaded.is_none(), "nothing waits in the place cursor");
 }
 
 #[test]
@@ -1109,7 +1314,7 @@ fn other_command_errors_stay_in_the_status_line() {
     assert!(!app.ui.status.is_empty());
     // The control channel's app.open answers with the error; no alert waits for a click.
     let (req, _rx) = control::ControlRequest::new("app.open", json!({"path": "/nonexistent/x.designcraft"}));
-    let control::Outcome::Done(r) = control::handle(&mut app, &egui::Context::default(), &req) else { panic!("app.open answers") };
+    let control::Outcome::Done(r) = control::handle(&mut app, &crate::test_window::context(), &req) else { panic!("app.open answers") };
     assert_eq!(r["ok"], json!(false), "{r}");
     assert!(app.ui.dialog.is_none(), "a control-channel app.open doesn't raise an alert");
 }
@@ -1238,7 +1443,7 @@ fn screenshot_app() -> (DesignApp, egui::Context, std::sync::Arc<std::sync::Mute
         },
     );
     app.run("file.new", json!({"title": "shots"})).unwrap();
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     for _ in 0..4 {
         let mut output = shot_frame(&mut app, &ctx, egui::vec2(640.0, 480.0));
         output.textures_delta.clear();
@@ -1475,7 +1680,7 @@ fn control_screenshot_times_out_without_writing_a_file() {
 fn discarded_pass_runs_the_frame_stage_once_but_ticks_every_pass() {
     let mut app = DesignApp::new(Session::new(), Services::default());
     app.run("file.new", json!({"title": "multipass"})).unwrap();
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
     let mut raw = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
     raw.viewports
@@ -1554,7 +1759,7 @@ fn hidden_logic_requests_exactly_one_paint_per_tick_until_a_settled_ui_pass() {
 fn font_gated_first_pass_requeues_injected_input_instead_of_acknowledging_it() {
     let mut app = DesignApp::new(Session::new(), Services::default());
     app.run("file.new", json!({"title": "fonts"})).unwrap();
-    let ctx = egui::Context::default();
+    let ctx = crate::test_window::context();
     app.control_synthetic.push(egui::Event::Text("x".into()));
     let mut raw = hidden_raw();
     app.raw_input_hook(&ctx, &mut raw);
@@ -1596,7 +1801,7 @@ fn discarded_pass_does_not_acknowledge_injected_input() {
     app.raw_input_hook(&ctx, &mut raw);
     assert!(app.synthetic_injected);
     let mut passes = 0;
-    let output = ctx.run_ui(raw, |ui| {
+    let mut output = ctx.run_ui(raw, |ui| {
         passes += 1;
         if passes == 1 {
             ui.ctx().request_discard("injected input must survive a discarded pass");
@@ -1604,6 +1809,7 @@ fn discarded_pass_does_not_acknowledge_injected_input() {
         app.logic(&ui.ctx().clone());
         app.ui(ui);
     });
+    output.textures_delta.clear();
     assert_eq!(output.platform_output.num_completed_passes, 2);
     assert!(!app.synthetic_injected, "the settled second pass acknowledges it");
     assert!(app.control_synthetic.is_empty());
@@ -2294,4 +2500,72 @@ fn design_generation_native_drop_batch_without_a_change_still_places_every_file(
     assert!(app.pending_drops.is_empty());
     let _ = std::fs::remove_file(first);
     let _ = std::fs::remove_file(second);
+}
+
+/// The eyedropper samples an image that hasn't been decoded yet as it is, not the placeholder
+/// the canvas shows while it decodes in the background.
+#[test]
+fn the_eyedropper_samples_an_image_still_decoding() {
+    let mut app = DesignApp::new(Session::new(), Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let red = designcraft_render::Rendered { width: 40, height: 40, pixels: [255u8, 0, 0, 255].repeat(1600) }.to_png();
+    let b64 = designcraft_engine::cmd::base64_encode(&red);
+    app.run("file.place", json!({"base64": b64, "name": "red.png", "x": 100, "y": 100, "width": 200})).unwrap();
+    app.canvas_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0)));
+    let _ = app.view_mut();
+    let at = {
+        let (view, rect) = (*app.view().unwrap(), app.canvas_rect.unwrap());
+        let st = app.session.active().unwrap();
+        let layout = designcraft_tools::CanvasLayout::new(&st.doc, false);
+        canvas::Xf::new(rect, &view).to_screen(layout.slots[0].xf * designcraft_geom::Point::new(200.0, 200.0))
+    };
+    // Nothing decoded: the canvas would draw the grey placeholder here.
+    designcraft_render::images::clear();
+    let ctx = crate::test_window::context();
+    assert_eq!(canvas::color_at(&mut app, &ctx, at), Some([255, 0, 0]));
+}
+
+/// A save asked for while the open-time checks of linked files run waits for them (the status
+/// line counts them), then writes; Esc writes at once.
+#[test]
+fn a_save_waits_for_the_checks_of_linked_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("art.png");
+    std::fs::write(&image, designcraft_render::Rendered { width: 10, height: 10, pixels: vec![200; 400] }.to_png()).unwrap();
+    let doc = dir.path().join("doc.designcraft");
+    let mut first = DesignApp::new(Session::new(), Services::default());
+    first.run("file.new", json!({})).unwrap();
+    first.run("file.place", json!({"path": image.to_string_lossy()})).unwrap();
+    first.run("file.saveAs", json!({"path": doc.to_string_lossy()})).unwrap();
+
+    let reopened = |dir: &std::path::Path| {
+        let mut app = DesignApp::new(Session::new(), Services::default());
+        app.run("file.open", json!({"path": dir.join("doc.designcraft").to_string_lossy()})).unwrap();
+        assert!(app.session.active().unwrap().links.checking(), "the open checks its linked file in the background");
+        app.run("frame.create", json!({"rect": [36, 36, 136, 136]})).unwrap();
+        app
+    };
+    let mut app = reopened(dir.path());
+    let before = std::fs::read(&doc).unwrap();
+    assert_eq!(app.run("app.save", json!({})).unwrap()["waiting"], true);
+    assert_eq!(std::fs::read(&doc).unwrap(), before, "nothing is written while the check runs");
+    assert!(app.ui.status.contains("Checking 1 linked image"), "{}", app.ui.status);
+    let ctx = crate::test_window::context();
+    for _ in 0..1000 {
+        if app.waiting_save.is_none() {
+            break;
+        }
+        app.poll_link_checks(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(app.waiting_save.is_none(), "the save ran once the check was done");
+    assert!(!app.session.active().unwrap().is_dirty());
+    assert_ne!(std::fs::read(&doc).unwrap(), before);
+
+    let mut app = reopened(dir.path());
+    let before = std::fs::read(&doc).unwrap();
+    app.run("app.save", json!({})).unwrap();
+    app.run_waiting_save(true);
+    assert!(app.waiting_save.is_none() && !app.session.active().unwrap().is_dirty(), "Esc saves without waiting");
+    assert_ne!(std::fs::read(&doc).unwrap(), before);
 }

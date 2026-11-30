@@ -12,6 +12,7 @@
 pub mod anchored;
 pub mod arabic;
 pub mod arrow;
+pub mod asset_data;
 pub mod assets;
 pub mod attrs;
 pub mod build;
@@ -27,6 +28,7 @@ pub mod index;
 pub mod item;
 pub mod mojikumi;
 pub mod notes;
+pub mod numbering;
 pub mod otf;
 pub mod page;
 pub mod ruby;
@@ -44,6 +46,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub use anchored::{AnchorPosition, AnchoredObject, OBJECT_MARK};
+pub use asset_data::{AssetData, LinkedSource, SourceKey, Unavailable, WeakAssetData};
 pub use assets::{AssetIndex, find_same_asset, insert_asset, remap_story_assets, story_asset_refs};
 pub use attrs::*;
 pub use datamerge::{
@@ -500,7 +503,7 @@ fn is_origin(p: &[f64; 2]) -> bool {
     p[0] == 0.0 && p[1] == 0.0
 }
 
-/// The colours of new shapes (see [`DocSettings::new_object`]).
+/// The colours and stroke defaults of new shapes (see [`DocSettings::new_object`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NewObjectColors {
@@ -508,12 +511,126 @@ pub struct NewObjectColors {
     pub fill_tint: f32,
     pub stroke: String,
     pub stroke_tint: f32,
+    #[serde(skip_serializing_if = "is_default_stroke_weight")]
+    pub stroke_weight: f64,
+    #[serde(rename = "strokeType", skip_serializing_if = "is_default_stroke_type")]
+    pub stroke_type: StrokeType,
+    #[serde(skip_serializing_if = "is_default_stroke_align")]
+    pub stroke_align: StrokeAlign,
+    #[serde(skip_serializing_if = "is_default_cap")]
+    pub stroke_cap: Cap,
+    #[serde(skip_serializing_if = "is_default_join")]
+    pub stroke_join: Join,
+    #[serde(skip_serializing_if = "is_default_miter_limit")]
+    pub stroke_miter_limit: f64,
+    #[serde(skip_serializing_if = "is_default_arrowhead")]
+    pub stroke_start: Arrowhead,
+    #[serde(skip_serializing_if = "is_default_arrowhead")]
+    pub stroke_end: Arrowhead,
+    #[serde(skip_serializing_if = "is_default_gap_swatch")]
+    pub gap_swatch: String,
+    #[serde(skip_serializing_if = "is_one_f32")]
+    pub gap_tint: f32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gap_overprint: bool,
+}
+
+fn is_default_stroke_weight(w: &f64) -> bool {
+    *w == 1.0
+}
+
+fn is_default_stroke_type(t: &StrokeType) -> bool {
+    matches!(t, StrokeType::Solid)
+}
+
+fn is_default_stroke_align(a: &StrokeAlign) -> bool {
+    *a == StrokeAlign::Center
+}
+
+fn is_default_cap(c: &Cap) -> bool {
+    *c == Cap::Butt
+}
+
+fn is_default_join(j: &Join) -> bool {
+    *j == Join::Miter
+}
+
+fn is_default_miter_limit(m: &f64) -> bool {
+    *m == 4.0
+}
+
+fn is_default_arrowhead(a: &Arrowhead) -> bool {
+    *a == Arrowhead::None
+}
+
+fn is_default_gap_swatch(s: &str) -> bool {
+    s == designcraft_color::swatch::NONE
+}
+
+fn is_one_f32(v: &f32) -> bool {
+    *v == 1.0
 }
 
 impl Default for NewObjectColors {
-    /// No fill and a black stroke, as new documents have.
+    /// No fill and a 1 pt black stroke, as new documents have.
     fn default() -> Self {
-        NewObjectColors { fill: "[None]".into(), fill_tint: 1.0, stroke: "[Black]".into(), stroke_tint: 1.0 }
+        let s = Stroke::default();
+        NewObjectColors {
+            fill: "[None]".into(),
+            fill_tint: 1.0,
+            stroke: s.swatch,
+            stroke_tint: s.tint,
+            stroke_weight: s.weight,
+            stroke_type: s.kind,
+            stroke_align: s.align,
+            stroke_cap: s.cap,
+            stroke_join: s.join,
+            stroke_miter_limit: s.miter_limit,
+            stroke_start: s.start,
+            stroke_end: s.end,
+            gap_swatch: s.gap_swatch,
+            gap_tint: s.gap_tint,
+            gap_overprint: s.gap_overprint,
+        }
+    }
+}
+
+impl NewObjectColors {
+    /// The default stroke applied to newly drawn shapes and paths.
+    pub fn to_stroke(&self) -> Stroke {
+        Stroke {
+            swatch: self.stroke.clone(),
+            tint: self.stroke_tint,
+            weight: self.stroke_weight,
+            kind: self.stroke_type.clone(),
+            align: self.stroke_align,
+            cap: self.stroke_cap,
+            join: self.stroke_join,
+            miter_limit: self.stroke_miter_limit,
+            start: self.stroke_start,
+            end: self.stroke_end,
+            gap_swatch: self.gap_swatch.clone(),
+            gap_tint: self.gap_tint,
+            gap_overprint: self.gap_overprint,
+            ..Stroke::default()
+        }
+    }
+
+    /// Copy `s` into the stroke defaults for new shapes.
+    pub fn set_stroke(&mut self, s: &Stroke) {
+        self.stroke = s.swatch.clone();
+        self.stroke_tint = s.tint;
+        self.stroke_weight = s.weight;
+        self.stroke_type = s.kind.clone();
+        self.stroke_align = s.align;
+        self.stroke_cap = s.cap;
+        self.stroke_join = s.join;
+        self.stroke_miter_limit = s.miter_limit;
+        self.stroke_start = s.start;
+        self.stroke_end = s.end;
+        self.gap_swatch = s.gap_swatch.clone();
+        self.gap_tint = s.gap_tint;
+        self.gap_overprint = s.gap_overprint;
     }
 }
 
@@ -575,6 +692,9 @@ pub struct Layer {
     pub printable: bool,
     #[serde(default = "yes")]
     pub show_guides: bool,
+    /// Lock Guides: the layer's ruler guides can't be moved or deleted.
+    #[serde(default)]
+    pub lock_guides: bool,
     #[serde(default)]
     pub suppress_wrap_when_hidden: bool,
 }
@@ -620,8 +740,20 @@ pub struct Asset {
     /// clears them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_fingerprint: Option<Fingerprint>,
+    /// `link` relative to the document's folder, for finding the file after both moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_relative: Option<String>,
+    /// The linked file's content hash (`sha256:` and hex digits).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_hash: Option<String>,
+    /// Whether a save writes the bytes into the document or only the link to them.
+    #[serde(default, skip_serializing_if = "Storage::is_embedded")]
+    pub storage: Storage,
+    /// A small preview drawn while the full file can't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Proxy>,
     #[serde(skip)]
-    pub data: Arc<Vec<u8>>,
+    pub data: AssetData,
     /// Pixel size for raster images.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixels: Option<(u32, u32)>,
@@ -639,7 +771,42 @@ pub struct Asset {
     pub pdf_box: Option<[f64; 4]>,
 }
 
+/// An asset's bytes for output ([`Asset::output_bytes`]) and what to tell the user about them.
+pub struct OutputBytes {
+    pub bytes: std::sync::Arc<Vec<u8>>,
+    /// A warning to report: the file on disk replaced a changed original, or the proxy stands in
+    /// for a missing one.
+    pub warning: Option<String>,
+    /// The bytes are the asset's preview, not the original (a missing or unreadable link).
+    pub proxied: bool,
+}
+
 impl Asset {
+    /// The bytes an export uses: the original (a changed linked file's current bytes, with a
+    /// warning), or for a missing or unreadable one its proxy, with a warning. `Err` when
+    /// there is neither.
+    pub fn output_bytes(&self) -> std::result::Result<OutputBytes, Unavailable> {
+        match self.data.load_for_output() {
+            Ok((bytes, false)) => Ok(OutputBytes { bytes, warning: None, proxied: false }),
+            Ok((bytes, true)) => Ok(OutputBytes {
+                bytes,
+                warning: Some(format!("the linked file `{}` has changed; the file on disk is used", self.name)),
+                proxied: false,
+            }),
+            Err(e) => {
+                let proxy = self.proxy.as_ref().and_then(|p| p.data.load().ok());
+                match proxy {
+                    Some(bytes) => Ok(OutputBytes {
+                        bytes,
+                        warning: Some(format!("the linked file `{}` is unavailable ({e}); its preview is used", self.name)),
+                        proxied: true,
+                    }),
+                    None => Err(e),
+                }
+            }
+        }
+    }
+
     /// The part of the page a placed PDF shows, when [`Asset::pdf_box`] holds a usable box.
     pub fn shown_box(&self) -> Option<[f64; 4]> {
         self.shown(self.pdf_box?)
@@ -657,6 +824,40 @@ impl Asset {
     /// stored yet: finding it needs the page's drawing interpreted.
     pub fn content_box_pending(&self) -> bool {
         self.pdf_box.is_none() && matches!(self.pdf_crop, PdfCrop::ContentVisible | PdfCrop::ContentAll) && self.mime == "application/pdf"
+    }
+}
+
+/// Where a save keeps an asset's bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Storage {
+    /// In the document.
+    #[default]
+    Embedded,
+    /// In the linked file only.
+    Linked,
+}
+
+impl Storage {
+    fn is_embedded(&self) -> bool {
+        *self == Storage::Embedded
+    }
+}
+
+/// A linked asset's preview image. Its bytes are stored next to the JSON, like asset bytes.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Proxy {
+    pub mime: String,
+    pub pixels: (u32, u32),
+    /// The preview's encoded bytes, under a key of their own (decoded images are cached by it).
+    #[serde(skip)]
+    pub data: AssetData,
+}
+
+impl std::fmt::Debug for Proxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Proxy").field("mime", &self.mime).field("pixels", &self.pixels).field("len", &self.data.len()).finish()
     }
 }
 
@@ -717,9 +918,8 @@ pub struct AlphaOutline {
     /// The boundaries of transparent holes those areas enclose (wound the other way).
     pub holes: designcraft_geom::PathData,
     /// The image data it was traced from: a relink or link update replaces the asset's data
-    /// under the same id, and the outline is traced again. (Weak, so it doesn't keep old image
-    /// data alive, and its address can't be reused by new data while it's held.)
-    pub source: std::sync::Weak<Vec<u8>>,
+    /// under the same id, and the outline is traced again.
+    pub source: SourceKey,
     /// A number no other outline traced in this process has ([`AlphaOutline::next_serial`]):
     /// composition caches compare it to tell a new outline from the one they used.
     pub serial: u64,
@@ -733,8 +933,8 @@ impl AlphaOutline {
     }
 
     /// Traced from `data`, the asset's current image data.
-    pub fn traced_from(&self, data: &Arc<Vec<u8>>) -> bool {
-        std::ptr::eq(self.source.as_ptr(), Arc::as_ptr(data))
+    pub fn traced_from(&self, data: &AssetData) -> bool {
+        self.source == data.key()
     }
 }
 
@@ -743,7 +943,7 @@ impl PartialEq for AlphaOutline {
         (self.asset, self.threshold, self.width, self.height) == (other.asset, other.threshold, other.width, other.height)
             && self.outer == other.outer
             && self.holes == other.holes
-            && self.source.ptr_eq(&other.source)
+            && self.source == other.source
     }
 }
 
@@ -871,6 +1071,15 @@ pub enum HyperlinkDest {
     /// whichever page the anchor's text has landed on when the document is exported, so the link
     /// follows its destination as the text reflows (#1446).
     Anchor(u64),
+}
+
+/// Whether a URL may be used as an external link. Only web and mail schemes are allowed: a
+/// `file:`, `javascript:` or UNC link can make a recipient's PDF viewer contact an attacker.
+pub fn is_safe_link_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once(':') else { return false };
+    !rest.is_empty()
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+        && matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "mailto")
 }
 
 impl HyperlinkDest {
