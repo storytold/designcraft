@@ -1651,6 +1651,59 @@ fn frame_edges_are_painted_for_the_frames_in_view() {
     assert_eq!(edges(Xf { origin: Point::new(layout.slots[0].bounds.x0, frame.y0 - 20.0), ..near }), 0);
 }
 
+/// A text frame of several columns shows both edges of each gutter, selected or not, inside the
+/// frame and where its text sets the columns; a frame with an inset shows the box its text is set
+/// in; one column and no inset shows only the frame's edge (#2398).
+#[test]
+fn text_frames_show_their_column_guides() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [100, 100, 400, 300], "content": "text", "text": "a"})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textFrameOptions", json!({"ids": [id], "columns": 3, "gutter": 12})).unwrap();
+    let single = app.run("frame.create", json!({"rect": [100, 400, 400, 500], "content": "text", "text": "b"})).unwrap()["id"].as_u64().unwrap();
+    let inset = app.run("frame.create", json!({"rect": [100, 550, 400, 650], "content": "text", "text": "c"})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textFrameOptions", json!({"ids": [inset], "inset": [12, 12, 12, 12]})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let doc = app.session.doc().unwrap().doc.clone();
+    let cache = &app.session.cache;
+    let it = out_frame(&doc, id);
+    let guides = super::frames::column_guides(&doc, cache, it);
+    // Two gutters, two edges each; each gutter's edges are 12 pt apart, inside the frame.
+    assert_eq!(guides.len(), 4, "{guides:?}");
+    let inner = it.inner_bounds();
+    for (p0, p1) in &guides {
+        assert!(p0.x == p1.x && p0.y < p1.y, "an upright line: {p0:?} {p1:?}");
+        assert!(inner.x0 < p0.x && p0.x < inner.x1 && inner.y0 <= p0.y && p1.y <= inner.y1, "inside the frame: {p0:?} {p1:?}");
+    }
+    for g in guides.chunks(2) {
+        assert!((g[1].0.x - g[0].0.x - 12.0).abs() < 1e-6, "a gutter's two edges: {g:?}");
+    }
+    assert!(super::frames::column_guides(&doc, cache, out_frame(&doc, single)).is_empty());
+    // The inset box: four sides, inside the frame by the inset.
+    let boxed = out_frame(&doc, inset);
+    let sides = super::frames::column_guides(&doc, cache, boxed);
+    assert_eq!(sides.len(), 4, "{sides:?}");
+    let b = boxed.inner_bounds();
+    for (p, q) in &sides {
+        for pt in [p, q] {
+            assert!(b.x0 < pt.x && pt.x < b.x1 && b.y0 < pt.y && pt.y < b.y1, "inside the frame: {pt:?}");
+        }
+    }
+    // On the canvas: the gutters and the inset box are painted with the frames' edges, though
+    // nothing is selected.
+    let layout = CanvasLayout::new(&doc, false);
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 800.0));
+    let (a, _) = item_canvas_xf(&doc, &layout, it.id).unwrap();
+    let frame = a.transform_rect_bbox(it.bounds());
+    let xf = Xf { min: Pos2::ZERO, origin: Point::new(frame.x0 - 20.0, frame.y0 - 20.0), zoom: 1.0, rot: 0, pivot: window.center() };
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+        draw_frames(&app, &ui.painter_at(window), &xf, &doc, &layout);
+    });
+    out.textures_delta.clear();
+    assert_eq!(out.shapes.iter().filter(|s| matches!(s.shape, egui::Shape::LineSegment { .. })).count(), guides.len() + sides.len());
+}
+
 #[test]
 fn right_clicking_a_ruler_sets_that_rulers_units() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
