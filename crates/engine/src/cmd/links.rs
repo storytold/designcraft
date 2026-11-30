@@ -1009,22 +1009,7 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
         let name = fresh.name.clone();
         d.assets.insert(aid, fresh);
         if flat {
-            for id in uses(d, aid) {
-                if let Some(Content::Graphic(g)) = d.item_mut(id).map(|it| &mut it.content) {
-                    g.layer_options = None;
-                }
-            }
-            for st in d.stories.values_mut() {
-                let mut found = false;
-                for o in &st.objects {
-                    o.item.walk(&mut |i| found |= matches!(&i.content, Content::Graphic(g) if g.asset == aid && g.layer_options.is_some()));
-                }
-                if found {
-                    for o in &mut Arc::make_mut(st).objects {
-                        drop_layer_options(&mut Arc::make_mut(o).item, aid);
-                    }
-                }
-            }
+            d.drop_layer_options(aid);
         }
         Ok(json!({"name": name}))
     });
@@ -1036,19 +1021,7 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
 /// A file format with no layers to show or hide, by the type read from its bytes: the Object
 /// Layer Options kept for the old file name layers the new one doesn't have, so a relink drops them.
 fn flat_raster(mime: &str) -> bool {
-    matches!(mime, "image/tiff" | "image/jpeg" | "image/png")
-}
-
-/// Drop the layer options of every graphic of `aid` in `it` (an anchored object, say).
-fn drop_layer_options(it: &mut Item, aid: AssetId) {
-    if let Content::Graphic(g) = &mut it.content
-        && g.asset == aid
-    {
-        g.layer_options = None;
-    }
-    for c in it.children_mut().into_iter().flatten() {
-        drop_layer_options(Arc::make_mut(c), aid);
-    }
+    matches!(mime, "image/tiff" | "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/bmp")
 }
 
 /// `links.relinkFolder`: relink graphics to same-named files in a folder and/or with another
@@ -1119,7 +1092,11 @@ fn relink_folder(s: &mut Session, p: &Value) -> Result<Value> {
     if n > 0 {
         s.edit(|d, _| {
             for (aid, a) in fresh {
+                let flat = flat_raster(&a.mime);
                 d.assets.insert(aid, a);
+                if flat {
+                    d.drop_layer_options(aid);
+                }
             }
             Ok(())
         })?;
@@ -1253,7 +1230,11 @@ fn relink_files(s: &mut Session, p: &Value) -> Result<Value> {
     if n > 0 {
         s.edit(|d, _| {
             for (aid, a) in fresh {
+                let flat = flat_raster(&a.mime);
                 d.assets.insert(aid, a);
+                if flat {
+                    d.drop_layer_options(aid);
+                }
             }
             Ok(())
         })?;
@@ -2287,27 +2268,39 @@ mod relink_layer_options_tests {
         .unwrap();
     }
 
-    /// The same graphic anchored in a story too.
+    /// The same graphic anchored in a story and in a table cell too.
     fn anchor_a_copy(s: &mut Session) {
-        let host =
-            s.execute("frame.create", &json!({"rect": [36, 36, 400, 400], "content": "text", "text": "Host"})).unwrap()["id"].as_u64().unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 400, 400], "content": "text", "text": "Host"})).unwrap();
+        let sid = StoryId(r["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 4, "focus": 4})).unwrap();
+        s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
         s.edit(|d, _| {
-            let sid = d.item(ItemId(host)).and_then(|i| i.text_frame()).map(|t| t.story).unwrap();
             let item = d.spreads[0].items.iter().find(|it| matches!(&it.content, Content::Graphic(_))).unwrap().as_ref().clone();
-            d.story_mut(sid).unwrap().insert_object(0, designcraft_doc::AnchoredObject { item, position: Default::default() });
+            let Content::Graphic(g) = &item.content else { unreachable!() };
+            let story = d.story_mut(sid).unwrap();
+            Arc::make_mut(story.tables.values_mut().next().unwrap()).cells[0].graphic = Some(g.clone());
+            story.insert_object(0, designcraft_doc::AnchoredObject { item, position: Default::default() });
             Ok(json!({}))
         })
         .unwrap();
     }
 
     fn anchored_has_layer_options(s: &Session) -> bool {
-        s.doc()
-            .unwrap()
-            .doc
-            .stories
-            .values()
-            .flat_map(|st| st.objects.iter())
-            .any(|o| matches!(&o.item.content, Content::Graphic(g) if g.layer_options.is_some()))
+        let stories = || s.doc().unwrap().doc.stories.values();
+        stories().flat_map(|st| st.objects.iter()).any(|o| matches!(&o.item.content, Content::Graphic(g) if g.layer_options.is_some()))
+            && stories()
+                .flat_map(|st| st.tables.values())
+                .flat_map(|t| t.cells.iter())
+                .any(|c| c.graphic.as_ref().is_some_and(|g| g.layer_options.is_some()))
+    }
+
+    fn any_anchored_layer_options(s: &Session) -> bool {
+        let stories = || s.doc().unwrap().doc.stories.values();
+        stories().flat_map(|st| st.objects.iter()).any(|o| matches!(&o.item.content, Content::Graphic(g) if g.layer_options.is_some()))
+            || stories()
+                .flat_map(|st| st.tables.values())
+                .flat_map(|t| t.cells.iter())
+                .any(|c| c.graphic.as_ref().is_some_and(|g| g.layer_options.is_some()))
     }
 
     fn has_layer_options(s: &Session) -> bool {
@@ -2343,7 +2336,15 @@ mod relink_layer_options_tests {
         assert!(has_layer_options(&s) && anchored_has_layer_options(&s), "a file that can have layers keeps them");
         s.execute("links.relink", &json!({"asset": asset.0, "path": c.to_string_lossy()})).unwrap();
         assert!(!has_layer_options(&s), "a flat raster has no layers to hide");
-        assert!(!anchored_has_layer_options(&s), "an anchored copy drops them too");
+        assert!(!any_anchored_layer_options(&s), "anchored and table cell copies drop them too");
+        // Relinking by folder and extension drops them the same way.
+        let d2 = dir.join("png");
+        std::fs::create_dir_all(&d2).unwrap();
+        std::fs::write(d2.join("flat.png"), &png).unwrap();
+        with_hidden_layer(&mut s);
+        assert!(has_layer_options(&s));
+        s.execute("links.relinkFolder", &json!({"dir": d2.to_string_lossy(), "extension": "png", "missingOnly": false})).unwrap();
+        assert!(!has_layer_options(&s), "a folder relink to a flat raster drops them");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -315,6 +315,54 @@ fn remap_story(st: &mut Story, map: &HashMap<AssetId, AssetId>, depth: usize) {
     }
 }
 
+/// Drops the layer options of the graphics of `aid` in `it`, copying only the shared items that change.
+fn drop_layer_options_item(it: &mut Arc<Item>, map: &HashMap<AssetId, AssetId>, depth: usize) {
+    if depth > MAX_DEPTH || !item_uses(it, map) {
+        return;
+    }
+    drop_layer_options_in(Arc::make_mut(it), map, depth);
+}
+
+fn drop_layer_options_in(it: &mut Item, map: &HashMap<AssetId, AssetId>, depth: usize) {
+    if let Content::Graphic(g) = &mut it.content
+        && map.contains_key(&g.asset)
+    {
+        g.layer_options = None;
+    }
+    if let Some(kids) = it.children_mut() {
+        for k in kids {
+            drop_layer_options_item(k, map, depth + 1);
+        }
+    }
+}
+
+fn drop_layer_options_story(st: &mut Story, map: &HashMap<AssetId, AssetId>, depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    for o in &mut st.objects {
+        if item_uses(&o.item, map) {
+            drop_layer_options_in(&mut Arc::make_mut(o).item, map, depth + 1);
+        }
+    }
+    for t in st.tables.values_mut() {
+        if !t.cells.iter().any(|c| c.graphic.as_ref().is_some_and(|g| map.contains_key(&g.asset)) || story_uses(&c.text, map)) {
+            continue;
+        }
+        for c in &mut Arc::make_mut(t).cells {
+            if let Some(g) = c.graphic.as_mut().filter(|g| map.contains_key(&g.asset)) {
+                g.layer_options = None;
+            }
+            drop_layer_options_story(&mut c.text, map, depth + 1);
+        }
+    }
+    for n in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
+        if story_uses(&n.text, map) {
+            drop_layer_options_story(&mut Arc::make_mut(n).text, map, depth + 1);
+        }
+    }
+}
+
 impl Document {
     /// Add a placed file, reusing the asset of an identical file already in the document;
     /// returns the id to reference.
@@ -376,6 +424,24 @@ impl Document {
         for st in self.stories.values_mut() {
             if story_uses(st, map) {
                 remap_story(Arc::make_mut(st), map, 0);
+            }
+        }
+    }
+
+    /// Drop the layer options (InDesign's Object Layer Options) of every graphic of `aid`, on
+    /// spreads, in anchored objects, table cells and notes: for a file with no layers to choose.
+    pub fn drop_layer_options(&mut self, aid: AssetId) {
+        let map = HashMap::from([(aid, aid)]);
+        for sp in self.spreads.iter_mut().chain(self.parents.iter_mut()) {
+            if sp.items.iter().any(|it| item_uses(it, &map)) {
+                for it in &mut Arc::make_mut(sp).items {
+                    drop_layer_options_item(it, &map, 0);
+                }
+            }
+        }
+        for st in self.stories.values_mut() {
+            if story_uses(st, &map) {
+                drop_layer_options_story(Arc::make_mut(st), &map, 0);
             }
         }
     }
