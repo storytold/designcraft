@@ -1282,6 +1282,38 @@ fn type_tool_drag_over_an_empty_frame_draws_a_new_text_frame() {
     assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, x1, y1)).is_empty());
 }
 
+/// With the Type tool, a click (Shift or not) on empty page or on the pasteboard drops the caret
+/// and the frame holding it, as InDesign's does; a drag from there still draws a new text frame.
+#[test]
+fn type_tool_click_on_empty_page_or_pasteboard_deselects() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (fid, story) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 300.0, 200.0), lid, "Words", ParaFormat::default()).unwrap();
+    let caret = designcraft_doc::TextSel { story, anchor: 2, focus: 2, frame: Some(fid), cell: None };
+    let (s, c, l) = (Selection::text(caret), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let at = |x: f64, y: f64| Point::new(x + off.x, y + off.y);
+    let deselect = vec![Action::Exec("edit.deselectAll".into(), serde_json::json!({}))];
+    let mut t = create("type");
+    let (page, pasteboard) = (at(200.0, 500.0), at(-60.0, 300.0));
+    assert!(cx.hit(page).is_none() && cx.hit(pasteboard).is_none());
+    assert_eq!(click(&mut t, &cx, page, Mods::default()), deselect, "empty page");
+    assert_eq!(click(&mut t, &cx, pasteboard, Mods::default()), deselect, "pasteboard");
+    assert_eq!(click(&mut t, &cx, page, Mods { shift: true, ..Mods::default() }), deselect, "Shift-click");
+    // A drag from empty page draws a new text frame and keeps the selection until it's made.
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, page.x, page.y)).is_empty());
+    let end = at(280.0, 600.0);
+    let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, end.x, end.y));
+    assert!(matches!(&a[..], [Action::Begin(_), Action::Preview(cmd, _)] if cmd == "frame.create"), "{a:?}");
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, end.x, end.y)), vec![Action::Commit]);
+    // A click in the frame still places the caret, and with nothing selected a click asks for nothing.
+    let a = click(&mut t, &cx, at(150.0, 110.0), Mods::default());
+    assert!(matches!(&a[0], Action::Exec(cmd, p) if cmd == "text.placeCaret" && p["frame"] == fid.0), "{a:?}");
+    let none = Selection::default();
+    assert!(click(&mut t, &ctx(&d, &none, &c, &l), page, Mods::default()).is_empty());
+}
+
 #[test]
 fn clicks_in_a_row_edit_and_select_text() {
     let mut d = Document::new(&NewDocument::default());
