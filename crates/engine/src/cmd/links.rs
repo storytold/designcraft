@@ -1012,10 +1012,10 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(too_deep("links.relink"));
         }
         Ok(json!({"name": name}))
-    });
+    })?;
     s.link_checks.images.clear();
     designcraft_doc::asset_data::links_changed();
-    r
+    Ok(r)
 }
 
 /// A relink to a flat file that can't reach every graphic to drop its layer options.
@@ -1032,6 +1032,14 @@ fn flat_raster(mime: &str) -> bool {
 /// `links.relinkFolder`: relink graphics to same-named files in a folder and/or with another
 /// extension (the missing ones by default).
 fn relink_folder(s: &mut Session, p: &Value) -> Result<Value> {
+    // The checks are lent to the relink and always put back, whichever way it returns.
+    let mut images = std::mem::take(&mut s.link_checks.images);
+    let r = relink_folder_with(s, p, &mut images);
+    s.link_checks.images = images;
+    r
+}
+
+fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> Result<Value> {
     let dir = str_param(p, "dir").map(std::path::PathBuf::from);
     if let Some(dir) = &dir {
         // Refused outright: candidates outside the automation read root would only look missing.
@@ -1046,14 +1054,12 @@ fn relink_folder(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let missing_only = p.get("missingOnly").and_then(Value::as_bool).unwrap_or(dir.is_some() && ext.is_none());
     let only: Option<Vec<u64>> = p.get("assets").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect());
-    let mut images = std::mem::take(&mut s.link_checks.images);
     let st = s.doc()?;
     let (d, document) = (&st.doc, st.path.as_deref().map(Path::new));
     let mut todo: Vec<(AssetId, std::path::PathBuf)> = Vec::new();
     let mut not_found = Vec::new();
     for a in d.assets.values() {
-        if only.as_ref().is_some_and(|o| !o.contains(&a.id.0))
-            || (missing_only && image_status(a, document, &mut images, Some(&st.links)).0 != "missing")
+        if only.as_ref().is_some_and(|o| !o.contains(&a.id.0)) || (missing_only && image_status(a, document, images, Some(&st.links)).0 != "missing")
         {
             continue;
         }
@@ -1095,7 +1101,7 @@ fn relink_folder(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let n = fresh.len();
     if n > 0 {
-        s.edit(|d, _| {
+        let r = s.edit(|d, _| {
             for (aid, a) in fresh {
                 let flat = flat_raster(&a.mime);
                 d.assets.insert(aid, a);
@@ -1104,11 +1110,11 @@ fn relink_folder(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
             Ok(())
-        })?;
+        });
+        r?;
         images.clear();
         designcraft_doc::asset_data::links_changed();
     }
-    s.link_checks.images = images;
     Ok(json!({"relinked": n, "notFound": not_found}))
 }
 
@@ -2384,11 +2390,21 @@ mod relink_layer_options_tests {
             Ok(json!({}))
         })
         .unwrap();
+        // A check remembered from an earlier list.
+        s.link_checks
+            .images
+            .insert((asset, designcraft_doc::SourceKey(1), dir.join("a.svg")), (designcraft_doc::datamerge::Fingerprint { size: 1, mtime: 1 }, true));
+        let checks = s.link_checks.len();
         let before = s.doc().unwrap().doc.clone();
         let err = s.execute("links.relink", &json!({"asset": asset.0, "path": c.to_string_lossy()})).unwrap_err();
         assert!(err.to_string().contains("nests too deeply"), "{err}");
         let after = &s.doc().unwrap().doc;
         assert!(Arc::ptr_eq(&before.assets[&asset], &after.assets[&asset]), "the old file stays linked");
+        assert_eq!(s.link_checks.len(), checks, "a refused relink keeps the link checks");
+        std::fs::write(dir.join("a.png"), &png).unwrap();
+        let err = s.execute("links.relinkFolder", &json!({"dir": dir.to_string_lossy(), "extension": "png", "missingOnly": false})).unwrap_err();
+        assert!(err.to_string().contains("nests too deeply"), "{err}");
+        assert_eq!(s.link_checks.len(), checks, "a refused folder relink keeps them too");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
