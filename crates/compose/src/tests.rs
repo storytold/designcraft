@@ -2646,6 +2646,36 @@ fn table_rows_break_across_frames_with_header_repeat() {
     assert!(cs.is_overset());
 }
 
+/// The row that ends a table needs room for half the table's bottom stroke too: measured in
+/// InDesign 2026 with 4 pt borders in a 100 pt frame, a 96 pt row stays (2 + 96 + 2) and a 97 pt row
+/// moves to the next frame.
+#[test]
+fn the_last_row_needs_room_for_half_the_bottom_stroke() {
+    let frame_of_row = |row_height: f64| {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+        let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 200.0, 300.0, 400.0), lid, "", ParaFormat::default()).unwrap();
+        d.thread(f1, f2).unwrap();
+        let mut t = filled(1, 1, 0, 120.0);
+        let stroke = Some(designcraft_doc::CellStroke { weight: 4.0, ..Default::default() });
+        t.options.borders = [stroke.clone(), stroke.clone(), stroke.clone(), stroke];
+        t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        t.rows[0].height = row_height;
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        let frames: Vec<usize> = cs.frames.iter().enumerate().filter(|(_, f)| !f.tables.is_empty()).map(|(i, _)| i).collect();
+        assert_eq!(frames.len(), 1, "one fragment");
+        (frames[0], cs.frames[frames[0]].tables[0].rect.y1)
+    };
+    let (fits, y1) = frame_of_row(96.0);
+    assert_eq!(fits, 0, "96 pt fits: 2 + 96 + 2 = 100");
+    assert!(y1 <= 100.0 + 0.01, "{y1}");
+    assert_eq!(frame_of_row(97.0).0, 1, "97 pt does not: its bottom stroke would hang out of the frame");
+}
+
 #[test]
 fn table_cells_hit_test_and_place_carets() {
     let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 300.0, 1000.0), filled(2, 3, 0, 300.0));

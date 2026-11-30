@@ -401,11 +401,18 @@ pub(crate) fn place_table(
         let gh = sum(r, ge);
         let bottom = col.y1 - reserve;
         let at_col_top = cur.last_baseline.is_none() && (top - col.y0 - frag_top).abs() < 1e-6;
-        if y + gh + footer_h <= bottom + 0.01 || (body_placed == 0 && at_col_top && reserve == 0.0) {
-            if y + gh + footer_h > bottom + 0.01 && body_placed == 0 && at_col_top && y + gh > bottom + 0.01 {
-                // A row group taller than an empty column can never fit.
-                return false;
-            }
+        // The row group that ends the table also needs room for half the bottom stroke below it
+        // (measured in InDesign 2026: 4 pt borders in a 100 pt frame take a 96 pt row, not a 97 pt one).
+        let tail = if ge >= body_end { bottom_half } else { 0.0 };
+        let fits = y + gh + footer_h + tail <= bottom + 0.01;
+        let first_in_empty_column = body_placed == 0 && at_col_top && reserve == 0.0;
+        if body_placed == 0 && at_col_top && !fits && y + gh > bottom + 0.01 {
+            // A row group taller than an empty column can never fit.
+            return false;
+        }
+        // In an empty column a group that fits without its footer stays; one whose bottom stroke would
+        // hang out of the column goes on to the next, as in InDesign.
+        if fits || (first_in_empty_column && y + gh + tail <= bottom + 0.01) {
             place_rows(r..ge, &mut y, false, &mut frag_rows);
             body_placed += 1;
             r = ge;
