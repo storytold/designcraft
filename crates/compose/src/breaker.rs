@@ -417,6 +417,13 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
     for i in (0..n).rev() {
         hangs[i] = glyphs[i].is_space() && glyphs.get(i + 1).is_none_or(|nx| hangs[i + 1] || is_forced(nx.ch));
     }
+    // The hang at a forced break or the paragraph end after glyph `i - 1`: trailing spaces take no
+    // room, so the tracking that hangs is that of the last glyph before them.
+    let end_hang = |i: usize| -> f64 {
+        let Some(prev) = i.checked_sub(1).and_then(|j| glyphs.get(j)) else { return 0.0 };
+        let kept = (0..i).rev().find(|&j| !hangs[j]).filter(|&j| j + 1 < i && !sp.justify);
+        right_hang(prev, sp) + kept.map_or(0.0, |j| trailing_space(&glyphs[j]))
+    };
     // The last glyph that isn't a soft hyphen, kept as the loop goes (a run of soft hyphens
     // searched back over all of them for every one).
     let mut last_plain: Option<&Glyph> = None;
@@ -430,10 +437,13 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
             continue;
         }
         if is_forced(g.ch) {
-            it.push(Item::glue(0.0, INF, 0.0));
+            let hang = end_hang(i);
+            let mut fill = Item::glue(0.0, INF, 0.0);
+            fill.hang = hang;
+            it.push(fill);
             ig.push(i);
             let mut p = Item::penalty(0.0, -INF, false);
-            p.hang = prev_hang;
+            p.hang = hang;
             if let Some(prev) = i.checked_sub(1).and_then(|j| glyphs.get(j)) {
                 p.edge_elastic = crate::mojikumi::end_elastic(prev, sp.justify, !sp.push_out_only());
             }
@@ -517,7 +527,7 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
         }
     }
     // Paragraph end: fill glue + forced break.
-    let end_hang = if n > 0 { right_hang(&glyphs[n - 1], sp) } else { 0.0 };
+    let end_hang = end_hang(n);
     let mut fill = Item::glue(0.0, INF, 0.0);
     fill.hang = end_hang;
     it.push(fill);
@@ -611,7 +621,7 @@ fn overlong_words(items: &[Item], ig: &[usize], glyphs: &[Glyph], measure: f64) 
             Kind::Penalty if it.p >= INF => {}
             Kind::Glue | Kind::Penalty => {
                 if let Some((a, b)) = seg.take()
-                    && w - it.hang > measure + FIT_EPS
+                    && w + if it.kind == Kind::Penalty { (it.w - it.hang).min(0.0) } else { -it.hang } > measure + FIT_EPS
                 {
                     let marks = out.get_or_insert_with(|| vec![false; glyphs.len()]);
                     for i in a..b {

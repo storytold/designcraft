@@ -8116,7 +8116,7 @@ fn a_word_longer_than_the_line_breaks_at_the_column_edge() {
                     let ink: Vec<_> = l.glyphs.iter().filter(|g| g.visible && g.adv > 0.0).collect();
                     let right = ink.iter().map(|g| g.x + g.adv.min(natural[&g.byte])).fold(l.x0, f64::max);
                     // The tracking after a line's last glyph may pass the edge, as in InDesign.
-                    let track = tracking / 1000.0 * 12.0;
+                    let track = if align == Align::Left { tracking / 1000.0 * 12.0 } else { 0.0 };
                     assert!(
                         l.end_x <= l.x1 + 0.02 + track && right <= l.x1 + 0.02 + track,
                         "{what}: line {:?} ends at {} past {}",
@@ -8150,6 +8150,31 @@ fn tracking_after_the_last_glyph_doesnt_push_it_off_the_line() {
     d.story_mut(sid).unwrap().format_chars(0..4, |f| f.over.tracking = Some(200.0));
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!(cs.is_overset() || all_lines(&cs).len() > 1, "narrower than its glyphs still doesn't fit");
+}
+
+/// The same before a trailing space and before a forced line break: the space takes no room, and
+/// the tracking that hangs is the word's.
+#[test]
+fn tracking_after_the_last_glyph_hangs_before_a_trailing_space_or_a_forced_break() {
+    use designcraft_doc::story::FORCED_LINE_BREAK;
+    let sum = |t: f64| tracked_lines("WORD", 1e5, ParaAttrs::default(), t)[0].glyphs.iter().map(|x| x.adv).sum::<f64>();
+    let (tracked, plain) = (sum(200.0), sum(0.0));
+    let body = tracked - (tracked - plain) / 4.0;
+    for text in ["WORD ".to_string(), format!("WORD{FORCED_LINE_BREAK}NEXT"), format!("WORD {FORCED_LINE_BREAK}NEXT")] {
+        let lines = tracked_lines(&text, body + 0.05, ParaAttrs::default(), 200.0);
+        assert_eq!(text[lines[0].range.clone()].trim_end_matches([' ', FORCED_LINE_BREAK]), "WORD", "{text:?}");
+    }
+}
+
+/// Glyph scaling widens the glyphs themselves: none of it hangs past the measure.
+#[test]
+fn glyph_scaling_is_not_trailing_tracking() {
+    let para = || ParaAttrs { glyph_scale_desired: Some(2.0), glyph_scale_max: Some(2.0), ..Default::default() };
+    let wide = tracked_lines("WORD", 1e5, para(), 0.0)[0].glyphs.iter().map(|x| x.adv).sum::<f64>();
+    let (mut d, sid, _) = doc_with("WORD", Rect::new(0.0, 0.0, wide - 1.0, 100.0), para());
+    d.story_mut(sid).unwrap().format_chars(0..4, |f| f.over.tracking = Some(0.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(cs.is_overset() || all_lines(&cs).len() > 1, "a scaled word wider than the frame fits");
 }
 
 /// The same at a word space inside a paragraph: the line as wide as its glyphs keeps its last word.
