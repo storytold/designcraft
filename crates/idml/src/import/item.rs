@@ -307,10 +307,12 @@ impl<'r> Importer<'r> {
             if model.applied_object_style().is_some() { self.with_style(g, "TextWrapPreference") } else { g.find("TextWrapPreference").cloned() };
         let mut wrap = wrap_el.as_ref().map(text_wrap).unwrap_or_default();
         // The boundary InDesign stored (a contour it traced from the graphic's pixels or clipping
-        // path, which a missing link leaves nothing to trace) is in the graphic's own space.
+        // path, which a missing link leaves nothing to trace) is in the graphic's own space, and
+        // stays there: the graphic's transform is applied where the wrap is composed, so whatever
+        // moves or scales the graphic moves the boundary with it.
         if let Some(pg) = wrap_el.as_ref().and_then(|w| w.prop_el("PathGeometry")) {
             match wrap_path_of(pg) {
-                Ok(p) => wrap.path = Some(p.transformed(gxf)),
+                Ok(p) => wrap.path = Some(p.transformed(Affine::translate((-l, -t)))),
                 Err(why) => log::warn!("IDML: custom text wrap boundary of {} dropped: {why}", model.self_id().unwrap_or("a graphic")),
             }
         }
