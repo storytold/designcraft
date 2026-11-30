@@ -52,11 +52,8 @@ fn type_draft(h: &mut Test, at: Pos2, text: &str) {
     h.event(Event::Text(text.into()));
     h.run_steps(3);
     assert!(
-        h.query_all_by(|n| {
-            matches!(n.accesskit_node().role(), Role::SpinButton | Role::TextInput) && n.rect().contains(at) && n.value().as_deref() == Some(text)
-        })
-        .next()
-        .is_some(),
+        h.query_all_by(|n| matches!(n.role(), Role::SpinButton | Role::TextInput))
+            .any(|n| n.rect().contains(at) && n.value().as_deref() == Some(text)),
         "the editor holds {text:?} as a draft at {at:?}"
     );
 }
