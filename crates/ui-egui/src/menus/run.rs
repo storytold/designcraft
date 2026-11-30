@@ -328,18 +328,20 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 save_as_dialog(app, ext, Box::new(|_| Ok(Value::Null)))
             }
         },
-        "app.saveDialogLocal" if app.services.download.is_some() => download_document(app),
-        "app.saveDialog" if app.services.download.is_some() => download_document(app),
-        "app.saveDialog" | "app.saveDialogLocal" => {
-            // An ordinary Save As abandons any cloud Save As left in progress,
-            // the same as leaving the cloud page without saving.
+        // Bypasses the cloud destination choice above and goes straight to the system
+        // dialog (a download on the web), the same as this match arm already does for
+        // "app.saveDialog" when no backend is connected.
+        "app.saveDialogLocal" if app.services.download.is_some() => download_document(app, Box::new(|_| Ok(Value::Null))),
+        "app.saveDialogLocal" => {
+            // Abandons any cloud Save As left in progress, the same as leaving the cloud
+            // page without saving.
             crate::cloud::cancel_save_as(app);
             match p.get("path").and_then(Value::as_str) {
-                Some(path) => {
-                    let path = path.to_owned();
-                    save_when_checked(app, move |app| app.run("file.saveAs", json!({"path": path})))
+                Some(path) => save_as_checked(app, path.to_string(), Box::new(|_| Ok(Value::Null))),
+                None => {
+                    let ext = app.session.prefs.save_format.extension();
+                    save_as_dialog(app, ext, Box::new(|_| Ok(Value::Null)))
                 }
-                None => save_as_dialog(app, |_| Ok(Value::Null)),
             }
         }
         // ---- cloud storage

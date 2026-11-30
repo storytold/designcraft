@@ -561,6 +561,7 @@ impl DesignApp {
             }
         }
         rest
+    }
 
     /// Put an import's warnings to the user, in the status line and an alert.
     ///

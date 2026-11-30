@@ -402,7 +402,7 @@ fn the_open_page_lists_my_files_and_what_was_shared_with_me() {
 fn the_start_screen_offers_the_cloud_beside_the_local_picker() {
     let (mut h, _fake) = start_screen(furnished());
     h.run_steps(SETTLE);
-    assert!(h.query_by_label("  Open  ").is_some(), "the local picker is still there");
+    assert!(h.query_by_label("Open").is_some(), "the local picker is still there");
     assert!(h.query_by_label("Cloud").is_some(), "with the cloud under its own heading");
     assert!(h.query_by_label("My files").is_some());
     assert!(h.query_by_label("Quarterly.designcraft").is_some());
