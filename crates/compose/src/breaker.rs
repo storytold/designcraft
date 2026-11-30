@@ -362,9 +362,10 @@ fn right_hang(g: &Glyph, sp: &Spacing) -> f64 {
 
 /// The tracking (and kerning) after the last glyph on a line: InDesign doesn't count it when it
 /// fits a ragged line, so a tracked word as wide as its frame stays on one line. Justified lines
-/// keep counting it (the justifier would squeeze the letters to make room).
+/// keep counting it (the justifier would squeeze the letters to make room). Space set before the
+/// glyph (its `dx`, as leading aki) is not after it.
 fn trailing_space(g: &Glyph) -> f64 {
-    if g.is_space() || g.moji.active || is_cjk(g.ch) || g.moji.body <= 0.0 { 0.0 } else { (g.adv - g.moji.body).max(0.0) }
+    if g.is_space() || g.moji.active || is_cjk(g.ch) || g.moji.body <= 0.0 { 0.0 } else { (g.adv - g.dx.max(0.0) - g.moji.body).max(0.0) }
 }
 
 /// The part of a hyphen after `g` (of width `hw`) that hangs past the line's end.

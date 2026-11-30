@@ -8177,6 +8177,18 @@ fn glyph_scaling_is_not_trailing_tracking() {
     assert!(cs.is_overset() || all_lines(&cs).len() > 1, "a scaled word wider than the frame fits");
 }
 
+/// Space set before the last glyph (leading aki) is part of the word, not tracking after it.
+#[test]
+fn space_before_the_last_glyph_does_not_hang() {
+    let plain = tracked_lines("HHHHHH", 1e5, ParaAttrs::default(), 0.0)[0].glyphs.iter().map(|x| x.adv).sum::<f64>();
+    let (mut d, sid, _) = doc_with("HHHHHH ", Rect::new(0.0, 0.0, plain + 0.05, 100.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..7, |f| f.over.tracking = Some(0.0));
+    d.story_mut(sid).unwrap().format_chars(5..6, |f| f.over.leading_aki = Some(Some(1.0)));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let first = &all_lines(&cs)[0];
+    assert!(cs.is_overset() || first.end_x - first.x0 <= plain + 0.05 + 1e-6, "{} past {}", first.end_x - first.x0, plain + 0.05);
+}
+
 /// The same at a word space inside a paragraph: the line as wide as its glyphs keeps its last word.
 #[test]
 fn tracking_after_the_last_glyph_doesnt_push_a_word_to_the_next_line() {
