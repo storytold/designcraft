@@ -122,33 +122,31 @@ pub(super) fn jpeg(data: krilla::Data, icc: impl FnOnce() -> Option<Vec<u8>>, mo
         color,
         Some(craft_image_codecs::RasterColorType::Gray | craft_image_codecs::RasterColorType::Bitmap | craft_image_codecs::RasterColorType::Cmyk)
     );
-    if is_rgb && own.as_deref().is_some_and(needs_srgb_conversion) {
-        let rgba = designcraft_images::decode_rgba(data.as_ref())?;
+    if is_rgb && let Some(p) = own.as_deref().filter(|p| needs_srgb_conversion(p)) {
+        let rgba = designcraft_images::decode_rgb_to_srgb(data.as_ref(), p)?;
         return SrgbImage::new(rgba).and_then(|img| Image::from_custom(img, mode.interpolate).ok());
     }
     Image::from_jpeg_with_icc(data, Some(SRGB_ICC.into()), mode.interpolate).ok()
 }
 
-/// Whether krilla would write this PNG, GIF or WebP as untagged RGB in PDF 1.6: not grey, and
-/// either no profile of its own or one krilla drops (wrong colour space or ICC version past 4.1).
-/// The header inspection doesn't read WebP, which has no grey form, so a file it can't read counts
-/// as colour.
-fn untagged_rgb(data: &[u8]) -> bool {
-    !is_grey(data) && !embedded_icc(data).is_some_and(|p| pdf16_accepts_rgb_icc(&p))
-}
-
 pub(super) fn lossless(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format>, mode: RasterMode) -> Option<Image> {
+    if designcraft_images::too_large_to_decode(data) {
+        return None;
+    }
+    let i = mode.interpolate;
+    let direct_format = matches!(fmt, Some(craft_image_codecs::Format::Png | craft_image_codecs::Format::Gif | craft_image_codecs::Format::WebP));
+    let own_icc = if mode.tag_rgb { embedded_icc(data) } else { None };
+    let will_tag_srgb = mode.tag_rgb && !is_grey(data) && !(direct_format && own_icc.as_deref().is_some_and(pdf16_accepts_rgb_icc));
     // krilla reads PNG, GIF and WebP lazily: a damaged file is accepted here and fails the whole
     // export when the PDF is written. Decoding it first means it is skipped, like any other
     // image that can't be decoded.
-    let rgba = designcraft_images::decode_rgba(data)?;
-    let i = mode.interpolate;
+    let rgba = if will_tag_srgb && let Some(icc) = own_icc.as_deref().filter(|p| needs_srgb_conversion(p)) {
+        designcraft_images::decode_rgb_to_srgb(data, icc)?
+    } else {
+        designcraft_images::decode_rgba(data)?
+    };
     let direct = match fmt {
-        Some(craft_image_codecs::Format::Png | craft_image_codecs::Format::Gif | craft_image_codecs::Format::WebP)
-            if mode.tag_rgb && untagged_rgb(data) =>
-        {
-            None
-        }
+        Some(craft_image_codecs::Format::Png | craft_image_codecs::Format::Gif | craft_image_codecs::Format::WebP) if will_tag_srgb => None,
         Some(craft_image_codecs::Format::Png) => Image::from_png(data.clone().into(), i).ok(),
         Some(craft_image_codecs::Format::Gif) => Image::from_gif(data.clone().into(), i).ok(),
         Some(craft_image_codecs::Format::WebP) => Image::from_webp(data.clone().into(), i).ok(),
@@ -161,6 +159,11 @@ pub(super) fn lossless(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Form
         }
         // TIFF, BMP, PSD composites… and, with `tag_rgb`, untagged RGB.
         if mode.tag_rgb {
+            let rgba = if !will_tag_srgb && let Some(icc) = own_icc.as_deref().filter(|p| needs_srgb_conversion(p)) {
+                designcraft_images::decode_rgb_to_srgb(data, icc)?
+            } else {
+                rgba
+            };
             return SrgbImage::new(rgba).and_then(|img| Image::from_custom(img, i).ok());
         }
         let (w, h) = rgba.dimensions();
@@ -236,14 +239,11 @@ pub(super) fn recompress(data: &[u8], mode: RasterMode) -> Option<Image> {
             img.convert(craft_image_codecs::ChannelLayout::Gray, craft_image_codecs::SampleType::U8),
             mode.tag_rgb.then(|| icc.filter(|p| is_grey_icc(p) && pdf16_accepts_icc(p)).map(<[u8]>::to_vec)).flatten(),
         )
-    } else if mode.tag_rgb && icc.is_some_and(|p| !pdf16_accepts_rgb_icc(p) && needs_srgb_conversion(p)) {
-        let converted = image::RgbaImage::from_raw(img.width(), img.height(), rgba).and_then(|rgba_img| {
-            designcraft_images::colour::to_display_rgba(
-                designcraft_images::colour::Pixels::Rgb(rgba_img),
-                icc,
-                &designcraft_images::colour::DisplayColour::active(),
-            )
-        })?;
+    } else if mode.tag_rgb
+        && let Some(icc) = icc.filter(|p| !pdf16_accepts_rgb_icc(p) && needs_srgb_conversion(p))
+    {
+        let rgba_img = image::RgbaImage::from_raw(img.width(), img.height(), rgba)?;
+        let converted = designcraft_images::colour::convert_rgb_to_srgb(rgba_img, icc, &designcraft_images::colour::DisplayColour::active())?;
         let pixels = usize::try_from(converted.width()).ok()?.checked_mul(usize::try_from(converted.height()).ok()?)?;
         let mut rgb = Vec::with_capacity(pixels.checked_mul(3)?);
         for p in converted.pixels() {

@@ -532,6 +532,38 @@ fn embedded_wide_gamut_icc_past_pdf16_converts_to_srgb_in_pdfx4() {
     }
 }
 
+/// An RGB profile that parses as RGB but lacks a usable source transform (no matrix/TRC or AToB
+/// tags) keeps display preview's best-effort fallback, but PDF/X-4 export must not tag its
+/// unconverted samples as sRGB on JPEG, lossless PNG, or recompressed PNG.
+#[test]
+fn embedded_unconvertible_rgb_icc_is_not_tagged_as_srgb_in_pdfx4() {
+    let mut unconvertible_v43 = rgb_icc();
+    unconvertible_v43[8] = 4;
+    unconvertible_v43[9] = 0x30;
+    let parsed = craft_cms::Profile::parse(&unconvertible_v43).unwrap();
+    assert_eq!(parsed.color_space, craft_cms::ColorSpace::Rgb);
+    assert!(parsed.device_to_pcs(craft_cms::Intent::RelativeColorimetric).is_err());
+
+    let src_color = [60, 200, 60, 255];
+    let jpg = encode_with_icc(craft_image_codecs::Format::Jpeg, false, src_color, unconvertible_v43.clone());
+    let png_bytes = encode_with_icc(craft_image_codecs::Format::Png, false, src_color, unconvertible_v43);
+    // Display preview retains best-effort fallback when conversion is unavailable.
+    assert_eq!(designcraft_images::decode_rgba(&png_bytes).unwrap().get_pixel(0, 0).0, src_color);
+    assert!(designcraft_images::decode_rgba(&jpg).is_some());
+
+    for (name, bytes) in [("no-lut.jpg", jpg), ("no-lut.png", png_bytes)] {
+        let mut d = Document::new(&NewDocument::default());
+        place(&mut d, name, bytes, (4.0, 2.0), (72.0, 72.0));
+        for compress_images in [false, true] {
+            let opts = PdfOptions { standard: Standard::PdfX4, compress_images, ..Default::default() };
+            let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+            assert!(image_spaces(&r.bytes).is_empty(), "{name} compress={compress_images}: unconverted image was emitted");
+            assert!(r.warnings.iter().any(|w| w.contains(name)), "{name} compress={compress_images}: expected skip warning, got {:?}", r.warnings);
+            assert!(check_pdfx4(&r.bytes).is_empty(), "{name} compress={compress_images}: {:?}", check_pdfx4(&r.bytes));
+        }
+    }
+}
+
 /// Every image constructor asked for interpolation, which PDF/X-4 and PDF/A forbid: PDF/A
 /// exports with a placed image failed (#71). Plain exports keep it.
 #[test]
