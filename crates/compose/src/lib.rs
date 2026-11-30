@@ -2934,10 +2934,14 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         // 20 pt first letter gives a 20 pt bullet, whatever the rest of the paragraph is), under
         // the bullet's or number's own character style. This is also why Persian text gets Persian
         // numbers whether Digits is set on the paragraph style or on the text.
-        let first_chars = story
+        let mut first_chars = story
             .runs()
             .find(|(rr, _)| rr.end > prange.start && rr.start < prange.end)
             .map_or_else(|| base_chars.clone(), |(_, fmt)| doc.styles.resolve_char(base_chars, fmt));
+        // Not the first character's tracked deletion or hidden condition: the label belongs to the
+        // paragraph, which stays visible when only its first character is gone.
+        first_chars.change = base_chars.change;
+        first_chars.conditions.clone_from(&base_chars.conditions);
         let chars = label_chars(doc, pp, &first_chars);
         let n = prepend_label(db, &mut sp.glyphs, label, prange.start, &chars, label_env, &mut table);
         for g in sp.glyphs.iter_mut().take(n) {

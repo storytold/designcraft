@@ -4937,6 +4937,9 @@ fn a_list_label_follows_the_formatting_of_the_first_character() {
     // The whole paragraph at another local size.
     let whole = bullet_adv(&|st| st.format_chars(0..7, |f| f.over.size = Some(20.0)));
     assert!((whole / plain - 2.0).abs() < 0.01, "{whole} vs {plain}");
+    // A first character that is a tracked deletion does not hide the bullet of the visible rest.
+    let deleted = bullet_adv(&|st| st.format_chars(0..1, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted)));
+    assert!((deleted - plain).abs() < 1e-9, "{deleted} vs {plain}");
 }
 
 #[test]
