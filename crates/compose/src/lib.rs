@@ -3210,7 +3210,14 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
 /// indent) to the end of the text, not from the column's edge (measured in InDesign 2026: a 20 pt
 /// left indent starts the rule 20 pt in).
 fn text_start(l: &Line) -> f64 {
-    l.glyphs.iter().filter(|g| g.visible).map(|g| g.x.min(g.x + g.adv)).reduce(f64::min).filter(|x| x.is_finite()).unwrap_or(l.x0)
+    l.glyphs.iter().filter(|g| g.visible).map(advance_start).reduce(f64::min).filter(|x| x.is_finite()).unwrap_or(l.x0)
+}
+
+/// Where a glyph's advance starts: `x` is where it is drawn, `dx` after its pen position (CJK aki,
+/// ruby spacing), so the advance runs from `x - dx`.
+fn advance_start(g: &PlacedGlyph) -> f64 {
+    let pen = g.x - g.dx;
+    pen.min(pen + g.adv)
 }
 
 fn compose_with_db(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &ComposeOptions, db: &FontDb) -> ComposedStory {

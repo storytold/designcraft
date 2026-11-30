@@ -8649,6 +8649,20 @@ fn a_drop_cap_does_not_raise_the_top_of_a_shaded_box() {
     assert!(cap_base >= plain_base - 1e-6 && cap_top < cap_base, "box top {cap_top}, first baseline {cap_base}");
 }
 
+/// A glyph drawn `dx` after its pen position (CJK aki, ruby spacing) has its advance start at the
+/// pen position, which is where a Text width rule starts when it is the line's first glyph.
+#[test]
+fn a_glyph_advance_starts_at_its_pen_position() {
+    let (d, sid, _) = doc_with("Hxg", Rect::new(36.0, 36.0, 300.0, 200.0), ParaAttrs::default());
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let mut g = all_lines(&cs)[0].glyphs[0].clone();
+    let start = super::advance_start(&g);
+    assert!((start - g.x).abs() < 1e-9, "{start} vs {}", g.x);
+    g.dx = 4.0;
+    g.x += 4.0;
+    assert!((super::advance_start(&g) - start).abs() < 1e-9, "the advance starts at the pen position");
+}
+
 /// Every shaded paragraph of a long story gets its own box, in the frame's decorations before the
 /// others, whatever the number of paragraphs (the boxes are found from an index of each
 /// paragraph's lines, not by scanning the story once per box).
