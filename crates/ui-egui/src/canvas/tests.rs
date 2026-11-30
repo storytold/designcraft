@@ -3721,25 +3721,34 @@ fn a_turned_view_draws_the_plain_highlight_while_zooming() {
 
 /// Short drags past the 3 px tool threshold (but below egui's 6 px `max_click_dist`) and fast
 /// drags whose motion and release arrive in the same frame succeed on the first attempt for
-/// handle resizes and frame creation (#3319).
+/// handle resizes and frame creation, without turning a quick follow-up drag into a double click (#3319).
 #[test]
 fn short_and_fast_frame_resizes_and_draws_succeed_on_first_attempt() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
-    let id = designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [100, 100, 300, 200]})).unwrap()["id"].as_u64().unwrap());
+    let id = designcraft_doc::ItemId(
+        app.run("frame.create", json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Short"})).unwrap()["id"].as_u64().unwrap(),
+    );
     app.run("selection.set", json!({"ids": [id.0]})).unwrap();
     app.session.set_tool("selection");
-    let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
+    let mut h = crate::test_window::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut DesignApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        app,
+    );
     h.run_steps(4);
 
-    let screen_of = |h: &Harness<'_, crate::test_window::Window>, x: f64, y: f64| {
-        let app = &h.state().app;
+    let screen_of = |h: &Harness<'_, DesignApp>, x: f64, y: f64| {
+        let app = h.state();
         let st = app.session.active().unwrap();
         let layout = CanvasLayout::new(&st.doc, st.editing_parents);
         let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
         xf.to_screen(layout.slots[0].xf * Point::new(x, y))
     };
-    let right_edge = |h: &Harness<'_, crate::test_window::Window>| h.state().app.session.doc().unwrap().doc.item(id).unwrap().bounds().x1;
+    let right_edge = |h: &Harness<'_, DesignApp>| h.state().session.doc().unwrap().doc.item(id).unwrap().bounds().x1;
 
     // 1) Short handle drag: 4.5 px inward (< egui's 6 px max_click_dist, >= 3 px tool threshold).
     let handle = screen_of(&h, 300.0, 150.0);
@@ -3752,11 +3761,14 @@ fn short_and_fast_frame_resizes_and_draws_succeed_on_first_attempt() {
     h.event(egui::Event::PointerMoved(short_to));
     h.step();
     h.event(egui::Event::PointerButton { pos: short_to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
-    h.run_steps(2);
+    h.step();
     let after_short = right_edge(&h);
     assert!(after_short < 300.0, "short handle resize must take effect on first attempt: right={after_short}");
 
-    // 2) Fast handle drag: move and release arrive in the same frame after press.
+    // 2) Immediately dragging the relocated handle again (within double-click delay) must start
+    //    a resize rather than firing a double-click `object.fit`, and same-frame move+release
+    //    must not drop the drag.
+    let journal_before = h.state().session.journal.len();
     let handle2 = screen_of(&h, after_short, 150.0);
     let fast_to = handle2 - vec2(40.0, 0.0);
     h.hover_at(handle2);
@@ -3767,11 +3779,15 @@ fn short_and_fast_frame_resizes_and_draws_succeed_on_first_attempt() {
     h.event(egui::Event::PointerButton { pos: fast_to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     h.run_steps(2);
     let after_fast = right_edge(&h);
+    assert!(
+        !h.state().session.journal[journal_before..].iter().any(|(cmd, _)| cmd == "object.fit"),
+        "follow-up drag after a short resize must not trigger double-click fit"
+    );
     assert!(after_fast < after_short - 10.0, "same-frame move+release resize must not be dropped: {after_fast} vs {after_short}");
 
     // 3) Short FrameTool drag (< max_click_dist, >= 3 px) creates a frame instead of opening the dialog.
-    let before_count = h.state().app.session.doc().unwrap().doc.spreads[0].items.len();
-    h.state_mut().app.session.set_tool("rectangleFrame");
+    let before_count = h.state().session.doc().unwrap().doc.spreads[0].items.len();
+    h.state_mut().session.set_tool("rectangleFrame");
     h.step();
     let draw_from = screen_of(&h, 400.0, 300.0);
     let draw_to = draw_from + vec2(4.0, 4.0);
@@ -3784,12 +3800,8 @@ fn short_and_fast_frame_resizes_and_draws_succeed_on_first_attempt() {
     h.step();
     h.event(egui::Event::PointerButton { pos: draw_to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     h.run_steps(2);
-    assert_eq!(
-        h.state().app.session.doc().unwrap().doc.spreads[0].items.len(),
-        before_count + 1,
-        "short frame draw creates a frame on first attempt"
-    );
-    assert!(h.state().app.ui.dialog.is_none(), "short frame draw must not open the click size dialog");
+    assert_eq!(h.state().session.doc().unwrap().doc.spreads[0].items.len(), before_count + 1, "short frame draw creates a frame on first attempt");
+    assert!(h.state().ui.dialog.is_none(), "short frame draw must not open the click size dialog");
 }
 
 /// Selection handles (Selection bounding-box handles, Direct Selection anchors, and handles

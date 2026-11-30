@@ -332,10 +332,18 @@ fn hand_pan(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Response, xf: &
 }
 
 /// A release ends the press run's last click; remembers where and when for the next press.
-fn note_release(ui: &egui::Ui, clicks_id: egui::Id, latest: Option<Pos2>, now: f64) {
+/// A press that became a drag is not a click, even if released within `max_click_dist` of where
+/// it started, so the next press counts from one.
+fn note_release(ui: &egui::Ui, clicks_id: egui::Id, latest: Option<Pos2>, now: f64, dragged: bool) {
     if let Some(c) = ui.data(|d| d.get_temp::<Clicks>(clicks_id)) {
-        let dist = ui.ctx().options(|o| o.input_options.max_click_dist);
-        ui.data_mut(|d| d.insert_temp(clicks_id, release_clicks(c, latest.unwrap_or(c.pos), now, dist)));
+        let pos = latest.unwrap_or(c.pos);
+        let next = if dragged {
+            Clicks { at: now, pos, n: 0 }
+        } else {
+            let dist = ui.ctx().options(|o| o.input_options.max_click_dist);
+            release_clicks(c, pos, now, dist)
+        };
+        ui.data_mut(|d| d.insert_temp(clicks_id, next));
     }
 }
 
@@ -411,7 +419,7 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     {
         let at = if at.is_finite() { at } else { latest.unwrap_or(rect.center()) };
         push_drag(&mut events, &mut press, at, false);
-        note_release(ui, clicks_id, Some(at), now);
+        note_release(ui, clicks_id, Some(at), now, press.is_some_and(|st| st.dragging));
         events.push(PointerEvent { kind: PointerKind::Up, pos: pos(at), mods: m, clicks: 1 });
         down = false;
         press = None;
@@ -450,7 +458,7 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         events.push(PointerEvent { kind: PointerKind::Down, pos: p, mods: Mods { alt: true, ..m }, clicks: 1 });
     }
     if down && released {
-        note_release(ui, clicks_id, latest, now);
+        note_release(ui, clicks_id, latest, now, press.is_some_and(|st| st.dragging));
         let p = latest.unwrap_or(rect.center());
         events.push(PointerEvent { kind: PointerKind::Up, pos: pos(p), mods: m, clicks: 1 });
         down = false;
