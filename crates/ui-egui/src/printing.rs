@@ -47,11 +47,11 @@ impl Pending {
     }
 }
 
-/// Give the worker its own session while retaining the selected document, fonts and composition
-/// cache. The existing engine command prepares and submits the job without touching live UI state.
+/// Give the worker its own session with the selected document and fonts. A read-through cache
+/// reuses live compositions without replacing them when this older snapshot needs new work.
 fn print(state: DocState, cache: Arc<Cache>, params: Value) -> PrintResult {
     let mut session = Session::new();
-    session.cache = cache;
+    session.cache = Arc::new(Cache::over(cache));
     session.add_document(state);
     session.execute("file.print", &params).map_err(|e| e.to_string())
 }
