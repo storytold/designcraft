@@ -221,10 +221,17 @@ fn translates_known_strings_and_keeps_the_rest() {
         assert!(it::TABLE[..i].iter().all(|(key, _)| key != en), "duplicate {en}");
         assert!(!translation.is_empty(), "{en}");
     }
-    // Italian entries are for keys the shared or Arabic table knows. A new English string
-    // falls back to English until it is translated, so it doesn't fail here.
+    // Italian entries are for keys the interface list or another catalog knows, the same
+    // reference `missing_translations_report` measures. A new English string falls back to
+    // English until it is translated, so it doesn't fail here.
+    let interface = interface_strings();
+    let known = |en: &str| {
+        interface.contains(en)
+            || TABLE.iter().any(|(key, _)| *key == en)
+            || LANGUAGE_TABLES.iter().filter(|(lang, _)| *lang != "it").any(|(_, table)| table.iter().any(|(key, _)| *key == en))
+    };
     for (en, _) in it::TABLE {
-        assert!(TABLE.iter().any(|(key, _)| key == en) || ar::TABLE.iter().any(|(key, _)| key == en), "it: unknown key {en}");
+        assert!(known(en), "it: unknown key {en}");
     }
     // Every row is unique and complete.
     for (i, (en, t)) in TABLE.iter().enumerate() {
