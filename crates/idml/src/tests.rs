@@ -1307,6 +1307,28 @@ fn round_trips_strikethrough_options_under_indesigns_names() {
     assert_eq!((f.strikethrough_color.as_deref(), f.strikethrough_tint), (Some("[Black]"), Some(0.5)));
 }
 
+/// An automatic strikethrough weight or offset (-9999) is an explicit reset: a range that sets it
+/// stays automatic over an inherited value instead of falling back to inheriting.
+#[test]
+fn an_automatic_strikethrough_weight_and_offset_stay_an_explicit_reset() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "Auto strike", ParaFormat::default()).unwrap();
+    d.story_mut(sid).unwrap().format_chars(0..4, |f| {
+        f.over.strikethrough = Some(true);
+        f.over.strikethrough_weight = Some(None);
+        f.over.strikethrough_offset = Some(None);
+    });
+    d.check().unwrap();
+    let bytes = export_idml(&d);
+    let xml = zip_text(&bytes, "Stories/");
+    assert!(xml.contains(r#"StrikeThroughWeight="-9999""#) && xml.contains(r#"StrikeThroughOffset="-9999""#), "{xml}");
+    let back = import_idml(&bytes).unwrap();
+    let s = back.stories.values().find(|s| s.text.starts_with("Auto")).unwrap();
+    let f = &s.char_format_at(1).over;
+    assert_eq!((f.strikethrough_weight, f.strikethrough_offset), (Some(None), Some(None)));
+}
+
 /// IDML has no endnote structure written yet, so each endnote reference keeps its number as
 /// superscript text: the place of the endnote isn't lost (#2753).
 #[test]

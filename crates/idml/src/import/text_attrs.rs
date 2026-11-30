@@ -98,10 +98,18 @@ impl<'r> Importer<'r> {
             // InDesign names the strikethrough options StrikeThroughWeight/Offset/Color/Tint (the boolean
             // is StrikeThru), which the model does not read: take them from the element.
             let own = |k: &str| (!underline).then(|| e.prop(&format!("StrikeThrough{k}"))).flatten();
-            let number = |k: &str, from: Option<f64>| own(k).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| *v > -9000.0).or(from);
+            // A canonical value at or below -9000 is an explicit "automatic" (Some(None)), which resets
+            // an inherited value; an absent or unreadable one falls back to the model's value (inherit).
+            let number = |k: &str, from: Option<f64>| -> Option<Option<f64>> {
+                match own(k).and_then(|v| v.trim().parse::<f64>().ok()) {
+                    Some(v) => Some((v > -9000.0).then_some(v)),
+                    None => from.map(Some),
+                }
+            };
+            let (weight, offset) = (number("Weight", values.weight), number("Offset", values.offset));
             let values = craft_idml::model::TextDecorationValues {
-                weight: number("Weight", values.weight),
-                offset: number("Offset", values.offset),
+                weight: values.weight,
+                offset: values.offset,
                 color: own("Color").or(values.color),
                 tint: own("Tint").and_then(|v| v.trim().parse::<f64>().ok()).or(values.tint),
             };
@@ -113,8 +121,8 @@ impl<'r> Importer<'r> {
                 a.underline_color = color;
                 a.underline_tint = tint;
             } else {
-                a.strikethrough_weight = values.weight.map(Some);
-                a.strikethrough_offset = values.offset.map(Some);
+                a.strikethrough_weight = weight;
+                a.strikethrough_offset = offset;
                 a.strikethrough_color = color;
                 a.strikethrough_tint = tint;
             }
