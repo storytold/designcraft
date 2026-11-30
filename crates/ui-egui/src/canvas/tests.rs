@@ -3718,3 +3718,153 @@ fn a_turned_view_draws_the_plain_highlight_while_zooming() {
         assert!(!rendered(&h), "zoom ×{zoom}: nothing rendered for it");
     }
 }
+
+/// Short drags past the 3 px tool threshold (but below egui's 6 px `max_click_dist`) and fast
+/// drags whose motion and release arrive in the same frame succeed on the first attempt for
+/// handle resizes and frame creation (#3319).
+#[test]
+fn short_and_fast_frame_resizes_and_draws_succeed_on_first_attempt() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [100, 100, 300, 200]})).unwrap()["id"].as_u64().unwrap());
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    app.session.set_tool("selection");
+    let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
+    h.run_steps(4);
+
+    let screen_of = |h: &Harness<'_, crate::test_window::Window>, x: f64, y: f64| {
+        let app = &h.state().app;
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        xf.to_screen(layout.slots[0].xf * Point::new(x, y))
+    };
+    let right_edge = |h: &Harness<'_, crate::test_window::Window>| h.state().app.session.doc().unwrap().doc.item(id).unwrap().bounds().x1;
+
+    // 1) Short handle drag: 4.5 px inward (< egui's 6 px max_click_dist, >= 3 px tool threshold).
+    let handle = screen_of(&h, 300.0, 150.0);
+    let short_to = handle - vec2(4.5, 0.0);
+    assert!((short_to - handle).length() < h.ctx.options(|o| o.input_options.max_click_dist));
+    h.hover_at(handle);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: handle, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerMoved(short_to));
+    h.step();
+    h.event(egui::Event::PointerButton { pos: short_to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    let after_short = right_edge(&h);
+    assert!(after_short < 300.0, "short handle resize must take effect on first attempt: right={after_short}");
+
+    // 2) Fast handle drag: move and release arrive in the same frame after press.
+    let handle2 = screen_of(&h, after_short, 150.0);
+    let fast_to = handle2 - vec2(40.0, 0.0);
+    h.hover_at(handle2);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: handle2, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerMoved(fast_to));
+    h.event(egui::Event::PointerButton { pos: fast_to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    let after_fast = right_edge(&h);
+    assert!(after_fast < after_short - 10.0, "same-frame move+release resize must not be dropped: {after_fast} vs {after_short}");
+
+    // 3) Short FrameTool drag (< max_click_dist, >= 3 px) creates a frame instead of opening the dialog.
+    let before_count = h.state().app.session.doc().unwrap().doc.spreads[0].items.len();
+    h.state_mut().app.session.set_tool("rectangleFrame");
+    h.step();
+    let draw_from = screen_of(&h, 400.0, 300.0);
+    let draw_to = draw_from + vec2(4.0, 4.0);
+    assert!((draw_to - draw_from).length() < h.ctx.options(|o| o.input_options.max_click_dist));
+    h.hover_at(draw_from);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: draw_from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerMoved(draw_to));
+    h.step();
+    h.event(egui::Event::PointerButton { pos: draw_to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(
+        h.state().app.session.doc().unwrap().doc.spreads[0].items.len(),
+        before_count + 1,
+        "short frame draw creates a frame on first attempt"
+    );
+    assert!(h.state().app.ui.dialog.is_none(), "short frame draw must not open the click size dialog");
+}
+
+/// Selection handles (Selection bounding-box handles, Direct Selection anchors, and handles
+/// extending past a frame edge) take priority over overlapping ruler and column guides (#3319, #2471).
+#[test]
+fn selected_frame_handle_wins_over_overlapping_ruler_and_column_guides() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.run("layout.marginsAndColumns", json!({"parent": "A", "columns": 2, "gutter": 12})).unwrap();
+    app.run("guide.add", json!({"orientation": "vertical", "position": 100})).unwrap();
+    let col_left = app.session.doc().unwrap().doc.spreads[0].pages[0].column_rects()[0].x1;
+    // Frame spans from the vertical ruler guide (100) to the interior column gutter's left edge.
+    let id = designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [100, 100, col_left, 200]})).unwrap()["id"].as_u64().unwrap());
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    app.session.set_tool("selection");
+    let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
+    h.run_steps(4);
+
+    let screen_of = |h: &Harness<'_, crate::test_window::Window>, x: f64, y: f64| {
+        let app = &h.state().app;
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        xf.to_screen(layout.slots[0].xf * Point::new(x, y))
+    };
+    let drag = |h: &mut Harness<'_, crate::test_window::Window>, a: Pos2, b: Pos2| {
+        h.hover_at(a);
+        h.step();
+        h.event(egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.step();
+        for k in 1..=4 {
+            h.hover_at(a + (b - a) * (k as f32 / 4.0));
+            h.step();
+        }
+        h.event(egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    };
+
+    // 1) Left-middle handle on the vertical ruler guide resizes the frame; the guide stays put.
+    let left_handle = screen_of(&h, 100.0, 150.0);
+    drag(&mut h, left_handle, left_handle + vec2(40.0, 0.0));
+    let left = h.state().app.session.doc().unwrap().doc.item(id).unwrap().bounds().x0;
+    let guide_x = h.state().app.session.doc().unwrap().doc.spreads[0].pages[0].guides[0].position;
+    assert!(left > 110.0, "handle resized the frame: left={left}");
+    assert_eq!(guide_x, 100.0, "ruler guide was not moved");
+    assert!(h.state().app.session.doc().unwrap().selection.guides.is_empty());
+
+    // 2) Dragging the same ruler guide away from any handle still moves the guide.
+    let guide_free = screen_of(&h, 100.0, 400.0);
+    drag(&mut h, guide_free, guide_free + vec2(30.0, 0.0));
+    let moved_guide = h.state().app.session.doc().unwrap().doc.spreads[0].pages[0].guides[0].position;
+    assert!(moved_guide > 110.0, "dragging guide away from handles still works: {moved_guide}");
+
+    // 3) Outer edge of the right-middle handle over an unlocked column guide resizes the frame
+    //    instead of dragging the column gutter (outside 4 px item hit, inside 6.5 px handle hit).
+    h.state_mut().app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    h.state_mut().app.run("view.lockColumnGuides", json!({"on": false})).unwrap();
+    h.run_steps(2);
+    let right_outer = screen_of(&h, col_left, 150.0) + vec2(4.5, 0.0);
+    drag(&mut h, right_outer, right_outer - vec2(40.0, 0.0));
+    let right = h.state().app.session.doc().unwrap().doc.item(id).unwrap().bounds().x1;
+    let gutter_left = h.state().app.session.doc().unwrap().doc.spreads[0].pages[0].column_rects()[0].x1;
+    assert!(right < col_left - 10.0, "handle over column guide resized the frame: right={right} vs {col_left}");
+    assert!((gutter_left - col_left).abs() < 1e-6, "column guide did not move: {gutter_left} vs {col_left}");
+
+    // 4) Direct Selection anchor over a ruler guide moves the anchor instead of the guide.
+    let anchor_x = h.state().app.session.doc().unwrap().doc.item(id).unwrap().bounds().x0;
+    h.state_mut().app.run("guide.add", json!({"orientation": "vertical", "position": anchor_x})).unwrap();
+    h.state_mut().app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    h.state_mut().app.session.set_tool("directSelection");
+    h.run_steps(2);
+    let anchor_pos = screen_of(&h, anchor_x, 100.0);
+    drag(&mut h, anchor_pos, anchor_pos + vec2(25.0, 0.0));
+    let guide2 = h.state().app.session.doc().unwrap().doc.spreads[0].pages[0].guides[1].position;
+    assert!((guide2 - anchor_x).abs() < 1e-6, "guide under direct-selection anchor did not move");
+    let tl_x = h.state().app.session.doc().unwrap().doc.item(id).unwrap().path.subpaths[0].anchors[0].p.x;
+    assert!(tl_x > anchor_x + 5.0, "direct-selection anchor moved over the guide: {tl_x} vs {anchor_x}");
+}

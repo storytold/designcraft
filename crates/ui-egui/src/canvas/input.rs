@@ -77,6 +77,19 @@ fn modifiers_id() -> egui::Id {
     egui::Id::unique("canvas-frame-modifiers")
 }
 
+/// Distance (screen pixels) a primary press on the canvas must move before it becomes a drag,
+/// matching the tools' 3 px threshold instead of waiting for egui's 6 px `max_click_dist`.
+const DRAG_THRESHOLD_PX: f32 = 3.0;
+
+/// Active primary press owned by the canvas: where it went down, the last screen position sent
+/// to the tool, and whether it has crossed into a drag.
+#[derive(Clone, Copy, Debug)]
+struct CanvasPress {
+    origin: Pos2,
+    last: Pos2,
+    dragging: bool,
+}
+
 /// The open canvas context menu a right-click asked for: what it is for, where the click was, the last pass that
 /// asked for it or showed it, and whether a right-click asked for it in that pass. The framework menu's open state is
 /// this request: it is there while the menu is open.
@@ -365,7 +378,9 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     let pos = |p: Pos2| xf.to_canvas(p);
     let mut events: Vec<PointerEvent> = Vec::new();
     let down_id = egui::Id::unique(("canvas_pointer_down", app.pane));
+    let press_id = egui::Id::unique(("canvas_pointer_press", app.pane));
     let mut down: bool = ui.data(|d| d.get_temp(down_id)).unwrap_or(false);
+    let mut press: Option<CanvasPress> = if down { ui.data(|d| d.get_temp(press_id)) } else { None };
     let clicks_id = egui::Id::unique(("canvas_clicks", app.pane));
     let (pressed, released, origin, latest, now) =
         ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.press_origin(), i.pointer.latest_pos(), i.time));
@@ -373,6 +388,19 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     // Recover the actual primary press position, preserving the origin for held gestures.
     let origin = origin.or_else(|| recent_primary_press(ui));
     let in_view = |o: Pos2| if xf.rot == 0 { rect.contains(o) } else { resp.rect.contains(o) };
+    let push_drag = |events: &mut Vec<PointerEvent>, press: &mut Option<CanvasPress>, p: Pos2, egui_dragged: bool| {
+        if !p.is_finite() {
+            return;
+        }
+        let Some(st) = press.as_mut() else { return };
+        if !st.dragging && (egui_dragged || (p - st.origin).length() >= DRAG_THRESHOLD_PX) {
+            st.dragging = true;
+        }
+        if st.dragging && p != st.last {
+            events.push(PointerEvent { kind: PointerKind::Drag, pos: pos(p), mods: m, clicks: 1 });
+            st.last = p;
+        }
+    };
     // The craft UI runtime gives a pass at most one press, as its last pointer event, so the pass that carries a new
     // press can also carry the release of the press held from an earlier pass, before it. That release ends the held
     // press first, at its own position: the tool sees one press and its release, then the next press.
@@ -382,9 +410,11 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         && let (Some(at), after) = ui.input(|i| primary_release_before_press(&i.events))
     {
         let at = if at.is_finite() { at } else { latest.unwrap_or(rect.center()) };
+        push_drag(&mut events, &mut press, at, false);
         note_release(ui, clicks_id, Some(at), now);
         events.push(PointerEvent { kind: PointerKind::Up, pos: pos(at), mods: m, clicks: 1 });
         down = false;
+        press = None;
         released = after;
     }
     if pressed
@@ -400,16 +430,17 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         caret::reset(ui.ctx());
         events.push(PointerEvent { kind: PointerKind::Down, pos: pos(o), mods: m, clicks: n });
         down = true;
+        press = Some(CanvasPress { origin: o, last: o, dragging: false });
     }
-    // The place cursor draws a frame from 3 points (its own threshold), before egui starts a
-    // drag (at `max_click_dist`): follow the pointer from there, so a release between the two
-    // places the frame that was previewed.
-    let place_drag = app.session.tool_id() == "placeGun" && origin.zip(latest).is_some_and(|(o, p)| (o - p).length() >= 3.0);
-    if down
-        && ((resp.dragged() && resp.drag_delta() != egui::Vec2::ZERO) || place_drag)
-        && let Some(p) = latest
-    {
-        events.push(PointerEvent { kind: PointerKind::Drag, pos: pos(p), mods: m, clicks: 1 });
+    // Deliver drags from the tools' 3 px threshold instead of waiting for egui's 6 px
+    // `max_click_dist` (and also flush motion that arrives in the same pass as the release, when
+    // egui has already cleared `resp.dragged()`).
+    if down && let Some(p) = latest {
+        if press.is_some() {
+            push_drag(&mut events, &mut press, p, resp.dragged());
+        } else if resp.dragged() && resp.drag_delta() != egui::Vec2::ZERO {
+            events.push(PointerEvent { kind: PointerKind::Drag, pos: pos(p), mods: m, clicks: 1 });
+        }
     }
     // Power Zoom: holding the Hand tool still for half a second turns the press into one.
     let hold_id = egui::Id::unique(("canvas_hold", app.pane));
@@ -423,10 +454,18 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         let p = latest.unwrap_or(rect.center());
         events.push(PointerEvent { kind: PointerKind::Up, pos: pos(p), mods: m, clicks: 1 });
         down = false;
+        press = None;
     } else if !down && let Some(p) = resp.hover_pos() {
         events.push(PointerEvent { kind: PointerKind::Move, pos: pos(p), mods: m, clicks: 1 });
     }
-    ui.data_mut(|d| d.insert_temp(down_id, down));
+    ui.data_mut(|d| {
+        d.insert_temp(down_id, down);
+        if let Some(st) = press.filter(|_| down) {
+            d.insert_temp(press_id, st);
+        } else {
+            d.remove::<CanvasPress>(press_id);
+        }
+    });
     for e in events {
         if let Err(err) = app.session.pointer(&e, vi) {
             app.status(err.to_string());

@@ -239,6 +239,7 @@ fn begin_guide_drag(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respons
     } else if rect.contains(o)
         && matches!(app.session.tool_id(), "selection" | "directSelection")
         && let Some((r, pi, gi, orientation)) = guide_at(app, xf, o)
+        && !over_handle(app, xf, o)
     {
         let shift = ui.input(|i| i.modifiers.shift);
         // A press on a guide selects it (Shift: on release, as a click adds or removes it).
@@ -253,9 +254,9 @@ fn begin_guide_drag(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respons
 }
 
 /// Ruler guides: drag one out of a ruler, drag an existing one (Selection tools) to move it, drop
-/// it back on a ruler to delete it. A press near an unlocked guide takes it even over an object:
-/// the guide is selected and the object is not. Returns true from the press to the release, so
-/// the tools never see that press.
+/// it back on a ruler to delete it. A press near an unlocked guide takes it over an object's body,
+/// while a handle of the current selection takes priority so resizing is not intercepted. Returns
+/// true from the press to the release, so the tools never see that press.
 pub(super) fn guide_drag(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Response, rect: Rect, xf: &Xf) -> bool {
     let id = egui::Id::unique(GUIDE_DRAG);
     let (pressed, released, origin, latest) =
@@ -392,12 +393,10 @@ pub(super) fn moving_guides(app: &DesignApp, xf: &Xf, rect: Rect, g: &GuideDrag,
     Some(MovingGuides { guides, dx, dy })
 }
 
-/// An object is under screen point `p` where the Selection tool would pick it (a document
-/// spread's, or a parent spread's while editing parents): it takes the press before the guides
-/// behind it.
-pub(super) fn over_item(app: &DesignApp, xf: &Xf, p: Pos2) -> bool {
-    let Some(st) = app.session.active() else { return false };
+fn with_selection_ctx<T>(app: &DesignApp, xf: &Xf, f: impl FnOnce(&designcraft_tools::ToolContext<'_>) -> T) -> Option<T> {
+    let st = app.session.active()?;
     let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let vi = app.view_info();
     let cx = designcraft_tools::ToolContext {
         doc: &st.doc,
         selection: &st.selection,
@@ -405,10 +404,24 @@ pub(super) fn over_item(app: &DesignApp, xf: &Xf, p: Pos2) -> bool {
         layout: &layout,
         zoom: xf.zoom.max(1e-6),
         layer: st.active_layer,
-        snap: app.ui.snap_view(),
-        unit: app.ui.units,
-        stroke_in_front: false,
-        loaded: None,
+        snap: vi.snap,
+        unit: vi.unit,
+        stroke_in_front: vi.stroke_in_front,
+        loaded: app.session.loaded.map(|l| l.size),
     };
-    cx.hit(xf.to_canvas(p)).is_some()
+    Some(f(&cx))
+}
+
+/// An object is under screen point `p` where the Selection tool would pick it (a document
+/// spread's, or a parent spread's while editing parents): it takes the press before the guides
+/// behind it.
+pub(super) fn over_item(app: &DesignApp, xf: &Xf, p: Pos2) -> bool {
+    with_selection_ctx(app, xf, |cx| cx.hit(xf.to_canvas(p)).is_some()).unwrap_or(false)
+}
+
+/// A resize or reshape handle of the current selection is under screen point `p`: it takes the
+/// press before a ruler or column guide running through it.
+pub(super) fn over_handle(app: &DesignApp, xf: &Xf, p: Pos2) -> bool {
+    let direct = app.session.tool_id() == "directSelection";
+    with_selection_ctx(app, xf, |cx| designcraft_tools::select::handle_under(cx, xf.to_canvas(p), direct)).unwrap_or(false)
 }
