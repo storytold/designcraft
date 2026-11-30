@@ -56,14 +56,23 @@ pub fn page_of_command(id: &str) -> Option<&'static str> {
     })
 }
 
+/// The status line when Effects is chosen while the document has an action in progress.
+const FINISH_INTERACTION: &str = "Finish the action in progress before you open Effects.";
+
 /// Open the dialog on `page` for the selected objects, the page's effect turned on (as InDesign
-/// does when an effect is chosen from a menu). Nothing selected: a status message.
-pub fn open(app: &mut DesignApp, page: &str) {
-    let Some(st) = app.session.active() else { return };
+/// does when an effect is chosen from a menu). Nothing selected: a status message. While the
+/// document has an action in progress (a gesture, or another dialog's preview), the dialog does
+/// not open, the status line says why and the reason is returned.
+pub fn open(app: &mut DesignApp, page: &str) -> Result<(), String> {
+    let Some(st) = app.session.active() else { return Ok(()) };
+    if st.interaction.is_some() {
+        app.status(crate::i18n::tr(&app.ui.language, FINISH_INTERACTION).to_string());
+        return Err(FINISH_INTERACTION.into());
+    }
     let ids: Vec<u64> = st.selection.items.iter().map(|i| i.0).collect();
     let Some(it) = st.selection.items.first().and_then(|i| st.doc.item(*i)) else {
         app.status(crate::i18n::tr(&app.ui.language, "Select an object.").to_string());
-        return;
+        return Ok(());
     };
     let mut fx = effects_json(&it.effects);
     let fields = json!({"ids": ids, "fx": Value::Null, "opacity": it.opacity, "blend": it.blend.label(), "preview": true, "page": "transparency"});
@@ -75,6 +84,7 @@ pub fn open(app: &mut DesignApp, page: &str) {
     d.fields.insert("fx".into(), fx);
     d.fields.insert("page".into(), json!(page));
     app.ui.dialog = Some(d);
+    Ok(())
 }
 
 /// Every effect's settings, those still at their defaults included (the document leaves them out).
@@ -236,6 +246,13 @@ fn preview(app: &mut DesignApp, d: &mut Dialog) {
         if let Some(e) = elsewhere {
             d.fields.insert("status".into(), json!(e));
         }
+        return;
+    }
+    if elsewhere == Some(DOCUMENT_CLOSED) {
+        // The helper drops a preview the closed document took with it; the closed document's
+        // reason stays on the status line, also while another document has an action in progress.
+        crate::dialogs::preview_in_other_document(app, d);
+        d.fields.insert("status".into(), json!(DOCUMENT_CLOSED));
         return;
     }
     if crate::dialogs::preview_in_other_document(app, d) {
@@ -597,10 +614,19 @@ pub(crate) mod form {
         }
     }
 
+    /// The document the dialog's values belong to: the one the Effects dialog opened on (None once
+    /// it is closed), or the active one for a dialog that records none (Object Style Options).
+    pub(crate) fn dialog_doc<'a>(app: &'a DesignApp, d: &Dialog) -> Option<&'a designcraft_engine::DocState> {
+        match d.fields.get(super::DOC).and_then(Value::as_u64) {
+            Some(uid) => app.session.documents().iter().find(|st| st.uid == uid),
+            None => app.session.active(),
+        }
+    }
+
     /// A swatch of the document at `path` of `fx`, picked by name.
     fn swatch(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, path: &[&str], label: &str) {
         let cur = fx(d, path).as_str().unwrap_or("[Black]").to_owned();
-        let entries: Vec<Entry<String>> = app.session.active().map_or_else(Vec::new, |st| {
+        let entries: Vec<Entry<String>> = dialog_doc(app, d).map_or_else(Vec::new, |st| {
             st.doc.swatches.iter().filter(|w| !w.hidden || w.name == cur).map(|w| Entry::new(w.name.clone(), w.name.clone())).collect()
         });
         if let Some(name) = choose(ui, ("fx", path.join(".")), label, cur, &entries) {
@@ -635,13 +661,10 @@ pub(crate) mod form {
     pub(crate) fn page(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, page: &str) {
         let lang = app.ui.language.as_str();
         let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
-        let unit = app.session.active().map_or(Unit::Points, |st| st.doc.settings.horizontal_units);
+        let unit = dialog_doc(app, d).map_or(Unit::Points, |st| st.doc.settings.horizontal_units);
         // The global light angle as the dialog will set it (an edit in it shows at once).
-        let global = d
-            .fields
-            .get(GLOBAL_LIGHT)
-            .and_then(Value::as_f64)
-            .unwrap_or_else(|| app.session.active().map_or(120.0, |st| st.doc.settings.global_light));
+        let global =
+            d.fields.get(GLOBAL_LIGHT).and_then(Value::as_f64).unwrap_or_else(|| dialog_doc(app, d).map_or(120.0, |st| st.doc.settings.global_light));
         let title = PAGES.iter().find(|p| p.0 == page).map_or("Transparency", |p| p.1);
         Stack::new().id_salt(("fx_page", page.to_owned())).fill_width().show(ui, |ui, _| {
             Text::new(tr(title)).role(TypeRole::Heading).show(ui);
@@ -900,7 +923,7 @@ mod tests {
     #[test]
     fn offsets_follow_distance_and_angle_as_in_indesign() {
         let (mut app, _) = app_with_frame();
-        open(&mut app, "dropShadow");
+        open(&mut app, "dropShadow").unwrap();
         let d = app.ui.dialog.as_mut().unwrap();
         set(d, &["dropShadow", "distance"], json!(7.0));
         set(d, &["dropShadow", "angle"], json!(120.0));
@@ -1243,13 +1266,52 @@ mod tests {
             assert_eq!(w.app.session.documents()[0].doc, previewed, "the preview stays in its document");
             // The dialog's document closes: nothing is previewed or applied in the open one.
             w.app.session.close_document(0);
+            // The first preview update after the close shows the reason.
+            let mut d = w.app.ui.dialog.take().unwrap();
+            preview(&mut w.app, &mut d);
+            assert_eq!(d.fields.get("status"), Some(&json!(DOCUMENT_CLOSED)), "the reason shows at once");
+            w.app.ui.dialog = Some(d);
             w.idle();
             assert!(w.app.session.active().unwrap().interaction.is_none(), "no preview in the open document");
+            assert_eq!(status(&w), Some(json!(DOCUMENT_CLOSED)), "the reason shows before OK");
             assert_eq!(crate::dialogs::confirm(&mut w.app), Err(DOCUMENT_CLOSED.to_string()));
             assert_eq!(w.app.session.active().unwrap().doc, second);
             crate::dialogs::cancel(&mut w.app);
             assert!(w.app.ui.dialog.is_none());
             assert_eq!(w.app.session.active().unwrap().doc, second);
+        }
+
+        /// A number typed while another document is active is read in the unit of the dialog's
+        /// document (inches), not in the active document's (points).
+        #[test]
+        fn typed_values_use_the_dialogs_document_unit() {
+            let (mut w, id) = window();
+            crate::menus::activate(&mut w.app, "object.dropShadow", &Value::Null);
+            set_preview(&mut w, false);
+            w.idle();
+            second_document(&mut w.app, id);
+            w.idle();
+            w.click(Role::TextInput, "Size:");
+            w.key_with(Key::A, Modifiers::COMMAND);
+            w.frame(vec![Event::Text("1".into())]);
+            w.key_with(Key::Tab, Modifiers::NONE);
+            w.idle();
+            assert_eq!(w.draft(&["dropShadow", "size"]), json!(72.0), "1 in");
+        }
+
+        /// Effects does not open while a gesture is open: once the gesture is canceled, nothing
+        /// from it can be applied by the dialog.
+        #[test]
+        fn effects_does_not_open_during_a_gesture() {
+            let (mut w, id) = window();
+            w.app.session.begin_interaction("Move").unwrap();
+            crate::menus::activate(&mut w.app, "object.dropShadow", &Value::Null);
+            assert!(w.app.ui.dialog.is_none(), "the dialog does not open");
+            assert_eq!(open(&mut w.app, "dropShadow"), Err(FINISH_INTERACTION.to_string()), "a script is told why");
+            w.app.session.cancel_interaction();
+            assert!(!effects(&w.app, id).drop_shadow.on);
+            crate::menus::activate(&mut w.app, "object.dropShadow", &Value::Null);
+            assert_eq!(w.app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some(ID), "it opens once the gesture ends");
         }
 
         /// Opens the dialog with Preview off on a new frame made after `window`'s, and returns that
