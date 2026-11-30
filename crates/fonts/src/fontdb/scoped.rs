@@ -322,11 +322,22 @@ impl ScopedFonts<'_> {
     /// can show it: it has an `opsz` axis and the named style it starts from is the one asked for. Otherwise `None`, so the face is found, and reported, as a substitute.
     fn optical_size_instance(&self, family: &str, spec: &str, label: &str) -> Option<Arc<FontFace>> {
         let wanted = base_style(spec);
+        if indesign_optical_size(wanted).is_some() {
+            return None;
+        }
         let base = self.find(family, wanted)?;
         let has_opsz = base.skrifa().is_some_and(|f| f.axes().iter().any(|a| a.tag().to_be_bytes() == *b"opsz"));
         // The named style itself, or one qualified by its optical size (`Text ExtraBold`), never a
         // fallback to another weight, slant or width.
-        let qualified = norm(&base.style).ends_with(&norm(wanted))
+        let (b, w) = (norm(&base.style), norm(wanted));
+        // What the face adds in front of the style asked for: an optical size (`Text`, `Display`),
+        // not a width (`Condensed`, `SemiCondensed`, `Extra-Expanded`).
+        let qualifier = b.strip_suffix(w.as_str());
+        const WIDTHS: [&str; 7] = ["condensed", "compressed", "narrow", "expanded", "extended", "wide", "cond"];
+        // A degree left over (`Semi` of `SemiCondensed` when `Condensed Light` was asked for) is
+        // a width too.
+        const DEGREES: [&str; 4] = ["semi", "demi", "extra", "ultra"];
+        let qualified = qualifier.is_some_and(|q| !WIDTHS.iter().any(|x| q.contains(x)) && !DEGREES.iter().any(|x| q.ends_with(x)))
             && style_weight(&base.style) == style_weight(wanted)
             && style_italic(&base.style) == style_italic(wanted);
         if !has_opsz || !(same_style(&base.style, wanted) || qualified) {

@@ -454,6 +454,8 @@ mod tests {
                 (257, "Weight"),
                 (258, "Text ExtraBold"),
                 (259, "Display ExtraBold"),
+                (260, "Condensed Bold"),
+                (261, "SemiCondensed Light"),
             ],
             &['X'],
         )
@@ -461,7 +463,7 @@ mod tests {
         let data = crate::testing::with_fvar(
             &base,
             &[(*b"opsz", 8.0, 12.0, 72.0, 256), (*b"wght", 100.0, 400.0, 900.0, 257)],
-            &[(258, None, vec![12.0, 800.0]), (259, None, vec![72.0, 800.0])],
+            &[(258, None, vec![12.0, 800.0]), (259, None, vec![72.0, 800.0]), (260, None, vec![12.0, 700.0]), (261, None, vec![12.0, 300.0])],
         )
         .unwrap();
         let db = FontDb::global();
@@ -477,8 +479,10 @@ mod tests {
         assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 ExtraBold Condensed"), "a width it has no style for");
         // Nested prefixes resolve each level once, not twice.
         let nested = format!("{}ExtraBold", "Optical Size-37.860 ".repeat(40));
-        let _ = db.scoped(0).has_style("Opsz Synth", &nested);
-        assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 Bold"), "Text ExtraBold is not Bold");
+        assert!(!db.scoped(0).has_style("Opsz Synth", &nested), "nested prefixes are not a style");
+        assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 Bold"), "neither Text ExtraBold nor Condensed Bold is Bold");
+        assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 Light"), "SemiCondensed Light is another width");
+        assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 Condensed Light"), "nor Condensed Light");
         // A font with no optical size axis can't show one.
         let base = crate::testing::font_with_names(
             &[(1, "Wght Synth"), (2, "Regular"), (6, "WghtSynth-Regular"), (256, "Weight"), (257, "ExtraBold")],
