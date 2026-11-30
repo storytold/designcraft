@@ -402,6 +402,67 @@ fn objects_with_soft_effects_keep_their_text_wrap_in_pdf() {
     assert_eq!(sp.items.iter().filter(|it| !it.nonprinting && it.graphic().is_some()).count(), 2);
 }
 
+/// An object too big for a 300 ppi image keeps its soft shadow: it becomes an image at a lower
+/// resolution, its shadow following the picture's transparency, not the frame's outline.
+#[test]
+fn an_oversized_shadowed_picture_is_an_image_shadowed_by_its_transparency() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 2400, "height": 2400})).unwrap();
+    let mut pixels = Vec::new();
+    for _ in 0..40 {
+        for x in 0..40 {
+            pixels.extend(if x < 20 { [0, 0, 0, 0] } else { [200, 40, 40, 255] });
+        }
+    }
+    let png = designcraft_render::Rendered { width: 40, height: 40, pixels }.to_png();
+    let f = s.execute("frame.create", &json!({"rect": [200, 200, 2200, 2200]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": "cut.png", "frame": f})).unwrap();
+    s.execute("object.fit", &json!({"mode": "fillProportionally", "ids": [f]})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 0, "size": 20, "opacity": 1})).unwrap();
+
+    let d = &s.doc().unwrap().doc;
+    let frame = d.item(designcraft_doc::ItemId(f)).unwrap().bounds();
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    assert_eq!(n, 1, "the shadowed picture is an image");
+    let fx = fx.unwrap();
+    let it = fx.spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap();
+    let g = it.graphic().unwrap();
+    let to_px = (it.xf * g.xf).inverse();
+    let bytes = fx.assets[&g.asset].data.embedded_bytes().unwrap().clone();
+    let img = designcraft_images::decode_rgba(&bytes).unwrap();
+    let covered = (it.xf * g.xf).transform_rect_bbox(designcraft_geom::Rect::new(0.0, 0.0, f64::from(img.width()), f64::from(img.height())));
+    assert_eq!(covered.union(frame), covered, "the image covers the frame");
+    let alpha = |x: f64, y: f64| {
+        let p = to_px * designcraft_geom::Point::new(x, y);
+        img.get_pixel(p.x as u32, p.y as u32)[3]
+    };
+    assert_eq!(alpha(600.0, 1200.0), 0, "no shadow under the picture's transparent half");
+    assert_eq!(alpha(1800.0, 1200.0), 255, "the picture's opaque half");
+}
+
+/// A picture too large to decode, in an object drawn as an effects image, is reported as the PDF
+/// reports it elsewhere, not dropped in silence.
+#[test]
+fn an_undecodable_picture_in_a_shadowed_frame_is_reported() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![255; 64] }.to_png();
+    let f = s.execute("frame.create", &json!({"rect": [72, 72, 272, 272]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": "huge.png", "frame": f})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 8, "size": 6})).unwrap();
+    let side = 17_000u32.to_be_bytes();
+    let huge = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0, 0, 0, 13], b"IHDR", &side, &side, &[8, 6, 0, 0, 0], &[0; 4]].concat();
+    assert!(designcraft_images::too_large_to_decode(&huge));
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let aid = d.item(designcraft_doc::ItemId(f)).unwrap().graphic().unwrap().asset;
+    std::sync::Arc::make_mut(d.assets.get_mut(&aid).unwrap()).data = designcraft_doc::AssetData::embedded(huge);
+
+    let r = s.execute("file.exportPdf", &json!({})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("soft effects"), "{warnings}");
+    assert!(warnings.contains("image `huge.png` could not be decoded"), "{warnings}");
+}
+
 #[test]
 fn export_story_as_text_and_rtf() {
     let mut s = Session::new();

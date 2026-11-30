@@ -167,7 +167,34 @@ pub(super) fn rasterize_effects(
     cache: &designcraft_compose::Cache,
     skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
 ) -> (Option<designcraft_doc::Document>, usize) {
-    rasterize_where_with_links(d, cache, 300.0, true, true, |it| raster_effects(it) && !threaded(d, it) && !skip.contains_key(&it.id))
+    rasterize_where_with_links(d, cache, 300.0, true, true, |it| effects_image(d, skip, it))
+}
+
+fn effects_image(
+    d: &designcraft_doc::Document,
+    skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
+    it: &designcraft_doc::Item,
+) -> bool {
+    raster_effects(it) && !threaded(d, it) && !skip.contains_key(&it.id)
+}
+
+/// The names of placed images too large to decode in the objects [`rasterize_effects`] draws. The
+/// PDF writer reports such an image it draws itself; inside an effects image it would go unsaid.
+pub(super) fn undecodable_in_effects(
+    d: &designcraft_doc::Document,
+    skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
+) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    for it in d.spreads.iter().flat_map(|sp| sp.items.iter()).filter(|it| !it.hidden && effects_image(d, skip, it)) {
+        it.walk(&mut |x| {
+            if let Some(a) = x.graphic().and_then(|g| d.assets.get(&g.asset))
+                && a.data.load().is_ok_and(|b| designcraft_images::too_large_to_decode(&b))
+            {
+                names.insert(a.name.clone());
+            }
+        });
+    }
+    names.into_iter().collect()
 }
 
 /// A drop shadow is the object's only soft effect, and the PDF writer draws its shadow itself
@@ -277,6 +304,9 @@ pub(super) fn rasterize_where(
     rasterize_where_with_links(d, cache, ppi, keep_wrap, false, pred)
 }
 
+/// The most pixels in one object's image.
+const MAX_EFFECT_PIXELS: f64 = 60_000_000.0;
+
 fn rasterize_where_with_links(
     d: &designcraft_doc::Document,
     cache: &designcraft_compose::Cache,
@@ -309,8 +339,18 @@ fn rasterize_where_with_links(
         for pg in &mut sp.pages {
             pg.show_parent_items = false;
         }
+        // Skipped, the PDF would draw a soft shadow as the frame's hard outline: too big an
+        // object is an image at a lower resolution instead.
+        let fit = (MAX_EFFECT_PIXELS / (reach.width() * reach.height() * k * k)).sqrt();
+        let k = if fit >= 1.0 {
+            k
+        } else if fit > 0.0 {
+            k * fit * 0.99
+        } else {
+            continue;
+        };
         let (w, h) = ((reach.width() * k).ceil().max(1.0) as u32, (reach.height() * k).ceil().max(1.0) as u32);
-        if w as u64 * h as u64 > 60_000_000 {
+        if w as u64 * h as u64 > MAX_EFFECT_PIXELS as u64 {
             continue;
         }
         let view = designcraft_geom::Affine::scale(k) * designcraft_geom::Affine::translate((-reach.x0, -reach.y0));
