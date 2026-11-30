@@ -1008,14 +1008,19 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let r = s.edit(|d, _| {
         let name = fresh.name.clone();
         d.assets.insert(aid, fresh);
-        if flat {
-            d.drop_layer_options(aid);
+        if flat && !d.drop_layer_options(aid) {
+            return Err(too_deep("links.relink"));
         }
         Ok(json!({"name": name}))
     });
     s.link_checks.images.clear();
     designcraft_doc::asset_data::links_changed();
     r
+}
+
+/// A relink to a flat file that can't reach every graphic to drop its layer options.
+fn too_deep(cmd: &str) -> EngineError {
+    bad(cmd, "the document nests too deeply to update the layer options of every placement")
 }
 
 /// A file format with no layers to show or hide, by the type read from its bytes: the Object
@@ -1094,8 +1099,8 @@ fn relink_folder(s: &mut Session, p: &Value) -> Result<Value> {
             for (aid, a) in fresh {
                 let flat = flat_raster(&a.mime);
                 d.assets.insert(aid, a);
-                if flat {
-                    d.drop_layer_options(aid);
+                if flat && !d.drop_layer_options(aid) {
+                    return Err(too_deep("links.relinkFolder"));
                 }
             }
             Ok(())
@@ -1232,8 +1237,8 @@ fn relink_files(s: &mut Session, p: &Value) -> Result<Value> {
             for (aid, a) in fresh {
                 let flat = flat_raster(&a.mime);
                 d.assets.insert(aid, a);
-                if flat {
-                    d.drop_layer_options(aid);
+                if flat && !d.drop_layer_options(aid) {
+                    return Err(too_deep(ID));
                 }
             }
             Ok(())
@@ -2276,7 +2281,7 @@ mod relink_layer_options_tests {
         s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
         s.edit(|d, _| {
             let item = d.spreads[0].items.iter().find(|it| matches!(&it.content, Content::Graphic(_))).unwrap().as_ref().clone();
-            let Content::Graphic(g) = &item.content else { unreachable!() };
+            let g = item.graphic().unwrap();
             let story = d.story_mut(sid).unwrap();
             Arc::make_mut(story.tables.values_mut().next().unwrap()).cells[0].graphic = Some(g.clone());
             story.insert_object(0, designcraft_doc::AnchoredObject { item, position: Default::default() });
@@ -2345,6 +2350,45 @@ mod relink_layer_options_tests {
         assert!(has_layer_options(&s));
         s.execute("links.relinkFolder", &json!({"dir": d2.to_string_lossy(), "extension": "png", "missingOnly": false})).unwrap();
         assert!(!has_layer_options(&s), "a folder relink to a flat raster drops them");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A graphic nested past the traversal limit can't lose its layer options, so the relink is
+    /// refused and the document is left as it was.
+    #[test]
+    fn a_relink_that_cant_reach_every_placement_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("dc-relink-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200u8; 64] }.to_png();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"##;
+        let (a, c) = (dir.join("a.svg"), dir.join("flat.png"));
+        std::fs::write(&a, svg).unwrap();
+        std::fs::write(&c, &png).unwrap();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.place", &json!({"path": a.to_string_lossy()})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        let asset = s.doc().unwrap().doc.assets.keys().next().copied().unwrap();
+        with_hidden_layer(&mut s);
+        s.edit(|d, _| {
+            let sp = Arc::make_mut(&mut d.spreads[0]);
+            let mut it = sp.items[0].as_ref().clone();
+            for k in 0..70 {
+                let mut g = it.clone();
+                g.id = ItemId(10_000 + k);
+                g.content = Content::Group { items: vec![Arc::new(it)] };
+                it = g;
+            }
+            sp.items[0] = Arc::new(it);
+            Ok(json!({}))
+        })
+        .unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        let err = s.execute("links.relink", &json!({"asset": asset.0, "path": c.to_string_lossy()})).unwrap_err();
+        assert!(err.to_string().contains("nests too deeply"), "{err}");
+        let after = &s.doc().unwrap().doc;
+        assert!(Arc::ptr_eq(&before.assets[&asset], &after.assets[&asset]), "the old file stays linked");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

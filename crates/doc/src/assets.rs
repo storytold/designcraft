@@ -211,7 +211,8 @@ fn item_refs(it: &Item, f: &mut impl FnMut(AssetId), depth: usize) -> bool {
     if let Some(p) = it.media.as_ref().and_then(|m| m.poster) {
         f(p);
     }
-    it.children().iter().all(|c| item_refs(c, f, depth + 1))
+    // Every child, even after one too deep: its siblings are still visited.
+    it.children().iter().fold(true, |complete, c| item_refs(c, f, depth + 1) & complete)
 }
 
 /// Asset references in a story's anchored objects, graphic cells and notes (recursively).
@@ -219,7 +220,7 @@ fn story_refs(st: &Story, f: &mut impl FnMut(AssetId), depth: usize) -> bool {
     if depth > MAX_DEPTH {
         return false;
     }
-    let mut complete = st.objects.iter().all(|o| item_refs(&o.item, f, depth + 1));
+    let mut complete = st.objects.iter().fold(true, |complete, o| item_refs(&o.item, f, depth + 1) & complete);
     for t in st.tables.values() {
         for c in &t.cells {
             if let Some(g) = &c.graphic {
@@ -430,7 +431,12 @@ impl Document {
 
     /// Drop the layer options (InDesign's Object Layer Options) of every graphic of `aid`, on
     /// spreads, in anchored objects, table cells and notes: for a file with no layers to choose.
-    pub fn drop_layer_options(&mut self, aid: AssetId) {
+    /// False, changing nothing, when the document nests deeper than the traversal limit (some
+    /// graphics couldn't be reached).
+    pub fn drop_layer_options(&mut self, aid: AssetId) -> bool {
+        if !self.asset_refs(&mut |_| {}) {
+            return false;
+        }
         let map = HashMap::from([(aid, aid)]);
         for sp in self.spreads.iter_mut().chain(self.parents.iter_mut()) {
             if sp.items.iter().any(|it| item_uses(it, &map)) {
@@ -444,6 +450,7 @@ impl Document {
                 drop_layer_options_story(Arc::make_mut(st), &map, 0);
             }
         }
+        true
     }
 
     /// Merge assets holding the same file into the first of them (lowest id), rewriting the
@@ -696,5 +703,49 @@ mod tests {
         assert_eq!(d.assets.keys().copied().collect::<Vec<_>>(), vec![AssetId(1), AssetId(3)]);
         let crops: Vec<(AssetId, f64)> = d.spreads[0].items.iter().filter_map(|i| i.graphic().map(|g| (g.asset, g.crop[0]))).collect();
         assert_eq!(crops, vec![(AssetId(1), 1.0), (AssetId(1), 2.0)]);
+    }
+
+    /// A group holding `first` nested past [`MAX_DEPTH`] and a shallow graphic of asset 1 after it.
+    fn deep_then_shallow(first: u64) -> Document {
+        let mut d = Document::new(&Default::default());
+        let group = |id: u64, kid: Item| {
+            let mut g = Item::new(ItemId(id), LayerId(1), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
+            g.content = Content::Group { items: vec![Arc::new(kid)] };
+            g
+        };
+        let with_options = |mut it: Item| {
+            if let Content::Graphic(g) = &mut it.content {
+                g.layer_options = Some(Default::default());
+            }
+            it
+        };
+        let mut deep = with_options(graphic_item(100, first, 0.0));
+        for k in 0..MAX_DEPTH as u64 + 2 {
+            deep = group(200 + k, deep);
+        }
+        let mut root = group(10, deep);
+        root.children_mut().unwrap().push(Arc::new(with_options(graphic_item(11, 1, 0.0))));
+        Arc::make_mut(d.spreads.first_mut().unwrap()).items.push(Arc::new(root));
+        d
+    }
+
+    fn shallow(d: &Document) -> &Graphic {
+        d.spreads[0].items[0].children()[1].graphic().unwrap()
+    }
+
+    /// A reference nested too deeply to visit doesn't hide its shallow siblings.
+    #[test]
+    fn a_too_deep_branch_does_not_hide_its_siblings() {
+        let mut d = deep_then_shallow(2);
+        d.remap_assets(&HashMap::from([(AssetId(1), AssetId(3))]));
+        assert_eq!(shallow(&d).asset, AssetId(3));
+    }
+
+    /// Layer options that can't all be reached are left as they were, and the caller is told.
+    #[test]
+    fn dropping_layer_options_past_the_depth_limit_reports_it() {
+        let mut d = deep_then_shallow(1);
+        assert!(!d.drop_layer_options(AssetId(1)));
+        assert!(shallow(&d).layer_options.is_some(), "nothing changes when some can't be reached");
     }
 }
