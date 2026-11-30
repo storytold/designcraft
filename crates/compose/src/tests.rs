@@ -2865,7 +2865,9 @@ fn justified_content_clears_footnotes(mode: designcraft_doc::VerticalJustificati
         assert_eq!(ft.notes.len(), 1);
         assert_eq!(ft.notes[0].rect, original.notes[0].rect, "footnotes must not move");
         let limit = ft.notes[0].rect.y0 - d.footnote_options.space_before;
-        assert!(ft.lines.iter().all(|l| l.baseline + l.descent <= limit + 0.01), "lines overlap footnotes in {mode:?}, span {span}");
+        // Text clears the notes by its baseline, as when it is fitted: its descenders may reach into
+        // the notes' spacing.
+        assert!(ft.lines.iter().all(|l| l.baseline <= limit + 0.01), "lines overlap footnotes in {mode:?}, span {span}");
         assert!(ft.tables.iter().flat_map(|t| &t.cells).all(|c| c.rect.y1 <= limit + 0.01), "cells overlap footnotes in {mode:?}, span {span}");
         assert!(ft.lines.last().unwrap().baseline > original.lines.last().unwrap().baseline + 0.01, "content must still move down");
         if table {
@@ -2873,6 +2875,28 @@ fn justified_content_clears_footnotes(mode: designcraft_doc::VerticalJustificati
             assert!(ft.tables[0].rect.y1 > original.tables[0].rect.y1 + 0.01, "table must still move down");
         }
     }
+}
+
+/// Bottom justification above footnotes puts the last baseline at the notes' limit, and Center
+/// halves the room (measured in InDesign 2026: 12 pt Arial above a one-line 9 pt note, the last
+/// baseline went 2.9 pt lower than when the line's descent was kept clear).
+#[test]
+fn bottom_justification_puts_the_last_baseline_at_the_footnote_limit() {
+    use designcraft_doc::VerticalJustification as Vj;
+    let last = |mode: Vj| {
+        let (mut d, sid, fid) =
+            doc_with("Alpha beta gamma delta epsilon zeta eta theta iota kappa.", Rect::new(0.0, 0.0, 120.0, 200.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().insert_note(5, "Short note.", ParaFormat::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = mode;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = cs.frame(fid).unwrap();
+        (ft.lines.last().unwrap().baseline, ft.notes[0].rect.y0 - d.footnote_options.space_before, ft.lines.first().unwrap().baseline)
+    };
+    let (bottom, limit, _) = last(Vj::Bottom);
+    assert!((bottom - limit).abs() < 0.01, "last baseline {bottom}, limit {limit}");
+    let (top_last, _, _) = last(Vj::Top);
+    let (center, _, _) = last(Vj::Center);
+    assert!((center - (top_last + bottom) / 2.0).abs() < 0.01, "center {center} between {top_last} and {bottom}");
 }
 
 #[test]

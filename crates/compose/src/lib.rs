@@ -6202,10 +6202,13 @@ fn vertical_justify(
         let ink_bottom = idx.iter().map(|&i| ft.lines[i].baseline + ft.lines[i].descent).fold(tables, f64::max);
         // The bottom of the text is the last baseline, as the top is the first baseline: the
         // descenders of the last line hang below it, into the bottom inset and past it, in shaped
-        // frames as in rectangular ones. Above footnotes, and in vertical frames, the descenders
-        // stay inside the text area, as when the lines are fitted.
+        // frames as in rectangular ones. Above footnotes the last baseline is what clears the
+        // notes, as when the lines are fitted (measured in InDesign 2026: Bottom puts the last
+        // baseline at the notes' limit, Center half the room); in vertical frames, and with inline
+        // objects, the descenders stay inside the text area.
         // `space`: the room under the bottom of the text.
-        let inside = f.vertical || note_top <= f.area.y1;
+        // Lines with inline objects keep the descent in the fit (see `fit_descent`).
+        let inside = f.vertical || (note_top <= f.area.y1 && !ft.objects.is_empty());
         let space = if inside { limit - ink_bottom } else { limit - last_baseline };
         // Center and Bottom move the lines together: the nearest text wrap under them is the
         // bottom of the room they move down into, so the room is the least any line has before a
