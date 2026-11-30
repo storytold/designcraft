@@ -326,23 +326,30 @@ impl ScopedFonts<'_> {
         let has_opsz = base.skrifa().is_some_and(|f| f.axes().iter().any(|a| a.tag().to_be_bytes() == *b"opsz"));
         // The named style itself, or one qualified by its optical size (`Text ExtraBold`), never a
         // fallback to another weight, slant or width.
-        let same = same_style(&base.style, wanted) || norm(&base.style).ends_with(&norm(wanted));
-        if !has_opsz || !same {
+        let qualified = norm(&base.style).ends_with(&norm(wanted))
+            && style_weight(&base.style) == style_weight(wanted)
+            && style_italic(&base.style) == style_italic(wanted);
+        if !has_opsz || !(same_style(&base.style, wanted) || qualified) {
             return None;
         }
-        self.instance_named(family, spec, label)
+        Self::instance_of(self.db, base, spec, label)
     }
 
     /// [`Self::instance`] for the axis settings in `spec`, the face named `label`.
     fn instance_named(&self, family: &str, spec: &str, label: &str) -> Option<Arc<FontFace>> {
+        let base = self.find(family, base_style(spec))?;
+        Self::instance_of(self.db, base, spec, label)
+    }
+
+    /// `base` at the axis settings in `spec`, the face named `label`.
+    fn instance_of(db: &FontDb, base: Arc<FontFace>, spec: &str, label: &str) -> Option<Arc<FontFace>> {
         let style = spec;
         let open = style.find('{')?;
-        let base = self.find(family, style[..open].trim())?;
         if base.skrifa().is_none_or(|f| f.axes().is_empty()) {
             return Some(base);
         }
         let key = (base.id, label.to_string());
-        if let Some(f) = self.db.instances.read().unwrap_or_else(PoisonError::into_inner).get(&key) {
+        if let Some(f) = db.instances.read().unwrap_or_else(PoisonError::into_inner).get(&key) {
             return Some(f.clone());
         }
         let mut coords = base.coords.clone();
@@ -372,7 +379,7 @@ impl ScopedFonts<'_> {
             }
         }
         let f = make_face(base.bytes.clone(), base.source.clone(), base.index, base.family.clone(), label.to_string(), coords)?;
-        Some(self.db.instances.write().unwrap_or_else(PoisonError::into_inner).entry(key).or_insert_with(|| Arc::new(f)).clone())
+        Some(db.instances.write().unwrap_or_else(PoisonError::into_inner).entry(key).or_insert_with(|| Arc::new(f)).clone())
     }
 
     pub(super) fn find(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
