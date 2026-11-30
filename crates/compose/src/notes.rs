@@ -192,6 +192,7 @@ impl Notes {
             label: Some(label),
             xrefs: opts.xrefs.clone(),
             placed: Vec::new(),
+            starts: opts.starts.clone(),
         };
         let cs = crate::compose(doc, &self.notes[k].text, std::slice::from_ref(&spec), &nopts);
         let lines = cs.frames.first().map(|ft| ft.lines.as_slice()).unwrap_or_default();
