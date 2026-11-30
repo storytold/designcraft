@@ -132,7 +132,19 @@ impl Spacing {
         }
         g.space * (self.word_max - self.word_desired).max(OVERFLOW_STRETCH)
     }
+    /// The unit in which a justified line without word spaces rates stretch past every tier, for
+    /// its CJK character `g`. Such a line is set by opening its characters evenly (追い出し), so a
+    /// line a little short of its measure is far better than one a few characters long; without a
+    /// unit both rated [`INF`], and the paragraph broke wherever its last line happened to fit.
+    fn cjk_overflow(&self, g: &Glyph) -> f64 {
+        if self.justify && !g.locked_advance && is_cjk(g.ch) { g.adv.max(0.0) * CJK_OVERFLOW } else { 0.0 }
+    }
 }
+
+/// Room a CJK character gives a justified line that has stretched past every tier and has no
+/// word space to take the rest, as a fraction of its width: the line's characters open evenly, and
+/// a quarter em each rates like word spaces at their maximum.
+const CJK_OVERFLOW: f64 = 0.25;
 
 /// Minimum stretch of a word space, as a fraction of its width, for rating lines that stretch
 /// past the maximum word spacing (the default range's 133% − 100%).
@@ -199,6 +211,9 @@ struct Item {
     emergency: bool,
     /// Glue: stretch past the maximum word spacing ([`Spacing::space_overflow`]).
     over: f64,
+    /// Boxes: a CJK character's room to open on a line with no word space
+    /// ([`Spacing::cjk_overflow`]).
+    cjk: f64,
 }
 
 const NONE: usize = usize::MAX;
@@ -219,6 +234,7 @@ impl Item {
             zone_from: NONE,
             emergency: false,
             over: 0.0,
+            cjk: 0.0,
         }
     }
     fn glue(w: f64, st: f64, sh: f64) -> Item {
@@ -236,6 +252,7 @@ impl Item {
             zone_from: NONE,
             emergency: false,
             over: 0.0,
+            cjk: 0.0,
         }
     }
     fn penalty(w: f64, p: f64, flagged: bool) -> Item {
@@ -253,6 +270,7 @@ impl Item {
             zone_from: NONE,
             emergency: false,
             over: 0.0,
+            cjk: 0.0,
         }
     }
 }
@@ -490,6 +508,7 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
         let mut bx = Item::boxed(g.adv, st, sh);
         bx.hang = hang_left(g, sp) - g.moji.start;
         bx.start_elastic = crate::mojikumi::start_elastic(g, sp.justify, !sp.push_out_only());
+        bx.cjk = sp.cjk_overflow(g);
         it.push(bx);
         ig.push(i);
         let next_is_space = glyphs.get(i + 1).is_none_or(|n| n.is_space());
@@ -715,6 +734,7 @@ struct PrefixSums {
     sy: Vec<[f64; 3]>,
     sz: Vec<[f64; 3]>,
     so: Vec<f64>,
+    sc: Vec<f64>,
 }
 
 fn prefix_sums(items: &[Item]) -> PrefixSums {
@@ -722,6 +742,7 @@ fn prefix_sums(items: &[Item]) -> PrefixSums {
     let mut sy = vec![[0.0; 3]; items.len() + 1];
     let mut sz = vec![[0.0; 3]; items.len() + 1];
     let mut so = vec![0.0; items.len() + 1];
+    let mut sc = vec![0.0; items.len() + 1];
     for (i, it) in items.iter().enumerate() {
         let (w, y, z) = match it.kind {
             Kind::Box | Kind::Glue => (it.w, it.st, it.sh),
@@ -729,18 +750,19 @@ fn prefix_sums(items: &[Item]) -> PrefixSums {
         };
         sw[i + 1] = sw[i] + w;
         so[i + 1] = so[i] + it.over;
+        sc[i + 1] = sc[i] + it.cjk;
         for t in 0..3 {
             sy[i + 1][t] = sy[i][t] + y[t];
             sz[i + 1][t] = sz[i][t] + z[t];
         }
     }
-    PrefixSums { sw, sy, sz, so }
+    PrefixSums { sw, sy, sz, so, sc }
 }
 
 fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let PassInput { items, item_glyphs, glyphs, spacing: sp, width, tolerance: tol, emergency } = input;
     let m = items.len();
-    let PrefixSums { sw, sy, sz, so } = prefix_sums(items);
+    let PrefixSums { sw, sy, sz, so, sc } = prefix_sums(items);
     let first_box = items.iter().find(|i| i.kind == Kind::Box);
     let first_hang = first_box.map_or(0.0, |b| b.hang);
     let first_elastic = first_box.map_or([0.0; 2], |b| b.start_elastic);
@@ -791,7 +813,11 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             // A line that overruns its measure by a rounding error fits exactly.
             let d = target - l;
             let d = if d < 0.0 && d > -FIT_EPS { 0.0 } else { d };
-            let (mut r, feasible) = tiered_ratio(d, y, z, so[b] - n.to);
+            // Word spaces take the stretch past every tier; a line without one opens its CJK
+            // characters (every box after the break at `n.pos` is on this line).
+            let over = so[b] - n.to;
+            let over = if over > 1e-9 { over } else { sc[b] - sc[n.pos] };
+            let (mut r, feasible) = tiered_ratio(d, y, z, over);
             if it.emergency && sp.justify && r > 0.0 {
                 // A piece of an overlong word usually has no elastic material: rate it by the
                 // space it leaves, so the fullest piece wins (the break at the last glyph that fits).
