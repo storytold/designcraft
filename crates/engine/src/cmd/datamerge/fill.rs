@@ -3,6 +3,7 @@
 //! Placeholders are addressed through an id map so each record's copy can be filled from the
 //! unfilled template. A placeholder whose frame or story is not in the map is left as it is.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -181,7 +182,7 @@ pub struct ImageCache {
 
 #[derive(Default)]
 struct ImageCacheInner {
-    files: std::collections::HashMap<PathBuf, std::sync::Arc<Vec<u8>>>,
+    files: std::collections::HashMap<PathBuf, designcraft_doc::AssetData>,
     bytes: usize,
 }
 
@@ -191,14 +192,16 @@ const MAX_CACHED_IMAGE_BYTES: usize = 256 << 20;
 
 impl ImageCache {
     /// The bytes of `path`, reading it once per merge. `read` is called only on a miss.
-    fn get_or_read(&self, path: &Path, read: impl FnOnce() -> Option<Vec<u8>>) -> Option<std::sync::Arc<Vec<u8>>> {
+    fn get_or_read(&self, path: &Path, read: impl FnOnce() -> Option<Vec<u8>>) -> Option<designcraft_doc::AssetData> {
         if let Some(found) = self.inner.borrow().files.get(path) {
             return Some(found.clone());
         }
-        let bytes = std::sync::Arc::new(read()?);
+        let bytes = read()?;
+        let len = bytes.len();
+        let bytes = designcraft_doc::AssetData::embedded(bytes);
         let mut inner = self.inner.borrow_mut();
-        if inner.bytes.saturating_add(bytes.len()) <= MAX_CACHED_IMAGE_BYTES {
-            inner.bytes = inner.bytes.saturating_add(bytes.len());
+        if inner.bytes.saturating_add(len) <= MAX_CACHED_IMAGE_BYTES {
+            inner.bytes = inner.bytes.saturating_add(len);
             inner.files.insert(path.to_path_buf(), bytes.clone());
         }
         Some(bytes)
@@ -230,10 +233,10 @@ pub fn fill_row(
         if !fields.iter().any(|f| f.name == ph.field) {
             continue;
         }
-        let cell = cell_of(fields, row, &ph.field).to_string();
+        let cell = cell_of(fields, row, &ph.field);
         match &ph.anchor {
             PlaceholderAnchor::Text { story, start, end } => plan_text(doc, maps, ph, (*story, *start, *end), cell, &mut pending),
-            PlaceholderAnchor::Item { .. } => plan_item(doc, maps, ph, &cell, record, sources, &mut pending),
+            PlaceholderAnchor::Item { .. } => plan_item(doc, maps, ph, cell, record, sources, &mut pending),
         }
     }
     let Pending { mut reps, mut images, links, parent, mut report } = pending;
@@ -269,7 +272,7 @@ fn plan_text(
     maps: &Maps,
     ph: &designcraft_doc::Placeholder,
     (story, start, end): (StoryId, usize, usize),
-    cell: String,
+    cell: &str,
     pending: &mut Pending,
 ) {
     let Some(&mapped) = maps.stories.get(&story) else {
@@ -279,10 +282,10 @@ fn plan_text(
         return;
     };
     match ph.role {
-        PlaceholderRole::Text => pending.reps.push(Rep { story: mapped, start, end, text: cell, object: None }),
+        PlaceholderRole::Text => pending.reps.push(Rep { story: mapped, start, end, text: merged_text(cell).into_owned(), object: None }),
         PlaceholderRole::Image => pending.images.push(InlineImage { story: mapped, start, end, field: ph.field.clone() }),
         PlaceholderRole::Hyperlink => {
-            if let Some(dest) = classify_link(&cell) {
+            if let Some(dest) = classify_link(cell) {
                 pending.links.push((PlaceholderAnchor::Text { story: mapped, start, end }, dest, ph.field.clone()));
             }
         }
@@ -350,7 +353,7 @@ fn typed_reps(
                 images.push(InlineImage { story: mapped, start, end, field: name });
                 continue;
             }
-            reps.push(Rep { story: mapped, start, end, text: cell_of(fields, row, &name).to_string(), object: None });
+            reps.push(Rep { story: mapped, start, end, text: merged_text(cell_of(fields, row, &name)).into_owned(), object: None });
         }
     }
 }
@@ -415,16 +418,41 @@ fn fill_inner(st: &mut Story, fields: &[DataField], row: &[String], depth: usize
     }
 }
 
+/// Count markers in nested text to match the merge's depth limit.
+pub(super) fn count_nested_markers(st: &Story, counts: &mut HashMap<String, usize>, depth: usize) {
+    if depth >= MAX_NESTED_DEPTH {
+        return;
+    }
+    let mut count = |inner: &Story| {
+        for (_, _, name) in find_markers(&inner.text) {
+            *counts.entry(name).or_default() += 1;
+        }
+        count_nested_markers(inner, counts, depth + 1);
+    };
+    for table in st.tables.values() {
+        for cell in &table.cells {
+            count(&cell.text);
+        }
+    }
+    for note in st.notes.iter().chain(st.endnotes.iter()) {
+        count(&note.text);
+    }
+}
 /// Replace the markers of known fields in `st`'s own text with the record's values.
 fn fill_own(st: &mut Story, fields: &[DataField], row: &[String]) {
     let found: Vec<(usize, usize, String)> =
         find_markers(&st.text).into_iter().filter(|(_, _, name)| fields.iter().any(|f| f.name == *name)).collect();
     for (start, end, name) in found.into_iter().rev() {
-        st.replace(start..end, cell_of(fields, row, &name));
+        st.replace(start..end, &merged_text(cell_of(fields, row, &name)));
     }
 }
 
-fn find_markers(text: &str) -> Vec<(usize, usize, String)> {
+/// A story uses LF as its paragraph separator. Keep the line breaks without inserting CR glyphs.
+fn merged_text(cell: &str) -> Cow<'_, str> {
+    if cell.contains('\r') { Cow::Owned(cell.replace("\r\n", "\n").replace('\r', "\n")) } else { Cow::Borrowed(cell) }
+}
+
+pub(super) fn find_markers(text: &str) -> Vec<(usize, usize, String)> {
     let mut out = Vec::new();
     let mut i = 0;
     // The next `>>` at or after the `<<` being looked at: found once, kept until passed, so the
@@ -525,7 +553,7 @@ fn create_link(doc: &mut designcraft_doc::Document, anchor: PlaceholderAnchor, d
 /// An image file named by a cell: where it was found, its bytes, its pixel size and its natural size.
 struct LoadedImage {
     path: PathBuf,
-    bytes: Arc<Vec<u8>>,
+    bytes: designcraft_doc::AssetData,
     pixels: (u32, u32),
     natural: (f64, f64),
 }
@@ -547,7 +575,8 @@ fn load_image(cell: &str, sources: &Sources) -> Option<LoadedImage> {
         })?;
         // A file that does not decode leaves the search going, so a valid image at a later
         // candidate is still found.
-        let (pixels, natural) = designcraft_render::image_size(&bytes).zip(designcraft_render::natural_size(&bytes, 0))?;
+        let raw = bytes.embedded_bytes()?;
+        let (pixels, natural) = designcraft_render::image_size(raw).zip(designcraft_render::natural_size(raw, 0))?;
         Some(LoadedImage { path: p.clone(), bytes, pixels, natural })
     })
 }
@@ -565,7 +594,7 @@ fn add_image_asset(doc: &mut designcraft_doc::Document, image: LoadedImage, fiel
     doc.add_asset(Asset {
         id: fresh,
         name,
-        mime: designcraft_render::image_mime(&image.bytes).to_string(),
+        mime: designcraft_render::image_mime(image.bytes.embedded_bytes().map_or(&[][..], |b| b.as_slice())).to_string(),
         link,
         // The cached buffer is shared with every other record naming this file, rather than
         // copied per record (#1595).

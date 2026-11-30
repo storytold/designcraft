@@ -14,12 +14,14 @@ use serde_json::{Value, json};
 
 use crate::{DesignApp, ScreenMode, View, theme::Tokens};
 
+mod caret;
 mod column_guides;
 mod frames;
 mod guides;
 mod ime;
 mod input;
 mod page_decor;
+mod place_cursor;
 mod render;
 mod rulers;
 mod scroll;
@@ -28,9 +30,12 @@ mod tool_overlays;
 mod view;
 
 use column_guides::{COLUMN_DRAG, ColumnDrag, column_guide_at, spread_x_across};
-use frames::{draw_frames, draw_selection};
 #[cfg(test)]
-use frames::{frame_x, item_canvas_xf, overset_frames, overset_marks, ported_frames, text_frames_in};
+pub(crate) use frames::item_canvas_xf;
+#[cfg(test)]
+#[cfg(test)]
+use frames::{LinkBadge, frame_x, overset_frames, overset_marks, ported_frames, text_frames_in};
+use frames::{draw_frames, draw_link_badge, draw_selection, link_badges, link_statuses};
 use guides::{GUIDE_DRAG, GUIDE_PRESS, GuideDrag, GuidePress, guide_readout, guide_spot, moving_guides, readout_at};
 #[cfg(test)]
 use guides::{guide_at, guide_drag_delta, guide_measure};
@@ -218,10 +223,69 @@ fn present_click(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, rect
     }
 }
 
+/// Where the canvas of the pane that has the keyboard was drawn in this pass: its response id, for [`take_key_focus`].
+/// One per viewport (`key_target`): the second window's canvas is that window's key target, which the root pass must
+/// not take.
+const KEY_TARGET: &str = "canvas_key_target";
+
+/// The key-target slot of `viewport`.
+fn key_target(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(KEY_TARGET).with(viewport)
+}
+
+/// Where the canvas of a pane was drawn the pass before: its response id, to tell whether it holds egui focus.
+const CANVAS_LAST: &str = "canvas_last_response";
+
+/// The canvas is the window's default key target, as the page is in InDesign: with nothing else holding egui focus at the
+/// end of the pass, the canvas takes it. The craft UI runtime's key stage leaves Escape, Tab and the clipboard events in
+/// egui's input while egui focus is on an app widget (`FocusedRecord::foreign`), but strips them for the framework when
+/// nothing has focus, which is what the app's own canvas code (tool keys, text editing, Presentation, the shortcut
+/// dispatcher) cannot read. The end of the pass, not the canvas's own place in it: a framework focus move (Tab to the next
+/// stop) gives its focus when that stop registers, which can be after the canvas is drawn, and it must not lose it to the
+/// canvas. Not while a dialog, Quick Apply, the About window or an open framework popup or menu takes the keys; the
+/// focus a click gave stays where it is. Each viewport's pass takes its own canvas: the root window's at the end of its
+/// pass, New Window's at the end of its own.
+pub(crate) fn take_key_focus(app: &DesignApp, ctx: &egui::Context) {
+    use craft_ui_widgets::runtime::overlay::{OpenFilter, any_open};
+    // `egui::Id` has no `Default`, so `remove_temp` cannot take it: read it, then remove it.
+    let key = key_target(ctx.viewport_id());
+    let Some(canvas) = ctx.data(|data| data.get_temp::<egui::Id>(key)) else { return };
+    ctx.data_mut(|data| data.remove::<egui::Id>(key));
+    if ctx.memory(|memory| memory.focused().is_some())
+        || app.ui.dialog.is_some()
+        || app.ui.palette.is_some()
+        || app.ui.about
+        || any_open(ctx, OpenFilter::Keys)
+    {
+        return;
+    }
+    ctx.memory_mut(|memory| memory.request_focus(canvas));
+}
+
+/// View ▸ Show Link Badges: each placed graphic's link status in its corner.
+fn draw_link_badges(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Painter, doc: &Document, layout: &CanvasLayout, xf: &Xf) {
+    if !app.ui.link_badge {
+        return;
+    }
+    let status = link_statuses(app, ctx, doc);
+    for (c, badge, col) in link_badges(doc, layout, xf, &status) {
+        draw_link_badge(painter, c, badge, col);
+    }
+}
+
 /// Lay out the canvas, scrollbars and rulers, presentation mode, fit/view state, input handling and painting.
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     let outer = ui.available_rect_before_wrap();
+    // A sizing or measuring run of the dock's body shows the canvas too: the framework runs a body more than once to find
+    // its size, in a scope of its own and not always over the rect it then draws in. The canvas fills what it is given, so
+    // such a run only takes that space. The view rect, the render, the pane's focus record, the cursor, the menus and the
+    // task bar belong to the run that is drawn: from a measuring run they rendered the texture at the measured size,
+    // recorded a view rect and a focus target the drawn canvas does not have, and took the pass's input twice.
+    if ui.is_sizing_pass() || craft_ui_widgets::runtime::measure::active(ui.ctx()) {
+        ui.allocate_rect(outer, Sense::hover());
+        return;
+    }
     let rot = app.view().map_or(0, |v| v.rotation % 4);
     let presenting = app.ui.screen_mode == ScreenMode::Presentation;
     // Scrollbars sit outside the view (right and bottom); rulers and the view share the rest.
@@ -232,7 +296,18 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let screen = if rulers { Rect::from_min_max(full.min + vec2(RULER, RULER), full.max) } else { full };
     let rect = view_rect(screen, rot);
     app.canvas_rect = Some(rect);
-    let resp = ui.allocate_rect(full, Sense::click_and_drag());
+    // Not a Tab stop: egui's Tab traversal never lands on the canvas (the framework's panels cycle among themselves and Tab on
+    // the page hides them). A widget that is not `FOCUSABLE` cannot hold focus either (egui drops it where the widget is
+    // made), so the canvas is focusable exactly while it has focus: it takes focus by request (`take_key_focus`, a click) and
+    // then keeps it, and Tab from another widget cannot reach it.
+    let last = egui::Id::unique(CANVAS_LAST).with(app.pane);
+    let held = ui.data(|data| data.get_temp::<egui::Id>(last)).is_some_and(|id| ui.memory(|memory| memory.has_focus(id)));
+    let resp = ui.allocate_rect(full, if held { Sense::click_and_drag() } else { Sense::CLICK | Sense::DRAG });
+    ui.data_mut(|data| data.insert_temp(last, resp.id));
+    if input::keyboard_pane(app) {
+        let key = key_target(ui.ctx().viewport_id());
+        ui.data_mut(|data| data.insert_temp(key, resp.id));
+    }
     if presenting {
         // One spread at a time, as large as the screen allows; a click shows the next one,
         // Shift-click the previous one. Tools and selection don't see the input.
@@ -324,6 +399,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             painter.circle_stroke(c, 8.0, Stroke::new(1.5, Color32::from_white_alpha(170)));
             painter.circle_stroke(c, 4.0, Stroke::new(1.5, Color32::from_white_alpha(170)));
         }
+        draw_link_badges(app, ui.ctx(), &painter, &doc, &layout, &xf);
     }
     draw_tool_overlays(app, &painter, &xf);
     ime_canvas_pass(app, ui.ctx(), &xf);
@@ -332,6 +408,8 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         ruler_units_menus(app, &resp, full, rect, &doc);
     }
     context_menu(app, ui, &resp);
+    // The task bar hangs in an area of its own, shown from the drawn run only (a measuring run returned above): from a
+    // measuring run too, its components would open their stages twice in one pass, under the ids the real run gives them.
     if let Some(r) = sel_rect
         && !preview
         && r.intersects(screen)
@@ -426,26 +504,56 @@ fn draw_loaded_thumbnail(app: &DesignApp, painter: &egui::Painter, p: Pos2, t: &
         vec![pos2(inner.min.x, inner.max.y), pos2(inner.min.x + 3.5, inner.min.y + 2.5), pos2(inner.max.x, inner.max.y)],
         ink,
     ));
+    place_cursor::draw_loaded_count(app, painter, badge);
 }
 
 /// The loaded graphic's thumbnail texture, cached per image data.
 fn loaded_thumb_texture(ctx: &egui::Context, doc: &Document, asset: designcraft_doc::AssetId, size: (f64, f64)) -> Option<egui::TextureHandle> {
     let a = doc.assets.get(&asset)?;
-    let key = egui::Id::unique(("loaded_thumb", std::sync::Arc::as_ptr(&a.data) as usize, a.data.len(), a.page));
-    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(key)) {
-        return Some(t);
-    }
     // Twice the thumbnail's size in pixels, for high-density screens.
     let scale = (2.0 * f64::from(LOADED_THUMB) / size.0.max(size.1)).min(1.0);
-    let pm = designcraft_render::images::mip(&a.data, a.page, size.0, scale)?;
+    proxy_texture(ctx, "loaded_thumb", &a.data, a.page, size.0, scale, 1024)
+}
+
+/// A texture of `data` drawn `width_pt` wide at `scale` device pixels per point for an overlay,
+/// cached per image data, without waiting for a decode: an image still decoding in the
+/// background shows another cached level of it (redrawn as decodes finish), or nothing yet.
+pub(super) fn proxy_texture(
+    ctx: &egui::Context,
+    name: &str,
+    data: &designcraft_doc::AssetData,
+    page: u32,
+    width_pt: f64,
+    scale: f64,
+    max_side: usize,
+) -> Option<egui::TextureHandle> {
+    use designcraft_render::images::{Mip, generation, mip_now};
+    let key = egui::Id::unique((name, data.key(), page));
+    // `None`: the level asked for; else the generation a stand-in was drawn at.
+    let cached = ctx.data(|d| d.get_temp::<(egui::TextureHandle, Option<u64>)>(key));
+    if let Some((t, stand_in)) = &cached
+        && stand_in.is_none_or(|g| g == generation())
+    {
+        return Some(t.clone());
+    }
+    let shown = generation();
+    let (pm, ready) = match mip_now(data, page, width_pt, scale) {
+        Mip::Ready(pm) => (pm, true),
+        Mip::Pending(Some(pm)) => (pm, false),
+        Mip::Pending(None) => return cached.map(|(t, _)| t),
+        Mip::Failed => {
+            ctx.data_mut(|d| d.remove::<(egui::TextureHandle, Option<u64>)>(key));
+            return None;
+        }
+    };
     let (pw, ph) = (pm.width() as usize, pm.height() as usize);
     if pw == 0 || ph == 0 {
         return None;
     }
     let ci = egui::ColorImage::from_rgba_premultiplied([pw, ph], pm.data_as_u8_slice());
-    let max = ctx.input(|i| i.max_texture_side).min(1024);
-    let t = ctx.load_texture("loaded_thumb", crate::widgets::fit_texture(ci, max), egui::TextureOptions::LINEAR);
-    ctx.data_mut(|d| d.insert_temp(key, t.clone()));
+    let max = ctx.input(|i| i.max_texture_side).min(max_side);
+    let t = ctx.load_texture(name, crate::widgets::fit_texture(ci, max), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, (t.clone(), (!ready).then_some(shown))));
     Some(t)
 }
 
@@ -466,5 +574,8 @@ mod parent_canvas_tests;
 #[path = "guide_selection_tests.rs"]
 mod guide_selection_tests;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+mod successor_tests;
 #[cfg(test)]
 mod tests;

@@ -175,6 +175,45 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Save a Copy…", ["Kopie speichern …", "Enregistrer une copie…", "Guardar una copia…", "コピーを保存…", "保存副本…"]),
     ("Revert", ["Zurück zur letzten Version", "Version précédente", "Volver a la versión guardada", "復帰", "恢复到上次保存"]),
     ("Place…", ["Platzieren …", "Importer…", "Colocar…", "配置…", "置入…"]),
+    (
+        "Place Contact Sheet…",
+        ["Kontaktbogen platzieren…", "Importer une planche-contact…", "Colocar hoja de contactos…", "コンタクトシートを配置…", "置入联系表…"],
+    ),
+    (
+        "Place Contact Sheet",
+        ["Kontaktbogen platzieren", "Importer une planche-contact", "Colocar hoja de contactos", "コンタクトシートを配置", "置入联系表"],
+    ),
+    (
+        "Place loaded images on new pages, in file order.",
+        [
+            "Geladene Bilder in Dateireihenfolge auf neuen Seiten platzieren.",
+            "Importer les images chargées sur de nouvelles pages, dans l’ordre des fichiers.",
+            "Colocar las imágenes cargadas en páginas nuevas, en el orden de los archivos.",
+            "読み込んだ画像をファイル順に新しいページに配置します。",
+            "按文件顺序将载入的图像置入新页面。",
+        ],
+    ),
+    ("Page margin", ["Seitenrand", "Marge de page", "Margen de página", "ページマージン", "页边距"]),
+    (
+        "Image import cancelled while a dialog is open",
+        [
+            "Bildimport bei geöffnetem Dialog abgebrochen",
+            "Importation des images annulée car une boîte de dialogue est ouverte",
+            "Importación de imágenes cancelada mientras hay un diálogo abierto",
+            "ダイアログが開いているため画像の読み込みをキャンセルしました",
+            "对话框打开时已取消图像导入",
+        ],
+    ),
+    (
+        "Place cancelled while a dialog is open",
+        [
+            "Platzieren bei geöffnetem Dialog abgebrochen",
+            "Importation annulée car une boîte de dialogue est ouverte",
+            "Colocación cancelada mientras hay un diálogo abierto",
+            "ダイアログが開いているため配置をキャンセルしました",
+            "对话框打开时已取消置入",
+        ],
+    ),
     ("Export PDF…", ["PDF exportieren …", "Exporter en PDF…", "Exportar PDF…", "PDF を書き出し…", "导出PDF…"]),
     ("Print…", ["Drucken …", "Imprimer…", "Imprimir…", "プリント…", "打印…"]),
     ("Document Setup…", ["Dokument einrichten …", "Format de document…", "Ajustar documento…", "ドキュメント設定…", "文档设置…"]),
@@ -1031,43 +1070,31 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Add Document…", ["Add Document…", "Ajouter un document…", "Agregar documento…", "Add Document…", "添加文档…"]),
     (
         "Add to Previous Spread",
-        ["Add to Previous Spread", "Ajouter à la planche précédente", "Agregar al pliego anterior", "Add to Previous Spread", "添加到上一个跨页"],
+        ["Add to Previous Spread", "Ajouter à la planche précédente", "Add to Previous Spread", "Add to Previous Spread", "添加到上一个跨页"],
     ),
     ("Align From:", ["Align From:", "Aligner depuis :", "Alinear desde:", "Align From:", "对齐自："]),
     (
         "Align to baseline grid",
-        [
-            "Align to baseline grid",
-            "Aligner sur la grille de ligne de base",
-            "Alinear a la cuadrícula base",
-            "Align to baseline grid",
-            "对齐基线网格",
-        ],
+        ["Align to baseline grid", "Aligner sur la grille de ligne de base", "Align to baseline grid", "Align to baseline grid", "对齐基线网格"],
     ),
     ("Alignment:", ["Alignment:", "Alignement :", "Alineación:", "Alignment:", "对齐："]),
     (
         "All Spots to Process",
-        [
-            "All Spots to Process",
-            "Tous les tons directs en quadrichromie",
-            "Todos los colores planos a cuatricromía",
-            "All Spots to Process",
-            "所有专色转四色",
-        ],
+        ["All Spots to Process", "Tous les tons directs en quadrichromie", "All Spots to Process", "All Spots to Process", "所有专色转四色"],
     ),
     (
         "Allow Spread to Shuffle",
         [
             "Allow Spread to Shuffle",
             "Autoriser la réorganisation des pages de la planche",
-            "Permitir reordenar los pliegos",
+            "Allow Spread to Shuffle",
             "Allow Spread to Shuffle",
             "允许跨页无序",
         ],
     ),
     (
         "Alternating Row Fills",
-        ["Alternating Row Fills", "Fonds de ligne en alternance", "Rellenos alternados de filas", "Alternating Row Fills", "交替行填色"],
+        ["Alternating Row Fills", "Fonds de ligne en alternance", "Alternating Row Fills", "Alternating Row Fills", "交替行填色"],
     ),
     ("Appearance", ["Appearance", "Apparence", "Apariencia", "Appearance", "外观"]),
     ("Apply Gradient", ["Apply Gradient", "Appliquer le dégradé", "Aplicar degradado", "Apply Gradient", "应用渐变"]),
@@ -1075,7 +1102,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Apply Style:", ["Apply Style:", "Appliquer le style :", "Aplicar estilo:", "Apply Style:", "应用样式："]),
     (
         "Apply to All Spreads",
-        ["Apply to All Spreads", "Appliquer à toutes les planches", "Aplicar a todos los pliegos", "Apply to All Spreads", "应用到所有跨页"],
+        ["Apply to All Spreads", "Appliquer à toutes les planches", "Apply to All Spreads", "Apply to All Spreads", "应用到所有跨页"],
     ),
     ("Apply to Stroke", ["Apply to Stroke", "Appliquer au contour", "Aplicar al trazo", "Apply to Stroke", "应用到描边"]),
     ("Art", ["Art", "Illustration", "Arte", "Art", "画板"]),
@@ -1086,7 +1113,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Bottom", ["Bottom", "Bas", "Inferior", "Bottom", "底部"]),
     (
         "Break Link to Style",
-        ["Break Link to Style", "Rompre le lien avec le style", "Interrumpir vínculo con el estilo", "Break Link to Style", "断开与样式的链接"],
+        ["Break Link to Style", "Rompre le lien avec le style", "Break Link to Style", "Break Link to Style", "断开与样式的链接"],
     ),
     ("Redefine Style", ["Format neu definieren", "Redéfinir le style", "Redefinir estilo", "スタイルを再定義", "重新定义样式"]),
     ("Bullets and Numbering", ["Bullets and Numbering", "Puces et numérotation", "Viñetas y numeración", "Bullets and Numbering", "项目符号和编号"]),
@@ -1219,7 +1246,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Delete Swatch", ["Delete Swatch", "Supprimer la nuance", "Eliminar muestra", "Delete Swatch", "删除色板"]),
     (
         "Delete Unused Layers",
-        ["Delete Unused Layers", "Supprimer les calques inutilisés", "Eliminar capas sin usar", "Delete Unused Layers", "删除未使用的图层"],
+        ["Delete Unused Layers", "Supprimer les calques inutilisés", "Delete Unused Layers", "Delete Unused Layers", "删除未使用的图层"],
     ),
     ("Desired", ["Desired", "Optimal", "Deseado", "Desired", "最佳"]),
     ("Dialog", ["Dialog", "Boîte de dialogue", "Cuadro de diálogo", "Dialog", "对话框"]),
@@ -1259,7 +1286,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Fill Frame Proportionally",
             "Remplir le bloc proportionnellement",
-            "Rellenar marco proporcionalmente",
+            "Fill Frame Proportionally",
             "Fill Frame Proportionally",
             "按比例填充框架",
         ],
@@ -1274,7 +1301,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Fit Content Proportionally",
             "Ajuster le contenu proportionnellement",
-            "Ajustar contenido proporcionalmente",
+            "Fit Content Proportionally",
             "Fit Content Proportionally",
             "按比例适合内容",
         ],
@@ -1298,7 +1325,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Frame Fitting", ["Frame Fitting", "Ajustement au bloc", "Ajuste de marco", "Frame Fitting", "框架适合"]),
     (
         "Frame Fitting Options",
-        ["Frame Fitting Options", "Options d'ajustement au bloc", "Opciones de ajuste de marco", "Frame Fitting Options", "框架适合选项"],
+        ["Frame Fitting Options", "Options d'ajustement au bloc", "Frame Fitting Options", "Frame Fitting Options", "框架适合选项"],
     ),
     ("Generate QR Code", ["Generate QR Code", "Générer un code QR", "Generar código QR", "Generate QR Code", "生成二维码"]),
     ("Go To", ["Go To", "Atteindre", "Ir a", "Go To", "转到"]),
@@ -1315,7 +1342,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Horizontal Gridline Every:",
             "Ligne de grille horizontale tous les :",
-            "Línea de cuadrícula horizontal cada:",
+            "Horizontal Gridline Every:",
             "Horizontal Gridline Every:",
             "水平网格线间隔：",
         ],
@@ -1533,7 +1560,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Menu Customization", ["Menu Customization", "Personnalisation des menus", "Personalización de menús", "Menu Customization", "菜单自定"]),
     (
         "Merge into Active Layer",
-        ["Merge into Active Layer", "Fusionner dans le calque actif", "Combinar en la capa activa", "Merge into Active Layer", "合并到活动图层"],
+        ["Merge into Active Layer", "Fusionner dans le calque actif", "Merge into Active Layer", "Merge into Active Layer", "合并到活动图层"],
     ),
     ("Min:", ["Min:", "Min. :", "Mín.:", "Min:", "最小："]),
     ("Minimum", ["Minimum", "Minimum", "Mínimo", "Minimum", "最小"]),
@@ -1542,7 +1569,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Minimum Space Before First Footnote:",
             "Espace minimal avant la première note de bas de page :",
-            "Espacio mínimo antes de la primera nota al pie:",
+            "Minimum Space Before First Footnote:",
             "Minimum Space Before First Footnote:",
             "第一个脚注前最小间距：",
         ],
@@ -1552,7 +1579,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Misspelled word → Correction (one per line):",
             "Mot mal orthographié → correction (un par ligne) :",
-            "Palabra mal escrita → Corrección (una por línea):",
+            "Misspelled word → Correction (one per line):",
             "Misspelled word → Correction (one per line):",
             "拼写错误的单词 → 更正（每行一个）：",
         ],
@@ -1560,7 +1587,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Mobile", ["Mobile", "Mobile", "Móvil", "Mobile", "移动设备"]),
     (
         "Move Selection Here",
-        ["Move Selection Here", "Déplacer la sélection ici", "Mover selección aquí", "Move Selection Here", "将所选内容移至此处"],
+        ["Move Selection Here", "Déplacer la sélection ici", "Mover la selección aquí", "Move Selection Here", "将所选内容移至此处"],
     ),
     (
         "Select; drag to move the selection to another layer",
@@ -1574,7 +1601,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ),
     (
         "Move to Color Group",
-        ["Move to Color Group", "Déplacer vers le groupe de couleurs", "Mover al grupo de colores", "Move to Color Group", "移动到颜色组"],
+        ["Move to Color Group", "Déplacer vers le groupe de couleurs", "Move to Color Group", "Move to Color Group", "移动到颜色组"],
     ),
     ("Move to Group", ["Move to Group", "Déplacer vers le groupe", "Mover al grupo", "Move to Group", "移动到组"]),
     ("Multiline", ["Multiline", "Multiligne", "Multilínea", "Multiline", "多行"]),
@@ -1585,7 +1612,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "New Bookmark for This Page",
             "Nouveau signet pour cette page",
-            "Nuevo marcador para esta página",
+            "New Bookmark for This Page",
             "New Bookmark for This Page",
             "为此页面新建书签",
         ],
@@ -1597,7 +1624,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "New Color Group with Swatch",
             "Nouveau groupe de couleurs avec la nuance",
-            "Nuevo grupo de colores con muestra",
+            "New Color Group with Swatch",
             "New Color Group with Swatch",
             "使用色板新建颜色组",
         ],
@@ -1616,7 +1643,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Number of columns", ["Number of columns", "Nombre de colonnes", "Número de columnas", "Number of columns", "栏数"]),
     (
         "Object Layer Options",
-        ["Object Layer Options", "Options de calque d'objet", "Opciones de capas de objeto", "Object Layer Options", "对象图层选项"],
+        ["Object Layer Options", "Options de calque d'objet", "Opciones de capa del objeto", "Object Layer Options", "对象图层选项"],
     ),
     ("Offset:", ["Offset:", "Décalage :", "Desplazamiento:", "Offset:", "偏移："]),
     ("On Release", ["On Release", "Au relâchement", "Al soltar", "On Release", "释放时"]),
@@ -1631,7 +1658,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Paragraph Composer", ["Paragraph Composer", "Compositeur de paragraphe", "Compositor de párrafo", "Paragraph Composer", "段落排版器"]),
     (
         "Paragraph Style Options",
-        ["Paragraph Style Options", "Options de style de paragraphe", "Opciones de estilo de párrafo", "Paragraph Style Options", "段落样式选项"],
+        ["Paragraph Style Options", "Options de style de paragraphe", "Paragraph Style Options", "Paragraph Style Options", "段落样式选项"],
     ),
     ("Paragraph Style:", ["Paragraph Style:", "Style de paragraphe :", "Estilo de párrafo:", "Paragraph Style:", "段落样式："]),
     ("PDF/A-2b", ["PDF/A-2b", "PDF/A-2b", "PDF/A-2b", "PDF/A-2b", "PDF/A-2b"]),
@@ -1652,7 +1679,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Printer:", ["Printer:", "Imprimante :", "Impresora:", "Printer:", "打印机："]),
     (
         "Printing / Exporting:",
-        ["Printing / Exporting:", "Impression / Exportation :", "Impresión / Exportación:", "Printing / Exporting:", "打印/导出："],
+        ["Printing / Exporting:", "Impression / Exportation :", "Printing / Exporting:", "Printing / Exporting:", "打印/导出："],
     ),
     ("Quick Actions", ["Quick Actions", "Actions rapides", "Acciones rápidas", "Quick Actions", "快速操作"]),
     ("RGB", ["RGB", "RVB", "RGB", "RGB", "RGB"]),
@@ -1662,7 +1689,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Release", ["Release", "Libérer", "Soltar", "Release", "释放"]),
     (
         "Relink to Folder…",
-        ["Relink to Folder…", "Rééditer le lien au dossier…", "Volver a vincular a carpeta…", "Relink to Folder…", "重新链接到文件夹…"],
+        ["Relink to Folder…", "Rééditer le lien au dossier…", "Volver a vincular a la carpeta…", "Relink to Folder…", "重新链接到文件夹…"],
     ),
     ("Relink…", ["Relink…", "Rééditer le lien…", "Volver a vincular…", "Relink…", "重新链接…"]),
     (
@@ -1670,7 +1697,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Remove Conditions from Selection",
             "Supprimer les conditions de la sélection",
-            "Quitar condiciones de la selección",
+            "Remove Conditions from Selection",
             "Remove Conditions from Selection",
             "从选择中移除条件",
         ],
@@ -1679,20 +1706,14 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Required", ["Required", "Obligatoire", "Obligatorio", "Required", "必填"]),
     (
         "Reset All to Defaults",
-        [
-            "Reset All to Defaults",
-            "Rétablir toutes les valeurs par défaut",
-            "Restablecer todo a los valores predeterminados",
-            "Reset All to Defaults",
-            "全部恢复为默认值",
-        ],
+        ["Reset All to Defaults", "Rétablir toutes les valeurs par défaut", "Reset All to Defaults", "Reset All to Defaults", "全部恢复为默认值"],
     ),
     (
         "Restart Numbering Every:",
         [
             "Restart Numbering Every:",
             "Recommencer la numérotation à chaque :",
-            "Reiniciar numeración cada:",
+            "Restart Numbering Every:",
             "Restart Numbering Every:",
             "重新编号起点：",
         ],
@@ -1703,7 +1724,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Save Swatches for Exchange…",
             "Enregistrer les nuances pour échange…",
-            "Guardar muestras para intercambio…",
+            "Save Swatches for Exchange…",
             "Save Swatches for Exchange…",
             "保存交换用色板…",
         ],
@@ -1713,7 +1734,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Save recovery data every:",
             "Enregistrer les données de récupération toutes les :",
-            "Guardar datos de recuperación cada:",
+            "Save recovery data every:",
             "Save recovery data every:",
             "保存恢复数据间隔：",
         ],
@@ -1725,7 +1746,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Select text or a text frame.",
             "Sélectionnez du texte ou un bloc de texte.",
-            "Selecciona texto o un marco de texto.",
+            "Select text or a text frame.",
             "Select text or a text frame.",
             "选择文本或文本框架。",
         ],
@@ -1733,17 +1754,11 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Separator:", ["Separator:", "Séparateur :", "Separador:", "Separator:", "分隔符："]),
     (
         "Show Prefix/Suffix in:",
-        [
-            "Show Prefix/Suffix in:",
-            "Afficher le préfixe/suffixe dans :",
-            "Mostrar prefijo/sufijo en:",
-            "Show Prefix/Suffix in:",
-            "显示前缀/后缀位置：",
-        ],
+        ["Show Prefix/Suffix in:", "Afficher le préfixe/suffixe dans :", "Show Prefix/Suffix in:", "Show Prefix/Suffix in:", "显示前缀/后缀位置："],
     ),
     (
         "Show Tag Markers",
-        ["Show Tag Markers", "Afficher les marqueurs de balise", "Mostrar marcas de etiqueta", "Show Tag Markers", "显示标签标志符"],
+        ["Show Tag Markers", "Afficher les marqueurs de balise", "Mostrar marcadores de etiqueta", "Show Tag Markers", "显示标签标志符"],
     ),
     ("Single-line", ["Single-line", "Ligne simple", "Una línea", "Single-line", "单行"]),
     ("Single-line Composer", ["Single-line Composer", "Compositeur ligne simple", "Compositor de una línea", "Single-line Composer", "单行排版器"]),
@@ -1751,13 +1766,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Screen and Email", ["Bildschirm und E-Mail", "Écran et e-mail", "Pantalla y correo", "画面とメール", "屏幕和电子邮件"]),
     (
         "Space Between Footnotes:",
-        [
-            "Space Between Footnotes:",
-            "Espace entre les notes de bas de page :",
-            "Espacio entre notas al pie:",
-            "Space Between Footnotes:",
-            "脚注间距：",
-        ],
+        ["Space Between Footnotes:", "Espace entre les notes de bas de page :", "Space Between Footnotes:", "Space Between Footnotes:", "脚注间距："],
     ),
     ("Speed", ["Speed", "Vitesse", "Velocidad", "Speed", "速度"]),
     ("Standard", ["Standard", "Norme", "Estándar", "標準", "标准"]),
@@ -1781,7 +1790,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Text Wrap", ["Text Wrap", "Habillage", "Ajuste de texto", "Text Wrap", "文本绕排"]),
     (
         "This PDF has no layers.",
-        ["This PDF has no layers.", "Ce PDF ne contient aucun calque.", "Este PDF no tiene capas.", "This PDF has no layers.", "此 PDF 没有图层。"],
+        ["This PDF has no layers.", "Ce PDF ne contient aucun calque.", "This PDF has no layers.", "This PDF has no layers.", "此 PDF 没有图层。"],
     ),
     ("To Text:", ["To Text:", "Au texte :", "Distancia al texto:", "To Text:", "文本转为："]),
     ("Top", ["Top", "Haut", "Superior", "Top", "顶部"]),
@@ -1790,7 +1799,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Track Changes in All Stories",
             "Suivre les modifications dans tous les articles",
-            "Control de cambios en todos los artículos",
+            "Track Changes in All Stories",
             "Track Changes in All Stories",
             "跟踪所有文章中的更改",
         ],
@@ -1821,7 +1830,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("UI Size:", ["UI Size:", "Taille de l'interface :", "Tamaño de la interfaz:", "UI Size:", "UI 大小："]),
     (
         "Ungroup Color Group",
-        ["Ungroup Color Group", "Dissocier le groupe de couleurs", "Desagrupar grupo de colores", "Ungroup Color Group", "取消颜色组"],
+        ["Ungroup Color Group", "Dissocier le groupe de couleurs", "Desagrupar grupo de color", "Ungroup Color Group", "取消颜色组"],
     ),
     ("Unmerge", ["Unmerge", "Annuler la fusion", "Separar", "Unmerge", "取消合并"]),
     ("Update", ["Update", "Mettre à jour", "Actualizar", "Update", "更新"]),
@@ -1833,7 +1842,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Vertical Gridline Every:",
             "Ligne de grille verticale tous les :",
-            "Línea de cuadrícula vertical cada:",
+            "Vertical Gridline Every:",
             "Vertical Gridline Every:",
             "垂直网格线间隔：",
         ],
@@ -1888,7 +1897,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Fit frame height to text",
             "Ajuster la hauteur du bloc au texte",
-            "Ajustar la altura del marco al texto",
+            "Fit frame height to text",
             "Fit frame height to text",
             "适合框架高度到文本",
         ],
@@ -1898,7 +1907,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Flip Horizontal", ["Flip Horizontal", "Retourner horizontalement", "Voltear horizontalmente", "Flip Horizontal", "水平翻转"]),
     (
         "Rotate 90° Clockwise",
-        ["Rotate 90° Clockwise", "Rotation de 90° dans le sens horaire", "Girar 90° en sentido horario", "Rotate 90° Clockwise", "顺时针旋转90°"],
+        ["Rotate 90° Clockwise", "Rotation de 90° dans le sens horaire", "Rotate 90° Clockwise", "Rotate 90° Clockwise", "顺时针旋转90°"],
     ),
     ("Flip Vertical", ["Flip Vertical", "Retourner verticalement", "Voltear verticalmente", "Flip Vertical", "垂直翻转"]),
     (
@@ -1906,7 +1915,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Default Fill and Stroke (D)",
             "Fond et contour par défaut (D)",
-            "Relleno y trazo predeterminados (D)",
+            "Default Fill and Stroke (D)",
             "Default Fill and Stroke (D)",
             "默认填色和描边 (D)",
         ],
@@ -1916,7 +1925,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Swap Fill and Stroke (Shift+X)",
             "Permuter fond et contour (Shift+X)",
-            "Intercambiar relleno y trazo (Shift+X)",
+            "Swap Fill and Stroke (Shift+X)",
             "Swap Fill and Stroke (Shift+X)",
             "交换填色和描边 (Shift+X)",
         ],
@@ -1926,7 +1935,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Apply None (/)", ["Apply None (/)", "Appliquer Aucun (/)", "Aplicar ninguno (/)", "Apply None (/)", "应用无 (/)"]),
     (
         "Default Fill and Stroke",
-        ["Default Fill and Stroke", "Fond et contour par défaut", "Relleno y trazo predeterminados", "Default Fill and Stroke", "默认填色和描边"],
+        ["Default Fill and Stroke", "Fond et contour par défaut", "Default Fill and Stroke", "Default Fill and Stroke", "默认填色和描边"],
     ),
     (
         "Swap Fill and Stroke",
@@ -1934,7 +1943,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ),
     (
         "Toggle Fill and Stroke",
-        ["Toggle Fill and Stroke", "Basculer fond/contour", "Alternar relleno y trazo", "Toggle Fill and Stroke", "切换填色和描边"],
+        ["Toggle Fill and Stroke", "Basculer fond/contour", "Toggle Fill and Stroke", "Toggle Fill and Stroke", "切换填色和描边"],
     ),
     ("Reverse the gradient", ["Reverse the gradient", "Inverser le dégradé", "Invertir el degradado", "Reverse the gradient", "反转渐变"]),
     ("Style source", ["Style source", "Source du style", "Origen de estilo", "Style source", "样式源"]),
@@ -1948,7 +1957,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Pick a file in the folder holding the moved graphics",
             "Choisissez un fichier dans le dossier qui contient les graphiques déplacés",
-            "Elige un archivo en la carpeta que contiene los gráficos movidos",
+            "Pick a file in the folder holding the moved graphics",
             "Pick a file in the folder holding the moved graphics",
             "在包含移动图形的文件夹中选择一个文件",
         ],
@@ -1963,7 +1972,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Hyperlink from the selected text or frames",
             "Hyperlien à partir du texte ou des blocs sélectionnés",
-            "Hipervínculo desde el texto o los marcos seleccionados",
+            "Hyperlink from the selected text or frames",
             "Hyperlink from the selected text or frames",
             "从所选文本或框架建立超链接",
         ],
@@ -1978,14 +1987,14 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Show / hide text with this condition",
             "Afficher / masquer le texte avec cette condition",
-            "Mostrar / ocultar texto con esta condición",
+            "Show / hide text with this condition",
             "Show / hide text with this condition",
             "使用此条件显示/隐藏文本",
         ],
     ),
     (
         "Spreads of up to 10 pages",
-        ["Spreads of up to 10 pages", "Planches de 10 pages maximum", "Pliegos de hasta 10 páginas", "Spreads of up to 10 pages", "最多10页的跨页"],
+        ["Spreads of up to 10 pages", "Planches de 10 pages maximum", "Spreads of up to 10 pages", "Spreads of up to 10 pages", "最多10页的跨页"],
     ),
     ("for", ["for", "pour", "por", "に対して", "行"]),
     ("About DesignCraft", ["About DesignCraft", "À propos de DesignCraft", "Acerca de DesignCraft", "About DesignCraft", "关于 DesignCraft"]),
@@ -1999,13 +2008,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Add Document", ["Add Document", "Ajouter un document", "Agregar documento", "Add Document", "添加文档"]),
     (
         "Add Hyphenation Exception",
-        [
-            "Add Hyphenation Exception",
-            "Ajouter une exception de césure",
-            "Agregar excepción de separación silábica",
-            "Add Hyphenation Exception",
-            "添加断字例外",
-        ],
+        ["Add Hyphenation Exception", "Ajouter une exception de césure", "Add Hyphenation Exception", "Add Hyphenation Exception", "添加断字例外"],
     ),
     ("Add Item", ["Add Item", "Ajouter un élément", "Agregar elemento", "Add Item", "添加项目"]),
     (
@@ -2018,14 +2021,14 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Allow Selected Spread to Shuffle",
             "Autoriser la réorganisation des pages de la planche sélectionnée",
-            "Permitir que el pliego seleccionado reordene páginas",
+            "Allow Selected Spread to Shuffle",
             "Allow Selected Spread to Shuffle",
             "允许所选跨页随机排布",
         ],
     ),
     (
         "Anchored Object Options…",
-        ["Anchored Object Options…", "Options d'objet ancré…", "Opciones de objeto anclado…", "Anchored Object Options…", "锚定对象选项…"],
+        ["Anchored Object Options…", "Options d'objet ancré…", "Anchored Object Options…", "Anchored Object Options…", "锚定对象选项…"],
     ),
     ("Anchored Objects", ["Anchored Objects", "Objets ancrés", "Objetos anclados", "Anchored Objects", "锚定对象"]),
     ("Appearance of Black", ["Appearance of Black", "Aspect du noir", "Apariencia del negro", "Appearance of Black", "黑色的外观"]),
@@ -2034,7 +2037,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Apply Attributes (Eyedropper)",
             "Appliquer les attributs (Pipette)",
-            "Aplicar atributos (Cuentagotas)",
+            "Apply Attributes (Eyedropper)",
             "Apply Attributes (Eyedropper)",
             "应用属性 (吸管)",
         ],
@@ -2059,17 +2062,11 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Apply Condition", ["Apply Condition", "Appliquer la condition", "Aplicar condición", "Apply Condition", "应用条件"]),
     (
         "Apply Parent to Pages…",
-        [
-            "Apply Parent to Pages…",
-            "Appliquer le gabarit aux pages…",
-            "Aplicar página maestra a las páginas…",
-            "Apply Parent to Pages…",
-            "将主页应用于页面…",
-        ],
+        ["Apply Parent to Pages…", "Appliquer le gabarit aux pages…", "Apply Parent to Pages…", "Apply Parent to Pages…", "将主页应用于页面…"],
     ),
     (
         "ArtCraft App Page…",
-        ["ArtCraft App Page…", "Page de l'application ArtCraft…", "Página de la app ArtCraft…", "ArtCraft App Page…", "ArtCraft 应用页面…"],
+        ["ArtCraft App Page…", "Page de l'application ArtCraft…", "ArtCraft App Page…", "ArtCraft App Page…", "ArtCraft 应用页面…"],
     ),
     ("ArtCraft Website…", ["ArtCraft Website…", "Site web d'ArtCraft…", "Sitio web de ArtCraft…", "ArtCraft Website…", "ArtCraft 网站…"]),
     ("Attributes", ["Attributes", "Attributs", "Atributos", "Attributes", "属性"]),
@@ -2096,13 +2093,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Color Settings…", ["Color Settings…", "Réglages des couleurs…", "Configuración de color…", "Color Settings…", "颜色设置…"]),
     (
         "Community & Project Links",
-        [
-            "Community & Project Links",
-            "Communauté et liens du projet",
-            "Vínculos de la comunidad y del proyecto",
-            "Community & Project Links",
-            "社区与项目链接",
-        ],
+        ["Community & Project Links", "Communauté et liens du projet", "Community & Project Links", "Community & Project Links", "社区与项目链接"],
     ),
     ("Compress images", ["Bilder komprimieren", "Compresser les images", "Comprimir imágenes", "画像を圧縮", "压缩图像"]),
     ("Compression", ["Komprimierung", "Compression", "Compresión", "圧縮", "压缩"]),
@@ -2119,7 +2110,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Convert Cell to Graphic Cell",
             "Convertir la cellule en cellule graphique",
-            "Convertir celda en celda gráfica",
+            "Convert Cell to Graphic Cell",
             "Convert Cell to Graphic Cell",
             "将单元格转换为图形单元格",
         ],
@@ -2129,7 +2120,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Convert Cell to Graphic Cell…",
             "Convertir la cellule en cellule graphique…",
-            "Convertir celda en celda gráfica…",
+            "Convert Cell to Graphic Cell…",
             "Convert Cell to Graphic Cell…",
             "将单元格转换为图形单元格…",
         ],
@@ -2139,7 +2130,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Convert Cell to Text Cell",
             "Convertir la cellule en cellule de texte",
-            "Convertir celda en celda de texto",
+            "Convert Cell to Text Cell",
             "Convert Cell to Text Cell",
             "将单元格转换为文本单元格",
         ],
@@ -2147,18 +2138,18 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Convert Color", ["Convert Color", "Convertir la couleur", "Convertir color", "Convert Color", "转换颜色"]),
     (
         "Convert Direction Point",
-        ["Convert Direction Point", "Convertir le point directeur", "Convertir punto de dirección", "Convert Direction Point", "转换方向点"],
+        ["Convert Direction Point", "Convertir le point directeur", "Convert Direction Point", "Convert Direction Point", "转换方向点"],
     ),
     (
         "Convert Note to Text",
-        ["Convert Note to Text", "Convertir la note en texte", "Convertir nota en texto", "Convert Note to Text", "将注释转换为文本"],
+        ["Convert Note to Text", "Convertir la note en texte", "Convert Note to Text", "Convert Note to Text", "将注释转换为文本"],
     ),
     (
         "Convert Selection to Multi-State Object",
         [
             "Convert Selection to Multi-State Object",
             "Convertir la sélection en objet à états multiples",
-            "Convertir la selección en objeto de varios estados",
+            "Convert Selection to Multi-State Object",
             "Convert Selection to Multi-State Object",
             "将选区转换为多状态对象",
         ],
@@ -2166,16 +2157,16 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Convert Shape", ["Convert Shape", "Convertir la forme", "Convertir forma", "Convert Shape", "转换形状"]),
     (
         "Convert Table to Text",
-        ["Convert Table to Text", "Convertir le tableau en texte", "Convertir tabla en texto", "Convert Table to Text", "将表格转换为文本"],
+        ["Convert Table to Text", "Convertir le tableau en texte", "Convert Table to Text", "Convert Table to Text", "将表格转换为文本"],
     ),
     (
         "Convert Text to Table",
-        ["Convert Text to Table", "Convertir le texte en tableau", "Convertir texto en tabla", "Convert Text to Table", "将文本转换为表格"],
+        ["Convert Text to Table", "Convertir le texte en tableau", "Convert Text to Table", "Convert Text to Table", "将文本转换为表格"],
     ),
     ("Convert to Button", ["Convert to Button", "Convertir en bouton", "Convertir en botón", "Convert to Button", "转换为按钮"]),
     (
         "Convert to Form Field",
-        ["Convert to Form Field", "Convertir en champ de formulaire", "Convertir en campo de formulario", "Convert to Form Field", "转换为表单域"],
+        ["Convert to Form Field", "Convertir en champ de formulaire", "Convert to Form Field", "Convert to Form Field", "转换为表单域"],
     ),
     ("Convert to Note", ["Convert to Note", "Convertir en note", "Convertir en nota", "Convert to Note", "转换为注释"]),
     ("Conveyor", ["Conveyor", "Convoyeur", "Cinta", "Conveyor", "传送带"]),
@@ -2183,7 +2174,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Corner Options…", ["Corner Options…", "Options d'arrondi…", "Opciones de esquina…", "Corner Options…", "角选项…"]),
     (
         "Create Alternate Layout…",
-        ["Create Alternate Layout…", "Créer une variante de mise en page…", "Crear diseño alternativo…", "Create Alternate Layout…", "创建替代版面…"],
+        ["Create Alternate Layout…", "Créer une variante de mise en page…", "Create Alternate Layout…", "Create Alternate Layout…", "创建替代版面…"],
     ),
     ("Create Frame", ["Create Frame", "Créer un bloc", "Crear marco", "Create Frame", "创建框架"]),
     (
@@ -2198,7 +2189,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ),
     (
         "Cross-Reference Formats",
-        ["Cross-Reference Formats", "Formats de référence croisée", "Formatos de referencia cruzada", "Cross-Reference Formats", "交叉引用格式"],
+        ["Cross-Reference Formats", "Formats de référence croisée", "Cross-Reference Formats", "Cross-Reference Formats", "交叉引用格式"],
     ),
     ("Cross-References", ["Cross-References", "Références croisées", "Referencias cruzadas", "Cross-References", "交叉引用"]),
     (
@@ -2210,7 +2201,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Define Cross-Reference Format…",
             "Définir un format de référence croisée…",
-            "Definir formato de referencia cruzada…",
+            "Define Cross-Reference Format…",
             "Define Cross-Reference Format…",
             "定义交叉引用格式…",
         ],
@@ -2220,14 +2211,14 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Apply Numbers", ["Nummerierung anwenden", "Appliquer la numérotation", "Aplicar números", "段落番号を適用", "应用编号"]),
     (
         "Define Text Variable…",
-        ["Define Text Variable…", "Définir une variable de texte…", "Definir variable de texto…", "Define Text Variable…", "定义文本变量…"],
+        ["Define Text Variable…", "Définir une variable de texte…", "Define Text Variable…", "Define Text Variable…", "定义文本变量…"],
     ),
     (
         "Delete All Guides on Spread",
         [
             "Delete All Guides on Spread",
             "Supprimer tous les repères de la planche",
-            "Eliminar todas las guías del pliego",
+            "Delete All Guides on Spread",
             "Delete All Guides on Spread",
             "删除跨页上的所有参考线",
         ],
@@ -2236,7 +2227,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Delete Item", ["Delete Item", "Supprimer l'élément", "Eliminar elemento", "Delete Item", "删除项目"]),
     (
         "Delete Text Variable",
-        ["Delete Text Variable", "Supprimer la variable de texte", "Eliminar variable de texto", "Delete Text Variable", "删除文本变量"],
+        ["Delete Text Variable", "Supprimer la variable de texte", "Delete Text Variable", "Delete Text Variable", "删除文本变量"],
     ),
     (
         "Delete Workspace…",
@@ -2244,18 +2235,18 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ),
     (
         "DesignCraft Website…",
-        ["DesignCraft Website…", "Site web de DesignCraft…", "Sitio web de DesignCraft…", "DesignCraft Website…", "DesignCraft 网站…"],
+        ["DesignCraft Website…", "Site web de DesignCraft…", "DesignCraft Website…", "DesignCraft Website…", "DesignCraft 网站…"],
     ),
     (
         "DesignCraft on GitHub…",
-        ["DesignCraft on GitHub…", "DesignCraft sur GitHub…", "DesignCraft en GitHub…", "DesignCraft on GitHub…", "DesignCraft 在 GitHub 上…"],
+        ["DesignCraft on GitHub…", "DesignCraft sur GitHub…", "DesignCraft on GitHub…", "DesignCraft on GitHub…", "DesignCraft 在 GitHub 上…"],
     ),
     (
         "Detach All Objects from Parent",
         [
             "Detach All Objects from Parent",
             "Détacher tous les objets du gabarit",
-            "Desvincular todos los objetos de la página maestra",
+            "Detach All Objects from Parent",
             "Detach All Objects from Parent",
             "从主页分离所有对象",
         ],
@@ -2268,7 +2259,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Document Endnote Options…",
             "Options de notes de fin de document…",
-            "Opciones de nota final del documento…",
+            "Document Endnote Options…",
             "Document Endnote Options…",
             "文档尾注选项…",
         ],
@@ -2278,7 +2269,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Document Footnote Options…",
             "Options de notes de bas de page du document…",
-            "Opciones de notas al pie del documento…",
+            "Document Footnote Options…",
             "Document Footnote Options…",
             "文档脚注选项…",
         ],
@@ -2291,7 +2282,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Edit Story", ["Edit Story", "Modifier l'article", "Editar artículo", "Edit Story", "编辑文章"]),
     (
         "Edit in Story Editor",
-        ["Edit in Story Editor", "Modifier en mode éditeur", "Editar en el editor de artículos", "Edit in Story Editor", "在文章编辑器中编辑"],
+        ["Edit in Story Editor", "Modifier en mode éditeur", "Edit in Story Editor", "Edit in Story Editor", "在文章编辑器中编辑"],
     ),
     ("Endnotes", ["Endnotes", "Notes de fin", "Notas finales", "Endnotes", "尾注"]),
     ("Entire Pasteboard", ["Entire Pasteboard", "Table de montage entière", "Toda la mesa de montaje", "Entire Pasteboard", "完整粘贴板"]),
@@ -2305,7 +2296,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Export EPUB (Fixed Layout)…",
             "Exporter en EPUB (mise en page fixe)…",
-            "Exportar EPUB (diseño fijo)…",
+            "Export EPUB (Fixed Layout)…",
             "Export EPUB (Fixed Layout)…",
             "导出 EPUB (固定版面)…",
         ],
@@ -2315,7 +2306,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Export EPUB (Reflowable)…",
             "Exporter en EPUB (redistribuable)…",
-            "Exportar EPUB (refluible)…",
+            "Export EPUB (Reflowable)…",
             "Export EPUB (Reflowable)…",
             "导出 EPUB (可回流)…",
         ],
@@ -2328,7 +2319,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Export PDF (Interactive)…",
             "Exporter en PDF (interactif)…",
-            "Exportar PDF (interactivo)…",
+            "Export PDF (Interactive)…",
             "Export PDF (Interactive)…",
             "导出 PDF (交互式)…",
         ],
@@ -2342,7 +2333,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Export Selection as Snippet",
             "Exporter la sélection en tant qu'extrait",
-            "Exportar selección como fragmento",
+            "Export Selection as Snippet",
             "Export Selection as Snippet",
             "将所选内容导出为片段",
         ],
@@ -2351,18 +2342,18 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Export Text…", ["Export Text…", "Exporter le texte…", "Exportar texto…", "Export Text…", "导出文本…"]),
     (
         "Extend Text Selection",
-        ["Extend Text Selection", "Étendre la sélection de texte", "Ampliar selección de texto", "Extend Text Selection", "扩展文本选区"],
+        ["Extend Text Selection", "Étendre la sélection de texte", "Extend Text Selection", "Extend Text Selection", "扩展文本选区"],
     ),
     ("Fast Display", ["Fast Display", "Affichage rapide", "Visualización rápida", "Fast Display", "快速显示"]),
     ("Find", ["Find", "Rechercher", "Buscar", "Find", "查找"]),
     ("Find Object", ["Find Object", "Rechercher un objet", "Buscar objeto", "Find Object", "查找对象"]),
     (
         "Find by Script Label",
-        ["Find by Script Label", "Rechercher par étiquette de script", "Buscar por etiqueta de script", "Find by Script Label", "按脚本标签查找"],
+        ["Find by Script Label", "Rechercher par étiquette de script", "Find by Script Label", "Find by Script Label", "按脚本标签查找"],
     ),
     (
         "Find/Replace Font…",
-        ["Find/Replace Font…", "Rechercher/Remplacer une police…", "Buscar/reemplazar fuente…", "Find/Replace Font…", "查找/替换字体…"],
+        ["Find/Replace Font…", "Rechercher/Remplacer une police…", "Buscar y reemplazar fuente…", "Find/Replace Font…", "查找/替换字体…"],
     ),
     ("First Object Above", ["First Object Above", "Premier objet au-dessus", "Primer objeto arriba", "First Object Above", "上方第一个对象"]),
     (
@@ -2370,7 +2361,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Fit Selection in Window",
             "Ajuster la sélection à la fenêtre",
-            "Ajustar selección a la ventana",
+            "Fit Selection in Window",
             "Fit Selection in Window",
             "窗口大小适应所选内容",
         ],
@@ -2382,13 +2373,13 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Form Fields", ["Form Fields", "Champs de formulaire", "Campos de formulario", "Form Fields", "表单域"]),
     (
         "Frame Fitting Options…",
-        ["Frame Fitting Options…", "Options d'ajustement au bloc…", "Opciones de ajuste de marco…", "Frame Fitting Options…", "框架适合选项…"],
+        ["Frame Fitting Options…", "Options d'ajustement au bloc…", "Frame Fitting Options…", "Frame Fitting Options…", "框架适合选项…"],
     ),
     ("Generate Index…", ["Generate Index…", "Générer l'index…", "Generar índice…", "Generate Index…", "生成索引…"]),
     ("Generate QR Code…", ["Generate QR Code…", "Générer un code QR…", "Generar código QR…", "Generate QR Code…", "生成二维码…"]),
     (
         "Generate Static Caption",
-        ["Generate Static Caption", "Générer une légende statique", "Generar leyenda estática", "Generate Static Caption", "生成静态题注"],
+        ["Generate Static Caption", "Générer une légende statique", "Generate Static Caption", "Generate Static Caption", "生成静态题注"],
     ),
     ("Get Story", ["Get Story", "Obtenir l'article", "Obtener artículo", "Get Story", "获取文章"]),
     ("Get Table", ["Get Table", "Obtenir le tableau", "Obtener tabla", "Get Table", "获取表格"]),
@@ -2400,7 +2391,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Go to Footnote Reference",
             "Atteindre la référence de note de bas de page",
-            "Ir a la referencia de la nota al pie",
+            "Go to Footnote Reference",
             "Go to Footnote Reference",
             "转到脚注引用",
         ],
@@ -2415,42 +2406,33 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Hide/Lock Others", ["Hide/Lock Others", "Masquer/verrouiller les autres", "Ocultar/Bloquear otros", "Hide/Lock Others", "隐藏/锁定其他"]),
     (
         "High Quality Display",
-        ["High Quality Display", "Affichage de qualité supérieure", "Visualización de alta calidad", "High Quality Display", "高品质显示"],
+        ["High Quality Display", "Affichage de qualité supérieure", "High Quality Display", "High Quality Display", "高品质显示"],
     ),
     ("History", ["History", "Historique", "Historial", "History", "历史记录"]),
-    (
-        "Hyphenation Exceptions",
-        ["Hyphenation Exceptions", "Exceptions de césure", "Excepciones de separación silábica", "Hyphenation Exceptions", "断字例外"],
-    ),
+    ("Hyphenation Exceptions", ["Hyphenation Exceptions", "Exceptions de césure", "Excepciones de partición", "Hyphenation Exceptions", "断字例外"]),
     (
         "Import Options: Styles",
-        ["Import Options: Styles", "Options d'importation : styles", "Opciones de importación: estilos", "Import Options: Styles", "导入选项: 样式"],
+        ["Import Options: Styles", "Options d'importation : styles", "Import Options: Styles", "Import Options: Styles", "导入选项: 样式"],
     ),
     (
         "Index Page References",
-        ["Index Page References", "Références de page de l'index", "Referencias de página del índice", "Index Page References", "索引页引用"],
+        ["Index Page References", "Références de page de l'index", "Index Page References", "Index Page References", "索引页引用"],
     ),
     ("Inner Glow", ["Inner Glow", "Lueur interne", "Resplandor interior", "Inner Glow", "内发光"]),
     ("Inner Shadow", ["Inner Shadow", "Ombre interne", "Sombra interior", "Inner Shadow", "内阴影"]),
     (
         "Insert Anchored Object…",
-        ["Insert Anchored Object…", "Insérer un objet ancré…", "Insertar objeto anclado…", "Insert Anchored Object…", "插入锚定对象…"],
+        ["Insert Anchored Object…", "Insérer un objet ancré…", "Insert Anchored Object…", "Insert Anchored Object…", "插入锚定对象…"],
     ),
     (
         "Insert Cross-Reference…",
-        ["Insert Cross-Reference…", "Insérer une référence croisée…", "Insertar referencia cruzada…", "Insert Cross-Reference…", "插入交叉引用…"],
+        ["Insert Cross-Reference…", "Insérer une référence croisée…", "Insert Cross-Reference…", "Insert Cross-Reference…", "插入交叉引用…"],
     ),
     ("Insert Endnote", ["Insert Endnote", "Insérer une note de fin", "Insertar nota final", "Insert Endnote", "插入尾注"]),
     ("Insert Footnote", ["Insert Footnote", "Insérer une note de bas de page", "Insertar nota al pie", "Insert Footnote", "插入脚注"]),
     (
         "Insert Math Expression…",
-        [
-            "Insert Math Expression…",
-            "Insérer une expression mathématique…",
-            "Insertar expresión matemática…",
-            "Insert Math Expression…",
-            "插入数学公式…",
-        ],
+        ["Insert Math Expression…", "Insérer une expression mathématique…", "Insert Math Expression…", "Insert Math Expression…", "插入数学公式…"],
     ),
     ("Insert Pages…", ["Insert Pages…", "Insérer des pages…", "Insertar páginas…", "Insert Pages…", "插入页面…"]),
     ("Insert Pages", ["Seiten einfügen", "Insérer des pages", "Insertar páginas", "ページを挿入", "插入页面"]),
@@ -2474,14 +2456,14 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Inspect Document", ["Inspect Document", "Inspecter le document", "Inspeccionar documento", "Inspect Document", "检查文档"]),
     (
         "Interface Color Theme",
-        ["Interface Color Theme", "Thème de couleur de l'interface", "Tema de color de la interfaz", "Interface Color Theme", "界面颜色主题"],
+        ["Interface Color Theme", "Thème de couleur de l'interface", "Interface Color Theme", "Interface Color Theme", "界面颜色主题"],
     ),
     (
         "Join the ArtCraft Discord…",
         [
             "Join the ArtCraft Discord…",
             "Rejoindre le Discord d'ArtCraft…",
-            "Únete al Discord de ArtCraft…",
+            "Join the ArtCraft Discord…",
             "Join the ArtCraft Discord…",
             "加入 ArtCraft Discord…",
         ],
@@ -2505,7 +2487,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ),
     (
         "Math Expression SVG",
-        ["Math Expression SVG", "SVG d'expression mathématique", "Expresión matemática SVG", "Math Expression SVG", "数学公式 SVG"],
+        ["Math Expression SVG", "SVG d'expression mathématique", "SVG de expresión matemática", "Math Expression SVG", "数学公式 SVG"],
     ),
     ("Media Options", ["Media Options", "Options multimédia", "Opciones de contenido multimedia", "Media Options", "媒体选项"]),
     ("Menus…", ["Menus…", "Menus…", "Menús…", "Menus…", "菜单…"]),
@@ -2523,7 +2505,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "New Hyperlink Destination…",
             "Nouvelle destination d'hyperlien…",
-            "Nuevo destino de hipervínculo…",
+            "New Hyperlink Destination…",
             "New Hyperlink Destination…",
             "新建超链接目标…",
         ],
@@ -2536,7 +2518,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ),
     (
         "New Paragraph Style…",
-        ["New Paragraph Style…", "Nouveau style de paragraphe…", "Nuevo estilo de párrafo…", "New Paragraph Style…", "新建段落样式…"],
+        ["New Paragraph Style…", "Nouveau style de paragraphe…", "New Paragraph Style…", "New Paragraph Style…", "新建段落样式…"],
     ),
     ("New Stroke Style…", ["New Stroke Style…", "Nouveau style de contour…", "Estilo de trazo nuevo…", "New Stroke Style…", "新建描边样式…"]),
     ("New Table Style…", ["New Table Style…", "Nouveau style de tableau…", "Nuevo estilo de tabla…", "New Table Style…", "新建表样式…"]),
@@ -2547,26 +2529,20 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Next Object Below", ["Next Object Below", "Objet suivant en dessous", "Objeto siguiente abajo", "Next Object Below", "下方下一个对象"]),
     (
         "Next Object in Group",
-        ["Next Object in Group", "Objet suivant dans le groupe", "Objeto siguiente en el grupo", "Next Object in Group", "组中的下一个对象"],
+        ["Next Object in Group", "Objet suivant dans le groupe", "Next Object in Group", "Next Object in Group", "组中的下一个对象"],
     ),
     ("Notes", ["Notes", "Notes", "Notas", "Notes", "注释"]),
     (
         "Object Export Options",
-        ["Object Export Options", "Options d'exportation de l'objet", "Opciones de exportación de objeto", "Object Export Options", "对象导出选项"],
+        ["Object Export Options", "Options d'exportation de l'objet", "Object Export Options", "Object Export Options", "对象导出选项"],
     ),
     (
         "Object Export Options…",
-        [
-            "Object Export Options…",
-            "Options d'exportation de l'objet…",
-            "Opciones de exportación de objetos…",
-            "Object Export Options…",
-            "对象导出选项…",
-        ],
+        ["Object Export Options…", "Options d'exportation de l'objet…", "Object Export Options…", "Object Export Options…", "对象导出选项…"],
     ),
     (
         "Object Layer Options…",
-        ["Object Layer Options…", "Options de calque d'objet…", "Opciones de capas de objeto…", "Object Layer Options…", "对象图层选项…"],
+        ["Object Layer Options…", "Options de calque d'objet…", "Object Layer Options…", "Object Layer Options…", "对象图层选项…"],
     ),
     ("Object Layers", ["Object Layers", "Calques d'objet", "Capas de objeto", "Object Layers", "对象图层"]),
     (
@@ -2574,7 +2550,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Object Liquid Settings",
             "Réglages de mise en page liquide de l'objet",
-            "Configuración líquida del objeto",
+            "Object Liquid Settings",
             "Object Liquid Settings",
             "对象自适应设置",
         ],
@@ -2590,7 +2566,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Override All Parent Page Items",
             "Remplacer tous les éléments du gabarit",
-            "Crear excepciones en todos los elementos de la página maestra",
+            "Override All Parent Page Items",
             "Override All Parent Page Items",
             "覆盖所有主页项目",
         ],
@@ -2601,18 +2577,12 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Paragraph Formatting", ["Paragraph Formatting", "Mise en forme des paragraphes", "Formato de párrafo", "Paragraph Formatting", "段落格式"]),
     (
         "Paragraph Style Options…",
-        [
-            "Paragraph Style Options…",
-            "Options de style de paragraphe…",
-            "Opciones de estilo de párrafo…",
-            "Paragraph Style Options…",
-            "段落样式选项…",
-        ],
+        ["Paragraph Style Options…", "Options de style de paragraphe…", "Paragraph Style Options…", "Paragraph Style Options…", "段落样式选项…"],
     ),
     ("Paste Into", ["Paste Into", "Coller dedans", "Pegar dentro", "Paste Into", "贴入内部"]),
     (
         "Paste without Formatting",
-        ["Paste without Formatting", "Coller sans mise en forme", "Pegar sin formato", "Paste without Formatting", "粘贴时不包含格式"],
+        ["Paste without Formatting", "Coller sans mise en forme", "Paste without Formatting", "Paste without Formatting", "粘贴时不包含格式"],
     ),
     ("Place", ["Place", "Importer", "Colocar", "Place", "置入"]),
     ("Place Caret", ["Place Caret", "Placer le curseur", "Colocar cursor de texto", "Place Caret", "放置光标"]),
@@ -2624,22 +2594,19 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Place with Import Options…",
             "Importer avec les options d'importation…",
-            "Colocar con opciones de importación…",
+            "Place with Import Options…",
             "Place with Import Options…",
             "连同导入选项置入…",
         ],
     ),
     ("Polygon Settings…", ["Polygon Settings…", "Paramètres du polygone…", "Configuración de polígono…", "Polygon Settings…", "多边形设置…"]),
-    (
-        "Preflight Document",
-        ["Preflight Document", "Contrôle en amont du document", "Comprobación previa del documento", "Preflight Document", "预检文档"],
-    ),
+    ("Preflight Document", ["Preflight Document", "Contrôle en amont du document", "Comprobar documento", "Preflight Document", "预检文档"]),
     ("Previous Cell", ["Previous Cell", "Cellule précédente", "Celda anterior", "Previous Cell", "上一个单元格"]),
     ("Previous Document", ["Previous Document", "Document précédent", "Documento anterior", "Previous Document", "上一个文档"]),
     ("Previous Note", ["Previous Note", "Note précédente", "Nota anterior", "Previous Note", "上一个注释"]),
     (
         "Previous Object in Group",
-        ["Previous Object in Group", "Objet précédent du groupe", "Objeto anterior en el grupo", "Previous Object in Group", "组中的上一个对象"],
+        ["Previous Object in Group", "Objet précédent du groupe", "Previous Object in Group", "Previous Object in Group", "组中的上一个对象"],
     ),
     ("Primary Text Frame", ["Primary Text Frame", "Bloc de texte principal", "Marco de texto principal", "Primary Text Frame", "主文本框架"]),
     ("Print Booklet…", ["Print Booklet…", "Imprimer le cahier…", "Imprimir folleto…", "Print Booklet…", "打印小册子…"]),
@@ -2655,14 +2622,14 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ),
     (
         "Release Compound Path",
-        ["Release Compound Path", "Libérer le tracé transparent", "Liberar trazado compuesto", "Release Compound Path", "释放复合路径"],
+        ["Release Compound Path", "Libérer le tracé transparent", "Release Compound Path", "Release Compound Path", "释放复合路径"],
     ),
     (
         "Remove All Local Overrides",
         [
             "Remove All Local Overrides",
             "Supprimer tous les remplacements locaux",
-            "Quitar todas las excepciones locales",
+            "Remove All Local Overrides",
             "Remove All Local Overrides",
             "移除所有本地覆盖",
         ],
@@ -2678,7 +2645,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Satin", ["Satin", "Satin", "Satinado", "Satin", "光泽"]),
     (
         "Save Recovery Data",
-        ["Save Recovery Data", "Enregistrer les données de récupération", "Guardar datos de recuperación", "Save Recovery Data", "保存恢复数据"],
+        ["Save Recovery Data", "Enregistrer les données de récupération", "Save Recovery Data", "Save Recovery Data", "保存恢复数据"],
     ),
     ("Script Label", ["Script Label", "Étiquette de script", "Etiqueta de script", "Script Label", "脚本标签"]),
     (
@@ -2700,13 +2667,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Set Shortcut", ["Set Shortcut", "Définir le raccourci", "Establecer atajo", "Set Shortcut", "设置快捷键"]),
     (
         "Set Visibility / Lock",
-        [
-            "Set Visibility / Lock",
-            "Définir visibilité / verrouillage",
-            "Establecer visibilidad / bloqueo",
-            "Set Visibility / Lock",
-            "设置可见性/锁定",
-        ],
+        ["Set Visibility / Lock", "Définir visibilité / verrouillage", "Set Visibility / Lock", "Set Visibility / Lock", "设置可见性/锁定"],
     ),
     ("Show Panel", ["Show Panel", "Afficher le panneau", "Mostrar panel", "Show Panel", "显示面板"]),
     (
@@ -2714,7 +2675,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Show/Hide Baseline Grid",
             "Afficher/Masquer la grille de ligne de base",
-            "Mostrar/ocultar cuadrícula base",
+            "Show/Hide Baseline Grid",
             "Show/Hide Baseline Grid",
             "显示/隐藏基线网格",
         ],
@@ -2734,20 +2695,14 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Show/Hide Document Grid",
             "Afficher/Masquer la grille du document",
-            "Mostrar/ocultar cuadrícula del documento",
+            "Show/Hide Document Grid",
             "Show/Hide Document Grid",
             "显示/隐藏文档网格",
         ],
     ),
     (
         "Show/Hide Frame Edges",
-        [
-            "Show/Hide Frame Edges",
-            "Afficher/Masquer les contours de bloc",
-            "Mostrar/ocultar bordes de marco",
-            "Show/Hide Frame Edges",
-            "显示/隐藏框架边缘",
-        ],
+        ["Show/Hide Frame Edges", "Afficher/Masquer les contours de bloc", "Show/Hide Frame Edges", "Show/Hide Frame Edges", "显示/隐藏框架边缘"],
     ),
     ("Show/Hide Guides", ["Show/Hide Guides", "Afficher/Masquer les repères", "Mostrar/ocultar guías", "Show/Hide Guides", "显示/隐藏参考线"]),
     (
@@ -2755,7 +2710,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Show/Hide Hidden Characters",
             "Afficher/Masquer les caractères masqués",
-            "Mostrar/ocultar caracteres ocultos",
+            "Show/Hide Hidden Characters",
             "Show/Hide Hidden Characters",
             "显示/隐藏隐藏字符",
         ],
@@ -2766,47 +2721,65 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Show/Hide Panels Except Tools",
             "Afficher/Masquer les panneaux sauf Outils",
-            "Mostrar/ocultar paneles excepto Herramientas",
+            "Show/Hide Panels Except Tools",
             "Show/Hide Panels Except Tools",
             "显示/隐藏面板(工具除外)",
         ],
     ),
+    (
+        "Show/Hide Paragraph Break Marks",
+        [
+            "Show/Hide Paragraph Break Marks",
+            "Afficher/Masquer les marques de fin de paragraphe",
+            "Mostrar/ocultar marcas de fin de párrafo",
+            "Show/Hide Paragraph Break Marks",
+            "显示/隐藏段落结束标记",
+        ],
+    ),
     ("Show/Hide Rulers", ["Show/Hide Rulers", "Afficher/Masquer les règles", "Mostrar/ocultar reglas", "Show/Hide Rulers", "显示/隐藏标尺"]),
+    (
+        "Show/Hide Style Name Column",
+        [
+            "Show/Hide Style Name Column",
+            "Afficher/Masquer la colonne des noms de style",
+            "Mostrar/ocultar columna de nombres de estilo",
+            "Show/Hide Style Name Column",
+            "显示/隐藏样式名称栏",
+        ],
+    ),
     (
         "Show/Hide Tagged Frames",
         [
             "Show/Hide Tagged Frames",
             "Afficher/Masquer les blocs balisés",
-            "Mostrar/ocultar marcos etiquetados",
+            "Show/Hide Tagged Frames",
             "Show/Hide Tagged Frames",
             "显示/隐藏标记的框架",
         ],
     ),
     (
         "Show/Hide Text Threads",
+        ["Show/Hide Text Threads", "Afficher/Masquer le chaînage du texte", "Show/Hide Text Threads", "Show/Hide Text Threads", "显示/隐藏文本串接"],
+    ),
+    (
+        "Show/Hide Link Badge",
         [
-            "Show/Hide Text Threads",
-            "Afficher/Masquer le chaînage du texte",
-            "Mostrar/ocultar vínculos de texto",
-            "Show/Hide Text Threads",
-            "显示/隐藏文本串接",
+            "Show/Hide Link Badge",
+            "Afficher/Masquer le badge de lien",
+            "Mostrar/ocultar distintivo de vínculo",
+            "Show/Hide Link Badge",
+            "显示/隐藏链接标记",
         ],
     ),
     ("Smooth", ["Smooth", "Lisse", "Alisar", "Smooth", "平滑"]),
     ("Sort", ["Sort", "Trier", "Ordenar", "Sort", "排序"]),
     (
         "Split Cell Horizontally",
-        [
-            "Split Cell Horizontally",
-            "Scinder la cellule horizontalement",
-            "Dividir celda horizontalmente",
-            "Split Cell Horizontally",
-            "水平拆分单元格",
-        ],
+        ["Split Cell Horizontally", "Scinder la cellule horizontalement", "Split Cell Horizontally", "Split Cell Horizontally", "水平拆分单元格"],
     ),
     (
         "Split Cell Vertically",
-        ["Split Cell Vertically", "Scinder la cellule verticalement", "Dividir celda verticalmente", "Split Cell Vertically", "垂直拆分单元格"],
+        ["Split Cell Vertically", "Scinder la cellule verticalement", "Split Cell Vertically", "Split Cell Vertically", "垂直拆分单元格"],
     ),
     ("Split Note", ["Split Note", "Scinder la note", "Dividir nota", "Split Note", "拆分注释"]),
     ("Split Path", ["Split Path", "Fractionner le tracé", "Dividir trazado", "Split Path", "拆分路径"]),
@@ -2823,20 +2796,14 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ),
     (
         "Table of Contents Entries",
-        [
-            "Table of Contents Entries",
-            "Entrées de la table des matières",
-            "Entradas de la tabla de contenido",
-            "Table of Contents Entries",
-            "目录条目",
-        ],
+        ["Table of Contents Entries", "Entrées de la table des matières", "Table of Contents Entries", "Table of Contents Entries", "目录条目"],
     ),
     ("Table of Contents…", ["Table of Contents…", "Table des matières…", "Tabla de contenido…", "Table of Contents…", "目录…"]),
     ("Text Anchors", ["Text Anchors", "Ancres de texte", "Anclajes de texto", "Text Anchors", "文本锚点"]),
     ("Text Variables", ["Text Variables", "Variables de texte", "Variables de texto", "Text Variables", "文本变量"]),
     (
         "Toggle Normal/Preview",
-        ["Toggle Normal/Preview", "Basculer Normal/Aperçu", "Alternar Normal/Vista previa", "Toggle Normal/Preview", "切换正常/预览"],
+        ["Toggle Normal/Preview", "Basculer Normal/Aperçu", "Alternar normal y vista previa", "Toggle Normal/Preview", "切换正常/预览"],
     ),
     (
         "Toggle Presentation",
@@ -2858,20 +2825,14 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Transform Values", ["Transform Values", "Valeurs de transformation", "Valores de transformación", "Transform Values", "变换值"]),
     (
         "Transparency Blend Space",
-        [
-            "Transparency Blend Space",
-            "Espace de fusion de la transparence",
-            "Espacio de fusión de transparencia",
-            "Transparency Blend Space",
-            "透明度混合空间",
-        ],
+        ["Transparency Blend Space", "Espace de fusion de la transparence", "Transparency Blend Space", "Transparency Blend Space", "透明度混合空间"],
     ),
     (
         "Transparency Flattener Presets",
         [
             "Transparency Flattener Presets",
             "Préréglages d'aplatissement de la transparence",
-            "Preajustes del aplanador de transparencias",
+            "Transparency Flattener Presets",
             "Transparency Flattener Presets",
             "透明度拼合器预设",
         ],
@@ -2879,7 +2840,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Type on a Path", ["Type on a Path", "Texte curviligne", "Texto en trazado", "Type on a Path", "路径文字"]),
     (
         "Type on a Path Options…",
-        ["Type on a Path Options…", "Options de texte curviligne…", "Opciones de texto en trazado…", "Type on a Path Options…", "路径文字选项…"],
+        ["Type on a Path Options…", "Options de texte curviligne…", "Type on a Path Options…", "Type on a Path Options…", "路径文字选项…"],
     ),
     ("Typical Display", ["Typical Display", "Affichage standard", "Visualización típica", "Typical Display", "典型显示"]),
     ("UI Scaling", ["UI Scaling", "Mise à l'échelle de l'interface", "Escala de la interfaz", "UI Scaling", "UI 缩放"]),
@@ -2889,13 +2850,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Update Link", ["Update Link", "Mettre à jour le lien", "Actualizar vínculo", "Update Link", "更新链接"]),
     (
         "User Dictionary Words",
-        [
-            "User Dictionary Words",
-            "Mots du dictionnaire utilisateur",
-            "Palabras del diccionario del usuario",
-            "User Dictionary Words",
-            "用户词典单词",
-        ],
+        ["User Dictionary Words", "Mots du dictionnaire utilisateur", "User Dictionary Words", "User Dictionary Words", "用户词典单词"],
     ),
     ("User Dictionary…", ["User Dictionary…", "Dictionnaire utilisateur…", "Diccionario del usuario…", "User Dictionary…", "用户词典…"]),
     ("Zoom To", ["Zoom To", "Zoom sur", "Zoom a", "Zoom To", "缩放至"]),
@@ -2907,13 +2862,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Add Anchor", ["Add Anchor", "Ajouter un point d'ancrage", "Agregar anclaje", "Add Anchor", "添加锚点"]),
     (
         "Add Selection to Article",
-        [
-            "Add Selection to Article",
-            "Ajouter la sélection à l'article",
-            "Agregar selección al artículo",
-            "Add Selection to Article",
-            "将选择添加到文章",
-        ],
+        ["Add Selection to Article", "Ajouter la sélection à l'article", "Add Selection to Article", "Add Selection to Article", "将选择添加到文章"],
     ),
     (
         "Add Unnamed Colors",
@@ -2925,12 +2874,12 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Align Right", ["Align Right", "Aligner à droite", "Alinear a la derecha", "Align Right", "右对齐"]),
     (
         "Apply Character Style",
-        ["Apply Character Style", "Appliquer le style de caractère", "Aplicar estilo de carácter", "Apply Character Style", "应用字符样式"],
+        ["Apply Character Style", "Appliquer le style de caractère", "Apply Character Style", "Apply Character Style", "应用字符样式"],
     ),
     ("Apply Object Style", ["Apply Object Style", "Appliquer le style d'objet", "Aplicar estilo de objeto", "Apply Object Style", "应用对象样式"]),
     (
         "Apply Paragraph Style",
-        ["Apply Paragraph Style", "Appliquer le style de paragraphe", "Aplicar estilo de párrafo", "Apply Paragraph Style", "应用段落样式"],
+        ["Apply Paragraph Style", "Appliquer le style de paragraphe", "Apply Paragraph Style", "Apply Paragraph Style", "应用段落样式"],
     ),
     ("Apply Table Style", ["Apply Table Style", "Appliquer le style de tableau", "Aplicar estilo de tabla", "Apply Table Style", "应用表样式"]),
     ("Article Options", ["Article Options", "Options d'article", "Opciones de artículo", "Article Options", "文章选项"]),
@@ -2941,18 +2890,12 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Change", ["Change", "Remplacer", "Cambiar", "Change", "更改"]),
     (
         "Character Style Options…",
-        [
-            "Character Style Options…",
-            "Options de style de caractère…",
-            "Opciones de estilo de carácter…",
-            "Character Style Options…",
-            "字符样式选项…",
-        ],
+        ["Character Style Options…", "Options de style de caractère…", "Character Style Options…", "Character Style Options…", "字符样式选项…"],
     ),
     ("Close Path", ["Close Path", "Fermer le tracé", "Cerrar trazado", "Close Path", "闭合路径"]),
     (
         "Color Group Options",
-        ["Color Group Options", "Options du groupe de couleurs", "Opciones de grupo de colores", "Color Group Options", "颜色组选项"],
+        ["Color Group Options", "Options du groupe de couleurs", "Opciones de grupo de color", "Color Group Options", "颜色组选项"],
     ),
     ("Column Width", ["Column Width", "Largeur de colonne", "Ancho de columna", "Column Width", "列宽"]),
     ("Balance Columns", ["Spalten ausgleichen", "Équilibrer les colonnes", "Equilibrar columnas", "段の高さを揃える", "平衡栏高"]),
@@ -2965,7 +2908,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Condition Options…", ["Condition Options…", "Options de condition…", "Opciones de condición…", "Condition Options…", "条件选项…"]),
     (
         "Convert to Liquid Guide",
-        ["Convert to Liquid Guide", "Convertir en repère liquide", "Convertir en guía líquida", "Convert to Liquid Guide", "转换为自适应参考线"],
+        ["Convert to Liquid Guide", "Convertir en repère liquide", "Convert to Liquid Guide", "Convert to Liquid Guide", "转换为自适应参考线"],
     ),
     ("Convert to Object", ["Convert to Object", "Convertir en objet", "Convertir en objeto", "Convert to Object", "转换为对象"]),
     ("Create Line", ["Create Line", "Créer un trait", "Crear línea", "Create Line", "创建线条"]),
@@ -2982,7 +2925,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Delete Pages", ["Delete Pages", "Supprimer les pages", "Eliminar páginas", "Delete Pages", "删除页面"]),
     (
         "Delete Paragraph Style",
-        ["Delete Paragraph Style", "Supprimer le style de paragraphe", "Eliminar estilo de párrafo", "Delete Paragraph Style", "删除段落样式"],
+        ["Delete Paragraph Style", "Supprimer le style de paragraphe", "Delete Paragraph Style", "Delete Paragraph Style", "删除段落样式"],
     ),
     (
         "Delete Stroke Style",
@@ -2993,13 +2936,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Delete Text", ["Delete Text", "Supprimer le texte", "Eliminar texto", "Delete Text", "删除文本"]),
     (
         "Distribute Columns Evenly",
-        [
-            "Distribute Columns Evenly",
-            "Répartir les colonnes uniformément",
-            "Distribuir columnas uniformemente",
-            "Distribute Columns Evenly",
-            "均匀分布列",
-        ],
+        ["Distribute Columns Evenly", "Répartir les colonnes uniformément", "Distribute Columns Evenly", "Distribute Columns Evenly", "均匀分布列"],
     ),
     ("Edit Endnote", ["Edit Endnote", "Modifier la note de fin", "Editar nota final", "Edit Endnote", "编辑尾注"]),
     ("Edit Note", ["Edit Note", "Modifier la note", "Editar nota", "Edit Note", "编辑注释"]),
@@ -3010,7 +2947,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Fill with Placeholder Text",
             "Remplir avec le texte de substitution",
-            "Rellenar con texto de marcador de posición",
+            "Fill with Placeholder Text",
             "Fill with Placeholder Text",
             "用占位符文本填充",
         ],
@@ -3042,7 +2979,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("New Bookmark", ["New Bookmark", "Nouveau signet", "Nuevo marcador", "New Bookmark", "新建书签"]),
     (
         "New Character Style…",
-        ["New Character Style…", "Nouveau style de caractère…", "Nuevo estilo de carácter…", "New Character Style…", "新建字符样式…"],
+        ["New Character Style…", "Nouveau style de caractère…", "New Character Style…", "New Character Style…", "新建字符样式…"],
     ),
     ("New Layer…", ["New Layer…", "Nouveau calque…", "Capa nueva…", "New Layer…", "新建图层…"]),
     ("New Note", ["New Note", "Nouvelle note", "Nueva nota", "New Note", "新建注释"]),
@@ -3053,19 +2990,19 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Paste in Place", ["Paste in Place", "Coller sur place", "Pegar en el mismo lugar", "Paste in Place", "原位粘贴"]),
     (
         "Place Loaded Graphic",
-        ["Place Loaded Graphic", "Importer le graphique chargé", "Colocar gráfico cargado", "Place Loaded Graphic", "置入已加载的图形"],
+        ["Place Loaded Graphic", "Importer le graphique chargé", "Place Loaded Graphic", "Place Loaded Graphic", "置入已加载的图形"],
     ),
     ("Reject Change", ["Reject Change", "Refuser la modification", "Rechazar cambio", "Reject Change", "拒绝更改"]),
     (
         "Release State to Objects",
-        ["Release State to Objects", "Libérer l'état en objets", "Liberar estado en objetos", "Release State to Objects", "将状态释放为对象"],
+        ["Release State to Objects", "Libérer l'état en objets", "Release State to Objects", "Release State to Objects", "将状态释放为对象"],
     ),
     (
         "Remove Hyphenation Exception",
         [
             "Remove Hyphenation Exception",
             "Supprimer l'exception de césure",
-            "Quitar excepción de partición con guiones",
+            "Remove Hyphenation Exception",
             "Remove Hyphenation Exception",
             "移除断字例外",
         ],
@@ -3083,14 +3020,14 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Set Cross-Reference Format",
             "Définir le format de référence croisée",
-            "Establecer formato de referencia cruzada",
+            "Set Cross-Reference Format",
             "Set Cross-Reference Format",
             "设置交叉引用格式",
         ],
     ),
     (
         "Set Footnote Text",
-        ["Set Footnote Text", "Définir le texte de la note de bas de page", "Establecer texto de nota al pie", "Set Footnote Text", "设置脚注文本"],
+        ["Set Footnote Text", "Définir le texte de la note de bas de page", "Set Footnote Text", "Set Footnote Text", "设置脚注文本"],
     ),
     ("Set Story Text", ["Set Story Text", "Définir le texte de l'article", "Establecer texto del artículo", "Set Story Text", "设置文章文本"]),
     ("Shear", ["Shear", "Déformation", "Inclinar", "Shear", "切变"]),
@@ -3106,44 +3043,38 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Unlink", ["Unlink", "Délier", "Desvincular", "Unlink", "取消链接"]),
     (
         "Unlock All on Spread",
-        [
-            "Unlock All on Spread",
-            "Tout déverrouiller sur la planche",
-            "Desbloquear todo en el pliego",
-            "Unlock All on Spread",
-            "解锁跨页上的所有内容",
-        ],
+        ["Unlock All on Spread", "Tout déverrouiller sur la planche", "Unlock All on Spread", "Unlock All on Spread", "解锁跨页上的所有内容"],
     ),
     ("Update Index", ["Update Index", "Mettre à jour l'index", "Actualizar índice", "Update Index", "更新索引"]),
     (
         "Update Table of Contents",
-        ["Update Table of Contents", "Mettre à jour la table des matières", "Actualizar tabla de contenido", "Update Table of Contents", "更新目录"],
+        ["Update Table of Contents", "Mettre à jour la table des matières", "Update Table of Contents", "Update Table of Contents", "更新目录"],
     ),
     (
         "Bulleted and Numbered Lists",
         [
             "Bulleted and Numbered Lists",
             "Listes à puces et numérotées",
-            "Listas con viñetas y numeradas",
+            "Bulleted and Numbered Lists",
             "Bulleted and Numbered Lists",
             "项目符号和编号列表",
         ],
     ),
     (
         "Insert Special Character",
-        ["Insert Special Character", "Insérer un caractère spécial", "Insertar carácter especial", "Insert Special Character", "插入特殊字符"],
+        ["Insert Special Character", "Insérer un caractère spécial", "Insert Special Character", "Insert Special Character", "插入特殊字符"],
     ),
     ("Insert White Space", ["Insert White Space", "Insérer un espace", "Insertar espacio en blanco", "Insert White Space", "插入空格"]),
     (
         "Insert Break Character",
-        ["Insert Break Character", "Insérer un caractère de saut", "Insertar carácter de salto", "Insert Break Character", "插入分隔符"],
+        ["Insert Break Character", "Insérer un caractère de saut", "Insert Break Character", "Insert Break Character", "插入分隔符"],
     ),
     (
         "Hyperlinks Cross-References",
         [
             "Hyperlinks Cross-References",
             "Hyperliens et références croisées",
-            "Hipervínculos y referencias cruzadas",
+            "Hyperlinks Cross-References",
             "Hyperlinks Cross-References",
             "超链接交叉引用",
         ],
@@ -3153,7 +3084,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Document Footnote Options...",
             "Options de notes de bas de page du document...",
-            "Opciones de notas al pie del documento...",
+            "Document Footnote Options...",
             "Document Footnote Options...",
             "文档脚注选项…",
         ],
@@ -3164,13 +3095,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("  Open  ", ["  Open  ", "  Ouvrir  ", "  Abrir  ", "  Open  ", "  打开  "]),
     (
         "  Open sample magazine  ",
-        [
-            "  Open sample magazine  ",
-            "  Ouvrir un magazine d'exemple  ",
-            "  Abrir revista de muestra  ",
-            "  Open sample magazine  ",
-            "  打开示例杂志  ",
-        ],
+        ["  Open sample magazine  ", "  Ouvrir un magazine d'exemple  ", "  Open sample magazine  ", "  Open sample magazine  ", "  打开示例杂志  "],
     ),
     ("(Top Level)", ["(Top Level)", "(Niveau supérieur)", "(Nivel superior)", "(Top Level)", "(顶层)"]),
     ("(import)", ["(import)", "(importation)", "(importación)", "(import)", "(导入)"]),
@@ -3180,7 +3105,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Apply Attributes (Eyedropper",
             "Appliquer les attributs (Pipette",
-            "Aplicar atributos (Cuentagotas",
+            "Apply Attributes (Eyedropper",
             "Apply Attributes (Eyedropper",
             "应用属性 (吸管",
         ],
@@ -3192,7 +3117,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Buttons act in interactive PDF export.",
             "Les boutons sont actifs dans l'export PDF interactif.",
-            "Los botones funcionan en la exportación a PDF interactivo.",
+            "Buttons act in interactive PDF export.",
             "Buttons act in interactive PDF export.",
             "按钮在交互式 PDF 导出中起作用。",
         ],
@@ -3207,7 +3132,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Collect objects with the Content Collector (B); place them with the Content Placer.",
             "Collectez des objets avec l'outil Collecteur de contenu (B) ; placez-les avec l'outil Placeur de contenu.",
-            "Reúne objetos con el Colector de contenido (B); colócalos con el Colocador de contenido.",
+            "Collect objects with the Content Collector (B); place them with the Content Placer.",
             "Collect objects with the Content Collector (B); place them with the Content Placer.",
             "使用内容收集器 (B) 收集对象；使用内容放置器放置它们。",
         ],
@@ -3217,12 +3142,12 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Copy Link(s", ["Copy Link(s", "Copier lien(s", "Copiar vínculo(s", "Copy Link(s", "复制链接("]),
     (
         "Create Alternate Layout",
-        ["Create Alternate Layout", "Créer une variante de mise en page", "Crear diseño alternativo", "Create Alternate Layout", "创建替代版面"],
+        ["Create Alternate Layout", "Créer une variante de mise en page", "Create Alternate Layout", "Create Alternate Layout", "创建替代版面"],
     ),
     ("Crop Amount", ["Crop Amount", "Valeur de recadrage", "Cantidad de recorte", "Crop Amount", "裁剪量"]),
     (
         "Cross-Reference Format",
-        ["Cross-Reference Format", "Format de référence croisée", "Formato de referencia cruzada", "Cross-Reference Format", "交叉引用格式"],
+        ["Cross-Reference Format", "Format de référence croisée", "Cross-Reference Format", "Cross-Reference Format", "交叉引用格式"],
     ),
     ("Delete Workspace", ["Delete Workspace", "Supprimer l'espace de travail", "Eliminar espacio de trabajo", "Delete Workspace", "删除工作区"]),
     ("DesignCraft", ["DesignCraft", "DesignCraft", "DesignCraft", "DesignCraft", "DesignCraft"]),
@@ -3230,13 +3155,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Document Grid", ["Document Grid", "Grille du document", "Cuadrícula del documento", "Document Grid", "文档网格"]),
     (
         "Document Recovery Data",
-        [
-            "Document Recovery Data",
-            "Données de récupération du document",
-            "Datos de recuperación del documento",
-            "Document Recovery Data",
-            "文档恢复数据",
-        ],
+        ["Document Recovery Data", "Données de récupération du document", "Document Recovery Data", "Document Recovery Data", "文档恢复数据"],
     ),
     ("EPUB and HTML", ["EPUB and HTML", "EPUB et HTML", "EPUB y HTML", "EPUB and HTML", "EPUB 和 HTML"]),
     ("Export", ["Export", "Exporter", "Exportar", "Export", "导出"]),
@@ -3245,14 +3164,14 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Export EPUB (Fixed Layout",
             "Exporter en EPUB (mise en page fixe",
-            "Exportar EPUB (diseño fijo",
+            "Export EPUB (Fixed Layout",
             "Export EPUB (Fixed Layout",
             "导出 EPUB (固定版面",
         ],
     ),
     (
         "Export EPUB (Reflowable",
-        ["Export EPUB (Reflowable", "Exporter en EPUB (redistribuable", "Exportar EPUB (refluible", "Export EPUB (Reflowable", "导出 EPUB (可回流"],
+        ["Export EPUB (Reflowable", "Exporter en EPUB (redistribuable", "Export EPUB (Reflowable", "Export EPUB (Reflowable", "导出 EPUB (可回流"],
     ),
     ("Facing Pages", ["Facing Pages", "Pages en vis-à-vis", "Páginas enfrentadas", "Facing Pages", "对页"]),
     ("GREP Styles", ["GREP Styles", "Styles GREP", "Estilos GREP", "GREP Styles", "GREP 样式"]),
@@ -3261,7 +3180,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Get help, share your layouts and shape what we build next.",
             "Obtenez de l'aide, partagez vos mises en page et influencez ce que nous construirons ensuite.",
-            "Obtén ayuda, comparte tus diseños y define lo que construiremos a continuación.",
+            "Get help, share your layouts and shape what we build next.",
             "Get help, share your layouts and shape what we build next.",
             "获取帮助，分享您的布局，共同塑造我们的未来。",
         ],
@@ -3272,7 +3191,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Hyperlinks & Cross-References",
             "Hyperliens et références croisées",
-            "Hipervínculos y referencias cruzadas",
+            "Hyperlinks & Cross-References",
             "Hyperlinks & Cross-References",
             "超链接和交叉引用",
         ],
@@ -3285,7 +3204,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Join the ArtCraft community",
             "Rejoindre la communauté ArtCraft",
-            "Únete a la comunidad de ArtCraft",
+            "Join the ArtCraft community",
             "Join the ArtCraft community",
             "加入 ArtCraft 社区",
         ],
@@ -3304,7 +3223,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "No articles: exports follow page order.",
             "Aucun article : les exports suivent l'ordre des pages.",
-            "Sin artículos: las exportaciones siguen el orden de las páginas.",
+            "No articles: exports follow page order.",
             "No articles: exports follow page order.",
             "没有文章：导出遵循页面顺序。",
         ],
@@ -3315,7 +3234,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "No bookmarks. They become the PDF outline.",
             "Aucun signet. Ils forment le plan du PDF.",
-            "Sin marcadores. Se convierten en el esquema del PDF.",
+            "No bookmarks. They become the PDF outline.",
             "No bookmarks. They become the PDF outline.",
             "没有书签。它们将成为 PDF 大纲。",
         ],
@@ -3326,7 +3245,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "No conditions. Create one, then select text and click it to apply.",
             "Aucune condition. Créez-en une, puis sélectionnez du texte et cliquez dessus pour l'appliquer.",
-            "Sin condiciones. Crea una, luego selecciona texto y haz clic en ella para aplicarla.",
+            "No conditions. Create one, then select text and click it to apply.",
             "No conditions. Create one, then select text and click it to apply.",
             "没有条件。创建一个条件，然后选择文本并单击以应用。",
         ],
@@ -3338,7 +3257,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "No hyperlinks. Select text or a frame, type a URL and click New.",
             "Aucun hyperlien. Sélectionnez du texte ou un bloc, saisissez une URL et cliquez sur Nouveau.",
-            "Sin hipervínculos. Selecciona texto o un marco, escribe una URL y haz clic en Nuevo.",
+            "No hyperlinks. Select text or a frame, type a URL and click New.",
             "No hyperlinks. Select text or a frame, type a URL and click New.",
             "没有超链接。选择文本或框架，键入 URL，然后单击新建。",
         ],
@@ -3352,21 +3271,21 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "No notes in this document.",
             "Aucune note dans ce document.",
-            "No hay notas en este documento.",
+            "No notes in this document.",
             "No notes in this document.",
             "本文档中没有注释。",
         ],
     ),
     (
         "No placed graphics.",
-        ["No placed graphics.", "Aucun graphique importé.", "No hay gráficos colocados.", "No placed graphics.", "没有置入的图形。"],
+        ["No placed graphics.", "Aucun graphique importé.", "No hay imágenes colocadas.", "No placed graphics.", "没有置入的图形。"],
     ),
     (
         "No scripts. Add one below.",
         [
             "No scripts. Add one below.",
             "Aucun script. Ajoutez-en un ci-dessous.",
-            "Sin scripts. Agrega uno abajo.",
+            "No scripts. Add one below.",
             "No scripts. Add one below.",
             "没有脚本。在下方添加一个。",
         ],
@@ -3376,7 +3295,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "No text anchors in this document.",
             "Aucune ancre de texte dans ce document.",
-            "No hay anclas de texto en este documento.",
+            "No text anchors in this document.",
             "No text anchors in this document.",
             "本文档中没有文本锚点。",
         ],
@@ -3386,7 +3305,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "OK changes all: text and paragraph/character styles.",
             "OK modifie tout : texte et styles de paragraphe/caractère.",
-            "Aceptar cambia todo: el texto y los estilos de párrafo/carácter.",
+            "OK changes all: text and paragraph/character styles.",
             "OK changes all: text and paragraph/character styles.",
             "确定将更改所有：文本和段落/字符样式。",
         ],
@@ -3397,7 +3316,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Open source. No telemetry.",
             "Open source. Aucune télémétrie.",
-            "Código abierto. Sin telemetría.",
+            "Open source. No telemetry.",
             "Open source. No telemetry.",
             "开源。无遥测。",
         ],
@@ -3408,7 +3327,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Options for Black on RGB and Grayscale Devices",
             "Options du noir sur les périphériques RVB et en niveaux de gris",
-            "Opciones para negro en dispositivos RGB y de escala de grises",
+            "Options for Black on RGB and Grayscale Devices",
             "Options for Black on RGB and Grayscale Devices",
             "RGB 和灰度设备上的黑色选项",
         ],
@@ -3421,7 +3340,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Page layout for print and screen — fast, open and scriptable.",
             "Mise en page pour l'impression et l'écran : rapide, ouverte, scriptable.",
-            "Maquetación para impresión y pantalla: rápida, abierta y automatizable con scripts.",
+            "Page layout for print and screen — fast, open and scriptable.",
             "Page layout for print and screen — fast, open and scriptable.",
             "用于打印和屏幕的页面布局——快速、开放且可编写脚本。",
         ],
@@ -3432,14 +3351,14 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Part of the ArtCraft suite of open creative tools.",
             "Fait partie de la suite ArtCraft d'outils créatifs ouverts.",
-            "Parte de la suite ArtCraft de herramientas creativas abiertas.",
+            "Part of the ArtCraft suite of open creative tools.",
             "Part of the ArtCraft suite of open creative tools.",
             "ArtCraft 开源创意工具套件的一部分。",
         ],
     ),
     (
         "Pasteboard Options",
-        ["Pasteboard Options", "Options de la table de montage", "Opciones de mesa de montaje", "Pasteboard Options", "粘贴板选项"],
+        ["Pasteboard Options", "Options de la table de montage", "Opciones de mesa de trabajo", "Pasteboard Options", "粘贴板选项"],
     ),
     ("Paths", ["Paths", "Tracés", "Trazados", "Paths", "路径"]),
     (
@@ -3447,7 +3366,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Place the insertion point in a table, or create one.",
             "Placez le point d'insertion dans un tableau ou créez-en un.",
-            "Coloca el punto de inserción en una tabla o crea una.",
+            "Place the insertion point in a table, or create one.",
             "Place the insertion point in a table, or create one.",
             "将插入点置于表格中，或创建一个表格。",
         ],
@@ -3457,7 +3376,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Plays in EPUB export; print and PDF show the poster.",
             "Lu dans l'export EPUB ; l'impression et le PDF montrent l'affiche.",
-            "Se reproduce en la exportación a EPUB; la impresión y el PDF muestran el póster.",
+            "Plays in EPUB export; print and PDF show the poster.",
             "Plays in EPUB export; print and PDF show the poster.",
             "在 EPUB 导出中播放；打印和 PDF 显示海报。",
         ],
@@ -3470,7 +3389,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Right-click: stroke, groups",
             "Clic droit : contour, groupes",
-            "Clic derecho: trazo, grupos",
+            "Right-click: stroke, groups",
             "Right-click: stroke, groups",
             "右键单击：描边、组",
         ],
@@ -3485,7 +3404,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Saves which bars show and where the panels are.",
             "Enregistre les barres affichées et l'emplacement des panneaux.",
-            "Guarda qué barras se muestran y dónde están los paneles.",
+            "Saves which bars show and where the panels are.",
             "Saves which bars show and where the panels are.",
             "保存显示哪些栏以及面板所在的位置。",
         ],
@@ -3505,7 +3424,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Select an object or text to color its fill or stroke.",
             "Sélectionnez un objet ou du texte pour colorer son fond ou son contour.",
-            "Selecciona un objeto o texto para dar color a su relleno o trazo.",
+            "Select an object or text to color its fill or stroke.",
             "Select an object or text to color its fill or stroke.",
             "选择一个对象或文本以设置其填色或描边颜色。",
         ],
@@ -3515,7 +3434,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Select an object to give its fill a gradient.",
             "Sélectionnez un objet pour appliquer un dégradé à son fond.",
-            "Selecciona un objeto para aplicar un degradado a su relleno.",
+            "Select an object to give its fill a gradient.",
             "Select an object to give its fill a gradient.",
             "选择一个对象以为其填色应用渐变。",
         ],
@@ -3525,7 +3444,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Select an object to make it a button.",
             "Sélectionnez un objet pour en faire un bouton.",
-            "Selecciona un objeto para convertirlo en botón.",
+            "Select an object to make it a button.",
             "Select an object to make it a button.",
             "选择一个对象使其成为按钮。",
         ],
@@ -3543,7 +3462,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Show", ["Show", "Afficher", "Mostrar", "Show", "显示"]),
     (
         "Smart Text Reflow",
-        ["Smart Text Reflow", "Redistribution intelligente du texte", "Redistribución inteligente de texto", "Smart Text Reflow", "智能文本重排"],
+        ["Smart Text Reflow", "Redistribution intelligente du texte", "Reflujo inteligente de texto", "Smart Text Reflow", "智能文本重排"],
     ),
     ("Spelling", ["Spelling", "Orthographe", "Ortografía", "Spelling", "拼写"]),
     ("Start a new document", ["Start a new document", "Créer un nouveau document", "Crear un documento nuevo", "Start a new document", "开始新文档"]),
@@ -3551,31 +3470,25 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Style Mapping", ["Style Mapping", "Association de styles", "Asignación de estilos", "Style Mapping", "样式映射"]),
     (
         "Style Name Conflicts",
-        ["Style Name Conflicts", "Conflits de noms de style", "Conflictos de nombres de estilos", "Style Name Conflicts", "样式名称冲突"],
+        ["Style Name Conflicts", "Conflits de noms de style", "Conflictos de nombres de estilo", "Style Name Conflicts", "样式名称冲突"],
     ),
     ("Symbols", ["Symbols", "Symboles", "Símbolos", "Symbols", "符号"]),
     ("System default", ["System default", "Valeur par défaut du système", "Predeterminado del sistema", "System default", "系统默认"]),
     ("Table Dimensions", ["Table Dimensions", "Dimensions du tableau", "Dimensiones de tabla", "Table Dimensions", "表格尺寸"]),
     (
         "Text Display Options",
-        ["Text Display Options", "Options d'affichage du texte", "Opciones de visualización de texto", "Text Display Options", "文本显示选项"],
+        ["Text Display Options", "Options d'affichage du texte", "Text Display Options", "Text Display Options", "文本显示选项"],
     ),
     (
         "The fill isn't a gradient.",
-        [
-            "The fill isn't a gradient.",
-            "Le fond n'est pas un dégradé.",
-            "El relleno no es un degradado.",
-            "The fill isn't a gradient.",
-            "填色不是渐变。",
-        ],
+        ["The fill isn't a gradient.", "Le fond n'est pas un dégradé.", "The fill isn't a gradient.", "The fill isn't a gradient.", "填色不是渐变。"],
     ),
     (
         "The library is empty. Select objects and Add Selection.",
         [
             "The library is empty. Select objects and Add Selection.",
             "La bibliothèque est vide. Sélectionnez des objets et utilisez Ajouter la sélection.",
-            "La biblioteca está vacía. Selecciona objetos y usa Agregar selección.",
+            "The library is empty. Select objects and Add Selection.",
             "The library is empty. Select objects and Add Selection.",
             "库为空。选择对象并添加所选内容。",
         ],
@@ -3585,7 +3498,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Transitions play in interactive PDF (full-screen mode).",
             "Les transitions sont lues dans le PDF interactif (mode plein écran).",
-            "Las transiciones se reproducen en los PDF interactivos (modo de pantalla completa).",
+            "Transitions play in interactive PDF (full-screen mode).",
             "Transitions play in interactive PDF (full-screen mode).",
             "在交互式 PDF (全屏模式) 中播放过渡。",
         ],
@@ -3597,7 +3510,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Type a word with ~ at each allowed break (ex~am~ple); without ~ the word is never hyphenated.",
             "Saisissez un mot avec ~ à chaque coupure autorisée (ex~em~ple) ; sans ~, le mot n'est jamais coupé.",
-            "Escribe una palabra con ~ en cada punto de separación permitido (ej~em~plo); sin ~, la palabra nunca se divide con guion.",
+            "Type a word with ~ at each allowed break (ex~am~ple); without ~ the word is never hyphenated.",
             "Type a word with ~ at each allowed break (ex~am~ple); without ~ the word is never hyphenated.",
             "在每个允许的断字处用 ~ 键入一个单词 (例如 ex~am~ple)；如果没有 ~，该单词将永远不会断字。",
         ],
@@ -3607,7 +3520,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "User Dictionary (this document)",
             "Dictionnaire utilisateur (ce document)",
-            "Diccionario del usuario (este documento)",
+            "User Dictionary (this document)",
             "User Dictionary (this document)",
             "用户词典 (本文档)",
         ],
@@ -3616,13 +3529,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Variable Font", ["Variable Font", "Police variable", "Fuente variable", "Variable Font", "可变字体"]),
     (
         "Welcome to DesignCraft",
-        [
-            "Welcome to DesignCraft",
-            "Bienvenue dans DesignCraft",
-            "Te damos la bienvenida a DesignCraft",
-            "Welcome to DesignCraft",
-            "欢迎使用 DesignCraft",
-        ],
+        ["Welcome to DesignCraft", "Bienvenue dans DesignCraft", "Welcome to DesignCraft", "Welcome to DesignCraft", "欢迎使用 DesignCraft"],
     ),
     ("When Scaling", ["When Scaling", "Lors du redimensionnement", "Al escalar", "When Scaling", "缩放时"]),
     ("[Basic] (working) ▾", ["[Basic] (working) ▾", "[De base] (de travail) ▾", "[Básico] (en uso) ▾", "[Basic] (working) ▾", "[基本] (工作区) ▾"]),
@@ -3634,7 +3541,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "[None] — choose a colour on the ramp.",
             "[Aucun] : choisissez une couleur sur le spectre.",
-            "[Ninguno] — elige un color en la paleta.",
+            "[None] — choose a colour on the ramp.",
             "[None] — choose a colour on the ramp.",
             "[无] — 在色带上选择一种颜色。",
         ],
@@ -3644,14 +3551,14 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "discord.gg/artcraft — help, feedback and show-and-tell",
             "discord.gg/artcraft : aide, retours et présentation de vos créations",
-            "discord.gg/artcraft — ayuda, comentarios y muestra de trabajos",
+            "discord.gg/artcraft — help, feedback and show-and-tell",
             "discord.gg/artcraft — help, feedback and show-and-tell",
             "discord.gg/artcraft — 帮助、反馈和展示",
         ],
     ),
     (
         "⌥-click clears overrides",
-        ["⌥-click clears overrides", "⌥-clic efface les remplacements", "⌥-clic borra las excepciones", "⌥-click clears overrides", "⌥-单击清除覆盖"],
+        ["⌥-click clears overrides", "⌥-clic efface les remplacements", "⌥-click clears overrides", "⌥-click clears overrides", "⌥-单击清除覆盖"],
     ),
     (
         "Alt-click clears overrides",
@@ -3677,7 +3584,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("General", ["General", "Général", "General", "General", "常规"]),
     (
         "Basic Character Formats",
-        ["Basic Character Formats", "Formats de caractère de base", "Formatos de carácter básicos", "Basic Character Formats", "基本字符格式"],
+        ["Basic Character Formats", "Formats de caractère de base", "Basic Character Formats", "Basic Character Formats", "基本字符格式"],
     ),
     ("Indents and Spacing", ["Indents and Spacing", "Retraits et espacement", "Sangrías y espaciado", "Indents and Spacing", "缩进和间距"]),
     ("Hyphenation", ["Hyphenation", "Césure", "División de palabras", "Hyphenation", "断字"]),
@@ -3687,7 +3594,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Drop Caps and Nested Styles",
             "Lettrines et styles imbriqués",
-            "Capitulares y estilos anidados",
+            "Drop Caps and Nested Styles",
             "Drop Caps and Nested Styles",
             "首字下沉和嵌套样式",
         ],
@@ -3696,7 +3603,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Character Color", ["Character Color", "Couleur du caractère", "Color de carácter", "Character Color", "字符颜色"]),
     (
         "Numbering and Formatting",
-        ["Numbering and Formatting", "Numérotation et mise en forme", "Numeración y formato", "Numbering and Formatting", "编号和格式"],
+        ["Numbering and Formatting", "Numérotation et mise en forme", "Numbering and Formatting", "Numbering and Formatting", "编号和格式"],
     ),
     ("Spacing Options", ["Spacing Options", "Options d'espacement", "Opciones de espaciado", "Spacing Options", "间距选项"]),
     ("First Baseline", ["First Baseline", "Première ligne de base", "Primera línea base", "First Baseline", "首行基线"]),
@@ -3707,21 +3614,21 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Footnote Reference Number in Text",
             "Numéro de référence de note de bas de page dans le texte",
-            "Número de referencia de la nota al pie en el texto",
+            "Footnote Reference Number in Text",
             "Footnote Reference Number in Text",
             "正文中的脚注引用编号",
         ],
     ),
     (
         "Footnote Formatting",
-        ["Footnote Formatting", "Mise en forme des notes de bas de page", "Formato de notas al pie", "Footnote Formatting", "脚注格式"],
+        ["Footnote Formatting", "Mise en forme des notes de bas de page", "Footnote Formatting", "Footnote Formatting", "脚注格式"],
     ),
     (
         "Span Footnotes Across Columns",
         [
             "Span Footnotes Across Columns",
             "Étendre les notes de bas de page sur toutes les colonnes",
-            "Extender notas al pie a través de columnas",
+            "Span Footnotes Across Columns",
             "Span Footnotes Across Columns",
             "跨栏分布脚注",
         ],
@@ -3794,7 +3701,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "In justified Arabic text",
             "Dans le texte arabe justifié",
-            "En texto árabe justificado",
+            "In justified Arabic text",
             "In justified Arabic text",
             "在两端对齐的阿拉伯语文本中",
         ],
@@ -3808,7 +3715,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Between syllables (not only at spaces)",
             "Entre les syllabes (pas seulement aux espaces)",
-            "Entre sílabas (no solo en los espacios)",
+            "Between syllables (not only at spaces)",
             "Between syllables (not only at spaces)",
             "在音节之间（不仅在空格处）",
         ],
@@ -3825,7 +3732,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Set over the selected text; empty removes it.",
             "Composé au-dessus du texte sélectionné ; vide, il est supprimé.",
-            "Se aplica sobre el texto seleccionado; si se deja vacío, se quita.",
+            "Set over the selected text; empty removes it.",
             "Set over the selected text; empty removes it.",
             "在所选文本上方添加注音；留空可移除。",
         ],
@@ -3843,7 +3750,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Justify with last line aligned left",
             "Justifier avec dernière ligne alignée à gauche",
-            "Justificar con la última línea alineada a la izquierda",
+            "Justify with last line aligned left",
             "Justify with last line aligned left",
             "两端对齐，末行左对齐",
         ],
@@ -3853,7 +3760,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Justify with last line aligned center",
             "Justifier avec dernière ligne centrée",
-            "Justificar con la última línea centrada",
+            "Justify with last line aligned center",
             "Justify with last line aligned center",
             "两端对齐，末行居中",
         ],
@@ -3863,7 +3770,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Justify with last line aligned right",
             "Justifier avec dernière ligne alignée à droite",
-            "Justificar con la última línea alineada a la derecha",
+            "Justify with last line aligned right",
             "Justify with last line aligned right",
             "两端对齐，末行右对齐",
         ],
@@ -3872,14 +3779,14 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Align towards spine", ["Align towards spine", "Aligner vers le dos", "Alinear hacia el lomo", "Align towards spine", "朝向书脊对齐"]),
     (
         "Align away from spine",
-        ["Align away from spine", "Aligner à l'opposé du dos", "Alinear hacia afuera del lomo", "Align away from spine", "背向书脊对齐"],
+        ["Align away from spine", "Aligner à l'opposé du dos", "Align away from spine", "Align away from spine", "背向书脊对齐"],
     ),
     (
         "Create New Style from Selection",
         [
             "Create New Style from Selection",
             "Créer un style à partir de la sélection",
-            "Crear estilo nuevo a partir de la selección",
+            "Create New Style from Selection",
             "Create New Style from Selection",
             "从所选内容创建新样式",
         ],
@@ -3906,7 +3813,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Display All Blacks as Rich Black",
             "Afficher tous les noirs en noir intense",
-            "Mostrar todos los negros como negro rico",
+            "Display All Blacks as Rich Black",
             "Display All Blacks as Rich Black",
             "所有黑色显示为浓黑",
         ],
@@ -3916,7 +3823,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Display All Blacks Accurately",
             "Afficher tous les noirs avec précision",
-            "Mostrar todos los negros con precisión",
+            "Display All Blacks Accurately",
             "Display All Blacks Accurately",
             "准确显示所有黑色",
         ],
@@ -3926,7 +3833,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Output All Blacks as Rich Black",
             "Sortir tous les noirs en noir intense",
-            "Enviar todos los negros como negro enriquecido",
+            "Output All Blacks as Rich Black",
             "Output All Blacks as Rich Black",
             "所有黑色输出为浓黑",
         ],
@@ -3936,7 +3843,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Output All Blacks Accurately",
             "Sortir tous les noirs avec précision",
-            "Enviar todos los negros con precisión",
+            "Output All Blacks Accurately",
             "Output All Blacks Accurately",
             "准确输出所有黑色",
         ],
@@ -3945,11 +3852,11 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Top of Page", ["Top of Page", "Haut de la page", "Superior de la página", "Top of Page", "页面顶部"]),
     (
         "Paragraph Styles panel",
-        ["Paragraph Styles panel", "Panneau Styles de paragraphe", "Panel de estilos de párrafo", "Paragraph Styles panel", "段落样式面板"],
+        ["Paragraph Styles panel", "Panneau Styles de paragraphe", "Paragraph Styles panel", "Paragraph Styles panel", "段落样式面板"],
     ),
     (
         "Character Styles panel",
-        ["Character Styles panel", "Panneau Styles de caractère", "Panel Estilos de carácter", "Character Styles panel", "字符样式面板"],
+        ["Character Styles panel", "Panneau Styles de caractère", "Character Styles panel", "Character Styles panel", "字符样式面板"],
     ),
     ("Create new style", ["Create new style", "Créer un style", "Crear estilo nuevo", "Create new style", "创建新样式"]),
     ("Clear overrides", ["Clear overrides", "Effacer les remplacements", "Borrar excepciones", "Clear overrides", "清除覆盖"]),
@@ -3995,7 +3902,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "New Article from Selection",
             "Nouvel article à partir de la sélection",
-            "Artículo nuevo a partir de la selección",
+            "New Article from Selection",
             "New Article from Selection",
             "从所选内容新建文章",
         ],
@@ -4018,7 +3925,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Rotate 90° Counterclockwise",
             "Rotation de 90° dans le sens antihoraire",
-            "Rotar 90° en sentido antihorario",
+            "Rotate 90° Counterclockwise",
             "Rotate 90° Counterclockwise",
             "逆时针旋转 90°",
         ],
@@ -4040,7 +3947,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Search styles and commands…",
             "Rechercher des styles et des commandes…",
-            "Buscar estilos y comandos…",
+            "Search styles and commands…",
             "Search styles and commands…",
             "搜索样式和命令…",
         ],
@@ -4050,7 +3957,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Search: character or U+code",
             "Rechercher : caractère ou code U+",
-            "Buscar: carácter o código U+",
+            "Search: character or U+code",
             "Search: character or U+code",
             "搜索字符或 U+ 编码",
         ],
@@ -4072,13 +3979,13 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Text", ["Text", "Texte", "Texto", "Text", "文本"]),
     (
         "The structure is valid.",
-        ["The structure is valid.", "La structure est valide.", "La estructura es válida.", "The structure is valid.", "结构有效。"],
+        ["The structure is valid.", "La structure est valide.", "The structure is valid.", "The structure is valid.", "结构有效。"],
     ),
     ("Toggle double column", ["Toggle double column", "Basculer en double colonne", "Alternar dos columnas", "Toggle double column", "切换双列布局"]),
     ("Tracking", ["Tracking", "Approche", "Prosa", "Tracking", "字距调整"]),
     (
         "Untag Selection",
-        ["Untag Selection", "Retirer la balise de la sélection", "Quitar etiqueta de la selección", "Untag Selection", "移除所选内容的标签"],
+        ["Untag Selection", "Retirer la balise de la sélection", "Quitar la etiqueta a la selección", "Untag Selection", "移除所选内容的标签"],
     ),
     ("Validate", ["Validate", "Valider", "Validar", "Validate", "验证"]),
     ("Weight", ["Weight", "Épaisseur", "Grosor", "Weight", "粗细"]),
@@ -4089,13 +3996,13 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Align left edges", ["Align left edges", "Aligner les bords gauches", "Alinear bordes izquierdos", "Align left edges", "左边缘对齐"]),
     (
         "Align horizontal centers",
-        ["Align horizontal centers", "Aligner les centres horizontaux", "Alinear centros horizontales", "Align horizontal centers", "水平居中对齐"],
+        ["Align horizontal centers", "Aligner les centres horizontaux", "Align horizontal centers", "Align horizontal centers", "水平居中对齐"],
     ),
     ("Align right edges", ["Align right edges", "Aligner les bords droits", "Alinear bordes derechos", "Align right edges", "右边缘对齐"]),
     ("Align top edges", ["Align top edges", "Aligner les bords supérieurs", "Alinear bordes superiores", "Align top edges", "顶边缘对齐"]),
     (
         "Align vertical centers",
-        ["Align vertical centers", "Aligner les centres verticaux", "Alinear centros verticales", "Align vertical centers", "垂直居中对齐"],
+        ["Align vertical centers", "Aligner les centres verticaux", "Align vertical centers", "Align vertical centers", "垂直居中对齐"],
     ),
     ("Align bottom edges", ["Align bottom edges", "Aligner les bords inférieurs", "Alinear bordes inferiores", "Align bottom edges", "底边缘对齐"]),
     ("Align to Selection", ["Align to Selection", "Aligner sur la sélection", "Alinear con la selección", "Align to Selection", "对齐到所选对象"]),
@@ -4109,23 +4016,11 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("No Text Wrap", ["No Text Wrap", "Sans habillage", "Sin ajuste de texto", "No Text Wrap", "无文本绕排"]),
     (
         "Wrap Around Bounding Box",
-        [
-            "Wrap Around Bounding Box",
-            "Habiller le cadre de sélection",
-            "Ajustar alrededor del cuadro delimitador",
-            "Wrap Around Bounding Box",
-            "绕排定界框",
-        ],
+        ["Wrap Around Bounding Box", "Habiller le cadre de sélection", "Wrap Around Bounding Box", "Wrap Around Bounding Box", "绕排定界框"],
     ),
     (
         "Wrap Around Object Shape",
-        [
-            "Wrap Around Object Shape",
-            "Habiller la forme de l'objet",
-            "Ajustar alrededor de la forma del objeto",
-            "Wrap Around Object Shape",
-            "绕排对象形状",
-        ],
+        ["Wrap Around Object Shape", "Habiller la forme de l'objet", "Wrap Around Object Shape", "Wrap Around Object Shape", "绕排对象形状"],
     ),
     ("Jump Object", ["Jump Object", "Sauter l'objet", "Saltar objeto", "Jump Object", "跳过对象"]),
     (
@@ -4163,17 +4058,11 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Strikethrough Options", ["Strikethrough Options", "Options de barré", "Opciones de tachado", "Strikethrough Options", "删除线选项"]),
     (
         "Character Style Options",
-        ["Character Style Options", "Options de style de caractère", "Opciones de estilo de carácter", "Character Style Options", "字符样式选项"],
+        ["Character Style Options", "Options de style de caractère", "Character Style Options", "Character Style Options", "字符样式选项"],
     ),
     (
         "Advanced Character Formats",
-        [
-            "Advanced Character Formats",
-            "Formats de caractère avancés",
-            "Formatos de carácter avanzados",
-            "Advanced Character Formats",
-            "高级字符格式",
-        ],
+        ["Advanced Character Formats", "Formats de caractère avancés", "Advanced Character Formats", "Advanced Character Formats", "高级字符格式"],
     ),
     ("OpenType Features", ["OpenType Features", "Fonctions OpenType", "Funciones OpenType", "OpenType Features", "OpenType 功能"]),
     ("Style Settings:", ["Style Settings:", "Paramètres du style :", "Ajustes de estilo:", "Style Settings:", "样式设置："]),
@@ -4184,7 +4073,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "OpenType All Small Caps",
             "Tout en petites capitales OpenType",
-            "Todas versalitas OpenType",
+            "OpenType All Small Caps",
             "OpenType All Small Caps",
             "OpenType 全部小型大写字母",
         ],
@@ -4207,7 +4096,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Edit \"{name}\"…", ["„{name}“ bearbeiten…", "Modifier « {name} »…", "Editar \"{name}\"…", "\"{name}\" を編集…", "编辑\"{name}\"…"]),
     (
         "Discretionary Ligatures",
-        ["Discretionary Ligatures", "Ligatures conditionnelles", "Ligaduras discrecionales", "Discretionary Ligatures", "自由连字"],
+        ["Discretionary Ligatures", "Ligatures conditionnelles", "Discretionary Ligatures", "Discretionary Ligatures", "自由连字"],
     ),
     ("Fractions", ["Fractions", "Fractions", "Fracciones", "Fractions", "分数"]),
     ("Ordinal", ["Ordinal", "Ordinaux", "Ordinales", "Ordinal", "序数"]),
@@ -4215,31 +4104,22 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Titling Alternates", ["Titling Alternates", "Variantes de titrage", "Alternativas de titulación", "Titling Alternates", "标题替代字形"]),
     (
         "Contextual Alternates",
-        ["Contextual Alternates", "Variantes contextuelles", "Alternativas contextuales", "Contextual Alternates", "上下文替代字形"],
+        ["Contextual Alternates", "Variantes contextuelles", "Contextual Alternates", "Contextual Alternates", "上下文替代字形"],
     ),
     ("Slashed Zero", ["Slashed Zero", "Zéro barré", "Cero con barra", "Slashed Zero", "斜线零"]),
     ("Tabular Lining", ["Tabular Lining", "Chiffres alignés tabulaires", "Cifras alineadas tabulares", "Tabular Lining", "等宽齐线数字"]),
     (
         "Proportional Oldstyle",
-        [
-            "Proportional Oldstyle",
-            "Chiffres elzéviriens proportionnels",
-            "Cifras de estilo antiguo proporcionales",
-            "Proportional Oldstyle",
-            "比例旧式数字",
-        ],
+        ["Proportional Oldstyle", "Chiffres elzéviriens proportionnels", "Proportional Oldstyle", "Proportional Oldstyle", "比例旧式数字"],
     ),
     (
         "Proportional Lining",
-        ["Proportional Lining", "Chiffres alignés proportionnels", "Proporcionales alineadas", "Proportional Lining", "比例齐线数字"],
+        ["Proportional Lining", "Chiffres alignés proportionnels", "Cifras proporcionales", "Proportional Lining", "比例齐线数字"],
     ),
-    (
-        "Tabular Oldstyle",
-        ["Tabular Oldstyle", "Chiffres elzéviriens tabulaires", "Cifras de estilo antiguo tabulares", "Tabular Oldstyle", "等宽旧式数字"],
-    ),
+    ("Tabular Oldstyle", ["Tabular Oldstyle", "Chiffres elzéviriens tabulaires", "Cifras tabulares antiguas", "Tabular Oldstyle", "等宽旧式数字"]),
     (
         "Default Figure Style",
-        ["Default Figure Style", "Style de chiffres par défaut", "Estilo de cifras predeterminado", "Default Figure Style", "默认数字样式"],
+        ["Default Figure Style", "Style de chiffres par défaut", "Default Figure Style", "Default Figure Style", "默认数字样式"],
     ),
     ("Not a button", ["Not a button", "Pas un bouton", "No es un botón", "Not a button", "非按钮"]),
     ("Go To Next Page", ["Go To Next Page", "Atteindre la page suivante", "Ir a la página siguiente", "Go To Next Page", "转到下一页"]),
@@ -4282,12 +4162,13 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Constrain proportions for width and height",
             "Conserver les proportions de la largeur et de la hauteur",
-            "Mantener proporciones de ancho y alto",
+            "Constrain proportions for width and height",
             "Constrain proportions for width and height",
             "约束宽高比例",
         ],
     ),
     ("Corner", ["Corner", "Angles", "Esquina", "Corner", "角"]),
+    ("Croatian", ["Kroatisch", "Croate", "Croata", "クロアチア語", "克罗地亚语"]),
     ("Custom", ["Custom", "Personnalisé", "Personalizado", "Custom", "自定义"]),
     ("Czech", ["Czech", "Tchèque", "Checo", "Czech", "捷克语"]),
     ("Danish", ["Danish", "Danois", "Danés", "Danish", "丹麦语"]),
@@ -4295,7 +4176,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Dotted", ["Dotted", "Pointillé", "Punteado", "Dotted", "点线"]),
     (
         "Dutch: 2005 Reform",
-        ["Dutch: 2005 Reform", "Néerlandais : réforme de 2005", "Neerlandés: reforma de 2005", "Dutch: 2005 Reform", "荷兰语：2005 年拼写改革"],
+        ["Dutch: 2005 Reform", "Néerlandais : réforme de 2005", "Dutch: 2005 Reform", "Dutch: 2005 Reform", "荷兰语：2005 年拼写改革"],
     ),
     ("Embedded", ["Embedded", "Incorporé", "Incrustado", "Embedded", "已嵌入"]),
     ("English: Canadian", ["English: Canadian", "Anglais : Canada", "Inglés: canadiense", "English: Canadian", "英语：加拿大"]),
@@ -4305,20 +4186,20 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Finnish", ["Finnish", "Finnois", "Finés", "Finnish", "芬兰语"]),
     (
         "Fit Frame to Content",
-        ["Fit Frame to Content", "Ajuster le bloc au contenu", "Ajustar marco al contenido", "Fit Frame to Content", "使框架适合内容"],
+        ["Fit Frame to Content", "Ajuster le bloc au contenu", "Fit Frame to Content", "Fit Frame to Content", "使框架适合内容"],
     ),
     ("French", ["French", "Français", "Francés", "French", "法语"]),
     ("French: Canadian", ["French: Canadian", "Français : Canada", "Francés: Canadá", "French: Canadian", "法语：加拿大"]),
     (
         "German: 2006 Reform",
-        ["German: 2006 Reform", "Allemand : réforme de 2006", "Alemán: reforma de 2006", "German: 2006 Reform", "德语：2006 年拼写改革"],
+        ["German: 2006 Reform", "Allemand : réforme de 2006", "German: 2006 Reform", "German: 2006 Reform", "德语：2006 年拼写改革"],
     ),
     (
         "German: Swiss 2006 Reform",
         [
             "German: Swiss 2006 Reform",
             "Allemand : réforme suisse 2006",
-            "Alemán: reforma suiza de 2006",
+            "German: Swiss 2006 Reform",
             "German: Swiss 2006 Reform",
             "德语：瑞士 2006 年拼写改革",
         ],
@@ -4330,7 +4211,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Hungarian", ["Hungarian", "Hongrois", "Húngaro", "Hungarian", "匈牙利语"]),
     (
         "Inverse Rounded Rectangle",
-        ["Inverse Rounded Rectangle", "Rectangle arrondi inversé", "Rectángulo redondeado inverso", "Inverse Rounded Rectangle", "内凹圆角矩形"],
+        ["Inverse Rounded Rectangle", "Rectangle arrondi inversé", "Inverse Rounded Rectangle", "Inverse Rounded Rectangle", "内凹圆角矩形"],
     ),
     ("Italian", ["Italian", "Italien", "Italiano", "Italian", "意大利语"]),
     ("Japanese", ["Japanese", "Japonais", "Japonés", "Japanese", "日语"]),
@@ -4340,7 +4221,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Make all settings the same",
             "Rendre tous les réglages identiques",
-            "Igualar todos los ajustes",
+            "Make all settings the same",
             "Make all settings the same",
             "统一所有设置",
         ],
@@ -4491,7 +4372,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Select text to apply a condition",
             "Sélectionnez du texte pour appliquer une condition",
-            "Selecciona texto para aplicar una condición",
+            "Select text to apply a condition",
             "Select text to apply a condition",
             "选择文本以应用条件",
         ],
@@ -4558,7 +4439,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "{count} glyphs — click to insert at the text cursor",
             "{count} glyphes : cliquez pour insérer à l'emplacement du curseur",
-            "{count} glifos — haz clic para insertar en la posición del cursor de texto",
+            "{count} glyphs — click to insert at the text cursor",
             "{count} glyphs — click to insert at the text cursor",
             "{count} 个字形 — 单击插入到文本光标处",
         ],
@@ -4568,7 +4449,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "{pages} Pages in {spreads} Spreads",
             "{pages} pages sur {spreads} planches",
-            "{pages} páginas en {spreads} pliegos",
+            "{pages} Pages in {spreads} Spreads",
             "{pages} Pages in {spreads} Spreads",
             "共 {pages} 页，{spreads} 个跨页",
         ],
@@ -4579,7 +4460,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Absolute Numbering (instead of Section Numbering)",
             "Numérotation absolue (au lieu de la numérotation par section)",
-            "Numeración absoluta (en lugar de numeración por sección)",
+            "Absolute Numbering (instead of Section Numbering)",
             "Absolute Numbering (instead of Section Numbering)",
             "绝对页码（而非章节页码）",
         ],
@@ -4596,14 +4477,14 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ),
     (
         "Added Text (highlighted)",
-        ["Added Text (highlighted)", "Texte ajouté (surligné)", "Texto agregado (resaltado)", "Added Text (highlighted)", "新增文本（高亮）"],
+        ["Added Text (highlighted)", "Texte ajouté (surligné)", "Added Text (highlighted)", "Added Text (highlighted)", "新增文本（高亮）"],
     ),
     (
         "Adjust Layout (objects follow the new page size)",
         [
             "Adjust Layout (objects follow the new page size)",
             "Ajuster la mise en page (les objets suivent le nouveau format de page)",
-            "Ajustar diseño (los objetos siguen el nuevo tamaño de página)",
+            "Adjust Layout (objects follow the new page size)",
             "Adjust Layout (objects follow the new page size)",
             "调整版面（对象随页面尺寸调整）",
         ],
@@ -4615,7 +4496,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Custom Tracking/Kerning",
             "Approche/crénage personnalisés",
-            "Prosa/interletraje personalizado",
+            "Custom Tracking/Kerning",
             "Custom Tracking/Kerning",
             "自定义字距调整/字距微调",
         ],
@@ -4625,21 +4506,21 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Dimensions Include Stroke Weight",
             "Les dimensions incluent l'épaisseur du contour",
-            "Las dimensiones incluyen el grosor del trazo",
+            "Dimensions Include Stroke Weight",
             "Dimensions Include Stroke Weight",
             "尺寸包括描边粗细",
         ],
     ),
     (
         "Enable Autocorrect",
-        ["Enable Autocorrect", "Activer la correction automatique", "Activar la corrección automática", "Enable Autocorrect", "启用自动更正"],
+        ["Enable Autocorrect", "Activer la correction automatique", "Activar la autocorrección", "Enable Autocorrect", "启用自动更正"],
     ),
     (
         "Enable Dynamic Spelling (underline misspelled words)",
         [
             "Enable Dynamic Spelling (underline misspelled words)",
             "Activer l'orthographe dynamique (souligner les mots mal orthographiés)",
-            "Activar la corrección ortográfica dinámica (subraya las palabras mal escritas)",
+            "Enable Dynamic Spelling (underline misspelled words)",
             "Enable Dynamic Spelling (underline misspelled words)",
             "启用动态拼写检查（在拼写错误下加线）",
         ],
@@ -4649,7 +4530,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Include Bleed", ["Include Bleed", "Inclure le fond perdu", "Incluir sangrado", "Include Bleed", "包含出血"]),
     (
         "Include Stroke Weight",
-        ["Include Stroke Weight", "Inclure l'épaisseur du contour", "Incluir grosor de trazo", "Include Stroke Weight", "包含描边粗细"],
+        ["Include Stroke Weight", "Inclure l'épaisseur du contour", "Include Stroke Weight", "Include Stroke Weight", "包含描边粗细"],
     ),
     ("Join our Discord", ["Join our Discord", "Rejoindre notre Discord", "Únete a nuestro Discord", "Join our Discord", "加入我们的 Discord 社区"]),
     ("Keep Violations", ["Keep Violations", "Infractions d'enchaînement", "Infracciones de mantenimiento", "Keep Violations", "保持选项违规"]),
@@ -4658,7 +4539,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Overprint [Black] Swatch at 100%",
             "Surimpression de la nuance [Noir] à 100 %",
-            "Sobreimprimir la muestra [Negro] al 100%",
+            "Overprint [Black] Swatch at 100%",
             "Overprint [Black] Swatch at 100%",
             "100% 黑色色板叠印",
         ],
@@ -4669,7 +4550,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Remove Styles and Formatting from Text and Tables",
             "Supprimer les styles et la mise en forme du texte et des tableaux",
-            "Quitar estilos y formato del texto y las tablas",
+            "Remove Styles and Formatting from Text and Tables",
             "Remove Styles and Formatting from Text and Tables",
             "从文本和表格中删除样式和格式",
         ],
@@ -4680,7 +4561,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Show Note Anchors in Layout View",
             "Afficher les ancres de note dans l'affichage Mise en page",
-            "Mostrar anclajes de notas en la vista de diseño",
+            "Show Note Anchors in Layout View",
             "Show Note Anchors in Layout View",
             "在版面视图显示附注锚点",
         ],
@@ -4692,7 +4573,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Transformations are Totals",
             "Les transformations sont des totaux",
-            "Las transformaciones son totales",
+            "Transformations are Totals",
             "Transformations are Totals",
             "变换为总计",
         ],
@@ -4702,7 +4583,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Use Black Point Compensation",
             "Utiliser la compensation du point noir",
-            "Usar compensación de punto negro",
+            "Use Black Point Compensation",
             "Use Black Point Compensation",
             "使用黑场补偿",
         ],
@@ -4712,7 +4593,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Use Typographer's Quotes",
             "Utiliser les guillemets typographiques",
-            "Usar comillas tipográficas",
+            "Use Typographer's Quotes",
             "Use Typographer's Quotes",
             "使用排版引号",
         ],
@@ -4732,6 +4613,25 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         ],
     ),
     ("Show CJK Features", ["CJK-Funktionen anzeigen", "Afficher les fonctions CJK", "Mostrar funciones CJK", "CJK 機能を表示", "显示中日韩功能"]),
+    (
+        "Show Right-to-Left Features",
+        [
+            "Rechts-nach-links-Funktionen anzeigen",
+            "Afficher les fonctions de droite à gauche",
+            "Mostrar funciones de derecha a izquierda",
+            "右から左の機能を表示",
+            "显示从右到左功能",
+        ],
+    ),
+    ("Paragraph Direction:", ["Absatzrichtung:", "Sens du paragraphe :", "Dirección del párrafo:", "段落の方向：", "段落方向："]),
+    (
+        "Left-to-Right Paragraph Direction",
+        ["Absatzrichtung links nach rechts", "Paragraphe de gauche à droite", "Párrafo de izquierda a derecha", "左から右の段落", "从左到右段落"],
+    ),
+    (
+        "Right-to-Left Paragraph Direction",
+        ["Absatzrichtung rechts nach links", "Paragraphe de droite à gauche", "Párrafo de derecha a izquierda", "右から左の段落", "从右到左段落"],
+    ),
     ("Missing Glyphs", ["Fehlende Glyphen", "Glyphes manquants", "Glifos que faltan", "欠落グリフ", "缺失字形"]),
     (
         "Draw Missing Glyphs from Fallback Fonts",
@@ -4747,13 +4647,13 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Grids", ["Grids", "Grilles", "Cuadrículas", "Grids", "网格"]),
     (
         "Guides & Pasteboard",
-        ["Guides & Pasteboard", "Repères et table de montage", "Guías y mesa de montaje", "Guides & Pasteboard", "参考线和粘贴板"],
+        ["Guides & Pasteboard", "Repères et table de montage", "Guías y mesa de trabajo", "Guides & Pasteboard", "参考线和粘贴板"],
     ),
     ("Dictionary", ["Dictionary", "Dictionnaire", "Diccionario", "Dictionary", "词典"]),
     ("Autocorrect", ["Autocorrect", "Correction automatique", "Autocorrección", "Autocorrect", "自动更正"]),
     (
         "Story Editor Display",
-        ["Story Editor Display", "Affichage du mode éditeur", "Visualización del editor de artículos", "Story Editor Display", "文章编辑器显示"],
+        ["Story Editor Display", "Affichage du mode éditeur", "Visualización del editor de texto", "Story Editor Display", "文章编辑器显示"],
     ),
     ("File Handling", ["File Handling", "Gestion des fichiers", "Manejo de archivos", "File Handling", "文件处理"]),
     (
@@ -4761,7 +4661,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Formatting affects container (J)",
             "La mise en forme agit sur le conteneur (J)",
-            "El formato afecta al contenedor (J)",
+            "Formatting affects container (J)",
             "Formatting affects container (J)",
             "格式应用于容器 (J)",
         ],
@@ -4771,7 +4671,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Formatting affects text (J)",
             "La mise en forme agit sur le texte (J)",
-            "El formato afecta al texto (J)",
+            "Formatting affects text (J)",
             "Formatting affects text (J)",
             "格式应用于文字 (J)",
         ],
@@ -4789,7 +4689,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "{count} characters don't fit",
             "{count} caractères ne tiennent pas",
-            "No caben {count} caracteres",
+            "{count} characters don't fit",
             "{count} characters don't fit",
             "有 {count} 个字符溢出",
         ],
@@ -4815,7 +4715,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         [
             "Fonts in Document: {count}    Missing: {missing}",
             "Polices du document : {count}    Manquantes : {missing}",
-            "Fuentes en el documento: {count}    Faltantes: {missing}",
+            "Fonts in Document: {count}    Missing: {missing}",
             "Fonts in Document: {count}    Missing: {missing}",
             "文档中的字体：{count}    缺失：{missing}",
         ],
@@ -5149,6 +5049,36 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Start At", ["Beginnen bei", "Commencer à", "Empezar en", "開始番号", "起始编号"]),
     // Cell strokes.
     ("Strokes and Fills…", ["Konturen und Flächen …", "Contours et fonds…", "Trazos y rellenos…", "線と塗り…", "描边和填色…"]),
+    ("Diagonal Lines…", ["Diagonale Linien …", "Lignes diagonales…", "Líneas diagonales…", "斜線…", "对角线…"]),
+    ("No Diagonal Lines", ["Keine diagonalen Linien", "Aucune ligne diagonale", "Sin líneas diagonales", "斜線なし", "无对角线"]),
+    (
+        "Diagonal Line from Top Left to Bottom Right",
+        [
+            "Diagonale Linie von links oben nach rechts unten",
+            "Ligne diagonale du coin supérieur gauche au coin inférieur droit",
+            "Línea diagonal de la esquina superior izquierda a la inferior derecha",
+            "左上から右下への斜線",
+            "从左上到右下的对角线",
+        ],
+    ),
+    (
+        "Diagonal Line from Top Right to Bottom Left",
+        [
+            "Diagonale Linie von rechts oben nach links unten",
+            "Ligne diagonale du coin supérieur droit au coin inférieur gauche",
+            "Línea diagonal de la esquina superior derecha a la inferior izquierda",
+            "右上から左下への斜線",
+            "从右上到左下的对角线",
+        ],
+    ),
+    (
+        "Crossed Diagonal Lines",
+        ["Gekreuzte diagonale Linien", "Lignes diagonales croisées", "Líneas diagonales cruzadas", "交差する斜線", "交叉对角线"],
+    ),
+    ("Line Stroke", ["Linienkontur", "Contour de ligne", "Trazo de línea", "斜線の線", "线条描边"]),
+    ("Draw:", ["Zeichnen:", "Dessin :", "Dibujar:", "描画:", "绘制："]),
+    ("Diagonal In Front", ["Diagonale im Vordergrund", "Diagonale au premier plan", "Diagonal delante", "斜線を前面へ", "对角线置前"]),
+    ("Content In Front", ["Inhalt im Vordergrund", "Contenu au premier plan", "Contenido delante", "内容を前面へ", "内容置前"]),
     ("Cell Stroke", ["Zellkontur", "Contour de cellule", "Trazo de celda", "セルの線", "单元格描边"]),
     ("Cell Fill", ["Zellfläche", "Fond de cellule", "Relleno de celda", "セルの塗り", "单元格填色"]),
     ("Cell edges", ["Zellkanten", "Bords de cellule", "Bordes de celda", "セルの境界線", "单元格边缘"]),
