@@ -1,173 +1,11 @@
-use super::{Color32, Content, DesignApp, Sense, Stroke, Tokens, json, semibold, vec2};
+use super::{DesignApp, Tokens, json};
 
 pub fn start_screen(app: &mut DesignApp, ui: &mut egui::Ui) {
-    let t = Tokens::get(ui.ctx());
-    let r = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(r, 0.0, t.panel_darker);
-    ui.scope_builder(
-        egui::UiBuilder::new().max_rect(r.shrink(48.0)).layout(egui::Layout::top_down(if crate::i18n::is_rtl(&app.ui.language) {
-            egui::Align::Max
-        } else {
-            egui::Align::Min
-        })),
-        |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.label(crate::rtl::widget(
-                    ui,
-                    egui::RichText::new(crate::i18n::tr(&app.ui.language, "Welcome to DesignCraft")).font(semibold(28.0)).color(t.text_strong),
-                ));
-                ui.label(crate::rtl::widget(
-                    ui,
-                    egui::RichText::new(crate::i18n::tr(&app.ui.language, "Page layout for print and screen — fast, open and scriptable."))
-                        .size(15.0)
-                        .color(t.text_dim),
-                ));
-                ui.add_space(24.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(crate::rtl::widget(
-                                ui,
-                                egui::RichText::new(crate::i18n::tr(&app.ui.language, "  New file  ")).size(14.0).color(Color32::WHITE),
-                            ))
-                            .fill(t.accent_strong)
-                            .corner_radius(16.0)
-                            .min_size(vec2(0.0, 32.0)),
-                        )
-                        .clicked()
-                    {
-                        let _ = app.run("app.newDocumentDialog", json!({}));
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(crate::rtl::widget(ui, egui::RichText::new(crate::i18n::tr(&app.ui.language, "  Open  ")).size(14.0)))
-                                .corner_radius(16.0)
-                                .min_size(vec2(0.0, 32.0)),
-                        )
-                        .clicked()
-                    {
-                        let _ = app.run("app.openDialog", json!({}));
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(crate::rtl::widget(
-                                ui,
-                                egui::RichText::new(crate::i18n::tr(&app.ui.language, "  Open sample magazine  ")).size(14.0),
-                            ))
-                            .corner_radius(16.0)
-                            .min_size(vec2(0.0, 32.0)),
-                        )
-                        .clicked()
-                    {
-                        let _ = app.run("file.newSample", json!({}));
-                    }
-                });
-                ui.add_space(20.0);
-                community_card(app, ui);
-                recent_files(app, ui);
-                ui.add_space(24.0);
-                ui.label(crate::rtl::widget(
-                    ui,
-                    egui::RichText::new(crate::i18n::tr(&app.ui.language, "Start a new document")).font(semibold(15.0)).color(t.text_strong),
-                ));
-                ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    for p in designcraft_doc::build::PRESETS.iter().filter(|p| p.intent == designcraft_doc::Intent::Print) {
-                        let (cr, resp) = ui.allocate_exact_size(vec2(120.0, 150.0), Sense::click());
-                        let hov = resp.hovered();
-                        ui.painter().rect_filled(cr, 6.0, if hov { t.hover } else { t.panel });
-                        let k = (80.0 / p.width.max(p.height)) as f32;
-                        let pr = egui::Rect::from_center_size(cr.center() - vec2(0.0, 14.0), vec2(p.width as f32 * k, p.height as f32 * k));
-                        ui.painter().rect_filled(pr, 0.0, Color32::from_gray(245));
-                        ui.painter().text(
-                            egui::pos2(cr.center().x, cr.max.y - 26.0),
-                            egui::Align2::CENTER_CENTER,
-                            p.name,
-                            semibold(12.0),
-                            t.text_strong,
-                        );
-                        ui.painter().text(
-                            egui::pos2(cr.center().x, cr.max.y - 11.0),
-                            egui::Align2::CENTER_CENTER,
-                            format!(
-                                "{} × {}",
-                                designcraft_geom::format_measure(p.width, p.units),
-                                designcraft_geom::format_measure(p.height, p.units)
-                            ),
-                            egui::FontId::proportional(10.0),
-                            t.text_dim,
-                        );
-                        if resp.clicked() {
-                            let _ = app.run("file.new", json!({"preset": p.name}));
-                        }
-                    }
-                });
-            });
-        },
-    );
-    let _ = Content::Unassigned;
+    framework::start_screen(app, ui);
 }
 
 /// Recent files shown on the start screen (File › Open Recent has them all).
 const START_SCREEN_RECENT: usize = 8;
-
-/// Start screen: the most recent files as cards with the first page's picture (saved in the file)
-/// and the name; the full path is the tooltip. A file that is gone is dimmed and says so when
-/// clicked. Nothing when the list is empty.
-fn recent_files(app: &mut DesignApp, ui: &mut egui::Ui) {
-    if app.session.prefs.recent_files.is_empty() {
-        return;
-    }
-    let t = Tokens::get(ui.ctx());
-    ui.add_space(24.0);
-    ui.label(crate::rtl::widget(
-        ui,
-        egui::RichText::new(crate::i18n::tr(&app.ui.language, "Recent files")).font(semibold(15.0)).color(t.text_strong),
-    ));
-    ui.add_space(8.0);
-    let rows: Vec<(usize, String)> = app.session.prefs.recent_files.iter().take(START_SCREEN_RECENT).cloned().enumerate().collect();
-    let mut open = None;
-    ui.horizontal_wrapped(|ui| {
-        for (i, path) in rows {
-            let stat = recent_file_stat(ui.ctx(), &path);
-            let there = stat.exists;
-            let modified = there.then_some(stat.modified);
-            let (cr, resp) = ui.allocate_exact_size(vec2(140.0, 170.0), Sense::click());
-            let resp = resp.on_hover_text(&path);
-            ui.painter().rect_filled(cr, 6.0, if resp.hovered() { t.hover } else { t.panel });
-            let area = egui::Rect::from_min_size(cr.min + vec2(20.0, 12.0), vec2(100.0, 108.0));
-            match modified.and_then(|m| recent_preview_texture(ui.ctx(), &path, m)) {
-                Some(tex) => {
-                    let size = tex.size_vec2();
-                    let k = (area.width() / size.x).min(area.height() / size.y);
-                    let pr = egui::Rect::from_center_size(area.center(), size * k);
-                    ui.painter().image(tex.id(), pr, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                    ui.painter().rect_stroke(pr, 0.0, Stroke::new(1.0, t.border), egui::StrokeKind::Outside);
-                }
-                // No picture (saved before files had one) or the file is gone: a blank page.
-                None => {
-                    let pr = egui::Rect::from_center_size(area.center(), vec2(62.0, 80.0));
-                    ui.painter().rect_filled(pr, 0.0, if there { Color32::from_gray(245) } else { Color32::from_gray(110) });
-                }
-            }
-            let color = if there { t.text_strong } else { t.text_dim };
-            // The name without `.designcraft`, on up to two lines (broken after a space or dash).
-            let label = crate::menus::recent_label(&path);
-            let name = label.strip_suffix(".designcraft").unwrap_or(&label).to_string();
-            let mut job = egui::text::LayoutJob::simple(name, semibold(12.0), color, cr.width() - 12.0);
-            job.wrap.max_rows = 2;
-            job.halign = egui::Align::Center;
-            let galley = ui.painter().layout_job(job);
-            ui.painter().galley(egui::pos2(cr.center().x, area.max.y + 8.0), galley, color);
-            if resp.clicked() {
-                open = Some(i);
-            }
-        }
-    });
-    if let Some(i) = open {
-        let _ = app.run("app.openRecent", json!({"index": i}));
-    }
-}
 
 /// How often a recent file is looked up on disk again, in ms: the start screen and the Open Recent
 /// menu draw every frame and must not touch the file system each time.
@@ -219,54 +57,355 @@ fn recent_preview_texture(ctx: &egui::Context, path: &str, modified: Option<std:
     tex
 }
 
-/// Start screen: the ArtCraft community (Discord first) and project links.
-fn community_card(app: &mut DesignApp, ui: &mut egui::Ui) {
-    let t = Tokens::get(ui.ctx());
-    egui::Frame::NONE.fill(t.panel).corner_radius(10.0).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
-        // Wide enough for the longer translations of the line under the title, with the button
-        // at the right edge; the text wraps before the button's space rather than run under it.
-        const BUTTON: egui::Vec2 = vec2(190.0, 38.0);
-        ui.set_max_width(760.0);
-        ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
-            crate::about::paint_mark(ui, r, crate::about::BRAND);
-            ui.add_space(8.0);
-            let label = crate::i18n::tr(&app.ui.language, "Join our Discord");
-            let button = crate::about::discord_button_size(ui.ctx(), label, BUTTON);
-            let text_width = (ui.available_width() - button.x - 16.0).max(120.0);
-            ui.vertical(|ui| {
-                ui.set_max_width(text_width);
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                ui.label(crate::rtl::widget(
-                    ui,
-                    egui::RichText::new(crate::i18n::tr(&app.ui.language, "Join the ArtCraft community")).font(semibold(14.0)).color(t.text_strong),
-                ));
-                ui.label(crate::rtl::widget(
-                    ui,
-                    egui::RichText::new(crate::i18n::tr(&app.ui.language, "Get help, share your layouts and shape what we build next."))
-                        .size(12.0)
-                        .color(t.text_dim),
-                ));
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    for (text, id) in [("DesignCraft page", "help.appPage"), ("GitHub", "help.github"), ("getartcraft.com", "help.website")] {
-                        let url = designcraft_engine::links::get(&id[5..]).unwrap_or_default();
-                        let l = ui
-                            .add(egui::Label::new(egui::RichText::new(text).size(12.0).color(t.accent).underline()).sense(Sense::click()))
-                            .on_hover_text(url)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if l.clicked() {
-                            let _ = app.run(id, json!({}));
+/// The start screen on the framework's components: the welcome text and the three buttons, the community card, the recent
+/// files and the presets as cards, with the same commands.
+mod framework {
+    use super::{DesignApp, START_SCREEN_RECENT, Tokens, json, recent_file_stat, recent_preview_texture};
+    use craft_behavior::{Metrics, NavShape, Roving, Sense};
+    use craft_ui_panels::sections::GroupBox;
+    use craft_ui_widgets::buttons::{Button, Link};
+    use craft_ui_widgets::contract::{
+        BodyLayout, Common, Component, Container, ContainerProps, Cx, MeasureCx, PaintUi, Pointer as _, Props as _, Role, Scroll, Show as _,
+        ShowContainer as _, Sizing, clicked,
+    };
+    use craft_ui_widgets::display::{Picture, PictureSize, Shade, Text};
+    use craft_ui_widgets::layout_components::{Row, Stack};
+    use craft_ui_widgets::list::{ThumbAspect, ThumbSize};
+    use craft_ui_widgets::runtime::env::Label;
+    use craft_ui_widgets::style::{ComponentStyle, FocusLook, StyleCx, TypeRole, Variant};
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct TileStyle(Option<FocusLook>);
+
+    impl ComponentStyle for TileStyle {
+        fn focus(&self) -> Option<&FocusLook> {
+            self.0.as_ref()
+        }
+
+        fn metrics(&self) -> Metrics {
+            Metrics::new()
+        }
+    }
+
+    /// A plain wrapping row, like `Row`, with one Tab stop and arrow navigation in tile order.
+    #[derive(craft_ui_widgets::contract::Component, craft_ui_widgets::contract::Props)]
+    #[component(container, unregistered)]
+    struct TileRow {
+        #[common]
+        common: Common,
+        #[container]
+        props: ContainerProps,
+    }
+
+    impl TileRow {
+        fn new() -> Self {
+            Self { common: Common::new(), props: ContainerProps::new().layout(BodyLayout::row().wrap(true)).roving(Roving::new(NavShape::Flat)) }
+        }
+    }
+
+    impl Component for TileRow {
+        const ROLE: Role = Role::None;
+        type Style = TileStyle;
+        type Output = egui::Response;
+
+        fn style(_: &StyleCx<'_>, _: TileRowStyleKey) -> TileStyle {
+            TileStyle(None)
+        }
+
+        fn sense(&self) -> Sense {
+            Sense::empty()
+        }
+
+        fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+            cx.response.clone()
+        }
+    }
+
+    impl Container for TileRow {}
+
+    /// The framework owns the button's hit target, name, real focus and activation. The app paints the flat face.
+    #[derive(craft_ui_widgets::contract::Component, craft_ui_widgets::contract::Props)]
+    #[component(content_painter, unregistered)]
+    struct Tile<'a> {
+        #[common]
+        common: Common,
+        face: &'a dyn Fn(&egui::Painter, egui::Rect),
+    }
+
+    impl<'a> Tile<'a> {
+        fn new(label: impl Into<Label>, face: &'a dyn Fn(&egui::Painter, egui::Rect)) -> Self {
+            Self { common: Common::new(), face }.label(label)
+        }
+    }
+
+    impl Component for Tile<'_> {
+        const ROLE: Role = Role::BUTTON;
+        const PARTS: bool = false;
+        type Style = TileStyle;
+        type Output = egui::Response;
+
+        fn style(cx: &StyleCx<'_>, _: TileStyleKey) -> TileStyle {
+            TileStyle(Some(cx.focus_look()))
+        }
+
+        fn measure(&mut self, _: &MeasureCx<'_, Self>) -> egui::Vec2 {
+            egui::vec2(120.0, 150.0)
+        }
+
+        fn sense(&self) -> Sense {
+            Sense::CLICK | Sense::FOCUS
+        }
+
+        fn update(&mut self, cx: &mut Cx<'_, Self>) {
+            cx.join_roving();
+        }
+
+        fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+            let content = ui.content_painter(cx);
+            let t = Tokens::get(content.painter.ctx());
+            content.painter.rect_filled(cx.rect, 6.0, if cx.hit() { t.hover } else { t.panel });
+            (self.face)(&content.painter, cx.rect);
+        }
+
+        fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+            cx.response.clone()
+        }
+    }
+
+    /// What a click on the screen asks for.
+    enum Ask {
+        Run(&'static str, serde_json::Value),
+        Recent(usize),
+        Preset(&'static str),
+    }
+
+    /// A button label from a key that the catalogue spells with padding spaces.
+    fn padded(lang: &str, key: &str) -> String {
+        crate::i18n::tr(lang, key).trim().to_owned()
+    }
+
+    pub(super) fn start_screen(app: &mut DesignApp, ui: &mut egui::Ui) {
+        let t = Tokens::get(ui.ctx());
+        let r = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(r, 0.0, t.panel_darker);
+        let lang = app.ui.language.clone();
+        let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+        let rows: Vec<(usize, String)> = app.session.prefs.recent_files.iter().take(START_SCREEN_RECENT).cloned().enumerate().collect();
+        let mut asks: Vec<Ask> = Vec::new();
+        let ctx = ui.ctx().clone();
+        let room = (r.height() - 96.0).max(120.0);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(r.shrink(48.0)), |ui| {
+            Stack::new().id_salt("start_screen").fill_width().scroll(Scroll::vertical()).room_height(room).show(ui, |ui, _| {
+                Text::new(tr("Welcome to DesignCraft")).role(TypeRole::Title).sizing(Sizing::FillWidth).show(ui);
+                Text::new(tr("Page layout for print and screen — fast, open and scriptable.")).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+                Row::new().id_salt("start_actions").wrap(true).show(ui, |ui, _| {
+                    if Button::new(padded(&lang, "  New file  ")).id_salt("start_new").variant(Variant::PRIMARY).show(ui).clicked() {
+                        asks.push(Ask::Run("app.newDocumentDialog", json!({})));
+                    }
+                    if Button::new(padded(&lang, "  Open  ")).id_salt("start_open").show(ui).clicked() {
+                        asks.push(Ask::Run("app.openDialog", json!({})));
+                    }
+                    if Button::new(padded(&lang, "  Open sample magazine  ")).id_salt("start_sample").show(ui).clicked() {
+                        asks.push(Ask::Run("file.newSample", json!({})));
+                    }
+                });
+                GroupBox::new(tr("Join the ArtCraft community"), None).id_salt("start_community").show(ui, |ui, _| {
+                    Row::new().id_salt("start_community_row").fill_width().show(ui, |ui, _| {
+                        Picture::painter("", ThumbAspect::SQUARE, move |cx, rect| {
+                            crate::about::paint_mark_in(cx.painter.ctx(), &cx.painter, rect, crate::about::BRAND);
+                        })
+                        .id_salt("start_mark")
+                        .extent(PictureSize::Thumb(ThumbSize::Large))
+                        .show(ui);
+                        Stack::new().id_salt("start_community_text").fill_width().show(ui, |ui, _| {
+                            Text::new(tr("Get help, share your layouts and shape what we build next."))
+                                .shade(Shade::Muted)
+                                .sizing(Sizing::FillWidth)
+                                .show(ui);
+                            Row::new().id_salt("start_links").wrap(true).show(ui, |ui, _| {
+                                for (text, id) in
+                                    [("DesignCraft page", "help.appPage"), ("GitHub", "help.github"), ("getartcraft.com", "help.website")]
+                                {
+                                    let url = designcraft_engine::links::get(&id[5..]).unwrap_or_default();
+                                    if Link::new(text).url(url.to_string()).id_salt(id).show(ui).clicked() {
+                                        asks.push(Ask::Run(id, json!({})));
+                                    }
+                                }
+                            });
+                        });
+                        if crate::about::discord_framework(ui, tr("Join our Discord"), "start_discord") {
+                            asks.push(Ask::Run("help.discord", json!({})));
                         }
-                        ui.add_space(8.0);
+                    });
+                });
+                if !rows.is_empty() {
+                    Text::new(tr("Recent files")).role(TypeRole::BodyStrong).sizing(Sizing::FillWidth).show(ui);
+                    TileRow::new().id_salt("start_recent").show(ui, |ui, _| {
+                        for (i, path) in &rows {
+                            let stat = recent_file_stat(&ctx, path);
+                            let modified = stat.exists.then_some(stat.modified).flatten();
+                            let tex = modified.and_then(|m| recent_preview_texture(&ctx, path, Some(m)));
+                            let there = stat.exists;
+                            // The name without `.designcraft`.
+                            let label = crate::menus::recent_label(path);
+                            let name = label.strip_suffix(".designcraft").unwrap_or(&label).to_string();
+                            let face = |painter: &egui::Painter, cr: egui::Rect| {
+                                let page = egui::Rect::from_center_size(cr.center() - egui::vec2(0.0, 14.0), egui::vec2(80.0, 100.0));
+                                if let Some(tex) = &tex {
+                                    let size = tex.size_vec2();
+                                    let k = (page.width() / size.x).min(page.height() / size.y);
+                                    let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+                                    painter.image(tex.id(), egui::Rect::from_center_size(page.center(), size * k), uv, egui::Color32::WHITE);
+                                } else {
+                                    let blank = egui::Color32::from_gray(if there { 245 } else { 110 });
+                                    painter.rect_filled(page, 0.0, blank);
+                                }
+                                // The name is cut to the tile's width: it must not run into its neighbour.
+                                let galley =
+                                    crate::rtl::truncated(painter.ctx(), &name, crate::theme::semibold(11.0), t.text_strong, cr.width() - 12.0);
+                                painter.galley(egui::pos2(cr.center().x - galley.size().x / 2.0, cr.max.y - 18.0), galley, t.text_strong);
+                            };
+                            let resp = Tile::new(name.clone(), &face).id_salt(path).tooltip(path.clone()).show(ui);
+                            if clicked(&resp) {
+                                asks.push(Ask::Recent(*i));
+                            }
+                        }
+                    });
+                }
+                Text::new(tr("Start a new document")).role(TypeRole::BodyStrong).sizing(Sizing::FillWidth).show(ui);
+                TileRow::new().id_salt("start_presets").show(ui, |ui, _| {
+                    // A page tile: the panel colour behind a white page, the preset's name and size under it, and no
+                    // control chrome (as main draws them).
+                    for p in designcraft_doc::build::PRESETS.iter().filter(|p| p.intent == designcraft_doc::Intent::Print) {
+                        let face = |painter: &egui::Painter, cr: egui::Rect| {
+                            let k = (80.0 / p.width.max(p.height)) as f32;
+                            let page = egui::Rect::from_center_size(
+                                cr.center() - egui::vec2(0.0, 14.0),
+                                egui::vec2(p.width as f32 * k, p.height as f32 * k),
+                            );
+                            painter.rect_filled(page, 0.0, egui::Color32::from_gray(245));
+                            painter.text(
+                                egui::pos2(cr.center().x, cr.max.y - 26.0),
+                                egui::Align2::CENTER_CENTER,
+                                p.name,
+                                crate::theme::semibold(12.0),
+                                t.text_strong,
+                            );
+                            let size = format!(
+                                "{} × {}",
+                                designcraft_geom::format_measure(p.width, p.units),
+                                designcraft_geom::format_measure(p.height, p.units)
+                            );
+                            painter.text(
+                                egui::pos2(cr.center().x, cr.max.y - 11.0),
+                                egui::Align2::CENTER_CENTER,
+                                size,
+                                egui::FontId::proportional(10.0),
+                                t.text_dim,
+                            );
+                        };
+                        if clicked(&Tile::new(p.name, &face).id_salt(p.name).show(ui)) {
+                            asks.push(Ask::Preset(p.name));
+                        }
                     }
                 });
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if crate::about::discord_button(ui, label, BUTTON) {
-                    let _ = app.run("help.discord", json!({}));
-                }
-            });
         });
-    });
+        for ask in asks {
+            match ask {
+                Ask::Run(id, params) => {
+                    let _ = app.run(id, params);
+                }
+                Ask::Recent(i) => {
+                    let _ = app.run("app.openRecent", json!({"index": i}));
+                }
+                Ask::Preset(name) => {
+                    let _ = app.run("file.new", json!({"preset": name}));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers};
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+    #[test]
+    fn start_screen_tiles_are_reachable_and_activatable_from_the_keyboard() {
+        for activate in [Key::Space, Key::Enter] {
+            let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+            for file in ["last-recent", "missing-preview", "first-recent"] {
+                app.session.prefs.note_recent_file(&format!("/nonexistent/designcraft-start-test/{file}.designcraft"));
+            }
+            let ctx = crate::test_window::context();
+            crate::theme::install_fonts(&ctx, "");
+            app.install_framework(&ctx);
+            app.raw_input_hook(&ctx, &mut egui::RawInput::default());
+            let mut h = egui_kittest::Harness::builder().with_context(ctx.clone()).with_size(egui::vec2(1440.0, 950.0)).build_ui_state(
+                |ui, app: &mut DesignApp| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                app,
+            );
+            let step = |h: &mut egui_kittest::Harness<'_, DesignApp>, event: Option<Event>| {
+                let mut raw = std::mem::take(h.input_mut());
+                raw.events.extend(event);
+                h.state_mut().raw_input_hook(&ctx, &mut raw);
+                *h.input_mut() = raw;
+                h.step();
+            };
+            let key = |h: &mut egui_kittest::Harness<'_, DesignApp>, key| {
+                for pressed in [true, false] {
+                    step(h, Some(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }));
+                }
+                step(h, None);
+            };
+            for _ in 0..3 {
+                step(&mut h, None);
+            }
+            let focused = |h: &egui_kittest::Harness<'_, DesignApp>, label| {
+                h.query_by_role_and_label(egui::accesskit::Role::Button, label).is_some_and(|n| n.accesskit_node().is_focused())
+            };
+            let mut visited = Vec::new();
+            for _ in 0..80 {
+                if focused(&h, "first-recent") {
+                    break;
+                }
+                let root = h.queryable_node();
+                let names: Vec<_> = root
+                    .children_recursive()
+                    .filter(|node| node.accesskit_node().is_focused())
+                    .filter_map(|node| node.accesskit_node().label().as_deref().map(str::to_owned))
+                    .collect();
+                visited.push(names);
+                key(&mut h, Key::Tab);
+            }
+            assert!(focused(&h, "first-recent"), "Tab enters the recent tiles on the first file; visited {visited:?}");
+
+            if activate == Key::Space {
+                key(&mut h, Key::ArrowRight);
+                assert!(focused(&h, "missing-preview"), "Right focuses the next recent file");
+                key(&mut h, activate);
+                let dialog = h.state().ui.dialog.as_ref().expect("Space opens the recent-file error");
+                assert_eq!(dialog.fields["file"], "missing-preview.designcraft");
+            } else {
+                key(&mut h, Key::Tab);
+                assert!(focused(&h, "Letter"), "Tab leaves the recent group and enters the presets");
+                key(&mut h, Key::End);
+                assert!(focused(&h, "Postcard"), "End focuses the last preset");
+                for label in ["Business Card", "B5", "A6"] {
+                    key(&mut h, Key::ArrowLeft);
+                    assert!(focused(&h, label), "Left focuses the adjacent preset, {label}");
+                }
+                key(&mut h, activate);
+                let doc = &h.state().session.active().expect("Enter opens a preset document").doc;
+                let p = designcraft_doc::build::PRESETS.iter().find(|p| p.name == "A6").unwrap();
+                assert!((doc.settings.page_width - p.width).abs() < 0.01, "Enter opens the named preset");
+            }
+        }
+    }
 }
