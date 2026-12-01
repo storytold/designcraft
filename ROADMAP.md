@@ -19,6 +19,7 @@
 
 DesignCraft aims at full Adobe InDesign parity — and to be better: faster, open (documented JSON format + IDML), scriptable by agents (MCP), and available on the web.
 
+- **2026-11-30** · Hindi, Marathi, Bengali, Assamese, Gujarati, Punjabi, Odia, Tamil, Telugu, Kannada and Malayalam text hyphenates with Santhosh Thottingal's MIT-licensed hyph-utf8 patterns through `hypher`, between syllables and never inside a conjunct. A word of these scripts split at a line end takes no hyphen and keeps no room for one; Sinhala and other scripts keep theirs. Hyphenate Across Column off now also holds when a syllable ends in a glyph drawn out of order (the vowel sign of वि). Original work by dileep2in (#3048). No readiness percentage change.
 - **2026-11-15** · Story targets are checked before they are used: `story.setDirection`, `story.get`,
   `type.fillWithPlaceholder` and `file.exportText` refuse a `story` or `frame` the document doesn't have instead
   of acting on the selected frame's story, so an edit can no longer land on the wrong story and an export cannot
@@ -407,6 +408,7 @@ list) · [roadmap.md](docs/roadmap.md) (milestones, plan) · [parity-checklist.m
 
 ## Progress log
 
+- **2026-11-29** · With the Type tool, a click (Shift or not) on empty page or on the pasteboard deselects, dropping the caret and the frame holding it, as in InDesign; before, the frame stayed selected until another frame was clicked or the tool changed. Deselecting is not an undo step, and a drag from empty canvas still draws a new text frame. No readiness percentage change.
 - **2026-11-18** · View › Extras › Show/Hide Link Badge: frames showing a linked picture carry a link badge on their top edge, a warning when the file changed and a stop when it is missing; hidden in Preview. No readiness percentage change.
 - **2026-11-16** · Fitting a bottom-aligned text frame from its top handle keeps its bottom edge and text in place (#2880): double-clicking any selection handle passes the opposite local reference point (`ref` 0..=8) to `object.fit`, menu/panel/scripting fits without `ref` anchor to vertical justification (`Bottom`/`Center`/`Top`/`Justify`), and `transform.resize` keeps unchanged edges pinned across its `1e-3` scale clamp and flips. No readiness percentage change.
 - **2026-11-13** · A placed Photoshop file comes in at its own resolution (ResolutionInfo), as other rasters do since #1991: a 300 ppi PSD was placed four times too large at 72 ppi. No readiness percentage change.

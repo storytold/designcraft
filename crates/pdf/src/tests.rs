@@ -249,6 +249,35 @@ fn table_gradient_fill_exports_a_shading() {
     assert!(pdf.contains("/ShadingType 2") || pdf.contains("/ShadingType2"), "table fill must export a linear gradient");
 }
 
+/// A table edge's dashed stroke carries no dash array of its own, so matching the raw pattern
+/// exported it solid while the renderer dashed it -- the PDF disagreed with the screen (#1467,
+/// noted in review). The edge goes through `StrokeType::dashes` like every other stroke.
+#[test]
+fn a_dashed_table_edge_exports_dashed() {
+    let table = |kind: designcraft_doc::StrokeType| {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+        let mut t = designcraft_doc::Table::new(1, 1, 2, 0, 0, 200.0);
+        t.rows[0].height = 40.0;
+        t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        t.options.border.weight = 2.0;
+        t.options.border.kind = kind;
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        uncompressed(&d, PdfOptions::default())
+    };
+    // `d` is the PDF dash operator; krilla writes it `[a b]0 d`, with no space before the phase.
+    let ops = |pdf: &str| pdf.replace("]0 d", "] 0 d");
+
+    // Dashed with no pattern of its own: three weights on, two off, as the renderer draws it.
+    let dashed = ops(&table(designcraft_doc::StrokeType::Dashed { pattern: vec![] }));
+    assert!(dashed.contains("] 0 d"), "a dashed edge exports a dash array");
+    assert!(dashed.contains("[6 4] 0 d"), "three weights on, two off at weight 2");
+
+    // A solid edge still writes no dash array, so the check above means something.
+    assert!(!ops(&table(designcraft_doc::StrokeType::Solid)).contains("] 0 d"), "a solid edge exports none");
+}
+
 #[test]
 fn tables_export_cell_text() {
     let mut d = Document::new(&NewDocument::default());
@@ -522,7 +551,7 @@ fn archival_exports_keep_placed_images_without_interpolation() {
 }
 
 /// What a page draws: each glyph (its text and outline bounds) and each filled path's bounds.
-fn drawn(bytes: &[u8]) -> (Vec<(String, kurbo::Rect)>, Vec<kurbo::Rect>) {
+fn drawn(bytes: &[u8]) -> (Vec<(String, kurbo::Point)>, Vec<kurbo::Rect>) {
     use hayro_interpret::font::Glyph;
     use hayro_interpret::{
         BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
@@ -530,7 +559,7 @@ fn drawn(bytes: &[u8]) -> (Vec<(String, kurbo::Rect)>, Vec<kurbo::Rect>) {
     };
     use kurbo::Shape as _;
     #[derive(Default)]
-    struct Rec(Vec<(String, kurbo::Rect)>, Vec<kurbo::Rect>);
+    struct Rec(Vec<(String, kurbo::Point)>, Vec<kurbo::Rect>);
     impl Device<'_> for Rec {
         fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
         fn set_blend_mode(&mut self, _: BlendMode) {}
@@ -539,17 +568,13 @@ fn drawn(bytes: &[u8]) -> (Vec<(String, kurbo::Rect)>, Vec<kurbo::Rect>) {
         }
         fn push_clip_path(&mut self, _: &ClipPath) {}
         fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
-        fn draw_glyph(&mut self, g: &Glyph<'_>, _: kurbo::Affine, _: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {
+        fn draw_glyph(&mut self, g: &Glyph<'_>, xf: kurbo::Affine, glyph_xf: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {
             let text = match g.as_unicode() {
                 Some(hayro_cmap::BfString::Char(c)) => c.to_string(),
                 Some(hayro_cmap::BfString::String(s)) => s,
                 None => String::new(),
             };
-            let bounds = match g {
-                Glyph::Outline(o) => o.outline().bounding_box(),
-                Glyph::Type3(_) => kurbo::Rect::ZERO,
-            };
-            self.0.push((text, bounds));
+            self.0.push((text, xf * glyph_xf * kurbo::Point::ORIGIN));
         }
         fn draw_image(&mut self, _: Image<'_, '_>, _: kurbo::Affine) {}
         fn pop_clip_path(&mut self) {}
@@ -667,7 +692,7 @@ fn pdfa_leaves_out_form_fields_added_after_validation() {
 }
 
 #[test]
-fn missing_glyphs_print_as_boxes() {
+fn missing_glyphs_print_as_the_fonts_notdef() {
     // Source Serif 4 lacks 語: its .notdef box is drawn as a path, not as a .notdef glyph
     // (which PDF/A and PDF/UA forbid).
     let boxes = |paths: &[kurbo::Rect]| paths.iter().filter(|r| r.width() > 1.0 && r.width() < 12.0 && r.height() > 3.0 && r.height() < 12.0).count();
@@ -678,7 +703,7 @@ fn missing_glyphs_print_as_boxes() {
     assert_eq!(boxes(&paths), 1, "{paths:?}");
     let a = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfA2b, ..Default::default() });
     assert!(a.is_ok(), "PDF/A takes the box: {:?}", a.err());
-    // A font whose .notdef is empty: the box DesignCraft draws for it.
+    // A font whose .notdef is empty prints nothing there, as InDesign exports it.
     const FAMILY: &str = "DC Test PDF Empty Notdef";
     let font = designcraft_fonts::testing::font_mapping(FAMILY, &[('a', 'a'), ('b', 'b')]).unwrap();
     designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::with_empty_notdef(font).unwrap());
@@ -687,7 +712,15 @@ fn missing_glyphs_print_as_boxes() {
     d.story_mut(sid).unwrap().format_chars(0.."a語b".len(), |f| f.over.font_family = Some(FAMILY.into()));
     let (glyphs, paths) = drawn(&export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap());
     assert_eq!(glyphs.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["a", "b"], "{glyphs:?}");
-    assert_eq!(boxes(&paths), 1, "{paths:?}");
+    assert_eq!(boxes(&paths), 0, "{paths:?}");
+    // The empty .notdef still takes its advance: `b` stays where the layout puts it.
+    let cs = designcraft_compose::compose_story(&d, sid, &designcraft_compose::ComposeOptions::default());
+    let line = &cs.frames[0].lines[0];
+    let x = |c: char| line.glyphs.iter().find(|g| g.rendered_char == c).unwrap().x;
+    let notdef = line.glyphs.iter().find(|g| g.gid == 0).unwrap();
+    assert!(notdef.adv > 0.0 && x('b') - x('a') > notdef.adv, "the .notdef has an advance");
+    let pdf_gap = glyphs[1].1.x - glyphs[0].1.x;
+    assert!((pdf_gap - (x('b') - x('a'))).abs() < 0.01, "pdf {pdf_gap}, layout {}", x('b') - x('a'));
 }
 
 #[test]
