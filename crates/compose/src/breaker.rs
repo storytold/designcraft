@@ -1018,9 +1018,11 @@ pub fn greedy(
             if i + 1 < n && !glyphs[i + 1].is_space() && !g.no_break && g.break_after != Some(false) {
                 if g.ch == SOFT_HYPHEN {
                     if may_hyphenate(hyphens) {
-                        // The hyphen follows the last glyph before the soft hyphen(s), as in
-                        // Knuth–Plass (line layout inserts it after `line.last()`).
-                        let hw = hyphen_width(before.map_or(g, |b| &glyphs[b]), &mut hy_cache);
+                        // Line layout draws the hyphen after `line.last()`, this soft hyphen, in its
+                        // face and size, so it is measured with it. None is drawn after a word of
+                        // an Indian script (the letter before the soft hyphens).
+                        let indic = before.is_some_and(|b| crate::shape::breaks_without_hyphen(&glyphs[b]));
+                        let hw = if indic { 0.0 } else { hyphen_width(g, &mut hy_cache) };
                         let hy = (hw - hyphen_hang(g, hw, sp)).max(0.0);
                         if x + hy <= w + shrink + FIT_EPS {
                             last_ok = Some((i + 1, true));
