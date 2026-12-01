@@ -497,10 +497,9 @@ pub(crate) fn open_idml(s: &mut Session, p: &Value) -> Result<Value> {
     let result = open_idml_file(s, b, path)?;
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let st = s.doc_mut()?;
-        if st.path.is_some() {
-            st.disk_version = Some(disk_version);
-        }
+        // Keep the source version even when the save preference leaves the import pathless:
+        // an explicit Save As/Copy to that source must not overwrite another writer.
+        s.doc_mut()?.disk_version = Some(disk_version);
     }
     Ok(result)
 }

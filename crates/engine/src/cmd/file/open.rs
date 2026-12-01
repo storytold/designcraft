@@ -172,10 +172,9 @@ fn install_document(s: &mut Session, read: ReadDocument) -> Result<Value> {
             json!({"index": i, "documentFonts": faces, "warnings": warnings, "linkChecks": checks})
         }
     };
-    let st = s.doc_mut()?;
-    if st.path.is_some() {
-        st.disk_version = Some(disk_version);
-    }
+    // An imported IDML may have no automatic save destination, but Save As/Copy back to its
+    // source still needs the version read before import (including a staged worker result).
+    s.doc_mut()?.disk_version = Some(disk_version);
     s.prefs.note_recent_file(&path);
     Ok(r)
 }

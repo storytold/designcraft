@@ -175,6 +175,117 @@ fn opened_idml_and_staged_idml_saves_keep_the_read_version() {
     }
 }
 
+fn pathless_idml_conflict(direct: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("import.idml");
+    seed(&path);
+    let mut stale = Session::new(); // Native save preference deliberately leaves imports pathless.
+    if direct {
+        stale.execute("file.openIdml", &json!({"path":path})).unwrap();
+    } else {
+        let read = designcraft_engine::cmd::read_document(path.to_str().unwrap(), &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        stale.stage_open(read);
+    }
+    let mut writer = Session::new();
+    writer.prefs.save_format = designcraft_engine::SaveFormat::Idml;
+    writer.execute("file.open", &json!({"path":path})).unwrap();
+    edit(&mut writer, "Newer IDML on disk");
+    writer.execute("file.save", &json!({})).unwrap();
+    if !direct {
+        // The installed document must remember the bytes read before the worker completed.
+        stale.execute("file.open", &json!({"path":path})).unwrap();
+    }
+    assert!(stale.doc().unwrap().path.is_none());
+    edit(&mut stale, "Unsaved pathless IDML");
+    let disk = std::fs::read(&path).unwrap();
+    let doc = stale.doc().unwrap().doc.clone();
+    let saved = stale.doc().unwrap().saved_doc.clone();
+    let revision = stale.doc().unwrap().revision;
+    let history = stale.doc().unwrap().history.undo.len();
+    let ordinary = stale.execute("file.save", &json!({})).unwrap_err().to_string();
+    assert!(ordinary.contains("missing `path`"), "ordinary Save must still ask for a destination: {ordinary}");
+    for command in ["file.saveAs", "file.saveACopy"] {
+        let error = stale.execute(command, &json!({"path":path})).unwrap_err().to_string();
+        assert!(error.contains("onDiskChanged"), "{command}: {error}");
+        assert_eq!(std::fs::read(&path).unwrap(), disk);
+        let st = stale.doc().unwrap();
+        assert!(st.path.is_none() && st.is_dirty());
+        assert!(Arc::ptr_eq(&st.doc, &doc) && Arc::ptr_eq(&st.saved_doc, &saved));
+        assert_eq!(st.revision, revision);
+        assert_eq!(st.history.undo.len(), history);
+    }
+    let copy = dir.path().join("separate.idml");
+    std::fs::write(&copy, b"a deliberately different destination").unwrap();
+    stale.execute("file.saveACopy", &json!({"path":copy})).unwrap();
+    assert!(designcraft_idml::is_idml(&std::fs::read(&copy).unwrap()));
+    assert!(stale.doc().unwrap().path.is_none() && stale.doc().unwrap().is_dirty());
+    assert_eq!(std::fs::read(&path).unwrap(), disk);
+    assert!(stale.execute("file.saveAs", &json!({"path":path})).is_err(), "a separate copy must not forget the source version");
+    stale.execute("file.saveAs", &json!({"path":copy})).unwrap();
+    assert!(!stale.doc().unwrap().is_dirty());
+    assert_eq!(std::fs::read(&path).unwrap(), disk);
+    assert!(open(&copy).doc().unwrap().doc.stories.values().any(|s| s.text == "Unsaved pathless IDML"));
+}
+
+#[test]
+fn a_staged_pathless_idml_keeps_its_source_version() {
+    pathless_idml_conflict(false);
+}
+
+#[test]
+fn a_direct_pathless_idml_keeps_its_source_version() {
+    pathless_idml_conflict(true);
+}
+
+#[test]
+fn unchanged_pathless_idml_can_be_copied_or_saved_back_explicitly() {
+    for command in ["file.open", "file.openIdml"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unchanged.idml");
+        seed(&path);
+        let mut s = Session::new();
+        s.execute(command, &json!({"path":path})).unwrap();
+        assert!(s.doc().unwrap().path.is_none());
+        edit(&mut s, "Explicit same-source copy");
+        s.execute("file.saveACopy", &json!({"path":path})).unwrap();
+        assert!(s.doc().unwrap().path.is_none() && s.doc().unwrap().is_dirty());
+        // A successful own-source copy must update its fingerprint even while still pathless.
+        edit(&mut s, "Explicit same-source save");
+        s.execute("file.saveAs", &json!({"path":path})).unwrap();
+        assert_eq!(s.doc().unwrap().path.as_deref(), path.to_str());
+        assert!(!s.doc().unwrap().is_dirty());
+        s.execute("file.save", &json!({})).unwrap();
+        assert!(open(&path).doc().unwrap().doc.stories.values().any(|s| s.text == "Explicit same-source save"));
+    }
+}
+
+#[test]
+fn browser_idml_bytes_and_other_file_names_remain_pathless() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("browser.idml");
+    seed(&source);
+    let bytes = std::fs::read(&source).unwrap();
+    let other = dir.path().join("not-an-idml-name.data");
+    std::fs::write(&other, &bytes).unwrap();
+    for command in ["file.open", "file.openIdml"] {
+        for format in [designcraft_engine::SaveFormat::Designcraft, designcraft_engine::SaveFormat::Idml] {
+            let mut browser = Session::new();
+            browser.prefs.save_format = format;
+            let bytes_command = if command == "file.open" { "file.openBytes" } else { command };
+            browser.execute(bytes_command, &json!({"base64":designcraft_engine::cmd::base64_encode(&bytes),"name":source})).unwrap();
+            assert!(browser.doc().unwrap().path.is_none(), "a browser filename grants no native save destination");
+            assert!(browser.execute("file.save", &json!({})).is_err());
+            let mut disk = Session::new();
+            disk.prefs.save_format = format;
+            disk.execute(command, &json!({"path":other})).unwrap();
+            assert!(disk.doc().unwrap().path.is_none(), "an imported non-IDML filename must not become the save destination");
+            assert!(disk.execute("file.save", &json!({})).is_err());
+        }
+    }
+    assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    assert_eq!(std::fs::read(&other).unwrap(), bytes);
+}
+
 #[test]
 fn recovered_documents_keep_recovery_and_offer_a_working_save_as() {
     let dir = tempfile::tempdir().unwrap();
