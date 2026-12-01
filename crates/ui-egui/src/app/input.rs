@@ -20,9 +20,72 @@ impl DesignApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
     }
 
+    /// The framework's root values for this frame, from the app's: the layout direction of the interface language,
+    /// and light or dark (high contrast) as the interface brightness, so framework surfaces match the native ones.
+    fn root_env(&self) -> craft_ui_widgets::runtime::env::RootEnv {
+        use craft_theme::{ContrastChoice, ModeChoice};
+        use craft_ui_widgets::runtime::env::{Direction, RootEnv};
+        let direction = if crate::i18n::is_rtl(&self.ui.language) { Direction::Rtl } else { Direction::Ltr };
+        let brightness = self.ui.brightness;
+        let dark = !matches!(brightness, crate::theme::Brightness::Light | crate::theme::Brightness::MediumLight);
+        let contrast = if brightness == crate::theme::Brightness::HighContrast { ContrastChoice::High } else { ContrastChoice::Standard };
+        let mut root = RootEnv::new().direction(direction).mode(if dark { ModeChoice::Dark } else { ModeChoice::Light });
+        root.contrast = contrast;
+        // Document tabs cut a long name short (at most 22 digits wide) and shrink before they overflow, so a very long
+        // file name never pushes the close button and the tabs after it out of the strip (#603).
+        root.values.set(craft_ui_widgets::tabs::DocumentTabLook::Shrinking);
+        // Icon groups in the dock's iconic columns part with a thin rule, not a grip strip over each, so a full column
+        // of the app's nineteen groups fits the window. Set at the root: the dock sizes iconic columns from it.
+        root.values.set(craft_ui::docking::IconGroupSeparator::Rule);
+        // Number fields as the app has always shown them: the number and its unit as one run in the interface face
+        // ("12 pt", "0°", "100%"), not a centred mono number with the unit apart, and percentages whole.
+        root.values.set(craft_ui_widgets::text::NumberLook::Inline);
+        root.values.set(craft_ui_widgets::text::NumberPrecision::Measured);
+        // New Document's preset cards in the outline look with the preset's name in the strong body type, as the framework's
+        // pattern shows them; the dialog's card grid reads the look back from these values.
+        root.values.set(craft_ui::patterns::form_dialogs::PresetCardLook::OutlineStrong);
+        root
+    }
+
+    /// What the app sets for the framework before each frame: the root values, the host with the interface language's command
+    /// labels (which the Keyboard Shortcuts dialog shows) and the command catalog. The tools are commands on the board, with
+    /// the app keymap's chords shown only, so the Tools rail resolves, fires and shows them while the app's keymap dispatches
+    /// their keys; while Quick Apply is open, its commands and the document's styles are too, so its palette resolves and
+    /// picks them.
+    pub(crate) fn frame_input(&self) -> craft_ui_widgets::runtime::frame::FrameInput {
+        use craft_ui_widgets::runtime::commands::CommandInput;
+        use craft_ui_widgets::runtime::frame::FrameInput;
+        // Quick Apply's catalog is native-only; the web build has the Tools rail's alone.
+        #[cfg(not(target_arch = "wasm32"))]
+        let quick_apply = menus::quick_apply_catalog(self);
+        #[cfg(target_arch = "wasm32")]
+        let quick_apply = None;
+        let catalog = quick_apply.or_else(|| crate::toolbar::tool_catalog(&self.ui.language, &self.keymap));
+        let commands = match catalog {
+            Some(catalog) => CommandInput::new().catalog(catalog),
+            // The board refused both catalogs: the frame has no app commands, and the UI's own controls still work.
+            None => CommandInput::new(),
+        };
+        FrameInput::new(self.root_env()).host(crate::framework_host::host(&self.ui.language)).commands(commands)
+    }
+
     /// Inject synthetic events (one pointer event per host iteration), retaining control
     /// provenance until a settled UI pass has actually taken the batch.
     pub fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // The runtime's documented per-frame step (`runtime::frame::set_input`, "before the pass, from eframe's
+        // `App::raw_input_hook`"): it is what gives the framework's focus/key services their `RootEnv` and host
+        // for the coming pass. Without it `install` still takes the window's keys (docs, "Host the runtime from
+        // your own eframe `App`"), but the services have no frame to route them in.
+        //
+        // The app keeps every native authority: the framework's fired commands are taken and dropped, not
+        // re-dispatched into the engine, and neither the close path nor window fitting is taken over.
+        // Only a context the runtime is installed on has the services to route the frame in.
+        if crate::panel_docking::runtime_on(ctx) {
+            use craft_ui_widgets::runtime::frame::{set_input, take_output};
+            let _fired = take_output(ctx);
+            set_input(ctx, self.frame_input());
+        }
+
         // An undecorated window gets its caption back when the toolkit changes its flags
         // (maximize, restore, …): take it off again before the frame is laid out (#1295).
         if let Some(window_frame) = self.services.window_frame.as_mut() {
@@ -59,11 +122,24 @@ impl DesignApp {
                 _ => None,
             });
             let generation = self.input_generation();
+            // A drop without pointer events (dragged in from another application) asks the
+            // system now, while the pointer is still where the files were let go.
+            let system = if pointer.is_none() && !raw.dropped_files.is_empty() { self.system_pointer(ctx, raw) } else { None };
+            let batch = self.pending_drops.last().map_or(0, |d| d.batch.wrapping_add(1));
             for file in std::mem::take(&mut raw.dropped_files) {
                 let path = file.path().to_string_lossy().to_string();
                 if !path.is_empty() {
-                    self.pending_drops.push(PendingDrop { path, pointer, generation });
+                    self.pending_drops.push(PendingDrop { path, pointer, system, batch, generation });
                 }
+            }
+        }
+        // A pointer event at a non-finite position is malformed, and egui refuses NaN positions: it ends the pointer's
+        // gesture instead, so a later release cannot complete an earlier press.
+        for event in &mut raw.events {
+            if let egui::Event::PointerMoved(pos) | egui::Event::PointerButton { pos, .. } = event
+                && !(pos.x.is_finite() && pos.y.is_finite())
+            {
+                *event = egui::Event::PointerGone;
             }
         }
         self.discard_stale_injected_batch(raw);
@@ -144,38 +220,30 @@ impl DesignApp {
 
     /// Open or place the files dropped since the last UI pass, at the pointer. Files dropped
     /// without pointer events (dragged in from another application) are placed where the system
-    /// says the pointer is, so one dropped on a frame still fills it.
+    /// said the pointer was when they arrived, so one dropped on a frame still fills it.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn take_pending_drops(&mut self, ctx: &egui::Context) {
+    pub(crate) fn take_pending_drops(&mut self) {
         // Sample the generation once for the whole batch: placing the first valid file must not
         // suppress later files that belong to the same captured batch.
         let current = self.input_generation();
         let drops: Vec<_> = std::mem::take(&mut self.pending_drops).into_iter().filter(|d| d.generation == current).collect();
-        if drops.is_empty() {
-            return;
-        }
-        // Each file keeps the pointer it was dropped at; the system is asked once, for those
-        // that came without one.
-        let system = drops.iter().any(|d| d.pointer.is_none()).then(|| self.system_pointer(ctx)).flatten();
-        let mut frame_free = true;
-        for drop in drops {
-            let _ = self.place_dropped(&drop.path, drop.pointer.or(system), &mut frame_free);
+        // Dropped together, they go together: several images load the place cursor at once. Each
+        // file keeps the pointer it was dropped at, or the system's from when it arrived. Separate
+        // drops stay separate, so a single image still fills the frame it was dropped on.
+        for batch in drops.chunk_by(|a, b| a.batch == b.batch) {
+            self.open_dropped_batch(batch.iter().map(|d| (d.path.clone(), d.pointer.or(d.system))).collect());
         }
     }
 
     /// Where the pointer is in the window, asked of the system ([`crate::Services::pointer`]),
     /// for files dropped without pointer events: dragged in from another application, they bring
-    /// none. `None` when the system doesn't say or the window's place isn't known.
+    /// none. Converted with the window's place in `raw` (that input's own viewport info, else the
+    /// last pass's). `None` when the system doesn't say or the window's place isn't known.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn system_pointer(&self, ctx: &egui::Context) -> Option<egui::Pos2> {
+    fn system_pointer(&self, ctx: &egui::Context, raw: &egui::RawInput) -> Option<egui::Pos2> {
         let at = (self.services.pointer.as_ref()?)()?;
-        // The system's points are unscaled; egui's (the window's rect too) are divided by the
-        // UI scale.
-        let zoom = ctx.zoom_factor();
-        let at = if zoom.is_finite() && zoom > 0.0 { at / zoom } else { at };
-        let inner = ctx.input(|i| i.viewport().inner_rect)?;
-        let local = at - inner.min.to_vec2();
-        (local.x.is_finite() && local.y.is_finite()).then_some(local)
+        let inner = raw.viewports.get(&raw.viewport_id).and_then(|v| v.inner_rect).or_else(|| ctx.input(|i| i.viewport().inner_rect))?;
+        screen_to_window(at, ctx.zoom_factor(), inner)
     }
 
     /// The current state an injected batch belongs to.
@@ -224,4 +292,13 @@ impl DesignApp {
         self.injected_private = false;
         self.control_input_frame.store(false, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// A point on the screen in the system's unscaled points, in the window whose content is `inner`
+/// (egui's points, divided by the UI scale `zoom`). `None` when the result isn't finite.
+#[cfg(not(target_arch = "wasm32"))]
+fn screen_to_window(at: egui::Pos2, zoom: f32, inner: egui::Rect) -> Option<egui::Pos2> {
+    let at = if zoom.is_finite() && zoom > 0.0 { at / zoom } else { at };
+    let local = at - inner.min.to_vec2();
+    (local.x.is_finite() && local.y.is_finite()).then_some(local)
 }
