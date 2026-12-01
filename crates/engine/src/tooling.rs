@@ -74,15 +74,27 @@ impl Session {
         // Any other tool unloads the place cursor.
         if id != "placeGun" {
             self.loaded = None;
+            self.loaded_queue.clear();
         }
-        // Leaving the Type tool keeps the text frame selected.
-        if id != "type"
+        // Leaving a Type tool keeps the text frame selected; the Eyedropper keeps the text
+        // selection so clicking text or an image applies formatting or colour to it.
+        if !matches!(self.tool.id(), "type" | "verticalType" | "eyedropper")
             && let Some(st) = self.active_mut()
             && let Some(t) = st.selection.text.take()
             && let Some(f) = t.frame.or_else(|| st.doc.story(t.story).and_then(|s| s.frames.first().copied()))
         {
             st.selection.items = vec![f];
             st.selection.cells = None;
+        }
+    }
+
+    /// Empty the place cursor (its graphic and the ones queued after it). Holding the place
+    /// cursor's tool, go back to the Selection tool: with nothing loaded, a click would only fail.
+    pub(crate) fn unload_place_cursor(&mut self) {
+        self.loaded = None;
+        self.loaded_queue.clear();
+        if self.tool_id() == "placeGun" {
+            self.set_tool("selection");
         }
     }
 
@@ -291,9 +303,12 @@ impl Session {
         let Some(it) = st.interaction.clone() else { return Err(EngineError::Other("no interaction".into())) };
         st.doc = it.doc.clone();
         st.selection = it.selection.clone();
+        // A preview that fails or changes nothing shows the snapshot under the snapshot's
+        // revision, not under the revision of the preview before it.
+        st.revision = it.revision;
         // Not through `execute`: a preview is part of the gesture (an IME composition included),
         // not a command that ends it.
-        let r = self.guarded(cmd, |s| s.execute_unguarded(cmd, &params));
+        let r = self.guarded(cmd, |s| s.execute_unguarded(cmd, &params, crate::find_command(cmd)));
         if let Some(st) = self.active_mut()
             && let Some(i) = st.interaction.as_mut()
         {
@@ -310,6 +325,18 @@ impl Session {
         let st = self.doc_mut()?;
         let Some(it) = st.interaction.take() else { return Ok(()) };
         if !Arc::ptr_eq(&it.doc, &st.doc) {
+            // Previews skip the live caption refresh, so the committed change brings captions up
+            // to date here, in the same undo step, and auto-sizes the caption frames it changed.
+            if crate::cmd::captions::has_live(&st.doc) {
+                let mut d = (*st.doc).clone();
+                if crate::cmd::captions::refresh_live(&mut d) {
+                    let todo = crate::autosize::candidates(&d, Some(&st.doc));
+                    crate::autosize::fit(&mut d, todo);
+                    crate::cmd::captions::clamp_text_selection(&d, &mut st.selection);
+                    st.doc = Arc::new(d);
+                    st.bump_revision();
+                }
+            }
             record_undo(st, HistoryEntry { label: it.label, doc: it.doc, selection: it.selection });
         }
         if let Some((c, p)) = it.preview {

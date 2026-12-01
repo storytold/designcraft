@@ -241,9 +241,14 @@ pub(super) fn redefine(s: &mut Session, p: &Value, paragraph: bool) -> Result<Va
     let char_changes = inherited.delta(&current);
     let result = s.edit(|d, _| {
         if paragraph {
+            let before = d.styles.resolve_para_style(&name).0;
             let style = d.styles_mut().para_mut(&name).ok_or_else(|| bad(command, "paragraph style no longer exists"))?;
             style.para.merge(&para_changes);
             style.chars.merge(&char_changes);
+            // Minimum ≤ Desired ≤ Maximum holds in the rows the redefinition changes, over the
+            // styles based on this one and the paragraphs that use them.
+            let rows = crate::cmd::text::justification_rows_changed(&before, &d.styles.resolve_para_style(&name).0);
+            check_justification_after_edit(d, &name, rows, command)?;
         } else {
             let style =
                 d.styles_mut().character.iter_mut().find(|st| st.name == name).ok_or_else(|| bad(command, "character style no longer exists"))?;
@@ -362,12 +367,24 @@ pub(super) fn apply_para(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, _| {
         let styles = d.styles.clone();
         let (style_para, style_chars) = styles.resolve_para_style(&name);
+        // Minimum ≤ Desired ≤ Maximum holds in each justification row the style changes in a
+        // paragraph, over the overrides the paragraph keeps.
+        let mut refused = None;
         for t in &targets {
             if let Some(st) = d.text_story_mut(t.story, t.cell) {
+                let last = if t.range.is_empty() { t.range.start } else { t.range.end.saturating_sub(1) };
+                let touched = st.para_at(t.range.start)..=st.para_at(last);
+                let before: Vec<_> = st.paras.get(touched.clone()).unwrap_or_default().iter().map(|pf| styles.resolve_para(pf).0).collect();
                 apply_para_in_story(st, &t.range, &name, clear, (&style_para, &style_chars), &styles);
+                if refused.is_none() {
+                    refused = st.paras.get(touched).unwrap_or_default().iter().zip(&before).find_map(|(pf, old)| {
+                        let new = styles.resolve_para(pf).0;
+                        crate::cmd::text::justification_order_error(&new, crate::cmd::text::justification_rows_changed(old, &new))
+                    });
+                }
             }
         }
-        ok()
+        refused.map_or_else(ok, |m| Err(bad("style.paragraph.apply", m)))
     })
 }
 
@@ -416,6 +433,50 @@ fn continue_numbering(p: Option<&Value>, para: &mut ParaAttrs) {
     }
 }
 
+/// After an edit of paragraph style `name`: Minimum ≤ Desired ≤ Maximum in `rows` for the style,
+/// the styles based on it and the story paragraphs that use any of them.
+fn check_justification_after_edit(d: &designcraft_doc::Document, name: &str, rows: [bool; 3], command_id: &str) -> Result<()> {
+    if !rows.contains(&true) {
+        return Ok(());
+    }
+    let styles = &d.styles;
+    let affected: Vec<&str> = styles.paragraph.iter().map(|st| st.name.as_str()).filter(|n| styles.para_based_on_cycles(name, n)).collect();
+    for n in &affected {
+        if let Some(m) = crate::cmd::text::justification_order_error(&styles.resolve_para_style(n).0, rows) {
+            return Err(bad(command_id, if *n == name { m } else { format!("paragraph style {n:?}: {m}") }));
+        }
+    }
+    for st in d.stories.values() {
+        let mut check = |pf: &designcraft_doc::ParaFormat| {
+            if affected.contains(&pf.style.as_str()) { crate::cmd::text::justification_order_error(&styles.resolve_para(pf).0, rows) } else { None }
+        };
+        if let Some(m) = first_in_nested_paras(st, &mut check) {
+            return Err(bad(command_id, format!("a paragraph of story {}: {m}", st.id.0)));
+        }
+    }
+    Ok(())
+}
+
+/// The first answer `f` gives for a paragraph of `story`, its table cells, footnotes or endnotes,
+/// at any depth. The walk keeps its own stack, so a deeply nested document can't exhaust the
+/// call stack.
+fn first_in_nested_paras(story: &designcraft_doc::Story, f: &mut impl FnMut(&designcraft_doc::ParaFormat) -> Option<String>) -> Option<String> {
+    let mut pending = vec![story];
+    while let Some(story) = pending.pop() {
+        if let Some(m) = story.paras.iter().find_map(&mut *f) {
+            return Some(m);
+        }
+        pending.extend(story.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text)));
+        pending.extend(story.notes.iter().chain(&story.endnotes).map(|n| &n.text));
+    }
+    None
+}
+
+/// The justification rows the `para` object of `p` sets or clears.
+fn justification_rows_given(p: &Value) -> [bool; 3] {
+    crate::cmd::text::justification_rows_named(p.get("para").and_then(Value::as_object).into_iter().flat_map(|o| o.keys().map(String::as_str)))
+}
+
 /// The style `p[key]` names: none when absent or null; anything but a name is refused.
 fn style_name_param(cmd: &str, p: &Value, key: &str) -> Result<Option<String>> {
     match p.get(key) {
@@ -434,6 +495,7 @@ pub(super) fn create_para(s: &mut Session, p: &Value) -> Result<Value> {
     continue_numbering(p.get("para"), &mut para);
     explicit_default_kinsoku(&mut para, p.get("para"));
     check_grep_styles("style.paragraph.create", &para)?;
+    let mut rows = justification_rows_given(p);
     let mut chars: CharAttrs = attrs("style.paragraph.create", "chars", p, |a: &mut CharAttrs, k, v| a.set_json(k, v))?;
     // Validate caller-supplied fills, not selection fills retained after a swatch is deleted.
     crate::cmd::text::validate_char_fill(&s.doc()?.doc, &chars, "style.paragraph.create")?;
@@ -445,6 +507,7 @@ pub(super) fn create_para(s: &mut Session, p: &Value) -> Result<Value> {
             let mut full = ParaProps_to_attrs(&pp);
             full.merge(&para);
             para = full;
+            rows = [true; 3];
         }
         if let Ok(cp) = serde_json::from_value::<designcraft_doc::CharProps>(cur["chars"].clone()) {
             let mut full = CharProps_to_attrs(&cp);
@@ -452,6 +515,8 @@ pub(super) fn create_para(s: &mut Session, p: &Value) -> Result<Value> {
             chars = full;
         }
     }
+    // The values taken from the selection are checked with the given ones.
+    crate::cmd::text::validate_para_values(&para, "style.paragraph.create")?;
     s.edit(|d, _| {
         let name = Styles::unique_name(|n| d.styles.para(n).is_some(), &base);
         if let Some(b) = &based_on
@@ -467,6 +532,9 @@ pub(super) fn create_para(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("style.paragraph.create", format!("no style `{n}`")));
         }
         d.styles_mut().paragraph.push(ParagraphStyle { name: name.clone(), based_on, next_style: next, para, chars, shortcut: String::new() });
+        // Minimum ≤ Desired ≤ Maximum holds over what the style resolves to.
+        let (resolved, _) = d.styles.resolve_para_style(&name);
+        crate::cmd::text::validate_justification_order(&resolved, rows, "style.paragraph.create")?;
         Ok(json!({"name": name}))
     })
 }
@@ -522,6 +590,8 @@ fn CharProps_to_attrs(p: &designcraft_doc::CharProps) -> CharAttrs {
     designcraft_doc::CharProps::common([p])
 }
 
+/// `style.paragraph.edit`: change a paragraph style's attributes, based-on, next style or name;
+/// a rename follows the style into every use.
 pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("style.paragraph.edit", "missing name"))?.to_string();
     let chars: CharAttrs = attrs("style.paragraph.edit", "chars", p, |a: &mut CharAttrs, k, v| a.set_json(k, v))?;
@@ -578,16 +648,22 @@ pub(super) fn edit_para(s: &mut Session, p: &Value) -> Result<Value> {
         continue_numbering(p.get("para"), &mut para);
         explicit_default_kinsoku(&mut para, p.get("para"));
         check_grep_styles("style.paragraph.edit", &para)?;
+        crate::cmd::text::validate_para_values(&para, "style.paragraph.edit")?;
         let st = d.styles_mut().para_mut(&name).ok_or_else(|| bad("style.paragraph.edit", format!("no style `{name}`")))?;
         st.para.merge(&para);
         st.chars.merge(&chars);
+        // Minimum ≤ Desired ≤ Maximum holds over what the style resolves to: in the rows the edit
+        // names, or in every row when it changes Based On or resets the style.
+        let rows = if reset || based.is_some() { [true; 3] } else { justification_rows_given(p) };
+        check_justification_after_edit(d, &name, rows, "style.paragraph.edit")?;
+        let st = d.styles_mut().para_mut(&name).ok_or_else(|| bad("style.paragraph.edit", format!("no style `{name}`")))?;
         match next {
             Some(Value::String(n)) => st.next_style = Some(n),
             Some(Value::Null) => st.next_style = None,
             _ => {}
         }
         if let Some(n) = rename.clone() {
-            // Every use: other styles, stories, table cells, footnotes, object styles.
+            // Every use: other styles, stories, table cells, footnotes, object styles, running headers.
             rename_style(d, true, &name, &n);
         }
         ok()
@@ -705,14 +781,30 @@ fn redirect_style_refs(d: &mut designcraft_doc::Document, para: bool, from: &str
             st.rev = st.rev.wrapping_add(1);
         });
     }
+    rename_running_headers(d, para, from, to);
 }
 
-/// Point the nested, nested line and GREP styles, and the drop cap style, of paragraph
-/// attributes at a renamed (or deleted, pointed at its replacement) character style.
+/// Point the Running Header variables that pick up paragraph (`para`) or character style `from`
+/// at `to`. A variable of the other kind keeps its style, even under the same name.
+fn rename_running_headers(d: &mut designcraft_doc::Document, para: bool, from: &str, to: &str) {
+    for v in &mut d.text_variables {
+        if let designcraft_doc::vars::VarKind::RunningHeader { style, character, .. } = &mut v.kind
+            && *character != para
+            && style == from
+        {
+            *style = to.to_string();
+        }
+    }
+}
+
+/// Point the nested, nested line and GREP styles, the drop cap style, and the bullet and number
+/// character styles, of paragraph attributes at a renamed (or deleted, pointed at its
+/// replacement) character style.
 fn rename_char_refs(p: &mut ParaAttrs, from: &str, to: &str) {
     let names = p.nested_styles.iter_mut().flatten().map(|n| &mut n.style);
     let names = names.chain(p.nested_line_styles.iter_mut().flatten().map(|n| &mut n.style));
     let names = names.chain(p.drop_cap_style.iter_mut());
+    let names = names.chain(p.bullet_char_style.iter_mut().chain(p.number_char_style.iter_mut()));
     for n in names.chain(p.grep_styles.iter_mut().flatten().map(|g| &mut g.style)) {
         if n == from {
             *n = to.to_string();
@@ -811,7 +903,7 @@ fn delete_style(s: &mut Session, p: &Value, para: bool) -> Result<Value> {
         }
         // The replacement keeps its own Export Tagging.
         st.export_tags.remove(&export_tag_key(para, &name));
-        // Every other use: styles, stories, table cells, nested and GREP styles, notes, defaults.
+        // Every other use: styles, stories, table cells, nested and GREP styles, notes, defaults, list labels, running headers.
         redirect_style_refs(d, para, &name, &repl);
         ok()
     })
@@ -853,6 +945,8 @@ pub(super) fn create_char(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// `style.character.edit`: change a character style's attributes, based-on or name; a rename
+/// follows the style into every use.
 pub(super) fn edit_char(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("style.character.edit", "missing name"))?.to_string();
     if name == designcraft_doc::NO_CHAR_STYLE {
@@ -900,7 +994,7 @@ pub(super) fn edit_char(s: &mut Session, p: &Value) -> Result<Value> {
             st.based_on = b;
         }
         if let Some(n) = &rename {
-            // Every use: other styles, stories, table cells, nested and GREP styles, footnotes.
+            // Every use: other styles, stories, table cells, nested and GREP styles, list labels, footnotes, running headers.
             rename_style(d, false, &name, n);
         }
         ok()
@@ -1088,6 +1182,7 @@ mod cjk_tests {
 
 #[cfg(test)]
 mod delete_tests {
+    use designcraft_doc::vars::{TextVariable, VarKind};
     use designcraft_doc::{CellStyle, ObjectStyle, StoryId, Toc, TocEntry};
     use serde_json::json;
 
@@ -1098,6 +1193,26 @@ mod delete_tests {
         serde_json::to_string(&*s.doc().unwrap().doc).unwrap().contains(&format!("\"{name}\""))
     }
 
+    /// The style the Running Header variable `name` picks up, and whether it's a character style.
+    fn header(s: &Session, name: &str) -> (String, bool) {
+        let d = &s.doc().unwrap().doc;
+        match &d.text_variables[d.variable(name).unwrap()].kind {
+            VarKind::RunningHeader { style, character, .. } => (style.clone(), *character),
+            k => panic!("`{name}` is {k:?}"),
+        }
+    }
+
+    /// What the Running Header variable `name` shows on the first page.
+    fn header_text(s: &Session, name: &str) -> String {
+        let d = s.doc().unwrap().doc.clone();
+        let values = designcraft_compose::vars::values(&d, Some(0), Some(&s.cache.running_index(&d)));
+        values[d.variable(name).unwrap()].clone()
+    }
+
+    /// A document whose character style `Emphasis` is used everywhere one can be: as a based-on
+    /// parent, on text, in a paragraph style's and a paragraph's nested, nested line, GREP, drop
+    /// cap, bullet and number styles, as the footnote reference style, the default character
+    /// style and a character Running Header. Returns the session and the text's story.
     fn char_doc() -> (Session, u64) {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
@@ -1109,9 +1224,11 @@ mod delete_tests {
             "nestedStyles": [{"style": "Emphasis", "through": true, "count": 1, "until": {"kind": "words"}}],
             "grepStyles": [{"style": "Emphasis", "pattern": "\\d+"}],
             "nestedLineStyles": [{"style": "Emphasis", "lines": 1}],
-            "dropCapLines": 2, "dropCapChars": 1, "dropCapStyle": "Emphasis"});
+            "dropCapLines": 2, "dropCapChars": 1, "dropCapStyle": "Emphasis",
+            "listType": "bullets", "bulletCharStyle": "Emphasis", "numberCharStyle": "Emphasis"});
         s.execute("style.paragraph.create", &json!({"name": "Lead", "para": refs})).unwrap();
         s.execute("footnote.options", &json!({"refCharStyle": "Emphasis"})).unwrap();
+        s.execute("variables.define", &json!({"name": "Term", "type": "runningHeader", "style": "Emphasis", "character": true})).unwrap();
         let sid = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "Hi there"})).unwrap()["story"]
             .as_u64()
             .unwrap();
@@ -1142,6 +1259,10 @@ mod delete_tests {
         assert_eq!(lead.grep_styles.as_ref().unwrap()[0].style, "Strong");
         assert_eq!(lead.nested_line_styles.as_ref().unwrap()[0].style, "Strong");
         assert_eq!(lead.drop_cap_style.as_deref(), Some("Strong"));
+        assert_eq!((lead.bullet_char_style.as_deref(), lead.number_char_style.as_deref()), (Some("Strong"), Some("Strong")));
+        let local = &d.story(StoryId(sid)).unwrap().paras[0].para;
+        assert_eq!((local.bullet_char_style.as_deref(), local.number_char_style.as_deref()), (Some("Strong"), Some("Strong")));
+        assert_eq!(header(&s, "Term"), ("Strong".into(), true));
         assert_eq!(d.footnote_options.ref_char_style, "Strong");
         assert_eq!(d.styles.default_character, "Strong");
         // One undo step brings the style and every use back.
@@ -1149,16 +1270,29 @@ mod delete_tests {
         s.execute("edit.undo", &json!({})).unwrap();
         assert!(s.doc().unwrap().doc.styles.char_style("Emphasis").is_some());
         assert_eq!(s.doc().unwrap().doc.story(StoryId(sid)).unwrap().chars[0].format.style, "Emphasis");
+        assert_eq!(header(&s, "Term"), ("Emphasis".into(), true));
+        assert_eq!(s.doc().unwrap().doc.styles.para("Lead").unwrap().para.bullet_char_style.as_deref(), Some("Emphasis"));
     }
 
+    /// Deleting with no replacement points every use at `[None]`, a character Running Header too,
+    /// as InDesign does. Such a header then picks up text with no character style, as one defined
+    /// with `[None]` does in InDesign: a Last on Page header that showed the styled `Hi` now shows
+    /// the unstyled `there` after it.
     #[test]
     fn deleting_a_character_style_for_none_unsets_based_on() {
         let (mut s, _) = char_doc();
+        let last = json!({"name": "Last", "type": "runningHeader", "style": "Emphasis", "character": true, "use": "lastOnPage"});
+        s.execute("variables.define", &last).unwrap();
+        assert_eq!((header_text(&s, "Term"), header_text(&s, "Last")), ("Hi".into(), "Hi".into()));
         s.execute("style.character.delete", &json!({"name": "Emphasis"})).unwrap();
+        assert_eq!(header_text(&s, "Last"), "there", "the header shows the last unstyled text on the page");
         assert!(!named(&s, "Emphasis"), "no dangling reference");
         let d = s.doc().unwrap().doc.clone();
         assert_eq!(d.styles.char_style("Child").unwrap().based_on, None);
         assert_eq!(d.footnote_options.ref_char_style, designcraft_doc::NO_CHAR_STYLE);
+        let lead = &d.styles.para("Lead").unwrap().para;
+        assert_eq!(lead.bullet_char_style.as_deref(), Some(designcraft_doc::NO_CHAR_STYLE));
+        assert_eq!(header(&s, "Term"), (designcraft_doc::NO_CHAR_STYLE.into(), true));
     }
 
     /// Replacing a style with its own descendant rebases the deleted style's children on its
@@ -1216,6 +1350,8 @@ mod delete_tests {
             d.endnote_options.para_style = "Table Body".into();
             d.endnote_options.heading_style = "Table Body".into();
             d.settings.epub_split = designcraft_doc::EpubSplit::Style("Table Body".into());
+            let kind = VarKind::RunningHeader { style: "Table Body".into(), use_: Default::default(), character: false };
+            d.text_variables.push(TextVariable::new("Section", kind));
             d.toc = Some(Toc {
                 story,
                 title: "Contents".into(),
@@ -1236,8 +1372,70 @@ mod delete_tests {
         assert_eq!(d.styles.default_paragraph, "Body");
         assert_eq!(d.endnote_options.heading_style, "Body");
         assert_eq!(d.settings.epub_split, designcraft_doc::EpubSplit::Style("Body".into()), "EPUB Split Document follows the replacement");
+        assert_eq!(header(&s, "Section"), ("Body".into(), false));
         let after = s.execute("preflight.run", &json!({})).unwrap();
         assert!(!after.to_string().contains("Table Body"), "{after}");
+    }
+
+    /// #1794: a rename moves the Running Headers of the style's kind (only those: a paragraph and a
+    /// character style can share a name) and the bullet and number character styles, of styles
+    /// and of local paragraph formatting. The headers still show their text on the page and the
+    /// labels keep their style's size; one undo each puts the old names back.
+    #[test]
+    fn renaming_a_style_moves_running_headers_and_list_label_styles() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Chapter"})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Dot", "chars": {"size": 30}})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Item", "para": {"listType": "bullets", "bulletCharStyle": "Dot"}})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 400], "content": "text", "text": "Origins\nFirst\nSecond"})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        let select = |s: &mut Session, anchor: usize, focus: usize| {
+            s.execute("text.select", &json!({"story": sid, "anchor": anchor, "focus": focus})).unwrap();
+        };
+        select(&mut s, 0, 0);
+        s.execute("style.paragraph.apply", &json!({"name": "Chapter"})).unwrap();
+        select(&mut s, 8, 8);
+        s.execute("style.paragraph.apply", &json!({"name": "Item"})).unwrap();
+        select(&mut s, 14, 14);
+        s.execute("type.para", &json!({"attrs": {"listType": "numbers", "numberCharStyle": "Dot"}})).unwrap();
+        select(&mut s, 14, 17);
+        s.execute("style.character.apply", &json!({"name": "Dot"})).unwrap();
+        let vars = [("Chapter Head", "Chapter", false), ("Dot Head", "Dot", true), ("Para Dot", "Dot", false), ("Char Chapter", "Chapter", true)];
+        for (name, style, character) in vars {
+            s.execute("variables.define", &json!({"name": name, "type": "runningHeader", "style": style, "character": character})).unwrap();
+        }
+        // What the four headers show on page 1, and the list labels' (character, size).
+        let shown = |s: &Session| {
+            let d = s.doc().unwrap().doc.clone();
+            let values = designcraft_compose::vars::values(&d, Some(0), Some(&s.cache.running_index(&d)));
+            let values: Vec<String> = vars.iter().map(|(name, ..)| values[d.variable(name).unwrap()].clone()).collect();
+            let cs = s.cache.get(&d, StoryId(sid), Some(0));
+            let glyphs = cs.frames.iter().flat_map(|f| &f.lines).flat_map(|l| &l.glyphs);
+            let labels = glyphs.filter(|g| g.generated_text.is_some() && g.rendered_char != '\t');
+            let labels: Vec<(char, f64)> = labels.map(|g| (g.rendered_char, cs.styles[g.style as usize].size)).collect();
+            (values, labels)
+        };
+        let before = shown(&s);
+        assert_eq!(before.0, ["Origins", "Sec", "", ""]);
+        assert_eq!(before.1, [('\u{2022}', 30.0), ('1', 30.0), ('.', 30.0)], "the labels are set in Dot");
+
+        s.execute("style.paragraph.edit", &json!({"name": "Chapter", "rename": "Title"})).unwrap();
+        s.execute("style.character.edit", &json!({"name": "Dot", "rename": "Marker"})).unwrap();
+        let headers: Vec<_> = vars.iter().map(|(name, ..)| header(&s, name)).collect();
+        let expect = [("Title", false), ("Marker", true), ("Dot", false), ("Chapter", true)];
+        assert_eq!(headers, expect.map(|(n, c)| (n.to_string(), c)));
+        let d = s.doc().unwrap().doc.clone();
+        assert_eq!(d.styles.para("Item").unwrap().para.bullet_char_style.as_deref(), Some("Marker"));
+        assert_eq!(d.story(StoryId(sid)).unwrap().paras[2].para.number_char_style.as_deref(), Some("Marker"));
+        assert_eq!(shown(&s), before, "the headers and labels look as they did");
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        let headers: Vec<_> = vars.iter().map(|(name, ..)| header(&s, name)).collect();
+        assert_eq!(headers, vars.map(|(_, style, c)| (style.to_string(), c)));
+        assert_eq!(s.doc().unwrap().doc.styles.para("Item").unwrap().para.bullet_char_style.as_deref(), Some("Dot"));
+        assert_eq!(shown(&s), before);
     }
 }
 
