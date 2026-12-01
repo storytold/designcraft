@@ -140,7 +140,7 @@ mod framework {
     use egui::{Color32, CornerRadius, Rect, Response, Ui, Vec2, vec2};
     use serde_json::{Value, json};
 
-    use super::{Document, DropAt, Item, ItemId, LayerId, LayersDrag, MAX_DEPTH, c32, drop_command, item_label};
+    use super::{Document, DropAt, Item, ItemId, LayerId, LayersDrag, MAX_DEPTH, SpreadRef, c32, drop_command, item_label};
     use crate::DesignApp;
 
     const EYE: ColumnKey = ColumnKey::new("eye");
