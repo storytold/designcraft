@@ -587,7 +587,10 @@ mod framework {
                     });
                     text_rect.max.x = (text_rect.max.x - gutter).max(text_rect.min.x);
                     if rtl_break {
-                        text_rect.min.x = (text_rect.min.x + gutter).min(text_rect.max.x);
+                        // Leave a font-size worth of editing room when possible. In a narrower column,
+                        // let the clip trim the optional mark rather than taking space from the text.
+                        let left_gutter = (text_rect.width() - gutter).clamp(0.0, gutter);
+                        text_rect.min.x += left_gutter;
                     }
                 }
                 cx.text(text_key(), text_rect, &PlainText, value, &options);
