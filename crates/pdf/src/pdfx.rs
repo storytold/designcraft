@@ -199,13 +199,14 @@ const XMP_NAMESPACES: &[(&str, &str)] =
     &[("pdfxid", "http://www.npes.org/pdfx/ns/id/"), ("xmp", "http://ns.adobe.com/xap/1.0/"), ("xmpMM", "http://ns.adobe.com/xap/1.0/mm/")];
 
 /// The catalog's XMP metadata packet as XML, its names in [`XMP_NAMESPACES`] given those
-/// prefixes whatever prefix the packet binds them to and wherever it declares them.
+/// prefixes whatever prefix the packet binds them to and wherever it declares them. Read
+/// strictly: a packet that isn't well-formed (an undefined entity included) names nothing.
 fn xmp_metadata(file: &craft_pdf::syntax::Pdf) -> Option<craft_xml::El> {
     let xref = file.xref();
     let catalog = xref.get::<Dict<'_>>(xref.root_id())?;
     let data = catalog.get::<Stream<'_>>(b"Metadata")?.decoded().ok()?;
     let names = craft_xml::Canonical::new(XMP_NAMESPACES);
-    craft_xml::Options::canonical(&names).parse(&data).ok()
+    craft_xml::Options::canonical(&names).strict().parse(&data).ok()
 }
 
 /// The value of the XMP property `name` (`prefix:local`, a prefix of [`XMP_NAMESPACES`]),

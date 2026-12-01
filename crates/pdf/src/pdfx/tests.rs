@@ -709,8 +709,8 @@ fn xmp_properties_are_found_by_namespace_whatever_the_prefix_or_form() {
     }
 }
 
-/// A packet that names another PDF/X version, lacks the properties, or uses their prefixes for
-/// other namespaces still fails.
+/// A packet that names another PDF/X version, lacks the properties, uses their prefixes for
+/// other namespaces, or isn't well-formed still fails.
 #[test]
 fn xmp_without_a_pdfx4_version_or_metadata_date_fails() {
     let packets = [
@@ -722,6 +722,11 @@ fn xmp_without_a_pdfx4_version_or_metadata_date_fails() {
         "<rdf:Description rdf:about=\"\" xmlns:pdfxid=\"http://example.com/other/\" xmlns:xmp=\"http://example.com/xap/\">\
          <pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion><xmp:MetadataDate>2026-01-02T03:04:05Z</xmp:MetadataDate></rdf:Description>"
             .to_string(),
+        // An undefined entity isn't dropped to make `PDF/X-4`.
+        format!(
+            "<rdf:Description rdf:about=\"\" xmlns:pdfxid=\"{PDFXID}\" xmlns:xmp=\"{XMP}\">\
+             <pdfxid:GTS_PDFXVersion>PDF/X-&bogus;4</pdfxid:GTS_PDFXVersion><xmp:MetadataDate>2026-01-02T03:04:05Z</xmp:MetadataDate></rdf:Description>"
+        ),
     ];
     for packet in packets {
         let issues = xmp_issues(&packet);
