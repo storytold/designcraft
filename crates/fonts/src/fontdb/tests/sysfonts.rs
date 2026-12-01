@@ -137,6 +137,29 @@ fn every_lookup_by_name_finds_installed_fonts_in_a_fresh_database() {
     assert_eq!(db.face("No Such Font", "Regular").family, FALLBACK_FAMILY);
 }
 
+/// A family that is both installed and bundled in an application (Microsoft Word's own Times New
+/// Roman next to the system's, which is a different version with other ligatures) loads from the
+/// installed file, whatever the paths sort like: the font InDesign sets the text in.
+#[test]
+fn an_installed_font_comes_before_one_bundled_in_an_application() {
+    let base = std::env::temp_dir().join(format!("dc-sysfonts-{}-bundled", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    // The bundle's folder sorts before the installed one.
+    let bundled = base.join("a/Office.app/Contents/Resources/DFonts");
+    let installed = base.join("z/Fonts");
+    for d in [&bundled, &installed] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("Sysfont-Regular.ttf"), renamed("SourceSans3-Regular.ttf")).unwrap();
+    }
+    let db = FontDb::with_font_dirs(vec![bundled.clone(), installed.clone()]);
+    let face = db.face(FAMILY, "Regular");
+    let path = face.source.path().expect("an installed file").to_path_buf();
+    assert!(path.starts_with(&installed), "loaded from {path:?}");
+    // With only the bundle, its font is still there.
+    let only = FontDb::with_font_dirs(vec![bundled.clone()]).face(FAMILY, "Regular");
+    assert!(only.source.path().is_some_and(|p| p.starts_with(&bundled)));
+}
+
 #[test]
 fn the_scan_reads_collections_and_loads_fonts_only_when_used() {
     let dir = font_dir("collection");
