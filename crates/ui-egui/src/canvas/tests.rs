@@ -1651,6 +1651,68 @@ fn frame_edges_are_painted_for_the_frames_in_view() {
     assert_eq!(edges(Xf { origin: Point::new(layout.slots[0].bounds.x0, frame.y0 - 20.0), ..near }), 0);
 }
 
+/// The view follows the caret as InDesign's does: when the caret moves to where its line isn't in
+/// view (here to the end of a long story, back to its start, and into a new footnote at the foot
+/// of the frame), the view scrolls just enough to show the whole line, keeping zoom. Scrolling
+/// away by hand doesn't pull it back.
+#[test]
+fn the_view_scrolls_just_enough_to_keep_the_caret_in_sight() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let text = (1..=40).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n");
+    let id = app.run("frame.create", json!({"rect": [36, 36, 400, 750], "content": "text", "text": text})).unwrap()["id"].as_u64().unwrap();
+    let story = out_frame(&app.session.doc().unwrap().doc, id).text_frame().unwrap().story.0;
+    // A short window onto the top of the page, at 100%.
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 300.0));
+    app.canvas_rect = Some(rect);
+    let top = {
+        let doc = &app.session.doc().unwrap().doc;
+        CanvasLayout::new(doc, false).slot(SpreadRef::Doc(0)).unwrap().to_canvas(Point::new(0.0, 0.0))
+    };
+    *app.view_mut().unwrap() = crate::state::View { zoom: 1.0, origin: Point::new(top.x - 20.0, top.y - 20.0), fitted: true, rotation: 0 };
+    let ctx = egui::Context::default();
+    let caret_on_screen = |app: &mut DesignApp| {
+        let (a, b) = app.session.text_caret(app.view_info()).unwrap();
+        let xf = Xf::new(rect, app.view().unwrap());
+        (xf.to_screen(a), xf.to_screen(b))
+    };
+    let select = |app: &mut DesignApp, at: usize| {
+        app.run("text.select", json!({"story": story, "anchor": at, "focus": at})).unwrap();
+        super::view::follow_caret(app, &ctx, rect);
+    };
+    select(&mut app, 0);
+    let start = app.view().unwrap().origin;
+    // To the end of the story, far below the window: the view scrolls down, no further than to
+    // show the line at the bottom, and keeps its zoom and its place across.
+    select(&mut app, text.len());
+    let v = *app.view().unwrap();
+    assert!(v.origin.y > start.y && v.origin.x == start.x && v.zoom == 1.0, "{v:?}");
+    let (a, b) = caret_on_screen(&mut app);
+    assert!(rect.contains(a) && rect.contains(b), "the whole caret line shows: {a:?} {b:?}");
+    assert!(b.y > rect.center().y, "just enough, so the line is near the bottom: {b:?}");
+    // Scrolled back up by hand, with the caret where it was: the view stays put.
+    app.view_mut().unwrap().origin = start;
+    super::view::follow_caret(&mut app, &ctx, rect);
+    assert_eq!(app.view().unwrap().origin, start);
+    // The caret back at the start shows without scrolling; moved down again, the view follows.
+    select(&mut app, 0);
+    assert_eq!(app.view().unwrap().origin, start);
+    select(&mut app, text.len());
+    assert!(app.view().unwrap().origin.y > start.y);
+    // Back to the start: the view scrolls up, no further than to show the first line.
+    select(&mut app, 0);
+    let (a, _) = caret_on_screen(&mut app);
+    assert!(rect.contains(a) && a.y < rect.center().y, "{a:?}");
+    // Insert Footnote takes the caret to the note at the foot of the frame: the view goes there.
+    app.view_mut().unwrap().origin = start;
+    super::view::follow_caret(&mut app, &ctx, rect);
+    app.run("footnote.insert", json!({})).unwrap();
+    super::view::follow_caret(&mut app, &ctx, rect);
+    assert!(app.view().unwrap().origin.y > start.y + 300.0);
+    let (a, b) = caret_on_screen(&mut app);
+    assert!(rect.contains(a) && rect.contains(b), "the footnote's caret shows: {a:?} {b:?}");
+}
+
 #[test]
 fn right_clicking_a_ruler_sets_that_rulers_units() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
