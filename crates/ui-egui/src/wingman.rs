@@ -14,22 +14,15 @@ fn available(app: &DesignApp) -> bool {
     app.ui.show_wingman_pane && app.ui.screen_mode != crate::ScreenMode::Presentation && app.ui.hidden_panels == 0
 }
 
-/// Reserve the trailing tile before laying out the scrollable title-bar controls.
-pub(super) fn launcher(app: &mut DesignApp, ui: &mut egui::Ui, band: egui::Rect) -> egui::Rect {
-    if !available(app) || band.width() < 128.0 {
-        app.wingman_launcher = None;
-        return band;
+/// The title bar owns layout; apply the returned state once its controls have run.
+pub(super) fn launcher(app: &DesignApp, ui: &mut egui::Ui) -> Option<(egui::Id, bool)> {
+    if !available(app) {
+        return None;
     }
-    let tile = egui::Rect::from_min_max(egui::pos2(band.right() - 88.0, band.top()), band.max);
+    let mut open = app.wingman_open;
     let label = crate::i18n::tr(&app.ui.language, "Wingman");
-    ui.scope_builder(egui::UiBuilder::new().max_rect(tile).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-        let response = craft_wingman::commands::ribbon_tile(ui, &mut app.wingman_open, &label, true);
-        app.wingman_launcher = Some(response.id);
-        if response.clicked() && !app.wingman_open {
-            app.wingman.close();
-        }
-    });
-    egui::Rect::from_min_max(band.min, egui::pos2(tile.left() - 6.0, band.bottom()))
+    let response = craft_wingman::commands::ribbon_tile(ui, &mut open, &label, true);
+    Some((response.id, open))
 }
 
 pub(super) fn close_if_unavailable(app: &mut DesignApp) {

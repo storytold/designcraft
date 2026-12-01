@@ -36,7 +36,9 @@ fn compact_title_ribbon_stays_reachable_on_home_and_focus_returns_on_close() {
     use egui_kittest::{Harness, kittest::Queryable};
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.ui.show_wingman_pane = true;
-    let mut h = Harness::builder().with_size(egui::vec2(740.0, 650.0)).build_ui_state(
+    let ctx = egui::Context::default();
+    app.install_framework(&ctx);
+    let mut h = Harness::builder().with_context(ctx).with_size(egui::vec2(740.0, 650.0)).build_ui_state(
         |ui, app: &mut DesignApp| {
             app.logic(ui.ctx());
             app.ui(ui);

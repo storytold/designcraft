@@ -1,6 +1,7 @@
 //! Line breaking: the paragraph composer (Knuth–Plass total fit), the single-line composer
 //! (greedy first fit) and balanced ragged lines. All work on a paragraph's glyphs and a per-line
-//! measure function.
+//! measure function. Where a breaker needs source text, pass the full story because glyph byte
+//! offsets are story-relative.
 //!
 //! Justification uses *prioritised* elastic material (plan: typography §5.2): word spaces first,
 //! then letter spacing (every glyph gets elastic width from the paragraph's letter-spacing range),
@@ -360,6 +361,39 @@ fn right_hang(g: &Glyph, sp: &Spacing) -> f64 {
     g.cjk_hang.max(hang_right(g, sp)) - g.moji.end
 }
 
+/// May a line break after the dot at glyph `i`, as in a web address? It takes three letters right
+/// before the dot and two right after it, so that abbreviations ("e.g.", "U.S.A.", "Ph.D.") and
+/// decimals stay whole.
+pub(super) fn dot_break(text: &str, glyphs: &[Glyph], i: usize) -> bool {
+    let dot = &glyphs[i];
+    if dot.ch != '.' || dot.generated_text.is_some() || dot.list_label || glyphs.get(i + 1).is_some_and(|next| next.byte == dot.byte) {
+        return false;
+    }
+    // Only the first glyph owns the source bytes. Generated glyphs stop the letter run.
+    let owns_text = |g: &&Glyph| g.len > 0 || g.generated_text.is_some() || g.list_label;
+    let source = |g: &Glyph| {
+        if g.generated_text.is_some() || g.list_label {
+            return None;
+        }
+        text.get(g.byte..g.byte.checked_add(g.len)?)
+    };
+    let before = glyphs[..i].iter().rev().skip_while(|g| g.byte == dot.byte).filter(owns_text).map_while(source).flat_map(|s| s.chars().rev());
+    let after = glyphs[i + 1..].iter().filter(owns_text).map_while(source).flat_map(str::chars);
+    has_dot_letters(before, 3) && has_dot_letters(after, 2)
+}
+
+fn has_dot_letters(chars: impl Iterator<Item = char>, minimum: usize) -> bool {
+    // Some combining marks have the Unicode Alphabetic property as well.
+    static MARK: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| regex::Regex::new(r"\A\p{M}\z").ok());
+    let Some(mark) = MARK.as_ref() else { return false };
+    chars
+        .filter(|&c| c.is_ascii() || !mark.is_match(c.encode_utf8(&mut [0; 4])))
+        .take_while(|&c| c.is_alphabetic() && !is_cjk(c))
+        .take(minimum)
+        .count()
+        == minimum
+}
+
 /// The part of a hyphen after `g` (of width `hw`) that hangs past the line's end.
 fn hyphen_hang(g: &Glyph, hw: f64, sp: &Spacing) -> f64 {
     if sp.optical { hw * hang('-').1 * optical_scale(g, sp) } else { 0.0 }
@@ -398,7 +432,7 @@ fn push_inword(it: &mut Vec<Item>, ig: &mut Vec<usize>, p: Item, g: usize, sp: &
 
 /// Build Knuth items. `item_glyph[k]` = glyph index of item k (penalties: the glyph *before* which the break happens).
 /// `emergency_after[i]` allows an emergency break after glyph `i` (see [`overlong_words`]).
-fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &Spacing) -> (Vec<Item>, Vec<usize>) {
+fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &Spacing) -> (Vec<Item>, Vec<usize>) {
     let mut it: Vec<Item> = Vec::with_capacity(glyphs.len() * 2 + 2);
     let mut ig = Vec::with_capacity(glyphs.len() * 2 + 2);
     let n = glyphs.len();
@@ -487,7 +521,10 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
                 p.hang = right_hang(g, sp);
                 p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
                 push_inword(&mut it, &mut ig, p, i + 1, sp);
-            } else if matches!(g.ch, '\u{2013}' | '\u{2014}' | '/') || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp)) {
+            } else if matches!(g.ch, '\u{2013}' | '\u{2014}' | '/')
+                || dot_break(text, glyphs, i)
+                || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp))
+            {
                 let mut p = Item::penalty(0.0, 0.0, false);
                 p.hang = right_hang(g, sp);
                 p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
@@ -535,17 +572,17 @@ struct Node {
 }
 
 /// Knuth–Plass total-fit line breaking. `width(line)` gives each line's measure.
-pub fn knuth_plass(glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing, width: &dyn Fn(usize) -> f64) -> Vec<Break> {
+pub fn knuth_plass(text: &str, glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing, width: &dyn Fn(usize) -> f64) -> Vec<Break> {
     if glyphs.is_empty() {
         return vec![Break { start: 0, end: 0, next: 0, hyphen: false, forced: true }];
     }
-    let (mut items, mut ig) = items(glyphs, hyph_after, &[], sp);
+    let (mut items, mut ig) = items(text, glyphs, hyph_after, &[], sp);
     // A word gets emergency breaks only when no line could hold it: beside a wrap object some
     // lines are slivers much narrower than the measure, and a word that fits a full line goes
     // there instead of being split.
     let widest = (0..=glyphs.len().min(64)).map(width).fold(1.0, f64::max);
     if let Some(emergency_after) = overlong_words(&items, &ig, glyphs, widest) {
-        (items, ig) = self::items(glyphs, hyph_after, &emergency_after, sp);
+        (items, ig) = self::items(text, glyphs, hyph_after, &emergency_after, sp);
     }
     for tolerance in [2.5, 12.0, f64::INFINITY] {
         if let Some(b) =
@@ -554,15 +591,15 @@ pub fn knuth_plass(glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing, width: &
             return b;
         }
     }
-    greedy(glyphs, hyph_after, sp, width, &|_, _, _| 0.0)
+    greedy(text, glyphs, hyph_after, sp, width, &|_, _, _| 0.0)
 }
 
 /// Width of the first word of `glyphs` after any leading spaces, fully shrunk (the boxes up to
 /// the first break opportunity, emergency breaks aside, and the hyphen a break there adds).
-pub fn first_word_width(glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing) -> f64 {
+pub fn first_word_width(text: &str, glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing) -> f64 {
     // A word this long is wider than any line; the rest of the paragraph doesn't matter.
     let n = glyphs.len().min(256);
-    let (items, _) = items(glyphs.get(..n).unwrap_or(glyphs), hyph_after.get(..n).unwrap_or(hyph_after), &[], sp);
+    let (items, _) = items(text, glyphs.get(..n).unwrap_or(glyphs), hyph_after.get(..n).unwrap_or(hyph_after), &[], sp);
     let mut w = 0.0;
     let mut started = false;
     for it in &items {
@@ -929,6 +966,7 @@ fn emergency_split(glyphs: &[Glyph], start: usize, i: usize) -> usize {
 /// `tab(line, x, i)` is the advance of the tab glyph `i` when it starts `x` from the start of
 /// line `line`: tabs have no width until they reach their stop, which depends on where they sit.
 pub fn greedy(
+    text: &str,
     glyphs: &[Glyph],
     hyph_after: &[bool],
     sp: &Spacing,
@@ -1012,6 +1050,7 @@ pub fn greedy(
                         }
                     }
                 } else if matches!(g.ch, '-' | '\u{2010}' | '\u{2013}' | '\u{2014}' | '/')
+                    || dot_break(text, glyphs, i)
                     || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp))
                 {
                     last_ok = Some((i + 1, false));
@@ -1064,15 +1103,15 @@ pub fn line_width(glyphs: &[Glyph], b: &Break) -> f64 {
 
 /// Balance Ragged Lines: keep the composer's line count but make the lines as even as possible,
 /// by composing against the narrowest measure that still yields that many lines.
-pub fn balanced(glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing, width: &dyn Fn(usize) -> f64) -> Vec<Break> {
-    let base = knuth_plass(glyphs, hyph_after, sp, width);
+pub fn balanced(text: &str, glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing, width: &dyn Fn(usize) -> f64) -> Vec<Break> {
+    let base = knuth_plass(text, glyphs, hyph_after, sp, width);
     let n = base.len();
     if n < 2 || glyphs.len() > 3000 || base[..n - 1].iter().any(|b| b.forced) {
         return base;
     }
     let ok = |f: f64| -> Option<Vec<Break>> {
         let w = |j: usize| width(j) * f;
-        let br = knuth_plass(glyphs, hyph_after, sp, &w);
+        let br = knuth_plass(text, glyphs, hyph_after, sp, &w);
         (br.len() == n && br.iter().enumerate().all(|(j, b)| line_width(glyphs, b) <= w(j) + 0.01)).then_some(br)
     };
     let (mut lo, mut hi) = (0.3, 1.0);
