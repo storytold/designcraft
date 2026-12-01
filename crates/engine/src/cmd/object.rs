@@ -49,7 +49,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create Frame",
             [],
             None,
-            "{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, caret?: bool, vertical?: bool (text: a new vertical story)}",
+            "{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, caret?: bool, vertical?: bool (text: a new vertical story)}. A graphic frame takes the default graphic frame style; a text frame takes the default text frame style, with its Text Frame General Options and paragraph style",
             has_doc,
             frame_create
         ),
@@ -1035,11 +1035,12 @@ fn frame_create(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
             if let Some(os) = &os
-                && let Some(mut st) = d.story(sid).cloned()
-                && os.restyle(&d.styles, &mut st)
-                && let Some(own) = d.story_mut(sid)
+                && os.paragraph_style.is_some()
             {
-                *own = st;
+                let styles = d.styles.clone();
+                if let Some(st) = d.story_mut(sid) {
+                    os.restyle(&styles, st);
+                }
             }
             super::text::set_story_direction(d, &[sid], vertical);
             *sel = if caret {
