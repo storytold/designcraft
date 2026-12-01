@@ -2184,12 +2184,11 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
     let note_column = NoteColumn { frame_index: cur.fi, column_index: cur.col, width: col_w, frame: f };
     let reserve = notes.reserve(doc, note_column, &line_notes, opts);
     let reserve = if cur.last_baseline.is_none() { notes.reserve(doc, note_column, &[], opts) } else { reserve };
-    let fit_descent =
-        if f.opts.path.is_some() || f.vertical || reserve > 0.0 || line_glyphs.iter().any(|g| sub_objects.get(&g.byte).is_some_and(|o| !o.custom)) {
-            desc
-        } else {
-            0.0
-        };
+    let fit_descent = if f.opts.path.is_some() || f.vertical || line_glyphs.iter().any(|g| sub_objects.get(&g.byte).is_some_and(|o| !o.custom)) {
+        desc
+    } else {
+        0.0
+    };
     let fits = baseline + fit_descent <= col.y1 - reserve + 0.01 && !capped;
     if !fits
         && !pp.hyph_across_column
@@ -2712,8 +2711,14 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             // the frame with that room left.
             if placed_notes {
                 let r = notes.reserve(doc, note_column, &[], opts);
-                if notes.earlier_columns_collide(&out.frames[cur.fi].lines, cur.fi, cur.col, &cols[cur.fi], r)
-                    && let Some(j) = out.frames[cur.fi].lines.first().map(|l| l.para)
+                if notes.earlier_columns_collide(
+                    &out.frames[cur.fi].lines,
+                    cur.fi,
+                    cur.col,
+                    &cols[cur.fi],
+                    r,
+                    frames[cur.fi].vertical || frames[cur.fi].opts.path.is_some(),
+                ) && let Some(j) = out.frames[cur.fi].lines.first().map(|l| l.para)
                 {
                     rewind(j, snaps, note_snaps, notes, out, cur, list_counter, force_col, line_cap, no_hyph);
                     return LinePlacement::Restart(j);
@@ -6358,10 +6363,14 @@ fn vertical_justify(
         let ink_bottom = idx.iter().map(|&i| ft.lines[i].baseline + ft.lines[i].descent).fold(tables, f64::max);
         // The bottom of the text is the last baseline, as the top is the first baseline: the
         // descenders of the last line hang below it, into the bottom inset and past it, in shaped
-        // frames as in rectangular ones. Above footnotes, and in vertical frames, the descenders
-        // stay inside the text area, as when the lines are fitted.
+        // frames as in rectangular ones. Above footnotes the last baseline is what clears the
+        // notes, as when the lines are fitted (measured in InDesign 2026: Bottom puts the last
+        // baseline at the notes' limit, Center half the room); in vertical frames, and with inline
+        // objects, the descenders stay inside the text area.
         // `space`: the room under the bottom of the text.
-        let inside = f.vertical || note_top <= f.area.y1;
+        // Lines with inline objects keep the descent in the fit (see `fit_descent`).
+        let inline_objects = ft.objects.iter().any(|o| !matches!(o.object.position, designcraft_doc::AnchorPosition::Custom { .. }));
+        let inside = f.vertical || (note_top <= f.area.y1 && inline_objects);
         let space = if inside { limit - ink_bottom } else { limit - last_baseline };
         // Center and Bottom move the lines together: the nearest text wrap under them is the
         // bottom of the room they move down into, so the room is the least any line has before a

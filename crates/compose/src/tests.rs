@@ -2833,9 +2833,10 @@ fn footnotes_sit_at_the_column_bottom_and_push_text() {
     assert_eq!(b.label, "2");
     assert!(a.rect.y1 <= b.rect.y0 + 1e-6, "stacked in order");
     let area = ft.columns[0];
-    assert!((b.rect.y1 - area.y1).abs() < 1e-6, "last footnote ends at the column bottom");
+    let b_last = b.origin.y + b.text.frames[0].lines.last().unwrap().baseline;
+    assert!((b_last - area.y1).abs() < 1e-6, "the last footnote's last baseline sits on the column bottom");
     let last = ft.lines.last().unwrap();
-    assert!(last.baseline + last.descent <= a.rect.y0 - d.footnote_options.space_before + 0.01, "text clears the footnotes");
+    assert!(last.baseline <= a.rect.y0 - d.footnote_options.space_before + 0.01, "text clears the footnotes");
     assert!(a.text.frames[0].lines.len() >= 2);
     // The rule sits above the first footnote.
     assert!(ft.decos.iter().any(|dc| (dc.rect.width() - 72.0).abs() < 1e-6 && dc.rect.y1 <= a.rect.y0 + 1e-6));
@@ -2878,7 +2879,9 @@ fn justified_content_clears_footnotes(mode: designcraft_doc::VerticalJustificati
         assert_eq!(ft.notes.len(), 1);
         assert_eq!(ft.notes[0].rect, original.notes[0].rect, "footnotes must not move");
         let limit = ft.notes[0].rect.y0 - d.footnote_options.space_before;
-        assert!(ft.lines.iter().all(|l| l.baseline + l.descent <= limit + 0.01), "lines overlap footnotes in {mode:?}, span {span}");
+        // Text clears the notes by its baseline, as when it is fitted: its descenders may reach into
+        // the notes' spacing.
+        assert!(ft.lines.iter().all(|l| l.baseline <= limit + 0.01), "lines overlap footnotes in {mode:?}, span {span}");
         assert!(ft.tables.iter().flat_map(|t| &t.cells).all(|c| c.rect.y1 <= limit + 0.01), "cells overlap footnotes in {mode:?}, span {span}");
         assert!(ft.lines.last().unwrap().baseline > original.lines.last().unwrap().baseline + 0.01, "content must still move down");
         if table {
@@ -2886,6 +2889,91 @@ fn justified_content_clears_footnotes(mode: designcraft_doc::VerticalJustificati
             assert!(ft.tables[0].rect.y1 > original.tables[0].rect.y1 + 0.01, "table must still move down");
         }
     }
+}
+
+/// Bottom justification above footnotes puts the last baseline at the notes' limit, and Center
+/// halves the room (measured in InDesign 2026: 12 pt Arial above a one-line 9 pt note, the last
+/// baseline went 2.9 pt lower than when the line's descent was kept clear).
+#[test]
+fn bottom_justification_puts_the_last_baseline_at_the_footnote_limit() {
+    use designcraft_doc::VerticalJustification as Vj;
+    let last = |mode: Vj| {
+        let (mut d, sid, fid) =
+            doc_with("Alpha beta gamma delta epsilon zeta eta theta iota kappa.", Rect::new(0.0, 0.0, 120.0, 200.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().insert_note(5, "Short note.", ParaFormat::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = mode;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = cs.frame(fid).unwrap();
+        (ft.lines.last().unwrap().baseline, ft.notes[0].rect.y0 - d.footnote_options.space_before, ft.lines.first().unwrap().baseline)
+    };
+    let (bottom, limit, _) = last(Vj::Bottom);
+    assert!((bottom - limit).abs() < 0.01, "last baseline {bottom}, limit {limit}");
+    let (top_last, _, _) = last(Vj::Top);
+    let (center, _, _) = last(Vj::Center);
+    assert!((center - (top_last + bottom) / 2.0).abs() < 0.01, "center {center} between {top_last} and {bottom}");
+}
+
+/// An anchored object with a Custom position is not in the text's flow: a frame with only one still
+/// justifies by the baseline above its footnotes, like one without objects (as line fitting does).
+#[test]
+fn a_custom_anchored_object_does_not_keep_the_descent_clear_of_footnotes() {
+    use designcraft_doc::VerticalJustification as Vj;
+    let last = |custom: bool| {
+        let (mut d, sid, fid) =
+            doc_with("Alpha beta gamma delta epsilon zeta eta theta iota kappa.", Rect::new(0.0, 0.0, 120.0, 200.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().insert_note(5, "Short note.", ParaFormat::default());
+        if custom {
+            let it = designcraft_doc::Item::new(
+                ItemId(d.alloc()),
+                d.default_layer(),
+                designcraft_doc::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 6.0, 6.0)),
+            );
+            let pos = designcraft_doc::AnchorPosition::Custom {
+                x_relative: Default::default(),
+                y_relative: Default::default(),
+                x_offset: 0.0,
+                y_offset: 0.0,
+                object_point: 0,
+                ref_point: 0,
+                keep_within_column: false,
+                spine_relative: false,
+            };
+            d.story_mut(sid).unwrap().insert_object(0, designcraft_doc::AnchoredObject::new(it, pos));
+        }
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = Vj::Bottom;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = cs.frame(fid).unwrap();
+        assert_eq!(ft.objects.len(), usize::from(custom));
+        ft.lines.last().unwrap().baseline
+    };
+    assert!((last(true) - last(false)).abs() < 1e-6, "{} vs {}", last(true), last(false));
+}
+
+/// Vertical frames and text on a path keep their descent inside the text area when fitted, so a
+/// spanning note's area counts the descent of an earlier column's lines there, and nowhere else.
+#[test]
+fn spanning_notes_count_descent_in_vertical_frames_only() {
+    let (mut d, sid, fid) = doc_with(
+        "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron.",
+        Rect::new(0.0, 0.0, 100.0, 120.0),
+        ParaAttrs::default(),
+    );
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    d.footnote_options.span_columns = true;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines: Vec<Line> = cs.frame(fid).unwrap().lines.iter().filter(|l| l.column == 0).cloned().collect();
+    let last = lines.last().unwrap();
+    assert!(last.descent > 0.5);
+    let cols = [Rect::new(0.0, 0.0, 50.0, 120.0), Rect::new(50.0, 0.0, 100.0, 120.0)];
+    // The area's top halfway through the last line's descent.
+    let reserve = 120.0 - (last.baseline + last.descent / 2.0);
+    let collide = |descent: bool| {
+        let mut notes = crate::notes::Notes::new(&d, d.story(sid).unwrap(), || 1);
+        notes.earlier_columns_collide(&lines, 0, 1, &cols, reserve, descent)
+    };
+    assert!(!collide(false), "the baseline clears the notes");
+    assert!(collide(true), "the descent does not");
 }
 
 #[test]
@@ -3579,17 +3667,19 @@ fn footnotes_stack_baseline_to_baseline() {
         for w in ft.notes.windows(2) {
             assert!(w[0].rect.y1 <= w[1].rect.y0 + 1e-6, "rects stack in order");
         }
-        // Area: first-baseline offset + (n - 1) steps + the last descent, ending at the column bottom.
+        // Area: first-baseline offset + (n - 1) steps, the last baseline on the column bottom (its
+        // descent hangs below, as in InDesign).
         let col = ft.columns[0];
         let top = ft.notes[0].rect.y0;
-        let (l0, l3) = (first_line(&ft.notes[0]), first_line(&ft.notes[3]));
-        assert!((col.y1 - top - (l0.baseline + 3.0 * step + l3.descent)).abs() < 1e-6);
-        assert!((ft.notes[3].rect.y1 - col.y1).abs() < 1e-6);
-        // The body text fills the room left above the footnotes and their space before.
+        let l0 = first_line(&ft.notes[0]);
+        assert!((col.y1 - top - (l0.baseline + 3.0 * step)).abs() < 1e-6);
+        assert!((baselines[3] - col.y1).abs() < 1e-6);
+        // The body text fills the room left above the footnotes and their space before: its
+        // baseline has to clear them, not its descent.
         let room = top - d.footnote_options.space_before;
         let last = ft.lines.last().unwrap();
-        assert!(last.baseline + last.descent <= room + 0.01, "text clears the footnotes");
-        assert!(last.baseline + last.leading + last.descent > room, "one more line wouldn't fit");
+        assert!(last.baseline <= room + 0.01, "text clears the footnotes");
+        assert!(last.baseline + last.leading > room, "one more line wouldn't fit");
     }
 }
 
@@ -3669,10 +3759,11 @@ fn footnotes_span_columns_across_the_frame_bottom() {
         let n = &ft.notes[0];
         assert_eq!(n.column, ref_col, "ref at {at}");
         assert!((n.rect.x0 - c0.x0).abs() < 1e-6 && (n.rect.x1 - c1.x1).abs() < 1e-6, "ref at {at}: note {:?} spans the frame", n.rect);
-        assert!((n.rect.y1 - c0.y1).abs() < 1e-6, "ref at {at}: note ends at the frame bottom");
+        let n_last = n.origin.y + n.text.frames[0].lines.last().unwrap().baseline;
+        assert!((n_last - c0.y1).abs() < 1e-6, "ref at {at}: the note's last baseline is on the frame bottom");
         for col in 0..2 {
             let last = ft.lines.iter().rfind(|l| l.column == col).unwrap();
-            assert!(last.baseline + last.descent <= n.rect.y0 - space_before + 0.01, "ref at {at}: column {col} text clears the note");
+            assert!(last.baseline <= n.rect.y0 - space_before + 0.01, "ref at {at}: column {col} text clears the note");
         }
         assert!(n.text.frames[0].lines.iter().all(|l| l.x1 - l.x0 > c0.width() + 1.0), "ref at {at}: note set at the frame width");
     }
