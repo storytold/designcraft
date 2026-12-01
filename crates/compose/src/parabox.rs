@@ -1,6 +1,8 @@
 //! Paragraph border and shading: one box per column a paragraph (or a run of consecutive
 //! paragraphs with the same settings) sits in, drawn once the lines are in place.
 
+use std::collections::HashMap;
+
 use designcraft_doc::{BoxBottom, BoxTop, BoxWidth, Cap, Document, Join, ParaProps, StrokeType};
 use designcraft_geom::corners::{Corner, box_outline};
 use designcraft_geom::{BezPath, Rect, Shape, kurbo};
@@ -108,23 +110,48 @@ struct Part<'a> {
 
 /// Draw the boxes of `boxes` (one entry per paragraph) into `out`.
 pub(crate) fn draw(out: &mut ComposedStory, boxes: &[Option<ParaBox>], frames: &[FrameSpec]) {
-    let mut pi = 0;
-    while pi < boxes.len() {
-        let Some(b) = boxes.get(pi).and_then(Option::as_ref) else {
-            pi += 1;
-            continue;
-        };
-        let mut end = pi;
-        while b.merge && boxes.get(end + 1).and_then(Option::as_ref).is_some_and(|n| n == b) {
-            end += 1;
-        }
-        let decos = group_decos(out, pi..=end, b, frames);
-        for (fi, under, d) in decos {
-            if let Some(ft) = out.frames.get_mut(fi) {
-                if under { ft.decos.insert(0, d) } else { ft.decos.push(d) }
+    // Shadings go under the frame's other decorations, borders over them: collected here and put in
+    // place once, so a long run of paragraphs does not shift the list for each box.
+    let mut under: Vec<Vec<Deco>> = vec![Vec::new(); out.frames.len()];
+    let mut over: Vec<Vec<Deco>> = vec![Vec::new(); out.frames.len()];
+    {
+        // The lines of each paragraph in each frame, found once instead of by scanning every frame
+        // for every box.
+        let mut index: Vec<HashMap<usize, Vec<&Line>>> = Vec::with_capacity(out.frames.len());
+        for ft in &out.frames {
+            let mut by_para: HashMap<usize, Vec<&Line>> = HashMap::new();
+            for l in &ft.lines {
+                by_para.entry(l.para).or_default().push(l);
             }
+            index.push(by_para);
         }
-        pi = end + 1;
+        let mut pi = 0;
+        while pi < boxes.len() {
+            let Some(b) = boxes.get(pi).and_then(Option::as_ref) else {
+                pi += 1;
+                continue;
+            };
+            let mut end = pi;
+            // Only borders merge (InDesign gives each shaded paragraph its own box, whatever the space
+            // between them; measured with the merge option on).
+            while b.merge && b.border.is_some() && boxes.get(end + 1).and_then(Option::as_ref).is_some_and(|n| n == b) {
+                end += 1;
+            }
+            for (fi, is_under, d) in group_decos(&index, pi..=end, b, frames) {
+                let list = if is_under { under.get_mut(fi) } else { over.get_mut(fi) };
+                if let Some(list) = list {
+                    list.push(d);
+                }
+            }
+            pi = end + 1;
+        }
+    }
+    for (fi, ft) in out.frames.iter_mut().enumerate() {
+        // Inserting each shading at the front put the last one first.
+        let mut decos: Vec<Deco> = under.get_mut(fi).map(|u| std::mem::take(u).into_iter().rev().collect()).unwrap_or_default();
+        decos.append(&mut ft.decos);
+        decos.extend(over.get_mut(fi).map(std::mem::take).unwrap_or_default());
+        ft.decos = decos;
     }
 }
 
@@ -154,6 +181,13 @@ fn border_decos(bd: &Border, part: &Part<'_>, first_part: bool, last_part: bool,
     let o = Rect::new(r.x0 - l, r.y0 - t, r.x1 + rr, r.y1 + bo);
     let open_top = !first_part && !bd.display_if_splits;
     let open_bottom = !last_part && !bd.display_if_splits;
+    // The stroke is centred on the edge of the offset box (measured in InDesign 2026 with 1 and 6 pt
+    // borders: a 6 pt top edge covers 3 pt either side of the box top); the drawing below puts it
+    // outside the box it is given, so that box is drawn half a stroke in.
+    let [wt, wl, wb, wr] = bd.weights;
+    let [top, right, bottom, left] = edges(bd, open_top, open_bottom);
+    let half = |on: bool, w: f64| if on { w / 2.0 } else { 0.0 };
+    let o = Rect::new(o.x0 + half(left, wl), o.y0 + half(top, wt), o.x1 - half(right, wr), o.y1 - half(bottom, wb));
     for (path, gap) in border_paths(bd, o, open_top, open_bottom) {
         let (color, tint, overprint) =
             if gap { (bd.gap_color.clone(), bd.gap_tint, bd.gap_overprint) } else { (bd.color.clone(), bd.tint, bd.overprint) };
@@ -167,10 +201,15 @@ fn border_decos(bd: &Border, part: &Part<'_>, first_part: bool, last_part: bool,
 }
 
 /// The decorations of paragraphs `paras` sharing box `b`: (frame, drawn under the rest, deco).
-fn group_decos(out: &ComposedStory, paras: std::ops::RangeInclusive<usize>, b: &ParaBox, frames: &[FrameSpec]) -> Vec<(usize, bool, Deco)> {
+fn group_decos(
+    index: &[HashMap<usize, Vec<&Line>>],
+    paras: std::ops::RangeInclusive<usize>,
+    b: &ParaBox,
+    frames: &[FrameSpec],
+) -> Vec<(usize, bool, Deco)> {
     let mut parts: Vec<Part<'_>> = Vec::new();
-    for (fi, ft) in out.frames.iter().enumerate() {
-        let lines: Vec<&Line> = ft.lines.iter().filter(|l| paras.contains(&l.para)).collect();
+    for (fi, by_para) in index.iter().enumerate() {
+        let lines: Vec<&Line> = paras.clone().filter_map(|p| by_para.get(&p)).flatten().copied().collect();
         for part in lines.chunk_by(|a, b| a.column == b.column && b.baseline > a.baseline) {
             parts.push(Part { fi, lines: part.to_vec() });
         }
@@ -221,18 +260,39 @@ fn em_box(l: &Line) -> Option<(f64, f64)> {
     })
 }
 
+/// The font ascender (OS/2 typographic ascent, the one the Ascent first baseline offset uses) of a
+/// line's tallest glyph: where a box's Ascent top origin is (measured in InDesign 2026: 8.74 pt
+/// above the baseline for 12 pt Arial, where the line's own ascent is 10.86 pt).
+fn typo_ascent(l: &Line) -> Option<f64> {
+    body_glyphs(l).map(|g| g.face.typo_ascent * g.sy).reduce(f64::max)
+}
+
+/// The visible glyphs a box's top and bottom come from: not the line's drop cap, which is set far
+/// larger than its line and hangs below it (measured in InDesign 2026: a shaded paragraph with a
+/// three-line drop cap has the box top of the same paragraph without one).
+fn body_glyphs(l: &Line) -> impl Iterator<Item = &crate::PlacedGlyph> {
+    let cap_end = l.drop_cap.map_or(0, |d| d.end);
+    l.glyphs.iter().filter(move |g| g.visible && g.sy.is_finite() && g.sy > 0.0 && !(g.len > 0 && g.byte < cap_end))
+}
+
+/// The font descender (OS/2 typographic descent) of a line's deepest glyph: the bottom of a box's
+/// Descent origin (0.188 em for Courier New, where the line's own descent is 0.300 em).
+fn typo_descent(l: &Line) -> Option<f64> {
+    body_glyphs(l).map(|g| g.face.typo_descent * g.sy).reduce(f64::max)
+}
+
 /// The box around `lines` before offsets: the column or the text across, from the top edge of the
 /// first line to the bottom edge of the last.
 fn inner_rect(lines: &[&Line], width: BoxWidth, top: BoxTop, bottom: BoxBottom) -> Option<Rect> {
     let (a, z) = (lines.first()?, lines.last()?);
     let y0 = match top {
-        BoxTop::Ascent => a.baseline - a.ascent,
+        BoxTop::Ascent => a.baseline - typo_ascent(a).unwrap_or(a.ascent),
         BoxTop::Baseline => a.baseline,
         BoxTop::EmBox => a.baseline - em_box(a).map_or(a.ascent, |e| e.0),
         BoxTop::Leading => a.baseline - a.leading.max(a.ascent),
     };
     let y1 = match bottom {
-        BoxBottom::Descent => z.baseline + z.descent,
+        BoxBottom::Descent => z.baseline + typo_descent(z).unwrap_or(z.descent),
         BoxBottom::Baseline => z.baseline,
         BoxBottom::EmBox => z.baseline + em_box(z).map_or(z.descent, |e| e.1),
     };
