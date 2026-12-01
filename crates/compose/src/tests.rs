@@ -2434,6 +2434,20 @@ fn table_rows_fit_their_content() {
     assert!(tf.strokes.len() >= 4 * 3 + 4);
 }
 
+/// A table starts Space Before below the previous line's baseline, as in InDesign (not below its
+/// descenders).
+#[test]
+fn table_starts_space_before_below_the_previous_baseline() {
+    let mut t = designcraft_doc::Table::new(77, 2, 2, 0, 0, 100.0);
+    t.options.space_before = 4.0;
+    let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 300.0, 600.0), t);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let f = &cs.frames[0];
+    let above = f.lines.iter().filter(|l| l.baseline < f.tables[0].rect.y0).map(|l| l.baseline).fold(f64::NEG_INFINITY, f64::max);
+    assert!(above.is_finite(), "a line above the table");
+    assert!((f.tables[0].rect.y0 - (above + 4.0)).abs() < 1e-6, "{} vs {}", f.tables[0].rect.y0, above);
+}
+
 #[test]
 fn table_columns_scale_to_the_text_column() {
     let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 200.0, 1000.0), filled(2, 4, 0, 600.0));
@@ -4475,6 +4489,33 @@ fn inline_objects_still_clear_the_bottom_edge() {
     assert_eq!(cs.line_count(), 0);
 }
 
+/// An inline object is bidi-neutral, as U+FFFC is: in a right-to-left paragraph it keeps its place
+/// in the reading order between Latin text and the Arabic after it. Its private-use mark is a
+/// strong left-to-right character, which joined it to the Latin run before it, so it was drawn on
+/// the far side of that run.
+#[test]
+fn an_inline_object_keeps_its_place_in_right_to_left_text() {
+    let text = "ab  \u{0628}";
+    let para = ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), ..Default::default() };
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), para);
+    d.settings.glyph_fallback = true;
+    let it = designcraft_doc::Item::new(
+        ItemId(d.alloc()),
+        d.default_layer(),
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 6.0, 6.0)),
+    );
+    let at = 3;
+    d.story_mut(sid).unwrap().insert_object(at, designcraft_doc::AnchoredObject::new(it, designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 }));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = &cs.frames[0].lines[0];
+    let x = |byte: usize| line.glyphs.iter().find(|g| g.byte == byte).map(|g| g.x).unwrap();
+    let beh = text.find('\u{0628}').unwrap() + designcraft_doc::OBJECT_MARK.len_utf8();
+    let (latin, object, arabic) = (x(0), x(at), x(beh));
+    // Read right to left: the Latin text, the object, then the Arabic letter.
+    assert!(arabic < object && object < latin, "arabic {arabic}, object {object}, latin {latin}");
+}
+
 #[test]
 fn custom_anchors_do_not_change_bottom_baseline_fitting() {
     let (mut d, sid, _) = baseline_fit_doc("Text", 10.0);
@@ -5703,6 +5744,203 @@ fn empty_paragraph_uses_its_own_mark_not_the_previous_one() {
     assert!((lines[1].baseline - lines[0].baseline - 8.0).abs() < 1e-6, "{} {}", lines[0].baseline, lines[1].baseline);
 }
 
+/// Under a leading model an empty paragraph keeps the leading like any other line: its line
+/// measures from its paragraph mark's em box, as in InDesign. It used to measure from its
+/// baseline, so the empty line moved by the em box's offset and the line after it back by as
+/// much. The other composers set lines baseline to baseline whatever the model.
+#[test]
+fn an_empty_paragraph_keeps_the_leading_under_a_leading_model() {
+    use designcraft_doc::cjk::LeadingModel;
+    let text = "Aaa\n\nBbb\nCcc";
+    for model in [LeadingModel::AkiBelow, LeadingModel::AkiAbove, LeadingModel::Center] {
+        for para in [japanese(), ParaAttrs::default()] {
+            let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 300.0), para);
+            d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+                f.over.leading = Some(designcraft_doc::Leading::Points(16.0));
+                f.over.leading_model = Some(model);
+            });
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let base: Vec<f64> = all_lines(&cs).iter().map(|l| l.baseline).collect();
+            assert_eq!(base.len(), 4, "{model:?}");
+            for w in base.windows(2) {
+                assert!((w[1] - w[0] - 16.0).abs() < 1e-6, "{model:?}: {base:?}");
+            }
+        }
+    }
+}
+
+/// Baselines of `text` set in a Hangul test font under the Japanese composer with Aki Below and
+/// 20 pt leading.
+fn hangul_lines(text: &str) -> Vec<f64> {
+    let chars: Vec<char> = "가나".chars().collect();
+    let font = designcraft_fonts::testing::font_with("DC Test Korean Lines", &chars).unwrap();
+    designcraft_fonts::FontDb::global().add_font(font);
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 500.0), japanese());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+        f.over.font_family = Some("DC Test Korean Lines".into());
+        f.over.language = Some("Korean".into());
+        f.over.leading = Some(designcraft_doc::Leading::Points(20.0));
+        f.over.leading_model = Some(designcraft_doc::cjk::LeadingModel::AkiBelow);
+    });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    all_lines(&cs).iter().map(|l| l.baseline).collect()
+}
+
+/// Hangul text under Aki Below: an empty paragraph between two lines keeps the leading, so the
+/// baselines match those of three lines of text. The empty paragraph rose and the line after it
+/// dropped back by as much.
+#[test]
+fn an_empty_hangul_paragraph_keeps_the_leading_under_aki_below() {
+    let (text, empty) = (hangul_lines("가나\n가나\n가나"), hangul_lines("가나\n\n가나"));
+    assert_eq!(empty.len(), 3);
+    for (a, b) in text.iter().zip(&empty) {
+        assert!((a - b).abs() < 1e-6, "{text:?} vs {empty:?}");
+    }
+}
+
+/// The empty line a trailing forced line break leaves measures from its paragraph mark's em box,
+/// like an empty paragraph, so it keeps the leading too. It measured from the paragraph style's
+/// characters: text formatted with a leading model the style doesn't have moved that line by the
+/// em box's offset from the baseline, and the line after it back by as much.
+#[test]
+fn a_trailing_forced_line_breaks_empty_line_keeps_the_leading_under_a_leading_model() {
+    use designcraft_doc::cjk::LeadingModel;
+    use designcraft_doc::story::FORCED_LINE_BREAK;
+    let text = format!("Aaa{FORCED_LINE_BREAK}\nBbb\nCcc");
+    for model in [LeadingModel::AkiBelow, LeadingModel::AkiAbove, LeadingModel::Center] {
+        let (mut d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, 300.0), japanese());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.leading = Some(designcraft_doc::Leading::Points(16.0));
+            f.over.leading_model = Some(model);
+        });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let base: Vec<f64> = all_lines(&cs).iter().map(|l| l.baseline).collect();
+        assert_eq!(base.len(), 4, "{model:?}");
+        for w in base.windows(2) {
+            assert!((w[1] - w[0] - 16.0).abs() < 1e-6, "{model:?}: {base:?}");
+        }
+    }
+}
+
+/// An empty line whose paragraph mark is larger than the text around it takes its auto leading
+/// from the mark: an empty paragraph's line, and the line a trailing forced line break leaves.
+/// The line after it goes back to the text's own leading.
+#[test]
+fn an_empty_line_takes_its_auto_leading_from_a_larger_paragraph_mark() {
+    use designcraft_doc::story::FORCED_LINE_BREAK;
+    for text in ["Aaa\n\nBbb".to_string(), format!("Aaa{FORCED_LINE_BREAK}\nBbb")] {
+        let (mut d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, 300.0), ParaAttrs::default());
+        let mark = text.find("\nB").unwrap();
+        let story = d.story_mut(sid).unwrap();
+        story.format_chars(0..text.len(), |f| f.over.size = Some(10.0));
+        story.format_chars(mark..mark + 1, |f| f.over.size = Some(20.0));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let base: Vec<f64> = all_lines(&cs).iter().map(|l| l.baseline).collect();
+        assert_eq!(base.len(), 3, "{text:?}: {base:?}");
+        assert!((base[1] - base[0] - 24.0).abs() < 1e-6, "{text:?}: {base:?}");
+        assert!((base[2] - base[1] - 12.0).abs() < 1e-6, "{text:?}: {base:?}");
+    }
+}
+
+/// A paragraph that holds only a drop cap is left with an empty line once the drop cap is split
+/// off: that line takes its auto leading from the paragraph mark, as an empty paragraph's does. It
+/// read the format of the paragraph's first character, the drop cap.
+#[test]
+fn a_drop_cap_only_paragraph_takes_its_leading_from_the_mark() {
+    let text = "Aaa\nW\nBbb";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 300.0), ParaAttrs::default());
+    let cap = text.find('W').unwrap();
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(0..text.len(), |f| f.over.size = Some(10.0));
+    story.format_chars(cap..cap + 1, |f| f.over.size = Some(40.0));
+    story.format_chars(cap + 1..cap + 2, |f| f.over.size = Some(20.0));
+    story.paras[1].para.drop_cap_lines = Some(2);
+    story.paras[1].para.drop_cap_chars = Some(1);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let base: Vec<f64> = all_lines(&cs).iter().map(|l| l.baseline).collect();
+    assert!(base.len() >= 2, "{base:?}");
+    // The 20 pt mark's auto leading (24 pt), not the 40 pt drop cap's (48 pt).
+    assert!((base[1] - base[0] - 24.0).abs() < 1e-6, "{base:?}");
+}
+
+/// Under a leading model the lines of `text` (all formatted by `format`, with a 16 pt leading)
+/// are 16 pt apart, empty lines included.
+fn assert_leading_kept(text: &str, mut d: Document, sid: StoryId, format: impl Fn(&mut designcraft_doc::CharFormat)) {
+    use designcraft_doc::cjk::LeadingModel;
+    for model in [LeadingModel::AkiBelow, LeadingModel::AkiAbove, LeadingModel::Center] {
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            format(f);
+            f.over.leading = Some(designcraft_doc::Leading::Points(16.0));
+            f.over.leading_model = Some(model);
+        });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let base: Vec<f64> = all_lines(&cs).iter().map(|l| l.baseline).collect();
+        assert_eq!(base.len(), 4, "{model:?}");
+        for w in base.windows(2) {
+            assert!((w[1] - w[0] - 16.0).abs() < 1e-6, "{model:?}: {base:?}");
+        }
+    }
+}
+
+/// A superscript or subscript paragraph mark is shaped at the Advanced Type size, like the text
+/// around it: an empty line measures from that em box, so it keeps the leading. It measured from
+/// the em box at the full size, so it moved against the superscript lines beside it.
+#[test]
+fn an_empty_superscript_paragraph_keeps_the_leading_under_a_leading_model() {
+    use designcraft_doc::Position;
+    let text = "Aaa\n\nBbb\nCcc";
+    for position in [Position::Superscript, Position::Subscript] {
+        let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 300.0), japanese());
+        assert_leading_kept(text, d, sid, |f| f.over.position = Some(position));
+    }
+}
+
+/// A paragraph mark in a composite font is measured with the composite font's entry (its font,
+/// relative size and vertical scale), as shaping sets the text around it, so an empty line keeps
+/// the leading. It measured the composite font's name, a substitute face, at the plain size.
+#[test]
+fn an_empty_paragraph_in_a_composite_font_keeps_the_leading_under_a_leading_model() {
+    use designcraft_doc::cjk::{CompositeFont, CompositeFontEntry};
+    let text = "Aaa\n\nBbb\nCcc";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 300.0), japanese());
+    std::sync::Arc::make_mut(&mut d.styles).composite_fonts.push(CompositeFont {
+        name: "Scaled".into(),
+        entries: vec![CompositeFontEntry {
+            family: designcraft_fonts::DEFAULT_FAMILY.into(),
+            relative_size: 1.5,
+            vertical_scale: 1.2,
+            ..Default::default()
+        }],
+    });
+    assert_leading_kept(text, d, sid, |f| f.over.font_family = Some("CompositeFont/Scaled".into()));
+}
+
+/// In a vertical frame an empty paragraph measures from the upright em box (the font's
+/// ideographic em box), as the upright characters around it do. It measured from the font's
+/// ascender and descender, so it moved against the lines beside it.
+#[test]
+fn an_empty_paragraph_keeps_the_leading_under_a_leading_model_in_vertical_text() {
+    use designcraft_doc::cjk::LeadingModel;
+    let family = vertical_test_font();
+    let text = "一\n\n二\n日";
+    for model in [LeadingModel::AkiBelow, LeadingModel::AkiAbove, LeadingModel::Center] {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 300.0), japanese());
+        d.story_mut(sid).unwrap().vertical = true;
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.font_family = Some(family.into());
+            f.over.leading = Some(designcraft_doc::Leading::Points(16.0));
+            f.over.leading_model = Some(model);
+        });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(cs.frames[0].vertical);
+        let base: Vec<f64> = all_lines(&cs).iter().map(|l| l.baseline).collect();
+        assert_eq!(base.len(), 4, "{model:?}");
+        for w in base.windows(2) {
+            assert!((w[1] - w[0] - 16.0).abs() < 1e-6, "{model:?}: {base:?}");
+        }
+    }
+}
+
 #[test]
 fn german_2006_text_gets_german_hyphenation() {
     let text = "Silbentrennung Fußgänger Bäcker Fenster Donaudampfschifffahrt Silbentrennung";
@@ -5808,6 +6046,85 @@ fn croatian_text_gets_croatian_hyphenation() {
         let hr = hyphen::Lang::for_language("Croatian").unwrap();
         let pts = hyphen::hyphen_points_in(whole, &hyphen::Limits::default(), hr);
         assert!(pts.contains(&tail.chars().count()), "break {tail}- in {whole} is a hyph-hr point");
+    }
+}
+
+/// Hindi and Malayalam text set in its language hyphenates between syllables, never inside a
+/// conjunct: each hyphenated line ends in a prefix the patterns allow, with no hyphen drawn
+/// after it (Indian scripts split words at a line end without one).
+#[test]
+fn indian_language_text_hyphenates_between_syllables() {
+    for (language, word, prefixes) in [("Hindi", "विद्यार्थी", &["वि", "विद्या"][..]), ("Malayalam", "വിദ്യാർത്ഥി", &["വി", "വിദ്യാർ"][..])]
+    {
+        let text = [word; 8].join(" ");
+        let (mut d, sid, _) = doc_with(&text, Rect::new(36.0, 36.0, 76.0, 700.0), ParaAttrs::default());
+        let st = d.story_mut(sid).unwrap();
+        let n = st.len();
+        st.format_chars(0..n, |f| f.over.language = Some(language.into()));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        // The part of the word before each hyphenated line end: a line can start inside the word
+        // (वि / द्या / र्थी), so it is read from the word's start, not the line's.
+        let breaks: Vec<&str> = all_lines(&cs)
+            .into_iter()
+            .filter(|l| l.hyphenated)
+            .map(|l| {
+                let end = text[..l.range.end].trim_end().len();
+                &text[text[..end].rfind(' ').map_or(0, |s| s + 1)..end]
+            })
+            .collect();
+        assert!(!breaks.is_empty(), "{language} text is hyphenated");
+        for b in breaks {
+            assert!(prefixes.contains(&b), "{language}: {b:?} is a syllable prefix of {word}");
+        }
+        for l in all_lines(&cs).into_iter().filter(|l| l.hyphenated) {
+            assert!(l.glyphs.iter().all(|g| g.rendered_char != '-'), "{language}: no hyphen drawn on {:?}", &text[l.range.clone()]);
+        }
+    }
+}
+
+/// With hyphenation across columns off, no column of Hindi text ends in a hyphenated break. The
+/// break goes after a syllable's last glyph, which has no bytes of its own (the vowel sign of वि
+/// is drawn before the consonant), so the rejected break is recorded at its cluster's end.
+#[test]
+fn hyphenate_across_column_off_holds_for_indian_scripts() {
+    let text = ["विद्यार्थी विश्वविद्यालय अंतरराष्ट्रीय प्रधानमंत्री स्वतंत्रता"; 6].join(" ");
+    let ends = |across: bool, composer: designcraft_doc::Composer| {
+        let mut ends = 0;
+        for h in (20..240).step_by(3) {
+            let para = ParaAttrs {
+                align: Some(Align::Left),
+                hyph_weight: Some(0.0),
+                hyph_across_column: Some(across),
+                composer: Some(composer),
+                ..Default::default()
+            };
+            let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 120.0, h as f64), para);
+            d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+            let st = d.story_mut(sid).unwrap();
+            let n = st.len();
+            st.format_chars(0..n, |f| f.over.language = Some("Hindi".into()));
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let col0: Vec<&Line> = all_lines(&cs).into_iter().filter(|l| l.column == 0).collect();
+            ends += usize::from(col0.last().is_some_and(|l| l.hyphenated));
+        }
+        ends
+    };
+    for c in [designcraft_doc::Composer::Paragraph, designcraft_doc::Composer::SingleLine] {
+        assert!(ends(true, c) > 0, "{c:?}: Hindi columns end in hyphenated breaks with it on");
+        assert_eq!(ends(false, c), 0, "{c:?}");
+    }
+}
+
+/// Latin text keeps its hyphen at a hyphenated line end.
+#[test]
+fn latin_text_still_draws_its_hyphen() {
+    let text = "internationalization internationalization internationalization";
+    let (d, sid, _) = doc_with(text, Rect::new(36.0, 36.0, 106.0, 700.0), ParaAttrs::default());
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let hyphenated: Vec<&Line> = all_lines(&cs).into_iter().filter(|l| l.hyphenated).collect();
+    assert!(!hyphenated.is_empty(), "English text is hyphenated");
+    for l in hyphenated {
+        assert_eq!(l.glyphs.iter().rev().find(|g| g.visible).map(|g| g.rendered_char), Some('-'), "{:?}", &text[l.range.clone()]);
     }
 }
 
@@ -7594,6 +7911,42 @@ fn mojikumi_does_not_restore_fullwidth_blanks_to_narrow_tracked_punctuation() {
         assert!((a.x - b.x).abs() < 0.001);
         assert!((a.adv - b.adv).abs() < 0.001);
     }
+}
+
+/// Taking a closing bracket into a line (push-in) closes up the middle dot's quarter ems first,
+/// then the comma's half em, and never the full stop's (JLREQ 3.8.3).
+#[test]
+fn mojikumi_push_in_reduces_middle_dots_first_and_never_a_full_stop() {
+    let family = "Mojikumi Reduction";
+    let font = designcraft_fonts::testing::font_mapping(family, &[('漢', '‰'), ('・', '‰'), ('、', '‰'), ('。', '‰'), ('」', '‰')]).unwrap();
+    designcraft_fonts::FontDb::global().add_font(font);
+    let first = "漢・漢、漢。漢漢」";
+    let para = ParaAttrs { mojikumi: Some("LineEndAllOneHalfEmEnum".into()), kinsoku_type: Some("KinsokuPushInFirst".into()), ..Default::default() };
+    let compose = |text: &str, width: f64| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, width, 300.0), para.clone());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(family.into()));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let line = all_lines(&cs)[0].clone();
+        let em = line.glyphs[0].face.units_per_em() * line.glyphs[0].sx;
+        (line, em)
+    };
+    let (natural, em) = compose(first, 500.0);
+    let width = natural.end_x - natural.x0;
+    let quarter = em / 4.0;
+    // How far each glyph of the first line moved, for a line `less` points short.
+    let moved = |less: f64| {
+        let (line, _) = compose(&format!("{first}漢漢漢"), width - less);
+        assert_eq!(line.range.end, first.len(), "the bracket is taken in");
+        line.glyphs.iter().zip(&natural.glyphs).map(|(a, b)| a.x - b.x).collect::<Vec<f64>>()
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+    // Less than the middle dot's two quarter ems: all of it comes from around the dot.
+    let d = moved(quarter);
+    assert!(near(d[2], -quarter) && d[2..].iter().all(|&x| near(x, -quarter)), "{d:?}");
+    // More: the dot's half em, then the comma's; the full stop's half em stays.
+    let d = moved(2.0 * quarter + 3.0);
+    assert!(near(d[2], -2.0 * quarter) && near(d[4], -2.0 * quarter - 3.0), "{d:?}");
+    assert!(d[4..].iter().all(|&x| near(x, -2.0 * quarter - 3.0)), "{d:?}");
 }
 
 #[test]
@@ -10577,6 +10930,49 @@ fn cross_reference_text_breaks_at_its_spaces() {
             assert!(words.contains(&w), "a line breaks inside a word: {w:?} in {lines:?}");
         }
     }
+}
+
+/// A font with small caps of its own keeps them (Source Sans 3 has `smcp`), and one without gets
+/// them drawn: the lowercase letters are set as capitals at 70%, while a capital already in the run
+/// keeps its size. That is the case the report hit, where All Caps worked and Small Caps did nothing.
+#[test]
+fn small_caps_come_from_the_font_or_are_drawn_when_it_has_none() {
+    use designcraft_doc::Capitalization;
+    let text = "ab A";
+
+    let composed = |family: &str, caps: Capitalization| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(72.0, 36.0, 372.0, 136.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.font_family = Some(family.into());
+            f.over.size = Some(20.0);
+            f.over.capitalization = Some(caps);
+        });
+        let cs = compose_story(&d, sid, &Default::default());
+        cs.frames[0].lines[0].glyphs.iter().map(|g| (g.byte, g.gid, g.adv, g.sx, g.rendered_char)).collect::<Vec<_>>()
+    };
+
+    // Inter ships without `smcp`; Source Sans 3 has it.
+    let plain = composed("Inter", Capitalization::Normal);
+    let small = composed("Inter", Capitalization::SmallCaps);
+    let at = |gs: &[(usize, u32, f64, f64, char)], byte: usize| gs.iter().find(|g| g.0 == byte).cloned().unwrap();
+    let (_, a_plain, _adv_plain, _, _) = at(&plain, 0);
+    let (_, cap_plain, adv_cap, _, _) = at(&plain, 3);
+    let (_, small_a, adv_a, sx_a, ch_a) = at(&small, 0);
+    let (_, small_cap, adv_upper, sx_cap, _) = at(&small, 3);
+    assert_eq!(ch_a, 'a', "the run still reads a");
+    assert_eq!(small_a, cap_plain, "the a is drawn with the glyph of an A");
+    assert_eq!(small_a, small_cap, "the same glyph the run's own A uses");
+    assert!((adv_a / adv_cap - 0.7).abs() < 1e-6, "the small a takes 70%: {} / {}", adv_a, adv_cap);
+    assert!((adv_upper - adv_cap).abs() < 1e-9, "the capital keeps its advance: {} vs {}", adv_upper, adv_cap);
+    assert!((sx_a / sx_cap - 0.7).abs() < 1e-6, "and its drawing is scaled by the same 0.7");
+    assert_ne!(a_plain, cap_plain, "in the plain run the two letters differ");
+
+    // With Source Sans 3 the font sets them: its `smcp` gives a small-capital glyph of its own,
+    // not the uppercased A we would draw.
+    let named = composed("Source Sans 3", Capitalization::SmallCaps);
+    let (_, a_named, _, _, _) = at(&named, 0);
+    assert_ne!(a_named, cap_plain, "the a takes the font's small capital, not an uppercased A");
+    assert_ne!(a_named, a_plain, "and it is not the plain a either");
 }
 
 /// A story numbering list `list` (continuing across stories; Upper Roman, no tab after the
