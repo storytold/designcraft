@@ -237,16 +237,6 @@ impl crate::Document {
         self.number_starts().list(sid, name)
     }
 
-    /// Number of the first footnote of story `sid` when numbering runs through the document:
-    /// the start number plus the footnotes of stories that start on earlier pages.
-    pub fn footnote_start(&self, sid: StoryId) -> u32 {
-        let o = &self.footnote_options;
-        if o.restart != NoteRestart::Never {
-            return o.start_at;
-        }
-        self.number_starts().footnote(sid)
-    }
-
     /// Absolute page an item sits on (its center), None on parent pages / pasteboard-only spreads.
     pub fn page_of_item(&self, id: crate::ItemId) -> Option<usize> {
         let loc = self.find(id)?;

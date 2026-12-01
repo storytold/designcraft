@@ -2853,6 +2853,37 @@ fn footnotes_sit_at_the_column_bottom_and_push_text() {
     assert!(note_caret(&cs, n.id, 0).is_some());
 }
 
+/// InDesign numbers footnotes from the Start At value in every story, whatever page it is on and
+/// whichever story was made first (measured with six stories on one page and with three on separate
+/// pages): the second story's notes do not carry on from the first one's.
+#[test]
+fn footnote_numbers_start_over_in_each_story() {
+    let (mut d, a, _) = doc_with("alpha beta gamma delta epsilon zeta", Rect::new(36.0, 36.0, 300.0, 236.0), ParaAttrs::default());
+    let (_, b) = d
+        .add_text_frame(
+            SpreadRef::Doc(0),
+            Rect::new(36.0, 300.0, 300.0, 500.0),
+            d.default_layer(),
+            "eta theta iota kappa lambda mu",
+            ParaFormat::default(),
+        )
+        .unwrap();
+    for sid in [a, b] {
+        let st = d.story_mut(sid).unwrap();
+        st.insert_note(11, "First note.", ParaFormat::default());
+        st.insert_note(5, "Second note.", ParaFormat::default());
+        st.check().unwrap();
+    }
+    for start in [1, 5] {
+        d.footnote_options.start_at = start;
+        for sid in [a, b] {
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let labels: Vec<&str> = cs.frames.iter().flat_map(|f| &f.notes).map(|n| n.label.as_str()).collect();
+            assert_eq!(labels, [start.to_string(), (start + 1).to_string()], "story {sid:?} starts at {start}");
+        }
+    }
+}
+
 fn justified_content_clears_footnotes(mode: designcraft_doc::VerticalJustification, table: bool) {
     for span in [false, true] {
         let (mut d, sid, fid) = doc_with("First paragraph.\nSecond paragraph.", Rect::new(0.0, 0.0, 420.0, 240.0), ParaAttrs::default());
@@ -11140,6 +11171,30 @@ fn a_neighbours_numbering_moves_the_text_its_objects_wrap() {
     st.insert(end, &"\nmore".repeat(36));
     let fresh = line_layout(&compose_story(&d, b, &ComposeOptions::default()));
     assert_ne!(fresh, before, "the longer number moves the object");
+    assert_eq!(line_layout(&cache.get(&d, b, None)), fresh);
+}
+
+#[test]
+fn a_neighbours_footnote_options_move_the_text_its_objects_wrap() {
+    // A neighbour's footnote reference takes the width of its label: a Start At of 99999 sets it
+    // wider than 1 and pushes the anchored object that wraps the next story onto another line.
+    let long = [LOREM; 3].join(" ");
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..Default::default() });
+    let lid = d.default_layer();
+    let (_, a) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 55.0, 400.0), lid, "Anchor", ParaFormat::default()).unwrap();
+    d.story_mut(a).unwrap().insert_note(6, "Note.", ParaFormat::default());
+    let fa = d.story(a).unwrap().frames[0];
+    let (_, b) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(320.0, 0.0, 620.0, 400.0), lid, &long, ParaFormat::default()).unwrap();
+    let left = all_lines(&compose_story(&d, b, &ComposeOptions::default()))[0].x0;
+    let area = d.item(fa).unwrap().text_area();
+    let end = d.story(a).unwrap().len();
+    anchor_box(&mut d, a, end, left - area.x0, 20.0, true, WrapMode::BoundingBox);
+    let cache = Cache::new();
+    let before = line_layout(&cache.get(&d, b, None));
+    assert_eq!(before, line_layout(&compose_story(&d, b, &ComposeOptions::default())));
+    d.footnote_options.start_at = 99999;
+    let fresh = line_layout(&compose_story(&d, b, &ComposeOptions::default()));
+    assert_ne!(fresh, before, "the wider label moves the object");
     assert_eq!(line_layout(&cache.get(&d, b, None)), fresh);
 }
 
