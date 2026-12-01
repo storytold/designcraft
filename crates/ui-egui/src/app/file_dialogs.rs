@@ -84,6 +84,10 @@ pub type Dialogs = craft_dialogs::Dialogs<Asked>;
 #[cfg(not(target_arch = "wasm32"))]
 const DIALOG_UNAVAILABLE: &str = "The file dialog couldn't be shown";
 
+/// A Save panel answered with a path that isn't Unicode text.
+#[cfg(not(target_arch = "wasm32"))]
+const SAVE_PATH_NOT_UNICODE: &str = "Not saved: the name of the file or of a folder it is in isn’t Unicode text";
+
 /// The browser build has no dialog for this purpose.
 #[cfg(target_arch = "wasm32")]
 const NO_PICKER: &str = "needs a file picker";
@@ -305,6 +309,12 @@ impl DesignApp {
                         _ => None,
                     };
                     let Some(picked) = picked else { continue };
+                    // The engine takes its paths as text. A path that isn't Unicode would be changed on the way, to a
+                    // file the dialog never asked about: nothing is written.
+                    if picked.to_str().is_none() {
+                        self.status(crate::i18n::tr(&self.ui.language, SAVE_PATH_NOT_UNICODE));
+                        continue;
+                    }
                     let path = picked_save_path(picked.clone(), ext.as_deref());
                     if path != picked && path.exists() {
                         self.ask_replace(key, dialog, path, then);
@@ -671,6 +681,28 @@ mod tests {
         app.settle_dialogs();
         assert!(path.exists(), "the document is written to the chosen file");
         assert_eq!(app.session.active().and_then(|d| d.path.clone()).map(PathBuf::from), Some(path));
+    }
+
+    /// A Save panel's path that isn't Unicode text can't reach the engine unchanged: nothing is written, the
+    /// document keeps no file, and the status line says why.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_panel_path_that_is_not_unicode_writes_nothing() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(std::ffi::OsStr::from_bytes(b"Sav\xffed.designcraft"));
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.answer_dialogs(move |request| match request {
+            craft_dialogs::Request::File(_) => craft_dialogs::Answer::Saved { path: path.clone(), filter: None },
+            craft_dialogs::Request::Message(_) => craft_dialogs::Answer::Message(craft_dialogs::MessageResult::Yes),
+        });
+        app.run("file.new", serde_json::json!({})).unwrap();
+        app.run("app.saveDialog", serde_json::json!({})).unwrap();
+        app.settle_dialogs();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "no file under another name");
+        assert_eq!(app.session.active().and_then(|d| d.path.clone()), None);
+        assert!(!app.ui.status.is_empty(), "the status line says the save did not happen");
+        assert!(!app.file_dialogs_pending());
     }
 
     /// File › Open without a path asks and returns at once; the document opens on a later frame,
