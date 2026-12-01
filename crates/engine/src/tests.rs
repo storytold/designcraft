@@ -2849,3 +2849,53 @@ fn selection_tool_drag_and_double_click_at_top_keeps_bottom_aligned_text_in_plac
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(s.doc().unwrap().doc.item(id).unwrap().bounds(), original);
 }
+
+/// Choosing the Eyedropper while text is selected keeps the text selection active so clicking
+/// another text frame copies its formatting onto the selected text (#3264).
+#[test]
+fn switching_to_eyedropper_keeps_text_selection_and_copies_formatting() {
+    use designcraft_doc::{ItemId, SpreadRef};
+    use designcraft_geom::Point;
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = session();
+    let head = s.execute("frame.create", &json!({"rect": [36, 36, 400, 100], "content": "text", "text": "Heading"})).unwrap();
+    s.execute("text.select", &json!({"story": head["story"], "anchor": 0, "focus": 7})).unwrap();
+    s.execute("type.char", &json!({"attrs": {"fontStyle": "Bold", "size": 18}})).unwrap();
+    s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
+
+    let body = s.execute("frame.create", &json!({"rect": [36, 200, 400, 300], "content": "text", "text": "Body copy"})).unwrap();
+    let body_id = ItemId(body["id"].as_u64().unwrap());
+    s.set_tool("type");
+    s.execute("text.select", &json!({"story": body["story"], "anchor": 0, "focus": 4})).unwrap();
+    assert!(s.wants_text());
+
+    // Switching to the Eyedropper keeps the text selection active without capturing typing keys.
+    s.execute("tool.select", &json!({"tool": "eyedropper"})).unwrap();
+    let sel = s.doc().unwrap().selection.text;
+    assert_eq!(sel.map(|t| (t.story.0, t.anchor, t.focus)), Some((body["story"].as_u64().unwrap(), 0, 4)));
+    assert!(!s.wants_text());
+
+    // Clicking the header frame copies its character and paragraph formatting to the selected text.
+    let pt = s.layout().to_canvas(SpreadRef::Doc(0), Point::new(80.0, 50.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, pt.x, pt.y), ViewInfo::at_zoom(1.0)).unwrap();
+    let a = s.execute("type.selectionAttrs", &json!({})).unwrap();
+    assert_eq!((&a["chars"]["fontStyle"], &a["chars"]["size"], &a["para"]["align"]), (&json!("Bold"), &json!(18.0), &json!("center")), "{a}");
+    assert_eq!(s.doc().unwrap().selection.text, sel);
+
+    // Unselected characters in the body frame keep their original size.
+    s.execute("text.select", &json!({"story": body["story"], "anchor": 5, "focus": 9})).unwrap();
+    assert_eq!(s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["size"], json!(12.0));
+
+    // Switching between Type, Vertical Type and Eyedropper keeps the text selection; leaving for
+    // Selection exits text selection and selects the text frame.
+    s.set_tool("type");
+    assert!(s.doc().unwrap().selection.text.is_some());
+    s.set_tool("verticalType");
+    assert!(s.doc().unwrap().selection.text.is_some());
+    s.set_tool("eyedropper");
+    assert!(s.doc().unwrap().selection.text.is_some());
+    s.set_tool("selection");
+    assert!(s.doc().unwrap().selection.text.is_none());
+    assert_eq!(s.doc().unwrap().selection.items, vec![body_id]);
+}
