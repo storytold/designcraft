@@ -1422,6 +1422,11 @@ mod scripts_shelf_workflow_tests {
     fn assert_original_script_glyphs(ctx: &egui::Context, texts: &[String]) {
         let families: Vec<_> = ctx.fonts(|fonts| fonts.definitions().families.keys().cloned().collect());
         assert!(families.contains(&egui::FontFamily::Proportional) && families.contains(&egui::FontFamily::Monospace));
+        if designcraft_fonts::CRAFT_FONTS.is_empty() {
+            assert!(std::env::var_os("CRAFT_FONTS_REQUIRED").is_none(), "required canonical fonts were not embedded");
+            eprintln!("skipped glyph coverage: built without craft-fonts (set CRAFT_FONTS_DIR to a checkout)");
+            return; // Only glyph coverage needs the optional fonts; the shelf workflow still runs.
+        }
         ctx.fonts_mut(|fonts| {
             for family in families {
                 let font = egui::FontId::new(13.0, family);
@@ -1432,6 +1437,16 @@ mod scripts_shelf_workflow_tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn original_script_glyph_check_respects_optional_fonts_without_system_fallbacks() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::font_definitions(designcraft_fonts::CRAFT_FONTS, "en"));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+
+        assert_original_script_glyphs(&ctx, &["नाम".into()]);
     }
 
     fn harness_with_original_glyphs(mut app: DesignApp, parent: bool, width: f32, case: OriginalScriptGlyphs) -> Harness<'static, Window> {
