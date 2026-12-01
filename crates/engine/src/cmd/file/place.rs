@@ -1414,6 +1414,29 @@ mod nested_frame_tests {
         }
     }
 
+    /// A document saved with the earlier built-in [Basic Graphics Frame] (a 1 pt [Black] stroke)
+    /// opens with no stroke in that style, so an image placed into it gets no border.
+    #[test]
+    fn an_image_placed_into_an_older_document_gets_no_border() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let styles = d.styles_mut();
+        styles.graphic_frame_stroke_current = false;
+        let os = styles.object.iter_mut().find(|o| o.name == designcraft_doc::BASIC_GRAPHICS_FRAME).unwrap();
+        os.stroke = Some(designcraft_doc::Stroke::default());
+        let file = tempfile::Builder::new().suffix(".designcraft").tempfile().unwrap();
+        s.execute("file.saveACopy", &json!({"path": file.path().to_string_lossy()})).unwrap();
+
+        let mut t = Session::new();
+        t.execute("file.open", &json!({"path": file.path().to_string_lossy()})).unwrap();
+        let r = t.execute("file.place", &json!({"base64": png(200), "name": "a.png", "x": 36, "y": 36})).unwrap();
+        let d = &t.doc().unwrap().doc;
+        let it = d.item(ItemId(r["id"].as_u64().unwrap())).unwrap();
+        assert!(it.stroke.is_none(), "{:?}", it.stroke);
+        assert_eq!(d.styles.object_style(designcraft_doc::BASIC_GRAPHICS_FRAME).unwrap().stroke, Some(designcraft_doc::Stroke::none()));
+    }
+
     /// Images placed in a grid or on a contact sheet take the default graphic frame style's fill,
     /// stroke, corners and effects, as a single placed image does.
     #[test]

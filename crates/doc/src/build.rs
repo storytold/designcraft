@@ -805,6 +805,26 @@ impl Document {
         }
     }
 
+    /// In a document saved by a version whose built-in [Basic Graphics Frame] stroke was 1 pt
+    /// [Black] ([`Styles::graphic_frame_stroke_current`] false), changes that stroke to no stroke,
+    /// so that images placed into the document get no border. The style keeps a stroke that
+    /// differs from that value, and keeps the 1 pt [Black] stroke when an item using the style
+    /// has it. Returns whether the stroke changed.
+    pub fn drop_legacy_graphic_frame_stroke(&mut self) -> bool {
+        if self.styles.graphic_frame_stroke_current {
+            return false;
+        }
+        let legacy = Some(crate::Stroke::default());
+        let drop = self.styles.object_style(crate::BASIC_GRAPHICS_FRAME).is_some_and(|os| os.stroke == legacy)
+            && !self.placed_items().iter().any(|it| it.object_style == crate::BASIC_GRAPHICS_FRAME && Some(&it.stroke) == legacy.as_ref());
+        let styles = self.styles_mut();
+        styles.graphic_frame_stroke_current = true;
+        if drop && let Some(os) = styles.object.iter_mut().find(|os| os.name == crate::BASIC_GRAPHICS_FRAME) {
+            os.stroke = Some(crate::Stroke::none());
+        }
+        drop
+    }
+
     /// Let document pages whose margins and columns match their parent page's follow it again,
     /// after an edit that set every page and parent page alike (Document Setup's margins).
     pub fn unmark_matching_local_margins(&mut self) {
@@ -992,6 +1012,41 @@ mod tests {
         assert_eq!(d.parents.len(), 1);
         assert_eq!(d.parents[0].pages.len(), 2);
         d.check().unwrap();
+    }
+
+    /// The earlier built-in 1 pt [Black] stroke of [Basic Graphics Frame] becomes no stroke only in
+    /// a document saved before the current built-in value, and only when no item using the style
+    /// has that stroke.
+    #[test]
+    fn legacy_graphic_frame_stroke_is_dropped_only_in_older_documents() {
+        use crate::geom::{Rect, shapes};
+        use crate::{BASIC_GRAPHICS_FRAME, Shape, Stroke};
+        let stroke = |d: &Document| d.styles.object_style(BASIC_GRAPHICS_FRAME).unwrap().stroke.clone();
+        let doc = |current: bool| {
+            let mut d = Document::new(&NewDocument::default());
+            let styles = d.styles_mut();
+            styles.graphic_frame_stroke_current = current;
+            styles.object.iter_mut().find(|o| o.name == BASIC_GRAPHICS_FRAME).unwrap().stroke = Some(Stroke::default());
+            d
+        };
+
+        let mut old = doc(false);
+        assert!(old.drop_legacy_graphic_frame_stroke());
+        assert_eq!((stroke(&old), old.styles.graphic_frame_stroke_current), (Some(Stroke::none()), true));
+        assert!(!old.drop_legacy_graphic_frame_stroke(), "once");
+
+        let mut set_now = doc(true);
+        assert!(!set_now.drop_legacy_graphic_frame_stroke());
+        assert_eq!(stroke(&set_now), Some(Stroke::default()), "a stroke set in the current version stays");
+
+        let mut used = doc(false);
+        let id = ItemId(used.alloc());
+        let mut it = Item::new(id, used.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
+        it.object_style = BASIC_GRAPHICS_FRAME.into();
+        it.stroke = Stroke::default();
+        used.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        assert!(!used.drop_legacy_graphic_frame_stroke());
+        assert_eq!((stroke(&used), used.styles.graphic_frame_stroke_current), (Some(Stroke::default()), true), "an item follows the stroke");
     }
 
     /// A document whose parent spread has no pages passes `check()`; showing the parent behind a

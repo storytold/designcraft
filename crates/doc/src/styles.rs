@@ -169,6 +169,11 @@ pub struct Styles {
     pub default_character: String,
     pub default_text_frame: String,
     pub default_graphic_frame: String,
+    /// Whether the [Basic Graphics Frame] stroke has the current built-in value or one set in the
+    /// document. False in documents saved by versions whose built-in stroke was 1 pt [Black]
+    /// ([`crate::Document::drop_legacy_graphic_frame_stroke`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub graphic_frame_stroke_current: bool,
 }
 
 /// A style's Export Tagging.
@@ -241,6 +246,7 @@ impl Default for Styles {
             default_character: NO_CHAR_STYLE.into(),
             default_text_frame: BASIC_TEXT_FRAME.into(),
             default_graphic_frame: BASIC_GRAPHICS_FRAME.into(),
+            graphic_frame_stroke_current: true,
         }
     }
 }
