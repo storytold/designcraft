@@ -32,7 +32,6 @@ mod nightly_session;
 mod pointer;
 mod process_identity;
 mod profile;
-mod profile_root;
 mod window_frame;
 
 use designcraft_engine::Session;
@@ -47,9 +46,6 @@ struct App {
     /// Documents and quit requests from Finder, the Dock and Open With.
     #[cfg(target_os = "macos")]
     apple_events: fmv_macos_events::Inbox,
-    /// The window's `movable` flag as last set; see `craft_window::title_bar`.
-    #[cfg(target_os = "macos")]
-    movable: Option<bool>,
     /// Frames begun so far.
     frames: u32,
     /// The device whose uncaptured errors are logged once the window is past its start-up frames
@@ -104,14 +100,14 @@ impl eframe::App for App {
                 self.startup.opening(apple_events::poll(&self.apple_events, &mut self.app, ui.ctx()));
             }
         }
+        #[cfg(target_os = "macos")]
+        self.app.set_input_source(selected_input_source());
         self.app.ui(ui);
         self.startup.leave();
         #[cfg(target_os = "macos")]
         if self.app.take_ime_discard() {
             discard_marked_text();
         }
-        #[cfg(target_os = "macos")]
-        craft_window::title_bar::sync_movable(ui.ctx(), &mut self.movable);
         // After the frame, never inside it: the dialog answers on a later frame. On macOS Save and
         // message boxes are sheets on this window.
         self.app.show_file_dialogs(Some(&*frame));
@@ -138,6 +134,15 @@ fn discard_marked_text() {
     {
         ic.discardMarkedText();
     }
+}
+
+/// The keyboard input source macOS has selected (its ID), or `None` without a key window. Space
+/// in a Japanese input mode types an ideographic space, which winit reports as a plain one.
+#[cfg(target_os = "macos")]
+fn selected_input_source() -> Option<String> {
+    let mtm = objc2::MainThreadMarker::new()?;
+    let id = objc2_app_kit::NSTextInputContext::currentInputContext(mtm)?.selectedKeyboardInputSource()?;
+    Some(id.to_string())
 }
 
 /// Orderly OS termination can bypass egui's cancelable close event. Finish only a complete,
@@ -322,41 +327,37 @@ fn report_launch_profile_error(error: &str) {
 }
 
 /// Select the immutable launch profile before any start-up service or side effect: the version
-/// answer first, then the profile, the Windows identity, the fenced root and the session record.
+/// answer first, then `craft-nightly` startup/fencing (self-isolating direct nightly launches into
+/// the canonical profile root and honoring Launcher `--launch-profile`/`--profile-root` flags),
+/// the Windows identity, channel selection, and the session record.
 fn prepare_launch() -> Option<Launched> {
     let argv: Vec<_> = std::env::args_os().skip(1).collect();
-    // Plain `--version`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
-    // --version`: answered before logging, root validation, process identity or any window. A
-    // headless runner otherwise hung on macOS and exited 2 on Linux.
-    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && (build_flavor::version_query(&argv) || launch_profile::version_query(&argv))
-    {
+    // Plain `--version`/`-V` on Nightly: answered before root resolution, process identity, or any
+    // window, even in minimal environments without a home directory.
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && build_flavor::version_query(&argv) {
         use std::io::Write as _;
         let line = build_flavor::version_line(build_flavor::COMPILED, build_flavor::STABLE_VERSION_LINE, build_flavor::VERSION);
         let _ = writeln!(std::io::stdout(), "{line}");
         return None;
     }
-    let launch = launch_profile::parse(argv)
-        .and_then(|launch| {
-            build_flavor::require_profile(build_flavor::COMPILED, &launch.profile)?;
-            if launch.profile.is_nightly() {
-                process_identity::initialize(true, designcraft_ui_egui::channel::NIGHTLY_APP_ID).map_err(|error| error.to_string())?;
-            }
-            Ok(launch)
-        })
-        .and_then(|launch| {
-            launch_profile::prepare(launch, |root| {
-                launch_profile::validate_root(root, |key| std::env::var_os(key), std::env::current_exe().ok().as_deref())
-            })
-        })
-        .unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        });
+    let spec = launch_profile::spec();
+    let launch = craft_nightly::prepare_launch(build_flavor::COMPILED, &spec, argv, &craft_nightly::StartupOptions::new()).unwrap_or_else(|error| {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2)
+    });
+    if launch.is_version_query() {
+        use std::io::Write as _;
+        let line = build_flavor::version_line(build_flavor::COMPILED, build_flavor::STABLE_VERSION_LINE, build_flavor::VERSION);
+        let _ = writeln!(std::io::stdout(), "{line}");
+        return None;
+    }
     let nightly = launch.profile.is_nightly();
+    if nightly && let Err(error) = process_identity::initialize(true, designcraft_ui_egui::channel::NIGHTLY_APP_ID) {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2);
+    }
     let channel = if nightly { designcraft_ui_egui::channel::Channel::NightlyV1 } else { designcraft_ui_egui::channel::Channel::Stable };
-    if let Err(error) = launch_profile::install(launch.profile)
-        .and_then(|()| designcraft_ui_egui::channel::select(channel, build_flavor::VERSION, option_env!("DESIGNCRAFT_NIGHTLY_COMMIT")))
-    {
+    if let Err(error) = designcraft_ui_egui::channel::select(channel, build_flavor::VERSION, option_env!("DESIGNCRAFT_NIGHTLY_COMMIT")) {
         report_launch_profile_error(&error);
         std::process::exit(2);
     }
@@ -365,7 +366,7 @@ fn prepare_launch() -> Option<Launched> {
     let mut session_unavailable = false;
     if nightly {
         match nightly_session::Session::begin_with_health(
-            launch_profile::current().root(),
+            craft_nightly::current_root(),
             build_flavor::VERSION,
             option_env!("DESIGNCRAFT_NIGHTLY_COMMIT"),
         ) {
@@ -381,7 +382,7 @@ fn prepare_launch() -> Option<Launched> {
             }
         }
     }
-    Some(Launched { args: launch.args, nightly, session, unclean, session_unavailable })
+    Some(Launched { args: launch.passthrough_args, nightly, session, unclean, session_unavailable })
 }
 
 /// The ordinary command line, once the launch profile was selected.
@@ -399,16 +400,14 @@ struct AppCommand {
     skip: Vec<String>,
 }
 
-/// Read the arguments left after the launch profile. A Nightly start's first argument is the
-/// separator `launch_profile::parse` put there: it is never a document, and an option after it was
-/// named by the Launcher as a file. Stable keeps its control, sample and version options and drops
-/// a user's own separator, so a literal `--` is never opened as a document.
+/// Read the arguments left after `craft-nightly` strips any launcher protocol header and `--`
+/// separator. A direct Nightly launch may still start with a user-supplied `--`, which is dropped
+/// once so it is never opened as a document. Stable keeps its control, sample and version options
+/// and drops a user's own separator, so a literal `--` is never opened as a document.
 fn app_command(args: impl IntoIterator<Item = std::ffi::OsString>, nightly: bool) -> AppCommand {
     let mut command = AppCommand::default();
-    let mut args = args.into_iter();
-    if nightly {
-        // `parse` puts the protocol's separator first; skipping it keeps a restart's `--gpu-skip=`
-        // (appended after that separator) in the ordinary arm below.
+    let mut args = args.into_iter().peekable();
+    if nightly && args.peek().is_some_and(|a| a == "--") {
         args.next();
     }
     while let Some(a) = args.next() {
@@ -606,6 +605,12 @@ fn main() -> std::process::ExitCode {
                 session.recovery_dir = profile::recovery_dir();
                 let recovered = session.execute("file.recovery.open", &serde_json::json!({})).ok();
                 let mut app = DesignApp::new(session, services());
+                // The window's frame, which the framework's title bar follows: set once, before the runtime is installed.
+                app.integrated_titlebar = cfg!(target_os = "macos");
+                app.custom_titlebar = cfg!(target_os = "windows");
+                // The craft UI framework's runtime, before the context's first pass (it refuses to install
+                // inside one): the whole interface is the framework's.
+                app.install_framework(&cc.egui_ctx);
                 if nightly {
                     // Installed and updated by the Launcher: never check the stable feed from here.
                     app.set_updates_managed(Some("ArtCraft Launcher"));
@@ -631,8 +636,6 @@ fn main() -> std::process::ExitCode {
                 } else if session_unavailable && nightly {
                     log::warn!("another DesignCraft Nightly holds this profile's session record");
                 }
-                app.integrated_titlebar = cfg!(target_os = "macos");
-                app.custom_titlebar = cfg!(target_os = "windows");
                 // The custom title bar's undecorated window must stay borderless, or its caption
                 // and border offset the content and the pointer on some Windows systems (#1295).
                 app.services.window_frame = window_frame::service(cc, app.custom_titlebar);
@@ -657,8 +660,6 @@ fn main() -> std::process::ExitCode {
                     startup: created,
                     #[cfg(target_os = "macos")]
                     apple_events: events.connect(&cc.egui_ctx),
-                    #[cfg(target_os = "macos")]
-                    movable: None,
                     frames: 0,
                     log_errors_after_startup: device,
                     session: app_session,
@@ -710,6 +711,9 @@ mod tests {
         assert!(!nightly.version, "a flag after the separator is a document");
         assert_eq!(nightly.control_port, None);
         assert!(!nightly.sample);
+
+        let direct = super::app_command(["a.dc", "b.idml"].map(std::ffi::OsString::from), true);
+        assert_eq!(direct.files, ["a.dc", "b.idml"]);
     }
 
     #[test]
@@ -717,6 +721,10 @@ mod tests {
         let nightly = super::app_command(["--", "a.dc", "--gpu-skip=vulkan,gl"].map(std::ffi::OsString::from), true);
         assert_eq!(nightly.files, ["a.dc"]);
         assert_eq!(nightly.skip, ["vulkan", "gl"]);
+
+        let direct = super::app_command(["a.dc", "--gpu-skip=vulkan,gl"].map(std::ffi::OsString::from), true);
+        assert_eq!(direct.files, ["a.dc"]);
+        assert_eq!(direct.skip, ["vulkan", "gl"]);
     }
 
     #[test]
