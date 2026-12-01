@@ -413,6 +413,19 @@ pub fn decode_rgba(bytes: &[u8]) -> Option<image::RgbaImage> {
     to_display_rgba(px, Some(icc), &DisplayColour::active())
 }
 
+/// Straight RGBA8 of an RGB raster decoded under the normal RGBA budget and strictly converted
+/// from `icc` to sRGB. Returns `None` if decoding fails, the image exceeds the decode budget, or
+/// `icc` yields no usable RGB → sRGB conversion (unlike [`decode_rgba`], never falls back to
+/// unconverted RGB).
+pub fn decode_rgb_to_srgb(bytes: &[u8], icc: &[u8]) -> Option<image::RgbaImage> {
+    if too_large_to_decode(bytes) {
+        return None;
+    }
+    let decoded = craft_image_codecs::decode_with(bytes, &decode_options()).ok()?;
+    let rgba = image::RgbaImage::from_raw(decoded.width(), decoded.height(), decoded.to_rgba8())?;
+    colour::convert_rgb_to_srgb(rgba, icc, &colour::DisplayColour::active())
+}
+
 /// About how many bytes a pixel [`decode_rgba`] of `bytes` holds at once, with a premultiplied
 /// copy of its result. A decode holds the samples as decoded beside the 8-bit RGBA (or, for
 /// CMYK, the 8-bit CMYKA copy and its ink and alpha planes) they are converted to, or two copies
