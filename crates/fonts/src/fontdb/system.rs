@@ -282,6 +282,20 @@ fn unscanned_font_files(listed: Vec<std::path::PathBuf>, scanned: &mut std::coll
 }
 
 impl FontDb {
+    /// Run a test while initial catalog publication is held, then publish the real catalog
+    /// scanned from `font_dirs`. Returns `None` if this database was already cataloged.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub fn during_initial_catalog<T>(&self, font_dirs: Vec<std::path::PathBuf>, during: impl FnOnce() -> T) -> Option<T> {
+        let mut result = None;
+        self.cataloged.get_or_init(|| {
+            result = Some(during());
+            let source = FontDb::with_font_dirs(font_dirs);
+            source.ensure_catalog();
+            *self.catalog.write().unwrap_or_else(PoisonError::into_inner) = source.catalog.read().unwrap_or_else(PoisonError::into_inner).clone();
+        });
+        result
+    }
+
     /// Catalog the installed fonts unless that has been done: the first caller scans the font
     /// folders, any other waits for that scan to finish.
     #[cfg(not(target_arch = "wasm32"))]

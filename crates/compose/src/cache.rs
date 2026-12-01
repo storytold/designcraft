@@ -107,6 +107,8 @@ fn hash_of(sig: &[usize]) -> usize {
 fn doc_signature(doc: &Document) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    // These indexes are built from compositions, including any temporary startup font fallback.
+    designcraft_fonts::FontDb::global().system_fonts_cataloged().hash(&mut h);
     for (id, st) in &doc.stories {
         (id.0, Arc::as_ptr(st) as usize, st.rev).hash(&mut h);
     }
@@ -573,6 +575,9 @@ fn signature(doc: &Document, story: &Arc<Story>) -> (Vec<usize>, Vec<Arc<Item>>)
         Arc::as_ptr(&doc.styles) as usize,
         sections_hash(doc) as usize,
         doc.font_scope as usize,
+        // Capture readiness before composing, not when publishing the entry: a scan finishing
+        // in between must not label an earlier fallback composition as catalog-complete.
+        usize::from(designcraft_fonts::FontDb::global().system_fonts_cataloged()),
         usize::from(g.relative_to == designcraft_doc::GridRelative::TopMargin),
         outlines_hash(doc) as usize,
     ];
