@@ -209,6 +209,38 @@ fn fixture() -> Vec<u8> {
     ])
 }
 
+#[test]
+fn placed_image_import_preserves_only_active_custom_alt_text() {
+    // Add export options to the image frame in the existing synthetic IDML spread.
+    for (options, expected) in [
+        (
+            r#"<ObjectExportOption AltTextSourceType="SourceCustom" CustomAltText="Cyan &amp; red shapes" ActualTextSourceType="SourceCustom" CustomActualText="Actual text"/>"#,
+            "Cyan & red shapes",
+        ),
+        (r#"<ObjectExportOption AltTextSourceType="SourceDecorativeImage" CustomAltText="Stale alt text"/>"#, ""),
+        (r#"<ObjectExportOption AltTextSourceType="SourceXMLStructure" CustomAltText="Stale alt text"/>"#, ""),
+        (r#"<ObjectExportOption AltTextSourceType="SourceXMPAltText" CustomAltText="Stale alt text"/>"#, ""),
+        (r#"<ObjectExportOption AltTextSourceType="SourceCustom" ActualTextSourceType="SourceCustom" CustomActualText="Actual text"/>"#, ""),
+        (r#"<ObjectExportOption AltTextSourceType="SourceCustom" CustomAltText="$ID/"/>"#, ""),
+        ("", ""),
+    ] {
+        let spread = SPREAD.replace(r#"<Image Self="im""#, &format!(r#"{options}<Image Self="im""#));
+        let idml = zip_files(&[
+            ("designmap.xml", DESIGNMAP),
+            ("Resources/Graphic.xml", GRAPHIC),
+            ("Resources/Styles.xml", STYLES),
+            ("Resources/Preferences.xml", PREFS),
+            ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+            ("Spreads/Spread_sp1.xml", &spread),
+            ("Stories/Story_s1.xml", STORY),
+        ]);
+        let document = import_idml(&idml).unwrap();
+        let frame = document.spreads[0].items.iter().find(|item| item.graphic().is_some()).unwrap();
+        assert_eq!(document.assets[&frame.graphic().unwrap().asset].link.as_deref(), Some("/definitely/missing dir/photo.jpg"));
+        assert_eq!(frame.alt_text, expected, "{options}");
+    }
+}
+
 fn fixture_with_story(story: &str) -> Vec<u8> {
     zip_files(&[
         ("designmap.xml", DESIGNMAP),
