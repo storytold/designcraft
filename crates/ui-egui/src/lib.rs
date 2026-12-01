@@ -53,6 +53,7 @@ pub mod theme;
 pub mod toolbar;
 pub mod updates_ui;
 pub mod widgets;
+pub mod windowing;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};

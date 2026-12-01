@@ -5,8 +5,9 @@
 //!
 //! Linux (X11) and Windows show the glyphs as OS cursors ([`Images`]): the system moves them itself,
 //! so they never trail the pointer. macOS sizes a cursor bitmap in points (a Retina one would show
-//! twice as big, or blurred) and a Wayland session (native or through XWayland) scales it by its own
-//! rules, so there the canvas paints the glyph at the pointer. The web build keeps the system cursors.
+//! twice as big, or blurred) and a native Wayland window has the compositor scale it by its own
+//! rules, so on those two the canvas paints the glyph at the pointer. The web build keeps the system
+//! cursors.
 //!
 //! A painted glyph needs a live pointer position. macOS sends a window no pointer-left event when
 //! the pointer moves onto another of the app's windows lying over it (a panel floating in its own
@@ -32,11 +33,12 @@ pub enum Mode {
     System,
 }
 
-/// The mode for a platform: `wayland` is true on a Linux Wayland session.
-fn mode_for(wasm: bool, macos: bool, wayland: bool) -> Mode {
+/// The mode for a platform: `wayland` is true on a Linux Wayland session, `x11` when the window is
+/// an X11 one (on a Wayland session, through XWayland).
+fn mode_for(wasm: bool, macos: bool, wayland: bool, x11: bool) -> Mode {
     if wasm {
         Mode::System
-    } else if macos || wayland {
+    } else if macos || (wayland && !x11) {
         Mode::Painted
     } else {
         Mode::Os
@@ -48,14 +50,16 @@ fn is_wayland(wayland_display: Option<&str>, session_type: Option<&str>) -> bool
     wayland_display.is_some_and(|d| !d.is_empty()) && !session_type.is_some_and(|t| t.eq_ignore_ascii_case("x11"))
 }
 
-/// How cursor glyphs are shown on this system. On Wayland the compositor sizes a cursor bitmap by
-/// its own scale, so the OS glyph came out far too big; there the canvas paints it, as on macOS.
+/// How cursor glyphs are shown on this system. A native Wayland window lets the compositor size a
+/// cursor bitmap by its own scale, so the OS glyph came out far too big; there the canvas paints it,
+/// as on macOS. An X11 window keeps the OS cursors even in a Wayland session, where it runs through
+/// XWayland: a painted glyph moves only when a frame is presented, so it trails the pointer.
 pub fn mode() -> Mode {
     static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
         let wayland = cfg!(target_os = "linux")
             && is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref(), std::env::var("XDG_SESSION_TYPE").ok().as_deref());
-        mode_for(cfg!(target_arch = "wasm32"), cfg!(target_os = "macos"), wayland)
+        mode_for(cfg!(target_arch = "wasm32"), cfg!(target_os = "macos"), wayland, crate::windowing::x11())
     })
 }
 
@@ -496,15 +500,24 @@ mod tests {
 
     #[test]
     fn wayland_paints_the_glyphs_and_x11_keeps_os_cursors() {
-        assert_eq!(mode_for(false, false, true), Mode::Painted);
-        assert_eq!(mode_for(false, false, false), Mode::Os);
-        assert_eq!(mode_for(false, true, false), Mode::Painted);
-        assert_eq!(mode_for(true, false, true), Mode::System);
+        assert_eq!(mode_for(false, false, true, false), Mode::Painted);
+        assert_eq!(mode_for(false, false, false, true), Mode::Os);
+        assert_eq!(mode_for(false, true, false, false), Mode::Painted);
+        assert_eq!(mode_for(true, false, true, false), Mode::System);
         assert!(is_wayland(Some("wayland-0"), Some("wayland")));
         assert!(is_wayland(Some("wayland-0"), None));
         assert!(!is_wayland(Some("wayland-0"), Some("x11")));
         assert!(!is_wayland(Some(""), Some("wayland")));
         assert!(!is_wayland(None, Some("wayland")));
+    }
+
+    #[test]
+    fn a_wayland_session_whose_window_is_x11_keeps_the_os_cursor() {
+        // The default on a Wayland desktop: the window runs through XWayland, so the X11 server owns
+        // the pointer and a painted glyph would trail it.
+        assert_eq!(mode_for(false, false, true, true), Mode::Os);
+        // Native Wayland (`DESIGNCRAFT_WAYLAND=1`) still paints.
+        assert_eq!(mode_for(false, false, true, false), Mode::Painted);
     }
 
     #[test]
