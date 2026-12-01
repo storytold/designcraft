@@ -1236,6 +1236,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("{count} changed", "{count} alterado(s)"),
     ("Choose a text anchor.", "Escolha uma âncora de texto."),
     ("Choose a destination paragraph.", "Escolha um parágrafo de destino."),
+    ("Choose at least one layout.", "Escolha pelo menos um layout."),
     ("Enter a single page number; one page is placed at a time", "Digite um único número de página; uma página é inserida por vez"),
     ("Find what:", "Localizar:"),
     ("Fit frame height to text", "Ajustar altura do quadro ao texto"),

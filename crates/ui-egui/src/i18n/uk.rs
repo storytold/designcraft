@@ -475,6 +475,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("No matches", "Збігів немає"),
     ("Choose a text anchor.", "Виберіть текстову прив’язку."),
     ("Choose a destination paragraph.", "Виберіть абзац призначення."),
+    ("Choose at least one layout.", "Виберіть принаймні один макет."),
     ("Enter a single page number; one page is placed at a time", "Введіть один номер сторінки; щоразу розміщується одна сторінка"),
     ("Find what:", "Знайти:"),
     ("Find/Change", "Знайти й замінити"),

@@ -379,6 +379,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("{count} changed", "შეცვლილია: {count}"),
     ("Choose a text anchor.", "აირჩიეთ ტექსტის ღუზა."),
     ("Choose a destination paragraph.", "აირჩიეთ სამიზნე აბზაცი."),
+    ("Choose at least one layout.", "აირჩიეთ ერთი განლაგება მაინც."),
     ("Enter a single page number; one page is placed at a time", "შეიყვანეთ ერთი გვერდის ნომერი; ერთ ჯერზე ერთი გვერდი თავსდება"),
     ("Find what:", "რა მოიძებნოს:"),
     ("Find/Change", "ძებნა/ჩანაცვლება"),

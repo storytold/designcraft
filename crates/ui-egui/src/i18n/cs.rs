@@ -350,6 +350,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("{count} changed", "Změněno: {count}"),
     ("Choose a text anchor.", "Zvolte textovou kotvu."),
     ("Choose a destination paragraph.", "Zvolte cílový odstavec."),
+    ("Choose at least one layout.", "Zvolte alespoň jedno rozvržení."),
     ("Enter a single page number; one page is placed at a time", "Zadejte jedno číslo stránky; umisťuje se vždy jedna stránka"),
     ("Find what:", "Hledat:"),
     ("Find/Change", "Najít/Změnit"),

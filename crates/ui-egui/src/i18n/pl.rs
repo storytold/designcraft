@@ -359,6 +359,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("No matches", "Brak dopasowań"),
     ("Choose a text anchor.", "Wybierz kotwicę tekstową."),
     ("Choose a destination paragraph.", "Wybierz akapit docelowy."),
+    ("Choose at least one layout.", "Wybierz co najmniej jeden układ."),
     ("Enter a single page number; one page is placed at a time", "Wpisz jeden numer strony; umieszczana jest jedna strona naraz"),
     ("Find what:", "Znajdź:"),
     ("Find/Change", "Znajdź/zmień"),

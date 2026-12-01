@@ -1329,6 +1329,16 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         ],
     ),
     (
+        "Choose at least one layout.",
+        [
+            "Wählen Sie mindestens ein Layout.",
+            "Choisissez au moins une mise en page.",
+            "Elija al menos un diseño.",
+            "レイアウトを 1 つ以上選択してください。",
+            "请至少选择一个版面。",
+        ],
+    ),
+    (
         "Enter a single page number; one page is placed at a time",
         [
             "Geben Sie eine einzelne Seitenzahl ein; es wird jeweils eine Seite platziert",

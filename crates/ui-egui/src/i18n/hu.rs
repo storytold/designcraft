@@ -591,6 +591,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("No matches", "Nincs egyezés"),
     ("Choose a text anchor.", "Válasszon szöveghorgonyt."),
     ("Choose a destination paragraph.", "Válasszon célbekezdést."),
+    ("Choose at least one layout.", "Válasszon legalább egy elrendezést."),
     ("Enter a single page number; one page is placed at a time", "Egyetlen oldalszámot adjon meg; egyszerre egy oldal kerül behelyezésre"),
     ("Find Object", "Objektum keresése"),
     ("Find What", "Keresett szöveg"),

@@ -989,6 +989,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("{count} changed", "Ändrade: {count}"),
     ("Choose a text anchor.", "Välj ett textankare."),
     ("Choose a destination paragraph.", "Välj ett målstycke."),
+    ("Choose at least one layout.", "Välj minst en layout."),
     ("Enter a single page number; one page is placed at a time", "Ange ett enda sidnummer; en sida placeras åt gången"),
     ("Find what:", "Sök efter:"),
     ("Fit frame height to text", "Anpassa ramhöjden till texten"),

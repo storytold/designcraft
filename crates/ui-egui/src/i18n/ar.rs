@@ -1209,6 +1209,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("No matches", "لا توجد تطابقات"),
     ("Choose a text anchor.", "اختر نقطة ارتساء نص."),
     ("Choose a destination paragraph.", "اختر فقرة وجهة."),
+    ("Choose at least one layout.", "اختر تخطيطًا واحدًا على الأقل."),
     ("Enter a single page number; one page is placed at a time", "أدخل رقم صفحة واحدًا؛ تُوضع صفحة واحدة في كل مرة"),
     ("Find what:", "البحث عن:"),
     ("Fit frame height to text", "ملاءمة ارتفاع الإطار للنص"),

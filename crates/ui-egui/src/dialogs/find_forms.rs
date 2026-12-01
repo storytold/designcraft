@@ -782,6 +782,22 @@ mod tests {
         }
     }
 
+    /// Print with Layouts and none chosen keeps its refusal in English and shows it in the interface language.
+    #[test]
+    fn print_refusal_is_shown_in_the_interface_language() {
+        let english = "Choose at least one layout.";
+        let mut app = kit::app(1, false);
+        app.ui.language = "de".into();
+        app.ui.dialog = Some(Dialog::new("print", json!({"range": "layouts", "layouts": []})));
+        assert!(crate::dialogs::confirm(&mut app).is_err(), "OK is refused");
+        let german = crate::i18n::tr("de", english);
+        assert_ne!(german, english, "the catalog has a German row");
+        let mut h = kit::harness(app);
+        kit::steps(&mut h, 2);
+        assert_eq!(kit::draft(&h).s("status"), english, "the status stays English");
+        assert!(h.query_by_label(german).is_some(), "the status line is German");
+    }
+
     /// Find/Change keeps its count messages in English and shows them in the interface language.
     #[test]
     fn find_change_counts_are_shown_in_the_interface_language() {
