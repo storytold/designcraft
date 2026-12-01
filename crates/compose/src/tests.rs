@@ -6156,6 +6156,37 @@ fn arabic_fallback_marks_stay_with_bases_and_custom_offsets_move_only_marks() {
 }
 
 #[test]
+fn tracking_keeps_joined_arabic_letters_together() {
+    let db = designcraft_fonts::FontDb::global();
+    if db.fallback_for('ب', db.face(designcraft_fonts::DEFAULT_FAMILY, "Regular").id(), None).is_none() {
+        return;
+    }
+    // Two joined behs, a dal (joins the beh before it, not the space after it), a space, a beh.
+    let text = "ببد ب";
+    let glyphs = |tracking: f64| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 600.0, 200.0), ParaAttrs::default());
+        d.settings.glyph_fallback = true;
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.size = Some(20.0);
+            f.over.tracking = Some(tracking);
+        });
+        compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].glyphs.clone()
+    };
+    // 500/1000 em at 20 pt.
+    let (plain, tracked, extra) = (glyphs(0.0), glyphs(500.0), 10.0);
+    let at = |g: &[PlacedGlyph], byte: usize| g.iter().find(|g| g.byte == byte && g.len > 0).map(|g| (g.x, g.adv)).unwrap();
+    // Where the letter at `a` sits from the letter after it, at `b` (right-to-left: to its right).
+    let apart = |g: &[PlacedGlyph], a: usize, b: usize| at(g, a).0 - at(g, b).0;
+    let (beh1, beh2, dal, beh3) = (0, 2, 4, 7);
+    // Joined letters stay where they were, also the dal that has tracking after it.
+    assert!((apart(&tracked, beh1, beh2) - apart(&plain, beh1, beh2)).abs() < 1e-6, "beh-beh parted");
+    assert!((apart(&tracked, beh2, dal) - apart(&plain, beh2, dal)).abs() < 1e-6, "beh-dal parted");
+    assert!((at(&tracked, beh1).1 - at(&plain, beh1).1).abs() < 1e-6 && (at(&tracked, beh2).1 - at(&plain, beh2).1).abs() < 1e-6);
+    // The tracking after the dal and after the space falls between the two words.
+    assert!((apart(&tracked, dal, beh3) - apart(&plain, dal, beh3) - 2.0 * extra).abs() < 1e-6, "tracking between the words");
+}
+
+#[test]
 fn arabic_joining_context_crosses_character_style_boundaries() {
     let text = "ببب";
     let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 600.0, 200.0), ParaAttrs::default());
