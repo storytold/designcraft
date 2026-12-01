@@ -492,7 +492,17 @@ pub(crate) fn open_idml(s: &mut Session, p: &Value) -> Result<Value> {
     let b = crate::io::read_file(path).map_err(EngineError::Other)?;
     #[cfg(target_arch = "wasm32")]
     let b: Vec<u8> = Vec::new();
-    open_idml_file(s, b, path)
+    #[cfg(not(target_arch = "wasm32"))]
+    let disk_version = crate::disk_version::DiskVersion::read(path, &b)?;
+    let result = open_idml_file(s, b, path)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let st = s.doc_mut()?;
+        if st.path.is_some() {
+            st.disk_version = Some(disk_version);
+        }
+    }
+    Ok(result)
 }
 
 /// Open the IDML or InDesign file at `path`, whose content is `bytes`: titled by its file name,
