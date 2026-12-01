@@ -1102,6 +1102,59 @@ fn a_swatch_colours_a_greyscale_image() {
     assert!(!s.contains("PANTONE#20Test"), "a colour image keeps its colours");
 }
 
+/// A 1-bit (bitmap mode) TIFF with no colour applied (`Fill::none()`) exports with transparent
+/// white pixels and black ink, not as an opaque white image or JPEG (#3379).
+#[test]
+fn uncoloured_one_bit_tiff_exports_with_transparent_white() {
+    // 1-bit WhiteIsZero TIFF, 8×1: first 4 pixels white (0), last 4 pixels black (1).
+    let entries: [(u16, u16, u32); 8] = [(256, 3, 8), (257, 3, 1), (258, 3, 1), (259, 3, 1), (262, 3, 0), (273, 4, 8), (278, 3, 1), (279, 4, 1)];
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend(10u32.to_le_bytes());
+    tiff.extend([0b0000_1111u8, 0]);
+    tiff.extend(u16::try_from(entries.len()).unwrap().to_le_bytes());
+    for (tag, kind, value) in entries {
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(kind.to_le_bytes());
+        tiff.extend(1u32.to_le_bytes());
+        if kind == 3 {
+            tiff.extend(u16::try_from(value).unwrap().to_le_bytes());
+            tiff.extend([0, 0]);
+        } else {
+            tiff.extend(value.to_le_bytes());
+        }
+    }
+    tiff.extend(0u32.to_le_bytes());
+
+    let mut d = doc_with_text("underneath");
+    place(&mut d, tiff, (8, 1));
+    let expected_mask = vec![0, 0, 0, 0, 255, 255, 255, 255];
+
+    for (standard, compress_images) in [(Standard::None, false), (Standard::None, true), (Standard::PdfX4, false), (Standard::PdfA2b, false)] {
+        let opts = PdfOptions { standard, compress_images, compress: false, created: Some(1_700_000_000), ..Default::default() };
+        let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap_or_else(|e| panic!("{standard:?} compress={compress_images}: {e}"));
+        if standard != Standard::PdfA2b {
+            assert!(r.warnings.is_empty(), "{standard:?} compress={compress_images}: {:?}", r.warnings);
+        }
+        let s = String::from_utf8_lossy(&r.bytes);
+        assert!(s.contains("/SMask"), "{standard:?} compress={compress_images}: white pixels must be masked transparent");
+        assert!(!s.contains("/DCTDecode"), "{standard:?} compress={compress_images}: 1-bit bitmap must not become opaque JPEG");
+        let xobjects = image_xobjects(&r.bytes);
+        assert_eq!(xobjects.len(), 1, "{standard:?} compress={compress_images}: {xobjects:?}");
+        if standard != Standard::PdfA2b {
+            assert_eq!(xobjects[0].0, "DeviceGray", "{standard:?} compress={compress_images}");
+        }
+        assert_eq!(xobjects[0].1, expected_mask, "{standard:?} compress={compress_images}: coverage mask has 0 for white and 255 for black");
+    }
+    // PDF/X-1a flattens the 1-bit bitmap's transparency cleanly with no transparency left.
+    let x1a = export_pdf_with_report(
+        &d,
+        &Cache::new(),
+        &PdfOptions { standard: Standard::PdfX1a, compress: false, created: Some(1_700_000_000), ..Default::default() },
+    )
+    .expect("PDF/X-1a export succeeds");
+    assert!(!String::from_utf8_lossy(&x1a.bytes).contains("/SMask"), "PDF/X-1a flattens soft masks");
+}
+
 /// An inline object is painted under its frame's text, as InDesign draws it: a picture whose
 /// frame reaches down into the next line (a negative Y offset) doesn't hide that line.
 #[test]

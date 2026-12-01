@@ -71,6 +71,8 @@ struct Cache {
     kept_full: std::collections::VecDeque<(SourceKey, u32)>,
     /// Linked bytes that couldn't be loaded: why, the link generation then, and a stamp.
     unavailable: HashMap<SourceKey, (Unavailable, u64, u64)>,
+    /// Assets decoded from a 1-bit (bitmap mode) raster, whose white pixels are transparent.
+    bitmaps: HashSet<SourceKey>,
 }
 
 impl Cache {
@@ -267,6 +269,25 @@ fn dims_now(data: &AssetData, page: u32) -> Option<(u32, u32)> {
     }
 }
 
+/// Remember that `id` was decoded from a 1-bit (bitmap mode) raster.
+fn note_bitmap(id: SourceKey, bytes: &[u8]) {
+    if !designcraft_images::is_bitmap(bytes) {
+        return;
+    }
+    with(|c| {
+        if c.bitmaps.len() >= MAX_DIMS {
+            let Cache { bitmaps, map, .. } = c;
+            bitmaps.retain(|k| map.keys().any(|mk| mk.0 == *k));
+        }
+        c.bitmaps.insert(id);
+    });
+}
+
+/// Whether `id` was decoded from a 1-bit (bitmap mode) raster.
+pub(crate) fn is_bitmap(id: SourceKey) -> bool {
+    with(|c| !c.bitmaps.is_empty() && c.bitmaps.contains(&id))
+}
+
 /// Decode `bytes` (named by `id`) at full resolution without caching the pixels (its size is
 /// remembered); a failure marks it bad.
 fn decode_full(id: SourceKey, bytes: &[u8], page: u32) -> Option<Arc<Pixmap>> {
@@ -275,6 +296,9 @@ fn decode_full(id: SourceKey, bytes: &[u8], page: u32) -> Option<Arc<Pixmap>> {
     log_decode(id);
     match pm {
         Some(pm) => {
+            if page == 0 {
+                note_bitmap(id, bytes);
+            }
             set_dims(id, page, (u32::from(pm.width()), u32::from(pm.height())), true);
             Some(Arc::new(pm))
         }
@@ -1235,6 +1259,7 @@ fn reduced(id: SourceKey, bytes: &[u8], page: u32, level: u8, gate: Option<usize
                 None => None,
             };
             let p = decode_pixmap_reduced(bytes, shrink)?;
+            note_bitmap(id, bytes);
             log_decode(id);
             let p = Arc::new(crop(p, sw, sh)?);
             store(id, page, shrink, p.clone(), colour);
@@ -1275,6 +1300,7 @@ pub fn clear() {
         c.bad.clear();
         c.unavailable.clear();
         c.dims.clear();
+        c.bitmaps.clear();
         c.kept_full.clear();
         c.bytes = 0;
         c.epoch = c.epoch.wrapping_add(1);
