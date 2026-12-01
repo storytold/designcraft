@@ -32,19 +32,90 @@ pub fn install_panic_hook() {
     });
 }
 
+/// Rollback record for a document's [`crate::History`] mutated while [`Session::guarded`] is live.
+pub(crate) enum HistoryRollback {
+    /// One undo entry pushed via [`Session::record_undo_entry`].
+    Pushed { uid: u64, evicted: Option<Box<crate::HistoryEntry>>, old_redo: Vec<crate::HistoryEntry> },
+    /// Full history snapshot saved before an arbitrary history rewrite or document removal.
+    Snapshot { uid: u64, history: crate::History },
+}
+
 impl Session {
+    /// Record a `push_undo` rollback if a [`Self::guarded`] call is active.
+    pub(crate) fn guard_record_push(&mut self, uid: u64, evicted: Option<crate::HistoryEntry>, old_redo: Vec<crate::HistoryEntry>) {
+        if let Some(frame) = self.guard_history.last_mut() {
+            frame.push(HistoryRollback::Pushed { uid, evicted: evicted.map(Box::new), old_redo });
+        }
+    }
+
+    /// Snapshot the active document's history before an arbitrary rewrite (`edit.undo`,
+    /// `edit.redo`, `script.run`) while [`Self::guarded`] is active.
+    pub(crate) fn guard_save_active_history(&mut self) {
+        if self.guard_history.is_empty() {
+            return;
+        }
+        if let Some(st) = self.active() {
+            let (uid, history) = (st.uid, st.history.clone());
+            if let Some(frame) = self.guard_history.last_mut() {
+                frame.push(HistoryRollback::Snapshot { uid, history });
+            }
+        }
+    }
+
+    /// Preserve a removed or replaced document's history without cloning while [`Self::guarded`]
+    /// is active.
+    pub(crate) fn guard_save_removed_history(&mut self, uid: u64, history: crate::History) {
+        if let Some(frame) = self.guard_history.last_mut() {
+            frame.push(HistoryRollback::Snapshot { uid, history });
+        }
+    }
+
     /// Run command `id` (`f`) inside the guard.
     pub(crate) fn guarded(&mut self, id: &str, f: impl FnOnce(&mut Session) -> Result<Value>) -> Result<Value> {
-        // The whole command transaction: every open document with its undo/redo history and
-        // selection, which one is active, and the journal (nested commands journal too).
-        let docs = self.docs.clone();
+        // The whole command transaction: every open document with its selection, which one is
+        // active, and the journal (nested commands journal too). Undo histories are restored via
+        // `guard_history` so normal commands don't clone up to 1,000 HistoryEntry values per step.
+        let mut docs: Vec<crate::DocState> = self.docs.iter().map(crate::DocState::clone_without_history).collect();
         let active = self.active;
         let journal = self.journal.len();
         let in_undo_step = self.in_undo_step;
+        self.guard_history.push(Vec::new());
         match catch_unwind(AssertUnwindSafe(|| f(self))) {
-            Ok(r) => r,
+            Ok(r) => {
+                if let Some(frame) = self.guard_history.pop()
+                    && let Some(parent) = self.guard_history.last_mut()
+                {
+                    parent.extend(frame);
+                }
+                r
+            }
             Err(payload) => {
                 let msg = panic_message(payload.as_ref());
+                let frame = self.guard_history.pop().unwrap_or_default();
+                let mut live: std::collections::HashMap<u64, crate::History> = self.docs.drain(..).map(|d| (d.uid, d.history)).collect();
+                for d in &mut docs {
+                    if let Some(h) = live.remove(&d.uid) {
+                        d.history = h;
+                    }
+                }
+                for entry in frame.into_iter().rev() {
+                    match entry {
+                        HistoryRollback::Pushed { uid, evicted, old_redo } => {
+                            if let Some(d) = docs.iter_mut().find(|d| d.uid == uid) {
+                                d.history.undo.pop();
+                                if let Some(old) = evicted {
+                                    d.history.undo.insert(0, *old);
+                                }
+                                d.history.redo = old_redo;
+                            }
+                        }
+                        HistoryRollback::Snapshot { uid, history } => {
+                            if let Some(d) = docs.iter_mut().find(|d| d.uid == uid) {
+                                d.history = history;
+                            }
+                        }
+                    }
+                }
                 // Keep the documents as they were before the command: a nested edit that
                 // succeeded before the panic is rolled back with its history entry, a document
                 // opened or switched by the command is gone, and redo it cleared is back.
@@ -171,5 +242,40 @@ mod tests {
         assert!(err.to_string().contains("boom"), "{err}");
         assert_eq!(s.docs.len(), 1, "the document the command opened is gone");
         assert_eq!(s.active, Some(0), "the document from before the command is active");
+    }
+
+    /// When a nested edit pushes past `history.limit` and evicts the oldest entry, a subsequent
+    /// panic restores both the evicted oldest entry and any cleared redo stack.
+    #[test]
+    fn a_panicking_command_restores_evicted_history_entry_and_closed_doc() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.active_mut().unwrap().history.limit = 2;
+        s.execute("frame.create", &json!({"rect": [10, 10, 50, 50]})).unwrap();
+        s.execute("frame.create", &json!({"rect": [60, 10, 100, 50]})).unwrap();
+        s.execute("frame.create", &json!({"rect": [110, 10, 150, 50]})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("frame.create", &json!({"rect": [160, 10, 200, 50]})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        // Now history.undo is at capacity (2) or 1; ensure it is at capacity 2 with redo present.
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.active().unwrap().history.undo.len(), 2);
+        let first_doc = s.active().unwrap().history.undo[0].doc.clone();
+        let second_doc = s.active().unwrap().history.undo[1].doc.clone();
+
+        let err = s
+            .guarded("test.evict.panic", |s| {
+                s.execute("frame.create", &json!({"rect": [210, 10, 250, 50]}))?;
+                s.execute("edit.undo", &json!({}))?;
+                s.close_document(0);
+                panic!("boom");
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("boom"), "{err}");
+        let st = s.active().unwrap();
+        assert_eq!(st.history.undo.len(), 2);
+        assert!(std::sync::Arc::ptr_eq(&st.history.undo[0].doc, &first_doc));
+        assert!(std::sync::Arc::ptr_eq(&st.history.undo[1].doc, &second_doc));
+        assert!(st.history.redo.is_empty());
     }
 }

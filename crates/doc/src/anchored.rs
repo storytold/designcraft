@@ -201,7 +201,13 @@ fn walk_mut(it: &mut Item, f: &mut dyn FnMut(&mut Item)) {
 }
 
 /// Does `st` (or a footnote or cell in it) hold anchored objects?
-fn has_items(st: &Story) -> bool {
+pub(crate) fn has_items(st: &Story) -> bool {
+    if !st.objects.is_empty() {
+        return true;
+    }
+    if st.notes.is_empty() && st.endnotes.is_empty() && st.tables.is_empty() {
+        return false;
+    }
     let mut todo = vec![st];
     while let Some(s) = todo.pop() {
         if !s.objects.is_empty() {
@@ -216,7 +222,7 @@ fn has_items(st: &Story) -> bool {
 impl Document {
     /// Does any story (its footnotes and table cells included) hold anchored objects?
     pub fn has_anchored_items(&self) -> bool {
-        self.stories.values().any(|s| has_items(s))
+        self.stories.has_anchored_items()
     }
 
     /// The stories the anchored text frames in `st` show, and the stories shown by the frames
@@ -362,24 +368,13 @@ impl Document {
             items(st, 0, &mut |i| out.push((i.id, i.text_frame().map(|t| t.story))));
             out
         };
-        for (id, st) in &self.stories {
-            match old.stories.get(id) {
-                Some(before) if Arc::ptr_eq(before, st) => {}
-                Some(before) => {
-                    if before.frames != st.frames || anchored(before) != anchored(st) {
-                        return true;
-                    }
-                }
-                None => {
-                    if has_items(st) {
-                        return true;
-                    }
-                }
-            }
-        }
-        // A removed story: its anchored items went with it, or an anchored frame may show it.
-        let removed = old.stories.iter().filter(|(id, _)| !self.stories.contains_key(id));
-        removed.into_iter().any(|(_, st)| has_items(st) || self.has_anchored_items())
+        let self_has_anchored = self.has_anchored_items();
+        self.stories.any_diff(&old.stories, |_, cur, prev| match (cur, prev) {
+            (Some(st), Some(before)) => before.frames != st.frames || anchored(before) != anchored(st),
+            (Some(st), None) => has_items(st),
+            (None, Some(st)) => has_items(st) || self_has_anchored,
+            (None, None) => false,
+        })
     }
 
     /// Ids of the items on spreads and parents, and of the items anchored in stories.

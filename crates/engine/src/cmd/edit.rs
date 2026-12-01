@@ -65,7 +65,7 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
 /// place. Nothing on spreads.
 fn text_source(doc: &designcraft_doc::Document, slice: &designcraft_doc::Story) -> designcraft_doc::Document {
     let mut d = doc.clone();
-    d.stories = doc.anchored_stories(slice);
+    d.stories = doc.anchored_stories(slice).into_iter().collect();
     let used: std::collections::HashSet<designcraft_doc::AssetId> =
         std::iter::once(slice).chain(d.stories.values().map(|st| &**st)).flat_map(designcraft_doc::story_asset_refs).collect();
     d.assets.retain(|id, _| used.contains(id));
@@ -98,7 +98,7 @@ fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::St
 pub fn copied_objects_text(s: &Session) -> String {
     let Some(clip) = &s.clipboard else { return '\u{FFFC}'.to_string() };
     let mut stories = Vec::new();
-    for it in clip.spreads.first().map(|sp| sp.items.as_slice()).unwrap_or_default() {
+    for it in clip.spreads.first().into_iter().flat_map(|sp| sp.items.iter()) {
         it.walk(&mut |i| {
             if let Some(tf) = i.text_frame()
                 && !stories.contains(&tf.story)
@@ -272,6 +272,7 @@ fn strip_objects(st: &designcraft_doc::Story) -> designcraft_doc::Story {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, |s, _| {
+            s.guard_save_active_history();
             let st = s.doc_mut()?;
             let e = st.history.undo.pop().ok_or_else(|| super::bad("edit.undo", "nothing to undo"))?;
             st.history.redo.push(HistoryEntry { label: e.label.clone(), doc: st.doc.clone(), selection: st.selection.clone() });
@@ -285,6 +286,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"undone": e.label}))
         }),
         cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Shift+Z"), "{}", can_redo, |s, _| {
+            s.guard_save_active_history();
             let st = s.doc_mut()?;
             let e = st.history.redo.pop().ok_or_else(|| super::bad("edit.redo", "nothing to redo"))?;
             st.history.undo.push(HistoryEntry { label: e.label.clone(), doc: st.doc.clone(), selection: st.selection.clone() });
@@ -608,7 +610,7 @@ pub(crate) fn clip_doc(s: &Session) -> Result<designcraft_doc::Document> {
         });
     }
     if let Some(sp) = d.spreads.first_mut() {
-        Arc::make_mut(sp).items = items;
+        Arc::make_mut(sp).items = items.into();
     }
     // A text frame anchored in a copied frame's text (as IDML import makes them) is in its host's
     // story, not among the items: keep it, and the ones anchored in its text in turn, or the copy

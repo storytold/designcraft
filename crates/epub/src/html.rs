@@ -57,47 +57,49 @@ pub fn reading_order(doc: &Document) -> Vec<Block> {
     let mut seen_stories = Vec::new();
     for (si, sp) in doc.spreads.iter().enumerate() {
         let first = doc.first_page_of_spread(si);
-        // Preserve traversal order while carrying each group's transform to spread space.
-        // The iterator stack grows with nesting depth, without repeated document lookups.
-        let mut stack = vec![(sp.items.iter(), Affine::IDENTITY)];
-        while let Some((items, parent)) = stack.last_mut() {
-            let Some(it) = items.next() else {
-                stack.pop();
-                continue;
-            };
-            let xf = *parent * it.xf;
-            // Hidden items, and top-level items on hidden layers (with everything in them), aren't on the page.
-            if it.hidden || stack.len() == 1 && hidden_layers.contains(&it.layer) {
-                continue;
-            }
-            let children = it.children();
-            if !children.is_empty() {
-                stack.push((children.iter(), xf));
-            }
-            let block = match &it.content {
-                Content::Text(tf) => {
-                    let Some(story) = doc.story(tf.story) else { continue };
-                    // A story is placed where its first frame on the page is: a story is left out
-                    // only when every frame of it is hidden, and a hidden first frame does not hide
-                    // the rest of the thread.
-                    if story.frames.iter().find(|f| shown.contains(f)) != Some(&it.id)
-                        || seen_stories.contains(&tf.story)
-                        || story.text.trim().is_empty()
-                    {
-                        continue;
-                    }
-                    seen_stories.push(tf.story);
-                    Block::Story(tf.story)
+        for top in &sp.items {
+            // Preserve traversal order while carrying each group's transform to spread space.
+            // The iterator stack grows with nesting depth, without repeated document lookups.
+            let mut stack = vec![(std::slice::from_ref(top).iter(), Affine::IDENTITY)];
+            while let Some((items, parent)) = stack.last_mut() {
+                let Some(it) = items.next() else {
+                    stack.pop();
+                    continue;
+                };
+                let xf = *parent * it.xf;
+                // Hidden items, and top-level items on hidden layers (with everything in them), aren't on the page.
+                if it.hidden || stack.len() == 1 && hidden_layers.contains(&it.layer) {
+                    continue;
                 }
-                Content::Graphic(_) => Block::Image(it.id),
-                _ => continue,
-            };
-            // Transform the path once: rotating a local axis-aligned box again would
-            // enlarge it and give a different top-left from the actual spread geometry.
-            let b = it.path.transformed(xf).bounds().unwrap_or(Rect::ZERO);
-            let page = first + sp.page_at_x(b.center().x).unwrap_or(0);
-            let key = (page, (b.y0 * 10.0) as i64, (b.x0 * 10.0) as i64);
-            keyed.push((key, block));
+                let children = it.children();
+                if !children.is_empty() {
+                    stack.push((children.iter(), xf));
+                }
+                let block = match &it.content {
+                    Content::Text(tf) => {
+                        let Some(story) = doc.story(tf.story) else { continue };
+                        // A story is placed where its first frame on the page is: a story is left out
+                        // only when every frame of it is hidden, and a hidden first frame does not hide
+                        // the rest of the thread.
+                        if story.frames.iter().find(|f| shown.contains(f)) != Some(&it.id)
+                            || seen_stories.contains(&tf.story)
+                            || story.text.trim().is_empty()
+                        {
+                            continue;
+                        }
+                        seen_stories.push(tf.story);
+                        Block::Story(tf.story)
+                    }
+                    Content::Graphic(_) => Block::Image(it.id),
+                    _ => continue,
+                };
+                // Transform the path once: rotating a local axis-aligned box again would
+                // enlarge it and give a different top-left from the actual spread geometry.
+                let b = it.path.transformed(xf).bounds().unwrap_or(Rect::ZERO);
+                let page = first + sp.page_at_x(b.center().x).unwrap_or(0);
+                let key = (page, (b.y0 * 10.0) as i64, (b.x0 * 10.0) as i64);
+                keyed.push((key, block));
+            }
         }
     }
     let _ = SpreadRef::Doc(0);
