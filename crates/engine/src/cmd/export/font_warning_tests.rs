@@ -1,0 +1,108 @@
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+use crate::Session;
+
+fn document(family: &str, style: &str) -> Session {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width":200,"height":200,"pages":3,"facingPages":true,"margins":0})).unwrap();
+    let frame = s.execute("frame.create", &json!({"rect":[20,20,180,180],"content":"text","text":"Body"})).unwrap();
+    let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    d.story_mut(designcraft_doc::StoryId(frame["story"].as_u64().unwrap())).unwrap().format_chars(0..4, |f| {
+        f.over.font_family = Some(family.into());
+        f.over.font_style = Some(style.into());
+    });
+    s
+}
+
+fn warnings(s: &mut Session, options: Value) -> Vec<String> {
+    s.execute("file.exportPdf", &options).unwrap()["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+fn reports_substitute(family: &str, style: &str, prefix: &str) {
+    let mut s = document(family, style);
+    let w = warnings(&mut s, json!({}));
+    let font: Vec<_> = w.iter().filter(|w| w.starts_with(prefix)).collect();
+    assert_eq!(font.len(), 1, "{family} {style}: {w:?}");
+    assert!(font[0].contains(family) && font[0].contains("(using "), "{w:?}");
+    assert!(warnings(&mut s, json!({"pages":[2]})).is_empty(), "another spread draws no text");
+}
+
+#[test]
+fn pdf_export_reports_a_missing_family() {
+    reports_substitute("Missing Export Family", "Regular", "Missing font:");
+}
+
+#[test]
+fn pdf_export_reports_a_missing_style() {
+    reports_substitute("Source Serif 4", "Unavailable Export Style", "Missing font style:");
+}
+
+#[test]
+fn pdf_export_reports_a_substituted_legacy_family_style() {
+    reports_substitute("Source Serif 4 Semibold", "Regular", "Missing font style:");
+}
+
+#[test]
+fn pdf_export_does_not_warn_for_available_faces() {
+    for (family, style) in [("Source Serif 4", "Semibold"), ("Source Serif 4 (OTF)", "Semibold"), ("Source Sans 3", "Regular")] {
+        let mut s = document(family, style);
+        assert!(warnings(&mut s, json!({})).is_empty(), "{family} {style}");
+    }
+}
+
+#[test]
+fn pdf_font_warnings_follow_selected_pages_spreads_and_print_visibility() {
+    let mut s = document("Missing Export Family", "Regular");
+    // Move the frame from the cover to the right page of the facing spread.
+    let id = {
+        let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let it = Arc::make_mut(&mut d.spreads[0]).items.remove(0);
+        let id = it.id;
+        let x = d.spreads[1].pages[1].x;
+        let mut it = (*it).clone();
+        it.xf = designcraft_geom::Affine::translate((x, 0.0)) * it.xf;
+        Arc::make_mut(&mut d.spreads[1]).items.push(Arc::new(it));
+        id
+    };
+    assert!(warnings(&mut s, json!({"pages":[2]})).is_empty());
+    assert_eq!(warnings(&mut s, json!({"pages":[2],"spreads":true})).len(), 1);
+    assert_eq!(warnings(&mut s, json!({"pages":[3]})).len(), 1);
+    let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    d.item_mut(id).unwrap().nonprinting = true;
+    assert!(warnings(&mut s, json!({})).is_empty());
+    let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let it = d.item_mut(id).unwrap();
+    it.nonprinting = false;
+    it.hidden = true;
+    assert!(warnings(&mut s, json!({})).is_empty());
+}
+
+#[test]
+fn pdf_font_warnings_include_drawn_notes_and_cells_without_repeated_summaries() {
+    let mut s = document("Source Sans 3", "Regular");
+    let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.insert_note(4, "Note", designcraft_doc::ParaFormat::default());
+    Arc::make_mut(&mut st.notes[0]).text.format_chars(0..4, |f| f.over.font_family = Some("Missing Nested Family".into()));
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    table.cells[0].text.insert(0, "Cell");
+    table.cells[0].text.format_chars(0..4, |f| f.over.font_family = Some("Missing Nested Family".into()));
+    st.insert_table(0, table);
+    let w = warnings(&mut s, json!({}));
+    assert_eq!(w.iter().filter(|w| w.contains("Missing Nested Family")).count(), 1, "{w:?}");
+}
+
+#[test]
+fn pdf_font_warnings_exclude_a_font_used_only_in_overset_text() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width":200,"height":200,"margins":0})).unwrap();
+    let frame = s.execute("frame.create", &json!({"rect":[20,20,180,40],"content":"text","text":"Body\nTail"})).unwrap();
+    let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let sid = designcraft_doc::StoryId(frame["story"].as_u64().unwrap());
+    d.story_mut(sid).unwrap().format_chars(5..9, |f| f.over.font_family = Some("Missing Overset Family".into()));
+    let w = warnings(&mut s, json!({}));
+    assert!(w.iter().any(|w| w.contains("not in the export")), "the tail must not fit: {w:?}");
+    assert!(!w.iter().any(|w| w.contains("Missing Overset Family")), "a substitution not drawn is not reported: {w:?}");
+}
