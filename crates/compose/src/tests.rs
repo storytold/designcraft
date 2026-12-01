@@ -2434,6 +2434,87 @@ fn table_rows_fit_their_content() {
     assert!(tf.strokes.len() >= 4 * 3 + 4);
 }
 
+/// A cell with Vertical Justification Justify keeps its first line where Top would put it, sets the
+/// last baseline at the bottom of the text area and spreads the lines between evenly (measured in
+/// InDesign 2026: three lines of 10 pt Arial in a 60 pt cell, insets 2 pt above and 6 pt below).
+#[test]
+fn a_justified_cell_spreads_its_lines_between_the_insets() {
+    let baselines = |vj: VerticalJustification, lines: &str| {
+        let mut t = filled(1, 1, 0, 100.0);
+        t.options.border.weight = 0.0;
+        t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        t.rows[0].height = 60.0;
+        let c = t.cell_mut(0, 0).unwrap();
+        c.insets = [2.0, 0.0, 6.0, 0.0];
+        c.vj = vj;
+        c.text.insert(0, lines);
+        let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 300.0, 1000.0), t);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let cell = cs.frames[0].tables[0].cell(0, 0).unwrap();
+        cell.text.frames[0].lines.iter().map(|l| cell.origin.y + l.baseline - cell.rect.y0).collect::<Vec<_>>()
+    };
+    let top = baselines(VerticalJustification::Top, "a\nb\nc");
+    let just = baselines(VerticalJustification::Justify, "a\nb\nc");
+    assert_eq!(just.len(), 3);
+    assert!((just[0] - top[0]).abs() < 1e-6, "the first line stays at the top: {just:?} vs {top:?}");
+    assert!((just[2] - 54.0).abs() < 1e-6, "the last baseline is at the bottom of the text area: {just:?}");
+    assert!(((just[1] - just[0]) - (just[2] - just[1])).abs() < 1e-6, "the gaps are even: {just:?}");
+    // One line, or text filling the area, stays where it is.
+    let one = baselines(VerticalJustification::Justify, "a");
+    assert!((one[0] - baselines(VerticalJustification::Top, "a")[0]).abs() < 1e-6);
+}
+
+/// A justified cell with footnotes: the cell's own notes are composed right under its text and stay
+/// there, so the lines spread only down to them, never over them (with the footnote rule drawn the
+/// cell is left as composed); an inline object moves with its line.
+#[test]
+fn a_justified_cell_keeps_its_lines_off_its_footnotes_and_moves_inline_objects() {
+    let compose = |vj: VerticalJustification, note: bool, rule: bool| {
+        let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 1000.0), ParaAttrs::default());
+        d.footnote_options.rule.on = rule;
+        let mut t = filled(1, 1, 0, 200.0);
+        t.options.border.weight = 0.0;
+        t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        t.rows[0].height = 150.0;
+        let item = designcraft_doc::Item::new(
+            ItemId(d.alloc()),
+            d.default_layer(),
+            designcraft_doc::Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 4.0, 4.0)),
+        );
+        let c = t.cell_mut(0, 0).unwrap();
+        c.insets = [0.0; 4];
+        c.vj = vj;
+        c.text.insert(0, "a\nb\nc");
+        if note {
+            c.text.insert_note(1, "Cell note.", ParaFormat::default());
+        }
+        let at = c.text.text.rfind('c').unwrap();
+        c.text.insert_object(at, designcraft_doc::AnchoredObject::new(item, designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 }));
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        (cs.frames[0].tables[0].cell(0, 0).unwrap().text.clone(), d.footnote_options.space_before)
+    };
+    // The note's rule off: the lines may spread, but only as far as the note's limit.
+    let (top, _) = compose(VerticalJustification::Top, true, false);
+    let (just, space_before) = compose(VerticalJustification::Justify, true, false);
+    let (ft, fj) = (&top.frames[0], &just.frames[0]);
+    assert_eq!(fj.notes[0].rect, ft.notes[0].rect, "the cell's footnote stays where it is");
+    let limit = fj.notes[0].rect.y0 - space_before;
+    assert!(fj.lines.iter().all(|l| l.baseline + l.descent <= limit + 0.01), "lines and their descenders stay above the footnote: {limit}");
+    let last = fj.lines.last().unwrap();
+    assert!((last.baseline + last.descent - limit).abs() < 0.01, "and the last one reaches it: {limit}");
+    // Without a note, the object moves with the last line.
+    let (top, _) = compose(VerticalJustification::Top, false, true);
+    let (just, _) = compose(VerticalJustification::Justify, false, true);
+    let (ft, fj) = (&top.frames[0], &just.frames[0]);
+    let moved = fj.lines.last().unwrap().baseline - ft.lines.last().unwrap().baseline;
+    assert!(moved > 1.0, "the last line moved down: {moved}");
+    let (o_top, o_just) = (&ft.objects[0], &fj.objects[0]);
+    assert!((o_just.origin.y - o_top.origin.y - moved).abs() < 1e-6, "object moved {} but its line {moved}", o_just.origin.y - o_top.origin.y);
+}
+
 #[test]
 fn table_columns_scale_to_the_text_column() {
     let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 200.0, 1000.0), filled(2, 4, 0, 600.0));
