@@ -64,7 +64,7 @@ fn justification_form_sets_auto_leading_and_single_word_justification() {
         assert_eq!(auto_leading_typed(typed), stored, "{typed}%");
         let mut probe = d.clone();
         probe.fields.insert("autoLeading".into(), json!(auto_leading_typed(typed)));
-        assert_eq!(check_justification(&probe, "", &current), Ok(()), "{typed}%");
+        assert_eq!(check_justification(&probe, "", &current, "en"), Ok(()), "{typed}%");
     }
 
     st(&mut h).ui.dialog = Some(d);

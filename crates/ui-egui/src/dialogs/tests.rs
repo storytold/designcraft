@@ -3280,3 +3280,32 @@ fn document_setup_sends_the_binding_it_holds() {
     assert_eq!(sent["binding"].as_str(), Some("rightToLeft"), "payload: {sent}");
     assert!(app.session.active().unwrap().doc.settings.right_to_left_binding, "the document takes it");
 }
+
+/// A measure that does not parse is a message in the interface's language: the sentence used to be
+/// built with `format!`, so no catalogue had it and it stayed English in every one.
+#[test]
+fn a_margin_that_does_not_parse_is_reported_in_the_interface_language() {
+    let d = Dialog::new(
+        "marginsAndColumns",
+        json!({"marginTop": "no", "marginBottom": "12", "marginInside": "12", "marginOutside": "12", "gutter": "12", "columns": 1}),
+    );
+    let e = layout_dialog_params(&d, "es").unwrap_err();
+    assert!(e.contains("margen superior"), "the field is named in Spanish: {e}");
+    assert!(e.contains("no es una medida válida"), "and it says what is wrong: {e}");
+    // The English interface keeps its own sentence.
+    let en = layout_dialog_params(&d, "en").unwrap_err();
+    assert!(en.starts_with("Enter a valid top margin"), "{en}");
+}
+
+/// The justification checks' messages reached the catalogue, sentence and row name alike: they used to
+/// be built with `format!`, so Spanish showed them in English with an English label in the middle.
+#[test]
+fn a_justification_out_of_range_is_reported_in_the_interface_language() {
+    let mut d = Dialog::new("justification", json!({}));
+    d.fields.insert("wordSpaceMin".into(), json!(2000.0));
+    let e = check_justification(&d, "", &json!({}), "es").unwrap_err();
+    assert!(e.contains("Espaciado entre palabras"), "the row is named in Spanish: {e}");
+    assert!(e.contains("debe estar entre"), "and the range is stated: {e}");
+    let en = check_justification(&d, "", &json!({}), "en").unwrap_err();
+    assert!(en.starts_with("Justification: Word Spacing"), "{en}");
+}
