@@ -99,6 +99,9 @@ pub(super) fn run(app: &mut DesignApp, write: bool, args: &Value) -> Result<Valu
         return Err("Use ids for explicit deletion targets".into());
     }
     designcraft_engine::cmd::params::check_params(id, params).map_err(|e| e.to_string())?;
+    if matches!(id, "story.setText" | "story.replaceRange" | "footnote.setText" | "endnote.edit" | "text.insert") && !params["text"].is_string() {
+        return Err(format!("{id} requires an explicit text string"));
+    }
     if let Some(n) = params.get("count")
         && matches!(id, "layout.pages.insert" | "edit.stepAndRepeat")
         && !n.as_u64().is_some_and(|x| (1..=128).contains(&x))

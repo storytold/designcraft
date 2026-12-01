@@ -137,7 +137,7 @@ fn actions() -> Vec<Action> {
             "type.char",
             "Text",
             "Format the native text range or selected text frames. Size is points; tracking is thousandths of an em.",
-            json!({"fontFamily":{"type":"string"},"fontStyle":{"type":"string"},"size":{"type":"number","exclusiveMinimum":0,"minimum":0.1,"maximum":2000},"tracking":{"type":"number","minimum":-1000,"maximum":10000},"underline":{"type":"boolean"}}),
+            json!({"fontFamily":{"type":"string"},"fontStyle":{"type":"string"},"size":{"type":"number","minimum":designcraft_engine::cmd::text::MIN_TYPE_SIZE,"maximum":designcraft_engine::cmd::text::MAX_TYPE_SIZE},"tracking":{"type":"number","minimum":-1000,"maximum":10000},"underline":{"type":"boolean"}}),
             &[],
         ),
         action(

@@ -19,6 +19,21 @@ fn document_tools_are_scoped_and_edits_use_native_undo() {
 }
 
 #[test]
+fn malformed_story_replacement_preserves_text_but_explicit_empty_clears_it() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.call("create_frame", &json!({"rect":[0,0,32,24],"content":"text","text":"Keep this"})).unwrap();
+    let frames = app.call("list_frames", &json!({})).unwrap();
+    let story = frames["items"].as_array().unwrap().iter().find_map(|frame| frame["story"].as_u64()).unwrap();
+    for params in [json!({"story":story}), json!({"story":story,"text":null})] {
+        assert!(app.call("edit_design_command", &json!({"id":"story.setText","parameters":params})).is_err());
+        assert_eq!(app.call("read_story", &json!({"story":story})).unwrap()["text"], "Keep this");
+    }
+    app.call("edit_design_command", &json!({"id":"story.setText","parameters":{"story":story,"text":""}})).unwrap();
+    assert_eq!(app.call("read_story", &json!({"story":story})).unwrap()["text"], "");
+}
+
+#[test]
 fn malformed_native_delete_does_not_fall_back_to_the_selection() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
