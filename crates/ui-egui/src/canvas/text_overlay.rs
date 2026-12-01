@@ -306,7 +306,7 @@ fn draw_inverse_highlight(
                     // pool per frame of a drag would cost more than the render).
                     let placed: Vec<designcraft_render::Placed> =
                         layout.slots.iter().map(|s| designcraft_render::Placed { spread: s.spread, xf: s.xf }).collect();
-                    let opts = screen_options(app, layout, preview, ppp as f64);
+                    let opts = screen_options(app, layout, preview, ppp as f64, xf.zoom);
                     let mut under = HIGHLIGHT_RENDERER.with(|r| {
                         let mut r = r.borrow_mut();
                         r.get_or_insert_with(|| {
