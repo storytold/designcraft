@@ -4282,20 +4282,6 @@ enum KeepAction {
 /// lines. Returns how to re-lay, or None to just continue in the next column (also when a keep
 /// can't be satisfied, e.g. a paragraph already at the top of a column).
 fn keep_violation(ctx: &KeepCtx, pp: &ParaProps, info: &[ParaInfo], force_col: &[bool], line_cap: &[Option<usize>]) -> Option<KeepAction> {
-    // The first paragraph of the chain of keep-with-next paragraphs ending in `pi` that sit in this column.
-    let chain_start = |pi: usize| {
-        let mut j = pi;
-        while j > 0 {
-            let p = &info[j - 1];
-            let starts_here = if j == ctx.pi { ctx.started_here } else { info[j].start == ctx.here };
-            if p.keep_with_next > 0 && p.end == ctx.here && starts_here {
-                j -= 1;
-            } else {
-                break;
-            }
-        }
-        j
-    };
     let force = |j: usize| -> Option<KeepAction> {
         let top = if j == ctx.pi { ctx.at_top } else { info[j].at_top };
         // Keep the top-of-column fallback even when this paragraph has continued
@@ -4303,36 +4289,59 @@ fn keep_violation(ctx: &KeepCtx, pp: &ParaProps, info: &[ParaInfo], force_col: &
         // that earlier column empty when a spanning keep chain cannot be satisfied.
         (!(force_col[j] || top)).then_some(KeepAction::Force(j))
     };
+    // Make paragraph `pi` start in the next column, moving as little as keep with next allows
+    // (measured in InDesign 2026): the paragraph before it, if it keeps with next, gives up only its
+    // last line when it has lines to spare, and moves whole, pulling in its own predecessor the same
+    // way, when it has not. So in a chain of keep-with-next paragraphs only the last one splits.
+    let pull = |pi: usize| -> Option<KeepAction> {
+        let mut q = pi;
+        while q > 0 {
+            let p = &info[q - 1];
+            let starts_here = if q == ctx.pi { ctx.started_here } else { info[q].start == ctx.here };
+            if !(p.keep_with_next > 0 && p.end == ctx.here && starts_here) {
+                break;
+            }
+            if p.lines_in_end_col > 1 && !(p.keep_together && p.keep_all) && line_cap[q - 1].is_none() {
+                // Move only the previous paragraph's last lines (respecting its widow control).
+                let keep_last = if p.keep_together { p.keep_last.max(1) } else { 1 };
+                let stay = p.lines_in_end_col.saturating_sub(keep_last);
+                let min_stay = if p.start == ctx.here { if p.keep_together { p.keep_first.max(1) } else { 1 } } else { 1 };
+                // The paragraph before `p` keeping with next needs that many of `p`'s lines in the column.
+                let before = if q >= 2 && p.start == ctx.here && info[q - 2].keep_with_next > 0 && info[q - 2].end == ctx.here {
+                    (info[q - 2].keep_with_next as usize).min(p.lines)
+                } else {
+                    0
+                };
+                if stay >= min_stay.max(before) {
+                    return Some(KeepAction::Cap(q - 1, p.lines - keep_last));
+                }
+            }
+            q -= 1;
+        }
+        force(q)
+    };
     let total_lines = ctx.line_no + ctx.remaining;
     // Keep with next: the previous paragraph's last line must share a column with our first lines.
     if ctx.started_here && ctx.pi > 0 {
         let prev = &info[ctx.pi - 1];
         let need = (prev.keep_with_next as usize).min(total_lines);
-        if prev.keep_with_next > 0 && prev.end == ctx.here && ctx.line_no < need {
-            let j = chain_start(ctx.pi);
-            if j == ctx.pi - 1 && prev.lines_in_end_col > 1 && !(prev.keep_together && prev.keep_all) && line_cap[j].is_none() {
-                // Move only the previous paragraph's last lines (respecting its widow control).
-                let keep_last = if prev.keep_together { prev.keep_last.max(1) } else { 1 };
-                let stay = prev.lines_in_end_col.saturating_sub(keep_last);
-                let min_stay = if prev.start == ctx.here { if prev.keep_together { prev.keep_first.max(1) } else { 1 } } else { 1 };
-                if stay >= min_stay {
-                    return Some(KeepAction::Cap(j, prev.lines - keep_last));
-                }
-            }
-            if let Some(a) = force(j) {
-                return Some(a);
-            }
+        if prev.keep_with_next > 0
+            && prev.end == ctx.here
+            && ctx.line_no < need
+            && let Some(a) = pull(ctx.pi)
+        {
+            return Some(a);
         }
     }
     if !pp.keep_lines_together || ctx.in_col == 0 {
         return None;
     }
     if pp.keep_all_lines {
-        return if ctx.started_here { force(chain_start(ctx.pi)) } else { None };
+        return if ctx.started_here { pull(ctx.pi) } else { None };
     }
     // Orphan control: at least `keep_first` lines at the bottom of the column.
     if ctx.started_here && ctx.in_col < (pp.keep_first as usize).max(1) {
-        return force(chain_start(ctx.pi));
+        return pull(ctx.pi);
     }
     // Widow control: at least `keep_last` lines at the top of the next column.
     let keep_last = (pp.keep_last as usize).max(1);
@@ -4343,7 +4352,7 @@ fn keep_violation(ctx: &KeepCtx, pp: &ParaProps, info: &[ParaInfo], force_col: &
             return Some(KeepAction::Cap(ctx.pi, ctx.line_no - need));
         }
         if ctx.started_here {
-            return force(chain_start(ctx.pi));
+            return pull(ctx.pi);
         }
     }
     None
