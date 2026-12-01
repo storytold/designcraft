@@ -741,11 +741,10 @@ mod tests {
     /// A dialog keeps its status line in English and shows it in the interface language.
     #[test]
     fn dialog_status_lines_are_shown_in_the_interface_language() {
-        let english = "Choose a destination paragraph or text anchor.";
+        let english = "Choose a text anchor.";
         let german = crate::i18n::tr("de", english);
         assert_ne!(german, english, "the catalog has a German row");
         for (id, fields) in [
-            ("insertXref", json!({})),
             ("pdfImport", json!({"path": "sample.pdf", "page": "1-2", "pages": 3})),
             ("parentOptions", json!({"prefix": "A", "name": "Parent"})),
             ("goToRow", json!({"row": "1"})),
@@ -760,6 +759,26 @@ mod tests {
             assert_eq!(kit::draft(&h).s("status"), english, "{id}: the status stays English");
             assert!(h.query_by_label(german).is_some(), "{id}: the status line is German");
             assert!(h.query_by_label(english).is_none(), "{id}: no English status line");
+        }
+    }
+
+    /// New Cross-Reference refuses OK without a destination of the Link To kind, and the line it stores reads in the
+    /// interface language.
+    #[test]
+    fn insert_xref_refusal_is_shown_in_the_interface_language() {
+        for (link_to, english) in [("paragraph", "Choose a destination paragraph."), ("anchor", "Choose a text anchor.")] {
+            let (mut app, _) = kit::two_paragraphs();
+            app.ui.language = "de".into();
+            app.run("app.insertXrefDialog", json!({})).unwrap();
+            app.ui.dialog.as_mut().unwrap().fields.insert("linkTo".into(), json!(link_to));
+            assert!(crate::dialogs::confirm(&mut app).is_err(), "{link_to}: OK is refused");
+            let german = crate::i18n::tr("de", english);
+            assert_ne!(german, english, "{link_to}: the catalog has a German row");
+            let mut h = kit::harness(app);
+            kit::steps(&mut h, 2);
+            assert_eq!(kit::draft(&h).s("status"), english, "{link_to}: the status stays English");
+            assert!(h.query_by_label(german).is_some(), "{link_to}: the status line is German");
+            assert!(h.query_by_label(english).is_none(), "{link_to}: no English status line");
         }
     }
 

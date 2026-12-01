@@ -1309,13 +1309,23 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Found", ["Gefunden", "Trouvé", "Encontrado", "見つかりました", "已找到"]),
     ("No matches", ["Keine Treffer", "Aucune correspondance", "Sin coincidencias", "一致するものはありません", "无匹配项"]),
     (
-        "Choose a destination paragraph or text anchor.",
+        "Choose a text anchor.",
         [
-            "Wählen Sie einen Zielabsatz oder einen Textanker.",
-            "Choisissez un paragraphe de destination ou un ancrage de texte.",
-            "Elija un párrafo de destino o un ancla de texto.",
-            "参照先の段落またはテキストアンカーを選択してください。",
-            "请选择目标段落或文本锚点。",
+            "Wählen Sie einen Textanker.",
+            "Choisissez une ancre de texte.",
+            "Elija un ancla de texto.",
+            "テキストアンカーを選択してください。",
+            "请选择文本锚点。",
+        ],
+    ),
+    (
+        "Choose a destination paragraph.",
+        [
+            "Wählen Sie einen Zielabsatz.",
+            "Choisissez un paragraphe de destination.",
+            "Elija un párrafo de destino.",
+            "参照先の段落を選択してください。",
+            "请选择目标段落。",
         ],
     ),
     (
