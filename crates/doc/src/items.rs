@@ -507,9 +507,15 @@ impl Node {
 }
 
 /// Ordered, copy-on-write list of top-level spread items (`Arc<Item>`).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct ItemList {
     root: Option<Arc<Node>>,
+}
+
+impl std::fmt::Debug for ItemList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
 }
 
 impl ItemList {
@@ -1120,5 +1126,15 @@ mod tests {
         assert_eq!(list_json, vec_json);
         let back: ItemList = serde_json::from_str(&list_json).unwrap();
         assert_eq!(back, list);
+    }
+
+    #[test]
+    fn debug_output_ignores_internal_cache_state() {
+        let items: Vec<Arc<Item>> = (0..80u64).map(dummy).collect();
+        let populated = ItemList::from_vec(items.clone());
+        let _ = populated.flags();
+        let dirty = ItemList::from_vec(items);
+        assert_eq!(populated, dirty);
+        assert_eq!(format!("{populated:?}"), format!("{dirty:?}"));
     }
 }

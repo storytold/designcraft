@@ -330,9 +330,15 @@ impl Node {
 }
 
 /// Ordered, copy-on-write map from [`StoryId`] to `Arc<Story>`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct StoryMap {
     root: Option<Arc<Node>>,
+}
+
+impl std::fmt::Debug for StoryMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
 }
 
 impl StoryMap {
@@ -888,5 +894,19 @@ mod tests {
 
         map.remove(&StoryId(120));
         assert!(!map.has_anchored_items());
+    }
+
+    #[test]
+    fn debug_output_ignores_internal_cache_state() {
+        let mut populated = StoryMap::new();
+        let mut dirty = StoryMap::new();
+        for i in 1..=80u64 {
+            let st = mk(i, "story");
+            populated.insert(StoryId(i), Arc::clone(&st));
+            dirty.insert(StoryId(i), st);
+        }
+        let _ = populated.has_anchored_items();
+        assert_eq!(populated, dirty);
+        assert_eq!(format!("{populated:?}"), format!("{dirty:?}"));
     }
 }

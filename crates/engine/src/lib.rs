@@ -535,7 +535,7 @@ pub struct Session {
     /// changed is read once.
     pub(crate) link_checks: cmd::LinkListChecks,
     /// Per-nesting-level history rollback logs while [`Session::guarded`] is active.
-    pub(crate) guard_history: Vec<Vec<guard::HistoryRollback>>,
+    pub(crate) guard_history: Vec<guard::GuardFrame>,
 }
 
 impl Default for Session {
