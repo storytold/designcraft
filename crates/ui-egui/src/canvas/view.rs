@@ -246,15 +246,20 @@ const CARET_MARGIN: f32 = 8.0;
 /// back; nor does showing another document. `rect` is the unrotated view, as `Xf::new` takes it.
 pub(crate) fn follow_caret(app: &mut DesignApp, ctx: &egui::Context, rect: Rect) {
     let Some(st) = app.session.active() else { return };
-    let now = (st.uid, st.editing_parents, st.selection.text);
+    // Where the caret is, not the whole selection: Select All moves only the anchor, and the caret
+    // that did not move keeps the view where it is.
+    let caret = st.selection.text.map(|t| designcraft_doc::TextSel { anchor: t.focus, ..t });
+    let now = (st.uid, st.editing_parents, caret);
     let key = egui::Id::unique("canvas-caret-seen").with(app.pane);
     let seen = ctx.data(|d| d.get_temp::<(u64, bool, Option<designcraft_doc::TextSel>)>(key));
     if seen == Some(now) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(key, now));
-    // A document (or its parent pages) just shown keeps its view.
-    if seen.is_none_or(|(uid, parents, _)| (uid, parents) != (now.0, now.1)) || now.2.is_none() {
+    // A document (or its parent pages) just shown keeps its view. In a split, only the pane with the
+    // keyboard follows the caret; the other keeps its place, and having recorded the caret, it
+    // doesn't jump when it takes the keyboard.
+    if seen.is_none_or(|(uid, parents, _)| (uid, parents) != (now.0, now.1)) || now.2.is_none() || !super::input::keyboard_pane(app) {
         return;
     }
     let Some(v) = app.view().copied().filter(|v| v.fitted) else { return };

@@ -1651,18 +1651,14 @@ fn frame_edges_are_painted_for_the_frames_in_view() {
     assert_eq!(edges(Xf { origin: Point::new(layout.slots[0].bounds.x0, frame.y0 - 20.0), ..near }), 0);
 }
 
-/// The view follows the caret as InDesign's does: when the caret moves to where its line isn't in
-/// view (here to the end of a long story, back to its start, and into a new footnote at the foot
-/// of the frame), the view scrolls just enough to show the whole line, keeping zoom. Scrolling
-/// away by hand doesn't pull it back.
-#[test]
-fn the_view_scrolls_just_enough_to_keep_the_caret_in_sight() {
+/// A 40-line story and a short window onto the top of its page, at 100%: the app, the story's id
+/// and length, and the window.
+fn long_story_in_a_short_view() -> (DesignApp, u64, usize, Rect) {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
     let text = (1..=40).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n");
     let id = app.run("frame.create", json!({"rect": [36, 36, 400, 750], "content": "text", "text": text})).unwrap()["id"].as_u64().unwrap();
     let story = out_frame(&app.session.doc().unwrap().doc, id).text_frame().unwrap().story.0;
-    // A short window onto the top of the page, at 100%.
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 300.0));
     app.canvas_rect = Some(rect);
     let top = {
@@ -1670,6 +1666,16 @@ fn the_view_scrolls_just_enough_to_keep_the_caret_in_sight() {
         CanvasLayout::new(doc, false).slot(SpreadRef::Doc(0)).unwrap().to_canvas(Point::new(0.0, 0.0))
     };
     *app.view_mut().unwrap() = crate::state::View { zoom: 1.0, origin: Point::new(top.x - 20.0, top.y - 20.0), fitted: true, rotation: 0 };
+    (app, story, text.len(), rect)
+}
+
+/// The view follows the caret as InDesign's does: when the caret moves to where its line isn't in
+/// view (here to the end of a long story, back to its start, and into a new footnote at the foot
+/// of the frame), the view scrolls just enough to show the whole line, keeping zoom. Scrolling
+/// away by hand doesn't pull it back, nor does Select All, which moves only the anchor.
+#[test]
+fn the_view_scrolls_just_enough_to_keep_the_caret_in_sight() {
+    let (mut app, story, len, rect) = long_story_in_a_short_view();
     let ctx = egui::Context::default();
     let caret_on_screen = |app: &mut DesignApp| {
         let (a, b) = app.session.text_caret(app.view_info()).unwrap();
@@ -1684,7 +1690,7 @@ fn the_view_scrolls_just_enough_to_keep_the_caret_in_sight() {
     let start = app.view().unwrap().origin;
     // To the end of the story, far below the window: the view scrolls down, no further than to
     // show the line at the bottom, and keeps its zoom and its place across.
-    select(&mut app, text.len());
+    select(&mut app, len);
     let v = *app.view().unwrap();
     assert!(v.origin.y > start.y && v.origin.x == start.x && v.zoom == 1.0, "{v:?}");
     let (a, b) = caret_on_screen(&mut app);
@@ -1694,10 +1700,15 @@ fn the_view_scrolls_just_enough_to_keep_the_caret_in_sight() {
     app.view_mut().unwrap().origin = start;
     super::view::follow_caret(&mut app, &ctx, rect);
     assert_eq!(app.view().unwrap().origin, start);
+    // Select All moves only the anchor: the caret stays at the end, and the view stays put.
+    app.run("edit.selectAll", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().selection.text.map(|t| (t.anchor, t.focus)), Some((0, len)));
+    super::view::follow_caret(&mut app, &ctx, rect);
+    assert_eq!(app.view().unwrap().origin, start, "a caret that did not move doesn't pull the view back");
     // The caret back at the start shows without scrolling; moved down again, the view follows.
     select(&mut app, 0);
     assert_eq!(app.view().unwrap().origin, start);
-    select(&mut app, text.len());
+    select(&mut app, len);
     assert!(app.view().unwrap().origin.y > start.y);
     // Back to the start: the view scrolls up, no further than to show the first line.
     select(&mut app, 0);
@@ -1711,6 +1722,57 @@ fn the_view_scrolls_just_enough_to_keep_the_caret_in_sight() {
     assert!(app.view().unwrap().origin.y > start.y + 300.0);
     let (a, b) = caret_on_screen(&mut app);
     assert!(rect.contains(a) && rect.contains(b), "the footnote's caret shows: {a:?} {b:?}");
+}
+
+/// In a split, only the pane with the keyboard follows the caret: the other keeps its place, also
+/// when it then takes the keyboard.
+#[test]
+fn only_the_pane_with_the_keyboard_follows_the_caret() {
+    let (mut app, story, len, rect) = long_story_in_a_short_view();
+    let ctx = egui::Context::default();
+    let start = app.view().unwrap().origin;
+    // Both panes drawn each frame, as `canvas_area` does: pane 0, then pane 1, then the focused one.
+    let frame = |app: &mut DesignApp| {
+        for pane in [0, 1] {
+            app.switch_pane(pane);
+            super::view::follow_caret(app, &ctx, rect);
+        }
+        app.switch_pane(app.focus_pane);
+    };
+    let origin = |app: &mut DesignApp, pane| {
+        app.switch_pane(pane);
+        let o = app.view().unwrap().origin;
+        app.switch_pane(app.focus_pane);
+        o
+    };
+    let select = |app: &mut DesignApp, at: usize| {
+        app.run("text.select", json!({"story": story, "anchor": at, "focus": at})).unwrap();
+    };
+    app.focus_pane = 0;
+    app.switch_pane(1);
+    *app.view_mut().unwrap() = crate::state::View { zoom: 1.0, origin: start, fitted: true, rotation: 0 };
+    app.switch_pane(0);
+    select(&mut app, 0);
+    frame(&mut app);
+    // Pane 1 scrolled away by hand; the caret moves to the end in pane 0, which follows it.
+    app.switch_pane(1);
+    let away = Point::new(start.x, start.y + 150.0);
+    app.view_mut().unwrap().origin = away;
+    app.switch_pane(0);
+    select(&mut app, len);
+    frame(&mut app);
+    assert!(origin(&mut app, 0).y > start.y, "the pane with the keyboard follows");
+    assert_eq!(origin(&mut app, 1), away, "the other pane keeps its place");
+    // Pane 1 takes the keyboard: it stays where it is, and so does pane 0.
+    let first = origin(&mut app, 0);
+    app.focus_pane = 1;
+    frame(&mut app);
+    assert_eq!((origin(&mut app, 0), origin(&mut app, 1)), (first, away));
+    // Now the caret moves in pane 1: pane 1 follows, pane 0 stays.
+    select(&mut app, 0);
+    frame(&mut app);
+    assert!(origin(&mut app, 1).y < away.y, "the pane with the keyboard follows");
+    assert_eq!(origin(&mut app, 0), first, "the other pane keeps its place");
 }
 
 #[test]
