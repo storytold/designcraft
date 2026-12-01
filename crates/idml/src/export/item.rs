@@ -412,6 +412,19 @@ fn text_wrap_pref(w: &designcraft_doc::TextWrap) -> El {
 }
 
 pub(super) fn text_frame_pref(o: &TextFrameOptions, rule_color: &str) -> El {
+    let mut el = text_frame_pref_base(o, rule_color);
+    // Written either way: without it a frame (or style) that has overrides off would read the
+    // setting from the object style above it, which may turn them on.
+    el.set("FootnotesEnableOverrides", bool_s(o.footnotes.is_some()));
+    if let Some(n) = &o.footnotes {
+        el.set("FootnotesSpanAcrossColumns", bool_s(n.span_columns));
+        el.set("FootnotesMinimumSpacing", num(n.min_spacing));
+        el.set("FootnotesSpaceBetween", num(n.space_between));
+    }
+    el
+}
+
+fn text_frame_pref_base(o: &TextFrameOptions, rule_color: &str) -> El {
     crate::xml::from_craft(
         craft_idml::model::TextFramePreferences {
             column_count: Some(f64::from(o.columns.max(1))),
@@ -536,5 +549,18 @@ mod group_depth_tests {
             current = el.elements().next();
         }
         assert_eq!(depth, 32);
+    }
+}
+
+#[cfg(test)]
+mod footnote_override_export_tests {
+    use super::*;
+
+    #[test]
+    fn overrides_are_written_on_and_off_so_a_style_above_cannot_turn_them_on() {
+        let mut o = TextFrameOptions::default();
+        assert_eq!(text_frame_pref(&o, "Color/Black").get("FootnotesEnableOverrides"), Some("false"));
+        o.footnotes = Some(designcraft_doc::FrameFootnotes::default());
+        assert_eq!(text_frame_pref(&o, "Color/Black").get("FootnotesEnableOverrides"), Some("true"));
     }
 }
