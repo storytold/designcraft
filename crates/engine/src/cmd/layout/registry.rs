@@ -1,4 +1,8 @@
-use super::layers::set_layer;
+use std::sync::Arc;
+
+use designcraft_doc::{Item, Story};
+
+use super::layers::{duplicate_layer, set_layer};
 use super::margins::{adjust_layout, column_guides_unlocked, margin_boxes, move_column_guide, set_margins_columns, set_page_width};
 use super::pages::{document_setup, page_options, page_size};
 use super::parents::{
@@ -7,6 +11,76 @@ use super::parents::{
 use super::sections::{ChapterEdit, SectionEdit, chapter_numbering, start_number};
 use super::{CommandSpec, LAYER_COLORS, Layer, LayerId, Margins, Result, SpreadId, Value, bad, cmd, has_doc, json, ok, str_param};
 
+fn numbering_edit(s: &crate::Session, p: &Value) -> Result<(SectionEdit, Option<ChapterEdit>)> {
+    let section = SectionEdit::parse("layout.numberingOptions", s, p)?;
+    let chapter = match p.get("chapter") {
+        Some(c) => Some(ChapterEdit::parse("layout.numberingOptions", c)?),
+        None => None,
+    };
+    Ok((section, chapter))
+}
+
+fn numbering_is_unchanged(d: &designcraft_doc::Document, section: &SectionEdit, chapter: Option<&ChapterEdit>) -> bool {
+    section.planned_sections(&d.sections) == d.sections && chapter.is_none_or(|chapter| !chapter.changes(d))
+}
+
+fn numbering_result(d: &designcraft_doc::Document) -> Value {
+    json!({"names": (0..d.page_count()).map(|i| d.page_name(i)).collect::<Vec<_>>(), "chapter": d.chapter_label()})
+}
+
+/// Pure, validated no-op probe. Errors and real changes MUST use the original execution path.
+fn numbering_noop(s: &crate::Session, p: &Value) -> Option<Value> {
+    let (section, chapter) = numbering_edit(s, p).ok()?;
+    let d = &s.doc().ok()?.doc;
+    numbering_is_unchanged(d, &section, chapter.as_ref()).then(|| numbering_result(d))
+}
+
+// A group can hold children on other layers, including in inactive states or pasted-into frames.
+// Only references to removed layers change; surviving layers keep their assignments. Containers
+// without such a reference stay shared with the undo history (copy-on-write only where one is).
+fn item_uses_layers(it: &Item, gone: &[LayerId]) -> bool {
+    let mut found = false;
+    it.walk(&mut |i| found |= gone.contains(&i.layer));
+    found
+}
+
+fn story_uses_layers(st: &Story, gone: &[LayerId]) -> bool {
+    st.objects.iter().any(|o| item_uses_layers(&o.item, gone))
+        || st.tables.values().any(|t| t.cells.iter().any(|c| story_uses_layers(&c.text, gone)))
+        || st.notes.iter().chain(&st.endnotes).any(|n| story_uses_layers(&n.text, gone))
+}
+
+fn merge_item_layers(it: &mut Item, gone: &[LayerId], into: LayerId) {
+    if gone.contains(&it.layer) {
+        it.layer = into;
+    }
+    for child in it.children_mut().into_iter().flatten() {
+        if item_uses_layers(child, gone) {
+            merge_item_layers(Arc::make_mut(child), gone, into);
+        }
+    }
+}
+
+fn merge_story_layers(st: &mut Story, gone: &[LayerId], into: LayerId) {
+    for object in &mut st.objects {
+        if item_uses_layers(&object.item, gone) {
+            merge_item_layers(&mut Arc::make_mut(object).item, gone, into);
+        }
+    }
+    for table in st.tables.values_mut() {
+        if table.cells.iter().any(|c| story_uses_layers(&c.text, gone)) {
+            for cell in &mut Arc::make_mut(table).cells {
+                merge_story_layers(&mut cell.text, gone, into);
+            }
+        }
+    }
+    for note in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
+        if story_uses_layers(&note.text, gone) {
+            merge_story_layers(&mut Arc::make_mut(note).text, gone, into);
+        }
+    }
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -14,7 +88,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Pages…",
             ["Layout", "Pages"],
             Some("Cmd+Shift+P"),
-            "{count?: 1 (1 to 9999), after?: 0-based page index (default: the last page; past it: at the end), before?: 0-based page index (instead of `after`; 0: at the start), parent?: id|\"A-Parent\"|\"A\"|null}",
+            "{count?: 1 (1 to 9999), after?: 0-based page index (default: the last page; past it: at the end), before?: 0-based page index (instead of `after`; 0: at the start), parent?: id|\"A-Parent\"|\"A\"|null (default: the parent of the page they follow, or of the first page)}",
             has_doc,
             |s, p| {
                 const ID: &str = "layout.pages.insert";
@@ -50,7 +124,13 @@ pub fn specs() -> Vec<CommandSpec> {
                     (_, Some(b)) => b.checked_sub(1),
                     (a, None) => Some(a.unwrap_or(n.saturating_sub(1))),
                 };
-                let parent = parent_ref(ID, &st.doc, p.get("parent"))?.unwrap_or_else(|| st.doc.parents.first().map(|x| x.id));
+                // No parent given: the new pages continue the page they follow (the first page when
+                // they go at the start), [None] included (#2788); in a document without pages, the
+                // first parent.
+                let parent = parent_ref(ID, &st.doc, p.get("parent"))?.unwrap_or_else(|| match st.doc.page(after.unwrap_or(0)) {
+                    Some(pg) => pg.parent,
+                    None => st.doc.parents.first().map(|x| x.id),
+                });
                 s.edit(|d, _| {
                     let ids = d.insert_pages(after, count, parent)?;
                     Ok(json!({"pages": ids.len(), "total": d.page_count()}))
@@ -649,24 +729,25 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(
-            "layout.numberingOptions",
+            on_document_change(numbering_noop) "layout.numberingOptions",
             "Apply Numbering & Section Options",
             [],
             None,
             "{page, …the settings as layout.section, chapter?: {…the settings as layout.chapterNumbering}} — the section and the document's chapter numbering in one undo step; if either is refused nothing changes",
             has_doc,
             |s, p| {
-                let section = SectionEdit::parse("layout.numberingOptions", s, p)?;
-                let chapter = match p.get("chapter") {
-                    Some(c) => Some(ChapterEdit::parse("layout.numberingOptions", c)?),
-                    None => None,
-                };
+                // Re-parse after the original lifecycle prelude; never reuse a preflight plan.
+                let (section, chapter) = numbering_edit(s, p)?;
+                let current = &s.doc()?.doc;
+                if numbering_is_unchanged(current, &section, chapter.as_ref()) {
+                    return Ok(numbering_result(current));
+                }
                 s.edit(|d, _| {
                     section.apply(d);
                     if let Some(chapter) = &chapter {
                         chapter.apply(d);
                     }
-                    Ok(json!({"names": (0..d.page_count()).map(|i| d.page_name(i)).collect::<Vec<_>>(), "chapter": d.chapter_label()}))
+                    Ok(numbering_result(d))
                 })
             }
         ),
@@ -705,6 +786,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         locked: false,
                         printable: true,
                         show_guides: true,
+                        lock_guides: false,
                         suppress_wrap_when_hidden: false,
                     },
                 );
@@ -714,11 +796,20 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"id": r.0}))
         }),
         cmd!(
+            "layer.duplicate",
+            "Duplicate Layer",
+            [],
+            None,
+            "{id} → {id}. Adds a copy of the layer's settings and objects (document and parent spreads) above it, named \"<name> copy\"",
+            has_doc,
+            duplicate_layer
+        ),
+        cmd!(
             "layer.set",
             "Layer Options…",
             [],
             None,
-            "{id, name?, color?: [r,g,b] | layer colour name (\"Light Blue\", \"Red\", …), visible?, locked?, printable?, showGuides?, suppressWrapWhenHidden?} — names are unique and not empty",
+            "{id, name?, color?: [r,g,b] | layer colour name (\"Light Blue\", \"Red\", …), visible?, locked?, printable?, showGuides?, lockGuides?, suppressWrapWhenHidden?} — names are unique and not empty",
             has_doc,
             set_layer
         ),
@@ -754,33 +845,49 @@ pub fn specs() -> Vec<CommandSpec> {
                     .map(LayerId)
                     .or_else(|| ids.first().copied())
                     .ok_or_else(|| bad("layer.merge", "no layers"))?;
-                s.edit(|d, _| {
+                let gone: Vec<LayerId> = ids.iter().copied().filter(|l| *l != into).collect();
+                let r = s.edit(|d, _| {
                     if d.layer(into).is_none() || ids.iter().any(|l| d.layer(*l).is_none()) {
                         return Err(bad("layer.merge", "no such layer"));
                     }
-                    let gone: Vec<LayerId> = ids.iter().copied().filter(|l| *l != into).collect();
                     for sp in d.spreads.iter_mut().chain(d.parents.iter_mut()) {
-                        if !sp.items.iter().any(|i| gone.contains(&i.layer)) {
+                        if !sp.items.iter().any(|i| item_uses_layers(i, &gone)) {
                             continue;
                         }
-                        for it in &mut std::sync::Arc::make_mut(sp).items {
-                            if gone.contains(&it.layer) {
-                                std::sync::Arc::make_mut(it).layer = into;
+                        for it in &mut Arc::make_mut(sp).items {
+                            if item_uses_layers(it, &gone) {
+                                merge_item_layers(Arc::make_mut(it), &gone, into);
                             }
+                        }
+                    }
+                    for story in d.stories.values_mut() {
+                        if story_uses_layers(story, &gone) {
+                            merge_story_layers(Arc::make_mut(story), &gone, into);
                         }
                     }
                     d.layers.retain(|l| !gone.contains(&l.id));
                     Ok(json!({"merged": gone.len()}))
-                })
+                })?;
+                // Drawing continues on the layer that now holds the active layer's objects.
+                let st = s.doc_mut()?;
+                if gone.contains(&st.active_layer) {
+                    st.active_layer = into;
+                }
+                Ok(r)
             }
         ),
         cmd!("layer.deleteUnused", "Delete Unused Layers", [], None, "{} — layers without objects (one layer always stays)", has_doc, |s, _| {
             s.edit(|d, _| {
-                let used: std::collections::HashSet<LayerId> =
-                    d.spreads.iter().chain(d.parents.iter()).flat_map(|sp| sp.items.iter().map(|i| i.layer)).collect();
+                // Objects inside groups and objects anchored in text (cells and notes included) use their layers too.
+                let in_use = |id: LayerId| {
+                    let layer = [id];
+                    d.spreads.iter().chain(d.parents.iter()).any(|sp| sp.items.iter().any(|i| item_uses_layers(i, &layer)))
+                        || d.stories.values().any(|st| story_uses_layers(st, &layer))
+                };
+                let used: std::collections::HashSet<LayerId> = d.layers.iter().map(|l| l.id).filter(|id| in_use(*id)).collect();
                 let before = d.layers.len();
                 if used.is_empty() {
-                    // Nothing anywhere: keep the first layer.
+                    // No layer has objects: keep the first layer.
                     d.layers.truncate(1);
                 } else {
                     d.layers.retain(|l| used.contains(&l.id));
