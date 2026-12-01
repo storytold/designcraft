@@ -200,3 +200,44 @@ fn rtl_paragraph_break_marks_stay_inside_the_story_text_column() {
     assert!(rtl_mark.right() <= rtl_row.left(), "RTL mark {rtl_mark:?} must sit to the left of row {rtl_row:?}");
     assert!(ltr_mark.left() >= ltr_row.right(), "LTR mark {ltr_mark:?} must sit to the right of row {ltr_row:?}");
 }
+
+#[test]
+fn narrow_rtl_story_editor_keeps_painting_text_when_marks_show() {
+    fn visible_story(shape: &egui::Shape, clip: egui::Rect, story: &str) -> bool {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().any(|s| visible_story(s, clip, story)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().any(|s| visible_story(&s.shape, clip.intersect(s.clip_rect), story)),
+            egui::Shape::Text(t) if t.galley.text() == story => t.visual_bounding_rect().intersect(clip).is_positive(),
+            _ => false,
+        }
+    }
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), Default::default());
+    let story_text = "א\nx";
+    app.run("file.new", json!({})).unwrap();
+    let r = app.run("frame.create", json!({"rect": [72, 72, 372, 400], "content": "text", "text": story_text})).unwrap();
+    app.run("app.storyEditor", json!({"story": r["story"]})).unwrap();
+    app.ui.story_editor_style_column = true;
+    app.ui.story_editor_style_width = 400.0;
+    app.ui.story_editor_depth_ruler = true;
+    app.ui.story_editor_size = 36.0;
+    let mut ready = false;
+    let mut h = crate::test_window::builder::<DesignApp>().with_size(egui::vec2(515.0, 700.0)).with_accessibility_check(false).build_ui_state(
+        move |ui, app: &mut DesignApp| {
+            if !ready {
+                crate::theme::install_fonts(ui.ctx(), &app.ui.language);
+                crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                ready = true;
+                return;
+            }
+            super::body(app, ui);
+        },
+        app,
+    );
+    h.input_mut().max_texture_side = Some(8192);
+    h.run_steps(4);
+    let visible = |h: &egui_kittest::Harness<'_, DesignApp>| h.output().shapes.iter().any(|s| visible_story(&s.shape, s.clip_rect, story_text));
+    assert!(visible(&h), "the narrow editor starts with visible story text");
+    h.state_mut().run("view.storyEditorParagraphMarks", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(visible(&h), "enabling paragraph marks must not make all editable story text disappear");
+}
