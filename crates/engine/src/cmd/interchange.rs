@@ -20,7 +20,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "{path?, embedImages?: true} — writes an IDML package to `path`, or returns {base64} without a path; `warnings` names each image written as a link because the embedded-image limit was reached",
             has_doc, export_idml),
         cmd!(noundo "file.openIdml", "Open IDML", [], None,
-            "{path | base64, name?} — opens an IDML package, or an InDesign document or template (.indd, .indt: converted to IDML first; its conversion warnings join `warnings`), as a new document (linked images are read next to the file or from its Links/ folder; the fonts in a `Document Fonts` folder beside it load first) → {index, documentFonts, warnings: conversion warnings, package parts missing, font files skipped, GREP styles whose pattern can't compile}",
+            "{path | base64, name?} — opens an IDML package, or an InDesign document or template (.indd, .indt: converted to IDML first; its conversion warnings join `warnings`), as a new document (linked images are read next to the file or from its Links/ folder; the fonts in a `Document Fonts` folder beside it load first) → {index, documentFonts, missingFonts (as file.open), warnings: the missing fonts, conversion warnings, package parts missing, font files skipped, GREP styles whose pattern can't compile}",
             always, open_idml),
     ]
 }
@@ -542,6 +542,8 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     };
     warnings.extend(font_warnings);
     warnings.extend(super::style::grep_style_warnings(&d));
+    let (missing_warning, missing) = super::fonts::missing_on_open(&d);
+    warnings.extend(missing_warning);
     let warning_items: Vec<Value> = warnings.iter().map(|w| warning_item(&d, &story_ids, w).map_or(Value::Null, |i| json!(i.0))).collect();
     // Saving IDML (Preferences › File Handling): an opened .idml file is the document's file, and
     // Save writes IDML back to it. Anything else starts unsaved, so neither a converted .indd nor a
@@ -555,7 +557,7 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     let mut st = DocState::new(d, path);
     st.fonts = fonts;
     let i = s.add_document(st);
-    Ok(json!({"index": i, "documentFonts": faces, "warnings": warnings, "warningItems": warning_items}))
+    Ok(json!({"index": i, "documentFonts": faces, "missingFonts": missing, "warnings": warnings, "warningItems": warning_items}))
 }
 
 /// The frame an import warning is about, so it can be shown: the first frame of the story a
