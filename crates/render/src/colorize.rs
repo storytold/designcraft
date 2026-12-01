@@ -68,8 +68,8 @@ fn tone_of(data: &AssetData, wait: bool) -> Prepared<Option<Tone>> {
 /// whose file can't be had. A 1-bit (bitmap mode) raster always has transparent white pixels and
 /// draws its black pixels in `[Black]` when no swatch applies. Without `wait`, a coloured image
 /// whose tone isn't known yet is [`Prepared::Pending`] while it is found in the background.
-pub(crate) fn colorized(doc: &Document, fill: &Fill, data: &AssetData, pm: &Arc<Pixmap>, wait: bool) -> Prepared<Option<Arc<Pixmap>>> {
-    if crate::images::is_bitmap(data.key()) {
+pub(crate) fn colorized(doc: &Document, fill: &Fill, data: &AssetData, pm: &Arc<Pixmap>, bitmap: bool, wait: bool) -> Prepared<Option<Arc<Pixmap>>> {
+    if bitmap {
         let color = (!fill.is_none())
             .then(|| doc.resolve_color(&fill.swatch, fill.tint))
             .flatten()
