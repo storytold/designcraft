@@ -448,7 +448,7 @@ impl Cache {
                 && x.glyphs
                     .iter()
                     .zip(&y.glyphs)
-                    .all(|(g, h)| g.gid == h.gid && g.style == h.style && (g.x - h.x).abs() < 1e-9 && (g.y - h.y).abs() < 1e-9)
+                    .all(|(g, h)| g.face == h.face && g.gid == h.gid && g.style == h.style && (g.x - h.x).abs() < 1e-9 && (g.y - h.y).abs() < 1e-9)
         };
         let mut out = Vec::new();
         for fb in &b.frames {

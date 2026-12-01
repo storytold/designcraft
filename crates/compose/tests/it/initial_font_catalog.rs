@@ -19,6 +19,7 @@ fn cached_composition_retries_the_style_after_initial_catalog_publication() {
         &['X'],
     )
     .unwrap();
+    let bytes = designcraft_fonts::testing::with_empty_glyph(bytes, 'X').unwrap();
     std::fs::write(dir.join("Later.ttf"), &bytes).unwrap();
     let mut doc = Document::new(&NewDocument::default());
     let layer = doc.default_layer();
@@ -60,6 +61,16 @@ fn cached_composition_retries_the_style_after_initial_catalog_publication() {
             assert_eq!(glyph.face.get().data(), bytes);
             assert!(matches!(glyph.face.get().source, FontSource::Installed(_)));
         }
+        assert_eq!(before.styles, after.styles, "this upgrade changes the face, not the run style");
+        for (a, b) in before.frames.iter().flat_map(|f| &f.lines).zip(after.frames.iter().flat_map(|f| &f.lines)) {
+            assert_eq!((a.range.clone(), a.baseline, a.x0, a.end_x), (b.range.clone(), b.baseline, b.x0, b.end_x));
+            for (g, h) in a.glyphs.iter().zip(&b.glyphs) {
+                assert_eq!((g.gid, g.style, g.x, g.y, g.adv), (h.gid, h.style, h.x, h.y, h.adv));
+                assert_ne!(g.face, h.face, "the fixture must exercise distinct stable face identities");
+            }
+        }
+        assert_eq!(Cache::changed_frames(&before, &after), doc.story(sid).unwrap().frames, "face-only changes still need repainting");
+        assert!(Cache::changed_frames(&after, &after).is_empty(), "an unchanged face does not damage the frame");
         assert!(Arc::ptr_eq(&after, &cache.get(&doc, sid, None)), "the completed-catalog composition remains cached");
     }
     std::fs::remove_dir_all(dir).unwrap();
