@@ -29,6 +29,15 @@ fn malformed_story_replacement_preserves_text_but_explicit_empty_clears_it() {
         assert!(app.call("edit_design_command", &json!({"id":"story.setText","parameters":params})).is_err());
         assert_eq!(app.call("read_story", &json!({"story":story})).unwrap()["text"], "Keep this");
     }
+    for offsets in [json!({"end":4}), json!({"start":null,"end":4}), json!({"start":"0","end":4}), json!({"start":0,"end":null})] {
+        let mut params = offsets;
+        params["story"] = json!(story);
+        params["text"] = json!("X");
+        assert!(app.call("edit_design_command", &json!({"id":"story.replaceRange","parameters":params})).is_err());
+        assert_eq!(app.call("read_story", &json!({"story":story})).unwrap()["text"], "Keep this");
+    }
+    app.call("edit_design_command", &json!({"id":"story.replaceRange","parameters":{"story":story,"start":4,"text":" all"}})).unwrap();
+    assert_eq!(app.call("read_story", &json!({"story":story})).unwrap()["text"], "Keep all this");
     app.call("edit_design_command", &json!({"id":"story.setText","parameters":{"story":story,"text":""}})).unwrap();
     assert_eq!(app.call("read_story", &json!({"story":story})).unwrap()["text"], "");
 }

@@ -102,6 +102,9 @@ pub(super) fn run(app: &mut DesignApp, write: bool, args: &Value) -> Result<Valu
     if matches!(id, "story.setText" | "story.replaceRange" | "footnote.setText" | "endnote.edit" | "text.insert") && !params["text"].is_string() {
         return Err(format!("{id} requires an explicit text string"));
     }
+    if id == "story.replaceRange" && (!params["start"].is_u64() || params.get("end").is_some_and(|end| !end.is_u64())) {
+        return Err("Supply a nonnegative UTF-8 byte offset for start and, if present, end".into());
+    }
     if let Some(n) = params.get("count")
         && matches!(id, "layout.pages.insert" | "edit.stepAndRepeat")
         && !n.as_u64().is_some_and(|x| (1..=128).contains(&x))
