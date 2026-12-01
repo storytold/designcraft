@@ -8,7 +8,7 @@ use super::face::{
 #[cfg(not(target_arch = "wasm32"))]
 use super::fallback::SYSTEM_FALLBACKS;
 #[cfg(not(target_arch = "wasm32"))]
-use super::names::{aliases, face_names, in_catalog_family, name, norm, wws_names};
+use super::names::{aliases, face_names, in_catalog_family, name, norm, norm_chars, wws_names};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{Arc, FontGroup, MetadataProvider, Ordering, PoisonError, StringId};
 use super::{FontDb, ScopedFonts};
@@ -330,7 +330,7 @@ impl FontDb {
         sys.coverage_ranges = 0;
         drop(sys);
         // Styles installed since their family was loaded can now be found (#2617).
-        self.styles_tried.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.styles_tried.write().unwrap_or_else(PoisonError::into_inner).clear();
         count
     }
 
@@ -470,13 +470,31 @@ impl FontDb {
     /// catalog search. Returns whether any face was added.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn load_cataloged_style(&self, family: &str, style: &str) -> bool {
+        // This optional exact-style upgrade must not make an already-loaded family wait for
+        // startup discovery. Do not cache this early fallback: the first scan may find it.
+        if !self.system_fonts_cataloged() {
+            return false;
+        }
+        // `ScopedFonts` has already resolved the canonical family name. On a cached miss,
+        // borrow that key and normalize style characters lazily, with shared read access.
+        if self
+            .styles_tried
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(family)
+            .is_some_and(|styles| styles.iter().any(|tried| tried.chars().eq(norm_chars(style))))
+        {
+            return false;
+        }
         let ns = norm(style);
         let paths: Vec<std::path::PathBuf> = {
             // Held while the catalog is read: a rescan clears it only after its catalog is in.
-            let mut tried = self.styles_tried.lock().unwrap_or_else(PoisonError::into_inner);
-            if !tried.insert((family.to_lowercase(), ns.clone())) {
+            let mut tried = self.styles_tried.write().unwrap_or_else(PoisonError::into_inner);
+            let styles = tried.entry(family.to_string()).or_default();
+            if styles.contains(&ns) {
                 return false;
             }
+            styles.push(ns.clone());
             let cat = self.read_catalog();
             let named = |c: &CatalogEntry| {
                 (c.family.eq_ignore_ascii_case(family) && norm(&c.style) == ns)
