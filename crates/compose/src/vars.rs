@@ -148,13 +148,14 @@ impl RunningIndex {
         RunningIndex { map }
     }
 
-    /// The running header for `page`: the first/last on the page, else the last before it.
+    /// The running header for `page`: the first/last on the page, else the same (first/last) of
+    /// the nearest earlier page that has one (measured in InDesign 2026: a page with no heading
+    /// after a page with three shows that page's first heading for First on Page and its last for
+    /// Last on Page).
     pub fn value(&self, style: &str, character: bool, use_: Use, page: usize) -> String {
         let Some(pages) = self.map.get(&(style.to_string(), character)) else { return String::new() };
-        if let Some((first, last)) = pages.get(&page) {
-            return if use_ == Use::FirstOnPage { first.clone() } else { last.clone() };
-        }
-        pages.range(..page).next_back().map(|(_, (_, last))| last.clone()).unwrap_or_default()
+        let pick = |(first, last): &(String, String)| if use_ == Use::FirstOnPage { first.clone() } else { last.clone() };
+        pages.get(&page).or_else(|| pages.range(..page).next_back().map(|(_, e)| e)).map(pick).unwrap_or_default()
     }
 }
 
@@ -177,9 +178,55 @@ pub fn values_shown(doc: &Document, page: Option<usize>, parent: bool, running: 
                     (Some(r), Some(p)) => r.value(style, *character, *use_, p),
                     _ => String::new(),
                 };
+                // A page with nothing to show has no text before and after it either (InDesign 2026).
+                if body.is_empty() && page.is_some() && running.is_some() {
+                    return String::new();
+                }
                 format!("{}{}{}", v.before, body, v.after)
             }
             _ => doc.variable_value(i, page).unwrap_or_default(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page with no match shows the same kind of value (first or last) from the nearest earlier
+    /// page that has one, and nothing before the first (measured in InDesign 2026).
+    #[test]
+    fn a_page_without_a_match_shows_the_first_or_last_of_the_nearest_earlier_page() {
+        let mut pages = BTreeMap::new();
+        pages.insert(1, ("Alpha".to_string(), "Gamma".to_string()));
+        pages.insert(4, ("Delta".to_string(), "Zeta".to_string()));
+        let index = RunningIndex { map: HashMap::from([(("H".to_string(), false), pages)]) };
+        let at = |use_, page| index.value("H", false, use_, page);
+        assert_eq!((at(Use::FirstOnPage, 1), at(Use::LastOnPage, 1)), ("Alpha".into(), "Gamma".into()));
+        for page in [2, 3] {
+            assert_eq!((at(Use::FirstOnPage, page), at(Use::LastOnPage, page)), ("Alpha".into(), "Gamma".into()), "page {page}");
+        }
+        assert_eq!((at(Use::FirstOnPage, 4), at(Use::LastOnPage, 4)), ("Delta".into(), "Zeta".into()));
+        assert_eq!((at(Use::FirstOnPage, 5), at(Use::LastOnPage, 5)), ("Delta".into(), "Zeta".into()));
+        assert_eq!((at(Use::FirstOnPage, 0), at(Use::LastOnPage, 0)), (String::new(), String::new()));
+        assert_eq!(index.value("Other", false, Use::FirstOnPage, 2), "");
+    }
+
+    /// With nothing to show, a running header has no text before and after it either.
+    #[test]
+    fn a_running_header_with_nothing_to_show_shows_no_text_around_it() {
+        use designcraft_doc::{build::NewDocument, vars::TextVariable};
+        let mut d = Document::new(&NewDocument::default());
+        let mut v = TextVariable::new("Head", VarKind::RunningHeader { style: "H".into(), use_: Use::FirstOnPage, character: false });
+        v.before = "<".into();
+        v.after = ">".into();
+        d.text_variables = vec![v];
+        let mut pages = BTreeMap::new();
+        pages.insert(1, ("Alpha".to_string(), "Alpha".to_string()));
+        let index = RunningIndex { map: HashMap::from([(("H".to_string(), false), pages)]) };
+        let shown = |page| values_shown(&d, Some(page), false, Some(&index));
+        assert_eq!(shown(0), [String::new()], "before the first heading");
+        assert_eq!(shown(1), ["<Alpha>".to_string()]);
+        assert_eq!(shown(3), ["<Alpha>".to_string()], "carried over");
+    }
 }

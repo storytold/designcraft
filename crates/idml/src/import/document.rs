@@ -90,7 +90,16 @@ impl<'r> Importer<'r> {
             return;
         }
         let kind = match values.kind {
-            craft_idml::model::TextVariableKind::CustomText { text } => VarKind::Custom { text },
+            craft_idml::model::TextVariableKind::CustomText { text } => {
+                // InDesign writes the contents as a `<Contents>` child of the preference's `Properties`,
+                // which the model (reading an attribute) leaves empty.
+                let text = if text.is_empty() {
+                    e.elements().find(|c| c.local().ends_with("Preference")).and_then(|p| p.prop("Contents")).unwrap_or_default()
+                } else {
+                    text
+                };
+                VarKind::Custom { text }
+            }
             craft_idml::model::TextVariableKind::LastPageNumber { section } => VarKind::LastPageNumber { section },
             craft_idml::model::TextVariableKind::ChapterNumber => VarKind::ChapterNumber,
             craft_idml::model::TextVariableKind::FileName { extension } => VarKind::FileName { extension },
