@@ -3664,6 +3664,23 @@ fn line_h_indents(d: &Document, story: &designcraft_doc::Story, para_idx: usize,
     }
 }
 
+/// How far an overfull centred line hangs out left of its measure (the slot within the indents
+/// `ind_l` and `ind_r`): as far as it hangs out on the right. Zero for any other line, also one
+/// whose glyphs sit left of the slot for another reason (a negative first-line indent, optical
+/// margin alignment).
+fn centred_overhang(d: &Document, story: &designcraft_doc::Story, l: &designcraft_compose::Line, ind_l: f64, ind_r: f64) -> f64 {
+    use designcraft_doc::Align;
+    let Some(pf) = story.paras.get(l.para) else { return 0.0 };
+    let (pp, _) = d.styles.resolve_para(pf);
+    if !(pp.align == Align::Center || pp.align == Align::CenterJustified && l.last_in_para) {
+        return 0.0;
+    }
+    let left = l.x0 + ind_l - l.glyphs.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min);
+    let right = l.end_x - (l.x1 - ind_r);
+    let over = left.min(right);
+    if over.is_finite() { over.max(0.0) } else { 0.0 }
+}
+
 /// The inner rectangle that fits text frame `id` to its text (Fit Frame to Content): the smallest
 /// fitting height and column width (`width`, one column only), including insets, keeping `ref_pt`
 /// (or, when omitted, the vertical edge implied by vertical justification) fixed. Overset text
@@ -3732,7 +3749,10 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                 let first_in_para = l.first_in_para && story.para_table(l.para).is_none();
                 let (ind_l, ind_r) = line_h_indents(d, story, l.para, first_in_para);
                 if l.end_x.is_finite() {
-                    hi = hi.max(l.end_x + ind_r);
+                    // Measured from the frame's own edge, an overfull centred line counts what it
+                    // hangs out on the left too.
+                    let overhang = if measure_start { 0.0 } else { centred_overhang(d, story, l, ind_l, ind_r) };
+                    hi = hi.max(l.end_x + ind_r + overhang);
                 }
                 if measure_start {
                     for g in l.glyphs.iter().filter(|g| g.visible || (g.rendered_char == '\t' && g.adv > 0.0)) {
@@ -7137,6 +7157,45 @@ mod fit_text_frame_tests {
         // The bottom is on the baseline, so a frame scaled up with its text still fits.
         let baseline = cs.frame(id).unwrap().lines[0].baseline;
         assert!((b.y1 - baseline).abs() < 1e-9, "{b:?} {baseline}");
+    }
+
+    #[test]
+    fn fit_frame_to_content_counts_both_sides_of_an_overfull_centred_line() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let wide = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "INDESIGN");
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [wide.0]})).unwrap();
+        let word = bounds(&s, wide).width();
+        // The word doesn't fit the 30 pt column: centred, it hangs out on both sides.
+        let narrow = frame(&mut s, [100.0, 100.0, 130.0, 300.0], "INDESIGN");
+        s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [narrow.0]})).unwrap();
+        let b = bounds(&s, narrow);
+        assert!(b.x0 == 100.0 && (b.width() - word).abs() < 0.5, "{b:?} {word}");
+    }
+
+    #[test]
+    fn fit_frame_to_content_leaves_no_gap_beside_a_negative_first_line_indent() {
+        // Regression: glyphs left of the line's slot counted as an overfull centred line's
+        // overhang, so the frame kept that much empty width on the right.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let fitted = |s: &mut Session, attrs: Value| {
+            let id = frame(s, [100.0, 100.0, 500.0, 300.0], "INDESIGN");
+            s.execute("type.para", &json!({ "attrs": attrs })).unwrap();
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+            let d = s.doc().unwrap().doc.clone();
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let end = s.cache.get(&d, sid, None).frame(id).unwrap().lines[0].end_x;
+            (bounds(s, id), end)
+        };
+        let (b, end) = fitted(&mut s, json!({"firstLineIndent": -12.0}));
+        assert!(b.x0 == 100.0 && (b.x1 - end).abs() < 0.01, "{b:?}, line ends at {end}");
+        // A centred line that fits its measure has no overhang either: as wide as without the indent.
+        let (plain, _) = fitted(&mut s, json!({"align": "center"}));
+        let (indented, _) = fitted(&mut s, json!({"align": "center", "firstLineIndent": -12.0}));
+        assert!((indented.width() - (plain.width() - 6.0)).abs() < 0.01, "{indented:?} {plain:?}");
     }
 
     #[test]

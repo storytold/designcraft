@@ -2641,8 +2641,10 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             // alignment); a justified line ended by a forced line break stays justified.
             let ends_para = last || brk.is_some_and(story::is_break_char);
             let forced_mid = brk == Some(story::FORCED_LINE_BREAK) && !last;
+            // An overfull centred line hangs left of its slot only at the column's edge, not onto a drop cap or wrap.
+            let hang_left = beside.is_none() && x0 <= col.x0;
             let (mut placed, end_x, ratio) =
-                layout_line(glyphs, s, e, b.hyphen, lx0, lx1, col.x0, pp, spacing, ends_para, forced_mid, f.left_page, bidi_info);
+                layout_line(glyphs, s, e, b.hyphen, lx0, lx1, col.x0, pp, spacing, ends_para, forced_mid, f.left_page, hang_left, bidi_info);
             let end_x = if line_no == 0 && s == 0 { align_label(&mut placed, label_aligned, label_tab, list_align, end_x) } else { end_x };
             // Warichu runs before ruby so a reading is placed over the stacked note, and before
             // the trimmed spaces and the drop cap join the line, so neither is stacked.
@@ -5332,6 +5334,7 @@ fn layout_line(
     last: bool,
     forced_mid: bool,
     left_page: bool,
+    hang_left: bool,
     bidi_info: &unicode_bidi::BidiInfo<'_>,
 ) -> (Vec<PlacedGlyph>, f64, f64) {
     let mut line: Vec<Glyph> = glyphs[s..e.max(s)].to_vec();
@@ -5382,6 +5385,16 @@ fn layout_line(
     let spaces: Vec<usize> = line.iter().enumerate().skip(seg).filter(|(_, g)| g.is_justify_space() && !g.locked_advance).map(|(i, _)| i).collect();
     let align = page_alignment(pp.align, left_page);
     let justify_this = align.is_justified() && (!last || align == Align::FullyJustified || forced_mid) && seg_justifies;
+    // How a line that isn't justified aligns: a justified paragraph's last line by its last-line
+    // alignment. Justify All Lines has no last-line alignment of its own (its last line is
+    // justified too), so a line it leaves unjustified starts at the left edge.
+    let last_align = match align {
+        Align::LeftJustified => Align::Left,
+        Align::CenterJustified => Align::Center,
+        Align::RightJustified => Align::Right,
+        Align::FullyJustified => Align::Left,
+        a => a,
+    };
     // A justified paragraph's last line may have been composed with shrunk spaces: shrink it too.
     let squeeze_last = !justify_this
         && seg_justifies
@@ -5401,6 +5414,12 @@ fn layout_line(
         let (seg_line, seg_add, seg_scale) =
             (line.get(seg..).unwrap_or(&[]), add.get_mut(seg..).unwrap_or(&mut []), scale.get_mut(seg..).unwrap_or(&mut []));
         distribute(seg_line, &rebased, extra, sp, seg_add, seg_scale);
+        // A squeezed centred line still wider than the measure is centred on it too, hanging out
+        // on both sides like one with nothing to squeeze.
+        if squeeze_last && last_align == Align::Center && hang_left {
+            let width: f64 = line.iter().zip(&add).zip(&scale).map(|((g, a), k)| g.adv * k + a).sum();
+            offset = ((measure - width) / 2.0).min(0.0);
+        }
     } else if justify_this && spaces.is_empty() && line.len() > seg + 1 && !last && extra < 0.0 {
         // An overfull single word shrinks only as far as the minimum letter spacing and glyph scaling allow.
         let (seg_line, seg_add, seg_scale) =
@@ -5436,20 +5455,14 @@ fn layout_line(
             _ => {}
         }
     } else {
-        let last_align = match align {
-            Align::LeftJustified => Align::Left,
-            Align::CenterJustified => Align::Center,
-            Align::RightJustified => Align::Right,
-            Align::FullyJustified => Align::Left,
-            a => a,
-        };
         offset = match last_align {
             Align::Center => extra / 2.0,
             Align::Right => extra,
             _ => 0.0,
         };
-        // Overfull ragged lines are not shifted left of the slot.
-        if offset < 0.0 {
+        // An overfull ragged line is not shifted left of the slot, except a centred one: InDesign
+        // centres it, hanging out on both sides.
+        if offset < 0.0 && !(last_align == Align::Center && hang_left) {
             offset = 0.0;
         }
     }
