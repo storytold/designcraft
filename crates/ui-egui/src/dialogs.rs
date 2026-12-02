@@ -802,6 +802,76 @@ mod color_theme_tests {
         assert!(first.interaction.is_none());
     }
 
+    /// OK refused for a value that does not parse keeps the preview's document: once the value is
+    /// fixed with another document active, the preview does not start in that document.
+    #[test]
+    fn a_refused_ok_keeps_the_previews_document() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let before = app.session.active().unwrap().doc.clone();
+        let mut d = Dialog::new(
+            "createGuides",
+            json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+        );
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        d.fields.insert("rowGutter".into(), json!("x"));
+        app.ui.dialog = Some(d);
+        assert!(confirm(&mut app).is_err());
+        let mut d = app.ui.dialog.take().expect("the dialog stays open");
+        assert_eq!(app.session.documents()[0].doc, before, "the preview goes while the value is refused");
+        app.run("file.new", json!({})).unwrap();
+        let second = app.session.active().unwrap().doc.clone();
+        d.fields.insert("rowGutter".into(), json!("0"));
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_IN_OTHER_DOCUMENT)));
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc, second, "no preview in the second document");
+        assert!(st.interaction.is_none());
+    }
+
+    /// A Hyphenation preview refused for its settings tries them again once OK's reason replaced
+    /// the refusal's on the status line, so the refusal's reason shows again.
+    #[test]
+    fn a_hyphenation_refusal_shows_again_after_ok_was_refused() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 120], "content": "text", "text": "Text", "caret": false})).unwrap();
+        app.run("selection.set", json!({"ids": [f["id"]]})).unwrap();
+        let mut d = Dialog::new("hyphenation", json!({"hyphMinWord": -1, "preview": true}));
+        hyphenation_preview(&mut app, &mut d);
+        let refused = d.fields.get("status").cloned().expect("the settings are refused");
+        app.session.begin_interaction("Move").unwrap();
+        app.ui.dialog = Some(d);
+        assert_eq!(confirm(&mut app).unwrap_err(), FINISH_OPEN_INTERACTION);
+        let mut d = app.ui.dialog.take().expect("the dialog stays open");
+        app.session.cancel_interaction();
+        hyphenation_preview(&mut app, &mut d);
+        assert_eq!(d.fields.get("status"), Some(&refused));
+    }
+
+    /// Effects opened in another document ends the open dialog's preview in its own document.
+    #[test]
+    fn opening_effects_ends_another_documents_preview() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let before = app.session.active().unwrap().doc.clone();
+        let mut d = Dialog::new(
+            "createGuides",
+            json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+        );
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        assert_ne!(app.session.active().unwrap().doc, before, "previewed");
+        app.ui.dialog = Some(d);
+        app.run("file.new", json!({})).unwrap();
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 300]})).unwrap();
+        app.run("selection.set", json!({"ids": [f["id"]]})).unwrap();
+        crate::effects_dialog::open(&mut app, "transparency").unwrap();
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some(crate::effects_dialog::ID));
+        let first = &app.session.documents()[0];
+        assert_eq!(first.doc, before, "the preview goes from the first document");
+        assert!(first.interaction.is_none());
+    }
+
     /// Undo in the preview's document keeps that document as the preview's: the preview does not
     /// start in another document made active before it is shown again, and starts again once its
     /// own document is active. Preview off in the other document then lets the dialog go.
@@ -1554,6 +1624,15 @@ fn take_off_dialog_preview(app: &mut DesignApp, d: &mut Dialog) {
     if let Some(doc) = doc {
         d.fields.insert(PREVIEW_DOC.into(), doc);
     }
+}
+
+/// Opens `d` in place of the open dialog, whose preview goes from the document it was shown in
+/// first, also when another document is active now.
+pub(crate) fn replace_dialog(app: &mut DesignApp, d: Dialog) {
+    if let Some(mut old) = app.ui.dialog.take() {
+        end_dialog_preview(app, &mut old);
+    }
+    app.ui.dialog = Some(d);
 }
 
 /// Records the document and the interaction a dialog's preview was just begun in.
@@ -2723,10 +2802,11 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             result
         }
         "createGuides" | "marginsAndColumns" => {
-            // The preview goes from its document; the change is made once, as one undo step.
+            // The preview goes from its document; the change is made once, as one undo step. The
+            // dialog keeps that document, so a refused value does not move the preview elsewhere.
             let mut d = d;
             if d.fields.contains_key(PREVIEWED) {
-                end_dialog_preview(app, &mut d);
+                take_off_dialog_preview(app, &mut d);
             }
             let cmd = if d.id == "createGuides" { "layout.createGuides" } else { "layout.marginsAndColumns" };
             let r = layout_dialog_params(&d).and_then(|p| app.run(cmd, p));
@@ -2941,10 +3021,11 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             app.run("type.para", json!({"attrs": attrs}))
         }
         "hyphenation" => {
-            // The preview goes from its document; the edits are made once, as one undo step.
+            // The preview goes from its document; the edits are made once, as one undo step. The
+            // dialog keeps that document, so a refused value does not move the preview elsewhere.
             let mut d = d;
             if d.fields.contains_key(PREVIEWED) {
-                end_dialog_preview(app, &mut d);
+                take_off_dialog_preview(app, &mut d);
             }
             let attrs = hyphenation_edits(&d);
             if attrs.is_empty() {
@@ -3595,10 +3676,11 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             result
         }
         CORNER_OPTIONS => {
-            // The preview goes from its document; the corners change once, as one undo step.
+            // The preview goes from its document; the corners change once, as one undo step. The
+            // dialog keeps that document, so a refused value does not move the preview elsewhere.
             let mut d = d;
             if d.fields.contains_key(PREVIEWED) {
-                end_dialog_preview(app, &mut d);
+                take_off_dialog_preview(app, &mut d);
             }
             seed_corner_options(app, &mut d);
             link_corners(&mut d);
@@ -3610,10 +3692,11 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             r
         }
         STEP_AND_REPEAT => {
-            // The preview goes from its document; the copies are made once, as one undo step.
+            // The preview goes from its document; the copies are made once, as one undo step. The
+            // dialog keeps that document, so a refused value does not move the preview elsewhere.
             let mut d = d;
             if d.fields.contains_key(PREVIEWED) {
-                end_dialog_preview(app, &mut d);
+                take_off_dialog_preview(app, &mut d);
             }
             let r = step_and_repeat_params(app, &d).and_then(|p| app.run("edit.stepAndRepeat", p));
             if let Err(e) = &r {
@@ -4204,8 +4287,11 @@ fn hyphenation_preview(app: &mut DesignApp, d: &mut Dialog) {
         return;
     }
     // Refused settings are tried again only once their reason is gone from the status line
-    // (another document's reason replaced it), so the reason shows again.
-    if d.fields.get(PREVIEW_FAILED) == Some(&params) && d.fields.contains_key("status") {
+    // (another document's reason, or OK's, replaced it), so the reason shows again.
+    if d.fields.get(PREVIEW_FAILED) == Some(&params)
+        && d.fields.contains_key("status")
+        && d.fields.get("status") == d.fields.get(PREVIEW_FAILED_STATUS)
+    {
         return;
     }
     if shown.is_none()
@@ -4221,12 +4307,14 @@ fn hyphenation_preview(app: &mut DesignApp, d: &mut Dialog) {
         Ok(_) => {
             d.fields.remove("status");
             d.fields.remove(PREVIEW_FAILED);
+            d.fields.remove(PREVIEW_FAILED_STATUS);
             d.fields.insert(PREVIEWED.into(), params);
         }
         // Rejected settings: the paragraphs go back, and the reason shows until they change.
         Err(e) => {
             take_off_dialog_preview(app, d);
             d.fields.insert("status".into(), json!(e.to_string()));
+            d.fields.insert(PREVIEW_FAILED_STATUS.into(), json!(e.to_string()));
             d.fields.insert(PREVIEW_FAILED.into(), params);
         }
     }
@@ -4234,6 +4322,9 @@ fn hyphenation_preview(app: &mut DesignApp, d: &mut Dialog) {
 
 /// The hyphenation settings a preview was refused for (not tried again until they change).
 const PREVIEW_FAILED: &str = "previewFailed";
+
+/// The reason the preview of [`PREVIEW_FAILED`]'s settings was refused with.
+const PREVIEW_FAILED_STATUS: &str = "previewFailedStatus";
 
 /// The rule fields edited in the dialog, as `type.para` attrs: `{ruleAbove?: {…}, ruleBelow?: {…}}`.
 fn rule_edits(d: &Dialog, prefix: &str) -> Map<String, Value> {

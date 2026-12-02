@@ -83,7 +83,7 @@ pub fn open(app: &mut DesignApp, page: &str) -> Result<(), String> {
     turn_on(&mut fx, page);
     d.fields.insert("fx".into(), fx);
     d.fields.insert("page".into(), json!(page));
-    app.ui.dialog = Some(d);
+    crate::dialogs::replace_dialog(app, d);
     Ok(())
 }
 
