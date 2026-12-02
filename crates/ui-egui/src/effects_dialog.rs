@@ -158,7 +158,10 @@ fn preview(app: &mut DesignApp, d: &mut Dialog) {
     if shown.as_ref() == Some(&p) {
         return;
     }
-    if shown.is_none() && app.session.begin_interaction("Effects").is_err() {
+    if shown.is_none()
+        && let Err(e) = app.session.begin_interaction("Effects")
+    {
+        d.fields.insert("status".into(), json!(e.to_string()));
         return;
     }
     match app.session.preview("object.effects", p.clone()) {
@@ -988,6 +991,24 @@ mod tests {
             assert!(w.app.ui.dialog.is_none());
             assert!(!effects(&w.app, id).inner_shadow.on);
             assert_eq!(undo(&w.app), u0);
+        }
+
+        /// While a tool's drag is open the preview does not start, and the dialog shows why.
+        #[test]
+        fn the_preview_shows_the_refusal_while_a_tool_drag_is_open() {
+            use designcraft_tools::{PointerEvent, PointerKind};
+            let (mut w, id) = window();
+            let v = designcraft_engine::ViewInfo::at_zoom(1.0);
+            w.app.session.set_tool("rectangle");
+            w.app.session.pointer(&PointerEvent::new(PointerKind::Down, 400.0, 400.0), v).unwrap();
+            w.app.session.pointer(&PointerEvent::new(PointerKind::Drag, 450.0, 450.0), v).unwrap();
+            let label = w.app.session.doc().unwrap().interaction.as_ref().map(|it| it.label.clone()).expect("the drag is open");
+            crate::menus::activate(&mut w.app, "object.dropShadow", &Value::Null);
+            w.idle();
+            let d = w.app.ui.dialog.as_ref().unwrap();
+            assert_eq!(d.fields.get("status"), Some(&json!(format!("{label} is in progress"))));
+            assert!(!d.fields.contains_key(PREVIEWED));
+            assert!(!effects(&w.app, id).drop_shadow.on);
         }
 
         /// Choosing an effect's name in the list shows its page and turns it on; its box turns it off again,
