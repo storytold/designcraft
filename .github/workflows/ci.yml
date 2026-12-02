@@ -27,3 +27,11 @@ jobs:
       packages: >-
         pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
         libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+      # This verification branch applies the shared imposition patch to the locked source.
+      command: |
+        source .github/qa/print-framework.sh 0be123b5f29cd203a2beba10277c8c539ce528b4
+        cargo test --locked -p designcraft-engine --lib cmd::print::tests
+        cargo test --locked -p designcraft-engine --lib booklet
+        cargo test --locked -p designcraft-pdf --test it booklet
+        cargo test --locked -p designcraft-ui-egui --lib print
+        cargo check --locked -p designcraft
