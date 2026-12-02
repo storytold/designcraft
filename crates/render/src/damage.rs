@@ -29,6 +29,7 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
         || old.layers != new.layers
         || old.settings != new.settings
         || old.sections != new.sections
+        || old.title != new.title
         || old.text_variables != new.text_variables
         || old.footnote_options != new.footnote_options
         || old.xref_formats != new.xref_formats
@@ -581,5 +582,17 @@ mod tests {
             }
         }
         changed
+    }
+
+    /// #3258: saving under a new name changes `doc.title` without touching spreads or stories;
+    /// damage reports a full repaint so File Name variables on document and parent pages redraw.
+    #[test]
+    fn renaming_document_damages_canvas() {
+        let mut d = Document::new(&NewDocument { pages: 1, title: "Untitled-1".into(), ..Default::default() });
+        let old = d.clone();
+        let cache = designcraft_compose::Cache::new();
+        d.title = "CatalogEdition".into();
+        assert!(damage(&old, &d).is_none());
+        assert!(damage_with(&old, &d, Some(&cache)).is_none());
     }
 }
