@@ -64,6 +64,9 @@ pub struct Dialog {
     #[cfg(windows)]
     #[serde(skip)]
     print_driver: print_controls::DriverDraft,
+    #[cfg(unix)]
+    #[serde(skip)]
+    print_paper: print_controls::PaperDraft,
 }
 
 impl Dialog {
@@ -132,6 +135,8 @@ impl Dialog {
             contents: None,
             #[cfg(windows)]
             print_driver: Default::default(),
+            #[cfg(unix)]
+            print_paper: Default::default(),
         }
     }
     /// Set a field and report a genuine Find domain/mode transition to the caller.
@@ -585,6 +590,7 @@ fn print_job_params(d: &Dialog) -> Value {
         "collate": d.fields.get("collate"),
         "duplex": d.fields.get("duplex"),
         "grayscale": d.fields.get("grayscale"),
+        "media": d.fields.get("media"),
     })
 }
 
@@ -2401,7 +2407,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
             app.status(
-                crate::i18n::tr(&app.ui.language, "Sent {count} page(s) to {printer}")
+                crate::i18n::tr(&app.ui.language, "Submitted {count} page(s) to {printer}")
                     .replace("{count}", &r["pages"].to_string())
                     .replace("{printer}", printer),
             );
