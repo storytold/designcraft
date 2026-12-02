@@ -10,7 +10,7 @@
 //! The panel is one framework `List` (see `framework`): the rows, drops, rename in place and menu run the engine commands
 //! below.
 
-use designcraft_doc::{Content, Document, Item, ItemId, LayerId};
+use designcraft_doc::{Content, Document, Item, ItemId, LayerId, SpreadRef};
 use egui::{Color32, Ui};
 use serde_json::json;
 
@@ -140,7 +140,7 @@ mod framework {
     use egui::{Color32, CornerRadius, Rect, Response, Ui, Vec2, vec2};
     use serde_json::{Value, json};
 
-    use super::{Document, DropAt, Item, ItemId, LayerId, LayersDrag, MAX_DEPTH, c32, drop_command, item_label};
+    use super::{Document, DropAt, Item, ItemId, LayerId, LayersDrag, MAX_DEPTH, SpreadRef, c32, drop_command, item_label};
     use crate::DesignApp;
 
     const EYE: ColumnKey = ColumnKey::new("eye");
@@ -352,7 +352,7 @@ mod framework {
         active: LayerId,
         selected: Vec<ItemId>,
         language: String,
-        page: usize,
+        location: String,
         spread: Vec<Arc<Item>>,
     }
 
@@ -360,14 +360,23 @@ mod framework {
         fn of(app: &DesignApp) -> Option<Panel> {
             let st = app.session.active()?;
             let doc = st.doc.clone();
-            let page = crate::canvas::current_page(app).unwrap_or(0);
-            let spread = doc.page_loc(page).and_then(|(si, _)| doc.spreads.get(si)).map(|sp| sp.items.clone()).unwrap_or_default();
+            let fallback = if st.editing_parents { SpreadRef::Parent(0) } else { SpreadRef::Doc(0) };
+            let (spread_ref, page_in_spread) = crate::canvas::current_spread_page(app).unwrap_or((fallback, 0));
+            let current = doc.spread(spread_ref);
+            let location = match spread_ref {
+                SpreadRef::Doc(si) => {
+                    let page = app.session.page_label(doc.first_page_of_spread(si) + page_in_spread);
+                    format!("{}: {page}", crate::i18n::tr(&app.ui.language, "Page"))
+                }
+                SpreadRef::Parent(_) => current.and_then(|sp| sp.parent.as_ref()).map(|parent| parent.label()).unwrap_or_default(),
+            };
+            let spread = current.map(|sp| sp.items.clone()).unwrap_or_default();
             Some(Panel {
                 identity: (st.uid, st.identity_epoch),
                 active: st.active_layer,
                 selected: st.selection.items.clone(),
                 language: app.ui.language.clone(),
-                page,
+                location,
                 spread,
                 doc,
             })
@@ -954,10 +963,10 @@ mod framework {
 
     /// The footer bar: the page and layer count at its start, Delete Layer and Create New Layer at its end. A layer row
     /// dropped on Create New Layer is duplicated.
-    fn footer(ui: &mut Ui, panel: &Panel, page_label: &str) -> Vec<Command> {
+    fn footer(ui: &mut Ui, panel: &Panel) -> Vec<Command> {
         let tr = |text: &str| crate::i18n::tr(&panel.language, text).to_owned();
         let layers = crate::i18n::count_label(&panel.language, if panel.doc.layers.len() == 1 { "layer" } else { "layers" }, panel.doc.layers.len());
-        let status = format!("{}: {page_label}, {layers}", tr("Page"));
+        let status = if panel.location.is_empty() { layers } else { format!("{}, {layers}", panel.location) };
         let actions = [
             FooterAction::new(IconSpec::svg(IconId::new("trash")), tr("Delete Layer")),
             FooterAction::new(IconSpec::svg(IconId::new("plus")), tr("Create New Layer")).accepts_drops::<DragLayer>(|_| true),
@@ -1004,8 +1013,7 @@ mod framework {
         if let Some(layer) = memory.menu {
             commands.extend(layer_menu(ui, &panel, layer, &listed.response));
         }
-        let page_label = app.session.page_label(panel.page);
-        commands.extend(footer(ui, &panel, &page_label));
+        commands.extend(footer(ui, &panel));
         ui.data_mut(|d| d.insert_temp(memory_id, memory));
         for (id, params) in commands {
             let _ = app.run(id, params);
@@ -1336,6 +1344,83 @@ mod framework_tests {
         (app, art, a)
     }
 
+    #[test]
+    fn layers_follow_the_view_between_document_and_parent_spreads() {
+        let mut app = app();
+        app.canvas_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)));
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        for (spread, name) in [(SpreadRef::Doc(0), "Page object"), (SpreadRef::Parent(0), "A object"), (SpreadRef::Parent(1), "B object")] {
+            let id = app.run("frame.create", json!({"spread": spread, "rect": [36, 36, 100, 100]})).unwrap()["id"].clone();
+            app.run("object.rename", json!({"id": id, "name": name})).unwrap();
+        }
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        crate::canvas::show_spread(&mut app, SpreadRef::Doc(0));
+        let page_caption = format!("Page: {}, 1 layer", app.session.page_label(0));
+        let parent_captions: Vec<_> =
+            app.session.active().unwrap().doc.parents.iter().map(|sp| format!("{}, 1 layer", sp.parent.as_ref().unwrap().label())).collect();
+        let mut h = open(app);
+        for (parent, expected, caption) in [
+            (None, "Page object", page_caption.as_str()),
+            (Some("A"), "A object", parent_captions[0].as_str()),
+            (Some("B"), "B object", parent_captions[1].as_str()),
+            (None, "Page object", page_caption.as_str()),
+        ] {
+            h.state_mut().run("layout.parents.edit", json!({"on": parent.is_some(), "parent": parent})).unwrap();
+            if parent.is_none() {
+                crate::canvas::show_spread(h.state_mut(), SpreadRef::Doc(0));
+            }
+            steps(&mut h, 3);
+            for name in ["Page object", "A object", "B object"] {
+                assert_eq!(shows(&h, name), name == expected, "{expected}: {name}");
+            }
+            assert!(shows(&h, caption), "the footer follows the spread: {caption}");
+        }
+    }
+
+    #[test]
+    fn layers_panel_edits_only_objects_on_the_parent_in_view() {
+        let mut app = app();
+        app.canvas_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)));
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let mut frame = |spread, name| {
+            let id = app.run("frame.create", json!({"spread": spread, "rect": [36, 36, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+            app.run("object.rename", json!({"id": id, "name": name})).unwrap();
+            ItemId(id)
+        };
+        let page = frame(SpreadRef::Doc(0), "Page object");
+        let a = frame(SpreadRef::Parent(0), "A object");
+        let back = frame(SpreadRef::Parent(1), "B back");
+        let front = frame(SpreadRef::Parent(1), "B front");
+        let before = app.session.active().unwrap().doc.clone();
+        app.run("layout.parents.edit", json!({"parent": "B"})).unwrap();
+        let mut h = open(app);
+
+        let square = center(&h, "Select");
+        click_at(&mut h, square);
+        assert_eq!(h.state().session.active().unwrap().selection.items, [back, front]);
+        let row = center(&h, "B front");
+        click_at(&mut h, row);
+        assert_eq!(h.state().session.active().unwrap().selection.items, [front]);
+
+        steps(&mut h, 12);
+        start_rename(&mut h, row);
+        editor_field(&h).expect("the name field is open").type_text("B front renamed");
+        steps(&mut h, 2);
+        press_key(&mut h, Key::Enter);
+        assert!(shows(&h, "B front renamed"));
+
+        let below = rect_of(&h, "B back");
+        let from = center(&h, "B front renamed");
+        drag(&mut h, from, egui::pos2(below.center().x, below.bottom() - 1.0));
+        let eye = center(&h, "Visibility B front renamed");
+        click_at(&mut h, eye);
+        let doc = doc(&h);
+        assert!(doc.item(front).unwrap().hidden);
+        assert_eq!(doc.parents[1].items.iter().map(|it| it.id).collect::<Vec<_>>(), [front, back]);
+        for id in [page, a] {
+            assert_eq!(serde_json::to_value(doc.item(id)).unwrap(), serde_json::to_value(before.item(id)).unwrap());
+        }
+    }
     #[test]
     fn a_click_activates_a_layer_and_selects_an_object() {
         let (app, art, a) = two_layers();
