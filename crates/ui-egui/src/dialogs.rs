@@ -849,6 +849,29 @@ mod color_theme_tests {
         assert_eq!(d.fields.get("status"), Some(&refused));
     }
 
+    /// A script started in another document that makes the preview's document active and undoes
+    /// there acts on that document without the preview, and Cancel then keeps the undo.
+    #[test]
+    fn a_script_that_undoes_in_the_previews_document_ends_the_preview() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let empty = app.session.active().unwrap().doc.clone();
+        app.run("frame.create", json!({"rect": [36, 36, 300, 300]})).unwrap();
+        let mut d = Dialog::new(
+            "createGuides",
+            json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+        );
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        app.ui.dialog = Some(d);
+        app.run("file.new", json!({})).unwrap();
+        app.run("script.run", json!({"text": "file.activate {\"index\": 0}\nedit.undo"})).unwrap();
+        let first = &app.session.documents()[0];
+        assert_eq!(first.doc, empty, "Undo takes the frame away, not the preview");
+        assert!(first.interaction.is_none());
+        cancel(&mut app);
+        assert_eq!(app.session.documents()[0].doc, empty, "Cancel keeps the undo");
+    }
+
     /// Effects opened in another document ends the open dialog's preview in its own document.
     #[test]
     fn opening_effects_ends_another_documents_preview() {
@@ -1754,16 +1777,19 @@ pub(crate) fn runs_history(id: &str, params: &Value) -> bool {
 /// Ends the open dialog's preview before Undo or Redo runs in the document it is shown in, so they
 /// act on the document without it and a later OK or Cancel does not put back the document from
 /// before them. The dialog keeps that document as its preview's, and shows its preview again on
-/// the document they leave once that document is active.
-pub(crate) fn end_preview_before_history(app: &mut DesignApp) {
-    let Some(st) = app.session.active() else { return };
+/// the document they leave once that document is active. A script ends the preview also when
+/// another document is active, since its steps can make the preview's document active first.
+pub(crate) fn end_preview_before_history(app: &mut DesignApp, id: &str) {
     let Some(d) = app.ui.dialog.as_mut() else { return };
-    if !d.fields.contains_key(PREVIEWED) || d.fields.get(PREVIEW_DOC).and_then(Value::as_u64) != Some(st.uid) || !is_preview_interaction(st, d) {
+    let Some(uid) = d.fields.get(PREVIEW_DOC).and_then(Value::as_u64) else { return };
+    let active = app.session.active().map(|st| st.uid);
+    let Some(st) = app.session.documents().iter().find(|st| st.uid == uid) else { return };
+    if !d.fields.contains_key(PREVIEWED) || (id != "script.run" && active != Some(uid)) || !is_preview_interaction(st, d) {
         return;
     }
     d.fields.remove(PREVIEWED);
     d.fields.remove(PREVIEW_INTERACTION);
-    app.session.cancel_interaction();
+    app.session.cancel_interaction_of(uid);
 }
 
 /// Whether the user changed `key` from what the dialog showed.

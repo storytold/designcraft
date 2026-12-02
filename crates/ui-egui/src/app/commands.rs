@@ -7,7 +7,7 @@ impl DesignApp {
             return r;
         }
         if dialogs::runs_history(id, &params) {
-            dialogs::end_preview_before_history(self);
+            dialogs::end_preview_before_history(self, id);
         }
         // Only user-initiated runs touch the system clipboard, never the control channel's.
         let system_clipboard = !self.in_control && !self.control_input_frame.load(std::sync::atomic::Ordering::Relaxed);
