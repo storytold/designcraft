@@ -10,12 +10,18 @@ use crate::{Result, Session};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "file.printers", "Printers", [], None, "{} → {printers: [names], default}", super::always, |_, _| Ok(printers())),
+        #[cfg(unix)]
+        cmd!(query "file.printerMedia", "Printer Paper Sizes", [], None, "{printer} → {sizes: [{key, label}], default}", super::always, |_, p| {
+            let printer = str_param(p, "printer").ok_or_else(|| bad("file.printerMedia", "choose a printer"))?;
+            let catalog = craft_print::cups::media_catalog(printer);
+            Ok(json!({"sizes": catalog.sizes.iter().map(|size| json!({"key": size.key, "label": size.label})).collect::<Vec<_>>(), "default": catalog.default}))
+        }),
         cmd!(
             noundo "file.print",
             "Print…",
             ["File"],
             Some("Cmd+P"),
-            "{printer?, copies?: 1, collate?: true, duplex?: \"default\" | \"one-sided\" | \"long-edge\" | \"short-edge\", grayscale?: false, pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs}",
+            "{printer?, copies?: 1, collate?: true, duplex?: \"default\" | \"one-sided\" | \"long-edge\" | \"short-edge\", grayscale?: false, media?: a paper key from file.printerMedia for the selected CUPS queue, pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs, submissions: [{title, receipt}]}",
             has_doc,
             print
         ),
@@ -56,7 +62,7 @@ pub fn job_options(p: &Value) -> Result<craft_print::Job> {
         None | Some(Value::Null) => Ok(default),
         Some(value) => value.as_bool().ok_or_else(|| bad("file.print", format!("`{name}` must be a boolean"))),
     };
-    Ok(craft_print::Job {
+    let mut job = craft_print::Job {
         printer: str_param(p, "printer").map(str::to_string),
         copies: p.get("copies").and_then(Value::as_u64).unwrap_or(1).clamp(1, 999) as u32,
         collate: flag("collate", true)?,
@@ -64,7 +70,18 @@ pub fn job_options(p: &Value) -> Result<craft_print::Job> {
         grayscale: flag("grayscale", false)?,
         scaling: craft_print::Scaling::ShrinkToFit,
         ..craft_print::Job::default()
-    })
+    };
+    if let Some(media) = p.get("media").filter(|value| !value.is_null()) {
+        let media = media.as_str().ok_or_else(|| bad("file.print", "`media` must be a paper key"))?;
+        if !cfg!(unix) {
+            return Err(bad("file.print", "explicit paper keys require a CUPS queue"));
+        }
+        if job.printer.as_deref().is_none_or(|name| name.trim().is_empty()) || media.is_empty() {
+            return Err(bad("file.print", "choose a printer and one of its paper keys"));
+        }
+        job.options.push(("media".into(), media.into()));
+    }
+    Ok(job)
 }
 
 #[cfg(windows)]
@@ -88,6 +105,13 @@ fn print_with(
     #[cfg(windows)]
     let driver_settings = s.active_mut().and_then(|active| active.staged_print_driver_settings.0.take());
     let job = job_options(p)?;
+    #[cfg(unix)]
+    if let Some((_, requested)) = job.options.iter().find(|(key, _)| key == "media")
+        && let Some(printer) = &job.printer
+        && !craft_print::cups::media_catalog(printer).sizes.iter().any(|paper| paper.key == *requested)
+    {
+        return Err(bad("file.print", "the selected printer does not advertise this paper"));
+    }
     #[cfg(windows)]
     let job = {
         let driver_settings = driver_settings.filter(|settings| job.printer.as_deref() == Some(settings.printer()));
@@ -134,15 +158,26 @@ fn print_with(
         titles.push(title);
         ready.push((pdf.bytes, job));
     }
+    let mut submissions = Vec::new();
     if !dry {
         for (pdf, job) in &ready {
-            submit(pdf, job).map_err(|e| bad("file.print", e.to_string()))?;
+            match submit(pdf, job) {
+                Ok(receipt) => submissions.push(json!({"title": job.title, "receipt": receipt})),
+                Err(error) if submissions.is_empty() => return Err(bad("file.print", error.to_string())),
+                Err(error) => {
+                    return Err(bad(
+                        "file.print",
+                        format!("The spooler acknowledged {} of {} jobs before an error: {error}", submissions.len(), ready.len()),
+                    ));
+                }
+            }
         }
     }
     out["pages"] = json!(total_pages);
     out["bytes"] = json!(total_bytes);
     out["warnings"] = json!(warnings);
     out["jobs"] = json!(titles);
+    out["submissions"] = json!(submissions);
     Ok(out)
 }
 
@@ -156,6 +191,7 @@ mod tests {
         s.execute("file.new", &json!({"pages": 4})).unwrap();
         let r = s.execute("file.print", &json!({"printer": "Office", "copies": 2, "pages": "2-3", "dryRun": true})).unwrap();
         assert_eq!(r["pages"], 2);
+        assert_eq!(r["submissions"], json!([]));
         let command: Vec<&str> = r["command"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         if craft_print::backend() == Some(craft_print::Backend::Cups) {
             assert_eq!(&command[..5], ["lp", "-d", "Office", "-n", "2"]);
@@ -203,6 +239,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(r["pages"], 2);
+        assert_eq!(r["submissions"].as_array().unwrap().len(), 1);
+        assert_eq!(r["submissions"][0]["receipt"], "request id is Office-1");
         let refusal = print_with(&mut s, &params, |_, _| Err(craft_print::Error::Spool("printer offline".into()))).unwrap_err();
         assert!(refusal.to_string().contains("printer offline"));
         print_with(&mut s, &json!({"dryRun": true}), |_, _| panic!("dry runs must not spool")).unwrap();
@@ -303,6 +341,14 @@ mod tests {
         .unwrap();
         assert_eq!(r["jobs"], json!(["Mag - Layout 1", "Mag - Wide"]));
         assert_eq!(sent, [(Some(2), "Mag - Layout 1".to_string()), (Some(2), "Mag - Wide".to_string())]);
+        let mut calls = 0;
+        let partial = print_with(&mut s, &json!({"layouts": [], "separateJobs": true}), |_, _| {
+            calls += 1;
+            if calls == 1 { Ok("job-1".into()) } else { Err(craft_print::Error::Spool("driver disconnected".into())) }
+        })
+        .unwrap_err();
+        assert!(partial.to_string().contains("acknowledged 1 of 2 jobs"));
+        assert!(partial.to_string().contains("driver disconnected"));
         assert!(print_with(&mut s, &json!({"layouts": ["Nope"]}), |_, _| panic!("unknown layouts must not spool")).is_err());
         assert!(print_with(&mut s, &json!({"layouts": "Wide"}), |_, _| panic!("bad layouts must not spool")).is_err());
     }

@@ -7,6 +7,18 @@ use craft_ui_widgets::contract::{Bind, Props as _};
 use egui::Ui;
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+type MediaResponse = std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<craft_print::cups::MediaCatalog>>>;
+
+/// A catalog lookup belongs to one queue and may outlive the frame that started it.
+#[cfg(unix)]
+#[derive(Clone, Debug, Default)]
+pub(super) struct PaperDraft {
+    printer: String,
+    response: Option<MediaResponse>,
+    catalog: craft_print::cups::MediaCatalog,
+}
+
 /// Native driver data may contain private options. It stays out of dialog JSON and Debug text.
 #[cfg(windows)]
 #[derive(Clone, Default)]
@@ -76,10 +88,73 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     if panel.refresh {
         refresh(app, d);
     }
+    #[cfg(unix)]
+    show_paper(app, ui, d, panel.refresh);
     #[cfg(windows)]
     if panel.settings_clicked {
         d.print_driver.requested = true;
     }
+}
+
+#[cfg(unix)]
+fn show_paper(app: &DesignApp, ui: &mut Ui, dialog: &mut Dialog, refresh: bool) {
+    let printer = dialog.s("printer");
+    let draft = &mut dialog.print_paper;
+    let changed = draft.printer != printer;
+    if changed || refresh {
+        if changed {
+            dialog.fields.remove("media");
+        }
+        draft.printer.clone_from(&printer);
+        draft.catalog = Default::default();
+        draft.response = None;
+        if !printer.is_empty() {
+            let (send, receive) = std::sync::mpsc::channel();
+            let repaint = ui.ctx().clone();
+            if std::thread::Builder::new()
+                .name("print-media".into())
+                .spawn(move || {
+                    let _ = send.send(craft_print::cups::media_catalog(&printer));
+                    repaint.request_repaint();
+                })
+                .is_ok()
+            {
+                draft.response = Some(std::sync::Arc::new(std::sync::Mutex::new(receive)));
+            }
+        }
+    }
+    if let Some(result) = draft.response.as_ref().and_then(|response| response.lock().ok().map(|response| response.try_recv())) {
+        match result {
+            Ok(catalog) => {
+                draft.catalog = catalog;
+                draft.response = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => draft.response = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+    if draft.catalog.sizes.is_empty() {
+        return;
+    }
+
+    let translate = |text| crate::i18n::tr(&app.ui.language, text).to_owned();
+    let mut choices = vec![(String::new(), translate("Printer default"))];
+    choices.extend(draft.catalog.sizes.iter().map(|size| (size.key.clone(), size.label.clone())));
+    let label = translate("Paper Size");
+    let selected = dialog.s("media");
+    if !choices.iter().any(|(key, _)| *key == selected) {
+        dialog.fields.remove("media");
+    }
+    let selected = dialog.s("media");
+    super::frame_forms::field(ui, &label, "print_media", |ui| {
+        if let Some(choice) = super::find_forms::picker(ui, "print_media", &label, &selected, &choices, false) {
+            if choice.is_empty() {
+                dialog.fields.remove("media");
+            } else {
+                dialog.fields.insert("media".into(), json!(choice));
+            }
+        }
+    });
 }
 
 fn refresh(app: &mut DesignApp, d: &mut Dialog) {
