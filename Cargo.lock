@@ -2519,6 +2519,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-pdf",
  "craft-prepress",
+ "craft-xml",
  "designcraft-color",
  "designcraft-compose",
  "designcraft-doc",
