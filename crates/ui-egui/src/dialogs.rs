@@ -2347,7 +2347,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 let chosen = d.fields.get("layouts").cloned().unwrap_or_else(|| json!([]));
                 if chosen.as_array().is_some_and(Vec::is_empty) {
                     // Keep the dialog open, saying why.
-                    let e = crate::i18n::tr(&app.ui.language, "Choose at least one layout.").to_string();
+                    let e = "Choose at least one layout.".to_string();
                     let mut d = d.clone();
                     d.fields.insert("status".into(), json!(e));
                     app.ui.dialog = Some(d);
