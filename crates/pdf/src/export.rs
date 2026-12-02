@@ -45,6 +45,8 @@ use images::ConstantImageHasher;
 pub(crate) use images::SRGB_ICC;
 use images::{CmykImage, GreyImage, ImageContentCache, RasterMode, SrgbImage, embedded_icc, is_grey, is_grey_icc};
 pub(crate) use metadata::civil;
+#[cfg(test)]
+pub(crate) use pipeline::export_pdf_with_cms;
 pub(crate) use pipeline::{MARK_LEN, Sheet, exported_items, mark_start};
 pub use pipeline::{
     drawn_children, export_pdf, export_pdf_with_report, item_exported, layer_exported, print_color, sheet_spreads, shown_parent_items,
@@ -99,6 +101,8 @@ pub(crate) struct Exporter<'a> {
     pub reverse_cmaps: HashMap<u32, Arc<HashMap<u32, char>>>,
     /// Convert CMYK to RGB (PDF/A: krilla needs a CMYK output profile we don't ship yet).
     pub rgb_only: bool,
+    /// PDF/X-1a: RGB process colours converted here with black point compensation.
+    pub(crate) x1a_process: Option<crate::pdfx1a::ProcessConversion>,
     /// Tagged PDF: the structure in reading order (stories gather their frames' content).
     tags: Vec<TagEntry>,
     story_tags: HashMap<designcraft_doc::StoryId, Vec<Identifier>>,
@@ -120,6 +124,14 @@ impl CoverageImage {
         }
         let grey = rgba.pixels().map(|p| ((u16::from(255 - p[0]) * u16::from(p[3]) + 127) / 255) as u8).collect();
         Some(Self { grey: Arc::new(grey), size })
+    }
+
+    /// The coverage as a grey JPEG (quality 90), for exports that compress images.
+    fn jpeg(&self, interpolate: bool) -> Option<Image> {
+        let img = craft_image_codecs::Image::from_u8(self.size.0, self.size.1, craft_image_codecs::ChannelLayout::Gray, self.grey.to_vec()).ok()?;
+        let options = craft_image_codecs::EncodeOptions { jpeg_quality: 90, ..Default::default() };
+        let buf = craft_image_codecs::encode(&img, craft_image_codecs::Format::Jpeg, &options).ok()?;
+        Image::from_jpeg(buf.into(), interpolate).ok()
     }
 
     /// Coverage given directly, one byte per pixel; `None` when the size doesn't match.

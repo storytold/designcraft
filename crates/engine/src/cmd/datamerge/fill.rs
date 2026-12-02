@@ -3,6 +3,7 @@
 //! Placeholders are addressed through an id map so each record's copy can be filled from the
 //! unfilled template. A placeholder whose frame or story is not in the map is left as it is.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,6 +21,10 @@ use crate::EngineError;
 pub struct Maps {
     pub items: HashMap<ItemId, ItemId>,
     pub stories: HashMap<StoryId, StoryId>,
+    /// Each source text frame's place in its story's thread, for the stories copied so far.
+    source_ranks: HashMap<ItemId, usize>,
+    /// The same place, by the id of the frame's copy.
+    frame_ranks: HashMap<ItemId, usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,6 +108,7 @@ fn renumber_in(dst: &mut designcraft_doc::Document, src: &designcraft_doc::Docum
                     }
                 }
                 designcraft_doc::remap_story_assets(&mut st, &assets);
+                maps.source_ranks.extend(st.frames.iter().enumerate().map(|(i, f)| (*f, i)));
                 st.frames.clear();
                 // Mapped first: the map is the seen-set that stops story recursion.
                 maps.stories.insert(tf.story, n);
@@ -111,8 +117,13 @@ fn renumber_in(dst: &mut designcraft_doc::Document, src: &designcraft_doc::Docum
                 n
             };
             tf.story = new_sid;
+            // Frames are copied in page and nesting order, which can differ from the thread order:
+            // each copy goes where its source frame is in the source story's thread.
+            let rank = maps.source_ranks.get(&old).copied().unwrap_or(usize::MAX);
+            maps.frame_ranks.insert(new_id, rank);
             if let Some(st) = dst.story_mut(new_sid) {
-                st.frames.push(new_id);
+                let at = st.frames.partition_point(|f| maps.frame_ranks.get(f).is_some_and(|r| *r <= rank));
+                st.frames.insert(at, new_id);
             }
         }
         Content::Graphic(g) => {
@@ -129,16 +140,20 @@ fn renumber_in(dst: &mut designcraft_doc::Document, src: &designcraft_doc::Docum
     }
 }
 
-/// Fresh ids for the objects anchored in story copy `st`, its table cells, footnotes and endnotes (#1522).
+/// Fresh ids for the objects anchored in story copy `st`, its table cells, footnotes and endnotes, and
+/// the cells and notes inside those at any depth (#1522). The texts are walked with a stack, so a deeply
+/// nested file can't exhaust the call stack.
 fn renumber_anchored(dst: &mut designcraft_doc::Document, src: &designcraft_doc::Document, st: &mut Story, maps: &mut Maps) {
-    let mut fresh = |t: &mut Story| {
-        for o in &mut t.objects {
+    let mut texts = vec![st];
+    while let Some(t) = texts.pop() {
+        let Story { objects, tables, notes, endnotes, .. } = t;
+        for o in objects.iter_mut() {
             renumber_in(dst, src, &mut Arc::make_mut(o).item, maps, false);
         }
-    };
-    st.for_each_text_mut(&mut fresh);
-    for n in &mut st.endnotes {
-        Arc::make_mut(n).text.for_each_text_mut(&mut fresh);
+        for table in tables.values_mut() {
+            texts.extend(Arc::make_mut(table).cells.iter_mut().map(|c| &mut c.text));
+        }
+        texts.extend(notes.iter_mut().chain(endnotes.iter_mut()).map(|n| &mut Arc::make_mut(n).text));
     }
 }
 
@@ -232,10 +247,10 @@ pub fn fill_row(
         if !fields.iter().any(|f| f.name == ph.field) {
             continue;
         }
-        let cell = cell_of(fields, row, &ph.field).to_string();
+        let cell = cell_of(fields, row, &ph.field);
         match &ph.anchor {
             PlaceholderAnchor::Text { story, start, end } => plan_text(doc, maps, ph, (*story, *start, *end), cell, &mut pending),
-            PlaceholderAnchor::Item { .. } => plan_item(doc, maps, ph, &cell, record, sources, &mut pending),
+            PlaceholderAnchor::Item { .. } => plan_item(doc, maps, ph, cell, record, sources, &mut pending),
         }
     }
     let Pending { mut reps, mut images, links, parent, mut report } = pending;
@@ -271,7 +286,7 @@ fn plan_text(
     maps: &Maps,
     ph: &designcraft_doc::Placeholder,
     (story, start, end): (StoryId, usize, usize),
-    cell: String,
+    cell: &str,
     pending: &mut Pending,
 ) {
     let Some(&mapped) = maps.stories.get(&story) else {
@@ -281,10 +296,10 @@ fn plan_text(
         return;
     };
     match ph.role {
-        PlaceholderRole::Text => pending.reps.push(Rep { story: mapped, start, end, text: cell, object: None }),
+        PlaceholderRole::Text => pending.reps.push(Rep { story: mapped, start, end, text: merged_text(cell).into_owned(), object: None }),
         PlaceholderRole::Image => pending.images.push(InlineImage { story: mapped, start, end, field: ph.field.clone() }),
         PlaceholderRole::Hyperlink => {
-            if let Some(dest) = classify_link(&cell) {
+            if let Some(dest) = classify_link(cell) {
                 pending.links.push((PlaceholderAnchor::Text { story: mapped, start, end }, dest, ph.field.clone()));
             }
         }
@@ -352,7 +367,7 @@ fn typed_reps(
                 images.push(InlineImage { story: mapped, start, end, field: name });
                 continue;
             }
-            reps.push(Rep { story: mapped, start, end, text: cell_of(fields, row, &name).to_string(), object: None });
+            reps.push(Rep { story: mapped, start, end, text: merged_text(cell_of(fields, row, &name)).into_owned(), object: None });
         }
     }
 }
@@ -442,8 +457,13 @@ fn fill_own(st: &mut Story, fields: &[DataField], row: &[String]) {
     let found: Vec<(usize, usize, String)> =
         find_markers(&st.text).into_iter().filter(|(_, _, name)| fields.iter().any(|f| f.name == *name)).collect();
     for (start, end, name) in found.into_iter().rev() {
-        st.replace(start..end, cell_of(fields, row, &name));
+        st.replace(start..end, &merged_text(cell_of(fields, row, &name)));
     }
+}
+
+/// A story uses LF as its paragraph separator. Keep the line breaks without inserting CR glyphs.
+fn merged_text(cell: &str) -> Cow<'_, str> {
+    if cell.contains('\r') { Cow::Owned(cell.replace("\r\n", "\n").replace('\r', "\n")) } else { Cow::Borrowed(cell) }
 }
 
 pub(super) fn find_markers(text: &str) -> Vec<(usize, usize, String)> {
