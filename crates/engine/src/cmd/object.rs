@@ -93,7 +93,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let strokes = s.prefs.scale_strokes;
             let ids = targets(s, p)?;
             s.edit(|d, _| {
-                let c = union_transform_bounds(d, &ids).center();
+                let c = union_bounds(d, &ids).center();
                 let m = Affine::translate(c.to_vec2()) * Affine::scale_non_uniform(sx, sy) * Affine::translate(-c.to_vec2());
                 for id in &ids {
                     scale_object(d, *id, m, (sx * sy).abs().sqrt(), strokes);
@@ -1845,7 +1845,7 @@ fn apply_about_ref(s: &mut Session, p: &Value, a: Affine) -> Result<Value> {
     let ids = targets(s, p)?;
     let rf = p.get("ref").and_then(Value::as_u64).unwrap_or(4).min(8) as usize;
     s.edit(|d, _| {
-        let c = designcraft_geom::reference_point(union_transform_bounds(d, &ids), rf);
+        let c = if rf == 4 { union_transform_bounds(d, &ids).center() } else { designcraft_geom::reference_point(union_bounds(d, &ids), rf) };
         let m = Affine::translate(c.to_vec2()) * a * Affine::translate(-c.to_vec2());
         for id in &ids {
             if let Some(it) = d.item_mut(*id) {
@@ -5307,6 +5307,48 @@ mod reference_point_tests {
         }
         let b = s.doc().unwrap().doc.item(grp).unwrap().bounds();
         assert!((b.x0 - grp_bounds0.x0).abs() < 1e-6 && (b.y0 - grp_bounds0.y0).abs() < 1e-6, "{b:?} != {grp_bounds0:?}");
+    }
+
+    #[test]
+    fn explicit_edge_reference_and_scale_inverse_stay_accurate_on_rotated_uneven_shapes() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let anchors = |s: &Session, id: ItemId| -> Vec<Point> {
+            let it = s.doc().unwrap().doc.item(id).unwrap();
+            it.path.subpaths.iter().flat_map(|sp| sp.anchors.iter().map(|a| it.xf * a.p)).collect()
+        };
+
+        // Right triangle rotated 45° CW: geometric bottom-centre (ref=7) is (50, 50), not the
+        // transformed inner-rect bottom (~120.71). Rotating about ref=7 keeps that geometric point fixed.
+        let rtri = ItemId(
+            s.execute("path.create", &json!({"anchors": [{"p": [0, 0]}, {"p": [100, 0]}, {"p": [0, 100]}], "closed": true})).unwrap()["id"]
+                .as_u64()
+                .unwrap(),
+        );
+        s.execute("transform.rotate", &json!({"angle": -45, "ids": [rtri.0]})).unwrap();
+        let bottom_before = designcraft_geom::reference_point(s.doc().unwrap().doc.item(rtri).unwrap().bounds(), 7);
+        assert!((bottom_before - Point::new(50.0, 50.0)).hypot() < 1e-6, "{bottom_before:?}");
+        let xf_before = s.doc().unwrap().doc.item(rtri).unwrap().xf;
+        let inner_at_bottom = xf_before.inverse() * bottom_before;
+        s.execute("transform.rotate", &json!({"angle": 30, "ref": 7, "ids": [rtri.0]})).unwrap();
+        let xf_after = s.doc().unwrap().doc.item(rtri).unwrap().xf;
+        assert!(((xf_after * inner_at_bottom) - bottom_before).hypot() < 1e-6, "ref=7 did not stay pinned at geometric bottom-centre");
+
+        // Rotated unassigned triangle: non-uniform and uniform scale/inverse pairs return every vertex
+        // to its pre-scale position without drifting when scale_item bakes the path.
+        let tri = ItemId(
+            s.execute("path.create", &json!({"anchors": [{"p": [50, 0]}, {"p": [100, 100]}, {"p": [0, 100]}], "closed": true})).unwrap()["id"]
+                .as_u64()
+                .unwrap(),
+        );
+        s.execute("transform.rotate", &json!({"angle": 45, "ids": [tri.0]})).unwrap();
+        let before_scale = anchors(&s, tri);
+        for (sx, sy) in [(2.0, 1.0), (0.5, 1.0), (2.0, 2.0), (0.5, 0.5)] {
+            s.execute("transform.scale", &json!({"sx": sx, "sy": sy, "ids": [tri.0]})).unwrap();
+        }
+        for (got, want) in anchors(&s, tri).iter().zip(&before_scale) {
+            assert!((*got - *want).hypot() < 1e-6, "scale/inverse drifted: {got:?} != {want:?}");
+        }
     }
 }
 
