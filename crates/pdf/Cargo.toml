@@ -15,6 +15,7 @@ designcraft-doc = { workspace = true }
 designcraft-fonts = { workspace = true }
 skrifa = { workspace = true }
 designcraft-compose = { workspace = true }
+craft-pages = { workspace = true }
 craft-pdf = { workspace = true, features = ["read", "write-pdf", "write-svg"] }
 craft-image-codecs = { workspace = true }
 craft-prepress = { workspace = true }

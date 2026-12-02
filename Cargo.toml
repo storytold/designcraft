@@ -16,6 +16,7 @@ craft-mime = { version = "0.1.0", git = "https://github.com/storytold/craft-libs
 # Shared JSON-RPC 2.0 / MCP server framing and lifecycle.
 craft-mcp-server = { git = "https://github.com/storytold/craft-libs", rev = "0be123b5f29cd203a2beba10277c8c539ce528b4", version = "=0.1.0" }
 # Shared reader and writer; publish the immutable revision before this consumer.
+craft-pages = { git = "https://github.com/storytold/craft-libs", rev = "0be123b5f29cd203a2beba10277c8c539ce528b4", version = "=0.1.0", default-features = false }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "0be123b5f29cd203a2beba10277c8c539ce528b4", version = "=0.1.0", default-features = false }
 craft-designcraft-format = { git = "https://github.com/storytold/craft-libs", rev = "0be123b5f29cd203a2beba10277c8c539ce528b4", version = "=0.1.0" }
 craft-eps = { git = "https://github.com/storytold/craft-libs", rev = "0be123b5f29cd203a2beba10277c8c539ce528b4", version = "=0.1.0" }
