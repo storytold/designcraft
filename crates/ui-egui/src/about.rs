@@ -89,7 +89,7 @@ mod framework {
     use craft_ui_panels::sections::{DialogRole, FooterButton};
     use craft_ui_widgets::buttons::{Button, Link};
     use craft_ui_widgets::choice::Segmented;
-    use craft_ui_widgets::contract::{Bind, Entry, LeastWidth, Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft_ui_widgets::contract::{Bind, Entry, LeastWidth, Politeness, Props as _, Show as _, ShowContainer as _, Sizing, announce};
     use craft_ui_widgets::display::{Divider, Picture, PictureSize, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::list::{ThumbAspect, ThumbSize};
@@ -185,11 +185,13 @@ mod framework {
         };
         Text::new(app_name).role(TypeRole::Title).sizing(Sizing::FillWidth).show(ui);
         let version = format!("{} {}", tr("Version"), crate::channel::version());
-        SelectableText::spans(tr("Version"), vec![Span::new(version.as_str()).muted()])
-            .id_salt("about_version")
-            .multiline()
-            .sizing(Sizing::FillWidth)
-            .show(ui);
+        Row::new().id_salt("about_version_row").wrap(true).show(ui, |ui, _| {
+            SelectableText::spans(tr("Version"), vec![Span::new(version.as_str()).muted()]).id_salt("about_version").multiline().show(ui);
+            if Button::new(tr("Copy Version")).id_salt("about_copy_version").show(ui).clicked() {
+                ui.ctx().copy_text(crate::channel::version().to_owned());
+                announce(ui.ctx(), tr("Version copied"), Politeness::Polite);
+            }
+        });
         // A nightly build says which commit it was made from; the links below include Report an issue.
         if let Some(commit) = crate::channel::commit() {
             let short = commit.get(..12).unwrap_or(commit);
@@ -354,12 +356,95 @@ mod tests {
         assert_eq!(version.accesskit_node().label().as_deref(), Some("Version"));
         assert!(version.rect().width() > 0.0 && version.rect().height() > 0.0);
 
-        // Tabbing through the dialog passes over the read-only version text without trapping focus.
+        // Tabbing through the dialog passes over the read-only version text and reaches Copy Version without trapping focus.
+        let mut reached_copy = false;
         for _ in 0..8 {
             h.key_press(Key::Tab);
             h.run_steps(2);
             let version = h.get_by(|n| n.role() == egui::accesskit::Role::Label && n.value().as_deref() == Some(expected.as_str()));
             assert!(!version.is_focused(), "Tab passes over read-only SelectableText");
+            if h.get_by_role_and_label(egui::accesskit::Role::Button, "Copy Version").is_focused() {
+                reached_copy = true;
+            }
         }
+        assert!(reached_copy, "Tab reaches the Copy Version button");
+    }
+
+    fn focused_button_label(out: &egui::FullOutput) -> Option<String> {
+        let update = out.platform_output.accesskit_update.as_ref()?;
+        update
+            .nodes
+            .iter()
+            .find(|(id, node)| *id == update.focus && node.role() == egui::accesskit::Role::Button)
+            .and_then(|(_, node)| node.label().map(str::to_owned))
+    }
+
+    fn status_texts(out: &egui::FullOutput) -> Vec<String> {
+        let Some(update) = out.platform_output.accesskit_update.as_ref() else {
+            return Vec::new();
+        };
+        update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::Status)
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn about_copy_version_works_by_keyboard_without_selecting_canvas() {
+        let ctx = crate::test_window::context();
+        ctx.enable_accesskit();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [36, 36, 200, 200]})).unwrap();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        app.run("help.about", json!({})).unwrap();
+
+        let mut out = run_frame(&mut app, &ctx, vec![], None);
+        for _ in 0..5 {
+            out = run_frame(&mut app, &ctx, vec![], None);
+        }
+
+        // Reach Copy Version strictly via keyboard Tab navigation with no pointer input.
+        let mut reached = false;
+        for _ in 0..16 {
+            if focused_button_label(&out).as_deref() == Some("Copy Version") {
+                reached = true;
+                break;
+            }
+            let _ = run_frame(
+                &mut app,
+                &ctx,
+                vec![
+                    Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+                    Event::Key { key: Key::Tab, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+                ],
+                None,
+            );
+            out = run_frame(&mut app, &ctx, vec![], None);
+        }
+        assert!(reached, "keyboard Tab reaches the Copy Version button in About");
+
+        // Activating Copy Version by keyboard copies the full version, announces confirmation,
+        // keeps About open, and leaves the document selection behind About untouched.
+        let pressed = run_frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+                Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+            ],
+            None,
+        );
+        let settled = run_frame(&mut app, &ctx, vec![], None);
+        let copied: Vec<String> = copied_texts(&pressed).into_iter().chain(copied_texts(&settled)).collect();
+        assert_eq!(copied, vec![crate::channel::version().to_owned()]);
+        assert!(
+            status_texts(&pressed).iter().chain(status_texts(&settled).iter()).any(|s| s.contains("Version copied")),
+            "Copy Version announces spoken confirmation in the live status region"
+        );
+        assert!(app.ui.about, "activating Copy Version keeps the About dialog open");
+        assert!(app.session.active().unwrap().selection.items.is_empty(), "keyboard Copy Version must not select canvas items behind About");
     }
 }
