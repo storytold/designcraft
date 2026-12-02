@@ -18,7 +18,7 @@ pub(crate) enum CliError {
     Invalid { path: PathBuf, standard: &'static str },
     #[error("step {index} ({command}) failed: {message}")]
     Step { index: usize, command: String, message: String },
-    #[error("{} is the document {}: the thumbnail would replace it", out.display(), input.display())]
+    #[error("{} is the document {}: writing it would replace the document", out.display(), input.display())]
     WouldReplace { out: PathBuf, input: PathBuf },
     #[error("{} has no preview (a DesignCraft file saved before they had one, or not a DesignCraft file)", .0.display())]
     NoPreview(PathBuf),

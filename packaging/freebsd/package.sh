@@ -62,8 +62,13 @@ if [[ "$SKIP_BUILD" = 0 ]]; then
   (cd "$ROOT" && cargo build --release --locked ${CARGO_BUILD_TARGET:+--target "$CARGO_BUILD_TARGET"} \
     -p designcraft -p designcraft-cli)
   # The man-and-completions example writes designcraft-cli's man pages and shell completions below. It is built in
-  # its own cargo run: built with the binaries, its dev-dependencies' features would be unified into them.
-  (cd "$ROOT" && cargo build --release --locked ${CARGO_BUILD_TARGET:+--target "$CARGO_BUILD_TARGET"} \
+  # its own cargo run: built with the binaries, its dev-dependencies' features would be unified into them. It runs
+  # on this machine, so it is built for the host: under a cross build CARGO_BUILD_TARGET would make a binary this
+  # machine cannot execute.
+  if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
+    echo "note: cross build: the man-and-completions example runs on the build host, so it is built for the host" >&2
+  fi
+  (cd "$ROOT" && env -u CARGO_BUILD_TARGET cargo build --release --locked \
     -p designcraft-cli --example man-and-completions)
 fi
 WORK="$CARGO_TARGET_DIR/freebsd-package"
@@ -72,10 +77,13 @@ rm -rf "$WORK"
 mkdir -p "$WORK"
 
 BIN="$CARGO_TARGET_DIR/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release"
+# The example is built for the host (above), so it is not under the target triple.
+HOST_BIN="$CARGO_TARGET_DIR/release"
 OUT_DIR="$DIST"
 if [[ "$DRY_RUN" = 1 ]]; then
   # Stub binaries, and the tarball stays in the work dir so dist/ only ever holds real builds.
   BIN="$WORK/stub-bin"
+  HOST_BIN="$WORK/stub-bin"
   OUT_DIR="$WORK"
   mkdir -p "$BIN"
   for b in designcraft designcraft-cli; do
@@ -103,7 +111,7 @@ strip "$STAGE/bin/designcraft" "$STAGE/bin/designcraft-cli" 2>/dev/null || true
 # designcraft-cli's man pages and shell completions, from its clap definition, written by the example built above (a
 # --skip-build run needs it built too). Under /usr/local, man pages go in man/ and the completions in the directories
 # bash, zsh and fish read there.
-CLI_DOCS="$BIN/examples/man-and-completions"
+CLI_DOCS="$HOST_BIN/examples/man-and-completions"
 if [[ ! -x "$CLI_DOCS" ]]; then
   echo "error: $CLI_DOCS is not built (cargo build --release -p designcraft-cli --example man-and-completions)" >&2
   exit 1

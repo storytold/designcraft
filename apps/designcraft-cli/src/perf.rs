@@ -18,7 +18,7 @@ use designcraft_render::{Placed, RenderOptions, Renderer};
 use crate::args::{BenchArgs, PerfArgs};
 use crate::error::{CliError, unicode};
 use crate::stress::{Spec, synthetic};
-use crate::{Io, outln};
+use crate::{Io, errln, outln};
 
 /// Device pixels per point at 100% (HiDPI canvas).
 const HIDPI: f64 = 2.0;
@@ -103,6 +103,10 @@ fn measure(doc: &Document, runs: usize, dump: Option<&std::path::Path>) -> Resul
     if doc.spreads.is_empty() {
         return Err(CliError::Usage("cannot benchmark a document with no spreads"));
     }
+    // An explicit `--dump DIR` that cannot be written fails before the measuring starts, naming the folder.
+    if let Some(d) = dump {
+        std::fs::create_dir_all(d).map_err(|source| CliError::File { path: d.to_owned(), source })?;
+    }
     let mut rows = vec![];
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let chars: usize = doc.stories.values().map(|s| s.text.len()).sum();
@@ -134,13 +138,12 @@ fn measure(doc: &Document, runs: usize, dump: Option<&std::path::Path>) -> Resul
         let s = ((W as f64 - 80.0) / b.width()).min((H as f64 - 80.0) / b.height());
         (s, view_at(centre, s))
     };
-    let save = |name: &str, img: designcraft_render::Rendered| {
-        if let Some(d) = &dump {
-            let _ = std::fs::create_dir_all(d);
-            let _ = std::fs::write(d.join(format!("{name}.png")), img.to_png());
-        }
+    let save = |name: &str, img: designcraft_render::Rendered| -> Result<(), CliError> {
+        let Some(d) = dump else { return Ok(()) };
+        let path = d.join(format!("{name}.png"));
+        std::fs::write(&path, img.to_png()).map_err(|source| CliError::File { path, source })
     };
-    save("fit", r.render(doc, &cache, &all, (W, H), fit.1, &greek(fit.0)));
+    save("fit", r.render(doc, &cache, &all, (W, H), fit.1, &greek(fit.0)))?;
     row(
         &mut rows,
         format!("render spread, fit ({:.0}%), {W}×{H}", fit.0 / HIDPI * 100.0),
@@ -152,7 +155,7 @@ fn measure(doc: &Document, runs: usize, dump: Option<&std::path::Path>) -> Resul
         // At 100% look at the text block of the left page.
         let c = if zoom >= 1.0 { centre - Vec2::new(placed[mid].1.width() / 4.0, 100.0) } else { centre };
         let v = view_at(c, s);
-        save(&format!("zoom-{:.0}", zoom * 100.0), r.render(doc, &cache, &all, (W, H), v, &greek(s)));
+        save(&format!("zoom-{:.0}", zoom * 100.0), r.render(doc, &cache, &all, (W, H), v, &greek(s)))?;
         let budget = if zoom == 1.0 { Some(16.0) } else { None };
         row(
             &mut rows,
@@ -305,7 +308,8 @@ fn header(io: &mut Io) -> Result<bool, CliError> {
         designcraft_render::default_threads()
     );
     if noisy {
-        outln!(io, "WARNING: the machine is busy (load average above ¾ of the cores); wall-clock timings below are not trustworthy.");
+        // A warning goes to stderr (RFC-0018); `noisy` still decides what `--strict` does.
+        errln!(io, "WARNING: the machine is busy (load average above ¾ of the cores); wall-clock timings below are not trustworthy.");
     }
     Ok(noisy)
 }
@@ -326,8 +330,7 @@ pub(crate) fn perf(args: &PerfArgs, io: &mut Io) -> Result<(), CliError> {
         spec.images = n;
     }
     let runs = args.runs.unwrap_or(7).max(1);
-    // A blank variable counts as unset.
-    let dump = args.dump.as_deref().filter(|d| !d.as_os_str().is_empty());
+    let dump = args.dump.as_deref();
     let noisy = header(io)?;
     let t = Instant::now();
     let doc = synthetic(&spec).map_err(CliError::Engine)?;
@@ -349,7 +352,7 @@ pub(crate) fn perf(args: &PerfArgs, io: &mut Io) -> Result<(), CliError> {
     if args.strict && over > 0 && !noisy { Err(CliError::BudgetsExceeded(over)) } else { Ok(()) }
 }
 
-/// `designcraft-cli bench FILE [--runs N]`: the same measurements on one document.
+/// `designcraft-cli bench FILE [--runs N] [--dump DIR]`: the same measurements on one document.
 pub(crate) fn bench(args: &BenchArgs, io: &mut Io) -> Result<(), CliError> {
     let file = unicode(&args.file)?;
     let runs = args.runs.unwrap_or(5);
@@ -360,6 +363,6 @@ pub(crate) fn bench(args: &BenchArgs, io: &mut Io) -> Result<(), CliError> {
     let open = t.elapsed().as_secs_f64() * 1000.0;
     let doc = s.doc().map_err(CliError::engine)?.doc.clone();
     outln!(io, "{file}: {} pages, {} stories, {} assets (opened in {open:.0} ms)", doc.page_count(), doc.stories.len(), doc.assets.len());
-    let rows = measure(&doc, runs, None)?;
+    let rows = measure(&doc, runs, args.dump.as_deref())?;
     print(io, "", &rows, noisy)
 }

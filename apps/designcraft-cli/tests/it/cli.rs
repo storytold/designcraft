@@ -279,10 +279,8 @@ fn help_goes_to_stdout_and_unknown_args_to_stderr() {
 /// `describe script.run` (#654).
 #[test]
 fn script_help_documents_the_syntax() {
-    // `-h` is the short help; the syntax is in `--help`.
-    let short = cli().args(["script", "-h"]).output().unwrap();
-    assert!(short.status.success() && String::from_utf8_lossy(&short.stdout).contains("Usage: designcraft-cli script"));
-    for flag in ["--help"] {
+    // Short and long help both include the script syntax, so `script -h` can find it too.
+    for flag in ["-h", "--help"] {
         let out = cli().args(["script", flag]).output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{flag}: {:?} {}", out.status, String::from_utf8_lossy(&out.stderr));

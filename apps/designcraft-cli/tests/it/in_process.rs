@@ -212,3 +212,73 @@ fn a_closed_pipe_ends_quietly() {
     assert_eq!(designcraft_cli::run(["commands"], &mut Broken, &mut err), 1);
     assert!(String::from_utf8(err).unwrap().starts_with("error:"));
 }
+
+/// Two `--sample` flags both take effect, so an export between them still has a document.
+#[test]
+fn both_sample_flags_take_effect_in_order() {
+    let dir = Dir::new("two-sample");
+    let (a, b) = (dir.file("a.png"), dir.file("b.png"));
+    let (code, _, err) = run(&["run", "--sample", "--export", &a, "--sample", "--export", &b]);
+    assert_eq!(code, 0, "{err}");
+    assert!(Path::new(&a).is_file() && Path::new(&b).is_file(), "{err}");
+}
+
+/// A `run` option that no later export reads is a usage error, even when an export follows it.
+#[test]
+fn a_run_option_unread_by_later_exports_is_a_usage_error() {
+    let dir = Dir::new("unread");
+    let (png, all) = (dir.file("a.png"), dir.file("pages"));
+    // `--page` is only read by a raster `--export`, not by `--all-pages`.
+    let (code, out, err) = run(&["run", "--sample", "--page", "0", "--all-pages", &all]);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert!(err.contains("--page"), "{err}");
+    assert!(!Path::new(&all).exists());
+    // `--pdf-options` is only read by a PDF `--export`.
+    let (code, out, err) = run(&["run", "--sample", "--pdf-options", "{}", "--export", &png]);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert!(err.contains("--pdf-options"), "{err}");
+    assert!(!Path::new(&png).exists());
+}
+
+/// Remote MCP does not load a sample, so `--sample` conflicts with `--connect`.
+#[test]
+fn mcp_sample_conflicts_with_connect() {
+    let port = closed_port();
+    let (code, out, err) = run(&["mcp", "--connect", &port, "--sample"]);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert!(err.contains("--sample") || err.contains("--connect"), "{err}");
+}
+
+/// Writing a PNG over a document `--in` opened is refused, as `thumbnail` already was.
+#[test]
+fn run_refuses_an_image_export_that_names_the_input() {
+    let dir = Dir::new("replace");
+    let input = dir.file("doc.designcraft");
+    let (code, _, err) = run(&["run", "--sample", "--export", &input]);
+    assert_eq!(code, 0, "{err}");
+    assert!(Path::new(&input).is_file());
+    #[cfg(unix)]
+    {
+        let alias = dir.file("alias.png");
+        std::os::unix::fs::symlink(&input, &alias).unwrap();
+        let (code, out, err) = run(&["run", "--in", &input, "--export", &alias]);
+        assert_eq!((code, out.as_str()), (1, ""), "{err}");
+        assert!(err.contains("would replace") || err.contains("is the document"), "{err}");
+        let bytes = std::fs::read(&input).unwrap();
+        assert!(!bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "the input was overwritten");
+    }
+}
+
+/// `perf --dump` that cannot be created fails, and `bench` takes the same flag.
+#[test]
+fn dump_failures_are_reported_and_bench_accepts_the_flag() {
+    let dir = Dir::new("dump");
+    let file = dir.file("not-a-dir");
+    std::fs::write(&file, b"x").unwrap();
+    let (code, _, err) = run(&["perf", "--pages", "1", "--frames", "1", "--chars", "1", "--images", "0", "--runs", "1", "--dump", &file]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("error:") && err.contains(&file), "{err}");
+    let (code, _, err) = run(&["bench", &dir.file("missing.designcraft"), "--dump", &dir.file("pictures")]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("error:"), "{err}");
+}

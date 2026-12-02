@@ -4,8 +4,8 @@
 //! `run` and `script` are ordered: an option applies to the exports that follow it, so the repeatable options are
 //! kept with their positions and read back in the order they were given ([`RunArgs::steps`], [`ScriptArgs::setup`]).
 
-use std::ffi::OsString;
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 
 use clap::error::ErrorKind;
 use clap::{ArgAction, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -15,7 +15,7 @@ use serde_json::Value;
 const EXIT_STATUS: &str = "Exit status:\n  0  success\n  1  the command failed\n  2  usage error\n\nA process ended by a signal exits 128 + the signal number (130 for Ctrl-C), as in the shell.";
 
 /// The top-level `--help` ends with the links (the engine's `links`; a test keeps them equal), the environment and the exit status.
-const TOP_NOTES: &str = "Community: https://discord.gg/artcraft  ·  https://getartcraft.com/apps/designcraft  ·  https://github.com/storytold/designcraft\n\nEnvironment:\n  DESIGNCRAFT_PERF_DUMP  where `perf --dump` writes its pictures when the flag is not given\n\nExit status:\n  0  success\n  1  the command failed\n  2  usage error\n\nA process ended by a signal exits 128 + the signal number (130 for Ctrl-C), as in the shell.";
+const TOP_NOTES: &str = "Community: https://discord.gg/artcraft  ·  https://getartcraft.com/apps/designcraft  ·  https://github.com/storytold/designcraft\n\nExit status:\n  0  success\n  1  the command failed\n  2  usage error\n\nA process ended by a signal exits 128 + the signal number (130 for Ctrl-C), as in the shell.";
 
 /// Headless DesignCraft: run commands, export, script, serve MCP, benchmark and validate
 #[derive(Parser, Debug)]
@@ -45,7 +45,7 @@ pub(crate) enum Command {
     /// Runs the script in FILE (stdin when FILE is `-` or missing), headless or, with --connect PORT, in the running app
     /// (designcraft --control PORT). Prints {"completed": n, "results": [...]}, plus failedIndex / failedCommand / error
     /// and a non-zero exit when a step fails.
-    #[command(after_long_help = SCRIPT_SYNTAX)]
+    #[command(after_help = SCRIPT_SYNTAX)]
     Script(ScriptArgs),
     /// Run one command, or one control-channel method, in the running app
     ///
@@ -80,7 +80,7 @@ pub(crate) enum Command {
     Links,
 }
 
-/// `script --help`: the script syntax, otherwise only in `describe script.run` and docs/agents.md.
+/// `script -h` and `script --help`: the script syntax, otherwise only in `describe script.run` and docs/agents.md.
 const SCRIPT_SYNTAX: &str = r#"Script text, one step per line:
   command.id {"param": 1}     also `command.id={json}`, or `command.id` alone
   {"command": "command.id", "params": {...}}   JSON lines, or a JSON array of them
@@ -119,8 +119,9 @@ pub(crate) enum Export {
 impl Export {
     /// A name with another extension is an error: it used to get a PNG of the page. One with no
     /// extension still does (`--export /dev/stdout`).
-    fn of(out: &str) -> Option<Self> {
-        let ext = std::path::Path::new(out).extension().and_then(std::ffi::OsStr::to_str).map(str::to_lowercase);
+    fn of(out: &OsStr) -> Option<Self> {
+        // Only the extension has to be Unicode: the rest of the name stays a native path.
+        let ext = Path::new(out).extension().and_then(OsStr::to_str).map(str::to_lowercase);
         Some(match ext.as_deref() {
             None | Some("png" | "jpg" | "jpeg") => Export::Image,
             Some("pdf") => Export::Pdf,
@@ -143,8 +144,20 @@ pub(crate) struct ExportTarget {
     pub(crate) kind: Export,
 }
 
-fn export_target(text: &str) -> Result<ExportTarget, UsageError> {
-    Export::of(text).map(|kind| ExportTarget { path: PathBuf::from(text), kind }).ok_or_else(|| UsageError::ExportType(text.to_owned()))
+/// A value parser that reads the argument as a native string, so a name that isn't Unicode reaches it (RFC-0018).
+fn native<T, E>(parse: fn(OsString) -> Result<T, E>) -> impl clap::builder::TypedValueParser<Value = T>
+where
+    T: Clone + Send + Sync + 'static,
+    E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + 'static,
+{
+    use clap::builder::TypedValueParser as _;
+    clap::builder::OsStringValueParser::new().try_map(parse)
+}
+
+fn export_target(text: OsString) -> Result<ExportTarget, UsageError> {
+    Export::of(&text)
+        .map(|kind| ExportTarget { kind, path: PathBuf::from(&text) })
+        .ok_or_else(|| UsageError::ExportType(text.to_string_lossy().into_owned()))
 }
 
 /// One `--cmd ID[=JSON]`.
@@ -169,18 +182,17 @@ fn json_object(text: &str) -> Result<Value, UsageError> {
     }
 }
 
-/// Where `--sample` stands on the command line. A counted flag that is absent still reports its default, so an absent
-/// one has to be told apart by where its value came from.
+/// Where each `--sample` stands on the command line: one position per occurrence (a counted flag would keep only the
+/// last), none when it is absent.
 fn sample_at(sub: &ArgMatches) -> impl Iterator<Item = usize> {
-    let given = sub.value_source("sample") == Some(clap::parser::ValueSource::CommandLine);
-    sub.indices_of("sample").into_iter().flatten().filter(move |_| given)
+    sub.indices_of("sample").into_iter().flatten()
 }
 
 fn positive_scale(text: &str) -> Result<f64, UsageError> {
     text.parse().ok().filter(|s: &f64| s.is_finite() && *s > 0.0).ok_or(UsageError::Scale)
 }
 
-fn non_empty_folder(text: &str) -> Result<PathBuf, UsageError> {
+fn non_empty_folder(text: OsString) -> Result<PathBuf, UsageError> {
     if text.is_empty() { Err(UsageError::EmptyFolder) } else { Ok(PathBuf::from(text)) }
 }
 
@@ -203,8 +215,8 @@ pub(crate) struct RunArgs {
     #[arg(long = "in", value_name = "FILE")]
     ins: Vec<PathBuf>,
     /// Start from the sample document; repeatable
-    #[arg(long, action = ArgAction::Count)]
-    sample: u8,
+    #[arg(long, action = ArgAction::Append, num_args = 0, default_missing_value = "true")]
+    sample: Vec<bool>,
     /// Run a command, `ID` or `ID=JSON`; repeatable, in order
     #[arg(long = "cmd", value_name = "ID[=JSON]", value_parser = cmd_arg)]
     cmds: Vec<CmdArg>,
@@ -218,7 +230,7 @@ pub(crate) struct RunArgs {
     #[arg(long = "pdf-options", value_name = "JSON", value_parser = json_object)]
     pdf_options: Vec<Value>,
     /// Write a file: .png, .jpg, .pdf, .designcraft, .idml, .epub, .pptx, .html, .rtf or .txt; repeatable
-    #[arg(long = "export", value_name = "OUT", value_parser = export_target)]
+    #[arg(long = "export", value_name = "OUT", value_parser = native(export_target))]
     exports: Vec<ExportTarget>,
     /// Write every page as PNG into this folder; repeatable
     #[arg(long = "all-pages", value_name = "DIR")]
@@ -247,19 +259,33 @@ impl RunArgs {
         steps.extend(at(sub, "all_pages", &self.all_pages).into_iter().map(|(i, v)| (i, RunStep::AllPages(v))));
         steps.sort_by_key(|(i, _)| *i);
         self.steps = steps.into_iter().map(|(_, s)| s).collect();
-        // The options apply to the exports that follow them: one after the last export would do nothing.
-        let mut unused = None;
+        // The options apply to the exports that follow them, and each is read by only some of them: `--page` by a
+        // PNG or JPEG `--export`, `--scale` by that and by `--all-pages`, `--pdf-options` by a PDF `--export`. One
+        // that no later export reads would do nothing, which RFC-0018 makes a usage error.
+        let (mut page, mut scale, mut pdf) = (None, None, None);
+        let mut order: Vec<&'static str> = Vec::new();
         for step in &self.steps {
+            let pending = match step {
+                RunStep::Page(_) => Some((&mut page, "--page")),
+                RunStep::Scale(_) => Some((&mut scale, "--scale")),
+                RunStep::PdfOptions(_) => Some((&mut pdf, "--pdf-options")),
+                _ => None,
+            };
+            if let Some((slot, name)) = pending {
+                *slot = Some(name);
+                order.push(name);
+                continue;
+            }
             match step {
-                RunStep::Page(_) => unused = unused.or(Some("--page")),
-                RunStep::Scale(_) => unused = unused.or(Some("--scale")),
-                RunStep::PdfOptions(_) => unused = unused.or(Some("--pdf-options")),
-                RunStep::Export(_) | RunStep::AllPages(_) => unused = None,
+                RunStep::Export(ExportTarget { kind: Export::Image, .. }) => (page, scale) = (None, None),
+                RunStep::Export(ExportTarget { kind: Export::Pdf, .. }) => pdf = None,
+                RunStep::AllPages(_) => scale = None,
                 _ => {}
             }
         }
-        match unused {
-            Some(option) => Err(UsageError::OptionAfterLastExport(option)),
+        // The first option left unread, in the order given.
+        match order.into_iter().find(|name| [page, scale, pdf].contains(&Some(*name))) {
+            Some(option) => Err(UsageError::OptionUnread(option)),
             None => Ok(()),
         }
     }
@@ -290,13 +316,13 @@ pub(crate) enum Setup {
 pub(crate) struct ScriptArgs {
     /// The script (stdin when `-` or missing)
     #[arg(value_name = "FILE")]
-    pub(crate) file: Option<String>,
+    pub(crate) file: Option<PathBuf>,
     /// Open this document (.designcraft or .idml) first; repeatable
     #[arg(long = "in", value_name = "FILE")]
     ins: Vec<PathBuf>,
     /// Start from the sample document; repeatable
-    #[arg(long, action = ArgAction::Count)]
-    sample: u8,
+    #[arg(long, action = ArgAction::Append, num_args = 0, default_missing_value = "true")]
+    sample: Vec<bool>,
     /// Run in the running app (designcraft --control PORT) instead of headless
     #[arg(long, value_name = "PORT")]
     pub(crate) connect: Option<String>,
@@ -304,7 +330,7 @@ pub(crate) struct ScriptArgs {
     #[arg(long, value_name = "OUT")]
     pub(crate) save: Option<PathBuf>,
     /// Export after the script succeeds: .pdf, .idml, .epub, .pptx, .png, .jpg…; repeatable
-    #[arg(long = "export", value_name = "OUT", value_parser = export_target)]
+    #[arg(long = "export", value_name = "OUT", value_parser = native(export_target))]
     pub(crate) exports: Vec<ExportTarget>,
     /// Run every step, recording failures as {"error": ...} results
     #[arg(long)]
@@ -362,16 +388,16 @@ impl AppArgs {
 #[derive(Args, Debug)]
 pub(crate) struct McpArgs {
     /// Drive the running app at PORT or HOST:PORT (designcraft --control PORT) instead of the in-process engine
-    #[arg(long, value_name = "PORT", conflicts_with_all = ["read_roots", "write_roots"])]
+    #[arg(long, value_name = "PORT", conflicts_with_all = ["read_roots", "write_roots", "sample"])]
     pub(crate) connect: Option<String>,
     /// Start from the sample document
     #[arg(long)]
     pub(crate) sample: bool,
     /// A folder the agent may read from; repeatable (`--automation-read-root=DIR` for a name that starts with `-`)
-    #[arg(long = "automation-read-root", value_name = "DIR", value_parser = non_empty_folder)]
+    #[arg(long = "automation-read-root", value_name = "DIR", value_parser = native(non_empty_folder))]
     pub(crate) read_roots: Vec<PathBuf>,
     /// A folder the agent may write to; repeatable
-    #[arg(long = "automation-write-root", value_name = "DIR", value_parser = non_empty_folder)]
+    #[arg(long = "automation-write-root", value_name = "DIR", value_parser = native(non_empty_folder))]
     pub(crate) write_roots: Vec<PathBuf>,
 }
 
@@ -395,8 +421,8 @@ pub(crate) struct PerfArgs {
     /// Fail when a budget is exceeded on an idle machine
     #[arg(long)]
     pub(crate) strict: bool,
-    /// Write the pictures it renders into this folder (a blank value counts as unset)
-    #[arg(long, value_name = "DIR", env = "DESIGNCRAFT_PERF_DUMP")]
+    /// Write the pictures it renders into this folder, replacing files of the same names
+    #[arg(long, value_name = "DIR", value_parser = native(non_empty_folder))]
     pub(crate) dump: Option<PathBuf>,
 }
 
@@ -408,6 +434,9 @@ pub(crate) struct BenchArgs {
     /// Repetitions per measurement (the median is reported)
     #[arg(long, value_name = "N")]
     pub(crate) runs: Option<usize>,
+    /// Write the pictures it renders into this folder, replacing files of the same names
+    #[arg(long, value_name = "DIR", value_parser = native(non_empty_folder))]
+    pub(crate) dump: Option<PathBuf>,
 }
 
 /// The PDF/X standard `validate-pdf --standard` names.
@@ -457,12 +486,24 @@ pub(crate) enum UsageError {
     Scale,
     #[error("a folder is needed, not an empty name")]
     EmptyFolder,
-    #[error("{0} has no --export or --all-pages after it; options apply to the exports that follow them, so put it before its --export")]
-    OptionAfterLastExport(&'static str),
+    #[error(
+        "{0} is read by no export after it ({reader}); options apply to the exports that follow them, so put it before one that reads it",
+        reader = read_by(.0)
+    )]
+    OptionUnread(&'static str),
     #[error("app needs a COMMAND (or --method METHOD)")]
     AppNeedsCommand,
     #[error("app takes a COMMAND and its JSON, or --method METHOD and its JSON, and nothing else")]
     AppExtra,
+}
+
+/// What reads an option of `run`, for the error that says none of it follows.
+fn read_by(option: &str) -> &'static str {
+    match option {
+        "--page" => "--export of a .png, .jpg or .jpeg",
+        "--scale" => "--export of a .png, .jpg or .jpeg, or --all-pages",
+        _ => "--export of a .pdf",
+    }
 }
 
 impl UsageError {

@@ -155,6 +155,8 @@ fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
     let mut page = 0usize;
     let mut scale = 1.0f64;
     let mut opened = false;
+    // The documents `--in` opened: an image is never written over one of them.
+    let mut inputs: Vec<&Path> = Vec::new();
     let mut pdf_opts = json!({});
     // Earlier --cmd results, for `$N.path` references.
     let mut results: Vec<Value> = Vec::new();
@@ -162,6 +164,7 @@ fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
         match step {
             RunStep::Open(p) => {
                 s.execute("file.open", &json!({"path": unicode(p)?})).map_err(CliError::engine)?;
+                inputs.push(p);
                 opened = true;
             }
             RunStep::Sample => {
@@ -187,13 +190,13 @@ fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
             RunStep::Scale(x) => scale = *x,
             // The export adds its path to them.
             RunStep::PdfOptions(o) => pdf_opts = o.clone(),
-            RunStep::Export(t) => handle_export(&mut s, unicode(&t.path)?, t.kind, page, scale, &pdf_opts, io)?,
+            RunStep::Export(t) => handle_export(&mut s, &t.path, t.kind, (page, scale), &pdf_opts, &inputs, io)?,
             RunStep::AllPages(dir) => {
                 let dir = unicode(dir)?;
                 let n = s.doc().map_err(CliError::engine)?.doc.page_count();
                 std::fs::create_dir_all(dir).map_err(|source| CliError::File { path: dir.into(), source })?;
                 for p in 0..n {
-                    export(&mut s, &format!("{dir}/page-{:03}.png", p + 1), p, scale, io)?;
+                    export(&mut s, Path::new(&format!("{dir}/page-{:03}.png", p + 1)), p, scale, &inputs, io)?;
                 }
             }
         }
@@ -201,9 +204,23 @@ fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
     Ok(())
 }
 
-fn handle_export(s: &mut Session, out: &str, kind: Export, page: usize, scale: f64, pdf_opts: &Value, io: &mut Io) -> Result<(), CliError> {
+fn handle_export(
+    s: &mut Session,
+    path: &Path,
+    kind: Export,
+    (page, scale): (usize, f64),
+    pdf_opts: &Value,
+    inputs: &[&Path],
+    io: &mut Io,
+) -> Result<(), CliError> {
+    if kind == Export::Image {
+        return export(s, path, page, scale, inputs, io);
+    }
+    // The engine's commands take the path as JSON, which holds only text.
+    let out = unicode(path)?;
     match kind {
-        Export::Image => export(s, out, page, scale, io)?,
+        // Written above.
+        Export::Image => {}
         Export::Pdf => {
             let mut p = pdf_opts.clone();
             p["path"] = json!(out);
@@ -232,18 +249,23 @@ fn handle_export(s: &mut Session, out: &str, kind: Export, page: usize, scale: f
     Ok(())
 }
 
-/// A page as PNG, or as JPEG for `.jpg` and `.jpeg`.
-fn export(s: &mut Session, out: &str, page: usize, scale: f64, io: &mut Io) -> Result<(), CliError> {
+/// A page as PNG, or as JPEG for `.jpg` and `.jpeg`. It is written through a link, so an `out` that names one of the
+/// documents `--in` opened is refused (RFC-0018: nothing destructive by default), as `thumbnail` does.
+fn export(s: &mut Session, out: &Path, page: usize, scale: f64, inputs: &[&Path], io: &mut Io) -> Result<(), CliError> {
+    if let Some(input) = inputs.iter().find(|input| names_the_same_file(input, out)) {
+        return Err(CliError::WouldReplace { out: out.to_owned(), input: input.to_path_buf() });
+    }
     let st = s.doc().map_err(CliError::engine)?;
     let mut r = designcraft_render::Renderer::new();
     let t = std::time::Instant::now();
     let img = r
         .render_page(&st.doc, &s.cache, page, scale, true, &designcraft_render::RenderOptions { printing_only: true, ..Default::default() })
         .ok_or(CliError::Usage("no such page"))?;
-    let jpeg = craft_file_formats::detect(out, &[]) == Some(craft_file_formats::Format::Jpeg);
+    // Only the extension decides, and a name that isn't Unicode has none that detection could read as `.jpg`.
+    let jpeg = out.to_str().is_some_and(|name| craft_file_formats::detect(name, &[]) == Some(craft_file_formats::Format::Jpeg));
     let bytes = if jpeg { img.to_jpeg(90) } else { img.to_png() };
-    designcraft_engine::atomic::write_atomic(Path::new(out), &bytes).map_err(|source| CliError::File { path: out.into(), source })?;
-    errln!(io, "wrote {out} ({}×{}, {:.1} ms, {} glyphs)", img.width, img.height, t.elapsed().as_secs_f64() * 1000.0, r.stats.glyphs);
+    designcraft_engine::atomic::write_atomic(out, &bytes).map_err(|source| CliError::File { path: out.into(), source })?;
+    errln!(io, "wrote {} ({}×{}, {:.1} ms, {} glyphs)", out.display(), img.width, img.height, t.elapsed().as_secs_f64() * 1000.0, r.stats.glyphs);
     Ok(())
 }
 
@@ -287,12 +309,10 @@ fn script(a: &ScriptArgs, io: &mut Io) -> Result<(), CliError> {
             Setup::Sample => setup.push(("file.newSample", json!({}))),
         }
     }
+    // A script name is a native path; only `-` (or none) is stdin.
     let text = match a.file.as_deref() {
-        None | Some("-") => {
-            let mut t = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut t).map_err(CliError::engine)?;
-            t
-        }
+        None => read_stdin()?,
+        Some(f) if f == Path::new("-") => read_stdin()?,
         Some(f) => std::fs::read_to_string(f).map_err(|source| CliError::File { path: f.into(), source })?,
     };
     let steps = designcraft_engine::script::parse(&text).map_err(CliError::Engine)?;
@@ -348,6 +368,12 @@ fn script(a: &ScriptArgs, io: &mut Io) -> Result<(), CliError> {
         Some((index, command, message)) => Err(CliError::Step { index, command, message }),
         None => Ok(()),
     }
+}
+
+fn read_stdin() -> Result<String, CliError> {
+    let mut t = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut t).map_err(CliError::engine)?;
+    Ok(t)
 }
 
 /// `app`: one command or control-channel method in the running app.
