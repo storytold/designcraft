@@ -708,12 +708,12 @@ fn anchor_text_frame(d: &mut Document, host: designcraft_doc::StoryId, at: usize
 /// the text it shows on the first page.
 fn structure(bytes: &[u8]) -> String {
     use hayro_interpret::font::Glyph;
+    use hayro_interpret::hayro_syntax::Pdf;
+    use hayro_interpret::hayro_syntax::object::{Dict, Name, Object};
     use hayro_interpret::{
         BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
         interpret_page,
     };
-    use hayro_syntax::Pdf;
-    use hayro_syntax::object::{Dict, Name, Object};
     #[derive(Default)]
     struct Marked {
         open: Vec<Option<i32>>,
