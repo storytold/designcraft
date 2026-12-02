@@ -28,24 +28,9 @@ pub(super) fn print_booklet(s: &mut Session, p: &Value) -> Result<Value> {
 /// HTML and reflowable EPUB read embedded bytes only: every used linked asset gets its output
 /// bytes embedded, and EPS its preview. The session's own assets stay as they are.
 fn eps_previews(d: &designcraft_doc::Document) -> (Cow<'_, designcraft_doc::Document>, Vec<String>) {
-    // Match the exporter's reading order (including Article exclusions), not every asset
-    // in the document: unused or hidden graphics must not prevent an export.
-    let mut used = std::collections::BTreeSet::new();
-    for block in designcraft_epub::reading_order(d) {
-        let designcraft_epub::Block::Image(id) = block else {
-            continue;
-        };
-        let Some(it) = d.item(id) else { continue };
-        let designcraft_doc::Content::Graphic(g) = &it.content else {
-            continue;
-        };
-        used.insert(g.asset);
-        if d.assets.get(&g.asset).is_some_and(|a| designcraft_doc::media_kind(&a.mime).is_some())
-            && let Some(poster) = it.media.as_ref().and_then(|m| m.poster)
-        {
-            used.insert(poster);
-        }
-    }
+    // Match the exporter's reading order and visible story content (including Article exclusions),
+    // not every asset in the document: unused or hidden graphics must not prevent an export.
+    let used = designcraft_epub::used_assets(d);
     let mut out = Cow::Borrowed(d);
     let mut warnings = Vec::new();
     for id in used {
@@ -81,6 +66,10 @@ fn eps_previews(d: &designcraft_doc::Document) -> (Cow<'_, designcraft_doc::Docu
             let a = Arc::make_mut(a);
             if eps {
                 a.mime = "image/png".into();
+            } else if got.proxied
+                && let Some(proxy) = &a.proxy
+            {
+                a.mime = proxy.mime.clone();
             }
             a.data = designcraft_doc::AssetData::embedded(data);
         }
@@ -152,7 +141,7 @@ pub(super) fn has_story_target(s: &Session) -> std::result::Result<(), String> {
 
 pub(super) fn export_text(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "file.exportText";
-    let sid = crate::cmd::text::story_of(s, p).ok_or_else(|| bad(ID, "edit text or select a text frame"))?;
+    let sid = crate::cmd::text::validated_story_of(s, p, ID)?.ok_or_else(|| bad(ID, "edit text or select a text frame"))?;
     let doc = &s.doc()?.doc;
     let story = doc.stories.get(&sid).ok_or_else(|| bad(ID, format!("no story {}", sid.0)))?;
     let path = str_param(p, "path");

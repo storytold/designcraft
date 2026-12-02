@@ -1282,6 +1282,38 @@ fn type_tool_drag_over_an_empty_frame_draws_a_new_text_frame() {
     assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, x1, y1)).is_empty());
 }
 
+/// With the Type tool, a click (Shift or not) on empty page or on the pasteboard drops the caret
+/// and the frame holding it, as InDesign's does; a drag from there still draws a new text frame.
+#[test]
+fn type_tool_click_on_empty_page_or_pasteboard_deselects() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (fid, story) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 300.0, 200.0), lid, "Words", ParaFormat::default()).unwrap();
+    let caret = designcraft_doc::TextSel { story, anchor: 2, focus: 2, frame: Some(fid), cell: None };
+    let (s, c, l) = (Selection::text(caret), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let at = |x: f64, y: f64| Point::new(x + off.x, y + off.y);
+    let deselect = vec![Action::Exec("edit.deselectAll".into(), serde_json::json!({}))];
+    let mut t = create("type");
+    let (page, pasteboard) = (at(200.0, 500.0), at(-60.0, 300.0));
+    assert!(cx.hit(page).is_none() && cx.hit(pasteboard).is_none());
+    assert_eq!(click(&mut t, &cx, page, Mods::default()), deselect, "empty page");
+    assert_eq!(click(&mut t, &cx, pasteboard, Mods::default()), deselect, "pasteboard");
+    assert_eq!(click(&mut t, &cx, page, Mods { shift: true, ..Mods::default() }), deselect, "Shift-click");
+    // A drag from empty page draws a new text frame and keeps the selection until it's made.
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, page.x, page.y)).is_empty());
+    let end = at(280.0, 600.0);
+    let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, end.x, end.y));
+    assert!(matches!(&a[..], [Action::Begin(_), Action::Preview(cmd, _)] if cmd == "frame.create"), "{a:?}");
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, end.x, end.y)), vec![Action::Commit]);
+    // A click in the frame still places the caret, and with nothing selected a click asks for nothing.
+    let a = click(&mut t, &cx, at(150.0, 110.0), Mods::default());
+    assert!(matches!(&a[0], Action::Exec(cmd, p) if cmd == "text.placeCaret" && p["frame"] == fid.0), "{a:?}");
+    let none = Selection::default();
+    assert!(click(&mut t, &ctx(&d, &none, &c, &l), page, Mods::default()).is_empty());
+}
+
 #[test]
 fn clicks_in_a_row_edit_and_select_text() {
     let mut d = Document::new(&NewDocument::default());
@@ -1845,9 +1877,9 @@ fn double_clicking_a_handle_fits_the_frame_to_its_content_along_that_side() {
     let off = l.xf(SpreadRef::Doc(0)).translation();
     let cx = ctx(&d, &s, &c, &l);
     let mut t = create("selection");
-    for ((x, y), axis) in [((300.0, 200.0), "both"), ((200.0, 200.0), "height"), ((300.0, 150.0), "width")] {
+    for ((x, y), axis, rf) in [((300.0, 200.0), "both", 0), ((200.0, 200.0), "height", 1), ((300.0, 150.0), "width", 3)] {
         let a = t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, x + off.x, y + off.y));
-        assert_eq!(a, vec![Action::Exec("object.fit".into(), serde_json::json!({"mode": "fitFrameToContent", "axis": axis}))], "{axis}");
+        assert_eq!(a, vec![Action::Exec("object.fit".into(), serde_json::json!({"mode": "fitFrameToContent", "axis": axis, "ref": rf}))], "{axis}");
     }
 }
 
@@ -1864,17 +1896,176 @@ fn fitting_handle_axes_follow_spread_and_frame_rotation() {
             let cx = ctx(&d, &s, &c, &l);
             let b = cx.selection_bounds().unwrap();
             let mut t = create("selection");
-            let swapped = (spread_turn + frame_turn) % 2 == 1;
-            for (index, axis) in [(1, if swapped { "width" } else { "height" }), (3, if swapped { "height" } else { "width" }), (4, "both")] {
+            let total_turn = ((spread_turn + frame_turn) % 4) as usize;
+            let swapped = total_turn % 2 == 1;
+            let expected = [
+                (1, if swapped { "width" } else { "height" }, [7, 5, 1, 3][total_turn]),
+                (3, if swapped { "height" } else { "width" }, [3, 7, 5, 1][total_turn]),
+                (4, "both", [0, 6, 8, 2][total_turn]),
+            ];
+            for (index, axis, rf) in expected {
                 let p = select::handles(b)[index];
                 let a = t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, p.x, p.y));
                 assert_eq!(
                     a,
-                    vec![Action::Exec("object.fit".into(), serde_json::json!({"mode": "fitFrameToContent", "axis": axis}))],
+                    vec![Action::Exec("object.fit".into(), serde_json::json!({"mode": "fitFrameToContent", "axis": axis, "ref": rf}))],
                     "spread={spread_turn}, frame={frame_turn}, handle={index}"
                 );
             }
         }
+    }
+}
+
+#[test]
+fn double_clicking_top_and_rotated_handles_sets_opposite_ref() {
+    let mut d = Document::new(&NewDocument::default());
+    let id = add_rect(&mut d, Rect::new(100.0, 100.0, 300.0, 200.0));
+    let s = Selection { items: vec![id], ..Default::default() };
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let cx = ctx(&d, &s, &c, &l);
+    let mut t = create("selection");
+    // Handle 1 (top) fixes bottom-center (7); TL (0) fixes BR (8); L (7) fixes right-center (5).
+    for (handle, axis, rf) in [(1, "height", 7), (0, "both", 8), (2, "both", 6), (7, "width", 5)] {
+        let p = select::handles(Rect::new(100.0 + off.x, 100.0 + off.y, 300.0 + off.x, 200.0 + off.y))[handle];
+        let a = t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, p.x, p.y));
+        assert_eq!(
+            a,
+            vec![Action::Exec("object.fit".into(), serde_json::json!({"mode": "fitFrameToContent", "axis": axis, "ref": rf}))],
+            "handle={handle}"
+        );
+    }
+    // Rotating the frame 180 deg maps canvas top (1) to local bottom, so local top (1) stays fixed.
+    d.item_mut(id).unwrap().xf = designcraft_geom::Affine::rotate(std::f64::consts::PI);
+    let cx = ctx(&d, &s, &c, &l);
+    let b = cx.selection_bounds().unwrap();
+    let top = select::handles(b)[1];
+    assert_eq!(
+        t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, top.x, top.y)),
+        vec![Action::Exec("object.fit".into(), serde_json::json!({"mode": "fitFrameToContent", "axis": "height", "ref": 1}))]
+    );
+    // Mixed rotations in one selection omit `ref` so each frame uses its own default.
+    let other = add_rect(&mut d, Rect::new(100.0, 100.0, 300.0, 200.0));
+    let s2 = Selection { items: vec![id, other], ..Default::default() };
+    let cx2 = ctx(&d, &s2, &c, &l);
+    let b2 = cx2.selection_bounds().unwrap();
+    let top2 = select::handles(b2)[1];
+    assert_eq!(
+        t.pointer(&cx2, &PointerEvent::new(PointerKind::DoubleClick, top2.x, top2.y)),
+        vec![Action::Exec("object.fit".into(), serde_json::json!({"mode": "fitFrameToContent", "axis": "height"}))]
+    );
+}
+
+#[test]
+fn double_clicking_handles_on_sheared_frame_keeps_axis_and_opposite_ref() {
+    let mut d = Document::new(&NewDocument::default());
+    let id = add_rect(&mut d, Rect::new(100.0, 100.0, 300.0, 200.0));
+    let shear = designcraft_geom::Affine::new([1.0, 0.0, 60.0_f64.to_radians().tan(), 1.0, 0.0, 0.0]);
+    d.item_mut(id).unwrap().xf = shear;
+    let s = Selection { items: vec![id], ..Default::default() };
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let b = cx.selection_bounds().unwrap();
+    let mut t = create("selection");
+    // A 60° horizontal shear keeps local X horizontal, so top/bottom still fit height and
+    // left/right still fit width, with each handle pinning its opposite local side.
+    for (handle, axis, rf) in [(1, "height", 7), (5, "height", 1), (7, "width", 5), (3, "width", 3), (0, "both", 8)] {
+        let p = select::handles(b)[handle];
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, p.x, p.y)),
+            vec![Action::Exec("object.fit".into(), serde_json::json!({"mode": "fitFrameToContent", "axis": axis, "ref": rf}))],
+            "sheared handle={handle}"
+        );
+    }
+    // 90° clockwise rotation combined with 60° horizontal shear maps local X vertically.
+    d.item_mut(id).unwrap().xf = designcraft_geom::Affine::rotate(std::f64::consts::FRAC_PI_2) * shear;
+    let cx = ctx(&d, &s, &c, &l);
+    let b = cx.selection_bounds().unwrap();
+    for (handle, axis, rf) in [(1, "width", 5), (3, "height", 7)] {
+        let p = select::handles(b)[handle];
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, p.x, p.y)),
+            vec![Action::Exec("object.fit".into(), serde_json::json!({"mode": "fitFrameToContent", "axis": axis, "ref": rf}))],
+            "rotated+sheared handle={handle}"
+        );
+    }
+}
+
+#[test]
+fn double_clicking_handle_on_mixed_orientation_selection_declines_ambiguous_axes() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (upright, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 300.0, 200.0), lid, "A", ParaFormat::default()).unwrap();
+    let (upright2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(320.0, 100.0, 520.0, 200.0), lid, "B", ParaFormat::default()).unwrap();
+    let (rot90, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 250.0, 300.0, 350.0), lid, "C", ParaFormat::default()).unwrap();
+    d.item_mut(rot90).unwrap().xf = designcraft_geom::Affine::rotate(std::f64::consts::FRAC_PI_2);
+    let (rot90_2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(320.0, 250.0, 520.0, 350.0), lid, "D", ParaFormat::default()).unwrap();
+    d.item_mut(rot90_2).unwrap().xf = designcraft_geom::Affine::rotate(std::f64::consts::FRAC_PI_2);
+    let (rot180, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 400.0, 300.0, 500.0), lid, "E", ParaFormat::default()).unwrap();
+    d.item_mut(rot180).unwrap().xf = designcraft_geom::Affine::rotate(std::f64::consts::PI);
+    let singular = add_rect(&mut d, Rect::new(320.0, 400.0, 520.0, 500.0));
+    d.item_mut(singular).unwrap().xf = designcraft_geom::Affine::scale(0.0);
+
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let mut t = create("selection");
+
+    // Mixed 0° + 90° selection: every side handle needs different local axes, so both selection
+    // orders decline the ambiguous fit (without falling through to text editing), while corners
+    // still share axis="both" and omit `ref`.
+    for items in [vec![upright, rot90], vec![rot90, upright]] {
+        let s = Selection { items: items.clone(), ..Default::default() };
+        let cx = ctx(&d, &s, &c, &l);
+        let b = cx.selection_bounds().unwrap();
+        for handle in [1, 3, 5, 7] {
+            let p = select::handles(b)[handle];
+            assert!(
+                t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, p.x, p.y)).is_empty(),
+                "expected decline for order={items:?} handle={handle}"
+            );
+            assert!(
+                t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p.x, p.y).with_clicks(2)).is_empty(),
+                "expected decline on second press for order={items:?} handle={handle}"
+            );
+        }
+        let tl = select::handles(b)[0];
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, tl.x, tl.y)),
+            vec![Action::Exec("object.fit".into(), serde_json::json!({"mode": "fitFrameToContent", "axis": "both"}))],
+            "corner handle for order={items:?}"
+        );
+    }
+
+    // Mixed 0° + 180° selection shares axis="height" on the top handle in both selection orders,
+    // omitting `ref` because opposite edges differ.
+    for items in [vec![upright, rot180], vec![rot180, upright]] {
+        let s = Selection { items: items.clone(), ..Default::default() };
+        let cx = ctx(&d, &s, &c, &l);
+        let top = select::handles(cx.selection_bounds().unwrap())[1];
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, top.x, top.y)),
+            vec![Action::Exec("object.fit".into(), serde_json::json!({"mode": "fitFrameToContent", "axis": "height"}))],
+            "0+180 order={items:?}"
+        );
+    }
+
+    // Matching multi-selections keep both axis and opposite `ref`.
+    for (items, axis, rf) in [(vec![upright, upright2], "height", 7), (vec![rot90, rot90_2], "width", 5)] {
+        let s = Selection { items: items.clone(), ..Default::default() };
+        let cx = ctx(&d, &s, &c, &l);
+        let top = select::handles(cx.selection_bounds().unwrap())[1];
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, top.x, top.y)),
+            vec![Action::Exec("object.fit".into(), serde_json::json!({"mode": "fitFrameToContent", "axis": axis, "ref": rf}))],
+            "same-orientation multi-select {items:?}"
+        );
+    }
+
+    // A degenerate transform alongside a valid frame also declines side handles in both orders.
+    for items in [vec![upright, singular], vec![singular, upright]] {
+        let s = Selection { items: items.clone(), ..Default::default() };
+        let cx = ctx(&d, &s, &c, &l);
+        let top = select::handles(cx.selection_bounds().unwrap())[1];
+        assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, top.x, top.y)).is_empty(), "degenerate mixed order={items:?}");
     }
 }
 
@@ -2247,6 +2438,172 @@ fn loaded_text_cursor_threads_into_a_frame_inside_a_group() {
     assert_eq!(t2.cursor(&cx2, q, Mods::default()), Cursor::NotAllowed);
 }
 
+/// A text frame holding a 24 × 40 inline box after "Before": (document, story, the box's canvas rect).
+fn inline_box_doc() -> (Document, designcraft_doc::StoryId) {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 400.0, 400.0), lid, "Before after", ParaFormat::default()).unwrap();
+    let item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 24.0, 40.0)));
+    let obj = designcraft_doc::AnchoredObject::new(item, designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 });
+    d.story_mut(sid).unwrap().insert_object(7, obj);
+    (d, sid)
+}
+
+#[test]
+fn selection_tool_selects_an_inline_object_and_resizes_it_by_a_handle() {
+    let (d, sid) = inline_box_doc();
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let pl = crate::anchored::placed(&d, &c, &l, None);
+    assert_eq!(pl.len(), 1);
+    let r = pl[0].canvas_rect;
+    assert!((r.width() - 24.0).abs() < 1e-6 && (r.height() - 40.0).abs() < 1e-6, "{r:?}");
+    // A click on it selects it (not the text frame), and a drag doesn't move it.
+    let mut t = create("selection");
+    let c0 = r.center();
+    assert_eq!(
+        t.pointer(&cx, &PointerEvent::new(PointerKind::Down, c0.x, c0.y)),
+        vec![Action::Exec("anchored.select".into(), serde_json::json!({"story": sid.0, "index": 0}))]
+    );
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, c0.x + 30.0, c0.y)).is_empty());
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, c0.x + 30.0, c0.y)).is_empty());
+    // Selected, its left handle drags an outline (the object stays as it is while dragging, as in
+    // InDesign); on release it resizes in its own space and the text places it again.
+    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+    let cx = ctx(&d, &s, &c, &l);
+    let mut t = create("selection");
+    let left = Point::new(r.x0, r.center().y);
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, left.x, left.y)), vec![Action::Handled]);
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, left.x + 6.0, left.y)), vec![Action::Handled]);
+    let ov = t.overlays(&cx);
+    assert!(ov.iter().any(|o| matches!(o, Overlay::Path { path, .. } if (designcraft_geom::Shape::bounding_box(path).x0 - (r.x0 + 6.0)).abs() < 1e-6 && (designcraft_geom::Shape::bounding_box(path).x1 - r.x1).abs() < 1e-6)), "{ov:?}");
+    // A new document measures in picas: 18 pt is 1p6.
+    assert!(ov.iter().any(|o| matches!(o, Overlay::Measure { text, .. } if text.starts_with("W: 1p6"))), "{ov:?}");
+    // The readout is in the document's units (inches here), not the tool's default.
+    let mut din = d.clone();
+    din.settings.horizontal_units = Unit::Inches;
+    din.settings.vertical_units = Unit::Inches;
+    let lin = CanvasLayout::new(&din, false);
+    let cxin = ctx(&din, &s, &c, &lin);
+    let mut t2 = create("selection");
+    t2.pointer(&cxin, &PointerEvent::new(PointerKind::Down, left.x, left.y));
+    t2.pointer(&cxin, &PointerEvent::new(PointerKind::Drag, left.x + 6.0, left.y));
+    let ov = t2.overlays(&cxin);
+    assert!(ov.iter().any(|o| matches!(o, Overlay::Measure { text, .. } if text.contains(" in") && !text.contains("pt"))), "{ov:?}");
+    match t.pointer(&cx, &PointerEvent::new(PointerKind::Up, left.x + 6.0, left.y)).as_slice() {
+        [Action::Exec(cmd, p)] => {
+            assert_eq!(cmd, "anchored.resize");
+            assert_eq!(p["from"], serde_json::json!([0.0, 0.0, 24.0, 40.0]));
+            assert_eq!(p["to"], serde_json::json!([6.0, 0.0, 24.0, 40.0]));
+            assert_eq!(p["content"], false);
+        }
+        other => panic!("{other:?}"),
+    }
+    // A press on a handle without a drag changes nothing.
+    let mut t = create("selection");
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, r.x1, r.y1));
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, r.x1, r.y1)).is_empty());
+    // Clicking the text beside it selects the frame as before.
+    let mut t = create("selection");
+    let a = t.pointer(
+        &cx,
+        &PointerEvent::new(PointerKind::Down, 380.0 + l.xf(SpreadRef::Doc(0)).translation().x, 380.0 + l.xf(SpreadRef::Doc(0)).translation().y),
+    );
+    assert!(matches!(a.as_slice(), [Action::Exec(c, _)] if c == "selection.set"), "{a:?}");
+}
+
+/// Review of #1195: an item stacked above an anchored object's text frame keeps a click on it;
+/// the object is only picked where its own frame is the top item.
+#[test]
+fn an_item_above_the_text_frame_keeps_a_click_on_an_anchored_object() {
+    let (mut d, _) = inline_box_doc();
+    let c = Cache::new();
+    let r = crate::anchored::placed(&d, &c, &CanvasLayout::new(&d, false), None)[0].canvas_rect;
+    let (s, l) = (Selection::default(), CanvasLayout::new(&d, false));
+    let p = r.center();
+    let mut t = create("selection");
+    let a = t.pointer(&ctx(&d, &s, &c, &l), &PointerEvent::new(PointerKind::Down, p.x, p.y));
+    assert!(matches!(a.as_slice(), [Action::Exec(c, _)] if c == "anchored.select"), "{a:?}");
+    // A filled rectangle over the object, above the text frame.
+    let lid = d.default_layer();
+    let spread = l.xf(SpreadRef::Doc(0)).inverse() * p;
+    let box_id = ItemId(d.alloc());
+    let mut cover =
+        Item::new(box_id, lid, Shape::Rectangle, shapes::rectangle(Rect::new(spread.x - 30.0, spread.y - 30.0, spread.x + 30.0, spread.y + 30.0)));
+    cover.fill = designcraft_doc::Fill::swatch("Black");
+    d.insert_item(SpreadRef::Doc(0), cover, None).unwrap();
+    let l = CanvasLayout::new(&d, false);
+    let mut t = create("selection");
+    let a = t.pointer(&ctx(&d, &s, &c, &l), &PointerEvent::new(PointerKind::Down, p.x, p.y));
+    assert!(!a.iter().any(|a| matches!(a, Action::Exec(c, _) if c == "anchored.select")), "the item above wins: {a:?}");
+    assert!(a.iter().any(|a| matches!(a, Action::Exec(c, p) if c == "selection.set" && p["ids"] == serde_json::json!([box_id.0]))), "{a:?}");
+}
+
+/// Review of #1195: a selected anchored object takes Delete and Backspace (`edit.clear`) and
+/// Escape (deselect) from the Selection tool; the arrows don't move it (it flows with the text).
+#[test]
+fn keys_act_on_a_selected_anchored_object() {
+    let (d, sid) = inline_box_doc();
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+    let cx = ctx(&d, &s, &c, &l);
+    let mut t = create("selection");
+    for key in [ToolKey::Delete, ToolKey::Backspace] {
+        assert_eq!(t.key(&cx, key, Mods::default()), vec![Action::Exec("edit.clear".into(), serde_json::json!({}))], "{key:?}");
+    }
+    assert_eq!(t.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": []}))]);
+    assert!(t.key(&cx, ToolKey::Left, Mods::default()).is_empty());
+}
+
+/// Review of #1195: the Selection tool doesn't pick an anchored object it can't select: one in a
+/// locked text frame (`anchored.select` refuses it), or a hidden one (it isn't drawn).
+#[test]
+fn locked_frames_and_hidden_anchored_objects_are_not_picked() {
+    let (d, sid) = inline_box_doc();
+    let c = Cache::new();
+    let r = crate::anchored::placed(&d, &c, &CanvasLayout::new(&d, false), None)[0].canvas_rect;
+    let mut locked = d.clone();
+    let frame = locked.story(sid).unwrap().frames[0];
+    locked.item_mut(frame).unwrap().locked = true;
+    let mut hidden = d.clone();
+    std::sync::Arc::make_mut(&mut hidden.story_mut(sid).unwrap().objects[0]).item.hidden = true;
+    for (what, d) in [("locked frame", &locked), ("hidden object", &hidden)] {
+        let l = CanvasLayout::new(d, false);
+        assert!(crate::anchored::placed(d, &c, &l, None).is_empty(), "{what}");
+        assert!(crate::anchored::at(d, &c, &l, r.center()).is_none(), "{what}");
+    }
+}
+
+/// Review of #1195: Shift on a selected anchored object's handle resizes it proportionally, as
+/// other frames; a Shift-click on an unselected one doesn't select it.
+#[test]
+fn shift_on_an_anchored_handle_resizes_proportionally() {
+    let (d, sid) = inline_box_doc();
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let r = crate::anchored::placed(&d, &c, &l, None)[0].canvas_rect;
+    let shift = Mods { shift: true, ..Default::default() };
+    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+    let cx = ctx(&d, &s, &c, &l);
+    let mut t = create("selection");
+    // The bottom-right corner, dragged 12 to the right with Shift: 24 × 40 becomes 36 × 60.
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, r.x1, r.y1).with_mods(shift)), vec![Action::Handled]);
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, r.x1 + 12.0, r.y1).with_mods(shift));
+    match t.pointer(&cx, &PointerEvent::new(PointerKind::Up, r.x1 + 12.0, r.y1).with_mods(shift)).as_slice() {
+        [Action::Exec(cmd, p)] => {
+            assert_eq!(cmd, "anchored.resize");
+            let to: Vec<f64> = serde_json::from_value(p["to"].clone()).unwrap();
+            assert!(((to[2] - to[0]) / (to[3] - to[1]) - 24.0 / 40.0).abs() < 1e-6, "proportional: {to:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Unselected, a Shift-click on it doesn't select it on its own.
+    let none = Selection::default();
+    let cx = ctx(&d, &none, &c, &l);
+    let mut t = create("selection");
+    let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, r.center().x, r.center().y).with_mods(shift));
+    assert!(!a.iter().any(|a| matches!(a, Action::Exec(c, _) if c == "anchored.select")), "{a:?}");
+}
+
 #[test]
 fn parent_resize_page_tool_targets_the_visible_parent() {
     let d = Document::new(&NewDocument { width: 400.0, height: 600.0, pages: 3, facing_pages: true, ..Default::default() });
@@ -2306,7 +2663,10 @@ fn pulling_a_corner_of_an_unselected_frame_selects_the_frame_not_its_content() {
     let acts = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p.x, p.y));
     assert_eq!(
         acts,
-        vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [a.0], "content": false})), Action::Begin("Move Anchor".into())]
+        vec![
+            Action::Exec("selection.set".into(), serde_json::json!({"ids": [a.0], "content": false, "anchors": [[a.0, 0, 1]]})),
+            Action::Begin("Move Anchor".into())
+        ]
     );
 }
 

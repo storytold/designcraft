@@ -84,6 +84,10 @@ pub type Dialogs = craft_dialogs::Dialogs<Asked>;
 #[cfg(not(target_arch = "wasm32"))]
 const DIALOG_UNAVAILABLE: &str = "The file dialog couldn't be shown";
 
+/// A Save panel answered with a path that isn't Unicode text.
+#[cfg(not(target_arch = "wasm32"))]
+const SAVE_PATH_NOT_UNICODE: &str = "Not saved: the name of the file or of a folder it is in isn’t Unicode text";
+
 /// The browser build has no dialog for this purpose.
 #[cfg(target_arch = "wasm32")]
 const NO_PICKER: &str = "needs a file picker";
@@ -91,7 +95,7 @@ const NO_PICKER: &str = "needs a file picker";
 /// The dialogs, with a wake-up that repaints once the first frame has given it the context.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn new_dialogs(ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>>) -> Dialogs {
-    craft_dialogs::Dialogs::new(std::sync::Arc::new(move || {
+    craft_dialogs::Dialogs::new(craft_dialogs::Wake::new(move || {
         if let Some(ctx) = ctx.get() {
             ctx.request_repaint();
         }
@@ -297,8 +301,20 @@ impl DesignApp {
                         self.continue_in(Held { doc, dialog, then, path: first });
                     }
                 }
-                (Step::Save { ext, then }, Answer::Paths(paths)) => {
-                    let Some(picked) = paths.into_iter().next() else { continue };
+                // A Save panel answers `Saved`; `Paths` is what a dialog answered by an override may still give.
+                (Step::Save { ext, then }, answer @ (Answer::Saved { .. } | Answer::Paths(_))) => {
+                    let picked = match answer {
+                        Answer::Saved { path, .. } => Some(path),
+                        Answer::Paths(paths) => paths.into_iter().next(),
+                        _ => None,
+                    };
+                    let Some(picked) = picked else { continue };
+                    // The engine takes its paths as text. A path that isn't Unicode would be changed on the way, to a
+                    // file the dialog never asked about: nothing is written.
+                    if picked.to_str().is_none() {
+                        self.status(crate::i18n::tr(&self.ui.language, SAVE_PATH_NOT_UNICODE));
+                        continue;
+                    }
                     let path = picked_save_path(picked.clone(), ext.as_deref());
                     if path != picked && path.exists() {
                         self.ask_replace(key, dialog, path, then);
@@ -471,14 +487,17 @@ fn suggested_extension(name: &str) -> Option<&str> {
 }
 
 /// The file a save dialog's answer writes: `picked` with the suggested extension added when it has
-/// none (Linux dialogs don't add it). A document always ends in `.designcraft`, as `file.save`
-/// writes it.
+/// none (Linux dialogs don't add it). A document keeps a typed `.idml` or `.designcraft` (its
+/// extension decides the format `file.save` writes) and otherwise gets the suggested one, so
+/// "Issue 3.1" saves as "Issue 3.1.idml" with IDML chosen (Preferences › Save documents as).
 #[cfg(not(target_arch = "wasm32"))]
 fn picked_save_path(picked: std::path::PathBuf, ext: Option<&str>) -> std::path::PathBuf {
     let Some(ext) = ext else { return picked };
-    if ext.eq_ignore_ascii_case("designcraft") {
-        let p = picked.to_string_lossy();
-        return designcraft_engine::cmd::with_document_extension(&p).into();
+    if ext.eq_ignore_ascii_case("designcraft") || ext.eq_ignore_ascii_case("idml") {
+        if picked.file_name().is_none() {
+            return picked;
+        }
+        return crate::menus::run::with_save_extension(&picked.to_string_lossy(), ext).into();
     }
     if picked.extension().is_some() || picked.file_name().is_none() {
         return picked;
@@ -502,7 +521,7 @@ fn save_dialog_start(suggested: &str) -> (Option<std::path::PathBuf>, String) {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    use craft_dialogs::{Answer, MessageResult, Request};
+    use craft_dialogs::{Answer, Kind, MessageResult, Request};
 
     use super::DesignApp;
 
@@ -521,10 +540,12 @@ pub(crate) mod testing {
         }
     }
 
-    /// Every file dialog answers `path` (`None`: Cancel); every message box answers Yes.
+    /// Every file dialog answers `path` (`None`: Cancel) as its panel does, a Save with `Saved`; every message box
+    /// answers Yes.
     pub(crate) fn answer_with(path: Option<String>) -> impl FnMut(&Request) -> Answer + 'static {
         move |request| match (request, &path) {
             (Request::Message(_), _) => Answer::Message(MessageResult::Yes),
+            (Request::File(dialog), Some(path)) if dialog.kind == Kind::Save => Answer::Saved { path: path.into(), filter: None },
             (Request::File(_), Some(path)) => Answer::Paths(vec![path.into()]),
             (Request::File(_), None) => Answer::Cancelled,
         }
@@ -587,7 +608,7 @@ mod tests {
     fn save_dialog_answers_get_the_suggested_extension() {
         let save = |picked: &str, name: &str| picked_save_path(PathBuf::from(picked), suggested_extension(name));
         assert_eq!(save("/d/Brochure", "Untitled.designcraft"), PathBuf::from("/d/Brochure.designcraft"));
-        assert_eq!(save("/d/Brochure.idml", "Untitled.designcraft"), PathBuf::from("/d/Brochure.idml.designcraft"));
+        assert_eq!(save("/d/Brochure.idml", "Untitled.designcraft"), PathBuf::from("/d/Brochure.idml"), "a typed .idml is written as IDML");
         assert_eq!(save("/d/Brochure.designcraft", "Untitled.designcraft"), PathBuf::from("/d/Brochure.designcraft"));
         assert_eq!(save("/d/Brochure", "Untitled.pdf"), PathBuf::from("/d/Brochure.pdf"));
         assert_eq!(save("/d/Brochure.txt", "Untitled.rtf"), PathBuf::from("/d/Brochure.txt"), "another export format is kept");
@@ -644,6 +665,43 @@ mod tests {
         app.ui.dialog = None;
         app.handle_file_dialog_answers();
         assert_eq!(app.session.documents().len(), 1);
+        assert!(!app.file_dialogs_pending());
+    }
+
+    /// File › Save As without a path writes the document where the Save panel says, on the frame its answer arrives.
+    #[test]
+    fn save_as_without_a_path_saves_where_the_save_panel_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Saved.designcraft");
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.answer_dialogs(answer_with(Some(path.to_string_lossy().to_string())));
+        app.run("file.new", serde_json::json!({})).unwrap();
+        app.run("app.saveDialog", serde_json::json!({})).unwrap();
+        assert!(!path.exists(), "nothing is written before the panel has answered");
+        app.settle_dialogs();
+        assert!(path.exists(), "the document is written to the chosen file");
+        assert_eq!(app.session.active().and_then(|d| d.path.clone()).map(PathBuf::from), Some(path));
+    }
+
+    /// A Save panel's path that isn't Unicode text can't reach the engine unchanged: nothing is written, the
+    /// document keeps no file, and the status line says why.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_panel_path_that_is_not_unicode_writes_nothing() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(std::ffi::OsStr::from_bytes(b"Sav\xffed.designcraft"));
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.answer_dialogs(move |request| match request {
+            craft_dialogs::Request::File(_) => craft_dialogs::Answer::Saved { path: path.clone(), filter: None },
+            craft_dialogs::Request::Message(_) => craft_dialogs::Answer::Message(craft_dialogs::MessageResult::Yes),
+        });
+        app.run("file.new", serde_json::json!({})).unwrap();
+        app.run("app.saveDialog", serde_json::json!({})).unwrap();
+        app.settle_dialogs();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "no file under another name");
+        assert_eq!(app.session.active().and_then(|d| d.path.clone()), None);
+        assert!(!app.ui.status.is_empty(), "the status line says the save did not happen");
         assert!(!app.file_dialogs_pending());
     }
 
