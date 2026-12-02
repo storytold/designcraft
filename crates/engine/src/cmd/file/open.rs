@@ -144,6 +144,9 @@ pub fn read_document(path: &str, cancel: &std::sync::atomic::AtomicBool) -> Resu
         return Err(e);
     }
     let file = std::path::Path::new(path);
+    if let Some(title) = file.file_name().map(|n| without_native_extension(&n.to_string_lossy()).to_string()).filter(|t| !t.is_empty()) {
+        d.title = title;
+    }
     crate::cmd::interchange::resolve_packaged_links(&mut d, Some(file));
     crate::cmd::datamerge::resolve_sources_on_open(&mut d, Some(file));
     let links = crate::cmd::native_links::resolve(&mut d, Some(file), true);
