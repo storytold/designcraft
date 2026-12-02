@@ -63,9 +63,11 @@ pub fn booklet_pairs(n: usize, kind: BookletKind) -> Vec<(Option<usize>, Option<
     let page = |i: usize| (i < n).then_some(i);
     match kind {
         BookletKind::TwoUpConsecutive => (0..n.div_ceil(2)).map(|k| (page(2 * k), page(2 * k + 1))).collect(),
+        // Callers of booklet_pairs get both blank sides for an empty saddle-stitched book.
+        BookletKind::SaddleStitch if n == 0 => vec![(None, None); 2],
         BookletKind::SaddleStitch => {
-            let m = n.div_ceil(4).max(1) * 4;
-            (0..m / 2).map(|i| if i % 2 == 0 { (page(m - 1 - i), page(i)) } else { (page(i), page(m - 1 - i)) }).collect()
+            use craft_pages::imposition::{Binding, booklet_sheets};
+            booklet_sheets(n, Binding::Left).flat_map(|sheet| [sheet.front, sheet.back]).map(|[left, right]| (left, right)).collect()
         }
     }
 }

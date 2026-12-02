@@ -1616,6 +1616,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-pages"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=0be123b5f29cd203a2beba10277c8c539ce528b4#0be123b5f29cd203a2beba10277c8c539ce528b4"
+dependencies = [
+ "craft-text",
+ "kurbo",
+ "serde",
+]
+
+[[package]]
 name = "craft-pdf"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=0be123b5f29cd203a2beba10277c8c539ce528b4#0be123b5f29cd203a2beba10277c8c539ce528b4"
@@ -1798,6 +1808,14 @@ dependencies = [
  "usvg 0.48.1",
  "vectorcraft-geom",
  "vectorcraft-pathops",
+]
+
+[[package]]
+name = "craft-text"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=0be123b5f29cd203a2beba10277c8c539ce528b4#0be123b5f29cd203a2beba10277c8c539ce528b4"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -2517,6 +2535,7 @@ dependencies = [
  "chrono",
  "craft-cms",
  "craft-image-codecs",
+ "craft-pages",
  "craft-pdf",
  "craft-prepress",
  "craft-xml",
