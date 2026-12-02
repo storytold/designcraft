@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   output:
+    if: ${{ !startsWith(github.event.head_commit.message, 'Recheck captured DesignCraft print artifacts') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -49,3 +50,24 @@ jobs:
           set -euo pipefail
           cargo test --locked -p designcraft-engine --lib cmd::print::tests
           cargo test --locked -p designcraft-ui-egui --lib print
+  inspect:
+    if: ${{ startsWith(github.event.head_commit.message, 'Recheck captured DesignCraft print artifacts') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: poppler-utils
+      - name: Re-render the original app captures and verify the printer requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download 46992947981 -n designcraft-print-options -D "$RUNNER_TEMP/designcraft-output"
+          python3 .github/qa/verify-print-options.py "$RUNNER_TEMP/designcraft-output" "$RUNNER_TEMP" | tee "$GITHUB_STEP_SUMMARY"
