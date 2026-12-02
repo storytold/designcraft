@@ -24,7 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print…",
             ["File"],
             Some("Cmd+P"),
-            "{printer?, copies?: 1, collate?: true, duplex?: \"default\" | \"one-sided\" | \"long-edge\" | \"short-edge\", grayscale?: false, media?: a paper key from file.printerMedia for the selected CUPS queue, pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs, submissions: [{title, receipt}]}",
+            "{printer?, copies?: 1, collate?: true, duplex?: \"default\" | \"one-sided\" | \"long-edge\" | \"short-edge\", grayscale?: false (convert pages to Rec.709 gray and request monochrome), media?: a paper key from file.printerMedia for the selected CUPS queue, pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing or grayscale conversion), …the PDF settings of file.exportPdf} → {printer, copies, pages, command, bytes, warnings, jobs, submissions: [{title, receipt}]}",
             has_doc,
             print
         ),
