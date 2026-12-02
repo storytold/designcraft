@@ -310,9 +310,10 @@ render_page      {"page": 0}       → PNG image
 A text or graphic frame that `frame.create` makes takes the document's default object style: the
 default text frame style for a text frame (its fill, stroke, corners, effects, Text Frame General
 Options and paragraph style) and the default graphic frame style for a graphic frame. An unassigned
-frame (`content: "unassigned"`) takes the document's fill and stroke for new objects instead. An image or media file
-placed into a new frame (`file.place`, `place_image`, the loaded place cursor, a grid or a contact
-sheet) also takes the default graphic frame style. An image placed into an existing frame keeps
+frame (`content: "unassigned"`) takes the document's fill and stroke for new objects instead. An image placed
+into a new frame (`file.place`, `place_image`, the loaded place cursor, a grid or a contact sheet)
+also takes the default graphic frame style, and so does a video or sound file that `file.place`
+places into a new frame. An image placed into an existing frame keeps
 that frame's own formatting.
 
 Or with the Type tool, the way a user would:
