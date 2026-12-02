@@ -11144,6 +11144,66 @@ fn a_neighbours_numbering_moves_the_text_its_objects_wrap() {
 }
 
 #[test]
+fn a_neighbours_file_name_variable_moves_the_text_its_objects_wrap() {
+    // Regression: a variable-free story wrapped by a neighbour's anchored object kept its cached
+    // lines when the document title changed, though a longer File Name pushed the object's anchor
+    // onto the next line.
+    let long = [LOREM; 3].join(" ");
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, title: "A".into(), ..Default::default() });
+    let lid = d.default_layer();
+    let var = designcraft_doc::vars::var_char(d.variable("File Name").unwrap()).unwrap();
+    let (fa, a) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 80.0, 400.0), lid, &format!("{var} Anchor"), ParaFormat::default()).unwrap();
+    let (_, b) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(320.0, 0.0, 620.0, 400.0), lid, &long, ParaFormat::default()).unwrap();
+    let left = all_lines(&compose_story(&d, b, &ComposeOptions::default()))[0].x0;
+    let area = d.item(fa).unwrap().text_area();
+    let end = d.story(a).unwrap().len();
+    anchor_box(&mut d, a, end, left - area.x0, 20.0, true, WrapMode::BoundingBox);
+    let cache = Cache::new();
+    let before = line_layout(&cache.get(&d, b, None));
+    assert_eq!(before, line_layout(&compose_story(&d, b, &ComposeOptions::default())));
+    d.title = "A Much Longer Document File Name".into();
+    let fresh = line_layout(&compose_story(&d, b, &ComposeOptions::default()));
+    assert_ne!(fresh, before, "the longer file name moves the wrapping object");
+    assert_eq!(line_layout(&cache.get(&d, b, None)), fresh);
+}
+
+#[test]
+fn cached_cell_and_footnote_file_name_variables_update_on_rename() {
+    // Regression: a story whose only File Name variable sits in a table cell or footnote kept its
+    // cached composition after a title change because `has_vars` inspected only outer `story.text`.
+    let glyphs = |cs: &ComposedStory| -> usize {
+        cs.frames.iter().flat_map(|f| f.lines.iter()).map(|l| l.glyphs.iter().filter(|g| g.visible && g.adv > 0.0).count()).sum()
+    };
+
+    // Table cell only.
+    let (mut d, sid, _) = table_doc(Rect::new(0.0, 0.0, 400.0, 400.0), designcraft_doc::Table::new(77, 1, 1, 0, 0, 300.0));
+    d.title = "Short".into();
+    let var = designcraft_doc::vars::var_char(d.variable("File Name").unwrap()).unwrap().to_string();
+    Arc::make_mut(d.story_mut(sid).unwrap().tables.values_mut().next().unwrap()).cell_mut(0, 0).unwrap().text.insert(0, &var);
+    let cache = Cache::new();
+    let before = glyphs(&cache.get(&d, sid, None).frames[0].tables[0].cells[0].text);
+    d.title = "CatalogEdition".into();
+    let fresh = glyphs(&compose_story(&d, sid, &ComposeOptions::default()).frames[0].tables[0].cells[0].text);
+    let after = glyphs(&cache.get(&d, sid, None).frames[0].tables[0].cells[0].text);
+    assert!(fresh > before, "rename lengthens the cell text: {before} -> {fresh}");
+    assert_eq!(after, fresh);
+
+    // Footnote only.
+    let (mut d, sid, _) = doc_with("Body text.", Rect::new(36.0, 36.0, 400.0, 400.0), ParaAttrs::default());
+    d.title = "Short".into();
+    let var = designcraft_doc::vars::var_char(d.variable("File Name").unwrap()).unwrap().to_string();
+    d.story_mut(sid).unwrap().insert_note(4, &var, ParaFormat::default());
+    let cache = Cache::new();
+    let before = glyphs(&cache.get(&d, sid, None).frames[0].notes[0].text);
+    d.title = "CatalogEdition".into();
+    let fresh = glyphs(&compose_story(&d, sid, &ComposeOptions::default()).frames[0].notes[0].text);
+    let after = glyphs(&cache.get(&d, sid, None).frames[0].notes[0].text);
+    assert!(fresh > before, "rename lengthens the footnote text: {before} -> {fresh}");
+    assert_eq!(after, fresh);
+}
+
+#[test]
 fn many_stories_in_continuing_lists_compose_quickly() {
     // Regression: each story's cache lookup searched the whole item tree per story and per list
     // to order the stories by page, so a 677-story book took 69 s to compose and a second per
