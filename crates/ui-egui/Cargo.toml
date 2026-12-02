@@ -67,4 +67,5 @@ toml = "1"
 # never block the frame.
 craft-update = { workspace = true }
 craft-dialogs = { workspace = true }
+craft-print = { workspace = true, features = ["ui"] }
 raw-window-handle = { workspace = true }

@@ -23,6 +23,8 @@ mod layout_forms;
 mod options;
 pub(crate) mod paragraph_forms;
 mod preferences;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod print_controls;
 mod special_forms;
 mod style_cjk;
 #[cfg(not(target_arch = "wasm32"))]
@@ -558,8 +560,21 @@ pub fn open_print(app: &mut DesignApp) {
     let printer = p["default"].as_str().map(str::to_string).or_else(|| p["printers"][0].as_str().map(str::to_string)).unwrap_or_default();
     app.ui.dialog = Some(Dialog::new(
         "print",
-        json!({"printers": p["printers"], "printer": printer, "copies": 1, "range": "all", "pages": "1", "spreads": false, "marks": false, "bleed": false}),
+        json!({"printers": p["printers"], "defaultPrinter": p["default"], "printer": printer, "copies": 1,
+            "collate": true, "duplex": "default", "grayscale": false, "range": "all", "pages": "1", "spreads": false, "marks": false, "bleed": false}),
     ));
+}
+
+/// Queue choices common to the print command and the Windows properties dialog.
+fn print_job_params(d: &Dialog) -> Value {
+    let printer = d.s("printer");
+    json!({
+        "printer": if printer.is_empty() { Value::Null } else { json!(printer) },
+        "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
+        "collate": d.fields.get("collate"),
+        "duplex": d.fields.get("duplex"),
+        "grayscale": d.fields.get("grayscale"),
+    })
 }
 
 /// File › Export PDF…: the "Export PDF" options dialog, seeded from the persisted settings
@@ -2340,9 +2355,11 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         }
         "print" => {
             let pages = if d.s("range") == "range" { json!(d.s("pages")) } else { Value::Null };
-            let printer = d.s("printer");
-            let mut params = json!({"printer": if printer.is_empty() { Value::Null } else { json!(printer) }, "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
-                "pages": pages, "spreads": d.b("spreads"), "marks": d.b("marks"), "bleed": d.b("bleed")});
+            let mut params = print_job_params(&d);
+            params["pages"] = pages;
+            params["spreads"] = json!(d.b("spreads"));
+            params["marks"] = json!(d.b("marks"));
+            params["bleed"] = json!(d.b("bleed"));
             if d.s("range") == "layouts" {
                 let chosen = d.fields.get("layouts").cloned().unwrap_or_else(|| json!([]));
                 if chosen.as_array().is_some_and(Vec::is_empty) {

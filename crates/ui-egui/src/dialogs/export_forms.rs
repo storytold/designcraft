@@ -180,6 +180,7 @@ fn epub_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
 fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    #[cfg(target_arch = "wasm32")]
     let printers: Vec<(String, String)> = d
         .fields
         .get("printers")
@@ -193,6 +194,9 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let chosen: Vec<String> = d.fields.get("layouts").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_else(|| layouts.clone());
     let mut next_chosen = chosen.clone();
     Stack::new().id_salt("print").fill_width().show(ui, |ui, _| {
+        #[cfg(not(target_arch = "wasm32"))]
+        super::print_controls::show(app, ui, d);
+        #[cfg(target_arch = "wasm32")]
         FieldGroup::new(tr("Print")).id_salt("print_fields").show(ui, |ui, _| {
             field(ui, &tr("Printer:"), "printer", |ui| {
                 if printers.is_empty() {
@@ -334,12 +338,16 @@ mod tests {
         crate::dialogs::open_print(&mut app);
         let mut h = kit::harness(app);
         let _ = h.get_by_role_and_label(Role::Dialog, "Print");
-        kit::type_and_commit(&mut h, "Copies:", 0, "2");
+        kit::type_and_commit(&mut h, "Copies", 0, "2");
+        kit::click(&mut h, CHECK, "Grayscale", 0);
+        kit::pick(&mut h, "Two-sided", "Short edge");
         kit::click(&mut h, RADIO, "Range:", 0);
         kit::type_and_commit(&mut h, "Pages:", 0, "1-1");
         kit::click(&mut h, CHECK, "Printer's Marks", 0);
         let d = kit::draft(&h);
         assert_eq!((d.s("copies"), d.s("range"), d.s("pages"), d.b("marks")), ("2".to_owned(), "range".to_owned(), "1-1".to_owned(), true));
+        assert_eq!(d.s("duplex"), "short-edge");
+        assert!(d.b("grayscale"));
         h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("status".into(), json!("No printer is available"));
         kit::steps(&mut h, 3);
         let _ = h.get_by_label("No printer is available");

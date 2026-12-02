@@ -23,7 +23,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 fn printers() -> Value {
-    let printers = craft_print::printers();
+    let printers = craft_print::printer_queues();
     let default = printers.iter().find(|p| p.default).map(|p| p.name.clone());
     let names: Vec<_> = printers.into_iter().map(|p| p.name).collect();
     json!({"printers": names, "default": default})
