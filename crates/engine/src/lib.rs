@@ -909,7 +909,9 @@ impl Session {
         }
         let mut d = (*st.doc).clone();
         if overset {
-            let _ = cmd::place_text_autoflow(&mut d, sid, 500, "Smart Text Reflow", true);
+            if cmd::place_text_autoflow(&mut d, sid, 500, "Smart Text Reflow", true).is_err() {
+                return;
+            }
         } else {
             // Drop the last pages while all they hold is empty frames of the story.
             while let Some(story) = d.story(sid) {

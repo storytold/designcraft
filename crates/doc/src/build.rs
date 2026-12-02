@@ -812,17 +812,16 @@ impl Document {
     }
 
     /// In a document saved by a version whose built-in [Basic Graphics Frame] stroke was 1 pt
-    /// [Black] ([`Styles::graphic_frame_stroke_current`] false), changes that stroke to no stroke,
-    /// so that images placed into the document get no border. The style keeps a stroke that
-    /// differs from that value, and keeps the 1 pt [Black] stroke when an item using the style
-    /// has it. Returns whether the stroke changed.
+    /// [Black] ([`Styles::graphic_frame_stroke_current`] false), changes that stroke to no stroke
+    /// when the entire style matches the legacy built-in and no item using the style has that
+    /// stroke. Returns whether the stroke changed.
     pub fn drop_legacy_graphic_frame_stroke(&mut self) -> bool {
         if self.styles.graphic_frame_stroke_current {
             return false;
         }
-        let legacy = Some(crate::Stroke::default());
-        let drop = self.styles.object_style(crate::BASIC_GRAPHICS_FRAME).is_some_and(|os| os.stroke == legacy)
-            && !self.placed_items().iter().any(|it| it.object_style == crate::BASIC_GRAPHICS_FRAME && Some(&it.stroke) == legacy.as_ref());
+        let legacy = crate::ObjectStyle { name: crate::BASIC_GRAPHICS_FRAME.into(), stroke: Some(crate::Stroke::default()), ..Default::default() };
+        let drop = self.styles.object_style(crate::BASIC_GRAPHICS_FRAME) == Some(&legacy)
+            && !self.placed_items().iter().any(|it| it.object_style == crate::BASIC_GRAPHICS_FRAME && Some(&it.stroke) == legacy.stroke.as_ref());
         let styles = self.styles_mut();
         styles.graphic_frame_stroke_current = true;
         if drop && let Some(os) = styles.object.iter_mut().find(|os| os.name == crate::BASIC_GRAPHICS_FRAME) {
@@ -1053,6 +1052,26 @@ mod tests {
         used.insert_item(SpreadRef::Doc(0), it, None).unwrap();
         assert!(!used.drop_legacy_graphic_frame_stroke());
         assert_eq!((stroke(&used), used.styles.graphic_frame_stroke_current), (Some(Stroke::default()), true), "an item follows the stroke");
+
+        let changes: [fn(&mut crate::ObjectStyle); 8] = [
+            |os| os.based_on = Some(crate::NO_OBJECT_STYLE.into()),
+            |os| os.fill = Some(crate::Fill::none()),
+            |os| os.stroke = Some(Stroke::none()),
+            |os| os.paragraph_style = Some(crate::BASIC_PARAGRAPH.into()),
+            |os| os.apply_next_style = true,
+            |os| os.text_frame = Some(Default::default()),
+            |os| os.effects = Some(Default::default()),
+            |os| os.corners = Some(Default::default()),
+        ];
+        for change in changes {
+            let mut customized = doc(false);
+            let os = customized.styles_mut().object.iter_mut().find(|o| o.name == BASIC_GRAPHICS_FRAME).unwrap();
+            change(os);
+            let saved = os.clone();
+            assert!(!customized.drop_legacy_graphic_frame_stroke(), "{saved:?}");
+            assert_eq!(customized.styles.object_style(BASIC_GRAPHICS_FRAME), Some(&saved));
+            assert!(customized.styles.graphic_frame_stroke_current);
+        }
     }
 
     /// A document whose parent spread has no pages passes `check()`; showing the parent behind a

@@ -1,6 +1,59 @@
 use super::*;
 
 #[test]
+fn autoflow_stops_when_the_default_style_leaves_no_text_height() {
+    use designcraft_doc::{TextFrameOptions, build::NewDocument};
+
+    for primary in [false, true] {
+        for vertical in [false, true] {
+            let inset = if vertical { [0.0, 1000.0, 0.0, 1000.0] } else { [1000.0, 0.0, 1000.0, 0.0] };
+            let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..Default::default() });
+            let name = d.styles.default_text_frame.clone();
+            let os = d.styles_mut().object.iter_mut().find(|os| os.name == name).unwrap();
+            os.text_frame = Some(TextFrameOptions { inset, ..Default::default() });
+            let rect = d.page(0).unwrap().margin_rect();
+            let layer = d.default_layer();
+            let (id, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, "Body", ParaFormat::default()).unwrap();
+            d.story_mut(sid).unwrap().vertical = vertical;
+            assert_eq!(d.item(id).unwrap().bounds(), rect);
+            assert!(d.item(id).unwrap().text_area().is_zero_area());
+
+            let error = autoflow(&mut d, sid, 3, "file.place", primary).unwrap_err();
+            assert!(error.to_string().contains("no usable text height"), "{error}");
+            assert!(d.page_count() < 4, "autoflow must stop before exhausting its page limit");
+            assert_eq!(d.story(sid).unwrap().text, "Body");
+            d.check().unwrap();
+        }
+    }
+}
+
+#[test]
+fn smart_reflow_keeps_the_document_when_the_default_style_leaves_no_text_height() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+    s.edit(|d, _| {
+        let name = d.styles.default_text_frame.clone();
+        let os = d.styles_mut().object.iter_mut().find(|os| os.name == name).unwrap();
+        os.text_frame = Some(designcraft_doc::TextFrameOptions { inset: [1000.0, 0.0, 1000.0, 0.0], ..Default::default() });
+        let rect = d.page(0).unwrap().margin_rect();
+        let layer = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, layer, "Body", ParaFormat::default())?;
+        d.settings.primary_story = Some(sid);
+        Ok(())
+    })
+    .unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let error =
+        s.execute("file.place", &json!({"name": "body.txt", "base64": super::super::file::base64_encode(b"Body"), "autoflow": true})).unwrap_err();
+    assert!(error.to_string().contains("no usable text height"), "{error}");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+    s.smart_reflow();
+    assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+    s.smart_reflow();
+    assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+}
+
+#[test]
 fn place_text_file_with_autoflow() {
     let dir = std::env::temp_dir().join(format!("dc-place-text-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
