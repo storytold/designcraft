@@ -34,6 +34,35 @@ fn pdf_export_reports_a_missing_family() {
 }
 
 #[test]
+fn pdf_export_distinguishes_missing_family_substitutions_by_style() {
+    let family = "Missing Export Family";
+    let mut s = document(family, "Regular");
+    let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let sid = *d.stories.keys().next().unwrap();
+    d.story_mut(sid).unwrap().format_chars(2..4, |f| f.over.font_style = Some("Italic".into()));
+    let inventory = s.execute("font.list", &json!({})).unwrap();
+    let fonts: Vec<_> = inventory.as_array().unwrap().iter().filter(|f| f["family"] == family).collect();
+    assert_eq!(fonts.len(), 2, "{inventory}");
+    assert!(fonts.iter().all(|f| f["missing"] == true), "{inventory}");
+    assert_eq!(fonts[0]["resolvedFamily"], fonts[1]["resolvedFamily"], "{inventory}");
+    assert_ne!(fonts[0]["resolvedStyle"], fonts[1]["resolvedStyle"], "the substitutions use different faces: {inventory}");
+
+    let w = warnings(&mut s, json!({}));
+    let missing: Vec<_> = w.iter().filter(|w| w.starts_with("Missing font:")).collect();
+    assert_eq!(missing.len(), 2, "distinct substituted faces must not be deduplicated: {w:?}");
+    for f in fonts {
+        let expected = format!(
+            "Missing font: {} {} (using {} {})",
+            family,
+            f["style"].as_str().unwrap(),
+            f["resolvedFamily"].as_str().unwrap(),
+            f["resolvedStyle"].as_str().unwrap()
+        );
+        assert!(missing.iter().any(|w| **w == expected), "replacement face is reported: {expected}; {w:?}");
+    }
+}
+
+#[test]
 fn pdf_export_reports_a_missing_style() {
     reports_substitute("Source Serif 4", "Unavailable Export Style", "Missing font style:");
 }

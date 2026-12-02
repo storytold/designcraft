@@ -39,7 +39,7 @@ pub(super) fn warnings(d: &Document, cache: &Cache, opts: &PdfOptions, pages: Op
         .into_iter()
         .filter_map(|f| {
             if f.missing {
-                Some(format!("Missing font: {} (using {})", f.family, f.resolved_family))
+                Some(format!("Missing font: {} {} (using {} {})", f.family, f.style, f.resolved_family, f.resolved_style))
             } else if f.style_missing {
                 Some(format!("Missing font style: {} {} (using {} {})", f.family, f.style, f.resolved_family, f.resolved_style))
             } else {
