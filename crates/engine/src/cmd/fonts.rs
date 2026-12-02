@@ -112,7 +112,10 @@ fn list(d: &Document) -> Vec<Value> {
 fn tally_styles(d: &Document, used: &mut FontTally) {
     let styles = &d.styles;
     let paragraph = styles.paragraph.iter().filter_map(|ps| Some((ps.chars.font_family.clone()?, para_font_style(styles, &ps.name))));
-    let character = styles.character.iter().filter_map(|cs| Some((cs.chars.font_family.clone()?, char_font_style(styles, &cs.name))));
+    // A character style that sets no font style takes it from the paragraph it is used in, so no
+    // font style row stands for it: it is left out here, and `font.replace` without a style
+    // still changes it.
+    let character = styles.character.iter().filter_map(|cs| Some((cs.chars.font_family.clone()?, char_font_style(styles, &cs.name)?)));
     for (family, style) in paragraph.chain(character) {
         if let Some(composite) = styles.composite_font(&family) {
             for e in &composite.entries {
@@ -129,9 +132,10 @@ fn para_font_style(styles: &Styles, name: &str) -> String {
     styles.resolve_para_style(name).1.font_style
 }
 
-/// The font style character style `name` sets, through its Based On chain (Regular when none does).
-fn char_font_style(styles: &Styles, name: &str) -> String {
-    styles.char_style_attrs(name).font_style.unwrap_or_else(|| "Regular".into())
+/// The font style character style `name` sets, through its Based On chain; None when none does
+/// (the style then takes it from the paragraph it is used in).
+fn char_font_style(styles: &Styles, name: &str) -> Option<String> {
+    styles.char_style_attrs(name).font_style
 }
 
 pub(super) type FontTally = BTreeMap<(String, String), (usize, std::collections::BTreeSet<char>)>;
@@ -232,10 +236,11 @@ pub(super) fn describe_fonts(d: &Document, used: FontTally) -> Vec<UsedFont> {
 }
 
 /// Replace the font in a sparse attribute set (only where the family is set); `effective` is the
-/// font style the set resolves to. True when it changed.
-fn swap(a: &mut CharAttrs, effective: &str, family: &str, style: Option<&str>, to_family: &str, to_style: Option<&str>) -> bool {
+/// font style the set resolves to (None when it takes the style from elsewhere, so it matches no
+/// given style). True when it changed.
+fn swap(a: &mut CharAttrs, effective: Option<&str>, family: &str, style: Option<&str>, to_family: &str, to_style: Option<&str>) -> bool {
     let fam_ok = a.font_family.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(family));
-    let style_ok = style.is_none_or(|s| effective.eq_ignore_ascii_case(s));
+    let style_ok = style.is_none_or(|s| effective.is_some_and(|e| e.eq_ignore_ascii_case(s)));
     if !fam_ok || !style_ok {
         return false;
     }
@@ -315,11 +320,11 @@ fn replace(s: &mut Session, p: &Value) -> Result<Value> {
             let st = d.styles_mut();
             for ps in &mut st.paragraph {
                 let effective = para_font_style(&original_styles, &ps.name);
-                changed += swap(&mut ps.chars, &effective, &family, style.as_deref(), &to_family, to_style.as_deref()) as usize;
+                changed += swap(&mut ps.chars, Some(&effective), &family, style.as_deref(), &to_family, to_style.as_deref()) as usize;
             }
             for cs in &mut st.character {
                 let effective = char_font_style(&original_styles, &cs.name);
-                changed += swap(&mut cs.chars, &effective, &family, style.as_deref(), &to_family, to_style.as_deref()) as usize;
+                changed += swap(&mut cs.chars, effective.as_deref(), &family, style.as_deref(), &to_family, to_style.as_deref()) as usize;
             }
             for f in &mut st.composite_fonts {
                 for e in &mut f.entries {

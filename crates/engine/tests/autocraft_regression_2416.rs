@@ -49,8 +49,26 @@ fn a_missing_font_only_an_unused_style_names_is_listed_and_replaced() {
         let family = doc.styles.para(name).unwrap().chars.font_family.as_deref();
         assert_eq!(family, Some("Source Sans 3"), "{name}");
     }
-    for name in ["UnusedChar", "FamilyOnlyChar"] {
-        let family = doc.styles.char_style(name).unwrap().chars.font_family.as_deref();
-        assert_eq!(family, Some("Source Sans 3"), "{name}");
-    }
+    let family = |name: &str| doc.styles.char_style(name).unwrap().chars.font_family.clone();
+    assert_eq!(family("UnusedChar").as_deref(), Some("Source Sans 3"));
+    // It sets no font style, so no font style row stands for it: replacing by style leaves it.
+    assert_eq!(family("FamilyOnlyChar").as_deref(), Some("Missing Sans"));
+    s.execute("font.replace", &json!({"family": "Missing Sans", "toFamily": "Source Sans 3"})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.styles.char_style("FamilyOnlyChar").unwrap().chars.font_family.as_deref(), Some("Source Sans 3"));
+}
+
+#[test]
+fn replacing_regular_leaves_a_family_only_character_style_used_in_bold_text() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("style.character.create", &json!({"name": "FamilyOnlyChar", "chars": {"fontFamily": "Missing Sans"}})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Bold", "chars": {"fontFamily": "Source Sans 3", "fontStyle": "Bold"}})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Plain", "chars": {"fontFamily": "Missing Sans", "fontStyle": "Regular"}})).unwrap();
+    let list = s.execute("font.list", &json!({})).unwrap();
+    assert!(list.as_array().unwrap().iter().all(|f| f["style"] != "Bold" || f["family"] != "Missing Sans"), "{list}");
+    s.execute("font.replace", &json!({"family": "Missing Sans", "style": "Regular", "toFamily": "Source Sans 3", "toStyle": "Regular"})).unwrap();
+    let styles = &s.doc().unwrap().doc.styles;
+    let cs = styles.char_style("FamilyOnlyChar").unwrap();
+    assert_eq!((cs.chars.font_family.as_deref(), cs.chars.font_style.as_deref()), (Some("Missing Sans"), None));
+    assert_eq!(styles.para("Plain").unwrap().chars.font_family.as_deref(), Some("Source Sans 3"));
 }
