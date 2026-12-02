@@ -113,7 +113,7 @@ strip "$STAGE/bin/designcraft" "$STAGE/bin/designcraft-cli" 2>/dev/null || true
 # bash, zsh and fish read there.
 CLI_DOCS="$HOST_BIN/examples/man-and-completions"
 if [[ ! -x "$CLI_DOCS" ]]; then
-  echo "error: $CLI_DOCS is not built (cargo build --release -p designcraft-cli --example man-and-completions)" >&2
+  echo "error: $CLI_DOCS is not built (env -u CARGO_BUILD_TARGET cargo build --release -p designcraft-cli --example man-and-completions)" >&2
   exit 1
 fi
 "$CLI_DOCS" "$WORK/cli-docs"

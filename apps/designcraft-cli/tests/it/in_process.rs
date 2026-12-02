@@ -141,7 +141,11 @@ fn script_runs_steps_and_saves_and_exports() {
 #[test]
 fn connecting_to_a_closed_port_is_a_command_failure_not_a_usage_error() {
     let port = closed_port();
-    for args in [&["script", "--connect", &port][..], &["mcp", "--connect", &port], &["app", "--connect", &port, "document.inspect"]] {
+    // `script` with no FILE reads stdin first; pass an empty script so the test reaches `connect`.
+    let dir = Dir::new("connect");
+    let script = dir.file("empty.dcs");
+    std::fs::write(&script, "").unwrap();
+    for args in [&["script", &script, "--connect", &port][..], &["mcp", "--connect", &port], &["app", "--connect", &port, "document.inspect"]] {
         let (code, out, err) = run(args);
         assert_eq!((code, out.as_str()), (1, ""), "{args:?}: {err}");
         assert!(err.starts_with("error:") && err.contains(&port), "{args:?}: {err}");
@@ -281,4 +285,25 @@ fn dump_failures_are_reported_and_bench_accepts_the_flag() {
     let (code, _, err) = run(&["bench", &dir.file("missing.designcraft"), "--dump", &dir.file("pictures")]);
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("error:"), "{err}");
+}
+
+/// `--cmd file.open` must also hit the WouldReplace guard, not only `--in`.
+#[test]
+fn run_refuses_an_image_export_after_cmd_open() {
+    let dir = Dir::new("cmd-replace");
+    let input = dir.file("doc.designcraft");
+    let (code, _, err) = run(&["run", "--sample", "--export", &input]);
+    assert_eq!(code, 0, "{err}");
+    assert!(Path::new(&input).is_file());
+    #[cfg(unix)]
+    {
+        let alias = dir.file("alias.png");
+        std::os::unix::fs::symlink(&input, &alias).unwrap();
+        let cmd = format!("file.open={{\"path\":{}}}", serde_json::Value::String(input.clone()));
+        let (code, out, err) = run(&["run", "--cmd", &cmd, "--export", &alias]);
+        assert_eq!((code, out.as_str()), (1, ""), "{err}");
+        assert!(err.contains("would replace") || err.contains("is the document"), "{err}");
+        let bytes = std::fs::read(&input).unwrap();
+        assert!(!bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "the input was overwritten");
+    }
 }

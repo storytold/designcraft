@@ -81,12 +81,24 @@ where
         }
     };
     let mut io = Io { out, err };
-    match commands::dispatch(cli.command, &mut io) {
-        Ok(()) => 0,
+    let result = match commands::dispatch(cli.command, &mut io) {
+        Ok(()) => Ok(0),
         // A reader that stopped early (a closed pipe) ends the program quietly, as ripgrep does.
-        Err(CliError::Stdout(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
+        Err(CliError::Stdout(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(0),
         Err(e) => {
             errln!(io, "error: {e}");
+            return 1;
+        }
+    };
+    // The help/version path already flushes; do the same after a command so a late write error is reported.
+    match result.and_then(|code| match io.out.flush() {
+        Ok(()) => Ok(code),
+        Err(w) if w.kind() == std::io::ErrorKind::BrokenPipe => Ok(code),
+        Err(w) => Err(w),
+    }) {
+        Ok(code) => code,
+        Err(w) => {
+            errln!(io, "error: {}", CliError::Stdout(w));
             1
         }
     }

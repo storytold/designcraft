@@ -1,6 +1,6 @@
 //! What each subcommand does once its arguments are parsed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use designcraft_engine::Session;
 use serde_json::{Value, json};
@@ -155,8 +155,8 @@ fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
     let mut page = 0usize;
     let mut scale = 1.0f64;
     let mut opened = false;
-    // The documents `--in` opened: an image is never written over one of them.
-    let mut inputs: Vec<&Path> = Vec::new();
+    // Documents opened with `--in` or with `--cmd file.open` / `file.openIdml`: an image is never written over one of them.
+    let mut inputs: Vec<PathBuf> = Vec::new();
     let mut pdf_opts = json!({});
     // Earlier --cmd results, for `$N.path` references.
     let mut results: Vec<Value> = Vec::new();
@@ -164,7 +164,7 @@ fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
         match step {
             RunStep::Open(p) => {
                 s.execute("file.open", &json!({"path": unicode(p)?})).map_err(CliError::engine)?;
-                inputs.push(p);
+                inputs.push(p.clone());
                 opened = true;
             }
             RunStep::Sample => {
@@ -180,6 +180,11 @@ fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
                 let p = designcraft_engine::script::resolve(&c.params, &results).map_err(|e| CliError::Engine(format!("--cmd {id}: {e}")))?;
                 // A key the command's description doesn't name is an error, not a default (#776).
                 designcraft_engine::check_params(id, &p).map_err(CliError::engine)?;
+                if matches!(id, "file.open" | "file.openIdml") {
+                    if let Some(path) = p.get("path").and_then(Value::as_str) {
+                        inputs.push(PathBuf::from(path));
+                    }
+                }
                 let r = s.execute(id, &p).map_err(CliError::engine)?;
                 results.push(r.clone());
                 if !r.is_null() {
@@ -210,7 +215,7 @@ fn handle_export(
     kind: Export,
     (page, scale): (usize, f64),
     pdf_opts: &Value,
-    inputs: &[&Path],
+    inputs: &[PathBuf],
     io: &mut Io,
 ) -> Result<(), CliError> {
     if kind == Export::Image {
@@ -249,10 +254,12 @@ fn handle_export(
     Ok(())
 }
 
-/// A page as PNG, or as JPEG for `.jpg` and `.jpeg`. It is written through a link, so an `out` that names one of the
-/// documents `--in` opened is refused (RFC-0018: nothing destructive by default), as `thumbnail` does.
-fn export(s: &mut Session, out: &Path, page: usize, scale: f64, inputs: &[&Path], io: &mut Io) -> Result<(), CliError> {
-    if let Some(input) = inputs.iter().find(|input| names_the_same_file(input, out)) {
+/// A page as PNG, or as JPEG for `.jpg` and `.jpeg`. It is written through a link, so an `out` that names a document
+/// this run opened (`--in` or `--cmd file.open`) is refused (RFC-0018: nothing destructive by default), as `thumbnail` does.
+fn export(s: &mut Session, out: &Path, page: usize, scale: f64, inputs: &[PathBuf], io: &mut Io) -> Result<(), CliError> {
+    // The session's path covers opens that did not go through `--in`, including `--cmd file.open`.
+    let session_path = s.doc().ok().and_then(|d| d.path.as_deref()).map(PathBuf::from);
+    if let Some(input) = inputs.iter().map(PathBuf::as_path).chain(session_path.as_deref()).find(|input| names_the_same_file(input, out)) {
         return Err(CliError::WouldReplace { out: out.to_owned(), input: input.to_path_buf() });
     }
     let st = s.doc().map_err(CliError::engine)?;
@@ -261,8 +268,8 @@ fn export(s: &mut Session, out: &Path, page: usize, scale: f64, inputs: &[&Path]
     let img = r
         .render_page(&st.doc, &s.cache, page, scale, true, &designcraft_render::RenderOptions { printing_only: true, ..Default::default() })
         .ok_or(CliError::Usage("no such page"))?;
-    // Only the extension decides, and a name that isn't Unicode has none that detection could read as `.jpg`.
-    let jpeg = out.to_str().is_some_and(|name| craft_file_formats::detect(name, &[]) == Some(craft_file_formats::Format::Jpeg));
+    // Only the extension decides: a non-Unicode name can still end in `.jpg`.
+    let jpeg = out.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
     let bytes = if jpeg { img.to_jpeg(90) } else { img.to_png() };
     designcraft_engine::atomic::write_atomic(out, &bytes).map_err(|source| CliError::File { path: out.into(), source })?;
     errln!(io, "wrote {} ({}×{}, {:.1} ms, {} glyphs)", out.display(), img.width, img.height, t.elapsed().as_secs_f64() * 1000.0, r.stats.glyphs);
