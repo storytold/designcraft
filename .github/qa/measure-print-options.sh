@@ -40,12 +40,14 @@ PY
     done
     pdfinfo "$results/$case.pdf" >"$results/$case.pdfinfo"
     grep -Eq '^Pages: +1$' "$results/$case.pdfinfo"
+    pdftoppm -r 72 -singlefile "$results/$case.pdf" "$RUNNER_TEMP/designcraft-$case"
 done
 
-python3 - "$results" <<'PY'
-import json, pathlib, re, sys
+python3 - "$results" "$RUNNER_TEMP" <<'PY' | tee "$results/verification.log"
+import collections, json, pathlib, re, sys
 
 root = pathlib.Path(sys.argv[1])
+rasters = pathlib.Path(sys.argv[2])
 default = json.loads((root / 'default.json').read_text())
 explicit = json.loads((root / 'explicit.json').read_text())
 assert default['queueDefault'] == explicit['queueDefault'], (default, explicit)
@@ -67,5 +69,21 @@ for case in ('default', 'explicit'):
         # Check the job request received by cupsd, rather than supported/default attributes.
         rx = rf"cupsdProcessIPPRequest: {re.escape(key)} \S+ '{re.escape(value)}'"
         assert bool(re.search(rx, log)) == (case == 'explicit'), (case, key, value)
-    print(f'{case}: spooler receipt, request attributes and captured PDF verified')
+    info = (root / f'{case}.pdfinfo').read_text()
+    dims = re.search(r'^Page size:\s+([0-9.]+) x ([0-9.]+) pts', info, re.M)
+    assert dims, info
+    expect_size = (612, 792) if case == 'explicit' else (595.276, 841.89)
+    assert all(abs(float(got)-want) < 0.1 for got, want in zip(dims.groups(), expect_size)), dims.groups()
+    magic, size, maximum, pixels = (rasters / f'designcraft-{case}.ppm').read_bytes().split(b'\n', 3)
+    assert magic == b'P6' and maximum == b'255', (magic, size, maximum)
+    counts = collections.Counter(zip(pixels[::3], pixels[1::3], pixels[2::3]))
+    del counts[(255, 255, 255)]
+    swatch, area = counts.most_common(1)[0]
+    assert area > 400, (case, swatch, area)
+    if case == 'explicit':
+        assert all(r == g == b for r, g, b in counts), counts.most_common(8)
+        assert 70 < swatch[0] < 180, swatch
+    else:
+        assert swatch[2] - swatch[0] > 100, swatch
+    print(f'{case}: {dims.group(1)} × {dims.group(2)} pt PDF, swatch RGB{swatch} over {area} pixels, spooler receipt and request attributes verified')
 PY
