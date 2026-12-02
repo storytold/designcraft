@@ -158,13 +158,15 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
     if file.as_ref().and_then(|f| info_text(pdf, f, b"GTS_PDFXVersion")).as_deref() != Some("PDF/X-4") {
         issues.push("the document information doesn't name PDF/X-4".into());
     }
-    if !text.contains("pdfxid:GTS_PDFXVersion>PDF/X-4<") {
+    let xmp = file.as_ref().and_then(xmp_metadata);
+    let property = |name: &str| xmp.as_ref().and_then(|x| xmp_property(x, name));
+    if property("pdfxid:GTS_PDFXVersion").as_deref() != Some("PDF/X-4") {
         issues.push("the XMP metadata doesn't name PDF/X-4".into());
     }
-    if !text.contains("<xmp:MetadataDate>") {
+    if property("xmp:MetadataDate").is_none() {
         issues.push("the XMP metadata has no xmp:MetadataDate".into());
     }
-    if !text.contains("<xmpMM:VersionID>") {
+    if property("xmpMM:VersionID").is_none() {
         issues.push("the XMP metadata has no xmpMM:VersionID".into());
     }
     if text.contains("/Interpolate true") {
@@ -190,6 +192,29 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
 /// object; `None` when the file can't be read or doesn't name one.
 pub fn pdfx_version(pdf: &[u8]) -> Option<String> {
     info_text(pdf, &craft_pdf::syntax::Pdf::new(pdf.to_vec()).ok()?, b"GTS_PDFXVersion")
+}
+
+/// The XMP namespaces the PDF/X-4 check reads, by URI, with the prefixes it names them by.
+const XMP_NAMESPACES: &[(&str, &str)] =
+    &[("pdfxid", "http://www.npes.org/pdfx/ns/id/"), ("xmp", "http://ns.adobe.com/xap/1.0/"), ("xmpMM", "http://ns.adobe.com/xap/1.0/mm/")];
+
+/// The catalog's XMP metadata packet as XML, its names in [`XMP_NAMESPACES`] given those
+/// prefixes whatever prefix the packet binds them to and wherever it declares them. Read
+/// strictly: a packet that isn't well-formed (an undefined entity included) names nothing.
+fn xmp_metadata(file: &craft_pdf::syntax::Pdf) -> Option<craft_xml::El> {
+    let xref = file.xref();
+    let catalog = xref.get::<Dict<'_>>(xref.root_id())?;
+    let data = catalog.get::<Stream<'_>>(b"Metadata")?.decoded().ok()?;
+    let names = craft_xml::Canonical::new(XMP_NAMESPACES);
+    craft_xml::Options::canonical(&names).strict().parse(&data).ok()
+}
+
+/// The value of the XMP property `name` (`prefix:local`, a prefix of [`XMP_NAMESPACES`]),
+/// trimmed: written as an element, or as an attribute (the shorthand on `rdf:Description`).
+fn xmp_property(xmp: &craft_xml::El, name: &str) -> Option<String> {
+    std::iter::once(xmp)
+        .chain(xmp.descendants())
+        .find_map(|el| if el.name == name { Some(el.text().trim().to_string()) } else { el.attr(name).map(|v| v.trim().to_string()) })
 }
 
 /// The catalog's `GTS_PDFX` output intents, read as objects (whitespace and object streams
