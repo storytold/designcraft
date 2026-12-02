@@ -352,6 +352,14 @@ fn document_setup_keeps_resized_pages_unless_the_size_is_edited() {
         confirm(&mut app).unwrap();
         assert_eq!(sizes(&app), before, "{edit}");
     }
+    // Edit the height while page 2 still has its own width.
+    assert_ne!(before[0].0, before[1].0);
+    crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
+    setup_fields(&mut app, json!({"height": "600 pt"}));
+    confirm(&mut app).unwrap();
+    let expected: Vec<_> = before.iter().map(|&(width, _)| (width, 600.0)).collect();
+    assert_eq!(sizes(&app), expected);
+
     // An edited width still goes to every page.
     crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
     setup_fields(&mut app, json!({"width": "500 pt"}));
