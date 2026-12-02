@@ -7,6 +7,9 @@ use super::str_param;
 use super::{CommandSpec, bad, cmd, has_doc};
 use crate::{Result, Session};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod grayscale;
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "file.printers", "Printers", [], None, "{} → {printers: [names], default}", super::always, |_, _| Ok(printers())),
@@ -145,7 +148,10 @@ fn print_with(
         if let (Some(pages), Some(o)) = (&pages, params.as_object_mut()) {
             o.insert("pages".into(), json!(pages.iter().map(|p| p.saturating_add(1)).collect::<Vec<_>>()));
         }
-        let pdf = super::export::pdf_export(s, &params)?;
+        let mut pdf = super::export::pdf_export(s, &params)?;
+        if job.grayscale && !dry {
+            pdf.bytes = grayscale::convert(&pdf.bytes, &title).map_err(|error| bad("file.print", error.to_string()))?;
+        }
         let command = craft_print::command_preview(&job).map_err(|e| bad("file.print", e.to_string()))?;
         total_pages += pages.as_ref().or(opts.pages.as_ref()).map_or(d.page_count(), Vec::len);
         total_bytes += pdf.bytes.len();
@@ -221,7 +227,7 @@ mod tests {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 4})).unwrap();
         // A fixed creation date: both exports would otherwise take the clock's second.
-        let params = json!({"printer": "Office (east)", "copies": 2, "collate": false, "duplex": "short-edge", "grayscale": true,
+        let params = json!({"printer": "Office (east)", "copies": 2, "collate": false, "duplex": "short-edge",
             "pages": "2-3", "marks": true, "bleed": true, "created": 1_700_000_000});
         let expected = super::super::export::pdf_export(&s, &params).unwrap().bytes;
         let r = print_with(&mut s, &params, |pdf, job| {
@@ -232,7 +238,7 @@ mod tests {
             assert_eq!(job.copies, 2);
             assert!(!job.collate);
             assert_eq!(job.duplex, Some(craft_print::Duplex::ShortEdge));
-            assert!(job.grayscale);
+            assert!(!job.grayscale);
             assert_eq!(job.scaling, craft_print::Scaling::ShrinkToFit);
             assert!(!job.title.is_empty());
             Ok("request id is Office-1".into())
@@ -248,6 +254,26 @@ mod tests {
         assert!(print_with(&mut s, &json!({"created": "today"}), |_, _| panic!("an invalid date must not spool")).is_err());
         assert!(print_with(&mut s, &json!({"duplex": "both"}), |_, _| panic!("an invalid duplex mode must not spool")).is_err());
         assert!(print_with(&mut s, &json!({"grayscale": "yes"}), |_, _| panic!("an invalid color mode must not spool")).is_err());
+    }
+
+    #[test]
+    fn grayscale_spools_neutral_art_and_keeps_the_driver_hint() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 180, "height": 120, "pages": 1})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [10, 10, 160, 100]})).unwrap()["id"].clone();
+        s.execute("object.fill", &json!({"ids": [id], "swatch": "C=100 M=0 Y=0 K=0"})).unwrap();
+        for grayscale in [false, true] {
+            print_with(&mut s, &json!({"grayscale": grayscale}), |pdf, job| {
+                assert_eq!(job.grayscale, grayscale);
+                assert_eq!(designcraft_render::pdf_page_sizes(pdf).unwrap(), [(180.0, 120.0)]);
+                let page = designcraft_render::render_pdf_page_checked(pdf, 0, 200).unwrap();
+                let art = page.data().iter().filter(|p| p.a == 255 && p.r < 220);
+                assert!(art.clone().count() > 400, "the printed swatch is visible");
+                assert_eq!(art.clone().all(|p| p.r == p.g && p.g == p.b), grayscale);
+                Ok("request id is Office-1".into())
+            })
+            .unwrap();
+        }
     }
 
     /// File › Print spools the PDF that File › Export PDF writes with the same settings: soft
