@@ -268,6 +268,14 @@ impl DesignApp {
     /// window: on macOS Save and message boxes are sheets on it.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn show_file_dialogs<W: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle>(&mut self, parent: Option<&W>) {
+        #[cfg(windows)]
+        crate::dialogs::print_controls::show_driver_dialog(
+            self,
+            parent.and_then(|window| match window.window_handle().ok()?.as_raw() {
+                raw_window_handle::RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+                _ => None,
+            }),
+        );
         self.file_dialogs.show_pending(parent);
     }
 

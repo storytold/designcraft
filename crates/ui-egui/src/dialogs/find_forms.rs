@@ -304,13 +304,8 @@ fn format_settings(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
         d.fields.remove(FORMAT_EDIT);
         return;
     };
-    let mut fd = Dialog {
-        id: "changeFormat".into(),
-        fields: d.fields.get(FORMAT_EDIT).and_then(Value::as_object).cloned().unwrap_or_default(),
-        unit: d.unit,
-        vertical_unit: None,
-        contents: None,
-    };
+    let mut fd = Dialog::new("changeFormat", d.fields.get(FORMAT_EDIT).cloned().unwrap_or_default());
+    fd.unit = d.unit;
     if fd.s("section").is_empty() {
         fd.fields.insert("section".into(), json!("style"));
     }

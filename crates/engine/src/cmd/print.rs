@@ -67,13 +67,32 @@ pub fn job_options(p: &Value) -> Result<craft_print::Job> {
     })
 }
 
+#[cfg(windows)]
+impl Session {
+    /// Attaches settings returned by the native dialog to the next `file.print` command.
+    /// The command consumes the settings on every result and uses them only for the chosen queue.
+    /// The host clears the staging slot if it does not dispatch the command.
+    pub fn stage_print_driver_settings(&mut self, settings: Option<craft_print::DriverSettings>) {
+        if let Some(active) = self.active_mut() {
+            active.staged_print_driver_settings.0 = settings;
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn print_with(
     s: &mut Session,
     p: &Value,
     mut submit: impl FnMut(&[u8], &craft_print::Job) -> std::result::Result<String, craft_print::Error>,
 ) -> Result<Value> {
+    #[cfg(windows)]
+    let driver_settings = s.active_mut().and_then(|active| active.staged_print_driver_settings.0.take());
     let job = job_options(p)?;
+    #[cfg(windows)]
+    let job = {
+        let driver_settings = driver_settings.filter(|settings| job.printer.as_deref() == Some(settings.printer()));
+        craft_print::Job { driver_settings, ..job }
+    };
     let d = &s.doc()?.doc;
     let opts = super::export::options(p, d.page_count())?;
     // Layouts: their pages, in one job or a job each (`None`: the pages `p` names).
@@ -221,6 +240,46 @@ mod tests {
             }
         }
         assert!(matched, "File › Print spools Export PDF's bytes");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn driver_properties_are_used_once_and_only_for_the_chosen_queue() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2})).unwrap();
+        // A DEVMODE header with a fixed size and no vendor data. The test stops at the spooler boundary.
+        let mut bytes = vec![0; 220];
+        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+        let dev_mode = craft_print::rgb::DevMode::from_bytes(bytes).unwrap();
+        let settings = craft_print::DriverSettings::new("Office", dev_mode);
+        let chosen = json!({"printer": "Office", "pages": "2"});
+        s.stage_print_driver_settings(Some(settings.clone()));
+        // The responsive print worker owns a document snapshot, while the UI clears its slot.
+        let mut worker = Session::new();
+        worker.add_document(s.doc().unwrap().clone());
+        s.stage_print_driver_settings(None);
+        let printed = print_with(&mut worker, &chosen, |_, job| {
+            assert_eq!(job.driver_settings.as_ref(), Some(&settings));
+            Ok(String::new())
+        })
+        .unwrap();
+        assert_eq!(printed["pages"], 1);
+        print_with(&mut worker, &chosen, |_, job| {
+            assert!(job.driver_settings.is_none(), "a second command must not inherit the first job's settings");
+            Ok(String::new())
+        })
+        .unwrap();
+
+        s.stage_print_driver_settings(Some(settings.clone()));
+        print_with(&mut s, &json!({"printer": "Other office"}), |_, job| {
+            assert!(job.driver_settings.is_none(), "the settings belong to another queue");
+            Ok(String::new())
+        })
+        .unwrap();
+
+        s.stage_print_driver_settings(Some(settings));
+        assert!(print_with(&mut s, &json!({"duplex": "bad"}), |_, _| panic!("the invalid job must not spool")).is_err());
+        assert!(s.doc().unwrap().staged_print_driver_settings.0.is_none(), "even an early refusal consumes the staged settings");
     }
 
     #[test]
