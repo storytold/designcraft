@@ -468,6 +468,98 @@ fn a_frame_with_pasted_in_content_shows_its_own_edge_only() {
     );
 }
 
+/// A frame slanted by about its own width has one diagonal near vertical. The X fell back to the
+/// bounds when either diagonal was near an axis, so while the top points were dragged across that
+/// range it jumped from the corners to the bounds and back; only a diamond, both of whose
+/// diagonals are near an axis, keeps the bounds (#2280).
+#[test]
+fn a_frame_slanted_by_its_own_width_keeps_its_x_corner_to_corner() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    // 60 pt wide, 100 pt tall, as in the issue.
+    let id = app.run("frame.create", json!({"rect": [100, 100, 160, 200]})).unwrap()["id"].as_u64().unwrap();
+    let item = |app: &DesignApp| app.session.active().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().clone();
+    let it = item(&app);
+    let top: Vec<Value> =
+        it.path.subpaths[0].anchors.iter().enumerate().filter(|(_, a)| (it.xf * a.p).y < 150.0).map(|(k, _)| json!([0, k])).collect();
+    assert_eq!(top.len(), 2);
+    // Drag the top points right in 6 pt steps, to 150 pt: the 42-78 pt range the issue names,
+    // where a diagonal is within the vertical tolerance, is crossed on the way.
+    for step in 0..=25 {
+        if step > 0 {
+            app.run("path.moveAnchors", json!({"id": id, "anchors": top, "dx": 6, "dy": 0})).unwrap();
+        }
+        let it = item(&app);
+        let corners: Vec<Point> = it.path.subpaths[0].anchors.iter().map(|a| a.p).collect();
+        let at_corner = |p: Point| corners.iter().any(|c| (*c - p).hypot() < 1e-9);
+        for (a, b) in frame_x(&it) {
+            assert!(at_corner(a) && at_corner(b), "slanted {} pt: the X runs {a:?}-{b:?}, not between the corners {corners:?}", step * 6);
+        }
+    }
+    let corner_x = |app: &DesignApp, id: u64| {
+        let it = app.session.active().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().clone();
+        let corners: Vec<Point> = it.path.subpaths[0].anchors.iter().map(|a| a.p).collect();
+        frame_x(&it).iter().all(|(a, b)| [a, b].iter().all(|p| corners.iter().any(|c| (*c - **p).hypot() < 1e-9)))
+    };
+    // A wide frame slanted further than its height, and one corner moved alone (a trapezoid).
+    let wide = app.run("frame.create", json!({"rect": [300, 100, 400, 160]})).unwrap()["id"].as_u64().unwrap();
+    let it = item_of(&app, wide);
+    let top: Vec<Value> =
+        it.path.subpaths[0].anchors.iter().enumerate().filter(|(_, a)| (it.xf * a.p).y < 130.0).map(|(k, _)| json!([0, k])).collect();
+    app.run("path.moveAnchors", json!({"id": wide, "anchors": top, "dx": 90, "dy": 0})).unwrap();
+    assert!(corner_x(&app, wide), "a 100x60 frame slanted 90 pt");
+    let trap = app.run("frame.create", json!({"rect": [500, 100, 560, 200]})).unwrap()["id"].as_u64().unwrap();
+    let it = item_of(&app, trap);
+    let corner: Vec<Value> = it.path.subpaths[0]
+        .anchors
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| (it.xf * a.p).y < 150.0 && (it.xf * a.p).x < 530.0)
+        .map(|(k, _)| json!([0, k]))
+        .collect();
+    app.run("path.moveAnchors", json!({"id": trap, "anchors": corner, "dx": 50, "dy": 0})).unwrap();
+    assert!(corner_x(&app, trap), "a trapezoid");
+    // One corner moved (50, 1): its two other edges stay on the bounds, side by side (noted in
+    // review).
+    let nudged = app.run("frame.create", json!({"rect": [900, 100, 960, 200]})).unwrap()["id"].as_u64().unwrap();
+    let it = item_of(&app, nudged);
+    let corner: Vec<Value> = it.path.subpaths[0]
+        .anchors
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| (it.xf * a.p).y < 150.0 && (it.xf * a.p).x < 930.0)
+        .map(|(k, _)| json!([0, k]))
+        .collect();
+    app.run("path.moveAnchors", json!({"id": nudged, "anchors": corner, "dx": 50, "dy": 1})).unwrap();
+    assert!(corner_x(&app, nudged), "a frame with one corner moved (50, 1)");
+    // Slanted the other way: the right edge moved down by the frame's height.
+    let down = app.run("frame.create", json!({"rect": [700, 100, 760, 200]})).unwrap()["id"].as_u64().unwrap();
+    let it = item_of(&app, down);
+    let right: Vec<Value> =
+        it.path.subpaths[0].anchors.iter().enumerate().filter(|(_, a)| (it.xf * a.p).x > 730.0).map(|(k, _)| json!([0, k])).collect();
+    app.run("path.moveAnchors", json!({"id": down, "anchors": right, "dx": 0, "dy": 100})).unwrap();
+    assert!(corner_x(&app, down), "a frame whose right edge moved down 100 pt");
+    // A diamond keeps the bounds however far one of its points is moved sideways, and when the
+    // move puts it in line with the next point, giving the diamond one edge on its bounds (noted in
+    // review): only a rectangle has two opposite ones.
+    for dx in [15, 30, 50] {
+        let p = app.run("frame.create", json!({"rect": [300, 300, 400, 360], "shape": "polygon", "sides": 4, "starInset": 0})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        app.run("path.moveAnchors", json!({"id": p, "anchors": [[0, 0]], "dx": dx, "dy": 0})).unwrap();
+        assert!(!corner_x(&app, p), "a diamond with a point moved {dx} pt");
+    }
+    let p = app.run("frame.create", json!({"rect": [300, 300, 400, 360], "shape": "polygon", "sides": 4, "starInset": 0})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    app.run("path.moveAnchors", json!({"id": p, "anchors": [[0, 0], [0, 2]], "dx": 50, "dy": 0})).unwrap();
+    assert!(!corner_x(&app, p), "a diamond whose top and bottom points were moved onto its right side");
+}
+
+fn item_of(app: &DesignApp, id: u64) -> designcraft_doc::Item {
+    app.session.active().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().clone()
+}
+
 /// Each preview mode's shown area: Preview stops at the trim, Bleed reaches the bleed box and
 /// Slug the slug box. A slug narrower than the bleed never pulls the edge back in.
 #[test]
@@ -1649,6 +1741,130 @@ fn frame_edges_are_painted_for_the_frames_in_view() {
     assert_eq!(edges(Xf { rot: 1, ..near }), 1);
     // The same window over the page: the frame is out of view.
     assert_eq!(edges(Xf { origin: Point::new(layout.slots[0].bounds.x0, frame.y0 - 20.0), ..near }), 0);
+}
+
+/// A 40-line story and a short window onto the top of its page, at 100%: the app, the story's id
+/// and length, and the window.
+fn long_story_in_a_short_view() -> (DesignApp, u64, usize, Rect) {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let text = (1..=40).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n");
+    let id = app.run("frame.create", json!({"rect": [36, 36, 400, 750], "content": "text", "text": text})).unwrap()["id"].as_u64().unwrap();
+    let story = out_frame(&app.session.doc().unwrap().doc, id).text_frame().unwrap().story.0;
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 300.0));
+    app.canvas_rect = Some(rect);
+    let top = {
+        let doc = &app.session.doc().unwrap().doc;
+        CanvasLayout::new(doc, false).slot(SpreadRef::Doc(0)).unwrap().to_canvas(Point::new(0.0, 0.0))
+    };
+    *app.view_mut().unwrap() = crate::state::View { zoom: 1.0, origin: Point::new(top.x - 20.0, top.y - 20.0), fitted: true, rotation: 0 };
+    (app, story, text.len(), rect)
+}
+
+/// The view follows the caret as InDesign's does: when the caret moves to where its line isn't in
+/// view (here to the end of a long story, back to its start, and into a new footnote at the foot
+/// of the frame), the view scrolls just enough to show the whole line, keeping zoom. Scrolling
+/// away by hand doesn't pull it back, nor does Select All, which moves only the anchor.
+#[test]
+fn the_view_scrolls_just_enough_to_keep_the_caret_in_sight() {
+    let (mut app, story, len, rect) = long_story_in_a_short_view();
+    let ctx = egui::Context::default();
+    let caret_on_screen = |app: &mut DesignApp| {
+        let (a, b) = app.session.text_caret(app.view_info()).unwrap();
+        let xf = Xf::new(rect, app.view().unwrap());
+        (xf.to_screen(a), xf.to_screen(b))
+    };
+    let select = |app: &mut DesignApp, at: usize| {
+        app.run("text.select", json!({"story": story, "anchor": at, "focus": at})).unwrap();
+        super::view::follow_caret(app, &ctx, rect);
+    };
+    select(&mut app, 0);
+    let start = app.view().unwrap().origin;
+    // To the end of the story, far below the window: the view scrolls down, no further than to
+    // show the line at the bottom, and keeps its zoom and its place across.
+    select(&mut app, len);
+    let v = *app.view().unwrap();
+    assert!(v.origin.y > start.y && v.origin.x == start.x && v.zoom == 1.0, "{v:?}");
+    let (a, b) = caret_on_screen(&mut app);
+    assert!(rect.contains(a) && rect.contains(b), "the whole caret line shows: {a:?} {b:?}");
+    assert!(b.y > rect.center().y, "just enough, so the line is near the bottom: {b:?}");
+    // Scrolled back up by hand, with the caret where it was: the view stays put.
+    app.view_mut().unwrap().origin = start;
+    super::view::follow_caret(&mut app, &ctx, rect);
+    assert_eq!(app.view().unwrap().origin, start);
+    // Select All moves only the anchor: the caret stays at the end, and the view stays put.
+    app.run("edit.selectAll", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().selection.text.map(|t| (t.anchor, t.focus)), Some((0, len)));
+    super::view::follow_caret(&mut app, &ctx, rect);
+    assert_eq!(app.view().unwrap().origin, start, "a caret that did not move doesn't pull the view back");
+    // The caret back at the start shows without scrolling; moved down again, the view follows.
+    select(&mut app, 0);
+    assert_eq!(app.view().unwrap().origin, start);
+    select(&mut app, len);
+    assert!(app.view().unwrap().origin.y > start.y);
+    // Back to the start: the view scrolls up, no further than to show the first line.
+    select(&mut app, 0);
+    let (a, _) = caret_on_screen(&mut app);
+    assert!(rect.contains(a) && a.y < rect.center().y, "{a:?}");
+    // Insert Footnote takes the caret to the note at the foot of the frame: the view goes there.
+    app.view_mut().unwrap().origin = start;
+    super::view::follow_caret(&mut app, &ctx, rect);
+    app.run("footnote.insert", json!({})).unwrap();
+    super::view::follow_caret(&mut app, &ctx, rect);
+    assert!(app.view().unwrap().origin.y > start.y + 300.0);
+    let (a, b) = caret_on_screen(&mut app);
+    assert!(rect.contains(a) && rect.contains(b), "the footnote's caret shows: {a:?} {b:?}");
+}
+
+/// In a split, only the pane with the keyboard follows the caret: the other keeps its place, also
+/// when it then takes the keyboard.
+#[test]
+fn only_the_pane_with_the_keyboard_follows_the_caret() {
+    let (mut app, story, len, rect) = long_story_in_a_short_view();
+    let ctx = egui::Context::default();
+    let start = app.view().unwrap().origin;
+    // Both panes drawn each frame, as `canvas_area` does: pane 0, then pane 1, then the focused one.
+    let frame = |app: &mut DesignApp| {
+        for pane in [0, 1] {
+            app.switch_pane(pane);
+            super::view::follow_caret(app, &ctx, rect);
+        }
+        app.switch_pane(app.focus_pane);
+    };
+    let origin = |app: &mut DesignApp, pane| {
+        app.switch_pane(pane);
+        let o = app.view().unwrap().origin;
+        app.switch_pane(app.focus_pane);
+        o
+    };
+    let select = |app: &mut DesignApp, at: usize| {
+        app.run("text.select", json!({"story": story, "anchor": at, "focus": at})).unwrap();
+    };
+    app.focus_pane = 0;
+    app.switch_pane(1);
+    *app.view_mut().unwrap() = crate::state::View { zoom: 1.0, origin: start, fitted: true, rotation: 0 };
+    app.switch_pane(0);
+    select(&mut app, 0);
+    frame(&mut app);
+    // Pane 1 scrolled away by hand; the caret moves to the end in pane 0, which follows it.
+    app.switch_pane(1);
+    let away = Point::new(start.x, start.y + 150.0);
+    app.view_mut().unwrap().origin = away;
+    app.switch_pane(0);
+    select(&mut app, len);
+    frame(&mut app);
+    assert!(origin(&mut app, 0).y > start.y, "the pane with the keyboard follows");
+    assert_eq!(origin(&mut app, 1), away, "the other pane keeps its place");
+    // Pane 1 takes the keyboard: it stays where it is, and so does pane 0.
+    let first = origin(&mut app, 0);
+    app.focus_pane = 1;
+    frame(&mut app);
+    assert_eq!((origin(&mut app, 0), origin(&mut app, 1)), (first, away));
+    // Now the caret moves in pane 1: pane 1 follows, pane 0 stays.
+    select(&mut app, 0);
+    frame(&mut app);
+    assert!(origin(&mut app, 1).y < away.y, "the pane with the keyboard follows");
+    assert_eq!(origin(&mut app, 0), first, "the other pane keeps its place");
 }
 
 #[test]
@@ -3571,6 +3787,65 @@ fn leaving_parent_editing_for_the_left_page_of_a_spread_keeps_that_page_selected
     assert_eq!(current_page(h.state()), Some(1));
 }
 
+/// macOS input sources whose Space types an ideographic space: a Japanese input method's
+/// hiragana, katakana and full-width modes. Its Roman, half-width and code modes, keyboard
+/// layouts and Chinese and Korean input methods type a plain one.
+#[test]
+fn japanese_input_sources_are_told_by_their_mode() {
+    use super::ime::japanese_input_source;
+    for id in [
+        "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese",
+        "com.apple.inputmethod.Kotoeri.KanaTyping.Japanese",
+        "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese.Katakana",
+        "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese.FullWidthRoman",
+        "jp.monokakido.inputmethod.Kawasemi4.Japanese",
+        "com.google.inputmethod.Japanese.base",
+    ] {
+        assert!(japanese_input_source(id), "{id}");
+    }
+    for id in [
+        "com.apple.inputmethod.Kotoeri.RomajiTyping.Roman",
+        "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese.HalfWidthKana",
+        "jp.monokakido.inputmethod.Kawasemi4.Japanese.HalfWidthRoman",
+        "jp.monokakido.inputmethod.Kawasemi4.Japanese.Code",
+        "jp.monokakido.inputmethod.Kawasemi4.Roman",
+        "com.google.inputmethod.Japanese.Roman",
+        "com.apple.keylayout.ABC",
+        "com.apple.inputmethod.SCIM.ITABC",
+        "com.apple.inputmethod.TCIM.Zhuyin",
+        "com.apple.inputmethod.Korean.2SetKorean",
+        "",
+    ] {
+        assert!(!japanese_input_source(id), "{id}");
+    }
+}
+
+/// Space in a Japanese input mode is the ideographic space, which the window layer reports as a
+/// plain one; with Shift, in the Roman mode, in a keyboard layout, with a Chinese or Korean input
+/// method or with no source known it stays plain. Shift counts as held at the space, even when it
+/// comes up later in the same frame.
+#[test]
+fn space_follows_the_selected_input_source() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let sid = typing_app(&mut app, &ctx, "");
+    let space = egui::Event::Text(" ".into());
+    let source = |app: &mut DesignApp, id: Option<&str>, events: Vec<egui::Event>| {
+        app.set_input_source(id.map(str::to_owned));
+        ime_frame(app, &ctx, events);
+    };
+    let japanese = Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese");
+    source(&mut app, japanese, vec![space.clone()]);
+    let (shift, up) = (egui::Event::ModifiersChanged(egui::Modifiers::SHIFT), egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    source(&mut app, japanese, vec![shift, space.clone(), up]);
+    source(&mut app, Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Roman"), vec![space.clone()]);
+    source(&mut app, Some("com.apple.keylayout.ABC"), vec![space.clone()]);
+    source(&mut app, Some("com.apple.inputmethod.Korean.2SetKorean"), vec![space.clone()]);
+    source(&mut app, None, vec![space.clone()]);
+    source(&mut app, japanese, vec![egui::Event::Text("a".into()), space]);
+    assert_eq!(story_text(&mut app, &sid), "\u{3000}     a\u{3000}");
+}
+
 /// Selected text shows what lies under it inverted: paper turns black, black turns white,
 /// and a half-covered pixel is half inverted.
 #[test]
@@ -3717,4 +3992,89 @@ fn a_turned_view_draws_the_plain_highlight_while_zooming() {
         assert!(!plain_highlights(&h).is_empty(), "zoom ×{zoom}: the plain highlight");
         assert!(!rendered(&h), "zoom ×{zoom}: nothing rendered for it");
     }
+}
+
+/// Selecting an empty line's return on text set on a path draws a visible highlight along the path.
+#[test]
+fn path_text_empty_line_selection_draws_highlight() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 1})).unwrap();
+    let id = app.run("line.create", json!({"a": [72, 100], "b": [300, 100]})).unwrap()["id"].as_u64().unwrap();
+    app.run("type.onPath", json!({"id": id, "text": "\nSecond"})).unwrap();
+    for unit in ["word", "line"] {
+        app.run("text.selectAt", json!({"frame": id, "point": [80, 100], "unit": unit})).unwrap();
+        let st = app.session.doc().unwrap();
+        let ts = st.selection.text.unwrap();
+        assert_eq!((ts.anchor, ts.focus), (0, 1), "unit={unit}");
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf { min: pos2(0.0, 0.0), origin: Point::new(0.0, 0.0), zoom: 1.0, rot: 0, pivot: pos2(0.0, 0.0) };
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw_text_selection(&app, ui.painter(), &xf, &st.doc, &layout, ts, None);
+        });
+        output.textures_delta.clear();
+        let tint = Color32::from_rgba_unmultiplied(80, 140, 255, 110);
+        let painted = output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == tint)).count();
+        assert!(painted > 0, "empty line return on a path must draw a highlight (unit={unit})");
+    }
+}
+
+/// A soft-wrapped line (`last_in_para == false`) must not draw a stray end-of-line highlight when
+/// the selection starts at the following line (or overset text on a path).
+#[test]
+fn soft_wrapped_line_gets_no_stray_highlight_when_next_line_is_selected() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 1})).unwrap();
+    app.ui.separations = Some(crate::separations::Separations::default());
+    let xf = Xf { min: pos2(0.0, 0.0), origin: Point::new(0.0, 0.0), zoom: 1.0, rot: 0, pivot: pos2(0.0, 0.0) };
+
+    // Normal text frame: narrow enough to soft-wrap "Hello world" across two lines.
+    let r = app.run("frame.create", json!({"rect": [72, 72, 120, 200], "content": "text", "text": "Hello world"})).unwrap();
+    let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+    let (split, end) = {
+        let st = app.session.doc().unwrap();
+        let cs = app.session.cache.get(&st.doc, sid, None);
+        let lines = &cs.frames[0].lines;
+        assert_eq!(lines.len(), 2, "must soft-wrap into two lines: {lines:?}");
+        assert!(!lines[0].last_in_para);
+        assert_eq!(lines[0].range.end, lines[1].range.start);
+        (lines[1].range.start, lines[1].range.end)
+    };
+    app.run("text.select", json!({"story": sid.0, "anchor": split, "focus": end})).unwrap();
+    let st = app.session.doc().unwrap();
+    let ts = st.selection.text.unwrap();
+    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        draw_text_selection(&app, ui.painter(), &xf, &st.doc, &layout, ts, None);
+    });
+    output.textures_delta.clear();
+    let plain: Vec<_> =
+        output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == super::text_overlay::PLAIN_HIGHLIGHT)).collect();
+    assert_eq!(plain.len(), 1, "only the selected second line must be highlighted, not the soft-wrapped line above it");
+
+    // Path text: short enough that "world" oversets (`last_in_para == false`); selecting only the
+    // overset tail must paint nothing on the visible line.
+    let pid = app.run("line.create", json!({"a": [72, 260], "b": [110, 260]})).unwrap()["id"].as_u64().unwrap();
+    let pr = app.run("type.onPath", json!({"id": pid, "text": "Hello world"})).unwrap();
+    let psid = designcraft_doc::StoryId(pr["story"].as_u64().unwrap());
+    let pend = {
+        let st = app.session.doc().unwrap();
+        let cs = app.session.cache.get(&st.doc, psid, None);
+        let lines = &cs.frames[0].lines;
+        assert_eq!(lines.len(), 1);
+        assert!(!lines[0].last_in_para);
+        lines[0].range.end
+    };
+    app.run("text.select", json!({"story": psid.0, "anchor": pend, "focus": "Hello world".len()})).unwrap();
+    let st = app.session.doc().unwrap();
+    let ts = st.selection.text.unwrap();
+    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        draw_text_selection(&app, ui.painter(), &xf, &st.doc, &layout, ts, None);
+    });
+    output.textures_delta.clear();
+    let tint = Color32::from_rgba_unmultiplied(80, 140, 255, 110);
+    let painted = output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == tint)).count();
+    assert_eq!(painted, 0, "overset selection past a non-final path line must paint no highlight on that line");
 }

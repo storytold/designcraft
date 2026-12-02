@@ -268,7 +268,8 @@ fn preview(app: &mut DesignApp, d: &mut Dialog) {
         return;
     }
     if shown.is_none() {
-        if app.session.begin_interaction("Effects").is_err() {
+        if let Err(e) = app.session.begin_interaction("Effects") {
+            d.fields.insert("status".into(), json!(e.to_string()));
             return;
         }
         crate::dialogs::record_preview_owner(app, d);
@@ -1108,6 +1109,25 @@ mod tests {
             assert_eq!(undo(&w.app), u0);
         }
 
+        /// While a tool's drag is open Effects does not open, no preview starts, and the reason is
+        /// returned.
+        #[test]
+        fn the_preview_shows_the_refusal_while_a_tool_drag_is_open() {
+            use designcraft_tools::{PointerEvent, PointerKind};
+            let (mut w, id) = window();
+            let v = designcraft_engine::ViewInfo::at_zoom(1.0);
+            w.app.session.set_tool("rectangle");
+            w.app.session.pointer(&PointerEvent::new(PointerKind::Down, 400.0, 400.0), v).unwrap();
+            w.app.session.pointer(&PointerEvent::new(PointerKind::Drag, 450.0, 450.0), v).unwrap();
+            let label = w.app.session.doc().unwrap().interaction.as_ref().map(|it| it.label.clone()).expect("the drag is open");
+            crate::menus::activate(&mut w.app, "object.dropShadow", &Value::Null);
+            w.idle();
+            assert!(w.app.ui.dialog.is_none(), "the dialog does not open");
+            assert_eq!(open(&mut w.app, "dropShadow"), Err(FINISH_INTERACTION.to_string()));
+            assert_eq!(w.app.session.doc().unwrap().interaction.as_ref().map(|it| it.label.clone()), Some(label), "the drag stays open");
+            assert!(!effects(&w.app, id).drop_shadow.on);
+        }
+
         /// Choosing an effect's name in the list shows its page and turns it on; its box turns it off again,
         /// in the draft alone.
         #[test]
@@ -1186,7 +1206,10 @@ mod tests {
             assert!(w.app.session.active().unwrap().interaction.is_some(), "previewed");
             let previewed = size(&w.app);
             assert_ne!(previewed, 9.0);
+            // An open interaction refuses another, so the preview's ends before the gesture begins.
+            w.app.session.cancel_interaction();
             w.app.session.begin_interaction("Move").unwrap();
+            let previewed = size(&w.app);
             let moving = w.app.session.active().unwrap().interaction.as_ref().unwrap().id;
             if let Some(d) = w.app.ui.dialog.as_mut() {
                 set(d, &["innerShadow", "size"], json!(9.0));

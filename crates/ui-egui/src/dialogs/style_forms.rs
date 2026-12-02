@@ -59,6 +59,7 @@ fn section_nav(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, sections: &[(&str, 
     Stack::new().id_salt("style_sections_box").show(ui, |ui, _| {
         if let Some(next) = super::section_list(ui, "style_sections", title.to_owned(), &captioned, &current) {
             d.fields.insert("section".into(), json!(next));
+            ui.ctx().request_repaint();
         }
     });
 }
@@ -384,11 +385,12 @@ fn character_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> 
         ];
         let sections = crate::dialogs::style_cjk::sections(cjk, false, &list);
         let title = tr(app, "Character Style Options");
+        let section = d.s("section");
         Stack::new().id_salt("character_style_options").fill_width().show(ui, |ui, _| {
             Row::new().id_salt("character_style_layout").fill_width().gap(Gap::Section).show(ui, |ui, _| {
                 section_nav(app, ui, d, &sections, &title);
                 Divider::vertical().show(ui);
-                Stack::new().id_salt("character_style_page").fill_width().show(ui, |ui, _| match d.s("section").as_str() {
+                Stack::new().id_salt("character_style_page").fill_width().show(ui, |ui, _| match section.as_str() {
                     // The shared character sections (dialogs/char_sections.rs, from the frame dialogs' branch).
                     "chars" => crate::dialogs::char_sections::basic(app, ui, d, &cf),
                     "advanced" => crate::dialogs::char_sections::advanced(app, ui, d, &cf),

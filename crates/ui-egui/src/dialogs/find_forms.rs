@@ -328,13 +328,15 @@ fn format_settings(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
         .close_on_enter(true)
         .buttons([FooterButton::new(tr("OK"), DialogRole::Accept).stays_open(true), FooterButton::new(tr("Cancel"), DialogRole::Cancel)])
         .show(ui, |ui, _| {
+            let section = fd.s("section");
             Row::new().id_salt("find_format_layout").fill_width().gap(Gap::Section).show(ui, |ui, _| {
                 let captioned: Vec<(&str, String)> = FORMAT_SECTIONS.iter().map(|(id, caption)| (*id, tr(caption))).collect();
-                if let Some(next) = super::framework::section_list(ui, "find_format_sections", tr("Format Settings"), &captioned, &fd.s("section")) {
+                if let Some(next) = super::framework::section_list(ui, "find_format_sections", tr("Format Settings"), &captioned, &section) {
                     fd.fields.insert("section".into(), json!(next));
+                    ui.ctx().request_repaint();
                 }
                 Divider::vertical().show(ui);
-                Stack::new().id_salt("find_format_page").fill_width().show(ui, |ui, _| match fd.s("section").as_str() {
+                Stack::new().id_salt("find_format_page").fill_width().show(ui, |ui, _| match section.as_str() {
                     "chars" => char_sections::basic(app, ui, &mut fd, &cf),
                     "advanced" => char_sections::advanced(app, ui, &mut fd, &cf),
                     "color" => char_sections::color(app, ui, &mut fd, &cf, &doc),
