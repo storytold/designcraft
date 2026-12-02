@@ -7534,6 +7534,21 @@ fn mojikumi_justifies_cjk_without_spaces_and_respects_fixed_spacing() {
 }
 
 #[test]
+fn a_justified_cjk_paragraph_fills_its_lines_from_the_first() {
+    // No line holds a whole number of characters, so each full line has to open its characters a
+    // little. Rated all alike, such lines left the breaks to chance: a first line of a few
+    // characters spread across the measure, then full lines.
+    let counts = |align| {
+        let (d, sid, _) = doc_with(&"あ".repeat(50), Rect::new(0.0, 0.0, 233.3, 200.0), ParaAttrs { align: Some(align), ..Default::default() });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).iter().map(|l| l.glyphs.len()).collect::<Vec<_>>()
+    };
+    let ragged = counts(Align::Left);
+    assert!(ragged.len() > 1 && ragged[0] > ragged[ragged.len() - 1], "{ragged:?}");
+    assert_eq!(counts(Align::LeftJustified), ragged);
+}
+
+#[test]
 fn mojikumi_fixed_pairs_are_not_stretched_by_single_word_justification() {
     use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
     let (mut d, sid, _) = doc_with(
