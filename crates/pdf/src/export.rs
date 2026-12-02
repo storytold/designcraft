@@ -30,6 +30,7 @@ use crate::{ExportReport, PdfError, PdfOptions, Result, Standard};
 mod booklet;
 mod common;
 mod graphics;
+mod grayscale;
 mod images;
 mod metadata;
 mod paint;
@@ -40,6 +41,7 @@ pub use booklet::{BookletKind, BookletOptions, booklet_pairs, export_booklet, me
 use common::TagEntry;
 pub(crate) use common::{norm, q, registration, regular, solid_fill, tf, to_path};
 use graphics::CoverageImage;
+pub use grayscale::{GrayPage, gray_pdf};
 #[cfg(test)]
 use images::ConstantImageHasher;
 pub(crate) use images::SRGB_ICC;
