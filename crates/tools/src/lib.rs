@@ -368,6 +368,18 @@ impl ToolContext<'_> {
         r
     }
 
+    /// Canvas centre of rotation/transform for the selection: the centre of the union of each
+    /// selected item's transformed inner box (`Item::transform_bounds_under`). For a single item
+    /// (including a group), this stays fixed as the item rotates even when its geometry is uneven.
+    pub fn selection_transform_center(&self) -> Option<Point> {
+        let mut r: Option<Rect> = None;
+        for (it, xf) in self.selected_with_canvas_xf() {
+            let b = it.transform_bounds_under(xf);
+            r = Some(r.map_or(b, |r| r.union(b)));
+        }
+        r.map(|b| b.center())
+    }
+
     /// Canvas union of the selection's visible bounds. A group uses the alignment box.
     pub fn selection_visible_bounds(&self) -> Option<Rect> {
         let mut acc: Option<Rect> = None;

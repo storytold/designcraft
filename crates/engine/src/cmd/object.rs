@@ -93,7 +93,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let strokes = s.prefs.scale_strokes;
             let ids = targets(s, p)?;
             s.edit(|d, _| {
-                let c = union_bounds(d, &ids).center();
+                let c = union_transform_bounds(d, &ids).center();
                 let m = Affine::translate(c.to_vec2()) * Affine::scale_non_uniform(sx, sy) * Affine::translate(-c.to_vec2());
                 for id in &ids {
                     scale_object(d, *id, m, (sx * sy).abs().sqrt(), strokes);
@@ -1634,6 +1634,12 @@ fn union_bounds(d: &Document, ids: &[ItemId]) -> Rect {
     ids.iter().filter_map(|i| d.item(*i)).map(Item::bounds).reduce(|a, b| a.union(b)).unwrap_or(Rect::ZERO)
 }
 
+/// Union of the targets' transformed inner boxes (`Item::transform_bounds_under`), so rotation
+/// and other transforms about a single object (or group) keep a fixed centre regardless of angle.
+fn union_transform_bounds(d: &Document, ids: &[ItemId]) -> Rect {
+    ids.iter().filter_map(|i| d.item(*i)).map(|it| it.transform_bounds_under(Affine::IDENTITY)).reduce(|a, b| a.union(b)).unwrap_or(Rect::ZERO)
+}
+
 /// Transform an item's geometry in its own space: the path and the gradient vectors (fill and
 /// stroke) with it.
 pub(crate) fn bake(it: &mut Item, inner: Affine) {
@@ -1826,8 +1832,8 @@ fn clear_transformations(s: &mut Session, p: &Value) -> Result<Value> {
             if matches!(it.content, Content::Group { .. }) && it.shape == Shape::Group {
                 continue;
             }
-            let c = it.bounds().center();
             let inner = it.inner_bounds().center();
+            let c = it.xf * inner;
             it.xf = Affine::translate(c - inner);
         }
         ok()
@@ -1839,7 +1845,7 @@ fn apply_about_ref(s: &mut Session, p: &Value, a: Affine) -> Result<Value> {
     let ids = targets(s, p)?;
     let rf = p.get("ref").and_then(Value::as_u64).unwrap_or(4).min(8) as usize;
     s.edit(|d, _| {
-        let c = designcraft_geom::reference_point(union_bounds(d, &ids), rf);
+        let c = designcraft_geom::reference_point(union_transform_bounds(d, &ids), rf);
         let m = Affine::translate(c.to_vec2()) * a * Affine::translate(-c.to_vec2());
         for id in &ids {
             if let Some(it) = d.item_mut(*id) {
@@ -1915,7 +1921,7 @@ fn transform_values(s: &mut Session, p: &Value, ids: &[ItemId], rf: usize) -> Re
             let Some(it) = d.item(*id) else { continue };
             // The reference point, on the pasteboard, then in the measuring space.
             let full = d.find(*id).map_or(Affine::IDENTITY, |l| d.parent_xf(&l));
-            let spread_a = designcraft_geom::reference_point((full * it.xf).transform_rect_bbox(it.inner_bounds()), rf);
+            let spread_a = designcraft_geom::reference_point(it.transform_bounds_under(full), rf);
             let a = if totals { spread_a } else { full.inverse() * spread_a };
             let v = designcraft_geom::decompose::decompose(cur);
             let mut t = v;
@@ -5220,6 +5226,87 @@ mod reference_point_tests {
         s.execute("transform.flip", &json!({"axis": "horizontal", "ref": 5, "ids": [id.0]})).unwrap();
         let b = item(&s).bounds();
         assert!((b.x0 - 150.0).abs() < 1e-9 && (b.x1 - 200.0).abs() < 1e-9 && (b.y0 - 0.0).abs() < 1e-9, "{b:?}");
+    }
+
+    #[test]
+    fn rotating_uneven_objects_keeps_the_rotation_center_fixed() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let anchors = |s: &Session, id: ItemId| -> Vec<Point> {
+            let it = s.doc().unwrap().doc.item(id).unwrap();
+            it.path.subpaths.iter().flat_map(|sp| sp.anchors.iter().map(|a| it.xf * a.p)).collect()
+        };
+
+        // 3-sided polygon: 12 x 30° rotations return every vertex to its start, and Clear restores it too.
+        let tri = ItemId(
+            s.execute("frame.create", &json!({"rect": [100, 100, 200, 200], "shape": "polygon", "sides": 3, "content": "unassigned"})).unwrap()["id"]
+                .as_u64()
+                .unwrap(),
+        );
+        let tri_start = anchors(&s, tri);
+        let tri_center = Point::new(150.0, 150.0);
+        for _ in 0..12 {
+            s.execute("transform.rotate", &json!({"angle": 30, "ids": [tri.0]})).unwrap();
+            let it = s.doc().unwrap().doc.item(tri).unwrap();
+            assert!((it.transform_bounds_under(Affine::IDENTITY).center() - tri_center).hypot() < 1e-9);
+        }
+        for (got, want) in anchors(&s, tri).iter().zip(&tri_start) {
+            assert!((*got - *want).hypot() < 1e-6, "polygon drifted: {got:?} != {want:?}");
+        }
+        s.execute("transform.rotate", &json!({"angle": 45, "ids": [tri.0]})).unwrap();
+        s.execute("transform.clear", &json!({"ids": [tri.0]})).unwrap();
+        for (got, want) in anchors(&s, tri).iter().zip(&tri_start) {
+            assert!((*got - *want).hypot() < 1e-6, "clear shifted polygon: {got:?} != {want:?}");
+        }
+
+        // Irregular L-shaped path: +35°, +55°, -90° returns to the exact starting position.
+        let lshape = ItemId(
+            s.execute(
+                "path.create",
+                &json!({
+                    "anchors": [
+                        {"p": [100, 100]},
+                        {"p": [200, 100]},
+                        {"p": [200, 120]},
+                        {"p": [120, 120]},
+                        {"p": [120, 200]},
+                        {"p": [100, 200]}
+                    ],
+                    "closed": true
+                }),
+            )
+            .unwrap()["id"]
+                .as_u64()
+                .unwrap(),
+        );
+        let l_start = anchors(&s, lshape);
+        for angle in [35.0, 55.0, -90.0] {
+            s.execute("transform.rotate", &json!({"angle": angle, "ids": [lshape.0]})).unwrap();
+        }
+        for (got, want) in anchors(&s, lshape).iter().zip(&l_start) {
+            assert!((*got - *want).hypot() < 1e-6, "path drifted: {got:?} != {want:?}");
+        }
+
+        // Uneven group: both transform.rotate and transform.set keep its centre fixed.
+        let big = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let small = s.execute("frame.create", &json!({"rect": [200, 100, 220, 120], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let grp = ItemId(s.execute("object.group", &json!({"ids": [big, small]})).unwrap()["id"].as_u64().unwrap());
+        let grp_bounds0 = s.doc().unwrap().doc.item(grp).unwrap().bounds();
+        let grp_center = grp_bounds0.center();
+        for angle in [45.0, 45.0, -90.0] {
+            s.execute("transform.rotate", &json!({"angle": angle, "ids": [grp.0]})).unwrap();
+            let it = s.doc().unwrap().doc.item(grp).unwrap();
+            assert!((it.transform_bounds_under(Affine::IDENTITY).center() - grp_center).hypot() < 1e-9);
+        }
+        let b = s.doc().unwrap().doc.item(grp).unwrap().bounds();
+        assert!((b.x0 - grp_bounds0.x0).abs() < 1e-6 && (b.y0 - grp_bounds0.y0).abs() < 1e-6, "{b:?} != {grp_bounds0:?}");
+        for rot in [45.0, 90.0, 0.0] {
+            s.execute("transform.set", &json!({"rotation": rot, "ref": 4, "ids": [grp.0]})).unwrap();
+            let it = s.doc().unwrap().doc.item(grp).unwrap();
+            assert!((it.transform_bounds_under(Affine::IDENTITY).center() - grp_center).hypot() < 1e-9);
+        }
+        let b = s.doc().unwrap().doc.item(grp).unwrap().bounds();
+        assert!((b.x0 - grp_bounds0.x0).abs() < 1e-6 && (b.y0 - grp_bounds0.y0).abs() < 1e-6, "{b:?} != {grp_bounds0:?}");
     }
 }
 

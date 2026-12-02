@@ -63,11 +63,11 @@ impl Tool for XformTool {
             PointerKind::Down => {
                 self.guides.clear();
                 self.start_rotation = None;
-                let Some(b) = cx.selection_bounds() else { return vec![] };
+                let Some(center) = cx.selection_transform_center() else { return vec![] };
                 if self.id == "rotate" {
                     self.start_rotation = crate::snap::reference_rotation(cx);
                 }
-                self.drag = Some((b.center(), ev.pos));
+                self.drag = Some((center, ev.pos));
                 vec![Action::Begin(match self.id {
                     "rotate" => "Rotate".into(),
                     "scale" => "Scale".into(),
