@@ -354,12 +354,17 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
                 }
             }
         }
+        // A paragraph that spans columns is set across them and their gutters, and a table takes
+        // at least a point of width, so either can fit where every column has no width.
+        let spans = |p: &ParaFormat| matches!(d.styles.resolve_para(p).0.span_columns, designcraft_doc::SpanColumns::Span(n) if n != 1);
+        let wide = d.story(sid).is_some_and(|st| !st.tables.is_empty() || st.paras.get(st.para_at(at)..).unwrap_or_default().iter().any(spans));
+        let positive = |r: &Rect| r.width() > 0.0 && r.height() > 0.0;
         let usable = designcraft_compose::frame_specs(d, sid)
             .iter()
             .filter(|f| made[first_frame..].contains(&f.id))
-            .any(|f| f.area.width() > 0.0 && f.area.height() > 0.0);
+            .any(|f| positive(&f.area) && (wide || f.columns().iter().any(positive)));
         if !usable {
-            return Err(bad(cmd, "autoflow stopped because the new pages have no usable text height"));
+            return Err(bad(cmd, "autoflow stopped because the new pages have no usable text area"));
         }
         added += pages;
     }
