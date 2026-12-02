@@ -8,6 +8,10 @@ grep -Fxq 'failed=0' "$shared"
 awk '/^failed=0$/ { exit } { print }' "$shared" >"$RUNNER_TEMP/cups-setup.sh"
 source "$RUNNER_TEMP/cups-setup.sh" "$PWD/target/debug/examples/print_options_qa" "$PWD/print-options-output"
 
+# Keep the two color choices observable even when the generic driver advertises monochrome
+# as its built-in default. This queue preset lives in the harness's private CUPS client home.
+timeout 10s lpoptions -p "$queue" -o print-color-mode=color | tee "$results/client-defaults.log"
+
 for case in default explicit; do
     sudo -n test ! -e "$capture"
     sudo -n install -m 0600 /dev/null "$capture"
@@ -57,6 +61,8 @@ patterns = {
 }
 for case in ('default', 'explicit'):
     log = (root / f'{case}.ipp.log').read_text()
+    color = 'monochrome' if case == 'explicit' else 'color'
+    assert re.search(rf"cupsdProcessIPPRequest: print-color-mode \S+ '{color}'", log), (case, color)
     for key, value in patterns.items():
         # Check the job request received by cupsd, rather than supported/default attributes.
         rx = rf"cupsdProcessIPPRequest: {re.escape(key)} \S+ '{re.escape(value)}'"
