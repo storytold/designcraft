@@ -15,7 +15,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print…",
             ["File"],
             Some("Cmd+P"),
-            "{printer?, copies?: 1, pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs}",
+            "{printer?, copies?: 1, collate?: true, duplex?: \"default\" | \"one-sided\" | \"long-edge\" | \"short-edge\", grayscale?: false, pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs}",
             has_doc,
             print
         ),
@@ -39,12 +39,41 @@ fn print(s: &mut Session, p: &Value) -> Result<Value> {
     print_with(s, p, craft_print::submit)
 }
 
+/// Reads the spooler's choices without looking up printers or exporting the document.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn job_options(p: &Value) -> Result<craft_print::Job> {
+    let duplex = match p.get("duplex") {
+        None | Some(Value::Null) => None,
+        Some(value) => match value.as_str() {
+            Some("default") => None,
+            Some("one-sided") => Some(craft_print::Duplex::Off),
+            Some("long-edge") => Some(craft_print::Duplex::LongEdge),
+            Some("short-edge") => Some(craft_print::Duplex::ShortEdge),
+            _ => return Err(bad("file.print", "`duplex` must be default, one-sided, long-edge or short-edge")),
+        },
+    };
+    let flag = |name: &str, default| match p.get(name) {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => value.as_bool().ok_or_else(|| bad("file.print", format!("`{name}` must be a boolean"))),
+    };
+    Ok(craft_print::Job {
+        printer: str_param(p, "printer").map(str::to_string),
+        copies: p.get("copies").and_then(Value::as_u64).unwrap_or(1).clamp(1, 999) as u32,
+        collate: flag("collate", true)?,
+        duplex,
+        grayscale: flag("grayscale", false)?,
+        scaling: craft_print::Scaling::ShrinkToFit,
+        ..craft_print::Job::default()
+    })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn print_with(
     s: &mut Session,
     p: &Value,
     mut submit: impl FnMut(&[u8], &craft_print::Job) -> std::result::Result<String, craft_print::Error>,
 ) -> Result<Value> {
+    let job = job_options(p)?;
     let d = &s.doc()?.doc;
     let opts = super::export::options(p, d.page_count())?;
     // Layouts: their pages, in one job or a job each (`None`: the pages `p` names).
@@ -60,7 +89,6 @@ fn print_with(
             }
         }
     };
-    let copies = p.get("copies").and_then(Value::as_u64).unwrap_or(1).clamp(1, 999) as u32;
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
     let mut out = Value::Null;
     let (mut total_pages, mut total_bytes) = (0usize, 0usize);
@@ -68,13 +96,7 @@ fn print_with(
     // Every job's PDF first, so a failing one sends nothing.
     let mut ready = Vec::new();
     for (title, pages) in jobs {
-        let job = craft_print::Job {
-            printer: str_param(p, "printer").map(str::to_string),
-            copies,
-            scaling: craft_print::Scaling::ShrinkToFit,
-            title: title.clone(),
-            ..craft_print::Job::default()
-        };
+        let job = craft_print::Job { title: title.clone(), ..job.clone() };
         // The PDF that Export PDF writes with these settings, on the job's pages.
         let mut params = p.clone();
         if let (Some(pages), Some(o)) = (&pages, params.as_object_mut()) {
@@ -89,7 +111,7 @@ fn print_with(
                 warnings.push(w);
             }
         }
-        out = json!({"printer": job.printer, "copies": copies, "command": command});
+        out = json!({"printer": job.printer, "copies": job.copies, "command": command});
         titles.push(title);
         ready.push((pdf.bytes, job));
     }
@@ -144,7 +166,8 @@ mod tests {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 4})).unwrap();
         // A fixed creation date: both exports would otherwise take the clock's second.
-        let params = json!({"printer": "Office (east)", "copies": 2, "pages": "2-3", "marks": true, "bleed": true, "created": 1_700_000_000});
+        let params = json!({"printer": "Office (east)", "copies": 2, "collate": false, "duplex": "short-edge", "grayscale": true,
+            "pages": "2-3", "marks": true, "bleed": true, "created": 1_700_000_000});
         let expected = super::super::export::pdf_export(&s, &params).unwrap().bytes;
         let r = print_with(&mut s, &params, |pdf, job| {
             // The production export options and full bytes reach the shared spooler boundary.
@@ -152,8 +175,9 @@ mod tests {
             assert!(pdf.starts_with(b"%PDF-"));
             assert_eq!(job.printer.as_deref(), Some("Office (east)"));
             assert_eq!(job.copies, 2);
-            assert_eq!(job.duplex, None);
-            assert!(!job.grayscale);
+            assert!(!job.collate);
+            assert_eq!(job.duplex, Some(craft_print::Duplex::ShortEdge));
+            assert!(job.grayscale);
             assert_eq!(job.scaling, craft_print::Scaling::ShrinkToFit);
             assert!(!job.title.is_empty());
             Ok("request id is Office-1".into())
@@ -165,6 +189,8 @@ mod tests {
         print_with(&mut s, &json!({"dryRun": true}), |_, _| panic!("dry runs must not spool")).unwrap();
         assert!(print_with(&mut s, &json!({"pages": "9"}), |_, _| panic!("invalid ranges must not spool")).is_err());
         assert!(print_with(&mut s, &json!({"created": "today"}), |_, _| panic!("an invalid date must not spool")).is_err());
+        assert!(print_with(&mut s, &json!({"duplex": "both"}), |_, _| panic!("an invalid duplex mode must not spool")).is_err());
+        assert!(print_with(&mut s, &json!({"grayscale": "yes"}), |_, _| panic!("an invalid color mode must not spool")).is_err());
     }
 
     /// File › Print spools the PDF that File › Export PDF writes with the same settings: soft
