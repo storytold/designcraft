@@ -1634,12 +1634,6 @@ fn union_bounds(d: &Document, ids: &[ItemId]) -> Rect {
     ids.iter().filter_map(|i| d.item(*i)).map(Item::bounds).reduce(|a, b| a.union(b)).unwrap_or(Rect::ZERO)
 }
 
-/// Union of the targets' transformed inner boxes (`Item::transform_bounds_under`), so rotation
-/// and other transforms about a single object (or group) keep a fixed centre regardless of angle.
-fn union_transform_bounds(d: &Document, ids: &[ItemId]) -> Rect {
-    ids.iter().filter_map(|i| d.item(*i)).map(|it| it.transform_bounds_under(Affine::IDENTITY)).reduce(|a, b| a.union(b)).unwrap_or(Rect::ZERO)
-}
-
 /// Transform an item's geometry in its own space: the path and the gradient vectors (fill and
 /// stroke) with it.
 pub(crate) fn bake(it: &mut Item, inner: Affine) {
@@ -1845,7 +1839,11 @@ fn apply_about_ref(s: &mut Session, p: &Value, a: Affine) -> Result<Value> {
     let ids = targets(s, p)?;
     let rf = p.get("ref").and_then(Value::as_u64).unwrap_or(4).min(8) as usize;
     s.edit(|d, _| {
-        let c = if rf == 4 { union_transform_bounds(d, &ids).center() } else { designcraft_geom::reference_point(union_bounds(d, &ids), rf) };
+        let single = ids.first().copied().filter(|first| ids.iter().all(|id| id == first));
+        let c = match (rf, single.and_then(|id| d.item(id))) {
+            (4, Some(it)) => it.xf * it.local_bounds().center(),
+            _ => designcraft_geom::reference_point(union_bounds(d, &ids), rf),
+        };
         let m = Affine::translate(c.to_vec2()) * a * Affine::translate(-c.to_vec2());
         for id in &ids {
             if let Some(it) = d.item_mut(*id) {
@@ -5348,6 +5346,24 @@ mod reference_point_tests {
         }
         for (got, want) in anchors(&s, tri).iter().zip(&before_scale) {
             assert!((*got - *want).hypot() < 1e-6, "scale/inverse drifted: {got:?} != {want:?}");
+        }
+
+        // Multi-selection of a rotated triangle enclosed in a square: the geometric outline union
+        // follows the square so rotating and reversing restores both objects without drift.
+        let inner_tri = ItemId(
+            s.execute("path.create", &json!({"anchors": [{"p": [0, 0]}, {"p": [100, 0]}, {"p": [0, 100]}], "closed": true})).unwrap()["id"]
+                .as_u64()
+                .unwrap(),
+        );
+        let angle = 53.13010235415598_f64;
+        s.execute("transform.rotate", &json!({"angle": -angle, "ids": [inner_tri.0]})).unwrap();
+        let sq = ItemId(s.execute("frame.create", &json!({"rect": [-25, -90, 125, 60], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap());
+        let tri_before = anchors(&s, inner_tri);
+        let sq_before = anchors(&s, sq);
+        s.execute("transform.rotate", &json!({"angle": -angle, "ids": [inner_tri.0, sq.0]})).unwrap();
+        s.execute("transform.rotate", &json!({"angle": angle, "ids": [inner_tri.0, sq.0]})).unwrap();
+        for (got, want) in anchors(&s, inner_tri).iter().zip(&tri_before).chain(anchors(&s, sq).iter().zip(&sq_before)) {
+            assert!((*got - *want).hypot() < 1e-6, "multi-selection rotated and reversed drifted: {got:?} != {want:?}");
         }
     }
 }
