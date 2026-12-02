@@ -551,7 +551,14 @@ fn run(args: &[String]) -> Result<(), String> {
                 // An entry is a path, or a record that carries one along with what the command
                 // knows about it. Reading only the string form let a record-shaped list go by
                 // without a single line.
+                //
+                // A record counts only when its file reached the disk: `file.exportBatch` with
+                // `dryRun` plans the files (no `bytes`), and without `dir` it hands their bytes
+                // back as `base64` -- in both the `path` is only the planned name.
                 for file in r.get("files").and_then(Value::as_array).into_iter().flatten() {
+                    if file.is_object() && (!file.get("bytes").is_some_and(Value::is_number) || file.get("base64").is_some()) {
+                        continue;
+                    }
                     let path = match file {
                         Value::String(path) => path.as_str(),
                         _ => match file.get("path").and_then(Value::as_str) {

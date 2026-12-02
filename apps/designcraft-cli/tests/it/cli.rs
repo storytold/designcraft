@@ -782,6 +782,40 @@ fn a_folder_and_a_cmd_that_writes_nothing_report_as_they_should() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `file.exportBatch` only names files it wrote when it was given a `dir` and not a `dryRun`.
+#[test]
+fn an_export_batch_reports_only_the_files_it_wrote() {
+    let dir = written_dir("an_export_batch_reports_only_the_files_it_wrote");
+    let job = r#""job":{"versions":[{"name":"P","format":"pdf"}]}"#;
+    // A dry run plans the files, and without `dir` the bytes come back inline: nothing is written.
+    let to_dir = dir.join("out");
+    let cases = [
+        (format!("file.exportBatch={{{job},\"dryRun\":true}}"), false),
+        (format!("file.exportBatch={{{job}}}"), false),
+        (format!("file.exportBatch={{{job},\"dir\":{:?}}}", to_dir.to_string_lossy()), true),
+    ];
+    for (cmd, writes) in cases {
+        let out = cli().args(["run", "--sample", "--cmd", &cmd]).output().unwrap();
+        assert!(out.status.success(), "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let lines = json_lines(&stdout);
+        let written: Vec<&serde_json::Value> = lines.iter().filter(|l| !l["wrote"].is_null()).collect();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let human = stderr.lines().filter(|l| l.starts_with("wrote ")).count();
+        if writes {
+            assert!(!written.is_empty(), "{cmd}: {stdout:?}");
+            assert_eq!(human, written.len(), "{cmd}: {stderr:?}");
+            for line in written {
+                assert!(std::path::Path::new(line["wrote"].as_str().unwrap()).is_file(), "{cmd}: {line}");
+            }
+        } else {
+            assert!(written.is_empty(), "{cmd}: nothing was written: {stdout:?}");
+            assert_eq!(human, 0, "{cmd}: {stderr:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Width and height from a PNG's IHDR chunk.
 fn png_size(png: &[u8]) -> (u32, u32) {
     assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "not a PNG");
