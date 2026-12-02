@@ -102,7 +102,7 @@ fn show_paper(app: &DesignApp, ui: &mut Ui, dialog: &mut Dialog, refresh: bool) 
     let draft = &mut dialog.print_paper;
     let changed = draft.printer != printer;
     if changed || refresh {
-        if changed {
+        if changed && !draft.printer.is_empty() {
             dialog.fields.remove("media");
         }
         draft.printer.clone_from(&printer);
