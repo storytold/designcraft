@@ -2347,6 +2347,7 @@ dependencies = [
  "regex",
  "unicode-bidi",
  "unicode-bidi-mirroring",
+ "unicode-properties",
  "unicode-script",
  "unicode-segmentation",
 ]
