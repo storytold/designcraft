@@ -65,8 +65,9 @@ pub(crate) fn image_want(f: &Frame, asset: &designcraft_doc::Asset, g: &designcr
 
 /// What a placed graphic draws.
 enum Drawn<'a> {
-    /// Pixels decoded from these bytes (the graphic's, or its proxy's).
-    Pixels(std::sync::Arc<vello_cpu::Pixmap>, &'a designcraft_doc::AssetData),
+    /// Pixels decoded from these bytes (the graphic's, or its proxy's), and whether those bytes
+    /// are a 1-bit (bitmap mode) raster.
+    Pixels(std::sync::Arc<vello_cpu::Pixmap>, &'a designcraft_doc::AssetData, bool),
     /// Nothing decoded yet: a light box where it goes.
     Loading,
     Nothing,
@@ -77,19 +78,24 @@ enum Drawn<'a> {
 fn pixels<'a>(f: &Frame, want: &'a images::Want, proxy: Option<&'a designcraft_doc::AssetData>) -> Drawn<'a> {
     let (width_pt, on_screen) = (want.width_pt, want.on_screen);
     if !f.opts.defer_images {
-        if let Some(pm) = images::mip(&want.bytes, want.page, width_pt, on_screen) {
-            return Drawn::Pixels(pm, &want.bytes);
+        if let Some((pm, bitmap)) = images::mip_with_bitmap(&want.bytes, want.page, width_pt, on_screen) {
+            return Drawn::Pixels(pm, &want.bytes, bitmap);
         }
-        return proxy.and_then(|p| Some(Drawn::Pixels(images::mip(p, 0, width_pt, on_screen)?, p))).unwrap_or(Drawn::Nothing);
+        return proxy
+            .and_then(|p| {
+                let (pm, bitmap) = images::mip_with_bitmap(p, 0, width_pt, on_screen)?;
+                Some(Drawn::Pixels(pm, p, bitmap))
+            })
+            .unwrap_or(Drawn::Nothing);
     }
-    let loading = match images::mip_now(&want.bytes, want.page, width_pt, on_screen) {
-        images::Mip::Ready(pm) | images::Mip::Pending(Some(pm)) => return Drawn::Pixels(pm, &want.bytes),
-        images::Mip::Pending(None) => true,
-        images::Mip::Failed => false,
+    let loading = match images::mip_now_entry(&want.bytes, want.page, width_pt, on_screen) {
+        images::MipEntry::Ready(pm, bitmap) | images::MipEntry::Pending(Some((pm, bitmap))) => return Drawn::Pixels(pm, &want.bytes, bitmap),
+        images::MipEntry::Pending(None) => true,
+        images::MipEntry::Failed => false,
     };
-    match proxy.map(|p| (p, images::mip_now(p, 0, width_pt, on_screen))) {
-        Some((p, images::Mip::Ready(pm) | images::Mip::Pending(Some(pm)))) => Drawn::Pixels(pm, p),
-        Some((_, images::Mip::Pending(None))) => Drawn::Loading,
+    match proxy.map(|p| (p, images::mip_now_entry(p, 0, width_pt, on_screen))) {
+        Some((p, images::MipEntry::Ready(pm, bitmap) | images::MipEntry::Pending(Some((pm, bitmap))))) => Drawn::Pixels(pm, p, bitmap),
+        Some((_, images::MipEntry::Pending(None))) => Drawn::Loading,
         _ if loading => Drawn::Loading,
         _ => Drawn::Nothing,
     }
@@ -131,8 +137,10 @@ impl Renderer {
         let kind = f.doc.stroke_kind(&st.kind);
         let length = designcraft_doc::path_length_bound(bp);
         match &kind {
-            StrokeType::Dashed { pattern } if StrokeType::expandable_dashes(pattern, length) => {
-                stroke = stroke.with_dashes(0.0, pattern.iter().copied())
+            StrokeType::Dashed { .. } => {
+                if let Some(p) = kind.dashes(st.weight).filter(|p| StrokeType::expandable_dashes(p, length)) {
+                    stroke = stroke.with_dashes(0.0, p);
+                }
             }
             StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, st.weight * 2.0], length) => stroke = dotted(stroke, st.weight),
             _ => {}
@@ -286,13 +294,13 @@ impl Renderer {
         let page_w = want.width_pt;
         // A layer variant has no proxy: the asset's shows the file's default layers.
         let proxy = asset.proxy.as_ref().map(|p| &p.data).filter(|_| want.bytes.key() == asset.data.key());
-        let (pm, data) = match pixels(f, &want, proxy) {
-            Drawn::Pixels(pm, data) => (pm, data),
+        let (pm, data, bitmap) = match pixels(f, &want, proxy) {
+            Drawn::Pixels(pm, data, bitmap) => (pm, data, bitmap),
             Drawn::Loading => return loading(ctx),
             Drawn::Nothing => return,
         };
         // A coloured image is already in the plate's inks (its colours come from `color_of`).
-        let coloured = match colorize::colorized(f.doc, &g.fill, data, &pm, !f.opts.defer_images) {
+        let coloured = match colorize::colorized(f.doc, &g.fill, data, &pm, bitmap, !f.opts.defer_images) {
             Prepared::Ready(coloured) => coloured,
             Prepared::Pending | Prepared::Failed => return loading(ctx),
         };

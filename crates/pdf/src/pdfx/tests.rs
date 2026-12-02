@@ -407,9 +407,161 @@ fn own_profiles_and_grey_stay() {
     let mut d = Document::new(&NewDocument::default());
     place(&mut d, "grey.png", png(true, None), (4.0, 2.0), (72.0, 72.0));
     place(&mut d, "tagged.png", png(false, Some(rgb_icc())), (4.0, 2.0), (72.0, 172.0));
+    place(&mut d, "tagged.jpg", encode_with_icc(craft_image_codecs::Format::Jpeg, false, [0, 128, 255, 255], rgb_icc()), (4.0, 2.0), (72.0, 272.0));
     let r = x4(&d);
-    assert_eq!(image_spaces(&r.bytes), ["DeviceGray", "[ICCBased"]);
-    assert_eq!(image_profiles(&r.bytes), [rgb_icc()]);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(image_spaces(&r.bytes), ["DeviceGray", "[ICCBased", "[ICCBased"]);
+    assert_eq!(image_profiles(&r.bytes), [rgb_icc(), rgb_icc()]);
+}
+
+/// Encode a 4 × 2 RGB or RGBA image with `icc` embedded in `format`.
+fn encode_with_icc(format: craft_image_codecs::Format, rgba: bool, color: [u8; 4], icc: Vec<u8>) -> Vec<u8> {
+    let (layout, pixels) = if rgba {
+        (craft_image_codecs::ChannelLayout::Rgba, color.repeat(8))
+    } else {
+        (craft_image_codecs::ChannelLayout::Rgb, [color[0], color[1], color[2]].repeat(8))
+    };
+    let img = craft_image_codecs::Image::from_raw(4, 2, layout, craft_image_codecs::SampleType::U8, pixels).unwrap().with_icc(Some(icc));
+    let opts = craft_image_codecs::EncodeOptions { embed_icc: true, ..Default::default() };
+    craft_image_codecs::encode(&img, format, &opts).unwrap()
+}
+
+/// Placed RGB/RGBA images with an embedded sRGB profile whose ICC version PDF 1.6 / krilla drops
+/// (v2.4, v4.2, v4.3, v4.4) or a mismatched profile must still be written as `/ICCBased` in
+/// PDF/X-4 rather than falling back to `/DeviceRGB` (#3341).
+#[test]
+fn embedded_srgb_icc_past_pdf16_stays_iccbased_in_pdfx4() {
+    let srgb_v44 = {
+        let mut p = craft_cms::Builtin::Srgb.profile().clone().with_encoded_bytes().to_bytes().to_vec();
+        p[8] = 4;
+        p[9] = 0x40;
+        p
+    };
+    let srgb_v24 = {
+        let mut p = crate::export::SRGB_ICC.to_vec();
+        p[8] = 2;
+        p[9] = 0x40;
+        p
+    };
+    let mut wrong_space = rgb_icc();
+    wrong_space[16..20].copy_from_slice(b"GRAY");
+
+    let mut d = Document::new(&NewDocument::default());
+    let cases = [
+        ("srgb-v44.jpg", encode_with_icc(craft_image_codecs::Format::Jpeg, false, [200, 40, 20, 255], srgb_v44.clone())),
+        ("srgb-v24.jpg", encode_with_icc(craft_image_codecs::Format::Jpeg, false, [20, 200, 40, 255], srgb_v24.clone())),
+        ("srgb-v44.png", encode_with_icc(craft_image_codecs::Format::Png, false, [40, 20, 200, 255], srgb_v44.clone())),
+        ("srgb-v44-alpha.png", encode_with_icc(craft_image_codecs::Format::Png, true, [200, 180, 20, 128], srgb_v44.clone())),
+        ("srgb-v44.webp", encode_with_icc(craft_image_codecs::Format::WebP, false, [20, 180, 200, 255], srgb_v44)),
+        ("wrong-icc.jpg", encode_with_icc(craft_image_codecs::Format::Jpeg, false, [180, 20, 180, 255], wrong_space.clone())),
+        ("wrong-icc.png", encode_with_icc(craft_image_codecs::Format::Png, false, [120, 90, 60, 255], wrong_space)),
+    ];
+    for (i, (name, data)) in cases.into_iter().enumerate() {
+        place(&mut d, name, data, (4.0, 2.0), (72.0, 72.0 + 40.0 * i as f64));
+    }
+
+    for compress_images in [false, true] {
+        let opts = PdfOptions { standard: Standard::PdfX4, compress_images, ..Default::default() };
+        let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+        assert!(r.warnings.is_empty(), "compress_images {compress_images}: {:?}", r.warnings);
+        assert!(check_pdfx4(&r.bytes).is_empty(), "compress_images {compress_images}: {:?}", check_pdfx4(&r.bytes));
+        // 7 colour images (all ICCBased) + 1 DeviceGray SMask for the RGBA PNG.
+        let mut expected = vec!["DeviceGray".to_string()];
+        expected.extend(std::iter::repeat_n("[ICCBased".to_string(), 7));
+        expected.sort();
+        assert_eq!(image_spaces(&r.bytes), expected, "compress_images {compress_images}");
+        let profiles = image_profiles(&r.bytes);
+        assert_eq!(profiles.len(), 7, "compress_images {compress_images}");
+        assert!(profiles.iter().all(|p| p == crate::export::SRGB_ICC), "fallback profile is sRGB v2.1");
+    }
+
+    // sRGB v4.4 JPEG keeps DCTDecode passthrough without re-encoding.
+    let mut single = Document::new(&NewDocument::default());
+    let jpg = encode_with_icc(craft_image_codecs::Format::Jpeg, false, [200, 40, 20, 255], srgb_v24);
+    place(&mut single, "srgb-v24.jpg", jpg, (4.0, 2.0), (72.0, 72.0));
+    let r = x4(&single);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(String::from_utf8_lossy(&r.bytes).contains("/DCTDecode"), "sRGB JPEG keeps DCTDecode passthrough");
+}
+
+/// A wide-gamut RGB image whose embedded ICC version PDF 1.6 / krilla drops (e.g. Display P3 v4.3)
+/// is converted to sRGB pixels before being tagged with sRGB v2.1, so colours are not shifted.
+#[test]
+fn embedded_wide_gamut_icc_past_pdf16_converts_to_srgb_in_pdfx4() {
+    let p3 = craft_cms::Builtin::DisplayP3.profile().clone().with_encoded_bytes().to_bytes().to_vec();
+    let src_color = [60, 200, 60, 255];
+    let p3_png = encode_with_icc(craft_image_codecs::Format::Png, false, src_color, p3.clone());
+    let p3_jpg = encode_with_icc(craft_image_codecs::Format::Jpeg, false, src_color, p3);
+    let expected_srgb = designcraft_images::decode_rgba(&p3_png).unwrap().get_pixel(0, 0).0;
+    // Sanity: Display P3 green shifts noticeably when converted to sRGB.
+    assert!(expected_srgb[0].abs_diff(src_color[0]) > 10 || expected_srgb[1].abs_diff(src_color[1]) > 5);
+
+    for (name, bytes) in [("p3.png", p3_png), ("p3.jpg", p3_jpg)] {
+        let mut d = Document::new(&NewDocument::default());
+        place(&mut d, name, bytes, (4.0, 2.0), (72.0, 72.0));
+        for compress_images in [false, true] {
+            let opts = PdfOptions { standard: Standard::PdfX4, compress_images, ..Default::default() };
+            let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+            assert!(r.warnings.is_empty(), "{name} compress={compress_images}: {:?}", r.warnings);
+            assert_eq!(image_spaces(&r.bytes), ["[ICCBased"], "{name} compress={compress_images}");
+            assert_eq!(image_profiles(&r.bytes), [crate::export::SRGB_ICC], "{name} compress={compress_images}");
+            // Decode the written image stream (either raw RGB8 or JPEG) and verify sRGB conversion.
+            let pdf = craft_pdf::syntax::Pdf::new(r.bytes).unwrap();
+            let stream = pdf
+                .objects()
+                .into_iter()
+                .filter_map(|o| o.into_stream())
+                .find(|s| s.dict().get::<Name>(b"Subtype").is_some_and(|n| n.as_str() == "Image"))
+                .unwrap();
+            let px = if stream.dict().get::<Name>(b"Filter").is_some_and(|f| f.as_str() == "DCTDecode") {
+                let raw_jpg = stream.raw_data();
+                let dec = craft_image_codecs::decode(&raw_jpg).unwrap().to_rgba8();
+                [dec[0], dec[1], dec[2]]
+            } else {
+                let raw = stream.decoded().unwrap();
+                [raw[0], raw[1], raw[2]]
+            };
+            for ch in 0..3 {
+                assert!(
+                    px[ch].abs_diff(expected_srgb[ch]) <= 4,
+                    "{name} compress={compress_images} channel {ch}: got {px:?}, expected ~{:?} (unconverted {src_color:?})",
+                    &expected_srgb[..3]
+                );
+            }
+        }
+    }
+}
+
+/// An RGB profile that parses as RGB but lacks a usable source transform (no matrix/TRC or AToB
+/// tags) keeps display preview's best-effort fallback, but PDF/X-4 export must not tag its
+/// unconverted samples as sRGB on JPEG, lossless PNG, or recompressed PNG.
+#[test]
+fn embedded_unconvertible_rgb_icc_is_not_tagged_as_srgb_in_pdfx4() {
+    let mut unconvertible_v43 = rgb_icc();
+    unconvertible_v43[8] = 4;
+    unconvertible_v43[9] = 0x30;
+    let parsed = craft_cms::Profile::parse(&unconvertible_v43).unwrap();
+    assert_eq!(parsed.color_space, craft_cms::ColorSpace::Rgb);
+    assert!(parsed.device_to_pcs(craft_cms::Intent::RelativeColorimetric).is_err());
+
+    let src_color = [60, 200, 60, 255];
+    let jpg = encode_with_icc(craft_image_codecs::Format::Jpeg, false, src_color, unconvertible_v43.clone());
+    let png_bytes = encode_with_icc(craft_image_codecs::Format::Png, false, src_color, unconvertible_v43);
+    // Display preview retains best-effort fallback when conversion is unavailable.
+    assert_eq!(designcraft_images::decode_rgba(&png_bytes).unwrap().get_pixel(0, 0).0, src_color);
+    assert!(designcraft_images::decode_rgba(&jpg).is_some());
+
+    for (name, bytes) in [("no-lut.jpg", jpg), ("no-lut.png", png_bytes)] {
+        let mut d = Document::new(&NewDocument::default());
+        place(&mut d, name, bytes, (4.0, 2.0), (72.0, 72.0));
+        for compress_images in [false, true] {
+            let opts = PdfOptions { standard: Standard::PdfX4, compress_images, ..Default::default() };
+            let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+            assert!(image_spaces(&r.bytes).is_empty(), "{name} compress={compress_images}: unconverted image was emitted");
+            assert!(r.warnings.iter().any(|w| w.contains(name)), "{name} compress={compress_images}: expected skip warning, got {:?}", r.warnings);
+            assert!(check_pdfx4(&r.bytes).is_empty(), "{name} compress={compress_images}: {:?}", check_pdfx4(&r.bytes));
+        }
+    }
 }
 
 /// Every image constructor asked for interpolation, which PDF/X-4 and PDF/A forbid: PDF/A
