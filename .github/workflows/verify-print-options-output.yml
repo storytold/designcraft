@@ -1,0 +1,51 @@
+name: DesignCraft queue print options
+on:
+  push:
+    branches: [verify/designcraft-options-output-4859]
+permissions:
+  contents: read
+jobs:
+  output:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: storytold/craft-libs
+          ref: fa63a22393bb03f40e33accbffa67c51465ee327
+          path: shared-print
+          persist-credentials: false
+      - uses: storytold/craft-common-actions/actions/install-apt-packages@58848078cd09e3ca182891a8b76ee979f1eb6e1c
+        with:
+          packages: >-
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
+            libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+            cups-daemon cups-client cups-filters poppler-utils
+      - name: Apply the staged catalog without changing the app pin
+        run: |
+          source .github/qa/print-framework.sh 0be123b5f29cd203a2beba10277c8c539ce528b4
+          echo "CARGO_HOME=$CARGO_HOME" >> "$GITHUB_ENV"
+      - name: Exercise default and explicit job options through the private spooler
+        run: |
+          set -euo pipefail
+          cargo build --locked -p designcraft-engine --example print_options_qa
+          bash .github/qa/measure-print-options.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: designcraft-print-options
+          path: print-options-output/
+          if-no-files-found: warn
+      - name: Check the Job and dialog regressions
+        if: '!cancelled()'
+        run: |
+          set -euo pipefail
+          cargo test --locked -p designcraft-engine --lib cmd::print::tests
+          cargo test --locked -p designcraft-ui-egui --lib print
