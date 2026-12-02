@@ -180,10 +180,10 @@ fn run(a: &RunArgs, io: &mut Io) -> Result<(), CliError> {
                 let p = designcraft_engine::script::resolve(&c.params, &results).map_err(|e| CliError::Engine(format!("--cmd {id}: {e}")))?;
                 // A key the command's description doesn't name is an error, not a default (#776).
                 designcraft_engine::check_params(id, &p).map_err(CliError::engine)?;
-                if matches!(id, "file.open" | "file.openIdml") {
-                    if let Some(path) = p.get("path").and_then(Value::as_str) {
-                        inputs.push(PathBuf::from(path));
-                    }
+                if matches!(id, "file.open" | "file.openIdml")
+                    && let Some(path) = p.get("path").and_then(Value::as_str)
+                {
+                    inputs.push(PathBuf::from(path));
                 }
                 let r = s.execute(id, &p).map_err(CliError::engine)?;
                 results.push(r.clone());
