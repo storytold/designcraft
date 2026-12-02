@@ -8348,6 +8348,7 @@ fn anchored_object_on_a_hidden_layer_wraps_unless_the_layer_suppresses_it() {
         locked: false,
         printable: true,
         show_guides: true,
+        lock_guides: false,
         suppress_wrap_when_hidden: false,
     });
     d.item_mut(fa).unwrap().layer = hidden;
@@ -8387,6 +8388,7 @@ fn a_grouped_frames_anchored_objects_follow_the_groups_layer() {
         locked: false,
         printable: true,
         show_guides: true,
+        lock_guides: false,
         suppress_wrap_when_hidden: true,
     });
     // Group the frame (on the shown layer) with a box, the group on the hidden layer.
