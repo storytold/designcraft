@@ -89,14 +89,15 @@ fn model_border(ex: &Exporter, s: Option<&StrokeSeg>, k: f64, opacity: f32) -> c
     line.cap = Some(craft_pptx::style::LineCap::Flat);
     // The pattern items use, not the fixed `dash` preset, so a dashed edge matches the PDF.
     let st = &stroke.stroke;
-    line.dash = if let Some(mut pattern) = st.kind.dashes(st.weight).filter(|p| st.weight > 0.0 && p.len() <= designcraft_doc::MAX_DASH_ENTRIES) {
+    let kind = ex.doc.stroke_kind(&st.kind);
+    line.dash = if let Some(mut pattern) = kind.dashes(st.weight).filter(|p| st.weight > 0.0 && p.len() <= designcraft_doc::MAX_DASH_ENTRIES) {
         if pattern.len() % 2 == 1 {
             pattern.extend(pattern.clone());
         }
         let pairs =
             pattern.chunks(2).filter_map(|pair| pair.first().zip(pair.get(1))).map(|(dash, gap)| (*dash / st.weight, *gap / st.weight)).collect();
         Some(craft_pptx::style::Dash::Custom { pattern: pairs })
-    } else if matches!(st.kind, StrokeType::Dotted) {
+    } else if matches!(kind, StrokeType::Dotted) {
         Some(craft_pptx::style::Dash::Preset { name: "sysDot".into() })
     } else {
         None
