@@ -93,9 +93,10 @@ mod framework {
     use craft_ui_widgets::display::{Divider, Picture, PictureSize, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::list::{ThumbAspect, ThumbSize};
-    use craft_ui_widgets::primitives::IconSpec;
+    use craft_ui_widgets::primitives::{IconSpec, Span};
     use craft_ui_widgets::runtime::overlay::Backdrop;
     use craft_ui_widgets::style::{TypeRole, Variant};
+    use craft_ui_widgets::text::SelectableText;
 
     /// The speech bubble of the Discord buttons.
     #[derive(craft_ui::contract::MemoProps)]
@@ -183,7 +184,12 @@ mod framework {
             crate::channel::Channel::NightlyV1 => channel.name().to_string(),
         };
         Text::new(app_name).role(TypeRole::Title).sizing(Sizing::FillWidth).show(ui);
-        Text::new(format!("{} {}", tr("Version"), crate::channel::version())).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+        let version = format!("{} {}", tr("Version"), crate::channel::version());
+        SelectableText::spans(tr("Version"), vec![Span::new(version.as_str()).muted()])
+            .id_salt("about_version")
+            .multiline()
+            .sizing(Sizing::FillWidth)
+            .show(ui);
         // A nightly build says which commit it was made from; the links below include Report an issue.
         if let Some(commit) = crate::channel::commit() {
             let short = commit.get(..12).unwrap_or(commit);
@@ -224,4 +230,136 @@ mod framework {
 /// The Join our Discord button as a framework component (see [`framework::discord_button`]).
 pub fn discord_framework(ui: &mut egui::Ui, label: String, salt: &str) -> bool {
     framework::discord_button(ui, label, salt)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{DesignApp, Rect, json, pos2, vec2};
+    use egui::{Event, Key, Modifiers, OutputCommand, PointerButton, Pos2};
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+    fn run_frame(app: &mut DesignApp, ctx: &egui::Context, events: Vec<Event>, native_menu_cmd: Option<&str>) -> egui::FullOutput {
+        let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 900.0))), events, ..Default::default() };
+        app.raw_input_hook(ctx, &mut input);
+        let mut cmd = native_menu_cmd;
+        let mut out = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            if let Some(id) = cmd.take() {
+                crate::menus::activate_native(app, &ctx, id, &serde_json::Value::Null);
+            }
+            app.logic(&ctx);
+            app.ui(ui);
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    fn click(app: &mut DesignApp, ctx: &egui::Context, pos: Pos2) {
+        run_frame(app, ctx, vec![Event::PointerMoved(pos)], None);
+        run_frame(app, ctx, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }], None);
+        run_frame(app, ctx, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }], None);
+    }
+
+    fn copied_texts(out: &egui::FullOutput) -> Vec<String> {
+        out.platform_output
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn version_node_rect(out: &egui::FullOutput, expected_value: &str) -> Option<Rect> {
+        let update = out.platform_output.accesskit_update.as_ref()?;
+        let (_, node) = update.nodes.iter().find(|(_, node)| node.role() == egui::accesskit::Role::Label && node.value() == Some(expected_value))?;
+        let b = node.bounds()?;
+        Some(Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32)))
+    }
+
+    #[test]
+    fn about_version_is_selectable_and_copies_without_selecting_canvas() {
+        let ctx = crate::test_window::context();
+        ctx.enable_accesskit();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [36, 36, 200, 200]})).unwrap();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        app.run("help.about", json!({})).unwrap();
+
+        let expected = format!("Version {}", crate::channel::version());
+        let mut out = run_frame(&mut app, &ctx, vec![], None);
+        for _ in 0..5 {
+            out = run_frame(&mut app, &ctx, vec![], None);
+        }
+        let rect = version_node_rect(&out, &expected).expect("About dialog exposes the Version label with bounds");
+
+        // Clicking the version text focuses it; Select All + Copy copies the version text
+        // without leaking Ctrl/Cmd+A to the document canvas behind the About dialog.
+        click(&mut app, &ctx, pos2(rect.left() + 8.0, rect.center().y));
+        run_frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
+                Event::Key { key: Key::A, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::COMMAND },
+            ],
+            None,
+        );
+        let out = run_frame(&mut app, &ctx, vec![Event::Copy], None);
+        assert_eq!(copied_texts(&out), vec![expected.clone()]);
+        assert!(app.session.active().unwrap().selection.items.is_empty(), "Select All must not select canvas items behind About");
+
+        // Dragging across the version text selects a slice and Copy copies it.
+        let start = pos2(rect.left() + 4.0, rect.center().y);
+        let end = pos2(rect.left() + 36.0, rect.center().y);
+        run_frame(&mut app, &ctx, vec![Event::PointerMoved(start)], None);
+        run_frame(
+            &mut app,
+            &ctx,
+            vec![Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }],
+            None,
+        );
+        run_frame(&mut app, &ctx, vec![Event::PointerMoved(end)], None);
+        run_frame(
+            &mut app,
+            &ctx,
+            vec![Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }],
+            None,
+        );
+        let dragged = copied_texts(&run_frame(&mut app, &ctx, vec![Event::Copy], None));
+        assert!(
+            dragged.first().is_some_and(|s| !s.is_empty() && expected.starts_with(s) && s != &expected),
+            "dragging selected a prefix slice of the version line: {dragged:?}"
+        );
+
+        // macOS native menu bar Select All and Copy also forward to the focused version text.
+        run_frame(&mut app, &ctx, vec![], Some("edit.selectAll"));
+        run_frame(&mut app, &ctx, vec![], None);
+        run_frame(&mut app, &ctx, vec![], Some("edit.copy"));
+        let native_out = run_frame(&mut app, &ctx, vec![], None);
+        assert_eq!(copied_texts(&native_out), vec![expected]);
+        assert!(app.session.active().unwrap().selection.items.is_empty(), "native Select All must not select canvas items behind About");
+    }
+
+    #[test]
+    fn about_version_accessible_and_tab_passes_over() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("help.about", json!({})).unwrap();
+        let mut h = crate::test_window::open(app, vec2(1280.0, 900.0));
+
+        let expected = format!("Version {}", crate::channel::version());
+        let version = h.get_by(|n| n.role() == egui::accesskit::Role::Label && n.value().as_deref() == Some(expected.as_str()));
+        assert_eq!(version.accesskit_node().label().as_deref(), Some("Version"));
+        assert!(version.rect().width() > 0.0 && version.rect().height() > 0.0);
+
+        // Tabbing through the dialog passes over the read-only version text without trapping focus.
+        for _ in 0..8 {
+            h.key_press(Key::Tab);
+            h.run_steps(2);
+            let version = h.get_by(|n| n.role() == egui::accesskit::Role::Label && n.value().as_deref() == Some(expected.as_str()));
+            assert!(!version.is_focused(), "Tab passes over read-only SelectableText");
+        }
+    }
 }
