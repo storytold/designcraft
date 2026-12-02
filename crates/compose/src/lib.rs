@@ -4792,15 +4792,19 @@ fn em_box_top(face: &designcraft_fonts::FontFace, size: f64) -> f64 {
     em * size
 }
 
-/// Em box relative to the baseline. Font ascender/descender proportions locate it;
-/// the box's total extent is the em, rather than the font's optional line gap.
+/// Em box relative to the baseline (y down), one em tall. A font with an ideographic em box of
+/// its own ([`designcraft_fonts::FontFace::ideographic_em_box`]) has it there: its line metrics
+/// (`hhea` 1160 and -288 in Noto CJK and Shippori Mincho) have other proportions than its em box
+/// (880 and -120), and a line aligned by them sat 0.08 em too high. A font without one is placed
+/// by its ascender and descender proportions.
 fn cjk_em_box(g: &Glyph) -> (f64, f64) {
-    em_box(g.face.units_per_em() * g.sy.abs(), g.ascent, g.descent)
+    em_box(&g.face, g.face.units_per_em() * g.sy.abs(), g.ascent, g.descent)
 }
-/// An em box `height` tall relative to the baseline, placed by the font's `ascent` and `descent`
-/// proportions (see [`cjk_em_box`]).
-fn em_box(height: f64, ascent: f64, descent: f64) -> (f64, f64) {
-    let top = -height * ascent / (ascent + descent).max(1e-9);
+/// An em box `height` tall relative to the baseline: where `face` declares its ideographic em
+/// box, else placed by the `ascent` and `descent` proportions (see [`cjk_em_box`]).
+fn em_box(face: &designcraft_fonts::FontFace, height: f64, ascent: f64, descent: f64) -> (f64, f64) {
+    let declared = face.ideographic_em_box().map(|b| -b.0 / face.units_per_em() * height).filter(|t| t.is_finite());
+    let top = declared.unwrap_or_else(|| -height * ascent / (ascent + descent).max(1e-9));
     (top, top + height)
 }
 /// The ideographic character face (ICF) box relative to the baseline: the em box of
@@ -4875,7 +4879,7 @@ fn line_reference(line: &[Glyph], mark: &MarkEm, pp: &ParaProps, vertical: bool)
     } else {
         (mark.face.ascent, mark.face.descent)
     };
-    (leading_reference(mark.model, em_box(mark.height, ascent, descent)), mark.model)
+    (leading_reference(mark.model, em_box(&mark.face, mark.height, ascent, descent)), mark.model)
 }
 
 /// Where `model` measures leading from, for an em box at `top..bottom` from the baseline.
