@@ -55,11 +55,8 @@ pub(super) fn draw_text_selection(
         // Type on a path: the highlight bends with the text.
         if let Some(map) = compose::PathTextMap::new(it, ft) {
             for l in &ft.lines {
-                let (s, e) = (range.start.max(l.range.start), range.end.min(l.range.end));
-                if s >= e {
-                    continue;
-                }
-                for q in compose::highlight_quads(l, s, e, false) {
+                let Some((s, e, past)) = line_highlight_span(l, &range) else { continue };
+                for q in compose::highlight_quads(l, s, e, past) {
                     let (x0, x1) = (q[0].x.min(q[1].x), q[0].x.max(q[1].x));
                     let (y0, y1) = (q[0].y.min(q[2].y), q[0].y.max(q[2].y));
                     // Short slices, each turned with the path.
@@ -76,12 +73,7 @@ pub(super) fn draw_text_selection(
         }
         let mut quads = Vec::new();
         for l in &ft.lines {
-            let s = range.start.max(l.range.start);
-            let e = range.end.min(l.range.end);
-            if s > e || (s == e && !(l.range.end < range.end && e == l.range.end)) {
-                continue;
-            }
-            let past = e == l.range.end && range.end > l.range.end;
+            let Some((s, e, past)) = line_highlight_span(l, &range) else { continue };
             quads.extend(compose::highlight_quads(l, s, e, past));
             // A selected drop cap is highlighted down to its baseline.
             if let Some(dc) = l.drop_cap {
@@ -116,6 +108,14 @@ pub(super) fn draw_text_selection(
     }
 }
 
+/// Clamped byte span on `l` and whether `range` continues past `l.range.end` (selecting its return).
+fn line_highlight_span(l: &compose::Line, range: &std::ops::Range<usize>) -> Option<(usize, usize, bool)> {
+    let s = range.start.max(l.range.start);
+    let e = range.end.min(l.range.end);
+    let past = e == l.range.end && range.end > l.range.end;
+    (s < e || (s == e && past && l.last_in_para)).then_some((s, e, past))
+}
+
 /// Caret / text highlight inside a table cell (the cell's lines are offset by the cell origin).
 #[allow(clippy::too_many_arguments)]
 fn draw_cell_selection(
@@ -142,12 +142,7 @@ fn draw_cell_selection(
         && let Some(cft) = text.frames.first()
     {
         for l in &cft.lines {
-            let s = range.start.max(l.range.start);
-            let e = range.end.min(l.range.end);
-            if s > e || (s == e && !(l.range.end < range.end && e == l.range.end)) {
-                continue;
-            }
-            let past = e == l.range.end && range.end > l.range.end;
+            let Some((s, e, past)) = line_highlight_span(l, &range) else { continue };
             for q in compose::highlight_quads(l, s, e, past) {
                 let poly = q.map(|p| xf.to_screen(m * p));
                 painter.add(egui::Shape::convex_polygon(poly.to_vec(), Color32::from_rgba_unmultiplied(80, 140, 255, 110), Stroke::NONE));
