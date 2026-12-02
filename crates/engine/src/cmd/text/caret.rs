@@ -15,6 +15,60 @@ pub(crate) fn story_of(s: &Session, p: &Value) -> Option<StoryId> {
     st.selection.text.map(|t| t.story)
 }
 
+/// What a command that reads or edits a story was told to act on.
+pub(crate) enum StoryTarget {
+    /// A story: named directly, or the story of a frame that holds text.
+    Story(StoryId),
+    /// An explicit frame that holds no text yet. Only Fill with Placeholder Text converts it.
+    TextlessFrame(ItemId),
+}
+
+/// The `story` id `p` gives `cmd`, checked: it must be an unsigned integer naming a story.
+///
+/// Ids come from callers and are hostile, and a target the document doesn't have is an error
+/// rather than a quiet fall back to the selection, which read or edited another story (#1809).
+fn explicit_story(doc: &designcraft_doc::Document, p: &Value, cmd: &str) -> Result<Option<StoryId>> {
+    let Some(value) = p.get("story").filter(|v| !v.is_null()) else { return Ok(None) };
+    let id = value.as_u64().ok_or_else(|| bad(cmd, "`story` must be an unsigned integer"))?;
+    let sid = StoryId(id);
+    if doc.story(sid).is_none() {
+        return Err(bad(cmd, format!("no such story {id}")));
+    }
+    Ok(Some(sid))
+}
+
+/// The `frame` id `p` gives `cmd`, checked the same way, and what it holds: the story of a frame
+/// that has text, or the frame itself when it has none.
+fn explicit_frame(doc: &designcraft_doc::Document, p: &Value, cmd: &str) -> Result<Option<StoryTarget>> {
+    let Some(value) = p.get("frame").filter(|v| !v.is_null()) else { return Ok(None) };
+    let id = value.as_u64().ok_or_else(|| bad(cmd, "`frame` must be an unsigned integer"))?;
+    let item = doc.item(ItemId(id)).ok_or_else(|| bad(cmd, format!("no such frame {id}")))?;
+    Ok(Some(match item.text_frame() {
+        Some(t) => StoryTarget::Story(t.story),
+        None => StoryTarget::TextlessFrame(ItemId(id)),
+    }))
+}
+
+/// The target `p` names for `cmd`, or `None` when it names neither and the selection decides. Both
+/// ids are checked when both are given, even though `story` wins.
+pub(crate) fn story_target(s: &Session, p: &Value, cmd: &str) -> Result<Option<StoryTarget>> {
+    let doc = &s.doc()?.doc;
+    let story = explicit_story(doc, p, cmd)?;
+    let frame = explicit_frame(doc, p, cmd)?;
+    Ok(story.map(StoryTarget::Story).or(frame))
+}
+
+/// The story `cmd` acts on, from [`story_target`] or the selection. A frame that holds no text is
+/// refused: only Fill with Placeholder Text converts one.
+pub(crate) fn validated_story_of(s: &Session, p: &Value, cmd: &str) -> Result<Option<StoryId>> {
+    let doc = &s.doc()?.doc;
+    explicit_story(doc, p, cmd)?;
+    if let Some(StoryTarget::TextlessFrame(fid)) = explicit_frame(doc, p, cmd)? {
+        return Err(bad(cmd, format!("frame {} holds no text", fid.0)));
+    }
+    Ok(story_of(s, p))
+}
+
 /// Story byte at spread point `pt` in text frame `frame` (in a table cell's story when the point is in a cell).
 fn hit_byte(s: &Session, frame: ItemId, pt: Point) -> Option<(StoryId, usize, Option<CellAddr>)> {
     hit_byte_with(s, frame, pt, compose::hit)
@@ -77,7 +131,7 @@ fn unit_at(s: &Session, sid: StoryId, cell: Option<CellAddr>, b: usize, unit: &s
         "word" => word_or_spaces_at(text, b),
         "line" => {
             let cs = s.cache.get(&st.doc, sid, None);
-            line_at(&text_composition(cs, cell), b).unwrap_or((b, b))
+            line_at(&text_composition(cs, cell), text, b).unwrap_or((b, b))
         }
         // The paragraph with its return (the last paragraph has none).
         "paragraph" => story.para_ranges().get(story.para_at(b)).map_or((b, b), |r| (r.start, (r.end + 1).min(text.len()))),
@@ -87,8 +141,9 @@ fn unit_at(s: &Session, sid: StoryId, cell: Option<CellAddr>, b: usize, unit: &s
 }
 
 /// The word at byte `i`; on spaces the run of spaces; on anything else that one character
-/// (grapheme cluster). At the end of a paragraph, what ends it. Grapheme clusters are never split:
-/// combining marks, viramas, variation selectors and emoji ZWJ sequences stay with their base.
+/// (grapheme cluster). At the end of a paragraph, what ends it; on an empty paragraph, its
+/// return if it has one. Grapheme clusters are never split: combining marks, viramas, variation
+/// selectors and emoji ZWJ sequences stay with their base.
 fn word_or_spaces_at(s: &str, i: usize) -> (usize, usize) {
     use unicode_segmentation::UnicodeSegmentation;
     let i = floor_char_boundary(s, i.min(s.len()));
@@ -96,7 +151,10 @@ fn word_or_spaces_at(s: &str, i: usize) -> (usize, usize) {
     let ps = s[..i].rfind('\n').map_or(0, |k| k + 1);
     let pe = s[i..].find('\n').map_or(s.len(), |k| i + k);
     let g: Vec<(usize, &str)> = s[ps..pe].grapheme_indices(true).collect();
-    let Some(k) = g.iter().rposition(|(o, _)| ps + o <= i) else { return (i, i) };
+    let Some(k) = g.iter().rposition(|(o, _)| ps + o <= i) else {
+        // An empty paragraph has only its return; select it so double-clicking selects the line.
+        return if s.as_bytes().get(i) == Some(&b'\n') { (i, i + 1) } else { (i, i) };
+    };
     let kind = |c: &str| match c.chars().next() {
         Some(c) if is_word(c) => 1,
         Some(c) if c.is_whitespace() => 2,
@@ -127,10 +185,11 @@ fn text_composition(cs: std::sync::Arc<compose::ComposedStory>, cell: Option<Cel
     }
 }
 
-/// The composed line holding the character at byte `pos`.
-fn line_at(cs: &compose::ComposedStory, pos: usize) -> Option<(usize, usize)> {
+/// The composed line holding the character at byte `pos`, or an empty line's return if it has one.
+fn line_at(cs: &compose::ComposedStory, text: &str, pos: usize) -> Option<(usize, usize)> {
     let lines = || cs.frames.iter().flat_map(|f| f.lines.iter());
-    lines().find(|l| l.range.contains(&pos)).map(|l| (l.range.start, l.range.end)).or_else(|| line_of(cs, pos))
+    let (a, e) = lines().find(|l| l.range.contains(&pos)).map(|l| (l.range.start, l.range.end)).or_else(|| line_of(cs, pos))?;
+    Some(if a == e && text.as_bytes().get(e) == Some(&b'\n') { (a, e + 1) } else { (a, e) })
 }
 
 pub(super) fn place(s: &mut Session, p: &Value, extend: bool) -> Result<Value> {
@@ -215,18 +274,28 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
         return ok();
     }
     s.edit(|d, sel| {
-        let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
-        let piece = st.extract(r.clone());
-        let mut at = b;
-        if !copy {
-            st.delete(r.clone());
-            if at > r.start {
-                at -= r.len().min(at - r.start);
+        let (piece_len, at, r) = {
+            let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+            let piece = st.extract(r.clone());
+            let mut at = b;
+            if !copy {
+                st.delete(r.clone());
+                if at > r.start {
+                    at -= r.len().min(at - r.start);
+                }
+            }
+            let end = st.insert_story(at, &piece);
+            sel.text = Some(TextSel { story: sid, anchor: at, focus: end, frame: Some(frame), cell });
+            (piece.text.len(), at, r)
+        };
+        if cell.is_none() {
+            if copy {
+                d.adjust_text_ranges(sid, at..at, piece_len);
+            } else {
+                d.move_text_ranges(sid, r, at);
             }
         }
-        let end = st.insert_story(at, &piece);
-        sel.text = Some(TextSel { story: sid, anchor: at, focus: end, frame: Some(frame), cell });
-        Ok(json!({"moved": piece.text.len(), "at": at}))
+        Ok(json!({"moved": piece_len, "at": at}))
     })
 }
 
@@ -481,8 +550,10 @@ mod multi_click_tests {
         assert_eq!(word(s, 2), e);
         assert_eq!(word(s, 6), e, "on the joiner");
         assert_eq!(word(s, s.len() - 1), (s.len() - 6, s.len()), "at the end: the last character whole");
-        // Empty paragraphs select nothing.
-        assert_eq!(word("a\n\nb", 2), (2, 2));
+        // Empty paragraphs select their return when one is present, otherwise nothing.
+        assert_eq!(word("a\n\nb", 2), (2, 3));
+        assert_eq!(word("a\n", 2), (2, 2));
+        assert_eq!(word("", 0), (0, 0));
     }
 
     /// Issue #981: holding the button after a double, triple or quadruple click and moving extends
@@ -573,6 +644,94 @@ mod multi_click_tests {
         assert_eq!((t.anchor, t.focus), (7, 12));
         assert!(s.execute("text.selectAt", &json!({"frame": fid, "point": p, "unit": "sentence"})).is_err());
         assert!(s.execute("text.selectAt", &json!({"frame": fid, "unit": "word"})).is_err(), "no point");
+    }
+
+    /// Issue #3321: double- or triple-clicking an empty line selects its paragraph return so the
+    /// selection is visible and character formatting such as leading applies to that line.
+    #[test]
+    fn double_and_triple_clicking_an_empty_line_selects_its_return_and_applies_leading() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let text = "First\n\nSecond";
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 300], "content": "text", "text": text})).unwrap();
+        let (fid, sid) = (r["id"].as_u64().unwrap(), r["story"].as_u64().unwrap());
+        let line_pt = |s: &Session, idx: usize| {
+            let cs = s.cache.get(&s.doc().unwrap().doc, designcraft_doc::StoryId(sid), None);
+            let l = &cs.frames[0].lines[idx];
+            json!([l.x0 + 4.0, l.baseline - l.ascent * 0.5])
+        };
+        let sel = |s: &Session| s.doc().unwrap().selection.text.map(|t| (t.anchor, t.focus)).unwrap();
+        let baselines = |s: &Session| -> Vec<f64> {
+            let cs = s.cache.get(&s.doc().unwrap().doc, designcraft_doc::StoryId(sid), None);
+            cs.frames[0].lines.iter().map(|l| l.baseline).collect()
+        };
+
+        let base = baselines(&s);
+        assert_eq!(base.len(), 3);
+        let default_gap = base[2] - base[0];
+
+        // Double-click ("word"), triple-click ("line") and text.selectWord on the empty middle
+        // line all select its paragraph return (byte 6..7).
+        let empty_pt = line_pt(&s, 1);
+        for unit in ["word", "line"] {
+            s.execute("text.selectAt", &json!({"frame": fid, "point": empty_pt, "unit": unit})).unwrap();
+            assert_eq!(sel(&s), (6, 7), "unit={unit}");
+        }
+        s.execute("text.selectWord", &json!({"frame": fid, "point": empty_pt})).unwrap();
+        assert_eq!(sel(&s), (6, 7));
+
+        // The selected paragraph return produces a visible highlight quad on the empty line.
+        {
+            let cs = s.cache.get(&s.doc().unwrap().doc, designcraft_doc::StoryId(sid), None);
+            let l = &cs.frames[0].lines[1];
+            let range = s.doc().unwrap().selection.text.unwrap().range();
+            let (a, e) = (range.start.max(l.range.start), range.end.min(l.range.end));
+            let past = e == l.range.end && range.end > l.range.end;
+            assert!(past);
+            let quads = crate::compose::highlight_quads(l, a, e, past);
+            assert_eq!(quads.len(), 1);
+            assert!(quads[0][1].x > quads[0][0].x && quads[0][2].y > quads[0][0].y);
+        }
+
+        // Dragging after double- or triple-clicking an empty line extends across it in both directions.
+        for unit in ["word", "line"] {
+            s.execute("text.selectAt", &json!({"frame": fid, "point": line_pt(&s, 1), "unit": unit})).unwrap();
+            s.execute("text.extendTo", &json!({"frame": fid, "point": line_pt(&s, 2), "unit": unit})).unwrap();
+            assert_eq!(sel(&s), (6, text.len()), "extend forward unit={unit}");
+            s.execute("text.extendTo", &json!({"frame": fid, "point": line_pt(&s, 0), "unit": unit})).unwrap();
+            assert_eq!(sel(&s), (7, 0), "extend backward unit={unit}");
+        }
+
+        // Changing leading with the empty line selected updates the empty line's height.
+        s.execute("text.selectAt", &json!({"frame": fid, "point": empty_pt, "unit": "word"})).unwrap();
+        assert_eq!(sel(&s), (6, 7));
+        s.execute("type.char", &json!({"attrs": {"leading": {"kind": "points", "value": 30.0}}})).unwrap();
+        let wider = baselines(&s);
+        assert!(wider[2] - wider[0] > default_gap, "wider leading must expand the gap: {wider:?} vs {base:?}");
+        assert_eq!(s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["leading"], json!({"kind": "points", "value": 30.0}));
+
+        s.execute("type.char", &json!({"attrs": {"leading": {"kind": "points", "value": 6.0}}})).unwrap();
+        let tighter = baselines(&s);
+        assert!(tighter[2] - tighter[0] < default_gap, "tighter leading must shrink the gap: {tighter:?} vs {base:?}");
+
+        // Empty first line, consecutive empty lines, trailing empty line, and empty story bounds.
+        s.execute("story.setText", &json!({"story": sid, "text": "\n\nTail\n"})).unwrap();
+        for unit in ["word", "line"] {
+            s.execute("text.selectAt", &json!({"frame": fid, "point": line_pt(&s, 0), "unit": unit})).unwrap();
+            assert_eq!(sel(&s), (0, 1), "leading empty line unit={unit}");
+            s.execute("text.selectAt", &json!({"frame": fid, "point": line_pt(&s, 1), "unit": unit})).unwrap();
+            assert_eq!(sel(&s), (1, 2), "second empty line unit={unit}");
+            // Trailing empty paragraph has no return after it: stays safely collapsed at story end.
+            s.execute("text.selectAt", &json!({"frame": fid, "point": line_pt(&s, 3), "unit": unit})).unwrap();
+            assert_eq!(sel(&s), (7, 7), "trailing empty line unit={unit}");
+        }
+
+        // Empty story: stays safely collapsed at byte 0.
+        s.execute("story.setText", &json!({"story": sid, "text": ""})).unwrap();
+        for unit in ["word", "line"] {
+            s.execute("text.selectAt", &json!({"frame": fid, "point": [80, 80], "unit": unit})).unwrap();
+            assert_eq!(sel(&s), (0, 0), "empty story unit={unit}");
+        }
     }
 }
 
