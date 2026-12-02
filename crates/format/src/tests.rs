@@ -808,9 +808,10 @@ fn oversized_document_json_is_refused() {
     assert!(bytes.len() < 4 << 20, "{}", bytes.len());
     claim_size(&mut bytes, "document.json", 1);
     let Err(err) = load(&bytes) else { panic!("an oversized document.json loaded") };
-    // zip 9 refuses an entry that inflates past its declared size before the limit is reached, and
-    // an unreadable document.json reads as missing, as a corrupt one already did.
-    assert!(err.to_string().contains("document.json"), "{err}");
+    // zip 9 refuses an entry that inflates past its declared size before the limit is reached: the
+    // refusal must come from that check, not read as a missing or corrupt entry.
+    let msg = err.to_string();
+    assert!(msg.contains("document.json") && msg.contains("declared uncompressed size"), "{err}");
 }
 
 /// An embedded file that expands past the 1 GiB limit (and says so) is refused too.

@@ -200,7 +200,8 @@ impl Limits {
 
 /// Read entry `name` of `z`, or `None` when it is missing or unreadable. Refuses a deflated entry
 /// that expands past `limit` bytes or past what is `left` of the archive's budget, without
-/// decompressing more than that: the sizes the archive claims are not trusted. A stored entry
+/// decompressing more than that: the sizes the archive claims are not trusted. An entry that
+/// expands past the size it claims is refused too. A stored entry
 /// is read at its size in the archive and charged to `stored_left`, the archive's own size; only a
 /// stored asset is free of `limit`.
 fn read_entry(
@@ -224,7 +225,12 @@ fn read_entry(
         return Err(too_big());
     }
     let mut v = Vec::new();
-    if f.take(limit.saturating_add(1)).read_to_end(&mut v).is_err() {
+    if let Err(e) = f.take(limit.saturating_add(1)).read_to_end(&mut v) {
+        // zip stops an entry at its declared size, before `limit` is reached, and only its
+        // message tells that refusal apart from a corrupt entry.
+        if e.to_string().contains("declared uncompressed size") {
+            return Err(FormatError::Io(format!("{name}: {e}")));
+        }
         return Ok(None);
     }
     let n = v.len() as u64;
