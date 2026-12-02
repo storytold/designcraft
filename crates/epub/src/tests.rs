@@ -1084,3 +1084,105 @@ fn shared_base64_keeps_binary_padding_and_long_data_uris_on_one_line() {
     assert_eq!(base64(&[0xff, 0xff]), "//8=");
     assert_eq!(base64(&[0; 60]), "A".repeat(80));
 }
+
+#[test]
+fn used_assets_finds_anchored_graphics_and_skips_hidden_ones() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, ChangeMark, CharAttrs, Condition, Graphic, MediaOptions};
+
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    d.conditions.push(Condition { name: "Secret".into(), color: [0, 0, 0], visible: false });
+
+    let add_asset = |d: &mut Document, name: &str, mime: &str| {
+        let id = AssetId(d.alloc());
+        d.assets.insert(id, Arc::new(Asset { id, name: name.into(), mime: mime.into(), data: AssetData::default(), ..Default::default() }));
+        id
+    };
+    let a_inline = add_asset(&mut d, "inline.svg", "image/svg+xml");
+    let a_group = add_asset(&mut d, "group.png", "image/png");
+    let a_media = add_asset(&mut d, "clip.mp4", "video/mp4");
+    let a_poster = add_asset(&mut d, "poster.png", "image/png");
+    let a_table = add_asset(&mut d, "cell.png", "image/png");
+    let a_note = add_asset(&mut d, "note.png", "image/png");
+    let a_endnote = add_asset(&mut d, "endnote.png", "image/png");
+    let a_hidden = add_asset(&mut d, "hidden.png", "image/png");
+    let a_deleted = add_asset(&mut d, "deleted.png", "image/png");
+    let a_unused = add_asset(&mut d, "unused.png", "image/png");
+
+    let graphic_item = |d: &mut Document, asset: AssetId, poster: Option<AssetId>| {
+        let mut item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
+        item.content = Content::Graphic(Graphic {
+            layer_options: None,
+            asset,
+            size: (10.0, 10.0),
+            xf: Affine::IDENTITY,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            clip: None,
+            wrap: Default::default(),
+            fill: Default::default(),
+        });
+        if poster.is_some() {
+            item.media = Some(MediaOptions { poster, ..Default::default() });
+        }
+        item
+    };
+    let anchor = |item: Item| AnchoredObject::new(item, AnchorPosition::Inline { y_offset: 0.0 });
+
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 300.0, 200.0), lid, "Body\n", ParaFormat::default()).unwrap();
+
+    // 1. Inline anchored graphic
+    let it = graphic_item(&mut d, a_inline, None);
+    d.story_mut(sid).unwrap().insert_object(0, anchor(it));
+
+    // 2. Grouped anchored graphic + media with poster
+    let child_img = Arc::new(graphic_item(&mut d, a_group, None));
+    let child_media = Arc::new(graphic_item(&mut d, a_media, Some(a_poster)));
+    let mut group = Item::new(ItemId(d.alloc()), lid, Shape::Group, Default::default());
+    group.content = Content::Group { items: vec![child_img, child_media] };
+    let pos = d.story(sid).unwrap().len();
+    d.story_mut(sid).unwrap().insert_object(pos, anchor(group));
+
+    // 3. Anchored graphic inside a footnote and inside an endnote
+    let note_it = graphic_item(&mut d, a_note, None);
+    let endnote_it = graphic_item(&mut d, a_endnote, None);
+    let note_pos = d.story(sid).unwrap().len();
+    d.story_mut(sid).unwrap().insert_note(note_pos, "note", ParaFormat::default());
+    Arc::make_mut(&mut d.story_mut(sid).unwrap().notes[0]).text.insert_object(0, anchor(note_it));
+    let endnote_pos = d.story(sid).unwrap().len();
+    d.story_mut(sid).unwrap().insert_endnote(endnote_pos, "endnote", ParaFormat::default());
+    Arc::make_mut(&mut d.story_mut(sid).unwrap().endnotes[0]).text.insert_object(0, anchor(endnote_it));
+
+    // 4. Anchored graphic inside a visible table cell
+    let cell_it = graphic_item(&mut d, a_table, None);
+    let mut tbl = Table::new(d.alloc(), 1, 1, 0, 0, 100.0);
+    tbl.cell_mut(0, 0).unwrap().text = Story::with_text(StoryId(0), "cell", ParaFormat::default());
+    tbl.cell_mut(0, 0).unwrap().text.insert_object(0, anchor(cell_it));
+    let tpos = d.story(sid).unwrap().len();
+    d.story_mut(sid).unwrap().insert_table(tpos, tbl);
+
+    // 5. Anchored graphic in a hidden condition run (must be skipped)
+    let hidden_pos = d.story(sid).unwrap().len();
+    let hidden_it = graphic_item(&mut d, a_hidden, None);
+    d.story_mut(sid).unwrap().insert_object(hidden_pos, anchor(hidden_it));
+    d.story_mut(sid).unwrap().format_chars(hidden_pos..hidden_pos + OBJECT_MARK.len_utf8(), |f| {
+        f.over = CharAttrs { conditions: Some(vec!["Secret".into()]), ..Default::default() }
+    });
+
+    // 6. Anchored graphic in a deleted run (must be skipped)
+    let del_pos = d.story(sid).unwrap().len();
+    let del_it = graphic_item(&mut d, a_deleted, None);
+    d.story_mut(sid).unwrap().insert_object(del_pos, anchor(del_it));
+    d.story_mut(sid)
+        .unwrap()
+        .format_chars(del_pos..del_pos + OBJECT_MARK.len_utf8(), |f| f.over = CharAttrs { change: Some(ChangeMark::Deleted), ..Default::default() });
+
+    let used = used_assets(&d);
+    for expected in [a_inline, a_group, a_media, a_poster, a_table, a_note, a_endnote] {
+        assert!(used.contains(&expected), "missing expected asset {expected:?} in {used:?}");
+    }
+    for excluded in [a_hidden, a_deleted, a_unused] {
+        assert!(!used.contains(&excluded), "unexpected excluded asset {excluded:?} in {used:?}");
+    }
+}

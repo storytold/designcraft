@@ -10,10 +10,21 @@
 //! Flipo, Bernard Gaulle, Arthur Reutenauer), MIT; Italian is `hyph-it.tex` 4.9 from hyph-utf8
 //! (Claudio Beccari), LPPL or MIT, taken under MIT. A word with an elision (`l'imprimerie`)
 //! hyphenates after its apostrophe.
+//! Hindi, Marathi, Bengali, Assamese, Gujarati, Punjabi, Odia, Tamil, Telugu, Kannada and
+//! Malayalam are Santhosh Thottingal's `hyph-{hi,mr,bn,as,gu,pa,or,ta,te,kn,ml}.tex` 0.9.0 from
+//! hyph-utf8, MIT. Viramas, nuktas and the zero-width (non-)joiner count as word characters
+//! ([`is_indic_joiner`]), so a word is not split at its conjuncts.
 //! German uses `hyph-de-1996.tex` (2024-02-28, Deutschsprachige Trennmustermannschaft, MIT):
 //! despite the filename, these are the reformed 2006 spelling patterns. Only the two 2006 reform
 //! names and German locale codes without a reform year or with 2006 use this set. Traditional,
 //! 1901 and unknown German variants have no automatic hyphenation; no old-spelling set is bundled.
+//! Croatian uses Igor Marinović's `hyph-hr.tex` (1994–2015) from hyph-utf8, LPPL or permissive
+//! data-file licence, taken under the permissive licence (see NOTICE). The patterns are
+//! syllable-based: the digraphs dž, lj and nj are single letters and stay whole, prefixes detach,
+//! and syllabic r carries a syllable (hr-vat-ski). The bundled set systematically splits the long
+//! jat reflex ije (`a1je` … `u1je`), where the strict pravopis keeps it whole (rije-ka, mlije-ko);
+//! `croatian_long_jat_deviation_is_pinned` pins this behaviour — InDesign 2026 shows the same
+//! cvi-jet/bi-jel breaks — so a fix belongs upstream in hyph-utf8, not here.
 //!
 //! English lookup order for each word:
 //! 1. the **dictionary** ([`Dictionary::en_us`]) — the public-domain Moby Hyphenator II word list
@@ -131,7 +142,21 @@ fn is_apostrophe(c: char) -> bool {
 }
 
 fn is_word_char(c: char) -> bool {
-    c.is_alphabetic() || is_apostrophe(c)
+    c.is_alphabetic() || is_apostrophe(c) || is_indic_joiner(c)
+}
+
+/// Signs inside Indic words that Unicode doesn't class as alphabetic: each script's virama (which
+/// joins consonants into conjuncts), its nukta, Malayalam's vertical and circular viramas, and the
+/// zero-width joiner and non-joiner that select conjunct and chillu forms. Without them a word
+/// such as विद्यार्थी splits at every conjunct into fragments too short to hyphenate.
+fn is_indic_joiner(c: char) -> bool {
+    matches!(
+        c,
+        '\u{094D}' | '\u{09CD}' | '\u{0A4D}' | '\u{0ACD}' | '\u{0B4D}' | '\u{0BCD}' | '\u{0C4D}' | '\u{0CCD}' | '\u{0D4D}' // viramas
+            | '\u{0D3B}' | '\u{0D3C}' // Malayalam vertical and circular viramas
+            | '\u{093C}' | '\u{09BC}' | '\u{0A3C}' | '\u{0ABC}' | '\u{0B3C}' | '\u{0C3C}' | '\u{0CBC}' // nuktas
+            | '\u{200C}' | '\u{200D}' // ZWNJ, ZWJ
+    )
 }
 
 /// Unrestricted break points of one lowercase core (letters and `'` only, no leading/trailing `'`).
@@ -730,6 +755,78 @@ mod tests {
         assert_eq!(h("pós-graduação"), "pós-gra-du-a-ção", "each part of a compound");
     }
 
+    /// Croatian resolves to the hyph-hr patterns and breaks by the pravopis syllable rules:
+    /// digraphs stay whole, syllabic r carries a syllable, prefixes detach, short jat je stays whole.
+    #[test]
+    fn croatian_uses_the_hyph_hr_patterns() {
+        let hr = Lang::for_language("Croatian").unwrap();
+        assert_eq!(hr, Lang::Patterns(hypher::Lang::Croatian));
+        for name in ["$ID/Croatian", "hr", "hr_HR", "hr-HR", " croatian "] {
+            assert_eq!(Lang::for_language(name), Some(hr), "{name}");
+        }
+        assert_ne!(hr, Lang::English);
+        let h = |w: &str| {
+            let pts = hyphen_points_in(w, &Limits::default(), hr);
+            w.chars().enumerate().map(|(i, c)| if pts.contains(&i) { format!("-{c}") } else { c.to_string() }).collect::<String>()
+        };
+        // Syllable breaks; the digraphs dž, lj and nj are single letters and stay whole.
+        assert_eq!(h("udžbenik"), "udž-be-nik");
+        assert_eq!(h("ljubav"), "lju-bav");
+        assert_eq!(h("njegovati"), "nje-go-va-ti");
+        assert_eq!(h("majka"), "maj-ka");
+        assert_eq!(h("trava"), "tra-va");
+        assert_eq!(h("rastavljanje"), "ras-tav-lja-nje");
+        // Syllabic r carries a syllable; one-syllable words stay whole.
+        assert_eq!(h("hrvatski"), "hr-vat-ski");
+        assert_eq!(h("prst"), "prst");
+        assert_eq!(h("vrt"), "vrt");
+        assert_eq!(h("trg"), "trg");
+        // Prefixes detach; the short jat reflex je after a consonant stays whole.
+        assert_eq!(h("najbolji"), "naj-bo-lji");
+        assert_eq!(h("izvor"), "iz-vor");
+        assert_eq!(h("vjetar"), "vje-tar");
+        assert_eq!(h("pjesma"), "pje-sma");
+        assert_eq!(h("dječak"), "dje-čak");
+        assert_eq!(h("mjesec"), "mje-sec");
+        assert_eq!(h("sunce"), "sun-ce");
+        assert_eq!(h("prozor"), "pro-zor");
+        assert_eq!(h("PROZOR"), "PRO-ZOR");
+        // No elision in Croatian: an apostrophe word gets no breaks.
+        assert_eq!(h("Rock'n'Roll"), "Rock'n'Roll");
+    }
+
+    /// The bundled patterns split the long jat reflex ije (`a1je` … `u1je`) where the strict pravopis
+    /// (gramatika.hr, pravopis.hr) keeps it whole: rije-ka, mlije-ko, and one-syllable cvijet/bijel.
+    /// InDesign 2026's Croatian dictionary shows the same cvi-jet/bi-jel breaks (observed black-box),
+    /// so this pins the bundled behavior; a fix belongs upstream in hyph-utf8, not in the app.
+    #[test]
+    fn croatian_long_jat_deviation_is_pinned() {
+        let hr = Lang::for_language("Croatian").unwrap();
+        let h = |w: &str| {
+            let pts = hyphen_points_in(w, &Limits::default(), hr);
+            w.chars().enumerate().map(|(i, c)| if pts.contains(&i) { format!("-{c}") } else { c.to_string() }).collect::<String>()
+        };
+        assert_eq!(h("rijeka"), "ri-je-ka");
+        assert_eq!(h("mlijeko"), "mli-je-ko");
+        assert_eq!(h("tijelo"), "ti-je-lo");
+        assert_eq!(h("cvijet"), "cvi-jet");
+        assert_eq!(h("bijel"), "bi-jel");
+    }
+
+    /// The paragraph's hyphenation limits apply to Croatian points too: after-first/before-last
+    /// margins, minimum word length and the capitalized-words switch.
+    #[test]
+    fn croatian_respects_paragraph_limits() {
+        let hr = Lang::for_language("hr").unwrap();
+        let lim = Limits { after_first: 4, before_last: 3, ..Limits::default() };
+        assert_eq!(hyphen_points_in("udžbenik", &lim, hr), vec![5]);
+        let lim = Limits { min_word: 9, ..Limits::default() };
+        assert!(hyphen_points_in("udžbenik", &lim, hr).is_empty());
+        let lim = Limits { capitalized: false, ..Limits::default() };
+        assert!(hyphen_points_in("UDŽBENIK", &lim, hr).is_empty());
+        assert!(!hyphen_points_in("udžbenik", &lim, hr).is_empty());
+    }
+
     #[test]
     fn danish_uses_the_hyph_da_patterns() {
         let da = Lang::for_language("Danish").unwrap();
@@ -740,6 +837,64 @@ mod tests {
         for w in ["bacheloruddannelser", "industrialiseringens", "samarbejdspartnere"] {
             assert!(!hyphen_points_in(w, &Limits::default(), da).is_empty(), "{w} gets break points");
         }
+    }
+
+    #[test]
+    fn indic_languages_use_the_hyph_utf8_patterns() {
+        for (name, code, lang) in [
+            ("Hindi", "hi", hypher::Lang::Hindi),
+            ("Marathi", "mr", hypher::Lang::Marathi),
+            ("Bengali", "bn", hypher::Lang::Bengali),
+            ("Assamese", "as", hypher::Lang::Assamese),
+            ("Gujarati", "gu", hypher::Lang::Gujarati),
+            ("Punjabi", "pa", hypher::Lang::Panjabi),
+            ("Odia", "or", hypher::Lang::Oriya),
+            ("Oriya", "or_IN", hypher::Lang::Oriya),
+            ("Tamil", "ta", hypher::Lang::Tamil),
+            ("Telugu", "te", hypher::Lang::Telugu),
+            ("Kannada", "kn", hypher::Lang::Kannada),
+            ("Malayalam", "ml_IN", hypher::Lang::Malayalam),
+        ] {
+            assert_eq!(Lang::for_language(name), Some(Lang::Patterns(lang)), "{name}");
+            assert_eq!(Lang::for_language(code), Some(Lang::Patterns(lang)), "{code}");
+        }
+        assert_eq!(Lang::for_language("Sanskrit"), None, "no Sanskrit patterns are built in");
+    }
+
+    /// A virama joins consonants inside a word: the word is hyphenated whole, between syllables,
+    /// never inside a conjunct. Before viramas counted as word characters, विद्यार्थी was
+    /// hyphenated as the fragments वि, द, यार and थी, which gave it no break at all.
+    #[test]
+    fn indic_words_hyphenate_between_syllables_across_their_conjuncts() {
+        let lang = |name: &str| Lang::for_language(name).unwrap();
+        assert_eq!(marked("विद्यार्थी", lang("Hindi")), "वि-द्या-र्थी");
+        assert_eq!(marked("प्रधानमंत्री", lang("Hindi")), "प्र-धा-न-मं-त्री");
+        assert_eq!(marked("महाराष्ट्र", lang("Marathi")), "महा-रा-ष्ट्र");
+        assert_eq!(marked("വിദ്യാർത്ഥി", lang("Malayalam")), "വി-ദ്യാർ-ത്ഥി");
+        assert_eq!(marked("തിരുവനന്തപുരം", lang("Malayalam")), "തി-രു-വ-ന-ന്ത-പു-രം");
+        assert_eq!(marked("தொழில்நுட்பம்", lang("Tamil")), "தொ-ழில்-நுட்-பம்");
+        // The default Before Last limit keeps the final য় with the ল before it.
+        assert_eq!(marked("বিশ্ববিদ্যালয়", lang("Bengali")), "বি-শ্ব-বি-দ্যা-লয়");
+        assert_eq!(marked("విశ్వవిద్యాలయం", lang("Telugu")), "వి-శ్వ-వి-ద్యా-ల-యం");
+        assert_eq!(marked("ವಿಶ್ವವಿದ್ಯಾಲಯ", lang("Kannada")), "ವಿ-ಶ್ವ-ವಿ-ದ್ಯಾ-ಲಯ");
+        assert_eq!(marked("વિશ્વવિદ્યાલય", lang("Gujarati")), "વિ-શ્વ-વિ-દ્યા-લય");
+    }
+
+    /// A zero-width joiner or non-joiner (old-style Malayalam chillus, explicit half forms) and a
+    /// nukta stay inside the word they're in, so no break lands next to them.
+    #[test]
+    fn indic_joiners_and_nuktas_do_not_split_words() {
+        for c in ['\u{094D}', '\u{0D4D}', '\u{0BCD}', '\u{093C}', '\u{200C}', '\u{200D}'] {
+            assert!(is_word_char(c), "U+{:04X}", c as u32);
+        }
+        let hi = Lang::for_language("Hindi").unwrap();
+        let (pts, _) = word_breaks_in("पढ़ना", hi);
+        assert!(!pts.contains(&2), "no break between ढ and its nukta: {pts:?}");
+        assert!(pts.contains(&3), "पढ़-ना: {pts:?}");
+        // Old chillu encoding (ന + virama + ZWJ): the word stays one word.
+        let ml = Lang::for_language("Malayalam").unwrap();
+        let (pts, _) = word_breaks_in("അവന്\u{200D}റെ", ml);
+        assert!(pts.iter().all(|&p| !matches!("അവന്\u{200D}റെ".chars().nth(p), Some('\u{200D}' | '\u{0D4D}'))), "{pts:?}");
     }
 
     #[test]

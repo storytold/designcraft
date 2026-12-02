@@ -288,6 +288,18 @@ fn links_panel_check_captions_are_localized_in_every_interface_language() {
     }
 }
 
+/// The View › Story Editor items are translated in every interface language.
+#[test]
+fn story_editor_view_items_are_localized_in_every_interface_language() {
+    for key in ["Show/Hide Depth Ruler", "Show/Hide Style Name Column", "Show/Hide Paragraph Break Marks"] {
+        for (code, name) in LANGUAGES.iter().filter(|(code, _)| !code.is_empty()) {
+            let label = tr(code, key);
+            assert_ne!(label, key, "{name}: {key}");
+            assert!(!label.trim().is_empty(), "{name}: {key}");
+        }
+    }
+}
+
 /// Checks language-specific context precedence and fallback to the plain translation.
 #[test]
 fn duplicate_layer_menu_item_is_localized_in_every_interface_language() {
@@ -640,4 +652,10 @@ fn czech_counts_use_the_plural_form_for_the_number() {
     }
     // A noun without plural forms keeps the plain translation.
     assert_eq!(count_label("cs", "a new noun", 3), "3 a new noun");
+}
+
+#[test]
+fn japanese_names_decimal_inches_as_indesign_does() {
+    // InDesign's Japanese unit lists (Preferences › Units & Increments) read デシマルインチ.
+    assert_eq!(tr("ja", designcraft_geom::units::Unit::InchesDecimal.label()), "デシマルインチ");
 }
