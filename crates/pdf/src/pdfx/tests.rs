@@ -666,6 +666,74 @@ fn x4_checks_ignore_whitespace_between_tokens() {
     assert!(issues.iter().any(|i| i == NO_INTENT) && issues.iter().any(|i| i == NO_INFO), "{issues:?}");
 }
 
+const NO_XMP_VERSION: &str = "the XMP metadata doesn't name PDF/X-4";
+const NO_XMP_DATE: &str = "the XMP metadata has no xmp:MetadataDate";
+const PDFXID: &str = "http://www.npes.org/pdfx/ns/id/";
+const XMP: &str = "http://ns.adobe.com/xap/1.0/";
+
+/// The PDF/X-4 issues of a file whose catalog metadata is an XMP packet holding `description`.
+fn xmp_issues(description: &str) -> Vec<String> {
+    let packet = format!(
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\
+         <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">{description}</rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
+    );
+    let metadata = format!("<</Type/Metadata/Subtype/XML/Length {}>>\nstream\n{packet}\nendstream", packet.len());
+    check_pdfx4(&assemble_x4(
+        &["<</Type/Catalog/Pages 2 0 R/Metadata 3 0 R>>", "<</Type/Pages/Kids[]/Count 0>>", &metadata],
+        "<</Size 4/Root 1 0 R>>",
+    ))
+}
+
+/// The XMP's PDF/X version and metadata date are found by namespace URI (#3144): declared on the
+/// property itself, bound to another prefix, or written as attributes of `rdf:Description`.
+#[test]
+fn xmp_properties_are_found_by_namespace_whatever_the_prefix_or_form() {
+    let date = "2026-01-02T03:04:05Z";
+    let packets = [
+        format!(
+            "<rdf:Description rdf:about=\"\"><pdfxid:GTS_PDFXVersion xmlns:pdfxid=\"{PDFXID}\">PDF/X-4</pdfxid:GTS_PDFXVersion>\
+             <xmp:MetadataDate xmlns:xmp=\"{XMP}\">{date}</xmp:MetadataDate></rdf:Description>"
+        ),
+        format!(
+            "<rdf:Description rdf:about=\"\" xmlns:x4=\"{PDFXID}\" xmlns:meta=\"{XMP}\">\
+             <x4:GTS_PDFXVersion>PDF/X-4</x4:GTS_PDFXVersion><meta:MetadataDate>{date}</meta:MetadataDate></rdf:Description>"
+        ),
+        format!(
+            "<rdf:Description rdf:about=\"\" xmlns:pdfxid=\"{PDFXID}\" xmlns:xmp=\"{XMP}\" \
+             pdfxid:GTS_PDFXVersion=\"PDF/X-4\" xmp:MetadataDate=\"{date}\"/>"
+        ),
+    ];
+    for packet in packets {
+        let issues = xmp_issues(&packet);
+        assert!(!issues.iter().any(|i| i == NO_XMP_VERSION || i == NO_XMP_DATE), "{packet}: {issues:?}");
+    }
+}
+
+/// A packet that names another PDF/X version, lacks the properties, uses their prefixes for
+/// other namespaces, or isn't well-formed still fails.
+#[test]
+fn xmp_without_a_pdfx4_version_or_metadata_date_fails() {
+    let packets = [
+        format!(
+            "<rdf:Description rdf:about=\"\" xmlns:pdfxid=\"{PDFXID}\"><pdfxid:GTS_PDFXVersion>PDF/X-1a:2003</pdfxid:GTS_PDFXVersion></rdf:Description>"
+        ),
+        "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:format>application/pdf</dc:format></rdf:Description>"
+            .to_string(),
+        "<rdf:Description rdf:about=\"\" xmlns:pdfxid=\"http://example.com/other/\" xmlns:xmp=\"http://example.com/xap/\">\
+         <pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion><xmp:MetadataDate>2026-01-02T03:04:05Z</xmp:MetadataDate></rdf:Description>"
+            .to_string(),
+        // An undefined entity isn't dropped to make `PDF/X-4`.
+        format!(
+            "<rdf:Description rdf:about=\"\" xmlns:pdfxid=\"{PDFXID}\" xmlns:xmp=\"{XMP}\">\
+             <pdfxid:GTS_PDFXVersion>PDF/X-&bogus;4</pdfxid:GTS_PDFXVersion><xmp:MetadataDate>2026-01-02T03:04:05Z</xmp:MetadataDate></rdf:Description>"
+        ),
+    ];
+    for packet in packets {
+        let issues = xmp_issues(&packet);
+        assert!(issues.iter().any(|i| i == NO_XMP_VERSION) && issues.iter().any(|i| i == NO_XMP_DATE), "{packet}: {issues:?}");
+    }
+}
+
 /// The output intent and the document information are found inside a compressed object stream,
 /// through a cross-reference stream.
 #[test]
