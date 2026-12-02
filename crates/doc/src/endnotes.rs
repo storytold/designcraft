@@ -4,8 +4,9 @@
 //! entry per reference in text order (like footnotes). Numbering runs through the document in
 //! page order. The endnote frame shows a story that is generated from every endnote: a heading
 //! and one numbered paragraph per endnote ([`Document::endnote_text`]); its text isn't typed
-//! into, endnotes are edited through their references. Character formatting applied to endnote
-//! text in the frame goes into the endnotes ([`Document::keep_endnote_frame_formatting`]).
+//! into directly: text typed in an endnote's entry ([`Document::keep_endnote_frame_text`]) and
+//! character formatting applied there ([`Document::keep_endnote_frame_formatting`]) go into the
+//! endnote, and the frame is generated again from the endnotes.
 
 use std::sync::Arc;
 
@@ -162,6 +163,13 @@ impl crate::Document {
         self.endnote_text_spans(id).0
     }
 
+    /// Where endnote `id` of story `owner` has its text in the endnote frame's text as generated now (after the number
+    /// and separator): its start and end, in bytes.
+    pub fn endnote_frame_span(&self, owner: StoryId, id: u64) -> Option<std::ops::Range<usize>> {
+        let sid = self.endnote_story?;
+        self.endnote_text_spans(sid).1.into_iter().find(|(o, n, _)| (*o, *n) == (owner, id)).map(|(_, _, r)| r)
+    }
+
     /// [`Self::endnote_text`] and where each endnote's text is in it: (story, endnote id, range).
     fn endnote_text_spans(&self, id: StoryId) -> (Story, Vec<(StoryId, u64, std::ops::Range<usize>)>) {
         let mut spans = Vec::new();
@@ -190,6 +198,69 @@ impl crate::Document {
             }
         }
         (out, spans)
+    }
+
+    /// Text typed, deleted or pasted in the endnote frame since `before` goes into the endnote it was in, so rebuilding
+    /// the frame ([`Self::sync_endnote_story`]) keeps it (#3525). The endnotes stay the source: only an edit within one
+    /// endnote's text, in a frame that listed the endnotes as they were, is kept. The numbers, separators and heading are
+    /// generated, so an edit to them is dropped by the rebuild, as is text holding notes, anchored objects or other
+    /// marks an endnote can't hold. An endnote's paragraphs show as one line in the frame (each return as a space of the
+    /// same length), so positions in the frame are positions in the endnote.
+    pub fn keep_endnote_frame_text(&mut self, before: &crate::Document) {
+        const MARKS: [char; 8] = [
+            crate::notes::FOOTNOTE_REF,
+            ENDNOTE_REF,
+            NOTE_MARK,
+            crate::anchored::OBJECT_MARK,
+            crate::xref::ANCHOR_MARK,
+            crate::xref::XREF_MARK,
+            crate::index::INDEX_MARK,
+            crate::story::TABLE_ANCHOR,
+        ];
+        let Some(sid) = self.endnote_story else { return };
+        let (Some(cur), Some(old)) = (self.stories.get(&sid), before.stories.get(&sid)) else { return };
+        if Arc::ptr_eq(cur, old) || cur.text == old.text {
+            return;
+        }
+        let (listed, spans) = before.endnote_text_spans(sid);
+        if listed.text != old.text {
+            return;
+        }
+        // The one changed range: `old[p..old_end]` became `cur[p..new_end]`.
+        let (a, b) = (old.text.as_bytes(), cur.text.as_bytes());
+        let mut p = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        while !old.text.is_char_boundary(p) {
+            p = p.saturating_sub(1);
+        }
+        let room = a.len().min(b.len()).saturating_sub(p);
+        let mut s = a.iter().rev().zip(b.iter().rev()).take(room).take_while(|(x, y)| x == y).count();
+        while !old.text.is_char_boundary(a.len() - s) || !cur.text.is_char_boundary(b.len() - s) {
+            s = s.saturating_sub(1);
+        }
+        let (old_end, new_end) = (a.len() - s, b.len() - s);
+        let Some((owner, id, r)) = spans.into_iter().find(|(_, _, r)| r.start <= p && old_end <= r.end) else { return };
+        if cur.text[p..new_end].contains(MARKS) {
+            return;
+        }
+        // The new text with its formats, as typed.
+        let pieces: Vec<(String, CharFormat)> = cur
+            .runs()
+            .filter_map(|(x, f)| {
+                let (u, v) = (x.start.max(p), x.end.min(new_end));
+                (u < v).then(|| (cur.text[u..v].to_owned(), f.clone()))
+            })
+            .collect();
+        let Some(note) = self.story_mut(owner).and_then(|st| st.endnote_mut(id)) else { return };
+        if note.text.len() != r.len() {
+            return;
+        }
+        let (from, to) = (p - r.start, old_end - r.start);
+        note.text.delete(from..to);
+        let mut at = from;
+        for (t, f) in pieces {
+            note.text.insert_with(at, &t, f);
+            at += t.len();
+        }
     }
 
     /// Character formatting applied to endnote text in the endnote frame since `before` goes
