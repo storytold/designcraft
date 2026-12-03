@@ -160,6 +160,95 @@ fn tool_gesture_creates_one_undo_step() {
     assert!((it.visible_bounds().x0 - 36.0).abs() < 1e-6, "visible {:?} path {:?}", it.visible_bounds(), it.bounds());
 }
 
+/// A tool's drag while a dialog's preview is open is refused: the preview stays for the dialog to
+/// keep or cancel, and the drag leaves no change without an undo step.
+#[test]
+fn a_tool_drag_leaves_a_dialogs_preview_alone() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    let before = s.doc().unwrap().doc.clone();
+    s.begin_interaction("Create Guides").unwrap();
+    s.preview("layout.createGuides", json!({"rows": 2, "columns": 2})).unwrap();
+    let previewed = s.doc().unwrap().doc.clone();
+    assert_ne!(previewed, before, "previewed");
+    s.set_tool("rectangle");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 100.0), v).unwrap();
+    let err = s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap_err().to_string();
+    assert!(err.contains("Create Guides is in progress"), "{err}");
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 250.0, 200.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 250.0, 200.0), v).unwrap();
+    let st = s.doc().unwrap();
+    assert_eq!(st.interaction.as_ref().map(|it| it.label.as_str()), Some("Create Guides"));
+    assert_eq!(st.doc, previewed, "the drag drew nothing");
+    assert!(st.history.undo.is_empty());
+    s.cancel_interaction();
+    assert_eq!(s.doc().unwrap().doc, before, "Cancel takes the guides away");
+    // With the preview gone, the next drag draws as before.
+    s.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 100.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 200.0, 150.0), v).unwrap();
+    let st = s.doc().unwrap();
+    assert_eq!(st.doc.spreads[0].items.len(), 1);
+    assert_eq!(st.history.undo.len(), 1);
+}
+
+/// A dialog's preview does not start while a tool's drag is open, and a drag whose release never
+/// came is kept as its own undo step when the tool's next one begins.
+#[test]
+fn an_open_tool_drag_is_not_replaced() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    s.set_tool("rectangle");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 10.0, 10.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 100.0, 55.0), v).unwrap();
+    let label = s.doc().unwrap().interaction.as_ref().map(|it| it.label.clone()).expect("the drag is open");
+    let err = s.begin_interaction("Create Guides").unwrap_err().to_string();
+    assert_eq!(err, format!("{label} is in progress"));
+    assert_eq!(s.doc().unwrap().interaction.as_ref().map(|it| it.label.clone()), Some(label));
+    // No release: the next press starts another drag.
+    s.pointer(&PointerEvent::new(PointerKind::Down, 200.0, 200.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 300.0, 300.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 300.0, 300.0), v).unwrap();
+    let st = s.doc().unwrap();
+    assert!(st.interaction.is_none());
+    assert_eq!(st.doc.spreads[0].items.len(), 2);
+    assert_eq!(st.history.undo.len(), 2, "one undo step for each drag");
+}
+
+/// A drag left open in one document stays that document's: a finished drag in another document
+/// does not take it over, and the next drag back in the first one keeps it as its own undo step.
+#[test]
+fn an_open_tool_drag_stays_with_its_document() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    s.execute("file.new", &json!({})).unwrap();
+    s.set_active(0);
+    s.set_tool("rectangle");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 10.0, 10.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 100.0, 55.0), v).unwrap();
+    // No release: the other document's drag begins and ends.
+    s.set_active(1);
+    s.pointer(&PointerEvent::new(PointerKind::Down, 10.0, 10.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 100.0, 55.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 100.0, 55.0), v).unwrap();
+    s.set_active(0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, 200.0, 200.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 300.0, 300.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 300.0, 300.0), v).unwrap();
+    let st = s.doc().unwrap();
+    assert!(st.interaction.is_none());
+    assert_eq!(st.doc.spreads[0].items.len(), 2);
+    assert_eq!(st.history.undo.len(), 2, "one undo step for each drag");
+    s.set_active(1);
+    let st = s.doc().unwrap();
+    assert!(st.interaction.is_none());
+    assert_eq!(st.doc.spreads[0].items.len(), 1);
+    assert_eq!(st.history.undo.len(), 1);
+}
+
 /// A command that runs another one (Cut runs Clear) recorded an undo step for each, so the
 /// second Undo did nothing. One command is one step, whatever it runs inside.
 #[test]
@@ -2317,6 +2406,39 @@ fn direct_selection_pulls_one_corner_of_an_unselected_frame() {
     assert!(corners(&s).iter().zip(&before).all(|(p, q)| (p.y - q.y - 50.0).abs() < 1e-6), "{:?}", corners(&s));
 }
 
+/// Issue #2564: with Direct Selection, pressing a point of a path that isn't selected selects
+/// that point (drawn solid), whether the press is a click or a drag.
+#[test]
+fn direct_selection_press_on_an_unselected_path_selects_the_point() {
+    use designcraft_tools::{PointerEvent, PointerKind, SnapView};
+    let mut s = session();
+    let id = s.execute("path.create", &json!({"anchors": [{"p": [100, 300]}, {"p": [300, 400]}]})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool("directSelection");
+    let v = ViewInfo { snap: SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let item = designcraft_doc::ItemId(id);
+    // A click on the end point.
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    let p = at(300.0, 400.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, p.x, p.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, p.x, p.y), v).unwrap();
+    let sel = s.doc().unwrap().selection.clone();
+    assert_eq!(sel.items, [item]);
+    assert_eq!(sel.anchors, [(item, 0, 1)], "the clicked point is selected");
+    // A drag from the start point: it moves and stays selected.
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    let (a, b) = (at(100.0, 300.0), at(100.0, 250.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, a.x, a.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, a.x, a.y - 20.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, b.x, b.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, b.x, b.y), v).unwrap();
+    let st = s.doc().unwrap();
+    let it = st.doc.item(item).unwrap();
+    assert!((it.xf * it.path.subpaths[0].anchors[0].p - designcraft_geom::Point::new(100.0, 250.0)).hypot() < 1e-6);
+    assert_eq!(st.selection.anchors, [(item, 0, 0)], "the dragged point is selected");
+}
+
 #[test]
 fn direct_selection_on_a_selected_frame_deletes_only_its_image() {
     use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
@@ -2719,6 +2841,23 @@ fn deleting_the_active_layer_moves_to_a_usable_layer() {
     assert_eq!(s.doc().unwrap().active_layer, artwork);
 }
 
+/// A preview that fails leaves the gesture's starting document with the revision it began at,
+/// so a cache keyed by revision does not show the previous preview's contents.
+#[test]
+fn a_failed_preview_puts_back_the_revision_the_gesture_began_at() {
+    let mut s = session();
+    let id = s.execute("frame.create", &json!({"rect": [36, 36, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let (start, before) = (s.doc().unwrap().doc.clone(), s.doc().unwrap().revision);
+    s.begin_interaction("Move").unwrap();
+    s.preview("transform.move", json!({"ids": [id], "dx": 30, "dy": 0})).unwrap();
+    let moved = s.doc().unwrap().revision;
+    assert_ne!(moved, before);
+    assert!(s.preview("transform.move", json!({"ids": [9999], "dx": 60, "dy": 0})).is_err());
+    let st = s.doc().unwrap();
+    assert!(Arc::ptr_eq(&st.doc, &start), "the document is the one the gesture began with");
+    assert_eq!(st.revision, before, "not {moved}, the revision of the previous preview");
+}
+
 #[test]
 fn dragging_a_frame_across_its_spread_renumbers_continuing_lists() {
     // Regression: the composition cache keyed list numbering by spread address, and each preview of
@@ -2831,4 +2970,54 @@ fn selection_tool_drag_and_double_click_at_top_keeps_bottom_aligned_text_in_plac
     assert_eq!(s.doc().unwrap().history.undo.len(), undo_before + 1);
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(s.doc().unwrap().doc.item(id).unwrap().bounds(), original);
+}
+
+/// Choosing the Eyedropper while text is selected keeps the text selection active so clicking
+/// another text frame copies its formatting onto the selected text (#3264).
+#[test]
+fn switching_to_eyedropper_keeps_text_selection_and_copies_formatting() {
+    use designcraft_doc::{ItemId, SpreadRef};
+    use designcraft_geom::Point;
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = session();
+    let head = s.execute("frame.create", &json!({"rect": [36, 36, 400, 100], "content": "text", "text": "Heading"})).unwrap();
+    s.execute("text.select", &json!({"story": head["story"], "anchor": 0, "focus": 7})).unwrap();
+    s.execute("type.char", &json!({"attrs": {"fontStyle": "Bold", "size": 18}})).unwrap();
+    s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
+
+    let body = s.execute("frame.create", &json!({"rect": [36, 200, 400, 300], "content": "text", "text": "Body copy"})).unwrap();
+    let body_id = ItemId(body["id"].as_u64().unwrap());
+    s.set_tool("type");
+    s.execute("text.select", &json!({"story": body["story"], "anchor": 0, "focus": 4})).unwrap();
+    assert!(s.wants_text());
+
+    // Switching to the Eyedropper keeps the text selection active without capturing typing keys.
+    s.execute("tool.select", &json!({"tool": "eyedropper"})).unwrap();
+    let sel = s.doc().unwrap().selection.text;
+    assert_eq!(sel.map(|t| (t.story.0, t.anchor, t.focus)), Some((body["story"].as_u64().unwrap(), 0, 4)));
+    assert!(!s.wants_text());
+
+    // Clicking the header frame copies its character and paragraph formatting to the selected text.
+    let pt = s.layout().to_canvas(SpreadRef::Doc(0), Point::new(80.0, 50.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, pt.x, pt.y), ViewInfo::at_zoom(1.0)).unwrap();
+    let a = s.execute("type.selectionAttrs", &json!({})).unwrap();
+    assert_eq!((&a["chars"]["fontStyle"], &a["chars"]["size"], &a["para"]["align"]), (&json!("Bold"), &json!(18.0), &json!("center")), "{a}");
+    assert_eq!(s.doc().unwrap().selection.text, sel);
+
+    // Unselected characters in the body frame keep their original size.
+    s.execute("text.select", &json!({"story": body["story"], "anchor": 5, "focus": 9})).unwrap();
+    assert_eq!(s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["size"], json!(12.0));
+
+    // Switching between Type, Vertical Type and Eyedropper keeps the text selection; leaving for
+    // Selection exits text selection and selects the text frame.
+    s.set_tool("type");
+    assert!(s.doc().unwrap().selection.text.is_some());
+    s.set_tool("verticalType");
+    assert!(s.doc().unwrap().selection.text.is_some());
+    s.set_tool("eyedropper");
+    assert!(s.doc().unwrap().selection.text.is_some());
+    s.set_tool("selection");
+    assert!(s.doc().unwrap().selection.text.is_none());
+    assert_eq!(s.doc().unwrap().selection.items, vec![body_id]);
 }

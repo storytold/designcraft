@@ -9,6 +9,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod anchored;
 mod anchors;
 pub mod catalog;
 mod corners;
@@ -35,7 +36,7 @@ pub use catalog::{SPLIT_IN_TWO_COLUMNS, TOOL_GROUPS, ToolInfo, tool_info};
 pub use layout::{CanvasLayout, SpreadSlot};
 pub use nav::ZoomTool;
 /// The exact text an IME commit types (see [`Tool::ime_commit`]).
-pub use text::ime_commit_text;
+pub use text::{ime_commit_text, text_caret};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mods {
