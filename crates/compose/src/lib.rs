@@ -6533,7 +6533,7 @@ fn vertical_justify(
             let l = &ft.lines[i];
             let em_bottom = l.glyphs.iter().filter(|g| g.adv > 0.0).max_by(|a, b| a.sy.abs().total_cmp(&b.sy.abs())).map(|g| {
                 let (asc, desc) = g.face.vertical_metrics();
-                g.y + g.face.units_per_em() * g.sy.abs() * desc / (asc + desc).max(1e-9)
+                g.y + em_box(&g.face, g.face.units_per_em() * g.sy.abs(), asc, desc).1
             });
             match em_bottom {
                 Some(bottom) if row_lines && on_grid(i) && bottom.is_finite() => bottom.min(l.descent),
