@@ -37,6 +37,25 @@ pub(super) fn without_native_extension(name: &str) -> &str {
     }
 }
 
+/// The document title for a saved file at `path`: its file name without a trailing `.designcraft`
+/// or `.idml` extension (any case). `None` when `path` has no file name.
+pub(super) fn title_from_path(path: &std::path::Path) -> Option<String> {
+    let name = path.file_name()?.to_string_lossy();
+    let stem = match name.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty()
+                && matches!(
+                    craft_file_formats::from_extension(ext),
+                    Some(craft_file_formats::Format::DesignCraft | craft_file_formats::Format::Idml)
+                ) =>
+        {
+            stem
+        }
+        _ => &name,
+    };
+    (!stem.is_empty()).then(|| stem.to_string())
+}
+
 /// Whether `bytes` are a document `file.open` reads: a DesignCraft package or an IDML package.
 /// The first [`DOCUMENT_SNIFF_BYTES`] of a file are enough for packages that start with their
 /// `mimetype` entry, as both formats write them.

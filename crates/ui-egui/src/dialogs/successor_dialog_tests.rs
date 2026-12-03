@@ -1202,3 +1202,184 @@ fn layer_options_form_locks_the_layers_guides() {
     let l = doc.layers.iter().find(|l| l.name == "Grid").unwrap();
     assert!(l.lock_guides && !l.locked);
 }
+
+/// #3317: Character Style Options › Basic Character Formats offers a visible `— (Clear)` option for
+/// Font Family (kept even while searching), shows `Leading::Auto` as `Auto` instead of blank, and
+/// commits cleared `Size`, `Leading`, and `Tracking` before OK so applying the style preserves the
+/// target text's existing formatting.
+#[test]
+fn character_style_options_form_clears_font_family_auto_leading_and_numeric_fields_before_ok() {
+    let mut app = kit::app(1, false);
+    app.run(
+        "style.paragraph.create",
+        json!({"name": "Body", "chars": {"fontFamily": "Source Sans 3", "size": 9.0, "leading": {"kind": "points", "value": 15.0}, "tracking": 10.0}}),
+    )
+    .unwrap();
+    let f = app.run("frame.create", json!({"rect": [36, 36, 400, 300], "content": "text", "text": "Hello World"})).unwrap();
+    app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 11})).unwrap();
+    app.run("style.paragraph.apply", json!({"name": "Body"})).unwrap();
+    app.run(
+        "style.character.create",
+        json!({
+            "name": "Accent",
+            "chars": {
+                "fontFamily": "Liberation Serif",
+                "fontStyle": "Bold",
+                "size": 12.0,
+                "leading": {"kind": "auto"},
+                "tracking": 0.0
+            }
+        }),
+    )
+    .unwrap();
+    app.ui.dialog = Some(Dialog::new("characterStyleOptions", json!({"name": "Accent", "section": "chars"})));
+    let mut h = kit::harness_sized(app, vec2(1000.0, 800.0));
+
+    // Leading::Auto must display "Auto" rather than looking blank.
+    let leading_node = h.get_by_role_and_label(Role::SpinButton, "Leading:");
+    assert_eq!(leading_node.value().as_deref(), Some("Auto"));
+
+    // 1) Direct Clear button beside Font Family clears a pre-filled mid-alphabet family immediately.
+    kit::click(&mut h, &[Role::Button], "Clear", 0);
+    assert_eq!(kit::draft(&h).fields.get("c.fontFamily"), Some(&Value::Null));
+    assert!(h.query_by_role_and_label(Role::Button, "Clear").is_none(), "Clear button hides once unset");
+
+    // 2) Re-set Font Family and clear via the dropdown's search-kept "— (Clear)" item.
+    h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("c.fontFamily".into(), json!("Liberation Serif"));
+    kit::steps(&mut h, 3);
+    kit::click(&mut h, &[Role::ComboBox], "Font Family:", 0);
+    kit::steps(&mut h, 3);
+    // Typing in the search box narrows the list while keeping "— (Clear)" visible and clickable.
+    kit::type_text(&mut h, "zzz_no_font");
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "— (Clear)").is_some(), "— (Clear) stays visible while searching Font Family");
+    kit::click(&mut h, &[Role::ListBoxOption], "— (Clear)", 0);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "— (Clear)").is_none(), "clicking — (Clear) closes the Font Family popup");
+    assert_eq!(kit::draft(&h).fields.get("c.fontFamily"), Some(&Value::Null));
+
+    // 2) Clear Leading ("Auto") via its presets list's "— (Clear)" item.
+    kit::click(&mut h, kit::FIELD, "Leading:", 0);
+    kit::key(&mut h, Key::ArrowDown, Modifiers::ALT);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "— (Clear)").is_some());
+    kit::click(&mut h, &[Role::ListBoxOption], "— (Clear)", 0);
+    assert_eq!(kit::draft(&h).fields.get("c.leading"), Some(&Value::Null));
+    assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Leading:").value().as_deref(), Some(""));
+
+    // 3) Clear Size and Tracking by emptying the fields and clicking OK directly without blurring first.
+    let clear_focused = |h: &mut egui_kittest::Harness<'_, DesignApp>, label: &str| {
+        kit::click(h, kit::FIELD, label, 0);
+        kit::key(h, Key::A, Modifiers::COMMAND);
+        kit::key(h, Key::Backspace, Modifiers::NONE);
+    };
+    clear_focused(&mut h, "Size:");
+    clear_focused(&mut h, "Tracking:");
+    // Click OK immediately while Tracking still holds focus.
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+
+    let app = h.state_mut();
+    assert!(app.ui.dialog.is_none(), "OK must close the dialog");
+    let st = app.session.doc().unwrap().doc.styles.char_style("Accent").unwrap();
+    assert_eq!(st.chars.font_family, None);
+    assert_eq!(st.chars.font_style.as_deref(), Some("Bold"));
+    assert_eq!(st.chars.size, None);
+    assert_eq!(st.chars.leading, None);
+    assert_eq!(st.chars.tracking, None);
+
+    // 4) Applying "Accent" to text in "Body" preserves the text's font family, size, leading, and tracking.
+    app.run("text.select", json!({"story": f["story"], "anchor": 0, "focus": 5})).unwrap();
+    app.run("style.character.apply", json!({"name": "Accent"})).unwrap();
+    let a = app.run("type.selectionAttrs", json!({})).unwrap();
+    assert_eq!(a["characterStyle"], "Accent");
+    assert_eq!(a["chars"]["fontFamily"], "Source Sans 3");
+    assert_eq!(a["chars"]["fontStyle"], "Bold");
+    assert_eq!(a["chars"]["size"], 9.0);
+    assert_eq!(a["chars"]["leading"], json!({"kind": "points", "value": 15.0}));
+    assert_eq!(a["chars"]["tracking"], 10.0);
+}
+
+/// #3317: Leading shows `Auto` in both Character and Paragraph Style Options, emptying `Leading`
+/// commits when switching sections before blurring, and Paragraph Style Options can switch back to `Auto`.
+#[test]
+fn style_options_form_leading_auto_roundtrips_and_commits_on_section_switch() {
+    let mut app = kit::app(1, false);
+    app.run("style.character.create", json!({"name": "AutoLead", "chars": {"leading": {"kind": "auto"}}})).unwrap();
+    app.ui.dialog = Some(Dialog::new("characterStyleOptions", json!({"name": "AutoLead", "section": "chars"})));
+    let mut h = kit::harness_sized(app, vec2(1000.0, 800.0));
+    assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Leading:").value().as_deref(), Some("Auto"));
+    kit::click(&mut h, kit::FIELD, "Leading:", 0);
+    kit::key(&mut h, Key::A, Modifiers::COMMAND);
+    kit::key(&mut h, Key::Backspace, Modifiers::NONE);
+    // Switch directly to General without blurring Leading first.
+    kit::click_first(&mut h, "General");
+    assert_eq!(kit::draft(&h).fields.get("c.leading"), Some(&Value::Null));
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    assert_eq!(h.state().session.doc().unwrap().doc.styles.char_style("AutoLead").unwrap().chars.leading, None);
+
+    // Paragraph Style Options: fixed leading switches back to Auto without offering sparse Clear.
+    h.state_mut().run("style.paragraph.create", json!({"name": "Copy", "chars": {"leading": {"kind": "points", "value": 16.0}}})).unwrap();
+    h.state_mut().ui.dialog = Some(Dialog::new("paragraphStyleOptions", json!({"name": "Copy", "section": "chars"})));
+    kit::steps(&mut h, 3);
+    kit::click(&mut h, kit::FIELD, "Leading:", 0);
+    kit::key(&mut h, Key::ArrowDown, Modifiers::ALT);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "— (Clear)").is_none(), "paragraph styles do not offer sparse Clear");
+    kit::click(&mut h, &[Role::ListBoxOption], "Auto", 0);
+    assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Leading:").value().as_deref(), Some("Auto"));
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    assert_eq!(h.state().session.doc().unwrap().doc.styles.para("Copy").unwrap().chars.leading, Some(designcraft_doc::Leading::Auto));
+}
+
+/// PR #3337 review: typing a valid numeric prefix (`12`) and then making it invalid (`12+`) across
+/// frames before clicking OK or switching sections must NOT commit the intermediate prefix `12`;
+/// the original value must be preserved.
+#[test]
+fn character_style_options_form_malformed_numeric_edit_after_valid_prefix_keeps_original() {
+    let mut app = kit::app(1, false);
+    app.run(
+        "style.character.create",
+        json!({
+            "name": "Tracked",
+            "chars": {
+                "size": 11.0,
+                "leading": {"kind": "points", "value": 14.0},
+                "tracking": 10.0
+            }
+        }),
+    )
+    .unwrap();
+    app.ui.dialog = Some(Dialog::new("characterStyleOptions", json!({"name": "Tracked", "section": "chars"})));
+    let mut h = kit::harness_sized(app, vec2(1000.0, 800.0));
+
+    // Type a valid prefix ("12"), let frames settle, then make it invalid ("+") and click OK directly.
+    kit::click(&mut h, kit::FIELD, "Tracking:", 0);
+    kit::key(&mut h, Key::A, Modifiers::COMMAND);
+    kit::type_text(&mut h, "12");
+    kit::type_text(&mut h, "+");
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    assert_eq!(
+        h.state().session.doc().unwrap().doc.styles.char_style("Tracked").unwrap().chars.tracking,
+        Some(10.0),
+        "malformed `12+` must not leave valid prefix `12` in Tracking"
+    );
+
+    // Same valid-prefix -> invalid sequence on Leading before OK, and on Tracking before section switch.
+    h.state_mut().ui.dialog = Some(Dialog::new("characterStyleOptions", json!({"name": "Tracked", "section": "chars"})));
+    kit::steps(&mut h, 3);
+    kit::click(&mut h, kit::FIELD, "Tracking:", 0);
+    kit::key(&mut h, Key::A, Modifiers::COMMAND);
+    kit::type_text(&mut h, "25");
+    kit::type_text(&mut h, "+");
+    kit::click_first(&mut h, "General");
+    assert_ne!(kit::draft(&h).fields.get("c.tracking"), Some(&json!(25.0)));
+    kit::click_first(&mut h, "Basic Character Formats");
+    kit::click(&mut h, kit::FIELD, "Leading:", 0);
+    kit::key(&mut h, Key::A, Modifiers::COMMAND);
+    kit::type_text(&mut h, "18");
+    kit::type_text(&mut h, "+");
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+    let st = h.state().session.doc().unwrap().doc.styles.char_style("Tracked").unwrap();
+    assert_eq!(st.chars.tracking, Some(10.0), "section switch after `25+` must keep original Tracking");
+    assert_eq!(st.chars.leading, Some(designcraft_doc::Leading::Points(14.0)), "OK after `18+` must keep original Leading");
+}
