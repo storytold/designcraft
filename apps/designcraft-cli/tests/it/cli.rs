@@ -526,6 +526,45 @@ fn plain_mcp_follows_the_launchers_switch() {
     let _ = std::fs::remove_dir_all(base);
 }
 
+/// With only `--automation-read-root`, plain `mcp` grants no writes at all, even with the switch on
+/// and the app set to work headless in its agent folder: that folder doesn't fill the kind the
+/// command left out, and the open window (which can't be kept inside the roots) isn't used.
+#[test]
+fn plain_mcp_with_one_root_stays_inside_the_command_roots() {
+    let base = std::env::temp_dir().join(format!("dc-cli-one-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (settings, launcher, agents, work) = (base.join("settings"), base.join("mcp"), base.join("agents"), base.join("work"));
+    for dir in [&settings, &launcher, &agents, &work] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    make_document(&agents.join("in.designcraft"));
+    let agents_s = agents.to_str().unwrap();
+    std::fs::write(
+        settings.join("agents.json"),
+        serde_json::json!({"whenAppClosed": "headless", "readRoot": agents_s, "writeRoot": agents_s}).to_string(),
+    )
+    .unwrap();
+    let cli_path = env!("CARGO_BIN_EXE_designcraft-cli");
+    let apps = serde_json::json!({"version": 1, "apps": [{"id": "designcraft", "name": "DesignCraft", "command": cli_path, "args": ["mcp"]}]});
+    std::fs::write(launcher.join("apps.json"), apps.to_string()).unwrap();
+    let env = [("DESIGNCRAFT_CONFIG_DIR", settings.to_str().unwrap()), ("CRAFT_FLAGS", "AI-MCP"), ("CRAFT_MCP_DIR", launcher.to_str().unwrap())];
+    let calls = [
+        ("agent_folders", serde_json::json!({})),
+        ("save_document", serde_json::json!({"path": agents.join("a.designcraft").to_str().unwrap()})),
+        ("save_document", serde_json::json!({"path": work.join("a.designcraft").to_str().unwrap()})),
+        ("open_document", serde_json::json!({"path": agents.join("in.designcraft").to_str().unwrap()})),
+    ];
+    let (success, stderr, replies) = mcp_session_with(&env, &["--automation-read-root", work.to_str().unwrap()], &calls);
+    assert!(success, "{stderr}");
+    let folders: serde_json::Value = serde_json::from_str(text(&replies[0])).unwrap();
+    assert!(folders["write_folder"].is_null(), "the agent folder became a write folder: {folders}");
+    for reply in &replies[1..] {
+        assert_eq!(reply["result"]["isError"], true, "reached past the command's roots: {reply}");
+    }
+    assert!(!agents.join("a.designcraft").exists() && !work.join("a.designcraft").exists());
+    let _ = std::fs::remove_dir_all(base);
+}
+
 /// A headless session given a write root that holds the settings folder still can't write in it
 /// (the agent settings there choose the agent folders).
 #[test]
@@ -564,6 +603,8 @@ fn mcp_options_for_the_window() {
         // needs it is refused rather than turned into a headless session.
         (&["mcp", "--when-closed", "error"][..], "no settings folder"),
         (&["mcp", "--when-closed", "launch"][..], "no settings folder"),
+        // With roots the session is headless inside them, so there is no window to decide about.
+        (&["mcp", "--when-closed", "headless", "--automation-read-root", "."][..], "--when-closed has nothing to decide"),
     ] {
         let o = cli().args(args).env("DESIGNCRAFT_CONFIG_DIR", "").stdin(Stdio::null()).output().unwrap();
         let err = String::from_utf8_lossy(&o.stderr);

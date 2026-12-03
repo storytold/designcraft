@@ -133,12 +133,6 @@ pub struct LiveConfig {
     pub config_dir: PathBuf,
     /// Overrides the app's closed-app choice (`--when-closed`).
     pub when_closed: Option<WhenAppClosed>,
-    /// The command's folders (`--automation-read-root`, `--automation-write-root`).
-    pub read_roots: Vec<PathBuf>,
-    pub write_root: Option<PathBuf>,
-    /// All the command's roots, opened: a headless session on the command's folders uses them,
-    /// so a second write root given to the command still counts.
-    pub command_roots: Option<Arc<AutomationRoots>>,
     /// Starts the app; `None` when this install can't.
     pub launch: Option<shared::LaunchFn>,
     pub launch_timeout: Duration,
@@ -156,9 +150,6 @@ impl LiveConfig {
         Self {
             config_dir,
             when_closed: None,
-            read_roots: vec![],
-            write_root: None,
-            command_roots: None,
             launch: None,
             launch_timeout: shared::LAUNCH_TIMEOUT,
             allowed: allowed_now,
@@ -180,8 +171,7 @@ pub struct Live {
 
 /// Builds plain `mcp`'s backend from `cfg`.
 pub fn live(cfg: LiveConfig) -> Live {
-    let LiveConfig { config_dir, when_closed, read_roots, write_root, command_roots, launch, launch_timeout, allowed, default_folder, headless } =
-        cfg;
+    let LiveConfig { config_dir, when_closed, launch, launch_timeout, allowed, default_folder, headless } = cfg;
     let consent = move |dir: &Path| Consent::new(allowed(), read_settings(dir));
     let connect = |w: &shared::Window| -> Result<Shared, String> {
         // Signs in now, so a listener that can't prove it holds the token is never used.
@@ -189,17 +179,13 @@ pub fn live(cfg: LiveConfig) -> Live {
         Ok(Rc::new(RefCell::new(Box::new(remote) as Box<dyn Backend>)))
     };
     let settings_dir = config_dir.clone();
-    let (command_read, command_write) = (read_roots.clone(), write_root.clone());
+    // The command gives no roots here (with them, `designcraft-cli mcp` is headless inside them and
+    // never asks for this backend): the folders are the app's agent folders, or none.
     let make_headless = move |folders: &HeadlessFolders| -> Result<Shared, String> {
         let session = headless()?;
         let read: Vec<&Path> = folders.read.iter().map(PathBuf::as_path).collect();
         let write: Vec<&Path> = folders.write.iter().map(PathBuf::as_path).collect();
-        let commands_own = folders.read == command_read && folders.write == command_write;
-        let opened = match command_roots.as_ref().filter(|_| commands_own) {
-            Some(roots) => Some(roots.clone()),
-            None => AutomationRoots::new(&read, &write)?,
-        };
-        let roots = match opened {
+        let roots = match AutomationRoots::new(&read, &write)? {
             Some(roots) => Some(roots),
             // No folder at all. With agents let in, that is an agent folder that couldn't be made:
             // nothing may be opened or saved. Only with agents not let in does the session keep
@@ -213,8 +199,6 @@ pub fn live(cfg: LiveConfig) -> Live {
     };
     let mut shared_cfg = shared::LiveConfig::new(APP_NAME, config_dir, consent, connect, make_headless);
     shared_cfg.when_closed = when_closed;
-    shared_cfg.read_roots = read_roots;
-    shared_cfg.write_root = write_root;
     shared_cfg.launch = launch;
     shared_cfg.launch_timeout = launch_timeout;
     shared_cfg.default_folder = default_folder;

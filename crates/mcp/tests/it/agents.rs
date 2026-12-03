@@ -123,6 +123,12 @@ fn plain_mcp_works_in_the_window_the_connection_file_names() {
     let dir = folder("window");
     let token = security::generate_token().unwrap();
     std::fs::write(dir.join(TOKEN_FILE), &token).unwrap();
+    // On Unix a token others could read is refused, as the window's own token file is owner-only.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join(TOKEN_FILE), std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let (port, seen) = fake_window(token, json!({"read_folder": "R", "write_folder": "W"}));
     write_connection(&dir, &Connection::new(port, dir.join(TOKEN_FILE), "DesignCraft test")).unwrap();
     let mut server = live(&dir, yes, None);

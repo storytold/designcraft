@@ -28,6 +28,8 @@ While that list names DesignCraft (and the suite's `AI-MCP` flag is on), the ope
   headless with the agent folders, or answer with an error. `--when-closed launch|headless|error` overrides it for
   one MCP server, and `--headless` never looks for the window. A session that went headless stays headless.
 - With the switch off, `designcraft-cli mcp` works headless, as before, with the folders its command line gives.
+  With `--automation-read-root` or `--automation-write-root` it is headless inside them whatever the switch says
+  ([below](#confining-file-access)).
 
 *Preferences › AI Agents* shows whether agents can connect and on which port; it has no switch of its own. A
 window started with `designcraft --control PORT` keeps that channel for the whole run and doesn't take agents
@@ -187,10 +189,12 @@ config works across the suite) keep the agent to the folders you give it:
   one folder per use (`--flag <dir>` or `--flag=<dir>`) and may be used again for more.
 
 The flags confine the in-process server, so `--connect` together with them is an error: the server
-would otherwise talk to an app that isn't confined. Plain `designcraft-cli mcp` takes them for its
-headless sessions; in the open window an agent is kept to the window's agent folders instead
-([above](#agents-in-the-open-designcraft-window)). A window started with `designcraft --control` is
-not confined. `--sample` is the operator's own choice, is opened before the roots apply, and makes
+would otherwise talk to an app that isn't confined. For the same reason plain `designcraft-cli mcp`
+with them is always headless, inside exactly the roots it was given: the open window runs its file
+commands in its own process, inside its agent folders
+([above](#agents-in-the-open-designcraft-window)), where the roots can't reach, and a kind the
+command leaves out is not filled with an agent folder. `--when-closed` together with them is an
+error. A window started with `designcraft --control` is not confined. `--sample` is the operator's own choice, is opened before the roots apply, and makes
 the session headless.
 
 What the roots do not cover: commands that take no path still read and change the open document,
