@@ -30,21 +30,82 @@ fn supported_ink_set(bytes: &[u8]) -> bool {
     !crate::default_tiff_page(bytes).is_some_and(|page| page.photometric == Some(5) && page.ink_set.is_some_and(|set| set != InkSet::Cmyk))
 }
 
+/// Photoshop image resources (tag 34377).
+const TAG_PHOTOSHOP_RESOURCES: u16 = 34377;
+/// Photoshop `ImageSourceData`: the layers of a layered TIFF (tag 37724).
+const TAG_IMAGE_SOURCE_DATA: u16 = 37724;
+
+/// The one-byte-per-element types the codec reads a Photoshop payload from: BYTE, ASCII, SBYTE
+/// and UNDEFINED.
+const BYTE_TAG_TYPES: [u16; 4] = [1, 2, 6, 7];
+
+fn tiff_slice(bytes: &[u8], at: u64, len: u64) -> Option<&[u8]> {
+    let at = usize::try_from(at).ok()?;
+    let len = usize::try_from(len).ok()?;
+    bytes.get(at..at.checked_add(len)?)
+}
+
+fn tiff_u16(bytes: &[u8], le: bool, at: u64) -> Option<u16> {
+    let s: [u8; 2] = tiff_slice(bytes, at, 2)?.try_into().ok()?;
+    Some(if le { u16::from_le_bytes(s) } else { u16::from_be_bytes(s) })
+}
+
+fn tiff_u32(bytes: &[u8], le: bool, at: u64) -> Option<u32> {
+    let s: [u8; 4] = tiff_slice(bytes, at, 4)?.try_into().ok()?;
+    Some(if le { u32::from_le_bytes(s) } else { u32::from_be_bytes(s) })
+}
+
+fn tiff_u64(bytes: &[u8], le: bool, at: u64) -> Option<u64> {
+    let s: [u8; 8] = tiff_slice(bytes, at, 8)?.try_into().ok()?;
+    Some(if le { u64::from_le_bytes(s) } else { u64::from_be_bytes(s) })
+}
+
+/// The 34377 and 37724 payload bytes of the directory at `ifd_offset`, read as the codec's
+/// metadata copy reads them: a tag that is absent, of another type, or points outside the file
+/// takes no bytes. Header bytes only; allocates nothing.
+fn photoshop_payload_bytes(bytes: &[u8], le: bool, big: bool, ifd_offset: u64) -> usize {
+    let (entry, inline) = if big { (20u64, 8u64) } else { (12u64, 4u64) };
+    let first_entry = ifd_offset.checked_add(if big { 8 } else { 2 });
+    let Some(n) = (if big { tiff_u64(bytes, le, ifd_offset) } else { tiff_u16(bytes, le, ifd_offset).map(u64::from) }) else {
+        return 0;
+    };
+    let mut total = 0usize;
+    for i in 0..n.min(u64::from(u16::MAX)) {
+        let Some(e) = first_entry.and_then(|first| first.checked_add(i.checked_mul(entry)?)) else { break };
+        let (Some(tag), Some(ty)) = (tiff_u16(bytes, le, e), tiff_u16(bytes, le, e.saturating_add(2))) else { break };
+        if tag != TAG_PHOTOSHOP_RESOURCES && tag != TAG_IMAGE_SOURCE_DATA {
+            continue;
+        }
+        if !BYTE_TAG_TYPES.contains(&ty) {
+            continue;
+        }
+        let count = if big { tiff_u64(bytes, le, e.saturating_add(4)) } else { tiff_u32(bytes, le, e.saturating_add(4)).map(u64::from) };
+        let Some(count) = count else { break };
+        let field = e.saturating_add(if big { 12 } else { 8 });
+        let start = if count <= inline {
+            Some(field)
+        } else if big {
+            tiff_u64(bytes, le, field)
+        } else {
+            tiff_u32(bytes, le, field).map(u64::from)
+        };
+        if let Some(payload) = start.and_then(|at| tiff_slice(bytes, at, count)) {
+            total = total.saturating_add(payload.len());
+        }
+    }
+    total
+}
+
 /// Bytes the Photoshop payloads of the page [`TiffBands::open`] opens take as metadata: it copies
-/// the first directory's 34377 (image resources) and 37724 (image source data, a layered TIFF's
+/// the default page's 34377 (image resources) and 37724 (image source data, a layered TIFF's
 /// layers) payloads into its metadata and keeps them for the whole decode, under no limit of its
-/// own. `None` when the default page is a later directory, whose own payloads the public
-/// zero-copy probe cannot read: the caller then refuses the reduced path rather than allocating
-/// blindly. The probe walks only header bytes and allocates nothing.
+/// own. The page is the first full-resolution directory, which need not be the first directory;
+/// its payloads are read from that directory. The probe walks only header bytes and allocates
+/// nothing.
 fn retained_meta_bytes(bytes: &[u8]) -> Option<usize> {
     let info = craft_image_codecs::tiff_info(bytes).ok()?;
     let page = info.default_page().and_then(|i| info.pages.get(i))?;
-    let first = info.pages.first()?;
-    if page.ifd_offset != first.ifd_offset {
-        return None;
-    }
-    let (resources, layers) = craft_image_codecs::tiff_photoshop_tags(bytes);
-    Some(resources.map_or(0, <[u8]>::len).saturating_add(layers.map_or(0, <[u8]>::len)))
+    Some(photoshop_payload_bytes(bytes, info.little_endian, info.big_tiff, page.ifd_offset))
 }
 
 /// Opens the default TIFF page for banded decoding at `1 / 2^shrink`, enforcing that both the
