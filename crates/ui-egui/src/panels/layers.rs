@@ -2,7 +2,7 @@
 //! (`<rectangle>`, `<first words…>` for text frames; groups expand to their members), with eye /
 //! lock columns per layer and per object and a selection square in the layer colour. Drag a
 //! layer row to reorder layers, an object row to restack it or move it to another layer (group
-//! members restack within their group), and a filled selection square onto another layer to move
+//! members can also be dragged out to the layer), and a filled selection square onto another layer to move
 //! the selection there. A selected row drags the selected objects that share its parent (for a
 //! top-level row, those on its layer). Locked and hidden layers take drops only with Cmd/Ctrl
 //! held.
@@ -10,7 +10,7 @@
 //! The panel is one framework `List` (see `framework`): the rows, drops, rename in place and menu run the engine commands
 //! below.
 
-use designcraft_doc::{Content, Document, Item, ItemId, LayerId};
+use designcraft_doc::{Content, Document, Item, ItemId, LayerId, SpreadRef};
 use egui::{Color32, Ui};
 use serde_json::json;
 
@@ -99,9 +99,19 @@ fn drop_command(drag: &LayersDrag, at: DropAt, doc: &Document, selected: &[ItemI
             let moves = tops.iter().any(|i| doc.item(*i).is_some_and(|it| it.layer != l));
             moves.then(|| ("object.setLayer", json!({"layer": l.0, "ids": ids(&tops)})))
         }
-        (LayersDrag::Objects { ids: o, .. }, DropAt::OntoLayer(l)) => Some(("object.reorder", json!({"ids": ids(o), "layer": l.0, "index": 0}))),
-        (LayersDrag::Objects { ids: o, .. }, DropAt::Object { id, above }) => {
-            Some(("object.reorder", json!({"ids": ids(o), if above { "above" } else { "below" }: id.0})))
+        (LayersDrag::Objects { ids: o, group }, DropAt::OntoLayer(l)) => {
+            let mut params = json!({"ids": ids(o), "layer": l.0, "index": 0});
+            if group.is_some() {
+                params["extract"] = true.into();
+            }
+            Some(("object.reorder", params))
+        }
+        (LayersDrag::Objects { ids: o, group }, DropAt::Object { id, above }) => {
+            let mut params = json!({"ids": ids(o), if above { "above" } else { "below" }: id.0});
+            if group.is_some() && doc.find(id).is_some_and(|loc| loc.path.len() == 1) {
+                params["extract"] = true.into();
+            }
+            Some(("object.reorder", params))
         }
         _ => None,
     }
@@ -140,7 +150,7 @@ mod framework {
     use egui::{Color32, CornerRadius, Rect, Response, Ui, Vec2, vec2};
     use serde_json::{Value, json};
 
-    use super::{Document, DropAt, Item, ItemId, LayerId, LayersDrag, MAX_DEPTH, c32, drop_command, item_label};
+    use super::{Document, DropAt, Item, ItemId, LayerId, LayersDrag, MAX_DEPTH, SpreadRef, c32, drop_command, item_label};
     use crate::DesignApp;
 
     const EYE: ColumnKey = ColumnKey::new("eye");
@@ -352,7 +362,7 @@ mod framework {
         active: LayerId,
         selected: Vec<ItemId>,
         language: String,
-        page: usize,
+        location: String,
         spread: Vec<Arc<Item>>,
     }
 
@@ -360,14 +370,23 @@ mod framework {
         fn of(app: &DesignApp) -> Option<Panel> {
             let st = app.session.active()?;
             let doc = st.doc.clone();
-            let page = crate::canvas::current_page(app).unwrap_or(0);
-            let spread = doc.page_loc(page).and_then(|(si, _)| doc.spreads.get(si)).map(|sp| sp.items.clone()).unwrap_or_default();
+            let fallback = if st.editing_parents { SpreadRef::Parent(0) } else { SpreadRef::Doc(0) };
+            let (spread_ref, page_in_spread) = crate::canvas::current_spread_page(app).unwrap_or((fallback, 0));
+            let current = doc.spread(spread_ref);
+            let location = match spread_ref {
+                SpreadRef::Doc(si) => {
+                    let page = app.session.page_label(doc.first_page_of_spread(si) + page_in_spread);
+                    format!("{}: {page}", crate::i18n::tr(&app.ui.language, "Page"))
+                }
+                SpreadRef::Parent(_) => current.and_then(|sp| sp.parent.as_ref()).map(|parent| parent.label()).unwrap_or_default(),
+            };
+            let spread = current.map(|sp| sp.items.clone()).unwrap_or_default();
             Some(Panel {
                 identity: (st.uid, st.identity_epoch),
                 active: st.active_layer,
                 selected: st.selection.items.clone(),
                 language: app.ui.language.clone(),
-                page,
+                location,
                 spread,
                 doc,
             })
@@ -400,11 +419,13 @@ mod framework {
         reveal
     }
 
-    /// The list's selection: the selected objects (and their top-level groups) that have rows, else the active layer.
+    /// The selected objects that have rows, using their top-level group only for a hidden child. Selecting both a visible
+    /// child and its ancestor would make the tree's drag move the ancestor with it.
     fn list_selection(panel: &Panel, lines: &Lines, lead: Option<LayerKey>) -> Selection<LayerKey> {
         let mut items: Vec<LayerKey> = Vec::new();
-        for id in panel.selected.iter().chain(&panel.shown()) {
-            let key = LayerKey::Object(*id);
+        for id in &panel.selected {
+            let own = LayerKey::Object(*id);
+            let key = if lines.index.contains_key(&own) { own } else { LayerKey::Object(panel.doc.top_level_of(*id).unwrap_or(*id)) };
             if lines.index.contains_key(&key) && !items.contains(&key) {
                 items.push(key);
             }
@@ -566,6 +587,8 @@ mod framework {
         grabbed: LayerKey,
         keys: &'a [LayerKey],
         to: usize,
+        /// The tree's destination parent on commit; absent while previewing a possible insertion gap.
+        parent: Option<Option<LayerKey>>,
     }
 
     /// The objects a drag of the row `grabbed` carries: the selected objects that share its parent when it is selected
@@ -601,9 +624,8 @@ mod framework {
         Some((LayersDrag::Layer(src), DropAt::LayerSlot(slot)))
     }
 
-    /// Where objects dropped between the rows that remain go: above the object under the gap when it sits in their own
-    /// parent, else below the last row of that parent above the gap. Groups take no outsiders and their members stay in
-    /// their group.
+    /// Resolve a gap for one destination parent: above its next object, else below its last object (including the open
+    /// descendants hanging off that object). The caller chooses the existing group or the spread for extraction.
     fn object_landing(remaining: &[&Line], to: usize, group: Option<ItemId>) -> Option<(LayerId, DropAt)> {
         let next = remaining.get(to).copied();
         let at_object = |line: &Line| matches!(line.key, LayerKey::Object(_));
@@ -638,7 +660,20 @@ mod framework {
             LayerKey::Object(id) => id,
         };
         let grabbed = lines.line(&mv.grabbed)?;
-        let (layer, at) = object_landing(&remaining, to, grabbed.group)?;
+        let group = match mv.parent {
+            Some(Some(LayerKey::Object(group))) => Some(group),
+            Some(_) => None,
+            None => grabbed.group,
+        };
+        // Entering a different group's contents is separate from extracting members to the layer.
+        if group.is_some() && group != grabbed.group {
+            return None;
+        }
+        let (layer, at) = object_landing(&remaining, to, group).or_else(|| {
+            // The preview API supplies only a gap. A committed tree move also supplies the chosen parent, distinguishing
+            // an outdented drop below an open group from an ordinary reorder of its last member.
+            (mv.parent.is_none() && grabbed.group.is_some()).then(|| object_landing(&remaining, to, None)).flatten()
+        })?;
         if panel.layer_closed(layer) && !force {
             return None;
         }
@@ -770,7 +805,7 @@ mod framework {
                 CollectionEvent::ContextMenu(request) => reported.menu = Some(menu_layer(request.key)),
                 CollectionEvent::EmptyContextMenu { .. } => reported.menu = Some(None),
                 CollectionEvent::Reorder(edit) => reported.commands.extend(settled(edit).and_then(|mv| {
-                    let mv = Reorder { grabbed: mv.key, keys: &mv.keys, to: mv.to };
+                    let mv = Reorder { grabbed: mv.key, keys: &mv.keys, to: mv.to, parent: Some(mv.parent) };
                     let (drag, at) = landing(panel, lines, &mv, force)?;
                     drop_command(&drag, at, &panel.doc, &panel.selected)
                 })),
@@ -863,7 +898,7 @@ mod framework {
             .rename_draft(|key: &LayerKey| rename_draft(panel, key))
             .accepts(|drag: &ListDrag<LayerKey>, _over: Option<&LayerKey>, insert: usize| {
                 let before = lines.rows[..insert.min(lines.rows.len())].iter().filter(|r| drag.keys.contains(&r.key)).count();
-                let mv = Reorder { grabbed: drag.grabbed, keys: &drag.keys, to: insert.saturating_sub(before) };
+                let mv = Reorder { grabbed: drag.grabbed, keys: &drag.keys, to: insert.saturating_sub(before), parent: None };
                 landing(panel, lines, &mv, craft_ui_widgets::runtime::pointer::mods(&ctx).cmd).is_some()
             })
             .drag_payload(|drag: &ListDrag<LayerKey>| match drag.grabbed {
@@ -954,10 +989,10 @@ mod framework {
 
     /// The footer bar: the page and layer count at its start, Delete Layer and Create New Layer at its end. A layer row
     /// dropped on Create New Layer is duplicated.
-    fn footer(ui: &mut Ui, panel: &Panel, page_label: &str) -> Vec<Command> {
+    fn footer(ui: &mut Ui, panel: &Panel) -> Vec<Command> {
         let tr = |text: &str| crate::i18n::tr(&panel.language, text).to_owned();
         let layers = crate::i18n::count_label(&panel.language, if panel.doc.layers.len() == 1 { "layer" } else { "layers" }, panel.doc.layers.len());
-        let status = format!("{}: {page_label}, {layers}", tr("Page"));
+        let status = if panel.location.is_empty() { layers } else { format!("{}, {layers}", panel.location) };
         let actions = [
             FooterAction::new(IconSpec::svg(IconId::new("trash")), tr("Delete Layer")),
             FooterAction::new(IconSpec::svg(IconId::new("plus")), tr("Create New Layer")).accepts_drops::<DragLayer>(|_| true),
@@ -1004,8 +1039,7 @@ mod framework {
         if let Some(layer) = memory.menu {
             commands.extend(layer_menu(ui, &panel, layer, &listed.response));
         }
-        let page_label = app.session.page_label(panel.page);
-        commands.extend(footer(ui, &panel, &page_label));
+        commands.extend(footer(ui, &panel));
         ui.data_mut(|d| d.insert_temp(memory_id, memory));
         for (id, params) in commands {
             let _ = app.run(id, params);
@@ -1057,7 +1091,7 @@ mod framework {
         /// The drop of `keys` (grabbed at `grabbed`) released in the gap before row `insert`.
         fn gap(panel: &Panel, lines: &Lines, grabbed: LayerKey, keys: &[LayerKey], insert: usize, force: bool) -> Option<(LayersDrag, DropAt)> {
             let before = lines.rows[..insert].iter().filter(|r| keys.contains(&r.key)).count();
-            landing(panel, lines, &Reorder { grabbed, keys, to: insert - before }, force)
+            landing(panel, lines, &Reorder { grabbed, keys, to: insert - before, parent: None }, force)
         }
 
         #[test]
@@ -1075,7 +1109,7 @@ mod framework {
         }
 
         #[test]
-        fn an_object_cannot_land_inside_a_group_and_a_member_cannot_leave_it() {
+        fn objects_stay_out_of_other_groups_and_members_can_land_on_the_layer() {
             let scene = scene();
             let a = LayerKey::Object(scene.a);
             let (panel, lines) = rows(&scene);
@@ -1091,13 +1125,19 @@ mod framework {
             assert_eq!(members.len(), 2, "the open group lists its members");
             let (first, second) = (LayerKey::Object(members[0]), LayerKey::Object(members[1]));
             assert_eq!(gap(&panel, &lines, a, &[a], at(&lines, first), false), None, "outsiders stay out of the group");
-            // A member lands among its group's members only.
+            // A member can still reorder among its group's members.
             let got = gap(&panel, &lines, second, &[second], at(&lines, first), false);
             assert_eq!(
                 got,
                 Some((LayersDrag::Objects { ids: vec![members[1]], group: Some(scene.g) }, DropAt::Object { id: members[0], above: true }))
             );
-            assert_eq!(gap(&panel, &lines, second, &[second], 0, false), None, "a member does not leave its group");
+            let extracted = gap(&panel, &lines, second, &[second], at(&lines, LayerKey::Object(scene.g)), false).unwrap();
+            assert_eq!(extracted.1, DropAt::Object { id: scene.g, above: true });
+            assert_eq!(
+                drop_command(&extracted.0, extracted.1, &panel.doc, &panel.selected),
+                Some(("object.reorder", json!({"ids": [members[1].0], "above": scene.g.0, "extract": true})))
+            );
+            assert_eq!(gap(&panel, &lines, second, &[second], 0, false), None, "objects cannot land above layer rows");
         }
 
         #[test]
@@ -1337,6 +1377,83 @@ mod framework_tests {
     }
 
     #[test]
+    fn layers_follow_the_view_between_document_and_parent_spreads() {
+        let mut app = app();
+        app.canvas_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)));
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        for (spread, name) in [(SpreadRef::Doc(0), "Page object"), (SpreadRef::Parent(0), "A object"), (SpreadRef::Parent(1), "B object")] {
+            let id = app.run("frame.create", json!({"spread": spread, "rect": [36, 36, 100, 100]})).unwrap()["id"].clone();
+            app.run("object.rename", json!({"id": id, "name": name})).unwrap();
+        }
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        crate::canvas::show_spread(&mut app, SpreadRef::Doc(0));
+        let page_caption = format!("Page: {}, 1 layer", app.session.page_label(0));
+        let parent_captions: Vec<_> =
+            app.session.active().unwrap().doc.parents.iter().map(|sp| format!("{}, 1 layer", sp.parent.as_ref().unwrap().label())).collect();
+        let mut h = open(app);
+        for (parent, expected, caption) in [
+            (None, "Page object", page_caption.as_str()),
+            (Some("A"), "A object", parent_captions[0].as_str()),
+            (Some("B"), "B object", parent_captions[1].as_str()),
+            (None, "Page object", page_caption.as_str()),
+        ] {
+            h.state_mut().run("layout.parents.edit", json!({"on": parent.is_some(), "parent": parent})).unwrap();
+            if parent.is_none() {
+                crate::canvas::show_spread(h.state_mut(), SpreadRef::Doc(0));
+            }
+            steps(&mut h, 3);
+            for name in ["Page object", "A object", "B object"] {
+                assert_eq!(shows(&h, name), name == expected, "{expected}: {name}");
+            }
+            assert!(shows(&h, caption), "the footer follows the spread: {caption}");
+        }
+    }
+
+    #[test]
+    fn layers_panel_edits_only_objects_on_the_parent_in_view() {
+        let mut app = app();
+        app.canvas_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)));
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let mut frame = |spread, name| {
+            let id = app.run("frame.create", json!({"spread": spread, "rect": [36, 36, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+            app.run("object.rename", json!({"id": id, "name": name})).unwrap();
+            ItemId(id)
+        };
+        let page = frame(SpreadRef::Doc(0), "Page object");
+        let a = frame(SpreadRef::Parent(0), "A object");
+        let back = frame(SpreadRef::Parent(1), "B back");
+        let front = frame(SpreadRef::Parent(1), "B front");
+        let before = app.session.active().unwrap().doc.clone();
+        app.run("layout.parents.edit", json!({"parent": "B"})).unwrap();
+        let mut h = open(app);
+
+        let square = center(&h, "Select");
+        click_at(&mut h, square);
+        assert_eq!(h.state().session.active().unwrap().selection.items, [back, front]);
+        let row = center(&h, "B front");
+        click_at(&mut h, row);
+        assert_eq!(h.state().session.active().unwrap().selection.items, [front]);
+
+        steps(&mut h, 12);
+        start_rename(&mut h, row);
+        editor_field(&h).expect("the name field is open").type_text("B front renamed");
+        steps(&mut h, 2);
+        press_key(&mut h, Key::Enter);
+        assert!(shows(&h, "B front renamed"));
+
+        let below = rect_of(&h, "B back");
+        let from = center(&h, "B front renamed");
+        drag(&mut h, from, egui::pos2(below.center().x, below.bottom() - 1.0));
+        let eye = center(&h, "Visibility B front renamed");
+        click_at(&mut h, eye);
+        let doc = doc(&h);
+        assert!(doc.item(front).unwrap().hidden);
+        assert_eq!(doc.parents[1].items.iter().map(|it| it.id).collect::<Vec<_>>(), [front, back]);
+        for id in [page, a] {
+            assert_eq!(serde_json::to_value(doc.item(id)).unwrap(), serde_json::to_value(before.item(id)).unwrap());
+        }
+    }
+    #[test]
     fn a_click_activates_a_layer_and_selects_an_object() {
         let (app, art, a) = two_layers();
         let l1 = app.session.active().unwrap().doc.layers[1].id;
@@ -1439,6 +1556,59 @@ mod framework_tests {
         let at = center(&h, "Expand Layer 1");
         click_at(&mut h, at);
         (h, a, x, art, l1)
+    }
+
+    #[test]
+    fn dragging_text_between_sibling_frames_and_out_of_a_group() {
+        let mut app = app();
+        let text = ItemId(
+            app.run("frame.create", json!({"rect": [0, 0, 100, 100], "content": "text", "text": "Text", "caret": false})).unwrap()["id"]
+                .as_u64()
+                .unwrap(),
+        );
+        let image = frame(&mut app);
+        let image_file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+        let png = designcraft_render::Rendered { width: 2, height: 2, pixels: vec![255; 16] }.to_png();
+        std::fs::write(image_file.path(), png).unwrap();
+        app.run("file.place", json!({"path": image_file.path(), "frame": image.0, "embed": true})).unwrap();
+        assert!(app.session.active().unwrap().doc.item(image).unwrap().graphic().is_some());
+        name(&mut app, text, "Text");
+        name(&mut app, image, "Image");
+        let mut h = open(app);
+        // Move above the image first, then below it: neither direction is a no-op.
+        let at = center(&h, "Text");
+        let row = rect_of(&h, "Image");
+        drag(&mut h, at, egui::pos2(row.center().x, row.top() + 1.0));
+        assert_eq!(doc(&h).spreads[0].items.iter().map(|i| i.id).collect::<Vec<_>>(), [image, text]);
+        let at = center(&h, "Text");
+        let row = rect_of(&h, "Image");
+        drag(&mut h, at, egui::pos2(row.center().x, row.bottom() - 1.0));
+        assert_eq!(doc(&h).spreads[0].items.iter().map(|i| i.id).collect::<Vec<_>>(), [text, image]);
+
+        let group = ItemId(h.state_mut().run("object.group", json!({"ids": [text.0, image.0]})).unwrap()["id"].as_u64().unwrap());
+        name(h.state_mut(), group, "Pair");
+        h.state_mut().run("selection.set", json!({"ids": [text.0]})).unwrap();
+        steps(&mut h, 3);
+        let at = center(&h, "Expand Pair");
+        click_at(&mut h, at);
+        let before = doc(&h).clone();
+        let at = center(&h, "Text");
+        let row = rect_of(&h, "Pair");
+        drag(&mut h, at, egui::pos2(row.center().x, row.top() + 1.0));
+        assert_eq!(doc(&h).spreads[0].items.iter().map(|i| i.id).collect::<Vec<_>>(), [group, text]);
+        assert_eq!(doc(&h).item(group).unwrap().children().iter().map(|i| i.id).collect::<Vec<_>>(), [image]);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(doc(&h), &before);
+        h.state_mut().run("edit.redo", json!({})).unwrap();
+        assert_eq!(doc(&h).find(text).unwrap().path.len(), 1);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        steps(&mut h, 3);
+        let at = center(&h, "Text");
+        let row = rect_of(&h, "Text");
+        // At the end of the expanded group, the outdent chooses the layer as the destination parent.
+        drag(&mut h, at, egui::pos2(row.left() + 20.0, row.bottom() - 1.0));
+        assert_eq!(doc(&h).spreads[0].items.iter().map(|i| i.id).collect::<Vec<_>>(), [text, group]);
+        assert_eq!(doc(&h).item(group).unwrap().children().iter().map(|i| i.id).collect::<Vec<_>>(), [image]);
     }
 
     #[test]
