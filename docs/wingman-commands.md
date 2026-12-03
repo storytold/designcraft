@@ -96,7 +96,7 @@ Use the discovery tool above for the argument names, units and availability of a
 | Read | variables | `variables.list` |
 | Read | xref | `xref.formats`, `xref.list` |
 | Edit | anchor | `anchor.create` |
-| Edit | anchored | `anchored.insert`, `anchored.options`, `anchored.release` |
+| Edit | anchored | `anchored.insert`, `anchored.options`, `anchored.release`, `anchored.resize`, `anchored.select` |
 | Edit | article | `article.add`, `article.delete`, `article.new`, `article.options`, `article.remove` |
 | Edit | bookmark | `bookmark.add`, `bookmark.delete`, `bookmark.rename` |
 | Edit | changes | `changes.accept`, `changes.acceptAll`, `changes.reject`, `changes.rejectAll`, `changes.track` |

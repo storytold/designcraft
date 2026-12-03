@@ -1,8 +1,8 @@
 //! Only document commands explicitly reviewed here are callable. Labels, signatures and availability
 //! still come from DesignCraft's live command registry, so UI and Wingman share the same contract.
 use super::*;
-const EDIT: &str = "anchor.create anchored.insert anchored.options anchored.release article.add article.delete article.new article.options
-article.remove bookmark.add bookmark.delete bookmark.rename changes.accept changes.acceptAll changes.reject
+const EDIT: &str = "anchor.create anchored.insert anchored.options anchored.release anchored.resize anchored.select article.add article.delete
+article.new article.options article.remove bookmark.add bookmark.delete bookmark.rename changes.accept changes.acceptAll changes.reject
 changes.rejectAll changes.track color.sample condition.apply condition.delete condition.new condition.options edit.clear
 edit.duplicate edit.stepAndRepeat endnote.delete endnote.edit endnote.insert endnote.options flex.add flex.convert
 flex.remove flex.reorder flex.set footnote.delete footnote.insert footnote.options footnote.setText frame.create frame.grid
