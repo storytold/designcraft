@@ -341,18 +341,31 @@ impl Exporter<'_> {
         true
     }
 
-    /// A greyscale or bitmap image coloured by the swatch applied to it (#1094): the swatch is
-    /// painted through the image's ink coverage (its darkness), over 0% ink for a greyscale
-    /// image, whose white is opaque. `false`, drawing nothing, when the image keeps its own
-    /// colours: no swatch, one that no longer exists, a colour image. With `compress_images` the
-    /// coverage is a grey JPEG, as the image itself would be.
+    /// A greyscale or bitmap image coloured by the swatch applied to it (#1094), or a 1-bit
+    /// (bitmap mode) image with no swatch applied (default `[Black]`): the swatch is painted
+    /// through the image's ink coverage (its darkness), over 0% ink for a greyscale image, whose
+    /// white is opaque, and with transparent white for a bitmap image. `false`, drawing nothing,
+    /// when the image keeps its own colours: a colour image, an uncoloured greyscale image, or
+    /// one with a missing swatch. With `compress_images` the coverage is a grey JPEG for
+    /// greyscale images, as the image itself would be.
     fn colorized(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic) -> bool {
-        if g.fill.is_none() {
-            return false;
-        }
         let Some((bytes, _)) = self.asset_bytes(g.asset) else { return false };
-        let Some(tone) = designcraft_images::tone(&bytes) else { return false };
-        let Some(paint) = self.swatch_color(&g.fill.swatch, g.fill.tint) else { return false };
+        let default_black =
+            || self.swatch_color(designcraft_color::swatch::BLACK, 1.0).unwrap_or_else(|| device(&Color::cmyk(0.0, 0.0, 0.0, 1.0), self.rgb_only));
+        let (tone, paint) = if g.fill.is_none() {
+            if !designcraft_images::is_bitmap(&bytes) {
+                return false;
+            }
+            (designcraft_images::Tone::Bitmap, default_black())
+        } else {
+            let Some(tone) = designcraft_images::tone(&bytes) else { return false };
+            let paint = match self.swatch_color(&g.fill.swatch, g.fill.tint) {
+                Some(paint) => paint,
+                None if tone == designcraft_images::Tone::Bitmap && designcraft_images::is_bitmap(&bytes) => default_black(),
+                None => return false,
+            };
+            (tone, paint)
+        };
         let Some(coverage) = designcraft_images::decode_rgba(&bytes).and_then(|img| CoverageImage::new(&img)) else { return false };
         let interpolate = RasterMode::for_standard(self.opts.standard).interpolate;
         let mask = if self.opts.compress_images && tone == designcraft_images::Tone::Gray { coverage.jpeg(interpolate) } else { None };
