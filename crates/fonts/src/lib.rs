@@ -204,27 +204,44 @@ pub fn shape_with_context(
     out
 }
 
-/// `features` as a run in `script` takes them. Contextual alternates are part of how Arabic joins
-/// (connecting strokes, tatweel and letter variants): InDesign keeps them in Arabic text with
-/// Contextual Alternates off, so `calt` off is dropped there, except over a kasra with a small
-/// low meem: there the alternates fuse the letter and both marks into one glyph, so the marks
-/// can't take a colour of their own.
+/// `features` as a run of `text` in `script` takes them. Contextual alternates are part of how
+/// Arabic joins (connecting strokes, tatweel and letter variants): InDesign keeps them in Arabic
+/// text with Contextual Alternates off, so `calt` off is dropped there, except over a letter with
+/// a kasra and a small meem: there the alternates fuse the letter and both marks into one glyph,
+/// so the marks can't take a colour of their own.
 fn script_features<'f>(features: &'f [Feature], script: unicode_script::Script, text: &str) -> std::borrow::Cow<'f, [Feature]> {
     use unicode_script::Script;
     let calt = Tag::new(b"calt");
-    let low_meem = |f: &Feature| {
-        // One character further each way: the kasra and the meem may be styled apart.
-        let (a, b) = (f.start as usize, (f.end as usize).min(text.len()));
-        let a = text.get(..a.min(b)).and_then(|t| t.char_indices().next_back()).map_or(0, |(i, _)| i);
-        let b = text.get(b..).and_then(|t| t.chars().next()).map_or(b, |c| b + c.len_utf8());
-        text.get(a..b).is_some_and(|t| t.contains("\u{0650}\u{06ED}") || t.contains("\u{0650}\u{06E2}"))
-    };
-    let off = |f: &Feature| f.tag == calt && f.value == 0 && !low_meem(f);
-    if script == Script::Arabic && features.iter().any(off) {
-        features.iter().filter(|f| !off(f)).copied().collect::<Vec<_>>().into()
-    } else {
-        features.into()
+    let off = |f: &Feature| f.tag == calt && f.value == 0;
+    if script != Script::Arabic || !features.iter().any(off) {
+        return features.into();
     }
+    let mut kept: Vec<Feature> = features.iter().filter(|f| !off(f)).copied().collect();
+    let clusters = kasra_meem_clusters(text);
+    for f in features.iter().filter(|f| off(f)) {
+        let over = clusters.iter().filter(|c| (f.start as usize) < c.end && c.start < f.end as usize);
+        kept.extend(over.map(|c| Feature { start: c.start as u32, end: c.end as u32, ..*f }));
+    }
+    kept.into()
+}
+
+/// The bytes of `text` from each letter that has a kasra and then a small low or high meem to the
+/// end of that meem. The shaper numbers a letter and its marks as one cluster, at the letter.
+fn kasra_meem_clusters(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mark = |c: char| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM;
+    let mut letter = 0;
+    let mut kasra = false;
+    let mut clusters = Vec::new();
+    for (i, c) in text.char_indices() {
+        if kasra && matches!(c, '\u{06ED}' | '\u{06E2}') {
+            clusters.push(letter..i + c.len_utf8());
+        }
+        kasra = c == '\u{0650}';
+        if !mark(c) {
+            letter = i;
+        }
+    }
+    clusters
 }
 
 fn shape_dir(
@@ -385,6 +402,12 @@ mod tests {
         assert!(kept("\u{0646}\u{0650}\u{06ED}", off));
         assert!(kept("\u{0646}\u{0650}\u{06E2}", off));
         assert!(!kept("\u{0646}\u{0650}", off));
+        // Off over that letter and its marks only (here with a shadda too): its neighbours keep
+        // their alternates.
+        let text = "\u{0628}\u{0646}\u{0651}\u{0650}\u{06ED}\u{0628}";
+        let ranges: Vec<_> = script_features(&[off], Script::Arabic, text).iter().map(|f| f.start as usize..f.end as usize).collect();
+        let (noon, next) = (text.find('\u{0646}').unwrap(), text.rfind('\u{0628}').unwrap());
+        assert!(!ranges.is_empty() && ranges.iter().all(|r| r.contains(&noon) && !r.contains(&0) && !r.contains(&next)), "{ranges:?}");
         // Switched off over the kasra alone: the meem after it is styled apart.
         assert!(kept("\u{0646}\u{0650}\u{06ED}", Feature { start: 2, end: 4, ..off }));
         assert!(!kept("\u{0646}\u{0650}\u{0646}\u{06ED}", Feature { start: 2, end: 4, ..off }));
