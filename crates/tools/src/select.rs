@@ -61,6 +61,18 @@ enum Drag {
         start_angle: f64,
         start_rotation: Option<f64>,
     },
+    /// Resizing a selected anchored object by a handle: `from` its bounds on `spread` and `local`
+    /// its bounds in its own space, at pointer down. As in InDesign, only an outline follows the
+    /// pointer (`to`, on the spread, with the pointer and Cmd); the object resizes on release,
+    /// when the text places it again.
+    AnchoredResize {
+        sel: designcraft_doc::AnchoredSel,
+        handle: usize,
+        from: Rect,
+        local: Rect,
+        spread: SpreadRef,
+        to: Option<(Rect, Point, bool)>,
+    },
     Marquee {
         start: Point,
         cur: Point,
@@ -529,6 +541,18 @@ fn content_handle_at(cx: &ToolContext, p: Point) -> Option<(ItemId, usize)> {
     handles(b).iter().position(|h| (h.x - p.x).abs() <= tol && (h.y - p.y).abs() <= tol).map(|h| (id, h))
 }
 
+/// The selected anchored object (not turned by its frame) and the handle of it under `p`.
+fn anchored_handle_at(cx: &ToolContext, p: Point) -> Option<(crate::anchored::Placed, usize)> {
+    let pl = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored).filter(|pl| !pl.turned)?;
+    let tol = cx.tol(5.0);
+    let h = handles(pl.canvas_rect).iter().position(|h| (h.x - p.x).abs() <= tol && (h.y - p.y).abs() <= tol)?;
+    Some((pl, h))
+}
+
+fn anchored_select(pl: &crate::anchored::Placed) -> Action {
+    Action::Exec("anchored.select".into(), json!({"story": pl.sel.story.0, "index": pl.sel.index}))
+}
+
 fn handle_at(cx: &ToolContext, p: Point) -> Option<usize> {
     // With a placed graphic selected, the handles are the graphic's, not the frame's.
     if selected_graphic(cx).is_some() {
@@ -539,24 +563,100 @@ fn handle_at(cx: &ToolContext, p: Point) -> Option<usize> {
     handles(b).iter().position(|h| (h.x - p.x).abs() <= tol && (h.y - p.y).abs() <= tol)
 }
 
-/// Side handles are drawn on the canvas bounding box; fitting uses the frame's local axes.
-fn fitting_axis(cx: &ToolContext, handle: usize) -> &'static str {
-    if handle.is_multiple_of(2) {
-        return "both";
+/// Side handles are drawn on the canvas bounding box; fitting uses the frame's local axes and
+/// keeps the opposite local edge/corner (`ref` 0..=8) fixed. Returns `None` when a multi-selection
+/// needs different local axes for the same side handle (e.g. an unrotated frame selected alongside
+/// a 90°-rotated frame). When all selected items share the same local axis but have differing
+/// opposite references, `ref` is omitted so each frame keeps its own default.
+fn fitting_params(cx: &ToolContext, handle: usize) -> Option<(&'static str, Option<usize>)> {
+    let dir = match handle {
+        0 => Point::new(-1.0, -1.0),
+        1 => Point::new(0.0, -1.0),
+        2 => Point::new(1.0, -1.0),
+        3 => Point::new(1.0, 0.0),
+        4 => Point::new(1.0, 1.0),
+        5 => Point::new(0.0, 1.0),
+        6 => Point::new(-1.0, 1.0),
+        _ => Point::new(-1.0, 0.0),
+    };
+    let corner = handle.is_multiple_of(2);
+    let fallback_axis = if corner {
+        "both"
+    } else if matches!(handle, 3 | 7) {
+        "width"
+    } else {
+        "height"
+    };
+    let mut axis: Option<&'static str> = None;
+    let mut ref_pt: Option<usize> = None;
+    let mut ref_mixed = false;
+    let mut seen_degenerate = false;
+    let selected = cx.selected_with_canvas_xf();
+    let count = selected.len();
+    for (it, spread_xf) in selected {
+        let Some((ax, rf)) = fitting_item_params(spread_xf * it.xf, handle, dir) else {
+            seen_degenerate = true;
+            ref_mixed = true;
+            continue;
+        };
+        match axis {
+            None => {
+                axis = Some(ax);
+                ref_pt = Some(rf);
+            }
+            Some(prev) if prev != ax => return None,
+            Some(_) => {
+                if ref_pt != Some(rf) {
+                    ref_mixed = true;
+                }
+            }
+        }
     }
-    let canvas_height = matches!(handle, 1 | 5);
-    let local_width_is_vertical = cx
-        .selection
-        .items
-        .first()
-        .and_then(|id| {
-            let it = cx.doc.item(*id)?;
-            let xf = cx.item_canvas_xf(*id)? * it.xf;
-            let [a, b, _, _, _, _] = xf.as_coeffs();
-            Some(b.abs() > a.abs())
-        })
-        .unwrap_or(false);
-    if canvas_height == local_width_is_vertical { "width" } else { "height" }
+    if seen_degenerate && !corner && count > 1 {
+        return None;
+    }
+    let axis = axis.unwrap_or(fallback_axis);
+    Some((axis, if ref_mixed { None } else { ref_pt }))
+}
+
+fn fitting_item_params(xf: designcraft_geom::Affine, handle: usize, dir: Point) -> Option<(&'static str, usize)> {
+    let [a, b, c, d, _, _] = xf.as_coeffs();
+    let det = a * d - b * c;
+    let sx = a.hypot(b);
+    if !(det.is_finite() && det.abs() > 1e-12 && sx.is_finite() && sx > 1e-12) {
+        return None;
+    }
+    // Preserve the base side-handle axis rule (local width vs height follows the local X axis
+    // orientation) so horizontal shear does not turn a top/bottom handle into a width fit.
+    let axis = if handle.is_multiple_of(2) {
+        "both"
+    } else {
+        let canvas_height = matches!(handle, 1 | 5);
+        let local_width_is_vertical = b.abs() > a.abs();
+        if canvas_height == local_width_is_vertical { "width" } else { "height" }
+    };
+    // Project the handle direction onto the orthonormal local-X / signed-perpendicular basis so
+    // shear and non-uniform scaling keep the opposite local edge/corner anchor intact.
+    let ux = (a * dir.x + b * dir.y) / sx;
+    let uy = ((-b * dir.x + a * dir.y) / sx) * det.signum();
+    if !(ux.is_finite() && uy.is_finite()) {
+        return None;
+    }
+    let anchor = |v: f64| {
+        if v < -1e-6 {
+            2
+        } else if v > 1e-6 {
+            0
+        } else {
+            1
+        }
+    };
+    let (rx, ry) = match axis {
+        "width" => (anchor(ux), 1),
+        "height" => (1, anchor(uy)),
+        _ => (anchor(ux), anchor(uy)),
+    };
+    Some((axis, ry * 3 + rx))
 }
 
 /// Just outside a corner handle of the selection → rotate.
@@ -848,7 +948,9 @@ impl SelectionTool {
         {
             let at = anchor_spread_point(cx, id, si, ai);
             self.drag = Drag::Anchor { id, si, ai, handle: None, start: p, at, others: vec![] };
-            return vec![Action::Exec("selection.set".into(), json!({"ids": [id], "content": false})), Action::Begin("Move Anchor".into())];
+            // The point pressed is selected too, so it draws solid like any selected point.
+            let points = json!({"ids": [id], "content": false, "anchors": [[id, si, ai]]});
+            return vec![Action::Exec("selection.set".into(), points), Action::Begin("Move Anchor".into())];
         }
         // A selected placed graphic's own handles resize it inside its frame (the
         // frame's anchors, under Direct Selection, come first).
@@ -1137,6 +1239,11 @@ impl SelectionTool {
                     json!({"from": rect_json(from), "to": rect_json(to), "content": ev.mods.cmd, "distribute": distribute}),
                 )]
             }
+            Drag::AnchoredResize { sel, handle, from, local, spread, .. } => {
+                let to = resize_rect(from, handle, cx.layout.to_spread(spread, p), ev.mods);
+                self.drag = Drag::AnchoredResize { sel, handle, from, local, spread, to: Some((to, p, ev.mods.cmd)) };
+                vec![Action::Handled]
+            }
             Drag::ContentResize { id, handle, from, spread } => {
                 let to = resize_rect(from, handle, cx.layout.to_spread(spread, p), ev.mods);
                 vec![Action::Preview("transform.set".into(), json!({"ids": [id.0], "content": true, "bounds": rect_json(to)}))]
@@ -1275,15 +1382,53 @@ impl Tool for SelectionTool {
         {
             return actions;
         }
+        // Anchored objects (inline graphics and the like): a press on a selected one's handle
+        // resizes it, a press on one selects it. Dragging one to move it isn't implemented yet (the
+        // drag is ignored), and a double click selects rather than editing the text around them.
+        if !self.direct && matches!(ev.kind, PointerKind::Down | PointerKind::DoubleClick) {
+            // A handle resizes, with Shift too (proportionally, as other frames).
+            if let Some((pl, h)) = anchored_handle_at(cx, p)
+                && let Some(o) = cx.doc.story(pl.sel.story).and_then(|s| s.objects.get(pl.sel.index))
+            {
+                let turns = cx.layout.slot(pl.spread).map_or(0, |s| s.rotation as usize);
+                let handle = (h + 8 - 2 * turns) % 8;
+                self.drag = Drag::AnchoredResize { sel: pl.sel, handle, from: pl.spread_rect, local: o.item.bounds(), spread: pl.spread, to: None };
+                return vec![Action::Handled];
+            }
+            // Shift-click adds to an item selection, which an anchored object can't join. An item
+            // stacked above the object's text frame keeps the click: the object is only picked
+            // where its own frame is the top item.
+            if !ev.mods.shift
+                && handle_at(cx, p).is_none()
+                && let Some(pl) = crate::anchored::at(cx.doc, cx.cache, cx.layout, p)
+                && cx.hit(p).is_none_or(|(_, id)| {
+                    let top = |id| cx.doc.top_level_of(id).unwrap_or(id);
+                    top(id) == top(pl.frame)
+                })
+            {
+                self.drag = Drag::None;
+                if cx.selection.anchored == Some(pl.sel) {
+                    return vec![Action::Handled];
+                }
+                return vec![anchored_select(&pl)];
+            }
+        }
         // The second press of a double click on a selection handle: Fit Frame to Content, along
-        // that handle's side (a corner fits both).
+        // that handle's side (a corner fits both), anchoring the opposite side.
         if !self.direct
             && matches!(ev.kind, PointerKind::Down | PointerKind::DoubleClick)
             && ev.click_count() == 2
             && let Some(h) = handle_at(cx, p)
         {
             self.drag = Drag::None;
-            return vec![Action::Exec("object.fit".into(), json!({"mode": "fitFrameToContent", "axis": fitting_axis(cx, h)}))];
+            let Some((axis, rf)) = fitting_params(cx, h) else {
+                return vec![];
+            };
+            let params = match rf {
+                Some(rf) => json!({"mode": "fitFrameToContent", "axis": axis, "ref": rf}),
+                None => json!({"mode": "fitFrameToContent", "axis": axis}),
+            };
+            return vec![Action::Exec("object.fit".into(), params)];
         }
         // The second press of a double click on a text frame: edit its text.
         if matches!(ev.kind, PointerKind::Down | PointerKind::DoubleClick)
@@ -1333,6 +1478,22 @@ impl Tool for SelectionTool {
                     | Drag::Bracket { .. } => {
                         vec![Action::Commit]
                     }
+                    // Released: the object takes the outline's size and the text places it again.
+                    Drag::AnchoredResize { sel, from, local, to: Some((to, _, cmd)), .. } => {
+                        // Spread → the object's own space (its frame may scale it).
+                        let (kx, ky) = (local.width() / from.width().max(1e-9), local.height() / from.height().max(1e-9));
+                        let to_local = Rect::new(
+                            local.x0 + (to.x0 - from.x0) * kx,
+                            local.y0 + (to.y0 - from.y0) * ky,
+                            local.x0 + (to.x1 - from.x0) * kx,
+                            local.y0 + (to.y1 - from.y0) * ky,
+                        );
+                        vec![Action::Exec(
+                            "anchored.resize".into(),
+                            json!({"story": sel.story.0, "index": sel.index, "from": rect_json(local), "to": rect_json(to_local), "content": cmd}),
+                        )]
+                    }
+                    Drag::AnchoredResize { to: None, .. } => vec![],
                     Drag::Pending { .. } => match (release, key) {
                         (Some(id), _) => vec![Action::Exec("selection.toggle".into(), json!({"id": id}))],
                         (None, Some(id)) => vec![Action::Exec("selection.key".into(), json!({"id": id}))],
@@ -1405,6 +1566,15 @@ impl Tool for SelectionTool {
         if direct_points && matches!(key, ToolKey::Delete | ToolKey::Backspace) {
             return vec![Action::Exec("path.deletePoints".into(), json!({}))];
         }
+        // A selected anchored object: Delete and Backspace delete it (with its place in the
+        // text), Escape deselects it. It flows with the text, so the arrows don't move it.
+        if cx.selection.anchored.is_some() && cx.selection.items.is_empty() {
+            return match key {
+                ToolKey::Delete | ToolKey::Backspace => vec![Action::Exec("edit.clear".into(), json!({}))],
+                ToolKey::Escape => vec![Action::Exec("selection.set".into(), json!({"ids": []}))],
+                _ => vec![],
+            };
+        }
         if cx.selection.items.is_empty() {
             // Selected ruler guides: the arrows nudge them, Delete deletes them.
             if cx.selection.guides.is_empty() {
@@ -1448,6 +1618,22 @@ impl Tool for SelectionTool {
             Drag::Move { .. } | Drag::Resize { .. } | Drag::Rotate { .. } | Drag::Anchor { .. } => self.guides.clone(),
             // The whole graphic shows while it's resized, outside the frame too.
             Drag::ContentResize { id, .. } => vec![Overlay::ContentGhost(*id)],
+            // The outline the anchored object will take, and its size at the pointer.
+            Drag::AnchoredResize { spread, to: Some((to, p, _)), .. } => {
+                let r = cx.layout.xf(*spread).transform_rect_bbox(*to);
+                vec![
+                    Overlay::Path { path: designcraft_geom::Shape::to_path(&r, 0.1), color: [79, 153, 255], dashed: false },
+                    // In the document's ruler units, as its Control and Properties fields show them.
+                    Overlay::Measure {
+                        p: *p,
+                        text: format!(
+                            "W: {}\nH: {}",
+                            designcraft_geom::format_measure(to.width(), cx.doc.settings.horizontal_units),
+                            designcraft_geom::format_measure(to.height(), cx.doc.settings.vertical_units)
+                        ),
+                    },
+                ]
+            }
             Drag::None | Drag::Bracket { .. } => brackets(cx),
             _ => vec![],
         };
@@ -1469,8 +1655,14 @@ impl Tool for SelectionTool {
         if matches!(self.drag, Drag::Bracket { .. }) || (matches!(self.drag, Drag::None) && self.bracket_at(cx, p).is_some()) {
             return Cursor::PathBracket;
         }
-        if let Drag::ContentResize { handle, .. } = self.drag {
+        if let Drag::ContentResize { handle, .. } | Drag::AnchoredResize { handle, .. } = self.drag {
             return handle_cursor(handle);
+        }
+        if !self.direct
+            && matches!(self.drag, Drag::None)
+            && let Some((_, h)) = anchored_handle_at(cx, p)
+        {
+            return handle_cursor(h);
         }
         if matches!(self.drag, Drag::None)
             && !(self.direct && anchor_at(cx, p).is_some())

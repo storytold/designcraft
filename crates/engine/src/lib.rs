@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod asset_io;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod atomic;
 pub mod autosize;
@@ -26,7 +27,7 @@ mod tooling;
 use std::sync::Arc;
 
 use designcraft_compose::Cache;
-use designcraft_doc::{Document, LayerId, Selection};
+use designcraft_doc::{Document, LayerId, Selection, StoryId};
 use serde_json::Value;
 
 pub use cmd::params::{check_keys, check_params};
@@ -83,6 +84,8 @@ pub struct Interaction {
     pub preview: Option<(String, Value)>,
     /// The document's revision when the gesture began: a cancel puts it back.
     pub revision: u64,
+    /// A tool's gesture opened it, not a dialog's preview.
+    pub tool: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -114,6 +117,8 @@ pub struct DocState {
     pub preview_record: Option<u32>,
     /// The fonts the document brought (`doc.font_scope`), found while it is open.
     pub fonts: Option<Arc<FontScope>>,
+    /// What the open found for its linked files, and their background check.
+    pub links: cmd::native_links::OpenLinks,
 }
 
 /// A document's font scope ([`designcraft_fonts::FontDb::load_document_fonts`]): its fonts are
@@ -146,7 +151,9 @@ fn next_revision() -> u64 {
 
 impl DocState {
     /// Initialize saved/live document identity, revision, epoch, active default layer, empty history with limit 1,000 and the initial path.
-    pub fn new(doc: Document, path: Option<String>) -> Self {
+    pub fn new(mut doc: Document, path: Option<String>) -> Self {
+        // Alpha Channel contour outlines aren't saved: trace them for the document as opened.
+        crate::cmd::alpha_wrap::sync(&mut doc);
         let active_layer = doc.working_layer();
         let doc = Arc::new(doc);
         let revision = next_revision();
@@ -168,8 +175,23 @@ impl DocState {
             preview_stash: None,
             preview_record: None,
             fonts: None,
+            links: Default::default(),
         }
     }
+    /// The stories of the text selection, selected cells, and selected text frames, in target order without duplicates.
+    pub fn selected_story_ids(&self) -> Vec<StoryId> {
+        let mut stories: Vec<StoryId> = self.selection.text.map(|t| t.story).into_iter().chain(self.selection.cells.map(|c| c.story)).collect();
+        stories.dedup();
+        for id in &self.selection.items {
+            if let Some(tf) = self.doc.item(*id).and_then(|i| i.text_frame())
+                && !stories.contains(&tf.story)
+            {
+                stories.push(tf.story);
+            }
+        }
+        stories
+    }
+
     /// The document changed: it gets a revision no document state had before. A cancelled
     /// gesture puts back the revision it began at, so the numbers its previews used are never
     /// handed out again (a cache entry for one would show the cancelled preview).
@@ -228,6 +250,10 @@ pub struct Prefs {
     /// Japanese, Chinese and Korean typesetting uses. `None` follows the interface language. It
     /// hides interface only: layout, file formats and commands work either way.
     pub cjk_features: Option<bool>,
+    /// Preferences › Type › Show Right-to-Left Features: the controls a right-to-left document is
+    /// set up with (paragraph direction, binding and table direction). `None` follows the
+    /// interface language. It hides interface only: layout, file formats and commands work either way.
+    pub rtl_features: Option<bool>,
     /// Preferences › Type › Smart Text Reflow: pages follow the primary text frame's story
     /// (added while it oversets, empty ones at the end removed).
     pub smart_text_reflow: bool,
@@ -252,6 +278,9 @@ pub struct Prefs {
     pub recent_files: Vec<String>,
     /// Preferences › File Handling › Number of Recent Items to Display (0 keeps no list).
     pub recent_files_max: u32,
+    /// Preferences › File Handling › Save documents as: the format Save suggests for a new
+    /// document, and, as IDML, an opened `.idml` file is saved back to itself.
+    pub save_format: SaveFormat,
     /// Preferences › Units & Increments set with no document open: what new documents start
     /// with, as InDesign's application defaults. A document keeps its own once made.
     pub default_units: DefaultUnits,
@@ -330,6 +359,33 @@ impl Prefs {
     }
 }
 
+/// The format a document is saved in (Preferences › File Handling).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SaveFormat {
+    /// DesignCraft's own `.designcraft` package.
+    #[default]
+    Designcraft,
+    /// InDesign Markup (`.idml`), with the images embedded.
+    Idml,
+}
+
+impl SaveFormat {
+    /// The file extension, without its dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            SaveFormat::Designcraft => "designcraft",
+            SaveFormat::Idml => "idml",
+        }
+    }
+
+    /// The format a file at `path` is written in: IDML for a `.idml` name, else DesignCraft's own.
+    pub fn of_path(path: &str) -> SaveFormat {
+        let idml = std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("idml"));
+        if idml { SaveFormat::Idml } else { SaveFormat::Designcraft }
+    }
+}
+
 /// A starter autocorrect list (common English typing slips).
 pub fn default_autocorrect() -> Vec<(String, String)> {
     [
@@ -373,6 +429,7 @@ impl Default for Prefs {
             recent_fonts: Vec::new(),
             show_font_names_in_english: false,
             cjk_features: None,
+            rtl_features: None,
             smart_text_reflow: true,
             autocorrect: false,
             autocorrect_list: default_autocorrect(),
@@ -382,6 +439,7 @@ impl Default for Prefs {
             link_text_files: false,
             recent_files: Vec::new(),
             recent_files_max: 20,
+            save_format: SaveFormat::Designcraft,
             default_units: DefaultUnits::default(),
         }
     }
@@ -392,15 +450,25 @@ pub struct Session {
     active: Option<usize>,
     /// An undoable command is running: the commands it runs are part of its undo step.
     in_undo_step: bool,
+    /// Scripts running one inside another, and the steps the outermost may still run
+    /// ([`script::MAX_SCRIPT_DEPTH`], [`script::MAX_SCRIPT_STEPS`]).
+    pub(crate) script_depth: usize,
+    pub(crate) script_steps: usize,
     pub prefs: Prefs,
     pub cache: Arc<Cache>,
     pub(crate) tool: Box<dyn designcraft_tools::Tool>,
     /// The selection tool a Cmd-held press borrows for one gesture while another tool stays
     /// chosen (#919). Dropped on release.
     pub(crate) temp_tool: Option<Box<dyn designcraft_tools::Tool>>,
+    /// The tool's gesture began while another interaction (a dialog's preview) was open, so its
+    /// Begin was refused: its previews, commit and cancel are dropped until it ends.
+    pub(crate) refused_gesture: bool,
     /// The selection tool (`selection` or `directSelection`) chosen last: the one Cmd borrows.
     pub(crate) last_selection_tool: &'static str,
     pub journal: Vec<(String, Value)>,
+    /// A document read ahead of `file.open` ([`Session::stage_open`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) staged_open: Option<cmd::ReadDocument>,
     pub(crate) find_context: Option<cmd::find::FindContext>,
     pub clipboard: Option<Arc<Document>>,
     /// The x the clipboard's objects are measured from on their spread: its spine, or the left edge of
@@ -408,12 +476,20 @@ pub struct Session {
     pub clipboard_origin: f64,
     /// Crash-recovery folder (the app sets it; saving or closing a document removes its entry).
     pub recovery_dir: Option<std::path::PathBuf>,
-    /// Copied text with its formatting (a frameless story slice) and its plain text.
-    pub text_clipboard: Option<(Arc<designcraft_doc::Story>, String)>,
+    /// This session's number for the background recovery writer, which returns each result to
+    /// the session that queued it.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) recovery_owner: recovery::Owner,
+    /// Copied text with its formatting (a frameless story slice), its plain text, and what pasting
+    /// it needs from its document: a copy holding only the stories its anchored text frames show
+    /// (and theirs) and the graphics the text and those stories place.
+    pub text_clipboard: Option<(Arc<designcraft_doc::Story>, String, Arc<designcraft_doc::Document>)>,
     /// Requests for the UI (dialogs, view changes) produced by tools/commands.
     pub ui_requests: Vec<UiRequest>,
     /// Graphic loaded in the place cursor.
     pub loaded: Option<LoadedGraphic>,
+    /// Remaining graphics, in source-selection order, after `loaded`.
+    pub loaded_queue: std::collections::VecDeque<LoadedGraphic>,
     pub(crate) untitled: u32,
     /// Transforms applied to the current selection, oldest first (Transform Again / Sequence
     /// Again), with the selection they were applied to and whether the last one came from a
@@ -435,13 +511,10 @@ pub struct Session {
     /// New Document's Preview: the preview document's uid and the uid of the document that was
     /// active before it (see [`Session::preview_new_document`]).
     pub(crate) new_document_preview: Option<(u64, Option<u64>)>,
-    /// Linked text files checked by the Links panel: path → the size and modification time the
-    /// file had and the hash of its contents then, so a file touched but not changed is read once.
-    pub(crate) text_link_checks: std::collections::HashMap<String, (designcraft_doc::Fingerprint, String)>,
-    /// Linked images checked against their files this session (`links.list` polls twice a second):
-    /// a file of the recorded size and time isn't read again.
-    pub(crate) image_link_checks:
-        std::collections::HashMap<(designcraft_doc::AssetId, usize, std::path::PathBuf), (designcraft_doc::Fingerprint, bool)>,
+    /// Linked text files and images checked against their files this session (`links.list` is
+    /// polled): a file of the recorded size and time isn't read again, and one touched but not
+    /// changed is read once.
+    pub(crate) link_checks: cmd::LinkListChecks,
 }
 
 impl Default for Session {
@@ -458,25 +531,32 @@ impl Session {
 
     pub fn new() -> Self {
         guard::install_panic_hook();
+        asset_io::install();
         Session {
             docs: vec![],
             active: None,
             in_undo_step: false,
+            script_depth: 0,
+            script_steps: 0,
             prefs: Prefs::default(),
             cache: Arc::new(Cache::new()),
             tool: designcraft_tools::create("selection"),
             temp_tool: None,
+            refused_gesture: false,
             last_selection_tool: "selection",
             journal: vec![],
+            #[cfg(not(target_arch = "wasm32"))]
+            staged_open: None,
             find_context: None,
             clipboard: None,
             clipboard_origin: 0.0,
             recovery_dir: None,
+            recovery_owner: recovery::Owner::new(),
             text_clipboard: None,
-            text_link_checks: Default::default(),
-            image_link_checks: Default::default(),
+            link_checks: Default::default(),
             ui_requests: vec![],
             loaded: None,
+            loaded_queue: Default::default(),
             transforms: Default::default(),
             text_drag: false,
             text_unit: None,
@@ -544,6 +624,14 @@ impl Session {
         }
     }
 
+    /// Hand `file.open` a document [`cmd::read_document`] read: the next `file.open` of its path
+    /// opens it instead of reading the file, so the slow read can run on another thread. Any other
+    /// `file.open` drops it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn stage_open(&mut self, read: cmd::ReadDocument) {
+        self.staged_open = Some(read);
+    }
+
     pub fn set_active(&mut self, i: usize) {
         if i < self.docs.len() && self.active != Some(i) {
             // The composition belongs to the document it shows in.
@@ -552,15 +640,24 @@ impl Session {
             }
             self.reset_find_scope();
             self.stop_data_preview();
+            self.unload_place_cursor();
             self.active = Some(i);
         }
     }
-    pub fn add_document(&mut self, d: DocState) -> usize {
+    pub fn add_document(&mut self, mut d: DocState) -> usize {
         if let Err(e) = self.end_composition() {
             log::warn!("ending the IME composition: {e}");
         }
         self.reset_find_scope();
+        // A built document (a data merge, say) may hold copies of anchored text frames.
+        if d.doc.has_anchored_items() {
+            let mut doc = (*d.doc).clone();
+            if doc.fix_anchored_text_frames() > 0 {
+                d.doc = Arc::new(doc);
+            }
+        }
         self.stop_data_preview();
+        self.unload_place_cursor();
         self.docs.push(d);
         self.active = Some(self.docs.len() - 1);
         self.docs.len() - 1
@@ -583,6 +680,10 @@ impl Session {
             recovery::discard_document(self, i, recovery_dir.as_deref());
         }
         if i < self.docs.len() {
+            // A background document's closing leaves the active document's place cursor alone.
+            if self.active == Some(i) {
+                self.unload_place_cursor();
+            }
             self.reset_find_scope();
             self.docs.remove(i);
             self.active = if self.docs.is_empty() { None } else { Some(i.min(self.docs.len() - 1)) };
@@ -598,17 +699,45 @@ impl Session {
     /// Run command `id`. A panic inside it becomes [`EngineError::Internal`] and leaves the
     /// document as it was (see [`guard`]).
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        let spec = find_command(id);
+        if let Some(spec) = spec
+            && let cmd::SuccessPasses::IfDocumentChanged(unchanged) = spec.success_passes
+        {
+            let mut result = None;
+            // Only this opt-in's pure probe runs before generic lifecycle work. Keep the
+            // ordinary panic boundary. Failed admission/validation and false probes fall
+            // through unchanged; they do not return an early error or retain a stale plan.
+            self.guarded(id, |s| {
+                #[cfg(test)]
+                let valid_params = check_params(id, params).is_ok();
+                #[cfg(not(test))]
+                let valid_params = true;
+                if valid_params && s.check_enabled(spec, id, params).is_ok() {
+                    result = unchanged(s, params);
+                    if result.is_some() {
+                        if spec.journal {
+                            s.journal.push((id.to_string(), params.clone()));
+                        }
+                        s.discard_stale_find_scope();
+                    }
+                }
+                Ok(Value::Null)
+            })?;
+            if let Some(result) = result {
+                return Ok(result);
+            }
+        }
         // A command from outside the IME ends its composition first, keeping the marked text as
         // typed: Undo then takes back that typing, and nothing runs on top of the preview the
         // composition would drop. Queries and recovery saves leave it alone.
-        if self.tool.composing() && id != "file.recovery.save" && find_command(id).is_some_and(|c| c.journal || c.undoable) {
+        if self.tool.composing() && id != "file.recovery.save" && spec.is_some_and(|c| c.journal || c.undoable) {
             self.end_composition()?;
         }
-        self.guarded(id, |s| s.execute_unguarded(id, params))
+        self.guarded(id, |s| s.execute_unguarded(id, params, spec))
     }
 
-    fn execute_unguarded(&mut self, id: &str, params: &Value) -> Result<Value> {
-        let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.into()))?;
+    fn execute_unguarded(&mut self, id: &str, params: &Value, spec: Option<&CommandSpec>) -> Result<Value> {
+        let spec = spec.ok_or_else(|| EngineError::UnknownCommand(id.into()))?;
         // The crate's own tests are the audit of the params descriptions (#776): a key a test
         // passes that its command's description doesn't name fails the test.
         #[cfg(test)]
@@ -637,31 +766,44 @@ impl Session {
                 return Err(e);
             }
         };
-        // Undo, redo or deleting layers can take the active layer away: new objects would land on
-        // a layer that isn't there (invisible, not exported). Fall back to the top layer.
-        if let Some(st) = self.active_mut()
-            && st.doc.layer(st.active_layer).is_none()
-        {
-            st.active_layer = st.doc.working_layer();
-        }
-        self.record_transform(id, params);
-        if self.prefs.smart_text_reflow && spec.undoable {
-            self.smart_reflow();
-        }
-        // Live captions follow their sources.
-        if spec.undoable
-            && let Some(st) = self.active_mut()
-            && st.interaction.is_none()
-            && st.doc.spreads.iter().any(|sp| sp.items.iter().any(|i| i.live_caption.is_some()))
-        {
-            let mut d = (*st.doc).clone();
-            if cmd::captions::refresh_live(&mut d) {
-                st.doc = Arc::new(d);
+        // Most commands retain all existing success passes. The typed opt-in is used only
+        // by combined numbering: a genuine handler edit still runs EVERY pass in order,
+        // while a true no-op cannot accidentally settle unrelated pending document work.
+        let run_success_passes = match spec.success_passes {
+            cmd::SuccessPasses::Always => true,
+            cmd::SuccessPasses::IfDocumentChanged(_) => {
+                !before.as_ref().is_some_and(|(uid, doc, _)| self.active().is_some_and(|st| st.uid == *uid && Arc::ptr_eq(doc, &st.doc)))
             }
+        };
+        if run_success_passes {
+            // Undo, redo or deleting layers can take the active layer away: new objects would land on
+            // a layer that isn't there (invisible, not exported). Fall back to the top layer.
+            if let Some(st) = self.active_mut()
+                && st.doc.layer(st.active_layer).is_none()
+            {
+                st.active_layer = st.doc.working_layer();
+            }
+            self.record_transform(id, params);
+            if self.prefs.smart_text_reflow && spec.undoable {
+                self.smart_reflow();
+            }
+            // Live captions follow their sources.
+            if spec.undoable
+                && let Some(st) = self.active_mut()
+                && st.interaction.is_none()
+                && cmd::captions::has_live(&st.doc)
+            {
+                let mut d = (*st.doc).clone();
+                if cmd::captions::refresh_live(&mut d) {
+                    cmd::captions::clamp_text_selection(&d, &mut st.selection);
+                    st.doc = Arc::new(d);
+                    st.bump_revision();
+                }
+            }
+            self.autosize_changed(spec, before.as_ref());
+            self.keep_guide_selection_valid(before.as_ref(), id);
+            self.record_undo_step(spec, before, nested);
         }
-        self.autosize_changed(spec, before.as_ref());
-        self.keep_guide_selection_valid(before.as_ref(), id);
-        self.record_undo_step(spec, before, nested);
         if spec.journal {
             self.journal.push((id.to_string(), params.clone()));
         }
@@ -669,9 +811,30 @@ impl Session {
         Ok(r)
     }
 
-    /// Fails with `Disabled` unless the command is enabled or names objects it can act on.
+    /// Fails with `Disabled` unless the command is enabled or names objects or a table it can act on.
     fn check_enabled(&self, spec: &CommandSpec, id: &str, params: &Value) -> Result<()> {
         if let Err(e) = (spec.enabled)(self) {
+            // Explicit story/frame targets do not need a selection. Keep menu enablement
+            // selection-based; these handlers validate even malformed non-null targets.
+            if matches!(id, "file.exportText" | "type.fillWithPlaceholder")
+                && self.active().is_some()
+                && ["story", "frame"].iter().any(|key| params.get(*key).is_some_and(|v| !v.is_null()))
+            {
+                return Ok(());
+            }
+            // A table command that takes `story` and `table` acts on the table the call names, so
+            // the selection doesn't matter: with nothing selected, the caret outside a table, or
+            // selected rows the command can't act on, `{"table": 3}` still runs.
+            if cmd::has_doc(self).is_ok()
+                && let Some(table) = cmd::named_table(spec, params, id)?
+            {
+                let story = cmd::table_story(params, id)?;
+                let st = self.doc()?;
+                if !st.doc.stories.iter().any(|(sid, x)| story.is_none_or(|n| sid.0 == n) && x.tables.contains_key(&table)) {
+                    return Err(EngineError::Disabled(id.into(), format!("no table {table}")));
+                }
+                return Ok(());
+            }
             // A command that takes `ids` acts on the objects the call names, so the selection
             // doesn't matter: with a text caret, nothing selected, or a selection the command
             // can't act on, `{"ids": [5]}` still runs.
@@ -803,16 +966,46 @@ impl Session {
         let st = self.doc_mut()?;
         let mut doc = (*st.doc).clone();
         let mut sel = st.selection.clone();
+        let anchored = sel.anchored;
+        let anchored_id = anchored.and_then(|a| doc.story(a.story)?.objects.get(a.index)).map(|o| o.item.id);
         let r = f(&mut doc, &mut sel)?;
+        // An anchored selection names its object by place in the story: an edit that inserts or
+        // removes objects before it would leave it naming another. Follow the object instead (a
+        // command that chose a new selection keeps its choice).
+        if sel.anchored == anchored
+            && let Some(a) = anchored
+        {
+            sel.anchored = anchored_id.and_then(|id| follow_anchored(&doc, a, id));
+        }
         crate::cmd::sync_placeholders(&mut doc);
         crate::cmd::flex::sync(&mut doc);
+        crate::cmd::alpha_wrap::sync(&mut doc);
+        // The generated endnote story first: it replaces its text, anchored frames pasted into it
+        // included.
         doc.sync_endnote_story();
+        // Text and frames copied or deleted: anchored items keep ids and stories of their own. The
+        // repair copies and removes stories with their endnotes, so the endnotes follow it.
+        if doc.anchored_items_changed_since(&st.doc) && doc.fix_anchored_text_frames() > 0 {
+            doc.sync_endnote_story();
+        }
         st.doc = Arc::new(doc);
         st.selection = sel;
         st.bump_revision();
         self.reset_find_scope();
         Ok(r)
     }
+}
+
+/// Where the anchored object `a` named before an edit is now: the object of its story with item
+/// `id`, the one nearest its old place when copies share the id (pasted text); `None` when it is
+/// gone.
+fn follow_anchored(doc: &Document, a: designcraft_doc::AnchoredSel, id: designcraft_doc::ItemId) -> Option<designcraft_doc::AnchoredSel> {
+    let objects = &doc.story(a.story)?.objects;
+    if objects.get(a.index).is_some_and(|o| o.item.id == id) {
+        return Some(a);
+    }
+    let index = objects.iter().enumerate().filter(|(_, o)| o.item.id == id).map(|(k, _)| k).min_by_key(|k| k.abs_diff(a.index))?;
+    Some(designcraft_doc::AnchoredSel { index, ..a })
 }
 
 fn push_undo(st: &mut DocState, e: HistoryEntry) {

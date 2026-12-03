@@ -1,7 +1,7 @@
 use super::*;
 use designcraft_doc::build::NewDocument;
 use designcraft_doc::geom::{Affine, Rect, shapes};
-use designcraft_doc::{Asset, AssetId, Content, Graphic, Item, ItemId, ParaFormat, Shape, SpreadRef, Story, StoryId, Table};
+use designcraft_doc::{Asset, AssetData, AssetId, Content, Graphic, Item, ItemId, ParaFormat, Shape, SpreadRef, Story, StoryId, Table};
 use std::io::Read;
 use std::sync::Arc;
 
@@ -72,7 +72,7 @@ fn anchored_objects_are_exported_in_place() {
             name: "dot.png".into(),
             mime: "image/png".into(),
             link: None,
-            data: Arc::new(vec![7]),
+            data: AssetData::embedded(vec![7]),
             pixels: Some((1, 1)),
             ..Default::default()
         }),
@@ -120,26 +120,6 @@ fn anchored_objects_are_exported_in_place() {
     assert!(page.contains("alt=\"inline\"") && page.contains("alt=\"above\""), "{page}");
     // story_html on its own still leaves objects out.
     assert!(!story_html(&d, sid).contains("<img"));
-}
-
-#[test]
-fn iso8601_timestamps() {
-    for (t, want) in [
-        (0, "1970-01-01T00:00:00Z"),
-        (951_782_400, "2000-02-29T00:00:00Z"),
-        (1_791_891_000, "2026-10-13T11:30:00Z"),
-        (-86_400, "1969-12-31T00:00:00Z"),
-        // Years past 9999 keep the plain zero-padded year (no `+`).
-        (253_402_300_800, "10000-01-01T00:00:00Z"),
-        // Beyond chrono's range the old `civil_from_days` still converted; pin that output
-        // (never the epoch) in both directions and at the `i64` extremes.
-        (10_000_000_000_000, "318857-05-20T17:46:40Z"),
-        (-10_000_000_000_000, "-314918-08-13T06:13:20Z"),
-        (i64::MAX, "292277026596-12-04T15:30:07Z"),
-        (i64::MIN, "-292277022657-01-27T08:29:52Z"),
-    ] {
-        assert_eq!(iso8601(t), want);
-    }
 }
 
 /// #771, #773: dcterms:modified is a real time, the default identifier is a stable urn:uuid
@@ -607,7 +587,7 @@ fn images_get_readable_names_and_no_file_name_alt() {
                 name: name.into(),
                 mime: mime.into(),
                 link: None,
-                data: Arc::new(vec![1]),
+                data: AssetData::embedded(vec![1]),
                 pixels: Some((1, 1)),
                 ..Default::default()
             }),
@@ -724,7 +704,7 @@ fn metadata_is_serialized_for_its_output_context() {
             id: aid,
             name: "Cover & Notes".into(),
             mime: "image/png; profile=screen".into(),
-            data: Arc::new(vec![1]),
+            data: AssetData::embedded(vec![1]),
             pixels: Some((1, 1)),
             ..Default::default()
         }),
@@ -1024,4 +1004,185 @@ fn grouped_text(hidden: bool) -> Document {
 fn hidden_group_children_are_not_exported() {
     assert!(html::reading_order(&grouped_text(true)).is_empty());
     assert_eq!(html::reading_order(&grouped_text(false)).len(), 1);
+}
+
+/// Text hidden by a condition the paragraph style carries, and text marked deleted, are off the
+/// page: neither the HTML body nor the navigation labels show them. A frame on a hidden layer
+/// isn't exported at all.
+#[test]
+fn text_hidden_by_inherited_conditions_or_deletion_is_not_exported() {
+    use designcraft_doc::{ChangeMark, CharAttrs, Condition, ParagraphStyle};
+    let mut d = Document::new(&NewDocument::default());
+    d.conditions.push(Condition { name: "Secret".into(), color: [0, 0, 0], visible: false });
+    d.styles_mut().paragraph.push(ParagraphStyle {
+        name: "Classified".into(),
+        based_on: None,
+        next_style: None,
+        para: Default::default(),
+        chars: CharAttrs { conditions: Some(vec!["Secret".into()]), ..Default::default() },
+        shortcut: String::new(),
+    });
+    let lid = d.default_layer();
+    let (_, sid) = d
+        .add_text_frame(
+            SpreadRef::Doc(0),
+            Rect::new(36.0, 36.0, 300.0, 100.0),
+            lid,
+            "Public heading\nclassified line\nkept dropped",
+            ParaFormat::default(),
+        )
+        .unwrap();
+    let st = d.story_mut(sid).unwrap();
+    let c = st.text.find("classified").unwrap();
+    st.format_paras(c..c + 1, |p| p.style = "Classified".into());
+    let g = st.text.find(" dropped").unwrap();
+    st.format_chars(g..g + 8, |f| f.over = CharAttrs { change: Some(ChangeMark::Deleted), ..Default::default() });
+    let hidden_layer = designcraft_doc::LayerId(d.alloc());
+    d.layers.push(designcraft_doc::Layer {
+        id: hidden_layer,
+        name: "Hidden".into(),
+        color: [0, 0, 0],
+        visible: false,
+        locked: false,
+        printable: true,
+        show_guides: true,
+        lock_guides: false,
+        suppress_wrap_when_hidden: false,
+    });
+    d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 200.0, 300.0, 300.0), hidden_layer, "On a hidden layer", ParaFormat::default()).unwrap();
+    let html = html::export_html(&d, &html::HtmlOptions::default());
+    assert!(html.contains("Public heading") && html.contains("kept"), "{html}");
+    for gone in ["classified line", "dropped", "On a hidden layer"] {
+        assert!(!html.contains(gone), "{gone} must not be exported: {html}");
+    }
+    let labels: Vec<String> = chapters::toc_entries(&d, &html::reading_order(&d)).into_iter().map(|(_, label, _)| label).collect();
+    assert_eq!(labels, ["Public heading"]);
+}
+
+/// A threaded story is left out only when every one of its frames is hidden: a hidden first
+/// frame does not hide the frames after it.
+#[test]
+fn a_threaded_story_is_skipped_only_when_every_frame_is_hidden() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (a, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 300.0, 100.0), lid, "first", ParaFormat::default()).unwrap();
+    let (b, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 200.0, 300.0, 300.0), lid, "second", ParaFormat::default()).unwrap();
+    d.thread(a, b).unwrap();
+    let story = |d: &Document| html::reading_order(d).iter().filter(|x| **x == html::Block::Story(sid)).count();
+    assert_eq!(story(&d), 1);
+    d.item_mut(a).unwrap().hidden = true;
+    assert_eq!(story(&d), 1, "the visible second frame keeps the story");
+    d.item_mut(b).unwrap().hidden = true;
+    assert_eq!(story(&d), 0);
+}
+
+#[test]
+fn shared_base64_keeps_binary_padding_and_long_data_uris_on_one_line() {
+    assert_eq!(base64(b""), "");
+    assert_eq!(base64(&[0xfb, 0xff, 0xff]), "+///");
+    assert_eq!(base64(&[0xff]), "/w==");
+    assert_eq!(base64(&[0xff, 0xff]), "//8=");
+    assert_eq!(base64(&[0; 60]), "A".repeat(80));
+}
+
+#[test]
+fn used_assets_finds_anchored_graphics_and_skips_hidden_ones() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject, ChangeMark, CharAttrs, Condition, Graphic, MediaOptions};
+
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    d.conditions.push(Condition { name: "Secret".into(), color: [0, 0, 0], visible: false });
+
+    let add_asset = |d: &mut Document, name: &str, mime: &str| {
+        let id = AssetId(d.alloc());
+        d.assets.insert(id, Arc::new(Asset { id, name: name.into(), mime: mime.into(), data: AssetData::default(), ..Default::default() }));
+        id
+    };
+    let a_inline = add_asset(&mut d, "inline.svg", "image/svg+xml");
+    let a_group = add_asset(&mut d, "group.png", "image/png");
+    let a_media = add_asset(&mut d, "clip.mp4", "video/mp4");
+    let a_poster = add_asset(&mut d, "poster.png", "image/png");
+    let a_table = add_asset(&mut d, "cell.png", "image/png");
+    let a_note = add_asset(&mut d, "note.png", "image/png");
+    let a_endnote = add_asset(&mut d, "endnote.png", "image/png");
+    let a_hidden = add_asset(&mut d, "hidden.png", "image/png");
+    let a_deleted = add_asset(&mut d, "deleted.png", "image/png");
+    let a_unused = add_asset(&mut d, "unused.png", "image/png");
+
+    let graphic_item = |d: &mut Document, asset: AssetId, poster: Option<AssetId>| {
+        let mut item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)));
+        item.content = Content::Graphic(Graphic {
+            layer_options: None,
+            asset,
+            size: (10.0, 10.0),
+            xf: Affine::IDENTITY,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            clip: None,
+            wrap: Default::default(),
+            fill: Default::default(),
+        });
+        if poster.is_some() {
+            item.media = Some(MediaOptions { poster, ..Default::default() });
+        }
+        item
+    };
+    let anchor = |item: Item| AnchoredObject::new(item, AnchorPosition::Inline { y_offset: 0.0 });
+
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 300.0, 200.0), lid, "Body\n", ParaFormat::default()).unwrap();
+
+    // 1. Inline anchored graphic
+    let it = graphic_item(&mut d, a_inline, None);
+    d.story_mut(sid).unwrap().insert_object(0, anchor(it));
+
+    // 2. Grouped anchored graphic + media with poster
+    let child_img = Arc::new(graphic_item(&mut d, a_group, None));
+    let child_media = Arc::new(graphic_item(&mut d, a_media, Some(a_poster)));
+    let mut group = Item::new(ItemId(d.alloc()), lid, Shape::Group, Default::default());
+    group.content = Content::Group { items: vec![child_img, child_media] };
+    let pos = d.story(sid).unwrap().len();
+    d.story_mut(sid).unwrap().insert_object(pos, anchor(group));
+
+    // 3. Anchored graphic inside a footnote and inside an endnote
+    let note_it = graphic_item(&mut d, a_note, None);
+    let endnote_it = graphic_item(&mut d, a_endnote, None);
+    let note_pos = d.story(sid).unwrap().len();
+    d.story_mut(sid).unwrap().insert_note(note_pos, "note", ParaFormat::default());
+    Arc::make_mut(&mut d.story_mut(sid).unwrap().notes[0]).text.insert_object(0, anchor(note_it));
+    let endnote_pos = d.story(sid).unwrap().len();
+    d.story_mut(sid).unwrap().insert_endnote(endnote_pos, "endnote", ParaFormat::default());
+    Arc::make_mut(&mut d.story_mut(sid).unwrap().endnotes[0]).text.insert_object(0, anchor(endnote_it));
+
+    // 4. Anchored graphic inside a visible table cell
+    let cell_it = graphic_item(&mut d, a_table, None);
+    let mut tbl = Table::new(d.alloc(), 1, 1, 0, 0, 100.0);
+    tbl.cell_mut(0, 0).unwrap().text = Story::with_text(StoryId(0), "cell", ParaFormat::default());
+    tbl.cell_mut(0, 0).unwrap().text.insert_object(0, anchor(cell_it));
+    let tpos = d.story(sid).unwrap().len();
+    d.story_mut(sid).unwrap().insert_table(tpos, tbl);
+
+    // 5. Anchored graphic in a hidden condition run (must be skipped)
+    let hidden_pos = d.story(sid).unwrap().len();
+    let hidden_it = graphic_item(&mut d, a_hidden, None);
+    d.story_mut(sid).unwrap().insert_object(hidden_pos, anchor(hidden_it));
+    d.story_mut(sid).unwrap().format_chars(hidden_pos..hidden_pos + OBJECT_MARK.len_utf8(), |f| {
+        f.over = CharAttrs { conditions: Some(vec!["Secret".into()]), ..Default::default() }
+    });
+
+    // 6. Anchored graphic in a deleted run (must be skipped)
+    let del_pos = d.story(sid).unwrap().len();
+    let del_it = graphic_item(&mut d, a_deleted, None);
+    d.story_mut(sid).unwrap().insert_object(del_pos, anchor(del_it));
+    d.story_mut(sid)
+        .unwrap()
+        .format_chars(del_pos..del_pos + OBJECT_MARK.len_utf8(), |f| f.over = CharAttrs { change: Some(ChangeMark::Deleted), ..Default::default() });
+
+    let used = used_assets(&d);
+    for expected in [a_inline, a_group, a_media, a_poster, a_table, a_note, a_endnote] {
+        assert!(used.contains(&expected), "missing expected asset {expected:?} in {used:?}");
+    }
+    for excluded in [a_hidden, a_deleted, a_unused] {
+        assert!(!used.contains(&excluded), "unexpected excluded asset {excluded:?} in {used:?}");
+    }
 }

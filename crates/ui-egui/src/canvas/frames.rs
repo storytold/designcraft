@@ -3,12 +3,12 @@ use super::render::c32;
 use super::rulers::hair;
 use super::text_overlay::draw_text_selection;
 use super::{
-    Affine, CanvasLayout, Color32, Content, DRect, DesignApp, Document, Item, Point, Pos2, Rect, Selection, Stroke, StrokeKind, Xf, compose, pos2,
-    vec2,
+    Affine, CanvasLayout, Color32, Content, DRect, DesignApp, Document, Item, Point, Pos2, Rect, Selection, Stroke, StrokeKind, Xf, compose, in_view,
+    pos2, vec2,
 };
 
 /// Spread-space → canvas transform for an item at `loc`.
-pub(super) fn item_canvas_xf(doc: &Document, layout: &CanvasLayout, id: designcraft_doc::ItemId) -> Option<(Affine, &'static str)> {
+pub(crate) fn item_canvas_xf(doc: &Document, layout: &CanvasLayout, id: designcraft_doc::ItemId) -> Option<(Affine, &'static str)> {
     let loc = doc.find(id)?;
     // Items on spreads that aren't laid out (document pages while parents are being edited, or
     // the reverse) have no place on the canvas.
@@ -51,21 +51,31 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
         return;
     }
     let ported = ported_frames(app, doc);
+    // Only the objects that reach into the view are drawn, and only their stories are looked up:
+    // an object out of view adds no shapes and no work on its story.
+    let clip = painter.clip_rect();
+    let parent_items = doc.parents.iter().any(|p| !p.items.is_empty());
     for slot in &layout.slots {
         let Some(sp) = doc.spread(slot.spread) else { continue };
         let a = slot.xf;
         // Parent items on document pages, and base parents' items on a parent spread: dotted edges.
-        for (pi, page) in sp.pages.iter().enumerate() {
+        for (pi, page) in sp.pages.iter().enumerate().filter(|_| parent_items) {
+            let mut overridden = None;
             for (ppi, ppg) in doc.shown_parent_pages(slot.spread, pi) {
                 let Some(parent) = doc.parents.get(ppi) else { continue };
                 let Some(ppage) = parent.pages.get(ppg) else { continue };
                 let dx = page.x - ppage.x;
+                let shifted = a * Affine::translate((dx, 0.0));
                 for it in &parent.items {
-                    if (parent.pages.len() > 1 && parent.page_at_x(it.bounds().center().x) != Some(ppg)) || page.overridden.contains(&it.id) {
+                    let bounds = it.bounds();
+                    if (parent.pages.len() > 1 && parent.page_at_x(bounds.center().x) != Some(ppg))
+                        || !in_view(xf, clip, shifted.transform_rect_bbox(bounds), EDGE_MARGIN)
+                        || overridden.get_or_insert_with(|| doc.overridden_parent_items(slot.spread, pi)).contains(&it.id)
+                    {
                         continue;
                     }
                     let col = doc.layer(it.layer).map(|l| c32(l.color)).unwrap_or(Color32::LIGHT_BLUE);
-                    for poly in path_screen(it, xf, a * Affine::translate((dx, 0.0))) {
+                    for poly in path_screen(it, xf, shifted) {
                         for w in poly.windows(2) {
                             dashed(painter, w[0], w[1], Stroke::new(hair(painter), col.gamma_multiply(0.8)), 2.0, 2.0);
                         }
@@ -73,13 +83,15 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
                 }
             }
         }
-        for it in &sp.items {
+        let seen: Vec<&std::sync::Arc<Item>> =
+            sp.items.iter().filter(|it| reach(it, 0).is_none_or(|r| in_view(xf, clip, a.transform_rect_bbox(r), EDGE_MARGIN))).collect();
+        for it in &seen {
             draw_item_edges(painter, xf, doc, it, a);
         }
         // Every overset frame, selected or not and inside groups too, shows its red mark at the
         // out port (InDesign shows it only on the selected frame; a report in Preflight is easy
         // to miss while laying out).
-        for (it, c) in overset_marks(app, doc, layout, &sp.items, xf.zoom, &ported) {
+        for (it, c) in seen.iter().flat_map(|it| overset_marks(app, doc, layout, std::slice::from_ref(*it), xf.zoom, &ported)) {
             let c = xf.to_screen(c);
             let s = designcraft_tools::thread::PORT_SIZE_PX as f32;
             painter.rect_filled(Rect::from_center_size(c, vec2(s, s)), 0.0, Color32::WHITE);
@@ -92,7 +104,7 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
         if app.ui.tagged_frames {
             for top in &sp.items {
                 top.walk(&mut |it: &Item| {
-                    if it.xml_tag.is_empty() {
+                    if it.xml_tag.is_empty() || !in_view(xf, clip, (a * it.xf).transform_rect_bbox(it.inner_bounds()), EDGE_MARGIN) {
                         return;
                     }
                     let Some(t) = doc.xml.tags.iter().find(|t| t.name == it.xml_tag) else { return };
@@ -108,19 +120,46 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
     }
 }
 
+/// How far, in screen points, an object's edges and port marks paint past its bounds: the 8.5 pt
+/// port square is centred on the frame's edge.
+const EDGE_MARGIN: f32 = 8.0;
+
+/// A rectangle around `it` and everything nested in it, in its parent's space: every anchor and
+/// handle of its path, and those of the objects grouped or pasted into it, which can lie outside
+/// its own outline. None when the nesting is deeper than [`PORT_GROUP_DEPTH`].
+fn reach(it: &Item, depth: usize) -> Option<DRect> {
+    if depth > PORT_GROUP_DEPTH {
+        return None;
+    }
+    let mut all: Option<DRect> = None;
+    let mut add = |r: DRect| all = Some(all.map_or(r, |a| a.union(r)));
+    for p in it.path.subpaths.iter().flat_map(|sp| &sp.anchors).flat_map(|a| [a.p, a.h_in, a.h_out]) {
+        add(DRect::from_points(p, p));
+    }
+    for c in it.children() {
+        add(reach(c, depth + 1)?);
+    }
+    Some(it.xf.transform_rect_bbox(all.unwrap_or(DRect::ZERO)))
+}
+
 fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, it: &Item, a: Affine) {
     if it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
         return;
     }
     let col = doc.layer(it.layer).map(|l| c32(l.color)).unwrap_or(Color32::LIGHT_BLUE);
-    if let Content::Group { items } = &it.content {
+    // A group shows its children's edges. A frame with items pasted into it shows only its own:
+    // they are clipped to it, and their edges would run out past it (#2345).
+    if let Content::Group { items } = &it.content
+        && it.is_group()
+    {
         for c in items {
             draw_item_edges(painter, xf, doc, c, a * it.xf);
         }
         return;
     }
-    // Frames without a stroke show their edge; shapes with strokes are visible already.
-    let show = it.stroke.is_none() || matches!(it.content, Content::Text(_) | Content::Graphic(_));
+    // Frames without a stroke show their edge, as do frames holding content; other shapes with
+    // strokes are visible already.
+    let show = it.stroke.is_none() || it.has_nested_items() || matches!(it.content, Content::Text(_) | Content::Graphic(_));
     if show {
         for poly in path_screen(it, xf, a) {
             painter.add(egui::Shape::line(poly, Stroke::new(hair(painter), col.gamma_multiply(0.75))));
@@ -142,7 +181,11 @@ pub(super) fn frame_x(it: &Item) -> [(Point, Point); 2] {
     // A rectangle (slanted or not: four corner points, no handles). Ellipses, polygons (a
     // four-sided one is a diamond) and curved paths keep the X across their bounds. Edited points
     // make any of them a path: a four-cornered one whose corners would cross as a plus (a diamond,
-    // edited) keeps the bounds too.
+    // edited) keeps the bounds too. A rectangle whose points were moved keeps two edges on its
+    // bounds (opposite ones when a side was slanted, adjacent ones when one corner moved), which a
+    // diamond doesn't have (one of its points moved in line with another gives it one): slanted by
+    // about its own width, one of its diagonals is near vertical, and the X still joins its
+    // corners (#2280).
     let crosses = |a: Point, b: Point| {
         let d = b - a;
         d.x.abs() > 0.18 * d.hypot() && d.y.abs() > 0.18 * d.hypot()
@@ -152,7 +195,9 @@ pub(super) fn frame_x(it: &Item) -> [(Point, Point); 2] {
         && sp.closed
         && let [c0, c1, c2, c3] = sp.anchors.as_slice()
         && sp.anchors.iter().all(|a| a.h_in == a.p && a.h_out == a.p)
-        && (it.shape == designcraft_doc::Shape::Rectangle || (crosses(c0.p, c2.p) && crosses(c1.p, c3.p)))
+        && (it.shape == designcraft_doc::Shape::Rectangle
+            || edges_on_bounds([c0.p, c1.p, c2.p, c3.p]) >= 2
+            || (crosses(c0.p, c2.p) && crosses(c1.p, c3.p)))
     {
         return [(c0.p, c2.p), (c1.p, c3.p)];
     }
@@ -160,11 +205,171 @@ pub(super) fn frame_x(it: &Item) -> [(Point, Point); 2] {
     [(Point::new(r.x0, r.y0), Point::new(r.x1, r.y1)), (Point::new(r.x1, r.y0), Point::new(r.x0, r.y1))]
 }
 
+/// How many edges of the quadrilateral `c` lie along a side of its bounds.
+fn edges_on_bounds(c: [Point; 4]) -> usize {
+    let (x0, x1) = (c.iter().map(|p| p.x).fold(f64::INFINITY, f64::min), c.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max));
+    let (y0, y1) = (c.iter().map(|p| p.y).fold(f64::INFINITY, f64::min), c.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max));
+    let eps = 1e-9 * (x1 - x0 + y1 - y0).max(1.0);
+    let near = |a: f64, b: f64| (a - b).abs() <= eps;
+    let on = |a: Point, b: Point| (near(a.x, b.x) && (near(a.x, x0) || near(a.x, x1))) || (near(a.y, b.y) && (near(a.y, y0) || near(a.y, y1)));
+    // Three points in line along a side make a diagonal an edge (a triangle): it keeps the bounds X.
+    if on(c[0], c[2]) || on(c[1], c[3]) {
+        return 0;
+    }
+    (0..4).filter(|&k| on(c[k], c[(k + 1) % 4])).count()
+}
+
 /// Layer colour of the first selected item: live-corner marks are outlined in it.
 pub(super) fn selection_color(app: &DesignApp) -> Color32 {
     let fallback = Color32::from_rgb(79, 153, 255);
     let Some(st) = app.session.active() else { return fallback };
     st.selection.items.first().and_then(|id| st.doc.item(*id)).map_or(fallback, |it| layer_color(&st.doc, it))
+}
+
+/// What a link badge shows: the chain of a linked file, or the trouble the Links panel reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LinkBadge {
+    Linked,
+    Modified,
+    Missing,
+}
+
+/// Reuse the Links panel's persistent worker and its per-file checks. Both surfaces see the
+/// same results, without a second worker or repeated whole-file reads just for canvas badges.
+pub(super) fn link_statuses(app: &mut DesignApp, ctx: &egui::Context, doc: &Document) -> std::collections::HashMap<u64, String> {
+    if !doc.assets.values().any(|a| a.link.is_some()) {
+        return Default::default();
+    }
+    let Some(st) = app.session.active() else { return Default::default() };
+    #[cfg(not(target_arch = "wasm32"))]
+    let rows = {
+        let doc = std::sync::Arc::clone(&st.doc);
+        let snapshot = crate::links_worker::Snapshot {
+            key: crate::links_worker::Key::new(st.uid, &doc, st.path.as_deref()),
+            doc: std::sync::Arc::clone(&doc),
+            cache: std::sync::Arc::clone(&app.session.cache),
+            document: st.path.as_ref().map(std::path::PathBuf::from),
+        };
+        let refresh = app.links_worker.rows(ctx, snapshot);
+        if !refresh.verified.is_empty() {
+            designcraft_engine::cmd::remember_link_files(&mut app.session, &doc, &refresh.verified);
+        }
+        refresh.values
+    };
+    #[cfg(target_arch = "wasm32")]
+    let rows = {
+        let _ = ctx;
+        designcraft_engine::cmd::preview_document_links(doc, &app.session.cache, st.path.as_deref().map(std::path::Path::new))
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let id = row["asset"].as_u64()?;
+            doc.assets.get(&designcraft_doc::AssetId(id))?.link.as_ref()?;
+            Some((id, row["status"].as_str()?.to_owned()))
+        })
+        .collect()
+}
+
+/// View › Extras › Show Link Badge: every frame showing a linked file carries a badge on its top
+/// edge, near the left corner, in its layer's colour, as InDesign marks placed files. A modified
+/// link shows a warning and a missing one a stop instead, as in the Links panel. Returns each
+/// badge's screen centre, kind and colour.
+pub(super) fn link_badges(
+    doc: &Document,
+    layout: &CanvasLayout,
+    xf: &Xf,
+    status: &std::collections::HashMap<u64, String>,
+) -> Vec<(Pos2, LinkBadge, Color32)> {
+    fn walk(
+        doc: &Document,
+        xf: &Xf,
+        it: &Item,
+        a: Affine,
+        status: &std::collections::HashMap<u64, String>,
+        out: &mut Vec<(Pos2, LinkBadge, Color32)>,
+    ) {
+        if it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
+            return;
+        }
+        match &it.content {
+            Content::Group { .. } => {
+                for c in it.shown_children() {
+                    walk(doc, xf, c, a * it.xf, status, out);
+                }
+            }
+            Content::Graphic(g) => {
+                if doc.assets.get(&g.asset).is_none_or(|asset| asset.link.is_none()) {
+                    return;
+                }
+                // On the frame's own top edge (rotated with it), 16 px in from its left corner.
+                let b = it.inner_bounds();
+                let m = a * it.xf;
+                let (tl, tr) = (xf.to_screen(m * Point::new(b.x0, b.y0)), xf.to_screen(m * Point::new(b.x1, b.y0)));
+                let len = (tr - tl).length();
+                if !len.is_finite() {
+                    return;
+                }
+                let at = if len > 0.0 { tl + (tr - tl) / len * 16.0f32.min(len / 2.0) } else { tl };
+                let badge = match status.get(&g.asset.0).map(String::as_str) {
+                    Some("missing") => LinkBadge::Missing,
+                    Some("modified") => LinkBadge::Modified,
+                    _ => LinkBadge::Linked,
+                };
+                out.push((at, badge, layer_color(doc, it)));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for slot in &layout.slots {
+        let Some(sp) = doc.spread(slot.spread) else { continue };
+        // Parent items shown on the pages (not those a page overrides), as draw_frames finds them.
+        for (pi, page) in sp.pages.iter().enumerate() {
+            let overridden = doc.overridden_parent_items(slot.spread, pi);
+            for (ppi, ppg) in doc.shown_parent_pages(slot.spread, pi) {
+                let Some(parent) = doc.parents.get(ppi) else { continue };
+                let Some(ppage) = parent.pages.get(ppg) else { continue };
+                let dx = page.x - ppage.x;
+                for it in &parent.items {
+                    if (parent.pages.len() > 1 && parent.page_at_x(it.bounds().center().x) != Some(ppg)) || overridden.contains(&it.id) {
+                        continue;
+                    }
+                    walk(doc, xf, it, slot.xf * Affine::translate((dx, 0.0)), status, &mut out);
+                }
+            }
+        }
+        for it in &sp.items {
+            walk(doc, xf, it, slot.xf, status, &mut out);
+        }
+    }
+    out
+}
+
+/// A link badge centred on `c`: two interlocked links on a light halo, so it reads over any
+/// picture; a red stop with a question mark for a missing file, a yellow warning for a modified
+/// one. Drawn in code.
+pub(super) fn draw_link_badge(painter: &egui::Painter, c: Pos2, badge: LinkBadge, col: Color32) {
+    match badge {
+        LinkBadge::Linked => {
+            painter.rect_filled(Rect::from_center_size(c, vec2(24.0, 13.0)), 6.5, Color32::from_white_alpha(235));
+            let dark = |v: u8| (f32::from(v) * 0.55) as u8;
+            let ink = Color32::from_rgb(dark(col.r()), dark(col.g()), dark(col.b()));
+            for dx in [-4.0, 4.0] {
+                painter.rect_stroke(Rect::from_center_size(c + vec2(dx, 0.0), vec2(12.0, 7.0)), 3.5, Stroke::new(1.8, ink), StrokeKind::Middle);
+            }
+        }
+        LinkBadge::Missing => {
+            painter.circle_filled(c, 7.0, Color32::WHITE);
+            painter.circle_filled(c, 6.0, Color32::from_rgb(214, 38, 38));
+            painter.text(c, egui::Align2::CENTER_CENTER, "?", egui::FontId::proportional(10.0), Color32::WHITE);
+        }
+        LinkBadge::Modified => {
+            let tri = |h: f32| vec![c + vec2(0.0, -h), c + vec2(h * 1.1, h * 0.8), c + vec2(-h * 1.1, h * 0.8)];
+            painter.add(egui::Shape::convex_polygon(tri(7.5), Color32::WHITE, Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(tri(6.0), Color32::from_rgb(250, 200, 30), Stroke::NONE));
+            painter.text(c + vec2(0.0, 1.0), egui::Align2::CENTER_CENTER, "!", egui::FontId::proportional(9.0), Color32::BLACK);
+        }
+    }
 }
 
 pub(super) fn layer_color(doc: &Document, it: &Item) -> Color32 {
@@ -228,6 +433,19 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
                     painter.rect_filled(r, 0.0, Color32::WHITE);
                     painter.rect_stroke(r, 0.0, Stroke::new(hair(painter), brown), StrokeKind::Inside);
                 }
+            }
+        }
+    }
+    // A selected anchored object: its bounding box and handles where it sits in the text.
+    if let Some(pl) = designcraft_tools::anchored::selected(doc, &app.session.cache, layout, sel.anchored) {
+        let r = xf.rect(pl.canvas_rect);
+        painter.rect_stroke(r, 0.0, Stroke::new(1.0, color), StrokeKind::Middle);
+        painter.rect_filled(Rect::from_center_size(r.center(), vec2(3.5, 3.5)), 0.0, color);
+        if !pl.turned {
+            for h in designcraft_tools::select::handles(DRect::new(r.min.x as f64, r.min.y as f64, r.max.x as f64, r.max.y as f64)) {
+                let hr = Rect::from_center_size(pos2(h.x as f32, h.y as f32), vec2(6.5, 6.5));
+                painter.rect_filled(hr, 0.0, Color32::WHITE);
+                painter.rect_stroke(hr, 0.0, Stroke::new(hair(painter), color), StrokeKind::Inside);
             }
         }
     }
