@@ -57,6 +57,9 @@ struct Shared {
     /// Set when the worker starts writing the file: from then on no cancel is accepted, so a
     /// `cancelRequested: true` reply always means no file will be written.
     writing: AtomicBool,
+    /// Guards the cancel↔write-start transition so they are atomic: either cancellation wins
+    /// (no file) or write-start wins (file written), never both.
+    decide: Mutex<()>,
     /// Set once a reporting command has returned the job's result, so an outcome nobody has read
     /// yet is not evicted by [`MAX_JOBS`].
     observed: AtomicBool,
@@ -71,6 +74,7 @@ impl Shared {
             cancel: AtomicBool::new(false),
             writing: AtomicBool::new(false),
             observed: AtomicBool::new(false),
+            decide: Mutex::new(()),
             progress: Mutex::new(Progress { phase: "preparing".into(), done: 0, total: 0, page: String::new() }),
             outcome: Mutex::new(None),
         }
@@ -105,6 +109,17 @@ impl Shared {
 
     fn writing(&self) -> bool {
         self.writing.load(Ordering::Relaxed)
+    }
+
+    /// Try to start writing the file. Returns `false` if cancellation already won, so no file may
+    /// be written. Atomic with `cancel` through the `decide` mutex.
+    fn try_start_writing(&self) -> bool {
+        let _guard = self.decide.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.cancelled() {
+            return false;
+        }
+        self.writing.store(true, Ordering::Relaxed);
+        true
     }
 
     /// Note that a caller has been given this job's result.
@@ -162,9 +177,14 @@ impl Jobs {
 
     /// Ask job `id` to stop: `Some(true)` when it was running and no file had been started,
     /// `Some(false)` when it had already finished or the write had begun, `None` when there is no
-    /// such job.
+    /// such job. Cancelling and write-start are a single atomic transition, so a successful cancel
+    /// always means no file will be written.
     pub(crate) fn cancel(&self, id: u64) -> Option<bool> {
         let shared = self.jobs.get(&id)?;
+        if shared.outcome().is_some() {
+            return Some(false);
+        }
+        let _guard = shared.decide.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if shared.outcome().is_some() || shared.writing() {
             return Some(false);
         }
@@ -265,11 +285,10 @@ fn export(job: Job, shared: &Shared) -> std::result::Result<Outcome, String> {
             return if should_cancel() { Ok(Outcome::cancelled()) } else { Err(e.to_string()) };
         }
     };
-    // A cancel from here on is refused: the write is about to start and the file will exist. A
-    // cancel that arrived before this line is honoured below, before anything is written.
-    shared.start_writing();
-    // Cancelled after the last page but before the write: leave no file behind.
-    if should_cancel() {
+    // Cancellation and write-start are a single atomic transition through `try_start_writing`,
+    // so `cancelRequested: true` always means no file will be written, and `cancelRequested: false`
+    // always means the file was written. Neither can observe a half-decided state.
+    if !shared.try_start_writing() {
         return Ok(Outcome::cancelled());
     }
     shared.set("finishing", 0, 0, "");
