@@ -59,6 +59,14 @@ quiet fall back to the selection. Both are checked when both are given, and `sto
 text is refused, except by Fill with Placeholder Text, which converts it; a null or absent target uses the
 selection.
 
+Cloud storage runs through `engine.execute` too, as the `cloud.*` commands. `cloud.open` shows the
+Open page. `cloud.browse {path}` and `cloud.shared` list. `cloud.openFile {id|name}` opens something
+the listing already holds. `cloud.save` and `cloud.saveAs {folder, name}` write. `cloud.reload`
+replaces the open layout with the stored copy. `cloud.status` answers with the whole cloud state
+even when no backend is configured. Every other `cloud.*` command refuses with "no cloud service is
+configured" ([cloud storage](cloud.md)). No backend is connected in production today, so every one
+of those refuses; `crates/ui-egui/tests/cloud_files.rs` drives all of them against a connected mock.
+
 Data merge runs through `engine.execute` like any command: `data.source.select`, `data.fields`, `data.placeholder.add` /
 `.remove`, `data.options`, `data.preview` / `data.preview.stop`, `data.merge`. `data.merge` creates and activates a new
 merged document; the template stays as it was ([agents.md](agents.md#data-merge)).

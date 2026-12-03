@@ -379,6 +379,29 @@ mod framework {
         });
         let r = resp.response.rect;
         ui.painter().line_segment([egui::pos2(r.min.x, r.max.y), egui::pos2(r.max.x, r.max.y)], egui::Stroke::new(1.0, t.border));
+        // `who` and `share_button` run jobs and need `&mut DesignApp`; TitleBar's own
+        // closures above only ever get `&DesignApp` (it may lay them out more than once
+        // a frame), so neither can run inside them. By now `app_ref`'s borrow has ended
+        // and a real `&mut app` is back, so this floating strip at the bar's trailing
+        // edge draws the Share split button and the account note directly. Neither
+        // appears without a connected backend (crate::cloud::shares, crate::cloud::available).
+        if crate::cloud::shares(app) || crate::cloud::available(app) {
+            egui::Area::new(egui::Id::unique("app_bar_cloud_overlay"))
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-96.0, 2.0))
+                .show(ui.ctx(), |ui| {
+                    ui.horizontal(|ui| {
+                        if crate::cloud::shares(app)
+                            && let Some(id) = crate::cloud::share_button(app, ui, &crate::cloud::copies())
+                        {
+                            let _ = app.run(&id, json!({}));
+                        }
+                        if crate::cloud::available(app) {
+                            crate::cloud::who(app, ui);
+                        }
+                    });
+                });
+        }
         for ask in asks.into_inner() {
             match ask {
                 Ask::Run(id, params) => {

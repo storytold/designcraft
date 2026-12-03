@@ -4,9 +4,16 @@ use super::DesignApp;
 /// [`crate::cjk_features`]. The commands still run from scripts, the control channel and MCP.
 pub const CJK_ONLY: &[&str] = &["type.tateChuYoko", "app.rubyDialog", "type.kenten", "type.warichu"];
 
-/// Whether command `id` has a menu item or Quick Apply entry in the current interface (CJK-only
-/// ones need [`crate::cjk_features`]).
+/// Whether command `id` has a menu item or Quick Apply entry in the current interface. CJK-only
+/// ones need [`crate::cjk_features`]. A `cloud.*` one needs a connected backend: without one every
+/// row disappears instead of staying dead, the same question `cloud_enabled` in `state.rs` answers
+/// for enablement. Both the in-window menu bar (`menus::tree`) and the native macOS one
+/// (`native_menu.rs`) consult this one function to decide whether to draw a row at all, so fixing
+/// it here covers both representations.
 pub fn shown(app: &DesignApp, id: &str) -> bool {
+    if id.starts_with("cloud.") {
+        return crate::cloud::available(app);
+    }
     !CJK_ONLY.contains(&id) || crate::cjk_features(app)
 }
 
@@ -23,7 +30,19 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.contactSheetDialog", "Place Contact Sheet…", None, "{} — place the images loaded in the place cursor on new pages"),
     ("app.saveDialog", "Save As…", Some("Cmd+Shift+S"), "{path?} — without a path, choose where in a dialog"),
+    ("app.saveDialogLocal", "Save As on This Computer…", None, "{} — the system Save dialog, past the choice of destination"),
     ("app.save", "Save", Some("Cmd+S"), "{}"),
+    // ---- cloud storage. Every one of these answers with the whole cloud state. Disabled, and
+    // refused, without a backend connected (see `crate::cloud`).
+    ("cloud.open", "Open from the Cloud…", None, "{} — browse your cloud account and what other people shared with you"),
+    ("cloud.status", "Cloud Status", None, "{} → the account, the folder listed, transfers in flight and where the layout came from"),
+    ("cloud.browse", "Browse Cloud Folder", None, "{path?} — list one folder of your own files (\"\" is the root)"),
+    ("cloud.shared", "List Cloud Shares", None, "{} — the layouts other people shared with you"),
+    ("cloud.link", "Link a Cloud Account", None, "{} — connect the provider behind the service to your account"),
+    ("cloud.openFile", "Open a Cloud Layout", None, "{id?, name?} — open something the listing already holds"),
+    ("cloud.save", "Save to the Cloud", None, "{} — write back to the entry the layout came from"),
+    ("cloud.saveAs", "Save to the Cloud As…", None, "{folder?, name?} — asks when either is missing"),
+    ("cloud.reload", "Reload from the Cloud", None, "{} — replace the open layout with the stored copy"),
     ("app.quit", "Quit DesignCraft", Some("Cmd+Q"), "{} — close the window; each document with unsaved changes asks first"),
     ("app.saveCopyDialog", "Save a Copy…", Some("Cmd+Alt+S"), "{path?} — choose where to write a copy (the document stays as it is)"),
     ("app.loadSwatches", "Load Swatches…", None, "{path?} — pick a swatch exchange (.ase) file"),
