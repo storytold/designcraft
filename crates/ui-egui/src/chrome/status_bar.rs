@@ -257,10 +257,17 @@ mod tests {
         app.run("file.print", json!({"printer":"DesignCraft synthetic regression queue (nonexistent)"})).unwrap();
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 100.0)).build_ui_state(
             |ui, app| {
+                let id = egui::Id::unique("pending_print_status_fonts");
+                if ui.data(|d| d.get_temp::<bool>(id)).is_none() {
+                    crate::theme::install_fonts(ui.ctx(), &app.ui.language);
+                    ui.data_mut(|d| d.insert_temp(id, true));
+                    return;
+                }
                 status_bar(app, ui);
             },
             app,
         );
+        h.run_steps(2);
         assert!(h.query_by_label("Printing… Printed snapshot").is_some());
         h.state_mut().status_error("Save", "synthetic disk full");
         h.run_steps(2);
