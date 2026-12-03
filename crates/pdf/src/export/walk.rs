@@ -103,13 +103,14 @@ impl Exporter<'_> {
 
     /// The structure tree: stories (one paragraph each, its frames in thread order of appearance)
     /// and figures, in the order they first appear. The story of an anchored text frame is read
-    /// where it is anchored, inside the paragraph that holds its anchor.
-    pub(super) fn tag_tree(&mut self) -> TagTree {
+    /// where it is anchored, inside the paragraph that holds its anchor. `links` are the link
+    /// annotations of each paragraph.
+    pub(super) fn tag_tree(&mut self, mut links: HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>>) -> TagTree {
         let mut tree = TagTree::new();
         for e in std::mem::take(&mut self.tags) {
             match e {
                 TagEntry::Story(sid) => {
-                    for g in self.story_elements(sid, 0) {
+                    for g in self.story_elements(sid, 0, &mut links) {
                         tree.push(g);
                     }
                 }
@@ -120,7 +121,7 @@ impl Exporter<'_> {
         // end, so that all marked content has a parent.
         while let Some((_, nested)) = self.anchored_tags.pop_first() {
             for (_, sid) in nested {
-                for g in self.story_elements(sid, 0) {
+                for g in self.story_elements(sid, 0, &mut links) {
                     tree.push(g);
                 }
             }
@@ -131,7 +132,12 @@ impl Exporter<'_> {
     /// One structure element per paragraph of story `sid` (headings and quotes from the paragraph
     /// style's Export Tagging, else P), holding its marked content and, at their anchors, the
     /// stories of the text frames anchored in it (`depth`: how deeply this story is anchored).
-    fn story_elements(&mut self, sid: designcraft_doc::StoryId, depth: usize) -> Vec<TagGroup> {
+    fn story_elements(
+        &mut self,
+        sid: designcraft_doc::StoryId,
+        depth: usize,
+        links: &mut HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>>,
+    ) -> Vec<TagGroup> {
         // As deep as drawing nests items.
         const NESTING: usize = 64;
         let doc = self.doc;
@@ -139,8 +145,14 @@ impl Exporter<'_> {
         let para = |at: usize| story.map_or(0, |st| st.para_at(at.min(st.len())));
         let mut anchored = if depth < NESTING { self.anchored_tags.remove(&sid).unwrap_or_default() } else { Vec::new() };
         anchored.sort_by_key(|&(at, _)| at);
-        let mut paras: Vec<usize> =
-            self.para_tags.keys().filter(|(s, _)| *s == sid).map(|(_, p)| *p).chain(anchored.iter().map(|&(at, _)| para(at))).collect();
+        let mut paras: Vec<usize> = self
+            .para_tags
+            .keys()
+            .chain(links.keys())
+            .filter(|(s, _)| *s == sid)
+            .map(|(_, p)| *p)
+            .chain(anchored.iter().map(|&(at, _)| para(at)))
+            .collect();
         paras.sort_unstable();
         paras.dedup();
         let mut out = Vec::with_capacity(paras.len());
@@ -163,16 +175,21 @@ impl Exporter<'_> {
             let mut here = anchored.iter().filter(|&&(at, _)| para(at) == pi).peekable();
             for (first, id) in runs {
                 while let Some(&(_, nested)) = here.next_if(|&&(at, _)| at < first) {
-                    for c in self.story_elements(nested, depth + 1) {
+                    for c in self.story_elements(nested, depth + 1, links) {
                         g.push(c);
                     }
                 }
                 g.push(id);
             }
             for &(_, nested) in here {
-                for c in self.story_elements(nested, depth + 1) {
+                for c in self.story_elements(nested, depth + 1, links) {
                     g.push(c);
                 }
+            }
+            for id in links.remove(&(sid, pi)).unwrap_or_default() {
+                let mut link = TagGroup::new(Tag::Link);
+                link.push(id);
+                g.push(link);
             }
             out.push(g);
         }
