@@ -496,7 +496,8 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     let fonts_dir = root.child(designcraft_fonts::DOCUMENT_FONTS_FOLDER)?;
     let (mut copied, mut taken) = (Vec::new(), Taken::default());
     let (mut font_lines, mut named) = (Vec::new(), Vec::new());
-    for f in fonts.as_array().into_iter().flatten() {
+    // Fonts only unused styles name are not in the document's text: not packaged or reported.
+    for f in fonts.as_array().into_iter().flatten().filter(|f| f["inStylesOnly"] != true) {
         let (family, style) = (f["family"].as_str().unwrap_or(""), f["style"].as_str().unwrap_or(""));
         let missing = f["missing"].as_bool().unwrap_or(false) || f["styleMissing"].as_bool().unwrap_or(false);
         // A missing font's text is drawn in its substitute, which isn't a fallback font.

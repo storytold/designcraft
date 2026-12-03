@@ -186,6 +186,28 @@ fn wrap_pushes_text_aside() {
     assert!(below.x0 < 1.0);
 }
 
+#[test]
+fn scaled_text_frame_keeps_a_contour_wrap_offset_in_page_units() {
+    let first_line = |mode, wrap_width| {
+        let (mut d, sid, frame) = doc_with(LOREM, Rect::new(0.0, 0.0, 300.0, 800.0), ParaAttrs::default());
+        let xf = Affine::scale_non_uniform(2.0, 3.0);
+        d.item_mut(frame).unwrap().xf = xf;
+        add_wrap_objects(&mut d, &[(Rect::new(0.0, 0.0, wrap_width, 60.0), [6.0; 4], mode)]);
+        let story = compose_story(&d, sid, &ComposeOptions::default());
+        let line = &story.frames[0].lines[0];
+        xf * Point::new(line.x0, line.baseline - line.ascent)
+    };
+    let contour = first_line(WrapMode::Contour, 120.0).x;
+    let bounds = first_line(WrapMode::BoundingBox, 120.0).x;
+    assert!((contour - bounds).abs() < 1e-6, "contour starts at {contour}, bounding box at {bounds}");
+
+    // A wrap object across the entire frame leaves no side gap, so the first line goes below it.
+    let contour = first_line(WrapMode::Contour, 600.0).y;
+    let bounds = first_line(WrapMode::BoundingBox, 600.0).y;
+    assert!(contour >= 66.0 - 1e-6, "first line top {contour} is above the wrap offset");
+    assert!((contour - bounds).abs() < 1e-6, "contour clears at {contour}, bounding box at {bounds}");
+}
+
 /// A small frame holding one character (a tombstone at the end of an article: a 7.6 pt symbol in
 /// a 10.5 pt box), in a paragraph whose style is 14 pt, with a text-wrap object on the spread at
 /// `wrap`.
@@ -296,6 +318,41 @@ fn wrap_doc(para: ParaAttrs, objects: &[(Rect, [f64; 4], WrapMode)]) -> (Documen
     });
     add_wrap_objects(&mut d, objects);
     (d, sid)
+}
+
+/// A wrap object inside a group wraps text on its own, as in InDesign.
+#[test]
+fn wrap_inside_a_group_pushes_text() {
+    use designcraft_doc::{Content, Item, Shape};
+    let (mut d, sid) = wrap_doc(ParaAttrs::default(), &[]);
+    let lid = d.default_layer();
+    let mut wrap = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(200.0, 100.0, 330.0, 200.0)));
+    wrap.wrap.mode = WrapMode::BoundingBox;
+    let other = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(400.0, 400.0, 420.0, 420.0)));
+    let mut g = Item::new(ItemId(d.alloc()), lid, Shape::Group, designcraft_geom::PathData::default());
+    g.content = Content::Group { items: vec![std::sync::Arc::new(wrap), std::sync::Arc::new(other)] };
+    d.insert_item(SpreadRef::Doc(0), g, None).unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let beside = cs.frames[0].lines.iter().find(|l| l.baseline > 120.0 && l.baseline < 190.0).unwrap();
+    assert!(beside.x1 <= 200.5, "the line stops at the grouped wrap: {}", beside.x1);
+}
+
+/// An object on a hidden layer keeps wrapping text unless the layer suppresses its wrap (Layer
+/// Options › Suppress Text Wrap When Layer Is Hidden), as in InDesign; it used to stop wrapping
+/// whenever the layer was hidden.
+#[test]
+fn hidden_layer_wraps_unless_it_suppresses_wrap() {
+    let beside = |suppress: bool| {
+        let (mut d, sid) = wrap_doc(ParaAttrs::default(), &[(Rect::new(200.0, 100.0, 330.0, 200.0), [0.0; 4], WrapMode::BoundingBox)]);
+        for l in &mut d.layers {
+            l.visible = false;
+            l.suppress_wrap_when_hidden = suppress;
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        cs.frames[0].lines.iter().find(|l| l.baseline > 120.0 && l.baseline < 190.0).map_or(0.0, |l| l.x1)
+    };
+    assert!(beside(false) <= 200.5, "{}", beside(false));
+    assert!(beside(true) > 300.0, "{}", beside(true));
 }
 
 /// The first line whose baseline is below the top of `ex`.
@@ -2448,14 +2505,16 @@ fn table_starts_space_before_below_the_previous_baseline() {
     assert!((f.tables[0].rect.y0 - (above + 4.0)).abs() < 1e-6, "{} vs {}", f.tables[0].rect.y0, above);
 }
 
+/// As in InDesign, a table keeps its column widths: wider than the text column it runs past the
+/// frame's edge (and isn't overset); a narrow one keeps its widths too.
 #[test]
-fn table_columns_scale_to_the_text_column() {
+fn table_columns_keep_their_widths_past_the_text_column() {
     let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 200.0, 1000.0), filled(2, 4, 0, 600.0));
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     let tf = &cs.frames[0].tables[0];
-    assert!((tf.rect.width() - 200.0).abs() < 1e-6, "{}", tf.rect.width());
-    assert!((tf.cell(0, 3).unwrap().rect.x1 - 200.0).abs() < 1e-6);
-    // A narrow table keeps its widths.
+    assert!((tf.rect.width() - 600.0).abs() < 1e-6, "{}", tf.rect.width());
+    assert!((tf.cell(0, 3).unwrap().rect.x1 - 600.0).abs() < 1e-6);
+    assert!(!cs.is_overset(), "a wide table isn't overset");
     let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 400.0, 1000.0), filled(2, 2, 0, 100.0));
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!((cs.frames[0].tables[0].rect.width() - 100.0).abs() < 1e-6);
@@ -6350,8 +6409,7 @@ fn cjk_center_leading_measures_em_centers_across_different_sizes() {
     assert_eq!(lines.len(), 2);
     let center = |l: &Line| {
         let g = &l.glyphs[0];
-        let (a, b) = g.face.vertical_metrics();
-        l.baseline + (b - a) / (2.0 * (a + b)) * g.face.units_per_em() * g.sy
+        l.baseline + em_top_of(g) + g.face.units_per_em() * g.sy / 2.0
     };
     assert!((center(&lines[1]) - center(&lines[0]) - 30.0).abs() < 1e-6);
     assert!((lines[1].baseline - lines[0].baseline - 30.0).abs() > 0.1);
@@ -6383,8 +6441,7 @@ fn cjk_aki_below_sets_the_upper_lines_leading_below_it() {
     // below the upper line's.
     let em_top = |l: &Line| {
         let g = &l.glyphs[0];
-        let (a, b) = g.face.vertical_metrics();
-        l.baseline - a / (a + b) * g.face.units_per_em() * g.sy
+        l.baseline + em_top_of(g)
     };
     let gap = em_top(&lines[1]) - em_top(&lines[0]);
     assert!((gap - 40.0).abs() < 1e-6, "{gap}");
@@ -6409,9 +6466,8 @@ fn cjk_aki_below_measures_em_tops_and_aki_above_em_bottoms() {
         // The em box edge below the baseline (y down): its top, or its bottom one em lower.
         let edge = |l: &Line| {
             let g = &l.glyphs[0];
-            let (a, b) = g.face.vertical_metrics();
             let em = g.face.units_per_em() * g.sy;
-            let em_top = l.baseline - em * a / (a + b);
+            let em_top = l.baseline + em_top_of(g);
             if top { em_top } else { em_top + em }
         };
         assert!((edge(lines[1]) - edge(lines[0]) - 30.0).abs() < 1e-6, "{model:?}");
@@ -6574,6 +6630,37 @@ fn arabic_fallback_marks_stay_with_bases_and_custom_offsets_move_only_marks() {
         }
     }
     assert!(marks > 0);
+}
+
+#[test]
+fn tracking_keeps_joined_arabic_letters_together() {
+    let db = designcraft_fonts::FontDb::global();
+    if db.fallback_for('ب', db.face(designcraft_fonts::DEFAULT_FAMILY, "Regular").id(), None).is_none() {
+        return;
+    }
+    // Two joined behs, a dal (joins the beh before it, not the space after it), a space, a beh.
+    let text = "ببد ب";
+    let glyphs = |tracking: f64| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 600.0, 200.0), ParaAttrs::default());
+        d.settings.glyph_fallback = true;
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.size = Some(20.0);
+            f.over.tracking = Some(tracking);
+        });
+        compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].glyphs.clone()
+    };
+    // 500/1000 em at 20 pt.
+    let (plain, tracked, extra) = (glyphs(0.0), glyphs(500.0), 10.0);
+    let at = |g: &[PlacedGlyph], byte: usize| g.iter().find(|g| g.byte == byte && g.len > 0).map(|g| (g.x, g.adv)).unwrap();
+    // Where the letter at `a` sits from the letter after it, at `b` (right-to-left: to its right).
+    let apart = |g: &[PlacedGlyph], a: usize, b: usize| at(g, a).0 - at(g, b).0;
+    let (beh1, beh2, dal, beh3) = (0, 2, 4, 7);
+    // Joined letters stay where they were, also the dal that has tracking after it.
+    assert!((apart(&tracked, beh1, beh2) - apart(&plain, beh1, beh2)).abs() < 1e-6, "beh-beh parted");
+    assert!((apart(&tracked, beh2, dal) - apart(&plain, beh2, dal)).abs() < 1e-6, "beh-dal parted");
+    assert!((at(&tracked, beh1).1 - at(&plain, beh1).1).abs() < 1e-6 && (at(&tracked, beh2).1 - at(&plain, beh2).1).abs() < 1e-6);
+    // The tracking after the dal and after the space falls between the two words.
+    assert!((apart(&tracked, dal, beh3) - apart(&plain, dal, beh3) - 2.0 * extra).abs() < 1e-6, "tracking between the words");
 }
 
 #[test]
@@ -7507,6 +7594,21 @@ fn mojikumi_justifies_cjk_without_spaces_and_respects_fixed_spacing() {
     });
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!((all_lines(&cs)[0].end_x - 100.0).abs() < 0.001, "{}", all_lines(&cs)[0].end_x);
+}
+
+#[test]
+fn a_justified_cjk_paragraph_fills_its_lines_from_the_first() {
+    // No line holds a whole number of characters, so each full line has to open its characters a
+    // little. Rated all alike, such lines left the breaks to chance: a first line of a few
+    // characters spread across the measure, then full lines.
+    let counts = |align| {
+        let (d, sid, _) = doc_with(&"あ".repeat(50), Rect::new(0.0, 0.0, 233.3, 200.0), ParaAttrs { align: Some(align), ..Default::default() });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).iter().map(|l| l.glyphs.len()).collect::<Vec<_>>()
+    };
+    let ragged = counts(Align::Left);
+    assert!(ragged.len() > 1 && ragged[0] > ragged[ragged.len() - 1], "{ragged:?}");
+    assert_eq!(counts(Align::LeftJustified), ragged);
 }
 
 #[test]
@@ -9347,8 +9449,30 @@ fn grid_doc(text: &str, para: ParaAttrs, edit: impl FnOnce(&mut Document, StoryI
 /// The em box centre of a line's first glyph (as the composer measures it), y down.
 fn em_centre(l: &Line) -> f64 {
     let g = &l.glyphs[0];
+    l.baseline + g.y + em_top_of(g) + g.face.units_per_em() * g.sy / 2.0
+}
+
+/// A glyph's em box top below its baseline (negative: above), y down: the font's own ideographic
+/// em box, else placed by the ascender and descender proportions.
+fn em_top_of(g: &PlacedGlyph) -> f64 {
     let (a, b) = g.face.vertical_metrics();
-    l.baseline + g.y + (b - a) / (2.0 * (a + b)) * g.face.units_per_em() * g.sy
+    g.face.ideographic_em_box().map_or(-a / (a + b) * g.face.units_per_em() * g.sy, |(top, _)| -top * g.sy)
+}
+
+/// A line aligned by its em box is placed by the font's ideographic em box, not by its line
+/// metrics: the test font's `BASE` em box and its ascender and descender have other proportions,
+/// so the two would put the em centre at different heights.
+#[test]
+fn grid_alignment_places_the_em_box_the_font_declares() {
+    use designcraft_doc::cjk::CharacterAlignment as R;
+    let para = ParaAttrs { grid_align: Some(designcraft_doc::GridAlign::AllLines), grid_reference: Some(R::EmTop), ..Default::default() };
+    let (lines, grid) = grid_doc("AB\nCD", para, |_, _| {});
+    let g = &lines[0].glyphs[0];
+    let (top, _) = g.face.ideographic_em_box().expect("the test font declares its em box");
+    let (a, b) = g.face.vertical_metrics();
+    let by_line_metrics = a / (a + b) * g.face.units_per_em();
+    assert!((top - by_line_metrics).abs() > 1.0, "the two differ in this font: {top} {by_line_metrics}");
+    assert!(lines.iter().all(|l| on_grid(l.baseline - top * l.glyphs[0].sy, grid)), "the declared em top is on the grid");
 }
 
 fn on_grid(y: f64, (start, inc): (f64, f64)) -> bool {
@@ -10390,10 +10514,122 @@ fn cache_recomposes_when_a_wrap_layer_is_hidden() {
     let cache = Cache::new();
     let a = cache.get(&d, sid, None);
     assert!(a.frames[0].lines[0].x0 >= 120.0 - 1e-6);
+    // A hidden layer's objects stop wrapping text only when the layer suppresses it.
     d.layer_mut(lid).unwrap().visible = false;
+    let hidden = cache.get(&d, sid, None);
+    assert!(hidden.frames[0].lines[0].x0 >= 120.0 - 1e-6, "{}", hidden.frames[0].lines[0].x0);
+    d.layer_mut(lid).unwrap().suppress_wrap_when_hidden = true;
     let b = cache.get(&d, sid, None);
     assert!(!Arc::ptr_eq(&a, &b));
     assert!(b.frames[0].lines[0].x0 < 1.0, "{}", b.frames[0].lines[0].x0);
+}
+
+/// An anchored object in a frame on a hidden layer keeps wrapping other stories' text unless the
+/// layer suppresses its wrap, like a page item; the cache follows the layer.
+#[test]
+fn anchored_object_on_a_hidden_layer_wraps_unless_the_layer_suppresses_it() {
+    let long = [LOREM; 3].join(" ");
+    let (mut d, a, fa) = doc_with("Anchor here.", Rect::new(0.0, 0.0, 300.0, 400.0), ParaAttrs::default());
+    let lid = d.default_layer();
+    let (_, b) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(320.0, 0.0, 620.0, 400.0), lid, &long, ParaFormat::default()).unwrap();
+    let left = all_lines(&compose_story(&d, b, &ComposeOptions::default()))[0].x0;
+    let area = d.item(fa).unwrap().text_area();
+    anchor_box(&mut d, a, 0, left - area.x0, 100.0 - area.y0, false, WrapMode::BoundingBox);
+    let hidden = designcraft_doc::LayerId(d.alloc());
+    d.layers.push(designcraft_doc::Layer {
+        id: hidden,
+        name: "Hidden".into(),
+        color: [255, 0, 0],
+        visible: false,
+        locked: false,
+        printable: true,
+        show_guides: true,
+        lock_guides: false,
+        suppress_wrap_when_hidden: false,
+    });
+    d.item_mut(fa).unwrap().layer = hidden;
+    let wrapped = |cs: &ComposedStory| {
+        let band = lines_in_band(cs, 100.0, 160.0);
+        assert!(!band.is_empty());
+        band.iter().all(|l| l.x0 >= left + 100.0 - 1e-6)
+    };
+    let cache = Cache::new();
+    assert!(wrapped(&compose_story(&d, b, &ComposeOptions::default())));
+    assert!(wrapped(&cache.get(&d, b, None)));
+    d.layer_mut(hidden).unwrap().suppress_wrap_when_hidden = true;
+    assert!(!wrapped(&compose_story(&d, b, &ComposeOptions::default())));
+    assert!(!wrapped(&cache.get(&d, b, None)), "the cache follows the layer");
+}
+
+/// A frame in a group is drawn on the group's layer, and its anchored objects follow that layer,
+/// not the frame's own: a group takes its backmost object's layer and leaves the others on theirs.
+/// They followed the frame's layer, so a group on a hidden layer that suppresses wrap still had
+/// its frame's objects push text aside. The cache follows the group's layer.
+#[test]
+fn a_grouped_frames_anchored_objects_follow_the_groups_layer() {
+    use designcraft_doc::{Content, Item, Shape};
+    let long = [LOREM; 3].join(" ");
+    let (mut d, a, fa) = doc_with("Anchor here.", Rect::new(0.0, 0.0, 300.0, 400.0), ParaAttrs::default());
+    let lid = d.default_layer();
+    let (_, b) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(320.0, 0.0, 620.0, 400.0), lid, &long, ParaFormat::default()).unwrap();
+    let left = all_lines(&compose_story(&d, b, &ComposeOptions::default()))[0].x0;
+    let area = d.item(fa).unwrap().text_area();
+    anchor_box(&mut d, a, 0, left - area.x0, 100.0 - area.y0, false, WrapMode::BoundingBox);
+    let hidden = designcraft_doc::LayerId(d.alloc());
+    d.layers.push(designcraft_doc::Layer {
+        id: hidden,
+        name: "Hidden".into(),
+        color: [255, 0, 0],
+        visible: false,
+        locked: false,
+        printable: true,
+        show_guides: true,
+        lock_guides: false,
+        suppress_wrap_when_hidden: true,
+    });
+    // Group the frame (on the shown layer) with a box, the group on the hidden layer.
+    let (gid, other) = (ItemId(d.alloc()), ItemId(d.alloc()));
+    let sp = Arc::make_mut(&mut d.spreads[0]);
+    let at = sp.items.iter().position(|it| it.id == fa).unwrap();
+    let frame = sp.items.remove(at);
+    let other = Item::new(other, lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 450.0, 20.0, 470.0)));
+    let mut g = Item::new(gid, hidden, Shape::Group, designcraft_geom::PathData::default());
+    g.content = Content::Group { items: vec![frame, Arc::new(other)] };
+    sp.items.insert(at, Arc::new(g));
+    assert_eq!(d.item(fa).unwrap().layer, lid);
+    let wrapped = |cs: &ComposedStory| {
+        let band = lines_in_band(cs, 100.0, 160.0);
+        assert!(!band.is_empty());
+        band.iter().all(|l| l.x0 >= left + 100.0 - 1e-6)
+    };
+    let cache = Cache::new();
+    assert!(!wrapped(&compose_story(&d, b, &ComposeOptions::default())), "the group's hidden layer suppresses the wrap");
+    assert!(!wrapped(&cache.get(&d, b, None)));
+    d.layer_mut(hidden).unwrap().suppress_wrap_when_hidden = false;
+    assert!(wrapped(&compose_story(&d, b, &ComposeOptions::default())));
+    assert!(wrapped(&cache.get(&d, b, None)), "the cache follows the group's layer");
+    // The frame's own layer doesn't count: hidden and suppressing, under a group on a shown layer.
+    d.layer_mut(hidden).unwrap().suppress_wrap_when_hidden = true;
+    d.item_mut(gid).unwrap().layer = lid;
+    d.item_mut(fa).unwrap().layer = hidden;
+    assert!(wrapped(&compose_story(&d, b, &ComposeOptions::default())));
+    assert!(wrapped(&cache.get(&d, b, None)));
+}
+
+/// The document-wide indexes (running headers, cross-reference pages) are rebuilt when a layer
+/// starts or stops wrapping text, which can move text to other pages; showing or hiding a layer
+/// doesn't replace the spreads. Hiding one that keeps wrapping changes nothing.
+#[test]
+fn document_indexes_follow_whether_a_layer_wraps_text() {
+    let (mut d, _, _) = doc_with(LOREM, Rect::new(0.0, 0.0, 300.0, 400.0), ParaAttrs::default());
+    let lid = d.default_layer();
+    let cache = Cache::new();
+    let (running, xrefs) = (cache.running_index(&d), cache.xref_index(&d));
+    d.layer_mut(lid).unwrap().visible = false;
+    assert!(Arc::ptr_eq(&running, &cache.running_index(&d)), "hidden, its objects still wrap text");
+    d.layer_mut(lid).unwrap().suppress_wrap_when_hidden = true;
+    assert!(!Arc::ptr_eq(&running, &cache.running_index(&d)));
+    assert!(!Arc::ptr_eq(&xrefs, &cache.xref_index(&d)));
 }
 
 #[test]
@@ -10515,7 +10751,7 @@ fn contour_intervals_preserve_the_gap_between_legs() {
         path.line_to(p);
     }
     path.close_path();
-    let c = Contour::of(&path, designcraft_geom::Affine::IDENTITY, 3.0).unwrap();
+    let c = Contour::of(&path, designcraft_geom::Affine::IDENTITY, [3.0; 2]).unwrap();
     assert_eq!(c.band_spans(50.0, 60.0), vec![(-3.0, 13.0), (27.0, 43.0)]);
     assert_eq!(c.band_spans(5.0, 15.0), vec![(-3.0, 43.0)]);
     let frame = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 35.0, 100.0)).to_bezpath();
@@ -10530,7 +10766,7 @@ fn contour_intervals_cover_the_whole_slanted_line_band() {
         path.line_to(p);
     }
     path.close_path();
-    let c = Contour::of(&path, designcraft_geom::Affine::IDENTITY, 0.0).unwrap();
+    let c = Contour::of(&path, designcraft_geom::Affine::IDENTITY, [0.0; 2]).unwrap();
     assert_eq!(c.band_spans(0.0, 10.0), vec![(0.0, 12.0)]);
 }
 
@@ -10541,11 +10777,11 @@ fn a_vertical_open_path_keeps_its_offset() {
     let mut path = designcraft_geom::BezPath::new();
     path.move_to((10.0, 0.0));
     path.line_to((10.0, 100.0));
-    let c = Contour::of(&path, designcraft_geom::Affine::IDENTITY, 3.0).unwrap();
+    let c = Contour::of(&path, designcraft_geom::Affine::IDENTITY, [3.0; 2]).unwrap();
     assert_eq!(c.band_spans(40.0, 50.0), vec![(7.0, 13.0)]);
     let frame = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 100.0)).to_bezpath();
     assert_eq!(c.within(&frame, designcraft_geom::Affine::IDENTITY).band_spans(40.0, 50.0), vec![(7.0, 13.0)]);
-    let c = Contour::of(&path, designcraft_geom::Affine::IDENTITY, 0.0).unwrap();
+    let c = Contour::of(&path, designcraft_geom::Affine::IDENTITY, [0.0; 2]).unwrap();
     assert_eq!(c.band_spans(40.0, 50.0), vec![(10.0, 10.0)]);
 }
 
@@ -10566,14 +10802,14 @@ fn a_clipped_contour_blocks_only_what_its_frame_shows() {
     // An L-shaped frame with a notch at x 10..40 above y = 6.
     let frame = poly(&[(0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (40.0, 6.0), (40.0, 10.0), (0.0, 10.0)]);
     // An outline in the notch only.
-    let c = Contour::of(&poly(&[(20.0, 0.0), (40.0, 0.0), (40.0, 4.0), (20.0, 4.0)]), id, 0.0).unwrap();
+    let c = Contour::of(&poly(&[(20.0, 0.0), (40.0, 0.0), (40.0, 4.0), (20.0, 4.0)]), id, [0.0; 2]).unwrap();
     assert_eq!(c.band_spans(0.0, 10.0), vec![(20.0, 40.0)]);
     assert_eq!(c.within(&frame, id).band_spans(0.0, 10.0), Vec::<(f64, f64)>::new(), "the frame shows none of it");
     // Reaching below the notch, where the frame shows it from y = 6 to 8.
-    let c = Contour::of(&poly(&[(20.0, 0.0), (40.0, 0.0), (40.0, 8.0), (20.0, 8.0)]), id, 0.0).unwrap();
+    let c = Contour::of(&poly(&[(20.0, 0.0), (40.0, 0.0), (40.0, 8.0), (20.0, 8.0)]), id, [0.0; 2]).unwrap();
     assert_eq!(c.within(&frame, id).band_spans(0.0, 10.0), vec![(20.0, 40.0)]);
     // A band that crosses both shapes whole keeps their common part, widened by the offset.
-    let c = Contour::of(&poly(&[(5.0, -10.0), (30.0, -10.0), (30.0, 20.0), (5.0, 20.0)]), id, 2.0).unwrap();
+    let c = Contour::of(&poly(&[(5.0, -10.0), (30.0, -10.0), (30.0, 20.0), (5.0, 20.0)]), id, [2.0; 2]).unwrap();
     assert_eq!(c.within(&frame, id).band_spans(7.0, 9.0), vec![(3.0, 32.0)]);
     // A frame in more than 128 pieces across the band takes the common part of the projections.
     let mut fragmented = frame.clone();
@@ -10581,7 +10817,7 @@ fn a_clipped_contour_blocks_only_what_its_frame_shows() {
         let x = 1000.0 + 2.0 * f64::from(i);
         fragmented.extend(poly(&[(x, 0.0), (x + 1.0, 0.0), (x + 1.0, 10.0), (x, 10.0)]).elements().iter().copied());
     }
-    let c = Contour::of(&poly(&[(20.0, 0.0), (40.0, 0.0), (40.0, 4.0), (20.0, 4.0)]), id, 0.0).unwrap();
+    let c = Contour::of(&poly(&[(20.0, 0.0), (40.0, 0.0), (40.0, 4.0), (20.0, 4.0)]), id, [0.0; 2]).unwrap();
     assert_eq!(c.within(&fragmented, id).band_spans(0.0, 10.0), vec![(20.0, 40.0)]);
     // So does a frame and an outline too detailed to compare within a line's budget: here 2,000
     // points on the frame's bottom edge and on the outline's top edge.
@@ -10590,7 +10826,7 @@ fn a_clipped_contour_blocks_only_what_its_frame_shows() {
     detailed.push((0.0, 10.0));
     let mut notch: Vec<(f64, f64)> = (0..2000).map(|i| (20.0 + 0.01 * f64::from(i), 0.0)).collect();
     notch.extend([(40.0, 0.0), (40.0, 4.0), (20.0, 4.0)]);
-    let c = Contour::of(&poly(&notch), id, 0.0).unwrap();
+    let c = Contour::of(&poly(&notch), id, [0.0; 2]).unwrap();
     assert_eq!(c.within(&poly(&detailed), id).band_spans(0.0, 10.0), vec![(20.0, 40.0)]);
 }
 
@@ -10620,7 +10856,7 @@ fn a_clipped_contours_budget_counts_only_edges_in_the_band() {
     pts.push((60.0, 0.0));
     pts.extend((0..7000).map(|i| (60.0 - 10.0 * f64::from(i) / 6999.0, if i % 2 == 0 { 200.0 } else { 201.0 })));
     pts.extend([(50.0, 4.0), (20.0, 4.0)]);
-    let c = Contour::of(&poly(&pts), id, 0.0).unwrap();
+    let c = Contour::of(&poly(&pts), id, [0.0; 2]).unwrap();
     assert_eq!(c.within(&frame, id).band_spans(0.0, 10.0), Vec::<(f64, f64)>::new(), "the frame shows none of it");
 }
 
@@ -11003,6 +11239,41 @@ fn anchored_text_frames_compose_against_the_grid_where_they_are_placed() {
     let before = cache.get(&d, nsid, None);
     Arc::make_mut(&mut d.spreads[1]).pages[1].side = designcraft_doc::PageSide::Left;
     assert!(!Arc::ptr_eq(&before, &cache.get(&d, nsid, None)));
+}
+
+/// A centred line wider than its column (a word set to No Break) is centred on the column and
+/// hangs out on both sides, as in InDesign; it used to start at the left edge.
+#[test]
+fn an_overfull_centred_line_hangs_out_on_both_sides() {
+    let text = "nnnnnnnnnnnn";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 30.0, 100.0), ParaAttrs { align: Some(Align::Center), ..Default::default() });
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.no_break = Some(true));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let l = &cs.frames[0].lines[0];
+    let first = l.glyphs.first().unwrap();
+    let last = l.glyphs.last().unwrap();
+    assert!(first.x < l.x0, "starts left of the column: {} vs {}", first.x, l.x0);
+    let mid = (first.x + last.x + last.adv) / 2.0;
+    assert!((mid - (l.x0 + l.x1) / 2.0).abs() < 0.01, "centre {mid} vs {}", (l.x0 + l.x1) / 2.0);
+}
+
+/// A centred last line of a justified paragraph that stays wider than its column after squeezing
+/// its no-break spaces is centred on the column too, hanging out on both sides. It started at the
+/// left edge.
+#[test]
+fn an_overfull_squeezed_centred_last_line_hangs_out_on_both_sides() {
+    let text = "nnnnnnnnnnnn\u{a0}nnnnnnnnnnnn";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 30.0, 100.0), ParaAttrs { align: Some(Align::CenterJustified), ..Default::default() });
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.no_break = Some(true));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let l = &cs.frames[0].lines[0];
+    assert_eq!(l.range, 0..text.len(), "one line");
+    let first = l.glyphs.first().unwrap();
+    let last = l.glyphs.last().unwrap();
+    assert!(l.glyphs.iter().any(|g| text[g.byte..].starts_with('\u{a0}')), "the no-break space is on the line");
+    assert!(first.x < l.x0, "starts left of the column: {} vs {}", first.x, l.x0);
+    let mid = (first.x + last.x + last.adv) / 2.0;
+    assert!((mid - (l.x0 + l.x1) / 2.0).abs() < 0.01, "centre {mid} vs {}", (l.x0 + l.x1) / 2.0);
 }
 
 /// A cross-reference's text breaks at its spaces like ordinary text (it is real text in

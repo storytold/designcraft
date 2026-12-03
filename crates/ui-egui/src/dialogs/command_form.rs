@@ -52,7 +52,7 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
             }
         });
         if let Some(status) = d.fields.get("status").and_then(Value::as_str).map(str::to_owned) {
-            message(ui, &status, false);
+            message(ui, crate::i18n::tr(lang, &status), false);
         }
     });
     None
