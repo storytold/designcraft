@@ -660,6 +660,102 @@ fn absent_item_and_document_attributes_take_indesign_defaults() {
     }
 }
 
+/// #2615: a text frame whose path is a slightly slanted rectangle (here its top and bottom drop
+/// 2.09 pt across 207.75 pt) is imported as a rectangle with the slant in its transform. Its text
+/// starts at the column edge and a heading that fits stays on one line, instead of the sloped top
+/// edge cutting the first lines as in a shaped frame.
+#[test]
+fn slightly_slanted_text_frame_sets_its_text_in_the_rectangle() {
+    let corners = [(-136.5, -74.69600535168195), (-136.5, 93.6875), (71.24999999999999, 91.6022553516819), (71.24999999999999, -76.78125000000001)];
+    let pts: String =
+        corners.iter().map(|(x, y)| format!(r#"<PathPointType Anchor="{x} {y}" LeftDirection="{x} {y}" RightDirection="{x} {y}"/>"#)).collect();
+    let body = "Body text follows the heading and fills a few more lines of the frame so that the story has more than one paragraph.";
+    let designmap = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0" Self="d">
+<Story Self="s1"><ParagraphStyleRange><CharacterStyleRange><Content>Results at a glance</Content><Br/><Content>{body}</Content></CharacterStyleRange></ParagraphStyleRange></Story>
+<Spread Self="sp1"><Page Self="p1"/>
+<TextFrame Self="tf" ParentStory="s1" ItemTransform="1 0 0 1 300 300" GradientFillLength="100" GradientFillStart="-100 0"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>{pts}</PathPointArray></GeometryPathType></PathGeometry></Properties></TextFrame>
+</Spread>
+</Document>"#
+    );
+    let d = import_idml_with(&zip_files(&[("designmap.xml", &designmap)]), &|_| None).unwrap();
+    let it = &d.spreads[0].items[0];
+    // The frame is where InDesign drew it: its corners on the spread are unchanged.
+    let anchors = &it.path.subpaths[0].anchors;
+    for (a, &(x, y)) in anchors.iter().zip(&corners) {
+        let p = it.xf * a.p;
+        assert!((p.x - (x + 300.0)).abs() < 1e-9 && (p.y - (y + 300.0)).abs() < 1e-9, "{p:?} vs {x} {y}");
+    }
+    // An explicit gradient vector moves with the path: it is still where InDesign put it.
+    let [x0, y0, x1, y1] = it.fill.gradient_vector.expect("gradient vector");
+    for ((x, y), (ex, ey)) in [(x0, y0), (x1, y1)].into_iter().zip([(-100.0, 0.0), (0.0, 0.0)]) {
+        let p = it.xf * designcraft_geom::Point::new(x, y);
+        assert!((p.x - (ex + 300.0)).abs() < 1e-9 && (p.y - (ey + 300.0)).abs() < 1e-9, "{p:?} vs {ex} {ey}");
+    }
+    let sid = it.text_frame().unwrap().story;
+    let cs = designcraft_compose::compose_story(&d, sid, &Default::default());
+    let lines: Vec<_> = cs.frames[0].lines.iter().collect();
+    assert!(lines.len() >= 3, "{} lines", lines.len());
+    let area = it.text_area();
+    assert!((lines[0].x0 - area.x0).abs() < 1e-9 && (lines[0].x1 - area.x1).abs() < 1e-9, "first line {}..{} in {area:?}", lines[0].x0, lines[0].x1);
+    assert_eq!(lines.iter().filter(|l| l.para == 0).count(), 1, "the heading fits on one line");
+    assert!(lines.iter().all(|l| (l.x0 - area.x0).abs() < 1e-9), "every line starts at the column edge");
+}
+
+/// #2615: a linear gradient (fill and stroke) on a slanted text frame keeps the colour it had in
+/// the frame's original space at points off its axis. Mapping only the vector's endpoints back
+/// would tilt the parameter field: here the frame's sides lean 8 pt over its 300 pt height, and
+/// the spread point (300, 300) is half-way along the gradient.
+#[test]
+fn a_slanted_text_frames_gradient_keeps_its_parameter_off_the_axis() {
+    let corners = [(246.0, 0.0), (254.0, 300.0), (354.0, 300.0), (346.0, 0.0)];
+    let pts: String =
+        corners.iter().map(|(x, y)| format!(r#"<PathPointType Anchor="{x} {y}" LeftDirection="{x} {y}" RightDirection="{x} {y}"/>"#)).collect();
+    let graphic = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Graphic xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0">
+<Color Self="Color/From" Model="Process" Space="CMYK" ColorValue="0 0 0 0" Name="From"/>
+<Color Self="Color/To" Model="Process" Space="CMYK" ColorValue="0 0 0 100" Name="To"/>
+<Gradient Self="Gradient/Ramp" Type="Linear" Name="Ramp">
+<GradientStop Self="g0" StopColor="Color/From" Location="0"/>
+<GradientStop Self="g1" StopColor="Color/To" Location="100"/>
+</Gradient>
+</idPkg:Graphic>"#;
+    let designmap = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0" Self="d">
+<idPkg:Graphic src="Resources/Graphic.xml"/>
+<Spread Self="sp1"><Page Self="p1"/>
+<TextFrame Self="tf" ItemTransform="1 0 0 1 0 0" FillColor="Gradient/Ramp" StrokeColor="Gradient/Ramp" StrokeWeight="2" GradientFillStart="250 150" GradientFillLength="100" GradientStrokeStart="250 150" GradientStrokeLength="100"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>{pts}</PathPointArray></GeometryPathType></PathGeometry></Properties></TextFrame>
+</Spread>
+</Document>"#
+    );
+    let d = import_idml_with(&zip_files(&[("designmap.xml", &designmap), ("Resources/Graphic.xml", graphic)]), &|_| None).unwrap();
+    let it = &d.spreads[0].items[0];
+    // The frame is unslanted: its path is the rectangle, the slant is in its transform, and its
+    // corners on the spread are where InDesign drew them.
+    let rect = [(250.0, 0.0), (250.0, 300.0), (350.0, 300.0), (350.0, 0.0)];
+    for (a, (&(x, y), &(ex, ey))) in it.path.subpaths[0].anchors.iter().zip(rect.iter().zip(&corners)) {
+        assert!((a.p.x - x).abs() < 1e-9 && (a.p.y - y).abs() < 1e-9, "path {:?} vs {x} {y}", a.p);
+        let p = it.xf * a.p;
+        assert!((p.x - ex).abs() < 1e-9 && (p.y - ey).abs() < 1e-9, "corner {p:?} vs {ex} {ey}");
+    }
+    // The parameter along each gradient at an off-axis spread point is the one it had before the
+    // frame was unslanted: (250, 150) to (350, 150), so x = 275 is a quarter and x = 300 a half.
+    let param = |v: [f64; 4], p: designcraft_geom::Point| {
+        let d = designcraft_geom::Point::new(v[2], v[3]) - designcraft_geom::Point::new(v[0], v[1]);
+        (p - designcraft_geom::Point::new(v[0], v[1])).dot(d) / d.hypot2()
+    };
+    for (x, want) in [(275.0, 0.25), (300.0, 0.5)] {
+        let p = it.xf.inverse() * designcraft_geom::Point::new(x, 300.0);
+        for (what, v) in [("fill", it.fill.gradient_vector), ("stroke", it.stroke.gradient_vector)] {
+            let v = v.unwrap_or_else(|| panic!("{what} gradient vector"));
+            let got = param(v, p);
+            assert!((got - want).abs() < 1e-9, "{what} at x = {x}: {got} instead of {want}");
+        }
+    }
+}
+
 /// InDesign: a break character ends its paragraph (`<Br/>` with a ParagraphBreakType closes the
 /// range); the text after it is a paragraph with its own style, set on the next page of the
 /// break's parity.
@@ -1137,6 +1233,169 @@ fn round_trips_overridden_parent_items() {
     assert_eq!(shown_parent + local.len(), 1);
 }
 
+/// #2896: InDesign reads a page's `OverrideList` two ids at a time, the parent item and then the
+/// item that overrides it; a list of parent items alone crashed InDesign when it opened the file.
+/// Each overridden parent item is paired with its local copy on that page, and one whose
+/// override was deleted with an id nothing else in the package uses.
+#[test]
+fn override_lists_pair_each_parent_item_with_its_override() {
+    // Page 1 on a spread of its own, pages 2 and 3 facing.
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let lid = d.default_layer();
+    let (ppi, ppage) = d.parent_page_for(0).unwrap();
+    let px = d.parents[ppi].pages[ppage].x;
+    let parent = |d: &mut Document, y: f64| {
+        let id = designcraft_doc::ItemId(d.alloc());
+        let item = designcraft_doc::Item::new(id, lid, Shape::Rectangle, shapes::rectangle(Rect::new(px + 40.0, y, px + 200.0, y + 60.0)));
+        d.insert_item(SpreadRef::Parent(ppi), item.clone(), None).unwrap();
+        item
+    };
+    let (kept, deleted) = (parent(&mut d, 40.0), parent(&mut d, 200.0));
+    // Each page overrides the first parent item with a copy of its own; page 1 also overrides the
+    // second and deleted its copy.
+    // The facing spread lists page 3's copy before page 2's, so a page that took the first copy
+    // on the spread instead of its own would get the other page's.
+    let mut copies = vec![String::new(); 3];
+    for (si, pi) in [(0, 0), (1, 1), (1, 0)] {
+        let mut copy = kept.clone();
+        copy.id = designcraft_doc::ItemId(d.alloc());
+        copy.xf = designcraft_geom::Affine::translate((d.spreads[si].pages[pi].x - px, 0.0)) * copy.xf;
+        copy.overrides = Some(kept.id);
+        copies[si + pi] = format!("u{:x}", copy.id.0);
+        d.insert_item(SpreadRef::Doc(si), copy, None).unwrap();
+        std::sync::Arc::make_mut(&mut d.spreads[si]).pages[pi].overridden.push(kept.id);
+    }
+    std::sync::Arc::make_mut(&mut d.spreads[0]).pages[0].overridden.push(deleted.id);
+
+    let bytes = export_idml(&d);
+    let (masters, spreads) = (zip_text(&bytes, "MasterSpreads/"), zip_text(&bytes, "Spreads/"));
+    let lists: Vec<Vec<String>> = spreads
+        .split("<Page ")
+        .skip(1)
+        .filter_map(|page| page.split("OverrideList=\"").nth(1)?.split('"').next().map(|l| l.split_whitespace().map(str::to_owned).collect()))
+        .collect();
+    assert_eq!(lists.iter().map(Vec::len).collect::<Vec<_>>(), [4, 2, 2], "pairs: {lists:?}");
+    // The element whose Self is `id` (its start tag).
+    let element = |xml: &str, id: &str| xml.split('<').find(|e| e.contains(&format!("Self=\"{id}\""))).map(str::to_owned);
+    for list in &lists {
+        for pair in list.chunks(2) {
+            assert!(element(&masters, &pair[0]).is_some(), "{} is a parent item: {list:?}", pair[0]);
+        }
+    }
+    // Each page pairs the first parent item with its own copy, which names it as the item it
+    // overrides.
+    for ((list, copy), page) in lists.iter().zip(&copies).zip(1..) {
+        assert_eq!(&list[1], copy, "page {page}: {lists:?}");
+        let e = element(&spreads, copy).unwrap_or_else(|| panic!("page {page}: {copy} is an item on the spread"));
+        assert!(e.contains(&format!("OverriddenPageItem=\"{}\"", list[0])), "page {page}: {e}");
+    }
+    // The deleted override's id is used nowhere else in the package.
+    let all = zip_text(&bytes, "");
+    let orphan = &lists[0][3];
+    assert_eq!(all.matches(orphan.as_str()).count(), 1, "{orphan} appears only in the list");
+
+    // Read back, each page lists its parent items, as before.
+    let back = import_idml(&bytes).unwrap();
+    let ids: Vec<_> = back.parents[ppi].items.iter().map(|i| i.id).collect();
+    assert_eq!(back.spreads[0].pages[0].overridden, ids);
+    assert_eq!(back.spreads[1].pages[0].overridden, ids[..1]);
+    assert_eq!(back.spreads[1].pages[1].overridden, ids[..1]);
+}
+
+/// #2896: a copy inside a group is paired on the page under its own centre, not the group's, and a
+/// copy nested deeper than 64 groups is still paired with its parent item.
+#[test]
+fn override_lists_pair_nested_copies_on_their_own_pages() {
+    use designcraft_doc::{Content, Item, ItemId};
+    use designcraft_geom::Affine;
+    use std::sync::Arc;
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let lid = d.default_layer();
+    let (ppi, _) = d.parent_page_for(0).unwrap();
+    let parent = |d: &mut Document, y: f64| {
+        let item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(40.0, y, 200.0, y + 60.0)));
+        d.insert_item(SpreadRef::Parent(ppi), item.clone(), None).unwrap();
+        item
+    };
+    let (kept, deep) = (parent(&mut d, 40.0), parent(&mut d, 200.0));
+    let copy = |d: &mut Document, of: &Item, r: Rect| {
+        let mut c = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(r));
+        c.overrides = Some(of.id);
+        c
+    };
+    let group = |d: &mut Document, items: Vec<Item>, xf: Affine| {
+        let mut g = Item::new(ItemId(d.alloc()), lid, Shape::Group, Default::default());
+        g.content = Content::Group { items: items.into_iter().map(Arc::new).collect() };
+        g.xf = xf;
+        g
+    };
+    let (left, right) = (d.spreads[1].pages[0].clone(), d.spreads[1].pages[1].clone());
+    assert!(left.x + left.width <= right.x + 1e-9, "page 2 is left of page 3");
+    // One group holds page 3's small copy first and page 2's wide one, so its centre is on page 2.
+    // The group is moved 300 pt right and its items drawn 300 pt left of where they show, so a page
+    // read from an item's own coordinates, not through its group, would be wrong.
+    let shift = 300.0;
+    let to_left = Affine::translate((left.x + shift, 0.0));
+    let on_right = copy(&mut d, &kept, Rect::new(right.x - left.x - shift + 10.0, 40.0, right.x - left.x - shift + 40.0, 80.0));
+    let on_left = copy(&mut d, &kept, Rect::new(10.0 - shift, 40.0, left.width - 10.0 - shift, 80.0));
+    let (right_id, left_id) = (format!("u{:x}", on_right.id.0), format!("u{:x}", on_left.id.0));
+    let g = group(&mut d, vec![on_right, on_left], to_left);
+    assert!(g.bounds().center().x < left.x + left.width, "the group's centre is on page 2");
+    d.insert_item(SpreadRef::Doc(1), g, None).unwrap();
+    // Page 3 also overrides the second parent item with a copy 70 groups deep.
+    let mut nested = copy(&mut d, &deep, Rect::new(right.x + 10.0, 200.0, right.x + 100.0, 260.0));
+    let deep_id = format!("u{:x}", nested.id.0);
+    for _ in 0..70 {
+        nested = group(&mut d, vec![nested], Affine::IDENTITY);
+    }
+    d.insert_item(SpreadRef::Doc(1), nested, None).unwrap();
+    let sp = Arc::make_mut(&mut d.spreads[1]);
+    sp.pages[0].overridden.push(kept.id);
+    sp.pages[1].overridden.extend([kept.id, deep.id]);
+
+    let spreads = zip_text(&export_idml(&d), "Spreads/");
+    // Each page's OverrideList, from its start tag.
+    let lists: Vec<Vec<String>> = spreads
+        .split("<Page ")
+        .skip(1)
+        .map(|page| {
+            let tag = page.split('>').next().unwrap_or_default();
+            tag.split("OverrideList=\"").nth(1).and_then(|l| l.split('"').next()).unwrap_or_default().split_whitespace().map(str::to_owned).collect()
+        })
+        .collect();
+    let (k, dp) = (format!("u{:x}", kept.id.0), format!("u{:x}", deep.id.0));
+    assert_eq!(lists, [vec![], vec![k.clone(), left_id], vec![k, right_id, dp, deep_id]]);
+}
+
+/// A page overriding 20,000 parent items, each with its copy: every parent item pairs with its own
+/// copy, in order, and the export takes about a second (#2940 review asked about the cost of the
+/// search for each entry at this size).
+#[test]
+fn many_overrides_pair_with_their_own_copies() {
+    use designcraft_doc::{Item, ItemId};
+    let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+    let lid = d.default_layer();
+    let (ppi, _) = d.parent_page_for(0).unwrap();
+    let n = 20_000;
+    let mut copies = Vec::with_capacity(n);
+    for i in 0..n {
+        let y = (i % 500) as f64;
+        let parent = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(40.0, y, 60.0, y + 1.0)));
+        let mut copy = parent.clone();
+        copy.id = ItemId(d.alloc());
+        copy.overrides = Some(parent.id);
+        copies.push((format!("u{:x}", parent.id.0), format!("u{:x}", copy.id.0)));
+        std::sync::Arc::make_mut(&mut d.spreads[0]).pages[0].overridden.push(parent.id);
+        std::sync::Arc::make_mut(&mut d.parents[ppi]).items.push(std::sync::Arc::new(parent));
+        std::sync::Arc::make_mut(&mut d.spreads[0]).items.push(std::sync::Arc::new(copy));
+    }
+    let spreads = zip_text(&export_idml(&d), "Spreads/");
+    let list = spreads.split("OverrideList=\"").nth(1).and_then(|l| l.split('"').next()).unwrap_or_default();
+    let ids: Vec<&str> = list.split_whitespace().collect();
+    assert_eq!(ids.len(), 2 * n);
+    assert!(ids.chunks(2).zip(&copies).all(|(pair, (p, c))| pair[0] == p && pair[1] == c), "each parent item pairs with its own copy");
+}
+
 #[test]
 fn uri_and_base64_helpers() {
     assert_eq!(import::uri_to_path("file:/a%20b/c.png"), "/a b/c.png");
@@ -1276,6 +1535,37 @@ fn round_trips_footnotes_and_options() {
     assert_eq!(back.footnote_options, d.footnote_options);
 }
 
+/// IDML has no endnote structure written yet, so each endnote reference keeps its number as
+/// superscript text: the place of the endnote isn't lost (#2753).
+#[test]
+fn exports_endnote_reference_numbers() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "One here, two there.", ParaFormat::default()).unwrap();
+    {
+        let s = d.story_mut(sid).unwrap();
+        s.insert_endnote(8, "First endnote.", ParaFormat::default()).unwrap();
+        let at = s.text.find(" there").unwrap() + " there".len();
+        s.insert_endnote(at, "Second endnote.", ParaFormat::default()).unwrap();
+    }
+    d.endnote_options.start_at = 4;
+    d.endnote_options.prefix = "[".into();
+    d.endnote_options.suffix = "]".into();
+    d.check().unwrap();
+    let bytes = export_idml(&d);
+    let xml = zip_text(&bytes, "Stories/");
+    assert!(xml.contains("<Content>[4]</Content>"), "first reference number: {xml}");
+    assert!(xml.contains("<Content>[5]</Content>"), "second reference number: {xml}");
+    let back = import_idml(&bytes).unwrap();
+    back.check().unwrap();
+    let s = back.stories.values().find(|s| s.text.contains("One here")).unwrap();
+    assert_eq!(s.text, "One here[4], two there[5].");
+    let at = s.text.find("[4]").unwrap();
+    assert_eq!(s.char_format_at(at + 1).over.position, Some(designcraft_doc::Position::Superscript));
+    assert_eq!(s.char_format_at(0).over.position, None);
+}
+
 /// The structure InDesign writes: the footnote in its own superscript range, its text starting
 /// with the number marker and the separator.
 #[test]
@@ -1362,6 +1652,426 @@ fn cross_reference_source_nesting_keeps_formatting() {
     assert_eq!(a.chars[0].format.over.tracking, Some(200.0));
     assert_eq!(a.chars[0].format.over.size, Some(11.0));
     assert_eq!(ga, gb);
+}
+
+/// Three review findings about hyperlinks whose text is not in a story of the document.
+///
+/// A table cell's and a footnote's story are built under the `StoryId(0)` placeholder, so a link
+/// recorded against one names a story nothing can look up, with offsets into text that is not
+/// there. Those links are dropped, and the report says where they were rather than claiming
+/// their source was not a run of text. And the index's topic cross-references go in at the start
+/// of the first story with text *after* the ranges were recorded, so a range in that story has
+/// to move along with them or the link covers the wrong words.
+#[test]
+fn links_whose_text_is_not_in_a_document_story_are_dropped_and_the_rest_still_fit() {
+    const LINKS: &str = r#"
+  <HyperlinkPageDestination Self="hpd1" Name="Plate" DestinationPage="p2" ViewSetting="FitPage"/>
+  <HyperlinkURLDestination Self="hud1" Name="Site" DestinationURL="https://example.com/" Hidden="false"/>
+  <Hyperlink Self="h1" Name="To the plate" Source="hts1" Visible="true" DestinationUniqueKey="1">
+    <Properties><Destination type="object">hpd1</Destination></Properties>
+  </Hyperlink>
+  <Hyperlink Self="h2" Name="From a cell" Source="hts_cell" Visible="true" DestinationUniqueKey="2">
+    <Properties><Destination type="object">hud1</Destination></Properties>
+  </Hyperlink>
+  <Hyperlink Self="h3" Name="Into a cell" Source="hts1b" Visible="true" DestinationUniqueKey="3">
+    <Properties><Destination type="object">htd_cell</Destination></Properties>
+  </Hyperlink>
+  <Index Self="ix">
+    <Topic Self="b" Name="Beta"/>
+    <Topic Self="a" Name="Alpha"><CrossReference Self="see" ReferencedTopic="b" CrossReferenceType="See"/></Topic>
+  </Index>
+"#;
+    // The story holds the two links whose text is its own, and a table whose cell holds a
+    // hyperlink source and a hyperlink text destination.
+    let story = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0">
+  <Story Self="s1">
+    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+        <Content>See </Content>
+      </CharacterStyleRange>
+      <HyperlinkTextSource Self="hts1" Name="To the plate" Hidden="false">
+        <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+          <Content>the plate</Content>
+        </CharacterStyleRange>
+      </HyperlinkTextSource>
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+        <Content> overleaf and </Content>
+      </CharacterStyleRange>
+      <HyperlinkTextSource Self="hts1b" Name="Into a cell" Hidden="false">
+        <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+          <Content>in the table</Content>
+        </CharacterStyleRange>
+      </HyperlinkTextSource>
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+        <Content>.</Content>
+        <Table Self="tb1" HeaderRowCount="0" FooterRowCount="0">
+          <Row Name="0" MinimumHeight="24"/>
+          <Column Name="0" SingleColumnWidth="60"/>
+          <Cell Name="0:0" AppliedCellStyle="CellStyle/$ID/[None]">
+            <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+              <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+                <Content>Cell </Content>
+              </CharacterStyleRange>
+              <HyperlinkTextSource Self="hts_cell" Name="From a cell" Hidden="false">
+                <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+                  <Content>link</Content>
+                </CharacterStyleRange>
+              </HyperlinkTextSource>
+              <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+                <HyperlinkTextDestination Self="htd_cell" Name="Cell caption"/>
+                <Content> here</Content>
+              </CharacterStyleRange>
+            </ParagraphStyleRange>
+          </Cell>
+        </Table>
+      </CharacterStyleRange>
+    </ParagraphStyleRange>
+  </Story>
+</idPkg:Story>"#;
+    let map = DESIGNMAP.replace("</Document>", &format!("{LINKS}</Document>"));
+    let bytes = zip_files(&[
+        ("designmap.xml", &map),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", STYLES),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", story),
+    ]);
+    let r = import_idml_report(&bytes, &|_| None).unwrap();
+    let d = r.document;
+    d.check().unwrap();
+
+    use designcraft_doc::HyperlinkSource as S;
+    // Only the link whose text is in a story of the document survives.
+    assert_eq!(d.hyperlinks.len(), 1, "{:?}", d.hyperlinks);
+    let S::Text { story, start, end } = d.hyperlinks[0].source else { panic!("{:?}", d.hyperlinks[0].source) };
+    let text = &d.story(story).expect("the link names a story the document has").text;
+
+    // And its range still covers its own words after the index markers went in at the start.
+    assert_eq!(text.get(start..end), Some("the plate"), "the link covers the text it came from, in {text:?}");
+
+    // The two that cannot be represented say where they were, rather than that their source was
+    // not a run of text -- it was, just not in a story of the document.
+    let cell: Vec<&String> = r.warnings.iter().filter(|w| w.contains("table cell or a footnote")).collect();
+    assert_eq!(cell.len(), 2, "both are reported: {:?}", r.warnings);
+    assert!(cell.iter().any(|w| w.contains("From a cell") && w.contains("its source is text")), "{cell:?}");
+    assert!(cell.iter().any(|w| w.contains("Into a cell") && w.contains("it leads to text")), "{cell:?}");
+    assert!(!r.warnings.iter().any(|w| w.contains("is not a page item or a run of text")), "{:?}", r.warnings);
+}
+/// IDML carries a hyperlink as a source element, a destination element and a `Hyperlink` that
+/// joins them. Only `CrossReferenceSource` was mapped, so an image frame linked to a photo and a
+/// run of text linked to a page were dropped on import, although both are native here
+/// (`hyperlink.create`) and both export to PDF (#1446).
+#[test]
+fn page_item_and_text_hyperlinks_survive_import() {
+    // `img` is the Rectangle of the spread fixture; `p2` its second page.
+    const LINKS: &str = r#"
+  <HyperlinkURLDestination Self="hud1" Name="Photo" DestinationURL="https://example.com/photo.jpg" Hidden="false"/>
+  <HyperlinkURLDestination Self="hud2" Name="Mail" DestinationURL="mailto:studio@example.com" Hidden="false"/>
+  <HyperlinkPageDestination Self="hpd1" Name="Plate" DestinationPage="p2" ViewSetting="FitPage"/>
+  <HyperlinkPageItemSource Self="hpis1" Name="img" SourcePageItem="img" Hidden="false"/>
+  <HyperlinkPageItemSource Self="hpis2" Name="o" SourcePageItem="o" Hidden="false"/>
+  <Hyperlink Self="h1" Name="Photo link" Source="hpis1" Visible="true" DestinationUniqueKey="1">
+    <Properties><Destination type="object">hud1</Destination></Properties>
+  </Hyperlink>
+  <Hyperlink Self="h2" Name="Write to us" Source="hpis2" Visible="true" DestinationUniqueKey="2">
+    <Properties><Destination type="object">hud2</Destination></Properties>
+  </Hyperlink>
+  <Hyperlink Self="h3" Name="To the plate" Source="hts1" Visible="true" DestinationUniqueKey="3">
+    <Properties><Destination type="object">hpd1</Destination></Properties>
+  </Hyperlink>
+  <Hyperlink Self="h4" Name="Nothing" Source="hpis9" Visible="true" DestinationUniqueKey="4">
+    <Properties><Destination type="object">hud1</Destination></Properties>
+  </Hyperlink>
+  <HyperlinkExternalPageDestination Self="hepd1" Name="Another file" DestinationPath="elsewhere.indd" DestinationPageIndex="2"/>
+  <HyperlinkPageItemSource Self="hpis4" Name="g" SourcePageItem="g" Hidden="false"/>
+  <Hyperlink Self="h6" Name="Out of the file" Source="hpis4" Visible="true" DestinationUniqueKey="6">
+    <Properties><Destination type="object">hepd1</Destination></Properties>
+  </Hyperlink>
+  <HyperlinkPageItemSource Self="hpis3" Name="t1" SourcePageItem="t1" Hidden="false"/>
+  <Hyperlink Self="h5" Name="To the caption" Source="hpis3" Visible="true" DestinationUniqueKey="5">
+    <Properties><Destination type="object">htd1</Destination></Properties>
+  </Hyperlink>
+"#;
+    let story = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0">
+  <Story Self="s1">
+    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+        <Content>See </Content>
+      </CharacterStyleRange>
+      <HyperlinkTextSource Self="hts1" Name="To the plate" Hidden="false">
+        <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+          <Content>the plate</Content>
+        </CharacterStyleRange>
+      </HyperlinkTextSource>
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+        <Content> overleaf, </Content>
+        <HyperlinkTextDestination Self="htd1" Name="Plate caption"/>
+        <Content>here.</Content>
+      </CharacterStyleRange>
+    </ParagraphStyleRange>
+  </Story>
+</idPkg:Story>"#;
+    let map = DESIGNMAP.replace("</Document>", &format!("{LINKS}</Document>"));
+    let bytes = zip_files(&[
+        ("designmap.xml", &map),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", STYLES),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", story),
+    ]);
+    let r = import_idml_report(&bytes, &|_| None).unwrap();
+    let d = r.document;
+    d.check().unwrap();
+
+    use designcraft_doc::{HyperlinkDest as D, HyperlinkSource as S};
+    assert_eq!(d.hyperlinks.len(), 4, "three page items and one text run: {:?}", d.hyperlinks);
+
+    // The image frame links to a URL. Its source is the item the IDML named, not any item.
+    let photo = d.hyperlinks.iter().find(|h| h.name == "Photo link").expect("the page-item link");
+    let S::Item { id } = photo.source else { panic!("a page item source: {:?}", photo.source) };
+    assert_eq!(d.item(id).map(|i| i.id), Some(id), "the source item is in the document");
+    assert_eq!(photo.dest, D::Url("https://example.com/photo.jpg".into()));
+
+    // A `mailto:` URL destination is an email link, as `hyperlink.create` makes one.
+    let mail = d.hyperlinks.iter().find(|h| h.name == "Write to us").expect("the mail link");
+    assert_eq!(mail.dest, D::Email("studio@example.com".into()));
+
+    // The text source covers the text it wrapped, and the page destination is that page's index.
+    let plate = d.hyperlinks.iter().find(|h| h.name == "To the plate").expect("the text link");
+    let S::Text { story: sid, start, end } = plate.source else { panic!("a text source: {:?}", plate.source) };
+    let text = &d.story(sid).unwrap().text;
+    assert_eq!(&text[start..end], "the plate", "the source is the text the element wrapped");
+    assert_eq!(plate.dest, D::Page(1), "`p2` is the second page");
+
+    // A text destination is a text anchor, which a link can point at since #1555: the page it
+    // leads to is wherever that text has landed, so the link follows its target as text reflows.
+    let caption = d.hyperlinks.iter().find(|h| h.name == "To the caption").expect("the anchor link");
+    let D::Anchor(aid) = caption.dest else { panic!("an anchor destination: {:?}", caption.dest) };
+    let (asid, apos) = d.find_anchor(aid).expect("the anchor resolves");
+    assert_eq!(&d.story(asid).unwrap().text[..apos], "See the plate overleaf, ", "the anchor is where the element stood");
+
+    // A `Hyperlink` whose source is not in the file is dropped, not guessed at, and the import
+    // report says so rather than letting it go missing silently.
+    assert!(!d.hyperlinks.iter().any(|h| h.name == "Nothing"), "a link with no source is not imported");
+    assert!(
+        r.warnings.iter().any(|w| w.contains("hyperlink Nothing") && w.contains("hpis9") && w.contains("dropped")),
+        "the report names the link it dropped: {:?}",
+        r.warnings
+    );
+
+    // A destination kind this importer does not read is reported as that, not as missing: a link
+    // into another document is something InDesign writes and we have nowhere to put yet.
+    assert!(!d.hyperlinks.iter().any(|h| h.name == "Out of the file"), "an external-page link is not imported");
+    assert!(
+        r.warnings.iter().any(|w| w.contains("hyperlink Out of the file") && w.contains("HyperlinkExternalPageDestination")),
+        "the report says which kind it could not read: {:?}",
+        r.warnings
+    );
+}
+
+/// The other direction of #1446: a document's own hyperlinks are written to IDML and read back.
+/// Export wrote none of them, so a link made here (or imported from an InDesign file) was lost
+/// the moment the document went out as IDML.
+#[test]
+fn round_trips_page_item_and_text_hyperlinks() {
+    use designcraft_doc::{Hyperlink, HyperlinkDest as D, HyperlinkSource as S};
+
+    let mut d = Document::new(&NewDocument { pages: 2, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let (_, sid) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "See the plate overleaf.", ParaFormat::default()).unwrap();
+    let photo = designcraft_doc::ItemId(d.alloc());
+    let frame = designcraft_doc::Item::new(photo, lid, Shape::Rectangle, shapes::rectangle(Rect::new(40.0, 420.0, 200.0, 500.0)));
+    d.insert_item(SpreadRef::Doc(0), frame, None).unwrap();
+    let caption = d.paragraph_anchor(sid, 0).unwrap();
+
+    // One of each kind a link can have: a frame to a URL, a frame to an email address, a frame to
+    // a text anchor, and a run of text to a page.
+    let at = d.story(sid).unwrap().text.find("the plate").unwrap();
+    for (name, source, dest) in [
+        ("Photo", S::Item { id: photo }, D::Url("https://example.com/photo.jpg".into())),
+        ("Studio", S::Item { id: photo }, D::Email("studio@example.com".into())),
+        ("Caption", S::Item { id: photo }, D::Anchor(caption)),
+        ("Plate", S::Text { story: sid, start: at, end: at + "the plate".len() }, D::Page(1)),
+    ] {
+        let id = d.alloc();
+        d.hyperlinks.push(Hyperlink { id, name: name.into(), source, dest });
+    }
+    d.check().unwrap();
+
+    let idml = export_idml(&d);
+    let back = import_idml(&idml).unwrap();
+    back.check().unwrap();
+
+    let named = |n: &str| back.hyperlinks.iter().find(|h| h.name == n).unwrap_or_else(|| panic!("{n} came back: {:?}", back.hyperlinks));
+    assert_eq!(back.hyperlinks.len(), 4, "every link came back: {:?}", back.hyperlinks);
+    assert_eq!(named("Photo").dest, D::Url("https://example.com/photo.jpg".into()));
+    assert_eq!(named("Studio").dest, D::Email("studio@example.com".into()), "an email link is not written as a bare URL");
+    assert_eq!(named("Plate").dest, D::Page(1), "the page destination is the same page");
+
+    // The frame links point at the frame, which has a new id on the way through.
+    let S::Item { id } = named("Photo").source else { panic!("a page item source: {:?}", named("Photo").source) };
+    assert!(back.item(id).is_some(), "the source frame is in the document");
+    assert_eq!(back.item(id).map(|i| i.shape), Some(Shape::Rectangle), "and it is the frame the link was on");
+
+    // The text link covers the same words, and the anchor link resolves to the same paragraph.
+    let S::Text { story, start, end } = named("Plate").source else { panic!("a text source: {:?}", named("Plate").source) };
+    assert_eq!(&back.story(story).unwrap().text[start..end], "the plate");
+    let D::Anchor(a) = named("Caption").dest else { panic!("an anchor destination: {:?}", named("Caption").dest) };
+    assert_eq!(back.find_anchor(a).map(|(_, pos)| pos), Some(0), "the anchor is the paragraph it was on");
+
+    // One destination element per URL, however many links lead to it.
+    let text = zip_text(&idml, "designmap.xml");
+    assert_eq!(text.matches("<HyperlinkURLDestination").count(), 2, "one for the photo and one for the mailto: {text}");
+    assert_eq!(text.matches("mailto:studio@example.com").count(), 1);
+
+    // Every `Self` names one element. Three links sit on `photo`, so there are three source
+    // elements and they cannot share a `Self`; the page destination is written once however
+    // many links lead to it, as the URL destinations are (noted in review).
+    let selfs: Vec<&str> = text.match_indices("Self=\"").map(|(i, _)| &text[i + 6..][..text[i + 6..].find('"').unwrap_or(0)]).collect();
+    let mut seen = std::collections::HashSet::new();
+    let repeated: Vec<&&str> = selfs.iter().filter(|s| !seen.insert(**s)).collect();
+    assert!(repeated.is_empty(), "no Self is written twice, but these are: {repeated:?}");
+    assert_eq!(text.matches("<HyperlinkPageItemSource").count(), 3, "one per link on the frame: {text}");
+    assert_eq!(text.matches("<HyperlinkPageDestination").count(), 1, "one for the page, not one per link to it: {text}");
+}
+
+/// A link to an anchor whose text has been deleted names no element, so writing it put a
+/// `Hyperlink` in the file whose `Destination` points at nothing: import only warns, and
+/// InDesign may refuse the file. The anchor is resolved first, as the page destination's page is
+/// (noted in review of #1446).
+#[test]
+fn a_link_to_an_anchor_the_document_no_longer_has_is_not_written() {
+    use designcraft_doc::{Hyperlink, HyperlinkDest as D, HyperlinkSource as S};
+
+    let mut d = Document::new(&NewDocument { pages: 2, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let (_, sid) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "See the plate overleaf.", ParaFormat::default()).unwrap();
+    let photo = designcraft_doc::ItemId(d.alloc());
+    let frame = designcraft_doc::Item::new(photo, lid, Shape::Rectangle, shapes::rectangle(Rect::new(40.0, 420.0, 200.0, 500.0)));
+    d.insert_item(SpreadRef::Doc(0), frame, None).unwrap();
+
+    // An anchor id the document has never had, alongside a link that is fine.
+    for (name, dest) in [("Dangling", D::Anchor(999_999)), ("Fine", D::Page(1))] {
+        let id = d.alloc();
+        d.hyperlinks.push(Hyperlink { id, name: name.into(), source: S::Item { id: photo }, dest });
+    }
+    assert!(d.find_anchor(999_999).is_none(), "the document really has no such anchor");
+    d.check().unwrap();
+
+    let idml = export_idml(&d);
+    let text = zip_text(&idml, "designmap.xml");
+    assert!(!text.contains("Dangling"), "the dangling link is not written: {text}");
+    assert_eq!(text.matches("<Hyperlink ").count(), 1, "only the link that leads somewhere: {text}");
+
+    let back = import_idml(&idml).unwrap();
+    back.check().unwrap();
+    assert_eq!(back.hyperlinks.len(), 1, "{:?}", back.hyperlinks);
+    assert_eq!(back.hyperlinks[0].name, "Fine");
+    let _ = sid;
+}
+
+/// A `HyperlinkTextSource` nests inside a `ParagraphStyleRange`, so a link whose text crosses a
+/// paragraph cannot be one element: it is written as one source per paragraph, and each piece
+/// comes back as a link of its own. Pinned so the behaviour is a decision and not a surprise, and
+/// so it is clear what has to change if IDML ever lets one source span paragraphs (#1446).
+#[test]
+fn a_hyperlink_across_a_paragraph_is_written_as_one_source_per_paragraph() {
+    use designcraft_doc::{Hyperlink, HyperlinkDest as D, HyperlinkSource as S};
+
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "first line\nsecond line", ParaFormat::default()).unwrap();
+    let text = d.story(sid).unwrap().text.clone();
+    let (start, end) = (text.find("line").unwrap(), text.find("second").unwrap() + "second".len());
+    let id = d.alloc();
+    d.hyperlinks.push(Hyperlink {
+        id,
+        name: "Across".into(),
+        source: S::Text { story: sid, start, end },
+        dest: D::Url("https://example.com/".into()),
+    });
+    d.check().unwrap();
+
+    let idml = export_idml(&d);
+    assert_eq!(zip_text(&idml, "Stories/").matches("<HyperlinkTextSource").count(), 2, "one source in each paragraph");
+
+    let back = import_idml(&idml).unwrap();
+    back.check().unwrap();
+    let across: Vec<_> = back.hyperlinks.iter().filter(|h| h.name == "Across").collect();
+    assert_eq!(across.len(), 2, "each piece is a link of its own: {:?}", back.hyperlinks);
+    let piece = |h: &Hyperlink| {
+        let S::Text { story, start, end } = h.source else { panic!("a text source: {:?}", h.source) };
+        back.story(story).unwrap().text[start..end].to_string()
+    };
+    let mut pieces: Vec<String> = across.iter().map(|h| piece(h)).collect();
+    pieces.sort();
+    // The first piece keeps the paragraph break, because the link's range covered it: the break
+    // is the last character of its paragraph, so the source that wraps that paragraph's text
+    // wraps the break with it. Between them the pieces cover exactly what the link covered.
+    assert_eq!(pieces, vec!["line\n".to_string(), "second".to_string()], "between them they cover the text the link was on");
+    assert_eq!(pieces.concat(), d.story(sid).unwrap().text[start..end], "and nothing of it is lost or added");
+    assert!(across.iter().all(|h| h.dest == D::Url("https://example.com/".into())), "both pieces lead where the link led");
+}
+
+/// A link from a frame anchored in text is kept, but PDF export finds a link's frame among the
+/// spreads' items, where an anchored frame is not: the import report says the PDF will not have it,
+/// rather than the link going missing from the PDF without a word.
+#[test]
+fn a_link_from_an_anchored_frame_is_kept_and_reported() {
+    const LINKS: &str = r#"
+  <HyperlinkURLDestination Self="hud1" Name="Photo" DestinationURL="https://example.com/photo.jpg" Hidden="false"/>
+  <HyperlinkPageItemSource Self="hpis1" Name="thumb" SourcePageItem="inl" Hidden="false"/>
+  <HyperlinkPageItemSource Self="hpis2" Name="img" SourcePageItem="img" Hidden="false"/>
+  <Hyperlink Self="h1" Name="Thumbnail link" Source="hpis1" Visible="true" DestinationUniqueKey="1">
+    <Properties><Destination type="object">hud1</Destination></Properties>
+  </Hyperlink>
+  <Hyperlink Self="h2" Name="Frame link" Source="hpis2" Visible="true" DestinationUniqueKey="2">
+    <Properties><Destination type="object">hud1</Destination></Properties>
+  </Hyperlink>
+"#;
+    let story = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0">
+  <Story Self="s1">
+    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+        <Content>See </Content>
+        <Rectangle Self="inl" ItemTransform="1 0 0 1 0 0">
+          <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+            <PathPointType Anchor="0 0"/><PathPointType Anchor="0 10"/><PathPointType Anchor="10 10"/><PathPointType Anchor="10 0"/>
+          </PathPointArray></GeometryPathType></PathGeometry></Properties>
+          <AnchoredObjectSetting AnchoredPosition="InlinePosition"/>
+        </Rectangle>
+        <Content> here.</Content>
+      </CharacterStyleRange>
+    </ParagraphStyleRange>
+  </Story>
+</idPkg:Story>"#;
+    let map = DESIGNMAP.replace("</Document>", &format!("{LINKS}</Document>"));
+    let bytes = zip_files(&[
+        ("designmap.xml", &map),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", STYLES),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", story),
+    ]);
+    let r = import_idml_report(&bytes, &|_| None).unwrap();
+    let d = r.document;
+    d.check().unwrap();
+    assert!(d.hyperlinks.iter().any(|h| h.name == "Thumbnail link"), "the link is kept: {:?}", d.hyperlinks);
+    let anchored: Vec<&String> = r.warnings.iter().filter(|w| w.contains("anchored in text")).collect();
+    assert_eq!(anchored.len(), 1, "one report, for the anchored frame's link: {:?}", r.warnings);
+    assert!(anchored[0].contains("hyperlink Thumbnail link"), "{anchored:?}");
 }
 
 #[test]
@@ -2237,6 +2947,91 @@ fn layers_import_and_export_in_stacking_order() {
     assert_eq!(back.spreads[0].items[0].layer, back.layers[1].id);
 }
 
+/// A character style based on one whose name ends in a space ("arabic purple ") inherits from
+/// it: the reference was trimmed, the base went missing and its font and colour with it.
+#[test]
+fn based_on_a_style_name_ending_in_a_space() {
+    let styles = STYLES.replace(
+        r#"<CharacterStyle Self="CharacterStyle/Strong" Name="Strong" FontStyle="Bold">"#,
+        r#"<CharacterStyle Self="CharacterStyle/purple " Name="purple " FillColor="Color/Brand">
+      <Properties><AppliedFont type="string">Source Sans 3</AppliedFont></Properties>
+    </CharacterStyle>
+    <CharacterStyle Self="CharacterStyle/purple 23 pt " Name="purple 23 pt " PointSize="23">
+      <Properties><BasedOn type="object">CharacterStyle/purple </BasedOn></Properties>
+    </CharacterStyle>
+    <CharacterStyle Self="CharacterStyle/Strong" Name="Strong" FontStyle="Bold">"#,
+    );
+    let story = STORY.replace("CharacterStyle/Strong", "CharacterStyle/purple 23 pt ");
+    let pkg = zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", &styles),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", &story),
+    ]);
+    let d = import_idml(&pkg).unwrap();
+    let st = d.styles.character.iter().find(|c| c.name == "purple 23 pt ").expect("the derived style");
+    assert_eq!(st.based_on.as_deref(), Some("purple "));
+    let sid = *d.stories.keys().next().unwrap();
+    let story = d.story(sid).unwrap();
+    let at = story.text.find("bold").unwrap();
+    let (_, base) = d.styles.resolve_para(&story.paras[0]);
+    let props = d.styles.resolve_char(&base, story.char_format_at(at + 1));
+    assert_eq!(props.font_family, "Source Sans 3");
+    let fill = d.styles.char_style_attrs("purple ").fill.expect("the base style's colour");
+    assert_eq!(props.fill, fill);
+}
+
+/// A BasedOn on lines of its own (an indented file) that names a style whose name ends in a
+/// space: only the line breaks and indentation around the reference go, not the name's space.
+#[test]
+fn based_on_on_lines_of_its_own_keeps_a_trailing_space() {
+    let styles = STYLES.replace(
+        r#"<CharacterStyle Self="CharacterStyle/Strong" Name="Strong" FontStyle="Bold">"#,
+        &[
+            r#"<CharacterStyle Self="CharacterStyle/purple " Name="purple " FillColor="Color/Brand"/>"#,
+            r#"<CharacterStyle Self="CharacterStyle/purple 23 pt " Name="purple 23 pt " PointSize="23">"#,
+            "<Properties><BasedOn type=\"object\">\n        CharacterStyle/purple \n      </BasedOn></Properties>",
+            r#"</CharacterStyle><CharacterStyle Self="CharacterStyle/Strong" Name="Strong" FontStyle="Bold">"#,
+        ]
+        .concat(),
+    );
+    let pkg = zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", &styles),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ]);
+    let d = import_idml(&pkg).unwrap();
+    let st = d.styles.character.iter().find(|c| c.name == "purple 23 pt ").expect("the derived style");
+    assert_eq!(st.based_on.as_deref(), Some("purple "));
+    assert!(d.styles.char_style_attrs("purple 23 pt ").fill.is_some(), "the base style's colour");
+}
+
+/// Layer Options › Lock Guides is IDML's `LockGuides`: read, and written back (it was always
+/// written as false).
+#[test]
+fn layer_lock_guides_round_trips() {
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+      <Layer Self="L1" Name="Grid" LockGuides="true" ShowGuides="true"/>
+      <Layer Self="L2" Name="Art"/>
+      <idPkg:Spread src="Spreads/Spread_s.xml"/>
+    </Document>"#;
+    let spread = r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+      <Spread Self="s"><Page Self="p" GeometricBounds="0 0 100 100" ItemTransform="1 0 0 1 0 0"/></Spread>
+    </idPkg:Spread>"#;
+    let d = import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", spread)])).unwrap();
+    let lock = |d: &Document, name: &str| d.layers.iter().find(|l| l.name == name).unwrap().lock_guides;
+    assert!(lock(&d, "Grid") && !lock(&d, "Art"));
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert!(lock(&back, "Grid") && !lock(&back, "Art"));
+}
+
 /// Synthetic forward references: both a body anchor and a footnote anchor own
 /// a group containing a text frame whose story is serialized later.
 #[test]
@@ -2675,6 +3470,22 @@ fn hostile_table_spans_are_clamped_before_arithmetic() {
     assert_eq!(table.cell(1, 1).unwrap().col_span, 2);
 }
 
+/// Spans are read as numbers: a fraction rounds down, a span past the table (even one too large for
+/// 32 bits) reaches its edge, and anything under 1 or not a number spans one cell.
+#[test]
+fn numeric_table_spans_round_down_and_stop_at_the_table_edge() {
+    for (raw, rows, cols) in
+        [("1.5", 1, 1), ("2.5", 2, 2), ("4000000000", 2, 3), ("1e300", 2, 3), ("0", 1, 1), ("-3", 1, 1), ("NaN", 1, 1), ("x", 1, 1)]
+    {
+        let story = CASCADE_STORY.replace("Name=\"0:0\"", &format!("Name=\"0:0\" RowSpan=\"{raw}\" ColumnSpan=\"{raw}\""));
+        let document = import_idml(&fixture_with_table_styles(CASCADE_STYLES, &story)).unwrap();
+        document.check().unwrap();
+        let table = document.stories.values().flat_map(|s| s.tables.values()).next().unwrap();
+        let cell = table.cell(0, 0).unwrap();
+        assert_eq!((cell.row_span, cell.col_span), (rows, cols), "{raw}");
+    }
+}
+
 #[test]
 fn signed_idml_edge_priorities_roundtrip_without_clamping() {
     let story = CASCADE_STORY.replace(
@@ -2761,6 +3572,45 @@ fn complete_uniform_native_style_fields_keep_legacy_identity_on_idml_roundtrip()
     let table = back.styles.table.iter().find(|s| s.name == "Uniform").unwrap();
     assert_eq!(table.border.as_ref(), Some(&stroke));
     assert!(table.borders.iter().all(designcraft_doc::CellStrokeAttrs::is_empty));
+}
+
+#[test]
+fn table_style_row_fills_overlay_legacy_alt_rows_on_idml_roundtrip() {
+    let mut document = import_idml(&fixture()).unwrap();
+    document.styles_mut().table.push(designcraft_doc::TableStyle {
+        name: "RowFillsOverlay".into(),
+        alt_rows: Some(designcraft_doc::AltFills {
+            first: 2,
+            first_color: designcraft_color::swatch::PAPER.into(),
+            first_tint: 0.25,
+            next: 3,
+            next_color: designcraft_color::swatch::BLACK.into(),
+            next_tint: 0.5,
+            skip_first: 0,
+            skip_last: 0,
+        }),
+        row_fills: designcraft_doc::AltFillsAttrs {
+            first: Some(0),
+            first_color: Some(designcraft_color::swatch::BLACK.into()),
+            first_tint: Some(0.8),
+            next: Some(1),
+            next_color: Some(designcraft_color::swatch::PAPER.into()),
+            next_tint: Some(0.1),
+            skip_first: Some(1),
+            skip_last: Some(2),
+        },
+        ..Default::default()
+    });
+    let back = import_idml(&export_idml(&document)).unwrap();
+    let table = back.styles.table.iter().find(|s| s.name == "RowFillsOverlay").unwrap();
+    assert_eq!(table.row_fills.first, Some(0));
+    assert_eq!(table.row_fills.first_color.as_deref(), Some(designcraft_color::swatch::BLACK));
+    assert!((table.row_fills.first_tint.unwrap() - 0.8).abs() < 1e-4);
+    assert_eq!(table.row_fills.next, Some(1));
+    assert_eq!(table.row_fills.next_color.as_deref(), Some(designcraft_color::swatch::PAPER));
+    assert!((table.row_fills.next_tint.unwrap() - 0.1).abs() < 1e-4);
+    assert_eq!(table.row_fills.skip_first, Some(1));
+    assert_eq!(table.row_fills.skip_last, Some(2));
 }
 
 #[test]
@@ -2882,6 +3732,46 @@ fn list_numbering_format_expression_and_bullet_import_and_round_trip() {
     let d = import_idml(&bytes).unwrap();
     check(&d);
     check(&import_idml(&export_idml(&d)).unwrap());
+}
+
+/// The items of a group, and those pasted into a frame, carry no ItemLayer in IDML: they sit on
+/// the group's or the frame's layer, not on the front layer (which may be hidden or locked and
+/// took their wrap and editing with it).
+#[test]
+fn group_children_sit_on_the_groups_layer() {
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+      <Layer Self="L1" Name="Background"/>
+      <Layer Self="L2" Name="Hidden" Visible="false" Locked="true"/>
+      <idPkg:Spread src="Spreads/Spread_s.xml"/>
+    </Document>"#;
+    let rect = |me: &str| {
+        format!(
+            r#"<Rectangle Self="{me}"><Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+            <PathPointType Anchor="0 0"/><PathPointType Anchor="0 10"/><PathPointType Anchor="10 10"/><PathPointType Anchor="10 0"/>
+            </PathPointArray></GeometryPathType></PathGeometry></Properties></Rectangle>"#
+        )
+    };
+    let spread = format!(
+        r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Spread Self="s">
+        <Page Self="p" GeometricBounds="0 0 100 100" ItemTransform="1 0 0 1 0 0"/>
+        <Group Self="g" ItemLayer="L1" ItemTransform="1 0 0 1 0 0">{}<Group Self="g2" ItemTransform="1 0 0 1 0 0">{}</Group></Group>
+        {}
+        </Spread></idPkg:Spread>"#,
+        rect("a"),
+        rect("b"),
+        // A frame with an item pasted into it.
+        rect("f").replace(r#"Self="f""#, r#"Self="f" ItemLayer="L1""#).replace("</Rectangle>", &format!("{}</Rectangle>", rect("c")))
+    );
+    let d = import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", &spread)])).unwrap();
+    let background = d.layers.iter().find(|l| l.name == "Background").unwrap().id;
+    let items = &d.spreads[0].items;
+    assert!(items.len() == 2 && items[1].shape == Shape::Rectangle && items[1].has_nested_items(), "{items:?}");
+    let mut layers = Vec::new();
+    for it in items {
+        it.walk(&mut |i| layers.push(i.layer));
+    }
+    assert_eq!(layers.len(), 6);
+    assert!(layers.iter().all(|l| *l == background), "{layers:?}");
 }
 
 /// InDesign can write `AppliedFont` with its `$ID/` prefix (`$ID/Source Serif 4`). The text is
@@ -3826,6 +4716,8 @@ fn object_style_effects_round_trip() {
     };
     d.styles_mut().object.push(ObjectStyle { name: "Photo".into(), effects: Some(fx.clone()), ..Default::default() });
     d.styles_mut().object.push(ObjectStyle { name: "Plain".into(), fill: Some(Fill::swatch("Black")), ..Default::default() });
+    let rounded = designcraft_geom::corners::CornerOptions::uniform(designcraft_geom::corners::CornerShape::Rounded, 9.0);
+    d.styles_mut().object.push(ObjectStyle { name: "Rounded".into(), corners: Some(rounded), ..Default::default() });
     let lid = d.default_layer();
     let id = designcraft_doc::ItemId(d.alloc());
     let mut it = designcraft_doc::Item::new(id, lid, Shape::Rectangle, shapes::rectangle(Rect::new(40.0, 40.0, 140.0, 140.0)));
@@ -3856,6 +4748,9 @@ fn object_style_effects_round_trip() {
     assert!((ds.distance - 5.0).abs() < 1e-6 && (ds.angle - DropShadow::default().angle).abs() < 1e-6, "{ds:?}");
     assert_eq!(got.feather, 3.0);
     assert!(style("Plain").effects.is_none());
+    // Corner options (Stroke & Corner Options).
+    assert_eq!(style("Rounded").corners, Some(rounded));
+    assert_eq!(style("Plain").corners, None);
     // The frame's effects are the style's, so it follows later edits of the style.
     let frames: Vec<_> = back.spreads[0].items.iter().filter(|i| i.object_style == "Photo").collect();
     assert_eq!(frames[0].effects, got);
@@ -3975,6 +4870,36 @@ fn style_names_ending_in_a_space_and_partial_rule_overrides_import() {
     assert_ne!(black.color, white.color, "only the colour is overridden");
 }
 
+/// A paragraph style whose `BasedOn` sits on lines of its own (an indented file) takes the
+/// rule settings it doesn't set from the style it is based on.
+#[test]
+fn a_rule_inherits_through_a_based_on_on_lines_of_its_own() {
+    let styles = STYLES.replace(
+        r#"  </RootParagraphStyleGroup>"#,
+        "    <ParagraphStyle Self=\"ParagraphStyle/Base\" Name=\"Base\" RuleAbove=\"true\" RuleAboveLineWeight=\"16\" RuleAboveOffset=\"-3\">
+      <Properties><BasedOn type=\"string\">$ID/[No paragraph style]</BasedOn></Properties>
+    </ParagraphStyle>
+    <ParagraphStyle Self=\"ParagraphStyle/Derived\" Name=\"Derived\">
+      <Properties><BasedOn type=\"object\">
+        ParagraphStyle/Base
+      </BasedOn><RuleAboveColor type=\"object\">Color/Black</RuleAboveColor></Properties>
+    </ParagraphStyle>
+    <ParagraphStyle Self=\"ParagraphStyle/Spaced\" Name=\"Spaced\">
+      <Properties><BasedOn type=\"object\">
+        ParagraphStyle/Base 
+      </BasedOn><RuleAboveColor type=\"object\">Color/Black</RuleAboveColor></Properties>
+    </ParagraphStyle>
+  </RootParagraphStyleGroup>",
+    );
+    let d = import_idml(&fixture_with_table_styles(&styles, STORY)).unwrap();
+    // "Spaced" has a space before the line break, and no style is named with that space.
+    for name in ["Derived", "Spaced"] {
+        let rule = d.styles.paragraph.iter().find(|s| s.name == name).unwrap().para.rule_above.clone().unwrap();
+        assert!(rule.on, "{name}: the rule stays on");
+        assert_eq!((rule.weight, rule.offset), (16.0, -3.0), "{name}: weight and offset come from the base style");
+    }
+}
+
 #[test]
 fn a_style_setting_only_a_rules_type_gap_or_keep_in_frame_overrides_it() {
     let styles = STYLES.replace(
@@ -4022,7 +4947,7 @@ fn missing_linked_graphics_show_their_preview_and_keep_their_link() {
     let d = crate::import_idml_report_with_previews(&fixture(), &|_| None, &previews).unwrap().document;
     let img = d.spreads.iter().flat_map(|sp| sp.items.iter()).find(|i| i.graphic().is_some()).unwrap();
     let a = &d.assets[&img.graphic().unwrap().asset];
-    assert_eq!(a.data.as_slice(), png.as_slice(), "the preview shows");
+    assert_eq!(a.data.load().unwrap().as_slice(), png.as_slice(), "the preview shows");
     assert_eq!(a.mime, "image/jpeg", "the link's format, not the preview's");
     assert_eq!(a.link.as_deref(), Some("/definitely/missing dir/photo.jpg"), "relinking still finds the file");
     // Without a preview it stays empty, as before.
@@ -4066,7 +4991,10 @@ fn a_preview_keeps_the_links_format_and_pixel_size_and_is_shared() {
     // 40 × 30 pt at 300 ppi, from the link, not the preview's 4 × 3.
     assert_eq!((photo.mime.as_str(), photo.pixels), ("image/jpeg", Some((167, 125))));
     assert_eq!(logo.mime, "application/pdf", "a placed PDF stays a PDF, for IDML export");
-    assert!(std::sync::Arc::ptr_eq(&photo.data, &png) && std::sync::Arc::ptr_eq(&logo.data, &png), "the preview's bytes are not copied");
+    assert!(
+        std::sync::Arc::ptr_eq(photo.data.embedded_bytes().unwrap(), &png) && std::sync::Arc::ptr_eq(logo.data.embedded_bytes().unwrap(), &png),
+        "the preview's bytes are not copied"
+    );
 }
 
 #[test]
@@ -4235,7 +5163,7 @@ fn oversized_part_is_refused() {
     }
     assert_eq!(patched, 2);
     let Err(err) = import_idml(&bytes) else { panic!("an oversized part imported") };
-    assert!(err.to_string().contains("limit"), "{err}");
+    assert!(err.to_string().contains("IDML part"), "{err}");
 }
 
 /// A package with more entries than any document needs is refused before any is read.
@@ -4773,7 +5701,7 @@ fn exports_graphic_in_table_cell() {
         id: asset,
         name: "tick.png".into(),
         mime: "image/png".into(),
-        data: std::sync::Arc::new(vec![1, 2, 3]),
+        data: designcraft_doc::AssetData::embedded(vec![1, 2, 3]),
         ..Default::default()
     });
     let mut t = designcraft_doc::Table::new(d.alloc(), 2, 2, 0, 0, 200.0);
@@ -5043,4 +5971,45 @@ fn only_exactly_generated_cross_reference_text_is_regenerated() {
     let s = back.stories.values().find(|s| !s.xrefs.is_empty()).unwrap();
     let got: Vec<Option<&str>> = s.xrefs.iter().map(|x| x.text.as_deref()).collect();
     assert_eq!(got, [Some("Page <pageNum />, revised"), None, Some("Seite <pageNum />")]);
+}
+
+/// A story part holding `before`, then the anchored text frame `a1` (120 × 40 pt) with
+/// attributes `attrs` (its story reference), then `after`.
+fn story_with_anchored_text_frame(before: &str, attrs: &str, after: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0">
+  <Story Self="s1">
+    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Text%3aBody">
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+        <Content>{before}</Content>
+        <TextFrame Self="a1" {attrs} PreviousTextFrame="n" NextTextFrame="n" ItemTransform="1 0 0 1 10 5">
+          <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+            <PathPointType Anchor="-10 -45"/><PathPointType Anchor="-10 -5"/><PathPointType Anchor="110 -5"/><PathPointType Anchor="110 -45"/>
+          </PathPointArray></GeometryPathType></PathGeometry></Properties>
+          <AnchoredObjectSetting AnchoredPosition="InlinePosition"/>
+        </TextFrame>
+        <Content>{after}</Content>
+      </CharacterStyleRange>
+    </ParagraphStyleRange>
+  </Story>
+</idPkg:Story>"#
+    )
+}
+
+/// An anchored text frame whose ParentStory is unknown or missing gets an empty story threaded to
+/// it. The empty story was registered under one key and looked up under another when threading,
+/// so the frame was left out of its thread and the import failed ("embedded text frame … not in
+/// its story's thread").
+#[test]
+fn anchored_text_frames_with_unknown_stories_import_with_empty_ones() {
+    for attrs in [r#"ParentStory="nope""#, ""] {
+        let d = import_idml_with(&fixture_with_story(&story_with_anchored_text_frame("Before ", attrs, " after")), &|_| None).unwrap();
+        d.check().unwrap();
+        let host = d.stories.values().find(|s| s.text.starts_with("Before")).unwrap();
+        let frame = &host.objects[0].item;
+        let shown = d.story(frame.text_frame().unwrap().story).unwrap();
+        assert!(shown.text.is_empty(), "{attrs}");
+        assert_eq!(shown.frames, vec![frame.id], "{attrs}");
+    }
 }

@@ -21,13 +21,48 @@ pub(crate) struct Sheet {
 pub(crate) const MARK_LEN: f64 = 18.0;
 
 /// Whether a layer's items go into the PDF.
-pub(crate) fn layer_exported(layer: &designcraft_doc::Layer) -> bool {
+pub fn layer_exported(layer: &designcraft_doc::Layer) -> bool {
     layer.visible && layer.printable
 }
 
 /// Whether an item and everything inside it go into the PDF, its layer aside.
-pub(crate) fn item_exported(it: &Item) -> bool {
+pub fn item_exported(it: &Item) -> bool {
     !it.hidden && !it.nonprinting
+}
+
+/// The items PDF export draws inside `it`: every item pasted into a frame (a frame keeps the
+/// states of a multi-state group converted to it, and draws them all), or a group's shown
+/// children (only the active state of a multi-state object).
+pub fn drawn_children(it: &Item) -> impl Iterator<Item = &Arc<Item>> {
+    let nested = it.has_nested_items();
+    it.children().iter().filter(move |_| nested).chain(it.shown_children().filter(move |_| !nested))
+}
+
+/// The parent pages' items that page `pi` of spread `si` shows, on exported layers, each with the
+/// offset that moves it onto the page: the parent's bases first, then the parent. None when the
+/// page hides parent items; the items the page overrides are left out (their overrides are the
+/// spread's own items).
+pub fn shown_parent_items(doc: &Document, si: usize, pi: usize) -> Vec<(Affine, &Arc<Item>)> {
+    let Some(page) = doc.spreads.get(si).and_then(|sp| sp.pages.get(pi)).filter(|page| page.show_parent_items) else { return Vec::new() };
+    // What the canvas hides: this page's overrides and those of the parent pages behind it.
+    let overridden = doc.overridden_parent_items(SpreadRef::Doc(si), pi);
+    let mut out = Vec::new();
+    for (ppi, ppage) in doc.shown_parent_pages(SpreadRef::Doc(si), pi) {
+        let Some(parent) = doc.parents.get(ppi) else { continue };
+        let Some(ppg) = parent.pages.get(ppage) else { continue };
+        let dx = page.x - ppg.x;
+        for it in &parent.items {
+            if overridden.contains(&it.id) || !doc.layer(it.layer).is_some_and(layer_exported) {
+                continue;
+            }
+            // Parent items belong to the parent page they sit on.
+            if parent.page_at_x(it.bounds().center().x) != Some(ppage) && parent.pages.len() > 1 {
+                continue;
+            }
+            out.push((Affine::translate((dx, 0.0)), it));
+        }
+    }
+    out
 }
 
 /// Every item of spread `si` that goes into the PDF, with its parent's transform: the items on
@@ -118,7 +153,14 @@ pub fn print_color(doc: &Document, opts: &PdfOptions) -> bool {
 
 /// Like [`export_pdf`], also returning warnings about approximated or dropped features.
 pub fn export_pdf_with_report(doc: &Document, cache: &Cache, opts: &PdfOptions) -> Result<ExportReport> {
-    write::guard(|| export_pdf_with_report_inner(doc, cache, opts))
+    write::guard(|| export_pdf_with_report_inner(doc, cache, opts, &designcraft_color::cms::active()))
+}
+
+/// [`export_pdf_with_report`] with the colour settings of `cms` for the print output, rather than
+/// the process-wide ones other tests share.
+#[cfg(test)]
+pub(crate) fn export_pdf_with_cms(doc: &Document, cache: &Cache, opts: &PdfOptions, cms: &designcraft_color::cms::Cms) -> Result<ExportReport> {
+    write::guard(|| export_pdf_with_report_inner(doc, cache, opts, cms))
 }
 
 /// Form fields (Buttons and Forms) and, for interactive PDF, video and sound; not in PDF/X
@@ -141,7 +183,7 @@ fn add_form_fields(bytes: &mut Vec<u8>, warnings: &mut Vec<String>, doc: &Docume
     }
 }
 
-fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions) -> Result<ExportReport> {
+fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions, cms: &designcraft_color::cms::Cms) -> Result<ExportReport> {
     let sheets = sheets(doc, opts)?;
     let (version, archival) = match opts.standard {
         Standard::None => (PdfVersion::Pdf17, None),
@@ -151,14 +193,19 @@ fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions
     };
     let configuration = write::configuration(version, archival)?;
     let mut warnings = Vec::new();
-    let base = if print_color(doc, opts) {
+    let mut x1a_process = None;
+    let (base, cmyk_icc) = if print_color(doc, opts) {
         // An output intent only for PDF/X, as in InDesign.
-        let (settings, warning) = crate::pdfx::print_settings(opts.standard.is_pdfx())?;
+        let (settings, icc, warning) = crate::pdfx::print_settings_and_profile_with(cms, opts.standard.is_pdfx())?;
+        if opts.standard == Standard::PdfX1a {
+            let profile = crate::pdfx::output_profile(cms, warning.is_some());
+            x1a_process = crate::pdfx1a::ProcessConversion::new(&profile, cms.settings().bpc);
+        }
         warnings.extend(warning);
         let pdfx_version = (opts.standard == Standard::PdfX4).then(|| "PDF/X-4".to_string());
-        krilla::SerializeSettings { pdfx_version, ..settings }
+        (krilla::SerializeSettings { pdfx_version, ..settings }, Some(icc))
     } else {
-        krilla::SerializeSettings::default()
+        (krilla::SerializeSettings::default(), None)
     };
     let settings = krilla::SerializeSettings { compress_content_streams: opts.compress, configuration, ..base };
     let title = opts.title.clone().unwrap_or_else(|| doc.title.clone());
@@ -177,6 +224,7 @@ fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions
         clip: Rect::ZERO,
         warnings,
         images: HashMap::new(),
+        outputs: HashMap::new(),
         images_by_content: ImageContentCache::default(),
         #[cfg(test)]
         image_conversions: 0,
@@ -192,6 +240,7 @@ fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions
         fonts: HashMap::new(),
         reverse_cmaps: HashMap::new(),
         rgb_only: archival.is_some(),
+        x1a_process,
         tags: Vec::new(),
         story_tags: HashMap::new(),
         tag_story: None,
@@ -254,11 +303,14 @@ fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions
     }
     add_form_fields(&mut bytes, &mut warnings, doc, &sheets, opts);
     if opts.standard == Standard::PdfX4 {
-        // The XMP dates krilla doesn't write, then check the result.
+        // The XMP dates krilla doesn't write, then check the result after DefaultCMYK is attached.
         match crate::pdfx::make_pdfx4(&bytes, created) {
             Some(b) => bytes = b,
             None => warnings.push("PDF/X-4: the XMP metadata date couldn't be added".into()),
         }
+    }
+    bytes = crate::default_cmyk::attach(bytes, cmyk_icc.as_deref(), opts.standard, &mut warnings)?;
+    if opts.standard == Standard::PdfX4 {
         for issue in crate::pdfx::check_pdfx4(&bytes) {
             warnings.push(format!("PDF/X-4: {issue}"));
         }

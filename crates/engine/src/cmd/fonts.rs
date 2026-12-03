@@ -94,21 +94,30 @@ fn list(d: &Document) -> Vec<Value> {
     used_fonts(d).into_iter().map(|font| json!(font)).collect()
 }
 
-type FontTally = BTreeMap<(String, String), (usize, std::collections::BTreeSet<char>)>;
+pub(super) type FontTally = BTreeMap<(String, String), (usize, std::collections::BTreeSet<char>)>;
 
 /// Count the characters of every run of one story against the font each resolves to.
 fn tally_story(d: &Document, st: &Story, used: &mut FontTally) {
-    let ranges = st.para_ranges();
-    for (pi, r) in ranges.iter().enumerate() {
-        let (_, base) = d.styles.resolve_para(&st.paras[pi]);
+    tally_range(d, st, 0..st.text.len(), used);
+}
+
+/// Count the characters in the byte range `within` of a story against the font each resolves to;
+/// a composite font counts each character under the font of its entry. An empty paragraph counts
+/// the font of its mark, which still sets its line.
+pub(super) fn tally_range(d: &Document, st: &Story, within: std::ops::Range<usize>, used: &mut FontTally) {
+    let to_end = within.end >= st.text.len();
+    for (pi, r) in st.para_ranges().iter().enumerate() {
+        let Some(para) = st.paras.get(pi) else { continue };
+        let (_, base) = d.styles.resolve_para(para);
+        let mark = r.is_empty() && within.start <= r.start && (r.start < within.end || to_end);
         for (rr, fmt) in st.runs() {
-            let n = st.text[rr.start.max(r.start)..rr.end.min(r.end).max(rr.start.max(r.start))].chars().count();
-            if n == 0 && !(r.is_empty() && rr.contains(&r.start)) {
+            let start = rr.start.max(r.start).max(within.start);
+            let text = st.text.get(start..rr.end.min(r.end).min(within.end).max(start)).unwrap_or("");
+            if text.is_empty() && !(mark && rr.contains(&r.start)) {
                 continue;
             }
             let p = d.styles.resolve_char(&base, fmt);
             if let Some(f) = d.styles.composite_font(&p.font_family) {
-                let text = st.text.get(rr.start.max(r.start)..rr.end.min(r.end).max(rr.start.max(r.start))).unwrap_or("");
                 for c in text.chars() {
                     if let Some(e) = f.entry(c) {
                         let entry = used.entry((e.family.clone(), e.style.clone())).or_default();
@@ -118,17 +127,23 @@ fn tally_story(d: &Document, st: &Story, used: &mut FontTally) {
                 }
             } else {
                 let entry = used.entry((p.font_family, p.font_style)).or_default();
-                entry.0 += n;
-                entry.1.extend(st.text.get(rr.start.max(r.start)..rr.end.min(r.end).max(rr.start.max(r.start))).unwrap_or("").chars());
+                entry.0 += text.chars().count();
+                entry.1.extend(text.chars());
             }
         }
     }
 }
 
 pub(super) fn used_fonts(d: &Document) -> Vec<UsedFont> {
-    let db = designcraft_fonts::FontDb::global().scoped(d.font_scope);
     let mut used = FontTally::new();
     for_each_story(d, &mut |st| tally_story(d, st, &mut used));
+    describe_fonts(d, used)
+}
+
+/// The tallied fonts as this document's fonts resolve them: missing, a substitute style, or the
+/// face itself (missing ones first).
+pub(super) fn describe_fonts(d: &Document, used: FontTally) -> Vec<UsedFont> {
+    let db = designcraft_fonts::FontDb::global().scoped(d.font_scope);
     let mut out: Vec<UsedFont> = used
         .into_iter()
         .map(|((family, style), (n, characters))| {
@@ -538,5 +553,39 @@ mod resolution_tests {
         assert_eq!(after[0]["matchStatus"], "exact");
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(before, s.execute("font.list", &json!({})).unwrap());
+    }
+
+    /// #2618: a face's legacy family name with a style it doesn't have (`Source Serif 4
+    /// Semibold` `Regular`, which the lookup takes to Source Serif 4 Regular) is a substitute,
+    /// not exact; the typographic name and an alternate spelling of it stay exact.
+    #[test]
+    fn a_legacy_family_name_resolving_to_another_face_is_a_style_substitute() {
+        let status = |family: &str, style: &str| {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            s.execute("frame.create", &json!({"rect":[20,20,300,400],"content":"text","text":"Body"})).unwrap();
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let sid = *d.stories.keys().next().unwrap();
+            d.story_mut(sid).unwrap().format_chars(0..4, |f| {
+                f.over.font_family = Some(family.into());
+                f.over.font_style = Some(style.into());
+            });
+            let list = s.execute("font.list", &json!({})).unwrap();
+            let font = list.as_array().unwrap().iter().find(|f| f["family"] == family).cloned().unwrap();
+            let preflight = s.execute("preflight.run", &json!({})).unwrap();
+            let flagged = preflight["issues"].as_array().unwrap().iter().any(|i| i["kind"] == "missingFontStyle");
+            (font, flagged)
+        };
+        let (font, flagged) = status("Source Serif 4 Semibold", "Regular");
+        assert_eq!((font["resolvedFamily"].as_str(), font["resolvedStyle"].as_str()), (Some("Source Serif 4"), Some("Regular")), "{font}");
+        assert_eq!(font["matchStatus"], "styleSubstitute", "{font}");
+        assert_eq!(font["styleMissing"], true);
+        assert_eq!(font["missing"], false);
+        assert!(flagged, "preflight reports the substituted style");
+        for (family, style) in [("Source Serif 4", "Semibold"), ("Source Serif 4 (OTF)", "Semibold"), ("Source Serif 4", "Regular")] {
+            let (font, flagged) = status(family, style);
+            assert_eq!(font["matchStatus"], "exact", "{family} {style}: {font}");
+            assert!(!flagged, "{family} {style}");
+        }
     }
 }

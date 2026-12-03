@@ -96,6 +96,10 @@ impl<'a> Rules<'a> {
                 leading(right) - before_right
             } else if right == 22 {
                 trailing(left) - after_left
+            } else if self.base != Base::Chinese && closing_bracket(left) && middle_dot(right) {
+                leading(right) - before_right
+            } else if self.base != Base::Chinese && middle_dot(left) && opening(right) {
+                trailing(left) - after_left
             } else {
                 trailing(left).max(leading(right)) - after_left.max(before_right)
             }
@@ -126,9 +130,41 @@ impl<'a> Rules<'a> {
         if right == 22 {
             return Aki::fixed(if self.base == Base::LineEndHalfEm { 0.0 } else { trailing(left) });
         }
+        // Consecutive punctuation in the Japanese sets (JLREQ 3.1.4): opening brackets together,
+        // and closing brackets, commas and full stops together, touch. A middle dot (・：；) after
+        // a closing bracket or before an opening one keeps only its own quarter em. Other
+        // neighbours keep the larger blank, so a closing bracket and an opening one are half an
+        // em apart. The Chinese sets keep the larger blank throughout.
+        let closing = |c| matches!(c, 2 | 6 | 21 | 28..=31);
+        if self.base != Base::Chinese {
+            if (opening(left) && opening(right)) || (closing(left) && closing(right)) {
+                return Aki::default();
+            }
+            if (closing_bracket(left) && middle_dot(right)) || (middle_dot(left) && opening(right)) {
+                return Aki { min: 0.0, desired: 0.25, max: 0.25, priority: 1, discrete: false };
+            }
+        }
         let punctuation = trailing(left).max(leading(right));
         if punctuation > 0.0 {
-            return Aki { min: 0.0, desired: punctuation, max: punctuation, priority: 1, discrete: false };
+            // The Japanese sets take a line in at the quarter ems of middle dots (・：；) first, then
+            // at the half ems of brackets and commas, and don't reduce the space after a full stop
+            // (JLREQ 3.8.3). ！？ share the first tier: JLREQ sets them solid (Table 1) and
+            // gives the quarter em only as an alternative (3.1.6), so reducing it first returns
+            // to that default. The tier follows the character classes, not the blank's size. The
+            // Chinese sets reduce all punctuation blanks together.
+            let japanese = self.base != Base::Chinese;
+            // After: closing brackets (2, 28 」, 29 ）), full stops (6 。, 31 ．) and commas
+            // (21 、, 30 ，). Before: opening brackets (1, 26 「, 27 （).
+            let bracket_or_comma = matches!(left, 2 | 6 | 21 | 28..=31) || matches!(right, 1 | 26 | 27);
+            // Full stops: 6 。 and 31 ．.
+            let full_stop = matches!(left, 6 | 31);
+            return Aki {
+                min: if japanese && full_stop { punctuation } else { 0.0 },
+                desired: punctuation,
+                max: punctuation,
+                priority: if japanese && bracket_or_comma { 2 } else { 1 },
+                discrete: false,
+            };
         }
         let roman = |c| matches!(c, 18 | 25);
         let ideograph = |c| matches!(c, 3 | 7..=9 | 11 | 12 | 24 | 33);
@@ -140,6 +176,16 @@ impl<'a> Rules<'a> {
         }
         Aki::default()
     }
+}
+
+fn opening(c: i16) -> bool {
+    matches!(c, 1 | 26 | 27)
+}
+fn closing_bracket(c: i16) -> bool {
+    matches!(c, 2 | 28 | 29)
+}
+fn middle_dot(c: i16) -> bool {
+    matches!(c, 5 | 32)
 }
 
 pub fn valid_class(c: i16) -> bool {
@@ -238,6 +284,36 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_punctuation_touches_except_closing_before_opening() {
+        let styles = Styles::default();
+        for set in ["LineEndAllOneHalfEmEnum", "LineEndAllOneEmEnum"] {
+            let rules = Rules::resolve(&styles, set).unwrap().unwrap();
+            let aki = |a: char, b: char| rules.pair(class(a), class(b)).desired;
+            for (a, b) in
+                [('」', '。'), ('」', '、'), ('。', '」'), ('、', '」'), ('」', '』'), ('）', '」'), ('，', '）'), ('「', '『'), ('（', '「')]
+            {
+                assert_eq!(aki(a, b), 0.0, "{set}: {a}{b}");
+            }
+            for (a, b) in [('」', '「'), ('。', '「'), ('、', '（'), ('」', '漢'), ('漢', '「')] {
+                assert_eq!(aki(a, b), 0.5, "{set}: {a}{b}");
+            }
+            // A middle dot keeps its quarter em beside a bracket (JLREQ 3.1.4, Figure 69 ⑦).
+            for (a, b) in [('」', '・'), ('）', '：'), ('』', '；'), ('・', '「'), ('；', '（'), ('：', '〈')] {
+                assert_eq!(aki(a, b), 0.25, "{set}: {a}{b}");
+            }
+            // After a comma or full stop the larger blank stays.
+            assert_eq!(aki('、', '・'), 0.5, "{set}: 、・");
+        }
+        // The Chinese sets are unchanged: the larger blank stays between any two marks.
+        for set in ["SimpChineseDefault", "TradChineseDefault"] {
+            let rules = Rules::resolve(&styles, set).unwrap().unwrap();
+            for (a, b) in [('」', '。'), ('，', '）'), ('「', '『'), ('」', '「'), ('」', '・'), ('・', '「')] {
+                assert_eq!(rules.pair(class(a), class(b)).desired, 0.5, "{set}: {a}{b}");
+            }
+        }
+    }
+
+    #[test]
     fn one_em_line_end_set_keeps_closing_punctuation_full_at_line_end_only() {
         let styles = Styles::default();
         let one = Rules::resolve(&styles, "LineEndAllOneEmEnum").unwrap().unwrap();
@@ -271,6 +347,40 @@ mod tests {
         for (l, r) in [(12, 18), (22, class('（')), (class('。'), 22), (12, 12)] {
             let (a, b) = (missing.pair(l, r), nothing.pair(l, r));
             assert_eq!((a.min, a.desired, a.max, a.priority), (b.min, b.desired, b.max, b.priority), "{l}/{r}");
+        }
+    }
+
+    #[test]
+    fn middle_dots_reduce_first_and_a_full_stops_space_never() {
+        let styles = Styles::default();
+        for set in ["LineEndAllOneHalfEmEnum", "LineEndAllOneEmEnum"] {
+            let rules = Rules::resolve(&styles, set).unwrap().unwrap();
+            let aki = |a: char, b: char| rules.pair(class(a), class(b));
+            // Middle dots' quarter ems, then brackets' and commas' half ems, then wa-ō aki.
+            let (dot, after_dot, comma, close, open, wa_ou) =
+                (aki('漢', '・'), aki('・', '漢'), aki('、', '漢'), aki('」', '漢'), aki('漢', '「'), aki('漢', 'A'));
+            assert!(dot.priority == after_dot.priority && dot.priority < comma.priority, "{set}");
+            assert!(comma.priority == close.priority && close.priority == open.priority && open.priority < wa_ou.priority, "{set}");
+            assert_eq!((dot.min, comma.min, close.min, open.min), (0.0, 0.0, 0.0, 0.0), "{set}");
+            // The tier follows the class: ：；！？ share the middle dots' tier, and a bracket's half
+            // em beside one of them stays with the brackets.
+            for (a, b) in [('漢', '：'), ('；', '漢'), ('漢', '！'), ('？', '漢')] {
+                assert_eq!(aki(a, b).priority, dot.priority, "{set}: {a}{b}");
+            }
+            assert_eq!(aki('！', '「').priority, open.priority, "{set}: ！「");
+            // After a full stop the half em stays, before an opening bracket too.
+            for b in ['漢', '「'] {
+                let a = aki('。', b);
+                assert_eq!((a.min, a.desired), (0.5, 0.5), "{set}: 。{b}");
+            }
+        }
+        // The Chinese sets are unchanged: every punctuation blank reduces together, to nothing.
+        for set in ["SimpChineseDefault", "TradChineseDefault"] {
+            let rules = Rules::resolve(&styles, set).unwrap().unwrap();
+            for (a, b) in [('漢', '・'), ('、', '漢'), ('」', '漢'), ('漢', '「'), ('。', '漢')] {
+                let aki = rules.pair(class(a), class(b));
+                assert_eq!((aki.min, aki.priority), (0.0, 1), "{set}: {a}{b}");
+            }
         }
     }
 }
