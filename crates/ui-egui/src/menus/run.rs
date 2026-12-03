@@ -97,6 +97,22 @@ fn is_idml_path(path: &str) -> bool {
     designcraft_engine::SaveFormat::of_path(path) == designcraft_engine::SaveFormat::Idml
 }
 
+/// A native save failure needs to stay visible even if another action changes the status line.
+fn run_native_save(app: &mut DesignApp, command: &str, params: Value) -> Result<Value, String> {
+    let result = app.run(command, params);
+    // Quit owns its confirmation and retry flow. Its error stays in the status line.
+    if let Err(error) = &result
+        && app.quitting.is_none()
+    {
+        if app.ui.dialog.as_ref().is_some_and(|dialog| dialog.id == "findChange") {
+            app.session.reset_find_scope();
+        }
+        let document = app.session.active().map(|active| active.doc.title.as_str()).unwrap_or_default();
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("alert", json!({"title": "Can't Save the File", "file": document, "message": error})));
+    }
+    result
+}
+
 /// File › Save As: asks where (suggesting the `ext` format), saves there, then runs `after`.
 #[track_caller]
 fn save_as_dialog(app: &mut DesignApp, ext: &str, after: After) -> Result<Value, String> {
@@ -108,7 +124,7 @@ fn save_as_dialog(app: &mut DesignApp, ext: &str, after: After) -> Result<Value,
 fn save_as_checked(app: &mut DesignApp, path: String, after: After) -> Result<Value, String> {
     guard_idml_loss(app, is_idml_path(&path), move |app, answer| match answer {
         LossyAnswer::SaveAnyway => save_when_checked(app, move |app| {
-            app.run("file.saveAs", json!({"path": path, "allowLoss": true}))?;
+            run_native_save(app, "file.saveAs", json!({"path": path, "allowLoss": true}))?;
             after(app)
         }),
         LossyAnswer::SaveAsDesigncraft => save_as_dialog(app, designcraft_engine::SaveFormat::Designcraft.extension(), after),
@@ -122,7 +138,7 @@ fn save_to_own_file(app: &mut DesignApp, after: After) -> Result<Value, String> 
     let idml = app.session.active().and_then(|d| d.path.as_deref()).is_some_and(is_idml_path);
     guard_idml_loss(app, idml, move |app, answer| match answer {
         LossyAnswer::SaveAnyway => save_when_checked(app, move |app| {
-            app.run("file.save", json!({"allowLoss": true}))?;
+            run_native_save(app, "file.save", json!({"allowLoss": true}))?;
             after(app)
         }),
         LossyAnswer::SaveAsDesigncraft => save_as_dialog(app, designcraft_engine::SaveFormat::Designcraft.extension(), after),
@@ -133,7 +149,9 @@ fn save_to_own_file(app: &mut DesignApp, after: After) -> Result<Value, String> 
 /// Save a Copy to `path`, asking first when that is an IDML save that would lose content.
 fn save_copy_checked(app: &mut DesignApp, path: String) -> Result<Value, String> {
     guard_idml_loss(app, is_idml_path(&path), move |app, answer| match answer {
-        LossyAnswer::SaveAnyway => save_when_checked(app, move |app| app.run("file.saveACopy", json!({"path": path, "allowLoss": true}))),
+        LossyAnswer::SaveAnyway => {
+            save_when_checked(app, move |app| run_native_save(app, "file.saveACopy", json!({"path": path, "allowLoss": true})))
+        }
         LossyAnswer::SaveAsDesigncraft => {
             let ext = designcraft_engine::SaveFormat::Designcraft.extension();
             let name = app.session.active().map(|d| format!("{} copy.{ext}", d.doc.title)).unwrap_or_default();

@@ -534,11 +534,26 @@ fn selected_graphic(cx: &ToolContext) -> Option<(ItemId, Rect)> {
     Some((*id, content_bounds(cx)?))
 }
 
+/// Screen-pixel half-size of a bounding-box handle's hit square (the drawn square is 6.5 px).
+const HANDLE_HIT_PX: f64 = 6.5;
+
+fn closest_handle(b: Rect, p: Point, tol: f64) -> Option<usize> {
+    handles(b)
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| (h.x - p.x).abs() <= tol && (h.y - p.y).abs() <= tol)
+        .min_by(|(_, a), (_, b)| {
+            let da = (a.x - p.x).powi(2) + (a.y - p.y).powi(2);
+            let db = (b.x - p.x).powi(2) + (b.y - p.y).powi(2);
+            da.total_cmp(&db)
+        })
+        .map(|(i, _)| i)
+}
+
 /// A handle of the selected placed graphic's bounding box under `p` (0 TL … 7 L).
 fn content_handle_at(cx: &ToolContext, p: Point) -> Option<(ItemId, usize)> {
     let (id, b) = selected_graphic(cx)?;
-    let tol = cx.tol(5.0);
-    handles(b).iter().position(|h| (h.x - p.x).abs() <= tol && (h.y - p.y).abs() <= tol).map(|h| (id, h))
+    closest_handle(b, p, cx.tol(HANDLE_HIT_PX)).map(|h| (id, h))
 }
 
 /// The selected anchored object (not turned by its frame) and the handle of it under `p`.
@@ -559,8 +574,18 @@ fn handle_at(cx: &ToolContext, p: Point) -> Option<usize> {
         return None;
     }
     let b = cx.selection_bounds()?;
-    let tol = cx.tol(5.0);
-    handles(b).iter().position(|h| (h.x - p.x).abs() <= tol && (h.y - p.y).abs() <= tol)
+    closest_handle(b, p, cx.tol(HANDLE_HIT_PX))
+}
+
+/// Whether a press at `p` (canvas) lands on a resize or reshape handle of the selection:
+/// anchors/direction handles and placed-graphic handles under Direct Selection, or
+/// placed-graphic and bounding-box handles under Selection.
+pub fn handle_under(cx: &ToolContext, p: Point, direct: bool) -> bool {
+    if direct {
+        anchor_at(cx, p).is_some() || content_handle_at(cx, p).is_some()
+    } else {
+        content_handle_at(cx, p).is_some() || handle_at(cx, p).is_some()
+    }
 }
 
 /// Side handles are drawn on the canvas bounding box; fitting uses the frame's local axes and
@@ -662,7 +687,7 @@ fn fitting_item_params(xf: designcraft_geom::Affine, handle: usize, dir: Point) 
 /// Just outside a corner handle of the selection → rotate.
 fn rotate_zone(cx: &ToolContext, p: Point) -> Option<Point> {
     let b = cx.selection_bounds()?;
-    let inner = cx.tol(5.0);
+    let inner = cx.tol(HANDLE_HIT_PX);
     let outer = cx.tol(18.0);
     for c in [Point::new(b.x0, b.y0), Point::new(b.x1, b.y0), Point::new(b.x1, b.y1), Point::new(b.x0, b.y1)] {
         let d = (c - p).hypot();
@@ -963,6 +988,16 @@ impl SelectionTool {
             self.drag = Drag::ContentResize { id, handle, from, spread: loc.spread };
             return vec![Action::Begin("Resize Content".into())];
         }
+        if let Some(h) = handle_at(cx, p).filter(|_| !self.direct)
+            && let (Some(b), Some(first)) = (cx.selection_bounds(), cx.selection.items.first())
+            && let Some(loc) = cx.doc.find(*first)
+        {
+            // On a turned spread the canvas handle is another one of the spread's.
+            let turns = cx.layout.slot(loc.spread).map_or(0, |s| s.rotation as usize);
+            let handle = (h + 8 - 2 * turns) % 8;
+            self.drag = Drag::Resize { handle, start: p, from: cx.layout.xf(loc.spread).inverse().transform_rect_bbox(b), spread: loc.spread };
+            return vec![Action::Begin("Resize".into())];
+        }
         if let Some((frame, corner)) = self.diamond_at(cx, p) {
             if ev.mods.alt {
                 self.drag = Drag::None;
@@ -978,21 +1013,10 @@ impl SelectionTool {
             return vec![Action::Handled];
         }
         if !self.direct
-            && handle_at(cx, p).is_none()
             && let Some(center) = rotate_zone(cx, p)
         {
             self.drag = Drag::Rotate { center, start_angle: (p - center).atan2(), start_rotation: crate::snap::reference_rotation(cx) };
             return vec![Action::Begin("Rotate".into())];
-        }
-        if let Some(h) = handle_at(cx, p).filter(|_| !self.direct)
-            && let (Some(b), Some(first)) = (cx.selection_bounds(), cx.selection.items.first())
-            && let Some(loc) = cx.doc.find(*first)
-        {
-            // On a turned spread the canvas handle is another one of the spread's.
-            let turns = cx.layout.slot(loc.spread).map_or(0, |s| s.rotation as usize);
-            let handle = (h + 8 - 2 * turns) % 8;
-            self.drag = Drag::Resize { handle, start: p, from: cx.layout.xf(loc.spread).inverse().transform_rect_bbox(b), spread: loc.spread };
-            return vec![Action::Begin("Resize".into())];
         }
         // The content grabber: select the frame's content; a drag moves it.
         if !self.direct
@@ -1686,14 +1710,18 @@ impl Tool for SelectionTool {
             Drag::Corner { .. } => return Cursor::Arrow,
             _ => {}
         }
+        if let Some(h) = handle_at(cx, p) {
+            return handle_cursor(h);
+        }
         if self.diamond_at(cx, p).is_some() || self.widget_at(cx, p).is_some() {
             return Cursor::Arrow;
         }
-        match handle_at(cx, p) {
-            Some(h) => handle_cursor(h),
-            None if rotate_zone(cx, p).is_some() => Cursor::Rotate,
-            None if grabber_at(cx, p).is_some() || on_selected_content(cx, p) => Cursor::Hand,
-            None => Cursor::Arrow,
+        if rotate_zone(cx, p).is_some() {
+            Cursor::Rotate
+        } else if grabber_at(cx, p).is_some() || on_selected_content(cx, p) {
+            Cursor::Hand
+        } else {
+            Cursor::Arrow
         }
     }
 

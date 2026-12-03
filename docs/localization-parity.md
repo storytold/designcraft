@@ -1,6 +1,6 @@
 # Localization parity
 
-> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-11-11 · **Change:** minor (pt-BR catalog filled; Russian listed; Esperanto text language; Hungarian interface catalog, bundled-font coverage and flyout regression checks; Swedish interface) · **Target:** Adobe InDesign 2026 (21.6)
+> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-02 · **Change:** trivial (clarified the Japanese unit-name observation and which labels have shipped) · **Target:** Adobe InDesign 2026 (21.6)
 
 Per-language status of the DesignCraft interface and of document typesetting in each script.
 Script-specific typesetting detail: [cjk.md](cjk.md), [cjk-typography.md](cjk-typography.md),
@@ -54,10 +54,14 @@ caption, table row/column movement and row-height distribution now use the exist
 catalog. Print, import options and an active table were rendered in Japanese and English with
 craft-fonts. The language totals above retain their dated measurement; this is a targeted fix.
 
-Japanese unit names (2026-11-11): InDesign 2025's Japanese Preferences › Units & Increments lists
-the ruler units as ポイント, パイカ, インチ, デシマルインチ, ミリメートル, センチメートル, シセロ,
-アゲート, ピクセル and 歯, and offers 級 for text size (observed in the app). Inches Decimal now reads
-デシマルインチ (#1363); the other names are in #1507.
+Japanese unit names (2026-11-11): The historical observation records InDesign 2025's Japanese
+Preferences › Units & Increments listing ruler units as ポイント, パイカ, インチ, デシマルインチ,
+ミリメートル, センチメートル, シセロ, アゲート, ピクセル and 歯, and offering 級 for text size.
+The current parity target is InDesign 2026 (21.6). See [#2583](https://github.com/storytold/designcraft/pull/2583).
+
+DesignCraft's Japanese interface displays パイカ for Picas and デシマルインチ for Inches Decimal.
+The remaining unit labels still fall back to English. Their Japanese translations are pending in
+[#1507](https://github.com/storytold/designcraft/pull/1507).
 
 Hungarian interface (2026-11-01): `hu.rs` contains **1,906 entries and four context-specific
 captions**, including all 37 tool names. The initial catalog was prepared with AI assistance
@@ -132,6 +136,7 @@ German variants have no automatic hyphenation; their German shaping and quotes a
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-02 | trivial | Clarified the historical InDesign 2025 observation and distinguished the shipped Japanese unit labels from the pending translations |
 | 2026-11-11 | trivial | Japanese unit names as InDesign's Japanese interface shows them; Inches Decimal is デシマルインチ |
 | 2026-11-06 | minor | Croatian hyphenation (hyph-hr): Document languages updated |
 | 2026-11-04 | minor | pt-BR catalog filled (996 strings and the unit names; path is "demarcador"): 2,936 of 2,939 strings by `i18n-report`, pt-BR to full 8–12 → 1–2 h; Russian (1,855) listed, eight languages beyond the twelve |
