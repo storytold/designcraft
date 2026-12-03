@@ -36,6 +36,9 @@ const LOREM: &str = "Typography is the art and technique of arranging type to ma
 The arrangement of type involves selecting typefaces, point sizes, line lengths, line spacing, and letter spacing, and adjusting the space between pairs of letters.";
 
 fn doc_with(text: &str, rect: Rect, para: ParaAttrs) -> (Document, StoryId, ItemId) {
+    // Cache identity assertions below assume stable font inputs. The isolated integration
+    // regression covers initial catalog publication while a composition is cached.
+    let _ = FontDb::global().families();
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
     let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, lid, text, ParaFormat { para, ..Default::default() }).unwrap();

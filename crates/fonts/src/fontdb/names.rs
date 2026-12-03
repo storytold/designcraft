@@ -114,7 +114,11 @@ pub fn same_style(a: &str, b: &str) -> bool {
 }
 
 pub(super) fn norm(s: &str) -> String {
-    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+    norm_chars(s).collect()
+}
+
+pub(super) fn norm_chars(s: &str) -> impl Iterator<Item = char> + '_ {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase)
 }
 
 /// Weight implied by a style name.
