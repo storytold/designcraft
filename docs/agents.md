@@ -16,7 +16,7 @@ designcraft-cli commands footnote        # every command whose id/label/menu men
 designcraft-cli describe xref.insert     # label, menu path, shortcut and parameters of one command
 ```
 
-Parameters are documented on each command (`params`), e.g. `{anchor? | paragraph?: text to find | story? + para?, format?}`.
+Parameters are documented on each command (`params`), e.g. `{anchor? | paragraph?: text to find | story? + para?, format?}`. All numeric lengths and coordinates are in points (72 pt = 1 in, 72 / 25.4 pt = 1 mm); `units` on `file.new` sets the document's ruler units only.
 
 ## Scripts: several commands, later ones using earlier results
 

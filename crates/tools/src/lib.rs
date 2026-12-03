@@ -9,6 +9,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod anchored;
 mod anchors;
 pub mod catalog;
 mod corners;
@@ -35,7 +36,7 @@ pub use catalog::{SPLIT_IN_TWO_COLUMNS, TOOL_GROUPS, ToolInfo, tool_info};
 pub use layout::{CanvasLayout, SpreadSlot};
 pub use nav::ZoomTool;
 /// The exact text an IME commit types (see [`Tool::ime_commit`]).
-pub use text::ime_commit_text;
+pub use text::{ime_commit_text, text_caret};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mods {
@@ -317,7 +318,7 @@ impl ToolContext<'_> {
     /// The selected items with the transform from their own space to the canvas, found in one walk
     /// of the document (a search per item made a big selection quadratic). Same first match per
     /// id as `Document::find`, in selection order.
-    fn selected_with_canvas_xf(&self) -> Vec<(&Item, Affine)> {
+    pub(crate) fn selected_with_canvas_xf(&self) -> Vec<(&Item, Affine)> {
         let mut want: std::collections::HashSet<ItemId> = self.selection.items.iter().copied().collect();
         let mut found: std::collections::HashMap<ItemId, (&Item, Affine)> = std::collections::HashMap::new();
         // Pre-order with an explicit stack: a deep group tree must not exhaust the call stack.
