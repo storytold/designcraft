@@ -2976,3 +2976,40 @@ fn place_gun_grid_preview_matches_the_release_on_a_rotated_spread() {
     let (Overlay::Marquee(first), Overlay::Marquee(second)) = (&shown[0], &shown[1]) else { panic!("{shown:?}") };
     assert!((first.x0 - second.x0).abs() < 1e-6, "{shown:?}");
 }
+
+/// On a compact rectangle frame, resize handles take priority over the overlapping live-corner
+/// widget hit zone (while clicking the widget itself still enters corner editing), and overlapping
+/// handles on a tiny frame pick the closest handle rather than always handle 0.
+#[test]
+fn resize_handle_beats_overlapping_live_corner_widget_and_picks_closest_handle() {
+    let mut d = Document::new(&NewDocument::default());
+    let compact = add_rect(&mut d, Rect::new(100.0, 100.0, 300.0, 140.0));
+    let s = Selection { items: vec![compact], ..Default::default() };
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let at = |x, y| spread_pt(&l, x, y);
+    let mut t = create("selection");
+
+    // Right-middle handle is at y = 120, live-corner widget at y = 111.5: y = 115 is inside both
+    // hit zones, and must resize rather than open corner editing.
+    let overlap = at(300.0, 115.0);
+    assert_eq!(t.cursor(&cx, overlap, Mods::default()), Cursor::ResizeH);
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, overlap.x, overlap.y)), vec![Action::Begin("Resize".into())]);
+    let drag = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, overlap.x - 20.0, overlap.y));
+    assert!(matches!(drag.as_slice(), [Action::Preview(cmd, _)] if cmd == "transform.resize"), "{drag:?}");
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, overlap.x - 20.0, overlap.y)), vec![Action::Commit]);
+
+    // Clicking the live-corner widget itself still enters corner editing.
+    let widget = at(300.0, 111.5);
+    assert_eq!(t.cursor(&cx, widget, Mods::default()), Cursor::Arrow);
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, widget.x, widget.y)), vec![Action::Handled]);
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, widget.x, widget.y)).is_empty());
+
+    // On a very small frame whose handles overlap, aiming at the right-middle handle grabs it
+    // instead of the earlier top-left handle.
+    let tiny = add_rect(&mut d, Rect::new(100.0, 200.0, 108.0, 208.0));
+    let s2 = Selection { items: vec![tiny], ..Default::default() };
+    let cx2 = ctx(&d, &s2, &c, &l);
+    let right_mid = at(108.0, 204.0);
+    assert_eq!(t.cursor(&cx2, right_mid, Mods::default()), Cursor::ResizeH);
+}
