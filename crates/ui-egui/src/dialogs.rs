@@ -239,6 +239,10 @@ fn table_style_value(d: &Dialog) -> Value {
 
 /// Extract once when opened. Cancel is read-only; confirmation adds exactly these colours.
 pub(crate) fn open_color_theme(app: &mut DesignApp, params: Value) {
+    // The open dialog's preview goes first, so the theme is read from the selection it leaves.
+    if let Some(mut old) = app.ui.dialog.take() {
+        end_dialog_preview(app, &mut old);
+    }
     match app.run("color.extractTheme", params) {
         Ok(mut theme) => {
             theme["name"] = json!("Color Theme");
@@ -1037,6 +1041,47 @@ mod color_theme_tests {
         }
     }
 
+    /// Turning Preview off while another gesture waits clears the waiting reason, also when the
+    /// dialog never showed a preview; the gesture stays open.
+    #[test]
+    fn preview_off_clears_the_waiting_reason() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let fields = json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true});
+        app.run("file.new", json!({})).unwrap();
+        app.session.begin_interaction("Move").unwrap();
+        let mut d = Dialog::new("createGuides", fields);
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_REPLACED)));
+        d.fields.insert("preview".into(), json!(false));
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        assert_eq!(d.fields.get("status"), None);
+        assert_eq!(app.session.active().unwrap().interaction.as_ref().map(|it| it.label.as_str()), Some("Move"));
+    }
+
+    /// A Color Theme request in place of a previewing dialog takes that dialog's preview off.
+    #[test]
+    fn color_theme_request_ends_the_open_preview() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let fields = json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true});
+        app.run("file.new", json!({})).unwrap();
+        let mut d = Dialog::new("createGuides", fields);
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        app.ui.dialog = Some(d);
+        assert!(app.session.active().unwrap().interaction.is_some(), "the preview is shown");
+        open_color_theme(&mut app, json!({}));
+        assert!(app.session.active().unwrap().interaction.is_none(), "the preview is gone");
+    }
+
+    /// `effects.dialog` refuses with an error when there is no document or nothing is selected.
+    #[test]
+    fn effects_dialog_refusals_are_errors() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        assert!(crate::effects_dialog::open(&mut app, "transparency").is_err(), "no document");
+        app.run("file.new", json!({})).unwrap();
+        assert_eq!(crate::effects_dialog::open(&mut app, "transparency").unwrap_err(), "Select an object.");
+        assert!(app.ui.dialog.is_none());
+    }
+
     /// A preview begun by a command after the dialog's preview was canceled is not the dialog's,
     /// also with the dialog's label at the revision the dialog's began at: a field change is not
     /// written into it, OK waits, and Cancel leaves it open.
@@ -1581,6 +1626,7 @@ fn text_frame_preview(app: &mut DesignApp, d: &mut Dialog) {
             end_dialog_preview(app, d);
             d.fields.remove("status");
         }
+        clear_preview_replaced(d);
         return;
     }
     if preview_in_other_document(app, d) {
@@ -1683,6 +1729,15 @@ const FINISH_OPEN_INTERACTION: &str = "Finish the action in progress in the acti
 
 /// The status line while a gesture other than the preview's is open in the preview's document.
 const PREVIEW_REPLACED: &str = "Finish the action in progress in this document to update the preview.";
+
+/// Removes the status line that waited for another gesture to end, once Preview is turned off: no
+/// update waits any more. A dialog whose preview was never shown records no document, so this runs
+/// whether or not the dialog owns a preview. Validation errors and `PREVIEW_ENDED` stay.
+fn clear_preview_replaced(d: &mut Dialog) {
+    if d.fields.get("status").and_then(Value::as_str) == Some(PREVIEW_REPLACED) {
+        d.fields.remove("status");
+    }
+}
 
 /// The status line once a gesture that replaced the preview has ended.
 const PREVIEW_ENDED: &str = "The preview ended with the action in progress. Turn on Preview to show it again.";
@@ -2181,6 +2236,7 @@ fn layout_dialog_preview(app: &mut DesignApp, d: &mut Dialog, cmd: &str, label: 
             end_dialog_preview(app, d);
             d.fields.remove("status");
         }
+        clear_preview_replaced(d);
         return;
     }
     let params = match layout_dialog_params(d) {
@@ -3953,6 +4009,7 @@ fn style_options_preview(app: &mut DesignApp, d: &mut Dialog) {
             end_dialog_preview(app, d);
             d.fields.remove("status");
         }
+        clear_preview_replaced(d);
         return;
     }
     if preview_in_other_document(app, d) {
@@ -4306,6 +4363,7 @@ fn hyphenation_preview(app: &mut DesignApp, d: &mut Dialog) {
                 d.fields.remove("status");
             }
         }
+        clear_preview_replaced(d);
         return;
     }
     let params = json!({"attrs": hyphenation_edits(d)});
@@ -4657,6 +4715,7 @@ fn step_and_repeat_preview(app: &mut DesignApp, d: &mut Dialog) {
             end_dialog_preview(app, d);
             d.fields.remove("status");
         }
+        clear_preview_replaced(d);
         return;
     }
     if preview_in_other_document(app, d) {
@@ -4785,6 +4844,7 @@ fn corner_options_preview(app: &mut DesignApp, d: &mut Dialog) {
             end_dialog_preview(app, d);
             d.fields.remove("status");
         }
+        clear_preview_replaced(d);
         return;
     }
     let params = match corner_options_params(d) {

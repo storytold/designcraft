@@ -64,7 +64,7 @@ const FINISH_INTERACTION: &str = "Finish the action in progress before you open 
 /// document has an action in progress (a gesture, or another dialog's preview), the dialog does
 /// not open, the status line says why and the reason is returned.
 pub fn open(app: &mut DesignApp, page: &str) -> Result<(), String> {
-    let Some(st) = app.session.active() else { return Ok(()) };
+    let Some(st) = app.session.active() else { return Err("no document open".into()) };
     if st.interaction.is_some() {
         app.status(crate::i18n::tr(&app.ui.language, FINISH_INTERACTION).to_string());
         return Err(FINISH_INTERACTION.into());
@@ -72,7 +72,7 @@ pub fn open(app: &mut DesignApp, page: &str) -> Result<(), String> {
     let ids: Vec<u64> = st.selection.items.iter().map(|i| i.0).collect();
     let Some(it) = st.selection.items.first().and_then(|i| st.doc.item(*i)) else {
         app.status(crate::i18n::tr(&app.ui.language, "Select an object.").to_string());
-        return Ok(());
+        return Err("Select an object.".into());
     };
     let mut fx = effects_json(&it.effects);
     let fields = json!({"ids": ids, "fx": Value::Null, "opacity": it.opacity, "blend": it.blend.label(), "preview": true, "page": "transparency"});
