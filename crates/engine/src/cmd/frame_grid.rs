@@ -7,7 +7,7 @@
 use designcraft_doc::cjk::CharacterAlignment;
 use designcraft_doc::framegrid::{LineAlignment, MAX_GRID_COUNT};
 use designcraft_doc::{Align, CharAttrs, Document, FrameGrid, GridAlign, Item, ItemId, Shape, StoryId};
-use designcraft_geom::{Rect, shapes};
+use designcraft_geom::{Affine, Rect, shapes};
 use serde_json::{Value, json};
 
 use super::text::{Target, apply_char_attrs, format_targets};
@@ -198,6 +198,46 @@ fn set_cells(d: &mut Document, id: ItemId, g: &FrameGrid, chars: u32, lines: u32
         && let Some(it) = d.item_mut(id)
     {
         it.path = shapes::rectangle(to);
+    }
+}
+
+/// A resized frame grid takes whole cells: frame `id`, whose box in its own space was `before`,
+/// goes to the cells and rows nearest to its new size, along each axis the resize changed. A side
+/// the resize left in place stays there, so the frame grows and shrinks cell by cell under the
+/// handle being dragged; with neither side kept, the frame stays centred.
+pub(crate) fn snap_resized(d: &mut Document, id: ItemId, before: Rect) {
+    const SAME: f64 = 1e-6;
+    let Some(it) = d.item(id) else { return };
+    let grid = it.text_frame().and_then(|tf| d.story(tf.story)).and_then(|st| st.frame_grid.as_ref());
+    let Some(g) = grid.map(FrameGrid::sanitized) else { return };
+    let Some((column, across, columns, _, vertical)) = cell_room(d, it) else { return };
+    let r = it.inner_bounds();
+    let (chars, lines) = g.nearest_counts(column, across, vertical);
+    let (cells, rows) = g.extent(chars, lines, vertical);
+    let (grow_along, grow_across) = (f64::from(columns) * (cells - column), rows - across);
+    let (dw, dh) = if vertical { (grow_across, grow_along) } else { (grow_along, grow_across) };
+    let axis = |b: (f64, f64), r: (f64, f64), grow: f64| {
+        let (start, end) = ((r.0 - b.0).abs() <= SAME, (r.1 - b.1).abs() <= SAME);
+        match (start, end) {
+            (true, true) => r,
+            (false, true) => (r.0 - grow, r.1),
+            (true, false) => (r.0, r.1 + grow),
+            (false, false) => (r.0 - grow / 2.0, r.1 + grow / 2.0),
+        }
+    };
+    let (x, y) = (axis((before.x0, before.x1), (r.x0, r.x1), dw), axis((before.y0, before.y1), (r.y0, r.y1), dh));
+    let to = Rect::new(x.0, y.0, x.1, y.1);
+    if [to.x0, to.y0, to.x1, to.y1].iter().all(|v| v.is_finite())
+        && to.width() > 0.0
+        && to.height() > 0.0
+        && r.width() > 0.0
+        && r.height() > 0.0
+        && let Some(it) = d.item_mut(id)
+    {
+        let m = Affine::translate((to.x0, to.y0))
+            * Affine::scale_non_uniform(to.width() / r.width(), to.height() / r.height())
+            * Affine::translate((-r.x0, -r.y0));
+        super::object::bake(it, m);
     }
 }
 

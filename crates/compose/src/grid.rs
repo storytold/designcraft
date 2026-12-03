@@ -91,6 +91,17 @@ impl crate::FrameRows {
         (self.top + at.clamp(0.0, 1.0) * self.cell, self.pitch)
     }
 
+    /// The length of the whole cells that fit a column `room` long (at least one, and no longer
+    /// than the column unless it is shorter than a cell).
+    pub(crate) fn line_length(&self, room: f64) -> f64 {
+        if !(self.step > 0.0 && self.along > 0.0 && room.is_finite()) {
+            return room;
+        }
+        let more = ((room - self.along) / self.step + 1e-6).floor().max(0.0);
+        let length = self.along + more * self.step;
+        if length.is_finite() && length <= room.max(self.along) { length.min(room.max(0.0)) } else { room }
+    }
+
     /// Rows a line takes when its paragraph leaves gyoudori to the grid (auto): as many as its
     /// em box of height `em` needs.
     pub(crate) fn rows_for(&self, em: f64) -> u32 {

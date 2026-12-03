@@ -229,6 +229,29 @@ fn an_empty_paragraphs_mark_box_is_scaled_vertically() {
 }
 
 #[test]
+fn a_frame_grids_lines_end_with_the_last_whole_cell() {
+    // A frame 5 pt wider than 25 cells of 12 pt: a justified line fills the cells, not the frame,
+    // so each character stays on a cell; the same text in a text frame fills the frame.
+    let ends = |grid: bool| {
+        let para = ParaAttrs { align: Some(Align::LeftJustified), ..Default::default() };
+        let (mut d, sid, _) = doc_with(&[LOREM; 2].join(" "), Rect::new(0.0, 0.0, 305.0, 400.0), para);
+        if grid {
+            d.story_mut(sid).unwrap().frame_grid = Some(FrameGrid { size: 12.0, line_aki: 6.0, ..Default::default() });
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let first = all_lines(&cs)[0].clone();
+        (first.x1, frame_specs(&d, sid)[0].columns()[0].width())
+    };
+    let ((grid_end, grid_column), (text_end, text_column)) = (ends(true), ends(false));
+    assert!(close(grid_column, 300.0) && close(text_column, 305.0), "{grid_column} {text_column}");
+    assert!(grid_end <= 300.0 + EPS && text_end > grid_end, "{grid_end} {text_end}");
+    // A column shorter than a cell keeps its length.
+    let (mut d, sid, _) = doc_with("A", Rect::new(0.0, 0.0, 8.0, 400.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().frame_grid = Some(FrameGrid { size: 12.0, ..Default::default() });
+    assert!(close(frame_specs(&d, sid)[0].columns()[0].width(), 8.0));
+}
+
+#[test]
 fn vertical_justification_moves_frame_grid_lines_by_whole_rows() {
     // InDesign: Bottom puts the last line on the last row and Center moves the lines by whole rows.
     for vj in [designcraft_doc::VerticalJustification::Bottom, designcraft_doc::VerticalJustification::Center] {
@@ -597,10 +620,15 @@ mod grid_tracking {
     /// The glyphs of one-line `text` at 12 pt in a frame `width` wide: a frame grid of 12 pt cells
     /// and a 2 pt aki when `grid`, with grid tracking `on` and the paragraph's mojikumi `set`.
     fn line(text: &str, width: f64, grid: bool, on: bool, set: &str, vertical: bool) -> Vec<Vec<PlacedGlyph>> {
+        line_in(text, Rect::new(0.0, 0.0, width, 400.0), grid, on, set, vertical)
+    }
+
+    /// [`line`] in frame `rect`.
+    fn line_in(text: &str, rect: Rect, grid: bool, on: bool, set: &str, vertical: bool) -> Vec<Vec<PlacedGlyph>> {
         let font = designcraft_fonts::testing::font_mapping(FAMILY, &[('漢', '‰'), ('字', '‰'), ('（', '‰'), ('A', 'A')]).unwrap();
         designcraft_fonts::FontDb::global().add_font(font);
         let para = ParaAttrs { cjk_grid_tracking: Some(on), ..Default::default() };
-        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, width, 400.0), para);
+        let (mut d, sid, _) = doc_with(text, rect, para);
         let st = d.story_mut(sid).unwrap();
         st.vertical = vertical;
         st.frame_grid = grid.then(|| FrameGrid { size: 12.0, char_aki: 2.0, ..Default::default() });
@@ -666,15 +694,17 @@ mod grid_tracking {
 
     #[test]
     fn a_frame_as_wide_as_its_cells_holds_that_many_characters() {
+        // Vertical, where the test font's glyphs advance a whole em, as the grid's cells do: a
+        // line ends with its column's last whole cell.
         let em = {
-            let off = line("漢字", 300.0, true, false, "Nothing", false);
+            let off = line("漢字", 300.0, true, false, "Nothing", true);
             xs(&off[0])[1] - xs(&off[0])[0]
         };
         let pitch = em + 2.0 * em / 12.0;
         // Five cells and the four aki between them: seven characters set five on the first line.
         // (The break is inside the paragraph: at its end the last line's give-back needs #2501.)
         let width = 5.0 * pitch - 2.0 * em / 12.0;
-        let lines = line("漢字漢字漢字漢", width, true, true, "Nothing", false);
+        let lines = line_in("漢字漢字漢字漢", Rect::new(0.0, 0.0, 400.0, width), true, true, "Nothing", true);
         assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), [5, 2]);
     }
 }

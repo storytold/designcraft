@@ -128,10 +128,21 @@ impl FrameGrid {
     /// Whole cells along a line of length `along` and whole rows across `across` (at least one of
     /// each), as InDesign counts them when a frame becomes a frame grid: what fits, rounded down.
     pub fn counts(&self, along: f64, across: f64, vertical: bool) -> (u32, u32) {
+        self.counted(along, across, vertical, 1e-6)
+    }
+
+    /// The cells and rows nearest to a line of length `along` and a depth of `across` (at least
+    /// one of each): what a resized frame takes, growing once it is past half of the next cell.
+    pub fn nearest_counts(&self, along: f64, across: f64, vertical: bool) -> (u32, u32) {
+        self.counted(along, across, vertical, 0.5)
+    }
+
+    /// `up` is the part of a cell's pitch that counts as one more cell.
+    fn counted(&self, along: f64, across: f64, vertical: bool, up: f64) -> (u32, u32) {
         let g = self.sanitized();
         let (cell_along, cell_across) = g.cell(vertical);
         let fit = |room: f64, pitch: f64| {
-            let n = ((room + pitch) / pitch.max(1e-9) + 1e-6).floor();
+            let n = ((room + pitch) / pitch.max(1e-9) + up).floor();
             if n.is_finite() { n.clamp(1.0, f64::from(MAX_GRID_COUNT)) as u32 } else { 1 }
         };
         // n cells take n · cell + (n − 1) · aki: (room + aki) / (cell + aki) of them fit.

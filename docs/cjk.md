@@ -295,6 +295,7 @@ Each follows what an InDesign user expects.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-04 | minor | Frame grids resize by whole cells, and their lines end with the last whole cell (InDesign keeps a frame grid to whole cells, observed) |
 | 2026-11-30 | minor | Frame grids in the Properties panel; Frame Grid Options with fonts, pitches and cells; text in the grid's format follows the grid |
 | 2026-11-30 | minor | Frame grid tools, menus, Frame Grid Options dialog and cells on screen |
 | 2026-11-30 | minor | Frame grids fit whole cells; the document's frame grid in IDML |

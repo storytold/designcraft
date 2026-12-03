@@ -989,6 +989,10 @@ pub struct FrameRows {
     pub cell: f64,
     /// From one row's top to the next: the cell plus the grid's line aki.
     pub pitch: f64,
+    /// A cell's length along the line, and from one cell's start to the next (the cell plus the
+    /// grid's character aki): a line is as long as the whole cells of its column.
+    pub along: f64,
+    pub step: f64,
 }
 
 /// One frame of the thread, ready for composition.
@@ -1037,7 +1041,7 @@ impl FrameSpec {
         let a = self.area;
         // Primary frames inherit the document limit (216), beyond the interactive frame editor's 40.
         let n = self.opts.columns.clamp(1, 216);
-        match self.opts.columns_kind {
+        let columns = match self.opts.columns_kind {
             designcraft_doc::ColumnsKind::FixedWidth if self.opts.column_width > 0.0 => (0..n)
                 .map(|i| {
                     let x = a.x0 + i as f64 * (self.opts.column_width + self.opts.gutter);
@@ -1045,6 +1049,12 @@ impl FrameSpec {
                 })
                 .collect(),
             _ => designcraft_doc::page::column_rects(a, n, self.opts.gutter),
+        };
+        // A frame grid's lines end with the last whole cell of their column, so each character
+        // stays on a cell in a frame that isn't a whole number of them wide.
+        match self.frame_grid {
+            Some(rows) => columns.into_iter().map(|c| Rect::new(c.x0, c.y0, c.x0 + rows.line_length(c.width()), c.y1)).collect(),
+            None => columns,
         }
     }
 }
@@ -1275,7 +1285,8 @@ pub(crate) fn frame_specs_placed(doc: &Document, sid: StoryId, placed: &[(ItemId
         // text: there the first row is at the frame's right edge and rows follow leftwards.
         let frame_grid = st.frame_grid.as_ref().filter(|_| tf.options.path.is_none()).map(|g| {
             let g = g.sanitized();
-            FrameRows { top: area.y0, cell: g.cell(vertical).1, pitch: g.row_pitch(vertical) }
+            let (along, cell) = g.cell(vertical);
+            FrameRows { top: area.y0, cell, pitch: g.row_pitch(vertical), along, step: along + g.char_aki }
         });
         out.push(FrameSpec {
             id: fid,

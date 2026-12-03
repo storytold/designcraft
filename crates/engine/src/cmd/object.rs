@@ -1620,6 +1620,7 @@ fn transform_resize(s: &mut Session, p: &Value) -> Result<Value> {
                 // Resize the frame's path (in inner space); content keeps its size (InDesign's
                 // default) unless the frame auto-fits it.
                 let inner = it.xf.inverse() * m * it.xf;
+                let before = it.inner_bounds();
                 bake(it, inner);
                 let r = it.inner_bounds();
                 if let Content::Graphic(g) = &mut it.content
@@ -1627,6 +1628,7 @@ fn transform_resize(s: &mut Session, p: &Value) -> Result<Value> {
                 {
                     g.xf = xf;
                 }
+                super::frame_grid::snap_resized(d, *id, before);
             }
         }
         Ok(json!({"resized": ids.len()}))
@@ -2013,6 +2015,7 @@ fn transform_set(s: &mut Session, p: &Value) -> Result<Value> {
         let m = Affine::translate((to.x0, to.y0))
             * Affine::scale_non_uniform(to.width() / geom.width().max(1e-9), to.height() / geom.height().max(1e-9))
             * Affine::translate((-geom.x0, -geom.y0));
+        let kept = designcraft_geom::reference_point(geom, rf);
         for id in &ids {
             if let Some(it) = d.item_mut(*id) {
                 if it.flex.is_some() {
@@ -2021,6 +2024,7 @@ fn transform_set(s: &mut Session, p: &Value) -> Result<Value> {
                     it.xf = m * it.xf;
                 } else {
                     let inner = it.xf.inverse() * m * it.xf;
+                    let before = it.inner_bounds();
                     bake(it, inner);
                     // A pure move carries the placed graphic along; a resize leaves it at its size.
                     let c = inner.as_coeffs();
@@ -2029,6 +2033,11 @@ fn transform_set(s: &mut Session, p: &Value) -> Result<Value> {
                     {
                         g.xf = inner * g.xf;
                     }
+                    // The reference point is what the resize keeps: measured from where it went,
+                    // the sides that stayed are the ones a frame grid's whole cells keep.
+                    let back = it.xf.inverse();
+                    let by = back * (m * kept) - back * kept;
+                    super::frame_grid::snap_resized(d, *id, before + by);
                 }
             }
         }
