@@ -2246,7 +2246,7 @@ fn merged_file_excludes_linked_source_but_template_can_merge_again() {
         let mut contents = Vec::new();
         entry.read_to_end(&mut contents).unwrap();
         for excluded in ["FIRST_UNUSED_3054", "SECOND_EXCLUDED_3054", "SECOND_UNUSED_3054", "source.csv"] {
-            assert!(!contents.windows(excluded.len()).any(|part| part == excluded.as_bytes()), "{excluded} remains in {}", entry.name());
+            assert!(!contents.windows(excluded.len()).any(|part| part == excluded.as_bytes()), "{excluded} remains in {}", entry.name().unwrap());
         }
     }
     exec(&mut s, "file.activate", json!({"index": 0}));
