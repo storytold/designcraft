@@ -1,0 +1,32 @@
+name: DesignCraft Windows printer Properties and refusal handling
+on:
+  push:
+    branches: [verify/designcraft-properties-choice-4859]
+permissions:
+  contents: read
+jobs:
+  properties:
+    runs-on: windows-2025
+    timeout-minutes: 100
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Verify the matched Cargo graph
+        shell: pwsh
+        run: |
+          cargo metadata --format-version 1 > graph.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $matches = @((Get-Content graph.json -Raw | ConvertFrom-Json).packages | Where-Object { $_.name -eq 'craft-print' })
+          if ($matches.Count -ne 1 -or $matches[0].source -notmatch '1ef23b2c25f866960dfe70ddf2261aa2012b95d9') { throw 'Incorrect shared print dependency' }
+      - name: Exercise Windows Properties and native job configuration
+        shell: pwsh
+        run: |
+          cargo test --locked -p designcraft-ui-egui --lib driver_properties_ -- --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -p designcraft-engine --lib cmd::print::tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compile the desktop window and dialog owner
+        run: cargo check --locked -p designcraft
