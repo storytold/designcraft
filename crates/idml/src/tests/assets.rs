@@ -450,3 +450,17 @@ fn an_unlinked_image_is_embedded_past_the_embed_limit() {
     let back = import_idml_with(&out, &|_: &str| None).unwrap();
     assert!(!back.assets.is_empty() && back.assets.values().all(|a| a.data.load().unwrap().as_slice() == bytes.as_slice()));
 }
+
+/// A PDF-compatible Illustrator file (a PDF with Illustrator private data, as `.ai` files are
+/// saved by default) is a PDF: it keeps the placed crop, so a content crop sizes it as InDesign does.
+#[test]
+fn a_pdf_compatible_illustrator_file_keeps_its_pdf_crop() {
+    let bytes = b"%PDF-1.6\n1 0 obj << /AIPrivateData1 2 0 R >> endobj\n% fixture".to_vec();
+    let reader = |p: &str| p.ends_with("insert.pdf").then(|| bytes.clone());
+    let d = import_idml_with(&package(&[pdf_frame(1, 0.0, 1, "CropContentVisibleLayers")]), &reader).unwrap();
+    let p = placements(&d);
+    let a = d.assets.get(&p[0].0).unwrap();
+    assert_eq!(a.mime, "application/pdf");
+    assert_eq!(a.pdf_crop, PdfCrop::ContentVisible);
+    assert!(a.content_box_pending(), "the content box is found from the PDF after import");
+}

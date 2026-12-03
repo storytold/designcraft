@@ -45,6 +45,8 @@ pub fn file_format(bytes: &[u8]) -> Option<craft_file_formats::Format> {
 /// MIME type of a placed graphic.
 pub fn mime(bytes: &[u8]) -> &'static str {
     match file_format(bytes) {
+        // A PDF-compatible Illustrator file is a PDF: placing it uses the PDF crop choices.
+        Some(craft_file_formats::Format::Illustrator) if bytes.starts_with(b"%PDF") => "application/pdf",
         Some(craft_file_formats::Format::Eps | craft_file_formats::Format::PostScript | craft_file_formats::Format::Illustrator) => {
             "application/postscript"
         }
