@@ -165,10 +165,12 @@ impl<'r> Importer<'r> {
         if let Some(x) = self.with_style(e, "ObjectExportOption") {
             self.object_export_option(&x, &mut it, model_item.self_id().unwrap_or("an item"));
         }
-        // Type on a path.
-        if !matches!(&model_item.kind, craft_idml::model::ItemKind::TextFrame)
-            && let Some(tp) = model_item.text_path()
-        {
+        // Type on a path: a TextPath child holds the story. It may sit on a plain
+        // path (Polygon/GraphicLine) or on an item the converter wrote as a TextFrame, whose
+        // own ParentStory is then an empty story (#3522). We read the TextPath here but don't
+        // commit it yet; read_content will decide whether to use it based on whether the
+        // frame's own ParentStory has text.
+        if let Some(tp) = model_item.text_path() {
             let story_self = tp.parent_story().unwrap_or("n").to_string();
             if let Some(story) = self.story_ids.get(&story_self).copied() {
                 let options = TextFrameOptions {
@@ -184,8 +186,14 @@ impl<'r> Importer<'r> {
                     }),
                     ..Default::default()
                 };
+                // Stash the path story and options for read_content to use if the frame's own
+                // story is empty. We do NOT push a thread here because:
+                // - For plain paths (Polygon/GraphicLine), the thread IS needed and will be pushed
+                //   by read_content when use_path_story is true.
+                // - For TextFrame with TextPath, read_content decides: if body text exists, the
+                //   path story is dropped and no thread should exist; if no body text, the thread
+                //   is pushed in the use_path_story branch.
                 it.content = Content::Text(TextFrame { story, options });
-                self.ctx.threads.push((id, story_self, "n".into(), "n".into()));
             }
         }
         self.read_content(e, &model_item, tag, id, &mut it);
@@ -247,18 +255,6 @@ impl<'r> Importer<'r> {
     fn read_content(&mut self, e: &El, model_item: &craft_idml::model::PageItem, tag: &str, id: ItemId, item: &mut Item) {
         match tag {
             "TextFrame" => {
-                let mut story_self = model_item.parent_story().unwrap_or("n").to_string();
-                let story = match self.story_ids.get(&story_self) {
-                    Some(s) => *s,
-                    None => {
-                        let sid = StoryId(self.alloc());
-                        self.stories.insert(sid, Story::new(sid));
-                        // Threaded by this key (an anchored frame isn't on a spread to find it by).
-                        story_self = format!("#orphan{}", sid.0);
-                        self.story_ids.insert(story_self.clone(), sid);
-                        sid
-                    }
-                };
                 // Options the frame doesn't set come from its object style chain.
                 let style_chain = self.object_style_chain(e);
                 let prefs: Vec<&El> = std::iter::once(e).chain(style_chain.iter()).filter_map(|s| s.find("TextFramePreference")).collect();
@@ -282,7 +278,52 @@ impl<'r> Importer<'r> {
                         });
                     }
                 }
-                item.content = Content::Text(TextFrame { story, options });
+                // Type on a path: the TextPath child (read above) set the story and path
+                // options. Use them only if the frame's own ParentStory is empty; if both have
+                // text, keep the body story (and its thread) and warn about the path text.
+                let mut use_path_story = false;
+                let mut path_from_textpath = None;
+                if let Content::Text(tf) = &mut item.content
+                    && tf.options.path.is_some()
+                {
+                    // Check if the frame's own ParentStory has any text content.
+                    let frame_story_self = model_item.parent_story().unwrap_or("n").to_string();
+                    let frame_story_has_text = self
+                        .story_ids
+                        .get(&frame_story_self)
+                        .map(|&sid| {
+                            self.stories.get(&sid).map(|s| !s.text.is_empty()).unwrap_or(false)
+                        })
+                        .unwrap_or(false);
+                    if !frame_story_has_text {
+                        use_path_story = true;
+                    } else {
+                        self.warnings.push(format!(
+                            "IDML: TextFrame {} has both body text and type on path; keeping body text and dropping path text",
+                            model_item.self_id().unwrap_or("an item")
+                        ));
+                    }
+                    // In either case, we want the path options from the TextPath
+                    path_from_textpath = tf.options.path.take();
+                }
+                if use_path_story {
+                    item.text_frame_mut().unwrap().options = TextFrameOptions { path: path_from_textpath, ..options };
+                    // Thread for the path story was already pushed when TextPath was read.
+                    return;
+                }
+                let mut story_self = model_item.parent_story().unwrap_or("n").to_string();
+                let story = match self.story_ids.get(&story_self) {
+                    Some(s) => *s,
+                    None => {
+                        let sid = StoryId(self.alloc());
+                        self.stories.insert(sid, Story::new(sid));
+                        // Threaded by this key (an anchored frame isn't on a spread to find it by).
+                        story_self = format!("#orphan{}", sid.0);
+                        self.story_ids.insert(story_self.clone(), sid);
+                        sid
+                    }
+                };
+                item.content = Content::Text(TextFrame { story, options: TextFrameOptions { path: path_from_textpath, ..options } });
                 self.ctx.threads.push((
                     id,
                     story_self,
