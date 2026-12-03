@@ -199,7 +199,8 @@ fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions
         let (settings, icc, warning) = crate::pdfx::print_settings_and_profile_with(cms, opts.standard.is_pdfx())?;
         if opts.standard == Standard::PdfX1a {
             let profile = crate::pdfx::output_profile(cms, warning.is_some());
-            x1a_process = crate::pdfx1a::ProcessConversion::new(&profile, cms.settings().bpc);
+            let colors = cms.settings();
+            x1a_process = crate::pdfx1a::ProcessConversion::new(&profile, colors.intent, colors.bpc);
         }
         warnings.extend(warning);
         let pdfx_version = (opts.standard == Standard::PdfX4).then(|| "PDF/X-4".to_string());
