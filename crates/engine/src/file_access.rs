@@ -99,14 +99,15 @@ impl AutomationRoots {
 
     /// These roots, with nothing writable inside `dir` (the app's settings folder: the agent
     /// settings that choose these roots, the agent token), even when a write root holds it. The
-    /// app's own writes there run [`unconfined`].
-    pub fn denying_writes_in(roots: &Arc<Self>, dir: &Path) -> Arc<Self> {
+    /// app's own writes there run [`unconfined`]. A folder that doesn't exist yet is compared as
+    /// it would be once made; one that can't be resolved (a link that leads nowhere) is an error,
+    /// so the caller gets no roots rather than roots that might not deny it.
+    pub fn denying_writes_in(roots: &Arc<Self>, dir: &Path) -> Result<Arc<Self>, String> {
         let mut next = Self::clone(roots);
         let folders: Vec<&Path> = next.write.iter().map(|r| r.resolved.as_path()).collect();
-        // A folder that doesn't exist yet is compared as it would be once made.
-        let resolved = resolve(dir, &folders).unwrap_or_else(|_| dir.to_path_buf());
+        let resolved = resolve(dir, &folders).map_err(|e| format!("the settings folder {} can't be kept from agents: {e}", dir.display()))?;
         next.no_write.push(resolved);
-        Arc::new(next)
+        Ok(Arc::new(next))
     }
 
     /// The folders files may be read from, as people read them (absolute, links followed).

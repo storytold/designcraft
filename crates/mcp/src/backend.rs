@@ -204,6 +204,11 @@ impl Backend for Remote {
         folders.read = folder("read_folder");
         folders.write = folder("write_folder");
         let roots = crate::agents::roots_for(&folders, designcraft_engine::profile::settings_dir().as_deref())?;
+        // The command's own write roots (`--automation-write-root`) still apply: the window's
+        // folders narrow what this process may write, they don't widen it.
+        if let Some(command) = designcraft_engine::file_access::current() {
+            command.check(path, designcraft_engine::file_access::Access::Write)?;
+        }
         designcraft_engine::file_access::confine(Some(&roots), || designcraft_engine::io::write_file(path, bytes))
     }
 

@@ -526,6 +526,29 @@ fn plain_mcp_follows_the_launchers_switch() {
     let _ = std::fs::remove_dir_all(base);
 }
 
+/// A headless session given a write root that holds the settings folder still can't write in it
+/// (the agent settings there choose the agent folders).
+#[test]
+fn headless_mcp_keeps_out_of_the_settings_folder() {
+    let base = std::env::temp_dir().join(format!("dc-cli-settings-guard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let settings = base.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    let base_s = base.to_str().unwrap();
+    let calls = [
+        ("save_document", serde_json::json!({"path": settings.join("agents.designcraft").to_str().unwrap()})),
+        ("save_document", serde_json::json!({"path": base.join("ok.designcraft").to_str().unwrap()})),
+    ];
+    let args = ["--headless", "--automation-read-root", base_s, "--automation-write-root", base_s];
+    let (success, stderr, replies) = mcp_session_with(&[("DESIGNCRAFT_CONFIG_DIR", settings.to_str().unwrap())], &args, &calls);
+    assert!(success, "{stderr}");
+    assert_eq!(replies[0]["result"]["isError"], true, "wrote into the settings folder: {}", replies[0]);
+    assert!(text(&replies[0]).contains("settings folder"), "{}", text(&replies[0]));
+    assert_eq!(replies[1]["result"]["isError"], false, "{}", replies[1]);
+    assert!(!settings.join("agents.designcraft").exists() && base.join("ok.designcraft").exists());
+    let _ = std::fs::remove_dir_all(base);
+}
+
 /// `mcp --connect` still works for one release and says it is deprecated; `--headless` and
 /// `--when-closed` don't mix.
 #[test]
@@ -546,6 +569,9 @@ fn mcp_options_for_the_window() {
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(!o.status.success() && err.contains(needle), "{args:?}: {err}");
     }
+    // A `--sample` session is headless by choice, so a closed-app choice doesn't stop it.
+    let o = cli().args(["mcp", "--sample", "--when-closed", "error"]).env("DESIGNCRAFT_CONFIG_DIR", "").stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
 #[test]

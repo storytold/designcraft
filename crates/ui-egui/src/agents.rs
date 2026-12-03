@@ -318,6 +318,22 @@ mod tests {
     }
 
     #[test]
+    fn a_persons_waiting_save_is_not_held_to_an_agents_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mine.designcraft");
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let uid = app.session.active().unwrap().uid;
+        let target = path.clone();
+        let save = move |app: &mut crate::DesignApp| app.run("file.save", json!({"path": target}));
+        app.waiting_save = Some(crate::WaitingSave { uid, roots: None, save: Box::new(save) });
+        // It resumes while an agent's queued input is applied, inside that agent's folders.
+        let agent = designcraft_engine::file_access::AutomationRoots::none();
+        designcraft_engine::file_access::confine(Some(&agent), || app.run_waiting_save(true));
+        assert!(path.exists(), "the person's save was held to the agent's folders");
+    }
+
+    #[test]
     fn input_an_agent_queues_stays_in_its_folders_until_it_is_applied() {
         let ctx = crate::test_window::context();
         let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());

@@ -424,7 +424,8 @@ fn mcp(args: &[String]) -> Result<(), String> {
             Box::new(agents::live(cfg))
         }
         (None, None) => {
-            if let Some(choice) = when_closed.filter(|c| *c != craft_control::agents::WhenAppClosed::Headless) {
+            // A `--sample` session is headless by choice: the closed-app choice has nothing to decide.
+            if let Some(choice) = when_closed.filter(|c| !sample && *c != craft_control::agents::WhenAppClosed::Headless) {
                 return Err(format!(
                     "--when-closed {}: DesignCraft has no settings folder here, so the open window can't be found or started; use --headless",
                     choice.name()
@@ -438,6 +439,9 @@ fn mcp(args: &[String]) -> Result<(), String> {
             if sample {
                 file_access::unconfined(|| h.session.execute("file.newSample", &json!({}))).map_err(|e| e.to_string())?;
             }
+            // Writes stay out of the settings folder (the agent settings, the token), even when a
+            // write root holds it.
+            let roots = roots.map(|roots| agents::guarded(roots, designcraft_engine::profile::settings_dir().as_deref())).transpose()?;
             Box::new(h.with_automation_roots(roots))
         }
     };

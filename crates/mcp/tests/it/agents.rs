@@ -188,6 +188,43 @@ fn no_agent_folder_reaches_the_agent_settings() {
 }
 
 #[test]
+fn a_settings_folder_that_cant_be_resolved_gives_no_roots() {
+    // Fail closed: roots that might not keep agents out of the settings folder are not handed out.
+    let base = folder("unresolved");
+    #[cfg(windows)]
+    let settings = base.join("NUL");
+    #[cfg(unix)]
+    let settings = {
+        let link = base.join("settings");
+        std::os::unix::fs::symlink(base.join("nowhere"), &link).unwrap();
+        link
+    };
+    let mut folders = craft_control::agents::AgentFolders::default();
+    folders.write = Some(base.clone());
+    assert!(agents::roots_for(&folders, Some(&settings)).is_err());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn a_file_kept_for_the_window_also_stays_in_the_commands_write_root() {
+    // The window's folders narrow what `designcraft-cli mcp --automation-write-root` allows; they
+    // don't widen it.
+    let base = folder("command-roots");
+    let (window, command) = (base.join("window"), base.join("window").join("command"));
+    std::fs::create_dir_all(&command).unwrap();
+    let token = security::generate_token().unwrap();
+    let (port, _) = fake_window(token.clone(), json!({"read_folder": window, "write_folder": window}));
+    let mut remote = Remote::agents(port, token).unwrap();
+    let roots = designcraft_engine::file_access::AutomationRoots::new(&[command.as_path()], &[command.as_path()]).unwrap();
+    designcraft_engine::file_access::confine(roots.as_ref(), || {
+        assert!(remote.write_file(command.join("in.png").to_str().unwrap(), b"png").is_ok());
+        assert!(remote.write_file(window.join("out.png").to_str().unwrap(), b"png").is_err(), "the command's write root was ignored");
+    });
+    assert!(!window.join("out.png").exists());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
 fn a_closed_app_set_to_error_says_so() {
     let dir = folder("error");
     let mut settings = AgentSettings::default();

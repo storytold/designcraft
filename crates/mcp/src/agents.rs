@@ -90,14 +90,15 @@ pub fn roots_for(folders: &AgentFolders, settings: Option<&Path>) -> Result<Arc<
     let read: Vec<&Path> = folders.read.iter().chain(folders.write.iter()).map(PathBuf::as_path).collect();
     let write: Vec<&Path> = folders.write.iter().map(PathBuf::as_path).collect();
     let roots = AutomationRoots::new(&read, &write)?.unwrap_or_else(AutomationRoots::none);
-    Ok(guarded(roots, settings))
+    guarded(roots, settings)
 }
 
-/// `roots`, with nothing writable in the settings folder `settings`.
-fn guarded(roots: Arc<AutomationRoots>, settings: Option<&Path>) -> Arc<AutomationRoots> {
+/// `roots`, with nothing writable in the settings folder `settings`; `Err` when that can't be
+/// made sure of.
+pub fn guarded(roots: Arc<AutomationRoots>, settings: Option<&Path>) -> Result<Arc<AutomationRoots>, String> {
     match settings {
         Some(dir) => AutomationRoots::denying_writes_in(&roots, dir),
-        None => roots,
+        None => Ok(roots),
     }
 }
 
@@ -206,7 +207,7 @@ pub fn live(cfg: LiveConfig) -> Live {
             None if allowed() && read_settings(&settings_dir).allow_agent_control => Some(AutomationRoots::none()),
             None => None,
         };
-        let roots = roots.map(|roots| guarded(roots, Some(&settings_dir)));
+        let roots = roots.map(|roots| guarded(roots, Some(&settings_dir))).transpose()?;
         let session = session.with_automation_roots(roots).without_window();
         Ok(Rc::new(RefCell::new(Box::new(session) as Box<dyn Backend>)))
     };
