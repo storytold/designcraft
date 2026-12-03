@@ -120,6 +120,45 @@ fn a_new_frame_grid_takes_a_cjk_font_by_language() {
     assert_eq!(font(&s, sid).as_deref(), Some("Source Serif 4"), "a grid that names its font keeps it");
 }
 
+/// A new frame grid's paragraphs start with the kinsoku and mojikumi sets of the language it is
+/// made for, so its punctuation closes up from the first character. A paragraph style that names
+/// its own sets keeps them, and a text frame takes none.
+#[test]
+fn a_new_frame_grid_takes_its_languages_kinsoku_and_mojikumi_sets() {
+    let mut s = session();
+    let sets = |s: &Session, sid: StoryId| {
+        let doc = &s.doc().unwrap().doc;
+        let (p, _) = doc.styles.resolve_para(&doc.story(sid).unwrap().paras[0]);
+        (p.kinsoku.map(|k| k.name), p.mojikumi)
+    };
+    let (_, sid) = frame(&mut s, "", json!({"grid": true}));
+    assert_eq!(sets(&s, sid), (None, String::new()), "no interface, no language");
+    let mut seen = Vec::new();
+    for language in ["ja", "zh-Hans", "zh-Hant", "ko", "de"] {
+        let (_, sid) = frame(&mut s, "漢字\n仮名", json!({"grid": true, "gridLanguage": language}));
+        let (kinsoku, mojikumi) = sets(&s, sid);
+        assert!(kinsoku.is_some(), "{language}: a kinsoku set, so punctuation can hang");
+        assert_eq!(mojikumi.is_empty(), language == "ko", "{language}: Korean has no mojikumi set");
+        let doc = &s.doc().unwrap().doc;
+        assert!(doc.story(sid).unwrap().paras.iter().all(|pf| doc.styles.resolve_para(pf).0.mojikumi == mojikumi), "{language}: every paragraph");
+        seen.push((kinsoku, mojikumi));
+    }
+    assert_eq!(seen[0], seen[4], "a language that is not CJK starts as Japanese, as the font does");
+    assert!(seen[..4].iter().enumerate().all(|(i, a)| seen[..i].iter().all(|b| a != b)), "each language its own: {seen:?}");
+    // The interface's language is the default.
+    s.interface_language = "ja".into();
+    let (_, sid) = frame(&mut s, "", json!({"grid": true}));
+    assert_eq!(sets(&s, sid), seen[0]);
+    let (_, sid) = frame(&mut s, "", json!({}));
+    assert_eq!(sets(&s, sid), (None, String::new()), "a text frame keeps the document's composition");
+
+    // A default paragraph style with its own sets keeps them.
+    let name = s.doc().unwrap().doc.styles.default_paragraph.clone();
+    s.execute("style.paragraph.edit", &json!({"name": name, "para": {"mojikumi": "LineEndAllOneEmEnum"}})).unwrap();
+    let (_, sid) = frame(&mut s, "", json!({"grid": true}));
+    assert_eq!(sets(&s, sid).1, "LineEndAllOneEmEnum");
+}
+
 /// A new frame grid starts in its grid's format: what is typed in it is at the grid's size and its
 /// lines are on the rows, without Apply Grid Format. A frame made a frame grid later keeps its format.
 #[test]

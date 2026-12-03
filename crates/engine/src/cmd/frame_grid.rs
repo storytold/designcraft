@@ -104,6 +104,42 @@ pub(crate) fn default_font(s: &Session, g: &mut FrameGrid, language: Option<&str
     Ok(())
 }
 
+/// The kinsoku set and the mojikumi set a new frame grid's paragraphs start with for a reader of
+/// `language` (a BCP 47 tag; default: the interface's): those of the language's typesetting, so
+/// punctuation closes up and a line is taken in, pushed out or hung by the paragraph's kinsoku
+/// settings from the first character. A new Japanese InDesign document has both on its text
+/// (observed black-box); ours has neither, and a frame grid without them leaves every bracket and
+/// comma a full cell. Japanese for a language that is not CJK, as [`default_font`] tries Japanese
+/// first; Korean has no mojikumi set. None without a language (CLI, MCP).
+pub(crate) fn default_composition(s: &Session, language: Option<&str>) -> Option<(&'static str, &'static str)> {
+    let language = language.unwrap_or(&s.interface_language);
+    if language.is_empty() {
+        return None;
+    }
+    Some(match language.split('-').next() {
+        Some("ko") => ("KoreanKinsoku", ""),
+        Some("zh") if language.starts_with("zh-Hant") => ("TraditionalChineseKinsoku", "TradChineseDefault"),
+        Some("zh") => ("SimplifiedChineseKinsoku", "SimpChineseDefault"),
+        _ => ("HardKinsoku", "LineEndAllOneHalfEmEnum"),
+    })
+}
+
+/// [`default_composition`] on the paragraphs of `t`: each set where the paragraph has none, so a
+/// paragraph style that names its own keeps them.
+pub(crate) fn set_composition(d: &mut Document, t: &Target, (kinsoku, mojikumi): (&str, &str)) {
+    let styles = d.styles.clone();
+    let Some(st) = d.story_mut(t.story) else { return };
+    st.format_paras(t.range.clone(), |pf| {
+        let (has, _) = styles.resolve_para(pf);
+        if has.kinsoku.is_none() {
+            pf.para.kinsoku = designcraft_doc::cjk::Kinsoku::named(kinsoku).map(Some);
+        }
+        if has.mojikumi.is_empty() && !mojikumi.is_empty() {
+            pf.para.mojikumi = Some(mojikumi.into());
+        }
+    });
+}
+
 /// The stories of the selected (or given) text frames, each once.
 fn frame_stories(s: &Session, p: &Value) -> Result<Vec<(ItemId, StoryId)>> {
     let d = &s.doc()?.doc;
