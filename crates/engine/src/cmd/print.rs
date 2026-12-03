@@ -25,7 +25,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print…",
             ["File"],
             Some("Cmd+P"),
-            "{printer?, copies?: 1, collate?: true, duplex?: \"default\"|\"off\"|\"longEdge\"|\"shortEdge\", scaling?: \"shrinkToFit\"|\"exact\", grayscale?: false, sequence?: \"all\"|\"odd\"|\"even\" (1-based page positions), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options), pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs}",
+            "{printer?, copies?: 1, collate?: true, duplex?: \"default\"|\"off\"|\"longEdge\"|\"shortEdge\", scaling?: \"shrinkToFit\"|\"exact\", grayscale?: false, sequence?: \"all\"|\"odd\"|\"even\" (1-based page positions), reverseOrder?: false, driverOptions?: {ppdKey: value} (CUPS PPD options; refused on non-CUPS backends), pages?: \"1-3,5\", layouts?: [layout names] (their pages; instead of `pages`), separateJobs?: bool (a print job per layout, titled after it), dryRun?: bool (export and preview submission without printing), …the PDF settings of file.exportPdf (the PDF it writes is what prints)} → {printer, copies, pages, command, bytes, warnings, jobs}",
             has_doc,
             print
         ),
@@ -98,10 +98,14 @@ fn bool_opt(p: &Value, key: &str, default: bool) -> Result<bool> {
     }
 }
 
-/// Same keyword grammar as `craft-print` so invalid PPD options fail explicitly instead of
-/// being silently dropped when building `lp` arguments.
-fn is_ppd_keyword(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'/' | b':' | b'=' | b'"'))
+/// Validates a CUPS PPD option through `craft-print`'s own `lp_args` filter so the keyword
+/// grammar stays in one place (`craft-print`'s `is_ppd_keyword` is private).
+fn craft_print_accepts_driver_option(base_args: &[String], key: &str, value: &str) -> bool {
+    let probe = craft_print::Job { options: vec![(key.to_string(), value.to_string())], ..craft_print::Job::default() };
+    let expected = format!("{key}={value}");
+    let base_count = base_args.iter().filter(|arg| *arg == &expected).count();
+    let probe_count = craft_print::lp_args(&probe).into_iter().filter(|arg| arg == &expected).count();
+    probe_count > base_count
 }
 
 impl PageOrder {
@@ -138,7 +142,7 @@ impl PageOrder {
     }
 }
 
-fn build_job(p: &Value, title: String) -> Result<craft_print::Job> {
+fn build_job(p: &Value, title: String, backend: Option<craft_print::Backend>) -> Result<craft_print::Job> {
     let copies = p.get("copies").and_then(Value::as_u64).unwrap_or(1).clamp(1, 999) as u32;
     let collate = bool_opt(p, "collate", true)?;
     let duplex = match p.get("duplex") {
@@ -168,22 +172,23 @@ fn build_job(p: &Value, title: String) -> Result<craft_print::Job> {
             if map.len() > MAX_DRIVER_OPTIONS {
                 return Err(bad("file.print", format!("too many `driverOptions` (max {MAX_DRIVER_OPTIONS})")));
             }
+            if !map.is_empty() && backend != Some(craft_print::Backend::Cups) {
+                return Err(bad("file.print", "`driverOptions` (CUPS PPD options) is only supported on CUPS backends"));
+            }
+            let base_args = if map.is_empty() { Vec::new() } else { craft_print::lp_args(&craft_print::Job::default()) };
             let mut opts: Vec<(String, String)> = Vec::with_capacity(map.len());
             for (key, value) in map {
                 let Some(val) = value.as_str() else {
                     return Err(bad("file.print", format!("`driverOptions.{key}` must be a string")));
                 };
-                if !is_ppd_keyword(key) {
-                    return Err(bad("file.print", format!("invalid PPD option key `{key}`")));
-                }
-                if !is_ppd_keyword(val) {
-                    return Err(bad("file.print", format!("invalid PPD option value `{val}` for `{key}`")));
-                }
                 if craft_print::HANDLED_OPTIONS.iter().any(|h| h.eq_ignore_ascii_case(key)) {
                     return Err(bad("file.print", format!("`driverOptions` cannot set `{key}` (use the dedicated print option instead)")));
                 }
                 if opts.iter().any(|(seen, _)| seen.eq_ignore_ascii_case(key)) {
                     return Err(bad("file.print", format!("duplicate `driverOptions` key `{key}`")));
+                }
+                if !craft_print_accepts_driver_option(&base_args, key, val) {
+                    return Err(bad("file.print", format!("invalid PPD option `{key}={val}`")));
                 }
                 opts.push((key.clone(), val.to_string()));
             }
@@ -211,7 +216,7 @@ fn print(s: &mut Session, p: &Value) -> Result<Value> {
         let opts = super::export::options(p, page_count)?;
         let order = PageOrder::parse(p)?;
         order.apply(opts.pages.as_deref(), page_count)?;
-        let _ = build_job(p, String::new())?;
+        let _ = build_job(p, String::new(), craft_print::backend())?;
         Err(bad("file.print", "printing isn't available on the web: export a PDF and print it"))
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -222,13 +227,23 @@ fn print(s: &mut Session, p: &Value) -> Result<Value> {
 fn print_with(
     s: &mut Session,
     p: &Value,
+    submit: impl FnMut(&[u8], &craft_print::Job) -> std::result::Result<String, craft_print::Error>,
+) -> Result<Value> {
+    print_with_backend(s, p, craft_print::backend(), submit)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn print_with_backend(
+    s: &mut Session,
+    p: &Value,
+    backend: Option<craft_print::Backend>,
     mut submit: impl FnMut(&[u8], &craft_print::Job) -> std::result::Result<String, craft_print::Error>,
 ) -> Result<Value> {
     let d = &s.doc()?.doc;
     let page_count = d.page_count();
     let opts = super::export::options(p, page_count)?;
     let order = PageOrder::parse(p)?;
-    let base_job = build_job(p, d.title.clone())?;
+    let base_job = build_job(p, d.title.clone(), backend)?;
     // Layouts: their pages, in one job or a job each (`None`: the pages `p` names).
     let jobs: Vec<(String, Option<Vec<usize>>)> = match p.get("layouts") {
         None | Some(Value::Null) => vec![(d.title.clone(), None)],
@@ -328,7 +343,6 @@ mod tests {
             "duplex": "shortEdge",
             "scaling": "exact",
             "grayscale": true,
-            "driverOptions": {"InputSlot": "Tray2", "MediaType": "Glossy"},
             "marks": {"crop": true, "bleed": false, "pageInfo": true, "weight": 0.5, "offset": 8.0},
             "bleed": true
         });
@@ -340,7 +354,7 @@ mod tests {
             assert_eq!(job.duplex, Some(craft_print::Duplex::ShortEdge));
             assert_eq!(job.scaling, craft_print::Scaling::Exact);
             assert!(job.grayscale);
-            assert_eq!(job.options, vec![("InputSlot".to_string(), "Tray2".to_string()), ("MediaType".to_string(), "Glossy".to_string())]);
+            assert!(job.options.is_empty());
             Ok("ok".into())
         })
         .unwrap();
@@ -350,13 +364,52 @@ mod tests {
             assert!(command.contains(&"sides=two-sided-short-edge"));
             assert!(command.contains(&"fit-to-page=false"));
             assert!(command.contains(&"print-color-mode=monochrome"));
-            assert!(command.contains(&"InputSlot=Tray2"));
-            assert!(command.contains(&"MediaType=Glossy"));
         } else {
             assert!(command.contains(&"collate=false"));
             assert!(command.contains(&"duplex=short-edge"));
             assert!(command.contains(&"scaling=exact"));
             assert!(command.contains(&"color=grayscale"));
+        }
+
+        // CUPS PPD options forward through `job.options` into `lp_args` on CUPS backends.
+        let cups_params = json!({
+            "printer": "Press",
+            "driverOptions": {"InputSlot": "Tray2", "MediaType": "Glossy"}
+        });
+        let mut captured_lp = Vec::new();
+        print_with_backend(&mut s, &cups_params, Some(craft_print::Backend::Cups), |_pdf, job| {
+            assert_eq!(job.options, vec![("InputSlot".to_string(), "Tray2".to_string()), ("MediaType".to_string(), "Glossy".to_string())]);
+            captured_lp = craft_print::lp_args(job);
+            Ok("ok".into())
+        })
+        .unwrap();
+        assert!(captured_lp.iter().any(|a| a == "InputSlot=Tray2"));
+        assert!(captured_lp.iter().any(|a| a == "MediaType=Glossy"));
+    }
+
+    #[test]
+    fn print_refuses_driver_options_on_non_cups_backends() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2})).unwrap();
+        let with_ppd = json!({"printer": "Office", "driverOptions": {"InputSlot": "Tray2"}});
+        for backend in [Some(craft_print::Backend::WindowsPdf), None] {
+            let err = print_with_backend(&mut s, &with_ppd, backend, |_, _| panic!("non-CUPS backend must refuse driverOptions before submission"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("CUPS"), "expected explicit CUPS-only error, got: {err}");
+
+            // Ordinary jobs (omitted or empty `driverOptions`) remain accepted.
+            for ordinary in [
+                json!({"printer": "Office", "copies": 2, "collate": false, "duplex": "longEdge", "scaling": "exact", "grayscale": true}),
+                json!({"printer": "Office", "driverOptions": {}}),
+            ] {
+                let r = print_with_backend(&mut s, &ordinary, backend, |_pdf, job| {
+                    assert!(job.options.is_empty());
+                    Ok("ok".into())
+                })
+                .unwrap();
+                assert_eq!(r["pages"], 2);
+            }
         }
     }
 
@@ -395,6 +448,7 @@ mod tests {
     fn print_rejects_invalid_options_before_spooling() {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let too_long = "a".repeat(65);
         for bad_params in [
             json!({"duplex": "flip"}),
             json!({"duplex": 1}),
@@ -407,12 +461,18 @@ mod tests {
             json!({"driverOptions": ["Tray1"]}),
             json!({"driverOptions": {"InputSlot": 2}}),
             json!({"driverOptions": {"bad key": "Tray1"}}),
+            json!({"driverOptions": {"": "Tray1"}}),
+            json!({"driverOptions": {"InputSlot": ""}}),
+            json!({"driverOptions": {"AP_D_InputSlot": ""}}),
+            json!({"driverOptions": {"InputSlot": too_long}}),
             json!({"driverOptions": {"InputSlot": "Tray=1"}}),
             json!({"driverOptions": {"Duplex": "DuplexNoTumble"}}),
             json!({"driverOptions": {"pagesize": "A4"}}),
             json!({"driverOptions": {"InputSlot": "Tray1", "inputslot": "Tray2"}}),
         ] {
-            let res = print_with(&mut s, &bad_params, |_, _| panic!("invalid params must not spool: {bad_params}"));
+            let res = print_with_backend(&mut s, &bad_params, Some(craft_print::Backend::Cups), |_, _| {
+                panic!("invalid params must not spool: {bad_params}")
+            });
             assert!(res.is_err(), "expected error for {bad_params}");
         }
         assert!(s.execute("file.printerOptions", &json!({})).is_err());
