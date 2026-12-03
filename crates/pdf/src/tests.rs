@@ -249,6 +249,35 @@ fn table_gradient_fill_exports_a_shading() {
     assert!(pdf.contains("/ShadingType 2") || pdf.contains("/ShadingType2"), "table fill must export a linear gradient");
 }
 
+/// A table edge's dashed stroke carries no dash array of its own, so matching the raw pattern
+/// exported it solid while the renderer dashed it -- the PDF disagreed with the screen (#1467,
+/// noted in review). The edge goes through `StrokeType::dashes` like every other stroke.
+#[test]
+fn a_dashed_table_edge_exports_dashed() {
+    let table = |kind: designcraft_doc::StrokeType| {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+        let mut t = designcraft_doc::Table::new(1, 1, 2, 0, 0, 200.0);
+        t.rows[0].height = 40.0;
+        t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        t.options.border.weight = 2.0;
+        t.options.border.kind = kind;
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        uncompressed(&d, PdfOptions::default())
+    };
+    // `d` is the PDF dash operator; krilla writes it `[a b]0 d`, with no space before the phase.
+    let ops = |pdf: &str| pdf.replace("]0 d", "] 0 d");
+
+    // Dashed with no pattern of its own: three weights on, two off, as the renderer draws it.
+    let dashed = ops(&table(designcraft_doc::StrokeType::Dashed { pattern: vec![] }));
+    assert!(dashed.contains("] 0 d"), "a dashed edge exports a dash array");
+    assert!(dashed.contains("[6 4] 0 d"), "three weights on, two off at weight 2");
+
+    // A solid edge still writes no dash array, so the check above means something.
+    assert!(!ops(&table(designcraft_doc::StrokeType::Solid)).contains("] 0 d"), "a solid edge exports none");
+}
+
 #[test]
 fn tables_export_cell_text() {
     let mut d = Document::new(&NewDocument::default());
@@ -522,7 +551,7 @@ fn archival_exports_keep_placed_images_without_interpolation() {
 }
 
 /// What a page draws: each glyph (its text and outline bounds) and each filled path's bounds.
-fn drawn(bytes: &[u8]) -> (Vec<(String, kurbo::Rect)>, Vec<kurbo::Rect>) {
+fn drawn(bytes: &[u8]) -> (Vec<(String, kurbo::Point)>, Vec<kurbo::Rect>) {
     use hayro_interpret::font::Glyph;
     use hayro_interpret::{
         BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
@@ -530,7 +559,7 @@ fn drawn(bytes: &[u8]) -> (Vec<(String, kurbo::Rect)>, Vec<kurbo::Rect>) {
     };
     use kurbo::Shape as _;
     #[derive(Default)]
-    struct Rec(Vec<(String, kurbo::Rect)>, Vec<kurbo::Rect>);
+    struct Rec(Vec<(String, kurbo::Point)>, Vec<kurbo::Rect>);
     impl Device<'_> for Rec {
         fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
         fn set_blend_mode(&mut self, _: BlendMode) {}
@@ -539,17 +568,13 @@ fn drawn(bytes: &[u8]) -> (Vec<(String, kurbo::Rect)>, Vec<kurbo::Rect>) {
         }
         fn push_clip_path(&mut self, _: &ClipPath) {}
         fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
-        fn draw_glyph(&mut self, g: &Glyph<'_>, _: kurbo::Affine, _: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {
+        fn draw_glyph(&mut self, g: &Glyph<'_>, xf: kurbo::Affine, glyph_xf: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {
             let text = match g.as_unicode() {
                 Some(hayro_cmap::BfString::Char(c)) => c.to_string(),
                 Some(hayro_cmap::BfString::String(s)) => s,
                 None => String::new(),
             };
-            let bounds = match g {
-                Glyph::Outline(o) => o.outline().bounding_box(),
-                Glyph::Type3(_) => kurbo::Rect::ZERO,
-            };
-            self.0.push((text, bounds));
+            self.0.push((text, xf * glyph_xf * kurbo::Point::ORIGIN));
         }
         fn draw_image(&mut self, _: Image<'_, '_>, _: kurbo::Affine) {}
         fn pop_clip_path(&mut self) {}
@@ -667,7 +692,7 @@ fn pdfa_leaves_out_form_fields_added_after_validation() {
 }
 
 #[test]
-fn missing_glyphs_print_as_boxes() {
+fn missing_glyphs_print_as_the_fonts_notdef() {
     // Source Serif 4 lacks 語: its .notdef box is drawn as a path, not as a .notdef glyph
     // (which PDF/A and PDF/UA forbid).
     let boxes = |paths: &[kurbo::Rect]| paths.iter().filter(|r| r.width() > 1.0 && r.width() < 12.0 && r.height() > 3.0 && r.height() < 12.0).count();
@@ -678,7 +703,7 @@ fn missing_glyphs_print_as_boxes() {
     assert_eq!(boxes(&paths), 1, "{paths:?}");
     let a = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfA2b, ..Default::default() });
     assert!(a.is_ok(), "PDF/A takes the box: {:?}", a.err());
-    // A font whose .notdef is empty: the box DesignCraft draws for it.
+    // A font whose .notdef is empty prints nothing there, as InDesign exports it.
     const FAMILY: &str = "DC Test PDF Empty Notdef";
     let font = designcraft_fonts::testing::font_mapping(FAMILY, &[('a', 'a'), ('b', 'b')]).unwrap();
     designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::with_empty_notdef(font).unwrap());
@@ -687,7 +712,15 @@ fn missing_glyphs_print_as_boxes() {
     d.story_mut(sid).unwrap().format_chars(0.."a語b".len(), |f| f.over.font_family = Some(FAMILY.into()));
     let (glyphs, paths) = drawn(&export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap());
     assert_eq!(glyphs.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["a", "b"], "{glyphs:?}");
-    assert_eq!(boxes(&paths), 1, "{paths:?}");
+    assert_eq!(boxes(&paths), 0, "{paths:?}");
+    // The empty .notdef still takes its advance: `b` stays where the layout puts it.
+    let cs = designcraft_compose::compose_story(&d, sid, &designcraft_compose::ComposeOptions::default());
+    let line = &cs.frames[0].lines[0];
+    let x = |c: char| line.glyphs.iter().find(|g| g.rendered_char == c).unwrap().x;
+    let notdef = line.glyphs.iter().find(|g| g.gid == 0).unwrap();
+    assert!(notdef.adv > 0.0 && x('b') - x('a') > notdef.adv, "the .notdef has an advance");
+    let pdf_gap = glyphs[1].1.x - glyphs[0].1.x;
+    assert!((pdf_gap - (x('b') - x('a'))).abs() < 0.01, "pdf {pdf_gap}, layout {}", x('b') - x('a'));
 }
 
 #[test]
@@ -717,6 +750,117 @@ fn fills_open_contours_without_changing_strokes() {
     d.item_mut(id).unwrap().path.subpaths[0].closed = false;
     let (_, paths) = drawn(&export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap());
     assert!(paths.iter().any(|r| (r.width() - 22.0).abs() < 0.01 && (r.height() - 17.0).abs() < 0.01), "{paths:?}");
+}
+
+/// Anchor, at byte `at` of `host` (at most its end), a 300 pt wide text frame `h` high (above the
+/// line) showing a new story with `text`; returns that story.
+fn anchor_text_frame(d: &mut Document, host: designcraft_doc::StoryId, at: usize, text: &str, h: f64) -> designcraft_doc::StoryId {
+    let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, h), d.default_layer(), text, ParaFormat::default()).unwrap();
+    let it = d.item(fid).unwrap().clone();
+    d.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != fid);
+    let above = designcraft_doc::AnchorPosition::AboveLine { align: Default::default(), space_before: 0.0, space_after: 0.0 };
+    d.story_mut(host).unwrap().insert_object(at, designcraft_doc::AnchoredObject::new(it, above));
+    sid
+}
+
+/// The structure tree as text: each element as `Tag(…)` around its children, marked content as
+/// the text it shows on the first page.
+fn structure(bytes: &[u8]) -> String {
+    use hayro_interpret::font::Glyph;
+    use hayro_interpret::hayro_syntax::Pdf;
+    use hayro_interpret::hayro_syntax::object::{Dict, Name, Object};
+    use hayro_interpret::{
+        BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
+        interpret_page,
+    };
+    #[derive(Default)]
+    struct Marked {
+        open: Vec<Option<i32>>,
+        text: std::collections::HashMap<i32, String>,
+    }
+    impl Device<'_> for Marked {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+        fn set_blend_mode(&mut self, _: BlendMode) {}
+        fn draw_path(&mut self, _: &kurbo::BezPath, _: kurbo::Affine, _: &Paint<'_>, _: &PathDrawMode) {}
+        fn push_clip_path(&mut self, _: &ClipPath) {}
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, g: &Glyph<'_>, _: kurbo::Affine, _: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {
+            let Some(id) = self.open.iter().rev().find_map(|m| *m) else { return };
+            let t = self.text.entry(id).or_default();
+            match g.as_unicode() {
+                Some(hayro_cmap::BfString::Char(c)) => t.push(c),
+                Some(hayro_cmap::BfString::String(s)) => t.push_str(&s),
+                None => t.push('\u{FFFD}'),
+            }
+        }
+        fn draw_image(&mut self, _: Image<'_, '_>, _: kurbo::Affine) {}
+        fn pop_clip_path(&mut self) {}
+        fn pop_transparency_group(&mut self) {}
+        fn begin_marked_content(&mut self, _: &[u8], mcid: Option<i32>) {
+            self.open.push(mcid);
+        }
+        fn end_marked_content(&mut self) {
+            self.open.pop();
+        }
+    }
+    fn walk(o: Object<'_>, m: &Marked, out: &mut String) {
+        match o {
+            Object::Number(n) => out.push_str(m.text.get(&(n.as_i64() as i32)).map_or("", String::as_str)),
+            Object::Array(a) => a.iter::<Object<'_>>().for_each(|k| walk(k, m, out)),
+            Object::Dict(d) => match (d.get::<i32>(b"MCID"), d.get::<Name<'_>>(b"S")) {
+                (Some(id), _) => out.push_str(m.text.get(&id).map_or("", String::as_str)),
+                (None, Some(s)) => {
+                    out.push_str(s.as_str());
+                    out.push('(');
+                    if let Some(k) = d.get::<Object<'_>>(b"K") {
+                        walk(k, m, out);
+                    }
+                    out.push(')');
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    let pdf = Pdf::new(bytes.to_vec()).expect("parse");
+    let cache = InterpreterCache::new();
+    let mut ctx = Context::new(kurbo::Affine::IDENTITY, kurbo::Rect::new(0.0, 0.0, 1.0, 1.0), &cache, pdf.xref(), InterpreterSettings::default());
+    let mut m = Marked::default();
+    interpret_page(&pdf.pages()[0], &mut ctx, &mut m);
+    let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).expect("catalog");
+    let root = catalog.get::<Dict<'_>>(b"StructTreeRoot").expect("structure tree");
+    let mut out = String::new();
+    walk(root.get::<Object<'_>>(b"K").expect("elements"), &m, &mut out);
+    out
+}
+
+#[test]
+fn anchored_text_frames_are_tagged_as_stories_of_their_own() {
+    let mut d = doc_with_text("Host words");
+    let host = d.spreads[0].items[0].text_frame().unwrap().story;
+    let inner = anchor_text_frame(&mut d, host, usize::MAX, "Inner words", 120.0);
+    anchor_text_frame(&mut d, inner, usize::MAX, "Deeper words", 40.0);
+    d.check().unwrap();
+    let text = extract_text(&export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap());
+    assert!(text[0].contains("Host") && text[0].contains("Inner") && text[0].contains("Deeper"), "{text:?}");
+    // A paragraph element per story: the anchored text isn't marked content of its host's paragraph.
+    let s = uncompressed(&d, PdfOptions { tagged: true, ..Default::default() });
+    assert_eq!(s.matches("/Type/StructElem/S/P/").count(), 3, "{s}");
+}
+
+/// A screen reader reads an anchored text frame's story where it is anchored, not after all of
+/// its host's text.
+#[test]
+fn anchored_text_frames_are_read_at_their_anchors() {
+    let mut d = doc_with_text("Before after\nNext paragraph");
+    let host = d.spreads[0].items[0].text_frame().unwrap().story;
+    let inner = anchor_text_frame(&mut d, host, "Before ".len(), "Inner words", 120.0);
+    anchor_text_frame(&mut d, inner, "Inner ".len(), "Deeper words", 40.0);
+    d.check().unwrap();
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    // Inside the paragraph that holds the anchor, between the text before and after it.
+    let tree = structure(&bytes).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(tree, "Document(P(Before P(Inner P(Deeper words)words)after)P(Next paragraph))");
 }
 
 #[test]
@@ -1067,6 +1211,59 @@ fn a_swatch_colours_a_greyscale_image() {
     assert!(!gone.contains("/SMask"), "nothing painted through it");
     let (s, _) = export(&rgb, Some("PANTONE Test"));
     assert!(!s.contains("PANTONE#20Test"), "a colour image keeps its colours");
+}
+
+/// A 1-bit (bitmap mode) TIFF with no colour applied (`Fill::none()`) exports with transparent
+/// white pixels and black ink, not as an opaque white image or JPEG (#3379).
+#[test]
+fn uncoloured_one_bit_tiff_exports_with_transparent_white() {
+    // 1-bit WhiteIsZero TIFF, 8×1: first 4 pixels white (0), last 4 pixels black (1).
+    let entries: [(u16, u16, u32); 8] = [(256, 3, 8), (257, 3, 1), (258, 3, 1), (259, 3, 1), (262, 3, 0), (273, 4, 8), (278, 3, 1), (279, 4, 1)];
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend(10u32.to_le_bytes());
+    tiff.extend([0b0000_1111u8, 0]);
+    tiff.extend(u16::try_from(entries.len()).unwrap().to_le_bytes());
+    for (tag, kind, value) in entries {
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(kind.to_le_bytes());
+        tiff.extend(1u32.to_le_bytes());
+        if kind == 3 {
+            tiff.extend(u16::try_from(value).unwrap().to_le_bytes());
+            tiff.extend([0, 0]);
+        } else {
+            tiff.extend(value.to_le_bytes());
+        }
+    }
+    tiff.extend(0u32.to_le_bytes());
+
+    let mut d = doc_with_text("underneath");
+    place(&mut d, tiff, (8, 1));
+    let expected_mask = vec![0, 0, 0, 0, 255, 255, 255, 255];
+
+    for (standard, compress_images) in [(Standard::None, false), (Standard::None, true), (Standard::PdfX4, false), (Standard::PdfA2b, false)] {
+        let opts = PdfOptions { standard, compress_images, compress: false, created: Some(1_700_000_000), ..Default::default() };
+        let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap_or_else(|e| panic!("{standard:?} compress={compress_images}: {e}"));
+        if standard != Standard::PdfA2b {
+            assert!(r.warnings.is_empty(), "{standard:?} compress={compress_images}: {:?}", r.warnings);
+        }
+        let s = String::from_utf8_lossy(&r.bytes);
+        assert!(s.contains("/SMask"), "{standard:?} compress={compress_images}: white pixels must be masked transparent");
+        assert!(!s.contains("/DCTDecode"), "{standard:?} compress={compress_images}: 1-bit bitmap must not become opaque JPEG");
+        let xobjects = image_xobjects(&r.bytes);
+        assert_eq!(xobjects.len(), 1, "{standard:?} compress={compress_images}: {xobjects:?}");
+        if standard != Standard::PdfA2b {
+            assert_eq!(xobjects[0].0, "DeviceGray", "{standard:?} compress={compress_images}");
+        }
+        assert_eq!(xobjects[0].1, expected_mask, "{standard:?} compress={compress_images}: coverage mask has 0 for white and 255 for black");
+    }
+    // PDF/X-1a flattens the 1-bit bitmap's transparency cleanly with no transparency left.
+    let x1a = export_pdf_with_report(
+        &d,
+        &Cache::new(),
+        &PdfOptions { standard: Standard::PdfX1a, compress: false, created: Some(1_700_000_000), ..Default::default() },
+    )
+    .expect("PDF/X-1a export succeeds");
+    assert!(!String::from_utf8_lossy(&x1a.bytes).contains("/SMask"), "PDF/X-1a flattens soft masks");
 }
 
 /// An inline object is painted under its frame's text, as InDesign draws it: a picture whose
