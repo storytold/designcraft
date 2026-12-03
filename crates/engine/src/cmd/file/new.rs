@@ -20,6 +20,7 @@ fn new_document_settings(s: &Session, p: &Value) -> Result<NewDocument> {
         None => s.default_new_document(),
     };
     check_binding("file.new", p)?;
+    check_units("file.new", p)?;
     apply_settings(&mut nd, p);
     check_size("file.new", &nd)?;
     Ok(nd)
@@ -144,6 +145,7 @@ pub(super) fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("file.savePreset", format!("`{name}` is a built-in preset")));
     }
     check_binding("file.savePreset", p)?;
+    check_units("file.savePreset", p)?;
     let mut nd = NewDocument::default();
     apply_settings(&mut nd, p);
     check_size("file.savePreset", &nd)?;
@@ -169,6 +171,7 @@ fn apply_settings(nd: &mut NewDocument, p: &Value) {
     if let Some(intent) = p.get("intent").and_then(|v| serde_json::from_value(v.clone()).ok()) {
         nd.intent = intent;
     }
+    // Checked by `check_units` before the settings are applied.
     if let Some(units) = p.get("units").and_then(|v| serde_json::from_value(v.clone()).ok()) {
         nd.units = units;
     }
@@ -210,6 +213,21 @@ fn check_binding(cmd: &str, p: &Value) -> Result<()> {
         None | Some(Value::Null) => Ok(()),
         Some(Value::String(b)) if b == "leftToRight" || b == "rightToLeft" => Ok(()),
         Some(v) => Err(bad(cmd, format!("binding must be leftToRight or rightToLeft, not {v}"))),
+    }
+}
+
+/// `units`, when given, must be a valid ruler unit (`Unit`): an unknown value like `"mm"` or
+/// `"furlongs"` is refused rather than silently keeping the default.
+fn check_units(cmd: &str, p: &Value) -> Result<()> {
+    match p.get("units") {
+        None | Some(Value::Null) => Ok(()),
+        Some(v) if serde_json::from_value::<designcraft_geom::Unit>(v.clone()).is_ok() => Ok(()),
+        Some(v) => Err(bad(
+            cmd,
+            format!(
+                "units must be a ruler unit (points, picas, inches, inchesDecimal, millimeters, centimeters, ciceros, agates, pixels, q, ha), not {v}"
+            ),
+        )),
     }
 }
 
@@ -262,6 +280,38 @@ mod new_document_tests {
         assert_eq!(saved["binding"], "rightToLeft");
         s.execute("file.new", &json!({"preset": "Hebrew Book"})).unwrap();
         assert!(s.doc().unwrap().doc.settings.right_to_left_binding);
+    }
+
+    /// `units` sets the document's ruler units (numeric sizes stay in points); invalid values like
+    /// `"mm"` or `"furlongs"` are refused instead of silently keeping the default.
+    #[test]
+    fn new_documents_refuse_invalid_units_and_keep_sizes_in_points() {
+        let mut s = Session::new();
+        let preview = s.preview_new_document(&json!({"width": 300, "height": 200})).unwrap();
+        let docs = s.documents().len();
+        for bad in [json!("mm"), json!("Millimeters"), json!("furlongs"), json!(12), json!(true)] {
+            assert!(s.execute("file.new", &json!({"units": bad})).is_err(), "{bad}");
+            assert!(s.execute("file.savePreset", &json!({"name": "Bad", "units": bad})).is_err(), "{bad}");
+            assert!(s.preview_new_document(&json!({"units": bad})).is_err(), "{bad}");
+        }
+        assert_eq!(s.documents().len(), docs);
+        assert_eq!(s.new_document_preview(), Some(preview), "a refused unit keeps the preview");
+        assert!(s.prefs.document_presets.is_empty());
+        assert_eq!(s.end_new_document_preview(), Some(preview));
+
+        // Explicit `null` keeps the preset or default units.
+        s.execute("file.new", &json!({"preset": "A4", "units": null})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.settings.horizontal_units, designcraft_geom::Unit::Millimeters);
+
+        // Every ruler unit is accepted and sets ruler units only; sizes remain in points.
+        for unit in designcraft_geom::Unit::ALL {
+            s.execute("file.new", &json!({"units": unit, "width": 210, "height": 210, "bleed": 9, "margins": 18})).unwrap();
+            let d = &s.doc().unwrap().doc;
+            assert_eq!((d.settings.horizontal_units, d.settings.vertical_units), (unit, unit));
+            assert_eq!((d.settings.page_width, d.settings.page_height), (210.0, 210.0));
+            assert_eq!(d.settings.bleed, [9.0; 4]);
+            assert_eq!(d.page(0).unwrap().margins.top, 18.0);
+        }
     }
 
     #[test]
