@@ -537,8 +537,12 @@ fn mcp_options_for_the_window() {
         (&["mcp", "--headless", "--when-closed", "launch"][..], "--headless"),
         (&["mcp", "--when-closed", "sometimes"][..], "launch, headless or error"),
         (&["mcp", "--connect", "7979", "--headless"][..], "--connect"),
+        // Without a settings folder the window can't be found or started: an explicit choice that
+        // needs it is refused rather than turned into a headless session.
+        (&["mcp", "--when-closed", "error"][..], "no settings folder"),
+        (&["mcp", "--when-closed", "launch"][..], "no settings folder"),
     ] {
-        let o = cli().args(args).stdin(Stdio::null()).output().unwrap();
+        let o = cli().args(args).env("DESIGNCRAFT_CONFIG_DIR", "").stdin(Stdio::null()).output().unwrap();
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(!o.status.success() && err.contains(needle), "{args:?}: {err}");
     }

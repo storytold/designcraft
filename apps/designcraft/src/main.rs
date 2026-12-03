@@ -297,7 +297,7 @@ fn agents(ctx: &egui::Context, control_port: Option<u16>) -> designcraft_ui_egui
 /// What agent requests in the window may do with `folders`: the folder checks a headless agent
 /// session runs under (`designcraft-cli mcp`).
 fn agent_scope(folders: &craft_control::agents::AgentFolders) -> Result<designcraft_ui_egui::control::AgentScope, String> {
-    let roots = designcraft_mcp::agents::roots_for(folders)?;
+    let roots = designcraft_mcp::agents::roots_for(folders, profile::config_dir().as_deref())?;
     Ok(designcraft_ui_egui::control::AgentScope { folders: designcraft_mcp::agents::folders_answer(Some(&roots)), roots })
 }
 

@@ -68,7 +68,8 @@ With the ArtCraft Launcher's switch on, the launcher's `ArtCraft` entry already 
 the CLI yourself, use its name:
 
 ```sh
-# The open window while the launcher's switch lets agents in, headless otherwise
+# The open window while the launcher's switch lets agents in (with DesignCraft closed: its
+# When DesignCraft Is Closed choice); headless while the switch is off
 claude mcp add designcraft -- designcraft-cli mcp
 
 # Always headless: an in-process engine, no window
@@ -210,8 +211,9 @@ files it was given rather than guarding against other software on the computer.
 
 ## Modes
 
-Plain `mcp` works in the open window when it finds one ([above](#agents-in-the-open-designcraft-window)) and
-headless otherwise; the window there is the connected column, with the agent folders.
+Plain `mcp` works in the open window when it finds one ([above](#agents-in-the-open-designcraft-window)); the
+window there is the connected column, with the agent folders. Without a window it is headless while the switch is
+off, and with the switch on it follows *When DesignCraft Is Closed* (start it, headless, or an error).
 
 | | Headless (`mcp --headless`, or `mcp` without a window) | Connected (the open window, or `mcp --connect PORT`, deprecated) |
 |---|---|---|

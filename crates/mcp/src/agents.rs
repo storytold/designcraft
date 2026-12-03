@@ -84,11 +84,21 @@ pub fn allowed_now() -> bool {
 
 /// What a session with these folders may read and write: the read folder, and the write folder,
 /// which may be read too. No folder at all grants nothing ([`AutomationRoots::none`]), never
-/// everything.
-pub fn roots_for(folders: &AgentFolders) -> Result<Arc<AutomationRoots>, String> {
+/// everything. Nothing may be written in the settings folder `settings` (the agent settings
+/// there choose these folders), even when a write folder holds it.
+pub fn roots_for(folders: &AgentFolders, settings: Option<&Path>) -> Result<Arc<AutomationRoots>, String> {
     let read: Vec<&Path> = folders.read.iter().chain(folders.write.iter()).map(PathBuf::as_path).collect();
     let write: Vec<&Path> = folders.write.iter().map(PathBuf::as_path).collect();
-    Ok(AutomationRoots::new(&read, &write)?.unwrap_or_else(AutomationRoots::none))
+    let roots = AutomationRoots::new(&read, &write)?.unwrap_or_else(AutomationRoots::none);
+    Ok(guarded(roots, settings))
+}
+
+/// `roots`, with nothing writable in the settings folder `settings`.
+fn guarded(roots: Arc<AutomationRoots>, settings: Option<&Path>) -> Arc<AutomationRoots> {
+    match settings {
+        Some(dir) => AutomationRoots::denying_writes_in(&roots, dir),
+        None => roots,
+    }
 }
 
 /// The `agent_folders` answer for a session confined to `roots`, or for one that isn't (`None`:
@@ -196,6 +206,7 @@ pub fn live(cfg: LiveConfig) -> Live {
             None if allowed() && read_settings(&settings_dir).allow_agent_control => Some(AutomationRoots::none()),
             None => None,
         };
+        let roots = roots.map(|roots| guarded(roots, Some(&settings_dir)));
         let session = session.with_automation_roots(roots).without_window();
         Ok(Rc::new(RefCell::new(Box::new(session) as Box<dyn Backend>)))
     };
@@ -248,7 +259,9 @@ impl Backend for Live {
         match self.live.current() {
             Some(Route::Window(w)) => lock(&w).describe(),
             Some(Route::Headless(h)) => lock(&h).describe(),
-            None => format!("the open {APP_NAME} window while the ArtCraft Launcher's switch lets agents in, otherwise headless"),
+            None => format!(
+                "the open {APP_NAME} window while the ArtCraft Launcher's switch lets agents in, otherwise its closed-app choice, or headless with the switch off"
+            ),
         }
     }
 }

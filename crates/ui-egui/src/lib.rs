@@ -166,6 +166,8 @@ struct ShotRequest {
 /// A save that waits for the checks of document `uid`'s linked files ([`DesignApp::waiting_save`]).
 pub(crate) struct WaitingSave {
     pub(crate) uid: u64,
+    /// The folders in force when the save was asked for (an agent's): it runs inside them later.
+    pub(crate) roots: Option<std::sync::Arc<designcraft_engine::file_access::AutomationRoots>>,
     pub(crate) save: Box<dyn FnOnce(&mut DesignApp) -> Result<Value, String>>,
 }
 

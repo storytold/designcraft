@@ -635,7 +635,7 @@ impl DesignApp {
         }
         // The count of files left goes; what the save reports stays.
         self.status(String::new());
-        let saved = (waiting.save)(self);
+        let saved = designcraft_engine::file_access::confine(waiting.roots.as_ref(), || (waiting.save)(self));
         if active != Some(uid)
             && let Some(i) = active.and_then(|a| index_of(self, a))
         {

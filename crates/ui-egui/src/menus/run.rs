@@ -159,7 +159,9 @@ pub(crate) fn answer_idml_loss(app: &mut DesignApp, answer: LossyAnswer) -> Resu
 pub(crate) fn save_when_checked(app: &mut DesignApp, save: impl FnOnce(&mut DesignApp) -> Result<Value, String> + 'static) -> Result<Value, String> {
     let Some(st) = app.session.active().filter(|st| st.links.checking()) else { return save(app) };
     let (uid, remaining) = (st.uid, st.links.remaining());
-    app.waiting_save = Some(crate::WaitingSave { uid, save: Box::new(save) });
+    // An agent's save (its request, or a shortcut it queued) stays inside its folders when it runs later.
+    let roots = designcraft_engine::file_access::current();
+    app.waiting_save = Some(crate::WaitingSave { uid, roots, save: Box::new(save) });
     app.show_save_wait(remaining);
     Ok(json!({"waiting": true}))
 }

@@ -203,7 +203,7 @@ impl Backend for Remote {
         let mut folders = craft_control::agents::AgentFolders::default();
         folders.read = folder("read_folder");
         folders.write = folder("write_folder");
-        let roots = crate::agents::roots_for(&folders)?;
+        let roots = crate::agents::roots_for(&folders, designcraft_engine::profile::settings_dir().as_deref())?;
         designcraft_engine::file_access::confine(Some(&roots), || designcraft_engine::io::write_file(path, bytes))
     }
 

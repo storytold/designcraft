@@ -152,12 +152,12 @@ fn without_a_window_plain_mcp_works_headless() {
 #[test]
 fn a_closed_app_set_to_headless_keeps_agents_in_its_agent_folder() {
     let dir = folder("closed");
-    let (agent_folder, outside) = (dir.join("Agents"), dir.join("elsewhere"));
+    let (settings_dir, agent_folder, outside) = (dir.join("settings"), dir.join("Agents"), dir.join("elsewhere"));
     std::fs::create_dir_all(&outside).unwrap();
     let mut settings = AgentSettings::default();
     settings.when_app_closed = WhenAppClosed::Headless;
-    agents::write_settings(&dir, &settings).unwrap();
-    let mut server = live(&dir, yes, Some(agent_folder.clone()));
+    agents::write_settings(&settings_dir, &settings).unwrap();
+    let mut server = live(&settings_dir, yes, Some(agent_folder.clone()));
     let (_, folders) = tool(&mut server, "agent_folders", json!({}));
     assert!(folders.contains("Agents") && !folders.contains("unrestricted"), "{folders}");
     tool(&mut server, "new_document", json!({}));
@@ -167,6 +167,24 @@ fn a_closed_app_set_to_headless_keeps_agents_in_its_agent_folder() {
     assert!(!failed, "{text}");
     assert!(agent_folder.join("a.designcraft").exists() && !outside.join("a.designcraft").exists());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn no_agent_folder_reaches_the_agent_settings() {
+    // The person made their home folder (here `base`) the write folder: the settings folder inside
+    // it, which holds the agent settings and token, still takes no agent write, made yet or not.
+    let base = folder("guard");
+    let settings = base.join("settings");
+    let mut folders = craft_control::agents::AgentFolders::default();
+    folders.write = Some(base.clone());
+    let roots = agents::roots_for(&folders, Some(&settings)).unwrap();
+    let write = designcraft_engine::file_access::Access::Write;
+    let refused = roots.check(settings.join("agents.json"), write).unwrap_err();
+    assert!(refused.contains("settings folder"), "{refused}");
+    assert!(roots.check(base.join("page.png"), write).is_ok());
+    std::fs::create_dir_all(&settings).unwrap();
+    assert!(roots.check(settings.join(TOKEN_FILE), write).is_err());
+    let _ = std::fs::remove_dir_all(base);
 }
 
 #[test]

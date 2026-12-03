@@ -302,6 +302,22 @@ mod tests {
     }
 
     #[test]
+    fn a_save_that_waits_for_the_link_checks_stays_in_the_agents_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("late.designcraft");
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let uid = app.session.active().unwrap().uid;
+        let target = path.clone();
+        let save = move |app: &mut crate::DesignApp| app.run("file.save", json!({"path": target}));
+        // Asked for under an agent's folders (none here), it runs after them, on a later frame.
+        app.waiting_save =
+            Some(crate::WaitingSave { uid, roots: Some(designcraft_engine::file_access::AutomationRoots::none()), save: Box::new(save) });
+        app.run_waiting_save(true);
+        assert!(!path.exists(), "a deferred agent save was written outside its folders");
+    }
+
+    #[test]
     fn input_an_agent_queues_stays_in_its_folders_until_it_is_applied() {
         let ctx = crate::test_window::context();
         let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
