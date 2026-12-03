@@ -25,6 +25,7 @@ pub use open::{ReadDocument, read_document};
 pub use open::{RecentPreview, recent_preview};
 pub(crate) use place::{crop_pdf, crop_pdf_from, document_of, prepare_placed, read_source, validate_placement};
 pub use registry::specs;
+pub(crate) use save::keep_title;
 pub(crate) use snippets::{snippet_bytes, snippet_place};
 
 #[cfg(test)]

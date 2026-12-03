@@ -433,18 +433,24 @@ impl Exporter<'_> {
             s.set_fill(None);
             return;
         }
-        let (cap, dash) = match &kind {
-            designcraft_doc::StrokeType::Dashed { pattern } if designcraft_doc::StrokeType::expandable_dashes(pattern, seg.a.distance(seg.b)) => {
-                let mut pat: Vec<f32> = pattern.iter().map(|v| v.max(0.0) as f32).collect();
-                if pat.len() % 2 == 1 {
-                    pat.extend(pat.clone());
-                }
-                (krilla::paint::LineCap::Butt, Some(krilla::paint::StrokeDash { array: pat, offset: 0.0 }))
+        let len = seg.a.distance(seg.b);
+        let expandable = |p: &[f64]| designcraft_doc::StrokeType::expandable_dashes(p, len);
+        // Through the resolved pattern, so a `Dashed` with none of its own dashes by its
+        // weight here as well. Matching the raw pattern left a table edge exporting solid
+        // while the renderer and the item stroke dashed it (noted in review).
+        let dashed = kind.dashes(st.weight).filter(|p| expandable(p)).map(|pattern| {
+            let mut pat: Vec<f32> = pattern.iter().map(|v| v.max(0.0) as f32).collect();
+            if pat.len() % 2 == 1 {
+                pat.extend(pat.clone());
             }
-            designcraft_doc::StrokeType::Dotted if designcraft_doc::StrokeType::expandable_dashes(&[0.0, st.weight * 2.0], seg.a.distance(seg.b)) => {
+            (krilla::paint::LineCap::Butt, krilla::paint::StrokeDash { array: pat, offset: 0.0 })
+        });
+        let (cap, dash) = match dashed {
+            Some((cap, d)) => (cap, Some(d)),
+            None if matches!(kind, designcraft_doc::StrokeType::Dotted) && expandable(&[0.0, st.weight * 2.0]) => {
                 (krilla::paint::LineCap::Round, Some(krilla::paint::StrokeDash { array: vec![0.0, (st.weight * 2.0) as f32], offset: 0.0 }))
             }
-            _ => (krilla::paint::LineCap::Square, None),
+            None => (krilla::paint::LineCap::Square, None),
         };
         s.set_fill(None);
         s.set_stroke(Some(Stroke { paint: col.into(), width: st.weight as f32, line_cap: cap, dash, ..Default::default() }));
@@ -562,7 +568,8 @@ impl Exporter<'_> {
         } else {
             stroke
         };
-        // A missing glyph is drawn as its box: PDF/A and PDF/UA forbid showing .notdef as text.
+        // A missing glyph is drawn as the font's .notdef outline: PDF/A and PDF/UA forbid showing
+        // .notdef as text.
         if g0.gid == 0 {
             self.paint_outlines(s, &glyph_outlines(glyphs, size, tan), origin, fill, stroke, weight);
         } else if let Some(font) = self.font(&face) {
@@ -691,6 +698,14 @@ fn glyph_outlines(glyphs: &[PlacedGlyph], size: f64, tan: f64) -> BezPath {
     let Some(g0) = glyphs.first() else { return bp };
     let k = size / g0.face.upem;
     for g in glyphs {
+        // A .notdef the font leaves empty prints as nothing, as InDesign exports it (the screen
+        // shows a box, and Preflight lists the character). `missing_box` is `Some` exactly when
+        // the font's .notdef is empty. Only PDF text painting calls this function: outline
+        // conversion and the screen still get the box from `FontDb::outline`. The glyphs after it
+        // keep their places: each is placed from its own position.
+        if g.gid == 0 && db.missing_box(&g.face).is_some() {
+            continue;
+        }
         let dy = g.y - g0.y;
         let a = Affine::translate(((g.x - g0.x + tan * dy) / (g0.sx / g0.sy), dy)) * Affine::scale(k);
         let mut o = (*db.outline(&g.face, g.gid)).clone();

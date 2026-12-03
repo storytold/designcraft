@@ -27,7 +27,7 @@ mod tooling;
 use std::sync::Arc;
 
 use designcraft_compose::Cache;
-use designcraft_doc::{Document, LayerId, Selection};
+use designcraft_doc::{Document, LayerId, Selection, StoryId};
 use serde_json::Value;
 
 pub use cmd::params::{check_keys, check_params};
@@ -84,6 +84,8 @@ pub struct Interaction {
     pub preview: Option<(String, Value)>,
     /// The document's revision when the gesture began: a cancel puts it back.
     pub revision: u64,
+    /// A tool's gesture opened it, not a dialog's preview.
+    pub tool: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -176,6 +178,20 @@ impl DocState {
             links: Default::default(),
         }
     }
+    /// The stories of the text selection, selected cells, and selected text frames, in target order without duplicates.
+    pub fn selected_story_ids(&self) -> Vec<StoryId> {
+        let mut stories: Vec<StoryId> = self.selection.text.map(|t| t.story).into_iter().chain(self.selection.cells.map(|c| c.story)).collect();
+        stories.dedup();
+        for id in &self.selection.items {
+            if let Some(tf) = self.doc.item(*id).and_then(|i| i.text_frame())
+                && !stories.contains(&tf.story)
+            {
+                stories.push(tf.story);
+            }
+        }
+        stories
+    }
+
     /// The document changed: it gets a revision no document state had before. A cancelled
     /// gesture puts back the revision it began at, so the numbers its previews used are never
     /// handed out again (a cache entry for one would show the cancelled preview).
@@ -444,6 +460,9 @@ pub struct Session {
     /// The selection tool a Cmd-held press borrows for one gesture while another tool stays
     /// chosen (#919). Dropped on release.
     pub(crate) temp_tool: Option<Box<dyn designcraft_tools::Tool>>,
+    /// The tool's gesture began while another interaction (a dialog's preview) was open, so its
+    /// Begin was refused: its previews, commit and cancel are dropped until it ends.
+    pub(crate) refused_gesture: bool,
     /// The selection tool (`selection` or `directSelection`) chosen last: the one Cmd borrows.
     pub(crate) last_selection_tool: &'static str,
     pub journal: Vec<(String, Value)>,
@@ -523,6 +542,7 @@ impl Session {
             cache: Arc::new(Cache::new()),
             tool: designcraft_tools::create("selection"),
             temp_tool: None,
+            refused_gesture: false,
             last_selection_tool: "selection",
             journal: vec![],
             #[cfg(not(target_arch = "wasm32"))]
@@ -679,17 +699,45 @@ impl Session {
     /// Run command `id`. A panic inside it becomes [`EngineError::Internal`] and leaves the
     /// document as it was (see [`guard`]).
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        let spec = find_command(id);
+        if let Some(spec) = spec
+            && let cmd::SuccessPasses::IfDocumentChanged(unchanged) = spec.success_passes
+        {
+            let mut result = None;
+            // Only this opt-in's pure probe runs before generic lifecycle work. Keep the
+            // ordinary panic boundary. Failed admission/validation and false probes fall
+            // through unchanged; they do not return an early error or retain a stale plan.
+            self.guarded(id, |s| {
+                #[cfg(test)]
+                let valid_params = check_params(id, params).is_ok();
+                #[cfg(not(test))]
+                let valid_params = true;
+                if valid_params && s.check_enabled(spec, id, params).is_ok() {
+                    result = unchanged(s, params);
+                    if result.is_some() {
+                        if spec.journal {
+                            s.journal.push((id.to_string(), params.clone()));
+                        }
+                        s.discard_stale_find_scope();
+                    }
+                }
+                Ok(Value::Null)
+            })?;
+            if let Some(result) = result {
+                return Ok(result);
+            }
+        }
         // A command from outside the IME ends its composition first, keeping the marked text as
         // typed: Undo then takes back that typing, and nothing runs on top of the preview the
         // composition would drop. Queries and recovery saves leave it alone.
-        if self.tool.composing() && id != "file.recovery.save" && find_command(id).is_some_and(|c| c.journal || c.undoable) {
+        if self.tool.composing() && id != "file.recovery.save" && spec.is_some_and(|c| c.journal || c.undoable) {
             self.end_composition()?;
         }
-        self.guarded(id, |s| s.execute_unguarded(id, params))
+        self.guarded(id, |s| s.execute_unguarded(id, params, spec))
     }
 
-    fn execute_unguarded(&mut self, id: &str, params: &Value) -> Result<Value> {
-        let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.into()))?;
+    fn execute_unguarded(&mut self, id: &str, params: &Value, spec: Option<&CommandSpec>) -> Result<Value> {
+        let spec = spec.ok_or_else(|| EngineError::UnknownCommand(id.into()))?;
         // The crate's own tests are the audit of the params descriptions (#776): a key a test
         // passes that its command's description doesn't name fails the test.
         #[cfg(test)]
@@ -718,33 +766,44 @@ impl Session {
                 return Err(e);
             }
         };
-        // Undo, redo or deleting layers can take the active layer away: new objects would land on
-        // a layer that isn't there (invisible, not exported). Fall back to the top layer.
-        if let Some(st) = self.active_mut()
-            && st.doc.layer(st.active_layer).is_none()
-        {
-            st.active_layer = st.doc.working_layer();
-        }
-        self.record_transform(id, params);
-        if self.prefs.smart_text_reflow && spec.undoable {
-            self.smart_reflow();
-        }
-        // Live captions follow their sources.
-        if spec.undoable
-            && let Some(st) = self.active_mut()
-            && st.interaction.is_none()
-            && cmd::captions::has_live(&st.doc)
-        {
-            let mut d = (*st.doc).clone();
-            if cmd::captions::refresh_live(&mut d) {
-                cmd::captions::clamp_text_selection(&d, &mut st.selection);
-                st.doc = Arc::new(d);
-                st.bump_revision();
+        // Most commands retain all existing success passes. The typed opt-in is used only
+        // by combined numbering: a genuine handler edit still runs EVERY pass in order,
+        // while a true no-op cannot accidentally settle unrelated pending document work.
+        let run_success_passes = match spec.success_passes {
+            cmd::SuccessPasses::Always => true,
+            cmd::SuccessPasses::IfDocumentChanged(_) => {
+                !before.as_ref().is_some_and(|(uid, doc, _)| self.active().is_some_and(|st| st.uid == *uid && Arc::ptr_eq(doc, &st.doc)))
             }
+        };
+        if run_success_passes {
+            // Undo, redo or deleting layers can take the active layer away: new objects would land on
+            // a layer that isn't there (invisible, not exported). Fall back to the top layer.
+            if let Some(st) = self.active_mut()
+                && st.doc.layer(st.active_layer).is_none()
+            {
+                st.active_layer = st.doc.working_layer();
+            }
+            self.record_transform(id, params);
+            if self.prefs.smart_text_reflow && spec.undoable {
+                self.smart_reflow();
+            }
+            // Live captions follow their sources.
+            if spec.undoable
+                && let Some(st) = self.active_mut()
+                && st.interaction.is_none()
+                && cmd::captions::has_live(&st.doc)
+            {
+                let mut d = (*st.doc).clone();
+                if cmd::captions::refresh_live(&mut d) {
+                    cmd::captions::clamp_text_selection(&d, &mut st.selection);
+                    st.doc = Arc::new(d);
+                    st.bump_revision();
+                }
+            }
+            self.autosize_changed(spec, before.as_ref());
+            self.keep_guide_selection_valid(before.as_ref(), id);
+            self.record_undo_step(spec, before, nested);
         }
-        self.autosize_changed(spec, before.as_ref());
-        self.keep_guide_selection_valid(before.as_ref(), id);
-        self.record_undo_step(spec, before, nested);
         if spec.journal {
             self.journal.push((id.to_string(), params.clone()));
         }
@@ -907,7 +966,17 @@ impl Session {
         let st = self.doc_mut()?;
         let mut doc = (*st.doc).clone();
         let mut sel = st.selection.clone();
+        let anchored = sel.anchored;
+        let anchored_id = anchored.and_then(|a| doc.story(a.story)?.objects.get(a.index)).map(|o| o.item.id);
         let r = f(&mut doc, &mut sel)?;
+        // An anchored selection names its object by place in the story: an edit that inserts or
+        // removes objects before it would leave it naming another. Follow the object instead (a
+        // command that chose a new selection keeps its choice).
+        if sel.anchored == anchored
+            && let Some(a) = anchored
+        {
+            sel.anchored = anchored_id.and_then(|id| follow_anchored(&doc, a, id));
+        }
         crate::cmd::sync_placeholders(&mut doc);
         crate::cmd::flex::sync(&mut doc);
         crate::cmd::alpha_wrap::sync(&mut doc);
@@ -925,6 +994,18 @@ impl Session {
         self.reset_find_scope();
         Ok(r)
     }
+}
+
+/// Where the anchored object `a` named before an edit is now: the object of its story with item
+/// `id`, the one nearest its old place when copies share the id (pasted text); `None` when it is
+/// gone.
+fn follow_anchored(doc: &Document, a: designcraft_doc::AnchoredSel, id: designcraft_doc::ItemId) -> Option<designcraft_doc::AnchoredSel> {
+    let objects = &doc.story(a.story)?.objects;
+    if objects.get(a.index).is_some_and(|o| o.item.id == id) {
+        return Some(a);
+    }
+    let index = objects.iter().enumerate().filter(|(_, o)| o.item.id == id).map(|(k, _)| k).min_by_key(|k| k.abs_diff(a.index))?;
+    Some(designcraft_doc::AnchoredSel { index, ..a })
 }
 
 fn push_undo(st: &mut DocState, e: HistoryEntry) {
