@@ -468,10 +468,9 @@ fn a_frame_with_pasted_in_content_shows_its_own_edge_only() {
     );
 }
 
-/// A frame slanted by about its own width has one diagonal near vertical. The X fell back to the
-/// bounds when either diagonal was near an axis, so while the top points were dragged across that
-/// range it jumped from the corners to the bounds and back; only a diamond, both of whose
-/// diagonals are near an axis, keeps the bounds (#2280).
+/// A rectangular frame slanted by about its own width has a nearly vertical diagonal. Its top
+/// and bottom edges still lie along the bounds, so the X stays corner to corner during the drag
+/// (#2280).
 #[test]
 fn a_frame_slanted_by_its_own_width_keeps_its_x_corner_to_corner() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -519,8 +518,7 @@ fn a_frame_slanted_by_its_own_width_keeps_its_x_corner_to_corner() {
         .collect();
     app.run("path.moveAnchors", json!({"id": trap, "anchors": corner, "dx": 50, "dy": 0})).unwrap();
     assert!(corner_x(&app, trap), "a trapezoid");
-    // One corner moved (50, 1): its two other edges stay on the bounds, side by side (noted in
-    // review).
+    // Moving one corner by (50, 1) leaves two adjacent edges along the bounds.
     let nudged = app.run("frame.create", json!({"rect": [900, 100, 960, 200]})).unwrap()["id"].as_u64().unwrap();
     let it = item_of(&app, nudged);
     let corner: Vec<Value> = it.path.subpaths[0]
@@ -539,9 +537,8 @@ fn a_frame_slanted_by_its_own_width_keeps_its_x_corner_to_corner() {
         it.path.subpaths[0].anchors.iter().enumerate().filter(|(_, a)| (it.xf * a.p).x > 730.0).map(|(k, _)| json!([0, k])).collect();
     app.run("path.moveAnchors", json!({"id": down, "anchors": right, "dx": 0, "dy": 100})).unwrap();
     assert!(corner_x(&app, down), "a frame whose right edge moved down 100 pt");
-    // A diamond keeps the bounds however far one of its points is moved sideways, and when the
-    // move puts it in line with the next point, giving the diamond one edge on its bounds (noted in
-    // review): only a rectangle has two opposite ones.
+    // The boundary-edge check accepts adjacent or opposite pairs. These single-point moves
+    // leave at most one qualifying edge, so the diamond keeps the bounds X.
     for dx in [15, 30, 50] {
         let p = app.run("frame.create", json!({"rect": [300, 300, 400, 360], "shape": "polygon", "sides": 4, "starInset": 0})).unwrap()["id"]
             .as_u64()
@@ -549,6 +546,8 @@ fn a_frame_slanted_by_its_own_width_keeps_its_x_corner_to_corner() {
         app.run("path.moveAnchors", json!({"id": p, "anchors": [[0, 0]], "dx": dx, "dy": 0})).unwrap();
         assert!(!corner_x(&app, p), "a diamond with a point moved {dx} pt");
     }
+    // Moving both opposite points to the right side puts their diagonal along the bounds.
+    // The boundary-edge check returns zero for this collinear case, so the X spans the bounds.
     let p = app.run("frame.create", json!({"rect": [300, 300, 400, 360], "shape": "polygon", "sides": 4, "starInset": 0})).unwrap()["id"]
         .as_u64()
         .unwrap();
