@@ -168,3 +168,78 @@ fn a_package_copies_a_modified_link_from_disk_with_a_warning() {
     assert_eq!(std::fs::read(out.join("Links/art.png")).unwrap(), changed);
     assert!(r.to_string().contains("file on disk"), "{r}");
 }
+
+#[test]
+fn html_and_epub_export_linked_inline_anchored_image_and_report_changes_or_missing() {
+    use std::io::Read;
+
+    let dir = Dir::new("anchored-svg");
+    let svg_path = dir.0.join("dot.svg");
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><circle cx="6" cy="6" r="5"/></svg>"#;
+    std::fs::write(&svg_path, svg).unwrap();
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let text_frame = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": " Text"})).unwrap();
+    let story = text_frame["story"].as_u64().unwrap();
+    let graphic_frame = s.execute("frame.create", &json!({"rect": [500, 72, 512, 84], "content": "graphic"})).unwrap()["id"].as_u64().unwrap();
+    let placed = s.execute("file.place", &json!({"path": svg_path.to_string_lossy(), "frame": graphic_frame})).unwrap();
+    let aid = AssetId(placed["asset"].as_u64().unwrap());
+    s.execute("anchored.insert", &json!({"ids": [graphic_frame], "story": story, "pos": 0, "position": "inline"})).unwrap();
+    assert!(s.doc().unwrap().doc.assets[&aid].data.is_linked());
+
+    // Linked inline anchored SVG exports cleanly in HTML and EPUB without mutating the document.
+    let before = s.doc().unwrap().doc.clone();
+    let html = s.execute("file.exportHtml", &json!({})).unwrap();
+    assert!(html["warnings"].as_array().unwrap().is_empty(), "{}", warnings(&html));
+    let body = html["text"].as_str().unwrap();
+    let encoded = body.split("data:image/svg+xml;base64,").nth(1).expect("inline SVG data URI").split('"').next().unwrap();
+    assert_eq!(crate::cmd::base64_decode(encoded), svg);
+    assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+
+    let epub = s.execute("file.exportEpub", &json!({})).unwrap();
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(crate::cmd::base64_decode(epub["base64"].as_str().unwrap()))).unwrap();
+    let mut xhtml = String::new();
+    z.by_name("OEBPS/content.xhtml").unwrap().read_to_string(&mut xhtml).unwrap();
+    assert!(xhtml.contains("<img"), "anchored linked image in EPUB: {xhtml}");
+    let mut packaged = Vec::new();
+    z.by_name(&format!("OEBPS/images/dot-{}.svg", aid.0)).unwrap().read_to_end(&mut packaged).unwrap();
+    assert_eq!(packaged, svg);
+
+    // Wait for link hash & proxy, then modify the file on disk: HTML exports the new file with a warning.
+    crate::cmd::native_links::wait(&mut s);
+    let updated = br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12"/></svg>"#;
+    std::fs::write(&svg_path, updated).unwrap();
+    let html = s.execute("file.exportHtml", &json!({})).unwrap();
+    assert!(warnings(&html).contains("file on disk"), "{}", warnings(&html));
+    let encoded = html["text"].as_str().unwrap().split("data:image/svg+xml;base64,").nth(1).expect("updated SVG data URI").split('"').next().unwrap();
+    assert_eq!(crate::cmd::base64_decode(encoded), updated);
+
+    // Delete the linked file while a proxy exists: exports the proxy with the proxy's MIME type and warns.
+    let proxy_mime = s.doc().unwrap().doc.assets[&aid].proxy.as_ref().expect("proxy built").mime.clone();
+    assert_ne!(proxy_mime, "image/svg+xml");
+    std::fs::remove_file(&svg_path).unwrap();
+    let html = s.execute("file.exportHtml", &json!({})).unwrap();
+    assert!(warnings(&html).contains("preview"), "{}", warnings(&html));
+    let body = html["text"].as_str().unwrap();
+    assert!(body.contains(&format!("data:{proxy_mime};base64,")), "proxy MIME used: {body}");
+    assert!(!body.contains("data:image/svg+xml;base64,"));
+
+    // Without a proxy, the missing linked graphic is omitted with an explicit warning.
+    s.edit(|d, _| {
+        Arc::make_mut(d.assets.get_mut(&aid).unwrap()).proxy = None;
+        Ok(())
+    })
+    .unwrap();
+    let html = s.execute("file.exportHtml", &json!({})).unwrap();
+    assert!(!html["text"].as_str().unwrap().contains("<img"));
+    assert!(warnings(&html).contains("unavailable"), "{}", warnings(&html));
+
+    // When the anchor's run is hidden by a condition, the missing link must not warn.
+    s.execute("condition.new", &json!({"name": "Hide", "visible": false})).unwrap();
+    s.execute("text.select", &json!({"story": story, "anchor": 0, "focus": designcraft_doc::OBJECT_MARK.len_utf8()})).unwrap();
+    s.execute("condition.apply", &json!({"name": "Hide"})).unwrap();
+    let html = s.execute("file.exportHtml", &json!({})).unwrap();
+    assert!(!html["text"].as_str().unwrap().contains("<img"));
+    assert!(html["warnings"].as_array().unwrap().is_empty(), "hidden anchored graphic must not warn: {}", warnings(&html));
+}
