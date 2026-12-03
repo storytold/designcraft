@@ -162,18 +162,18 @@ fn the_spine_sits_where_the_pages_of_a_right_to_left_spread_meet() {
 }
 
 #[test]
-fn the_spine_line_hides_with_the_other_guides() {
-    for (guides, mode) in [(false, ScreenMode::Normal), (true, ScreenMode::Preview), (true, ScreenMode::Presentation)] {
+fn the_spine_line_remains_visible_in_preview_modes() {
+    for mode in [ScreenMode::Preview, ScreenMode::Presentation] {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", serde_json::json!({"pages": 3, "facingPages": true})).unwrap();
-        app.ui.guides = guides;
+        app.run("file.new", serde_json::json!({"pages": 4, "facingPages": true})).unwrap();
+        canvas_shapes(&mut app);
+        app.run("view.goToPage", serde_json::json!({"page": 2})).unwrap();
+        app.ui.guides = true;
         app.ui.screen_mode = mode;
         let shapes = canvas_shapes(&mut app);
-        let st = app.session.active().unwrap();
-        let layout = CanvasLayout::new(&st.doc, false);
-        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
-        let left = xf.rect(layout.page_rect(&st.doc, 1).unwrap());
-        assert_eq!(vertical_lines_at(&shapes, left.max.x, left), 0, "guides={guides} mode={mode:?}");
+        let spine_lines =
+            shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == page_decor::PAGE_EDGE)).count();
+        assert_eq!(spine_lines, 1, "mode={mode:?}");
     }
 }
 
@@ -468,10 +468,9 @@ fn a_frame_with_pasted_in_content_shows_its_own_edge_only() {
     );
 }
 
-/// A frame slanted by about its own width has one diagonal near vertical. The X fell back to the
-/// bounds when either diagonal was near an axis, so while the top points were dragged across that
-/// range it jumped from the corners to the bounds and back; only a diamond, both of whose
-/// diagonals are near an axis, keeps the bounds (#2280).
+/// A rectangular frame slanted by about its own width has a nearly vertical diagonal. Its top
+/// and bottom edges still lie along the bounds, so the X stays corner to corner during the drag
+/// (#2280).
 #[test]
 fn a_frame_slanted_by_its_own_width_keeps_its_x_corner_to_corner() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -519,8 +518,7 @@ fn a_frame_slanted_by_its_own_width_keeps_its_x_corner_to_corner() {
         .collect();
     app.run("path.moveAnchors", json!({"id": trap, "anchors": corner, "dx": 50, "dy": 0})).unwrap();
     assert!(corner_x(&app, trap), "a trapezoid");
-    // One corner moved (50, 1): its two other edges stay on the bounds, side by side (noted in
-    // review).
+    // Moving one corner by (50, 1) leaves two adjacent edges along the bounds.
     let nudged = app.run("frame.create", json!({"rect": [900, 100, 960, 200]})).unwrap()["id"].as_u64().unwrap();
     let it = item_of(&app, nudged);
     let corner: Vec<Value> = it.path.subpaths[0]
@@ -539,9 +537,8 @@ fn a_frame_slanted_by_its_own_width_keeps_its_x_corner_to_corner() {
         it.path.subpaths[0].anchors.iter().enumerate().filter(|(_, a)| (it.xf * a.p).x > 730.0).map(|(k, _)| json!([0, k])).collect();
     app.run("path.moveAnchors", json!({"id": down, "anchors": right, "dx": 0, "dy": 100})).unwrap();
     assert!(corner_x(&app, down), "a frame whose right edge moved down 100 pt");
-    // A diamond keeps the bounds however far one of its points is moved sideways, and when the
-    // move puts it in line with the next point, giving the diamond one edge on its bounds (noted in
-    // review): only a rectangle has two opposite ones.
+    // The boundary-edge check accepts adjacent or opposite pairs. These single-point moves
+    // leave at most one qualifying edge, so the diamond keeps the bounds X.
     for dx in [15, 30, 50] {
         let p = app.run("frame.create", json!({"rect": [300, 300, 400, 360], "shape": "polygon", "sides": 4, "starInset": 0})).unwrap()["id"]
             .as_u64()
@@ -549,6 +546,8 @@ fn a_frame_slanted_by_its_own_width_keeps_its_x_corner_to_corner() {
         app.run("path.moveAnchors", json!({"id": p, "anchors": [[0, 0]], "dx": dx, "dy": 0})).unwrap();
         assert!(!corner_x(&app, p), "a diamond with a point moved {dx} pt");
     }
+    // Moving both opposite points to the right side puts their diagonal along the bounds.
+    // The boundary-edge check returns zero for this collinear case, so the X spans the bounds.
     let p = app.run("frame.create", json!({"rect": [300, 300, 400, 360], "shape": "polygon", "sides": 4, "starInset": 0})).unwrap()["id"]
         .as_u64()
         .unwrap();
@@ -1238,7 +1237,7 @@ fn the_paste_in_place_shortcut_pastes_in_place_and_plain_paste_offsets() {
     let clip = app.object_clip_text.clone().expect("the copy's placeholder text");
     let mut h = harness(app);
     let paste = |h: &mut Harness<'static, DesignApp>, modifiers: egui::Modifiers| {
-        // As egui-winit delivers ⌃⌥⇧V: the chord's paste and the V release, no V press; here the
+        // As egui-winit delivers Cmd+Alt+Shift+V: the chord's paste and the V release, no V press; here the
         // modifiers are released within the same frame.
         let release = egui::Event::Key { key: egui::Key::V, physical_key: None, pressed: false, repeat: false, modifiers };
         let none = egui::Event::ModifiersChanged(egui::Modifiers::NONE);
@@ -1249,12 +1248,17 @@ fn the_paste_in_place_shortcut_pastes_in_place_and_plain_paste_offsets() {
         assert_ne!(pasted.0, id);
         st.doc.item(pasted).unwrap().bounds()
     };
-    let linux = egui::Modifiers { alt: true, ctrl: true, shift: true, mac_cmd: false, command: true };
-    assert_eq!(paste(&mut h, linux), original, "Paste in Place");
-    let moved = paste(&mut h, egui::Modifiers::COMMAND);
+    let command = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND
+    };
+    let in_place = command | egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    assert_eq!(paste(&mut h, in_place), original, "Paste in Place");
+    let moved = paste(&mut h, command);
     assert!((moved.x0 - original.x0 - 12.0).abs() < 1e-9 && (moved.y0 - original.y0 - 12.0).abs() < 1e-9, "{moved:?}");
     // The modifiers went down in an earlier frame than the paste.
-    h.event_modifiers(egui::Event::Paste(clip.clone()), linux);
+    h.event_modifiers(egui::Event::Paste(clip.clone()), in_place);
     h.run_steps(2);
     let st = h.state().session.doc().unwrap();
     let pasted = *st.selection.items.first().expect("the copy is selected");
@@ -1921,7 +1925,20 @@ fn live_corner_widget_and_diamonds_draw() {
     app.run("frame.create", json!({"rect": [100, 100, 300, 250], "content": "graphic"})).unwrap();
     let id = app.session.doc().unwrap().doc.spreads[0].items[0].id;
     app.run("selection.set", json!({"ids": [id.0]})).unwrap();
-    let mut h = crate::test_window::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).wgpu().build_ui_state(
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let instance = pollster::block_on(setup.new_instance());
+    let config = egui_wgpu::WgpuConfiguration { wgpu_setup: setup, ..Default::default() };
+    let renderer = match pollster::block_on(egui_wgpu::RenderState::create(&config, &instance, None, egui_wgpu::RendererOptions::PREDICTABLE)) {
+        Ok(state) => egui_kittest::wgpu::WgpuTestRenderer::from_render_state(state),
+        Err(egui_wgpu::WgpuError::CustomNativeAdapterSelectionError(reason))
+            if reason == "No adapter found" && (cfg!(target_os = "freebsd") || std::env::var_os("CI").is_none()) =>
+        {
+            eprintln!("skipped: no offscreen GPU adapter");
+            return;
+        }
+        Err(error) => panic!("failed to initialize offscreen renderer: {error}"),
+    };
+    let mut h = crate::test_window::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).renderer(renderer).build_ui_state(
         |ui, app: &mut DesignApp| {
             let ctx = ui.ctx().clone();
             app.logic(&ctx);
@@ -1938,20 +1955,13 @@ fn live_corner_widget_and_diamonds_draw() {
     };
     let widget = screen(&h, 300.0, 100.0) + vec2(0.0, 11.5);
     let diamond = screen(&h, 100.0, 100.0) + vec2(12.0, 0.0);
-    let yellow = |h: &mut Harness<'_, DesignApp>, p: Pos2| -> Option<bool> {
-        let img = match h.render() {
-            Ok(img) => img,
-            Err(e) => {
-                eprintln!("skipped: no offscreen renderer ({e})");
-                return None;
-            }
-        };
+    let yellow = |h: &mut Harness<'_, DesignApp>, p: Pos2| -> bool {
+        let img = h.render().expect("render UI screenshot");
         let px = img.get_pixel(p.x.round() as u32, p.y.round() as u32).0;
-        Some(px[0] > 200 && px[1] > 180 && px[2] < 100)
+        px[0] > 200 && px[1] > 180 && px[2] < 100
     };
-    let Some(w) = yellow(&mut h, widget) else { return };
-    assert!(w, "no widget at {widget:?}");
-    assert_eq!(yellow(&mut h, diamond), Some(false));
+    assert!(yellow(&mut h, widget), "no widget at {widget:?}");
+    assert!(!yellow(&mut h, diamond));
     h.hover_at(widget);
     h.step();
     for pressed in [true, false] {
@@ -1959,8 +1969,8 @@ fn live_corner_widget_and_diamonds_draw() {
         h.step();
     }
     h.run_steps(3);
-    assert_eq!(yellow(&mut h, diamond), Some(true), "no diamond at {diamond:?}");
-    assert_eq!(yellow(&mut h, widget), Some(false));
+    assert!(yellow(&mut h, diamond), "no diamond at {diamond:?}");
+    assert!(!yellow(&mut h, widget));
 }
 
 /// A harness whose frames are 1 ms apart, so two clicks make a double-click.
@@ -4077,4 +4087,227 @@ fn soft_wrapped_line_gets_no_stray_highlight_when_next_line_is_selected() {
     let tint = Color32::from_rgba_unmultiplied(80, 140, 255, 110);
     let painted = output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == tint)).count();
     assert_eq!(painted, 0, "overset selection past a non-final path line must paint no highlight on that line");
+}
+
+/// Short drags past the 3 px tool threshold (but below egui's 6 px `max_click_dist`) and fast
+/// drags whose motion and release arrive in the same frame succeed on the first attempt for
+/// handle resizes and frame creation, without turning a quick follow-up drag into a double click (#3319).
+#[test]
+fn short_and_fast_frame_resizes_and_draws_succeed_on_first_attempt() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = designcraft_doc::ItemId(
+        app.run("frame.create", json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Short"})).unwrap()["id"].as_u64().unwrap(),
+    );
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    app.session.set_tool("selection");
+    let mut h = crate::test_window::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut DesignApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(4);
+
+    let screen_of = |h: &Harness<'_, DesignApp>, x: f64, y: f64| {
+        let app = h.state();
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        xf.to_screen(layout.slots[0].xf * Point::new(x, y))
+    };
+    let right_edge = |h: &Harness<'_, DesignApp>| h.state().session.doc().unwrap().doc.item(id).unwrap().bounds().x1;
+
+    // 1) Short handle drag: 4.5 px inward (< egui's 6 px max_click_dist, >= 3 px tool threshold).
+    let handle = screen_of(&h, 300.0, 150.0);
+    let short_to = handle - vec2(4.5, 0.0);
+    assert!((short_to - handle).length() < h.ctx.options(|o| o.input_options.max_click_dist));
+    h.hover_at(handle);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: handle, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerMoved(short_to));
+    h.step();
+    h.event(egui::Event::PointerButton { pos: short_to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.step();
+    let after_short = right_edge(&h);
+    assert!(after_short < 300.0, "short handle resize must take effect on first attempt: right={after_short}");
+
+    // 2) Immediately dragging the relocated handle again (within double-click delay) must start
+    //    a resize rather than firing a double-click `object.fit`, and same-frame move+release
+    //    must not drop the drag.
+    let journal_before = h.state().session.journal.len();
+    let handle2 = screen_of(&h, after_short, 150.0);
+    let fast_to = handle2 - vec2(40.0, 0.0);
+    h.hover_at(handle2);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: handle2, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerMoved(fast_to));
+    h.event(egui::Event::PointerButton { pos: fast_to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    let after_fast = right_edge(&h);
+    assert!(
+        !h.state().session.journal[journal_before..].iter().any(|(cmd, _)| cmd == "object.fit"),
+        "follow-up drag after a short resize must not trigger double-click fit"
+    );
+    assert!(after_fast < after_short - 10.0, "same-frame move+release resize must not be dropped: {after_fast} vs {after_short}");
+
+    // 3) Short FrameTool drag (< max_click_dist, >= 3 px) creates a frame instead of opening the dialog.
+    let before_count = h.state().session.doc().unwrap().doc.spreads[0].items.len();
+    h.state_mut().session.set_tool("rectangleFrame");
+    h.step();
+    let draw_from = screen_of(&h, 400.0, 300.0);
+    let draw_to = draw_from + vec2(4.0, 4.0);
+    assert!((draw_to - draw_from).length() < h.ctx.options(|o| o.input_options.max_click_dist));
+    h.hover_at(draw_from);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: draw_from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerMoved(draw_to));
+    h.step();
+    h.event(egui::Event::PointerButton { pos: draw_to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(h.state().session.doc().unwrap().doc.spreads[0].items.len(), before_count + 1, "short frame draw creates a frame on first attempt");
+    assert!(h.state().ui.dialog.is_none(), "short frame draw must not open the click size dialog");
+}
+
+/// Pointer movement arriving after a primary release in the same pass must not turn a click into
+/// a drag or extend a drag past the release position.
+#[test]
+fn post_release_movement_in_same_pass_does_not_drag_past_release() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [100, 100, 300, 200]})).unwrap()["id"].as_u64().unwrap());
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    app.session.set_tool("selection");
+    let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
+    h.run_steps(4);
+
+    let screen_of = |h: &Harness<'_, crate::test_window::Window>, x: f64, y: f64| {
+        let app = &h.state().app;
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        xf.to_screen(layout.slots[0].xf * Point::new(x, y))
+    };
+    let spread_x = |h: &Harness<'_, crate::test_window::Window>, p: Pos2| {
+        let app = &h.state().app;
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        layout.slots[0].to_spread(xf.to_canvas(p)).x
+    };
+    let right_edge = |h: &Harness<'_, crate::test_window::Window>| h.state().app.session.doc().unwrap().doc.item(id).unwrap().bounds().x1;
+
+    // 1) Release at the press point followed by movement in the same pass must not resize.
+    let handle = screen_of(&h, 300.0, 150.0);
+    h.hover_at(handle);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: handle, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerButton { pos: handle, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.event(egui::Event::PointerMoved(handle - vec2(80.0, 0.0)));
+    h.run_steps(2);
+    assert!((right_edge(&h) - 300.0).abs() < 1e-6, "post-release motion must not resize: {}", right_edge(&h));
+
+    // 2) Pre-release drag to `mid`, release at `mid`, then post-release move to `far`:
+    //    the frame stops at `mid`, not `far`.
+    let mid = handle - vec2(20.0, 0.0);
+    let far = handle - vec2(120.0, 0.0);
+    let expected_mid_x = spread_x(&h, mid);
+    let far_x = spread_x(&h, far);
+    h.hover_at(handle);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: handle, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerMoved(mid));
+    h.event(egui::Event::PointerButton { pos: mid, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.event(egui::Event::PointerMoved(far));
+    h.run_steps(2);
+    let after = right_edge(&h);
+    assert!(after < 300.0 - 5.0, "pre-release motion must still resize: {after}");
+    assert!(
+        (after - expected_mid_x).abs() < (after - far_x).abs(),
+        "resize must stop near release point {expected_mid_x}, not post-release {far_x}: got {after}"
+    );
+}
+
+/// Selection handles (Selection bounding-box handles, Direct Selection anchors, and handles
+/// extending past a frame edge) take priority over overlapping ruler and column guides (#3319, #2471).
+#[test]
+fn selected_frame_handle_wins_over_overlapping_ruler_and_column_guides() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.run("layout.marginsAndColumns", json!({"parent": "A", "columns": 2, "gutter": 12})).unwrap();
+    app.run("guide.add", json!({"orientation": "vertical", "position": 100})).unwrap();
+    let col_left = app.session.doc().unwrap().doc.spreads[0].pages[0].column_rects()[0].x1;
+    // Frame spans from the vertical ruler guide (100) to the interior column gutter's left edge.
+    let id = designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [100, 100, col_left, 200]})).unwrap()["id"].as_u64().unwrap());
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    app.session.set_tool("selection");
+    let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
+    h.run_steps(4);
+
+    let screen_of = |h: &Harness<'_, crate::test_window::Window>, x: f64, y: f64| {
+        let app = &h.state().app;
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        xf.to_screen(layout.slots[0].xf * Point::new(x, y))
+    };
+    let drag = |h: &mut Harness<'_, crate::test_window::Window>, a: Pos2, b: Pos2| {
+        h.hover_at(a);
+        h.step();
+        h.event(egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.step();
+        for k in 1..=4 {
+            h.hover_at(a + (b - a) * (k as f32 / 4.0));
+            h.step();
+        }
+        h.event(egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    };
+
+    // 1) Left-middle handle on the vertical ruler guide resizes the frame; the guide stays put.
+    let left_handle = screen_of(&h, 100.0, 150.0);
+    drag(&mut h, left_handle, left_handle + vec2(40.0, 0.0));
+    let left = h.state().app.session.doc().unwrap().doc.item(id).unwrap().bounds().x0;
+    let guide_x = h.state().app.session.doc().unwrap().doc.spreads[0].pages[0].guides[0].position;
+    assert!(left > 110.0, "handle resized the frame: left={left}");
+    assert_eq!(guide_x, 100.0, "ruler guide was not moved");
+    assert!(h.state().app.session.doc().unwrap().selection.guides.is_empty());
+
+    // 2) Dragging the same ruler guide away from any handle still moves the guide.
+    let guide_free = screen_of(&h, 100.0, 400.0);
+    drag(&mut h, guide_free, guide_free + vec2(30.0, 0.0));
+    let moved_guide = h.state().app.session.doc().unwrap().doc.spreads[0].pages[0].guides[0].position;
+    assert!(moved_guide > 110.0, "dragging guide away from handles still works: {moved_guide}");
+
+    // 3) Outer edge of the right-middle handle over an unlocked column guide resizes the frame
+    //    instead of dragging the column gutter (outside 4 px item hit, inside 6.5 px handle hit).
+    h.state_mut().app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    h.state_mut().app.run("view.lockColumnGuides", json!({"on": false})).unwrap();
+    h.run_steps(2);
+    let right_outer = screen_of(&h, col_left, 150.0) + vec2(4.5, 0.0);
+    drag(&mut h, right_outer, right_outer - vec2(40.0, 0.0));
+    let right = h.state().app.session.doc().unwrap().doc.item(id).unwrap().bounds().x1;
+    let gutter_left = h.state().app.session.doc().unwrap().doc.spreads[0].pages[0].column_rects()[0].x1;
+    assert!(right < col_left - 10.0, "handle over column guide resized the frame: right={right} vs {col_left}");
+    assert!((gutter_left - col_left).abs() < 1e-6, "column guide did not move: {gutter_left} vs {col_left}");
+
+    // 4) Direct Selection anchor over a ruler guide moves the anchor instead of the guide.
+    let anchor_x = h.state().app.session.doc().unwrap().doc.item(id).unwrap().bounds().x0;
+    h.state_mut().app.run("guide.add", json!({"orientation": "vertical", "position": anchor_x})).unwrap();
+    h.state_mut().app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    h.state_mut().app.session.set_tool("directSelection");
+    h.run_steps(2);
+    let anchor_pos = screen_of(&h, anchor_x, 100.0);
+    drag(&mut h, anchor_pos, anchor_pos + vec2(25.0, 0.0));
+    let guide2 = h.state().app.session.doc().unwrap().doc.spreads[0].pages[0].guides[1].position;
+    assert!((guide2 - anchor_x).abs() < 1e-6, "guide under direct-selection anchor did not move");
+    let tl_x = h.state().app.session.doc().unwrap().doc.item(id).unwrap().path.subpaths[0].anchors[0].p.x;
+    assert!(tl_x > anchor_x + 5.0, "direct-selection anchor moved over the guide: {tl_x} vs {anchor_x}");
 }

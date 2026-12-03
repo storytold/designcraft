@@ -55,12 +55,15 @@ impl Renderer {
     pub fn render(&mut self, doc: &Document, cache: &Cache, spreads: &[Placed], size: (u32, u32), view: Affine, opts: &RenderOptions) -> Rendered {
         let start = now();
         let (width, height) = size;
+        // Capture before drawing: publication during a render must not tag earlier fallback
+        // pixels as catalog-complete when the viewport is inserted below.
+        let inputs = blendspace::ViewInputs { threads: self.threads, font_cataloged: designcraft_fonts::FontDb::global().system_fonts_cataloged() };
         RICH_BLACK.with(|r| r.set(opts.rich_black));
         PLATE.with(|p| p.set(opts.plate));
         self.kept.begin(doc);
         // A kept view had every image drawn.
         self.images_pending = false;
-        if let Some(hit) = self.cmyk_view.as_ref().filter(|entry| entry.matches(doc, spreads, width, height, view, opts, self.threads)) {
+        if let Some(hit) = self.cmyk_view.as_ref().filter(|entry| entry.matches(doc, spreads, width, height, view, opts, inputs)) {
             let image = hit.image();
             self.stats = hit.stats();
             self.stats.micros = now().saturating_sub(start);
@@ -76,7 +79,7 @@ impl Renderer {
         let deferred = images::take_deferred();
         self.images_pending = deferred;
         if self.cmyk_ran && !deferred && image.pixels.len() <= blendspace::CachedView::MAX_BYTES {
-            self.cmyk_view = Some(blendspace::CachedView::new(doc, spreads, view, opts, &image, self.stats, self.threads));
+            self.cmyk_view = Some(blendspace::CachedView::new(doc, spreads, view, opts, &image, self.stats, inputs));
         }
         self.stats.micros = now().saturating_sub(start);
         image

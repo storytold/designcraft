@@ -884,7 +884,7 @@ fn hyphenation(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
         });
         super::hyphenation_preview(app, d);
         if let Some(status) = d.fields.get("status").and_then(Value::as_str).map(str::to_owned) {
-            message(ui, &status, true);
+            message(ui, crate::i18n::tr(&lang, &status), true);
         }
     });
     None
@@ -1015,7 +1015,7 @@ fn insert_xref(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
             });
         });
         if let Some(status) = d.fields.get("status").and_then(Value::as_str).map(str::to_owned) {
-            message(ui, &status, false);
+            message(ui, &tr(&status), false);
         }
     });
     None

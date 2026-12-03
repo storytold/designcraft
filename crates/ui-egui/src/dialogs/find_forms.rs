@@ -150,8 +150,25 @@ fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     });
     let status = d.s("status");
     if !status.is_empty() {
-        line(ui, &status);
+        line(ui, &find_change_status(lang, &status));
     }
+}
+
+/// Find/Change's messages with a count, as they are stored (in English, the count filled in).
+const FIND_CHANGE_COUNTS: [&str; 4] = ["{count} match(es)", "{count} replacement(s) made", "{count} found", "{count} changed"];
+
+/// A Find/Change status in `lang`: a count message by its template, anything else as [`crate::i18n::tr`] has it.
+pub(super) fn find_change_status(lang: &str, status: &str) -> String {
+    for template in FIND_CHANGE_COUNTS {
+        if let Some((before, after)) = template.split_once("{count}")
+            && let Some(count) = status.strip_prefix(before).and_then(|s| s.strip_suffix(after))
+            && !count.is_empty()
+            && count.bytes().all(|b| b.is_ascii_digit())
+        {
+            return crate::i18n::tr(lang, template).replace("{count}", count);
+        }
+    }
+    crate::i18n::tr(lang, status).to_string()
 }
 
 /// Find/Change › Text and GREP.
@@ -193,36 +210,37 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     let mut found = params.clone();
     found["found"] = json!(true);
     let selected = app.session.active().and_then(|st| st.selection.text).is_some_and(|t| !t.is_caret());
-    let next_status = |app: &DesignApp, r: Result<Value, String>| match r {
-        Ok(Value::Null) => crate::i18n::tr(&app.ui.language, "No matches").to_string(),
-        Ok(_) => crate::i18n::tr(&app.ui.language, "Found").to_string(),
+    // The status is stored in English and translated where it is shown.
+    let next_status = |r: Result<Value, String>| match r {
+        Ok(Value::Null) => "No matches".to_string(),
+        Ok(_) => "Found".to_string(),
         Err(e) => e,
     };
-    let changed = |app: &DesignApp, r: Result<Value, String>| match r {
-        Ok(v) => crate::i18n::tr(&app.ui.language, "{count} replacement(s) made").replace("{count}", &v["count"].to_string()),
+    let changed = |r: Result<Value, String>| match r {
+        Ok(v) => format!("{} replacement(s) made", v["count"]),
         Err(e) => e,
     };
     let mut status = None;
     Row::new().id_salt("find_actions").show(ui, |ui, _| {
         if Button::new(tr("Find Next")).id_salt("find_next").show(ui).clicked() {
             let r = app.run("find.next", params.clone());
-            status = Some(next_status(app, r));
+            status = Some(next_status(r));
         }
         if Button::new(tr("Change")).id_salt("find_change").enabled(selected).show(ui).clicked() {
             let r = app.run("find.change", found.clone());
-            status = Some(changed(app, r));
+            status = Some(changed(r));
         }
         if Button::new(tr("Change All")).id_salt("find_change_all").show(ui).clicked() {
             let r = app.run("find.change", params.clone());
-            status = Some(changed(app, r));
+            status = Some(changed(r));
         }
         if Button::new(tr("Change/Find")).id_salt("find_change_find").enabled(selected).show(ui).clicked() {
             let r = app.run("find.change", found.clone()).and_then(|_| app.run("find.next", params.clone()));
-            status = Some(next_status(app, r));
+            status = Some(next_status(r));
         }
         if Button::new(tr("Count")).id_salt("find_count").show(ui).clicked() {
             let r = match app.run("find.find", params.clone()) {
-                Ok(v) => crate::i18n::tr(&app.ui.language, "{count} match(es)").replace("{count}", &v.as_array().map_or(0, |a| a.len()).to_string()),
+                Ok(v) => format!("{} match(es)", v.as_array().map_or(0, |a| a.len())),
                 Err(e) => e,
             };
             status = Some(r);
@@ -233,7 +251,7 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     }
     let status = d.s("status");
     if !status.is_empty() {
-        message(ui, &status);
+        message(ui, &find_change_status(lang, &status));
     }
 }
 
@@ -720,5 +738,79 @@ mod tests {
             "{format}"
         );
         assert!(kit::draft(&h).fields.get(FIND_FORMAT).is_none(), "the Find Format is untouched");
+    }
+
+    /// A dialog keeps its status line in English and shows it in the interface language.
+    #[test]
+    fn dialog_status_lines_are_shown_in_the_interface_language() {
+        let english = "Choose a text anchor.";
+        let german = crate::i18n::tr("de", english);
+        assert_ne!(german, english, "the catalog has a German row");
+        for (id, fields) in [
+            ("pdfImport", json!({"path": "sample.pdf", "page": "1-2", "pages": 3})),
+            ("parentOptions", json!({"prefix": "A", "name": "Parent"})),
+            ("goToRow", json!({"row": "1"})),
+            ("colorTheme", json!({"name": "Theme", "colors": []})),
+        ] {
+            let mut app = kit::app(1, false);
+            app.ui.language = "de".into();
+            let mut d = Dialog::new(id, fields);
+            d.fields.insert("status".into(), json!(english));
+            app.ui.dialog = Some(d);
+            let h = kit::harness(app);
+            assert_eq!(kit::draft(&h).s("status"), english, "{id}: the status stays English");
+            assert!(h.query_by_label(german).is_some(), "{id}: the status line is German");
+            assert!(h.query_by_label(english).is_none(), "{id}: no English status line");
+        }
+    }
+
+    /// New Cross-Reference refuses OK without a destination of the Link To kind, and the line it stores reads in the
+    /// interface language.
+    #[test]
+    fn insert_xref_refusal_is_shown_in_the_interface_language() {
+        for (link_to, english) in [("paragraph", "Choose a destination paragraph."), ("anchor", "Choose a text anchor.")] {
+            let (mut app, _) = kit::two_paragraphs();
+            app.ui.language = "de".into();
+            app.run("app.insertXrefDialog", json!({})).unwrap();
+            app.ui.dialog.as_mut().unwrap().fields.insert("linkTo".into(), json!(link_to));
+            assert!(crate::dialogs::confirm(&mut app).is_err(), "{link_to}: OK is refused");
+            let german = crate::i18n::tr("de", english);
+            assert_ne!(german, english, "{link_to}: the catalog has a German row");
+            let mut h = kit::harness(app);
+            kit::steps(&mut h, 2);
+            assert_eq!(kit::draft(&h).s("status"), english, "{link_to}: the status stays English");
+            assert!(h.query_by_label(german).is_some(), "{link_to}: the status line is German");
+            assert!(h.query_by_label(english).is_none(), "{link_to}: no English status line");
+        }
+    }
+
+    /// Print with Layouts and none chosen keeps its refusal in English and shows it in the interface language.
+    #[test]
+    fn print_refusal_is_shown_in_the_interface_language() {
+        let english = "Choose at least one layout.";
+        let mut app = kit::app(1, false);
+        app.ui.language = "de".into();
+        app.ui.dialog = Some(Dialog::new("print", json!({"range": "layouts", "layouts": []})));
+        assert!(crate::dialogs::confirm(&mut app).is_err(), "OK is refused");
+        let german = crate::i18n::tr("de", english);
+        assert_ne!(german, english, "the catalog has a German row");
+        let mut h = kit::harness(app);
+        kit::steps(&mut h, 2);
+        assert_eq!(kit::draft(&h).s("status"), english, "the status stays English");
+        assert!(h.query_by_label(german).is_some(), "the status line is German");
+    }
+
+    /// Find/Change keeps its count messages in English and shows them in the interface language.
+    #[test]
+    fn find_change_counts_are_shown_in_the_interface_language() {
+        assert_eq!(find_change_status("de", "2 found"), "2 gefunden");
+        assert_eq!(find_change_status("cs", "3 match(es)"), "Shod: 3");
+        assert_eq!(find_change_status("sv", "4 replacement(s) made"), "Antal ersättningar: 4");
+        assert_eq!(find_change_status("ru", "5 changed"), "Изменено: 5");
+        assert_eq!(find_change_status("fr", "No matches"), "Aucune correspondance");
+        assert_eq!(find_change_status("", "2 found"), "2 found");
+        // A message that only looks like a count stays as it is.
+        assert_eq!(find_change_status("de", "null replacement(s) made"), "null replacement(s) made");
+        assert_eq!(find_change_status("de", " found"), " found");
     }
 }

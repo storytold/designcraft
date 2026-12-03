@@ -209,6 +209,38 @@ fn fixture() -> Vec<u8> {
     ])
 }
 
+#[test]
+fn placed_image_import_preserves_only_active_custom_alt_text() {
+    // Add export options to the image frame in the existing synthetic IDML spread.
+    for (options, expected) in [
+        (
+            r#"<ObjectExportOption AltTextSourceType="SourceCustom" CustomAltText="Cyan &amp; red shapes" ActualTextSourceType="SourceCustom" CustomActualText="Actual text"/>"#,
+            "Cyan & red shapes",
+        ),
+        (r#"<ObjectExportOption AltTextSourceType="SourceDecorativeImage" CustomAltText="Stale alt text"/>"#, ""),
+        (r#"<ObjectExportOption AltTextSourceType="SourceXMLStructure" CustomAltText="Stale alt text"/>"#, ""),
+        (r#"<ObjectExportOption AltTextSourceType="SourceXMPAltText" CustomAltText="Stale alt text"/>"#, ""),
+        (r#"<ObjectExportOption AltTextSourceType="SourceCustom" ActualTextSourceType="SourceCustom" CustomActualText="Actual text"/>"#, ""),
+        (r#"<ObjectExportOption AltTextSourceType="SourceCustom" CustomAltText="$ID/"/>"#, ""),
+        ("", ""),
+    ] {
+        let spread = SPREAD.replace(r#"<Image Self="im""#, &format!(r#"{options}<Image Self="im""#));
+        let idml = zip_files(&[
+            ("designmap.xml", DESIGNMAP),
+            ("Resources/Graphic.xml", GRAPHIC),
+            ("Resources/Styles.xml", STYLES),
+            ("Resources/Preferences.xml", PREFS),
+            ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+            ("Spreads/Spread_sp1.xml", &spread),
+            ("Stories/Story_s1.xml", STORY),
+        ]);
+        let document = import_idml(&idml).unwrap();
+        let frame = document.spreads[0].items.iter().find(|item| item.graphic().is_some()).unwrap();
+        assert_eq!(document.assets[&frame.graphic().unwrap().asset].link.as_deref(), Some("/definitely/missing dir/photo.jpg"));
+        assert_eq!(frame.alt_text, expected, "{options}");
+    }
+}
+
 fn fixture_with_story(story: &str) -> Vec<u8> {
     zip_files(&[
         ("designmap.xml", DESIGNMAP),
@@ -852,6 +884,45 @@ fn imports_hand_written_fixture() {
     assert_fixture_items(&d);
 }
 
+#[test]
+fn color_and_tint_export_preserves_decimal_values_and_round_trips() {
+    for (cmyk, tint) in [("0 85 90 5", "40"), ("0 85.125 90 5", "40.125"), ("0 85 90 5", "0"), ("0 85 90 5", "100")] {
+        let rgb = "17 127.125 255";
+        let graphic = GRAPHIC
+            .replace("10 20 30 40", cmyk)
+            .replace("255 0 0", rgb)
+            .replace(r#"Name="$ID/" Visible="false""#, r#"Name="Process Ink" Visible="true""#)
+            .replace(r#"TintValue="50""#, &format!(r#"TintValue="{tint}""#));
+        let spread = SPREAD.replace(r#"FillColor="Tint/Brand 50%25""#, &format!(r#"FillColor="Tint/Brand 50%25" FillTint="{tint}""#));
+        let input = zip_files(&[
+            ("designmap.xml", DESIGNMAP),
+            ("Resources/Graphic.xml", &graphic),
+            ("Resources/Styles.xml", STYLES),
+            ("Resources/Preferences.xml", PREFS),
+            ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+            ("Spreads/Spread_sp1.xml", &spread),
+            ("Stories/Story_s1.xml", STORY),
+        ]);
+        let original = import_idml_with(&input, &|_| None).unwrap();
+        let output = export_idml(&original);
+        let graphics = zip_text(&output, "Resources/Graphic.xml");
+        for attr in [format!(r#"ColorValue="{cmyk}""#), format!(r#"ColorValue="{rgb}""#), format!(r#"TintValue="{tint}""#)] {
+            assert!(graphics.contains(&attr), "missing {attr}");
+        }
+        assert!(zip_text(&output, "Spreads/").contains(&format!(r#"FillTint="{tint}""#)));
+        let back = import_idml_with(&output, &|_| None).unwrap();
+        for name in ["Process Ink", "Brand", "Brand 50%"] {
+            assert_eq!(back.swatch(name).unwrap().value, original.swatch(name).unwrap().value);
+        }
+        for doc in [&original, &back] {
+            let frame = doc.stories.values().next().unwrap().frames[0];
+            let fill = &doc.item(frame).unwrap().fill;
+            assert_eq!(fill.swatch, "Brand 50%");
+            assert_eq!(fill.tint, (tint.parse::<f64>().unwrap() / 100.0) as f32);
+        }
+    }
+}
+
 fn assert_fixture_settings_and_pages(d: &Document) {
     assert_eq!(d.title, "Fixture");
     assert!(d.settings.facing_pages);
@@ -1231,6 +1302,169 @@ fn round_trips_overridden_parent_items() {
     // Rendering skips overridden parent items, so page 1 shows only the local copy.
     let shown_parent = back.parents[ppi].items.iter().filter(|i| !page.overridden.contains(&i.id)).count();
     assert_eq!(shown_parent + local.len(), 1);
+}
+
+/// #2896: InDesign reads a page's `OverrideList` two ids at a time, the parent item and then the
+/// item that overrides it; a list of parent items alone crashed InDesign when it opened the file.
+/// Each overridden parent item is paired with its local copy on that page, and one whose
+/// override was deleted with an id nothing else in the package uses.
+#[test]
+fn override_lists_pair_each_parent_item_with_its_override() {
+    // Page 1 on a spread of its own, pages 2 and 3 facing.
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let lid = d.default_layer();
+    let (ppi, ppage) = d.parent_page_for(0).unwrap();
+    let px = d.parents[ppi].pages[ppage].x;
+    let parent = |d: &mut Document, y: f64| {
+        let id = designcraft_doc::ItemId(d.alloc());
+        let item = designcraft_doc::Item::new(id, lid, Shape::Rectangle, shapes::rectangle(Rect::new(px + 40.0, y, px + 200.0, y + 60.0)));
+        d.insert_item(SpreadRef::Parent(ppi), item.clone(), None).unwrap();
+        item
+    };
+    let (kept, deleted) = (parent(&mut d, 40.0), parent(&mut d, 200.0));
+    // Each page overrides the first parent item with a copy of its own; page 1 also overrides the
+    // second and deleted its copy.
+    // The facing spread lists page 3's copy before page 2's, so a page that took the first copy
+    // on the spread instead of its own would get the other page's.
+    let mut copies = vec![String::new(); 3];
+    for (si, pi) in [(0, 0), (1, 1), (1, 0)] {
+        let mut copy = kept.clone();
+        copy.id = designcraft_doc::ItemId(d.alloc());
+        copy.xf = designcraft_geom::Affine::translate((d.spreads[si].pages[pi].x - px, 0.0)) * copy.xf;
+        copy.overrides = Some(kept.id);
+        copies[si + pi] = format!("u{:x}", copy.id.0);
+        d.insert_item(SpreadRef::Doc(si), copy, None).unwrap();
+        std::sync::Arc::make_mut(&mut d.spreads[si]).pages[pi].overridden.push(kept.id);
+    }
+    std::sync::Arc::make_mut(&mut d.spreads[0]).pages[0].overridden.push(deleted.id);
+
+    let bytes = export_idml(&d);
+    let (masters, spreads) = (zip_text(&bytes, "MasterSpreads/"), zip_text(&bytes, "Spreads/"));
+    let lists: Vec<Vec<String>> = spreads
+        .split("<Page ")
+        .skip(1)
+        .filter_map(|page| page.split("OverrideList=\"").nth(1)?.split('"').next().map(|l| l.split_whitespace().map(str::to_owned).collect()))
+        .collect();
+    assert_eq!(lists.iter().map(Vec::len).collect::<Vec<_>>(), [4, 2, 2], "pairs: {lists:?}");
+    // The element whose Self is `id` (its start tag).
+    let element = |xml: &str, id: &str| xml.split('<').find(|e| e.contains(&format!("Self=\"{id}\""))).map(str::to_owned);
+    for list in &lists {
+        for pair in list.chunks(2) {
+            assert!(element(&masters, &pair[0]).is_some(), "{} is a parent item: {list:?}", pair[0]);
+        }
+    }
+    // Each page pairs the first parent item with its own copy, which names it as the item it
+    // overrides.
+    for ((list, copy), page) in lists.iter().zip(&copies).zip(1..) {
+        assert_eq!(&list[1], copy, "page {page}: {lists:?}");
+        let e = element(&spreads, copy).unwrap_or_else(|| panic!("page {page}: {copy} is an item on the spread"));
+        assert!(e.contains(&format!("OverriddenPageItem=\"{}\"", list[0])), "page {page}: {e}");
+    }
+    // The deleted override's id is used nowhere else in the package.
+    let all = zip_text(&bytes, "");
+    let orphan = &lists[0][3];
+    assert_eq!(all.matches(orphan.as_str()).count(), 1, "{orphan} appears only in the list");
+
+    // Read back, each page lists its parent items, as before.
+    let back = import_idml(&bytes).unwrap();
+    let ids: Vec<_> = back.parents[ppi].items.iter().map(|i| i.id).collect();
+    assert_eq!(back.spreads[0].pages[0].overridden, ids);
+    assert_eq!(back.spreads[1].pages[0].overridden, ids[..1]);
+    assert_eq!(back.spreads[1].pages[1].overridden, ids[..1]);
+}
+
+/// #2896: a copy inside a group is paired on the page under its own centre, not the group's, and a
+/// copy nested deeper than 64 groups is still paired with its parent item.
+#[test]
+fn override_lists_pair_nested_copies_on_their_own_pages() {
+    use designcraft_doc::{Content, Item, ItemId};
+    use designcraft_geom::Affine;
+    use std::sync::Arc;
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, ..Default::default() });
+    let lid = d.default_layer();
+    let (ppi, _) = d.parent_page_for(0).unwrap();
+    let parent = |d: &mut Document, y: f64| {
+        let item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(40.0, y, 200.0, y + 60.0)));
+        d.insert_item(SpreadRef::Parent(ppi), item.clone(), None).unwrap();
+        item
+    };
+    let (kept, deep) = (parent(&mut d, 40.0), parent(&mut d, 200.0));
+    let copy = |d: &mut Document, of: &Item, r: Rect| {
+        let mut c = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(r));
+        c.overrides = Some(of.id);
+        c
+    };
+    let group = |d: &mut Document, items: Vec<Item>, xf: Affine| {
+        let mut g = Item::new(ItemId(d.alloc()), lid, Shape::Group, Default::default());
+        g.content = Content::Group { items: items.into_iter().map(Arc::new).collect() };
+        g.xf = xf;
+        g
+    };
+    let (left, right) = (d.spreads[1].pages[0].clone(), d.spreads[1].pages[1].clone());
+    assert!(left.x + left.width <= right.x + 1e-9, "page 2 is left of page 3");
+    // One group holds page 3's small copy first and page 2's wide one, so its centre is on page 2.
+    // The group is moved 300 pt right and its items drawn 300 pt left of where they show, so a page
+    // read from an item's own coordinates, not through its group, would be wrong.
+    let shift = 300.0;
+    let to_left = Affine::translate((left.x + shift, 0.0));
+    let on_right = copy(&mut d, &kept, Rect::new(right.x - left.x - shift + 10.0, 40.0, right.x - left.x - shift + 40.0, 80.0));
+    let on_left = copy(&mut d, &kept, Rect::new(10.0 - shift, 40.0, left.width - 10.0 - shift, 80.0));
+    let (right_id, left_id) = (format!("u{:x}", on_right.id.0), format!("u{:x}", on_left.id.0));
+    let g = group(&mut d, vec![on_right, on_left], to_left);
+    assert!(g.bounds().center().x < left.x + left.width, "the group's centre is on page 2");
+    d.insert_item(SpreadRef::Doc(1), g, None).unwrap();
+    // Page 3 also overrides the second parent item with a copy 70 groups deep.
+    let mut nested = copy(&mut d, &deep, Rect::new(right.x + 10.0, 200.0, right.x + 100.0, 260.0));
+    let deep_id = format!("u{:x}", nested.id.0);
+    for _ in 0..70 {
+        nested = group(&mut d, vec![nested], Affine::IDENTITY);
+    }
+    d.insert_item(SpreadRef::Doc(1), nested, None).unwrap();
+    let sp = Arc::make_mut(&mut d.spreads[1]);
+    sp.pages[0].overridden.push(kept.id);
+    sp.pages[1].overridden.extend([kept.id, deep.id]);
+
+    let spreads = zip_text(&export_idml(&d), "Spreads/");
+    // Each page's OverrideList, from its start tag.
+    let lists: Vec<Vec<String>> = spreads
+        .split("<Page ")
+        .skip(1)
+        .map(|page| {
+            let tag = page.split('>').next().unwrap_or_default();
+            tag.split("OverrideList=\"").nth(1).and_then(|l| l.split('"').next()).unwrap_or_default().split_whitespace().map(str::to_owned).collect()
+        })
+        .collect();
+    let (k, dp) = (format!("u{:x}", kept.id.0), format!("u{:x}", deep.id.0));
+    assert_eq!(lists, [vec![], vec![k.clone(), left_id], vec![k, right_id, dp, deep_id]]);
+}
+
+/// A page overriding 20,000 parent items, each with its copy: every parent item pairs with its own
+/// copy, in order, and the export takes about a second (#2940 review asked about the cost of the
+/// search for each entry at this size).
+#[test]
+fn many_overrides_pair_with_their_own_copies() {
+    use designcraft_doc::{Item, ItemId};
+    let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+    let lid = d.default_layer();
+    let (ppi, _) = d.parent_page_for(0).unwrap();
+    let n = 20_000;
+    let mut copies = Vec::with_capacity(n);
+    for i in 0..n {
+        let y = (i % 500) as f64;
+        let parent = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(40.0, y, 60.0, y + 1.0)));
+        let mut copy = parent.clone();
+        copy.id = ItemId(d.alloc());
+        copy.overrides = Some(parent.id);
+        copies.push((format!("u{:x}", parent.id.0), format!("u{:x}", copy.id.0)));
+        std::sync::Arc::make_mut(&mut d.spreads[0]).pages[0].overridden.push(parent.id);
+        std::sync::Arc::make_mut(&mut d.parents[ppi]).items.push(std::sync::Arc::new(parent));
+        std::sync::Arc::make_mut(&mut d.spreads[0]).items.push(std::sync::Arc::new(copy));
+    }
+    let spreads = zip_text(&export_idml(&d), "Spreads/");
+    let list = spreads.split("OverrideList=\"").nth(1).and_then(|l| l.split('"').next()).unwrap_or_default();
+    let ids: Vec<&str> = list.split_whitespace().collect();
+    assert_eq!(ids.len(), 2 * n);
+    assert!(ids.chunks(2).zip(&copies).all(|(pair, (p, c))| pair[0] == p && pair[1] == c), "each parent item pairs with its own copy");
 }
 
 #[test]
