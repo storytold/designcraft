@@ -4910,10 +4910,13 @@ fn cjk_alignment_shift(g: &Glyph, reference: &Glyph) -> f64 {
     }
 }
 /// The point leading measures a line from, relative to its baseline, and the leading model of
-/// the line's largest character, which sets both.
+/// the line's largest character, which sets both. A list's bullet or number is left out while the
+/// line has text of its own: that text also sets the line's leading (see [`line_metrics`]), so a
+/// larger label must not set a different reference and move the next line by the difference.
 fn cjk_line_reference(line: &[Glyph]) -> (f64, designcraft_doc::cjk::LeadingModel) {
     use designcraft_doc::cjk::LeadingModel as L;
-    let Some(g) = line.iter().max_by(|a, b| a.size.total_cmp(&b.size)) else { return (0.0, L::Roman) };
+    let text = line.iter().filter(|g| !g.list_label).max_by(|a, b| a.size.total_cmp(&b.size));
+    let Some(g) = text.or_else(|| line.iter().max_by(|a, b| a.size.total_cmp(&b.size))) else { return (0.0, L::Roman) };
     (leading_reference(g.leading_model, cjk_em_box(g)), g.leading_model)
 }
 
@@ -4991,23 +4994,27 @@ fn line_metrics(
         let shift = g.shift + align;
         let up = shift.max(0.0);
         asc = asc.max(g.ascent + up);
-        // A list's bullet or number doesn't raise the Ascent offset: only the line's own text does.
+        // A list's bullet or number doesn't raise the Ascent offset or set the leading: only the
+        // line's own text does. Labels still contribute to the line's height (ascent, cap,
+        // x-height and descent), so keep those maxima outside this block.
         if !g.list_label {
             own_text = true;
             tops.typo_ascent = tops.typo_ascent.max(g.typo_ascent + up);
             // The em box sits at the unshifted baseline: a baseline shift moves only the drawn glyphs.
             tops.em = tops.em.max(em_box_top(&g.face, g.size) + align.max(0.0));
+            lead = lead.max(g.leading);
         }
         tops.cap = tops.cap.max(g.cap + up);
         tops.xh = tops.xh.max(g.xh + up);
         desc = desc.max(g.descent - shift.min(0.0));
-        lead = lead.max(g.leading);
     }
     if !own_text {
-        // Only a label (an empty list paragraph): as an empty paragraph.
+        // Only a label (an empty list paragraph, or a bulleted paragraph whose text is entirely
+        // drop cap): as an empty paragraph, with the paragraph's base leading.
         let face = face();
         tops.typo_ascent = face.typo_ascent * base_size / face.upem;
         tops.em = em_box_top(&face, base_size);
+        lead = base_leading;
     }
     (asc, tops, desc, lead)
 }
