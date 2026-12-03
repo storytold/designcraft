@@ -327,9 +327,10 @@ pub fn contributors_framework(ui: &mut egui::Ui, lang: &str) -> Option<String> {
             .iter()
             .enumerate()
             .map(|(i, &k)| {
-                let mut column = ColumnSpec::new(ColumnKey::index(i as u32), tr_context(lang, k.label().1, "contributors").to_owned(), ColumnWidth::Content)
-                    .sortable()
-                    .resizable();
+                let mut column =
+                    ColumnSpec::new(ColumnKey::index(i as u32), tr_context(lang, k.label().1, "contributors").to_owned(), ColumnWidth::Content)
+                        .sortable()
+                        .resizable();
                 if i > 0 {
                     column = column.numeric();
                 }
