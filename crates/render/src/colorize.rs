@@ -64,10 +64,19 @@ fn tone_of(data: &AssetData, wait: bool) -> Prepared<Option<Tone>> {
 }
 
 /// `pm` (decoded from `data`) coloured by `fill`, cached per image and on-screen colour; `None`
-/// when the image keeps its own colours: no swatch, one that no longer exists, a colour image,
-/// or one whose file can't be had. Without `wait`, an image whose tone isn't known yet is
-/// [`Prepared::Pending`] while it is found in the background.
-pub(crate) fn colorized(doc: &Document, fill: &Fill, data: &AssetData, pm: &Arc<Pixmap>, wait: bool) -> Prepared<Option<Arc<Pixmap>>> {
+/// when the image keeps its own colours: a colour image, an uncoloured greyscale image, or one
+/// whose file can't be had. A 1-bit (bitmap mode) raster always has transparent white pixels and
+/// draws its black pixels in `[Black]` when no swatch applies. Without `wait`, a coloured image
+/// whose tone isn't known yet is [`Prepared::Pending`] while it is found in the background.
+pub(crate) fn colorized(doc: &Document, fill: &Fill, data: &AssetData, pm: &Arc<Pixmap>, bitmap: bool, wait: bool) -> Prepared<Option<Arc<Pixmap>>> {
+    if bitmap {
+        let color = (!fill.is_none())
+            .then(|| doc.resolve_color(&fill.swatch, fill.tint))
+            .flatten()
+            .or_else(|| doc.resolve_color(designcraft_color::swatch::BLACK, 1.0))
+            .unwrap_or_else(|| designcraft_color::Color::cmyk(0.0, 0.0, 0.0, 1.0));
+        return Prepared::Ready(Some(coloured(color, Tone::Bitmap, pm)));
+    }
     if fill.is_none() {
         return Prepared::Ready(None);
     }
