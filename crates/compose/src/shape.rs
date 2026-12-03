@@ -71,6 +71,9 @@ pub struct Glyph {
     pub allow_kashidas: bool,
     pub safe_tatweel_before: bool,
     pub shaping_rtl: bool,
+    /// Tracking and manual kerning included in `adv`, the space after the character in reading
+    /// order. Right-to-left, that is at the glyph's left (see `reorder_visual`).
+    pub track: f64,
     /// The character's language as a BCP 47 tag ([`designcraft_doc::language_tag`]).
     pub lang: Option<&'static str>,
     /// Upright in a vertical frame: shaped top to bottom (`adv` is its vertical advance) and hung
@@ -929,6 +932,10 @@ fn shape_run_raw(
                 }
                 designcraft_doc::OBJECT_MARK => {
                     let mut g = control_glyph(&primary, p, auto_leading, styles.at(i), i, c);
+                    // Bidi-neutral like U+FFFC (the object replacement character), not a strong
+                    // left-to-right character as its private-use mark is: an inline object in
+                    // right-to-left text keeps its place in the reading order.
+                    g.display_char = '\u{FFFC}';
                     if let Some(o) = sub.objects.get(&i).filter(|o| !o.custom) {
                         let auto = matches!(p.leading, Leading::Auto);
                         match o.y_offset {
@@ -1074,6 +1081,35 @@ fn shape_cached(
     out
 }
 
+/// Size of a small capital drawn by us, as a fraction of the type size, close to InDesign's own.
+const SMALL_CAPS_SIZE: f64 = 0.7;
+
+/// Faces whose small caps we must draw, by face id. Reading a font's feature list parses its GSUB,
+/// which is not something to do once per run per line.
+static SMALL_CAPS_MISSING: RwLock<Vec<(u32, bool)>> = RwLock::new(Vec::new());
+
+/// How much a glyph shrinks when we draw its small caps: the lowercase letters of a Small Caps run,
+/// and nothing else. Only the glyph and its advance change — the
+/// line box is measured from the unscaled size, so turning it on never moves the leading.
+fn small_caps_shrink(small: bool, ch: char) -> f64 {
+    if small && ch.is_lowercase() { SMALL_CAPS_SIZE } else { 1.0 }
+}
+
+/// Whether this run's Small Caps have to be drawn instead of taken from the font: the font's own
+/// `smcp` is used whenever it has one. OpenType All Small Caps only applies a font's own small caps.
+fn small_caps_drawn_by_us(face: &FontFace, p: &CharProps) -> bool {
+    if p.capitalization != Capitalization::SmallCaps {
+        return false;
+    }
+    let id = face.id();
+    if let Some((_, missing)) = SMALL_CAPS_MISSING.read().unwrap_or_else(std::sync::PoisonError::into_inner).iter().find(|e| e.0 == id) {
+        return *missing;
+    }
+    let missing = !designcraft_fonts::font_features(face).tags.contains("smcp");
+    SMALL_CAPS_MISSING.write().unwrap_or_else(std::sync::PoisonError::into_inner).push((id, missing));
+    missing
+}
+
 fn metrics(face: &FontFace, p: &CharProps, auto_leading: TypeEnv) -> (f64, f64, f64, f64, f64, f64, f64, f64) {
     let (size, shift) = effective_size(p, &auto_leading.adv);
     let k = size / face.upem;
@@ -1092,6 +1128,23 @@ pub struct TypeEnv {
     pub adv: designcraft_doc::AdvancedType,
     /// Characters the font lacks are drawn from fallback fonts (else as its .notdef glyph).
     pub glyph_fallback: bool,
+}
+
+/// The face and em box height a character `c` with `p` is shaped with: a composite font
+/// resolved to its entry for `c` (font, size and vertical scale), and a superscript or subscript
+/// at its Advanced Type size, as [`shape_para`] shapes it. A shaped glyph's em box is
+/// `units_per_em * sy`, which is this height.
+pub(crate) fn em_face(db: &ScopedFonts<'_>, styles: &Styles, p: &CharProps, c: char, adv: &designcraft_doc::AdvancedType) -> (Arc<FontFace>, f64) {
+    let resolved;
+    let p = match styles.composite_font(&p.font_family) {
+        Some(font) => {
+            resolved = composite_props(db, p, font.entry(c));
+            &resolved
+        }
+        None => p,
+    };
+    let (size, _) = effective_size(p, adv);
+    (db.face(&p.font_family, &p.font_style), size * p.v_scale)
 }
 
 /// Synthesised super/subscript: size and shift from Advanced Type (percent of the font size).
@@ -1145,6 +1198,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         allow_kashidas: p.allow_kashidas,
         safe_tatweel_before: false,
         shaping_rtl: false,
+        track: 0.0,
         lang: designcraft_doc::language_tag(&p.language),
         upright: false,
         list_label: false,
@@ -1199,7 +1253,11 @@ fn shape_segment(
     let tracking = p.tracking / 1000.0 * p.size;
     let manual = if let Kerning::Manual(v) = p.kerning { v / 1000.0 * p.size } else { 0.0 };
     let src = replacement.unwrap_or(&text[range.clone()]);
-    let caps = p.capitalization == Capitalization::AllCaps;
+    // A font with no small caps of its own gets them drawn: the letter is uppercased and set
+    // smaller, the way InDesign does it, which is why All Caps worked on such a font and Small
+    // Caps looked like nothing happened (#2438).
+    let small = small_caps_drawn_by_us(face, p);
+    let caps = p.capitalization == Capitalization::AllCaps || small;
     let feats = features_for(p);
     // Upright in vertical text, Horizontal Kana takes the vertical kana alternates instead.
     let mut upright_feats = feats.clone();
@@ -1253,19 +1311,22 @@ fn shape_segment(
             let end = shaped[gi + 1..].iter().map(|r| r.cluster).find(|&c| c > sg.cluster).unwrap_or(src.len());
             Box::from(src.get(sg.cluster..end).unwrap_or(""))
         });
+        let shrink = small_caps_shrink(small, src.get(sg.cluster..).and_then(|s| s.chars().next()).unwrap_or(ch));
         // Upright: down the line is the shaper's -y, across it (text space -y) its x.
-        let mut adv = if up { -(sg.y_advance as f64) * k_v } else { sg.x_advance as f64 * k * hs };
+        let mut adv = if up { -(sg.y_advance as f64) * k_v * shrink } else { sg.x_advance as f64 * k * hs * shrink };
         let (dx, dy) = if up {
-            (-(sg.y_offset as f64) * k_v, -(sg.x_offset as f64) * k * hs)
+            (-(sg.y_offset as f64) * k_v * shrink, -(sg.x_offset as f64) * k * hs * shrink)
         } else {
-            (sg.x_offset as f64 * k * hs, -(sg.y_offset as f64) * k * p.v_scale)
+            (sg.x_offset as f64 * k * hs * shrink, -(sg.y_offset as f64) * k * p.v_scale * shrink)
         };
         let (ascent, descent) = if up { (em_top * k_v, -em_bottom * k_v) } else { (ascent, descent) };
         let body = adv;
+        let mut track = 0.0;
         if ch == SOFT_HYPHEN {
             adv = 0.0;
         } else if last_in_cluster {
-            adv += tracking + manual;
+            track = tracking + manual;
+            adv += track;
         }
         let mark = face.glyph_is_mark(sg.gid);
         let mark_x = if mark { p.diacritic_x_offset.clamp(-1000.0, 1000.0) / 1000.0 * p.size * hs } else { 0.0 };
@@ -1280,8 +1341,8 @@ fn shape_segment(
             adv,
             dx: dx + mark_x,
             dy: dy - mark_y,
-            sx: k * hs,
-            sy: k * p.v_scale,
+            sx: k * hs * shrink,
+            sy: k * p.v_scale * shrink,
             shift,
             ascent,
             typo_ascent: face.typo_ascent * k,
@@ -1319,6 +1380,7 @@ fn shape_segment(
             allow_kashidas: p.allow_kashidas,
             safe_tatweel_before: sg.safe_tatweel_before,
             shaping_rtl: sg.rtl,
+            track,
             lang,
             upright: up,
             list_label: false,
@@ -1427,12 +1489,21 @@ fn fit_auto_tcy(glyphs: &mut [Glyph], auto: &[std::ops::Range<usize>]) {
     }
 }
 
+/// Whether a word broken after `g` takes no hyphen mark: Indian scripts (Devanagari, Bengali,
+/// Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada and Malayalam). Their words split between
+/// syllables at a line end without a hyphen, so nothing is drawn there and no room is kept for
+/// one. Latin and other scripts keep the hyphen.
+pub(crate) fn breaks_without_hyphen(g: &Glyph) -> bool {
+    matches!(g.ch as u32, 0x0900..=0x0D7F)
+}
+
 /// A hyphen glyph in the face/size of `g`, placed after it (zero source length).
 pub(crate) fn hyphen_after(g: &Glyph) -> Glyph {
     let gid = designcraft_fonts::first_glyph(&g.face, &['-', '\u{2010}']);
     let mut h = g.clone();
     h.gid = gid;
     h.adv = g.face.advance(gid) * g.sx;
+    h.track = 0.0;
     h.dx = 0.0;
     h.dy = 0.0;
     h.byte = g.byte + g.len;
