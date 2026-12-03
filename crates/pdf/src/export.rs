@@ -101,7 +101,8 @@ pub(crate) struct Exporter<'a> {
     pub reverse_cmaps: HashMap<u32, Arc<HashMap<u32, char>>>,
     /// Convert CMYK to RGB (PDF/A: krilla needs a CMYK output profile we don't ship yet).
     pub rgb_only: bool,
-    /// PDF/X-1a: RGB process colours converted here with black point compensation.
+    /// PDF/X-1a: RGB process colours converted here with the colour settings' rendering intent and
+    /// black point compensation.
     pub(crate) x1a_process: Option<crate::pdfx1a::ProcessConversion>,
     /// Tagged PDF: the structure in reading order (stories gather their frames' content).
     tags: Vec<TagEntry>,
