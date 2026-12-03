@@ -737,6 +737,7 @@ pub(crate) mod framework {
         vec2,
     };
     use craft_ui_widgets::buttons::{Button, IconButton};
+    use craft_ui_widgets::contract::overlay::{OverlayFit, ViewportShare, layer_room};
     use craft_ui_widgets::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
     use craft_ui_widgets::display::{Divider, Picture, Shade, Text};
     use craft_ui_widgets::layout_components::{Row as Line, Stack};
@@ -846,8 +847,8 @@ pub(crate) mod framework {
             open = !open;
         }
         let mut pick = None;
-        let _ = Popover::new(label, Bind::bound(&mut open)).id(id.with("popover")).opened_by(&opener.response).show(ui, |ui, _| {
-            pick = body(app, ui, &menu, current, width).or(pick.take());
+        let _ = font_popover(label, &mut open, &opener.response, width).id(id.with("popover")).show(ui, |ui, _| {
+            pick = body(app, ui, &menu, current).or(pick.take());
         });
         if pick.is_some() {
             open = false;
@@ -867,8 +868,8 @@ pub(crate) mod framework {
         }
         let width = field.rect.width();
         let mut pick = None;
-        let _ = Popover::new(label, Bind::bound(&mut open)).id(field.id.with("font_popover")).opened_by(field).show(ui, |ui, _| {
-            pick = body(app, ui, menu, current, width).or(pick.take());
+        let _ = font_popover(label, &mut open, field, width).id(field.id.with("font_popover")).show(ui, |ui, _| {
+            pick = body(app, ui, menu, current).or(pick.take());
         });
         if pick.is_some() {
             open = false;
@@ -884,8 +885,18 @@ pub(crate) mod framework {
         sample: Option<String>,
     }
 
+    /// Cap the layer before the fill-width children are measured. A width set on the egui body
+    /// alone does not change the room that framework children are offered in that measuring pass.
+    fn font_popover<'a>(label: String, open: &'a mut bool, field: &egui::Response, width: f32) -> Popover<'a> {
+        let room = layer_room(&field.ctx).width().max(1.0);
+        let share = (width.max(560.0) / room).min(1.0);
+        Popover::new(label, Bind::bound(open))
+            .opened_by(field)
+            .overlay(|overlay| overlay.fit(OverlayFit::ContentCapped(ViewportShare::new(share, 1.0))))
+    }
+
     /// The menu's body: the search field and filters, then the rows. Returns the font picked.
-    fn body(app: &mut DesignApp, ui: &mut Ui, menu: &[FamilyInfo], current: &str, width: f32) -> Option<FontPick> {
+    fn body(app: &mut DesignApp, ui: &mut Ui, menu: &[FamilyInfo], current: &str) -> Option<FontPick> {
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
         let (fonts, scope) = (super::super::fonts(app), super::super::font_scope(app));
@@ -899,7 +910,6 @@ pub(crate) mod framework {
             st.focus_search = true;
         }
         st.frame = Some(frame);
-        ui.set_width(width.max(560.0));
         // The keys the menu uses are its own: a dialog under it never sees Return.
         let (down, up, enter) = ui.input_mut(|i| {
             let mut key = |k| i.consume_key(egui::Modifiers::NONE, k);

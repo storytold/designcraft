@@ -24,14 +24,16 @@ use craft_ui_widgets::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui_widgets::layout_components::{Grid, Row, Stack};
 use craft_ui_widgets::pickers::Select;
 use craft_ui_widgets::runtime::env::UnitKind;
+use craft_ui_widgets::runtime::focus::Initial;
 use craft_ui_widgets::text::{NumberField, TextField};
 use designcraft_color::Color;
 use egui::Ui;
 use serde_json::{Value, json};
 
 /// The Color Picker: the colour space view's caption over the area and strip, the new colour over the one it replaces,
-/// every model's channels, the hex field and the eyedropper; Add CMYK Swatch under them.
-pub(crate) const COLOR_PICKER: Form = Form::new(color_picker).width(580.0);
+/// every model's channels, the hex field and the eyedropper; Add CMYK Swatch under them. It opens with the focus where
+/// the picker puts it, on its hex digits, selected, so a pasted or typed code replaces them at once.
+pub(crate) const COLOR_PICKER: Form = Form::new(color_picker).width(580.0).initial_focus(Initial::Keep);
 /// Swatch Options: the swatch's name and what its kind lets the user change.
 pub(crate) const SWATCH_OPTIONS: Form = Form::new(swatch_options);
 /// Color Group Options: the group's name.
@@ -69,10 +71,10 @@ fn flag(ui: &mut Ui, d: &mut Dialog, key: &str, label: String) {
 }
 
 /// Why OK was refused, until the next try.
-fn status(ui: &mut Ui, d: &Dialog) {
+fn status(app: &DesignApp, ui: &mut Ui, d: &Dialog) {
     let s = d.s("status");
     if !s.is_empty() {
-        Text::new(s).show(ui);
+        Text::new(tr(app, &s)).show(ui);
     }
 }
 
@@ -336,7 +338,7 @@ fn swatch_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
                 }
             }
         });
-        status(ui, d);
+        status(app, ui, d);
     });
     None
 }
@@ -345,7 +347,7 @@ fn swatch_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
 fn color_group_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     Stack::new().id_salt("color_group_options").fill_width().show(ui, |ui, _| {
         Field::new(tr(app, "Name:")).id_salt("color_group_name_field").show(ui, |ui, _| text_field(ui, d, "groupName", tr(app, "Name"), true));
-        status(ui, d);
+        status(app, ui, d);
     });
     None
 }
@@ -391,7 +393,7 @@ fn layer_settings(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
             flag(ui, d, "printable", tr(app, "Print Layer"));
         });
         flag(ui, d, "suppressWrapWhenHidden", tr(app, "Suppress Text Wrap When Layer is Hidden"));
-        status(ui, d);
+        status(app, ui, d);
     });
     None
 }
@@ -412,7 +414,7 @@ fn color_theme(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
                 });
             }
         });
-        status(ui, d);
+        status(app, ui, d);
     });
     None
 }
@@ -694,5 +696,27 @@ mod tests {
         assert!(w.app.ui.dialog.is_none());
         assert_eq!(fill_rgb(&w, id), applied);
         assert_eq!(w.undo_steps(), steps + 1);
+    }
+
+    #[test]
+    fn the_color_picker_opens_on_its_hex_field_so_a_pasted_code_sets_the_colour() {
+        let mut app = app();
+        let id = app.run("frame.create", json!({"rect": [72, 72, 200, 200], "shape": "rectangle"})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.color", json!({"color": Color::from_hex("#7c1315").unwrap(), "target": "fill"})).unwrap();
+        app.ui.dialog = Some(Dialog::new("colorPicker", json!({"target": "fill", "hex": "#7c1315", "text": false})));
+        let mut w = Window::new(app);
+        let before = fill_rgb(&w, id);
+        // Opened, the picker's hex digits hold the focus, selected: a paste replaces them with no click first.
+        w.frame(vec![Event::Paste("#3366cc".into())]);
+        w.idle();
+        assert_eq!(w.draft().s("hex").to_lowercase(), "#3366cc");
+        // Enter takes the pasted colour.
+        w.key_with(Key::Enter, Modifiers::NONE);
+        w.idle();
+        assert!(w.app.ui.dialog.is_none());
+        let after = fill_rgb(&w, id);
+        assert_ne!(after, before);
+        let [r, g, b] = after;
+        assert!(r.abs_diff(0x33) <= 1 && g.abs_diff(0x66) <= 1 && b.abs_diff(0xcc) <= 1, "{after:?}");
     }
 }
