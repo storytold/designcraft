@@ -270,6 +270,61 @@ fn index_page_reference_does_not_retarget_an_open_draft_to_another_document() {
 }
 
 #[test]
+fn index_page_reference_refuses_a_reverted_document_with_the_same_selection() {
+    let (mut h, story) = index_page_reference_window("Kerning adjusts pairs.", "Kerning".len());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Index draft.designcraft");
+    let select = json!({"story": story, "anchor": 0, "focus": "Kerning".len()});
+    let app = &mut h.state_mut().app;
+    app.run("file.saveAs", json!({"path": path})).unwrap();
+    app.run("frame.create", json!({"rect": [72, 400, 400, 500], "content": "text", "text": "Unsaved frame"})).unwrap();
+    app.run("text.select", select.clone()).unwrap();
+    h.run_steps(4);
+    open_index_page_reference(&mut h);
+    assert_eq!(topic_field(&h).accesskit_node().value().as_deref(), Some("Kerning"));
+    type_topic(&mut h, "Draft for the unsaved version");
+    let before = h.state().app.session.active().unwrap();
+    assert!(path.is_file() && before.is_dirty());
+    let (uid, epoch, selection) = (before.uid, before.identity_epoch, before.selection.text.unwrap());
+    let text = before.doc.story(selection.story).unwrap().text.clone();
+
+    // Revert through the real control dispatcher while the native menu's dialog is open.
+    let (req, _) = crate::control::ControlRequest::new("engine.execute", json!({"command": "file.revert"}));
+    let ctx = h.ctx.clone();
+    let app = &mut h.state_mut().app;
+    let crate::control::Outcome::Done(response) = crate::control::handle(app, &ctx, &req) else { panic!("expected a Revert response") };
+    assert_eq!(response["ok"], true, "{response}");
+    app.run("text.select", select).unwrap();
+    h.run_steps(4);
+    let restored = h.state().app.session.active().unwrap();
+    assert_eq!(restored.uid, uid);
+    assert_ne!(restored.identity_epoch, epoch);
+    assert!(!restored.is_dirty());
+    assert_eq!(restored.selection.text, Some(selection));
+    assert_eq!(restored.doc.story(selection.story).unwrap().text, text);
+
+    click_reference_button(&mut h, "OK");
+    assert_eq!(index_references(&mut h), json!([]), "a draft must not write into the reverted document");
+    assert_eq!(topic_field(&h).accesskit_node().value().as_deref(), Some("Draft for the unsaved version"));
+
+    // A stale-draft error still explains why a blank draft cannot be used after Revert.
+    type_topic(&mut h, "");
+    click_reference_button(&mut h, "OK");
+    assert_eq!(index_references(&mut h), json!([]));
+    assert!(h.state().app.ui.dialog.as_ref().is_some_and(|d| d.s("status").contains("Reopen New Page Reference")));
+    click_reference_button(&mut h, "Cancel");
+    open_index_page_reference(&mut h);
+    click_reference_button(&mut h, "OK");
+    assert_reference(&mut h, story, json!(["Kerning"]));
+}
+
+fn assert_blank_topic_feedback(h: &egui_kittest::Harness<'static, test_window::Window>) {
+    let status = h.state().app.ui.dialog.as_ref().expect("the draft stays open").s("status");
+    assert!(status.starts_with("Enter a topic"), "the dialog should say how to fix the blank Topic, got {status:?}");
+    assert!(h.query_all_by_label(&status).any(|node| !node.accesskit_node().is_hidden()), "the reason appears inline");
+}
+
+#[test]
 fn index_page_reference_does_not_index_a_prefill_the_user_cleared() {
     let (mut h, story) = index_page_reference_window("Kerning adjusts pairs.", "Kerning".len());
     open_index_page_reference(&mut h);
@@ -278,10 +333,21 @@ fn index_page_reference_does_not_index_a_prefill_the_user_cleared() {
     click_reference_button(&mut h, "OK");
     assert_eq!(index_references(&mut h), json!([]), "a cleared Topic must not silently index the selection");
     assert_eq!(topic_field(&h).accesskit_node().value().as_deref(), Some(""), "refusal leaves the empty draft visible");
-    assert!(h.state().app.ui.dialog.as_ref().is_some_and(|d| !d.s("status").is_empty()), "the dialog gives a reason for refusal");
+    assert_blank_topic_feedback(&h);
     type_topic(&mut h, "Pairs");
     click_reference_button(&mut h, "OK");
     assert_reference(&mut h, story, json!(["Pairs"]));
+}
+
+#[test]
+fn index_page_reference_explains_a_whitespace_only_topic_at_a_caret() {
+    let (mut h, _) = index_page_reference_window("Kerning adjusts pairs.", 0);
+    open_index_page_reference(&mut h);
+    type_topic(&mut h, "   ");
+    click_reference_button(&mut h, "OK");
+    assert_eq!(index_references(&mut h), json!([]), "whitespace cannot make a reference");
+    assert_eq!(topic_field(&h).accesskit_node().value().as_deref(), Some("   "), "refusal leaves the draft visible");
+    assert_blank_topic_feedback(&h);
 }
 
 #[test]

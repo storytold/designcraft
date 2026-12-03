@@ -190,7 +190,8 @@ fn index_reference_source(app: &DesignApp) -> Option<Value> {
     let selection = st.selection.text.filter(|t| t.cell.is_none())?;
     let story = st.doc.story(selection.story)?;
     let topic = designcraft_doc::xref::clean(story.slice(selection.range()));
-    Some(json!({"document": st.uid, "selection": selection, "topic": topic}))
+    // Revert preserves the open document's UID but replaces the state this draft was opened from.
+    Some(json!({"document": st.uid, "epoch": st.identity_epoch, "selection": selection, "topic": topic}))
 }
 
 /// Start Topic with the selected story text without replacing the document's selection.
@@ -2891,6 +2892,11 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             let r = if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
                 Err(crate::i18n::tr(&app.ui.language, "The text selection changed. Reopen New Page Reference to use the current selection.").into())
+            } else if index_source.is_some()
+                && !p.get("topics").is_some_and(Value::is_array)
+                && d.fields.get("topic").and_then(Value::as_str).is_some_and(|topic| topic.trim().is_empty())
+            {
+                Err(crate::i18n::tr(&app.ui.language, "Enter a topic for this page reference.").into())
             } else {
                 app.run(cid, Value::Object(p))
             };
