@@ -6,13 +6,16 @@ use std::sync::Arc;
 
 use designcraft_color::BlendMode;
 use designcraft_doc::{
-    AssetId, Content, Document, Effects, Fill, Item, ItemId, ItemLoc, ParaFormat, Selection, Shape, SpreadRef, Story, StoryId, Stroke, TextFrame,
-    TextFrameOptions, TextSel,
+    AssetId, Content, Document, Effects, Fill, Guide, GuideSel, Item, ItemId, ItemLoc, Orientation, ParaFormat, Selection, Shape, SpreadRef, Story,
+    StoryId, Stroke, TextFrame, TextFrameOptions, TextSel,
 };
 use designcraft_geom::{Affine, Point, Rect, Vec2, shapes};
 use serde_json::{Value, json};
 
-use super::{CommandSpec, bad, bool_or, cmd, f64_or, has_doc, has_selection, ok, point_param, rect_param, spread_param, str_param, targets};
+use super::{
+    CommandSpec, bad, bool_or, cmd, f64_or, has_doc, has_selection, has_selection_or_guides, ok, point_param, rect_param, spread_param, str_param,
+    targets,
+};
 use crate::{Result, Session};
 
 /// `name` must be a swatch of the document: an unknown name would paint nothing. The error names
@@ -736,8 +739,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Step and Repeat…",
             ["Edit"],
             Some("Cmd+Alt+U"),
-            "{count?: 1..1000, dx?, dy?, rows?, columns?, ids?} — copies of the selection (or ids) offset by (dx, dy); with rows/columns, a grid of at most 1000 cells, and at most 1000 item copies including group contents → {created, ids: the copies}",
-            has_selection,
+            "{count?: 1..1000, dx?, dy?, rows?, columns?, ids?} — copies of the selection (or ids) offset by (dx, dy); a selected ruler guide is copied by `dx` when vertical and by `dy` when horizontal (the other offset is ignored, each distance once so a grid never stacks two copies on one spot, copies stay within 1000000 pt of the spread origin) → {created, guides: [{spread: {kind, index}, page, index}]}; with rows/columns, a grid of at most 1000 cells, and at most 1000 item copies including group contents → {created, ids: the copies}",
+            has_selection_or_guides,
             step_and_repeat
         ),
         cmd!("path.create", "Create Path", [], None, "{spread?, anchors: [{p:[x,y], in?:[x,y], out?:[x,y]}], closed?: bool}", has_doc, path_create),
@@ -1020,7 +1023,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reorder Objects",
             [],
             None,
-            "{ids?, above?: id | below?: id | index?: n (0 = top of the layer), layer?} — moves the objects (siblings on one spread) in the stacking order: in front of `above` or behind `below` (onto that object's layer), or to `index` in `layer` counted from the top (default: the first object's layer, index 0). Group members stay in their group. Leaves the document (and undo history) alone when nothing would change.",
+            "{ids?, above?: id | below?: id | index?: n (0 = top of the layer), layer?, extract?: bool} — moves the objects (siblings on one spread) in the stacking order: in front of `above` or behind `below` (onto that object's layer), or to `index` in `layer` counted from the top (default: the first object's layer, index 0). Group members stay in their group unless `extract` explicitly moves them from ordinary groups to the spread, preserving spread-space transforms and text stories. Leaves the document (and undo history) alone when nothing would change.",
             has_doc,
             reorder
         ),
@@ -2201,6 +2204,47 @@ fn siblings_mut<'a>(d: &'a mut Document, r: SpreadRef, parent: &[usize]) -> Opti
     Some(items)
 }
 
+/// Detach siblings from ordinary groups into their spread. Work on the command's private document copy so a bad
+/// destination leaves both the document and history untouched. Pasted-into frames and multi-state objects keep their
+/// content: extracting it would change the container's semantics.
+fn extract_to_spread(d: &mut Document, ids: &[ItemId]) -> Result<bool> {
+    const C: &str = "object.reorder";
+    let Some(&first) = ids.first() else {
+        return Err(bad(C, "no objects"));
+    };
+    let loc = d.find(first).ok_or_else(|| bad(C, "no source object"))?;
+    let parent = &loc.path[..loc.path.len().saturating_sub(1)];
+    for &id in ids {
+        let other = d.find(id).ok_or_else(|| bad(C, "no source object"))?;
+        if other.spread != loc.spread || other.path.split_last().is_none_or(|(_, path)| path != parent) {
+            return Err(bad(C, "the objects must be on one spread and in one group"));
+        }
+    }
+    if parent.is_empty() {
+        return Ok(false);
+    }
+    for depth in 1..=parent.len() {
+        let group = d.item_at(&ItemLoc { spread: loc.spread, path: parent[..depth].to_vec() }).ok_or_else(|| bad(C, "no source group"))?;
+        if !group.is_group() || !group.states.is_empty() {
+            return Err(bad(C, "only members of ordinary groups can be extracted"));
+        }
+    }
+    for &id in ids {
+        path_editable(d, id, C)?;
+    }
+    let world = d.parent_xf(&loc);
+    // The caller's selection order need not be stacking order.
+    let mut ordered = ids.to_vec();
+    ordered.sort_by_key(|id| d.find(*id).map(|l| l.path));
+    for id in ordered {
+        let mut item = d.take_item(id)?;
+        let xf = world * item.xf;
+        Arc::make_mut(&mut item).xf = xf;
+        d.spread_mut(loc.spread).ok_or_else(|| bad(C, "no source spread"))?.items.push(item);
+    }
+    Ok(true)
+}
+
 fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "object.reorder";
     let mut ids = targets(s, p)?;
@@ -2215,7 +2259,8 @@ fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(C, "give only one of above, below and index"));
     }
     let target = above.map(|t| (t, true)).or(below.map(|t| (t, false)));
-    let d = s.doc()?.doc.clone();
+    let mut d = s.doc()?.doc.clone();
+    let extracted = if bool_or(p, "extract", false) { extract_to_spread(Arc::make_mut(&mut d), &ids)? } else { false };
     let (spread, parent, new_items) = {
         let no_object = |id: ItemId| bad(C, format!("no object {}", id.0));
         let loc = d.find(first).ok_or_else(|| no_object(first))?;
@@ -2300,12 +2345,16 @@ fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
             it
         });
         let new_items: Vec<Arc<Item>> = back.iter().cloned().chain(moved).chain(front.iter().cloned()).collect();
-        if new_items.iter().zip(items.iter()).all(|(a, b)| a.id == b.id && a.layer == b.layer) {
+        if !extracted && new_items.iter().zip(items.iter()).all(|(a, b)| a.id == b.id && a.layer == b.layer) {
             return ok();
         }
         (loc.spread, parent, new_items)
     };
+    let extracted_doc = extracted.then(|| (*d).clone());
     s.edit(|d, _| {
+        if let Some(doc) = extracted_doc {
+            *d = doc;
+        }
         let items = siblings_mut(d, spread, &parent).ok_or_else(|| bad(C, "the objects moved"))?;
         *items = new_items;
         ok()
@@ -3677,6 +3726,23 @@ fn line_h_indents(d: &Document, story: &designcraft_doc::Story, para_idx: usize,
     }
 }
 
+/// How far an overfull centred line hangs out left of its measure (the slot within the indents
+/// `ind_l` and `ind_r`): as far as it hangs out on the right. Zero for any other line, also one
+/// whose glyphs sit left of the slot for another reason (a negative first-line indent, optical
+/// margin alignment).
+fn centred_overhang(d: &Document, story: &designcraft_doc::Story, l: &designcraft_compose::Line, ind_l: f64, ind_r: f64) -> f64 {
+    use designcraft_doc::Align;
+    let Some(pf) = story.paras.get(l.para) else { return 0.0 };
+    let (pp, _) = d.styles.resolve_para(pf);
+    if !(pp.align == Align::Center || pp.align == Align::CenterJustified && l.last_in_para) {
+        return 0.0;
+    }
+    let left = l.x0 + ind_l - l.glyphs.iter().filter(|g| g.visible).map(|g| g.x - g.dx).fold(f64::INFINITY, f64::min);
+    let right = l.end_x - (l.x1 - ind_r);
+    let over = left.min(right);
+    if over.is_finite() { over.max(0.0) } else { 0.0 }
+}
+
 /// The inner rectangle that fits text frame `id` to its text (Fit Frame to Content): the smallest
 /// fitting height and column width (`width`, one column only), including insets, keeping `ref_pt`
 /// (or, when omitted, the vertical edge implied by vertical justification) fixed. Overset text
@@ -3745,7 +3811,10 @@ fn fitted_text_frame(d: &Document, id: ItemId, height: bool, width: bool, ref_pt
                 let first_in_para = l.first_in_para && story.para_table(l.para).is_none();
                 let (ind_l, ind_r) = line_h_indents(d, story, l.para, first_in_para);
                 if l.end_x.is_finite() {
-                    hi = hi.max(l.end_x + ind_r);
+                    // Measured from the frame's own edge, an overfull centred line counts what it
+                    // hangs out on the left too.
+                    let overhang = if measure_start { 0.0 } else { centred_overhang(d, story, l, ind_l, ind_r) };
+                    hi = hi.max(l.end_x + ind_r + overhang);
                 }
                 if measure_start {
                     for g in l.glyphs.iter().filter(|g| g.visible || (g.rendered_char == '\t' && g.adv > 0.0)) {
@@ -4269,6 +4338,63 @@ fn checked_step_offset(dx: f64, dy: f64, x: u64, y: u64) -> Result<Vec2> {
     Ok(Vec2::new(x, y))
 }
 
+/// Copies the selected ruler guides by `offsets`, moving a vertical guide by the offsets' x and a
+/// horizontal one by their y, ignoring the other. A shift already made for a guide is not made again,
+/// so grid cells never stack copies. `None` when nothing is selected but objects, so the object path
+/// reports it.
+fn step_and_repeat_guides(s: &mut Session, offsets: &[Vec2]) -> Result<Option<Value>> {
+    let picked = s.doc()?.selection.guides.clone();
+    if picked.is_empty() {
+        return Ok(None);
+    }
+    picked
+        .len()
+        .checked_mul(offsets.len())
+        .filter(|work| *work <= MAX_STEP_REPEAT_WORK)
+        .ok_or_else(|| bad("edit.stepAndRepeat", format!("a single command may create at most {MAX_STEP_REPEAT_WORK} guides")))?;
+    let src = s.doc()?.doc.clone();
+    let mut plan = Vec::with_capacity(picked.len());
+    for g in &picked {
+        let page = src.spread(g.spread).and_then(|sp| sp.pages.get(g.page)).ok_or_else(|| bad("edit.stepAndRepeat", "a selected guide is gone"))?;
+        let guide = page.guides.get(g.index).ok_or_else(|| bad("edit.stepAndRepeat", "a selected guide is gone"))?.clone();
+        plan.push((*g, guide));
+    }
+    s.edit(|d, sel| {
+        let mut made = Vec::new();
+        for (at, guide) in &plan {
+            let sp = d.spread_mut(at.spread).ok_or_else(|| bad("edit.stepAndRepeat", "no such spread"))?;
+            let pg = sp.pages.get_mut(at.page).ok_or_else(|| bad("edit.stepAndRepeat", "no such page"))?;
+            let mut shifts: Vec<f64> = Vec::new();
+            for off in offsets {
+                let shift = match guide.orientation {
+                    Orientation::Horizontal => off.y,
+                    Orientation::Vertical => off.x,
+                };
+                if shift == 0.0 || shifts.contains(&shift) {
+                    continue;
+                }
+                shifts.push(shift);
+                let index = pg.guides.len();
+                let position = super::guides::guide_position(guide.position + shift, "edit.stepAndRepeat")?;
+                pg.guides.push(Guide { position, ..guide.clone() });
+                made.push(GuideSel { spread: at.spread, page: at.page, index });
+            }
+        }
+        if made.is_empty() {
+            return Err(bad(
+                "edit.stepAndRepeat",
+                "the offsets do not move the guide along its own axis: a horizontal guide takes `dy`, a vertical one `dx`",
+            ));
+        }
+        let mut all = picked.clone();
+        all.extend(made.iter().copied());
+        *sel = Selection { guides: all, ..Default::default() };
+        let out: Vec<Value> = made.iter().map(|g| json!({"spread": g.spread, "page": g.page, "index": g.index})).collect();
+        Ok(json!({"created": out.len(), "guides": out}))
+    })
+    .map(Some)
+}
+
 fn step_repeat_offsets(p: &Value) -> Result<Vec<Vec2>> {
     let (dx, dy) = (step_repeat_delta(p, "dx", 12.0)?, step_repeat_delta(p, "dy", 12.0)?);
     match (p.get("rows"), p.get("columns")) {
@@ -4345,6 +4471,15 @@ fn checked_step_repeat_targets(d: &Document, ids: &[ItemId], copies: usize, max_
 fn step_and_repeat(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = targets(s, p)?;
     let offsets = step_repeat_offsets(p)?;
+    // No object was named and none is selected: a ruler guide may be, and it repeats across
+    // its own line — a horizontal guide only takes `dy`, a vertical one only `dx`.
+    if ids.is_empty()
+        && p.get("id").is_none()
+        && p.get("ids").is_none()
+        && let Some(out) = step_and_repeat_guides(s, &offsets)?
+    {
+        return Ok(out);
+    }
     let ids = checked_step_repeat_targets(&s.doc()?.doc, &ids, offsets.len(), MAX_STEP_REPEAT_WORK)?;
     s.edit(|d, sel| {
         let src = d.clone();
@@ -4848,6 +4983,55 @@ mod step_repeat_tests {
 
         s.execute("selection.set", &json!({"ids": [locked.0]})).unwrap();
         assert!(s.execute("object.swapFillStroke", &json!({})).is_err(), "nothing unlocked to change");
+    }
+
+    #[test]
+    fn a_selected_guide_repeats_along_its_own_axis() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let positions = |s: &Session, o: Orientation| -> Vec<f64> {
+            s.doc().unwrap().doc.spreads[0].pages[0].guides.iter().filter(|g| g.orientation == o).map(|g| g.position).collect()
+        };
+        s.execute("guide.add", &json!({"orientation": "vertical", "position": 100.0})).unwrap();
+        assert_eq!(s.doc().unwrap().selection.guides.len(), 1, "a new guide is selected, as in InDesign");
+        let r = s.execute("edit.stepAndRepeat", &json!({"count": 2, "dx": 30.0, "dy": 999.0})).unwrap();
+        assert_eq!(r["created"], 2);
+        assert_eq!(
+            r["guides"][0],
+            json!({"spread": {"kind": "doc", "index": 0}, "page": 0, "index": 1}),
+            "a copy says which spread, page and index it went into"
+        );
+        assert_eq!(positions(&s, Orientation::Vertical), vec![100.0, 130.0, 160.0], "a vertical guide takes `dx` and ignores `dy`");
+        assert_eq!(s.doc().unwrap().selection.guides.len(), 3, "the guide and its copies stay selected");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(positions(&s, Orientation::Vertical), vec![100.0], "one undo step");
+
+        s.execute("guide.add", &json!({"orientation": "horizontal", "position": 50.0})).unwrap();
+        let r = s.execute("edit.stepAndRepeat", &json!({"rows": 2, "columns": 2, "dx": 99.0, "dy": 25.0})).unwrap();
+        assert_eq!(r["created"], 1, "cells that only move across the guide, or repeat a shift already made, are skipped");
+        assert_eq!(positions(&s, Orientation::Horizontal), vec![50.0, 75.0], "a horizontal guide takes `dy`, each distance once");
+
+        // An offset that does not move the guide at all is refused rather than stacking a copy on it.
+        s.execute("guide.add", &json!({"orientation": "vertical", "position": 7.0})).unwrap();
+        assert!(s.execute("edit.stepAndRepeat", &json!({"count": 3, "dx": 0.0, "dy": 10.0})).is_err());
+        assert_eq!(positions(&s, Orientation::Vertical), vec![100.0, 7.0]);
+
+        // A copy of a spread guide stays a spread guide.
+        s.execute("guide.add", &json!({"orientation": "vertical", "position": 5.0, "spreadGuide": true})).unwrap();
+        s.execute("edit.stepAndRepeat", &json!({"count": 1, "dx": 5.0})).unwrap();
+        let copies: Vec<bool> =
+            s.doc().unwrap().doc.spreads[0].pages[0].guides.iter().filter(|g| g.position == 5.0 || g.position == 10.0).map(|g| g.spread).collect();
+        assert_eq!(copies, vec![true, true]);
+
+        // Naming objects keeps the object path: a guide selected beside them is left where it is.
+        let frame = s.execute("frame.create", &json!({"rect": [0, 0, 10, 10]})).unwrap()["id"].as_u64().unwrap();
+        let before = s.doc().unwrap().doc.spreads[0].pages[0].guides.len();
+        assert_eq!(s.execute("edit.stepAndRepeat", &json!({"ids": [frame], "count": 1, "dx": 20.0})).unwrap()["created"], 1);
+        assert_eq!(s.doc().unwrap().doc.spreads[0].pages[0].guides.len(), before, "the selected guide is untouched");
+        s.execute("guide.add", &json!({"orientation": "vertical", "position": 999_990.0})).unwrap();
+        let antes = positions(&s, Orientation::Vertical);
+        assert!(s.execute("edit.stepAndRepeat", &json!({"count": 2, "dx": 10.0})).is_err(), "a copy past the guide range is refused");
+        assert_eq!(positions(&s, Orientation::Vertical), antes, "the first copy fitted and the second did not: neither is left behind");
     }
 
     #[test]
@@ -6180,6 +6364,52 @@ mod reorder_tests {
     }
 
     #[test]
+    fn extracting_group_members_preserves_spread_geometry_story_and_history() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [10, 20, 100, 80], "content": "text", "text": "Keep me", "caret": false})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let (b, c) = (frame(&mut s), frame(&mut s));
+        let g = s.execute("object.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("transform.rotate", &json!({"ids": [g], "angle": 30})).unwrap();
+        s.execute("transform.move", &json!({"ids": [g], "dx": 42, "dy": 17})).unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        let loc = before.find(ItemId(a)).unwrap();
+        let world = before.parent_xf(&loc) * before.item(ItemId(a)).unwrap().xf;
+        s.execute("object.reorder", &json!({"ids": [a], "above": c, "extract": true})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.find(ItemId(a)).unwrap().path.len(), 1);
+        assert_eq!(d.item(ItemId(a)).unwrap().xf, world);
+        assert_eq!(d.stories, before.stories);
+        assert_eq!(d.item(ItemId(g)).unwrap().children().iter().map(|i| i.id.0).collect::<Vec<_>>(), [b]);
+        assert_eq!(d.spreads[0].items.iter().map(|i| i.id.0).collect::<Vec<_>>(), [g, c, a]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(*s.doc().unwrap().doc, *before);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.find(ItemId(a)).unwrap().path.len(), 1);
+    }
+
+    #[test]
+    fn extracting_rejects_locked_sources_and_non_spread_targets_atomically() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let (a, b, c) = (frame(&mut s), frame(&mut s), frame(&mut s));
+        let g = s.execute("object.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        assert!(s.execute("object.reorder", &json!({"ids": [a], "above": b, "extract": true})).is_err());
+        assert_eq!(*s.doc().unwrap().doc, *before, "a target inside a group cannot receive an extraction");
+        s.edit(|d, _| {
+            d.item_mut(ItemId(g)).unwrap().locked = true;
+            ok()
+        })
+        .unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        assert!(s.execute("object.reorder", &json!({"ids": [a], "above": c, "extract": true})).is_err());
+        assert_eq!(*s.doc().unwrap().doc, *before, "a locked ancestor cannot lose a child");
+    }
+
+    #[test]
     fn group_members_reorder_only_within_their_group() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
@@ -7035,6 +7265,45 @@ mod fit_text_frame_tests {
         // The bottom is on the baseline, so a frame scaled up with its text still fits.
         let baseline = cs.frame(id).unwrap().lines[0].baseline;
         assert!((b.y1 - baseline).abs() < 1e-9, "{b:?} {baseline}");
+    }
+
+    #[test]
+    fn fit_frame_to_content_counts_both_sides_of_an_overfull_centred_line() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let wide = frame(&mut s, [100.0, 100.0, 500.0, 300.0], "INDESIGN");
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [wide.0]})).unwrap();
+        let word = bounds(&s, wide).width();
+        // The word doesn't fit the 30 pt column: centred, it hangs out on both sides.
+        let narrow = frame(&mut s, [100.0, 100.0, 130.0, 300.0], "INDESIGN");
+        s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
+        s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [narrow.0]})).unwrap();
+        let b = bounds(&s, narrow);
+        assert!(b.x0 == 100.0 && (b.width() - word).abs() < 0.5, "{b:?} {word}");
+    }
+
+    #[test]
+    fn fit_frame_to_content_leaves_no_gap_beside_a_negative_first_line_indent() {
+        // Regression: glyphs left of the line's slot counted as an overfull centred line's
+        // overhang, so the frame kept that much empty width on the right.
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let fitted = |s: &mut Session, attrs: Value| {
+            let id = frame(s, [100.0, 100.0, 500.0, 300.0], "INDESIGN");
+            s.execute("type.para", &json!({ "attrs": attrs })).unwrap();
+            s.execute("object.fit", &json!({"mode": "fitFrameToContent", "ids": [id.0]})).unwrap();
+            let d = s.doc().unwrap().doc.clone();
+            let sid = d.item(id).unwrap().text_frame().unwrap().story;
+            let end = s.cache.get(&d, sid, None).frame(id).unwrap().lines[0].end_x;
+            (bounds(s, id), end)
+        };
+        let (b, end) = fitted(&mut s, json!({"firstLineIndent": -12.0}));
+        assert!(b.x0 == 100.0 && (b.x1 - end).abs() < 0.01, "{b:?}, line ends at {end}");
+        // A centred line that fits its measure has no overhang either: as wide as without the indent.
+        let (plain, _) = fitted(&mut s, json!({"align": "center"}));
+        let (indented, _) = fitted(&mut s, json!({"align": "center", "firstLineIndent": -12.0}));
+        assert!((indented.width() - (plain.width() - 6.0)).abs() < 0.01, "{indented:?} {plain:?}");
     }
 
     #[test]

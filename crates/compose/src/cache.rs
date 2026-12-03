@@ -103,7 +103,8 @@ fn hash_of(sig: &[usize]) -> usize {
     h.finish() as usize
 }
 
-/// Identity of everything a running header can depend on (stories, spreads, styles, variables).
+/// Identity of everything a running header can depend on (stories, spreads, layers, styles,
+/// variables).
 fn doc_signature(doc: &Document) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -113,7 +114,13 @@ fn doc_signature(doc: &Document) -> u64 {
     for sp in &doc.spreads {
         (Arc::as_ptr(sp) as usize).hash(&mut h);
     }
+    // A layer that starts or stops wrapping text can move text to other pages. Layers change in
+    // place: the spreads stay the same allocations.
+    for l in &doc.layers {
+        (l.id.0, l.wraps_text()).hash(&mut h);
+    }
     (Arc::as_ptr(&doc.styles) as usize).hash(&mut h);
+    doc.title.hash(&mut h);
     format!("{:?}", doc.text_variables).hash(&mut h);
     sections_hash(doc).hash(&mut h);
     // The compositions the indexes are built from also depend on these (see `signature`).
@@ -167,6 +174,15 @@ fn numbering_signature(starts: &NumberStarts, story: &Story) -> Vec<usize> {
     }
     sig.extend(list_signature(starts, story.id));
     sig
+}
+
+/// Document-level state a story's text variables depend on.
+fn vars_signature(doc: &Document) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    format!("{:?}", doc.text_variables).hash(&mut h);
+    doc.title.hash(&mut h);
+    h.finish() as usize
 }
 
 /// Everything page names and section markers are made from.
@@ -255,6 +271,9 @@ impl Cache {
                 if let Some(starts) = &starts {
                     sig.push(hash_of(&numbering_signature(starts, ns)));
                 }
+                if crate::vars::has_vars(ns) {
+                    sig.extend([doc.page_count(), vars_signature(doc)]);
+                }
                 keep_items.extend(k.into_iter().filter(|it| kept.insert(Arc::as_ptr(it))));
                 keep_stories.push(ns.clone());
             }
@@ -302,12 +321,9 @@ impl Cache {
         let with_vars = crate::vars::has_vars(story);
         let running = with_vars && crate::vars::has_running(doc, story);
         if with_vars {
-            // Variables depend on the page count, sections and definitions (and running headers on
-            // the whole document).
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            format!("{:?}", doc.text_variables).hash(&mut h);
-            sig.extend([doc.page_count(), h.finish() as usize]);
+            // Variables depend on the page count, title, sections and definitions (and running
+            // headers on the whole document).
+            sig.extend([doc.page_count(), vars_signature(doc)]);
             if running {
                 sig.push(doc_signature(doc) as usize);
             }
@@ -597,6 +613,11 @@ fn signature(doc: &Document, story: &Arc<Story>) -> (Vec<usize>, Vec<Arc<Item>>)
             keep.push(top.clone());
             // Page position matters for page-number markers.
             sig.push(loc.top());
+            // The layer the frame is drawn on (its top-level item's) decides whether its anchored
+            // objects wrap other stories' text.
+            if crate::wrap::has_wrapping_objects(story) {
+                sig.push(usize::from(crate::layer_wraps_text(doc, top.layer)));
+            }
             if !spreads.contains(&loc.spread) {
                 spreads.push(loc.spread);
                 // The page under a frame (found by x) gives its grid origin, page rect and side.
@@ -610,8 +631,8 @@ fn signature(doc: &Document, story: &Arc<Story>) -> (Vec<usize>, Vec<Arc<Item>>)
                     it.walk(&mut |i| wraps |= i.has_wrap());
                     if wraps {
                         sig.push(Arc::as_ptr(it) as usize);
-                        // Wrap objects on hidden layers don't wrap text.
-                        sig.push(usize::from(doc.layer(it.layer).is_some_and(|l| l.visible)));
+                        // Wrap objects on a hidden layer that suppresses their wrap don't wrap text.
+                        sig.push(usize::from(crate::layer_wraps_text(doc, it.layer)));
                         keep.push(it.clone());
                     }
                 }

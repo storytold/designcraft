@@ -1307,6 +1307,20 @@ fn file_open_failures_show_an_alert() {
 }
 
 #[test]
+fn failed_save_as_shows_the_write_error_without_marking_the_document_saved() {
+    let blocked = unreadable_file("save-parent");
+    let path = blocked.join("Brochure.designcraft");
+    let mut app = DesignApp::new(Session::new(), Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.run("frame.create", json!({"rect": [0, 0, 25, 25]})).unwrap();
+    let error = app.run("app.saveDialog", json!({"path": path})).unwrap_err();
+    let _ = std::fs::remove_file(&blocked);
+    assert_eq!(alert(&app), ("Can't Save the File".into(), error));
+    let document = app.session.active().unwrap();
+    assert!(document.path.is_none() && document.is_dirty());
+}
+
+#[test]
 fn other_command_errors_stay_in_the_status_line() {
     let mut app = DesignApp::new(Session::new(), Services::default());
     assert!(app.run("file.open", json!({"path": "/nonexistent/x.designcraft"})).is_err());
