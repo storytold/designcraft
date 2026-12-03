@@ -364,10 +364,10 @@ impl DesignApp {
     }
 
     /// A file dropped on the window: documents open, a book opens in the Book panel, the swatches
-    /// in a swatch exchange (.ase) file are loaded, an image loads into the place cursor, and
-    /// anything else is placed on the spread
-    /// in view (a parent spread while parents are being edited). A file without an extension
-    /// opens when its content is a DesignCraft or IDML document.
+    /// in a swatch exchange (.ase) file are loaded, and placeable files are placed on the spread
+    /// in view (a parent spread while parents are being edited), or queued when the place cursor
+    /// already holds images. A file without an extension opens when its content is a DesignCraft
+    /// or IDML document.
     pub fn open_dropped(&mut self, path: &str) -> Result<Value, String> {
         self.open_dropped_at(path, None)
     }
