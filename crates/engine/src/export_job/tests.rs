@@ -1,4 +1,5 @@
 use serde_json::json;
+use std::sync::atomic::Ordering;
 
 use crate::Session;
 
@@ -240,6 +241,37 @@ fn a_cancel_is_refused_once_the_write_began() {
     other.start_writing();
     assert_eq!(jobs.cancel(id), Some(false), "the write has begun");
     assert!(!other.cancelled(), "no flag was set");
+}
+
+/// Cancellation and write-start are a single atomic transition: if cancel wins first, write-start
+/// is refused and no file may be written.
+#[test]
+fn cancel_before_write_start_means_no_file() {
+    let shared = std::sync::Arc::new(super::Shared::new(0));
+    // Cancel wins: set the flag under the same mutex that guards write-start.
+    {
+        let _g = shared.decide.lock().unwrap();
+        shared.cancel.store(true, Ordering::Relaxed);
+    }
+    assert!(shared.cancelled(), "cancel took effect");
+    // Write-start after cancel is refused: no file may be written.
+    assert!(!shared.try_start_writing(), "write-start must not succeed after cancel");
+    assert!(!shared.writing(), "write never started");
+}
+
+/// If write-start wins first, a later cancel is refused and the file is written.
+#[test]
+fn write_start_before_cancel_refuses_cancel() {
+    let shared = std::sync::Arc::new(super::Shared::new(0));
+    // Write-start wins: it sets the writing flag under the decide mutex.
+    assert!(shared.try_start_writing(), "write-start succeeded");
+    assert!(shared.writing(), "writing has begun");
+    assert!(!shared.cancelled(), "cancel did not win");
+    // A cancel now finds the write already begun and is refused.
+    let mut jobs = super::Jobs::default();
+    let id = jobs.insert(shared.clone());
+    assert_eq!(jobs.cancel(id), Some(false), "cancel refused once writing began");
+    assert!(!shared.cancelled(), "cancel flag was not set");
 }
 
 /// The lock covers a `noundo` command's document change too: placing a caret in an empty frame
