@@ -255,7 +255,7 @@ mod tests {
         }));
         // An explicit nonexistent queue prevents fallback to a physical default printer.
         app.run("file.print", json!({"printer":"DesignCraft synthetic regression queue (nonexistent)"})).unwrap();
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 100.0)).build_ui_state(
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 100.0)).build_ui_state(
             |ui, app| {
                 status_bar(app, ui);
             },
