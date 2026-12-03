@@ -123,6 +123,70 @@ fn shapes_keep_geometry_fill_stroke_and_effects() {
     assert!(s.contains("rot=\"1800000\""), "{s}");
 }
 
+/// A dashed table edge with no pattern of its own is written with the pattern a dashed frame
+/// gets (three weights on, two off), not PowerPoint's fixed `dash` preset, so it matches the
+/// PDF and the screen.
+#[test]
+fn a_dashed_table_edge_keeps_the_dash_pattern() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(1, 1, 2, 0, 0, 200.0);
+    t.rows[0].height = 40.0;
+    t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+    t.options.border.weight = 2.0;
+    t.options.border.kind = StrokeType::Dashed { pattern: vec![] };
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let mut z = export(&d, &PptxOptions::default());
+    let s = part(&mut z, "ppt/slides/slide1.xml");
+    assert!(s.contains("<a:tbl>"), "the table is exported as a table: {s}");
+    assert!(s.contains("<a:custDash><a:ds d=\"300000\" sp=\"200000\"/></a:custDash>"), "6 on, 4 off for a 2 pt edge: {s}");
+    assert!(!s.contains("<a:prstDash val=\"dash\"/>"), "{s}");
+}
+
+#[test]
+fn named_strokes_on_shapes_export_like_their_resolved_types() {
+    for kind in [
+        StrokeType::Dashed { pattern: vec![] },
+        StrokeType::Dashed { pattern: vec![7.0, 3.0, 2.0] },
+        StrokeType::Dotted,
+        StrokeType::ThickThin,
+        StrokeType::Wavy,
+    ] {
+        let mut d = Document::new(&NewDocument::default());
+        d.stroke_styles.push(designcraft_doc::StrokeStyleDef { name: "Outline".into(), kind: kind.clone() });
+        let id = rect_item(&mut d, Rect::new(72.0, 72.0, 172.0, 122.0), Shape::Rectangle);
+        edit(&mut d, id, |it| {
+            it.stroke = Stroke { swatch: "[Black]".into(), weight: 2.0, kind: StrokeType::Style { name: "Outline".into() }, ..Stroke::default() };
+        });
+        let named = export_pptx(&d, &Cache::new(), &PptxOptions::default()).unwrap();
+        edit(&mut d, id, |it| it.stroke.kind = kind.clone());
+        let direct = export_pptx(&d, &Cache::new(), &PptxOptions::default()).unwrap();
+        assert_eq!(part(&mut unzip(&named.bytes), "ppt/slides/slide1.xml"), part(&mut unzip(&direct.bytes), "ppt/slides/slide1.xml"), "{kind:?}");
+        assert_eq!(named.warnings, direct.warnings, "{kind:?}");
+    }
+}
+
+#[test]
+fn named_strokes_on_table_edges_export_like_their_resolved_types() {
+    for kind in [StrokeType::Dashed { pattern: vec![] }, StrokeType::Dashed { pattern: vec![7.0, 3.0, 2.0] }, StrokeType::Dotted, StrokeType::Wavy] {
+        let slide = |stroke_kind| {
+            let mut d = Document::new(&NewDocument::default());
+            d.stroke_styles.push(designcraft_doc::StrokeStyleDef { name: "Edge".into(), kind: kind.clone() });
+            let lid = d.default_layer();
+            let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+            let mut table = designcraft_doc::Table::new(1, 1, 2, 0, 0, 200.0);
+            table.rows[0].height = 40.0;
+            table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+            table.options.border.weight = 2.0;
+            table.options.border.kind = stroke_kind;
+            d.story_mut(sid).unwrap().insert_table(0, table);
+            part(&mut export(&d, &PptxOptions::default()), "ppt/slides/slide1.xml")
+        };
+        assert_eq!(slide(StrokeType::Style { name: "Edge".into() }), slide(kind.clone()), "{kind:?}");
+    }
+}
+
 #[test]
 fn composed_lines_become_line_breaks_with_the_story_text() {
     let mut d = Document::new(&NewDocument::default());
