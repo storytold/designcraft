@@ -1,4 +1,4 @@
-//! The command registry. Ids follow InDesign's menu structure.
+﻿//! The command registry. Ids follow InDesign's menu structure.
 
 pub(crate) mod alpha_wrap;
 mod anchored;
@@ -16,6 +16,7 @@ mod edit;
 mod editorial;
 mod endnotes;
 mod export;
+pub(crate) use export::pdf_export_report_with_progress;
 pub(crate) use export::print_pdf;
 pub mod export_batch;
 mod file;
@@ -104,9 +105,12 @@ pub struct CommandSpec {
     pub journal: bool,
     /// Record an undo step when the document changes.
     pub undoable: bool,
-    /// Opt-in only: an unchanged handler must not trigger unrelated pending layout work.
-    pub(crate) success_passes: SuccessPasses,
+    /// Changes the document, so it is refused while the document is being exported.
+    pub mutates: bool,
 }
+
+/// Why a mutating command is refused while its document is exported.
+pub const EXPORTING: &str = "the document is being exported";
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CommandInfo {
@@ -122,7 +126,9 @@ pub struct CommandInfo {
 
 impl CommandSpec {
     pub fn info(&self, s: &Session) -> CommandInfo {
-        let e = (self.enabled)(s);
+        // The export lock comes first: it explains why a command is dead while its document is
+        // being exported, rather than the command's own reason ("nothing selected").
+        let e = if self.mutates { s.check_not_exporting().and_then(|()| (self.enabled)(s)) } else { (self.enabled)(s) };
         CommandInfo {
             id: self.id,
             label: self.label,
@@ -183,13 +189,21 @@ macro_rules! cmd {
         }
     };
     ($id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: true, success_passes: $crate::cmd::SuccessPasses::Always }
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: true, mutates: true }
     };
     (query $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: false, undoable: false, success_passes: $crate::cmd::SuccessPasses::Always }
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: false, undoable: false, mutates: false }
+    };
+    // A query that still changes the document (Data Merge Preview): refused while it is exported.
+    (query_mut $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: false, undoable: false, mutates: true }
     };
     (noundo $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: false, success_passes: $crate::cmd::SuccessPasses::Always }
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: false, mutates: false }
+    };
+    // A command that is not undoable but does change the document: refused while it is exported.
+    (noundo_mut $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: false, mutates: true }
     };
 }
 pub(crate) use cmd;
@@ -349,99 +363,5 @@ pub(crate) fn spread_param(p: &Value, command: &str) -> Result<SpreadRef> {
         Some("doc") => Ok(SpreadRef::Doc(i)),
         Some("parent") => Ok(SpreadRef::Parent(i)),
         _ => Err(bad(command, "`spread.kind` must be `doc` or `parent`")),
-    }
-}
-
-/// The objects a call names with a non-empty `ids` or an `id`, for a command whose params
-/// document `ids` (it acts on [`targets`]). `None` when the call names none.
-pub(crate) fn named_targets(spec: &CommandSpec, p: &Value) -> Option<Vec<ItemId>> {
-    if !spec.params.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "ids") {
-        return None;
-    }
-    // As `targets` reads them: `ids`, when given, wins over `id` (an empty list names nothing).
-    if let Some(ids) = ids_param(p, "ids") {
-        return (!ids.is_empty()).then_some(ids);
-    }
-    id_param(p, "id").map(|i| vec![i])
-}
-
-/// The table a call names with `table`, for a command whose params document an optional `table`.
-/// `None` when the call names no table. A `table` that is present but not a non-negative integer,
-/// `null` included, is an error. [`table_story`] reads the `story` that goes with it.
-pub(crate) fn named_table(spec: &CommandSpec, p: &Value, cmd: &str) -> Result<Option<u64>> {
-    if !spec.params.split(|c: char| !c.is_ascii_alphanumeric() && c != '?').any(|w| w == "table?") {
-        return Ok(None);
-    }
-    match p.get("table") {
-        None => Ok(None),
-        Some(v) => v.as_u64().map(Some).ok_or_else(|| bad(cmd, "`table` must be a nonnegative integer")),
-    }
-}
-
-/// The `story` a table command's call names alongside `table`, or `None` when the call has no
-/// `story`. A `story` that is present but not a non-negative integer, `null` included, is an error.
-pub(crate) fn table_story(p: &Value, cmd: &str) -> Result<Option<u64>> {
-    match p.get("story") {
-        None => Ok(None),
-        Some(v) => v.as_u64().map(Some).ok_or_else(|| bad(cmd, "`story` must be a non-negative integer")),
-    }
-}
-
-/// Targets: `ids` / `id` params or the selection.
-pub(crate) fn targets(s: &Session, p: &Value) -> Result<Vec<ItemId>> {
-    if let Some(ids) = ids_param(p, "ids") {
-        return Ok(ids);
-    }
-    if let Some(id) = id_param(p, "id") {
-        return Ok(vec![id]);
-    }
-    Ok(s.doc()?.selection.items.clone())
-}
-
-pub(crate) fn ok() -> Result<Value> {
-    Ok(Value::Null)
-}
-
-pub fn file_bytes(d: &designcraft_doc::Document) -> Result<Vec<u8>> {
-    file::to_bytes(d)
-}
-pub fn file_from(b: &[u8]) -> Result<designcraft_doc::Document> {
-    file::from_bytes(b)
-}
-pub(crate) use datamerge::sync_placeholders;
-pub(crate) use file::load_document_fonts;
-pub use file::{
-    DOCUMENT_SNIFF_BYTES, RecentPreview, base64_decode, base64_encode, from_bytes, is_document, recent_preview, to_bytes, with_document_extension,
-};
-#[cfg(not(target_arch = "wasm32"))]
-pub use file::{ReadDocument, read_document};
-pub use layout::chapter_numbering;
-pub use paste_image::{IMAGE_EXTENSIONS, MAX_PASTED_PIXELS, PASTED_IMAGE_NAME, check_pasted_base64, check_pasted_size, pasted_pixels, pasted_png};
-pub use paste_svg::is_svg_markup;
-pub(crate) use place_text::autoflow as place_text_autoflow;
-
-/// Test-only commands: scaffolding the engine's own tests need, never in a shipped build or in another
-/// crate's tests (this module is `#[cfg(test)]`, and `cfg(test)` is not set for a dependency build).
-#[cfg(test)]
-mod test_support {
-    use serde_json::json;
-
-    use super::*;
-
-    /// A command that changes the document and then fails, which no shipping command does any more:
-    /// the engine checks what a failed command leaves behind (one undo step with its own label).
-    pub(super) fn specs() -> Vec<CommandSpec> {
-        vec![cmd!(
-            "test.nestedFailure",
-            "Nested Failure",
-            [],
-            None,
-            "{ids} — turns the frames into text frames, then fails",
-            has_selection,
-            |s, p| {
-                s.execute("object.content", &with_param(p, "type", json!("text")))?;
-                Err(bad("test.nestedFailure", "it fails after the command it ran"))
-            }
-        )]
     }
 }
