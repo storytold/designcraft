@@ -25,6 +25,7 @@ pub(super) struct PaperDraft {
 pub(super) struct DriverDraft {
     requested: bool,
     pub(super) settings: Option<craft_print::DriverSettings>,
+    pub(super) error: Option<String>,
 }
 
 #[cfg(windows)]
@@ -61,11 +62,7 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let driver = if craft_print::HAS_DRIVER_SETTINGS_DIALOG { DriverControls::Properties } else { DriverControls::None };
     let panel = PrintPanel::new(Bind::bound(&mut settings), &printers).driver(driver).show(ui);
     if let Some(Destination::Printer(printer)) = panel.printer_chosen {
-        d.fields.insert("printer".into(), json!(printer));
-        #[cfg(windows)]
-        {
-            d.print_driver.settings = None;
-        }
+        d.set_field("printer", json!(printer));
     }
     if settings.copies != before.copies {
         d.fields.insert("copies".into(), json!(settings.copies));
@@ -164,11 +161,7 @@ fn refresh(app: &mut DesignApp, d: &mut Dialog) {
             let names = queues["printers"].as_array();
             if !names.is_some_and(|names| names.iter().any(|name| name.as_str() == Some(current.as_str()))) {
                 let selected = queues["default"].as_str().or_else(|| queues["printers"][0].as_str()).unwrap_or_default();
-                d.fields.insert("printer".into(), json!(selected));
-                #[cfg(windows)]
-                {
-                    d.print_driver.settings = None;
-                }
+                d.set_field("printer", json!(selected));
             }
             d.fields.insert("defaultPrinter".into(), queues["default"].clone());
             d.fields.insert("printers".into(), queues["printers"].clone());
@@ -188,24 +181,106 @@ pub(crate) fn show_driver_dialog(app: &mut DesignApp, parent: Option<isize>) {
     if !std::mem::take(&mut dialog.print_driver.requested) {
         return;
     }
-    let result = (|| {
-        let mut job = designcraft_engine::cmd::print_job_options(&print_job_params(dialog)).map_err(|error| error.to_string())?;
-        let Some(printer) = job.printer.as_deref() else { return Ok(false) };
-        job.driver_settings = dialog.print_driver.settings.clone().filter(|settings| settings.printer() == printer);
-        let changed = craft_print::driver_settings_dialog(&mut job, parent).map_err(|error| error.to_string())?;
-        if changed {
+    if let Err(error) = apply_driver_properties(dialog, |job| craft_print::driver_settings_dialog_choices(job, parent)) {
+        dialog.fields.insert("status".into(), json!(error));
+        app.status(error);
+    }
+}
+
+#[cfg(windows)]
+fn apply_driver_properties(
+    dialog: &mut Dialog,
+    properties: impl FnOnce(&mut craft_print::Job) -> Result<Option<craft_print::DriverChoices>, craft_print::Error>,
+) -> Result<(), String> {
+    let mut job = designcraft_engine::cmd::print_job_options(&print_job_params(dialog)).map_err(|error| error.to_string())?;
+    let Some(printer) = job.printer.as_deref() else { return Ok(()) };
+    job.driver_settings = dialog.print_driver.settings.clone().filter(|settings| settings.printer() == printer);
+    match properties(&mut job) {
+        Ok(Some(choices)) => {
+            if let Some(grayscale) = choices.grayscale {
+                dialog.fields.insert("grayscale".into(), json!(grayscale));
+            }
+            if let Some(binding) = choices.duplex {
+                let value = match binding {
+                    craft_print::Duplex::Off => "one-sided",
+                    craft_print::Duplex::LongEdge => "long-edge",
+                    craft_print::Duplex::ShortEdge => "short-edge",
+                };
+                dialog.fields.insert("duplex".into(), json!(value));
+            }
             dialog.print_driver.settings = job.driver_settings;
-        }
-        Ok::<bool, String>(changed)
-    })();
-    match result {
-        Ok(true) => {
+            dialog.print_driver.error = None;
             dialog.fields.remove("status");
+            Ok(())
         }
-        Ok(false) => {}
+        Ok(None) => Ok(()),
         Err(error) => {
+            let error = error.to_string();
             dialog.fields.insert("status".into(), json!(error));
-            app.status(error);
+            dialog.print_driver.error = Some(error.clone());
+            Err(error)
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use craft_print::{DriverChoices, DriverSettings};
+
+    fn mode() -> craft_print::rgb::DevMode {
+        let mut bytes = vec![0; 224];
+        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+        bytes[70..72].copy_from_slice(&4u16.to_le_bytes());
+        bytes[220..].copy_from_slice(&[1, 2, 3, 4]);
+        craft_print::rgb::DevMode::from_bytes(bytes).unwrap()
+    }
+
+    #[test]
+    fn driver_properties_keep_choices_and_private_settings_on_the_selected_job() {
+        let mut d = Dialog::new("print", json!({"printer":"Office","duplex":"long-edge","grayscale":false}));
+        let accepted = DriverSettings::new("Office", mode());
+        apply_driver_properties(&mut d, |job| {
+            assert_eq!(job.printer.as_deref(), Some("Office"));
+            job.driver_settings = Some(accepted.clone());
+            Ok(Some(DriverChoices { grayscale: Some(true), duplex: Some(craft_print::Duplex::ShortEdge) }))
+        })
+        .unwrap();
+        apply_driver_properties(&mut d, |job| {
+            assert!(job.grayscale);
+            assert_eq!(job.duplex, Some(craft_print::Duplex::ShortEdge));
+            assert_eq!(job.driver_settings, Some(accepted.clone()));
+            Ok(None)
+        })
+        .unwrap();
+        assert_eq!(d.print_driver.settings, Some(accepted));
+        assert_eq!(d.s("duplex"), "short-edge");
+        assert!(d.b("grayscale"));
+        d.set_field("printer", json!("Second"));
+        assert!(d.print_driver.settings.is_none());
+    }
+
+    #[test]
+    fn driver_properties_refusal_keeps_print_open_until_retry_or_queue_switch() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let mut d = Dialog::new("print", json!({"printer":"Office","pages":"1-2"}));
+        let fail = |_: &mut craft_print::Job| Err(craft_print::Error::Spool("driver settings unavailable".into()));
+        let why = apply_driver_properties(&mut d, fail).unwrap_err();
+        apply_driver_properties(&mut d, |_| Ok(None)).unwrap();
+        app.ui.dialog = Some(d);
+        assert_eq!(crate::dialogs::confirm(&mut app).unwrap_err(), why);
+        let d = app.ui.dialog.as_mut().unwrap();
+        assert_eq!(d.s("pages"), "1-2");
+        assert_eq!(d.s("status"), why);
+        apply_driver_properties(d, |job| {
+            job.driver_settings = Some(DriverSettings::new("Office", mode()));
+            Ok(Some(DriverChoices::default()))
+        })
+        .unwrap();
+        assert!(d.print_driver.error.is_none());
+        assert_eq!(d.print_driver.settings.as_ref().unwrap().printer(), "Office");
+        assert!(apply_driver_properties(d, fail).is_err());
+        d.set_field("printer", json!("Second"));
+        assert!(d.print_driver.error.is_none() && d.print_driver.settings.is_none());
     }
 }

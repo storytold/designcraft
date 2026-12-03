@@ -143,6 +143,13 @@ impl Dialog {
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
         let before =
             (self.id == "findChange" && matches!(key, "scope" | "story" | "objectMode")).then(|| (self.b("objectMode"), find_change_params(self)));
+        #[cfg(windows)]
+        if self.id == "print" && key == "printer" && self.fields.get(key) != Some(&value) {
+            if self.print_driver.error.is_some() {
+                self.fields.remove("status");
+            }
+            self.print_driver = Default::default();
+        }
         self.fields.insert(key.into(), value);
         before.is_some_and(|(object_mode, params)| {
             object_mode != self.b("objectMode") || !designcraft_engine::cmd::same_find_domain(&params, &find_change_params(self))
@@ -2389,6 +2396,11 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 }
                 params["layouts"] = chosen;
                 params["separateJobs"] = json!(d.b("separateJobs"));
+            }
+            #[cfg(windows)]
+            if let Some(error) = d.print_driver.error.clone() {
+                app.ui.dialog = Some(d);
+                return Err(error);
             }
             #[cfg(windows)]
             app.session.stage_print_driver_settings(d.print_driver.settings.clone());
