@@ -99,6 +99,12 @@ pub(super) fn run(app: &mut DesignApp, write: bool, args: &Value) -> Result<Valu
         return Err("Use ids for explicit deletion targets".into());
     }
     designcraft_engine::cmd::params::check_params(id, params).map_err(|e| e.to_string())?;
+    if matches!(id, "anchored.resize" | "anchored.options" | "anchored.release")
+        && (params.get("story").is_some() || params.get("index").is_some())
+        && (!params["story"].is_u64() || !params["index"].is_u64())
+    {
+        return Err("Give both story and index as nonnegative integers, or omit both to use the selection".into());
+    }
     if matches!(id, "story.setText" | "story.replaceRange" | "footnote.setText" | "endnote.edit" | "text.insert") && !params["text"].is_string() {
         return Err(format!("{id} requires an explicit text string"));
     }

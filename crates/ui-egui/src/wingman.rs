@@ -312,6 +312,7 @@ impl Host for DesignApp {
                 let s = &d.selection;
                 s.items.hash(&mut h);
                 s.anchors.hash(&mut h);
+                s.anchored.map(|a| (a.story, a.index)).hash(&mut h);
                 (s.page, s.parent_page, s.key, s.content, d.editing_parents).hash(&mut h);
                 s.text.as_ref().map(|t| (t.story, t.anchor, t.focus, t.frame, t.cell.map(|c| (c.table, c.row, c.col)))).hash(&mut h);
                 s.cells.as_ref().map(|c| (c.story, c.table, c.range.r0, c.range.c0, c.range.r1, c.range.c1)).hash(&mut h);
@@ -340,7 +341,7 @@ impl Host for DesignApp {
                 json!({"title":d.doc.title,"pages":d.doc.page_count(),"spreads":d.doc.spreads.len(),"layers":d.doc.layers.len(),"revision":d.revision,"loadedGraphic":self.session.loaded.as_ref().map(|l|json!({"id":l.asset.0,"name":d.doc.assets.get(&l.asset).map(|a|&a.name),"size":l.size}))})
             }
             "selection" => {
-                json!({"page":d.selection.page,"frames":d.selection.items.iter().take(80).filter_map(|id| d.doc.item(*id).map(frame)).collect::<Vec<_>>(),"count":d.selection.items.len(),"text":d.selection.text,"cells":d.selection.cells})
+                json!({"page":d.selection.page,"frames":d.selection.items.iter().take(80).filter_map(|id| d.doc.item(*id).map(frame)).collect::<Vec<_>>(),"count":d.selection.items.len(),"text":d.selection.text,"cells":d.selection.cells,"anchored":d.selection.anchored})
             }
             "layers" => {
                 json!({"active":d.active_layer.0,"count":d.doc.layers.len(),"layers":d.doc.layers.iter().take(128).map(|l| json!({"id":l.id.0,"name":l.name,"locked":l.locked,"visible":l.visible})).collect::<Vec<_>>()})

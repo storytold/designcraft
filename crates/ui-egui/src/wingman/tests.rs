@@ -43,6 +43,30 @@ fn malformed_story_replacement_preserves_text_but_explicit_empty_clears_it() {
 }
 
 #[test]
+fn anchored_object_addresses_cannot_fall_back_to_a_different_selection() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.call("create_frame", &json!({"rect":[0,0,80,80],"content":"text","text":"Box"})).unwrap();
+    let frames = app.call("list_frames", &json!({})).unwrap();
+    let story = frames["items"].as_array().unwrap().iter().find_map(|frame| frame["story"].as_u64()).unwrap();
+    for _ in 0..2 {
+        let item = app.call("create_frame", &json!({"rect":[90,90,110,110]})).unwrap();
+        app.run("anchored.insert", json!({"ids":[item["id"]],"story":story,"pos":0})).unwrap();
+    }
+    let target = |app: &mut DesignApp, index| {
+        app.call("edit_design_command", &json!({"id":"anchored.select","parameters":{"story":story,"index":index}})).unwrap();
+        assert_eq!(app.reference("selection").unwrap()["anchored"], json!({"story":story,"index":index}));
+        app.target()
+    };
+    assert_ne!(target(&mut app, 0), target(&mut app, 1));
+    for address in [json!({"index":0}), json!({"story":story}), json!({"story":story,"index":null})] {
+        assert!(app.call("edit_design_command", &json!({"id":"anchored.release","parameters":address})).is_err());
+    }
+    assert_eq!(app.reference("selection").unwrap()["anchored"]["index"], 1);
+    app.call("edit_design_command", &json!({"id":"anchored.release","parameters":{}})).unwrap();
+}
+
+#[test]
 fn malformed_native_delete_does_not_fall_back_to_the_selection() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
