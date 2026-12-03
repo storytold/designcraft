@@ -1164,6 +1164,17 @@ fn line_create(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Deep-copy items `ids` from `src` into `dst` spread `to` (fresh ids; text frames get story copies).
 pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: SpreadRef, off: Vec2) -> Result<Vec<ItemId>> {
+    duplicate_from_with_story_map(dst, src, ids, to, off).map(|(items, _)| items)
+}
+
+/// Copy items and retain the complete story-ID map, including stories in nested groups.
+pub(super) fn duplicate_from_with_story_map(
+    dst: &mut Document,
+    src: &Document,
+    ids: &[ItemId],
+    to: SpreadRef,
+    off: Vec2,
+) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
     let mut out = Vec::new();
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
     let mut item_ids = HashMap::new();
@@ -1183,7 +1194,7 @@ pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: Sp
     }
     reorder_copied_threads(dst, src, &story_map, &item_ids);
     retarget_copied_xrefs(dst, src, &story_map);
-    Ok(out)
+    Ok((out, story_map))
 }
 
 /// Groups, and tables and notes in table cells, nesting deeper than this are not copied: [`renumber`] reports them.
