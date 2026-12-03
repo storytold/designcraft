@@ -209,13 +209,16 @@ pub(crate) fn prepare_context(app: &mut DesignApp) {
     }
 }
 
-/// The menu's first section: the suggestions, then what else can be done with the word.
-pub(crate) fn context_items(app: &mut DesignApp, ui: &mut egui::Ui) {
-    let Some(issue) = app.spelling_context.clone() else { return };
-    let text = AppText(app.ui.language.clone());
-    let Some(choice) = craft_proof_ui::context_section(ui, &issue, &text) else { return };
+/// The spelling section a text context menu opens with, on `issue` (the misspelled word under the caret, with its
+/// suggestions): the row picked, if any. It only reads, so it draws inside the menu while the menu holds the app.
+pub(crate) fn context_section(ui: &mut egui::Ui, issue: &Issue, lang: &str) -> Option<ContextChoice> {
+    craft_proof_ui::context_section(ui, issue, &AppText(lang.to_owned()))
+}
+
+/// Applies the row picked in the context menu's spelling section: a suggestion, Add to Dictionary or the review.
+pub(crate) fn context_apply(app: &mut DesignApp, issue: &Issue, choice: ContextChoice) {
     let result = match choice {
-        ContextChoice::Change(to) => AppHost(app).change(&issue, &to),
+        ContextChoice::Change(to) => AppHost(app).change(issue, &to),
         ContextChoice::AddToDictionary => AppHost(app).add_word(&issue.word),
         ContextChoice::Review => open(app).map(|_| ()),
     };
@@ -223,7 +226,15 @@ pub(crate) fn context_items(app: &mut DesignApp, ui: &mut egui::Ui) {
         app.status(e);
     }
     app.spelling_context = None;
-    ui.close();
+}
+
+/// The spelling section drawn and applied in one pass, without the menu around it (for the tests).
+#[cfg(test)]
+pub(crate) fn context_items(app: &mut DesignApp, ui: &mut egui::Ui) {
+    let Some(issue) = app.spelling_context.clone() else { return };
+    if let Some(choice) = context_section(ui, &issue, &app.ui.language.clone()) {
+        context_apply(app, &issue, choice);
+    }
 }
 
 #[cfg(test)]

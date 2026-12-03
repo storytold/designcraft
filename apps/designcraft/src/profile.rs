@@ -6,21 +6,20 @@ use std::path::{Path, PathBuf};
 /// A file with this name next to the executable makes the install portable: settings, logs and
 /// recovery data are kept in [`PORTABLE_DATA_DIR`] beside it. The Windows portable zip ships one.
 pub(crate) const PORTABLE_MARKER: &str = "portable.txt";
-pub(crate) const PORTABLE_DATA_DIR: &str = "DesignCraftData";
+const PORTABLE_DATA_DIR: &str = "DesignCraftData";
 
-/// The settings folder. A Launcher nightly profile replaces every data root at once: settings,
-/// logs, GPU state and recovery all live under it, so the fence in `profile_root` covers the
-/// whole of Nightly's user state (the engine's `Prefs`, `ui.json` and `recovery` included).
+/// The settings folder. A nightly profile replaces every data root at once: settings, logs, GPU
+/// state and recovery all live under it, so the `craft-nightly` fence covers the whole of
+/// Nightly's user state (the engine's `Prefs`, `ui.json` and `recovery` included).
 pub fn config_dir() -> Option<PathBuf> {
-    if let Some(root) = crate::launch_profile::current().root() {
+    if let Some(root) = craft_nightly::current_root() {
         return Some(root.to_path_buf());
     }
     config_dir_with(std::env::consts::OS, |key| std::env::var_os(key), executable_dir().as_deref())
 }
 
-/// Whether `dir` exists, or can be created, and takes a new file. The nightly profile validator
-/// uses this same probe (`profile_root`), so a profile is accepted only where settings can land.
-pub(crate) fn ensure_writable(dir: &Path) -> std::io::Result<()> {
+/// Whether `dir` exists, or can be created, and takes a new file.
+fn ensure_writable(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let probe = dir.join(format!(".write-test-{}", std::process::id()));
     let result = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).map(drop);
@@ -95,7 +94,7 @@ fn executable_dir() -> Option<PathBuf> {
 }
 
 pub fn recovery_dir() -> Option<PathBuf> {
-    if let Some(root) = crate::launch_profile::current().root() {
+    if let Some(root) = craft_nightly::current_root() {
         // Recovery stays inside the profile, including the per-run folder's lock.
         return own_run(root.join("Recovery"));
     }
