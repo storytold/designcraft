@@ -579,14 +579,16 @@ pub(crate) mod framework {
         }
         ui.add_space(4.0);
         if crate::cjk_features(app) {
-            composition(app, ui, p, fw);
+            composition(app, ui, p, fw, true);
         }
     }
 
     /// Properties › Paragraph after •••, with Show CJK Features: the selected paragraphs' kinsoku set, kinsoku type (a
     /// line that kinsoku leaves too long or too short is taken in or pushed out), hanging punctuation and mojikumi
     /// set, as Paragraph Style Options has them for a style. Each pick is one `type.para`.
-    fn composition(app: &mut DesignApp, ui: &mut Ui, p: &Value, fw: f32) {
+    /// The composition rows of a paragraph: its kinsoku set and mojikumi set and, with `all`, its kinsoku type and
+    /// hanging type too (the Paragraph panel has those two in its panel menu, as InDesign's).
+    pub(in crate::panels::properties) fn composition(app: &mut DesignApp, ui: &mut Ui, p: &Value, fw: f32, all: bool) {
         use crate::dialogs::style_cjk::{
             KINSOKU_HANGS, KINSOKU_TYPES, kinsoku_label, kinsoku_sets, kinsoku_type_value, mojikumi_menu, mojikumi_value,
         };
@@ -602,15 +604,21 @@ pub(crate) mod framework {
         kinsoku.extend(sets.iter().map(|k| (k.name.clone(), kinsoku_label(&lang, &k.name))));
         let mojikumi = mojikumi_value(p["mojikumi"].as_str().unwrap_or_default()).to_owned();
         let rows = [
-            ("kinsoku", "Kinsoku Set", p["kinsoku"]["name"].as_str().unwrap_or(DEFAULT_RULES).to_owned(), kinsoku),
-            ("kinsokuType", "Kinsoku Type", kinsoku_type_value(p["kinsokuType"].as_str().unwrap_or_default()).to_owned(), translated(KINSOKU_TYPES)),
-            ("kinsokuHang", "Hanging Type", p["kinsokuHang"].as_str().unwrap_or("none").to_owned(), translated(KINSOKU_HANGS)),
-            ("mojikumi", "Mojikumi Set", mojikumi.clone(), mojikumi_menu(&lang, &doc, &mojikumi)),
+            ("kinsoku", "Kinsoku Set:", p["kinsoku"]["name"].as_str().unwrap_or(DEFAULT_RULES).to_owned(), kinsoku),
+            ("kinsokuType", "Kinsoku Type:", kinsoku_type_value(p["kinsokuType"].as_str().unwrap_or_default()).to_owned(), translated(KINSOKU_TYPES)),
+            ("kinsokuHang", "Hanging Type:", p["kinsokuHang"].as_str().unwrap_or("none").to_owned(), translated(KINSOKU_HANGS)),
+            ("mojikumi", "Mojikumi Set:", mojikumi.clone(), mojikumi_menu(&lang, &doc, &mojikumi)),
         ];
         for (key, name, current, choices) in rows {
+            if !all && matches!(key, "kinsokuType" | "kinsokuHang") {
+                continue;
+            }
             let b = block(ui, FIELD_H);
-            let label = tr(name);
-            caption(ui, Some(sub(b, 0.0, 0.0, CAPTION_W, FIELD_H)), &label);
+            // The translations have these names as the dialogs' field labels, with their colon.
+            let shown = tr(name);
+            let label = shown.trim_end_matches([':', '\u{ff1a}']).to_owned();
+            // The Paragraph panel captions them with the colon, as InDesign's.
+            caption(ui, Some(sub(b, 0.0, 0.0, CAPTION_W, FIELD_H)), if all { &label } else { &shown });
             let at = sub(b, CAPTION_W + 4.0, 0.0, (fw - CAPTION_W - 4.0).max(60.0), FIELD_H);
             let Some(picked) = choice(ui, Some(at), cid(ui, ("composition", key)), &label, Some(current), &choices, None) else {
                 ui.add_space(4.0);
