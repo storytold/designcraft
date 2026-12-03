@@ -45,13 +45,15 @@ fn aligned(r: R) -> ParaAttrs {
 }
 
 /// A line's em box (top, bottom), y down, as the composer measures it for grid alignment: its
-/// largest glyph's em, split by the face's ascent and descent.
+/// largest glyph's em, where its face has it.
 fn em_box(l: &Line) -> (f64, f64) {
     let g = l.glyphs.iter().max_by(|a, b| a.sy.abs().total_cmp(&b.sy.abs())).unwrap();
     let (a, b) = g.face.vertical_metrics();
     let em = g.face.units_per_em() * g.sy.abs();
     let base = l.baseline + g.y;
-    (base - em * a / (a + b), base + em * b / (a + b))
+    // Where the font declares its em box; else split by its ascent and descent.
+    let top = g.face.ideographic_em_box().map_or(em * a / (a + b), |e| e.0 / g.face.units_per_em() * em);
+    (base - top, base - top + em)
 }
 
 fn em_centre_of(l: &Line) -> f64 {
