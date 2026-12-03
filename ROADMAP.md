@@ -19,6 +19,7 @@
 
 DesignCraft aims at full Adobe InDesign parity — and to be better: faster, open (documented JSON format + IDML), scriptable by agents (MCP), and available on the web.
 
+- **2026-12-03** · Agents work in the open window: while the ArtCraft Launcher's *Settings › AI agents* switch names DesignCraft, plain `designcraft-cli mcp` finds the window (token, challenge sign-in), keeps the agent to its agent folders (*Preferences › AI Agents*, `agent_folders`) and works headless otherwise; `mcp --connect` is deprecated (#3551). No readiness percentage change.
 - **2026-11-30** · Hindi, Marathi, Bengali, Assamese, Gujarati, Punjabi, Odia, Tamil, Telugu, Kannada and Malayalam text hyphenates with Santhosh Thottingal's MIT-licensed hyph-utf8 patterns through `hypher`, between syllables and never inside a conjunct. A word of these scripts split at a line end takes no hyphen and keeps no room for one; Sinhala and other scripts keep theirs. Hyphenate Across Column off now also holds when a syllable ends in a glyph drawn out of order (the vowel sign of वि). Original work by dileep2in (#3048). No readiness percentage change.
 - **2026-11-15** · Story targets are checked before they are used: `story.setDirection`, `story.get`,
   `type.fillWithPlaceholder` and `file.exportText` refuse a `story` or `frame` the document doesn't have instead

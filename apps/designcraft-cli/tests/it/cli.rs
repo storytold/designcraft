@@ -413,7 +413,19 @@ fn raster_export_preserves_an_existing_reader_and_private_symlink_target() {
 /// Send `calls` (tool name, arguments) to `designcraft-cli mcp <args>`; returns whether it exited
 /// cleanly, its stderr, and the stdout lines after `initialize`, one per call.
 fn mcp_session(args: &[&str], calls: &[(&str, serde_json::Value)]) -> (bool, String, Vec<serde_json::Value>) {
-    let mut child = cli().arg("mcp").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // No settings folder: plain `mcp` can't look for the open window on this machine's DesignCraft,
+    // whatever the ArtCraft Launcher's switch says here, and works headless as these tests expect.
+    mcp_session_with(&[("DESIGNCRAFT_CONFIG_DIR", "")], args, calls)
+}
+
+/// [`mcp_session`] with these environment variables.
+fn mcp_session_with(env: &[(&str, &str)], args: &[&str], calls: &[(&str, serde_json::Value)]) -> (bool, String, Vec<serde_json::Value>) {
+    let mut command = cli();
+    command.arg("mcp").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().unwrap();
     {
         let stdin = child.stdin.as_mut().unwrap();
         writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18"}}}}"#).unwrap();
@@ -460,6 +472,76 @@ fn without_verbatim_prefix_keeps_a_share_a_share() {
     assert_eq!(p(r"\\?\UNC\server\share\dir"), std::path::PathBuf::from(r"\\server\share\dir"));
     assert_eq!(p(r"\\?\C:\Users\dir"), std::path::PathBuf::from(r"C:\Users\dir"));
     assert_eq!(p("/private/var/dir"), std::path::PathBuf::from("/private/var/dir"));
+}
+
+/// Plain `mcp` follows the ArtCraft Launcher's switch: off, a session without a window and with
+/// no folders of its own; on (the suite's `AI-MCP` flag and the launcher's list naming
+/// `designcraft`) with DesignCraft closed and set to work headless, a session kept to the agent
+/// folders of the app's settings.
+#[test]
+fn plain_mcp_follows_the_launchers_switch() {
+    let base = std::env::temp_dir().join(format!("dc-cli-switch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (settings, launcher, agents, elsewhere) = (base.join("settings"), base.join("mcp"), base.join("agents"), base.join("elsewhere"));
+    for dir in [&settings, &launcher, &agents, &elsewhere] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let agents_s = agents.to_str().unwrap();
+    std::fs::write(
+        settings.join("agents.json"),
+        serde_json::json!({"whenAppClosed": "headless", "readRoot": agents_s, "writeRoot": agents_s}).to_string(),
+    )
+    .unwrap();
+    let cli_path = env!("CARGO_BIN_EXE_designcraft-cli");
+    let apps = serde_json::json!({"version": 1, "apps": [{"id": "designcraft", "name": "DesignCraft", "command": cli_path, "args": ["mcp"]}]});
+    std::fs::write(launcher.join("apps.json"), apps.to_string()).unwrap();
+    let env = |flags: &'static str| {
+        [
+            ("DESIGNCRAFT_CONFIG_DIR", settings.to_str().unwrap().to_string()),
+            ("CRAFT_FLAGS", flags.to_string()),
+            ("CRAFT_MCP_DIR", launcher.to_str().unwrap().to_string()),
+        ]
+    };
+    let calls = [
+        ("agent_folders", serde_json::json!({})),
+        ("save_document", serde_json::json!({"path": elsewhere.join("a.designcraft").to_str().unwrap()})),
+        ("save_document", serde_json::json!({"path": agents.join("a.designcraft").to_str().unwrap()})),
+    ];
+
+    let off = env("-AI-MCP");
+    let off: Vec<(&str, &str)> = off.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let (success, stderr, replies) = mcp_session_with(&off, &[], &calls[..1]);
+    assert!(success, "{stderr}");
+    assert!(text(&replies[0]).contains("unrestricted"), "switch off: {}", text(&replies[0]));
+
+    let on = env("AI-MCP");
+    let on: Vec<(&str, &str)> = on.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let (success, stderr, replies) = mcp_session_with(&on, &[], &calls);
+    assert!(success, "{stderr}");
+    let folders: serde_json::Value = serde_json::from_str(text(&replies[0])).unwrap();
+    assert!(folders["write_folder"].as_str().is_some_and(|f| f.ends_with("agents")), "switch on: {folders}");
+    assert_eq!(replies[1]["result"]["isError"], true, "saved outside the agent folder: {}", replies[1]);
+    assert_eq!(replies[2]["result"]["isError"], false, "{}", replies[2]);
+    assert!(agents.join("a.designcraft").exists() && !elsewhere.join("a.designcraft").exists());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// `mcp --connect` still works for one release and says it is deprecated; `--headless` and
+/// `--when-closed` don't mix.
+#[test]
+fn mcp_options_for_the_window() {
+    let o = cli().args(["mcp", "--connect", "127.0.0.1:1"]).stdin(Stdio::null()).output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("deprecated") && err.contains("cannot connect"), "{err}");
+    for (args, needle) in [
+        (&["mcp", "--headless", "--when-closed", "launch"][..], "--headless"),
+        (&["mcp", "--when-closed", "sometimes"][..], "launch, headless or error"),
+        (&["mcp", "--connect", "7979", "--headless"][..], "--connect"),
+    ] {
+        let o = cli().args(args).stdin(Stdio::null()).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && err.contains(needle), "{args:?}: {err}");
+    }
 }
 
 #[test]

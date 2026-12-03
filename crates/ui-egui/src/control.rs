@@ -17,11 +17,15 @@
 //!   real egui pointer input in screen points (reaches every widget: panels, flyouts, dialogs)
 //! - `ui.set {brightness?, panel?, dockTab?, rulers?, outline?, …}`
 //! - `ui.dialog.set {field, value}` / `ui.dialog.confirm` / `ui.dialog.cancel`
-//! - `ui.resize {width, height}`, `ui.focus`, `ui.screenshot {path?}`
+//! - `ui.resize {width, height}`, `ui.focus`, `ui.screenshot {path?, inline?}` (`inline`: the PNG in the reply as `pngBase64`)
 //! - `ui.render {path?, scale?}`: render the active artboard headlessly (PNG)
 //! - `app.open {path}` / `app.save {path?}` / `app.export {path, page?, scale?}` (PNG) / `app.quit`
+//! - `agent.folders`: the folders an agent's requests may open and save files in (`crate::agents`)
 
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
+
+use designcraft_engine::file_access::AutomationRoots;
 
 use designcraft_tools::{Mods, PointerEvent, PointerKind};
 use serde_json::{Value, json};
@@ -36,18 +40,73 @@ pub struct ControlRequest {
     pub method: String,
     pub params: Value,
     pub reply: Sender<ControlResponse>,
+    /// An agent's request through the ArtCraft Launcher's switch (`crate::agents`): what it may
+    /// do. `None` for the person's own channel (`--control`).
+    pub agent: Option<Arc<AgentScope>>,
 }
+
+/// What an agent's requests may do in the open window: the files they, and the input they queue
+/// while it is applied, read and write stay inside `roots` (the agent folders, checked as a
+/// headless agent session checks them).
+pub struct AgentScope {
+    pub roots: Arc<AutomationRoots>,
+    /// The `agent_folders` answer: the folders the requests may use.
+    pub folders: Value,
+}
+
+/// The control method `designcraft-cli mcp`'s `agent_folders` tool calls.
+pub const AGENT_FOLDERS_METHOD: &str = "agent.folders";
+
+/// The UI commands an agent's request may not run: the agent settings choose the agent folders.
+const NOT_FOR_AGENTS: &[&str] = &["app.agentSettings"];
 
 impl ControlRequest {
     pub fn new(method: impl Into<String>, params: Value) -> (Self, std::sync::mpsc::Receiver<ControlResponse>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        (Self { method: method.into(), params, reply: tx }, rx)
+        (Self { method: method.into(), params, reply: tx, agent: None }, rx)
     }
+
+    /// An agent's request answered on `reply`, which may do what `scope` allows.
+    pub fn for_agent(method: String, params: Value, reply: Sender<ControlResponse>, scope: Arc<AgentScope>) -> Self {
+        Self { method, params, reply, agent: Some(scope) }
+    }
+}
+
+/// The `agent_folders` answer on the person's own channel (`--control`), which isn't confined.
+fn unrestricted_folders() -> Value {
+    json!({
+        "read_folder": null,
+        "write_folder": null,
+        "unrestricted": true,
+        "note": "This channel was opened with --control: its file commands open and save wherever the user can.",
+    })
+}
+
+/// An agent's request that names a file to write or a command it may not run: `Err` says why.
+/// `ui.screenshot` writes its file after the frame, outside the request, so its path is checked
+/// here; the other methods' files go through the engine's checks while the request runs.
+fn agent_refuses(method: &str, p: &Value, scope: &AgentScope) -> Result<(), String> {
+    let command = p.get("command").or_else(|| p.get("id")).and_then(Value::as_str);
+    if matches!(method, "engine.execute" | "ui.menu.invoke" | "command")
+        && let Some(id) = command.filter(|id| NOT_FOR_AGENTS.contains(id))
+    {
+        return Err(format!("`{id}` changes what agents may do; only the person can run it, in Preferences"));
+    }
+    if method == "ui.screenshot"
+        && let Some(path) = p.get("path").and_then(Value::as_str)
+    {
+        scope.roots.check(path, designcraft_engine::file_access::Access::Write)?;
+    }
+    Ok(())
 }
 
 pub enum Outcome {
     Done(Value),
-    Screenshot { path: Option<String> },
+    /// A `ui.screenshot`, captured after the frame: written to `path`, or in the reply when `inline`.
+    Screenshot {
+        path: Option<String>,
+        inline: bool,
+    },
 }
 
 fn ok(v: Value) -> Outcome {
@@ -157,6 +216,14 @@ fn pointer_counts(p: &Value, drag: bool, pending: usize) -> Result<(u64, u64), S
 
 /// Handle one control request. Commands it runs leave the user's system clipboard alone.
 pub fn handle(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
+    if req.method == AGENT_FOLDERS_METHOD {
+        return ok(req.agent.as_ref().map_or_else(unrestricted_folders, |scope| scope.folders.clone()));
+    }
+    if let Some(scope) = &req.agent
+        && let Err(e) = agent_refuses(&req.method, &req.params, scope)
+    {
+        return err(e);
+    }
     app.install_clipboard_guard(ctx);
     let was = std::mem::replace(&mut app.in_control, true);
     let out = handle_request(app, ctx, req);
@@ -464,7 +531,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
             ctx.request_repaint();
-            Outcome::Screenshot { path: s("path").map(str::to_string) }
+            Outcome::Screenshot { path: s("path").map(str::to_string), inline: p.get("inline").and_then(Value::as_bool).unwrap_or(false) }
         }
         "ui.render" => {
             let Some(st) = app.session.active() else { return err("no document") };
@@ -510,14 +577,17 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
     }
 }
 
-pub fn save_screenshot(app: &mut DesignApp, image: &egui::ColorImage, path: Option<&str>) -> Value {
+pub fn save_screenshot(app: &mut DesignApp, image: &egui::ColorImage, path: Option<&str>, inline: bool) -> Value {
     let [w, h] = image.size;
-    let Some(path) = path else {
+    if path.is_none() && !inline {
         return json!({"ok": true, "result": {"width": w, "height": h}});
-    };
+    }
     let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
     let img = designcraft_render::Rendered { width: w as u32, height: h as u32, pixels: rgba };
     let png = img.to_png();
+    let Some(path) = path else {
+        return json!({"ok": true, "result": {"width": w, "height": h, "pngBase64": designcraft_engine::cmd::base64_encode(&png)}});
+    };
     match app.services.write.as_mut() {
         Some(wr) => match wr(path, &png) {
             Ok(()) => json!({"ok": true, "result": {"path": path, "width": w, "height": h}}),

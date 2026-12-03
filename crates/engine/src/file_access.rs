@@ -89,6 +89,22 @@ impl AutomationRoots {
         Ok(Some(Arc::new(Self { read: open(read, Access::Read)?, write: open(write, Access::Write)? })))
     }
 
+    /// Roots that grant nothing: every read and every write is refused. An agent whose folders
+    /// couldn't be opened gets these, never no roots at all (which would grant everything).
+    pub fn none() -> Arc<Self> {
+        Arc::new(Self { read: Vec::new(), write: Vec::new() })
+    }
+
+    /// The folders files may be read from, as people read them (absolute, links followed).
+    pub fn read_folders(&self) -> impl Iterator<Item = &Path> {
+        self.read.iter().map(|r| r.shown.as_path())
+    }
+
+    /// The folders files may be written to, as people read them (absolute, links followed).
+    pub fn write_folders(&self) -> impl Iterator<Item = &Path> {
+        self.write.iter().map(|r| r.shown.as_path())
+    }
+
     /// The roots for people: `read A, B; write C` (`none` for a kind without any), absolute with
     /// their links followed.
     pub fn describe(&self) -> String {
