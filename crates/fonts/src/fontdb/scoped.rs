@@ -2,7 +2,7 @@
 use super::face::{BUNDLED, FontSource, enumerate_faces};
 use super::face::{FALLBACK_FAMILY, FontFace, last_resort_face, make_face};
 use super::fallback::{cjk_chain, script_chain};
-use super::names::{alternate_names, base_style, has_wws_family, known_as, norm, style_italic, style_weight};
+use super::names::{alternate_names, base_style, has_wws_family, indesign_optical_size, known_as, norm, same_style, style_italic, style_weight};
 use super::{Arc, BezPath, FamilyInfo, FontDb, MetadataProvider, PoisonError};
 
 /// One document's view of the [`FontDb`] ([`FontDb::scoped`]): the fonts of its `Document Fonts`
@@ -347,13 +347,52 @@ impl ScopedFonts<'_> {
 
     /// `Style {wght:650,wdth:90}`: the named style's font at those axis values, made on first use.
     fn instance(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
+        self.instance_named(family, style, style)
+    }
+
+    /// InDesign's optical size style (`spec` as [`indesign_optical_size`] gives it) when the font
+    /// can show it: it has an `opsz` axis and the named style it starts from is the one asked for. Otherwise `None`, so the face is found, and reported, as a substitute.
+    fn optical_size_instance(&self, family: &str, spec: &str, label: &str) -> Option<Arc<FontFace>> {
+        let wanted = base_style(spec);
+        if indesign_optical_size(wanted).is_some() {
+            return None;
+        }
+        let base = self.find(family, wanted)?;
+        let has_opsz = base.skrifa().is_some_and(|f| f.axes().iter().any(|a| a.tag().to_be_bytes() == *b"opsz"));
+        // The named style itself, or one qualified by its optical size (`Text ExtraBold`), never a
+        // fallback to another weight, slant or width.
+        let (b, w) = (norm(&base.style), norm(wanted));
+        // What the face adds in front of the style asked for: an optical size (`Text`, `Display`),
+        // not a width (`Condensed`, `SemiCondensed`, `Extra-Expanded`).
+        let qualifier = b.strip_suffix(w.as_str());
+        const WIDTHS: [&str; 7] = ["condensed", "compressed", "narrow", "expanded", "extended", "wide", "cond"];
+        // A degree left over (`Semi` of `SemiCondensed` when `Condensed Light` was asked for) is
+        // a width too.
+        const DEGREES: [&str; 4] = ["semi", "demi", "extra", "ultra"];
+        let qualified = qualifier.is_some_and(|q| !WIDTHS.iter().any(|x| q.contains(x)) && !DEGREES.iter().any(|x| q.ends_with(x)))
+            && style_weight(&base.style) == style_weight(wanted)
+            && style_italic(&base.style) == style_italic(wanted);
+        if !has_opsz || !(same_style(&base.style, wanted) || qualified) {
+            return None;
+        }
+        Self::instance_of(self.db, base, spec, label)
+    }
+
+    /// [`Self::instance`] for the axis settings in `spec`, the face named `label`.
+    fn instance_named(&self, family: &str, spec: &str, label: &str) -> Option<Arc<FontFace>> {
+        let base = self.find(family, base_style(spec))?;
+        Self::instance_of(self.db, base, spec, label)
+    }
+
+    /// `base` at the axis settings in `spec`, the face named `label`.
+    fn instance_of(db: &FontDb, base: Arc<FontFace>, spec: &str, label: &str) -> Option<Arc<FontFace>> {
+        let style = spec;
         let open = style.find('{')?;
-        let base = self.find(family, style[..open].trim())?;
         if base.skrifa().is_none_or(|f| f.axes().is_empty()) {
             return Some(base);
         }
-        let key = (base.id, style.to_string());
-        if let Some(f) = self.db.instances.read().unwrap_or_else(PoisonError::into_inner).get(&key) {
+        let key = (base.id, label.to_string());
+        if let Some(f) = db.instances.read().unwrap_or_else(PoisonError::into_inner).get(&key) {
             return Some(f.clone());
         }
         let mut coords = base.coords.clone();
@@ -382,13 +421,18 @@ impl ScopedFonts<'_> {
                 None => {}
             }
         }
-        let f = make_face(base.bytes.clone(), base.source.clone(), base.index, base.family.clone(), style.to_string(), coords)?;
-        Some(self.db.instances.write().unwrap_or_else(PoisonError::into_inner).entry(key).or_insert_with(|| Arc::new(f)).clone())
+        let f = make_face(base.bytes.clone(), base.source.clone(), base.index, base.family.clone(), label.to_string(), coords)?;
+        Some(db.instances.write().unwrap_or_else(PoisonError::into_inner).entry(key).or_insert_with(|| Arc::new(f)).clone())
     }
 
     pub(super) fn find(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
         if style.contains('{') {
             return self.instance(family, style);
+        }
+        if let Some(spec) = indesign_optical_size(style)
+            && let Some(f) = self.optical_size_instance(family, &spec, style)
+        {
+            return Some(f);
         }
         let faces = self.db.read_faces();
         // The document's fonts first: they stand in for other fonts of the same name.
