@@ -207,7 +207,7 @@ fn spread_band(bounds: &[Option<Rect>], i: usize, visible: Rect) -> Option<Rect>
     let (mut top, mut bottom) = (f64::NEG_INFINITY, f64::INFINITY);
     for (j, other) in bounds.iter().enumerate() {
         let Some(o) = *other else { continue };
-        if j == i || o.x1 <= own.x0 || o.x0 >= own.x1 {
+        if j == i {
             continue;
         }
         if o.y1 <= own.y0 {
