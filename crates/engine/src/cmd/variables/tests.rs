@@ -485,3 +485,84 @@ fn a_custom_variable_defined_with_a_number_shows_its_digits() {
     let d = s.doc().unwrap().doc.clone();
     assert_eq!(shown_on_parent(&s, &d, sid), 4, "2026 shows");
 }
+
+/// #3258: saving under a new name updates the `File Name` text variable (and its cached
+/// composition) on both document pages and parent pages, keeps it across undo, leaves it alone
+/// when Save As fails, and picks up a renamed file on open.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn file_name_variable_updates_on_save_as_including_parent_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.title, "Untitled-1");
+
+    let parent_frame = s
+        .execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [72, 30, 500, 60], "content": "text", "text": ""}))
+        .unwrap();
+    let parent_sid = s.doc().unwrap().doc.item(designcraft_doc::ItemId(parent_frame["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+    s.execute("text.select", &json!({"story": parent_sid.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("variables.insert", &json!({"name": "File Name"})).unwrap();
+
+    let doc_frame = s.execute("frame.create", &json!({"rect": [72, 100, 500, 140], "content": "text", "text": ""})).unwrap();
+    let doc_sid = s.doc().unwrap().doc.item(designcraft_doc::ItemId(doc_frame["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+    s.execute("text.select", &json!({"story": doc_sid.0, "anchor": 0, "focus": 0})).unwrap();
+    s.execute("variables.insert", &json!({"name": "File Name"})).unwrap();
+
+    let visible_glyphs = |s: &Session, sid, page: Option<usize>| -> usize {
+        let d = s.doc().unwrap().doc.clone();
+        let cs = s.cache.get(&d, sid, page);
+        cs.frames.iter().flat_map(|f| f.lines.iter()).map(|l| l.glyphs.iter().filter(|g| g.visible && g.adv > 0.0).count()).sum()
+    };
+    let listed = |s: &mut Session| -> String {
+        let list = s.execute("variables.list", &json!({})).unwrap();
+        list.as_array().unwrap().iter().find(|v| v["name"] == "File Name").unwrap()["value"].as_str().unwrap().to_string()
+    };
+
+    // Warm the composition cache before Save As on document, parent-on-page, and parent spread.
+    assert_eq!(listed(&mut s), "Untitled-1");
+    assert_eq!(visible_glyphs(&s, doc_sid, None), "Untitled-1".len());
+    assert_eq!(visible_glyphs(&s, parent_sid, Some(0)), "Untitled-1".len());
+    assert_eq!(visible_glyphs(&s, parent_sid, None), "Untitled-1".len());
+
+    // Save As updates the title, bumps revision, and invalidates cached compositions.
+    let rev_before = s.doc().unwrap().revision;
+    let saved_path = dir.path().join("CatalogEdition.designcraft");
+    s.execute("file.saveAs", &json!({"path": saved_path.to_string_lossy()})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.title, "CatalogEdition");
+    assert!(!s.doc().unwrap().is_dirty());
+    assert_ne!(s.doc().unwrap().revision, rev_before, "canvas and thumbnails must redraw");
+    assert_eq!(listed(&mut s), "CatalogEdition");
+    assert_eq!(visible_glyphs(&s, doc_sid, None), "CatalogEdition".len());
+    assert_eq!(visible_glyphs(&s, parent_sid, Some(0)), "CatalogEdition".len());
+    assert_eq!(visible_glyphs(&s, parent_sid, None), "CatalogEdition".len());
+
+    // A failed Save As leaves the current title and File Name variable intact.
+    let missing = dir.path().join("missing/Other.designcraft");
+    assert!(s.execute("file.saveAs", &json!({"path": missing.to_string_lossy()})).is_err());
+    assert_eq!(s.doc().unwrap().doc.title, "CatalogEdition");
+    assert_eq!(listed(&mut s), "CatalogEdition");
+
+    // Save As under another name (including .idml) updates it again.
+    let idml_path = dir.path().join("Issue.idml");
+    s.execute("file.saveAs", &json!({"path": idml_path.to_string_lossy()})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.title, "Issue");
+    assert_eq!(listed(&mut s), "Issue");
+    assert_eq!(visible_glyphs(&s, doc_sid, None), "Issue".len());
+    assert_eq!(visible_glyphs(&s, parent_sid, Some(0)), "Issue".len());
+
+    // Undoing an edit made before Save As keeps the saved file name instead of reverting to Untitled-1.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.title, "Issue");
+    assert_eq!(listed(&mut s), "Issue");
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.title, "Issue");
+
+    // Reopening a file renamed on disk reflects its current file name.
+    let renamed = dir.path().join("RenamedBook.designcraft");
+    std::fs::rename(&saved_path, &renamed).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", &json!({"path": renamed.to_string_lossy()})).unwrap();
+    assert_eq!(reopened.doc().unwrap().doc.title, "RenamedBook");
+    assert_eq!(listed(&mut reopened), "RenamedBook");
+}
