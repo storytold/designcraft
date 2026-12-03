@@ -451,6 +451,37 @@ fn xlsx(parts: &[(&str, &str)]) -> String {
 }
 
 #[test]
+fn merged_spreadsheet_text_preserves_line_breaks_in_frames_and_cells() {
+    let book = xlsx(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="People" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+        ),
+        ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="rId1" Type="x" Target="worksheets/sheet1.xml"/></Relationships>"#),
+        ("xl/sharedStrings.xml", "<sst><si><t>Name</t></si><si><t>Ada_x000D__x000A_Grace_x000D_Katherine</t></si></sst>"),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c></row></sheetData></worksheet>"#,
+        ),
+    ]);
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    exec(&mut s, "data.source.select", json!({"bytes": book, "name": "people.xlsx"}));
+    let frame = text_frame(&mut s, [36.0, 36.0, 400.0, 200.0], " / <<Name>>", None);
+    exec(&mut s, "text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Name"}));
+    let table = "Label\t<<Name>>";
+    let frame = text_frame(&mut s, [36.0, 230.0, 400.0, 400.0], table, None);
+    exec(&mut s, "text.select", json!({"story": frame["story"], "anchor": 0, "focus": table.len()}));
+    exec(&mut s, "table.convertFromText", json!({"columnSeparator": "tab"}));
+
+    exec(&mut s, "data.merge", json!({}));
+    let text = "Ada\nGrace\nKatherine";
+    assert!(texts(&s).contains(&format!("{text} / {text}")), "merged frame: {:?}", texts(&s));
+    assert_eq!(cell_texts(&s), ["Label", text]);
+}
+
+#[test]
 fn excel_first_sheet_named_sheet_and_cached_values() {
     let first = xlsx(&[
         (
@@ -1276,7 +1307,7 @@ fn update_remove_preview_inline_rows_and_old_files() {
     assert_eq!(s.documents()[0].doc.data_merge.sources[0].status, SourceStatus::Modified);
     assert_eq!(s.documents()[0].doc.data_merge.sources[0].fingerprint, fingerprint);
     assert_eq!(s.documents()[0].history.undo.len(), undo);
-    assert_eq!(s.documents()[s.active_index().unwrap()].doc.data_merge.sources[0].status, SourceStatus::Modified);
+    assert!(s.documents()[s.active_index().unwrap()].doc.data_merge.sources.is_empty());
 
     check_missing_merge_source(&dir);
     check_refused_facing_page_merge(&dir);
@@ -1536,6 +1567,103 @@ fn merged_records_give_anchored_objects_their_own_ids() {
     designcraft_format::load(&designcraft_format::save(doc).unwrap()).unwrap();
 }
 
+/// A record's copy gives the objects anchored in an endnote of a table cell or of a footnote ids of
+/// their own, and maps them, so placeholders on them follow the copy.
+#[test]
+fn record_copies_renumber_objects_anchored_in_nested_endnotes() {
+    use designcraft_doc::{AnchoredObject, ItemId, SpreadRef};
+    use std::sync::Arc;
+
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    let made = text_frame(&mut s, [36.0, 36.0, 400.0, 300.0], "Body", None);
+    let (frame, sid) = (ItemId(made["id"].as_u64().unwrap()), StoryId(made["story"].as_u64().unwrap()));
+    let a = exec(&mut s, "frame.create", json!({"rect": [450, 450, 474, 490]}))["id"].as_u64().unwrap();
+    let b = exec(&mut s, "frame.create", json!({"rect": [480, 450, 504, 490]}))["id"].as_u64().unwrap();
+    let mut src = s.doc().unwrap().doc.as_ref().clone();
+    let d = &mut src;
+    let take = |d: &mut designcraft_doc::Document, id: u64| {
+        let it = d.item(ItemId(id)).cloned().unwrap();
+        Arc::make_mut(&mut d.spreads[0]).items.retain(|i| i.id.0 != id);
+        AnchoredObject::new(it, Default::default())
+    };
+    let in_cell = take(d, a);
+    let in_footnote = take(d, b);
+    let mut table = designcraft_doc::Table::new(d.alloc(), 1, 1, 0, 0, 40.0);
+    let cell = &mut table.cells[0].text;
+    cell.insert_endnote(cell.len(), "Cell endnote", Default::default()).unwrap();
+    Arc::make_mut(&mut cell.endnotes[0]).text.insert_object(0, in_cell);
+    let st = d.story_mut(sid).unwrap();
+    st.insert_note(st.len(), "Footnote", Default::default()).unwrap();
+    let note = &mut Arc::make_mut(&mut st.notes[0]).text;
+    note.insert_endnote(note.len(), "Footnote endnote", Default::default()).unwrap();
+    Arc::make_mut(&mut note.endnotes[0]).text.insert_object(0, in_footnote);
+    st.insert_table(0, table);
+    src.check().unwrap();
+
+    let mut dst = src.clone();
+    let it = src.item(frame).cloned().unwrap();
+    let mut maps = super::fill::Maps::default();
+    super::fill::copy_item(&mut dst, &src, &it, SpreadRef::Doc(0), designcraft_geom::Vec2::new(0.0, 0.0), &mut maps).unwrap();
+    let ids: Vec<u64> = dst.anchored_items().into_iter().map(|(_, i)| i.id.0).collect();
+    let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+    assert_eq!((ids.len(), unique.len()), (4, 4), "the copies have ids of their own: {ids:?}");
+    for old in [a, b] {
+        assert!(maps.items.contains_key(&ItemId(old)), "object {old} is mapped to its copy");
+    }
+    dst.check().unwrap();
+}
+
+/// A story threaded through anchored text frames in two table cells keeps its thread order in a
+/// record's copy, so its text flows through the copied frames in the same order, whichever cell
+/// holds the first frame.
+#[test]
+fn record_copies_keep_the_thread_order_of_frames_anchored_in_cells() {
+    for first_in_first_cell in [true, false] {
+        thread_order_of_frames_anchored_in_cells(first_in_first_cell);
+    }
+}
+
+fn thread_order_of_frames_anchored_in_cells(first_in_first_cell: bool) {
+    use designcraft_doc::{AnchoredObject, ItemId, SpreadRef};
+    use std::sync::Arc;
+
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    let made = text_frame(&mut s, [36.0, 36.0, 400.0, 300.0], "Body", None);
+    let (frame, sid) = (ItemId(made["id"].as_u64().unwrap()), StoryId(made["story"].as_u64().unwrap()));
+    let first = text_frame(&mut s, [450.0, 450.0, 500.0, 490.0], "Threaded text", None);
+    let second = text_frame(&mut s, [450.0, 500.0, 500.0, 540.0], "", None);
+    exec(&mut s, "text.thread", json!({"from": first["id"], "to": second["id"]}));
+    let (a, b) = (first["id"].as_u64().unwrap(), second["id"].as_u64().unwrap());
+    let thread = StoryId(first["story"].as_u64().unwrap());
+    let mut src = s.doc().unwrap().doc.as_ref().clone();
+    assert_eq!(src.story(thread).unwrap().frames, vec![ItemId(a), ItemId(b)]);
+    let d = &mut src;
+    let take = |d: &mut designcraft_doc::Document, id: u64| {
+        let it = d.item(ItemId(id)).cloned().unwrap();
+        Arc::make_mut(&mut d.spreads[0]).items.retain(|i| i.id.0 != id);
+        AnchoredObject::new(it, Default::default())
+    };
+    let in_first = take(d, a);
+    let in_second = take(d, b);
+    let mut table = designcraft_doc::Table::new(d.alloc(), 1, 2, 0, 0, 80.0);
+    let (left, right) = if first_in_first_cell { (in_first, in_second) } else { (in_second, in_first) };
+    table.cells[0].text.insert_object(0, left);
+    table.cells[1].text.insert_object(0, right);
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    src.check().unwrap();
+
+    let mut dst = src.clone();
+    let it = src.item(frame).cloned().unwrap();
+    let mut maps = super::fill::Maps::default();
+    super::fill::copy_item(&mut dst, &src, &it, SpreadRef::Doc(0), designcraft_geom::Vec2::new(0.0, 0.0), &mut maps).unwrap();
+    let copy = maps.stories[&thread];
+    let expected = vec![maps.items[&ItemId(a)], maps.items[&ItemId(b)]];
+    assert_eq!(dst.story(copy).unwrap().frames, expected, "the copy's frames keep the thread order ({first_in_first_cell})");
+    dst.check().unwrap();
+}
+
 /// A record previewed into an image placeholder whose frame wraps with an Alpha Channel contour
 /// gets the image's outline, as an edit would.
 #[test]
@@ -1654,8 +1782,10 @@ fn a_field_converted_into_a_table_is_filled_in_its_cell() {
     exec(&mut s, "text.select", json!({"story": made["story"], "anchor": 0, "focus": 13}));
     exec(&mut s, "table.convertFromText", json!({"columnSeparator": "tab"}));
     assert_eq!(cell_texts(&s), ["Name", "<<Name>>"]);
+    assert_eq!(exec(&mut s, "data.fields", json!({}))[0]["uses"], 1);
     exec(&mut s, "data.preview", json!({"record": 1}));
     assert_eq!(cell_texts(&s), ["Name", "Ada"], "the field is filled in its cell");
+    assert_eq!(exec(&mut s, "data.fields", json!({}))[0]["uses"], 1, "the count reads the unfilled template while previewing");
 }
 
 /// A table `Who⇥Where` with the caret in its second cell, and a source with `Name` and `City`.
@@ -1745,6 +1875,7 @@ fn a_field_in_an_endnote_is_filled() {
         s.documents()[s.active_index().unwrap()].doc.stories.values().flat_map(|st| st.endnotes.iter().map(|e| e.text.text.clone())).collect()
     };
     assert_eq!(endnotes(&s), ["From <<City>>"]);
+    assert_eq!(exec(&mut s, "data.fields", json!({}))[1]["uses"], 1);
     exec(&mut s, "data.preview", json!({"record": 1}));
     assert_eq!(endnotes(&s), ["From London"]);
 }
@@ -1798,4 +1929,91 @@ fn select_records_stops_expanding_once_the_limit_is_met_but_still_checks_every_r
     // A later token that is out of range is still an error.
     assert!(parse::select_records(10, "range", 1, "1-10,5-11", Some(2)).is_err());
     assert!(parse::select_records(10, "range", 1, "1-2,0", Some(2)).is_err());
+}
+
+#[test]
+fn idml_reopen_relink_counts_existing_text_field() {
+    let dir = scratch("idml-field-count");
+    let csv = dir.join("people.csv");
+    let idml = dir.join("template.idml");
+    write(&csv, "Name\nAda\n");
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    text_frame(&mut s, [36.0, 36.0, 240.0, 80.0], "", None);
+    exec(&mut s, "data.source.select", json!({"path": csv}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Name"}));
+    assert_eq!(exec(&mut s, "data.fields", json!({}))[0]["uses"], 1);
+    exec(&mut s, "file.exportIdml", json!({"path": idml}));
+    let mut reopened = Session::new();
+    exec(&mut reopened, "file.openIdml", json!({"path": idml}));
+    exec(&mut reopened, "data.source.select", json!({"path": csv}));
+    let uses = exec(&mut reopened, "data.fields", json!({}))[0]["uses"].clone();
+    exec(&mut reopened, "data.merge", json!({}));
+    assert!(texts(&reopened).contains(&"Ada".to_string()));
+    assert_eq!(uses, 1);
+}
+
+#[test]
+fn fields_count_unbound_markers_without_double_counting_bound_placeholders() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, "Name\nAda\n");
+    text_frame(&mut s, [36.0, 36.0, 240.0, 80.0], "<<Name>> <<Name>>", None);
+    text_frame(&mut s, [36.0, 100.0, 240.0, 150.0], "", None);
+    exec(&mut s, "data.placeholder.add", json!({"field": "Name"}));
+    assert_eq!(exec(&mut s, "data.fields", json!({}))[0]["uses"], 3);
+    assert_eq!(exec(&mut s, "data.fields", json!({"csv": "Name\nAda\n"}))[0]["uses"], 0);
+}
+
+#[test]
+fn hyperlink_over_marker_does_not_hide_its_field_usage() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, "Name,Link\nAda,https://example.com\n");
+    let made = text_frame(&mut s, [36.0, 36.0, 240.0, 80.0], "<<Name>>", None);
+    exec(&mut s, "text.select", json!({"story": made["story"], "anchor": 0, "focus": 8}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Link", "role": "hyperlink"}));
+    let fields = exec(&mut s, "data.fields", json!({}));
+    assert_eq!(fields[0]["uses"], 1);
+    assert_eq!(fields[1]["uses"], 1);
+}
+
+#[test]
+fn merged_file_excludes_linked_source_but_template_can_merge_again() {
+    use std::io::Read;
+
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("source.csv");
+    write(&csv, "Visible,Unused\nFIRST_VISIBLE_3054,FIRST_UNUSED_3054\nSECOND_EXCLUDED_3054,SECOND_UNUSED_3054\n");
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    let frame = text_frame(&mut s, [36.0, 36.0, 300.0, 80.0], "", None);
+    exec(&mut s, "data.source.select", json!({"path": csv}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Visible", "story": frame["story"], "at": 0}));
+    exec(&mut s, "data.options", json!({"perPage": "single", "limit": 1}));
+    let merged = exec(&mut s, "data.merge", json!({}));
+    assert_eq!(merged["records"], 1);
+    assert_eq!(texts(&s), vec!["FIRST_VISIBLE_3054"]);
+    let path = dir.path().join("merged.designcraft");
+    exec(&mut s, "file.save", json!({"path": path}));
+    let bytes = std::fs::read(&path).unwrap();
+    let saved = designcraft_format::load(&bytes).unwrap();
+    assert!(saved.data_merge.sources.is_empty(), "the result must not retain the data source or its link");
+    assert!(saved.stories.values().any(|story| story.text == "FIRST_VISIBLE_3054"));
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).unwrap();
+        let mut contents = Vec::new();
+        entry.read_to_end(&mut contents).unwrap();
+        for excluded in ["FIRST_UNUSED_3054", "SECOND_EXCLUDED_3054", "SECOND_UNUSED_3054", "source.csv"] {
+            assert!(!contents.windows(excluded.len()).any(|part| part == excluded.as_bytes()), "{excluded} remains in {}", entry.name());
+        }
+    }
+    exec(&mut s, "file.activate", json!({"index": 0}));
+    let source = &s.documents()[0].doc.data_merge.sources[0];
+    assert_eq!(source.rows.len(), 2);
+    assert_eq!(source.rows[1][1], "SECOND_UNUSED_3054");
+    assert!(source.path.is_some());
+    assert_eq!(exec(&mut s, "data.merge", json!({}))["records"], 1);
+    assert_eq!(texts(&s), vec!["FIRST_VISIBLE_3054"]);
 }
