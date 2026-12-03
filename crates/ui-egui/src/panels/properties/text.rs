@@ -609,6 +609,22 @@ pub(crate) mod framework {
             ("kinsokuHang", "Hanging Type:", p["kinsokuHang"].as_str().unwrap_or("none").to_owned(), translated(KINSOKU_HANGS)),
             ("mojikumi", "Mojikumi Set:", mojikumi.clone(), mojikumi_menu(&lang, &doc, &mojikumi)),
         ];
+        // Gyoudori leads the Paragraph panel's rows: the grid lines each line takes, or Auto (as many as its leading needs).
+        if !all {
+            let (shown, auto) = (tr("Gyoudori:"), tr("Auto"));
+            let label = shown.trim_end_matches([':', '\u{ff1a}']).to_owned();
+            let b = block(ui, FIELD_H);
+            caption(ui, Some(sub(b, 0.0, 0.0, CAPTION_W, FIELD_H)), &shown);
+            let lines = p["gridGyoudori"].as_u64().filter(|n| *n > 0).map(|n| n as f64);
+            let n = Number::new(&label, lines, Quantity::Plain { decimals: 0 }).ignore(&auto).range(1.0, 100.0);
+            let at = sub(b, CAPTION_W + 4.0, 0.0, (fw - CAPTION_W - 4.0).max(60.0), FIELD_H);
+            if let Some(v) = number_field(ui, Some(at), cid(ui, ("composition", "gyoudori")), n)
+                && let Err(e) = app.run("type.gridSettings", json!({"gyoudori": v.unwrap_or(0.0)}))
+            {
+                app.status(e);
+            }
+            ui.add_space(4.0);
+        }
         for (key, name, current, choices) in rows {
             if !all && matches!(key, "kinsokuType" | "kinsokuHang") {
                 continue;

@@ -174,6 +174,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.spanColumnsDialog", "Span Columns…", None, "{} — span or split columns of the selected paragraphs (type.para)"),
     ("app.keepOptionsDialog", "Keep Options…", None, "{} — Keep with Next and Keep Lines Together of the selected paragraphs (type.para)"),
     (
+        "app.autoTcyDialog",
+        "Auto Tate-chu-yoko Settings…",
+        None,
+        "{} — the digit runs set across the line in vertical text, for the selected paragraphs (type.para)",
+    ),
+    (
         "app.nestedStylesDialog",
         "Drop Caps and Nested Styles…",
         None,

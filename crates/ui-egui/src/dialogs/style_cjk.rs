@@ -156,6 +156,27 @@ pub(crate) const KINSOKU_TYPES: &[(&str, &str)] = &[
     ("KinsokuPrioritizeAdjustmentAmount", "Prioritize Adjustment Amount"),
 ];
 
+/// The Grid Alignment menu: `type.gridSettings`' alignment and its label.
+pub(crate) const GRID_ALIGNMENTS: &[(&str, &str)] = &[
+    ("none", "None"),
+    ("emTop", "Em Box Top"),
+    ("emCenter", "Em Box Center"),
+    ("romanBaseline", "Roman Baseline"),
+    ("emBottom", "Em Box Bottom"),
+    ("icfTop", "ICF Top"),
+    ("icfBottom", "ICF Bottom"),
+];
+
+/// The Leading Model menu: value and label. Space below (`akiBelow`) measures the leading from the em box top, space
+/// above from its bottom.
+pub(crate) const LEADING_MODELS: &[(&str, &str)] = &[
+    ("akiBelow", "Em Box Top/Right"),
+    ("center", "Em Box Center"),
+    ("roman", "Roman Baseline"),
+    ("akiAbove", "Em Box Bottom/Left"),
+    ("centerDown", "Em Box Center (Down)"),
+];
+
 /// The Hanging Type menu: value and label.
 pub(crate) const KINSOKU_HANGS: &[(&str, &str)] = &[("none", "None"), ("regular", "Standard"), ("force", "Force")];
 

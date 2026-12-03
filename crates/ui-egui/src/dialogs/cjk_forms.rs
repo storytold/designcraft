@@ -439,7 +439,7 @@ fn pcheck(ui: &mut Ui, d: &mut Dialog, pv: &Value, key: &str, label: &str) {
 }
 
 /// Auto Tate-chu-yoko Settings: the longest digit run set across the line, and whether roman letters count.
-fn auto_tate_chu_yoko(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, pv: &Value) {
+pub(in crate::dialogs) fn auto_tate_chu_yoko(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, pv: &Value) {
     let label = tr(app, "Tate-chu-yoko Digits:");
     FieldGroup::new(tr(app, "Auto Tate-chu-yoko Settings")).id_salt("cjk_auto_tcy").show(ui, |ui, _| {
         field(ui, &label, "autoTcy", |ui| {
@@ -497,18 +497,10 @@ fn japanese_composition(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharF
     let raw = pval(d, pv, "mojikumi");
     let current = mojikumi_value(raw.as_str().unwrap_or("")).to_owned();
     let moji = mojikumi_menu(&app.ui.language, doc, &current);
-    // Space below (`akiBelow`) measures the leading from the em box top, space above from its bottom
-    // (`cjk_line_reference` in compose).
-    let mut leading = vec![
-        (json!("akiBelow"), "Em Box Top/Right"),
-        (json!("center"), "Em Box Center"),
-        (json!("roman"), "Roman Baseline"),
-        (json!("akiAbove"), "Em Box Bottom/Left"),
-    ];
-    // Kept from IDML; not offered otherwise.
-    if cf.get(d, "leadingModel") == json!("centerDown") {
-        leading.push((json!("centerDown"), "Em Box Center (Down)"));
-    }
+    // Em Box Center (Down) is kept from IDML and not offered otherwise.
+    let kept = cf.get(d, "leadingModel") == json!("centerDown");
+    let leading: Vec<(Value, &str)> =
+        crate::dialogs::style_cjk::LEADING_MODELS.iter().filter(|(v, _)| *v != "centerDown" || kept).map(|&(v, l)| (json!(v), l)).collect();
     let (kinsoku_label_text, type_label, hang_label, moji_label) =
         (tr(app, "Kinsoku Set:"), tr(app, "Kinsoku Type:"), tr(app, "Hanging Type:"), tr(app, "Mojikumi Set:"));
     Stack::new().id_salt("cjk_composition").fill_width().show(ui, |ui, _| {

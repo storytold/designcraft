@@ -611,6 +611,7 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         | "app.spanColumnsDialog"
         | "app.bulletsNumberingDialog"
         | "app.keepOptionsDialog"
+        | "app.autoTcyDialog"
         | "app.nestedStylesDialog"
         | "app.grepStylesDialog" => {
             let Some(a) = crate::panels::text_attrs(app) else { return Some(Err("select text or a text frame".into())) };
@@ -618,6 +619,7 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                 "app.spanColumnsDialog" => "span",
                 "app.bulletsNumberingDialog" => "bullets",
                 "app.keepOptionsDialog" => "keep",
+                "app.autoTcyDialog" => "autoTcy",
                 "app.nestedStylesDialog" => "nested",
                 "app.grepStylesDialog" => "grep",
                 _ if p.get("tab").and_then(Value::as_str) == Some("shading") => "shading",
