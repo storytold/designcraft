@@ -15,6 +15,13 @@ use designcraft_geom::{Affine, Rect, Shape};
 use vello_cpu::color::PremulRgba8;
 use vello_cpu::{RenderContext, peniko};
 
+/// Rendering inputs outside the document, captured before drawing a viewport.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ViewInputs {
+    pub threads: u16,
+    pub font_cataloged: bool,
+}
+
 /// At most one viewport, capped at 64 MiB. The snapshot shares the document's large Arcs;
 /// comparisons use their identity without scanning text or image bytes. Keeping it prevents address reuse.
 /// All document fields, colour settings and options participate, including parent pages,
@@ -27,7 +34,7 @@ pub(crate) struct CachedView {
     view: Affine,
     image: Rendered,
     stats: crate::FrameStats,
-    threads: u16,
+    inputs: ViewInputs,
 }
 /// Rounds [`transparent_area`](Renderer::transparent_area) grows the blend area by joining touching objects.
 const MAX_AREA_ROUNDS: usize = 64;
@@ -43,14 +50,14 @@ impl CachedView {
         height: u32,
         view: Affine,
         opts: &RenderOptions,
-        threads: u16,
+        inputs: ViewInputs,
     ) -> bool {
         self.image.width == width.clamp(1, crate::MAX_SIDE)
             && self.image.height == height.clamp(1, crate::MAX_SIDE)
             && self.view == view
             && self.opts == *opts
             && self.spreads == spreads
-            && self.threads == threads
+            && self.inputs == inputs
             && self.settings == designcraft_color::cms::active_settings()
             && same_document(&self.doc, doc)
     }
@@ -67,7 +74,7 @@ impl CachedView {
         opts: &RenderOptions,
         image: &Rendered,
         stats: crate::FrameStats,
-        threads: u16,
+        inputs: ViewInputs,
     ) -> Self {
         Self {
             doc: doc.clone(),
@@ -77,7 +84,7 @@ impl CachedView {
             view,
             image: image.clone(),
             stats,
-            threads,
+            inputs,
         }
     }
 }
