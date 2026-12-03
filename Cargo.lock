@@ -2608,6 +2608,7 @@ dependencies = [
  "craft-keymap",
  "craft-menu",
  "craft-prepress",
+ "craft-quit",
  "craft-theme",
  "craft-ui",
  "craft-ui-panels",
