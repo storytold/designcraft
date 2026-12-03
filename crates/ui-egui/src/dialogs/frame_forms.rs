@@ -229,7 +229,7 @@ fn text_frame_footer(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     Row::new().id_salt("frame_options_footer").show(ui, |ui, _| {
         check(ui, d, "preview", &label, true);
         if let Some(status) = d.fields.get("status").and_then(Value::as_str).map(str::to_owned) {
-            message(ui, &status);
+            message(ui, crate::i18n::tr(&app.ui.language, &status));
         }
     });
 }
