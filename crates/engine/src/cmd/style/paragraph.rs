@@ -196,6 +196,56 @@ mod application_inheritance_tests {
         select(&mut s, &story, 6, 12);
         assert_eq!(attrs(&mut s)["chars"]["size"], 18.0);
     }
+
+    #[test]
+    fn clearing_character_style_overrides_applies_the_style_and_keeps_other_text() {
+        let (mut s, story) = setup("First Second");
+        s.execute("style.paragraph.create", &json!({"name": "Body", "para": {"spaceAfter": 6}, "chars": {"size": 10}})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Italic", "chars": {"fontStyle": "Italic"}})).unwrap();
+        select(&mut s, &story, 0, 12);
+        s.execute("style.paragraph.apply", &json!({"name": "Body"})).unwrap();
+        s.execute("type.para", &json!({"spaceAfter": 14})).unwrap();
+        s.execute("type.char", &json!({"fontStyle": "Regular", "size": 18})).unwrap();
+
+        // Without clearOverrides, local overrides stay and mask the character style.
+        select(&mut s, &story, 0, 5);
+        s.execute("style.character.apply", &json!({"name": "Italic"})).unwrap();
+        let kept = attrs(&mut s);
+        assert_eq!(kept["characterStyle"], "Italic");
+        assert_eq!(kept["chars"]["fontStyle"], "Regular");
+        assert_eq!(kept["chars"]["size"], 18.0);
+        assert_eq!(kept["characterStyleOverrides"], 1);
+
+        // With clearOverrides, local character overrides go while paragraph overrides and other text stay.
+        let before_clear = s.doc().unwrap().doc.clone();
+        let undo_len = s.doc().unwrap().history.undo.len();
+        s.execute("style.character.apply", &json!({"name": "Italic", "clearOverrides": true})).unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo_len + 1);
+        let cleared = attrs(&mut s);
+        assert_eq!(cleared["characterStyle"], "Italic");
+        assert_eq!(cleared["chars"]["fontStyle"], "Italic");
+        assert_eq!(cleared["chars"]["size"], 10.0);
+        assert_eq!(cleared["characterStyleOverrides"], 0);
+        assert_eq!(cleared["charOverrides"], 0);
+        assert_eq!(cleared["para"]["spaceAfter"], 14.0);
+
+        select(&mut s, &story, 6, 12);
+        let untouched = attrs(&mut s);
+        assert_eq!(untouched["chars"]["fontStyle"], "Regular");
+        assert_eq!(untouched["chars"]["size"], 18.0);
+
+        // Applying [None] with clearOverrides clears local character overrides back to the paragraph.
+        s.execute("style.character.apply", &json!({"name": designcraft_doc::NO_CHAR_STYLE, "clearOverrides": true})).unwrap();
+        let none = attrs(&mut s);
+        assert_eq!(none["characterStyle"], designcraft_doc::NO_CHAR_STYLE);
+        assert_eq!(none["chars"]["size"], 10.0);
+        assert_eq!(none["charOverrides"], 0);
+
+        // Undo restores the pre-clear state cleanly.
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc, before_clear);
+    }
 }
 
 /// The `group` (`chars`, `para`) object of command `cmd`'s params as attributes; a bad attribute
@@ -390,6 +440,7 @@ pub(super) fn apply_para(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn apply_char(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("style.character.apply", "missing name"))?.to_string();
+    let clear = p.get("clearOverrides").and_then(Value::as_bool).unwrap_or(false);
     if s.doc()?.doc.styles.char_style(&name).is_none() {
         return Err(bad("style.character.apply", format!("no character style `{name}`")));
     }
@@ -398,16 +449,26 @@ pub(super) fn apply_char(s: &mut Session, p: &Value) -> Result<Value> {
         let styles = d.styles.clone();
         for t in &targets {
             if let Some(st) = d.text_story_mut(t.story, t.cell) {
-                apply_char_style(st, &styles, &name, &t.range);
+                apply_char_style(st, &styles, &name, &t.range, clear);
             }
         }
         ok()
     })
 }
 
-/// Character style `name` applied to `r` in `st`: the text's overrides that the style (over its
-/// paragraph) now gives go.
-pub(crate) fn apply_char_style(st: &mut designcraft_doc::Story, styles: &Styles, name: &str, r: &std::ops::Range<usize>) {
+/// Character style `name` applied to `r` in `st`: `clear` drops local character overrides instead
+/// of keeping those that differ from the style (over its paragraph).
+pub(crate) fn apply_char_style(st: &mut designcraft_doc::Story, styles: &Styles, name: &str, r: &std::ops::Range<usize>, clear: bool) {
+    if clear {
+        let range = r.start.min(st.len())..r.end.min(st.len());
+        if !range.is_empty() {
+            st.format_chars(range, |f| {
+                f.style = name.to_string();
+                f.over = CharAttrs::default();
+            });
+        }
+        return;
+    }
     for (pi, range) in st.paras_touching(r.clone()) {
         let range = range.start.max(r.start)..range.end.saturating_add(1).min(st.len()).min(r.end);
         if range.is_empty() {
