@@ -9,6 +9,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod anchored;
 mod anchors;
 pub mod catalog;
 mod corners;
@@ -35,7 +36,7 @@ pub use catalog::{SPLIT_IN_TWO_COLUMNS, TOOL_GROUPS, ToolInfo, tool_info};
 pub use layout::{CanvasLayout, SpreadSlot};
 pub use nav::ZoomTool;
 /// The exact text an IME commit types (see [`Tool::ime_commit`]).
-pub use text::ime_commit_text;
+pub use text::{ime_commit_text, text_caret};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mods {
@@ -366,6 +367,18 @@ impl ToolContext<'_> {
             r = Some(r.map_or(b, |r| r.union(b)));
         }
         r
+    }
+
+    /// Canvas centre of rotation/transform for the selection: for a single item (including a
+    /// group), `(canvas_xf * it.xf) * it.local_bounds().center()`, which stays fixed as the item
+    /// rotates even when its geometry is uneven; for a multi-item selection, the centre of its
+    /// geometric selection bounds.
+    pub fn selection_transform_center(&self) -> Option<Point> {
+        let selected = self.selected_with_canvas_xf();
+        if let [(it, xf)] = selected.as_slice() {
+            return Some((*xf * it.xf) * it.local_bounds().center());
+        }
+        self.selection_bounds().map(|b| b.center())
     }
 
     /// Canvas union of the selection's visible bounds. A group uses the alignment box.

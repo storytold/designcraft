@@ -71,6 +71,9 @@ pub struct Glyph {
     pub allow_kashidas: bool,
     pub safe_tatweel_before: bool,
     pub shaping_rtl: bool,
+    /// Tracking and manual kerning included in `adv`, the space after the character in reading
+    /// order. Right-to-left, that is at the glyph's left (see `reorder_visual`).
+    pub track: f64,
     /// The character's language as a BCP 47 tag ([`designcraft_doc::language_tag`]).
     pub lang: Option<&'static str>,
     /// Upright in a vertical frame: shaped top to bottom (`adv` is its vertical advance) and hung
@@ -171,6 +174,9 @@ fn shaping_key(p: &CharProps) -> CharProps {
 #[derive(Clone, Debug, Default)]
 pub struct SubstCtx {
     pub page_name: Option<String>,
+    /// The page names that replace `page_name` from a story byte on, in byte order: the lines of
+    /// a paragraph that runs on into a frame on another page show that page's number.
+    pub page_names_from: Vec<(usize, Option<String>)>,
     /// The section marker text of the page being composed (`None` on parent pages: "Section").
     pub section_marker: Option<String>,
     /// Text variable values by index (on the page being composed).
@@ -183,6 +189,8 @@ pub struct SubstCtx {
     /// The character style a reference's own mark adds on top of [`SubstCtx::note_style`]
     /// (custom footnote marks), by story byte of the reference character.
     pub note_mark_styles: HashMap<usize, String>,
+    /// Byte range of the mark within each reference label (excluding prefix and suffix).
+    pub note_mark_ranges: HashMap<usize, std::ops::Range<usize>>,
     /// Cross-reference texts by story byte of the cross-reference mark.
     pub xrefs: HashMap<usize, String>,
     /// Anchored objects by story byte of their mark.
@@ -203,6 +211,14 @@ pub struct SubstCtx {
 impl SubstCtx {
     fn upright(&self) -> Upright {
         Upright { vertical: self.vertical, rotate_roman: self.rotate_roman }
+    }
+
+    /// The page name a page number marker at story byte `byte` shows.
+    pub fn page_name_at(&self, byte: usize) -> Option<&str> {
+        match self.page_names_from.iter().rev().find(|(from, _)| *from <= byte) {
+            Some((_, name)) => name.as_deref(),
+            None => self.page_name.as_deref(),
+        }
     }
 }
 
@@ -502,23 +518,6 @@ fn resolve_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>) -> (Ve
             if m.starts_with(designcraft_doc::ENDNOTE_REF) {
                 pieces.push(Piece { range: i..e, props: eprops.clone(), style: estyle, env: eenv, hidden: false, composite_note: false });
             } else {
-                // A custom mark's own character style, on top of the reference's.
-                let marked = sub.note_mark_styles.get(&i).map(|ms| {
-                    let mf = designcraft_doc::CharFormat {
-                        style: ms.clone(),
-                        over: designcraft_doc::CharAttrs { position: Some(sub.note_position), ..Default::default() },
-                    };
-                    let mprops = styles.resolve_char(&rprops, &mf);
-                    let mstyle = table.intern(db, &mprops);
-                    (mprops, mstyle)
-                });
-                let (rprops, rstyle, renv) = match marked {
-                    Some((mprops, mstyle)) => {
-                        let menv = table.env_for(auto_leading, mstyle);
-                        (mprops, mstyle, menv)
-                    }
-                    None => (rprops.clone(), rstyle, renv),
-                };
                 if styles.composite_font(&rprops.font_family).is_some() {
                     // Shaped entry by entry below, from the run's env: the composite font's own
                     // name is never an installed family, so `renv` would force glyph fallback.
@@ -560,6 +559,51 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
             }
             i += 1;
             continue;
+        }
+        if let (Some(mark_style), Some(mark_range), Some(label)) = (
+            sub.note_mark_styles.get(&first.range.start),
+            sub.note_mark_ranges.get(&first.range.start),
+            sub.notes.get(&first.range.start),
+        ) {
+            if let (Some(before), Some(mark), Some(after)) = (label.get(..mark_range.start), label.get(mark_range.clone()), label.get(mark_range.end..)) {
+                let format = designcraft_doc::CharFormat {
+                    style: mark_style.clone(),
+                    over: designcraft_doc::CharAttrs { position: Some(sub.note_position), ..Default::default() },
+                };
+                let marked = styles.resolve_char(&first.props, &format);
+                let begin = glyphs.len();
+                for (text, props) in [(before, &first.props), (mark, &marked), (after, &first.props)] {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let mut segments = Vec::new();
+                    if let Some(composite) = styles.composite_font(&props.font_family) {
+                        for (at, ch) in text.char_indices() {
+                            let entry = composite.entry(ch);
+                            if let Some((_, end, _)) = segments.last_mut().filter(|(_, _, previous)| *previous == entry) {
+                                *end = at + ch.len_utf8();
+                            } else {
+                                segments.push((at, at + ch.len_utf8(), entry));
+                            }
+                        }
+                    } else {
+                        segments.push((0, text.len(), None));
+                    }
+                    for (a, b, entry) in segments {
+                        let segment_props = if styles.composite_font(&props.font_family).is_some() { composite_props(db, props, entry) } else { props.clone() };
+                        let style = table.intern(db, &segment_props);
+                        let env = table.env_for(first.env, style);
+                        let face = db.face(&segment_props.font_family, &segment_props.font_style);
+                        shape_segment(db, &story.text, first.range.clone(), text.get(a..b), &segment_props, &face, env, &StyleRuns(&[(first.range.start, style)]), &mut glyphs, sub.upright());
+                    }
+                }
+                for (index, glyph) in glyphs[begin..].iter_mut().enumerate() {
+                    glyph.len = if index == 0 { first.range.len() } else { 0 };
+                    glyph.no_break = true;
+                }
+                i += 1;
+                continue;
+            }
         }
         if first.composite_note {
             if let Some(composite) = styles.composite_font(&first.props.font_family) {
@@ -608,6 +652,7 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
             && first.props.jidori == 0
             && !pieces[j].hidden
             && !pieces[j].composite_note
+            && !sub.note_mark_styles.contains_key(&pieces[j].range.start)
             && pieces[j].range.start == pieces[j - 1].range.end
             && pieces[j].env.glyph_fallback == first.env.glyph_fallback
             && shaping_key(&pieces[j].props) == key
@@ -935,7 +980,7 @@ fn shape_run_raw(
                     let s = if c == story::SECTION_MARKER {
                         sub.section_marker.clone().unwrap_or_else(|| "Section".into())
                     } else {
-                        sub.page_name.clone().unwrap_or_else(|| "#".into())
+                        sub.page_name_at(i).unwrap_or("#").to_owned()
                     };
                     // Page numbers follow the text's Digits setting like typed figures do.
                     let mode = digit_mode(p, arabic_context);
@@ -951,6 +996,10 @@ fn shape_run_raw(
                 }
                 designcraft_doc::OBJECT_MARK => {
                     let mut g = control_glyph(&primary, p, auto_leading, styles.at(i), i, c);
+                    // Bidi-neutral like U+FFFC (the object replacement character), not a strong
+                    // left-to-right character as its private-use mark is: an inline object in
+                    // right-to-left text keeps its place in the reading order.
+                    g.display_char = '\u{FFFC}';
                     if let Some(o) = sub.objects.get(&i).filter(|o| !o.custom) {
                         let auto = matches!(p.leading, Leading::Auto);
                         match o.y_offset {
@@ -1096,6 +1145,35 @@ fn shape_cached(
     out
 }
 
+/// Size of a small capital drawn by us, as a fraction of the type size, close to InDesign's own.
+const SMALL_CAPS_SIZE: f64 = 0.7;
+
+/// Faces whose small caps we must draw, by face id. Reading a font's feature list parses its GSUB,
+/// which is not something to do once per run per line.
+static SMALL_CAPS_MISSING: RwLock<Vec<(u32, bool)>> = RwLock::new(Vec::new());
+
+/// How much a glyph shrinks when we draw its small caps: the lowercase letters of a Small Caps run,
+/// and nothing else. Only the glyph and its advance change — the
+/// line box is measured from the unscaled size, so turning it on never moves the leading.
+fn small_caps_shrink(small: bool, ch: char) -> f64 {
+    if small && ch.is_lowercase() { SMALL_CAPS_SIZE } else { 1.0 }
+}
+
+/// Whether this run's Small Caps have to be drawn instead of taken from the font: the font's own
+/// `smcp` is used whenever it has one. OpenType All Small Caps only applies a font's own small caps.
+fn small_caps_drawn_by_us(face: &FontFace, p: &CharProps) -> bool {
+    if p.capitalization != Capitalization::SmallCaps {
+        return false;
+    }
+    let id = face.id();
+    if let Some((_, missing)) = SMALL_CAPS_MISSING.read().unwrap_or_else(std::sync::PoisonError::into_inner).iter().find(|e| e.0 == id) {
+        return *missing;
+    }
+    let missing = !designcraft_fonts::font_features(face).tags.contains("smcp");
+    SMALL_CAPS_MISSING.write().unwrap_or_else(std::sync::PoisonError::into_inner).push((id, missing));
+    missing
+}
+
 fn metrics(face: &FontFace, p: &CharProps, auto_leading: TypeEnv) -> (f64, f64, f64, f64, f64, f64, f64, f64) {
     let (size, shift) = effective_size(p, &auto_leading.adv);
     let k = size / face.upem;
@@ -1114,6 +1192,23 @@ pub struct TypeEnv {
     pub adv: designcraft_doc::AdvancedType,
     /// Characters the font lacks are drawn from fallback fonts (else as its .notdef glyph).
     pub glyph_fallback: bool,
+}
+
+/// The face and em box height a character `c` with `p` is shaped with: a composite font
+/// resolved to its entry for `c` (font, size and vertical scale), and a superscript or subscript
+/// at its Advanced Type size, as [`shape_para`] shapes it. A shaped glyph's em box is
+/// `units_per_em * sy`, which is this height.
+pub(crate) fn em_face(db: &ScopedFonts<'_>, styles: &Styles, p: &CharProps, c: char, adv: &designcraft_doc::AdvancedType) -> (Arc<FontFace>, f64) {
+    let resolved;
+    let p = match styles.composite_font(&p.font_family) {
+        Some(font) => {
+            resolved = composite_props(db, p, font.entry(c));
+            &resolved
+        }
+        None => p,
+    };
+    let (size, _) = effective_size(p, adv);
+    (db.face(&p.font_family, &p.font_style), size * p.v_scale)
 }
 
 /// Synthesised super/subscript: size and shift from Advanced Type (percent of the font size).
@@ -1167,6 +1262,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         allow_kashidas: p.allow_kashidas,
         safe_tatweel_before: false,
         shaping_rtl: false,
+        track: 0.0,
         lang: designcraft_doc::language_tag(&p.language),
         upright: false,
         list_label: false,
@@ -1221,7 +1317,11 @@ fn shape_segment(
     let tracking = p.tracking / 1000.0 * p.size;
     let manual = if let Kerning::Manual(v) = p.kerning { v / 1000.0 * p.size } else { 0.0 };
     let src = replacement.unwrap_or(&text[range.clone()]);
-    let caps = p.capitalization == Capitalization::AllCaps;
+    // A font with no small caps of its own gets them drawn: the letter is uppercased and set
+    // smaller, the way InDesign does it, which is why All Caps worked on such a font and Small
+    // Caps looked like nothing happened (#2438).
+    let small = small_caps_drawn_by_us(face, p);
+    let caps = p.capitalization == Capitalization::AllCaps || small;
     let feats = features_for(p);
     // Upright in vertical text, Horizontal Kana takes the vertical kana alternates instead.
     let mut upright_feats = feats.clone();
@@ -1251,6 +1351,13 @@ fn shape_segment(
     let k_v = k * p.v_scale;
     let n = shaped.len();
     let fref = FaceRef::of(face);
+    // Cluster starts (story bytes) in logical order: a cluster ends where the next one starts.
+    let mut starts: Vec<usize> = shaped.iter().map(|g| range.start + g.cluster).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let joined_on = replacement.is_none() && p.positional_form != "Isolated";
+    // No tracking between two Arabic letters that join: InDesign keeps a joined word together.
+    let tracked_at = |sg: &ShapedGlyph| !(joined_on && joins_after_cluster(text, &starts, range.start + sg.cluster, range.end));
     for (gi, sg) in shaped.iter().enumerate() {
         let up = upright.get(gi).copied().unwrap_or(false);
         let (byte, len, ch) = if replacement.is_some() {
@@ -1275,19 +1382,23 @@ fn shape_segment(
             let end = shaped[gi + 1..].iter().map(|r| r.cluster).find(|&c| c > sg.cluster).unwrap_or(src.len());
             Box::from(src.get(sg.cluster..end).unwrap_or(""))
         });
+        let shrink = small_caps_shrink(small, src.get(sg.cluster..).and_then(|s| s.chars().next()).unwrap_or(ch));
         // Upright: down the line is the shaper's -y, across it (text space -y) its x.
-        let mut adv = if up { -(sg.y_advance as f64) * k_v } else { sg.x_advance as f64 * k * hs };
+        let mut adv = if up { -(sg.y_advance as f64) * k_v * shrink } else { sg.x_advance as f64 * k * hs * shrink };
         let (dx, dy) = if up {
-            (-(sg.y_offset as f64) * k_v, -(sg.x_offset as f64) * k * hs)
+            (-(sg.y_offset as f64) * k_v * shrink, -(sg.x_offset as f64) * k * hs * shrink)
         } else {
-            (sg.x_offset as f64 * k * hs, -(sg.y_offset as f64) * k * p.v_scale)
+            (sg.x_offset as f64 * k * hs * shrink, -(sg.y_offset as f64) * k * p.v_scale * shrink)
         };
         let (ascent, descent) = if up { (em_top * k_v, -em_bottom * k_v) } else { (ascent, descent) };
         let body = adv;
+        let tracked = last_in_cluster && ch != SOFT_HYPHEN && tracked_at(sg);
+        let mut track = 0.0;
         if ch == SOFT_HYPHEN {
             adv = 0.0;
-        } else if last_in_cluster {
-            adv += tracking + manual;
+        } else if tracked {
+            track = tracking + manual;
+            adv += track;
         }
         let mark = face.glyph_is_mark(sg.gid);
         let mark_x = if mark { p.diacritic_x_offset.clamp(-1000.0, 1000.0) / 1000.0 * p.size * hs } else { 0.0 };
@@ -1302,8 +1413,8 @@ fn shape_segment(
             adv,
             dx: dx + mark_x,
             dy: dy - mark_y,
-            sx: k * hs,
-            sy: k * p.v_scale,
+            sx: k * hs * shrink,
+            sy: k * p.v_scale * shrink,
             shift,
             ascent,
             typo_ascent: face.typo_ascent * k,
@@ -1341,11 +1452,21 @@ fn shape_segment(
             allow_kashidas: p.allow_kashidas,
             safe_tatweel_before: sg.safe_tatweel_before,
             shaping_rtl: sg.rtl,
+            track,
             lang,
             upright: up,
             list_label: false,
         });
     }
+}
+
+/// Whether the cluster starting at byte `cl` of `text` (ending at the next of `starts`, or at
+/// `end`) ends in an Arabic letter that joins the letter after it (marks skipped).
+fn joins_after_cluster(text: &str, starts: &[usize], cl: usize, end: usize) -> bool {
+    let to = starts.iter().copied().find(|&s| s > cl).unwrap_or(end);
+    let Some(last) = text.get(..to).and_then(|t| t.chars().rev().find(|c| !is_mark(*c))) else { return false };
+    let next = text.get(to..).and_then(|t| t.chars().find(|c| !is_mark(*c)));
+    (last == '\u{0640}' || crate::joins_next(last)) && next.is_some_and(|c| c == '\u{0640}' || crate::joins_prev(c))
 }
 
 /// `src` cut into runs set upright in vertical text (CJK, and with `rotate_roman` half-width
@@ -1449,12 +1570,21 @@ fn fit_auto_tcy(glyphs: &mut [Glyph], auto: &[std::ops::Range<usize>]) {
     }
 }
 
+/// Whether a word broken after `g` takes no hyphen mark: Indian scripts (Devanagari, Bengali,
+/// Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada and Malayalam). Their words split between
+/// syllables at a line end without a hyphen, so nothing is drawn there and no room is kept for
+/// one. Latin and other scripts keep the hyphen.
+pub(crate) fn breaks_without_hyphen(g: &Glyph) -> bool {
+    matches!(g.ch as u32, 0x0900..=0x0D7F)
+}
+
 /// A hyphen glyph in the face/size of `g`, placed after it (zero source length).
 pub(crate) fn hyphen_after(g: &Glyph) -> Glyph {
     let gid = designcraft_fonts::first_glyph(&g.face, &['-', '\u{2010}']);
     let mut h = g.clone();
     h.gid = gid;
     h.adv = g.face.advance(gid) * g.sx;
+    h.track = 0.0;
     h.dx = 0.0;
     h.dy = 0.0;
     h.byte = g.byte + g.len;

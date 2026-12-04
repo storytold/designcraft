@@ -139,9 +139,13 @@ impl Notes {
             }
             self.numbers[k] = self.num;
             self.num = self.num.saturating_add(1);
-            sub.notes.insert(self.refs[k], o.label(self.numbers[k], false));
+            let (before, mark, after) = o.label_parts(self.numbers[k], false);
+            sub.notes.insert(self.refs[k], format!("{before}{mark}{after}"));
+            sub.note_mark_styles.remove(&self.refs[k]);
+            sub.note_mark_ranges.remove(&self.refs[k]);
             if let Some(ms) = o.mark_style(self.numbers[k]) {
                 sub.note_mark_styles.insert(self.refs[k], ms);
+                sub.note_mark_ranges.insert(self.refs[k], before.len()..before.len() + mark.len());
             }
         }
         sub.note_position = o.ref_position;
