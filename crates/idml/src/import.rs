@@ -184,6 +184,9 @@ struct Importer<'r> {
     para_els: HashMap<String, El>,
     layers: Vec<Layer>,
     layer_ids: HashMap<String, LayerId>,
+    /// The layer of the group (or frame) whose children are being read: IDML gives children no
+    /// ItemLayer of their own, they sit on their parent's layer.
+    parent_layer: Option<LayerId>,
     stories: BTreeMap<StoryId, Story>,
     story_ids: HashMap<String, StoryId>,
     parents: Vec<Spread>,
@@ -290,6 +293,7 @@ impl<'r> Importer<'r> {
             para_els: HashMap::new(),
             layers: Vec::new(),
             layer_ids: HashMap::new(),
+            parent_layer: None,
             stories: BTreeMap::new(),
             story_ids: HashMap::new(),
             parents: Vec::new(),
@@ -489,6 +493,7 @@ impl<'r> Importer<'r> {
                 locked: e.get("Locked") == Some("true"),
                 printable: e.get("Printable") != Some("false"),
                 show_guides: e.get("ShowGuides") != Some("false"),
+                lock_guides: e.get("LockGuides") == Some("true"),
                 suppress_wrap_when_hidden: e.get("IgnoreWrap") == Some("true"),
             });
             if let Some(s) = e.get("Self") {
@@ -507,6 +512,7 @@ impl<'r> Importer<'r> {
                 locked: false,
                 printable: true,
                 show_guides: true,
+                lock_guides: false,
                 suppress_wrap_when_hidden: false,
             });
         }

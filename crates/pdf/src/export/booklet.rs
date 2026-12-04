@@ -100,6 +100,8 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         cache,
         composed: HashMap::new(),
         opts: &pdf_opts,
+        // A booklet gets no form fields, so a field frame's text is the only thing showing it.
+        field_items: Default::default(),
         clip: Rect::ZERO,
         warnings,
         images: HashMap::new(),
@@ -120,9 +122,12 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         fonts: HashMap::new(),
         reverse_cmaps: HashMap::new(),
         rgb_only: false,
+        x1a_process: None,
         tags: Vec::new(),
         story_tags: HashMap::new(),
         tag_story: None,
+        tag_anchor: None,
+        anchored_tags: std::collections::BTreeMap::new(),
         text_area: None,
         para_tags: HashMap::new(),
     };

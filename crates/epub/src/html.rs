@@ -162,6 +162,21 @@ pub(crate) struct Body<'a> {
     no_alt: Vec<String>,
 }
 
+/// Pre-order index of items on all spreads, built only when `order` contains top-level images.
+fn item_index<'a>(doc: &'a Document, order: &[Block]) -> std::collections::HashMap<ItemId, &'a Item> {
+    let mut items = std::collections::HashMap::new();
+    if order.iter().any(|b| matches!(b, Block::Image(_))) {
+        for sp in doc.spreads.iter().map(|s| &**s).chain(doc.parents.iter().map(|s| &**s)) {
+            for it in &sp.items {
+                it.walk(&mut |i| {
+                    items.entry(i.id).or_insert(i);
+                });
+            }
+        }
+    }
+    items
+}
+
 /// The content in reading order as HTML sections and figures; `img_src` names each image
 /// (a package path, or a data URI for single-file HTML).
 pub(crate) fn body_html<'a>(doc: &'a Document, epub: bool, split: Option<&EpubSplit>, img_src: &dyn Fn(&str, &str, &[u8]) -> String) -> Body<'a> {
@@ -173,16 +188,7 @@ pub(crate) fn body_html<'a>(doc: &'a Document, epub: bool, split: Option<&EpubSp
     let mut body = String::new();
     let mut toc = toc_entries(doc, &order);
     // `Document::item` searches every spread: one pre-order index for all the placed graphics.
-    let mut items: std::collections::HashMap<ItemId, &Item> = std::collections::HashMap::new();
-    if order.iter().any(|b| matches!(b, Block::Image(_))) {
-        for sp in doc.spreads.iter().map(|s| &**s).chain(doc.parents.iter().map(|s| &**s)) {
-            for it in &sp.items {
-                it.walk(&mut |i| {
-                    items.entry(i.id).or_insert(i);
-                });
-            }
-        }
-    }
+    let items = item_index(doc, &order);
     for (k, b) in order.iter().enumerate() {
         match b {
             // The endnote frame's text is generated from the endnotes, which end the body as a
@@ -222,6 +228,31 @@ pub(crate) fn body_html<'a>(doc: &'a Document, epub: bool, split: Option<&EpubSp
         body.push_str(&endnotes);
     }
     Body { html: body, images: writer.images, toc, no_alt: writer.no_alt }
+}
+
+/// Assets that HTML and reflowable EPUB export will read: placed graphics in reading order,
+/// anchored graphics in exported stories (including visible tables, footnotes and endnotes),
+/// and their media posters.
+pub fn used_assets(doc: &Document) -> std::collections::BTreeSet<designcraft_doc::AssetId> {
+    let order = reading_order(doc);
+    let items = item_index(doc, &order);
+    let mut out = std::collections::BTreeSet::new();
+    for b in &order {
+        match b {
+            Block::Story(sid) if doc.endnote_story == Some(*sid) => {}
+            Block::Story(sid) => {
+                if let Some(st) = doc.story(*sid) {
+                    super::story_writer::collect_story_assets(doc, st, 0, &mut out);
+                }
+            }
+            Block::Image(iid) => {
+                if let Some(&it) = items.get(iid) {
+                    super::story_writer::collect_graphic_assets(doc, it, &mut out);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Placed and anchored images (not video or sound) without alt text, by asset name: they are exported as
@@ -266,14 +297,4 @@ pub fn export_html(doc: &Document, opts: &HtmlOptions) -> String {
     )
 }
 
-pub(crate) fn base64(data: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
-            out.push(if i <= c.len() { T[(n >> shift & 63) as usize] as char } else { '=' });
-        }
-    }
-    out
-}
+pub(crate) use craft_mime::transfer::base64;
