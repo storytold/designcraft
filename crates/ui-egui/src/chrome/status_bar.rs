@@ -18,6 +18,22 @@ fn show_preflight(app: &mut DesignApp) {
     }
 }
 
+/// Keep command feedback before pending print feedback so an unrelated error stays readable.
+fn status_text(app: &DesignApp) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(print) = &app.pending_print {
+        let tr = |s| crate::i18n::tr(&app.ui.language, s);
+        let printing = tr("Printing…");
+        let label = if app.close_requested_pending { tr("Waiting for printing to finish before closing…") } else { printing };
+        let pending = format!("{label} {}", print.title);
+        if !app.ui.status.is_empty() && app.ui.status != printing {
+            return format!("{} · {pending}", app.ui.status);
+        }
+        return pending;
+    }
+    app.ui.status.clone()
+}
+
 pub fn status_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::status_bar(app, ui);
 }
@@ -109,7 +125,7 @@ mod framework {
         let cur = crate::canvas::current_page(app).unwrap_or(0);
         let page_box = crate::canvas::page_box(app);
         let errors = if has_doc { panels::preflight_errors(app, ui.ctx()) } else { None };
-        let status = app.ui.status.clone();
+        let status = super::status_text(app);
         let mut asks: Vec<Ask> = Vec::new();
         let preflight_count = match errors {
             // The active document's first check hasn't ended.
@@ -219,5 +235,55 @@ mod framework {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    /// A pending driver must not conceal a later Save error, including while Quit is deferred.
+    #[test]
+    fn pending_print_keeps_other_command_errors_visible() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"title":"Printed snapshot"})).unwrap();
+        let (release, wait) = std::sync::mpsc::channel();
+        app.test_print = Some(Box::new(move |_, _, _| {
+            wait.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            Ok(json!({"pages":1}))
+        }));
+        // An explicit nonexistent queue prevents fallback to a physical default printer.
+        app.run("file.print", json!({"printer":"DesignCraft synthetic regression queue (nonexistent)"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 100.0)).build_ui_state(
+            |ui, app| {
+                let id = egui::Id::unique("pending_print_status_fonts");
+                if ui.data(|d| d.get_temp::<bool>(id)).is_none() {
+                    crate::theme::install_fonts(ui.ctx(), &app.ui.language);
+                    ui.data_mut(|d| d.insert_temp(id, true));
+                    return;
+                }
+                status_bar(app, ui);
+            },
+            app,
+        );
+        h.run_steps(2);
+        assert!(h.query_by_label("Printing… Printed snapshot").is_some());
+        h.state_mut().status_error("Save", "synthetic disk full");
+        h.run_steps(2);
+        assert!(h.query_by_label("Save: synthetic disk full · Printing… Printed snapshot").is_some());
+        h.state_mut().close_requested_pending = true;
+        h.run_steps(2);
+        assert!(h.query_by_label("Save: synthetic disk full · Waiting for printing to finish before closing… Printed snapshot").is_some());
+        let app = h.state_mut();
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("test", json!({})));
+        crate::dialogs::open_print(app);
+        assert_eq!(app.ui.dialog.as_ref().unwrap().id, "test", "a second Print dialog must not start printer discovery");
+        h.run_steps(2);
+        assert!(
+            h.query_by_label("Print: Another print job is still running. · Waiting for printing to finish before closing… Printed snapshot")
+                .is_some()
+        );
+        release.send(()).unwrap();
     }
 }

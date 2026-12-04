@@ -41,6 +41,8 @@ mod panel_docking;
 pub mod panels;
 mod preflight_worker;
 mod prefs;
+#[cfg(not(target_arch = "wasm32"))]
+mod printing;
 pub mod render_worker;
 mod rtl;
 mod section_options;
@@ -169,6 +171,10 @@ pub(crate) struct WaitingSave {
 
 pub struct DesignApp {
     pending_pdf: Option<ImportedFile>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) pending_print: Option<printing::Pending>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    test_print: Option<printing::PrintFn>,
     /// The files of the batch after `pending_pdf`, which wait for its Import Options.
     pending_pdf_rest: Vec<ImportedFile>,
     /// File and message dialogs: asked for during a frame, shown by the host at its end, answered

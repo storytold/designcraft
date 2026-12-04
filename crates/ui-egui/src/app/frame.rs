@@ -28,6 +28,8 @@ impl DesignApp {
         self.drain_control(ctx);
         updates_ui::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
+        self.poll_print(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
         let _ = self.dialog_wake.set(ctx.clone());
         // Host-ordered work (an injected batch, a native menu action) holds the deliveries back for the rest of the frame
         // it was seen in, not only for the pass: they resume with the next host iteration. A frame can run a second pass
