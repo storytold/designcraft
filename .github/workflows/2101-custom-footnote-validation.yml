@@ -1,0 +1,26 @@
+name: Custom footnote marks validation
+
+on:
+  push:
+    branches: [fredapps/2101-custom-footnote-validation]
+
+permissions:
+  contents: read
+
+jobs:
+  custom-footnotes:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04"]'
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      timeout-minutes: 90
+      packages: >-
+        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
+        libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+      command: |
+        cargo test --locked -p designcraft-doc --lib custom_marks
+        cargo test --locked -p designcraft-engine --lib custom_marks
+        cargo test --locked -p designcraft-compose --lib custom_footnote
+        cargo test --locked -p designcraft-idml --lib footnote
+        cargo test --locked -p designcraft-idml --lib the_largest_custom_marks_survive_idml
+        cargo test --locked -p designcraft-ui-egui --lib footnote
