@@ -1627,6 +1627,28 @@ mod framework_tests {
     }
 
     #[test]
+    fn dragging_an_object_row_onto_a_locked_layer_requires_cmd_at_release() {
+        let (mut h, a, x, art, l1) = objects_on_two_layers();
+        h.state_mut().run("layer.set", json!({"id": l1.0, "locked": true})).unwrap();
+        steps(&mut h, 3);
+
+        let a_row = rect_of(&h, "A");
+        let at = center(&h, "X");
+        drag(&mut h, at, egui::pos2(a_row.center().x, a_row.bottom() - 1.0));
+        assert_eq!(layer_of(&h, x), art, "without Cmd the locked layer refuses the row");
+
+        let a_row = rect_of(&h, "A");
+        let at = center(&h, "X");
+        // The helper releases Cmd in the frame immediately after the pointer release.
+        drag_with(&mut h, at, egui::pos2(a_row.center().x, a_row.bottom() - 1.0), Modifiers::COMMAND);
+        assert_eq!(layer_of(&h, x), l1, "Cmd at release forces the row onto the locked layer");
+        let order: Vec<ItemId> = doc(&h).spreads[0].items.iter().map(|i| i.id).collect();
+        assert_eq!(order, [x, a], "X is behind A");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(layer_of(&h, x), art, "one Undo returns X to its original layer");
+    }
+
+    #[test]
     fn a_filled_selection_square_drags_the_selection_to_another_layer() {
         let (mut h, a, x, art, l1) = objects_on_two_layers();
         h.state_mut().run("selection.set", json!({"ids": [a.0]})).unwrap();
