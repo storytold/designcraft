@@ -129,7 +129,7 @@ pub fn show(app: &mut DesignApp, ui: &mut Ui) {
 /// the layer menu, all framework components. It runs the engine commands in `drop_command` and below.
 mod framework {
     use std::borrow::Cow;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -789,10 +789,17 @@ mod framework {
     }
 
     /// The commands the list's events run, and the memory they change.
-    fn apply(ctx: &egui::Context, panel: &Panel, lines: &Lines, memory: &mut Memory, events: Vec<Event>) -> Reported {
+    fn apply(
+        ctx: &egui::Context,
+        panel: &Panel,
+        lines: &Lines,
+        memory: &mut Memory,
+        events: Vec<Event>,
+        keyboard_reorder: Option<usize>,
+    ) -> Reported {
         let mut reported = Reported { commands: Vec::new(), menu: None };
         let mut toggles: Vec<(LayerKey, bool, bool)> = Vec::new();
-        for event in events {
+        for (index, event) in events.into_iter().enumerate() {
             match event {
                 CollectionEvent::Selection { change, .. } => reported.commands.extend(pick(memory, change)),
                 CollectionEvent::LeadMoved { key, .. } => memory.lead = Some(key),
@@ -806,7 +813,8 @@ mod framework {
                 CollectionEvent::EmptyContextMenu { .. } => reported.menu = Some(None),
                 CollectionEvent::Reorder(edit) => reported.commands.extend(settled(edit).and_then(|mv| {
                     let mv = Reorder { grabbed: mv.key, keys: &mv.keys, to: mv.to, parent: Some(mv.parent) };
-                    let force = craft_ui_widgets::runtime::pointer::mods(ctx).cmd;
+                    let force =
+                        if Some(index) == keyboard_reorder { craft_ui_widgets::runtime::pointer::mods(ctx).cmd } else { drop_modifiers(ctx).cmd };
                     let (drag, at) = landing(panel, lines, &mv, force)?;
                     drop_command(&drag, at, &panel.doc, &panel.selected)
                 })),
@@ -858,6 +866,7 @@ mod framework {
     /// What showing the list returns.
     struct Listed {
         events: Vec<Event>,
+        keyboard_reorder: Option<usize>,
         response: Response,
         /// The rect of the row a reveal asked for, to bring into view in the page's own scroll.
         revealed: Option<Rect>,
@@ -881,6 +890,7 @@ mod framework {
     fn list(ui: &mut Ui, panel: &Panel, lines: &Lines, selection: &mut Selection<LayerKey>, reveal: Option<LayerKey>) -> Listed {
         let words = Words::of(&panel.language);
         let squares: RefCell<Vec<LayerKey>> = RefCell::new(Vec::new());
+        let accepted_keyboard_reorder = Cell::new(false);
         let ctx = ui.ctx().clone();
         let shown = panel.shown();
         let objects_selected = !panel.selected.is_empty();
@@ -898,10 +908,17 @@ mod framework {
             .selection(Bind::bound(selection))
             .can_rename(|key: &LayerKey| matches!(key, LayerKey::Object(_)))
             .rename_draft(|key: &LayerKey| rename_draft(panel, key))
-            .accepts(|drag: &ListDrag<LayerKey>, _over: Option<&LayerKey>, insert: usize| {
+            .accepts(|drag: &ListDrag<LayerKey>, over: Option<&LayerKey>, insert: usize| {
                 let before = lines.rows[..insert.min(lines.rows.len())].iter().filter(|r| drag.keys.contains(&r.key)).count();
                 let mv = Reorder { grabbed: drag.grabbed, keys: &drag.keys, to: insert.saturating_sub(before), parent: None };
-                landing(panel, lines, &mv, craft_ui_widgets::runtime::pointer::mods(&ctx).cmd).is_some()
+                // The pinned List passes a row under a pointer gap in a nonempty collection, and None for a stacking key.
+                let keyboard = over.is_none() && !lines.rows.is_empty();
+                let force = if keyboard { craft_ui_widgets::runtime::pointer::mods(&ctx).cmd } else { drop_modifiers(&ctx).cmd };
+                let accepted = landing(panel, lines, &mv, force).is_some();
+                if keyboard && accepted {
+                    accepted_keyboard_reorder.set(true);
+                }
+                accepted
             })
             .drag_payload(|drag: &ListDrag<LayerKey>| match drag.grabbed {
                 LayerKey::Layer(id) => Some(DragLayer(id)),
@@ -924,7 +941,11 @@ mod framework {
             row_of(line, facts, &words, &squares).cells(icx.cells()).state(icx.row.clone())
         });
         let revealed = reveal.and_then(|key| out.shown.iter().find(|row| row.key == key).map(|row| row.rect));
-        Listed { events: out.events, response: out.response, revealed, squares: squares.into_inner() }
+        // At this framework pin a stacking key emits exactly one Reorder after acceptance, after any pointer drop.
+        // Both sources use the same event, so only the last Reorder can be the accepted stacking key.
+        let keyboard_reorder =
+            if accepted_keyboard_reorder.get() { out.events.iter().rposition(|event| matches!(event, CollectionEvent::Reorder(_))) } else { None };
+        Listed { events: out.events, keyboard_reorder, response: out.response, revealed, squares: squares.into_inner() }
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -1033,7 +1054,7 @@ mod framework {
         }
         let mods = craft_ui_widgets::runtime::pointer::mods(ui.ctx());
         let mut commands: Vec<Command> = listed.squares.iter().map(|key| square_command(&panel, *key, mods.shift || mods.cmd)).collect();
-        let reported = apply(ui.ctx(), &panel, &lines, &mut memory, listed.events);
+        let reported = apply(ui.ctx(), &panel, &lines, &mut memory, listed.events, listed.keyboard_reorder);
         commands.extend(reported.commands);
         if let Some(menu) = reported.menu {
             memory.menu = menu;
@@ -1646,6 +1667,66 @@ mod framework_tests {
         assert_eq!(order, [x, a], "X is behind A");
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert_eq!(layer_of(&h, x), art, "one Undo returns X to its original layer");
+    }
+
+    fn send_row_to_back(h: &mut Window) {
+        let modifiers = Modifiers::COMMAND | Modifiers::SHIFT;
+        let key = |pressed| Event::Key { key: Key::OpenBracket, physical_key: None, pressed, repeat: false, modifiers };
+        h.input_mut().events.extend([Event::ModifiersChanged(modifiers), key(true)]);
+        steps(h, 1);
+        event(h, key(false));
+        event(h, Event::ModifiersChanged(Modifiers::NONE));
+        steps(h, 3);
+    }
+
+    #[test]
+    fn stacking_key_moves_the_focused_object_row_onto_a_locked_layer() {
+        let (mut h, a, x, art, l1) = objects_on_two_layers();
+        h.state_mut().run("layer.set", json!({"id": l1.0, "locked": true})).unwrap();
+        steps(&mut h, 3);
+        let at = center(&h, "X");
+        click_at(&mut h, at);
+        assert_eq!(layer_of(&h, x), art);
+
+        send_row_to_back(&mut h);
+
+        assert_eq!(layer_of(&h, x), l1, "the focused row takes the stacking chord with Cmd held");
+        let order: Vec<ItemId> = doc(&h).spreads[0].items.iter().map(|i| i.id).collect();
+        assert_eq!(order, [x, a], "the chord sends X behind A");
+    }
+
+    #[test]
+    fn a_deferred_row_drop_and_stacking_key_keep_their_own_modifiers() {
+        let (mut h, _, x, art, l1) = objects_on_two_layers();
+        let y = frame(h.state_mut());
+        name(h.state_mut(), y, "Y");
+        h.state_mut().run("layer.set", json!({"id": l1.0, "locked": true})).unwrap();
+        steps(&mut h, 3);
+        let at = center(&h, "X");
+        click_at(&mut h, at);
+        let art_order = |h: &Window| doc(h).spreads[0].items.iter().filter(|item| item.layer == art).map(|item| item.id).collect::<Vec<_>>();
+        let before = art_order(&h);
+        let y_row = rect_of(&h, "Y");
+        let to = egui::pos2(y_row.center().x, if at.y < y_row.top() { y_row.bottom() - 1.0 } else { y_row.top() + 1.0 });
+        event(&mut h, Event::PointerMoved(at));
+        steps(&mut h, 2);
+        event(&mut h, button(at, PointerButton::Primary, true, Modifiers::NONE));
+        steps(&mut h, 1);
+        for k in 1..=8 {
+            event(&mut h, Event::PointerMoved(at.lerp(to, k as f32 / 8.0)));
+        }
+        steps(&mut h, 2);
+        event(&mut h, button(to, PointerButton::Primary, false, Modifiers::NONE));
+        assert_eq!(art_order(&h), before, "the release has not delivered the row drop yet");
+
+        // The chord targets X too, but arrives in the pass that delivers its modifier-free drop.
+        send_row_to_back(&mut h);
+
+        assert_eq!(layer_of(&h, x), l1, "the keyboard reorder uses its own held Cmd");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(art_order(&h), before.iter().rev().copied().collect::<Vec<_>>(), "the pointer reorder landed before the keyboard move");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(art_order(&h), before, "the second Undo restores the original order");
     }
 
     #[test]
