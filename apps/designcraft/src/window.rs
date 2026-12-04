@@ -140,32 +140,86 @@ pub fn restore(window: &winit::window::Window, saved: Option<WindowGeometry>) ->
     Some(g)
 }
 
-/// Per frame: remember the window's geometry for the next launch. Minimized keeps the last one;
-/// maximized and full screen only set their flags, so leaving them next time restores the last size.
-pub fn track(ctx: &egui::Context, geometry: &mut Option<WindowGeometry>) {
-    let zoom = ctx.zoom_factor();
-    ctx.input(|i| {
-        let v = i.viewport();
-        if v.minimized == Some(true) {
+/// A window observation in physical screen coordinates and logical client points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Observation {
+    pos: Option<[i32; 2]>,
+    size: [f32; 2],
+    minimized: bool,
+    maximized: bool,
+    fullscreen: bool,
+}
+
+impl Observation {
+    fn native(window: &winit::window::Window) -> Self {
+        Self::native_parts(
+            window.inner_size(),
+            window.scale_factor(),
+            window.outer_position().ok(),
+            window.is_minimized().unwrap_or(false),
+            window.is_maximized(),
+            window.fullscreen().is_some(),
+        )
+    }
+
+    fn native_parts(
+        size: PhysicalSize<u32>,
+        scale: f64,
+        pos: Option<PhysicalPosition<i32>>,
+        minimized: bool,
+        maximized: bool,
+        fullscreen: bool,
+    ) -> Self {
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        Self {
+            pos: pos.map(|p| [p.x, p.y]),
+            size: [(f64::from(size.width) / scale) as f32, (f64::from(size.height) / scale) as f32],
+            minimized,
+            maximized,
+            fullscreen,
+        }
+    }
+
+    fn egui(ctx: &egui::Context) -> Self {
+        let zoom = ctx.zoom_factor();
+        ctx.input(|i| {
+            let v = i.viewport();
+            let inner = v.inner_rect.unwrap_or_else(|| i.viewport_rect());
+            Self {
+                pos: v.outer_rect.map(|r| [r.min.x, r.min.y].map(|c| (c * i.pixels_per_point).round() as i32)),
+                size: [inner.width() * zoom, inner.height() * zoom],
+                minimized: v.minimized == Some(true),
+                maximized: v.maximized == Some(true),
+                fullscreen: v.fullscreen == Some(true),
+            }
+        })
+    }
+
+    fn apply(self, geometry: &mut Option<WindowGeometry>) {
+        if self.minimized {
             return;
         }
-        if v.fullscreen == Some(true) {
+        if geometry.is_none() && (self.maximized || self.fullscreen) {
+            *geometry = Some(WindowGeometry { pos: None, size: DEFAULT_SIZE, maximized: false, fullscreen: false });
+        }
+        if self.fullscreen {
             if let Some(g) = geometry {
                 g.fullscreen = true;
             }
-            return;
-        }
-        if v.maximized == Some(true) {
+        } else if self.maximized {
             if let Some(g) = geometry {
                 g.maximized = true;
                 g.fullscreen = false;
             }
-            return;
+        } else if self.size.iter().all(|v| v.is_finite() && *v > 0.0) {
+            *geometry = Some(WindowGeometry { pos: self.pos, size: self.size, maximized: false, fullscreen: false });
         }
-        let Some(inner) = v.inner_rect else { return };
-        let pos = v.outer_rect.map(|r| [r.min.x, r.min.y].map(|c| (c * i.pixels_per_point).round() as i32));
-        *geometry = Some(WindowGeometry { pos, size: [inner.width() * zoom, inner.height() * zoom], maximized: false, fullscreen: false });
-    });
+    }
+}
+
+#[cfg(test)]
+fn track(ctx: &egui::Context, geometry: &mut Option<WindowGeometry>) {
+    Observation::egui(ctx).apply(geometry);
 }
 
 /// The geometry saved by the last session in `dir`; `None` when there is none or it can't be read.
@@ -190,6 +244,11 @@ pub struct Tracker {
     /// ends): the window's first frames report that size as an ordinary one, which would replace
     /// the size to return to.
     settling: Option<f64>,
+    /// A saved placement could not be applied: compare subsequent frames with the first observed
+    /// window before replacing it, so a failed restore alone does not erase the old placement.
+    unapplied: bool,
+    initial: Option<WindowGeometry>,
+    unapplied_until: Option<f64>,
     /// The settings directory; `None` reads and writes nothing (`DESIGNCRAFT_NO_PREFS`).
     dir: Option<PathBuf>,
 }
@@ -198,19 +257,49 @@ impl Tracker {
     /// `geometry`: what the window opened with; `saved`: what `dir` holds.
     pub fn new(geometry: Option<WindowGeometry>, saved: Option<WindowGeometry>, dir: Option<PathBuf>) -> Self {
         let settling = geometry.is_some_and(|g| g.maximized || g.fullscreen).then_some(f64::INFINITY);
-        Self { geometry, saved, last_attempt: f64::NEG_INFINITY, settling, dir }
+        let unapplied = geometry.is_none() && saved.is_some();
+        Self {
+            geometry: geometry.or(saved),
+            saved,
+            last_attempt: f64::NEG_INFINITY,
+            settling,
+            unapplied,
+            initial: None,
+            unapplied_until: unapplied.then_some(f64::INFINITY),
+            dir,
+        }
     }
 
-    /// Per frame.
-    pub fn frame(&mut self, ctx: &egui::Context) {
-        let (now, settled) = ctx.input(|i| (i.time, i.viewport().maximized == Some(true) || i.viewport().fullscreen == Some(true)));
+    /// Per frame, using the native window where available and egui's viewport in headless hosts.
+    pub fn frame(&mut self, ctx: &egui::Context, native: Option<&winit::window::Window>) {
+        let now = ctx.input(|i| i.time);
+        let observed = native.map_or_else(|| Observation::egui(ctx), Observation::native);
+        self.observe(now, observed);
+    }
+
+    fn observe(&mut self, now: f64, observed: Observation) {
+        let settled = observed.maximized || observed.fullscreen;
         if let Some(until) = self.settling {
-            // A system that never maximizes the window is believed after a moment.
             let until = until.min(now + SETTLE_WAIT);
             self.settling = (!settled && now < until).then_some(until);
         }
         if self.settling.is_none() {
-            track(ctx, &mut self.geometry);
+            if self.unapplied {
+                let mut current = None;
+                observed.apply(&mut current);
+                if let Some(current) = current {
+                    if let Some(until) = self.unapplied_until {
+                        let until = until.min(now + SETTLE_WAIT);
+                        self.initial = Some(current);
+                        self.unapplied_until = (now < until).then_some(until);
+                    } else if self.initial.is_some_and(|initial| initial != current) {
+                        self.geometry = Some(current);
+                        self.unapplied = false;
+                    }
+                }
+            } else {
+                observed.apply(&mut self.geometry);
+            }
         }
         if now - self.last_attempt >= 1.0 {
             self.last_attempt = now;
@@ -359,7 +448,7 @@ mod tests {
             };
             let mut input = egui::RawInput { time: Some(time), ..Default::default() };
             input.viewports.insert(egui::ViewportId::ROOT, info);
-            ctx.run_ui(input, |ui| tracker.frame(ui.ctx())).textures_delta.clear();
+            ctx.run_ui(input, |ui| tracker.frame(ui.ctx(), None)).textures_delta.clear();
             tracker.geometry
         };
         let restored = geometry(Some([40, 30]), [900.0, 500.0], false);
@@ -375,6 +464,61 @@ mod tests {
             let mut tracker = Tracker::new(Some(g), Some(g), None);
             assert_eq!(frame(&mut tracker, 10.0, small, false, false), Some(g));
             assert_eq!(frame(&mut tracker, 10.0 + SETTLE_WAIT, small, false, false), Some(restored));
+        }
+    }
+
+    #[test]
+    fn tracks_size_without_a_reported_window_position() {
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 700.0));
+        let mut input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+        input.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo::default());
+        let mut tracked = None;
+        ctx.run_ui(input, |ui| track(ui.ctx(), &mut tracked)).textures_delta.clear();
+        assert_eq!(tracked, Some(geometry(None, [1100.0, 700.0], false)));
+    }
+
+    #[test]
+    fn unapplied_saved_placement_survives_until_the_window_changes() {
+        let ctx = egui::Context::default();
+        let saved = geometry(Some([30, 45]), [1100.0, 700.0], false);
+        let mut tracker = Tracker::new(None, Some(saved), None);
+        let frame = |tracker: &mut Tracker, time: f64, size: [f32; 2]| {
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1]));
+            let mut input = egui::RawInput { time: Some(time), screen_rect: Some(rect), ..Default::default() };
+            input.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { inner_rect: Some(rect), ..Default::default() });
+            ctx.run_ui(input, |ui| tracker.frame(ui.ctx(), None)).textures_delta.clear();
+        };
+        frame(&mut tracker, 0.0, DEFAULT_SIZE);
+        frame(&mut tracker, 1.0, [1300.0, 850.0]);
+        frame(&mut tracker, 2.0, [1300.0, 850.0]);
+        assert_eq!(tracker.geometry, Some(saved));
+        frame(&mut tracker, 2.1, [1200.0, 800.0]);
+        assert_eq!(tracker.geometry, Some(geometry(None, [1200.0, 800.0], false)));
+    }
+
+    #[test]
+    fn native_observation_uses_client_size_without_position() {
+        let observation = Observation::native_parts(PhysicalSize::new(2200, 1400), 2.0, None, false, false, false);
+        let mut tracked = None;
+        observation.apply(&mut tracked);
+        assert_eq!(tracked, Some(geometry(None, [1100.0, 700.0], false)));
+        Observation { maximized: true, size: [1800.0, 1000.0], ..observation }.apply(&mut tracked);
+        assert_eq!(tracked, Some(geometry(None, [1100.0, 700.0], true)));
+    }
+
+    #[test]
+    fn first_frame_maximized_or_fullscreen_has_a_windowed_fallback() {
+        for fullscreen in [false, true] {
+            let ctx = egui::Context::default();
+            let mut input = egui::RawInput::default();
+            input.viewports.insert(
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo { maximized: Some(!fullscreen), fullscreen: Some(fullscreen), ..Default::default() },
+            );
+            let mut tracked = None;
+            ctx.run_ui(input, |ui| track(ui.ctx(), &mut tracked)).textures_delta.clear();
+            assert_eq!(tracked, Some(WindowGeometry { pos: None, size: DEFAULT_SIZE, maximized: !fullscreen, fullscreen }));
         }
     }
 
@@ -418,7 +562,7 @@ mod tests {
             let info = egui::ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), ..Default::default() };
             let mut input = egui::RawInput { time: Some(time), ..Default::default() };
             input.viewports.insert(egui::ViewportId::ROOT, info);
-            ctx.run_ui(input, |ui| tracker.frame(ui.ctx())).textures_delta.clear();
+            ctx.run_ui(input, |ui| tracker.frame(ui.ctx(), None)).textures_delta.clear();
             load(&dir.0).and_then(|g| g.pos).map(|p| p[0])
         };
         assert_eq!(frame(0.0, 10.0), Some(10));

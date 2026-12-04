@@ -111,7 +111,7 @@ impl eframe::App for App {
         if self.app.take_ime_discard() {
             discard_marked_text();
         }
-        self.window.frame(ui.ctx());
+        self.window.frame(ui.ctx(), frame.winit_window().map(|window| window.as_ref()));
         // After the frame, never inside it: the dialog answers on a later frame. On macOS Save and
         // message boxes are sheets on this window.
         self.app.show_file_dialogs(Some(&*frame));
