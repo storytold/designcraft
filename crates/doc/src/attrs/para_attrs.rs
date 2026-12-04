@@ -134,6 +134,10 @@ attr_set! {
         /// Roman word break (欧文泣き別れ): roman words may break between any two letters,
         /// without a hyphen.
         roman_word_break: bool = false,
+        /// Grid tracking (グリッド字送り), as Apply Grid Format turns it on: in a frame grid story,
+        /// each full-width CJK character's em grows by the grid's character aki, so text at the
+        /// grid's size lands on its cells; no effect elsewhere.
+        cjk_grid_tracking: bool = false,
         /// The point of a line that sits on the grid while `grid_align` is on.
         grid_reference: crate::cjk::CharacterAlignment = crate::cjk::CharacterAlignment::Baseline,
         /// Gyoudori (行取り): grid lines each line takes (0 = as many as its leading needs).
