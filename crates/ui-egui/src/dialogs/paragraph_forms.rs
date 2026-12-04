@@ -46,6 +46,7 @@ fn paragraph_local(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<b
     Stack::new().id_salt("paragraph_local").fill_width().show(ui, |ui, _| match section.as_str() {
         "span" => span_columns(lang, ui, d, &a, &doc),
         "keep" => keep_options(lang, ui, d, &a),
+        "autoTcy" => crate::dialogs::framework::style_forms::cjk_forms::auto_tate_chu_yoko(app, ui, d, &pv),
         "nested" => nested_styles(lang, ui, d, &a, &char_styles),
         "grep" => grep_styles(lang, ui, d, &a, &char_styles),
         "bullets" => bullets_and_numbering(lang, ui, d, &a, &doc, &bullets),
