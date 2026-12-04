@@ -25,6 +25,7 @@ craft-window-sdk = { workspace = true }
 craft-keymap = { workspace = true }
 # The Keyboard Shortcuts dialog (craft_menu::shortcuts), on the desktop and in the browser.
 craft-menu = { workspace = true }
+craft-proof-ui = { workspace = true }
 craft-file-formats = { workspace = true }
 designcraft-geom = { workspace = true }
 designcraft-color = { workspace = true }
