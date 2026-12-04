@@ -279,7 +279,7 @@ fn a_frame_becoming_a_frame_grid_fits_whole_cells_and_keeps_them() {
 }
 
 #[test]
-fn a_resized_frame_grid_takes_the_nearest_whole_cells() {
+fn a_resized_frame_grid_takes_whole_cells() {
     let mut s = session();
     // 12 pt cells, rows 18 apart: 10 cells and 6 rows (120 × 102).
     let (id, _) = frame(&mut s, "原稿", json!({"rect": [100, 100, 220, 202], "grid": {"size": 12, "charAki": 0, "lineAki": 6}}));
@@ -287,25 +287,24 @@ fn a_resized_frame_grid_takes_the_nearest_whole_cells() {
         s.execute("transform.resize", &json!({"ids": [id], "from": from, "to": to})).unwrap();
         area(s, id)
     };
-    // The right and bottom sides dragged out by less than half a cell: nothing changes; by more,
-    // the frame grows a cell and a row, and its top-left corner stays.
-    let a = resize(&mut s, [100.0, 100.0, 220.0, 202.0], [100.0, 100.0, 225.0, 210.0]);
-    assert!(close(a.width(), 120.0) && close(a.height(), 102.0), "{a:?}");
-    let a = resize(&mut s, [100.0, 100.0, 220.0, 202.0], [100.0, 100.0, 227.0, 212.0]);
+    // InDesign (observed): a frame grid that grows takes the cells that hold its new size, so the
+    // right and bottom sides dragged out by a little add a cell and a row; its top-left corner stays.
+    let a = resize(&mut s, [100.0, 100.0, 220.0, 202.0], [100.0, 100.0, 222.0, 203.0]);
     assert!(close(a.width(), 132.0) && close(a.height(), 120.0) && close(a.x0, 100.0) && close(a.y0, 100.0), "{a:?}");
-    // The left side dragged in: whole cells go, and the right side stays.
-    let a = resize(&mut s, [100.0, 100.0, 232.0, 220.0], [131.0, 100.0, 232.0, 220.0]);
-    assert!(close(a.width(), 96.0) && close(a.x1, 232.0) && close(a.height(), 120.0), "{a:?}");
+    // One that shrinks keeps what fits: the left side dragged in by a little takes a cell away,
+    // and the right side stays. The height did not change, and stays.
+    let a = resize(&mut s, [100.0, 100.0, 232.0, 220.0], [103.0, 100.0, 232.0, 220.0]);
+    assert!(close(a.width(), 120.0) && close(a.x1, 232.0) && close(a.height(), 120.0), "{a:?}");
     // Never less than one cell.
-    let a = resize(&mut s, [136.0, 100.0, 232.0, 220.0], [231.0, 100.0, 232.0, 101.0]);
+    let a = resize(&mut s, [112.0, 100.0, 232.0, 220.0], [231.0, 100.0, 232.0, 101.0]);
     assert!(close(a.width(), 12.0) && close(a.height(), 12.0) && close(a.x1, 232.0), "{a:?}");
     // The Transform panel's width and height, about its reference point (here the bottom right).
     s.execute("transform.set", &json!({"ids": [id], "width": 50, "height": 50, "ref": 8})).unwrap();
     let a = area(&s, id);
-    assert!(close(a.width(), 48.0) && close(a.height(), 48.0) && close(a.x1, 232.0) && close(a.y1, 112.0), "{a:?}");
+    assert!(close(a.width(), 60.0) && close(a.height(), 66.0) && close(a.x1, 232.0) && close(a.y1, 112.0), "{a:?}");
     // A move leaves the size alone, and a text frame resizes freely.
     s.execute("transform.set", &json!({"ids": [id], "x": 33.3, "ref": 0})).unwrap();
-    assert!(close(area(&s, id).width(), 48.0));
+    assert!(close(area(&s, id).width(), 60.0));
     s.execute("object.frameType", &json!({"type": "text", "ids": [id]})).unwrap();
     s.execute("transform.set", &json!({"ids": [id], "width": 50, "ref": 0})).unwrap();
     assert!(close(area(&s, id).width(), 50.0));
@@ -317,10 +316,10 @@ fn a_resized_vertical_frame_grid_counts_its_cells_down_the_frame() {
     let (id, _) = frame(&mut s, "原稿", json!({"rect": [100, 300, 292, 396], "vertical": true, "grid": {"size": 12, "charAki": 0, "lineAki": 6}}));
     let a = area(&s, id);
     assert!(close(a.width(), 192.0) && close(a.height(), 96.0), "{a:?}");
-    // The left side dragged out by 20 (one more row of 18) and the bottom by 11 (one more cell).
-    s.execute("transform.resize", &json!({"ids": [id], "from": [100, 300, 292, 396], "to": [80, 300, 292, 407]})).unwrap();
+    // The left side dragged out by 2 (one more row of 18) and the bottom dragged in by 2 (one cell less).
+    s.execute("transform.resize", &json!({"ids": [id], "from": [100, 300, 292, 396], "to": [98, 300, 292, 394]})).unwrap();
     let a = area(&s, id);
-    assert!(close(a.width(), 210.0) && close(a.height(), 108.0) && close(a.x1, 292.0) && close(a.y0, 300.0), "{a:?}");
+    assert!(close(a.width(), 210.0) && close(a.height(), 84.0) && close(a.x1, 292.0) && close(a.y0, 300.0), "{a:?}");
 }
 
 #[test]

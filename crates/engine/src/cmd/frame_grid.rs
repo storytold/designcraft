@@ -201,10 +201,11 @@ fn set_cells(d: &mut Document, id: ItemId, g: &FrameGrid, chars: u32, lines: u32
     }
 }
 
-/// A resized frame grid takes whole cells: frame `id`, whose box in its own space was `before`,
-/// goes to the cells and rows nearest to its new size, along each axis the resize changed. A side
-/// the resize left in place stays there, so the frame grows and shrinks cell by cell under the
-/// handle being dragged; with neither side kept, the frame stays centred.
+/// A resized frame grid takes whole cells, as InDesign's does (observed black-box): frame `id`,
+/// whose box in its own space was `before`, takes along each axis the resize changed the cells
+/// that hold its new size where it grew (rounded up), and what fits of them where it shrank
+/// (rounded down). A side the resize left in place stays there, so the frame grows and shrinks
+/// cell by cell under the handle being dragged; with neither side kept, the frame stays centred.
 pub(crate) fn snap_resized(d: &mut Document, id: ItemId, before: Rect) {
     const SAME: f64 = 1e-6;
     let Some(it) = d.item(id) else { return };
@@ -212,7 +213,9 @@ pub(crate) fn snap_resized(d: &mut Document, id: ItemId, before: Rect) {
     let Some(g) = grid.map(FrameGrid::sanitized) else { return };
     let Some((column, across, columns, _, vertical)) = cell_room(d, it) else { return };
     let r = it.inner_bounds();
-    let (chars, lines) = g.nearest_counts(column, across, vertical);
+    let (wider, taller) = (r.width() > before.width() + SAME, r.height() > before.height() + SAME);
+    let grew = if vertical { (taller, wider) } else { (wider, taller) };
+    let (chars, lines) = g.resized_counts(column, across, vertical, grew);
     let (cells, rows) = g.extent(chars, lines, vertical);
     let (grow_along, grow_across) = (f64::from(columns) * (cells - column), rows - across);
     let (dw, dh) = if vertical { (grow_across, grow_along) } else { (grow_along, grow_across) };
