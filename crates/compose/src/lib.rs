@@ -2018,7 +2018,6 @@ struct PositionLineInput<'a, 'font> {
     ascent: f64,
     tops: Tops,
     descent: f64,
-    lead: f64,
     ordinary_lead: f64,
     /// Ruby Adjusts Leading below this line, returned by `line_metrics` for the line above's gap.
     below: f64,
@@ -2067,7 +2066,6 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         ascent: asc,
         tops,
         descent: desc,
-        lead,
         ordinary_lead,
         below,
         reference,
@@ -2710,7 +2708,6 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 ascent: asc,
                 tops,
                 descent: desc,
-                lead,
                 ordinary_lead,
                 below: below_grow,
                 reference,
