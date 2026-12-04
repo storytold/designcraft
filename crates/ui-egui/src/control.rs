@@ -497,7 +497,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                 None => ok(json!({"width": img.width, "height": img.height, "pngBase64": designcraft_engine::cmd::base64_encode(&png)})),
             }
         }
-        "app.open" => wrap(app.run("file.open", json!({"path": s("path")}))),
+        "app.open" => wrap(app.open_scripted(s("path"))),
         "app.save" => wrap(app.run("file.save", json!({"path": s("path")}))),
         "app.export" => wrap(app.run("app.exportPng", p.clone())),
         "app.quit" => {
@@ -596,6 +596,22 @@ mod automation_contract_tests {
         assert_eq!(response["ok"], true, "{response}");
         let d = app.ui.dialog.as_ref().unwrap();
         assert_eq!(d.unit, designcraft_geom::Unit::Inches);
+    }
+    /// #3643: `app.open` opens a book file as File › Open does, in the Book panel, rather than
+    /// reading it as a document.
+    #[test]
+    fn app_open_opens_a_book_file_as_a_book() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Guide.dcbook").to_string_lossy().to_string();
+        app.run("book.new", json!({"path": path})).unwrap();
+        app.run("book.close", json!({})).unwrap();
+        let documents = app.session.documents().len();
+        let response = call(&mut app, &ctx, "app.open", json!({"path": path}));
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(app.session.book.as_ref().map(|b| b.path.as_str()), Some(path.as_str()));
+        assert_eq!(app.session.documents().len(), documents, "no document opened");
     }
     fn app() -> DesignApp {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
