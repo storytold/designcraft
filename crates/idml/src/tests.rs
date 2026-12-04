@@ -48,7 +48,7 @@ fn zip_text(bytes: &[u8], prefix: &str) -> String {
     let mut out = String::new();
     for i in 0..z.len() {
         let mut f = z.by_index(i).unwrap();
-        if f.name().starts_with(prefix) {
+        if f.name().unwrap().starts_with(prefix) {
             f.read_to_string(&mut out).unwrap();
         }
     }
@@ -209,6 +209,38 @@ fn fixture() -> Vec<u8> {
     ])
 }
 
+#[test]
+fn placed_image_import_preserves_only_active_custom_alt_text() {
+    // Add export options to the image frame in the existing synthetic IDML spread.
+    for (options, expected) in [
+        (
+            r#"<ObjectExportOption AltTextSourceType="SourceCustom" CustomAltText="Cyan &amp; red shapes" ActualTextSourceType="SourceCustom" CustomActualText="Actual text"/>"#,
+            "Cyan & red shapes",
+        ),
+        (r#"<ObjectExportOption AltTextSourceType="SourceDecorativeImage" CustomAltText="Stale alt text"/>"#, ""),
+        (r#"<ObjectExportOption AltTextSourceType="SourceXMLStructure" CustomAltText="Stale alt text"/>"#, ""),
+        (r#"<ObjectExportOption AltTextSourceType="SourceXMPAltText" CustomAltText="Stale alt text"/>"#, ""),
+        (r#"<ObjectExportOption AltTextSourceType="SourceCustom" ActualTextSourceType="SourceCustom" CustomActualText="Actual text"/>"#, ""),
+        (r#"<ObjectExportOption AltTextSourceType="SourceCustom" CustomAltText="$ID/"/>"#, ""),
+        ("", ""),
+    ] {
+        let spread = SPREAD.replace(r#"<Image Self="im""#, &format!(r#"{options}<Image Self="im""#));
+        let idml = zip_files(&[
+            ("designmap.xml", DESIGNMAP),
+            ("Resources/Graphic.xml", GRAPHIC),
+            ("Resources/Styles.xml", STYLES),
+            ("Resources/Preferences.xml", PREFS),
+            ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+            ("Spreads/Spread_sp1.xml", &spread),
+            ("Stories/Story_s1.xml", STORY),
+        ]);
+        let document = import_idml(&idml).unwrap();
+        let frame = document.spreads[0].items.iter().find(|item| item.graphic().is_some()).unwrap();
+        assert_eq!(document.assets[&frame.graphic().unwrap().asset].link.as_deref(), Some("/definitely/missing dir/photo.jpg"));
+        assert_eq!(frame.alt_text, expected, "{options}");
+    }
+}
+
 fn fixture_with_story(story: &str) -> Vec<u8> {
     zip_files(&[
         ("designmap.xml", DESIGNMAP),
@@ -316,6 +348,7 @@ fn indesign_text_defaults() -> Vec<AttrRow> {
         "AutoLeading": "120" => 1.2, "100" => 1.0, |r| r.0.auto_leading;
         "SingleWordJustification": "FullyJustified" => Align::FullyJustified, "LeftAlign" => Align::Left, |r| r.0.single_word_justify;
         "KeepWithNext": "0" => 0, "1" => 1, |r| r.0.keep_with_next;
+        "KeepWithPrevious": "false" => false, "true" => true, |r| r.0.keep_with_previous;
         "KeepLinesTogether": "false" => false, "true" => true, |r| r.0.keep_lines_together;
         "KeepAllLinesTogether": "false" => false, "true" => true, |r| r.0.keep_all_lines;
         "KeepFirstLines": "2" => 2, "3" => 3, |r| r.0.keep_first;
@@ -850,6 +883,45 @@ fn imports_hand_written_fixture() {
     assert_fixture_styles(&d);
     assert_fixture_text(&d);
     assert_fixture_items(&d);
+}
+
+#[test]
+fn color_and_tint_export_preserves_decimal_values_and_round_trips() {
+    for (cmyk, tint) in [("0 85 90 5", "40"), ("0 85.125 90 5", "40.125"), ("0 85 90 5", "0"), ("0 85 90 5", "100")] {
+        let rgb = "17 127.125 255";
+        let graphic = GRAPHIC
+            .replace("10 20 30 40", cmyk)
+            .replace("255 0 0", rgb)
+            .replace(r#"Name="$ID/" Visible="false""#, r#"Name="Process Ink" Visible="true""#)
+            .replace(r#"TintValue="50""#, &format!(r#"TintValue="{tint}""#));
+        let spread = SPREAD.replace(r#"FillColor="Tint/Brand 50%25""#, &format!(r#"FillColor="Tint/Brand 50%25" FillTint="{tint}""#));
+        let input = zip_files(&[
+            ("designmap.xml", DESIGNMAP),
+            ("Resources/Graphic.xml", &graphic),
+            ("Resources/Styles.xml", STYLES),
+            ("Resources/Preferences.xml", PREFS),
+            ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+            ("Spreads/Spread_sp1.xml", &spread),
+            ("Stories/Story_s1.xml", STORY),
+        ]);
+        let original = import_idml_with(&input, &|_| None).unwrap();
+        let output = export_idml(&original);
+        let graphics = zip_text(&output, "Resources/Graphic.xml");
+        for attr in [format!(r#"ColorValue="{cmyk}""#), format!(r#"ColorValue="{rgb}""#), format!(r#"TintValue="{tint}""#)] {
+            assert!(graphics.contains(&attr), "missing {attr}");
+        }
+        assert!(zip_text(&output, "Spreads/").contains(&format!(r#"FillTint="{tint}""#)));
+        let back = import_idml_with(&output, &|_| None).unwrap();
+        for name in ["Process Ink", "Brand", "Brand 50%"] {
+            assert_eq!(back.swatch(name).unwrap().value, original.swatch(name).unwrap().value);
+        }
+        for doc in [&original, &back] {
+            let frame = doc.stories.values().next().unwrap().frames[0];
+            let fill = &doc.item(frame).unwrap().fill;
+            assert_eq!(fill.swatch, "Brand 50%");
+            assert_eq!(fill.tint, (tint.parse::<f64>().unwrap() / 100.0) as f32);
+        }
+    }
 }
 
 fn assert_fixture_settings_and_pages(d: &Document) {
@@ -2277,7 +2349,7 @@ fn left_aligned_anchored_x_offsets_flip_at_the_idml_boundary() {
     let mut stories = String::new();
     for i in 0..zip.len() {
         let mut f = zip.by_index(i).unwrap();
-        if f.name().starts_with("Stories/") {
+        if f.name().unwrap().starts_with("Stories/") {
             std::io::Read::read_to_string(&mut f, &mut stories).unwrap();
         }
     }
@@ -4735,7 +4807,7 @@ fn object_style_effects_round_trip() {
     let mut spreads = String::new();
     for i in 0..zip.len() {
         let mut f = zip.by_index(i).unwrap();
-        if f.name().starts_with("Spreads/") {
+        if f.name().unwrap().starts_with("Spreads/") {
             std::io::Read::read_to_string(&mut f, &mut spreads).unwrap();
         }
     }
