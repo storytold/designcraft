@@ -71,10 +71,10 @@ fn flag(ui: &mut Ui, d: &mut Dialog, key: &str, label: String) {
 }
 
 /// Why OK was refused, until the next try.
-fn status(ui: &mut Ui, d: &Dialog) {
+fn status(app: &DesignApp, ui: &mut Ui, d: &Dialog) {
     let s = d.s("status");
     if !s.is_empty() {
-        Text::new(s).show(ui);
+        Text::new(tr(app, &s)).show(ui);
     }
 }
 
@@ -338,7 +338,7 @@ fn swatch_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
                 }
             }
         });
-        status(ui, d);
+        status(app, ui, d);
     });
     None
 }
@@ -347,7 +347,7 @@ fn swatch_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
 fn color_group_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     Stack::new().id_salt("color_group_options").fill_width().show(ui, |ui, _| {
         Field::new(tr(app, "Name:")).id_salt("color_group_name_field").show(ui, |ui, _| text_field(ui, d, "groupName", tr(app, "Name"), true));
-        status(ui, d);
+        status(app, ui, d);
     });
     None
 }
@@ -393,7 +393,7 @@ fn layer_settings(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
             flag(ui, d, "printable", tr(app, "Print Layer"));
         });
         flag(ui, d, "suppressWrapWhenHidden", tr(app, "Suppress Text Wrap When Layer is Hidden"));
-        status(ui, d);
+        status(app, ui, d);
     });
     None
 }
@@ -414,7 +414,7 @@ fn color_theme(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
                 });
             }
         });
-        status(ui, d);
+        status(app, ui, d);
     });
     None
 }

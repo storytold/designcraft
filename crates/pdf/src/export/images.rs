@@ -302,6 +302,7 @@ mod image_content_cache_tests {
             cache,
             composed: HashMap::new(),
             opts,
+            field_items: Default::default(),
             clip: Rect::ZERO,
             warnings: Vec::new(),
             images: HashMap::new(),
@@ -323,6 +324,8 @@ mod image_content_cache_tests {
             tags: Vec::new(),
             story_tags: HashMap::new(),
             tag_story: None,
+            tag_anchor: None,
+            anchored_tags: std::collections::BTreeMap::new(),
             text_area: None,
             para_tags: HashMap::new(),
         }

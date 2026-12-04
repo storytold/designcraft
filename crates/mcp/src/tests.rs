@@ -897,3 +897,20 @@ fn save_conflict_from_stale_save_document_keeps_the_disk() {
     ok(&mut stale, "save_document", json!({"path":tmp("stale-save-copy-3413.designcraft")}));
     assert_eq!(std::fs::read(&path).unwrap(), disk);
 }
+
+#[test]
+fn new_document_refuses_invalid_units_and_lists_ruler_units() {
+    let defs = tool_definitions();
+    let new_doc = defs.iter().find(|t| t["name"] == "new_document").unwrap();
+    assert_eq!(new_doc["inputSchema"]["properties"]["units"]["enum"], json!(designcraft_geom::Unit::ALL));
+
+    let mut s = server();
+    let before = ok(&mut s, "inspect_document", json!({}));
+    let r = call(&mut s, "new_document", json!({"units": "mm", "width": 210, "height": 210}));
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(text_of(&r).contains("`units` must be one of"), "{r}");
+    let r = call(&mut s, "execute", json!({"command": "file.new", "params": {"units": "mm", "width": 210, "height": 210}}));
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(text_of(&r).contains("units must be a ruler unit"), "{r}");
+    assert_eq!(ok(&mut s, "inspect_document", json!({})), before);
+}

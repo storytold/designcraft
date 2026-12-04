@@ -189,6 +189,14 @@ fn caret_line(cx: &ToolContext, ts: TextSel, pos: usize) -> Option<(Point, Point
     Some((m * on(Point::new(x, bl - asc)), m * on(Point::new(x, bl + desc))))
 }
 
+/// The caret line (top, bottom) in canvas space at the moving end of the text selection (the end
+/// Shift-arrows move), wherever the selection is: body text, a table cell or a footnote. `None`
+/// with no text selection, or where that end isn't composed (overset).
+pub fn text_caret(cx: &ToolContext) -> Option<(Point, Point)> {
+    let ts = cx.selection.text?;
+    caret_line(cx, ts, ts.focus)
+}
+
 /// Underlines (start, end in canvas space) under bytes `r` of the selection's text.
 fn underlines(cx: &ToolContext, ts: TextSel, r: Range<usize>) -> Vec<(Point, Point)> {
     let mut out = Vec::new();
