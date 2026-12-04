@@ -296,17 +296,41 @@ impl Item {
         self.bounds_under(Affine::IDENTITY).unwrap_or(Rect::ZERO)
     }
 
+    /// Inner-space bounds of the item before its own transform `self.xf`: the path's bounds, or a
+    /// group's children's bounds in the group's inner space.
+    pub fn local_bounds(&self) -> Rect {
+        if !self.is_group() {
+            return self.inner_bounds();
+        }
+        self.children().iter().filter_map(|c| c.bounds_under(Affine::IDENTITY)).reduce(|a, b| a.union(b)).unwrap_or(Rect::ZERO)
+    }
+
+    /// Axis-aligned bounding box of [`Self::local_bounds`] under `outer * self.xf`.
+    /// Its centre is `(outer * self.xf) * self.local_bounds().center()`, which stays fixed under
+    /// rotation even for uneven geometry.
+    pub fn transform_bounds_under(&self, outer: Affine) -> Rect {
+        (outer * self.xf).transform_rect_bbox(self.local_bounds())
+    }
+
     /// Bounds of the outline under `outer` (then this item's own transform). A group's are its
     /// children's outlines transformed by the full transform, which a rotated group's box of its
     /// children's boxes would overstate.
     fn bounds_under(&self, outer: Affine) -> Option<Rect> {
         let xf = outer * self.xf;
-        if self.shape == Shape::Group
-            && let Content::Group { items } = &self.content
-        {
-            return items.iter().filter_map(|c| c.bounds_under(xf)).reduce(|a, b| a.union(b));
+        if !self.is_group() {
+            return self.path.transformed(xf).bounds();
         }
-        self.path.transformed(xf).bounds()
+        let mut stack: Vec<(&Item, Affine)> = self.children().iter().map(|c| (c.as_ref(), xf)).collect();
+        let mut acc: Option<Rect> = None;
+        while let Some((it, parent)) = stack.pop() {
+            let xf = parent * it.xf;
+            if it.is_group() {
+                stack.extend(it.children().iter().map(|c| (c.as_ref(), xf)));
+            } else if let Some(b) = it.path.transformed(xf).bounds() {
+                acc = Some(acc.map_or(b, |have| have.union(b)));
+            }
+        }
+        acc
     }
 
     /// Visible bounds including stroke weight (approximate for inside/outside alignment).
@@ -557,6 +581,29 @@ mod tests {
         let mut outer = Item::new(ItemId(5), LayerId(1), Shape::Group, PathData::default());
         outer.content = Content::Group { items: vec![Arc::new(state), Arc::new(hidden)] };
         assert_eq!(outer.feather_bounds(), Rect::new(25.0, 50.0, 65.0, 90.0));
+    }
+
+    #[test]
+    fn transform_bounds_center_stays_fixed_on_uneven_shapes_and_groups() {
+        let tri =
+            PathData::single(designcraft_geom::SubPath::polyline(&[Point::new(50.0, 0.0), Point::new(100.0, 100.0), Point::new(0.0, 100.0)], true));
+        let mut it = Item::new(ItemId(1), LayerId(1), Shape::Path, tri);
+        let c0 = it.local_bounds().center();
+        assert_eq!(c0, Point::new(50.0, 50.0));
+        it.xf = Affine::rotate_about(30f64.to_radians(), c0);
+        // The rotated AABB centre shifts away from c0, while transform_bounds_under keeps c0.
+        assert!((it.bounds().center() - c0).hypot() > 10.0);
+        assert!((it.transform_bounds_under(Affine::IDENTITY).center() - c0).hypot() < 1e-9);
+
+        let big = Item::new(ItemId(2), LayerId(1), Shape::Rectangle, shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)));
+        let small = Item::new(ItemId(3), LayerId(1), Shape::Rectangle, shapes::rectangle(Rect::new(200.0, 100.0, 220.0, 120.0)));
+        let mut g = Item::new(ItemId(4), LayerId(1), Shape::Group, PathData::default());
+        g.content = Content::Group { items: vec![Arc::new(big), Arc::new(small)] };
+        let gc0 = g.local_bounds().center();
+        assert_eq!(g.local_bounds(), Rect::new(100.0, 100.0, 220.0, 200.0));
+        g.xf = Affine::rotate_about(45f64.to_radians(), gc0);
+        assert!((g.bounds().center() - gc0).hypot() > 5.0);
+        assert!((g.transform_bounds_under(Affine::IDENTITY).center() - gc0).hypot() < 1e-9);
     }
 
     #[test]
