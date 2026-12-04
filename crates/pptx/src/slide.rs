@@ -13,6 +13,14 @@ use crate::fonts::Fonts;
 use crate::model::{Media, Slide};
 use crate::{PptxError, PptxOptions, Result};
 
+/// Preserve fractional DesignCraft opacity in DrawingML instead of rounding it through 8-bit alpha.
+pub(crate) fn color_with_opacity(color: designcraft_color::Color, opacity: f32) -> craft_pptx::ColorRef {
+    let [r, g, b, _] = color.to_rgba8(1.0);
+    let color = craft_pptx::ColorRef::rgb(craft_pptx::Rgba::rgb(r, g, b));
+    let alpha = (f64::from(opacity.clamp(0.0, 1.0)) * 100_000.0).round() as i32;
+    if alpha == 100_000 { color } else { color.with(craft_pptx::ColorTransform::Alpha(alpha)) }
+}
+
 /// Objects PowerPoint can't show as editable objects, which a caller should rasterise before
 /// exporting: placed PDF and EPS graphics, type on a path, and effects without a DrawingML
 /// counterpart.
@@ -362,20 +370,9 @@ impl<'a> Exporter<'a> {
     pub(crate) fn model_color(&self, swatch: &str, tint: f32, alpha: f32) -> Option<craft_pptx::ColorRef> {
         if let Some(gradient) = resolve_gradient(&self.doc.swatches, swatch) {
             let (_, color, gradient_alpha) = gradient.expanded_stops().into_iter().next()?;
-            let total_alpha = gradient_alpha * alpha;
-            let [r, g, b, _] = color.to_rgba8(1.0);
-            let mut c = craft_pptx::ColorRef::rgb(craft_pptx::Rgba::rgb(r, g, b));
-            if total_alpha < 1.0 {
-                c = c.with(craft_pptx::ColorTransform::Alpha((total_alpha * 100_000.0).round() as i32));
-            }
-            return Some(c);
+            return Some(color_with_opacity(color, gradient_alpha * alpha));
         }
-        let [r, g, b, _] = self.doc.resolve_color(swatch, tint)?.to_rgba8(1.0);
-        let mut c = craft_pptx::ColorRef::rgb(craft_pptx::Rgba::rgb(r, g, b));
-        if alpha < 1.0 {
-            c = c.with(craft_pptx::ColorTransform::Alpha((alpha * 100_000.0).round() as i32));
-        }
-        Some(c)
+        Some(color_with_opacity(self.doc.resolve_color(swatch, tint)?, alpha))
     }
 
     fn model_fill(&mut self, fill: &designcraft_doc::Fill, closed: bool, opacity: f32) -> craft_pptx::Fill {
@@ -389,9 +386,9 @@ impl<'a> Exporter<'a> {
             let stops = gradient
                 .expanded_stops()
                 .into_iter()
-                .map(|(offset, color, alpha)| {
-                    let [r, g, b, a] = color.to_rgba8(alpha * opacity);
-                    craft_pptx::style::GradientStop { pos: f64::from(offset), color: craft_pptx::ColorRef::rgb(craft_pptx::Rgba::rgba(r, g, b, a)) }
+                .map(|(offset, color, alpha)| craft_pptx::style::GradientStop {
+                    pos: f64::from(offset),
+                    color: color_with_opacity(color, alpha * opacity),
                 })
                 .collect();
             let shape = match gradient.kind {
@@ -419,8 +416,9 @@ impl<'a> Exporter<'a> {
         if stroke.is_none() || stroke.weight <= 0.0 {
             return craft_pptx::Line::none();
         }
-        if matches!(stroke.kind, StrokeType::Wavy | StrokeType::Hashed | StrokeType::Stripes { .. } | StrokeType::Style { .. }) {
-            self.warn("wavy, hashed, striped and custom stroke styles are exported as solid lines");
+        let kind = self.doc.stroke_kind(&stroke.kind);
+        if matches!(kind, StrokeType::Wavy | StrokeType::Hashed | StrokeType::Stripes { .. }) {
+            self.warn("wavy, hashed and striped stroke styles are exported as solid lines");
         }
         if stroke.align == StrokeAlign::Outside {
             self.warn("strokes aligned outside are centred on the path (PowerPoint has centre and inside only)");
@@ -446,7 +444,7 @@ impl<'a> Exporter<'a> {
                 StrokeAlign::Inside => craft_pptx::style::LineAlign::Inside,
                 StrokeAlign::Center | StrokeAlign::Outside => craft_pptx::style::LineAlign::Center,
             }),
-            compound: Some(match stroke.kind {
+            compound: Some(match kind {
                 StrokeType::ThickThin => craft_pptx::style::Compound::ThickThin,
                 StrokeType::ThinThick => craft_pptx::style::Compound::ThinThick,
                 StrokeType::ThinThin | StrokeType::ThickThick => craft_pptx::style::Compound::Double,
@@ -455,21 +453,20 @@ impl<'a> Exporter<'a> {
             }),
             ..Default::default()
         };
-        match &stroke.kind {
-            StrokeType::Dashed { pattern } if pattern.iter().any(|length| *length > 0.0) => {
-                let mut pattern = pattern.iter().map(|length| length.max(0.0)).collect::<Vec<_>>();
-                if pattern.len() % 2 == 1 {
-                    pattern.extend(pattern.clone());
-                }
-                let pairs = pattern
-                    .chunks(2)
-                    .filter_map(|pair| pair.first().zip(pair.get(1)))
-                    .map(|(dash, gap)| (*dash / stroke.weight, *gap / stroke.weight))
-                    .collect();
-                line.dash = Some(craft_pptx::style::Dash::Custom { pattern: pairs });
+        // Resolve empty Dashed patterns through StrokeType::dashes so the built-in
+        // dashed style with no array of its own still exports dashed (#1467).
+        if let Some(mut pattern) = kind.dashes(stroke.weight).filter(|p| stroke.weight > 0.0 && p.len() <= designcraft_doc::MAX_DASH_ENTRIES) {
+            if pattern.len() % 2 == 1 {
+                pattern.extend(pattern.clone());
             }
-            StrokeType::Dotted => line.dash = Some(craft_pptx::style::Dash::Preset { name: "sysDot".into() }),
-            _ => {}
+            let pairs = pattern
+                .chunks(2)
+                .filter_map(|pair| pair.first().zip(pair.get(1)))
+                .map(|(dash, gap)| (*dash / stroke.weight, *gap / stroke.weight))
+                .collect();
+            line.dash = Some(craft_pptx::style::Dash::Custom { pattern: pairs });
+        } else if matches!(kind, StrokeType::Dotted) {
+            line.dash = Some(craft_pptx::style::Dash::Preset { name: "sysDot".into() });
         }
         let end = |arrow: Arrowhead| {
             match arrow {

@@ -165,6 +165,10 @@ pub struct PlacedGlyph {
     /// How far after its pen position the glyph is drawn (CJK aki, ruby parent spacing): its
     /// advance starts at `x - dx`.
     pub dx: f64,
+    /// Part of the bullet or number the paragraph's list adds (see [`shape::Glyph::list_label`]).
+    /// It carries the first character's offset and no length, so anything selecting glyphs by
+    /// byte range has to leave it out or it reaches text outside the range.
+    pub list_label: bool,
 }
 
 impl PlacedGlyph {
@@ -391,7 +395,8 @@ pub struct Contour {
     /// even-odd ([`designcraft_doc::Graphic::clip_region`]).
     pub graphic_clip: Vec<Vec<Point>>,
     pub graphic_clip_even_odd: bool,
-    pub offset: f64,
+    /// Horizontal and vertical reach in the text frame's inner space.
+    pub offset: [f64; 2],
 }
 
 /// A filled shape: closed polylines and their fill rule (non-zero, or even-odd).
@@ -414,6 +419,15 @@ impl Region<'_> {
 
 /// Points a contour outline may have; a larger outline wraps around its bounding box.
 pub const MAX_CONTOUR_POINTS: usize = 8192;
+/// Flattening tolerance (points) for a contour outline.
+const CONTOUR_TOLERANCE: f64 = 0.25;
+/// Flattening tolerance as a share of the outline's extent, for an outline so large that the fixed
+/// tolerance would cut its curves into millions of points: the points a curve is cut into grow with
+/// the square root of its size over the tolerance, so this bounds them however large it is.
+const CONTOUR_RELATIVE_TOLERANCE: f64 = 1e-4;
+/// Largest outline extent flattened at all: past this, kurbo's subdivision count (from squared
+/// distances) overflows to infinity and it tries to reserve that many pieces.
+const MAX_CONTOUR_EXTENT: f64 = 1e100;
 
 /// Edge visits a clipped contour may take for one line band; past it, the line's spans come from
 /// the two shapes' projections instead of their intersection.
@@ -421,14 +435,14 @@ const MAX_CLIPPED_WORK: usize = 1 << 20;
 
 impl Contour {
     /// The outline of `path` (after `to_inner`), flattened; None if it is empty or too detailed.
-    fn of(path: &designcraft_geom::BezPath, to_inner: designcraft_geom::Affine, offset: f64) -> Option<Contour> {
+    fn of(path: &designcraft_geom::BezPath, to_inner: designcraft_geom::Affine, offset: [f64; 2]) -> Option<Contour> {
         let rings = flatten_rings(path, to_inner)?;
-        offset.is_finite().then_some(Contour {
+        offset.iter().all(|o| o.is_finite()).then_some(Contour {
             rings,
             clip: Vec::new(),
             graphic_clip: Vec::new(),
             graphic_clip_even_odd: false,
-            offset: offset.max(0.0),
+            offset: offset.map(|o| o.max(0.0)),
         })
     }
 
@@ -453,12 +467,14 @@ impl Contour {
     /// The outline mapped by `a`.
     fn transformed(self, a: designcraft_geom::Affine) -> Contour {
         let map = |rings: Vec<Vec<Point>>| rings.into_iter().map(|r| r.into_iter().map(|p| a * p).collect()).collect();
+        let [x, y] = self.offset;
+        let [xx, yx, xy, yy, ..] = a.as_coeffs();
         Contour {
             rings: map(self.rings),
             clip: map(self.clip),
             graphic_clip: map(self.graphic_clip),
             graphic_clip_even_odd: self.graphic_clip_even_odd,
-            offset: self.offset,
+            offset: [xx.abs() * x + xy.abs() * y, yx.abs() * x + yy.abs() * y],
         }
     }
 
@@ -476,27 +492,29 @@ impl Contour {
                 r = r.intersect(b);
             }
         }
-        r.inflate(self.offset, self.offset)
+        r.inflate(self.offset[0], self.offset[1])
     }
 
     /// Horizontal extent of the outline (offset included) within the band `y0..y1`: the band is
     /// widened by the offset, the outline's x-range there is limited to the clip's x-range there,
     /// then widened by the offset too.
     fn band_extent(&self, y0: f64, y1: f64) -> Option<(f64, f64)> {
-        let (y0, y1) = (y0 - self.offset, y1 + self.offset);
+        let [x_offset, y_offset] = self.offset;
+        let (y0, y1) = (y0 - y_offset, y1 + y_offset);
         let (mut lo, mut hi) = rings_band_extent(&self.rings, y0, y1)?;
         for c in self.clips() {
             let (a, b) = rings_band_extent(c.rings, y0, y1)?;
             (lo, hi) = (lo.max(a), hi.min(b));
         }
-        (lo <= hi).then_some((lo - self.offset, hi + self.offset))
+        (lo <= hi).then_some((lo - x_offset, hi + x_offset))
     }
 
     /// Occupied intervals across the whole line band, preserving gaps between parts of a
     /// concave or compound outline. Project boundary edges and the filled middle slice: any
     /// area that starts or ends inside the band is bounded by those projected edges.
     fn band_spans(&self, y0: f64, y1: f64) -> Vec<(f64, f64)> {
-        let (low, high) = (y0 - self.offset, y1 + self.offset);
+        let [x_offset, y_offset] = self.offset;
+        let (low, high) = (y0 - y_offset, y1 + y_offset);
         if !low.is_finite() || !high.is_finite() || high < low {
             return self.band_extent(y0, y1).into_iter().collect();
         }
@@ -516,7 +534,7 @@ impl Contour {
             let exact = if projected.iter().any(|p| p.len() > 128) { None } else { clipped_band_spans(&shapes, low, high) };
             spans = exact.unwrap_or_else(|| projected.iter().fold(spans, |s, p| intersect_spans(&s, p)));
         }
-        merge_spans(spans.into_iter().map(|(a, b)| (a - self.offset, b + self.offset)).collect())
+        merge_spans(spans.into_iter().map(|(a, b)| (a - x_offset, b + x_offset)).collect())
     }
 }
 
@@ -784,12 +802,26 @@ fn middle_spans(shape: Region, middle: f64) -> Vec<(f64, f64)> {
 
 /// The closed polylines of `path` (after `to_inner`), flattened; None if it is empty or too detailed.
 fn flatten_rings(path: &designcraft_geom::BezPath, to_inner: designcraft_geom::Affine) -> Option<Vec<Vec<Point>>> {
+    // Every element flattens to at least one point.
+    if path.elements().len() > MAX_CONTOUR_POINTS {
+        return None;
+    }
+    let path = to_inner * path.clone();
+    let extent = control_extent(&path);
+    if extent > MAX_CONTOUR_EXTENT {
+        return None;
+    }
+    let tolerance = (extent * CONTOUR_RELATIVE_TOLERANCE).max(CONTOUR_TOLERANCE);
     let mut rings: Vec<Vec<Point>> = Vec::new();
     let mut n = 0usize;
     let mut too_many = false;
-    designcraft_geom::kurbo::flatten(to_inner * path.clone(), 0.25, |el| {
+    designcraft_geom::kurbo::flatten(path.elements().iter().copied(), tolerance, |el| {
         n += 1;
         too_many |= n > MAX_CONTOUR_POINTS;
+        // Past the limit the outline is given up: keep nothing more.
+        if too_many {
+            return;
+        }
         match el {
             designcraft_geom::PathEl::MoveTo(p) => rings.push(vec![p]),
             designcraft_geom::PathEl::LineTo(p) => match rings.last_mut() {
@@ -801,6 +833,38 @@ fn flatten_rings(path: &designcraft_geom::BezPath, to_inner: designcraft_geom::A
     });
     rings.retain(|r| r.len() >= 2 && r.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
     (!too_many && !rings.is_empty()).then_some(rings)
+}
+
+/// The larger side of the box around `path`'s end and control points (0 without any; infinite if any is not finite).
+fn control_extent(path: &designcraft_geom::BezPath) -> f64 {
+    use designcraft_geom::PathEl;
+    let (mut lo, mut hi) = (Point::new(f64::INFINITY, f64::INFINITY), Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+    let mut all_finite = true;
+    let mut add = |p: Point| {
+        if p.x.is_finite() && p.y.is_finite() {
+            lo = Point::new(lo.x.min(p.x), lo.y.min(p.y));
+            hi = Point::new(hi.x.max(p.x), hi.y.max(p.y));
+        } else {
+            all_finite = false;
+        }
+    };
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => add(p),
+            PathEl::QuadTo(a, b) => [a, b].into_iter().for_each(&mut add),
+            PathEl::CurveTo(a, b, c) => [a, b, c].into_iter().for_each(&mut add),
+            PathEl::ClosePath => {}
+        }
+    }
+    // A non-finite point must not slip past the extent limit, so report it as unbounded.
+    if !all_finite {
+        return f64::INFINITY;
+    }
+    if lo.x > hi.x {
+        return 0.0;
+    }
+    // Finite points far apart can still be an infinite distance apart.
+    (hi.x - lo.x).max(hi.y - lo.y).min(f64::MAX)
 }
 
 fn rings_bounds(rings: &[Vec<Point>]) -> Option<Rect> {
@@ -897,13 +961,16 @@ fn wrap_exclusion(
         s => s,
     };
     // A custom boundary already includes the offsets.
-    if let Some(custom) = wrap.path.as_ref().and_then(|p| Contour::of(&p.to_bezpath(), inv * xf, 0.0)) {
+    if let Some(custom) = wrap.path.as_ref().and_then(|p| Contour::of(&p.to_bezpath(), inv * xf, [0.0; 2])) {
         let rect = custom.bounds();
         let contour = matches!(wrap.mode, WrapMode::BoundingBox | WrapMode::Contour).then_some(custom);
         return Exclusion { rect, mode: wrap.mode, side, contour, after: None, anchor_baseline: None };
     }
     let contour = if wrap.mode == WrapMode::Contour { outline() } else { None }.and_then(|src| {
-        let mut c = Contour::of(&src.path, inv * xf, o[0])?;
+        // The offset is measured on the spread. Project its reach onto each inner axis.
+        let [xx, yx, xy, yy, ..] = inv.as_coeffs();
+        let offset = [o[0] * xx.hypot(xy), o[0] * yx.hypot(yy)];
+        let mut c = Contour::of(&src.path, inv * xf, offset)?;
         if let Some(frame) = &src.frame {
             c = c.within(frame, inv * xf);
         }
@@ -1046,10 +1113,25 @@ pub struct ComposeOptions {
     /// Where the story's anchored frames sit on their spreads; an anchored frame not listed is
     /// composed where it is stored, on no page.
     pub placed: Vec<(ItemId, Placement)>,
+    /// Where document-wide numbering starts in each story (built from the document when absent).
+    pub starts: Option<Arc<designcraft_doc::numbering::NumberStarts>>,
 }
 
 /// Nesting depth past which wrap obstacles inside groups are not collected.
 const MAX_WRAP_DEPTH: usize = 64;
+
+/// Do the objects on `layer` wrap text ([`designcraft_doc::Layer::wraps_text`])? Objects on a
+/// layer the document doesn't have do.
+pub(crate) fn layer_wraps_text(doc: &Document, layer: designcraft_doc::LayerId) -> bool {
+    doc.layer(layer).is_none_or(designcraft_doc::Layer::wraps_text)
+}
+
+/// The layer the item at `loc` is drawn on: its top-level item's. A group takes its backmost
+/// object's layer and leaves the others on theirs, but draws them all on its own.
+pub(crate) fn shown_layer(doc: &Document, loc: &designcraft_doc::ItemLoc) -> Option<designcraft_doc::LayerId> {
+    let top = loc.path.first()?;
+    Some(doc.spread(loc.spread)?.items.get(*top)?.layer)
+}
 
 /// The text wrap exclusions of a page item, the graphic it holds and the items in it, for a frame
 /// whose inner space is reached from the spread by `inv`. `parent` maps the item's parent space to
@@ -1095,7 +1177,7 @@ fn wrap_obstacles(
 fn frame_wrap_exclusions(doc: &Document, sp: &designcraft_doc::Spread, item: &Item, inv: Affine, exclusions: &mut Vec<Exclusion>) {
     let left = |x: f64| sp.page_at_x(x).and_then(|pi| sp.pages.get(pi)).is_some_and(|p| p.side == designcraft_doc::PageSide::Left);
     for other in &sp.items {
-        if doc.layer(other.layer).is_some_and(|l| !l.visible) {
+        if !layer_wraps_text(doc, other.layer) {
             continue;
         }
         wrap_obstacles(doc, other, Affine::IDENTITY, inv, item.id, &left, 0, exclusions);
@@ -1255,6 +1337,20 @@ pub fn compose_story(doc: &Document, sid: StoryId, opts: &ComposeOptions) -> Com
     compose_story_at(doc, sid, opts, 0, &mut HashMap::new())
 }
 
+/// Where the frame `fid` of story `sid` sits, when it is anchored in another story and not on a
+/// spread itself. `None` for a spread item or a frame no host places.
+pub fn frame_placement(doc: &Document, sid: StoryId, fid: ItemId) -> Option<Placement> {
+    frame_placement_with(doc, sid, fid, &mut |host| Arc::new(compose_story(doc, host, &ComposeOptions::default())))
+}
+
+/// [`frame_placement`] with the caller supplying (and caching) the composed host stories.
+pub fn frame_placement_with(doc: &Document, sid: StoryId, fid: ItemId, host: &mut dyn FnMut(StoryId) -> Arc<ComposedStory>) -> Option<Placement> {
+    if doc.find(fid).is_some() {
+        return None;
+    }
+    placed::placements(doc, sid, host).into_iter().find_map(|(id, placement)| (id == fid).then_some(placement))
+}
+
 /// [`compose_story`] for a story `depth` hosts down from the story asked for. `hosts` holds the
 /// hosts already composed (by story and depth) while composing the story asked for, so a host
 /// that many anchored frames lead to is composed once.
@@ -1303,6 +1399,8 @@ struct SubstitutionInput<'a> {
     notes: &'a mut Notes,
     /// The marks in the story before `range`.
     marks: MarkCounts,
+    /// Where the story's endnote numbering starts (read only when it has endnotes).
+    endnote_start: &'a dyn Fn() -> u32,
 }
 
 /// Endnote references, anchored-object marks and cross-reference marks in a stretch of story text.
@@ -1357,7 +1455,7 @@ impl MarkCounts {
 }
 
 fn paragraph_substitution(input: SubstitutionInput<'_>) -> SubstCtx {
-    let SubstitutionInput { doc, story, range: prange, props: pp, frame: cur_frame, opts, var_story, var_cache, notes, marks } = input;
+    let SubstitutionInput { doc, story, range: prange, props: pp, frame: cur_frame, opts, var_story, var_cache, notes, marks, endnote_start } = input;
     let var_values = if var_story {
         let page = opts.page.or_else(|| cur_frame.and_then(|f| f.page));
         // A parent page itself (not composed for one of the pages it applies to).
@@ -1379,7 +1477,7 @@ fn paragraph_substitution(input: SubstitutionInput<'_>) -> SubstCtx {
     };
     if !story.endnotes.is_empty() {
         // Endnote reference numbers continue through the document.
-        let first = doc.endnote_start(story.id).saturating_add(u32::try_from(marks.endnotes).unwrap_or(u32::MAX));
+        let first = endnote_start().saturating_add(u32::try_from(marks.endnotes).unwrap_or(u32::MAX));
         for (k, (i, _)) in story.text[prange.clone()].match_indices(designcraft_doc::ENDNOTE_REF).enumerate() {
             sub.notes.insert(prange.start + i, doc.endnote_options.label(first.saturating_add(k as u32)));
         }
@@ -1404,6 +1502,60 @@ fn paragraph_substitution(input: SubstitutionInput<'_>) -> SubstCtx {
         notes.number_refs(doc, prange.clone(), cur_frame.and_then(|f| f.page), &mut sub);
     }
     sub
+}
+
+/// Page number markers in paragraphs that run on into a frame on another page (#2886). Shaping
+/// takes the page of the frame a paragraph starts in; a line placed in a frame on another page
+/// records that page from its first byte on and lays the paragraph again.
+struct PageRelays {
+    /// For each paragraph, the page names its markers show from a story byte on, in byte order.
+    from: Vec<Vec<(usize, Option<String>)>>,
+    /// Re-lays so far, and the most allowed (a guard against a layout that swings between two
+    /// pages as the numbers change width).
+    count: usize,
+    cap: usize,
+}
+
+impl PageRelays {
+    fn new(paragraphs: usize, frames: usize) -> Self {
+        Self { from: vec![Vec::new(); paragraphs], count: 0, cap: paragraphs.saturating_add(frames).saturating_mul(2).saturating_add(64) }
+    }
+
+    /// Whether the page number markers in `line`, set in frame `f`, were shaped for another page.
+    /// The drop cap's glyphs (`lead`) are checked with the first line. If so, records the frame's
+    /// page from the line's first byte on (dropping what was recorded past it) and returns true:
+    /// the paragraph is to be laid again.
+    #[allow(clippy::too_many_arguments)]
+    fn record(
+        &mut self,
+        story: &Story,
+        opts: &ComposeOptions,
+        f: &FrameSpec,
+        sub: &shape::SubstCtx,
+        paragraph: usize,
+        lead: &[Glyph],
+        line: &[Glyph],
+    ) -> bool {
+        if self.count >= self.cap {
+            return false;
+        }
+        let shown = opts.page_name.as_deref().or(f.page_name.as_deref());
+        let is_marker = |g: &Glyph| {
+            story
+                .text
+                .get(g.byte..)
+                .and_then(|t| t.chars().next())
+                .is_some_and(|c| matches!(c, story::PAGE_NUMBER | story::NEXT_PAGE_NUMBER | story::PREV_PAGE_NUMBER))
+        };
+        if !lead.iter().chain(line).any(|g| is_marker(g) && sub.page_name_at(g.byte) != shown) {
+            return false;
+        }
+        let (Some(start), Some(from)) = (lead.iter().chain(line).map(|g| g.byte).min(), self.from.get_mut(paragraph)) else { return false };
+        from.retain(|(b, _)| *b < start);
+        from.push((start, shown.map(str::to_owned)));
+        self.count += 1;
+        true
+    }
 }
 
 fn rule_color(r: &designcraft_doc::Rule, text: &(String, f32)) -> (String, f32) {
@@ -1443,7 +1595,16 @@ pub fn visible_break(doc: &Document, story: &Story, p: usize, at: usize) -> Opti
     (!gone).then_some(start)
 }
 
-fn named_list_labels(doc: &Document, story: &Story, ranges: &[Range<usize>], deleted: &[bool]) -> Vec<Option<String>> {
+fn named_list_labels<'s>(
+    doc: &Document,
+    story: &Story,
+    ranges: &[Range<usize>],
+    deleted: &[bool],
+    starts: &impl Fn() -> &'s designcraft_doc::numbering::NumberStarts,
+) -> Vec<Option<String>> {
+    // Only lists that continue across stories need the document-wide starts.
+    let continuing: std::collections::HashSet<&str> =
+        doc.settings.lists.iter().filter(|l| l.continue_across_stories).map(|l| l.name.as_str()).collect();
     let mut counters: std::collections::HashMap<String, ListCounter> = std::collections::HashMap::new();
     story
         .paras
@@ -1455,7 +1616,9 @@ fn named_list_labels(doc: &Document, story: &Story, ranges: &[Range<usize>], del
             if props.list_type != designcraft_doc::ListType::Numbers || props.list_name.is_empty() || range.is_empty() || *is_deleted {
                 return None;
             }
-            let counter = counters.entry(props.list_name.clone()).or_insert_with(|| doc.list_start(story.id, &props.list_name));
+            let counter = counters.entry(props.list_name.clone()).or_insert_with(|| {
+                if continuing.contains(props.list_name.as_str()) { starts().list(story.id, &props.list_name) } else { ListCounter::default() }
+            });
             counter.advance(&props);
             Some(props.number_label_in(counter))
         })
@@ -1571,6 +1734,8 @@ enum TableParagraphResult {
     Overset,
 }
 
+/// Places the table anchored in `paragraph`, moving it to the next column first when a keep
+/// (Keep with Next, or the next paragraph's Keep with Previous) couldn't be met where it was.
 fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult {
     let TableParagraphInput {
         doc,
@@ -1599,6 +1764,10 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
         info,
         boxes,
     } = input;
+    // A keep that couldn't be met where the table was first placed moves it to the next column.
+    if force_col.get(paragraph).copied().unwrap_or(false) {
+        if cursor.can_next_sub() { cursor.next_sub() } else { cursor.next_column(columns) }
+    }
     if cursor.last_baseline.is_some() {
         cursor.start(start, columns, frames, doc);
     } else {
@@ -1621,7 +1790,7 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
         end: (cursor.fi, cursor.col),
         lines: 1,
         lines_in_end_col: 1,
-        keep_with_next: 0,
+        keep_with_next: props.keep_with_next,
         keep_together: false,
         keep_all: false,
         keep_first: 1,
@@ -1640,6 +1809,8 @@ struct NestedLineStyleInput<'a, 'b, 'font> {
     range: Range<usize>,
     props: &'a designcraft_doc::ParaProps,
     para_chars: &'a designcraft_doc::CharProps,
+    /// The paragraph has CJK text, so its 禁則 priority applies.
+    cjk: bool,
     drop_end: usize,
     base_leading: f64,
     base_cap: f64,
@@ -1665,6 +1836,7 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
         range: prange,
         props: pp,
         para_chars: base_chars,
+        cjk,
         drop_end,
         base_leading,
         base_cap,
@@ -1687,11 +1859,14 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
         let cols_here = &cols[cur.fi];
         let col = span_rect(cols_here, cols_here[cur.col.min(cols_here.len() - 1)], pp.span_columns);
         let col = SplitCfg::of(pp).map_or(col, |c| c.sub_rect(col, 0));
-        let spacing = spacing_for(pp, base_chars.size, story);
+        let spacing = spacing_for(pp, base_chars.size, story, cjk);
         let mut lines: Vec<(std::ops::Range<usize>, String)> = Vec::new();
         for _ in 0..3 {
             // The same drop cap, spacing, hyphenation and breaker as the layout below.
             let mut gl = sp.glyphs.clone();
+            // Classified before the drop cap is split off: `split_drop_cap` takes those glyphs out
+            // of the vector, and the drop cap's character still votes (#1688).
+            let korean = hyphen::korean_paragraph(gl.iter().map(|g| (g.byte, g.ch, g.list_label || g.generated_text.is_some())));
             let dc = split_drop_cap(db, &mut gl, drop_end, pp.drop_cap_lines, base_leading, base_cap, drop_grid, drop_align, drop_tabs);
             let width = |j: usize| {
                 let ind = match &dc {
@@ -1703,18 +1878,18 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
             };
             apply_desired_spacing(&mut gl, pp);
             mojikumi::apply(&mut gl, &doc.styles, &pp.mojikumi);
-            let mut hy = hyphenation_points(&story.text, &gl, pp, hyph_exceptions, &foreign_ranges(doc, story, prange.clone(), base_chars));
+            let mut hy = hyphenation_points(&story.text, &gl, pp, hyph_exceptions, &foreign_ranges(doc, story, prange.clone(), base_chars), korean);
             suppress_hyphens(&mut hy, &gl, suppressed_hyphens);
             let breaks = if pp.composer.single_line() || gl.iter().any(|g| g.ch == '\t') || gl.len() > 4000 {
                 let tab = |j: usize, x: f64, i: usize| {
                     let ind = pp.left_indent + if j == 0 { pp.first_line_indent } else { 0.0 };
                     tab_advance(&pp.tabs, pp.left_indent, ind + x, gl.get(i + 1..).unwrap_or_default()).0
                 };
-                breaker::greedy(&gl, &hy, &spacing, &width, &tab)
+                breaker::greedy(&story.text, &gl, &hy, &spacing, &width, &tab)
             } else if pp.balance_ragged && !spacing.justify {
-                breaker::balanced(&gl, &hy, &spacing, &width)
+                breaker::balanced(&story.text, &gl, &hy, &spacing, &width)
             } else {
-                breaker::knuth_plass(&gl, &hy, &spacing, &width)
+                breaker::knuth_plass(&story.text, &gl, &hy, &spacing, &width)
             };
             // Byte where line `k` starts (the paragraph end past the last line).
             let byte_at =
@@ -1782,6 +1957,7 @@ struct PlacementShared<'a, 'font> {
     split_budget: usize,
     hyph_relays: &'a mut usize,
     restores: &'a mut usize,
+    page_relays: &'a mut PageRelays,
 }
 
 struct ParagraphLines<'a> {
@@ -1793,6 +1969,7 @@ struct ParagraphLines<'a> {
     drop_cap: Option<&'a DropCap>,
     base_chars: &'a designcraft_doc::CharProps,
     mark_chars: &'a designcraft_doc::CharProps,
+    mark_em: &'a MarkEm,
     mark_leading: f64,
     base_leading: f64,
     last_line_mark: Option<f64>,
@@ -1807,6 +1984,8 @@ struct ParagraphLines<'a> {
     label_aligned: usize,
     label_tab: bool,
     list_align: ListAlign,
+    /// The substitutions the paragraph was shaped with (its page numbers' pages).
+    subst: &'a shape::SubstCtx,
 }
 
 enum LinePlacement {
@@ -1817,6 +1996,7 @@ enum LinePlacement {
 }
 
 struct PositionLineInput<'a, 'font> {
+    text: &'a str,
     frame: &'a FrameSpec,
     column: Rect,
     glyphs: &'a [Glyph],
@@ -1847,6 +2027,7 @@ struct PositionLineInput<'a, 'font> {
     db: &'a ScopedFonts<'font>,
     mark_leading: f64,
     mark_chars: &'a designcraft_doc::CharProps,
+    mark_em: &'a MarkEm,
     last_line_mark: Option<f64>,
 }
 
@@ -1860,6 +2041,7 @@ struct LinePosition {
 
 fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
     let PositionLineInput {
+        text,
         frame: f,
         column: col,
         glyphs,
@@ -1890,6 +2072,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         db,
         mark_leading,
         mark_chars,
+        mark_em,
         last_line_mark,
     } = input;
     let (mut x0, mut x1) = (col.x0, col.x1);
@@ -1897,7 +2080,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
     let need = if f.exclusions.is_empty() && f.outline.is_none() {
         0.0
     } else {
-        let w = breaker::first_word_width(glyphs.get(s..).unwrap_or_default(), hyph_after.get(s..).unwrap_or_default(), spacing);
+        let w = breaker::first_word_width(text, glyphs.get(s..).unwrap_or_default(), hyph_after.get(s..).unwrap_or_default(), spacing);
         if w > col.width() - ind { 0.0 } else { w }
     };
     let holds = |&(a, b): &(f64, f64)| b - a - ind + 0.01 >= need;
@@ -1942,7 +2125,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
                                 Some(mark) if j + 1 == breaks.len() => next_lead.max(mark),
                                 _ => next_lead,
                             };
-                            let (next_reference, next_model) = cjk_line_reference(next_glyphs);
+                            let (next_reference, next_model) = line_reference(next_glyphs, mark_em, pp, f.vertical);
                             down += prev_aki.unwrap_or(next_lead) + prev - next_reference;
                             prev = next_reference;
                             prev_aki = aki_below(next_model, next_lead);
@@ -1997,6 +2180,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
 }
 
 struct BreakInput<'a> {
+    text: &'a str,
     glyphs: &'a [Glyph],
     hyphens: &'a [bool],
     props: &'a designcraft_doc::ParaProps,
@@ -2011,7 +2195,7 @@ struct BreakInput<'a> {
 }
 
 fn choose_paragraph_breaks(input: BreakInput<'_>) -> Vec<Break> {
-    let BreakInput { glyphs, hyphens, props: pp, slots, column: col, drop_cap, line_no, col_first_line, rtl, has_tabs, spacing } = input;
+    let BreakInput { text, glyphs, hyphens, props: pp, slots, column: col, drop_cap, line_no, col_first_line, rtl, has_tabs, spacing } = input;
     let width = |j: usize| -> f64 {
         let (x0, x1) = slots.get(j).copied().unwrap_or((col.x0, col.x1));
         let indent = pp.left_indent
@@ -2040,11 +2224,11 @@ fn choose_paragraph_breaks(input: BreakInput<'_>) -> Vec<Break> {
                 };
             tab_advance(&pp.tabs, pp.left_indent, x0 + indent + x - col.x0, glyphs.get(i + 1..).unwrap_or_default()).0
         };
-        breaker::greedy(glyphs, hyphens, spacing, &width, &tab)
+        breaker::greedy(text, glyphs, hyphens, spacing, &width, &tab)
     } else if pp.balance_ragged && !spacing.justify {
-        breaker::balanced(glyphs, hyphens, spacing, &width)
+        breaker::balanced(text, glyphs, hyphens, spacing, &width)
     } else {
-        breaker::knuth_plass(glyphs, hyphens, spacing, &width)
+        breaker::knuth_plass(text, glyphs, hyphens, spacing, &width)
     }
 }
 
@@ -2346,6 +2530,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         split_budget,
         hyph_relays,
         restores,
+        page_relays,
     } = shared;
     let ParagraphLines {
         paragraph: pi,
@@ -2356,6 +2541,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         drop_cap,
         base_chars,
         mark_chars,
+        mark_em,
         mark_leading,
         base_leading,
         last_line_mark,
@@ -2370,6 +2556,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         label_aligned,
         label_tab,
         list_align,
+        subst,
     } = paragraph;
     let mut g0 = 0usize;
     let mut line_no = 0usize;
@@ -2440,6 +2627,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         let est_jump = cur.jump(f, base_leading, est_asc, est_tops);
         let slots = estimate_slots(f, col, est_first, est_jump, base_leading, base_chars.size, est_band, &glyphs[g0..], rtl, &carry);
         let breaks = choose_paragraph_breaks(BreakInput {
+            text: &story.text,
             glyphs: &glyphs[g0..],
             hyphens: &hyph_after[g0..],
             props: pp,
@@ -2463,9 +2651,10 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 Some(m) if k + 1 == breaks.len() => lead.max(m),
                 _ => lead,
             };
-            let (reference, model) = cjk_line_reference(line_glyphs);
+            let (reference, model) = line_reference(line_glyphs, mark_em, pp, f.vertical);
             let advance = if cur.last_baseline.is_some() { cur.aki_below.unwrap_or(lead) } else { lead };
             let position = position_line(PositionLineInput {
+                text: &story.text,
                 frame: f,
                 column: col,
                 glyphs,
@@ -2496,6 +2685,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 db,
                 mark_leading,
                 mark_chars,
+                mark_em,
                 last_line_mark,
             });
             let LinePosition { x0, x1, baseline, grid_end, continues } = position;
@@ -2551,6 +2741,21 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 sub_objects,
                 carry: &mut carry,
             }) {
+                // The line goes in this frame: its page numbers show this frame's page.
+                LineFit::Ready(_)
+                    if page_relays.record(
+                        story,
+                        opts,
+                        f,
+                        subst,
+                        pi,
+                        drop_cap.filter(|_| line_no == 0).map_or(&[] as &[Glyph], |dc| dc.glyphs.as_slice()),
+                        line_glyphs,
+                    ) =>
+                {
+                    rewind(pi, snaps, note_snaps, notes, out, cur, list_counter, force_col, line_cap, no_hyph);
+                    return LinePlacement::Restart(pi);
+                }
                 LineFit::Ready(line_notes) => line_notes,
                 LineFit::Restart(j) => return LinePlacement::Restart(j),
                 LineFit::NextSub => {
@@ -2592,8 +2797,10 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             // alignment); a justified line ended by a forced line break stays justified.
             let ends_para = last || brk.is_some_and(story::is_break_char);
             let forced_mid = brk == Some(story::FORCED_LINE_BREAK) && !last;
+            // An overfull centred line hangs left of its slot only at the column's edge, not onto a drop cap or wrap.
+            let hang_left = beside.is_none() && x0 <= col.x0;
             let (mut placed, end_x, ratio) =
-                layout_line(glyphs, s, e, b.hyphen, lx0, lx1, col.x0, pp, spacing, ends_para, forced_mid, f.left_page, bidi_info);
+                layout_line(glyphs, s, e, b.hyphen, lx0, lx1, col.x0, pp, spacing, ends_para, forced_mid, f.left_page, hang_left, bidi_info);
             let end_x = if line_no == 0 && s == 0 { align_label(&mut placed, label_aligned, label_tab, list_align, end_x) } else { end_x };
             // Warichu runs before ruby so a reading is placed over the stacked note, and before
             // the trimmed spaces and the drop cap join the line, so neither is stacked.
@@ -2678,8 +2885,13 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             cur.last_descent = desc;
             cur.pending = 0.0;
             cur.grid_next = grid_end.map(|end| (baseline, end));
-            hyphen_at =
-                e.checked_sub(1).filter(|&i| b.hyphen && hyph_after.get(i) == Some(&true)).and_then(|i| glyphs.get(i)).map(|g| g.byte + g.len);
+            // The end of the cluster that owns the break glyph (a glyph without bytes of its own is
+            // part of the cluster before it), which is what `suppress_hyphens` compares against.
+            hyphen_at = e
+                .checked_sub(1)
+                .filter(|&i| b.hyphen && hyph_after.get(i) == Some(&true))
+                .and_then(|i| glyphs.get(..=i)?.iter().rev().find(|g| g.len > 0))
+                .map(|g| g.byte + g.len);
             line_no += 1;
             // An Indent to Here character in this line moves the start of the lines after it:
             // break them again with that indent (it holds into the next columns too).
@@ -2749,6 +2961,7 @@ struct ShapedParagraph {
     base_size: f64,
     spacing: Spacing,
     mark_chars: designcraft_doc::CharProps,
+    mark_em: MarkEm,
     mark_leading: f64,
     last_line_mark: Option<f64>,
     para_box: Option<ParaBox>,
@@ -2795,6 +3008,10 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         },
         &mut table,
     );
+    // The paragraph's script decides whether its 禁則 priority applies. Classify the shaped
+    // glyphs before split_drop_cap removes the drop cap and prepend_label adds the list
+    // label: a CJK drop cap is part of the paragraph, a generated label is not.
+    let cjk = paragraph_is_cjk(&sp.glyphs);
     // An empty paragraph has no glyphs of its own, so its only addressable character is its
     // hidden paragraph mark (the `\n` just past `prange.end`). A leading/size override applied
     // there (e.g. selecting the pilcrow to adjust line height) still needs to set the line's
@@ -2827,6 +3044,7 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         range: prange.clone(),
         props: pp,
         para_chars: base_chars,
+        cjk,
         drop_end,
         base_leading,
         base_cap,
@@ -2849,6 +3067,8 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         g.and_then(|g| table.styles.get(g.style as usize)).map_or((base_chars.fill.clone(), base_chars.fill_tint), |s| (s.fill.clone(), s.fill_tint))
     };
     let (above, below) = (text_color(sp.glyphs.iter().find(|g| g.len > 0)), text_color(sp.glyphs.iter().rev().find(|g| g.len > 0)));
+    // Classified before the drop cap is split off (see the same call in the measuring loop above).
+    let korean = hyphen::korean_paragraph(sp.glyphs.iter().map(|g| (g.byte, g.ch, g.list_label || g.generated_text.is_some())));
     let drop_cap = split_drop_cap(
         db,
         &mut sp.glyphs,
@@ -2938,12 +3158,24 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     );
     apply_desired_spacing(&mut glyphs, pp);
     mojikumi::apply(&mut glyphs, &doc.styles, &pp.mojikumi);
-    let mut hyph_after = hyphenation_points(&story.text, &glyphs, pp, hyph_exceptions, &foreign_ranges(doc, story, prange.clone(), base_chars));
+    let mut hyph_after =
+        hyphenation_points(&story.text, &glyphs, pp, hyph_exceptions, &foreign_ranges(doc, story, prange.clone(), base_chars), korean);
     suppress_hyphens(&mut hyph_after, &glyphs, suppressed_hyphens);
     let base_size = base_chars.size;
-    let spacing = spacing_for(pp, base_size, story);
-    // An empty paragraph takes its height from its paragraph mark's character format.
-    let mark_chars = if glyphs.is_empty() { doc.styles.resolve_char(base_chars, story.char_format_of(prange.start)) } else { base_chars.clone() };
+    let spacing = spacing_for(pp, base_size, story, cjk);
+    // An empty line takes its height from its paragraph mark's character format, the one character
+    // it holds: an empty paragraph's line, the line left once a drop cap that is the whole
+    // paragraph is split off, and the line a trailing forced line break leaves.
+    let mark_chars = if glyphs.is_empty() || glyphs.last().is_some_and(|g| g.ch == designcraft_doc::story::FORCED_LINE_BREAK) {
+        doc.styles.resolve_char(base_chars, story.char_format_of(prange.end))
+    } else {
+        base_chars.clone()
+    };
+    let mark_em = {
+        let mark = story.text.get(prange.end..).and_then(|t| t.chars().next()).unwrap_or('\n');
+        let (face, height) = shape::em_face(db, &doc.styles, &mark_chars, mark, &doc.settings.advanced_type);
+        MarkEm { face, height, model: mark_chars.leading_model }
+    };
     let mark_leading = match mark_chars.leading {
         designcraft_doc::Leading::Auto => mark_chars.size * pp.auto_leading,
         designcraft_doc::Leading::Points(v) => v,
@@ -2975,6 +3207,7 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         base_size,
         spacing,
         mark_chars,
+        mark_em,
         mark_leading,
         last_line_mark,
         para_box,
@@ -3154,6 +3387,7 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
     ParagraphFinish::Done(ends_split)
 }
 
+/// [`compose`] with an explicit font database, so tests can compose with their own fonts.
 fn compose_with_db(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &ComposeOptions, db: &FontDb) -> ComposedStory {
     compose_run(doc, story, frames, opts, db, None, false).map(|(out, _)| out).unwrap_or_default()
 }
@@ -3215,8 +3449,13 @@ fn compose_run(
     let deleted = deleted_paras(story, &para_ranges);
     let hyph_exceptions = doc.hyphenation_exception_map();
     let mut list_counter = ListCounter::default();
+    // Document-wide numbering starts: from the options, or built once when this story needs them.
+    let starts_cell = std::cell::OnceCell::new();
+    let starts = || -> &designcraft_doc::numbering::NumberStarts {
+        starts_cell.get_or_init(|| opts.starts.clone().unwrap_or_else(|| Arc::new(doc.number_starts())))
+    };
     // Named lists number independently of layout: one pass up front, for the labels.
-    let named_labels = named_list_labels(doc, story, &para_ranges, &deleted);
+    let named_labels = named_list_labels(doc, story, &para_ranges, &deleted, &starts);
     // Endnote, anchored-object and cross-reference marks before each paragraph, for their numbers.
     let marks_before = MarkCounts::before_paragraphs(story, &para_ranges);
     // Border and shading of each paragraph set, drawn once the lines are in place.
@@ -3234,9 +3473,10 @@ fn compose_run(
     let mut no_hyph: Vec<Vec<usize>> = vec![Vec::new(); np];
     let mut hyph_relays = 0usize;
     let mut restores = 0usize;
+    let mut page_relays = PageRelays::new(np, frames.len());
     let mut pi = 0;
     let var_story = vars::has_vars(story);
-    let mut notes = Notes::new(doc, story);
+    let mut notes = Notes::new(doc, story, || starts().footnote(story.id));
     let mut note_snaps: Vec<(u32, Option<usize>, usize)> = Vec::with_capacity(np);
     let mut var_cache: std::collections::HashMap<(Option<usize>, bool), std::sync::Arc<Vec<String>>> = Default::default();
     // Column balancing above spanning paragraphs: settled and trial bottoms by band, the search
@@ -3322,6 +3562,7 @@ fn compose_run(
         let prange = para_ranges[pi].clone();
         let pf = &story.paras[pi];
         let (mut pp, base_chars) = doc.styles.resolve_para(pf);
+        pp.keep_with_next = keep_with_next(doc, story, &deleted, pi, &pp);
         // A break character that ends the previous paragraph sends this one on, like a start option.
         // Deleted paragraphs in between don't count, nor does a deleted or hidden break.
         let after_break = previous_visible_break(doc, story, &para_ranges, &deleted, pi);
@@ -3368,7 +3609,7 @@ fn compose_run(
         }
         // Bullets & numbering: generated prefix (shaped as its own glyphs, mapped to the paragraph start).
         let cur_frame = frames.get(cur.fi.min(frames.len().saturating_sub(1)));
-        let sub = paragraph_substitution(SubstitutionInput {
+        let mut sub = paragraph_substitution(SubstitutionInput {
             doc,
             story,
             range: prange.clone(),
@@ -3379,7 +3620,9 @@ fn compose_run(
             var_cache: &mut var_cache,
             notes: &mut notes,
             marks: marks_before.get(pi).copied().unwrap_or_default(),
+            endnote_start: &|| starts().endnote(story.id),
         });
+        sub.page_names_from = page_relays.from.get(pi).cloned().unwrap_or_default();
         #[cfg(test)]
         reuse::SHAPED.with(|n| n.set(n.get() + 1));
         let shaped = shape_paragraph(ParagraphShapeInput {
@@ -3419,6 +3662,7 @@ fn compose_run(
             base_size,
             spacing,
             mark_chars,
+            mark_em,
             mark_leading,
             last_line_mark,
             para_box: _,
@@ -3578,6 +3822,7 @@ fn compose_run(
                 split_budget,
                 hyph_relays: &mut hyph_relays,
                 restores: &mut restores,
+                page_relays: &mut page_relays,
             },
             ParagraphLines {
                 paragraph: pi,
@@ -3588,6 +3833,7 @@ fn compose_run(
                 drop_cap: drop_cap.as_ref(),
                 base_chars: &base_chars,
                 mark_chars: &mark_chars,
+                mark_em: &mark_em,
                 mark_leading,
                 base_leading,
                 last_line_mark,
@@ -3602,6 +3848,7 @@ fn compose_run(
                 label_aligned,
                 label_tab,
                 list_align,
+                subst: &sub,
             },
         );
         let (line_no, col_first_line, first_line_rect) = match placement {
@@ -3805,6 +4052,21 @@ fn span_rect(cols: &[Rect], col: Rect, span: SpanColumns) -> Rect {
     Rect::new(a.x0.min(b.x0), col.y0, a.x1.max(b.x1), col.y1)
 }
 
+/// The first paragraph after `pi` that tracked changes don't delete.
+fn next_visible_paragraph(story: &Story, deleted: &[bool], pi: usize) -> Option<usize> {
+    let first = pi.checked_add(1)?;
+    (first..story.paras.len()).find(|&n| !deleted.get(n).copied().unwrap_or(false))
+}
+
+/// Lines paragraph `pi` keeps with the next one: its own Keep with Next, or at least one when the
+/// next visible paragraph has Keep with Previous (its first line stays with this paragraph's last
+/// line). Deleted paragraphs in between take no room, so they don't break the keep.
+fn keep_with_next(doc: &Document, story: &Story, deleted: &[bool], pi: usize, pp: &designcraft_doc::ParaProps) -> u32 {
+    let next_keeps_with_previous =
+        next_visible_paragraph(story, deleted, pi).and_then(|n| story.paras.get(n)).is_some_and(|p| doc.styles.resolve_para(p).0.keep_with_previous);
+    if next_keeps_with_previous { pp.keep_with_next.max(1) } else { pp.keep_with_next }
+}
+
 /// Flag the lines of paragraphs whose Keep Options the layout couldn't honour: lines kept
 /// together that split, too few lines at the bottom (orphans) or top (widows) of a column, or a
 /// keep-with-next paragraph separated from the next one.
@@ -3820,10 +4082,12 @@ fn mark_keep_violations(doc: &Document, story: &Story, out: &mut ComposedStory) 
             }
         }
     }
+    let deleted = deleted_paras(story, &story.para_ranges());
     let mut bad: Vec<usize> = Vec::new();
     for (&pi, v) in &cols {
         let Some(pf) = story.paras.get(pi) else { continue };
-        let (pp, _) = doc.styles.resolve_para(pf);
+        let (mut pp, _) = doc.styles.resolve_para(pf);
+        pp.keep_with_next = keep_with_next(doc, story, &deleted, pi, &pp);
         if pp.keep_lines_together && v.len() > 1 {
             let (first, last) = (v[0].1, v[v.len() - 1].1);
             if pp.keep_all_lines || first < pp.keep_first.max(1) as usize || last < pp.keep_last.max(1) as usize {
@@ -3832,7 +4096,7 @@ fn mark_keep_violations(doc: &Document, story: &Story, out: &mut ComposedStory) 
             }
         }
         if pp.keep_with_next > 0
-            && let (Some(end), Some(next)) = (v.last(), cols.get(&(pi + 1)))
+            && let (Some(end), Some(next)) = (v.last(), next_visible_paragraph(story, &deleted, pi).and_then(|n| cols.get(&n)))
             && next.first().is_some_and(|(c, n)| *c != end.0 || (*n < pp.keep_with_next as usize && next.len() > 1))
         {
             bad.push(pi);
@@ -3942,8 +4206,9 @@ fn optical_for(pp: &ParaProps, story: &Story) -> (bool, Option<f64>) {
     }
 }
 
-/// Breaker parameters from the paragraph's settings.
-fn spacing_for(pp: &ParaProps, base_size: f64, story: &Story) -> Spacing {
+/// Breaker parameters from the paragraph's settings; `cjk` says the paragraph has CJK text (so
+/// its 禁則 priority applies).
+fn spacing_for(pp: &ParaProps, base_size: f64, story: &Story, cjk: bool) -> Spacing {
     let (optical, optical_size) = optical_for(pp, story);
     Spacing {
         justify: pp.align.is_justified(),
@@ -3965,13 +4230,49 @@ fn spacing_for(pp: &ParaProps, base_size: f64, story: &Story) -> Spacing {
         optical,
         optical_size,
         korean_char_breaks: pp.korean_char_breaks,
+        kinsoku_cjk: cjk,
+        // JIS X 4051 禁則処理: the empty value is InDesign's default and the UI's "Push In First",
+        // and 調整量優先 (adjustment amount) is the breaker's minimum-adjustment mode 0.
         kinsoku_priority: match pp.kinsoku_type.as_str() {
-            "KinsokuPushInFirst" => 1,
+            "" | "KinsokuPushInFirst" => 1,
             "KinsokuPushOutFirst" => 2,
             "KinsokuPushOutOnly" => 3,
+            "KinsokuPrioritizeAdjustmentAmount" => 0,
             _ => 0,
         },
     }
+}
+
+/// Whether the paragraph's own shaped glyphs contain CJK text, the gate for its 禁則 priority.
+/// Called before `split_drop_cap` and `prepend_label`, so a drop cap counts and generated list
+/// and story labels do not. A text variable or page number keeps its marker in [`Glyph::ch`], so
+/// its replacement text is what the paragraph shows; inspect that too.
+fn paragraph_is_cjk(glyphs: &[Glyph]) -> bool {
+    glyphs.iter().any(|g| is_cjk_char(g.ch) || g.generated_text.as_deref().is_some_and(|text| text.chars().any(is_cjk_char)))
+}
+
+/// Is `c` CJK text (the scripts the 禁則 line-start/line-end rules are about): ideographs, kana,
+/// CJK punctuation and full/half-width forms, bopomofo, Hangul.
+fn is_cjk_char(c: char) -> bool {
+    // Hangul comes from the breaker's classification (Jamo including Extended-A/B, syllables),
+    // so the two sets agree. Bopomofo is 0x3100..=0x312F; 0x3130..=0x318F is Hangul.
+    breaker::is_hangul(c)
+        || matches!(
+            c as u32,
+            0x2E80..=0x2FFF
+                | 0x3000..=0x30FF
+                | 0x3100..=0x312F
+                | 0x3190..=0x33FF
+                | 0x3400..=0x4DBF
+                | 0x4E00..=0x9FFF
+                | 0xA000..=0xA4CF
+                | 0xF900..=0xFAFF
+                | 0xFE30..=0xFE4F
+                | 0xFF00..=0xFFEF
+                // Extension B and later (U+20000..): the same range as the breaker's Han check,
+                // so the kinsoku settings apply to a paragraph of supplementary-plane text alone.
+                | 0x20000..=0x3FFFF
+        )
 }
 
 /// Desired word spacing, letter spacing and glyph scaling apply to every line (any alignment).
@@ -4024,6 +4325,7 @@ fn apply_desired_spacing(glyphs: &mut [Glyph], pp: &ParaProps) {
             g.adv += g.space * (ws - 1.0);
         } else if !g.is_space() && g.adv > 0.0 {
             g.adv = g.adv * gs + ls * g.space;
+            g.track *= gs;
             g.sx *= gs;
             g.dx *= gs;
         }
@@ -4661,11 +4963,19 @@ fn em_box_top(face: &designcraft_fonts::FontFace, size: f64) -> f64 {
     em * size
 }
 
-/// Em box relative to the baseline. Font ascender/descender proportions locate it;
-/// the box's total extent is the em, rather than the font's optional line gap.
+/// Em box relative to the baseline (y down), one em tall. A font with an ideographic em box of
+/// its own ([`designcraft_fonts::FontFace::ideographic_em_box`]) has it there: its line metrics
+/// (`hhea` 1160 and -288 in Noto CJK and Shippori Mincho) have other proportions than its em box
+/// (880 and -120), and a line aligned by them sat 0.08 em too high. A font without one is placed
+/// by its ascender and descender proportions.
 fn cjk_em_box(g: &Glyph) -> (f64, f64) {
-    let height = g.face.units_per_em() * g.sy.abs();
-    let top = -height * g.ascent / (g.ascent + g.descent).max(1e-9);
+    em_box(&g.face, g.face.units_per_em() * g.sy.abs(), g.ascent, g.descent)
+}
+/// An em box `height` tall relative to the baseline: where `face` declares its ideographic em
+/// box, else placed by the `ascent` and `descent` proportions (see [`cjk_em_box`]).
+fn em_box(face: &designcraft_fonts::FontFace, height: f64, ascent: f64, descent: f64) -> (f64, f64) {
+    let declared = face.ideographic_em_box().map(|b| -b.0 / face.units_per_em() * height).filter(|t| t.is_finite());
+    let top = declared.unwrap_or_else(|| -height * ascent / (ascent + descent).max(1e-9));
     (top, top + height)
 }
 /// The ideographic character face (ICF) box relative to the baseline: the em box of
@@ -4703,20 +5013,60 @@ fn cjk_alignment_shift(g: &Glyph, reference: &Glyph) -> f64 {
     }
 }
 /// The point leading measures a line from, relative to its baseline, and the leading model of
-/// the line's largest character, which sets both.
+/// the line's largest character, which sets both. A list's bullet or number is left out while the
+/// line has text of its own: that text also sets the line's leading (see [`line_metrics`]), so a
+/// larger label must not set a different reference and move the next line by the difference.
 fn cjk_line_reference(line: &[Glyph]) -> (f64, designcraft_doc::cjk::LeadingModel) {
     use designcraft_doc::cjk::LeadingModel as L;
-    let Some(g) = line.iter().max_by(|a, b| a.size.total_cmp(&b.size)) else { return (0.0, L::Roman) };
-    let (top, bottom) = cjk_em_box(g);
-    let reference = match g.leading_model {
+    let text = line.iter().filter(|g| !g.list_label).max_by(|a, b| a.size.total_cmp(&b.size));
+    let Some(g) = text.or_else(|| line.iter().max_by(|a, b| a.size.total_cmp(&b.size))) else { return (0.0, L::Roman) };
+    (leading_reference(g.leading_model, cjk_em_box(g)), g.leading_model)
+}
+
+/// The paragraph mark's em box, which an empty line measures leading from: the face and em box
+/// height the mark is shaped with (a composite font's entry, a superscript or subscript at its
+/// Advanced Type size; see [`shape::em_face`]) and its leading model.
+struct MarkEm {
+    face: std::sync::Arc<designcraft_fonts::FontFace>,
+    height: f64,
+    model: designcraft_doc::cjk::LeadingModel,
+}
+
+/// [`cjk_line_reference`] of a line of paragraph `pp`. An empty line (an empty paragraph, or the
+/// line a trailing forced line break leaves) has no character to measure from: it measures from
+/// its paragraph mark's em box under the mark's leading model (`mark`), as in InDesign, so it
+/// keeps the leading like any other line instead of moving by the em box's offset from the
+/// baseline. In `vertical` text that is the upright em box, as for the upright characters around
+/// it. Only the Japanese composers use a leading model.
+fn line_reference(line: &[Glyph], mark: &MarkEm, pp: &ParaProps, vertical: bool) -> (f64, designcraft_doc::cjk::LeadingModel) {
+    use designcraft_doc::cjk::LeadingModel as L;
+    if !line.is_empty() {
+        return cjk_line_reference(line);
+    }
+    if !pp.composer.japanese() || mark.model == L::Roman {
+        return (0.0, L::Roman);
+    }
+    // Placed by the proportions the shaper gives the glyphs: upright ones fill the em box.
+    let (ascent, descent) = if vertical {
+        let (top, bottom) = mark.face.em_box();
+        (top, -bottom)
+    } else {
+        (mark.face.ascent, mark.face.descent)
+    };
+    (leading_reference(mark.model, em_box(&mark.face, mark.height, ascent, descent)), mark.model)
+}
+
+/// Where `model` measures leading from, for an em box at `top..bottom` from the baseline.
+fn leading_reference(model: designcraft_doc::cjk::LeadingModel, (top, bottom): (f64, f64)) -> f64 {
+    use designcraft_doc::cjk::LeadingModel as L;
+    match model {
         L::Roman => 0.0,
         // "Space below" measures from the em box top (Em Box Top/Right), "space above" from its
         // bottom (Em Box Bottom/Left).
         L::AkiBelow => top,
         L::AkiAbove => bottom,
         L::Center | L::CenterDown => (top + bottom) / 2.0,
-    };
-    (reference, g.leading_model)
+    }
 }
 
 fn line_metrics(
@@ -4747,23 +5097,27 @@ fn line_metrics(
         let shift = g.shift + align;
         let up = shift.max(0.0);
         asc = asc.max(g.ascent + up);
-        // A list's bullet or number doesn't raise the Ascent offset: only the line's own text does.
+        // A list's bullet or number doesn't raise the Ascent offset or set the leading: only the
+        // line's own text does. Labels still contribute to the line's height (ascent, cap,
+        // x-height and descent), so keep those maxima outside this block.
         if !g.list_label {
             own_text = true;
             tops.typo_ascent = tops.typo_ascent.max(g.typo_ascent + up);
             // The em box sits at the unshifted baseline: a baseline shift moves only the drawn glyphs.
             tops.em = tops.em.max(em_box_top(&g.face, g.size) + align.max(0.0));
+            lead = lead.max(g.leading);
         }
         tops.cap = tops.cap.max(g.cap + up);
         tops.xh = tops.xh.max(g.xh + up);
         desc = desc.max(g.descent - shift.min(0.0));
-        lead = lead.max(g.leading);
     }
     if !own_text {
-        // Only a label (an empty list paragraph): as an empty paragraph.
+        // Only a label (an empty list paragraph, or a bulleted paragraph whose text is entirely
+        // drop cap): as an empty paragraph, with the paragraph's base leading.
         let face = face();
         tops.typo_ascent = face.typo_ascent * base_size / face.upem;
         tops.em = em_box_top(&face, base_size);
+        lead = base_leading;
     }
     (asc, tops, desc, lead)
 }
@@ -5170,6 +5524,7 @@ fn layout_line(
     last: bool,
     forced_mid: bool,
     left_page: bool,
+    hang_left: bool,
     bidi_info: &unicode_bidi::BidiInfo<'_>,
 ) -> (Vec<PlacedGlyph>, f64, f64) {
     let mut line: Vec<Glyph> = glyphs[s..e.max(s)].to_vec();
@@ -5180,7 +5535,12 @@ fn layout_line(
             g.shift += cjk_alignment_shift(g, &reference);
         }
     }
-    if hyphen && let Some(g) = line.last() {
+    // No hyphen after a word of an Indian script (its last letter before any soft hyphens).
+    let marked = line.iter().rev().find(|g| g.ch != shape::SOFT_HYPHEN).is_none_or(|g| !shape::breaks_without_hyphen(g));
+    if hyphen
+        && marked
+        && let Some(g) = line.last()
+    {
         let h = shape::hyphen_after(g);
         line.push(h);
     }
@@ -5215,6 +5575,16 @@ fn layout_line(
     let spaces: Vec<usize> = line.iter().enumerate().skip(seg).filter(|(_, g)| g.is_justify_space() && !g.locked_advance).map(|(i, _)| i).collect();
     let align = page_alignment(pp.align, left_page);
     let justify_this = align.is_justified() && (!last || align == Align::FullyJustified || forced_mid) && seg_justifies;
+    // How a line that isn't justified aligns: a justified paragraph's last line by its last-line
+    // alignment. Justify All Lines has no last-line alignment of its own (its last line is
+    // justified too), so a line it leaves unjustified starts at the left edge.
+    let last_align = match align {
+        Align::LeftJustified => Align::Left,
+        Align::CenterJustified => Align::Center,
+        Align::RightJustified => Align::Right,
+        Align::FullyJustified => Align::Left,
+        a => a,
+    };
     // A justified paragraph's last line may have been composed with shrunk spaces: shrink it too.
     let squeeze_last = !justify_this
         && seg_justifies
@@ -5226,7 +5596,7 @@ fn layout_line(
     let mut offset = 0.0;
     // Kashidas: in justified Arabic, the joins of words take the extra length first.
     let kashidas = if justify_this { allocate_kashidas(&line, &mut add, pp, seg, &mut extra) } else { Vec::new() };
-    if (justify_this || squeeze_last) && (extra >= 0.0 || sp.kinsoku_priority != 3) {
+    if (justify_this || squeeze_last) && (extra >= 0.0 || !sp.push_out_only()) {
         extra = mojikumi::distribute(line.get_mut(seg..).unwrap_or_default(), extra, add.get_mut(seg..).unwrap_or_default());
     }
     if (justify_this || squeeze_last) && !spaces.is_empty() {
@@ -5234,6 +5604,12 @@ fn layout_line(
         let (seg_line, seg_add, seg_scale) =
             (line.get(seg..).unwrap_or(&[]), add.get_mut(seg..).unwrap_or(&mut []), scale.get_mut(seg..).unwrap_or(&mut []));
         distribute(seg_line, &rebased, extra, sp, seg_add, seg_scale);
+        // A squeezed centred line still wider than the measure is centred on it too, hanging out
+        // on both sides like one with nothing to squeeze.
+        if squeeze_last && last_align == Align::Center && hang_left {
+            let width: f64 = line.iter().zip(&add).zip(&scale).map(|((g, a), k)| g.adv * k + a).sum();
+            offset = ((measure - width) / 2.0).min(0.0);
+        }
     } else if justify_this && spaces.is_empty() && line.len() > seg + 1 && !last && extra < 0.0 {
         // An overfull single word shrinks only as far as the minimum letter spacing and glyph scaling allow.
         let (seg_line, seg_add, seg_scale) =
@@ -5269,20 +5645,14 @@ fn layout_line(
             _ => {}
         }
     } else {
-        let last_align = match align {
-            Align::LeftJustified => Align::Left,
-            Align::CenterJustified => Align::Center,
-            Align::RightJustified => Align::Right,
-            Align::FullyJustified => Align::Left,
-            a => a,
-        };
         offset = match last_align {
             Align::Center => extra / 2.0,
             Align::Right => extra,
             _ => 0.0,
         };
-        // Overfull ragged lines are not shifted left of the slot.
-        if offset < 0.0 {
+        // An overfull ragged line is not shifted left of the slot, except a centred one: InDesign
+        // centres it, hanging out on both sides.
+        if offset < 0.0 && !(last_align == Align::Center && hang_left) {
             offset = 0.0;
         }
     }
@@ -5291,9 +5661,12 @@ fn layout_line(
     let mut x = x0 + offset;
     let bidi = bidi_info.has_rtl();
     let mut pens = Vec::with_capacity(if bidi { line.len() } else { 0 });
+    // The tracking each placed advance carries, scaled with it.
+    let mut tracks = Vec::with_capacity(if bidi { line.len() } else { 0 });
     for (i, g) in line.iter().enumerate() {
         if bidi {
             pens.push(x);
+            tracks.push(g.track * scale[i]);
         }
         let mut p = place(g, x);
         if scale[i] != 1.0 {
@@ -5316,7 +5689,7 @@ fn layout_line(
     }
     if bidi {
         pens.push(x);
-        reorder_visual(&line, &mut out, &pens, x0 + offset, bidi_info);
+        reorder_visual(&line, &mut out, &pens, &tracks, x0 + offset, bidi_info);
     }
     for (i, leader) in &leaders {
         if let Some((g, p)) = line.get(*i).zip(out.get(*i)) {
@@ -5342,13 +5715,45 @@ fn joins_prev(c: char) -> bool {
             | 0x06C0 | 0x06C3..=0x06CB | 0x06CD | 0x06CF | 0x06D2 | 0x06D3)
 }
 
-/// Where kashidas go on a line: one join per word, after a seen or sad when there is one, else the
-/// word's last join (indices of the glyph before the join).
+/// Arabic combining marks, which sit on a letter and never take part in a join.
+fn is_arabic_mark(c: char) -> bool {
+    matches!(c as u32, 0x064B..=0x065F | 0x0670)
+}
+
+/// Letters whose initial and medial forms are a tooth (ب ت ث ن ي ئ).
+fn is_tooth(c: char) -> bool {
+    matches!(c as u32, 0x0626 | 0x0628 | 0x062A | 0x062B | 0x0646 | 0x064A)
+}
+
+/// How well Arabic typography takes a kashida at the join of `g` and `n`, from 0 (best) to 4, or
+/// `None` where one must not go. `prev` is the letter before `g` and `next` the one after `n`.
+fn kashida_rank(prev: Option<char>, g: char, n: char, next: Option<char>) -> Option<u8> {
+    let medial = prev.is_some_and(joins_next);
+    let last = !(joins_next(n) && next.is_some_and(joins_prev));
+    let forbidden = n == '\u{0648}'
+        || (last && matches!(n as u32, 0x0649 | 0x064A | 0x0646))
+        || (is_tooth(g) && matches!(n as u32, 0x0631 | 0x0632 | 0x0635 | 0x0636 | 0x0639 | 0x063A | 0x0641 | 0x0642))
+        || g == '\u{0643}'
+        || (g == '\u{0644}' && (!medial || matches!(n as u32, 0x0644 | 0x062F)));
+    if forbidden {
+        return None;
+    }
+    Some(match n as u32 {
+        0x0629 | 0x0647 if last => 0,
+        0x0627 if last => 1,
+        0x0631 | 0x0632 => 2,
+        _ if !last && is_tooth(g) && is_tooth(n) => 3,
+        _ => 4,
+    })
+}
+
+/// Where kashidas go on a line: one join per word, the best by [`kashida_rank`] and the later in
+/// the word among equals (indices of the glyph before the join).
 fn kashida_points(line: &[Glyph]) -> Vec<usize> {
     let mut out = Vec::new();
-    let mut best: Option<(bool, usize)> = None;
+    let mut best: Option<(u8, usize)> = None;
     for (i, g) in line.iter().enumerate() {
-        if g.is_space() {
+        if g.is_space() || g.ch == '\t' || g.ch == story::RIGHT_INDENT_TAB {
             if let Some((_, k)) = best.take() {
                 out.push(k);
             }
@@ -5366,9 +5771,12 @@ fn kashida_points(line: &[Glyph]) -> Vec<usize> {
         if !joins_next(g.ch) || !joins_prev(n.ch) || (g.ch == '\u{0644}' && matches!(n.ch, '\u{0622}' | '\u{0623}' | '\u{0625}' | '\u{0627}')) {
             continue;
         }
-        let seen = matches!(g.ch as u32, 0x0633..=0x0636);
-        if best.is_none_or(|(s, _)| !s || seen) {
-            best = Some((seen, i));
+        let letter = |p: &&Glyph, cluster: &Glyph| p.byte != cluster.byte && !is_arabic_mark(p.ch);
+        let prev = line.get(..i).and_then(|l| l.iter().rev().find(|p| letter(p, g))).map(|p| p.ch);
+        let next = line.get(i + 2..).and_then(|l| l.iter().find(|p| letter(p, n))).map(|p| p.ch);
+        let Some(rank) = kashida_rank(prev, g.ch, n.ch, next) else { continue };
+        if best.is_none_or(|(r, _)| rank <= r) {
+            best = Some((rank, i));
         }
     }
     out.extend(best.map(|b| b.1));
@@ -5376,9 +5784,9 @@ fn kashida_points(line: &[Glyph]) -> Vec<usize> {
 }
 
 /// Bidi: put a laid-out line (glyphs in text order, `pens` their pen positions and then the end
-/// position) into visual order from `start`, cluster by cluster (Unicode Bidirectional
-/// Algorithm, rule L2).
-fn reorder_visual(line: &[Glyph], out: &mut [PlacedGlyph], pens: &[f64], start: f64, info: &unicode_bidi::BidiInfo<'_>) {
+/// position, `tracks` the tracking in their placed advances) into visual order from `start`,
+/// cluster by cluster (Unicode Bidirectional Algorithm, rule L2).
+fn reorder_visual(line: &[Glyph], out: &mut [PlacedGlyph], pens: &[f64], tracks: &[f64], start: f64, info: &unicode_bidi::BidiInfo<'_>) {
     use unicode_bidi::{BidiInfo, Level};
     // Clusters: runs of glyphs from the same source character.
     let mut units: Vec<std::ops::Range<usize>> = Vec::new();
@@ -5397,13 +5805,30 @@ fn reorder_visual(line: &[Glyph], out: &mut [PlacedGlyph], pens: &[f64], start: 
     let width = |u: &std::ops::Range<usize>| pens[u.end] - pens[u.start];
     let mut cur = start;
     let mut shifts = vec![0.0; line.len()];
+    // The glyph whose advance ends at `cur`: the last one of the cluster drawn there.
+    let mut left: Option<usize> = None;
     for &k in &order {
         let u = &units[k];
+        let rtl = levels[k].is_rtl();
+        // Tracking is space after the character in reading order (#2884): right-to-left, that
+        // is at its left. The space leaves the cluster's advance for the advance of whatever is
+        // drawn left of it (at the start of the line, nothing), so advances stay end to end.
+        let track: f64 = if rtl { u.clone().filter_map(|i| tracks.get(i)).sum() } else { 0.0 };
+        if track != 0.0 {
+            if let Some(o) = left.and_then(|l| out.get_mut(l)) {
+                o.adv += track;
+            }
+            for i in u.clone() {
+                out[i].adv -= tracks.get(i).copied().unwrap_or(0.0);
+            }
+            cur += track;
+        }
         for i in u.clone() {
             shifts[i] = cur - pens[u.start];
-            out[i].rtl = levels[k].is_rtl();
+            out[i].rtl = rtl;
         }
-        cur += width(u);
+        cur += width(u) - track;
+        left = u.end.checked_sub(1);
     }
     for (p, d) in out.iter_mut().zip(shifts) {
         p.x += d;
@@ -5429,6 +5854,12 @@ fn tab_leader(tab: &Glyph, leader: &str, x: f64, w: f64, origin: f64, out: &mut 
     while at + pw <= end + 0.01 && n < 2000 {
         for &(gid, adv) in &glyphs {
             out.push(PlacedGlyph {
+                // The leader fills a tab, so it belongs to whatever that tab belongs to. Saying
+                // `false` for the tab of a list label made the leader claim to be the
+                // paragraph's own text while carrying the paragraph-start byte, so a PDF link
+                // starting at the first text character swept the leader positions into its
+                // rectangle (noted in review).
+                list_label: tab.list_label,
                 rendered_char: '\t',
                 face: tab.face,
                 gid,
@@ -5593,6 +6024,7 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
         len: g.len,
         generated_text: g.generated_text.clone(),
         visible,
+        list_label: g.list_label,
         upright: g.upright,
         tcy: g.tcy,
         rtl: false,
@@ -5688,6 +6120,7 @@ fn split_drop_cap(
     let k = if k.is_finite() && k > 0.0 { k.min(1000.0) } else { 1.0 };
     for g in dc.iter_mut().chain(after.iter_mut()) {
         g.adv *= k;
+        g.track *= k;
         g.dx *= k;
         g.dy *= k;
         g.sx *= k;
@@ -5738,10 +6171,22 @@ impl DropCap {
 /// The drop cap's glyphs set from `at` (right to left: mirrored, its first character on the right).
 fn place_drop_cap(dc: &DropCap, at: f64, rtl: bool) -> Vec<PlacedGlyph> {
     let mut x = at;
+    // Right to left, the edge the next letter ends at and the tracking of the letter before it in
+    // reading order: that space is at its left (#2884), so in the advance of the letter drawn there.
+    let mut right = at + dc.width;
+    let mut carried = 0.0;
     let mut out = Vec::with_capacity(dc.glyphs.len());
     for g in &dc.glyphs {
-        let pen = if rtl { at + at + dc.width - x - g.adv } else { x };
+        let (pen, adv) = if rtl {
+            let adv = g.adv - g.track + carried;
+            carried = g.track;
+            right -= adv;
+            (right, adv)
+        } else {
+            (x, g.adv)
+        };
         let mut p = place(g, pen);
+        p.adv = adv;
         p.y += dc.drop;
         p.rtl = rtl;
         out.push(p);
@@ -5868,13 +6313,18 @@ fn foreign_ranges(
         .collect()
 }
 
-/// Leave out the hyphenation points after the glyphs that end at story bytes `at`.
+/// Leave out the hyphenation points after the glyphs that end at story bytes `at`. A glyph
+/// without bytes of its own (len 0) is part of the cluster before it and ends where that does.
 fn suppress_hyphens(hy: &mut [bool], glyphs: &[Glyph], at: &[usize]) {
     if at.is_empty() {
         return;
     }
+    let mut end = 0;
     for (h, g) in hy.iter_mut().zip(glyphs) {
-        if *h && at.contains(&(g.byte + g.len)) {
+        if g.len > 0 || end == 0 {
+            end = g.byte + g.len;
+        }
+        if *h && at.contains(&end) {
             *h = false;
         }
     }
@@ -5920,9 +6370,21 @@ fn hyphenation_points(
     pp: &ParaProps,
     exceptions: &HashMap<String, Vec<usize>>,
     foreign: &[(Range<usize>, Option<hyphen::Lang>)],
+    korean: bool,
 ) -> Vec<bool> {
     let mut out = vec![false; glyphs.len()];
     if !pp.hyphenate {
+        return out;
+    }
+    // Korean is set word by word and is not hyphenated (KLREQ). An ordinary Korean document
+    // leaves the paragraph language at the default English, so the paragraph's own text decides
+    // rather than its language setting (#1688).
+    //
+    // Decided by the caller, from the paragraph's glyphs *before* its drop cap is split off:
+    // `split_drop_cap` takes those glyphs out of the vector, so classifying here lost the drop
+    // cap's character -- 15 Hangul against 15 Latin became 14 against 15, and the paragraph
+    // hyphenated its English. See `hyphen::korean_paragraph`.
+    if korean {
         return out;
     }
     let lim = hyphen::Limits {
@@ -5931,6 +6393,8 @@ fn hyphenation_points(
         before_last: pp.hyph_before_last as usize,
         capitalized: pp.hyph_capitalized,
     };
+    // The token the last word run sat in, and whether it is kept whole (see below).
+    let mut token: Option<(usize, usize, bool)> = None;
     let mut i = 0;
     while i < glyphs.len() {
         if !glyphs[i].is_letter() || glyphs[i].len == 0 {
@@ -5948,9 +6412,27 @@ fn hyphenation_points(
         }
         // A discretionary hyphen in a word (or right before it) replaces automatic hyphenation.
         let discretionary = glyphs[i..j].iter().any(|g| g.ch == shape::SOFT_HYPHEN) || (i > 0 && glyphs[i - 1].ch == shape::SOFT_HYPHEN);
-        let (a, b) = (glyphs[i].byte, glyphs[j - 1].byte + glyphs[j - 1].len);
+        let (a, b) = (glyphs[i].byte, glyphs[i..j].iter().map(|g| g.byte + g.len).max().unwrap_or(glyphs[i].byte));
         if !discretionary && b > a && b <= text.len() && text.is_char_boundary(a) && text.is_char_boundary(b) {
             let word = &text[a..b];
+            // The whitespace-delimited token the word sits in: a Latin run with a Korean particle
+            // on it ("News와") or inside an address is not a word to hyphenate (#1688). Found once
+            // per token and reused for the word runs inside it: unspaced CJK text is one token
+            // however many Latin words it holds, and scanning it again for each was quadratic.
+            let keep = match token {
+                Some((start, end, keep)) if start <= a && b <= end => keep,
+                _ => {
+                    let start = text[..a].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+                    let end = text[b..].find(char::is_whitespace).map_or(text.len(), |i| b + i);
+                    let keep = hyphen::keep_whole(&text[start..end]);
+                    token = Some((start, end, keep));
+                    keep
+                }
+            };
+            if keep {
+                i = j.max(i + 1);
+                continue;
+            }
             // Do not hyphenate the paragraph's last word unless allowed.
             let is_last_word = !pp.hyph_last_word && glyphs[j..].iter().all(|g| !g.is_letter());
             let lang = foreign.iter().find(|(r, _)| r.contains(&a)).map_or(Some(hyphen::Lang::English), |(_, l)| *l);
@@ -5966,13 +6448,17 @@ fn hyphenation_points(
                     }
                 };
                 if !pts.is_empty() {
-                    // char index p → byte → the first glyph whose cluster ends at that byte. Both
-                    // indexed once per word: looking each point up by scanning was quadratic in
-                    // a long word's length.
+                    // char index p → byte → the last glyph of the cluster that ends at that byte.
+                    // A cluster's first glyph owns its bytes and the glyphs after it (len 0) are
+                    // the rest of it: a Devanagari syllable such as वि is drawn as the ि sign
+                    // before the व, so the break goes after the last of them, not between them.
+                    // Both indexed once per word: looking each point up by scanning was quadratic
+                    // in a long word's length.
                     let char_bytes: Vec<usize> = word.char_indices().map(|(bi, _)| bi).collect();
                     let mut glyph_ending_at: HashMap<usize, usize> = HashMap::new();
                     for k in (i..j).filter(|&k| glyphs[k].len > 0) {
-                        glyph_ending_at.entry(glyphs[k].byte + glyphs[k].len).or_insert(k);
+                        let last = (k + 1..j).take_while(|&m| glyphs[m].len == 0).last().unwrap_or(k);
+                        glyph_ending_at.entry(glyphs[k].byte + glyphs[k].len).or_insert(last);
                     }
                     for &p in pts.iter() {
                         let byte = a + char_bytes.get(p).copied().unwrap_or(word.len());
@@ -6006,8 +6492,9 @@ fn rule_decos(doc: &Document, r: &designcraft_doc::Rule, rect: Rect, (color, tin
     let mut line = designcraft_geom::BezPath::new();
     line.move_to((rect.x0, y));
     line.line_to((rect.x1, y));
-    let path = match &kind {
-        StrokeType::Dashed { pattern } if StrokeType::expandable_dashes(pattern, len) => {
+    let dashes = kind.dashes(w).filter(|p| StrokeType::expandable_dashes(p, len));
+    let path = match (&kind, dashes) {
+        (StrokeType::Dashed { .. }, Some(pattern)) => {
             let mut p = designcraft_geom::BezPath::new();
             let (mut x, mut k, mut on) = (rect.x0, 0, true);
             while x < rect.x1 {
@@ -6022,7 +6509,7 @@ fn rule_decos(doc: &Document, r: &designcraft_doc::Rule, rect: Rect, (color, tin
             }
             Some(p)
         }
-        StrokeType::Dotted if StrokeType::expandable_dashes(&[w, w], len) => {
+        (StrokeType::Dotted, _) if StrokeType::expandable_dashes(&[w, w], len) => {
             let mut p = designcraft_geom::BezPath::new();
             let mut x = rect.x0 + w / 2.0;
             while x <= rect.x1 - w / 2.0 + 1e-9 {
@@ -6031,7 +6518,7 @@ fn rule_decos(doc: &Document, r: &designcraft_doc::Rule, rect: Rect, (color, tin
             }
             Some(p)
         }
-        k => k.outline(&line, w, 0.05),
+        (k, _) => k.outline(&line, w, 0.05),
     };
     out.push(Deco { rect, color, tint, path, ..Deco::default() });
     out

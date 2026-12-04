@@ -142,8 +142,11 @@ config works across the suite) keep the agent to the folders you give it:
   its nearest existing folder's links are followed and the rest must be plain names, so `..` below a
   folder that doesn't exist is refused, as is a link that leads nowhere (writing through it would
   create its target). The result is compared with each root by whole folder names: `/work2/x` is not
-  inside `/work`. On Windows case is ignored, UNC paths (`\\server\share\...`) are resolved like
-  drive-letter ones, and device names (`CON`, `NUL`, `COM1`, `COM¹`, including before a colon) are refused.
+  inside `/work`. On Windows case is ignored, and device names (`CON`, `NUL`, `COM1`, `COM¹`, including before a colon) are refused.
+  A network path (`\\server\share\...`, `\\?\UNC\...`, WebDAV's `\\host@SSL\share\...`), a device path (`\\.\...`) or a
+  verbatim path that isn't a disk (a volume by its `\\?\Volume{…}` name is local) is refused by its name before anything looks it up, since looking it up would
+  contact that host, unless a root is on the same server and share (or the same verbatim prefix). A link whose
+  target is one of those is refused from the link's text, before it is followed. A \\?\ path with a `..` in it is refused, since Windows opens such a path as written and would follow a link before the `..`. On Windows a name that ends in a period or a space, in a path or as a link's target, is refused too, since Windows trims it where it looks a name up.
 - A refused path is an ordinary tool error the agent can read and correct, for example
   `automation path rejected: outside the write root /work/project/out: /etc/x.designcraft` (with
   several, `outside the write roots /work/project/out, /tmp/scratch: ...`) or
@@ -193,8 +196,8 @@ nonnegative integers; `null` and values of other types return an error.
 
 ## Coordinates
 
-Points (1/72 in), y down, in **spread** space: on a single-page spread the page's top-left is (0, 0); on a facing
-spread the right page starts at x = page width. `inspect_document` lists page bounds per spread. Page indices in
+Points (1/72 in; 72 / 25.4 pt = 1 mm), y down, in **spread** space: on a single-page spread the page's top-left is (0, 0); on a facing
+spread the right page starts at x = page width. All command length parameters — including `width`, `height`, `gutter`, `margins`, `bleed` and `slug` on `file.new` / `new_document` — are in points; `units` on `file.new` sets the document's ruler units only. `inspect_document` lists page bounds per spread. Page indices in
 `render_page` / `export_png` are 0-based. Commands that create items take `spread`: a body spread index, or
 `{"kind": "parent", "index": 0}` for a parent spread (its index in `parents` of `inspect_document`); any other
 value is an error. `pointer` events in connected mode may use `"space": "screen"` (egui points,
@@ -261,7 +264,7 @@ Use `execute` with `object.fit` to fit a selected graphic frame (or pass `ids`):
 | `inspect_document` | Pages, spreads, items (ids, bounds, fill, story), stories (overset), layers, styles, swatches, selection |
 | `get_story` | Text, frames, paragraphs, lines, overset of a story (`story` or text `frame`) |
 | `set_story_text` | Replace a story's text (`\n` = new paragraph) |
-| `new_document` | `file.new` (preset, intent, units, width, height, pages, startPage, facingPages, columns, gutter, margins, bleed, slug, title, primaryTextFrame) or `sample: true` |
+| `new_document` | `file.new` (preset, intent, units [ruler units only], width, height, pages, startPage, facingPages, binding, columns, gutter, margins, bleed, slug, title, primaryTextFrame — all sizes in pt) or `sample: true` |
 | `open_document` / `save_document` | Native `.designcraft` files |
 | `place_image` | Image from `path` or `base64` into `frame`, the selected frame, or a new frame at x, y, width |
 | `render_page` | Render a page → MCP image content (PNG, base64); optional `path` to also save it |
