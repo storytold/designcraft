@@ -666,6 +666,74 @@ fn x4_checks_ignore_whitespace_between_tokens() {
     assert!(issues.iter().any(|i| i == NO_INTENT) && issues.iter().any(|i| i == NO_INFO), "{issues:?}");
 }
 
+const NO_XMP_VERSION: &str = "the XMP metadata doesn't name PDF/X-4";
+const NO_XMP_DATE: &str = "the XMP metadata has no xmp:MetadataDate";
+const PDFXID: &str = "http://www.npes.org/pdfx/ns/id/";
+const XMP: &str = "http://ns.adobe.com/xap/1.0/";
+
+/// The PDF/X-4 issues of a file whose catalog metadata is an XMP packet holding `description`.
+fn xmp_issues(description: &str) -> Vec<String> {
+    let packet = format!(
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\
+         <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">{description}</rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
+    );
+    let metadata = format!("<</Type/Metadata/Subtype/XML/Length {}>>\nstream\n{packet}\nendstream", packet.len());
+    check_pdfx4(&assemble_x4(
+        &["<</Type/Catalog/Pages 2 0 R/Metadata 3 0 R>>", "<</Type/Pages/Kids[]/Count 0>>", &metadata],
+        "<</Size 4/Root 1 0 R>>",
+    ))
+}
+
+/// The XMP's PDF/X version and metadata date are found by namespace URI (#3144): declared on the
+/// property itself, bound to another prefix, or written as attributes of `rdf:Description`.
+#[test]
+fn xmp_properties_are_found_by_namespace_whatever_the_prefix_or_form() {
+    let date = "2026-01-02T03:04:05Z";
+    let packets = [
+        format!(
+            "<rdf:Description rdf:about=\"\"><pdfxid:GTS_PDFXVersion xmlns:pdfxid=\"{PDFXID}\">PDF/X-4</pdfxid:GTS_PDFXVersion>\
+             <xmp:MetadataDate xmlns:xmp=\"{XMP}\">{date}</xmp:MetadataDate></rdf:Description>"
+        ),
+        format!(
+            "<rdf:Description rdf:about=\"\" xmlns:x4=\"{PDFXID}\" xmlns:meta=\"{XMP}\">\
+             <x4:GTS_PDFXVersion>PDF/X-4</x4:GTS_PDFXVersion><meta:MetadataDate>{date}</meta:MetadataDate></rdf:Description>"
+        ),
+        format!(
+            "<rdf:Description rdf:about=\"\" xmlns:pdfxid=\"{PDFXID}\" xmlns:xmp=\"{XMP}\" \
+             pdfxid:GTS_PDFXVersion=\"PDF/X-4\" xmp:MetadataDate=\"{date}\"/>"
+        ),
+    ];
+    for packet in packets {
+        let issues = xmp_issues(&packet);
+        assert!(!issues.iter().any(|i| i == NO_XMP_VERSION || i == NO_XMP_DATE), "{packet}: {issues:?}");
+    }
+}
+
+/// A packet that names another PDF/X version, lacks the properties, uses their prefixes for
+/// other namespaces, or isn't well-formed still fails.
+#[test]
+fn xmp_without_a_pdfx4_version_or_metadata_date_fails() {
+    let packets = [
+        format!(
+            "<rdf:Description rdf:about=\"\" xmlns:pdfxid=\"{PDFXID}\"><pdfxid:GTS_PDFXVersion>PDF/X-1a:2003</pdfxid:GTS_PDFXVersion></rdf:Description>"
+        ),
+        "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:format>application/pdf</dc:format></rdf:Description>"
+            .to_string(),
+        "<rdf:Description rdf:about=\"\" xmlns:pdfxid=\"http://example.com/other/\" xmlns:xmp=\"http://example.com/xap/\">\
+         <pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion><xmp:MetadataDate>2026-01-02T03:04:05Z</xmp:MetadataDate></rdf:Description>"
+            .to_string(),
+        // An undefined entity isn't dropped to make `PDF/X-4`.
+        format!(
+            "<rdf:Description rdf:about=\"\" xmlns:pdfxid=\"{PDFXID}\" xmlns:xmp=\"{XMP}\">\
+             <pdfxid:GTS_PDFXVersion>PDF/X-&bogus;4</pdfxid:GTS_PDFXVersion><xmp:MetadataDate>2026-01-02T03:04:05Z</xmp:MetadataDate></rdf:Description>"
+        ),
+    ];
+    for packet in packets {
+        let issues = xmp_issues(&packet);
+        assert!(issues.iter().any(|i| i == NO_XMP_VERSION) && issues.iter().any(|i| i == NO_XMP_DATE), "{packet}: {issues:?}");
+    }
+}
+
 /// The output intent and the document information are found inside a compressed object stream,
 /// through a cross-reference stream.
 #[test]
@@ -716,4 +784,80 @@ fn x4_checks_read_object_streams() {
     out.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{xref}\n%%EOF\n").as_bytes());
     let issues = check_pdfx4(&out);
     assert!(!issues.iter().any(|i| i == NO_INTENT || i == NO_INFO), "{issues:?}");
+}
+
+/// #2947, #2948: the page boxes nest as PDF/X requires. The CropBox and the BleedBox lie within the MediaBox, the
+/// TrimBox (or ArtBox) within the BleedBox and the MediaBox, and the CropBox, the visible page,
+/// doesn't cut into the TrimBox. Boxes that agree to a hundredth of a point pass.
+#[test]
+fn page_boxes_must_nest() {
+    let boxes = |entries: &str| -> Vec<String> {
+        check_pdfx4(&tiny_pdf(entries, "")).into_iter().filter(|i| i.contains(" box") && !i.starts_with("every page")).collect()
+    };
+    // tiny_pdf's MediaBox is [0 0 100 100].
+    assert_eq!(boxes("/BleedBox[0 0 100 100]/TrimBox[9 9 91 91]"), Vec::<String>::new());
+    assert_eq!(boxes("/TrimBox[0 0 100.004 100]"), Vec::<String>::new(), "within a hundredth of a point");
+    assert_eq!(boxes("/CropBox[0 0 100 100]/TrimBox[9 9 91 91]"), Vec::<String>::new());
+    assert_eq!(boxes("/CropBox[30 30 60 60]/TrimBox[9 9 91 91]"), ["the crop box cuts into the trim box"]);
+    assert_eq!(boxes("/CropBox[-10 -10 110 110]/TrimBox[9 9 91 91]"), ["the crop box extends past the media box"]);
+    // A box past the media on one side can still be cut by the CropBox on another.
+    assert_eq!(
+        boxes("/CropBox[10 0 100 100]/TrimBox[5 0 105 100]"),
+        ["the trim box extends past the media box", "the crop box cuts into the trim box"]
+    );
+    // A box wholly off the media is past it, and has nothing on it for the CropBox to cut.
+    assert_eq!(boxes("/CropBox[0 0 90 100]/TrimBox[110 10 120 90]"), ["the trim box extends past the media box"]);
+    // A box just past the media edge, within the hundredth of a point, is on it and can be cut.
+    assert_eq!(boxes("/CropBox[0 0 90 100]/TrimBox[100.002 10 100.008 90]"), ["the crop box cuts into the trim box"]);
+    // The hundredth of a point is in points: with /UserUnit 10 a user unit is ten of them.
+    assert_eq!(boxes("/UserUnit 10/TrimBox[0 0 100.0005 100]"), Vec::<String>::new());
+    assert_eq!(boxes("/UserUnit 10/TrimBox[0 0 100.005 100]"), ["the trim box extends past the media box"]);
+    assert_eq!(boxes("/TrimBox[0 0 300 400]"), ["the trim box extends past the media box"]);
+    assert_eq!(boxes("/BleedBox[0 0 300 400]/TrimBox[9 9 91 91]"), ["the bleed box extends past the media box"]);
+    assert_eq!(boxes("/BleedBox[10 10 90 90]/TrimBox[9 9 91 91]"), ["the trim box extends past the bleed box"]);
+    assert_eq!(boxes("/ArtBox[-5 0 50 50]"), ["the art box extends past the media box"]);
+}
+
+/// A one-page PDF whose page dictionary (with `entries`) is in an object stream, found through a
+/// cross-reference stream: as writers that use `/ObjStm` save it.
+fn object_stream_pdf(entries: &str) -> Vec<u8> {
+    // Spaced as many writers space it: the bytes then hold no `/Type/Page/`, as a compressed
+    // object stream wouldn't either.
+    let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] {entries} >>");
+    let head = "3 0 ";
+    let objstm = format!("<</Type/ObjStm/N 1/First {}/Length {}>>\nstream\n{head}{page}\nendstream", head.len(), head.len() + page.len() + 1);
+    let mut out = b"%PDF-1.6\n".to_vec();
+    let mut offsets = Vec::new();
+    for (n, body) in [(1, "<</Type/Catalog/Pages 2 0 R>>".to_string()), (2, "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_string()), (4, objstm)] {
+        offsets.push((n, out.len()));
+        out.extend_from_slice(format!("{n} 0 obj\n{body}\nendobj\n").as_bytes());
+    }
+    let xref_at = out.len();
+    // W [1 4 2]: type, offset or object stream number, generation or index.
+    let row = |t: u8, a: u32, b: u16| -> Vec<u8> { [vec![t], a.to_be_bytes().to_vec(), b.to_be_bytes().to_vec()].concat() };
+    let at = |n: u32| offsets.iter().find(|(m, _)| *m == n).map_or(0, |(_, o)| *o as u32);
+    let data = [row(0, 0, 65535), row(1, at(1), 0), row(1, at(2), 0), row(2, 4, 0), row(1, at(4), 0), row(1, xref_at as u32, 0)].concat();
+    out.extend_from_slice(format!("5 0 obj\n<</Type/XRef/Size 6/W[1 4 2]/Root 1 0 R/Length {}>>\nstream\n", data.len()).as_bytes());
+    out.extend_from_slice(&data);
+    out.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{xref_at}\n%%EOF\n").as_bytes());
+    out
+}
+
+/// #2943: the trim check reads each page as an object, so a page with neither a TrimBox nor an
+/// ArtBox fails wherever its dictionary is, an object stream included. A TrimBox or an ArtBox
+/// passes.
+#[test]
+fn a_page_without_a_trim_box_fails_wherever_it_is_stored() {
+    let trim = |pdf: &[u8]| check_pdfx4(pdf).iter().any(|i| i == "every page needs a trim box");
+    assert_eq!(craft_pdf::syntax::Pdf::new(object_stream_pdf("").to_vec()).map(|p| p.pages().len()).ok(), Some(1), "the fixture reads");
+    assert!(trim(&object_stream_pdf("")), "in an object stream");
+    assert!(!trim(&object_stream_pdf("/TrimBox[5 5 95 95]")));
+    assert!(!trim(&object_stream_pdf("/ArtBox[5 5 95 95]")), "an ArtBox will do");
+    assert!(trim(&object_stream_pdf("/ArtBox null")), "a null box is no box");
+    assert!(trim(&tiny_pdf("/TrimBox null", "")), "a null box is no box");
+    assert!(trim(&tiny_pdf("/TrimBox 5", "")), "nor is a number");
+    assert!(trim(&tiny_pdf("/TrimBox[5 5 95 95 100]", "")), "nor five numbers");
+    assert!(trim(&tiny_pdf("/TrimBox[5 5 95 /x]", "")), "nor three numbers and a name");
+    assert!(trim(&tiny_pdf("", "")));
+    assert!(!trim(&tiny_pdf("/TrimBox[5 5 95 95]", "")));
 }
