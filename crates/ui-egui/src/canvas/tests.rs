@@ -1,8 +1,46 @@
 use designcraft_geom::Unit;
 use egui_kittest::{Harness, kittest::Queryable};
 
+use super::rulers::{RULER_UNITS, ruler_units};
 use super::text_overlay::inverse_under;
 use super::*;
+
+/// H (歯) joins the ruler menus with Show CJK Features only, as in InDesign's Japanese ruler
+/// list; 級 (Q) is a text-size unit and never a ruler unit. #1074's English lists stay.
+#[test]
+fn ruler_menus_offer_h_with_show_cjk_features() {
+    assert_eq!(ruler_units(false, None), RULER_UNITS.to_vec());
+    assert!(!ruler_units(false, None).contains(&Unit::Q));
+    let units = ruler_units(true, None);
+    assert_eq!(units.len(), RULER_UNITS.len() + 1);
+    assert_eq!(&units[..RULER_UNITS.len()], &RULER_UNITS[..]);
+    assert_eq!(&units[RULER_UNITS.len()..], &[Unit::Ha][..]);
+    assert!(!units.contains(&Unit::Q), "InDesign's Japanese ruler list has 歯, not 級: {units:?}");
+    // A document already in Q or H keeps its unit, and the menu never repeats one.
+    for cjk in [false, true] {
+        let units = ruler_units(cjk, Some(Unit::Q));
+        assert_eq!(units.iter().filter(|u| **u == Unit::Q).count(), 1);
+        assert_eq!(*units.last().unwrap(), Unit::Q, "a document's Q stays at the end of the list");
+        assert_eq!(units.len(), RULER_UNITS.len() + 1 + usize::from(cjk), "Q is never one of the ruler's own units");
+        let units = ruler_units(cjk, Some(Unit::Ha));
+        assert_eq!(units.iter().filter(|u| **u == Unit::Ha).count(), 1);
+        assert_eq!(*units.last().unwrap(), Unit::Ha, "the CJK list keeps its InDesign order");
+        assert_eq!(units.len(), RULER_UNITS.len() + 1, "H is in the CJK list and appended for English menus");
+        let units = ruler_units(cjk, Some(Unit::Points));
+        assert_eq!(units.len(), if cjk { RULER_UNITS.len() + 1 } else { RULER_UNITS.len() });
+    }
+    // The gate follows the Japanese interface, as every other CJK-only feature does.
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    assert!(!crate::cjk_features(&app));
+    assert_eq!(ruler_units(crate::cjk_features(&app), None), RULER_UNITS.to_vec());
+    app.ui.language = "ja".into();
+    assert!(crate::cjk_features(&app));
+    let units = ruler_units(crate::cjk_features(&app), None);
+    assert!(units.contains(&Unit::Ha) && !units.contains(&Unit::Q), "{units:?}");
+    app.session.prefs.cjk_features = Some(false);
+    assert!(!crate::cjk_features(&app), "the explicit preference wins over the interface language");
+    assert_eq!(ruler_units(crate::cjk_features(&app), None), RULER_UNITS.to_vec());
+}
 
 /// A place-cursor drag past its 3-point threshold but short of egui's drag distance previews
 /// a frame, and the release places that frame: what's shown is what lands.
