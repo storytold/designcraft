@@ -112,6 +112,68 @@ fn to_png_survives_a_mismatched_buffer() {
 }
 
 #[test]
+fn to_png_parity_color_alpha_no_icc_no_phys_and_zero_guard() {
+    let rendered = Rendered {
+        width: 2,
+        height: 2,
+        pixels: vec![
+            128, 64, 0, 128, // premultiplied half-alpha -> straight [255, 128, 0, 128]
+            10, 20, 30, 255, // opaque
+            0, 0, 0, 0, // transparent
+            255, 0, 0, 255, // opaque red
+        ],
+    };
+    let png = rendered.to_png();
+    let decoded = craft_image_codecs::decode(&png).expect("valid PNG");
+    assert_eq!(decoded.dimensions(), (2, 2));
+    assert_eq!(decoded.layout(), craft_image_codecs::ChannelLayout::Rgba);
+    assert_eq!(decoded.sample_type(), craft_image_codecs::SampleType::U8);
+    assert_eq!(decoded.icc, None);
+    assert_eq!(decoded.meta.dpi, None);
+    assert_eq!(designcraft_images::raster_resolution(&png), None);
+    assert_eq!(decoded.data(), &[255, 128, 0, 128, 10, 20, 30, 255, 0, 0, 0, 0, 255, 0, 0, 255]);
+
+    assert!(Rendered { width: 0, height: 0, pixels: vec![] }.to_png().is_empty());
+    assert!(Rendered { width: 0, height: 4, pixels: vec![] }.to_png().is_empty());
+    assert!(Rendered { width: 4, height: 0, pixels: vec![] }.to_png().is_empty());
+}
+
+#[test]
+fn to_jpeg_parity_white_backdrop_quality_no_icc_no_density_and_guards() {
+    let rendered = Rendered {
+        width: 2,
+        height: 2,
+        pixels: vec![
+            128, 0, 0, 128, // premultiplied half-alpha red over white -> ~[255, 127, 127]
+            0, 0, 0, 0, // transparent -> white [255, 255, 255]
+            10, 20, 30, 255, // opaque dark
+            0, 255, 0, 255, // opaque green
+        ],
+    };
+    let jpeg = rendered.to_jpeg(95);
+    let decoded = craft_image_codecs::decode(&jpeg).expect("valid JPEG");
+    assert_eq!(decoded.dimensions(), (2, 2));
+    assert_eq!(decoded.layout(), craft_image_codecs::ChannelLayout::Rgb);
+    assert_eq!(decoded.sample_type(), craft_image_codecs::SampleType::U8);
+    assert_eq!(decoded.icc, None);
+    assert_eq!(decoded.meta.dpi, None);
+    assert_eq!(designcraft_images::raster_resolution(&jpeg), None);
+
+    // Quality clamping (0 -> 1, 200 -> 100) produces valid JPEGs and respects quality ordering.
+    let low = rendered.to_jpeg(0);
+    let high = rendered.to_jpeg(200);
+    assert_eq!(craft_image_codecs::decode(&low).expect("clamped low").dimensions(), (2, 2));
+    assert_eq!(craft_image_codecs::decode(&high).expect("clamped high").dimensions(), (2, 2));
+
+    // Mismatched short buffer survives like to_png, and zero dimensions return empty.
+    let short = Rendered { width: 4, height: 4, pixels: vec![255; 10] }.to_jpeg(90);
+    assert_eq!(craft_image_codecs::decode(&short).expect("short buffer").dimensions(), (4, 4));
+    assert!(Rendered { width: 0, height: 0, pixels: vec![] }.to_jpeg(90).is_empty());
+    assert!(Rendered { width: 0, height: 4, pixels: vec![] }.to_jpeg(90).is_empty());
+    assert!(Rendered { width: 4, height: 0, pixels: vec![] }.to_jpeg(90).is_empty());
+}
+
+#[test]
 fn proof_view_simulates_the_target() {
     use designcraft_color::cms::{ProofSetup, ProofTarget};
     let red = |a: u8| Rendered { width: 1, height: 1, pixels: vec![a, 0, 0, a] };
@@ -851,6 +913,41 @@ fn dotted_strokes_draw_every_dot() {
     let outline = kurbo::stroke(kurbo::Shape::path_elements(&edge, 0.01), &stroke, &kurbo::StrokeOpts::default(), 0.01);
     let dots = outline.elements().iter().filter(|e| matches!(e, kurbo::PathEl::MoveTo(_))).count();
     assert_eq!(dots, 13);
+}
+
+/// An IDML `StrokeStyle/$ID/Dashed` names no dash array, and `type: "dashed"` on a cell
+/// stroke sets none either, so the stroke drew **solid** — a dashed rule came back solid from
+/// an IDML round trip (#1467). With no pattern of its own it draws three weights on, two off,
+/// which is what a dashed paragraph border and a cell stroke already resolved to.
+#[test]
+fn a_dashed_stroke_without_a_pattern_draws_dashed() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut line = |y: f64, kind: designcraft_doc::StrokeType| {
+        let id = designcraft_doc::ItemId(d.alloc());
+        let path = designcraft_geom::shapes::line(designcraft_geom::Point::new(100.0, y), designcraft_geom::Point::new(400.0, y));
+        let mut it = Item::new(id, lid, designcraft_doc::Shape::GraphicLine, path);
+        it.stroke = designcraft_doc::Stroke { swatch: designcraft_color::swatch::BLACK.into(), weight: 2.0, kind, ..Default::default() };
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    };
+    // Weight 2, so the dashes are 6 pt on and 4 pt off from x = 100.
+    line(200.0, designcraft_doc::StrokeType::Dashed { pattern: vec![] });
+    line(300.0, designcraft_doc::StrokeType::Dashed { pattern: vec![6.0, 4.0] });
+    line(400.0, designcraft_doc::StrokeType::Solid);
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    let ink = |x: u32, y: u32| img.pixel(x, y)[0] < 64;
+    let paper = |x: u32, y: u32| img.pixel(x, y)[0] > 192;
+    for y in [200, 300] {
+        assert!(ink(102, y), "{y}: the first dash");
+        assert!(paper(108, y), "{y}: the first gap");
+        assert!(ink(112, y), "{y}: the second dash");
+        assert!(paper(118, y), "{y}: the second gap");
+    }
+    // The solid line has no gaps, which is how the dashed ones looked before.
+    assert!(ink(102, 400) && ink(108, 400) && ink(112, 400) && ink(118, 400));
 }
 
 /// The size the image cache budgets for a decode is the size the decode has: a PDF page by the

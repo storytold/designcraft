@@ -29,6 +29,7 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
         || old.layers != new.layers
         || old.settings != new.settings
         || old.sections != new.sections
+        || old.title != new.title
         || old.text_variables != new.text_variables
         || old.footnote_options != new.footnote_options
         || old.xref_formats != new.xref_formats
@@ -112,11 +113,7 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
             let cur = c.get(new, sid, None);
             let changed = designcraft_compose::Cache::changed_frames(&prev, &cur);
             for f in changed {
-                for d in [old, new] {
-                    if d.find(f).is_some() {
-                        out.push(frame_area(d, f)?);
-                    }
-                }
+                out.extend(changed_frame_areas(old, new, f)?);
             }
             continue;
         }
@@ -174,35 +171,63 @@ fn item_area(it: &Item) -> Option<Rect> {
     // and feathers stay inside the shape.
     let scale = max_scale(it.xf)?;
     let stroke = it.stroke.extent().max(0.0) * scale;
-    let pad = stroke + 2.0 + if it.is_text_frame() { 24.0 } else { 0.0 } + crate::fx::outset_scaled(it, scale);
+    let pad = stroke + 2.0 + crate::fx::outset_scaled(it, scale);
     if !pad.is_finite() {
         return None;
     }
     Some(painted_bounds(it)?.inflate(pad, pad))
 }
 
+/// How far a text frame's glyphs paint past its text box: descenders below a frame fitted to its
+/// last baseline, italics, swashes and big initials.
+const GLYPH_OVERHANG: f64 = 24.0;
+
 /// An item's bounds, grown to its text: text is composed in the box around the frame's path in
 /// the frame's own coordinates, which a sheared then rotated frame turns past its path's bounds.
-/// Its children's bounds include their strokes. None when a child's transform is not finite.
+/// Its children's bounds include their strokes and, for text frames, their glyphs' overhang. None
+/// when a child's transform is not finite.
 fn painted_bounds(it: &Item) -> Option<Rect> {
     let mut b = it.bounds();
     if it.is_text_frame() {
-        b = b.union(it.xf.transform_rect_bbox(it.inner_bounds()));
+        // The allowance applies in the frame's own axes: a turned frame's ink reaches past its
+        // turned box's bounding box, which a pad applied after the transform would miss.
+        b = b.union(it.xf.transform_rect_bbox(it.inner_bounds().inflate(GLYPH_OVERHANG, GLYPH_OVERHANG)));
     }
     for c in it.children() {
-        let stroke = c.stroke.extent().max(0.0) * max_scale(c.xf)?;
-        b = b.union(it.xf.transform_rect_bbox(painted_bounds(c)?.inflate(stroke, stroke)));
+        let pad = c.stroke.extent().max(0.0) * max_scale(c.xf)?;
+        b = b.union(it.xf.transform_rect_bbox(painted_bounds(c)?.inflate(pad, pad)));
     }
     Some(b)
+}
+
+/// The areas of changed frame `f` before and after an edit. None (repaint everything) for a
+/// text frame anchored in either document: it isn't on a spread there (so it has no area of its
+/// own here) but is drawn inside the text it is anchored in, wherever that is laid out, also when
+/// it is on a spread in the other document. A frame that is neither on a spread nor anchored in
+/// either document is drawn nowhere and adds nothing. Anchored items are searched (a scan of the
+/// whole document) only in a version where the frame is not on a spread: item ids are unique in
+/// a document, and anchoring takes an item off its spread.
+fn changed_frame_areas(old: &Document, new: &Document, f: ItemId) -> Option<Vec<(SpreadRef, Rect)>> {
+    let mut areas = Vec::new();
+    for d in [old, new] {
+        if d.find(f).is_some() {
+            areas.push(frame_area(d, f)?);
+        } else if d.anchored_item(f).is_some() {
+            return None;
+        }
+    }
+    Some(areas)
 }
 
 /// A text frame's area: its spread and bounds with room for glyph overhang.
 fn frame_area(d: &Document, f: ItemId) -> Option<(SpreadRef, Rect)> {
     let loc = d.find(f)?;
     let it = d.item_at(&loc)?;
-    let b = d.parent_xf(&loc).transform_rect_bbox(painted_bounds(it)?);
+    let pxf = d.parent_xf(&loc);
+    let b = pxf.transform_rect_bbox(painted_bounds(it)?);
     // Overhang of italics, swashes and big initials, and anchored objects pinned to lines.
-    Some((loc.spread, b.inflate(24.0 + 0.1 * b.width().max(b.height()), 24.0)))
+    let glyph = GLYPH_OVERHANG * max_scale(pxf * it.xf)?.max(1.0);
+    Some((loc.spread, b.inflate(glyph + 0.1 * b.width().max(b.height()), glyph)))
 }
 
 #[cfg(test)]
@@ -360,6 +385,56 @@ mod tests {
     }
 
     #[test]
+    fn editing_the_story_of_an_anchored_text_frame_repaints_everything() {
+        let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+        let lid = d.default_layer();
+        let (_, host) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 72.0, 300.0, 200.0), lid, "", ParaFormat::default()).unwrap();
+        let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 100.0, 40.0), lid, "Inner", ParaFormat::default()).unwrap();
+        let it = d.item(fid).unwrap().clone();
+        d.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != fid);
+        d.story_mut(host).unwrap().insert_object(0, designcraft_doc::AnchoredObject::new(it, Default::default()));
+        d.check().unwrap();
+        let cache = designcraft_compose::Cache::new();
+        let _ = cache.get(&d, sid, None);
+        let old = d.clone();
+        d.story_mut(sid).unwrap().insert(5, " text");
+        assert!(damage(&old, &d).is_none());
+        assert!(damage_with(&old, &d, Some(&cache)).is_none());
+    }
+
+    /// Only an anchored frame repaints everything: a frame on a spread damages its areas, and
+    /// one that is nowhere damages nothing.
+    #[test]
+    fn changed_frame_areas_repaint_everything_for_anchored_frames_only() {
+        let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+        let lid = d.default_layer();
+        let (on_spread, host) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 72.0, 300.0, 200.0), lid, "", ParaFormat::default()).unwrap();
+        let (fid, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 100.0, 40.0), lid, "Inner", ParaFormat::default()).unwrap();
+        let it = d.item(fid).unwrap().clone();
+        d.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != fid);
+        d.story_mut(host).unwrap().insert_object(0, designcraft_doc::AnchoredObject::new(it, Default::default()));
+        assert!(changed_frame_areas(&d, &d, fid).is_none(), "anchored");
+        assert_eq!(changed_frame_areas(&d, &d, on_spread).map(|a| a.len()), Some(2), "before and after");
+        assert_eq!(changed_frame_areas(&d, &d, ItemId(u64::MAX)), Some(Vec::new()), "nowhere");
+    }
+
+    /// A frame on a spread in one document and anchored in the other repaints everything, both
+    /// ways: its anchored placement is drawn inside its host's text, outside the spread area.
+    #[test]
+    fn a_frame_moving_between_a_spread_and_an_anchor_repaints_everything() {
+        let mut on_spread = Document::new(&NewDocument { pages: 1, ..Default::default() });
+        let lid = on_spread.default_layer();
+        let (_, host) = on_spread.add_text_frame(SpreadRef::Doc(0), Rect::new(72.0, 72.0, 300.0, 200.0), lid, "", ParaFormat::default()).unwrap();
+        let (fid, _) = on_spread.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 100.0, 40.0), lid, "Inner", ParaFormat::default()).unwrap();
+        let mut anchored = on_spread.clone();
+        let it = anchored.item(fid).unwrap().clone();
+        anchored.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != fid);
+        anchored.story_mut(host).unwrap().insert_object(0, designcraft_doc::AnchoredObject::new(it, Default::default()));
+        assert!(changed_frame_areas(&on_spread, &anchored, fid).is_none(), "spread to anchor");
+        assert!(changed_frame_areas(&anchored, &on_spread, fid).is_none(), "anchor to spread");
+    }
+
+    #[test]
     fn only_changed_frames_of_a_thread_are_damaged() {
         let mut d = Document::new(&NewDocument { pages: 3, facing_pages: false, ..Default::default() });
         let lid = d.default_layer();
@@ -495,9 +570,68 @@ mod tests {
         assert!(changed.iter().any(|p| p.x < 70.0), "the child's stroke paints its scaled width");
     }
 
+    /// Text in a group paints its descenders below its frame, as a lone frame's do, and moving the
+    /// group damages them where they were and where they are (#3193). The canvas passes its
+    /// composition cache, which finds the text unchanged by the move, so only the group's own
+    /// area covers its text.
+    /// A turned text frame inside a group reaches the glyph allowance at its box's corners, which
+    /// the turn swings outside a pad applied after the child's transform.
+    #[test]
+    fn a_turned_text_frame_in_a_group_damages_its_glyph_allowance_corners() {
+        use designcraft_geom::{Affine, Point};
+        let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+        let lid = d.default_layer();
+        let (f, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 200.0, 450.0, 400.0), lid, "gjpqy", ParaFormat::default()).unwrap();
+        let turned = Affine::translate((150.0, 60.0)) * Affine::rotate(45f64.to_radians());
+        d.item_mut(f).unwrap().xf = turned;
+        let inner = d.item(f).unwrap().inner_bounds();
+        let ink = turned.transform_rect_bbox(inner.inflate(GLYPH_OVERHANG, GLYPH_OVERHANG));
+        let i = d.spreads[0].items.iter().position(|it| it.id == f).unwrap();
+        let frame = Arc::make_mut(&mut d.spreads[0]).items.remove(i);
+        let gid = ItemId(d.alloc());
+        let mut group = Item::new(gid, lid, designcraft_doc::Shape::Group, Default::default());
+        group.content = designcraft_doc::Content::Group { items: vec![frame] };
+        d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+        let area = item_area(d.item(gid).unwrap()).expect("a group has a damaging area");
+        for p in [Point::new(ink.x0, ink.y0), Point::new(ink.x1, ink.y0), Point::new(ink.x0, ink.y1), Point::new(ink.x1, ink.y1)] {
+            assert!(area.contains(p), "the group's damage misses the glyph allowance at {p:?}");
+        }
+    }
+
+    #[test]
+    fn moving_a_group_damages_its_text_below_the_frame() {
+        let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+        let lid = d.default_layer();
+        let text = "gjpqy gjpqy";
+        let (f, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 200.0, 450.0, 400.0), lid, text, ParaFormat::default()).unwrap();
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |c| c.over.size = Some(48.0));
+        // Fit Frame to Content: the frame ends at the baseline, the descenders below it.
+        let baseline = designcraft_compose::Cache::new().get(&d, sid, None).frame(f).unwrap().lines[0].baseline;
+        let bottom = baseline + 1.0;
+        d.item_mut(f).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(100.0, 200.0, 450.0, bottom));
+        let i = d.spreads[0].items.iter().position(|it| it.id == f).unwrap();
+        let frame = Arc::make_mut(&mut d.spreads[0]).items.remove(i);
+        let gid = ItemId(d.alloc());
+        let mut group = Item::new(gid, lid, designcraft_doc::Shape::Group, Default::default());
+        group.content = designcraft_doc::Content::Group { items: vec![frame] };
+        d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+        // The canvas has composed the version it shows.
+        let cache = designcraft_compose::Cache::new();
+        let _ = cache.get(&d, sid, None);
+        let old = d.clone();
+        d.item_mut(gid).unwrap().xf = designcraft_geom::Affine::translate((0.0, -80.0));
+        let dmg = damage_with(&old, &d, Some(&cache)).expect("bounded damage");
+        let changed = changed_pixels_in(&old, &d, &dmg);
+        assert!(changed.iter().any(|p| p.y > bottom), "the descenders paint below the frame");
+    }
+
     /// The pixels a page render changes from `old` to `new`, each checked to lie in the damage.
     fn changed_pixels_in_damage(old: &Document, new: &Document) -> Vec<designcraft_geom::Point> {
-        let dmg = damage(old, new).expect("bounded damage");
+        changed_pixels_in(old, new, &damage(old, new).expect("bounded damage"))
+    }
+
+    /// The pixels a page render changes from `old` to `new`, each checked to lie in `dmg`.
+    fn changed_pixels_in(old: &Document, new: &Document, dmg: &[(SpreadRef, Rect)]) -> Vec<designcraft_geom::Point> {
         let cache = designcraft_compose::Cache::new();
         let mut r = crate::Renderer::new();
         r.threads = 0;
@@ -516,5 +650,17 @@ mod tests {
             }
         }
         changed
+    }
+
+    /// #3258: saving under a new name changes `doc.title` without touching spreads or stories;
+    /// damage reports a full repaint so File Name variables on document and parent pages redraw.
+    #[test]
+    fn renaming_document_damages_canvas() {
+        let mut d = Document::new(&NewDocument { pages: 1, title: "Untitled-1".into(), ..Default::default() });
+        let old = d.clone();
+        let cache = designcraft_compose::Cache::new();
+        d.title = "CatalogEdition".into();
+        assert!(damage(&old, &d).is_none());
+        assert!(damage_with(&old, &d, Some(&cache)).is_none());
     }
 }
