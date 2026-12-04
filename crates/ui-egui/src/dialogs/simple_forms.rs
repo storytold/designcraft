@@ -572,7 +572,9 @@ mod tests {
             assert!(h.query_by_role_and_label(Role::Button, word).is_none(), "the question has no {word}");
         }
         let left = |label: &str| h.get_by_role_and_label(Role::Button, label).rect().center().x;
-        let order = if cfg!(windows) { ["Save", "Don't Save", "Cancel"] } else { ["Don't Save", "Cancel", "Save"] };
+        // The footer orders by the OS the craft shell runs on, which need not be the machine running the test.
+        let windows = craft_ui::runtime::windows::os_of(&h.ctx) == craft_host::target::Os::Windows;
+        let order = if windows { ["Save", "Don't Save", "Cancel"] } else { ["Don't Save", "Cancel", "Save"] };
         assert!(left(order[0]) < left(order[1]) && left(order[1]) < left(order[2]), "the buttons read {order:?} from left to right");
     }
 
