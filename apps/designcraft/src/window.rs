@@ -285,13 +285,23 @@ impl Tracker {
         }
         if self.settling.is_none() {
             if self.unapplied {
-                let mut current = None;
+                let mut current = self.initial;
                 observed.apply(&mut current);
                 if let Some(current) = current {
                     if let Some(until) = self.unapplied_until {
                         let until = until.min(now + SETTLE_WAIT);
-                        self.initial = Some(current);
-                        self.unapplied_until = (now < until).then_some(until);
+                        if now < until {
+                            self.initial = Some(current);
+                            self.unapplied_until = Some(until);
+                        } else {
+                            self.unapplied_until = None;
+                            if self.initial.is_some_and(|initial| initial != current) {
+                                self.geometry = Some(current);
+                                self.unapplied = false;
+                            } else if self.initial.is_none() {
+                                self.initial = Some(current);
+                            }
+                        }
                     } else if self.initial.is_some_and(|initial| initial != current) {
                         self.geometry = Some(current);
                         self.unapplied = false;
@@ -505,6 +515,30 @@ mod tests {
         assert_eq!(tracked, Some(geometry(None, [1100.0, 700.0], false)));
         Observation { maximized: true, size: [1800.0, 1000.0], ..observation }.apply(&mut tracked);
         assert_eq!(tracked, Some(geometry(None, [1100.0, 700.0], true)));
+    }
+
+    #[test]
+    fn unapplied_restore_keeps_observed_size_on_later_state_change() {
+        for fullscreen in [false, true] {
+            let saved = geometry(Some([30, 45]), [1100.0, 700.0], false);
+            let mut tracker = Tracker::new(None, Some(saved), None);
+            let normal = Observation { pos: None, size: [1300.0, 800.0], minimized: false, maximized: false, fullscreen: false };
+            tracker.observe(0.0, normal);
+            tracker.observe(1.0, normal);
+            tracker.observe(3.0, Observation { maximized: !fullscreen, fullscreen, size: [1800.0, 1000.0], ..normal });
+            assert_eq!(tracker.geometry, Some(WindowGeometry { pos: None, size: normal.size, maximized: !fullscreen, fullscreen }));
+        }
+    }
+
+    #[test]
+    fn unapplied_restore_detects_first_change_after_a_quiet_deadline() {
+        let saved = geometry(Some([30, 45]), [1100.0, 700.0], false);
+        let mut tracker = Tracker::new(None, Some(saved), None);
+        let initial = Observation { pos: None, size: DEFAULT_SIZE, minimized: false, maximized: false, fullscreen: false };
+        tracker.observe(0.0, initial);
+        let changed = Observation { size: [1200.0, 800.0], ..initial };
+        tracker.observe(3.0, changed);
+        assert_eq!(tracker.geometry, Some(geometry(None, changed.size, false)));
     }
 
     #[test]
