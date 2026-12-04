@@ -24,7 +24,7 @@ mod options;
 pub(crate) mod paragraph_forms;
 mod preferences;
 mod special_forms;
-mod style_cjk;
+pub(crate) mod style_cjk;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod successor_dialog_tests;

@@ -163,7 +163,7 @@ pub(super) fn kinsoku_sets(doc: &designcraft_doc::Document) -> Vec<Kinsoku> {
 }
 
 /// The built-in mojikumi sets (`designcraft_doc::mojikumi::Rules`) and their labels.
-const BUILT_IN_MOJIKUMI: &[(&str, &str)] = &[
+pub(crate) const BUILT_IN_MOJIKUMI: &[(&str, &str)] = &[
     ("LineEndAllOneHalfEmEnum", "Half-Width Line-End Punctuation"),
     ("LineEndAllOneEmEnum", "Full-Width Line-End Punctuation"),
     ("SimpChineseDefault", "Simplified Chinese Punctuation"),
@@ -232,7 +232,9 @@ mod tests {
         doc.styles_mut().mojikumi_tables.push(designcraft_doc::cjk::MojikumiTable { name: "House".into(), ..Default::default() });
         let menu = mojikumi_sets(&doc, "");
         let built_in: Vec<_> = menu.iter().filter(|(v, _)| mojikumi_built_in(v)).collect();
-        assert!(built_in.len() >= 2, "{menu:?}");
+        // Every built-in set, in the order they are listed.
+        let listed: Vec<_> = built_in.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
+        assert_eq!(listed, BUILT_IN_MOJIKUMI, "{menu:?}");
         for (value, label) in &built_in {
             assert!(matches!(designcraft_doc::mojikumi::Rules::resolve(&doc.styles, value), Ok(Some(_))), "{value} is applied");
             assert!(!label.is_empty() && label != value, "{value} has a name of its own");
