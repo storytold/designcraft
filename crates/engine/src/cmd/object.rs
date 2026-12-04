@@ -52,7 +52,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create Frame",
             [],
             None,
-            "{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, caret?: bool, vertical?: bool (text: a new vertical story)}",
+            "{spread?: index | {kind: doc|parent, index} (a parent spread: index into `parents` of document.inspect), rect: [x0,y0,x1,y1] (spread coords), shape?: rectangle|ellipse|polygon, content?: graphic|text|unassigned, sides?: 6, starInset?: 0–100 (%), text?: string, caret?: bool, vertical?: bool (text: a new vertical story)}. A graphic frame takes the default graphic frame style; a text frame takes the default text frame style, with its Text Frame General Options and paragraph style",
             has_doc,
             frame_create
         ),
@@ -1100,9 +1100,23 @@ fn frame_create(s: &mut Session, p: &Value) -> Result<Value> {
         };
         if content == "text" {
             let (id, sid) = d.add_text_frame(sr, rect, lid, &text, ParaFormat { style: d.styles.default_paragraph.clone(), ..Default::default() })?;
+            // The default text frame style again on the frame's own shape (its corners follow the
+            // shape), and its paragraph styles on the text, as `style.object.apply` gives them.
+            let os = d.styles.object_style(&d.styles.default_text_frame).cloned();
             if let Some(it) = d.item_mut(id) {
                 it.path = path;
                 it.shape = sh;
+                if let Some(os) = &os {
+                    os.apply_to(it);
+                }
+            }
+            if let Some(os) = &os
+                && os.paragraph_style.is_some()
+            {
+                let styles = d.styles.clone();
+                if let Some(st) = d.story_mut(sid) {
+                    os.restyle(&styles, st);
+                }
             }
             super::text::set_story_direction(d, &[sid], vertical);
             *sel = if caret {
@@ -1116,8 +1130,8 @@ fn frame_create(s: &mut Session, p: &Value) -> Result<Value> {
         let mut it = Item::new(id, lid, sh, path);
         if content == "graphic" {
             it.object_style = d.styles.default_graphic_frame.clone();
-            if let Some(e) = d.styles.object_effects(&it.object_style) {
-                it.effects = e.clone();
+            if let Some(os) = d.styles.object_style(&it.object_style) {
+                os.apply_to(&mut it);
             }
         } else {
             // Shapes drawn with Rectangle/Ellipse/Polygon get the document's fill and stroke

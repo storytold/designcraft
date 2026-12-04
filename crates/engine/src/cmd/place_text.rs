@@ -341,6 +341,7 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         let pages = want.div_ceil(per_page).clamp(1, max_pages - added);
         let parent = d.page_loc(page).and_then(|(si, pi)| d.spreads[si].pages[pi].parent);
         new_pages.extend(d.insert_pages(Some(page), pages, parent)?);
+        let first_frame = made.len();
         for pg in page + 1..=page + pages {
             let (si, pi) = d.page_loc(pg).ok_or_else(|| bad(cmd, "page insert failed"))?;
             let columns = d.spreads[si].pages[pi].columns.clone();
@@ -352,6 +353,18 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
                     tf.options.gutter = columns.gutter;
                 }
             }
+        }
+        // A paragraph that spans columns is set across them and their gutters, and a table takes
+        // at least a point of width, so either can fit where every column has no width.
+        let spans = |p: &ParaFormat| matches!(d.styles.resolve_para(p).0.span_columns, designcraft_doc::SpanColumns::Span(n) if n != 1);
+        let wide = d.story(sid).is_some_and(|st| !st.tables.is_empty() || st.paras.get(st.para_at(at)..).unwrap_or_default().iter().any(spans));
+        let positive = |r: &Rect| r.width() > 0.0 && r.height() > 0.0;
+        let usable = designcraft_compose::frame_specs(d, sid)
+            .iter()
+            .filter(|f| made[first_frame..].contains(&f.id))
+            .any(|f| positive(&f.area) && (wide || f.columns().iter().any(positive)));
+        if !usable {
+            return Err(bad(cmd, "autoflow stopped because the new pages have no usable text area"));
         }
         added += pages;
     }
