@@ -238,8 +238,8 @@ fn begin_guide_drag(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Respons
         }
     } else if rect.contains(o)
         && matches!(app.session.tool_id(), "selection" | "directSelection")
-        && let Some((r, pi, gi, orientation)) = guide_at(app, xf, o)
         && !over_handle(app, xf, o)
+        && let Some((r, pi, gi, orientation)) = guide_at(app, xf, o)
     {
         let shift = ui.input(|i| i.modifiers.shift);
         // A press on a guide selects it (Shift: on release, as a click adds or removes it).
