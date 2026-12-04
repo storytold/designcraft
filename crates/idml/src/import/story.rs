@@ -94,6 +94,7 @@ impl<'r> Importer<'r> {
             direction: if source.right_to_left() { designcraft_doc::TextDirection::RightToLeft } else { designcraft_doc::TextDirection::LeftToRight },
             vertical: source.vertical(),
             optical_margin,
+            frame_grid: frame_grid_in(&source),
             rev: 0,
             tables,
             notes,
@@ -351,7 +352,7 @@ impl<'r> Importer<'r> {
                             b.push(&designcraft_doc::OBJECT_MARK.to_string(), cf);
                         }
                     }
-                    "Properties" | "Note" | "StoryPreference" | "InCopyExportOption" => {}
+                    "Properties" | "Note" | "StoryPreference" | "InCopyExportOption" | "GridDataInformation" => {}
                     _ => {
                         if let craft_idml::model::TextNode::Other(other) = node {
                             let nested = craft_idml::model::Story::from_el(other);
@@ -518,3 +519,47 @@ impl StoryBuilder {
 
 /// Deepest table-in-cell or note nesting the drop cap pass walks into.
 pub(super) const MAX_STORY_NESTING: usize = 32;
+
+/// The frame grid of a story whose `StoryPreference` has `FrameType="FrameGridType"`: its
+/// `GridDataInformation` (the cell size, scales in percent and aki, and the format Apply Grid Format
+/// copies), with our defaults for what it leaves out. Other stories have none.
+fn frame_grid_in(story: &craft_idml::model::Story) -> Option<designcraft_doc::FrameGrid> {
+    if story.preference().and_then(|p| p.get("FrameType").map(str::to_string)).as_deref() != Some("FrameGridType") {
+        return None;
+    }
+    let data = story.children.iter().find_map(|c| match c {
+        craft_idml::model::TextNode::Other(e) if e.local() == "GridDataInformation" => Some(crate::xml::from_craft(e.clone())),
+        _ => None,
+    });
+    Some(grid_data_in(data.as_ref()))
+}
+
+/// A `GridDataInformation` (a story's) or `StoryGridDataInformation` (the document's default for new
+/// frame grids), with our defaults for what it leaves out.
+pub(super) fn grid_data_in(gd: Option<&El>) -> designcraft_doc::FrameGrid {
+    let mut g = designcraft_doc::FrameGrid::default();
+    if let Some(gd) = gd {
+        let set = |v: &mut f64, k: &str, scale: f64| {
+            if let Some(n) = gd.num(k) {
+                *v = n / scale;
+            }
+        };
+        set(&mut g.size, "PointSize", 1.0);
+        set(&mut g.h_scale, "HorizontalScale", 100.0);
+        set(&mut g.v_scale, "VerticalScale", 100.0);
+        set(&mut g.char_aki, "CharacterAki", 1.0);
+        set(&mut g.line_aki, "LineAki", 1.0);
+        g.font = gd.prop("AppliedFont").and_then(|f| names::font_family_in(&f));
+        g.font_style = gd.prop("FontStyle").filter(|s| !s.trim().is_empty());
+        if let Some(v) = gd.get("LineAlignment").and_then(crate::cjk::grid_line_alignment_in) {
+            g.line_alignment = v;
+        }
+        if let Some(v) = gd.get("GridAlignment") {
+            g.grid_alignment = (v.trim() != "None").then(|| crate::cjk::grid_reference_in(v));
+        }
+        if let Some(v) = gd.get("CharacterAlignment").and_then(crate::cjk::grid_character_alignment_in) {
+            g.character_alignment = v;
+        }
+    }
+    g.sanitized()
+}

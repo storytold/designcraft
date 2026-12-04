@@ -169,6 +169,7 @@ impl<'r> Importer<'r> {
         a.mojikumi = cjk.mojikumi.map(|name| self.mojikumi_names.get(&name).cloned().unwrap_or_else(|| unescape_id(&name)));
         a.kinsoku_type = cjk.kinsoku_type;
         a.bunri_kinshi = cjk.bunri_kinshi;
+        a.cjk_grid_tracking = e.boolean("CjkGridTracking");
         a.rensuuji = cjk.rensuuji;
         a.treat_ideographic_space_as_space = cjk.treat_ideographic_space_as_space;
         a.auto_tcy = cjk.auto_tcy.map(|value| value as u32);

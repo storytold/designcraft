@@ -486,6 +486,9 @@ impl<'a> Ex<'a> {
     /// Write paragraph attributes `a`, set over the resolved paragraph style `parent` (`None` for the
     /// root style).
     pub(super) fn para_attrs(&mut self, el: &mut El, props: &mut Vec<El>, a: &ParaAttrs, parent: Option<&str>) {
+        if let Some(v) = a.cjk_grid_tracking {
+            el.set("CjkGridTracking", bool_s(v));
+        }
         let cjk = craft_idml::model::CjkParagraphValues {
             kinsoku_hang: a.kinsoku_hang.map(|value| match value {
                 designcraft_doc::cjk::KinsokuHang::None => "None".into(),
