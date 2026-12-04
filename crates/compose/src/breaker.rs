@@ -876,9 +876,11 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             let d = if d < 0.0 && d > -FIT_EPS { 0.0 } else { d };
             // All the spacing the mojikumi table allows to be closed up (between characters, at the
             // line start and at the line end) is taken first, at no cost: as in InDesign, a line
-            // that fits by squeezing within the table isn't a tight line.
+            // that fits by squeezing within the table isn't a tight line. Not under push out first
+            // or only: InDesign ends the line before the character even where the line could close
+            // up to take it in.
             let (mut d, mut z) = (d, z);
-            if d < 0.0 && sp.kinsoku_priority != 3 {
+            if d < 0.0 && sp.kinsoku_priority < 2 {
                 let (from, to) = (item_glyphs[n.pos].min(glyphs.len()), item_glyphs[b].min(glyphs.len()));
                 let cap = (sqp[to] - sqp[from] + it.edge_elastic[1] + n.start_shrink).clamp(0.0, z[0]);
                 let free = cap.min(-d);
