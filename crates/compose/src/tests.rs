@@ -36,6 +36,9 @@ const LOREM: &str = "Typography is the art and technique of arranging type to ma
 The arrangement of type involves selecting typefaces, point sizes, line lengths, line spacing, and letter spacing, and adjusting the space between pairs of letters.";
 
 fn doc_with(text: &str, rect: Rect, para: ParaAttrs) -> (Document, StoryId, ItemId) {
+    // Cache identity assertions below assume stable font inputs. The isolated integration
+    // regression covers initial catalog publication while a composition is cached.
+    let _ = FontDb::global().families();
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
     let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), rect, lid, text, ParaFormat { para, ..Default::default() }).unwrap();
@@ -1250,6 +1253,46 @@ fn contour_wrap_follows_the_outline_band_by_band() {
     let ex = &frame_specs(&d, sid)[0].exclusions[0];
     assert!(ex.contour.is_none());
     assert_eq!(ex.rect, Rect::new(106.0, 96.0, 194.0, 204.0));
+}
+
+/// A curve with enormous (finite) coordinates is flattened with a tolerance relative to its size,
+/// not cut into billions of 0.25 pt pieces; an outline with more elements than the contour limit
+/// is given up before flattening.
+#[test]
+fn huge_contour_curves_flatten_in_bounded_work() {
+    use designcraft_geom::{Affine, BezPath, Point};
+    let mut p = BezPath::new();
+    p.move_to((0.0, 0.0));
+    p.curve_to((1.0e15, 0.0), (1.0e15, 1.0e15), (0.0, 1.0e15));
+    p.close_path();
+    let t = std::time::Instant::now();
+    let rings = flatten_rings(&p, Affine::IDENTITY).expect("flattened");
+    assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+    assert!(rings.iter().map(Vec::len).sum::<usize>() <= MAX_CONTOUR_POINTS);
+    // A page-sized curve keeps the fixed tolerance.
+    let mut small = BezPath::new();
+    small.move_to((0.0, 0.0));
+    small.curve_to((100.0, 0.0), (100.0, 100.0), (0.0, 100.0));
+    assert!(control_extent(&small) * CONTOUR_RELATIVE_TOLERANCE < CONTOUR_TOLERANCE);
+    // Past the extent kurbo can subdivide without overflowing: given up at once.
+    let mut vast = BezPath::new();
+    vast.move_to((0.0, 0.0));
+    vast.curve_to((1.0e155, 0.0), (1.0e155, 1.0e155), (0.0, 1.0e155));
+    vast.close_path();
+    assert!(flatten_rings(&vast, Affine::IDENTITY).is_none());
+    // A non-finite point is unbounded, even beside finite ones.
+    let mut nan = BezPath::new();
+    nan.move_to((0.0, 0.0));
+    nan.line_to((f64::NAN, 1.0));
+    assert!(control_extent(&nan).is_infinite());
+    assert!(flatten_rings(&nan, Affine::IDENTITY).is_none());
+    // Too many elements: given up at once.
+    let mut many = BezPath::new();
+    many.move_to(Point::ZERO);
+    for i in 0..MAX_CONTOUR_POINTS {
+        many.line_to((i as f64, (i % 2) as f64));
+    }
+    assert!(flatten_rings(&many, Affine::IDENTITY).is_none());
 }
 
 /// A contour wrap with a slanted right edge, x = 100 + 2(y − 50) for y in 50..100, text to its right.
@@ -5092,13 +5135,58 @@ fn list_labels_do_not_raise_the_ascent_first_baseline() {
     for list in [ListType::Bullets, ListType::Numbers] {
         let (lb, lasc, llead) = line("Hxg Hxg", list);
         assert!((lb - b).abs() < 1e-6, "{list:?}: {lb} vs {b}");
-        // The 40 pt label still sets the line's ascent and leading.
-        assert!(lasc > asc + 20.0 && (llead - 48.0).abs() < 1e-6 && (lead - 12.0).abs() < 1e-6, "{list:?}: {lasc} {asc} {llead} {lead}");
+        // The 40 pt label still sets the line's ascent, but the 10 pt text sets its leading:
+        // lines are spaced by the text (12 pt), not by the label (which would be 48 pt).
+        assert!(lasc > asc + 20.0 && (llead - 12.0).abs() < 1e-6 && (lead - 12.0).abs() < 1e-6, "{list:?}: {lasc} {asc} {llead} {lead}");
     }
     // An empty bulleted paragraph sits like an empty paragraph.
     let (eb, _, _) = line("", ListType::None);
     let (ebl, _, _) = line("", ListType::Bullets);
     assert!((ebl - eb).abs() < 1e-6, "{ebl} vs {eb}");
+}
+
+#[test]
+fn bulleted_lines_space_by_the_text_not_the_label() {
+    use designcraft_doc::ListType;
+    // Three bulleted paragraphs whose text is 8 pt (auto leading 8 × 1.2 = 9.6), while each
+    // label is shaped from the paragraph's 12 pt character style (auto leading 14.4). Lines
+    // must be spaced by the text, not by the label.
+    let text = "one\ntwo\nthree";
+    let (mut d, sid, _) = doc_with(text, Rect::new(36.0, 36.0, 300.0, 300.0), ParaAttrs { list_type: Some(ListType::Bullets), ..Default::default() });
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(8.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    assert_eq!(lines.len(), 3, "one line per paragraph");
+    for w in lines.windows(2) {
+        let gap = w[1].baseline - w[0].baseline;
+        assert!((gap - 9.6).abs() < 1e-6, "gap {gap}: expected the 8 pt text's leading 9.6, not the 12 pt label's 14.4");
+    }
+}
+
+/// A bulleted paragraph under Aki Below whose label is much larger than its text: the label sets
+/// the first line's leading reference (its em box top), while the leading now comes from the text.
+/// The reference difference must not be added on top of that text leading, or the wrapped second
+/// line climbs above the first.
+#[test]
+fn a_larger_list_label_does_not_lift_the_wrapped_text_under_aki_below() {
+    use designcraft_doc::cjk::LeadingModel;
+    use designcraft_doc::{CharAttrs, ListType};
+    let text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
+    let para = ParaAttrs { list_type: Some(ListType::Bullets), ..japanese() };
+    let (mut d, sid, _) = doc_with(text, Rect::new(36.0, 36.0, 300.0, 400.0), para);
+    let st = d.story_mut(sid).unwrap();
+    // The label is shaped from the paragraph's base characters: 32 pt under Aki Below. The text
+    // itself is 8 pt (auto leading 9.6).
+    st.paras[0].chars = CharAttrs { size: Some(32.0), leading_model: Some(LeadingModel::AkiBelow), ..Default::default() };
+    st.format_chars(0..text.len(), |f| f.over.size = Some(8.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    assert!(lines.len() >= 2, "{} lines", lines.len());
+    for w in lines.windows(2) {
+        let gap = w[1].baseline - w[0].baseline;
+        assert!(gap > 0.0, "line 2 sits {gap} above line 1: wrapped text must stay below the line it wraps from");
+        assert!((gap - 9.6).abs() < 1e-6, "gap {gap}: expected the 8 pt text's leading 9.6");
+    }
 }
 
 #[test]
@@ -8768,6 +8856,43 @@ fn a_line_that_exactly_fills_the_measure_fits() {
     }
 }
 
+/// The narrowest frame width that still sets `text` on one line, to 0.01 pt.
+fn one_line_width(text: &str, para: &ParaAttrs) -> f64 {
+    let mut hi = 100.0;
+    while tracked_lines(text, hi, para.clone(), 0.0).len() != 1 {
+        hi *= 2.0;
+        assert!(hi < 1e7, "no one-line width found for {text:?}");
+    }
+    let mut lo = if hi > 100.0 { hi / 2.0 } else { 0.0 };
+    while hi - lo > 0.01 {
+        let mid = (lo + hi) / 2.0;
+        if tracked_lines(text, mid, para.clone(), 0.0).len() == 1 {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    hi
+}
+
+/// With optical margin alignment, the paragraph's last glyph hangs into the right margin, and a
+/// line that fits only because of that hang must be accepted: the ragged fill glue and the
+/// paragraph-end break measure the line with the final glyph's hang (#3036).
+#[test]
+fn last_glyph_hangs_at_paragraph_end() {
+    use designcraft_doc::Composer;
+    for (text, align) in [("Harbour light,", Align::Right), ("nu nu nu.", Align::Left)] {
+        for composer in [Composer::Paragraph, Composer::SingleLine] {
+            let on =
+                ParaAttrs { align: Some(align), optical_margin: Some(true), hyphenate: Some(false), composer: Some(composer), ..Default::default() };
+            let off = ParaAttrs { align: Some(align), hyphenate: Some(false), composer: Some(composer), ..Default::default() };
+            let w_on = one_line_width(text, &on);
+            let w_off = one_line_width(text, &off);
+            assert!(w_on < w_off - 0.01, "{text} {composer:?}: optical margin on still needs the full {w_on}, off needs {w_off}");
+        }
+    }
+}
+
 // ---------- split columns ----------
 
 /// A story of a body paragraph, `split` paragraphs in split columns and `after` body paragraphs.
@@ -11303,6 +11428,185 @@ fn cross_reference_text_breaks_at_its_spaces() {
     for l in &lines {
         for w in l.split(' ').filter(|w| !w.is_empty()) {
             assert!(words.contains(&w), "a line breaks inside a word: {w:?} in {lines:?}");
+        }
+    }
+}
+
+/// Building the cross-reference index's running-header index on a cold cache terminates when a
+/// heading source has a wrap neighbour whose story also threads an anchored frame hosted in a
+/// running-header story.
+#[test]
+fn xref_index_running_header_build_breaks_anchored_wrap_neighbour_cycle() {
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..Default::default() });
+    let lid = d.default_layer();
+    let rh_idx = d.text_variables.iter().position(|v| v.name == "Running Header").unwrap();
+    let rh_char = designcraft_doc::vars::var_char(rh_idx).unwrap();
+    // Heading source S (style matches the default Running Header variable).
+    let (_, s_sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 300.0, 100.0), lid, "Chapter One", ParaFormat::default()).unwrap();
+    // Running-header host H holding an anchor (so XrefIndex builds its running-header index).
+    let (_, h_sid) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 140.0, 300.0, 240.0), lid, &format!("{rh_char} Target"), ParaFormat::default()).unwrap();
+    let anchor_pos = d.story(h_sid).unwrap().len();
+    let anchor_id = d.story_mut(h_sid).unwrap().insert_anchor(anchor_pos, "Target");
+    // Wrap neighbour T on S's spread, with a wrapping anchored object and an anchored frame in H.
+    let (_, t_sid) = d
+        .add_text_frame(
+            SpreadRef::Doc(0),
+            Rect::new(320.0, 36.0, 500.0, 140.0),
+            lid,
+            "Wrap neighbour",
+            ParaFormat { style: "Body".into(), ..Default::default() },
+        )
+        .unwrap();
+    anchor_box(&mut d, t_sid, 0, 0.0, 0.0, false, WrapMode::BoundingBox);
+    let t_anchored_id = ItemId(d.alloc());
+    let mut t_anchored = designcraft_doc::Item::new(
+        t_anchored_id,
+        lid,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 80.0, 30.0)),
+    );
+    t_anchored.content = Content::Text(designcraft_doc::TextFrame { story: t_sid, options: Default::default() });
+    d.story_mut(t_sid).unwrap().frames.push(t_anchored_id);
+    d.story_mut(h_sid).unwrap().insert_object(0, designcraft_doc::AnchoredObject::new(t_anchored, Default::default()));
+
+    assert!(d.check().is_ok());
+    assert!(crate::wrap::neighbours(&d, s_sid).contains(&t_sid));
+    assert!(d.story(t_sid).unwrap().frames.iter().any(|f| d.find(*f).is_none()));
+    assert!(d.story(s_sid).unwrap().frames.iter().all(|f| d.find(*f).is_some()));
+    assert!(!crate::vars::has_running(&d, d.story(s_sid).unwrap()));
+    assert!(crate::vars::has_running(&d, d.story(h_sid).unwrap()));
+
+    let idx = Cache::new().xref_index(&d);
+    assert_eq!(idx.page_index(anchor_id), Some(0));
+}
+
+/// Composing a running header on a cold cache terminates when a heading source is wrapped by a
+/// story anchored in the story that holds the running header: the index being built must not ask
+/// for itself again, and the header still shows the heading.
+#[test]
+fn running_header_build_breaks_anchored_wrap_neighbour_cycle() {
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..Default::default() });
+    let lid = d.default_layer();
+    let rh_idx = d.text_variables.iter().position(|v| v.name == "Running Header").unwrap();
+    let rh_char = designcraft_doc::vars::var_char(rh_idx).unwrap();
+    // Heading source S (its style is the one the default Running Header variable reads).
+    let (_, s_sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 300.0, 100.0), lid, "Chapter One", ParaFormat::default()).unwrap();
+    // Running-header story H.
+    let (_, h_sid) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 140.0, 300.0, 240.0), lid, &format!("{rh_char} Target"), ParaFormat::default()).unwrap();
+    // S's wrap neighbour T, whose own frame is anchored in H: composing T needs H's composition,
+    // which needs the running-header index that is being built.
+    let (_, t_sid) = d
+        .add_text_frame(
+            SpreadRef::Doc(0),
+            Rect::new(320.0, 36.0, 500.0, 140.0),
+            lid,
+            "Wrap neighbour",
+            ParaFormat { style: "Body".into(), ..Default::default() },
+        )
+        .unwrap();
+    anchor_box(&mut d, t_sid, 0, 0.0, 0.0, false, WrapMode::BoundingBox);
+    let t_anchored_id = ItemId(d.alloc());
+    let mut t_anchored = designcraft_doc::Item::new(
+        t_anchored_id,
+        lid,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 80.0, 30.0)),
+    );
+    t_anchored.content = Content::Text(designcraft_doc::TextFrame { story: t_sid, options: Default::default() });
+    d.story_mut(t_sid).unwrap().frames.push(t_anchored_id);
+    d.story_mut(h_sid).unwrap().insert_object(0, designcraft_doc::AnchoredObject::new(t_anchored, Default::default()));
+
+    assert!(d.check().is_ok());
+    assert!(crate::wrap::neighbours(&d, s_sid).contains(&t_sid));
+    assert!(d.story(t_sid).unwrap().frames.iter().any(|f| d.find(*f).is_none()));
+    assert!(crate::vars::has_running(&d, d.story(h_sid).unwrap()));
+
+    let cache = Cache::new();
+    let composed = cache.get(&d, h_sid, None);
+    assert!(!composed.frames.is_empty());
+    let running = cache.running_index(&d);
+    assert_eq!(running.value(designcraft_doc::story::BASIC_PARAGRAPH, false, designcraft_doc::vars::Use::FirstOnPage, 0), "Chapter One");
+    // The composition made with the finished index is the cached one.
+    assert!(cache.composed_for(&d, h_sid).is_some());
+}
+
+/// A bulleted paragraph whose whole text is a drop cap composes a line holding only the list
+/// label (the cap is placed beside it): that line keeps the paragraph's leading instead of
+/// landing on the preceding line's baseline.
+#[test]
+fn a_label_only_line_keeps_the_paragraph_leading() {
+    let text = "one\nD";
+    let para =
+        ParaAttrs { list_type: Some(designcraft_doc::ListType::Bullets), drop_cap_lines: Some(2), drop_cap_chars: Some(1), ..Default::default() };
+    let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 400.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    assert_eq!(lines.len(), 2, "{} lines", lines.len());
+    let gap = lines[1].baseline - lines[0].baseline;
+    assert!((gap - 14.4).abs() < 1e-6, "the label line sits {gap} below the previous line, not a paragraph leading 14.4");
+}
+
+/// A line whose last glyph carries a mojikumi line-end gap (a negative hang) still composes: the
+/// fill glues carry the end elasticity their penalties have, so the paragraph composer keeps a
+/// node that needs that shrink instead of dropping it one break too early. Justified, no other
+/// line can stretch to the measure, so the shrink-fit line is the only fitting one.
+#[test]
+fn a_line_end_gap_does_not_lose_the_fitting_line() {
+    use designcraft_doc::Composer;
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    // Every ideograph takes a half-em gap at a line end, shrinkable back to zero: a negative
+    // hang of 5 pt at 10 pt (SimpChineseDefault pairs ideographs with no internal gap).
+    let doc = |text: &str, width: f64| {
+        let (mut d, sid, _) = doc_with(
+            text,
+            Rect::new(0.0, 0.0, width, 4000.0),
+            ParaAttrs { composer: Some(Composer::Paragraph), align: Some(Align::LeftJustified), hyphenate: Some(false), ..Default::default() },
+        );
+        Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+            name: "EndGap".into(),
+            based_on: "SimpChineseDefault".into(),
+            overrides: vec![MojikumiAki {
+                target_class: 12,
+                side_class: 22,
+                after: true,
+                minimum: 0.0,
+                desired: 0.5,
+                maximum: 1.0,
+                ..Default::default()
+            }],
+        });
+        d.story_mut(sid).unwrap().paras[0].para.mojikumi = Some("MojikumiTable/EndGap".into());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(10.0));
+        (d, sid)
+    };
+    for text in ["甲乙 甲乙", "甲乙甲乙 甲乙甲乙"] {
+        // The natural width of the set line, with its line-end gap; the breaker measures the
+        // line 2 pt wider than the frame after that gap (which can shrink by 5 pt).
+        let (d, sid) = doc(text, 1e5);
+        let one = all_lines(&compose_story(&d, sid, &ComposeOptions::default()))[0].clone();
+        let natural = one.end_x - one.x0;
+        let width = natural - 2.0;
+        let (d, sid) = doc(text, width);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let texts: Vec<String> = all_lines(&cs).iter().map(|l| l.glyphs.iter().filter(|g| g.visible).map(|g| g.rendered_char).collect()).collect();
+        assert_eq!(texts.len(), 1, "{text} at width {width}: {:?}", texts);
+    }
+}
+
+/// The paragraph-end fill and forced break hang the last glyph the line shows: spaces hanging at
+/// the paragraph end are skipped, so a final period gets the hang, not the space after it.
+#[test]
+fn paragraph_end_hangs_the_last_visible_glyph() {
+    use designcraft_doc::Composer;
+    for composer in [Composer::Paragraph, Composer::SingleLine] {
+        for text in ["nu nu nu. ", "nu nu nu.  "] {
+            let on = ParaAttrs { optical_margin: Some(true), hyphenate: Some(false), composer: Some(composer), ..Default::default() };
+            let off = ParaAttrs { hyphenate: Some(false), composer: Some(composer), ..Default::default() };
+            let w_on = one_line_width(text, &on);
+            let w_off = one_line_width(text, &off);
+            assert!(w_on < w_off - 0.01, "{text} {composer:?}: with the trailing space optical margin still needs {w_on}, off needs {w_off}");
         }
     }
 }
