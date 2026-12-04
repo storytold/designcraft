@@ -50,8 +50,8 @@ pub use asset_data::{AssetData, LinkedSource, SourceKey, Unavailable, WeakAssetD
 pub use assets::{AssetIndex, find_same_asset, insert_asset, remap_story_assets, story_asset_refs};
 pub use attrs::*;
 pub use datamerge::{
-    DataField, DataFieldKind, DataMerge, DataSource, Delimiter, Fingerprint, MergeOptions, Placeholder, PlaceholderAnchor, PlaceholderRole,
-    SourceStatus,
+    DataField, DataFieldKind, DataMerge, DataSource, Delimiter, DelimiterOrigin, Fingerprint, MergeOptions, Placeholder, PlaceholderAnchor,
+    PlaceholderRole, SourceStatus,
 };
 pub use designcraft_color as color;
 pub use designcraft_geom as geom;
@@ -697,6 +697,15 @@ pub struct Layer {
     pub lock_guides: bool,
     #[serde(default)]
     pub suppress_wrap_when_hidden: bool,
+}
+
+impl Layer {
+    /// Do the objects on this layer wrap text? Those on a hidden layer too, unless the layer
+    /// suppresses their wrap (Layer Options › Suppress Text Wrap When Layer Is Hidden), as in
+    /// InDesign.
+    pub fn wraps_text(&self) -> bool {
+        self.visible || !self.suppress_wrap_when_hidden
+    }
 }
 
 fn yes() -> bool {

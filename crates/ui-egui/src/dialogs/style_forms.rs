@@ -70,10 +70,10 @@ fn summary(ui: &mut Ui, text: &str) {
 }
 
 /// A status line: why OK did not apply.
-fn status_line(ui: &mut Ui, d: &Dialog) {
+fn status_line(ui: &mut Ui, d: &Dialog, lang: &str) {
     let status = d.s("status");
     if !status.is_empty() {
-        line(ui, &status);
+        line(ui, crate::i18n::tr(lang, &status));
     }
 }
 
@@ -191,7 +191,7 @@ fn paragraph_style_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> 
                 });
             });
             // Why OK didn't apply (a pattern that can't compile, a taken name).
-            status_line(ui, d);
+            status_line(ui, d, lang);
         });
     }
     None
@@ -460,7 +460,7 @@ fn character_general(
                 }
             });
         });
-        status_line(ui, d);
+        status_line(ui, d, lang);
         heading(ui, &tr(app, "Style Settings:"));
         message(ui, &parts.join(" + "), false);
     });

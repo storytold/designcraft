@@ -395,7 +395,8 @@ pub struct Contour {
     /// even-odd ([`designcraft_doc::Graphic::clip_region`]).
     pub graphic_clip: Vec<Vec<Point>>,
     pub graphic_clip_even_odd: bool,
-    pub offset: f64,
+    /// Horizontal and vertical reach in the text frame's inner space.
+    pub offset: [f64; 2],
 }
 
 /// A filled shape: closed polylines and their fill rule (non-zero, or even-odd).
@@ -418,6 +419,15 @@ impl Region<'_> {
 
 /// Points a contour outline may have; a larger outline wraps around its bounding box.
 pub const MAX_CONTOUR_POINTS: usize = 8192;
+/// Flattening tolerance (points) for a contour outline.
+const CONTOUR_TOLERANCE: f64 = 0.25;
+/// Flattening tolerance as a share of the outline's extent, for an outline so large that the fixed
+/// tolerance would cut its curves into millions of points: the points a curve is cut into grow with
+/// the square root of its size over the tolerance, so this bounds them however large it is.
+const CONTOUR_RELATIVE_TOLERANCE: f64 = 1e-4;
+/// Largest outline extent flattened at all: past this, kurbo's subdivision count (from squared
+/// distances) overflows to infinity and it tries to reserve that many pieces.
+const MAX_CONTOUR_EXTENT: f64 = 1e100;
 
 /// Edge visits a clipped contour may take for one line band; past it, the line's spans come from
 /// the two shapes' projections instead of their intersection.
@@ -425,14 +435,14 @@ const MAX_CLIPPED_WORK: usize = 1 << 20;
 
 impl Contour {
     /// The outline of `path` (after `to_inner`), flattened; None if it is empty or too detailed.
-    fn of(path: &designcraft_geom::BezPath, to_inner: designcraft_geom::Affine, offset: f64) -> Option<Contour> {
+    fn of(path: &designcraft_geom::BezPath, to_inner: designcraft_geom::Affine, offset: [f64; 2]) -> Option<Contour> {
         let rings = flatten_rings(path, to_inner)?;
-        offset.is_finite().then_some(Contour {
+        offset.iter().all(|o| o.is_finite()).then_some(Contour {
             rings,
             clip: Vec::new(),
             graphic_clip: Vec::new(),
             graphic_clip_even_odd: false,
-            offset: offset.max(0.0),
+            offset: offset.map(|o| o.max(0.0)),
         })
     }
 
@@ -457,12 +467,14 @@ impl Contour {
     /// The outline mapped by `a`.
     fn transformed(self, a: designcraft_geom::Affine) -> Contour {
         let map = |rings: Vec<Vec<Point>>| rings.into_iter().map(|r| r.into_iter().map(|p| a * p).collect()).collect();
+        let [x, y] = self.offset;
+        let [xx, yx, xy, yy, ..] = a.as_coeffs();
         Contour {
             rings: map(self.rings),
             clip: map(self.clip),
             graphic_clip: map(self.graphic_clip),
             graphic_clip_even_odd: self.graphic_clip_even_odd,
-            offset: self.offset,
+            offset: [xx.abs() * x + xy.abs() * y, yx.abs() * x + yy.abs() * y],
         }
     }
 
@@ -480,27 +492,29 @@ impl Contour {
                 r = r.intersect(b);
             }
         }
-        r.inflate(self.offset, self.offset)
+        r.inflate(self.offset[0], self.offset[1])
     }
 
     /// Horizontal extent of the outline (offset included) within the band `y0..y1`: the band is
     /// widened by the offset, the outline's x-range there is limited to the clip's x-range there,
     /// then widened by the offset too.
     fn band_extent(&self, y0: f64, y1: f64) -> Option<(f64, f64)> {
-        let (y0, y1) = (y0 - self.offset, y1 + self.offset);
+        let [x_offset, y_offset] = self.offset;
+        let (y0, y1) = (y0 - y_offset, y1 + y_offset);
         let (mut lo, mut hi) = rings_band_extent(&self.rings, y0, y1)?;
         for c in self.clips() {
             let (a, b) = rings_band_extent(c.rings, y0, y1)?;
             (lo, hi) = (lo.max(a), hi.min(b));
         }
-        (lo <= hi).then_some((lo - self.offset, hi + self.offset))
+        (lo <= hi).then_some((lo - x_offset, hi + x_offset))
     }
 
     /// Occupied intervals across the whole line band, preserving gaps between parts of a
     /// concave or compound outline. Project boundary edges and the filled middle slice: any
     /// area that starts or ends inside the band is bounded by those projected edges.
     fn band_spans(&self, y0: f64, y1: f64) -> Vec<(f64, f64)> {
-        let (low, high) = (y0 - self.offset, y1 + self.offset);
+        let [x_offset, y_offset] = self.offset;
+        let (low, high) = (y0 - y_offset, y1 + y_offset);
         if !low.is_finite() || !high.is_finite() || high < low {
             return self.band_extent(y0, y1).into_iter().collect();
         }
@@ -520,7 +534,7 @@ impl Contour {
             let exact = if projected.iter().any(|p| p.len() > 128) { None } else { clipped_band_spans(&shapes, low, high) };
             spans = exact.unwrap_or_else(|| projected.iter().fold(spans, |s, p| intersect_spans(&s, p)));
         }
-        merge_spans(spans.into_iter().map(|(a, b)| (a - self.offset, b + self.offset)).collect())
+        merge_spans(spans.into_iter().map(|(a, b)| (a - x_offset, b + x_offset)).collect())
     }
 }
 
@@ -788,12 +802,26 @@ fn middle_spans(shape: Region, middle: f64) -> Vec<(f64, f64)> {
 
 /// The closed polylines of `path` (after `to_inner`), flattened; None if it is empty or too detailed.
 fn flatten_rings(path: &designcraft_geom::BezPath, to_inner: designcraft_geom::Affine) -> Option<Vec<Vec<Point>>> {
+    // Every element flattens to at least one point.
+    if path.elements().len() > MAX_CONTOUR_POINTS {
+        return None;
+    }
+    let path = to_inner * path.clone();
+    let extent = control_extent(&path);
+    if extent > MAX_CONTOUR_EXTENT {
+        return None;
+    }
+    let tolerance = (extent * CONTOUR_RELATIVE_TOLERANCE).max(CONTOUR_TOLERANCE);
     let mut rings: Vec<Vec<Point>> = Vec::new();
     let mut n = 0usize;
     let mut too_many = false;
-    designcraft_geom::kurbo::flatten(to_inner * path.clone(), 0.25, |el| {
+    designcraft_geom::kurbo::flatten(path.elements().iter().copied(), tolerance, |el| {
         n += 1;
         too_many |= n > MAX_CONTOUR_POINTS;
+        // Past the limit the outline is given up: keep nothing more.
+        if too_many {
+            return;
+        }
         match el {
             designcraft_geom::PathEl::MoveTo(p) => rings.push(vec![p]),
             designcraft_geom::PathEl::LineTo(p) => match rings.last_mut() {
@@ -805,6 +833,38 @@ fn flatten_rings(path: &designcraft_geom::BezPath, to_inner: designcraft_geom::A
     });
     rings.retain(|r| r.len() >= 2 && r.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
     (!too_many && !rings.is_empty()).then_some(rings)
+}
+
+/// The larger side of the box around `path`'s end and control points (0 without any; infinite if any is not finite).
+fn control_extent(path: &designcraft_geom::BezPath) -> f64 {
+    use designcraft_geom::PathEl;
+    let (mut lo, mut hi) = (Point::new(f64::INFINITY, f64::INFINITY), Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+    let mut all_finite = true;
+    let mut add = |p: Point| {
+        if p.x.is_finite() && p.y.is_finite() {
+            lo = Point::new(lo.x.min(p.x), lo.y.min(p.y));
+            hi = Point::new(hi.x.max(p.x), hi.y.max(p.y));
+        } else {
+            all_finite = false;
+        }
+    };
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => add(p),
+            PathEl::QuadTo(a, b) => [a, b].into_iter().for_each(&mut add),
+            PathEl::CurveTo(a, b, c) => [a, b, c].into_iter().for_each(&mut add),
+            PathEl::ClosePath => {}
+        }
+    }
+    // A non-finite point must not slip past the extent limit, so report it as unbounded.
+    if !all_finite {
+        return f64::INFINITY;
+    }
+    if lo.x > hi.x {
+        return 0.0;
+    }
+    // Finite points far apart can still be an infinite distance apart.
+    (hi.x - lo.x).max(hi.y - lo.y).min(f64::MAX)
 }
 
 fn rings_bounds(rings: &[Vec<Point>]) -> Option<Rect> {
@@ -901,13 +961,16 @@ fn wrap_exclusion(
         s => s,
     };
     // A custom boundary already includes the offsets.
-    if let Some(custom) = wrap.path.as_ref().and_then(|p| Contour::of(&p.to_bezpath(), inv * xf, 0.0)) {
+    if let Some(custom) = wrap.path.as_ref().and_then(|p| Contour::of(&p.to_bezpath(), inv * xf, [0.0; 2])) {
         let rect = custom.bounds();
         let contour = matches!(wrap.mode, WrapMode::BoundingBox | WrapMode::Contour).then_some(custom);
         return Exclusion { rect, mode: wrap.mode, side, contour, after: None, anchor_baseline: None };
     }
     let contour = if wrap.mode == WrapMode::Contour { outline() } else { None }.and_then(|src| {
-        let mut c = Contour::of(&src.path, inv * xf, o[0])?;
+        // The offset is measured on the spread. Project its reach onto each inner axis.
+        let [xx, yx, xy, yy, ..] = inv.as_coeffs();
+        let offset = [o[0] * xx.hypot(xy), o[0] * yx.hypot(yy)];
+        let mut c = Contour::of(&src.path, inv * xf, offset)?;
         if let Some(frame) = &src.frame {
             c = c.within(frame, inv * xf);
         }
@@ -1057,6 +1120,19 @@ pub struct ComposeOptions {
 /// Nesting depth past which wrap obstacles inside groups are not collected.
 const MAX_WRAP_DEPTH: usize = 64;
 
+/// Do the objects on `layer` wrap text ([`designcraft_doc::Layer::wraps_text`])? Objects on a
+/// layer the document doesn't have do.
+pub(crate) fn layer_wraps_text(doc: &Document, layer: designcraft_doc::LayerId) -> bool {
+    doc.layer(layer).is_none_or(designcraft_doc::Layer::wraps_text)
+}
+
+/// The layer the item at `loc` is drawn on: its top-level item's. A group takes its backmost
+/// object's layer and leaves the others on theirs, but draws them all on its own.
+pub(crate) fn shown_layer(doc: &Document, loc: &designcraft_doc::ItemLoc) -> Option<designcraft_doc::LayerId> {
+    let top = loc.path.first()?;
+    Some(doc.spread(loc.spread)?.items.get(*top)?.layer)
+}
+
 /// The text wrap exclusions of a page item, the graphic it holds and the items in it, for a frame
 /// whose inner space is reached from the spread by `inv`. `parent` maps the item's parent space to
 /// the spread; `skip` is the text frame being wrapped; `left_page` tells whether a spread x is on
@@ -1101,7 +1177,7 @@ fn wrap_obstacles(
 fn frame_wrap_exclusions(doc: &Document, sp: &designcraft_doc::Spread, item: &Item, inv: Affine, exclusions: &mut Vec<Exclusion>) {
     let left = |x: f64| sp.page_at_x(x).and_then(|pi| sp.pages.get(pi)).is_some_and(|p| p.side == designcraft_doc::PageSide::Left);
     for other in &sp.items {
-        if doc.layer(other.layer).is_some_and(|l| !l.visible) {
+        if !layer_wraps_text(doc, other.layer) {
             continue;
         }
         wrap_obstacles(doc, other, Affine::IDENTITY, inv, item.id, &left, 0, exclusions);
@@ -2641,8 +2717,10 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             // alignment); a justified line ended by a forced line break stays justified.
             let ends_para = last || brk.is_some_and(story::is_break_char);
             let forced_mid = brk == Some(story::FORCED_LINE_BREAK) && !last;
+            // An overfull centred line hangs left of its slot only at the column's edge, not onto a drop cap or wrap.
+            let hang_left = beside.is_none() && x0 <= col.x0;
             let (mut placed, end_x, ratio) =
-                layout_line(glyphs, s, e, b.hyphen, lx0, lx1, col.x0, pp, spacing, ends_para, forced_mid, f.left_page, bidi_info);
+                layout_line(glyphs, s, e, b.hyphen, lx0, lx1, col.x0, pp, spacing, ends_para, forced_mid, f.left_page, hang_left, bidi_info);
             let end_x = if line_no == 0 && s == 0 { align_label(&mut placed, label_aligned, label_tab, list_align, end_x) } else { end_x };
             // Warichu runs before ruby so a reading is placed over the stacked note, and before
             // the trimmed spaces and the drop cap join the line, so neither is stacked.
@@ -4782,15 +4860,19 @@ fn em_box_top(face: &designcraft_fonts::FontFace, size: f64) -> f64 {
     em * size
 }
 
-/// Em box relative to the baseline. Font ascender/descender proportions locate it;
-/// the box's total extent is the em, rather than the font's optional line gap.
+/// Em box relative to the baseline (y down), one em tall. A font with an ideographic em box of
+/// its own ([`designcraft_fonts::FontFace::ideographic_em_box`]) has it there: its line metrics
+/// (`hhea` 1160 and -288 in Noto CJK and Shippori Mincho) have other proportions than its em box
+/// (880 and -120), and a line aligned by them sat 0.08 em too high. A font without one is placed
+/// by its ascender and descender proportions.
 fn cjk_em_box(g: &Glyph) -> (f64, f64) {
-    em_box(g.face.units_per_em() * g.sy.abs(), g.ascent, g.descent)
+    em_box(&g.face, g.face.units_per_em() * g.sy.abs(), g.ascent, g.descent)
 }
-/// An em box `height` tall relative to the baseline, placed by the font's `ascent` and `descent`
-/// proportions (see [`cjk_em_box`]).
-fn em_box(height: f64, ascent: f64, descent: f64) -> (f64, f64) {
-    let top = -height * ascent / (ascent + descent).max(1e-9);
+/// An em box `height` tall relative to the baseline: where `face` declares its ideographic em
+/// box, else placed by the `ascent` and `descent` proportions (see [`cjk_em_box`]).
+fn em_box(face: &designcraft_fonts::FontFace, height: f64, ascent: f64, descent: f64) -> (f64, f64) {
+    let declared = face.ideographic_em_box().map(|b| -b.0 / face.units_per_em() * height).filter(|t| t.is_finite());
+    let top = declared.unwrap_or_else(|| -height * ascent / (ascent + descent).max(1e-9));
     (top, top + height)
 }
 /// The ideographic character face (ICF) box relative to the baseline: the em box of
@@ -4828,10 +4910,13 @@ fn cjk_alignment_shift(g: &Glyph, reference: &Glyph) -> f64 {
     }
 }
 /// The point leading measures a line from, relative to its baseline, and the leading model of
-/// the line's largest character, which sets both.
+/// the line's largest character, which sets both. A list's bullet or number is left out while the
+/// line has text of its own: that text also sets the line's leading (see [`line_metrics`]), so a
+/// larger label must not set a different reference and move the next line by the difference.
 fn cjk_line_reference(line: &[Glyph]) -> (f64, designcraft_doc::cjk::LeadingModel) {
     use designcraft_doc::cjk::LeadingModel as L;
-    let Some(g) = line.iter().max_by(|a, b| a.size.total_cmp(&b.size)) else { return (0.0, L::Roman) };
+    let text = line.iter().filter(|g| !g.list_label).max_by(|a, b| a.size.total_cmp(&b.size));
+    let Some(g) = text.or_else(|| line.iter().max_by(|a, b| a.size.total_cmp(&b.size))) else { return (0.0, L::Roman) };
     (leading_reference(g.leading_model, cjk_em_box(g)), g.leading_model)
 }
 
@@ -4865,7 +4950,7 @@ fn line_reference(line: &[Glyph], mark: &MarkEm, pp: &ParaProps, vertical: bool)
     } else {
         (mark.face.ascent, mark.face.descent)
     };
-    (leading_reference(mark.model, em_box(mark.height, ascent, descent)), mark.model)
+    (leading_reference(mark.model, em_box(&mark.face, mark.height, ascent, descent)), mark.model)
 }
 
 /// Where `model` measures leading from, for an em box at `top..bottom` from the baseline.
@@ -4909,23 +4994,27 @@ fn line_metrics(
         let shift = g.shift + align;
         let up = shift.max(0.0);
         asc = asc.max(g.ascent + up);
-        // A list's bullet or number doesn't raise the Ascent offset: only the line's own text does.
+        // A list's bullet or number doesn't raise the Ascent offset or set the leading: only the
+        // line's own text does. Labels still contribute to the line's height (ascent, cap,
+        // x-height and descent), so keep those maxima outside this block.
         if !g.list_label {
             own_text = true;
             tops.typo_ascent = tops.typo_ascent.max(g.typo_ascent + up);
             // The em box sits at the unshifted baseline: a baseline shift moves only the drawn glyphs.
             tops.em = tops.em.max(em_box_top(&g.face, g.size) + align.max(0.0));
+            lead = lead.max(g.leading);
         }
         tops.cap = tops.cap.max(g.cap + up);
         tops.xh = tops.xh.max(g.xh + up);
         desc = desc.max(g.descent - shift.min(0.0));
-        lead = lead.max(g.leading);
     }
     if !own_text {
-        // Only a label (an empty list paragraph): as an empty paragraph.
+        // Only a label (an empty list paragraph, or a bulleted paragraph whose text is entirely
+        // drop cap): as an empty paragraph, with the paragraph's base leading.
         let face = face();
         tops.typo_ascent = face.typo_ascent * base_size / face.upem;
         tops.em = em_box_top(&face, base_size);
+        lead = base_leading;
     }
     (asc, tops, desc, lead)
 }
@@ -5332,6 +5421,7 @@ fn layout_line(
     last: bool,
     forced_mid: bool,
     left_page: bool,
+    hang_left: bool,
     bidi_info: &unicode_bidi::BidiInfo<'_>,
 ) -> (Vec<PlacedGlyph>, f64, f64) {
     let mut line: Vec<Glyph> = glyphs[s..e.max(s)].to_vec();
@@ -5382,6 +5472,16 @@ fn layout_line(
     let spaces: Vec<usize> = line.iter().enumerate().skip(seg).filter(|(_, g)| g.is_justify_space() && !g.locked_advance).map(|(i, _)| i).collect();
     let align = page_alignment(pp.align, left_page);
     let justify_this = align.is_justified() && (!last || align == Align::FullyJustified || forced_mid) && seg_justifies;
+    // How a line that isn't justified aligns: a justified paragraph's last line by its last-line
+    // alignment. Justify All Lines has no last-line alignment of its own (its last line is
+    // justified too), so a line it leaves unjustified starts at the left edge.
+    let last_align = match align {
+        Align::LeftJustified => Align::Left,
+        Align::CenterJustified => Align::Center,
+        Align::RightJustified => Align::Right,
+        Align::FullyJustified => Align::Left,
+        a => a,
+    };
     // A justified paragraph's last line may have been composed with shrunk spaces: shrink it too.
     let squeeze_last = !justify_this
         && seg_justifies
@@ -5401,6 +5501,12 @@ fn layout_line(
         let (seg_line, seg_add, seg_scale) =
             (line.get(seg..).unwrap_or(&[]), add.get_mut(seg..).unwrap_or(&mut []), scale.get_mut(seg..).unwrap_or(&mut []));
         distribute(seg_line, &rebased, extra, sp, seg_add, seg_scale);
+        // A squeezed centred line still wider than the measure is centred on it too, hanging out
+        // on both sides like one with nothing to squeeze.
+        if squeeze_last && last_align == Align::Center && hang_left {
+            let width: f64 = line.iter().zip(&add).zip(&scale).map(|((g, a), k)| g.adv * k + a).sum();
+            offset = ((measure - width) / 2.0).min(0.0);
+        }
     } else if justify_this && spaces.is_empty() && line.len() > seg + 1 && !last && extra < 0.0 {
         // An overfull single word shrinks only as far as the minimum letter spacing and glyph scaling allow.
         let (seg_line, seg_add, seg_scale) =
@@ -5436,20 +5542,14 @@ fn layout_line(
             _ => {}
         }
     } else {
-        let last_align = match align {
-            Align::LeftJustified => Align::Left,
-            Align::CenterJustified => Align::Center,
-            Align::RightJustified => Align::Right,
-            Align::FullyJustified => Align::Left,
-            a => a,
-        };
         offset = match last_align {
             Align::Center => extra / 2.0,
             Align::Right => extra,
             _ => 0.0,
         };
-        // Overfull ragged lines are not shifted left of the slot.
-        if offset < 0.0 {
+        // An overfull ragged line is not shifted left of the slot, except a centred one: InDesign
+        // centres it, hanging out on both sides.
+        if offset < 0.0 && !(last_align == Align::Center && hang_left) {
             offset = 0.0;
         }
     }
