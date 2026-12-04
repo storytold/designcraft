@@ -193,3 +193,40 @@ pub(crate) fn grid_reference_out(v: A) -> &'static str {
 
 /// IDML writes `ShataiDegreeAngle` in hundredths of a degree (`4500` = 45°).
 pub(crate) const SHATAI_ANGLE_UNITS: f64 = 100.0;
+
+/// A frame grid's `LineAlignment`.
+pub(crate) fn grid_line_alignment_in(v: &str) -> Option<designcraft_doc::framegrid::LineAlignment> {
+    use designcraft_doc::framegrid::LineAlignment as L;
+    Some(match v.trim() {
+        "LeftOrTopLineAlign" => L::LeftOrTopAlign,
+        "CenterLineAlign" => L::CenterAlign,
+        "RightOrBottomLineAlign" => L::RightOrBottomAlign,
+        "LeftOrTopLineJustify" => L::LeftOrTopJustify,
+        "CenterLineJustify" => L::CenterJustify,
+        "RightOrBottomLineJustify" => L::RightOrBottomJustify,
+        "FullLineJustify" => L::FullJustify,
+        _ => return None,
+    })
+}
+
+pub(crate) fn grid_line_alignment_out(v: designcraft_doc::framegrid::LineAlignment) -> &'static str {
+    use designcraft_doc::framegrid::LineAlignment as L;
+    match v {
+        L::LeftOrTopAlign => "LeftOrTopLineAlign",
+        L::CenterAlign => "CenterLineAlign",
+        L::RightOrBottomAlign => "RightOrBottomLineAlign",
+        L::LeftOrTopJustify => "LeftOrTopLineJustify",
+        L::CenterJustify => "CenterLineJustify",
+        L::RightOrBottomJustify => "RightOrBottomLineJustify",
+        L::FullJustify => "FullLineJustify",
+    }
+}
+
+/// A frame grid's `CharacterAlignment`, which InDesign writes with `ICF` in capitals.
+pub(crate) fn grid_character_alignment_in(v: &str) -> Option<A> {
+    match v.trim() {
+        "AlignICFTop" => Some(A::IcfTop),
+        "AlignICFBottom" => Some(A::IcfBottom),
+        v => alignment_in(v),
+    }
+}

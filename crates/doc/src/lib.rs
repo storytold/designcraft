@@ -23,6 +23,7 @@ mod edit;
 pub mod endnotes;
 pub mod file_info;
 pub mod flex;
+pub mod framegrid;
 pub mod ids;
 pub mod index;
 pub mod item;
@@ -59,6 +60,7 @@ pub use edit::{Gap, ItemLoc, ItemPath, SpreadRef, hit_descendant, item_hit as ed
 pub use endnotes::{ENDNOTE_REF, EditorialNote, EndnoteOptions, NOTE_MARK};
 pub use file_info::FileInfo;
 pub use flex::{FlexAlign, FlexDirection, FlexJustify, FlexLayout, FlexSize};
+pub use framegrid::FrameGrid;
 pub use ids::*;
 pub use index::{INDEX_MARK, IndexRef};
 pub use item::*;
@@ -433,6 +435,9 @@ pub struct DocSettings {
     pub horizontal_units: Unit,
     pub vertical_units: Unit,
     pub baseline_grid: BaselineGrid,
+    /// The grid a text frame gets when it becomes a frame grid (Object › Frame Type, the grid
+    /// tools).
+    pub frame_grid: FrameGrid,
     pub grid: DocumentGrid,
     /// Pasteboard extent around spreads (horizontal, vertical).
     pub pasteboard: (f64, f64),
@@ -648,6 +653,7 @@ impl Default for DocSettings {
             horizontal_units: Unit::Picas,
             vertical_units: Unit::Picas,
             baseline_grid: BaselineGrid::default(),
+            frame_grid: FrameGrid::default(),
             grid: DocumentGrid::default(),
             pasteboard: (72.0, 72.0),
             margin_color: [255, 56, 255],
