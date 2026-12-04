@@ -108,7 +108,7 @@ pub struct FontFace {
     /// Basic Multilingual Plane coverage bitset, built on first use.
     bmp: std::sync::OnceLock<Box<[u64]>>,
     /// The ideographic em box, read on first use.
-    em: std::sync::OnceLock<((f64, f64), bool)>,
+    em: std::sync::OnceLock<((f64, f64), crate::vertical::EmBoxSource)>,
     /// The ideographic character face box, read on first use.
     icf: std::sync::OnceLock<(f64, f64)>,
     /// The font menu group and native family name, read on first use.
@@ -254,8 +254,16 @@ impl FontFace {
 
     /// [`Self::em_box`] when the font's tables give it, `None` for the 0.88 em fallback.
     pub fn declared_em_box(&self) -> Option<(f64, f64)> {
-        let (b, declared) = *self.em.get_or_init(|| crate::vertical::em_box(self));
-        declared.then_some(b)
+        let (b, source) = *self.em.get_or_init(|| crate::vertical::em_box(self));
+        (source != crate::vertical::EmBoxSource::Assumed).then_some(b)
+    }
+
+    /// [`Self::em_box`] when it is the font's own ideographic em box (`BASE`, or a CJK font's
+    /// one-em typo ascender and descender); `None` for a font that has none, whose em box is
+    /// placed by its cap height or assumed.
+    pub fn ideographic_em_box(&self) -> Option<(f64, f64)> {
+        let (b, source) = *self.em.get_or_init(|| crate::vertical::em_box(self));
+        (source == crate::vertical::EmBoxSource::Ideographic).then_some(b)
     }
 
     /// The ideographic character face (ICF) box (top, bottom) in font units, y up: `BASE`
