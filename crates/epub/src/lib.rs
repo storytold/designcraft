@@ -36,7 +36,7 @@ pub use fonts::{EmbeddedFont, stylesheet_fonts};
 use fonts::{css_weight_style, generic_family};
 #[cfg(test)]
 use html::base64;
-pub use html::{Block, HtmlOptions, export_html, images_without_alt, reading_order};
+pub use html::{Block, HtmlOptions, export_html, images_without_alt, reading_order, used_assets};
 pub use markup::{EpubError, slug};
 pub use package::{FixedPage, contents_title, export_epub, export_fixed_epub};
 pub use story_writer::story_html;

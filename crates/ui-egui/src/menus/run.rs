@@ -19,19 +19,20 @@ pub(crate) fn with_save_extension(path: &str, ext: &str) -> String {
     if typed { path.to_string() } else { format!("{path}.{ext}") }
 }
 
-/// Type › Tabs: float the Tabs panel (placed above the selected text frame) or close it.
+/// Type › Tabs: float the Tabs panel (placed above the selected text frame) or close it. It is a floating window of
+/// the docking layout that never docks.
 fn toggle_tabs_panel(app: &mut DesignApp) {
-    if app.ui.floating.iter().any(|(p, _)| p == "tabs") {
+    if crate::panel_docking::floating_panels(app).iter().any(|p| p == "tabs") {
         if app.ui.hidden_panels != 0 {
             app.ui.hidden_panels = 0;
             app.ui.tabs_panel.snap_request = 2;
         } else {
-            app.ui.floating.retain(|(p, _)| p != "tabs");
+            // Dock Panel closes a float-only panel: it has no dock place to go back to.
+            let _ = crate::panel_docking::command(app, "window.panel.dock", &json!({"panel": "tabs"}));
         }
     } else {
-        app.ui.hidden_panels = 0;
         let at = app.canvas_rect.map_or(egui::pos2(300.0, 140.0), |r| r.min + egui::vec2(80.0, 60.0));
-        app.ui.floating.push(("tabs".into(), [at.x, at.y]));
+        let _ = crate::panel_docking::command(app, "window.panel.float", &json!({"panel": "tabs", "x": at.x, "y": at.y}));
         app.ui.tabs_panel.snap_request = 2;
     }
 }
@@ -77,7 +78,14 @@ pub(super) fn guard_idml_loss(
             lost["uid"] = json!(uid);
             lost["dontAskAgain"] = json!(false);
             app.ui.dialog = Some(crate::dialogs::Dialog::new("idmlLoss", lost));
-            app.lossy_save = Some(Box::new(then));
+            app.lossy_save = Some(Box::new(move |app, answer| {
+                if !matches!(&answer, LossyAnswer::Cancel) {
+                    let index =
+                        app.session.documents().iter().position(|document| Some(document.uid) == uid).ok_or("The document to save is closed")?;
+                    app.run("file.activate", json!({"index": index}))?;
+                }
+                then(app, answer)
+            }));
             return Ok(Value::Null);
         }
     }
@@ -87,6 +95,22 @@ pub(super) fn guard_idml_loss(
 /// Whether a save to `path` writes IDML.
 fn is_idml_path(path: &str) -> bool {
     designcraft_engine::SaveFormat::of_path(path) == designcraft_engine::SaveFormat::Idml
+}
+
+/// A native save failure needs to stay visible even if another action changes the status line.
+fn run_native_save(app: &mut DesignApp, command: &str, params: Value) -> Result<Value, String> {
+    let result = app.run(command, params);
+    // Quit owns its confirmation and retry flow. Its error stays in the status line.
+    if let Err(error) = &result
+        && app.quitting.is_none()
+    {
+        if app.ui.dialog.as_ref().is_some_and(|dialog| dialog.id == "findChange") {
+            app.session.reset_find_scope();
+        }
+        let document = app.session.active().map(|active| active.doc.title.as_str()).unwrap_or_default();
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("alert", json!({"title": "Can't Save the File", "file": document, "message": error})));
+    }
+    result
 }
 
 /// File › Save As: asks where (suggesting the `ext` format), saves there, then runs `after`.
@@ -100,7 +124,7 @@ fn save_as_dialog(app: &mut DesignApp, ext: &str, after: After) -> Result<Value,
 fn save_as_checked(app: &mut DesignApp, path: String, after: After) -> Result<Value, String> {
     guard_idml_loss(app, is_idml_path(&path), move |app, answer| match answer {
         LossyAnswer::SaveAnyway => save_when_checked(app, move |app| {
-            app.run("file.saveAs", json!({"path": path, "allowLoss": true}))?;
+            run_native_save(app, "file.saveAs", json!({"path": path, "allowLoss": true}))?;
             after(app)
         }),
         LossyAnswer::SaveAsDesigncraft => save_as_dialog(app, designcraft_engine::SaveFormat::Designcraft.extension(), after),
@@ -114,7 +138,7 @@ fn save_to_own_file(app: &mut DesignApp, after: After) -> Result<Value, String> 
     let idml = app.session.active().and_then(|d| d.path.as_deref()).is_some_and(is_idml_path);
     guard_idml_loss(app, idml, move |app, answer| match answer {
         LossyAnswer::SaveAnyway => save_when_checked(app, move |app| {
-            app.run("file.save", json!({"allowLoss": true}))?;
+            run_native_save(app, "file.save", json!({"allowLoss": true}))?;
             after(app)
         }),
         LossyAnswer::SaveAsDesigncraft => save_as_dialog(app, designcraft_engine::SaveFormat::Designcraft.extension(), after),
@@ -125,7 +149,9 @@ fn save_to_own_file(app: &mut DesignApp, after: After) -> Result<Value, String> 
 /// Save a Copy to `path`, asking first when that is an IDML save that would lose content.
 fn save_copy_checked(app: &mut DesignApp, path: String) -> Result<Value, String> {
     guard_idml_loss(app, is_idml_path(&path), move |app, answer| match answer {
-        LossyAnswer::SaveAnyway => save_when_checked(app, move |app| app.run("file.saveACopy", json!({"path": path, "allowLoss": true}))),
+        LossyAnswer::SaveAnyway => {
+            save_when_checked(app, move |app| run_native_save(app, "file.saveACopy", json!({"path": path, "allowLoss": true})))
+        }
         LossyAnswer::SaveAsDesigncraft => {
             let ext = designcraft_engine::SaveFormat::Designcraft.extension();
             let name = app.session.active().map(|d| format!("{} copy.{ext}", d.doc.title)).unwrap_or_default();
@@ -328,8 +354,17 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         }
         "app.exportInteractivePdf" => {
             let mut q = if p.is_object() { p.clone() } else { json!({}) };
-            for (k, v) in [("pageLayout", json!("single")), ("view", json!("fitPage")), ("bookmarksPanel", json!(true)), ("media", json!(true))] {
-                q.as_object_mut().map(|o| o.entry(k).or_insert(v));
+            // Interactive PDF keeps transparency live unless a caller explicitly requests flattening.
+            if let Some(o) = q.as_object_mut() {
+                for (k, v) in [
+                    ("pageLayout", json!("single")),
+                    ("view", json!("fitPage")),
+                    ("bookmarksPanel", json!(true)),
+                    ("media", json!(true)),
+                    ("flatten", json!(false)),
+                ] {
+                    o.entry(k).or_insert(v);
+                }
             }
             export_pdf(app, &q)
         }
@@ -419,7 +454,12 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             if !["", "high", "medium", "low"].contains(&v) {
                 return Some(Err(format!("unknown preset `{v}`")));
             }
+            if app.ui.pdf_export.resolved_flatten(&app.ui.flattener) != v {
+                app.ui.pdf_export.preset = "Custom".into();
+            }
             app.ui.flattener = v.to_string();
+            app.ui.pdf_export.flatten.clear();
+            app.ui.pdf_export.flatten_chosen = false;
             Ok(json!(v))
         }
         "app.graphicCell" => match p.get("path").and_then(Value::as_str) {
@@ -515,6 +555,7 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             match target {
                 Some(t) => {
                     app.story_editor = if app.story_editor == Some(t) { None } else { Some(t) };
+                    crate::story_editor::follow_target(app);
                     Ok(Value::Null)
                 }
                 None => Err("select a text frame or place the cursor in text".into()),
@@ -744,6 +785,9 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             let cjk = crate::cjk_features(app);
             f["cjkFeatures"] = json!(cjk);
             f["cjkFeatures.initial"] = json!(cjk);
+            let rtl = crate::rtl_features(app);
+            f["rtlFeatures"] = json!(rtl);
+            f["rtlFeatures.initial"] = json!(rtl);
             f["section"] = json!("general");
             // The language previews as it changes; Cancel goes back to this one.
             f["openedLanguage"] = json!(app.ui.language);
