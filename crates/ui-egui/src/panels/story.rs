@@ -62,11 +62,63 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
 }
 // STORY_OPTICAL_MARGIN_APPLICATION_END
 
+fn show_direction(app: &mut DesignApp, ui: &mut egui::Ui) {
+    use crate::framework_transform::Artwork;
+    use craft_ui_widgets::buttons::ToggleButton;
+    use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+    use craft_ui_widgets::display::Text;
+    use craft_ui_widgets::layout_components::Row;
+    use craft_ui_widgets::primitives::IconSpec;
+
+    let options = super::text_attrs(app).map(|a| a["storyOptions"].clone());
+    let enabled = options.is_some();
+    let options = options.unwrap_or(Value::Null);
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    ui.add_space(6.0);
+    let dir = options["direction"].as_str();
+    let is_ltr = dir == Some("leftToRight");
+    let is_rtl = dir == Some("rightToLeft");
+    Row::new().id_salt("story_direction").wrap(true).show(ui, |ui, _| {
+        Text::new(tr("Story Direction")).show(ui);
+        for (icon, tip, active, val) in
+            [("story-dir-ltr", "Left to Right", is_ltr, "leftToRight"), ("story-dir-rtl", "Right to Left", is_rtl, "rightToLeft")]
+        {
+            let artwork = Artwork(icon);
+            let label = tr(tip);
+            let out = ToggleButton::new(label.clone(), Bind::given(active))
+                .icon(IconSpec::glyph(&artwork))
+                .icon_only()
+                .tooltip(label)
+                .id_salt(icon)
+                .enabled(enabled)
+                .show(ui);
+            if out.events.committed().is_some() && !active {
+                let _ = app.run("story.setDirection", json!({"direction": val}));
+            }
+        }
+    });
+    let vertical = options["vertical"].as_bool();
+    let is_horiz = vertical == Some(false);
+    let is_vert = vertical == Some(true);
+    Row::new().id_salt("story_orientation").wrap(true).show(ui, |ui, _| {
+        for (id_salt, label_key, active, vert) in
+            [("story-orient-horiz", "Horizontal", is_horiz, false), ("story-orient-vert", "Vertical", is_vert, true)]
+        {
+            let out = ToggleButton::new(tr(label_key), Bind::given(active)).id_salt(id_salt).enabled(enabled).show(ui);
+            if out.events.committed().is_some() && !active {
+                let _ = app.run("type.storyDirection", json!({"vertical": vert}));
+            }
+        }
+    });
+}
+
 /// The Story panel: Optical Margin Alignment for the stories of the text selection or the
 /// selected text frames, and the type size its hang amounts are set for. Without text or a text
 /// frame selected, the controls are disabled.
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     show_framework(app, ui);
+    show_direction(app, ui);
     // Room under the row, so the panel does not end at the window's edge.
     ui.add_space(8.0);
 }
