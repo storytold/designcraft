@@ -5759,10 +5759,9 @@ fn drop_cap_scales_with_its_point_size() {
 }
 
 /// Paragraph Rules › Type: a wavy, dashed or dotted rule is drawn as its shape (filled paths in
-/// the rule's box), a striped one as its bands; Gap Color goes under it. Keep In Frame keeps a rule
-/// above the first line inside the frame.
+/// the rule's box), a striped one as its bands; Gap Color goes under it.
 #[test]
-fn paragraph_rules_have_a_type_a_gap_colour_and_keep_in_frame() {
+fn paragraph_rules_have_a_type_and_a_gap_colour() {
     use designcraft_doc::{Rule, StrokeType};
     let rule = |kind: StrokeType| Rule { on: true, weight: 4.0, kind, ..Default::default() };
     let decos = |r: Rule| {
@@ -5786,26 +5785,52 @@ fn paragraph_rules_have_a_type_a_gap_colour_and_keep_in_frame() {
     // A gap in Text Color takes the text's colour, whatever swatch the rule itself has.
     let gap = decos(Rule { color: "[Paper]".into(), gap_color: designcraft_doc::TEXT_COLOR.into(), ..rule(StrokeType::Dotted) });
     assert_eq!((gap[0].color.as_str(), gap[1].color.as_str()), ("[Black]", "[Paper]"));
-    // Keep In Frame: a rule above raised out of the frame comes back to its top.
-    let above = |keep: bool| {
-        let r = Rule { on: true, weight: 2.0, offset: 30.0, keep_in_frame: keep, ..Default::default() };
-        let para = ParaAttrs { rule_above: Some(r), ..Default::default() };
-        let (d, sid, fid) = doc_with("Title", Rect::new(0.0, 50.0, 300.0, 200.0), para);
-        compose_story(&d, sid, &ComposeOptions::default()).frame(fid).unwrap().decos[0].rect
-    };
-    assert!(above(false).y0 < 50.0, "{:?}", above(false));
-    assert!((above(true).y0 - 50.0).abs() < 1e-6, "{:?}", above(true));
-    // With a top inset the rule may still rise into it: raised out of the frame, it comes back
-    // to the frame's edge, not to the text area's below the inset.
-    let r = Rule { on: true, weight: 2.0, offset: 60.0, keep_in_frame: true, ..Default::default() };
-    let para = ParaAttrs { rule_above: Some(r), ..Default::default() };
-    let (mut d, sid, fid) = doc_with("Title", Rect::new(0.0, 50.0, 300.0, 200.0), para);
-    if let Some(tf) = d.item_mut(fid).and_then(|it| it.text_frame_mut()) {
-        tf.options.inset = [20.0, 0.0, 0.0, 0.0];
+}
+
+#[test]
+fn kept_rule_above_positions_the_heading_and_reflows_the_story() {
+    use designcraft_doc::Rule;
+    let top = 50.0;
+    let offset = 40.0;
+    for inset in [0.0, 20.0] {
+        for weight in [0.0, 3.0] {
+            for mode in [FirstBaseline::Ascent, FirstBaseline::Fixed] {
+                let layout = |keep| {
+                    let rule = Rule { on: true, color: "[None]".into(), weight, offset, keep_in_frame: keep, ..Default::default() };
+                    let para = ParaAttrs { rule_above: Some(rule), ..Default::default() };
+                    let (mut d, sid, first) = doc_with("Heading\u{2028}continued\nBody", Rect::new(0.0, top, 200.0, top + inset + 62.0), para);
+                    let opts = &mut d.item_mut(first).unwrap().text_frame_mut().unwrap().options;
+                    opts.inset[0] = inset;
+                    opts.first_baseline = mode;
+                    opts.first_baseline_min = 10.0;
+                    let (next, _) = d
+                        .add_text_frame(SpreadRef::Doc(0), Rect::new(250.0, top, 450.0, top + 100.0), d.default_layer(), "", ParaFormat::default())
+                        .unwrap();
+                    d.thread(first, next).unwrap();
+                    compose_story(&d, sid, &ComposeOptions::default())
+                };
+                let natural = layout(false);
+                let natural_baseline = natural.frames[0].lines[0].baseline;
+                let leading = natural.frames[0].lines[1].baseline - natural_baseline;
+                for (keep, story) in [(false, natural), (true, layout(true))] {
+                    let pushed = keep && mode != FirstBaseline::Fixed;
+                    let expected = if pushed { natural_baseline.max(top + inset + offset + weight) } else { natural_baseline };
+                    let frame = &story.frames[0];
+                    let baseline = frame.lines[0].baseline;
+                    assert!((frame.lines[1].baseline - baseline - leading).abs() < 1e-6);
+                    let rect = frame.decos[0].rect;
+                    assert!((baseline - expected).abs() < 1e-6, "{keep} {mode:?} {inset} {weight}: {baseline} vs {expected}");
+                    assert!((rect.y1 - (baseline - offset)).abs() < 1e-6);
+                    assert!((rect.y0 - (baseline - offset - weight)).abs() < 1e-6);
+                    assert!(!story.is_overset());
+                    assert_eq!(frame.lines.len(), if pushed { 2 } else { 3 });
+                    if pushed {
+                        assert_eq!(story.frames[1].lines[0].para, 1);
+                    }
+                }
+            }
+        }
     }
-    let cs = compose_story(&d, sid, &ComposeOptions::default());
-    let rule = cs.frame(fid).unwrap().decos[0].rect;
-    assert!((rule.y0 - 50.0).abs() < 1e-6, "kept at the frame's top, in the inset: {rule:?}");
 }
 
 /// A rule in Text Color takes the colour of the paragraph's text: the first character's for the
