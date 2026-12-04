@@ -501,6 +501,9 @@ mod tests {
     /// A story of `paras` paragraphs of two to five lines, threaded through `frames` frames of 31
     /// lines each.
     fn threaded(paras: usize, frames: usize) -> (Document, StoryId, Vec<ItemId>) {
+        // Reuse counts require stable font inputs: initial catalog publication legitimately
+        // invalidates the whole composition. The integration regression covers that transition.
+        let _ = designcraft_fonts::FontDb::global().families();
         let mut d = Document::new(&NewDocument::default());
         let lid = d.default_layer();
         let text = (0..paras).map(|i| vec![SENTENCE; 2 + i % 4].join(" ")).collect::<Vec<_>>().join("\n");

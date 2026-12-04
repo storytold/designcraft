@@ -86,7 +86,7 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
         let seen: Vec<&std::sync::Arc<Item>> =
             sp.items.iter().filter(|it| reach(it, 0).is_none_or(|r| in_view(xf, clip, a.transform_rect_bbox(r), EDGE_MARGIN))).collect();
         for it in &seen {
-            draw_item_edges(painter, xf, doc, it, a);
+            draw_item_edges(painter, xf, doc, &app.session.cache, it, a);
         }
         // Every overset frame, selected or not and inside groups too, shows its red mark at the
         // out port (InDesign shows it only on the selected frame; a report in Preflight is easy
@@ -142,7 +142,7 @@ fn reach(it: &Item, depth: usize) -> Option<DRect> {
     Some(it.xf.transform_rect_bbox(all.unwrap_or(DRect::ZERO)))
 }
 
-fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, it: &Item, a: Affine) {
+fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, cache: &compose::Cache, it: &Item, a: Affine) {
     if it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
         return;
     }
@@ -153,7 +153,7 @@ fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, it: &Item, 
         && it.is_group()
     {
         for c in items {
-            draw_item_edges(painter, xf, doc, c, a * it.xf);
+            draw_item_edges(painter, xf, doc, cache, c, a * it.xf);
         }
         return;
     }
@@ -165,6 +165,15 @@ fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, it: &Item, 
             painter.add(egui::Shape::line(poly, Stroke::new(hair(painter), col.gamma_multiply(0.75))));
         }
     }
+    // A text frame's column guides and inset box, paler than its edge, on every frame (#2398).
+    let guides = column_guides(doc, cache, it);
+    if !guides.is_empty() {
+        let m = a * doc.text_xf(it);
+        let stroke = Stroke::new(hair(painter), col.gamma_multiply(0.4));
+        for (p0, p1) in guides {
+            painter.line_segment([xf.to_screen(m * p0), xf.to_screen(m * p1)], stroke);
+        }
+    }
     // Empty graphic frame: the X.
     if it.object_style == designcraft_doc::BASIC_GRAPHICS_FRAME && matches!(it.content, Content::Unassigned) {
         let m = a * it.xf;
@@ -172,6 +181,38 @@ fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, it: &Item, 
             painter.line_segment([xf.to_screen(m * p0), xf.to_screen(m * p1)], Stroke::new(hair(painter), col.gamma_multiply(0.75)));
         }
     }
+}
+
+/// The column guides of a text frame, in its text space, where its composed text places the
+/// columns: for each gutter, the right edge of the column before it and the left edge of the column
+/// after it, over the columns' height; and, when the frame has an inset, the box its text is set
+/// in, as InDesign shows them (#2398). None for one column and no inset, text on a path, a frame
+/// the story doesn't reach, or the inset box of a frame that isn't a rectangle (only its top inset
+/// applies there).
+pub(super) fn column_guides(doc: &Document, cache: &compose::Cache, it: &Item) -> Vec<(Point, Point)> {
+    let Some(tf) = it.text_frame().filter(|tf| tf.options.path.is_none()) else { return vec![] };
+    let inset = it.shape == designcraft_doc::Shape::Rectangle && tf.options.inset.iter().any(|v| v.is_finite() && *v > 0.0);
+    if tf.options.columns <= 1 && !inset {
+        return vec![];
+    }
+    let cs = cache.get(doc, tf.story, None);
+    let Some(ft) = cs.frame(it.id) else { return vec![] };
+    // Right-to-left stories list their columns from the right: go by position.
+    let mut cols = ft.columns.clone();
+    cols.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    let mut out = Vec::new();
+    for pair in cols.windows(2) {
+        if let [l, r] = pair {
+            out.push((Point::new(l.x1, l.y0), Point::new(l.x1, l.y1)));
+            out.push((Point::new(r.x0, r.y0), Point::new(r.x0, r.y1)));
+        }
+    }
+    if inset && let Some(first) = cols.first() {
+        let area = cols.iter().fold(*first, |acc, c| acc.union(*c));
+        let [p0, p1, p2, p3] = [(area.x0, area.y0), (area.x1, area.y0), (area.x1, area.y1), (area.x0, area.y1)].map(|(x, y)| Point::new(x, y));
+        out.extend([(p0, p1), (p1, p2), (p2, p3), (p3, p0)]);
+    }
+    out
 }
 
 /// The X of an empty graphic frame, in its own space: a four-cornered frame joins its opposite
@@ -395,6 +436,7 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         }
     }
     let mut union: Option<Rect> = None;
+    let mut single_center: Option<Pos2> = None;
     let mut color = Color32::from_rgb(79, 153, 255);
     let direct = matches!(app.session.tool_id(), "directSelection" | "pen" | "addAnchor" | "deleteAnchor" | "convertDirection");
     for id in &sel.items {
@@ -413,6 +455,9 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         }
         let b = xf.rect(a.transform_rect_bbox(it.bounds()));
         union = Some(union.map_or(b, |u| u.union(b)));
+        if sel.items.len() == 1 {
+            single_center = Some(xf.to_screen((a * it.xf) * it.local_bounds().center()));
+        }
         // Text frame ports, also of the frames inside a selected group (so an overset frame in a
         // group shows its red mark).
         let mut frames = Vec::new();
@@ -491,7 +536,8 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         }
         let hs = 6.5;
         // Centre point. The Selection tool draws the live-corner widget as an overlay.
-        painter.rect_filled(Rect::from_center_size(u.center(), vec2(3.5, 3.5)), 0.0, color);
+        let center = single_center.unwrap_or_else(|| u.center());
+        painter.rect_filled(Rect::from_center_size(center, vec2(3.5, 3.5)), 0.0, color);
         // A selected placed graphic has its own handles instead of the frame's.
         let graphic_selected =
             sel.content && sel.items.len() == 1 && doc.item(sel.items[0]).is_some_and(|i| matches!(i.content, Content::Graphic(_)));
