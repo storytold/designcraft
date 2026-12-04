@@ -196,6 +196,7 @@ pub(crate) fn second_window_viewport() -> egui::ViewportId {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
+    pub show_wingman_pane: bool,
     pub brightness: theme::Brightness,
     pub screen_mode: ScreenMode,
     /// The screen mode leaving Presentation returns to: the one it was entered from.
@@ -444,6 +445,7 @@ impl Default for UiState {
             tagged_frames: false,
             hidden_menu_items: Vec::new(),
             show_full_menus: false,
+            show_wingman_pane: false,
             story_editor_size: 14.0,
             story_editor_depth_ruler: true,
             story_editor_style_column: true,

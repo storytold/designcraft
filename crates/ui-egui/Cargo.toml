@@ -66,6 +66,7 @@ serde_json = { workspace = true }
 toml = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-wingman.workspace = true
 # Platform services the browser build has its own paths for, or goes without: updates, and file and message dialogs that
 # never block the frame.
 craft-update = { workspace = true }

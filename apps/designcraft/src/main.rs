@@ -605,6 +605,11 @@ fn main() -> std::process::ExitCode {
                 session.recovery_dir = profile::recovery_dir();
                 let recovered = session.execute("file.recovery.open", &serde_json::json!({})).ok();
                 let mut app = DesignApp::new(session, services());
+                if !no_prefs()
+                    && let Some(dir) = profile::config_dir()
+                {
+                    designcraft_ui_egui::set_wingman_config_dir(dir);
+                }
                 // The window's frame, which the framework's title bar follows: set once, before the runtime is installed.
                 app.integrated_titlebar = cfg!(target_os = "macos");
                 app.custom_titlebar = cfg!(target_os = "windows");

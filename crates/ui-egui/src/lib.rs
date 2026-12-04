@@ -66,6 +66,10 @@ pub use control::{ControlRequest, ControlResponse};
 pub use prefs::ReadPreferences;
 
 mod app;
+#[cfg(not(target_arch = "wasm32"))]
+mod wingman;
+#[cfg(not(target_arch = "wasm32"))]
+pub use craft_wingman::set_config_dir as set_wingman_config_dir;
 mod clock;
 mod framework_host;
 #[cfg(test)]
@@ -168,6 +172,12 @@ pub(crate) struct WaitingSave {
 }
 
 pub struct DesignApp {
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman: craft_wingman::Wingman,
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman_open: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman_launcher: Option<egui::Id>,
     pending_pdf: Option<ImportedFile>,
     /// The files of the batch after `pending_pdf`, which wait for its Import Options.
     pending_pdf_rest: Vec<ImportedFile>,

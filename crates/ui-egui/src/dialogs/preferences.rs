@@ -362,6 +362,11 @@ fn interface(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
         }
     });
     group(ui, &tr("Panels"), |ui| {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            d.fields.entry("showWingmanPane".to_owned()).or_insert(json!(app.ui.show_wingman_pane));
+            check(ui, d, "showWingmanPane", &tr("Show Wingman pane"));
+        }
         let columns = d.s("toolsColumns");
         choose_text(ui, d, "toolsColumns", &tr("Tools Panel:"), &columns, &[("single", "Single Column"), ("double", "Double Column")], &lang);
     });

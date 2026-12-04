@@ -2524,6 +2524,9 @@ fn confirm_part4(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             if let Some(b) = d.fields.get("brightness").and_then(Value::as_str).filter(|b| *b != app.ui.brightness.id()) {
                 app.run("window.brightness", json!({"brightness": b}))?;
             }
+            if let Some(on) = d.fields.get("showWingmanPane").and_then(Value::as_bool) {
+                app.ui.show_wingman_pane = on;
+            }
             if d.fields.contains_key("toolsColumns") {
                 app.run("window.toolsDoubleColumn", json!({"on": d.s("toolsColumns") == "double"}))?;
             }

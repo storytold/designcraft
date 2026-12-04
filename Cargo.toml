@@ -11,6 +11,7 @@ rust-version = "1.95"
 repository = "https://github.com/storytold/designcraft"
 
 [workspace.dependencies]
+craft-wingman = { git = "https://github.com/CommanderTurtle/craft-libs", rev = "86795bb7b1a8309637a7ecb78dd62249b4cf7c3c", version = "=0.1.0" }
 # Shared RFC 4648 encoding; document decoding policies remain local.
 craft-mime = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "0be123b5f29cd203a2beba10277c8c539ce528b4" }
 # Shared JSON-RPC 2.0 / MCP server framing and lifecycle.
