@@ -419,6 +419,15 @@ impl Region<'_> {
 
 /// Points a contour outline may have; a larger outline wraps around its bounding box.
 pub const MAX_CONTOUR_POINTS: usize = 8192;
+/// Flattening tolerance (points) for a contour outline.
+const CONTOUR_TOLERANCE: f64 = 0.25;
+/// Flattening tolerance as a share of the outline's extent, for an outline so large that the fixed
+/// tolerance would cut its curves into millions of points: the points a curve is cut into grow with
+/// the square root of its size over the tolerance, so this bounds them however large it is.
+const CONTOUR_RELATIVE_TOLERANCE: f64 = 1e-4;
+/// Largest outline extent flattened at all: past this, kurbo's subdivision count (from squared
+/// distances) overflows to infinity and it tries to reserve that many pieces.
+const MAX_CONTOUR_EXTENT: f64 = 1e100;
 
 /// Edge visits a clipped contour may take for one line band; past it, the line's spans come from
 /// the two shapes' projections instead of their intersection.
@@ -793,12 +802,26 @@ fn middle_spans(shape: Region, middle: f64) -> Vec<(f64, f64)> {
 
 /// The closed polylines of `path` (after `to_inner`), flattened; None if it is empty or too detailed.
 fn flatten_rings(path: &designcraft_geom::BezPath, to_inner: designcraft_geom::Affine) -> Option<Vec<Vec<Point>>> {
+    // Every element flattens to at least one point.
+    if path.elements().len() > MAX_CONTOUR_POINTS {
+        return None;
+    }
+    let path = to_inner * path.clone();
+    let extent = control_extent(&path);
+    if extent > MAX_CONTOUR_EXTENT {
+        return None;
+    }
+    let tolerance = (extent * CONTOUR_RELATIVE_TOLERANCE).max(CONTOUR_TOLERANCE);
     let mut rings: Vec<Vec<Point>> = Vec::new();
     let mut n = 0usize;
     let mut too_many = false;
-    designcraft_geom::kurbo::flatten(to_inner * path.clone(), 0.25, |el| {
+    designcraft_geom::kurbo::flatten(path.elements().iter().copied(), tolerance, |el| {
         n += 1;
         too_many |= n > MAX_CONTOUR_POINTS;
+        // Past the limit the outline is given up: keep nothing more.
+        if too_many {
+            return;
+        }
         match el {
             designcraft_geom::PathEl::MoveTo(p) => rings.push(vec![p]),
             designcraft_geom::PathEl::LineTo(p) => match rings.last_mut() {
@@ -810,6 +833,38 @@ fn flatten_rings(path: &designcraft_geom::BezPath, to_inner: designcraft_geom::A
     });
     rings.retain(|r| r.len() >= 2 && r.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
     (!too_many && !rings.is_empty()).then_some(rings)
+}
+
+/// The larger side of the box around `path`'s end and control points (0 without any; infinite if any is not finite).
+fn control_extent(path: &designcraft_geom::BezPath) -> f64 {
+    use designcraft_geom::PathEl;
+    let (mut lo, mut hi) = (Point::new(f64::INFINITY, f64::INFINITY), Point::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+    let mut all_finite = true;
+    let mut add = |p: Point| {
+        if p.x.is_finite() && p.y.is_finite() {
+            lo = Point::new(lo.x.min(p.x), lo.y.min(p.y));
+            hi = Point::new(hi.x.max(p.x), hi.y.max(p.y));
+        } else {
+            all_finite = false;
+        }
+    };
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => add(p),
+            PathEl::QuadTo(a, b) => [a, b].into_iter().for_each(&mut add),
+            PathEl::CurveTo(a, b, c) => [a, b, c].into_iter().for_each(&mut add),
+            PathEl::ClosePath => {}
+        }
+    }
+    // A non-finite point must not slip past the extent limit, so report it as unbounded.
+    if !all_finite {
+        return f64::INFINITY;
+    }
+    if lo.x > hi.x {
+        return 0.0;
+    }
+    // Finite points far apart can still be an infinite distance apart.
+    (hi.x - lo.x).max(hi.y - lo.y).min(f64::MAX)
 }
 
 fn rings_bounds(rings: &[Vec<Point>]) -> Option<Rect> {
@@ -4855,10 +4910,13 @@ fn cjk_alignment_shift(g: &Glyph, reference: &Glyph) -> f64 {
     }
 }
 /// The point leading measures a line from, relative to its baseline, and the leading model of
-/// the line's largest character, which sets both.
+/// the line's largest character, which sets both. A list's bullet or number is left out while the
+/// line has text of its own: that text also sets the line's leading (see [`line_metrics`]), so a
+/// larger label must not set a different reference and move the next line by the difference.
 fn cjk_line_reference(line: &[Glyph]) -> (f64, designcraft_doc::cjk::LeadingModel) {
     use designcraft_doc::cjk::LeadingModel as L;
-    let Some(g) = line.iter().max_by(|a, b| a.size.total_cmp(&b.size)) else { return (0.0, L::Roman) };
+    let text = line.iter().filter(|g| !g.list_label).max_by(|a, b| a.size.total_cmp(&b.size));
+    let Some(g) = text.or_else(|| line.iter().max_by(|a, b| a.size.total_cmp(&b.size))) else { return (0.0, L::Roman) };
     (leading_reference(g.leading_model, cjk_em_box(g)), g.leading_model)
 }
 
@@ -4936,23 +4994,27 @@ fn line_metrics(
         let shift = g.shift + align;
         let up = shift.max(0.0);
         asc = asc.max(g.ascent + up);
-        // A list's bullet or number doesn't raise the Ascent offset: only the line's own text does.
+        // A list's bullet or number doesn't raise the Ascent offset or set the leading: only the
+        // line's own text does. Labels still contribute to the line's height (ascent, cap,
+        // x-height and descent), so keep those maxima outside this block.
         if !g.list_label {
             own_text = true;
             tops.typo_ascent = tops.typo_ascent.max(g.typo_ascent + up);
             // The em box sits at the unshifted baseline: a baseline shift moves only the drawn glyphs.
             tops.em = tops.em.max(em_box_top(&g.face, g.size) + align.max(0.0));
+            lead = lead.max(g.leading);
         }
         tops.cap = tops.cap.max(g.cap + up);
         tops.xh = tops.xh.max(g.xh + up);
         desc = desc.max(g.descent - shift.min(0.0));
-        lead = lead.max(g.leading);
     }
     if !own_text {
-        // Only a label (an empty list paragraph): as an empty paragraph.
+        // Only a label (an empty list paragraph, or a bulleted paragraph whose text is entirely
+        // drop cap): as an empty paragraph, with the paragraph's base leading.
         let face = face();
         tops.typo_ascent = face.typo_ascent * base_size / face.upem;
         tops.em = em_box_top(&face, base_size);
+        lead = base_leading;
     }
     (asc, tops, desc, lead)
 }
