@@ -2953,9 +2953,9 @@ pub fn text_frame_options_frames(s: &Session) -> Vec<ItemId> {
 }
 
 /// Text Frame Options act on the selected objects, or with the Type tool on the frames that hold
-/// the caret or the selected text.
+/// the caret or the selected text. A caret whose story gives no frame leaves nothing to act on.
 fn has_selection_or_text(s: &Session) -> std::result::Result<(), String> {
-    if s.active().is_some_and(|d| d.selection.text.is_some()) {
+    if s.active().is_some_and(|d| d.selection.text.is_some()) && !text_frame_options_frames(s).is_empty() {
         return Ok(());
     }
     has_selection(s)
