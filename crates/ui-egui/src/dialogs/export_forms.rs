@@ -249,7 +249,7 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         check(ui, d, "bleed", &tr("Include Bleed"), true);
         let status = d.s("status");
         if !status.is_empty() {
-            Text::new(status).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
+            Text::new(tr(&status)).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
         }
     });
     None

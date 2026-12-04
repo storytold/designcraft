@@ -129,7 +129,7 @@ impl DesignApp {
             for file in std::mem::take(&mut raw.dropped_files) {
                 let path = file.path().to_string_lossy().to_string();
                 if !path.is_empty() {
-                    self.pending_drops.push(PendingDrop { path, pointer, system, batch, generation });
+                    self.pending_drops.push(PendingDrop { path, pointer, system, batch, viewport: raw.viewport_id, generation });
                 }
             }
         }
@@ -231,6 +231,24 @@ impl DesignApp {
         // file keeps the pointer it was dropped at, or the system's from when it arrived. Separate
         // drops stay separate, so a single image still fills the frame it was dropped on.
         for batch in drops.chunk_by(|a, b| a.batch == b.batch) {
+            // A lone image without a position should not make a new frame at a guessed point.
+            // Keep the existing batch rules for multiple files and for separate panel windows.
+            if let [drop] = batch
+                && drop.viewport == egui::ViewportId::ROOT
+                && drop.pointer.or(drop.system).is_none()
+                && super::files::is_cursor_image(&drop.path)
+            {
+                let before = (self.session.loaded.is_some(), self.session.loaded_queue.len());
+                if self.place_paths(vec![drop.path.clone()]).is_ok() && (self.session.loaded.is_some(), self.session.loaded_queue.len()) != before {
+                    let message = crate::i18n::tr(&self.ui.language, "Image loaded for placement");
+                    self.status(message);
+                    if let Some(ctx) = &self.egui_ctx {
+                        use craft_ui::runtime::access::{Politeness, announce};
+                        announce(ctx, message, Politeness::Polite);
+                    }
+                }
+                continue;
+            }
             self.open_dropped_batch(batch.iter().map(|d| (d.path.clone(), d.pointer.or(d.system))).collect());
         }
     }
