@@ -6037,7 +6037,7 @@ fn rewrite_part(bytes: &[u8], name: &str, f: impl Fn(String) -> String) -> Vec<u
         let mut e = z.by_index(i).unwrap();
         let mut text = String::new();
         e.read_to_string(&mut text).unwrap();
-        let n = e.name().to_string();
+        let n = e.name().unwrap().into_owned();
         if n != "mimetype" {
             let text = if n == name { f(text) } else { text };
             parts.push((n, text));
