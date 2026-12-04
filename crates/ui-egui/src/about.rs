@@ -143,6 +143,7 @@ mod framework {
                 .closable(false)
                 .outer_gesture(false)
                 .close_on_enter(false)
+                .overlay(|overlay| overlay.resizable(true))
                 .least_width(if tab == 0 { LeastWidth::Dialog } else { LeastWidth::WideDialog })
                 .buttons(vec![FooterButton::new(tr("  Close  ").trim().to_owned(), DialogRole::Cancel)])
                 .show(ui, |ui, _| {

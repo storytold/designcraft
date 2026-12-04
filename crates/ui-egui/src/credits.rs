@@ -403,13 +403,11 @@ pub fn models_framework(ui: &mut egui::Ui, lang: &str) {
     let titles = ["Company", "Model", "Version", "Commits", "% of all commits", "Lines +/−"];
     // Company, Model and Version read as text; the counts line up on the right.
     let right = [false, false, false, true, true, true];
-    let grow = [1.0, 2.0, 0.0, 0.0, 0.0, 0.0];
     let columns: Vec<ColumnSpec> = titles
         .iter()
         .enumerate()
         .map(|(i, title)| {
-            let width = if grow[i] > 0.0 { ColumnWidth::fill(grow[i]) } else { ColumnWidth::Content };
-            let column = ColumnSpec::new(ColumnKey::index(i as u32), tr(lang, title).to_owned(), width).resizable();
+            let column = ColumnSpec::new(ColumnKey::index(i as u32), tr(lang, title).to_owned(), ColumnWidth::Content).resizable();
             if right[i] { column.numeric() } else { column }
         })
         .collect();
