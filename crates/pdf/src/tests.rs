@@ -691,6 +691,65 @@ fn pdfa_leaves_out_form_fields_added_after_validation() {
     assert!(a.warnings.iter().any(|w| w.contains("PDF/A-2b") && w.contains("left out")), "{:?}", a.warnings);
 }
 
+/// A text frame converted to a form field kept drawing its text into the page, under the field's
+/// opaque widget: hidden in a viewer, but still in the file for anyone who moves the field or
+/// extracts the text (#2810). Where the fields are left out (PDF/X), the text is all there is.
+#[test]
+fn a_form_fields_frame_text_is_not_hidden_under_its_widget() {
+    let mut d = doc_with_a_text_field();
+    let lid = d.default_layer();
+    d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 300.0, 80.0), lid, "Visible label", ParaFormat::default()).unwrap();
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("/AcroForm"), "the field is exported");
+    let text = extract_text(&bytes).concat();
+    assert!(text.contains("Visible label"), "other text stays: {text:?}");
+    assert!(!text.contains("private"), "the field's frame text must not be in the PDF: {text:?}");
+    let opts = PdfOptions { standard: Standard::PdfX4, created: Some(1_700_000_000), ..Default::default() };
+    let x4 = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+    assert!(extract_text(&x4.bytes).concat().contains("my private text"), "without the field, the text is drawn");
+}
+
+/// A page with a text frame converted to a text field holding "my private text".
+fn doc_with_a_text_field() -> Document {
+    let mut d = Document::new(&NewDocument { pages: 1, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let (id, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 100.0, 300.0, 140.0), lid, "my private text", ParaFormat::default()).unwrap();
+    d.item_mut(id).unwrap().form_field = Some(designcraft_doc::FormField {
+        kind: designcraft_doc::FieldKind::TextField,
+        name: "name".into(),
+        value: String::new(),
+        options: Vec::new(),
+        multiline: false,
+        required: false,
+        font_size: 0.0,
+    });
+    d
+}
+
+#[test]
+fn a_field_that_cannot_be_added_keeps_its_frame_text() {
+    let d = doc_with_a_text_field();
+    let report = {
+        // As when the written file's structure isn't the kind forms::add_fields reads.
+        let _unreadable = crate::forms::unreadable_tests::unreadable();
+        export_pdf_with_report(&d, &Cache::new(), &PdfOptions::default()).unwrap()
+    };
+    assert!(report.warnings.iter().any(|w| w.contains("couldn't be added")), "{:?}", report.warnings);
+    assert!(!String::from_utf8_lossy(&report.bytes).contains("/AcroForm"), "no field to hide under");
+    let text = extract_text(&report.bytes).concat();
+    assert!(text.contains("my private text"), "the frame's text is drawn when its field can't be: {text:?}");
+}
+
+#[test]
+fn a_booklet_keeps_a_field_frames_text() {
+    // A booklet adds no form fields, so the text is the only thing showing the field.
+    let d = doc_with_a_text_field();
+    let report = export_booklet(&d, &Cache::new(), &BookletOptions::default()).unwrap();
+    assert!(!String::from_utf8_lossy(&report.bytes).contains("/AcroForm"), "a booklet adds no fields");
+    let text = extract_text(&report.bytes).concat();
+    assert!(text.contains("my private text"), "{text:?}");
+}
+
 #[test]
 fn missing_glyphs_print_as_the_fonts_notdef() {
     // Source Serif 4 lacks 語: its .notdef box is drawn as a path, not as a .notdef glyph
@@ -750,6 +809,117 @@ fn fills_open_contours_without_changing_strokes() {
     d.item_mut(id).unwrap().path.subpaths[0].closed = false;
     let (_, paths) = drawn(&export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap());
     assert!(paths.iter().any(|r| (r.width() - 22.0).abs() < 0.01 && (r.height() - 17.0).abs() < 0.01), "{paths:?}");
+}
+
+/// Anchor, at byte `at` of `host` (at most its end), a 300 pt wide text frame `h` high (above the
+/// line) showing a new story with `text`; returns that story.
+fn anchor_text_frame(d: &mut Document, host: designcraft_doc::StoryId, at: usize, text: &str, h: f64) -> designcraft_doc::StoryId {
+    let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, h), d.default_layer(), text, ParaFormat::default()).unwrap();
+    let it = d.item(fid).unwrap().clone();
+    d.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != fid);
+    let above = designcraft_doc::AnchorPosition::AboveLine { align: Default::default(), space_before: 0.0, space_after: 0.0 };
+    d.story_mut(host).unwrap().insert_object(at, designcraft_doc::AnchoredObject::new(it, above));
+    sid
+}
+
+/// The structure tree as text: each element as `Tag(…)` around its children, marked content as
+/// the text it shows on the first page.
+fn structure(bytes: &[u8]) -> String {
+    use hayro_interpret::font::Glyph;
+    use hayro_interpret::hayro_syntax::Pdf;
+    use hayro_interpret::hayro_syntax::object::{Dict, Name, Object};
+    use hayro_interpret::{
+        BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
+        interpret_page,
+    };
+    #[derive(Default)]
+    struct Marked {
+        open: Vec<Option<i32>>,
+        text: std::collections::HashMap<i32, String>,
+    }
+    impl Device<'_> for Marked {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+        fn set_blend_mode(&mut self, _: BlendMode) {}
+        fn draw_path(&mut self, _: &kurbo::BezPath, _: kurbo::Affine, _: &Paint<'_>, _: &PathDrawMode) {}
+        fn push_clip_path(&mut self, _: &ClipPath) {}
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, g: &Glyph<'_>, _: kurbo::Affine, _: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {
+            let Some(id) = self.open.iter().rev().find_map(|m| *m) else { return };
+            let t = self.text.entry(id).or_default();
+            match g.as_unicode() {
+                Some(hayro_cmap::BfString::Char(c)) => t.push(c),
+                Some(hayro_cmap::BfString::String(s)) => t.push_str(&s),
+                None => t.push('\u{FFFD}'),
+            }
+        }
+        fn draw_image(&mut self, _: Image<'_, '_>, _: kurbo::Affine) {}
+        fn pop_clip_path(&mut self) {}
+        fn pop_transparency_group(&mut self) {}
+        fn begin_marked_content(&mut self, _: &[u8], mcid: Option<i32>) {
+            self.open.push(mcid);
+        }
+        fn end_marked_content(&mut self) {
+            self.open.pop();
+        }
+    }
+    fn walk(o: Object<'_>, m: &Marked, out: &mut String) {
+        match o {
+            Object::Number(n) => out.push_str(m.text.get(&(n.as_i64() as i32)).map_or("", String::as_str)),
+            Object::Array(a) => a.iter::<Object<'_>>().for_each(|k| walk(k, m, out)),
+            Object::Dict(d) => match (d.get::<i32>(b"MCID"), d.get::<Name<'_>>(b"S")) {
+                (Some(id), _) => out.push_str(m.text.get(&id).map_or("", String::as_str)),
+                (None, Some(s)) => {
+                    out.push_str(s.as_str());
+                    out.push('(');
+                    if let Some(k) = d.get::<Object<'_>>(b"K") {
+                        walk(k, m, out);
+                    }
+                    out.push(')');
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    let pdf = Pdf::new(bytes.to_vec()).expect("parse");
+    let cache = InterpreterCache::new();
+    let mut ctx = Context::new(kurbo::Affine::IDENTITY, kurbo::Rect::new(0.0, 0.0, 1.0, 1.0), &cache, pdf.xref(), InterpreterSettings::default());
+    let mut m = Marked::default();
+    interpret_page(&pdf.pages()[0], &mut ctx, &mut m);
+    let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).expect("catalog");
+    let root = catalog.get::<Dict<'_>>(b"StructTreeRoot").expect("structure tree");
+    let mut out = String::new();
+    walk(root.get::<Object<'_>>(b"K").expect("elements"), &m, &mut out);
+    out
+}
+
+#[test]
+fn anchored_text_frames_are_tagged_as_stories_of_their_own() {
+    let mut d = doc_with_text("Host words");
+    let host = d.spreads[0].items[0].text_frame().unwrap().story;
+    let inner = anchor_text_frame(&mut d, host, usize::MAX, "Inner words", 120.0);
+    anchor_text_frame(&mut d, inner, usize::MAX, "Deeper words", 40.0);
+    d.check().unwrap();
+    let text = extract_text(&export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap());
+    assert!(text[0].contains("Host") && text[0].contains("Inner") && text[0].contains("Deeper"), "{text:?}");
+    // A paragraph element per story: the anchored text isn't marked content of its host's paragraph.
+    let s = uncompressed(&d, PdfOptions { tagged: true, ..Default::default() });
+    assert_eq!(s.matches("/Type/StructElem/S/P/").count(), 3, "{s}");
+}
+
+/// A screen reader reads an anchored text frame's story where it is anchored, not after all of
+/// its host's text.
+#[test]
+fn anchored_text_frames_are_read_at_their_anchors() {
+    let mut d = doc_with_text("Before after\nNext paragraph");
+    let host = d.spreads[0].items[0].text_frame().unwrap().story;
+    let inner = anchor_text_frame(&mut d, host, "Before ".len(), "Inner words", 120.0);
+    anchor_text_frame(&mut d, inner, "Inner ".len(), "Deeper words", 40.0);
+    d.check().unwrap();
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    // Inside the paragraph that holds the anchor, between the text before and after it.
+    let tree = structure(&bytes).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(tree, "Document(P(Before P(Inner P(Deeper words)words)after)P(Next paragraph))");
 }
 
 #[test]
@@ -846,6 +1016,119 @@ fn link_annotation_export_refuses_non_web_schemes() {
     assert!(s.contains("https://example.com/button") && s.contains("https://example.com/link"), "safe links export: {s}");
     assert!(!s.contains("file:///etc/passwd"), "a file URL is not exported: {s}");
     assert!(!s.contains("javascript:"), "a javascript URL is not exported: {s}");
+}
+
+/// Each page's annotations: the URI of the link (empty for none) and the rectangle (empty for
+/// none), so an annotation with neither still counts.
+fn page_links(bytes: Vec<u8>) -> Vec<Vec<(String, Vec<f32>)>> {
+    use craft_pdf::syntax::object::{Array, Dict};
+    let pdf = craft_pdf::syntax::Pdf::new(bytes).expect("parse");
+    pdf.pages()
+        .iter()
+        .map(|page| {
+            let Some(annots) = page.raw().get::<Array>(b"Annots") else { return Vec::new() };
+            annots
+                .iter::<Dict>()
+                .map(|a| {
+                    let uri = a.get::<Dict>(b"A").and_then(|a| a.get::<craft_pdf::syntax::object::String>(b"URI"));
+                    let uri = uri.map(|u| String::from_utf8_lossy(u.as_bytes()).into_owned()).unwrap_or_default();
+                    (uri, a.get::<Array>(b"Rect").map(|r| r.iter::<f32>().collect()).unwrap_or_default())
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A multi-state object draws only its active state, so only a link in that state goes into
+/// the PDF: a link in another state would be a clickable area over nothing (#2913 review).
+#[test]
+fn only_the_active_state_of_a_multi_state_object_links() {
+    use designcraft_doc::{Content, Hyperlink, HyperlinkDest, HyperlinkSource, Shape};
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let state = |d: &mut Document, r: Rect| Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
+    let (a, b) = (state(&mut d, Rect::new(100.0, 100.0, 200.0, 160.0)), state(&mut d, Rect::new(300.0, 100.0, 400.0, 160.0)));
+    let (aid, bid) = (a.id, b.id);
+    let mut group = Item::new(ItemId(d.alloc()), lid, Shape::Group, designcraft_geom::PathData::default());
+    group.content = Content::Group { items: vec![std::sync::Arc::new(a), std::sync::Arc::new(b)] };
+    group.states = vec!["A".into(), "B".into()];
+    let gid = group.id;
+    d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+    for (id, name, item) in [(1, "a", aid), (2, "b", bid)] {
+        d.hyperlinks.push(Hyperlink {
+            id,
+            name: name.into(),
+            source: HyperlinkSource::Item { id: item },
+            dest: HyperlinkDest::Url(format!("https://example.com/{name}")),
+        });
+    }
+    let links = |d: &Document| page_links(export_pdf(d, &Cache::new(), &PdfOptions::default()).unwrap()).concat();
+    // Each state links over itself: y 100 to 160 from the top of a 792 pt page.
+    let a = ("https://example.com/a".to_owned(), vec![100.0, 632.0, 200.0, 692.0]);
+    let b = ("https://example.com/b".to_owned(), vec![300.0, 632.0, 400.0, 692.0]);
+    assert_eq!(links(&d), [a], "state A shows");
+    d.item_mut(gid).unwrap().active_state = 1;
+    assert_eq!(links(&d), [b], "state B shows");
+}
+
+/// A hyperlink on a parent page's item or text links on every page that shows it, where it is
+/// drawn there; a page that hides its parent items has no link, nor has a hidden or nonprinting
+/// parent item, which the PDF does not draw (#2910).
+#[test]
+fn links_on_a_parent_page_link_on_its_pages() {
+    use designcraft_doc::story::PAGE_NUMBER;
+    use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource, Shape};
+    let mut d = Document::new(&NewDocument { pages: 12, facing_pages: false, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let rect = |r: Rect| designcraft_geom::shapes::rectangle(r);
+    let box_id = ItemId(d.alloc());
+    d.insert_item(SpreadRef::Parent(0), Item::new(box_id, lid, Shape::Rectangle, rect(Rect::new(100.0, 100.0, 200.0, 160.0))), None).unwrap();
+    let hidden_id = ItemId(d.alloc());
+    let mut hidden = Item::new(hidden_id, lid, Shape::Rectangle, rect(Rect::new(300.0, 100.0, 400.0, 160.0)));
+    hidden.hidden = true;
+    d.insert_item(SpreadRef::Parent(0), hidden, None).unwrap();
+    let unprinted_id = ItemId(d.alloc());
+    let mut unprinted = Item::new(unprinted_id, lid, Shape::Rectangle, rect(Rect::new(300.0, 200.0, 400.0, 260.0)));
+    unprinted.nonprinting = true;
+    d.insert_item(SpreadRef::Parent(0), unprinted, None).unwrap();
+    let folio = format!("{PAGE_NUMBER} Folio");
+    let (_, sid) = d.add_text_frame(SpreadRef::Parent(0), Rect::new(36.0, 700.0, 300.0, 740.0), lid, &folio, ParaFormat::default()).unwrap();
+    let word = folio.len() - 5;
+    for (id, name, source) in [
+        (1, "box", HyperlinkSource::Item { id: box_id }),
+        (2, "folio", HyperlinkSource::Text { story: sid, start: word, end: folio.len() }),
+        (3, "hidden", HyperlinkSource::Item { id: hidden_id }),
+        (4, "nonprinting", HyperlinkSource::Item { id: unprinted_id }),
+    ] {
+        d.hyperlinks.push(Hyperlink { id, name: name.into(), source, dest: HyperlinkDest::Url(format!("https://example.com/{name}")) });
+    }
+    std::sync::Arc::make_mut(&mut d.spreads[1]).pages[0].show_parent_items = false;
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap();
+    let pages = page_links(bytes);
+    assert_eq!(pages.len(), 12);
+    assert!(pages[1].is_empty(), "page 2 hides its parent items: {:?}", pages[1]);
+    let mut starts = Vec::new();
+    for (i, links) in pages.iter().enumerate().filter(|(i, _)| *i != 1) {
+        let uris: Vec<&str> = links.iter().map(|(u, _)| u.as_str()).collect();
+        assert_eq!(
+            uris,
+            ["https://example.com/box", "https://example.com/folio"],
+            "page {}: one of each, none for the hidden or nonprinting box",
+            i + 1
+        );
+        // On a spread of its own, the box links where it is drawn: x 100 to 200, y 100 to 160 from
+        // the top of a 792 pt page.
+        assert_eq!(links[0].1, [100.0, 632.0, 200.0, 692.0], "page {}", i + 1);
+        // The word is on the line at the frame's top (y 700 down), after the page's number.
+        let r = &links[1].1;
+        assert!(r[0] > 36.0 && r[3] <= 92.5 && r[3] > 52.0, "page {}: {r:?}", i + 1);
+        starts.push((i + 1, r[0]));
+    }
+    // Each page's own number: one digit up to page 9, two from page 10, so the word starts
+    // further right on pages 10 to 12.
+    let near = starts.iter().map(|s| s.1).fold(f32::MAX, f32::min);
+    let far: Vec<usize> = starts.iter().filter(|s| s.1 > near + 3.0).map(|s| s.0).collect();
+    assert_eq!(far, [10, 11, 12], "{starts:?}");
 }
 
 /// A clipping path on a placed image becomes a clip in the page content, inside the frame's.

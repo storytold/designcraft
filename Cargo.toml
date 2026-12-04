@@ -101,7 +101,7 @@ flo_curves = "0.8"
 # QR codes (Object › Generate QR Code); MIT.
 qrcodegen = "1.8"
 quick-xml = "0.41"
-zip = { version = "3", default-features = false, features = ["deflate"] }
+zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2"] }
 # Which paths stored in documents may be followed (craft-libs).
 craft-docpath = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "0be123b5f29cd203a2beba10277c8c539ce528b4" }
 # Atomic file replacement for saves and exports (craft-libs).
@@ -163,8 +163,11 @@ opt-level = 2
 debug = false
 
 [profile.dev]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
+
+[profile.dev.package.designcraft-render]
+opt-level = 1
 
 [profile.release]
 opt-level = 3
