@@ -552,6 +552,7 @@ fn interface_strings() -> HashSet<&'static str> {
     keys.extend([
         "Auto-Sizing",
         "Color Theme",
+        "Enter a topic for this page reference.",
         "Imported {count} shortcuts from “{set}”; {unmatched} items not matched, {unreadable} unreadable.",
         "Minimum Height",
         "Minimum Width",
