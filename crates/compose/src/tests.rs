@@ -4336,6 +4336,30 @@ fn ruby_adjusts_leading_under_aki_below() {
 }
 
 #[test]
+fn above_ruby_adjusts_the_current_gap_under_aki_below() {
+    let (mut d, sid, _) = doc_with("漢字です。漢字です。漢字です。漢字です。", Rect::new(0.0, 0.0, 40.0, 600.0), ParaAttrs::default());
+    let len = d.story(sid).unwrap().len();
+    d.story_mut(sid).unwrap().format_chars(0..len, |f| f.over.leading_model = Some(designcraft_doc::cjk::LeadingModel::AkiBelow));
+    let base = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = &base.frames[0].lines;
+    assert!(lines.len() >= 3);
+    let second = lines[1].range.clone();
+    let gap = lines[1].baseline - lines[0].baseline;
+    let following_gap = lines[2].baseline - lines[1].baseline;
+    d.story_mut(sid).unwrap().format_chars(second, |f| {
+        f.over.ruby = Some("かんじ".into());
+        f.over.ruby_y_offset = Some(20.0);
+        f.over.ruby_adjust_leading = Some(true);
+        f.over.ruby_position = Some(designcraft_doc::ruby::RubyPosition::AboveRight);
+    });
+    let adjusted = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = &adjusted.frames[0].lines;
+    assert!(lines[1].baseline - lines[0].baseline > gap + 10.0, "above ruby needs room under Aki Below");
+    let after = lines[2].baseline - lines[1].baseline;
+    assert!((after - following_gap).abs() < 1e-6, "above ruby must not also enlarge the following gap: {following_gap} -> {after}");
+}
+
+#[test]
 fn ascent_first_baseline_makes_room_for_above_ruby() {
     use designcraft_doc::FirstBaseline;
     let (mut d, sid, fid) = doc_with("漢字です", Rect::new(0.0, 0.0, 300.0, 200.0), ParaAttrs::default());

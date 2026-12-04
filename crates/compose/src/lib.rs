@@ -2019,6 +2019,7 @@ struct PositionLineInput<'a, 'font> {
     tops: Tops,
     descent: f64,
     lead: f64,
+    ordinary_lead: f64,
     /// Ruby Adjusts Leading below this line, returned by `line_metrics` for the line above's gap.
     below: f64,
     reference: f64,
@@ -2067,6 +2068,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         tops,
         descent: desc,
         lead,
+        ordinary_lead,
         below,
         reference,
         model,
@@ -2124,11 +2126,12 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
                         // each gap is the line above's below-ruby room on top of either
                         // leading model's advance.
                         let aki_below = |line_model, line_lead| (line_model == designcraft_doc::cjk::LeadingModel::AkiBelow).then_some(line_lead);
-                        let (mut down, mut prev, mut prev_aki, mut last_r, mut prev_below) = (0.0, reference, aki_below(model, lead), r, below);
+                        let (mut down, mut prev, mut prev_aki, mut last_r, mut prev_below) =
+                            (0.0, reference, aki_below(model, ordinary_lead), r, below);
                         for (j, next_break) in breaks.iter().enumerate().skip(k + 1) {
                             let (ns, ne) = (g0 + next_break.start, g0 + next_break.end);
                             let next_glyphs = glyphs.get(ns..ne.max(ns)).unwrap_or_default();
-                            let (_, _, _, next_lead, next_below) = line_metrics(LineMetricsInput {
+                            let RubyLeading { lead: next_ordinary, below: next_below, above: next_above, .. } = line_metrics(LineMetricsInput {
                                 line: next_glyphs,
                                 all: glyphs,
                                 s: ns,
@@ -2139,14 +2142,15 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
                                 styles: styles_tab,
                                 vertical: f.vertical,
                             });
-                            let next_lead = match last_line_mark {
-                                Some(mark) if j + 1 == breaks.len() => next_lead.max(mark),
-                                _ => next_lead,
+                            let next_ordinary = match last_line_mark {
+                                Some(mark) if j + 1 == breaks.len() => next_ordinary.max(mark),
+                                _ => next_ordinary,
                             };
+                            let next_lead = next_ordinary + next_above;
                             let (next_reference, next_model) = line_reference(next_glyphs, mark_em, pp, f.vertical);
-                            down += prev_aki.unwrap_or(next_lead) + prev_below + prev - next_reference;
+                            down += prev_aki.map_or(next_lead, |aki| aki + next_above) + prev_below + prev - next_reference;
                             prev = next_reference;
-                            prev_aki = aki_below(next_model, next_lead);
+                            prev_aki = aki_below(next_model, next_ordinary);
                             prev_below = next_below;
                             last_r = grid::reference_offset(next_glyphs, pp.grid_reference);
                         }
@@ -2658,7 +2662,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         for (k, b) in breaks.iter().enumerate() {
             let (s, e) = (g0 + b.start, g0 + b.end);
             let line_glyphs = &glyphs[s..e.max(s)];
-            let (asc, tops, desc, lead, below_grow) = line_metrics(LineMetricsInput {
+            let RubyLeading { asc, tops, desc, lead: ordinary_lead, below: below_grow, above: above_grow } = line_metrics(LineMetricsInput {
                 line: line_glyphs,
                 all: glyphs,
                 s,
@@ -2669,15 +2673,16 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 styles: styles_tab,
                 vertical: f.vertical,
             });
-            let lead = match last_line_mark {
-                Some(m) if k + 1 == breaks.len() => lead.max(m),
-                _ => lead,
+            let ordinary_lead = match last_line_mark {
+                Some(m) if k + 1 == breaks.len() => ordinary_lead.max(m),
+                _ => ordinary_lead,
             };
+            let lead = ordinary_lead + above_grow;
             // Ruby set below the previous line takes its room from the gap to this line, on top
             // of either leading model's advance.
             let below = cur.ruby_below.filter(|(fi, column, _)| *fi == cur.fi && *column == cur.col).map_or(0.0, |(_, _, v)| v);
             let (reference, model) = line_reference(line_glyphs, mark_em, pp, f.vertical);
-            let base = if cur.last_baseline.is_some() { cur.aki_below.unwrap_or(lead) } else { lead };
+            let base = if cur.last_baseline.is_some() { cur.aki_below.map_or(lead, |aki| aki + above_grow) } else { lead };
             let advance = if cur.last_baseline.is_some() { base + below } else { base };
             // The line's stored leading grows by the room the line above's below ruby needs (the
             // above ruby's room is already in `lead`).
@@ -2706,6 +2711,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 tops,
                 descent: desc,
                 lead,
+                ordinary_lead,
                 below: below_grow,
                 reference,
                 model,
@@ -2901,7 +2907,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             place_sub_objects(story, ft, sub_objects, ft.lines.len() - 1, line_glyphs, base_chars.size);
             cur.last_baseline = Some(baseline);
             cur.last_reference = reference;
-            cur.aki_below = (model == designcraft_doc::cjk::LeadingModel::AkiBelow).then_some(lead);
+            cur.aki_below = (model == designcraft_doc::cjk::LeadingModel::AkiBelow).then_some(ordinary_lead);
             cur.last_descent = desc;
             cur.pending = 0.0;
             cur.grid_next = grid_end.map(|end| (baseline, end));
@@ -2958,7 +2964,7 @@ fn estimate_line_extent(
     styles: &[RunStyle],
 ) -> (f64, (f64, f64)) {
     if frame.outline.is_some() {
-        let (a, _, d, _, _) = line_metrics(LineMetricsInput {
+        let RubyLeading { asc: a, desc: d, .. } = line_metrics(LineMetricsInput {
             line: &[],
             all: glyphs,
             s: 0,
@@ -5191,7 +5197,7 @@ struct LineMetricsInput<'a, 'font> {
     vertical: bool,
 }
 
-fn line_metrics(m: LineMetricsInput<'_, '_>) -> (f64, Tops, f64, f64, f64) {
+fn line_metrics(m: LineMetricsInput<'_, '_>) -> RubyLeading {
     let LineMetricsInput { line, all, s, base_leading, base_size, db, base, styles, vertical } = m;
     let src: &[Glyph] = if line.is_empty() { all.get(s..(s + 1).min(all.len())).unwrap_or(&[]) } else { line };
     let face = || db.face(&base.font_family, &base.font_style);
@@ -5199,7 +5205,7 @@ fn line_metrics(m: LineMetricsInput<'_, '_>) -> (f64, Tops, f64, f64, f64) {
         let face = face();
         let k = base_size / face.upem;
         let tops = Tops { typo_ascent: face.typo_ascent * k, cap: face.cap_height * k, xh: face.x_height * k, em: em_box_top(&face, base_size) };
-        return (face.ascent * k, tops, face.descent * k, base_leading, 0.0);
+        return RubyLeading { asc: face.ascent * k, tops, desc: face.descent * k, lead: base_leading, below: 0.0, above: 0.0 };
     }
     let mut asc: f64 = 0.0;
     let mut tops = Tops::default();
@@ -5234,27 +5240,28 @@ fn line_metrics(m: LineMetricsInput<'_, '_>) -> (f64, Tops, f64, f64, f64) {
         tops.em = em_box_top(&face, base_size);
         lead = base_leading;
     }
-    let RubyLeading { asc, tops, desc, lead, below } = ruby_leading(src, styles, vertical, asc, tops, desc, lead);
-    (asc, tops, desc, lead, below)
+    ruby_leading(src, styles, vertical, asc, tops, desc, lead)
 }
 
 /// A line's metrics after the Ruby Adjusts Leading growth: the ascent, descent, first-baseline
-/// heights and leading the line is placed with, and `below`, the room its ruby needs below the
-/// parent, which the caller carries to the next line's gap.
+/// heights and ordinary leading, plus ruby room above and below the parent. Above belongs to
+/// this line's incoming gap; below belongs to the following line's incoming gap.
 struct RubyLeading {
     asc: f64,
     tops: Tops,
     desc: f64,
     lead: f64,
     below: f64,
+    above: f64,
 }
 
 /// Ruby Adjusts Leading: the line grows by the room its ruby needs, above and/or below the parent, so
 /// the ruby no longer runs into the line beside it. Vertical ruby is placed along the frame's across
 /// axis, so this leading rule belongs to horizontal text (as in the plan).
 fn ruby_leading(src: &[Glyph], styles: &[RunStyle], vertical: bool, asc: f64, tops: Tops, desc: f64, lead: f64) -> RubyLeading {
-    let (mut asc, mut desc, mut tops, mut lead) = (asc, desc, tops, lead);
+    let (mut asc, mut desc, mut tops) = (asc, desc, tops);
     let mut below_room = 0.0;
+    let mut above_room = 0.0;
     if !vertical {
         let (mut above, mut below) = (0.0_f64, 0.0_f64);
         for g in src {
@@ -5275,12 +5282,11 @@ fn ruby_leading(src: &[Glyph], styles: &[RunStyle], vertical: bool, asc: f64, to
         if grow_asc > 0.0 {
             tops.typo_ascent = tops.typo_ascent.max(asc);
         }
-        // The gap before this line grows with ruby above it; the room below is returned for the
-        // next line's gap (the caller carries it).
-        lead += grow_asc;
+        // Keep both additions separate from ordinary leading so neither leaks to the wrong gap.
+        above_room = grow_asc;
         below_room = grow_desc;
     }
-    RubyLeading { asc, tops, desc, lead, below: below_room }
+    RubyLeading { asc, tops, desc, lead, below: below_room, above: above_room }
 }
 
 /// How a line clears Jump Object wraps. The line occupies `[baseline − top, baseline]` (its leading,
