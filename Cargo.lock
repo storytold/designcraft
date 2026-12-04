@@ -2604,6 +2604,7 @@ dependencies = [
  "craft-dialogs",
  "craft-file-formats",
  "craft-host",
+ "craft-i18n",
  "craft-keymap",
  "craft-menu",
  "craft-prepress",
