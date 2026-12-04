@@ -395,6 +395,7 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         }
     }
     let mut union: Option<Rect> = None;
+    let mut single_center: Option<Pos2> = None;
     let mut color = Color32::from_rgb(79, 153, 255);
     let direct = matches!(app.session.tool_id(), "directSelection" | "pen" | "addAnchor" | "deleteAnchor" | "convertDirection");
     for id in &sel.items {
@@ -413,6 +414,9 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         }
         let b = xf.rect(a.transform_rect_bbox(it.bounds()));
         union = Some(union.map_or(b, |u| u.union(b)));
+        if sel.items.len() == 1 {
+            single_center = Some(xf.to_screen((a * it.xf) * it.local_bounds().center()));
+        }
         // Text frame ports, also of the frames inside a selected group (so an overset frame in a
         // group shows its red mark).
         let mut frames = Vec::new();
@@ -491,7 +495,8 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         }
         let hs = 6.5;
         // Centre point. The Selection tool draws the live-corner widget as an overlay.
-        painter.rect_filled(Rect::from_center_size(u.center(), vec2(3.5, 3.5)), 0.0, color);
+        let center = single_center.unwrap_or_else(|| u.center());
+        painter.rect_filled(Rect::from_center_size(center, vec2(3.5, 3.5)), 0.0, color);
         // A selected placed graphic has its own handles instead of the frame's.
         let graphic_selected =
             sel.content && sel.items.len() == 1 && doc.item(sel.items[0]).is_some_and(|i| matches!(i.content, Content::Graphic(_)));
