@@ -607,7 +607,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     let width_changed = w.is_some() && (new_w - old_w).abs() > PAGE_DIM_TOLERANCE;
                     let height_changed = h.is_some() && (new_h - old_h).abs() > PAGE_DIM_TOLERANCE;
                     let size_changed = width_changed || height_changed;
-                    let scale_margins = auto_margins && margins.is_none();
+                    let scale_margins = auto_margins && margins.is_none() && size_changed;
                     // Scale each page's margins by its own resize ratio and preserve valid
                     // asymmetric margins (overall fit is validated below).
                     let scaled_margins = |cur: Margins, old_pw: f64, old_ph: f64, pw: f64, ph: f64| {
@@ -621,24 +621,26 @@ pub fn specs() -> Vec<CommandSpec> {
                         }
                     };
                     // Validate every affected page's resulting margin box before mutating the document.
-                    for pg in d.spreads.iter().chain(d.parents.iter()).flat_map(|sp| &sp.pages) {
-                        let pw = if width_changed { new_w } else { pg.width };
-                        let ph = if height_changed { new_h } else { pg.height };
-                        let m = if let Some(m) = margins {
-                            m
-                        } else if scale_margins {
-                            scaled_margins(pg.margins, pg.width, pg.height, pw, ph)
-                        } else {
-                            pg.margins
-                        };
-                        if !m.top.is_finite()
-                            || !m.bottom.is_finite()
-                            || !m.inside.is_finite()
-                            || !m.outside.is_finite()
-                            || m.top + m.bottom >= ph - 1e-6
-                            || m.inside + m.outside >= pw - 1e-6
-                        {
-                            return Err(bad(ID, "margins must fit within the page size"));
+                    if size_changed || margins.is_some() {
+                        for pg in d.spreads.iter().chain(d.parents.iter()).flat_map(|sp| &sp.pages) {
+                            let pw = if width_changed { new_w } else { pg.width };
+                            let ph = if height_changed { new_h } else { pg.height };
+                            let m = if let Some(m) = margins {
+                                m
+                            } else if scale_margins {
+                                scaled_margins(pg.margins, pg.width, pg.height, pw, ph)
+                            } else {
+                                pg.margins
+                            };
+                            if !m.top.is_finite()
+                                || !m.bottom.is_finite()
+                                || !m.inside.is_finite()
+                                || !m.outside.is_finite()
+                                || m.top + m.bottom >= ph - 1e-6
+                                || m.inside + m.outside >= pw - 1e-6
+                            {
+                                return Err(bad(ID, "margins must fit within the page size"));
+                            }
                         }
                     }
                     if let Some(b) = bleed {

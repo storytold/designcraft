@@ -751,6 +751,48 @@ mod tests {
     }
 
     #[test]
+    fn adjust_layout_dialog_validates_only_edited_dimensions_and_margins() {
+        // Sub-1pt width (valid in layout.adjust) must not block a bleed-only edit.
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"pages": 1, "facingPages": false, "width": 10.0, "height": 10.0, "margins": 0.0})).unwrap();
+        app.run("document.preferences", json!({"horizontalUnits": "points", "verticalUnits": "points"})).unwrap();
+        app.run("layout.adjust", json!({"width": 0.5})).unwrap();
+        crate::dialogs::open_adjust_layout(&mut app);
+        let mut h = kit::harness(app);
+        kit::type_and_commit(&mut h, "Bleed: Top", 0, "9 pt");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        assert!(h.state().ui.dialog.is_none());
+        let doc = &h.state().session.active().unwrap().doc;
+        assert!((doc.settings.page_width - 0.5).abs() < 1e-6);
+        assert!((doc.settings.bleed[0] - 9.0).abs() < 1e-6);
+
+        // Unedited margin > 10000 pt (valid in layout.adjust up to 15552 pt) must not block a bleed-only edit.
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"pages": 1, "facingPages": false, "width": 15000.0, "height": 15000.0, "margins": 0.0})).unwrap();
+        app.run("document.preferences", json!({"horizontalUnits": "points", "verticalUnits": "points"})).unwrap();
+        app.run("layout.adjust", json!({"margins": {"top": 0.0, "bottom": 0.0, "inside": 12000.0, "outside": 0.0}})).unwrap();
+        crate::dialogs::open_adjust_layout(&mut app);
+        let mut h = kit::harness(app);
+        kit::type_and_commit(&mut h, "Bleed: Top", 0, "12 pt");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        assert!(h.state().ui.dialog.is_none());
+        let doc = &h.state().session.active().unwrap().doc;
+        assert!((doc.page(0).unwrap().margins.inside - 12000.0).abs() < 1e-6);
+        assert!((doc.settings.bleed[0] - 12.0).abs() < 1e-6);
+
+        // Edited out-of-range values are still rejected and keep the dialog open.
+        crate::dialogs::open_adjust_layout(h.state_mut());
+        h.run();
+        kit::type_and_commit(&mut h, "Width:", 0, "0 pt");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        assert!(h.state().ui.dialog.is_some());
+        kit::type_and_commit(&mut h, "Width:", 0, "15000 pt");
+        kit::type_and_commit(&mut h, "Top:", 0, "-1 pt");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        assert!(h.state().ui.dialog.is_some());
+    }
+
+    #[test]
     fn adjust_layout_dialog_exposes_accessible_names_on_size_margin_and_bleed_inputs() {
         for facing in [false, true] {
             let mut app = kit::app(1, facing);

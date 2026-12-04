@@ -121,7 +121,7 @@ pub(super) fn adjust_layout_assigned(
     }
     let locked_layers: Vec<designcraft_doc::LayerId> =
         if opts.adjust_locked_content { Vec::new() } else { d.layers.iter().filter(|l| l.locked).map(|l| l.id).collect() };
-    adjust_guides(d, before, &after_by_id, opts.adjust_locked_content, &locked_layers);
+    adjust_guides(d, before, &after_by_id, opts.adjust_locked_content);
     let mut story_frame_scales: std::collections::BTreeMap<designcraft_doc::StoryId, Vec<(designcraft_doc::ItemId, f64)>> =
         std::collections::BTreeMap::new();
     let story_filter = if opts.adjust_locked_content { StoryFilter::All } else { StoryFilter::UnlockedOnly };
@@ -194,8 +194,11 @@ fn adjust_guides(
     before: &[PageBox],
     after_by_id: &std::collections::HashMap<designcraft_doc::PageId, &PageBox>,
     locked_ok: bool,
-    locked_layers: &[designcraft_doc::LayerId],
 ) {
+    // Respect per-layer Lock Guides as well as Layer.locked; visibility/show_guides stay unaffected
+    // so hidden unlocked guides still move with the layout.
+    let locked_guide_layers: Vec<designcraft_doc::LayerId> =
+        if locked_ok { Vec::new() } else { d.layers.iter().filter(|l| l.locked || l.lock_guides).map(|l| l.id).collect() };
     let before_by_id: std::collections::HashMap<designcraft_doc::PageId, &PageBox> = before.iter().map(|pb| (pb.id, pb)).collect();
     let (spread_order, by_spread) = group_pages_by_spread(before);
     let valid_pair = |pid: designcraft_doc::PageId| -> Option<(designcraft_geom::Rect, designcraft_geom::Rect)> {
@@ -216,7 +219,7 @@ fn adjust_guides(
                 if !g.position.is_finite() {
                     continue;
                 }
-                if !locked_ok && (g.locked || g.layer.is_some_and(|l| locked_layers.contains(&l))) {
+                if !locked_ok && (g.locked || g.layer.is_some_and(|l| locked_guide_layers.contains(&l))) {
                     continue;
                 }
                 let pair = if g.spread && g.orientation == designcraft_doc::Orientation::Vertical {
@@ -1300,5 +1303,60 @@ mod adjust_tests {
         let expected_guide = 36.0 + sx_left * (512.0 - 36.0);
         let g = d.spreads[1].pages[0].guides[0].position;
         assert!((g - expected_guide).abs() < 1e-6, "spread vertical guide follows left page ({expected_guide}), got {g}");
+    }
+
+    #[test]
+    fn adjust_layout_respects_layer_lock_guides_and_moves_hidden_unlocked_guides() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 612, "height": 792, "margins": 36})).unwrap();
+
+        let grid = s.execute("layer.new", &json!({"name": "Grid"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("layer.activate", &json!({"id": grid})).unwrap();
+        s.execute("guide.add", &json!({"spread": 0, "page": 0, "orientation": "vertical", "position": 306})).unwrap();
+        let grid_item = designcraft_doc::ItemId(s.execute("frame.create", &json!({"rect": [36, 36, 306, 396]})).unwrap()["id"].as_u64().unwrap());
+        s.execute("layer.set", &json!({"id": grid, "lockGuides": true})).unwrap();
+
+        let hidden = s.execute("layer.new", &json!({"name": "Hidden"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("layer.activate", &json!({"id": hidden})).unwrap();
+        s.execute("guide.add", &json!({"spread": 0, "page": 0, "orientation": "vertical", "position": 200})).unwrap();
+        s.execute("layer.set", &json!({"id": hidden, "visible": false, "showGuides": false})).unwrap();
+
+        // Default adjustLockedContent=false skips the guide on the lockGuides layer, but still moves
+        // unlocked objects on that layer and unlocked guides on hidden layers.
+        s.execute("layout.adjust", &json!({"width": 1224, "autoAdjustMargins": true})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let guides = &d.spreads[0].pages[0].guides;
+        assert!((guides[0].position - 306.0).abs() < 1e-6, "lockGuides layer guide stays put: {:?}", guides[0]);
+        assert!((guides[1].position - 400.0).abs() < 1e-6, "hidden unlocked guide still moves: {:?}", guides[1]);
+        let gb = d.item(grid_item).unwrap().bounds();
+        assert!((gb.x0 - 72.0).abs() < 1e-6 && (gb.x1 - 612.0).abs() < 1e-6, "item on lockGuides layer still moves: {gb:?}");
+
+        // Shared adjustLayout path in layout.marginsAndColumns also respects Layer.lock_guides.
+        s.execute("layout.marginsAndColumns", &json!({"margins": {"top": 36, "bottom": 36, "inside": 144, "outside": 72}, "adjustLayout": true}))
+            .unwrap();
+        let d = &s.doc().unwrap().doc;
+        let guides = &d.spreads[0].pages[0].guides;
+        assert!((guides[0].position - 306.0).abs() < 1e-6, "marginsAndColumns skips lockGuides layer guide: {:?}", guides[0]);
+        assert!(guides[1].position > 400.0, "marginsAndColumns moves hidden unlocked guide: {:?}", guides[1]);
+
+        // adjustLockedContent=true overrides Layer.lock_guides.
+        s.execute("layout.adjust", &json!({"width": 612, "autoAdjustMargins": true, "adjustLockedContent": true})).unwrap();
+        let guides = &s.doc().unwrap().doc.spreads[0].pages[0].guides;
+        assert!((guides[0].position - 153.0).abs() < 1e-6, "adjustLockedContent moves lockGuides layer guide: {:?}", guides[0]);
+    }
+
+    #[test]
+    fn adjust_layout_bleed_only_does_not_reject_existing_oversize_margins() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 612, "height": 792, "margins": 36})).unwrap();
+        s.edit(|d, _| {
+            std::sync::Arc::make_mut(&mut d.spreads[0]).pages[0].margins.inside = 400.0;
+            std::sync::Arc::make_mut(&mut d.spreads[0]).pages[0].margins.outside = 400.0;
+            Ok(())
+        })
+        .unwrap();
+
+        s.execute("layout.adjust", &json!({"bleed": 9.0})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.settings.bleed, [9.0; 4]);
     }
 }
