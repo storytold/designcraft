@@ -1696,8 +1696,12 @@ name = "craft-print"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=0be123b5f29cd203a2beba10277c8c539ce528b4#0be123b5f29cd203a2beba10277c8c539ce528b4"
 dependencies = [
+ "craft-behavior",
  "craft-host",
+ "craft-theme",
+ "craft-ui",
  "craft-winprint-gdi",
+ "egui",
  "js-sys",
  "log",
  "miniz_oxide 0.9.1",
@@ -2607,6 +2611,7 @@ dependencies = [
  "craft-keymap",
  "craft-menu",
  "craft-prepress",
+ "craft-print",
  "craft-theme",
  "craft-ui",
  "craft-ui-panels",
