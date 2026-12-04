@@ -330,6 +330,83 @@ fn a_successful_own_file_copy_updates_only_disk_tracking() {
     assert!(!s.doc().unwrap().is_dirty());
 }
 
+#[test]
+fn an_own_idml_export_preserves_external_changes_and_unsaved_work() {
+    for keep_path in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.idml");
+        seed(&path);
+        let mut stale = Session::new();
+        if keep_path {
+            stale.prefs.save_format = designcraft_engine::SaveFormat::Idml;
+        }
+        stale.execute("file.open", &json!({"path":path})).unwrap();
+        assert_eq!(stale.doc().unwrap().path.is_some(), keep_path);
+        let mut writer = Session::new();
+        writer.prefs.save_format = designcraft_engine::SaveFormat::Idml;
+        writer.execute("file.open", &json!({"path":path})).unwrap();
+        edit(&mut writer, "Another writer's IDML");
+        writer.execute("file.save", &json!({})).unwrap();
+        let disk = std::fs::read(&path).unwrap();
+        edit(&mut stale, "Unsaved export");
+        let doc = stale.doc().unwrap().doc.clone();
+        let saved = stale.doc().unwrap().saved_doc.clone();
+        let revision = stale.doc().unwrap().revision;
+        let saved_revision = stale.doc().unwrap().saved_revision;
+        let history = stale.doc().unwrap().history.undo.len();
+        for target in [path.clone(), dir.path().join(".").join("shared.idml")] {
+            let error = stale.execute("file.exportIdml", &json!({"path":target})).unwrap_err().to_string();
+            assert!(error.contains("onDiskChanged"), "{error}");
+            assert_eq!(std::fs::read(&path).unwrap(), disk);
+        }
+        // A genuinely different export target keeps its existing replacement behavior.
+        let rescue = dir.path().join("rescue.idml");
+        std::fs::write(&rescue, b"old export").unwrap();
+        stale.execute("file.exportIdml", &json!({"path":rescue})).unwrap();
+        assert!(designcraft_idml::is_idml(&std::fs::read(&rescue).unwrap()));
+        assert_eq!(std::fs::read(&path).unwrap(), disk);
+        assert!(stale.doc().unwrap().is_dirty());
+        assert!(Arc::ptr_eq(&stale.doc().unwrap().doc, &doc));
+        assert!(Arc::ptr_eq(&stale.doc().unwrap().saved_doc, &saved));
+        assert_eq!(stale.doc().unwrap().revision, revision);
+        assert_eq!(stale.doc().unwrap().saved_revision, saved_revision);
+        assert_eq!(stale.doc().unwrap().history.undo.len(), history);
+    }
+}
+
+#[test]
+fn an_own_idml_export_refreshes_only_the_disk_baseline() {
+    for keep_path in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("own.idml");
+        seed(&path);
+        let mut s = Session::new();
+        if keep_path {
+            s.prefs.save_format = designcraft_engine::SaveFormat::Idml;
+        }
+        s.execute("file.open", &json!({"path":path})).unwrap();
+        edit(&mut s, "Exported while dirty");
+        let saved = s.doc().unwrap().saved_doc.clone();
+        let revision = s.doc().unwrap().revision;
+        let saved_revision = s.doc().unwrap().saved_revision;
+        let history = s.doc().unwrap().history.undo.len();
+        s.execute("file.exportIdml", &json!({"path":dir.path().join("other.idml")})).unwrap();
+        s.execute("file.exportIdml", &json!({"path":dir.path().join(".").join("own.idml")})).unwrap();
+        assert!(s.doc().unwrap().is_dirty());
+        assert!(Arc::ptr_eq(&s.doc().unwrap().saved_doc, &saved));
+        assert_eq!(s.doc().unwrap().revision, revision);
+        assert_eq!(s.doc().unwrap().saved_revision, saved_revision);
+        assert_eq!(s.doc().unwrap().history.undo.len(), history);
+        if keep_path {
+            s.execute("file.save", &json!({})).unwrap();
+        } else {
+            s.execute("file.saveAs", &json!({"path":path})).unwrap();
+        }
+        assert!(!s.doc().unwrap().is_dirty());
+        s.execute("file.save", &json!({})).unwrap();
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn symbolic_link_save_aliases_keep_the_link_and_external_content() {

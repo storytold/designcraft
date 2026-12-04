@@ -35,7 +35,13 @@ fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
     let mut out = match str_param(p, "path") {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]
-            crate::io::write_file(path, &bytes).map_err(EngineError::Other)?;
+            {
+                let (disk_version, own) = crate::disk_version::DiskVersion::save(st, path, &bytes)?;
+                if own {
+                    // The export changes our disk baseline, not the document's saved/dirty state.
+                    s.doc_mut()?.disk_version = Some(disk_version);
+                }
+            }
             json!({"path": path, "bytes": bytes.len()})
         }
         None => json!({"base64": base64_encode(&bytes), "bytes": bytes.len()}),

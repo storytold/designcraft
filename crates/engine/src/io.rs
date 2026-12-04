@@ -242,67 +242,6 @@ pub fn read_dir(path: impl AsRef<Path>) -> std::io::Result<std::fs::ReadDir> {
     std::fs::read_dir(path)
 }
 
-#[cfg(test)]
-mod read_tests {
-    use super::*;
-
-    /// A device has no end: a whole-file read refuses it instead of reading until memory runs out.
-    #[cfg(unix)]
-    #[test]
-    fn whole_file_reads_refuse_devices() {
-        let e = read_file("/dev/zero").unwrap_err();
-        assert!(e.contains("not a regular file"), "{e}");
-        assert!(read("/dev/zero").is_err());
-        assert!(read_to_string("/dev/zero").is_err());
-        assert!(read_capped("/dev/zero", 16).is_ok_and(|b| b.len() == 17), "a capped read stops by itself");
-        assert!(read_file("/dev/null/missing").is_err());
-    }
-
-    #[test]
-    fn whole_file_reads_read_whole_files() {
-        let dir = std::env::temp_dir().join(format!("dc-io-read-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("a.txt");
-        std::fs::write(&path, "héllo").unwrap();
-        assert_eq!(read_file(&path).unwrap(), "héllo".as_bytes());
-        assert_eq!(read_to_string(&path).unwrap(), "héllo");
-        std::fs::write(&path, [0xff, 0xfe]).unwrap();
-        assert!(read_to_string(&path).unwrap_err().contains("UTF-8"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    /// A FIFO nobody writes to must not hang a read (the open used to block forever).
-    #[test]
-    fn fifo_without_a_writer_does_not_block() {
-        let dir = std::env::temp_dir().join(format!("dc-fifo-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let fifo = dir.join("f");
-        if !std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
-            return; // no mkfifo on this host
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let p = fifo.clone();
-        std::thread::spawn(move || {
-            let capped = read_capped(&p, 9).map_err(|e| e.kind());
-            let _ = tx.send((read_whole(&p).is_err(), capped));
-        });
-        let got = rx.recv_timeout(std::time::Duration::from_secs(10));
-        let _ = std::fs::remove_dir_all(&dir);
-        // The whole-file read refuses a FIFO. The capped read returns too: empty where a FIFO with
-        // no writer reads as ended (Linux, macOS), a `WouldBlock` error where it doesn't (FreeBSD).
-        // Either is fine; what it must not do is hang.
-        assert!(
-            matches!(&got, Ok((true, Ok(bytes))) if bytes.is_empty()) || matches!(&got, Ok((true, Err(std::io::ErrorKind::WouldBlock)))),
-            "reads of a FIFO must return, empty or as a would-block error: {got:?}"
-        );
-    }
-}
-
 /// Canonical destination identity, including whether its name existed during resolution.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct WriteTarget {
@@ -402,4 +341,65 @@ pub(crate) fn write_file_checked(path: impl AsRef<Path>, bytes: &[u8], verify: i
         verify().map_err(std::io::Error::other)
     })
     .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+
+    /// A device has no end: a whole-file read refuses it instead of reading until memory runs out.
+    #[cfg(unix)]
+    #[test]
+    fn whole_file_reads_refuse_devices() {
+        let e = read_file("/dev/zero").unwrap_err();
+        assert!(e.contains("not a regular file"), "{e}");
+        assert!(read("/dev/zero").is_err());
+        assert!(read_to_string("/dev/zero").is_err());
+        assert!(read_capped("/dev/zero", 16).is_ok_and(|b| b.len() == 17), "a capped read stops by itself");
+        assert!(read_file("/dev/null/missing").is_err());
+    }
+
+    #[test]
+    fn whole_file_reads_read_whole_files() {
+        let dir = std::env::temp_dir().join(format!("dc-io-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "héllo").unwrap();
+        assert_eq!(read_file(&path).unwrap(), "héllo".as_bytes());
+        assert_eq!(read_to_string(&path).unwrap(), "héllo");
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        assert!(read_to_string(&path).unwrap_err().contains("UTF-8"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A FIFO nobody writes to must not hang a read (the open used to block forever).
+    #[test]
+    fn fifo_without_a_writer_does_not_block() {
+        let dir = std::env::temp_dir().join(format!("dc-fifo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("f");
+        if !std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
+            return; // no mkfifo on this host
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = fifo.clone();
+        std::thread::spawn(move || {
+            let capped = read_capped(&p, 9).map_err(|e| e.kind());
+            let _ = tx.send((read_whole(&p).is_err(), capped));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&dir);
+        // The whole-file read refuses a FIFO. The capped read returns too: empty where a FIFO with
+        // no writer reads as ended (Linux, macOS), a `WouldBlock` error where it doesn't (FreeBSD).
+        // Either is fine; what it must not do is hang.
+        assert!(
+            matches!(&got, Ok((true, Ok(bytes))) if bytes.is_empty()) || matches!(&got, Ok((true, Err(std::io::ErrorKind::WouldBlock)))),
+            "reads of a FIFO must return, empty or as a would-block error: {got:?}"
+        );
+    }
 }
