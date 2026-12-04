@@ -312,7 +312,10 @@ fn general(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
     group(ui, &tr("Interface Language"), |ui| {
-        let languages = crate::i18n::picker_languages();
+        // Korean and Traditional Chinese only with a face for their script (see `language_listed`).
+        let ctx = ui.ctx().clone();
+        let languages: Vec<_> =
+            crate::i18n::picker_languages().into_iter().filter(|(code, name)| crate::theme::language_listed(&ctx, code, name, &lang)).collect();
         let entries: Vec<Entry<&'static str>> = languages.iter().map(|(code, name)| Entry::new(*code, (*name).to_owned())).collect();
         let current = languages.iter().map(|(code, _)| *code).find(|code| *code == app.ui.language).unwrap_or("");
         let out = Select::new(tr("Interface Language"), Bind::given(current), &entries).id_salt("preferences_language").show(ui);
