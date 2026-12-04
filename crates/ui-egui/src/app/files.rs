@@ -72,7 +72,7 @@ impl DesignApp {
     /// File › Place of the file at `path`, asking a multi-page PDF's Image Import Options first.
     /// With `append`, an image that loads the cursor queues after the ones already loaded rather
     /// than replacing them.
-    fn place_path(&mut self, path: &str, append: bool) -> Result<Value, String> {
+    pub(crate) fn place_path(&mut self, path: &str, append: bool) -> Result<Value, String> {
         // Image Import Options: a multi-page PDF asks which page.
         if path.to_ascii_lowercase().ends_with(".pdf") {
             let target = self.session.active().map(|d| d.uid);
@@ -1317,6 +1317,20 @@ pub(crate) mod browser_import_tests {
         let doc = &app.session.active().unwrap().doc;
         let designcraft_doc::Content::Graphic(g) = &doc.item(designcraft_doc::ItemId(frame)).unwrap().content else { panic!("a graphic") };
         doc.assets[&g.asset].name.clone()
+    }
+
+    /// #3685: Place with Import Options asks a multi-page PDF's page, as File › Place does, rather
+    /// than placing its first page.
+    #[test]
+    fn place_with_options_asks_a_multi_page_pdf_its_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("three.pdf").to_string_lossy().to_string();
+        std::fs::write(&path, pdf()).unwrap();
+        let mut app = app();
+        app.services.read = Some(Box::new(|p| std::fs::read(p).map_err(|e| e.to_string())));
+        app.run("app.placeWithOptions", json!({"path": path})).unwrap();
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("pdfImport"));
+        assert!(app.session.doc().unwrap().doc.assets.is_empty(), "nothing is placed before the page is chosen");
     }
 
     /// A PDF first in a native batch joins the cursor like the rest; the selected frame keeps its
