@@ -72,6 +72,9 @@ attr_set! {
         korean_char_breaks: bool = false,
         // Keeps
         keep_with_next: u32 = 0,
+        /// Keep with Previous: the paragraph's first line stays in the same column as the previous
+        /// paragraph's last line (as if that paragraph kept one line with next).
+        keep_with_previous: bool = false,
         keep_lines_together: bool = false,
         /// All lines in paragraph (true) or at start/end of paragraph (false).
         keep_all_lines: bool = false,
@@ -113,7 +116,10 @@ attr_set! {
         kinsoku: Option<crate::cjk::Kinsoku> = None => "deserialize_explicit_value",
         /// Preserved spacing-table reference; compatibility audit reports unsupported composition.
         mojikumi: String = String::new(),
-        /// Preserved priority policy; the current breaker does not implement these priorities.
+        /// JIS X 4051 禁則処理 type, applied by both composers to CJK text: empty (the default)
+        /// and `KinsokuPushInFirst` compose as push-in-first, `KinsokuPushOutFirst`,
+        /// `KinsokuPushOutOnly` and `KinsokuPrioritizeAdjustmentAmount` (minimum adjustment) as
+        /// their names say.
         kinsoku_type: String = String::new(),
         kinsoku_hang: crate::cjk::KinsokuHang = crate::cjk::KinsokuHang::None,
         bunri_kinshi: bool = false,
