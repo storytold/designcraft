@@ -243,10 +243,12 @@ fn font_popups_stay_bounded_and_anchored_to_each_text_selection_field() {
         click_at(&mut h, at.center());
         h.run_steps(4);
         let input = h.get_by(|n| n.role() == egui::accesskit::Role::TextInput && n.is_focused()).rect();
+        assert!(h.query_by_label("Search fonts").is_some(), "the open picker exposes its search field");
         geometry.push((at, input));
         h.key_press(egui::Key::Escape);
         h.run_steps(4);
-        assert!(!h.ctx.text_edit_focused(), "Escape closes the font picker");
+        assert!(h.query_by_label("Search fonts").is_none(), "Escape removes the font picker search field");
+        assert!(!h.ctx.text_edit_focused(), "Escape leaves no text edit focused");
     }
     for (at, input) in &geometry {
         assert!(input.width() >= 350.0 && input.width() <= 600.0, "the search fits a main-sized dropdown: {geometry:?}");

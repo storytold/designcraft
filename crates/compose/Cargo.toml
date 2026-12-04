@@ -13,6 +13,7 @@ unicode-bidi = { workspace = true }
 unicode-segmentation = { workspace = true }
 unicode-bidi-mirroring = { workspace = true }
 unicode-script = { workspace = true }
+unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
 designcraft-geom = { workspace = true }
 designcraft-color = { workspace = true }
 designcraft-doc = { workspace = true }

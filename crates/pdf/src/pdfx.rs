@@ -158,13 +158,15 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
     if file.as_ref().and_then(|f| info_text(pdf, f, b"GTS_PDFXVersion")).as_deref() != Some("PDF/X-4") {
         issues.push("the document information doesn't name PDF/X-4".into());
     }
-    if !text.contains("pdfxid:GTS_PDFXVersion>PDF/X-4<") {
+    let xmp = file.as_ref().and_then(xmp_metadata);
+    let property = |name: &str| xmp.as_ref().and_then(|x| xmp_property(x, name));
+    if property("pdfxid:GTS_PDFXVersion").as_deref() != Some("PDF/X-4") {
         issues.push("the XMP metadata doesn't name PDF/X-4".into());
     }
-    if !text.contains("<xmp:MetadataDate>") {
+    if property("xmp:MetadataDate").is_none() {
         issues.push("the XMP metadata has no xmp:MetadataDate".into());
     }
-    if !text.contains("<xmpMM:VersionID>") {
+    if property("xmpMM:VersionID").is_none() {
         issues.push("the XMP metadata has no xmpMM:VersionID".into());
     }
     if text.contains("/Interpolate true") {
@@ -173,23 +175,118 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
     if text.contains("/Encrypt") {
         issues.push("the file is encrypted".into());
     }
-    let pages = text.matches("/Type/Page/").count() + text.matches("/Type/Page>").count();
-    let trims = text.matches("/TrimBox").count();
-    if pages > 0 && trims < pages {
+    // Each page's own dictionary, read as an object: counting `/Type/Page` and `/TrimBox` in the
+    // bytes found no page at all when the pages were in object streams, or written with a space
+    // after `/Type`, and passed a page without one (#2943). A TrimBox or an ArtBox will do (ISO
+    // 15930-7); neither is inherited. A box counts only as a rectangle: `/TrimBox null` is no box,
+    // nor is an array of five numbers.
+    let without_trim = match file.as_ref() {
+        Some(f) => f.pages().iter().filter(|p| !is_rect(p.raw(), b"TrimBox") && !is_rect(p.raw(), b"ArtBox")).count(),
+        None => {
+            let pages = text.matches("/Type/Page/").count() + text.matches("/Type/Page>").count();
+            pages.saturating_sub(text.matches("/TrimBox").count())
+        }
+    };
+    if without_trim > 0 {
         issues.push("every page needs a trim box".into());
     }
     if text.contains("/Subtype/Type3") {
         issues.push("Type 3 fonts aren't allowed".into());
+    }
+    if let Some(f) = file.as_ref() {
+        issues.extend(box_nesting(f));
     }
     issues.extend(device_rgb(file.as_ref()));
     issues.extend(fonts::unembedded_fonts(pdf));
     issues
 }
 
+/// Page boxes that don't nest as PDF/X requires (#2947, #2948): the CropBox and the BleedBox within the MediaBox,
+/// the TrimBox and ArtBox within the BleedBox (else the MediaBox), and within the CropBox, which
+/// is the visible page (the MediaBox when there is none). Each problem is named once, however
+/// many pages have it. The MediaBox and CropBox are the page's own or inherited ones.
+fn box_nesting(file: &craft_pdf::syntax::Pdf) -> Vec<String> {
+    use craft_pdf::syntax::object::Rect;
+    let mut found: Vec<String> = Vec::new();
+    let mut add = |what: String| {
+        if !found.contains(&what) {
+            found.push(what);
+        }
+    };
+    for page in file.pages().iter() {
+        // Within a hundredth of a point: writers round box coordinates differently. Boxes are in
+        // the page's user units, `/UserUnit` points each (at least 1).
+        let e = 0.01 / f64::from(page.user_unit());
+        let inside =
+            |inner: &Rect, outer: &Rect| inner.x0 >= outer.x0 - e && inner.y0 >= outer.y0 - e && inner.x1 <= outer.x1 + e && inner.y1 <= outer.y1 + e;
+        let (media, crop) = (page.media_box(), page.crop_box());
+        let raw = page.raw();
+        let bleed = raw.get::<Rect>(b"BleedBox");
+        if let Some(b) = &bleed
+            && !inside(b, &media)
+        {
+            add("the bleed box extends past the media box".into());
+        }
+        if !inside(&crop, &media) {
+            add("the crop box extends past the media box".into());
+        }
+        for (name, key) in [("trim", &b"TrimBox"[..]), ("art", &b"ArtBox"[..])] {
+            let Some(r) = raw.get::<Rect>(key) else { continue };
+            if !inside(&r, &media) {
+                add(format!("the {name} box extends past the media box"));
+            }
+            if let Some(b) = &bleed
+                && !inside(&r, b)
+            {
+                add(format!("the {name} box extends past the bleed box"));
+            }
+            // The part of the box on the media is what the CropBox may cut into; past the media
+            // is said above. Without a CropBox of its own the page's is its MediaBox, which cuts nothing.
+            let on_media = Rect { x0: r.x0.max(media.x0), y0: r.y0.max(media.y0), x1: r.x1.min(media.x1), y1: r.y1.min(media.y1) };
+            // A box wholly off the media, beyond the same hundredth of a point, has no part on it to cut.
+            let off_media = r.x0 > media.x1 + e || r.x1 < media.x0 - e || r.y0 > media.y1 + e || r.y1 < media.y0 - e;
+            if !off_media && !inside(&on_media, &crop) {
+                add(format!("the crop box cuts into the {name} box"));
+            }
+        }
+    }
+    found
+}
+
+/// Whether `key` in a page dictionary is a rectangle: an array of exactly four numbers (a
+/// reference to one will do). `Rect` alone reads the first four and ignores any more.
+fn is_rect(page: &craft_pdf::syntax::object::Dict<'_>, key: &[u8]) -> bool {
+    use craft_pdf::syntax::object::{Array, Rect};
+    page.get::<Array<'_>>(key).is_some_and(|a| a.raw_iter().count() == 4 && a.iter::<f64>().count() == 4) && page.get::<Rect>(key).is_some()
+}
+
 /// The document information's `GTS_PDFXVersion` (`PDF/X-4`, `PDF/X-1:2003`, …), read as an
 /// object; `None` when the file can't be read or doesn't name one.
 pub fn pdfx_version(pdf: &[u8]) -> Option<String> {
     info_text(pdf, &craft_pdf::syntax::Pdf::new(pdf.to_vec()).ok()?, b"GTS_PDFXVersion")
+}
+
+/// The XMP namespaces the PDF/X-4 check reads, by URI, with the prefixes it names them by.
+const XMP_NAMESPACES: &[(&str, &str)] =
+    &[("pdfxid", "http://www.npes.org/pdfx/ns/id/"), ("xmp", "http://ns.adobe.com/xap/1.0/"), ("xmpMM", "http://ns.adobe.com/xap/1.0/mm/")];
+
+/// The catalog's XMP metadata packet as XML, its names in [`XMP_NAMESPACES`] given those
+/// prefixes whatever prefix the packet binds them to and wherever it declares them. Read
+/// strictly: a packet that isn't well-formed (an undefined entity included) names nothing.
+fn xmp_metadata(file: &craft_pdf::syntax::Pdf) -> Option<craft_xml::El> {
+    let xref = file.xref();
+    let catalog = xref.get::<Dict<'_>>(xref.root_id())?;
+    let data = catalog.get::<Stream<'_>>(b"Metadata")?.decoded().ok()?;
+    let names = craft_xml::Canonical::new(XMP_NAMESPACES);
+    craft_xml::Options::canonical(&names).strict().parse(&data).ok()
+}
+
+/// The value of the XMP property `name` (`prefix:local`, a prefix of [`XMP_NAMESPACES`]),
+/// trimmed: written as an element, or as an attribute (the shorthand on `rdf:Description`).
+fn xmp_property(xmp: &craft_xml::El, name: &str) -> Option<String> {
+    std::iter::once(xmp)
+        .chain(xmp.descendants())
+        .find_map(|el| if el.name == name { Some(el.text().trim().to_string()) } else { el.attr(name).map(|v| v.trim().to_string()) })
 }
 
 /// The catalog's `GTS_PDFX` output intents, read as objects (whitespace and object streams
