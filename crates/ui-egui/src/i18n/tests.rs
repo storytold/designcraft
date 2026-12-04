@@ -271,6 +271,19 @@ fn contact_sheet_strings_are_translated_in_every_interface_language() {
     assert_eq!(["Columns", "Rows", "Gutter"].map(|s| tr("es", s)), ["Columnas", "Filas", "Medianil"]);
 }
 
+/// Find/Change's status lines read in every interface language, the count kept.
+#[test]
+fn find_change_status_lines_are_translated_in_every_interface_language() {
+    let strings = ["{count} match(es)", "{count} replacement(s) made", "{count} found", "{count} changed", "Found", "No matches"];
+    for (code, name) in LANGUAGES.iter().filter(|(code, _)| !code.is_empty()) {
+        for s in strings {
+            let text = tr(code, s);
+            assert!(text != s && !text.trim().is_empty(), "{name}: {s:?} is still English");
+            assert_eq!(text.contains("{count}"), s.contains("{count}"), "{name}: {s:?}");
+        }
+    }
+}
+
 /// The Links panel's captions for a status its background check hasn't found yet, and for when
 /// the check can't run.
 #[test]
@@ -537,6 +550,7 @@ fn interface_strings() -> HashSet<&'static str> {
     keys.extend([
         "Auto-Sizing",
         "Color Theme",
+        "Enter a topic for this page reference.",
         "Imported {count} shortcuts from “{set}”; {unmatched} items not matched, {unreadable} unreadable.",
         "Minimum Height",
         "Minimum Width",
@@ -652,4 +666,10 @@ fn czech_counts_use_the_plural_form_for_the_number() {
     }
     // A noun without plural forms keeps the plain translation.
     assert_eq!(count_label("cs", "a new noun", 3), "3 a new noun");
+}
+
+#[test]
+fn japanese_names_decimal_inches_as_indesign_does() {
+    // InDesign's Japanese unit lists (Preferences › Units & Increments) read デシマルインチ.
+    assert_eq!(tr("ja", designcraft_geom::units::Unit::InchesDecimal.label()), "デシマルインチ");
 }
