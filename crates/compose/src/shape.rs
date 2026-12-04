@@ -22,6 +22,8 @@ pub struct Glyph {
     /// `byte..byte + len` holds a marker or nothing: the cluster's text on its first glyph, empty
     /// on the others. `None` for story text, which reads as its source bytes.
     pub generated_text: Option<Box<str>>,
+    /// Resolve generated reference clusters in paragraph bidi while retaining one story-byte carrier.
+    pub(crate) generated_bidi: bool,
     /// Advance in points (tracking and horizontal scale applied).
     pub adv: f64,
     pub dx: f64,
@@ -560,12 +562,12 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
             i += 1;
             continue;
         }
-        if let (Some(mark_style), Some(mark_range), Some(label)) = (
-            sub.note_mark_styles.get(&first.range.start),
-            sub.note_mark_ranges.get(&first.range.start),
-            sub.notes.get(&first.range.start),
-        ) {
-            if let (Some(before), Some(mark), Some(after)) = (label.get(..mark_range.start), label.get(mark_range.clone()), label.get(mark_range.end..)) {
+        if let (Some(mark_style), Some(mark_range), Some(label)) =
+            (sub.note_mark_styles.get(&first.range.start), sub.note_mark_ranges.get(&first.range.start), sub.notes.get(&first.range.start))
+        {
+            if let (Some(before), Some(mark), Some(after)) =
+                (label.get(..mark_range.start), label.get(mark_range.clone()), label.get(mark_range.end..))
+            {
                 let format = designcraft_doc::CharFormat {
                     style: mark_style.clone(),
                     over: designcraft_doc::CharAttrs { position: Some(sub.note_position), ..Default::default() },
@@ -590,16 +592,29 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
                         segments.push((0, text.len(), None));
                     }
                     for (a, b, entry) in segments {
-                        let segment_props = if styles.composite_font(&props.font_family).is_some() { composite_props(db, props, entry) } else { props.clone() };
+                        let segment_props =
+                            if styles.composite_font(&props.font_family).is_some() { composite_props(db, props, entry) } else { props.clone() };
                         let style = table.intern(db, &segment_props);
                         let env = table.env_for(first.env, style);
                         let face = db.face(&segment_props.font_family, &segment_props.font_style);
-                        shape_segment(db, &story.text, first.range.clone(), text.get(a..b), &segment_props, &face, env, &StyleRuns(&[(first.range.start, style)]), &mut glyphs, sub.upright());
+                        shape_segment(
+                            db,
+                            &story.text,
+                            first.range.clone(),
+                            text.get(a..b),
+                            &segment_props,
+                            &face,
+                            env,
+                            &StyleRuns(&[(first.range.start, style)]),
+                            &mut glyphs,
+                            sub.upright(),
+                        );
                     }
                 }
                 for (index, glyph) in glyphs[begin..].iter_mut().enumerate() {
                     glyph.len = if index == 0 { first.range.len() } else { 0 };
                     glyph.no_break = true;
+                    glyph.generated_bidi = true;
                 }
                 i += 1;
                 continue;
@@ -1229,6 +1244,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         len: ch.len_utf8(),
         ch,
         generated_text: None,
+        generated_bidi: false,
         adv: 0.0,
         dx: 0.0,
         dy: 0.0,
@@ -1410,6 +1426,7 @@ fn shape_segment(
             len: if first_in_cluster || replacement.is_some() { len } else { 0 },
             ch,
             generated_text,
+            generated_bidi: false,
             adv,
             dx: dx + mark_x,
             dy: dy - mark_y,

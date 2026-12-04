@@ -7,7 +7,9 @@ pub fn paragraph_text(glyphs: &mut [Glyph], source: &str) -> String {
     let mut direction = D::Default;
     let mut previous: Option<(usize, usize, usize)> = None;
     for g in glyphs {
+        let generated_cluster = g.generated_bidi && g.generated_text.as_deref().is_some_and(|s| !s.is_empty());
         if g.len == 0
+            && !generated_cluster
             && let Some((byte, start, end)) = previous
             && byte == g.byte
         {
@@ -27,7 +29,9 @@ pub fn paragraph_text(glyphs: &mut [Glyph], source: &str) -> String {
             }
         }
         g.bidi_offset = text.len();
-        if g.len > 0 && g.display_char == g.ch {
+        if generated_cluster {
+            text.push_str(g.generated_text.as_deref().unwrap_or(""));
+        } else if g.len > 0 && g.display_char == g.ch {
             match source.get(g.byte..g.byte.saturating_add(g.len)) {
                 Some(s) => text.push_str(s),
                 None => text.push(g.display_char),
@@ -36,7 +40,7 @@ pub fn paragraph_text(glyphs: &mut [Glyph], source: &str) -> String {
             text.push(g.display_char);
         }
         g.bidi_end = text.len();
-        previous = (g.len > 0).then_some((g.byte, g.bidi_offset, g.bidi_end));
+        previous = (g.len > 0 || generated_cluster).then_some((g.byte, g.bidi_offset, g.bidi_end));
     }
     if direction != D::Default {
         text.push('\u{202C}');

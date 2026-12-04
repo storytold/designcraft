@@ -11812,6 +11812,36 @@ fn custom_footnote_marks_show_with_their_own_character_style() {
     assert_eq!(labels, ["+", "♪♪", "++"]);
 }
 
+/// Styled reference fragments and the footnote label follow paragraph bidi, while the reference
+/// still maps to the one footnote marker in the story.
+#[test]
+fn styled_custom_footnote_marks_keep_rtl_label_order() {
+    use designcraft_doc::{CustomMarks, MarksAfter, NoteMark, TextDirection};
+    let rtl = ParaAttrs { direction: Some(TextDirection::RightToLeft), ..Default::default() };
+    let (mut d, sid, fid) = doc_with("abc def", Rect::new(36.0, 36.0, 300.0, 400.0), rtl.clone());
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: "Mark style".into(),
+        based_on: None,
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    d.footnote_options.prefix = "א".into();
+    d.footnote_options.suffix = "ג".into();
+    d.footnote_options.affix_in = designcraft_doc::notes::AffixIn::Both;
+    d.footnote_options.custom_marks =
+        Some(CustomMarks { marks: vec![NoteMark { text: "ב".into(), char_style: "Mark style".into() }], after: MarksAfter::Repeat });
+    d.story_mut(sid).unwrap().insert_note(3, "Note.", ParaFormat { para: rtl, ..Default::default() });
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let frame = cs.frame(fid).unwrap();
+    let reference: Vec<_> = frame.lines.iter().flat_map(|line| &line.glyphs).filter(|g| "אבג".contains(g.rendered_char)).collect();
+    let x = |ch| reference.iter().find(|g| g.rendered_char == ch).unwrap().x;
+    assert!(x('א') > x('ב') && x('ב') > x('ג'), "reference order: {reference:?}");
+    assert_eq!(reference.iter().filter(|g| g.len > 0).count(), 1, "one source marker carrier");
+    let body = &frame.notes[0].text.frames[0].lines[0].glyphs;
+    let x = |ch| body.iter().find(|g| g.rendered_char == ch).unwrap().x;
+    assert!(x('א') > x('ב') && x('ב') > x('ג'), "footnote label order: {body:?}");
+}
+
 /// A centred line wider than its column (a word set to No Break) is centred on the column and
 /// hangs out on both sides, as in InDesign; it used to start at the left edge.
 #[test]
