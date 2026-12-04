@@ -2977,6 +2977,43 @@ fn place_gun_grid_preview_matches_the_release_on_a_rotated_spread() {
     assert!((first.x0 - second.x0).abs() < 1e-6, "{shown:?}");
 }
 
+#[test]
+fn rotation_tools_keep_the_same_pivot_for_rotated_uneven_shapes() {
+    let mut doc = Document::new(&NewDocument::default());
+    let layer = doc.default_layer();
+    let id = ItemId(doc.alloc());
+    let tri = designcraft_geom::PathData::single(designcraft_geom::SubPath::polyline(
+        &[Point::new(100.0, 100.0), Point::new(200.0, 100.0), Point::new(100.0, 200.0)],
+        true,
+    ));
+    let mut item = Item::new(id, layer, Shape::Path, tri);
+    let spread_center = Point::new(150.0, 150.0);
+    item.xf = designcraft_geom::Affine::rotate_about(45f64.to_radians(), spread_center);
+    doc.insert_item(SpreadRef::Doc(0), item, None).unwrap();
+
+    let sel = Selection::items(vec![id]);
+    let cache = Cache::new();
+    let layout = CanvasLayout::new(&doc, false);
+    let cx = dims_ctx(&doc, &sel, &cache, &layout, false);
+    let want = layout.to_canvas(SpreadRef::Doc(0), spread_center);
+    let aabb_center = cx.selection_bounds().unwrap().center();
+    let pivot = cx.selection_transform_center().unwrap();
+    assert!((aabb_center - want).hypot() > 10.0, "rotated uneven AABB centre shifts");
+    assert!((pivot - want).hypot() < 1e-9, "transform centre stays fixed: {pivot:?} != {want:?}");
+
+    let r = 80.0;
+    let down = Point::new(want.x + r, want.y);
+    let drag_at = Point::new(want.x, want.y - r);
+    let mut t = create("rotate");
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, down.x, down.y));
+    let actions = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, drag_at.x, drag_at.y));
+    let angle = match &actions[..] {
+        [Action::Preview(cmd, p)] if cmd == "transform.rotate" => p["angle"].as_f64().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert!((angle - 90.0).abs() < 1e-4, "quarter-turn around the invariant pivot, got {angle}");
+}
+
 /// On a compact rectangle frame, resize handles take priority over the overlapping live-corner
 /// widget hit zone (while clicking the widget itself still enters corner editing), and overlapping
 /// handles on a tiny frame pick the closest handle rather than always handle 0.
