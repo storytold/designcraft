@@ -11961,6 +11961,16 @@ fn a_line_still_too_wide_after_the_free_squeeze_breaks() {
 }
 
 #[test]
+fn push_out_first_gets_no_free_squeeze() {
+    // InDesign (20.4.1) ends the line before the character under "push out first" even where the
+    // line's punctuation could close up to take it in: squeezing within the table is free only
+    // for push in first (the default) and prioritize adjustment amount.
+    let (mut d, sid, fid, natural, gap) = gap_table_doc(12, 12, Some("KinsokuPushOutFirst"));
+    assert!(gap > 1.0);
+    assert!(lines_at(&mut d, sid, fid, natural - 0.99 * gap) > 1);
+}
+
+#[test]
 fn push_out_only_gets_no_free_squeeze() {
     // Under "push out only" the gaps aren't squeezed at all, so the same measure that holds the
     // text squeezed doesn't hold it here.
