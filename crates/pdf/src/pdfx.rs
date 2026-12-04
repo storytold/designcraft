@@ -5,10 +5,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hayro_syntax::content::UntypedIter;
-use hayro_syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream};
-use hayro_syntax::page::Resources;
-use hayro_syntax::reader::ReaderExt;
+use craft_pdf::syntax::content::UntypedIter;
+use craft_pdf::syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream};
+use craft_pdf::syntax::page::Resources;
+use craft_pdf::syntax::reader::ReaderExt;
 
 use craft_pdf::write::WriteError;
 use craft_pdf::write::backend as krilla;
@@ -18,19 +18,36 @@ use crate::transitions::{find, int_after, object, rfind};
 
 mod fonts;
 
-/// The serialization settings for CMYK print output: DeviceCMYK and CMYK blending groups in the
-/// document's CMYK working space (Coated FOGRA39 when it has none or its profile can't be
-/// written). With `intent` (PDF/X), the working space is also the `GTS_PDFX` output intent, with
-/// `/Trapped /False`. The second value is a warning when the working space's profile was replaced.
-pub(crate) fn print_settings(intent: bool) -> crate::Result<(krilla::SerializeSettings, Option<String>)> {
-    print_settings_with(&designcraft_color::cms::active(), intent)
+/// [`print_settings_and_profile`] without the ICC bytes, kept for tests.
+#[cfg(test)]
+pub(crate) fn print_settings_with(cms: &designcraft_color::cms::Cms, intent: bool) -> crate::Result<(krilla::SerializeSettings, Option<String>)> {
+    let (settings, _, warning) = print_settings_and_profile_with(cms, intent)?;
+    Ok((settings, warning))
 }
 
-/// [`print_settings`] for the working spaces of `cms`.
-pub(crate) fn print_settings_with(cms: &designcraft_color::cms::Cms, intent: bool) -> crate::Result<(krilla::SerializeSettings, Option<String>)> {
+/// The serialization settings for CMYK print output: DeviceCMYK and CMYK blending groups in the
+/// document's CMYK working space (Coated FOGRA39 when it has none or its profile can't be
+/// written), together with the validated ICC profile bytes actually used. With `intent` (PDF/X),
+/// the working space is also the `GTS_PDFX` output intent, with `/Trapped /False`. The third
+/// value is a warning when the working space's profile was replaced.
+pub(crate) fn print_settings_and_profile(intent: bool) -> crate::Result<(krilla::SerializeSettings, Vec<u8>, Option<String>)> {
+    print_settings_and_profile_with(&designcraft_color::cms::active(), intent)
+}
+
+/// [`print_settings_and_profile`] for the working spaces of `cms`.
+pub(crate) fn print_settings_and_profile_with(
+    cms: &designcraft_color::cms::Cms,
+    intent: bool,
+) -> crate::Result<(krilla::SerializeSettings, Vec<u8>, Option<String>)> {
     let write = |color: PrintColor<'_>| if intent { print::settings(color) } else { print::cmyk_blending(color.profile) };
-    let fogra39 = || write(PrintColor::fogra39(craft_cms::builtin::COATED_FOGRA39_ICC));
-    let Ok(space) = cms.output_intent() else { return Ok((fogra39()?, None)) };
+    let fogra39 = || {
+        let profile = craft_cms::builtin::COATED_FOGRA39_ICC;
+        Ok::<_, crate::PdfError>((write(PrintColor::fogra39(profile))?, profile.to_vec()))
+    };
+    let Ok(space) = cms.output_intent() else {
+        let (settings, icc) = fogra39()?;
+        return Ok((settings, icc, None));
+    };
     let registered = space.identifier != "Custom";
     let color = PrintColor {
         profile: &space.icc,
@@ -40,11 +57,22 @@ pub(crate) fn print_settings_with(cms: &designcraft_color::cms::Cms, intent: boo
         info: Some(&space.condition),
     };
     match write(color) {
-        Ok(settings) => Ok((settings, None)),
+        Ok(settings) => Ok((settings, space.icc.into_owned(), None)),
         Err(WriteError::InvalidProfile) => {
-            Ok((fogra39()?, Some(format!("the CMYK working space `{}` couldn't be written to the PDF; Coated FOGRA39 was used", space.condition))))
+            let (settings, icc) = fogra39()?;
+            Ok((settings, icc, Some(format!("the CMYK working space `{}` couldn't be written to the PDF; Coated FOGRA39 was used", space.condition))))
         }
         Err(e) => Err(e.into()),
+    }
+}
+
+/// The CMYK profile [`print_settings_with`] writes as the output intent for `cms`: the working
+/// space's, else Coated FOGRA39 (also when `replaced`: its warning said the working space's
+/// profile couldn't be written).
+pub(crate) fn output_profile(cms: &designcraft_color::cms::Cms, replaced: bool) -> std::borrow::Cow<'static, [u8]> {
+    match cms.output_intent() {
+        Ok(space) if !replaced => space.icc,
+        _ => std::borrow::Cow::Borrowed(craft_cms::builtin::COATED_FOGRA39_ICC),
     }
 }
 
@@ -116,7 +144,7 @@ pub fn has_rgb_groups(pdf: &[u8]) -> bool {
 pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
     let mut issues = Vec::new();
     let text = String::from_utf8_lossy(pdf);
-    let file = hayro_syntax::Pdf::new(pdf.to_vec()).ok();
+    let file = craft_pdf::syntax::Pdf::new(pdf.to_vec()).ok();
     if !pdf.starts_with(b"%PDF-1.") || pdf.get(7).is_none_or(|v| *v > b'6') {
         issues.push("the PDF version must be 1.6 or lower".into());
     }
@@ -130,13 +158,15 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
     if file.as_ref().and_then(|f| info_text(pdf, f, b"GTS_PDFXVersion")).as_deref() != Some("PDF/X-4") {
         issues.push("the document information doesn't name PDF/X-4".into());
     }
-    if !text.contains("pdfxid:GTS_PDFXVersion>PDF/X-4<") {
+    let xmp = file.as_ref().and_then(xmp_metadata);
+    let property = |name: &str| xmp.as_ref().and_then(|x| xmp_property(x, name));
+    if property("pdfxid:GTS_PDFXVersion").as_deref() != Some("PDF/X-4") {
         issues.push("the XMP metadata doesn't name PDF/X-4".into());
     }
-    if !text.contains("<xmp:MetadataDate>") {
+    if property("xmp:MetadataDate").is_none() {
         issues.push("the XMP metadata has no xmp:MetadataDate".into());
     }
-    if !text.contains("<xmpMM:VersionID>") {
+    if property("xmpMM:VersionID").is_none() {
         issues.push("the XMP metadata has no xmpMM:VersionID".into());
     }
     if text.contains("/Interpolate true") {
@@ -145,28 +175,123 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
     if text.contains("/Encrypt") {
         issues.push("the file is encrypted".into());
     }
-    let pages = text.matches("/Type/Page/").count() + text.matches("/Type/Page>").count();
-    let trims = text.matches("/TrimBox").count();
-    if pages > 0 && trims < pages {
+    // Each page's own dictionary, read as an object: counting `/Type/Page` and `/TrimBox` in the
+    // bytes found no page at all when the pages were in object streams, or written with a space
+    // after `/Type`, and passed a page without one (#2943). A TrimBox or an ArtBox will do (ISO
+    // 15930-7); neither is inherited. A box counts only as a rectangle: `/TrimBox null` is no box,
+    // nor is an array of five numbers.
+    let without_trim = match file.as_ref() {
+        Some(f) => f.pages().iter().filter(|p| !is_rect(p.raw(), b"TrimBox") && !is_rect(p.raw(), b"ArtBox")).count(),
+        None => {
+            let pages = text.matches("/Type/Page/").count() + text.matches("/Type/Page>").count();
+            pages.saturating_sub(text.matches("/TrimBox").count())
+        }
+    };
+    if without_trim > 0 {
         issues.push("every page needs a trim box".into());
     }
     if text.contains("/Subtype/Type3") {
         issues.push("Type 3 fonts aren't allowed".into());
+    }
+    if let Some(f) = file.as_ref() {
+        issues.extend(box_nesting(f));
     }
     issues.extend(device_rgb(file.as_ref()));
     issues.extend(fonts::unembedded_fonts(pdf));
     issues
 }
 
+/// Page boxes that don't nest as PDF/X requires (#2947, #2948): the CropBox and the BleedBox within the MediaBox,
+/// the TrimBox and ArtBox within the BleedBox (else the MediaBox), and within the CropBox, which
+/// is the visible page (the MediaBox when there is none). Each problem is named once, however
+/// many pages have it. The MediaBox and CropBox are the page's own or inherited ones.
+fn box_nesting(file: &craft_pdf::syntax::Pdf) -> Vec<String> {
+    use craft_pdf::syntax::object::Rect;
+    let mut found: Vec<String> = Vec::new();
+    let mut add = |what: String| {
+        if !found.contains(&what) {
+            found.push(what);
+        }
+    };
+    for page in file.pages().iter() {
+        // Within a hundredth of a point: writers round box coordinates differently. Boxes are in
+        // the page's user units, `/UserUnit` points each (at least 1).
+        let e = 0.01 / f64::from(page.user_unit());
+        let inside =
+            |inner: &Rect, outer: &Rect| inner.x0 >= outer.x0 - e && inner.y0 >= outer.y0 - e && inner.x1 <= outer.x1 + e && inner.y1 <= outer.y1 + e;
+        let (media, crop) = (page.media_box(), page.crop_box());
+        let raw = page.raw();
+        let bleed = raw.get::<Rect>(b"BleedBox");
+        if let Some(b) = &bleed
+            && !inside(b, &media)
+        {
+            add("the bleed box extends past the media box".into());
+        }
+        if !inside(&crop, &media) {
+            add("the crop box extends past the media box".into());
+        }
+        for (name, key) in [("trim", &b"TrimBox"[..]), ("art", &b"ArtBox"[..])] {
+            let Some(r) = raw.get::<Rect>(key) else { continue };
+            if !inside(&r, &media) {
+                add(format!("the {name} box extends past the media box"));
+            }
+            if let Some(b) = &bleed
+                && !inside(&r, b)
+            {
+                add(format!("the {name} box extends past the bleed box"));
+            }
+            // The part of the box on the media is what the CropBox may cut into; past the media
+            // is said above. Without a CropBox of its own the page's is its MediaBox, which cuts nothing.
+            let on_media = Rect { x0: r.x0.max(media.x0), y0: r.y0.max(media.y0), x1: r.x1.min(media.x1), y1: r.y1.min(media.y1) };
+            // A box wholly off the media, beyond the same hundredth of a point, has no part on it to cut.
+            let off_media = r.x0 > media.x1 + e || r.x1 < media.x0 - e || r.y0 > media.y1 + e || r.y1 < media.y0 - e;
+            if !off_media && !inside(&on_media, &crop) {
+                add(format!("the crop box cuts into the {name} box"));
+            }
+        }
+    }
+    found
+}
+
+/// Whether `key` in a page dictionary is a rectangle: an array of exactly four numbers (a
+/// reference to one will do). `Rect` alone reads the first four and ignores any more.
+fn is_rect(page: &craft_pdf::syntax::object::Dict<'_>, key: &[u8]) -> bool {
+    use craft_pdf::syntax::object::{Array, Rect};
+    page.get::<Array<'_>>(key).is_some_and(|a| a.raw_iter().count() == 4 && a.iter::<f64>().count() == 4) && page.get::<Rect>(key).is_some()
+}
+
 /// The document information's `GTS_PDFXVersion` (`PDF/X-4`, `PDF/X-1:2003`, …), read as an
 /// object; `None` when the file can't be read or doesn't name one.
 pub fn pdfx_version(pdf: &[u8]) -> Option<String> {
-    info_text(pdf, &hayro_syntax::Pdf::new(pdf.to_vec()).ok()?, b"GTS_PDFXVersion")
+    info_text(pdf, &craft_pdf::syntax::Pdf::new(pdf.to_vec()).ok()?, b"GTS_PDFXVersion")
+}
+
+/// The XMP namespaces the PDF/X-4 check reads, by URI, with the prefixes it names them by.
+const XMP_NAMESPACES: &[(&str, &str)] =
+    &[("pdfxid", "http://www.npes.org/pdfx/ns/id/"), ("xmp", "http://ns.adobe.com/xap/1.0/"), ("xmpMM", "http://ns.adobe.com/xap/1.0/mm/")];
+
+/// The catalog's XMP metadata packet as XML, its names in [`XMP_NAMESPACES`] given those
+/// prefixes whatever prefix the packet binds them to and wherever it declares them. Read
+/// strictly: a packet that isn't well-formed (an undefined entity included) names nothing.
+fn xmp_metadata(file: &craft_pdf::syntax::Pdf) -> Option<craft_xml::El> {
+    let xref = file.xref();
+    let catalog = xref.get::<Dict<'_>>(xref.root_id())?;
+    let data = catalog.get::<Stream<'_>>(b"Metadata")?.decoded().ok()?;
+    let names = craft_xml::Canonical::new(XMP_NAMESPACES);
+    craft_xml::Options::canonical(&names).strict().parse(&data).ok()
+}
+
+/// The value of the XMP property `name` (`prefix:local`, a prefix of [`XMP_NAMESPACES`]),
+/// trimmed: written as an element, or as an attribute (the shorthand on `rdf:Description`).
+fn xmp_property(xmp: &craft_xml::El, name: &str) -> Option<String> {
+    std::iter::once(xmp)
+        .chain(xmp.descendants())
+        .find_map(|el| if el.name == name { Some(el.text().trim().to_string()) } else { el.attr(name).map(|v| v.trim().to_string()) })
 }
 
 /// The catalog's `GTS_PDFX` output intents, read as objects (whitespace and object streams
 /// don't matter).
-pub(crate) fn pdfx_intents<'a>(file: &'a hayro_syntax::Pdf) -> Vec<Dict<'a>> {
+pub(crate) fn pdfx_intents<'a>(file: &'a craft_pdf::syntax::Pdf) -> Vec<Dict<'a>> {
     let xref = file.xref();
     let Some(catalog) = xref.get::<Dict<'_>>(xref.root_id()) else { return Vec::new() };
     let Some(intents) = catalog.get::<Array<'_>>(b"OutputIntents") else { return Vec::new() };
@@ -176,13 +301,13 @@ pub(crate) fn pdfx_intents<'a>(file: &'a hayro_syntax::Pdf) -> Vec<Dict<'a>> {
 /// The text entry `key` of the document information dictionary, trimmed: the `/Info` of the
 /// newest trailer that has one (classic or cross-reference stream, following `/Prev` a bounded
 /// number of times), else of the last `trailer` keyword in the file.
-pub(crate) fn info_text(pdf: &[u8], file: &hayro_syntax::Pdf, key: &[u8]) -> Option<String> {
+pub(crate) fn info_text(pdf: &[u8], file: &craft_pdf::syntax::Pdf, key: &[u8]) -> Option<String> {
     let lookup = |trailer: &Dict<'_>| -> Option<String> {
         let info = match trailer.get_ref(b"Info") {
             Some(r) => file.xref().get::<Dict<'_>>(r.into())?,
             None => trailer.get::<Dict<'_>>(b"Info")?,
         };
-        let value = info.get::<hayro_syntax::object::String<'_>>(key)?;
+        let value = info.get::<craft_pdf::syntax::object::String<'_>>(key)?;
         Some(String::from_utf8_lossy(value.as_bytes()).trim().to_string())
     };
     let tail = pdf.get(rfind(pdf, b"startxref")?..).unwrap_or_default();
@@ -198,7 +323,7 @@ pub(crate) fn info_text(pdf: &[u8], file: &hayro_syntax::Pdf, key: &[u8]) -> Opt
     }
     // A damaged cross-reference offset: the dictionary after the last `trailer` keyword.
     let at = rfind(pdf, b"trailer")? + b"trailer".len();
-    let mut reader = hayro_syntax::reader::Reader::new(pdf.get(at..)?);
+    let mut reader = craft_pdf::syntax::reader::Reader::new(pdf.get(at..)?);
     reader.skip_white_spaces_and_comments();
     lookup(&reader.read_without_context::<Dict<'_>>()?)
 }
@@ -209,7 +334,7 @@ pub(crate) fn info_text(pdf: &[u8], file: &hayro_syntax::Pdf, key: &[u8]) -> Opt
 /// This walks every page's content, the images, forms, patterns, shadings and soft masks it uses,
 /// and the transparency groups, and reports each kind of device RGB it finds with the pages it is
 /// on. Nothing is reported when the file has no CMYK PDF/X output intent.
-fn device_rgb(file: Option<&hayro_syntax::Pdf>) -> Vec<String> {
+fn device_rgb(file: Option<&craft_pdf::syntax::Pdf>) -> Vec<String> {
     let Some(file) = file else {
         return vec!["the file couldn't be read to check its colour spaces".into()];
     };
@@ -249,7 +374,7 @@ fn device_rgb(file: Option<&hayro_syntax::Pdf>) -> Vec<String> {
 }
 
 /// Whether the file's PDF/X output intent has a four-channel (CMYK) destination profile.
-pub(crate) fn cmyk_output_intent(file: &hayro_syntax::Pdf) -> bool {
+pub(crate) fn cmyk_output_intent(file: &craft_pdf::syntax::Pdf) -> bool {
     pdfx_intents(file).iter().any(|oi| oi.get::<Stream<'_>>(b"DestOutputProfile").and_then(|p| p.dict().get::<i32>(b"N")) == Some(4))
 }
 
