@@ -145,7 +145,7 @@ mod framework {
     use craft_ui_widgets::list::{List, ListRow, RowEvent, RowInk, ToggleCell};
     use craft_ui_widgets::menu::{Menu, MenuItem};
     use craft_ui_widgets::primitives::{ContentPainterCx, IconSpec, PaintShape, StrokeWidth};
-    use craft_ui_widgets::runtime::env::Label;
+    use craft_ui_widgets::runtime::{drag::drop_modifiers, env::Label};
     use craft_ui_widgets::style::{ComponentStyle, DataColor, FocusLook, StyleCx, TypeRole};
     use egui::{Color32, CornerRadius, Rect, Response, Ui, Vec2, vec2};
     use serde_json::{Value, json};
@@ -788,8 +788,8 @@ mod framework {
         selection_command(change)
     }
 
-    /// The commands the list's events run, and the memory they change. `force` is Cmd/Ctrl held.
-    fn apply(panel: &Panel, lines: &Lines, memory: &mut Memory, events: Vec<Event>, force: bool) -> Reported {
+    /// The commands the list's events run, and the memory they change.
+    fn apply(ctx: &egui::Context, panel: &Panel, lines: &Lines, memory: &mut Memory, events: Vec<Event>) -> Reported {
         let mut reported = Reported { commands: Vec::new(), menu: None };
         let mut toggles: Vec<(LayerKey, bool, bool)> = Vec::new();
         for event in events {
@@ -806,11 +806,13 @@ mod framework {
                 CollectionEvent::EmptyContextMenu { .. } => reported.menu = Some(None),
                 CollectionEvent::Reorder(edit) => reported.commands.extend(settled(edit).and_then(|mv| {
                     let mv = Reorder { grabbed: mv.key, keys: &mv.keys, to: mv.to, parent: Some(mv.parent) };
+                    let force = craft_ui_widgets::runtime::pointer::mods(ctx).cmd;
                     let (drag, at) = landing(panel, lines, &mv, force)?;
                     drop_command(&drag, at, &panel.doc, &panel.selected)
                 })),
                 CollectionEvent::Dropped { at, payload, .. } if payload.get::<DragSelection>().is_some() => {
-                    reported.commands.extend(dropped_command(panel, lines, &at, force));
+                    // The drag service can deliver in a later pass, after the held modifiers change.
+                    reported.commands.extend(dropped_command(panel, lines, &at, drop_modifiers(ctx).cmd));
                 }
                 _ => {}
             }
@@ -906,7 +908,7 @@ mod framework {
                 LayerKey::Object(_) => None,
             })
             .takes_drop(DropKind::new(DropPlace::Onto, |_: &DragSelection, at: &PlaceAt<LayerKey>| {
-                selection_target(panel, lines, at, craft_ui_widgets::runtime::pointer::mods(&ctx).cmd).is_some()
+                selection_target(panel, lines, at, drop_modifiers(&ctx).cmd).is_some()
             }));
         if let Some(key) = reveal {
             widget = widget.reveal(key);
@@ -1031,7 +1033,7 @@ mod framework {
         }
         let mods = craft_ui_widgets::runtime::pointer::mods(ui.ctx());
         let mut commands: Vec<Command> = listed.squares.iter().map(|key| square_command(&panel, *key, mods.shift || mods.cmd)).collect();
-        let reported = apply(&panel, &lines, &mut memory, listed.events, mods.cmd);
+        let reported = apply(ui.ctx(), &panel, &lines, &mut memory, listed.events);
         commands.extend(reported.commands);
         if let Some(menu) = reported.menu {
             memory.menu = menu;
@@ -1651,6 +1653,30 @@ mod framework_tests {
         let at = center(&h, "Art");
         drag_with(&mut h, square, at, Modifiers::COMMAND);
         assert_eq!(layer_of(&h, a), art, "Cmd forces it");
+    }
+
+    #[test]
+    fn cmd_pressed_after_releasing_the_selection_does_not_force_a_locked_layer_drop() {
+        let (mut h, a, _, art, l1) = objects_on_two_layers();
+        h.state_mut().run("layer.set", json!({"id": art.0, "locked": true})).unwrap();
+        h.state_mut().run("selection.set", json!({"ids": [a.0]})).unwrap();
+        steps(&mut h, 3);
+        let square = h.get_by_label("Select; drag to move the selection to another layer").rect().center();
+        let at = center(&h, "Art");
+        event(&mut h, Event::PointerMoved(square));
+        steps(&mut h, 2);
+        event(&mut h, button(square, PointerButton::Primary, true, Modifiers::NONE));
+        steps(&mut h, 1);
+        for k in 1..=8 {
+            event(&mut h, Event::PointerMoved(square.lerp(at, k as f32 / 8.0)));
+        }
+        steps(&mut h, 2);
+        // Cmd arrives after the release, but in the same frame and is still held in the delivery frame.
+        h.input_mut().events.extend([button(at, PointerButton::Primary, false, Modifiers::NONE), Event::ModifiersChanged(Modifiers::COMMAND)]);
+        steps(&mut h, 1);
+        event(&mut h, Event::ModifiersChanged(Modifiers::COMMAND));
+        steps(&mut h, 3);
+        assert_eq!(layer_of(&h, a), l1, "Cmd must be held at release to force the drop");
     }
 
     #[test]
