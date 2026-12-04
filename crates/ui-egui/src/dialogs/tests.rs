@@ -341,10 +341,15 @@ fn document_setup_keeps_resized_pages_unless_the_size_is_edited() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"pages": 3})).unwrap();
     app.run("layout.pageSize", json!({"pages": [2], "width": 300, "height": 400})).unwrap();
-    let sizes =
-        |app: &DesignApp| app.session.active().unwrap().doc.spreads.iter().flat_map(|s| &s.pages).map(|p| (p.width, p.height)).collect::<Vec<_>>();
+    let parent = app.session.active().unwrap().doc.parents[0].id.0;
+    app.run("layout.parentPageSize", json!({"parent": parent, "page": 0, "width": 320, "height": 420})).unwrap();
+    let sizes = |app: &DesignApp| {
+        let doc = &app.session.active().unwrap().doc;
+        doc.spreads.iter().chain(&doc.parents).flat_map(|s| &s.pages).map(|p| (p.width, p.height)).collect::<Vec<_>>()
+    };
     let before = sizes(&app);
     assert_eq!(before[1], (300.0, 400.0));
+    assert_eq!(before[3], (320.0, 420.0));
     // Bleed only, then margins only: no page changes size.
     for edit in [json!({"bleedTop": "9 pt", "bleedBottom": "9 pt", "bleedInside": "9 pt", "bleedOutside": "9 pt"}), json!({"marginTop": "1p0"})] {
         crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
@@ -352,11 +357,30 @@ fn document_setup_keeps_resized_pages_unless_the_size_is_edited() {
         confirm(&mut app).unwrap();
         assert_eq!(sizes(&app), before, "{edit}");
     }
-    // An edited width still goes to every page.
+    // Edit the height while page 2 still has its own width.
+    assert_ne!(before[0].0, before[1].0);
+    crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
+    setup_fields(&mut app, json!({"height": "600 pt"}));
+    confirm(&mut app).unwrap();
+    let expected: Vec<_> = before.iter().map(|&(width, _)| (width, 600.0)).collect();
+    assert_eq!(sizes(&app), expected);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(sizes(&app), before);
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(sizes(&app), expected);
+    app.run("edit.undo", json!({})).unwrap();
+
+    // A width-only edit starts with the original, different heights.
     crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
     setup_fields(&mut app, json!({"width": "500 pt"}));
     confirm(&mut app).unwrap();
-    assert!(sizes(&app).iter().all(|s| s.0 == 500.0));
+    let expected: Vec<_> = before.iter().map(|&(_, height)| (500.0, height)).collect();
+    assert_eq!(sizes(&app), expected);
+
+    crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
+    setup_fields(&mut app, json!({"width": "520 pt", "height": "620 pt"}));
+    confirm(&mut app).unwrap();
+    assert_eq!(sizes(&app), vec![(520.0, 620.0); before.len()]);
 }
 
 #[test]

@@ -693,7 +693,7 @@ fn rotate_zone(cx: &ToolContext, p: Point) -> Option<Point> {
         let d = (c - p).hypot();
         let outside = p.x < b.x0 || p.x > b.x1 || p.y < b.y0 || p.y > b.y1;
         if d > inner && d <= outer && outside {
-            return Some(b.center());
+            return cx.selection_transform_center();
         }
     }
     None

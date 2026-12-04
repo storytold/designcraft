@@ -4042,6 +4042,39 @@ fn a_turned_view_draws_the_plain_highlight_while_zooming() {
     }
 }
 
+#[test]
+fn selection_center_dot_stays_fixed_when_rotating_an_uneven_shape() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id =
+        app.session.execute("frame.create", &json!({"rect": [100, 100, 200, 200], "shape": "polygon", "sides": 3, "content": "unassigned"})).unwrap()
+            ["id"]
+            .as_u64()
+            .unwrap();
+    app.session.execute("transform.rotate", &json!({"angle": 45, "ids": [id]})).unwrap();
+    app.session.execute("selection.set", &json!({"ids": [id]})).unwrap();
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = CanvasLayout::new(&doc, false);
+    let xf = Xf { min: pos2(0.0, 0.0), origin: Point::new(0.0, 0.0), zoom: 1.0, rot: 0, pivot: pos2(0.0, 0.0) };
+    let ctx = crate::test_window::context();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        draw_selection(&app, ui.painter(), &xf, &doc, &layout);
+    });
+    output.textures_delta.clear();
+    let want = xf.to_screen(layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), Point::new(150.0, 150.0)));
+    let aabb = xf.to_screen(layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), doc.item(designcraft_doc::ItemId(id)).unwrap().bounds().center()));
+    assert!((aabb - want).length() > 10.0, "rotated triangle AABB centre shifts");
+    let dot = output
+        .shapes
+        .into_iter()
+        .find_map(|s| match s.shape {
+            egui::Shape::Rect(r) if (r.rect.width() - 3.5).abs() < 0.1 && (r.rect.height() - 3.5).abs() < 0.1 => Some(r.rect.center()),
+            _ => None,
+        })
+        .expect("selection centre dot painted");
+    assert!((dot - want).length() < 0.1, "centre dot at {dot:?}, want {want:?} (not AABB {aabb:?})");
+}
+
 /// Selecting an empty line's return on text set on a path draws a visible highlight along the path.
 #[test]
 fn path_text_empty_line_selection_draws_highlight() {

@@ -62,11 +62,22 @@ impl ScopedFonts<'_> {
             return false;
         }
         let face = self.face(family, style);
-        // The face found must be one `family` names. `face` takes a face's legacy family name
-        // (`Source Serif 4 Semibold`, name ID 1) to its typographic family and looks the style up
-        // there, so `Source Serif 4 Semibold` `Regular` finds Source Serif 4 Regular: another
-        // face, which Find Font and preflight called exact (#2618).
+        Self::is_named_style(&face, family, style)
+            || (face.coords.is_empty() && Self::names_family(&face, family) && face.style_aliases.iter().any(|alias| norm(alias) == norm(style)))
+    }
+
+    /// Is `face` one `family` names? `face` takes a face's legacy family name
+    /// (`Source Serif 4 Semibold`, name ID 1) to its typographic family and looks the style up
+    /// there, so `Source Serif 4 Semibold` `Regular` finds Source Serif 4 Regular: another
+    /// face, which Find Font and preflight called exact (#2618).
+    fn names_family(face: &FontFace, family: &str) -> bool {
         let names = |f: &str| f.eq_ignore_ascii_case(&face.family) || face.family_aliases.iter().any(|alias| alias.eq_ignore_ascii_case(f));
+        std::iter::once(family).chain(alternate_names(family)).any(names)
+    }
+
+    /// Is `face`, found for `family`, named `style` by its own style name or, for an optical-size
+    /// face, its WWS names? Not by an alias: a Light face's legacy subfamily is often "Regular".
+    fn is_named_style(face: &FontFace, family: &str, style: &str) -> bool {
         // A style with axis settings (`Regular {wght:650}`) matches by its base name only on a
         // face those settings apply to (an instance); a static face draws without them.
         let axes_apply = !style.contains('{') || !face.coords.is_empty();
@@ -75,11 +86,10 @@ impl ScopedFonts<'_> {
                 && norm(&w.1) == norm(base_style(style))
                 && axes_apply
         };
-        if !std::iter::once(family).chain(alternate_names(family)).any(names) {
+        if !Self::names_family(face, family) {
             return face.wws.as_ref().is_some_and(wws_named);
         }
         norm(&face.style) == norm(style)
-            || (face.coords.is_empty() && face.style_aliases.iter().any(|alias| norm(alias) == norm(style)))
             // An optical-size face asked for by its WWS names.
             || face.wws.as_ref().is_some_and(wws_named)
     }
@@ -274,11 +284,18 @@ impl ScopedFonts<'_> {
 
     fn find_or_load(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
         if let Some(f) = self.find(family, style) {
-            // Only another style of the family is loaded: the asked one may have been installed
-            // since the family was loaded (#2617).
+            // Only another style of the family is loaded. Of the document's fonts alone, without a
+            // face named that style (the closest style, or a Light face whose legacy subfamily is
+            // "Regular"): the installed family, not loaded yet, may have one (#2619). Of a family
+            // loaded already: the asked style may have been installed since (#2617).
             #[cfg(not(target_arch = "wasm32"))]
-            if !style.contains('{') && !Self::is_style(&f, family, style) && self.db.load_cataloged_style(family, style) {
-                return self.find(family, style);
+            if !style.contains('{') {
+                if !Self::is_named_style(&f, family, style) && !self.db.is_loaded(family) && self.db.load_cataloged(family) {
+                    return self.find(family, style);
+                }
+                if !Self::is_style(&f, family, style) && self.db.load_cataloged_style(family, style) {
+                    return self.find(family, style);
+                }
             }
             return Some(f);
         }
@@ -348,7 +365,7 @@ impl ScopedFonts<'_> {
     /// `Style {wght:650,wdth:90}`: the named style's font at those axis values, made on first use.
     fn instance(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
         let open = style.find('{')?;
-        let base = self.find(family, style[..open].trim())?;
+        let base = self.find_or_load(family, style[..open].trim())?;
         if base.skrifa().is_none_or(|f| f.axes().is_empty()) {
             return Some(base);
         }
@@ -391,17 +408,23 @@ impl ScopedFonts<'_> {
             return self.instance(family, style);
         }
         let faces = self.db.read_faces();
-        // The document's fonts first: they stand in for other fonts of the same name.
+        // The document's fonts first: they stand in for other fonts of the same name and style,
+        // and add to the other styles of their family (#2619).
         let named = |f: &&Arc<FontFace>| f.family.eq_ignore_ascii_case(family);
         let own: Vec<&Arc<FontFace>> = self.own().iter().filter(named).collect();
-        let mut cands: Vec<&Arc<FontFace>> = if own.is_empty() { faces.iter().filter(named).collect() } else { own };
+        // An installed face of a style the document has is replaced by it, so it isn't a candidate either.
+        let kept = |f: &&Arc<FontFace>| !own.iter().any(|o| norm(&o.style) == norm(&f.style));
+        let mut cands: Vec<&Arc<FontFace>> = own.iter().copied().chain(faces.iter().filter(named).filter(kept)).collect();
         // No face of that typographic family: the family may be a WWS name, whose faces carry
         // their WWS style names.
         let by_wws = cands.is_empty();
         if by_wws {
             let aliased = |f: &&Arc<FontFace>| has_wws_family(f, family);
             let own: Vec<&Arc<FontFace>> = self.own().iter().filter(aliased).collect();
-            cands = if own.is_empty() { faces.iter().filter(aliased).collect() } else { own };
+            // These faces are told apart by their WWS style names (see `style_of`), not their typographic ones.
+            let wws_style = |f: &FontFace| norm(f.wws.as_ref().map_or(&f.style, |w| &w.1));
+            let kept = |f: &&Arc<FontFace>| !own.iter().any(|o| wws_style(o) == wws_style(f));
+            cands = own.iter().copied().chain(faces.iter().filter(aliased).filter(kept)).collect();
         }
         if cands.is_empty() {
             return None;
