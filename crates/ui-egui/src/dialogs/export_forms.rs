@@ -264,6 +264,16 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
                 field(ui, &tr("Scaling:"), "scaling", |ui| select(ui, d, "scaling", &tr("Scaling:"), &scalings, true));
             });
         });
+        // Expand legacy `marks: true` into the individual checkboxes so the UI matches what
+        // confirms and unchecking them cannot resurrect the hidden flag.
+        if d.b("marks") {
+            if !(d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo")) {
+                for key in ["marksCrop", "marksBleed", "marksPageInfo"] {
+                    d.fields.insert(key.into(), json!(true));
+                }
+            }
+            d.fields.remove("marks");
+        }
         marks_and_bleeds_group(ui, d, &lang, "print");
         GroupBox::new(tr("Output"), None).id_salt("print_output").show(ui, |ui, _| {
             FieldGroup::new(tr("Output")).id_salt("print_output_fields").show(ui, |ui, _| {
@@ -416,5 +426,28 @@ mod tests {
         let _ = h.get_by_label("No printer is available");
         kit::click(&mut h, BUTTON, "Cancel", 0);
         assert!(h.state().ui.dialog.is_none());
+    }
+
+    /// Regression: legacy `marks: true` still works on untouched automation drafts, and once shown
+    /// in the Print dialog it expands into the individual checkboxes so unchecking them sticks.
+    #[test]
+    fn print_legacy_marks_normalizes_in_ui_and_keeps_untouched_fallback() {
+        let mut app = kit::app(1, false);
+        crate::dialogs::open_print(&mut app);
+        app.ui.dialog.as_mut().unwrap().fields.insert("marks".into(), json!(true));
+        assert_eq!(crate::dialogs::print_params(app.ui.dialog.as_ref().unwrap())["marks"], json!(true));
+
+        let mut h = kit::harness(app);
+        let _ = h.get_by_role_and_label(Role::Dialog, "Print");
+        let d = kit::draft(&h);
+        assert_eq!((d.b("marksCrop"), d.b("marksBleed"), d.b("marksPageInfo"), d.b("marks")), (true, true, true, false));
+
+        kit::click(&mut h, CHECK, "Crop Marks", 0);
+        kit::click(&mut h, CHECK, "Bleed Marks", 0);
+        kit::click(&mut h, CHECK, "Page Information", 0);
+        let marks = crate::dialogs::print_params(kit::draft(&h))["marks"].clone();
+        assert_eq!(marks["crop"], false);
+        assert_eq!(marks["bleed"], false);
+        assert_eq!(marks["pageInfo"], false);
     }
 }
