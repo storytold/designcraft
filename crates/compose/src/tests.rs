@@ -5670,7 +5670,20 @@ fn hangul_drop_cap(family: &str, glyph: char, edit: impl FnOnce(&mut designcraft
 
 /// A three-line drop cap of `cap` (its 가 drawn as `glyph`), the text after it drawn as `body`.
 fn hangul_drop_cap_of(family: &str, glyph: char, body: char, cap: &str, edit: impl FnOnce(&mut designcraft_doc::Story, usize)) -> ComposedStory {
-    let mut map = vec![('가', glyph), (' ', ' '), ('\u{A0}', ' '), ('\u{202F}', ' '), ('Ａ', 'A'), ('１', '1'), ('“', '"'), ('"', '"'), ('(', '(')];
+    let mut map = vec![
+        ('가', glyph),
+        (' ', ' '),
+        ('\u{A0}', ' '),
+        ('\u{202F}', ' '),
+        ('Ａ', 'A'),
+        ('１', '1'),
+        ('“', '"'),
+        ('"', '"'),
+        ('(', '('),
+        ('「', '('),
+        ('（', '('),
+        ('、', ','),
+    ];
     map.extend("나다라마바사".chars().map(|c| (c, body)));
     let font = designcraft_fonts::testing::font_mapping(family, &map).unwrap();
     designcraft_fonts::FontDb::global().add_font(font);
@@ -5723,9 +5736,9 @@ fn a_nonbreaking_space_in_a_cjk_drop_cap_keeps_it_sized_by_its_ink() {
 }
 
 /// Punctuation and a narrow no-break space among a CJK drop cap's characters keep it CJK: only a
-/// letter or a digit that isn't CJK makes it mixed. Nor do they count toward its ink: its CJK
-/// character runs from the text's ink top on line 1 to its ink bottom on line 3, however far a
-/// quote or a parenthesis reaches.
+/// letter or a digit that isn't CJK makes it mixed. Nor do they count toward its ink, CJK
+/// punctuation (「, （, 、) included: its CJK letter runs from the text's ink top on line 1 to its
+/// ink bottom on line 3, however far a quote or a bracket reaches.
 #[test]
 fn punctuation_in_a_cjk_drop_cap_keeps_it_sized_by_its_ink() {
     for (family, cap) in [
@@ -5733,6 +5746,9 @@ fn punctuation_in_a_cjk_drop_cap_keeps_it_sized_by_its_ink() {
         ("DC Test Drop Hangul Quote", "\"가"),
         ("DC Test Drop Hangul Paren", "(가"),
         ("DC Test Drop Hangul Narrow Nbsp", "가\u{202F}"),
+        ("DC Test Drop Hangul Corner Bracket", "「가"),
+        ("DC Test Drop Hangul Fullwidth Paren", "（가"),
+        ("DC Test Drop Hangul Ideographic Comma", "가、"),
     ] {
         let cs = hangul_drop_cap_of(family, 'g', 'H', cap, |_, _| {});
         let lines = all_lines(&cs);

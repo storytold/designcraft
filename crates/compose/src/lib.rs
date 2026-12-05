@@ -212,11 +212,12 @@ impl PlacedGlyph {
     }
 }
 
-/// A CJK character as a drop cap counts it (see `drop_cap`): one set upright in vertical text,
-/// but not a fullwidth Latin letter or digit (Ａ, ａ, １), which is a letter or a digit like the
-/// halfwidth ones and has their cap height.
+/// A CJK character as a drop cap counts it (see `drop_cap`): a letter or a digit set upright in
+/// vertical text (Hangul, Han, kana), but not CJK punctuation (「, （, 、), which doesn't count, nor
+/// a fullwidth Latin letter or digit (Ａ, ａ, １), which is a letter or a digit like the halfwidth
+/// ones and has their cap height.
 fn cjk_drop_cap_char(c: char) -> bool {
-    upright_in_vertical(c) && !matches!(c, '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ')
+    upright_in_vertical(c) && c.is_alphanumeric() && !matches!(c, '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ')
 }
 
 /// Characters set upright (unrotated) in vertical text.
@@ -6290,10 +6291,10 @@ fn split_drop_cap(
     // below the baseline. It's sized by its ink instead, ink to ink as a Latin cap is (the body's
     // capitals are inked from the cap line down to the baseline): from the ink top of the CJK text
     // after it down to that text's ink bottom on line `lines`, and raised (or, inked only above
-    // it, lowered) so its ink bottom sits there. Spaces and punctuation among its characters
-    // don't count, neither for whether it's CJK nor for its ink (a quote or a bracket may reach
-    // past it); a letter or a digit that isn't CJK (Latin, fullwidth Ａ or １ too) makes it a
-    // mixed cap, sized by the cap height.
+    // it, lowered) so its ink bottom sits there. Spaces and punctuation (CJK punctuation too)
+    // don't count, neither for whether it's CJK nor for its ink or the text's (a quote or a
+    // bracket may reach past it); a letter or a digit that isn't CJK (Latin, fullwidth Ａ or １
+    // too) makes it a mixed cap, sized by the cap height.
     let cjk = dc.iter().any(|g| cjk_drop_cap_char(g.ch)) && dc.iter().all(|g| g.len == 0 || cjk_drop_cap_char(g.ch) || !g.ch.is_alphanumeric());
     let (ink_top, ink_bottom) = if cjk { ink_extent(db, dc.iter().filter(|g| cjk_drop_cap_char(g.ch))) } else { (0.0, 0.0) };
     let (body_top, body_bottom) =
