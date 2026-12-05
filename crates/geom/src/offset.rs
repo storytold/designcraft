@@ -45,76 +45,96 @@ pub fn outline(path: &BezPath, clips: &[(&BezPath, bool)], offset: f64) -> Optio
     let scale = extent.max(d).max(1.0);
     let tol = (path_ext.max(d).max(1.0) * 2e-4).max(0.25);
 
-    let mut subpaths = flatten_subpaths(path, tol)?;
+    let subpaths = flatten_subpaths(path, tol)?;
     if subpaths.is_empty() {
         return None;
     }
-
-    if clips.is_empty() && d <= 1e-6 {
-        return Some(
-            subpaths
-                .into_iter()
-                .map(|(mut pts, closed)| {
-                    if closed && let Some(&first) = pts.first() {
-                        pts.push(first);
-                    }
-                    pts
-                })
-                .collect(),
-        );
+    let mut closed_subs: Vec<Vec<Point>> = Vec::new();
+    let mut open_subs: Vec<Vec<Point>> = Vec::new();
+    for (pts, closed) in subpaths {
+        if closed && pts.len() >= 3 {
+            closed_subs.push(pts);
+        } else if pts.len() >= 2 {
+            open_subs.push(pts);
+        }
+    }
+    if closed_subs.is_empty() && open_subs.is_empty() {
+        return None;
     }
 
     if !clips.is_empty() {
-        let mut regions = Vec::with_capacity(1 + clips.len());
-        regions.push(Region::from_subpaths(&subpaths, false));
-        let mut all_edges = regions.first().map(|r| r.edges.clone()).unwrap_or_default();
+        let mut clip_regions = Vec::with_capacity(clips.len());
         for (&(clip, even_odd), &c_ext) in clips.iter().zip(&clip_exts) {
             let c_tol = (c_ext.max(1.0) * 2e-4).max(0.25);
             let c_subs = flatten_subpaths(clip, c_tol)?;
-            let r = Region::from_subpaths(&c_subs, even_odd);
-            all_edges.extend(r.edges.iter().copied());
-            regions.push(r);
+            let c_closed: Vec<Vec<Point>> = c_subs.into_iter().filter_map(|(pts, closed)| (closed && pts.len() >= 3).then_some(pts)).collect();
+            clip_regions.push(Region::from_subpaths(&c_closed, even_odd));
         }
-        let clipped = extract_boundary(&all_edges, |pt| regions.iter().all(|r| r.contains(pt)), scale, 0.0)?;
-        if clipped.is_empty() {
+
+        let clipped_closed = if closed_subs.is_empty() {
+            Vec::new()
+        } else {
+            let src_region = Region::from_subpaths(&closed_subs, false);
+            let mut all_edges = src_region.edges.clone();
+            for r in &clip_regions {
+                all_edges.extend(r.edges.iter().copied());
+            }
+            extract_boundary(&all_edges, |pt| src_region.contains(pt) && clip_regions.iter().all(|r| r.contains(pt)), scale, 0.0)?
+        };
+        if !open_subs.is_empty() {
+            open_subs = clip_open_subpaths(&open_subs, &clip_regions, scale)?;
+        }
+        if clipped_closed.is_empty() && open_subs.is_empty() {
             return Some(Vec::new());
         }
         if d <= 1e-6 {
-            return Some(clipped);
+            return Some(clipped_closed.into_iter().chain(open_subs).collect());
         }
-        subpaths = clipped
+        closed_subs = clipped_closed
             .into_iter()
             .filter_map(|mut pts| {
                 if pts.len() >= 2 && pts.first().zip(pts.last()).is_some_and(|(a, b)| (*a - *b).hypot2() <= 1e-18) {
                     pts.pop();
                 }
-                (pts.len() >= 2).then_some((pts, true))
+                (pts.len() >= 3).then_some(pts)
             })
             .collect();
-        if subpaths.is_empty() {
+        if closed_subs.is_empty() && open_subs.is_empty() {
             return Some(Vec::new());
         }
+    } else if d <= 1e-6 {
+        if !closed_subs.is_empty() {
+            let src_region = Region::from_subpaths(&closed_subs, false);
+            let closed_rings = extract_boundary(&src_region.edges, |pt| src_region.contains(pt), scale, 0.0)?;
+            return Some(closed_rings.into_iter().chain(open_subs).collect());
+        }
+        return Some(open_subs);
     }
 
     // Stroking the flattened straight-segment path avoids cubic-offset cusps and swallowtails.
     let mut flat_bp = BezPath::new();
-    for (pts, closed) in &subpaths {
+    for pts in &closed_subs {
         let Some((&first, rest)) = pts.split_first() else { continue };
         flat_bp.move_to(first);
         for &p in rest {
             flat_bp.line_to(p);
         }
-        if *closed {
-            flat_bp.close_path();
+        flat_bp.close_path();
+    }
+    for pts in &open_subs {
+        let Some((&first, rest)) = pts.split_first() else { continue };
+        flat_bp.move_to(first);
+        for &p in rest {
+            flat_bp.line_to(p);
         }
     }
 
     let stroke = Stroke::new(2.0 * d).with_join(kurbo::Join::Miter).with_miter_limit(2.0).with_caps(kurbo::Cap::Round);
     let ribbon_bp = kurbo::stroke(flat_bp.iter(), &stroke, &StrokeOpts::default(), tol);
-    let ribbon_subs = flatten_subpaths(&ribbon_bp, tol)?;
+    let ribbon_subs: Vec<Vec<Point>> =
+        flatten_subpaths(&ribbon_bp, tol)?.into_iter().filter_map(|(pts, _)| (pts.len() >= 3).then_some(pts)).collect();
     let ribbon = Region::from_subpaths(&ribbon_subs, false);
 
-    let closed_subs: Vec<(Vec<Point>, bool)> = subpaths.into_iter().filter(|(pts, closed)| *closed && pts.len() >= 3).collect();
     let src_closed = Region::from_subpaths(&closed_subs, false);
 
     extract_boundary(&ribbon.edges, |pt| src_closed.contains(pt) || ribbon.contains(pt), scale, d)
@@ -235,11 +255,11 @@ struct Region {
 }
 
 impl Region {
-    fn from_subpaths(subpaths: &[(Vec<Point>, bool)], even_odd: bool) -> Self {
+    fn from_subpaths(rings: &[Vec<Point>], even_odd: bool) -> Self {
         let mut edges = Vec::new();
         let mut min_y = f64::INFINITY;
         let mut max_y = f64::NEG_INFINITY;
-        for (pts, _) in subpaths {
+        for pts in rings {
             let Some(&last) = pts.last() else { continue };
             let mut a = last;
             for &b in pts {
@@ -374,13 +394,7 @@ fn extract_boundary(edges: &[(Point, Point)], inside: impl Fn(Point) -> bool, sc
                 continue;
             }
             let left = Vec2::new(-d.y / len, d.x / len);
-            let mut step = (scale * 1e-5).clamp(1e-6, 1e-3);
-            if offset_hint > 0.0 {
-                step = step.min(offset_hint * 0.05);
-            }
-            let coord_mag = p.x.abs().max(p.y.abs()).max(q.x.abs()).max(q.y.abs()).max(1.0);
-            let min_step = (coord_mag * 1e-11).max(1e-7);
-            step = step.min(len * 0.1).max(min_step);
+            let step = probe_step(p, q, len, scale, offset_hint);
             let mid = p.lerp(q, 0.5);
             let in_l = inside(mid + left * step);
             let in_r = inside(mid - left * step);
@@ -402,7 +416,133 @@ fn extract_boundary(edges: &[(Point, Point)], inside: impl Fn(Point) -> bool, sc
     Some(chain_segments(&directed, cell))
 }
 
+fn probe_step(p: Point, q: Point, len: f64, scale: f64, offset_hint: f64) -> f64 {
+    let mut step = (scale * 1e-5).clamp(1e-6, 1e-3);
+    if offset_hint > 0.0 {
+        step = step.min(offset_hint * 0.05);
+    }
+    let coord_mag = p.x.abs().max(p.y.abs()).max(q.x.abs()).max(q.y.abs()).max(1.0);
+    let min_step = (coord_mag * 1e-11).max(1e-7);
+    step.min(len * 0.1).max(min_step)
+}
+
+fn clip_open_subpaths(open_subs: &[Vec<Point>], clip_regions: &[Region], scale: f64) -> Option<Vec<Vec<Point>>> {
+    if clip_regions.is_empty() {
+        return Some(Vec::new());
+    }
+    let seg_eps = (scale * 1e-7).clamp(1e-7, 1e-4);
+    let split_eps = seg_eps;
+    let mut clip_segs: Vec<Seg> = clip_regions
+        .iter()
+        .flat_map(|r| r.edges.iter().copied())
+        .filter(|&(a, b)| (b - a).hypot() > seg_eps)
+        .map(|(a, b)| Seg { a, b, min_x: a.x.min(b.x), max_x: a.x.max(b.x), min_y: a.y.min(b.y), max_y: a.y.max(b.y) })
+        .collect();
+    if clip_segs.is_empty() {
+        return Some(Vec::new());
+    }
+    clip_segs.sort_by(|u, v| u.min_x.total_cmp(&v.min_x));
+
+    let mut out = Vec::new();
+    let mut tests = 0usize;
+    let mut scans = 0usize;
+    let mut out_segs = 0usize;
+    for pts in open_subs {
+        let mut cur: Vec<Point> = Vec::new();
+        for w in pts.windows(2) {
+            let &[a, b] = w else { continue };
+            if (b - a).hypot() <= seg_eps {
+                continue;
+            }
+            let min_x = a.x.min(b.x);
+            let max_x = a.x.max(b.x);
+            let min_y = a.y.min(b.y);
+            let max_y = a.y.max(b.y);
+            let si = Seg { a, b, min_x, max_x, min_y, max_y };
+            let mut ts = vec![0.0, 1.0];
+            for &sj in &clip_segs {
+                scans += 1;
+                if scans > MAX_INTERSECTION_TESTS * 4 {
+                    return None;
+                }
+                if sj.min_x > max_x + split_eps {
+                    break;
+                }
+                if sj.max_x < min_x - split_eps || sj.max_y < min_y - split_eps || sj.min_y > max_y + split_eps {
+                    continue;
+                }
+                tests += 1;
+                if tests > MAX_INTERSECTION_TESTS {
+                    return None;
+                }
+                segment_split_params(si, sj, split_eps, &mut ts, None);
+            }
+            ts.sort_by(f64::total_cmp);
+            ts.dedup_by(|u, v| (*u - *v).abs() < 1e-11);
+
+            let dir = b - a;
+            for tw in ts.windows(2) {
+                let Some(&[t0, t1]) = tw.get(0..2) else { continue };
+                let p = a + dir * t0;
+                let q = a + dir * t1;
+                let d = q - p;
+                let len = d.hypot();
+                if len <= seg_eps || !len.is_finite() {
+                    continue;
+                }
+                let left = Vec2::new(-d.y / len, d.x / len);
+                let step = probe_step(p, q, len, scale, 0.0);
+                let mid = p.lerp(q, 0.5);
+                let kept = clip_regions.iter().all(|r| r.contains(mid))
+                    || clip_regions.iter().all(|r| r.contains(mid + left * step))
+                    || clip_regions.iter().all(|r| r.contains(mid - left * step));
+                if kept {
+                    out_segs += 1;
+                    if out_segs > MAX_OUTPUT_SEGMENTS {
+                        return None;
+                    }
+                    if cur.last().is_some_and(|&last| (last - p).hypot() <= seg_eps) {
+                        cur.push(q);
+                    } else {
+                        if cur.len() >= 2 {
+                            out.push(std::mem::take(&mut cur));
+                        } else {
+                            cur.clear();
+                        }
+                        cur.push(p);
+                        cur.push(q);
+                    }
+                } else if cur.len() >= 2 {
+                    out.push(std::mem::take(&mut cur));
+                } else {
+                    cur.clear();
+                }
+            }
+        }
+        if cur.len() >= 2 {
+            out.push(cur);
+        }
+    }
+    Some(out)
+}
+
 fn split_pair(si: Seg, sj: Seg, split_eps: f64, i: usize, j: usize, splits: &mut [Vec<f64>]) {
+    let mut ts_i = Vec::new();
+    let mut ts_j = Vec::new();
+    segment_split_params(si, sj, split_eps, &mut ts_i, Some(&mut ts_j));
+    if !ts_i.is_empty()
+        && let Some(vi) = splits.get_mut(i)
+    {
+        vi.extend_from_slice(&ts_i);
+    }
+    if !ts_j.is_empty()
+        && let Some(vj) = splits.get_mut(j)
+    {
+        vj.extend_from_slice(&ts_j);
+    }
+}
+
+fn segment_split_params(si: Seg, sj: Seg, split_eps: f64, ts_i: &mut Vec<f64>, mut ts_j: Option<&mut Vec<f64>>) {
     let r = si.b - si.a;
     let s = sj.b - sj.a;
     let r_len2 = r.hypot2();
@@ -421,13 +561,11 @@ fn split_pair(si: Seg, sj: Seg, split_eps: f64, i: usize, j: usize, splits: &mut
         if (-eps_t..=1.0 + eps_t).contains(&t) && (-eps_u..=1.0 + eps_u).contains(&u) {
             let tc = t.clamp(0.0, 1.0);
             let uc = u.clamp(0.0, 1.0);
-            if (1e-9..1.0 - 1e-9).contains(&tc)
-                && let Some(vi) = splits.get_mut(i)
-            {
-                vi.push(tc);
+            if (1e-9..1.0 - 1e-9).contains(&tc) {
+                ts_i.push(tc);
             }
             if (1e-9..1.0 - 1e-9).contains(&uc)
-                && let Some(vj) = splits.get_mut(j)
+                && let Some(vj) = ts_j.as_deref_mut()
             {
                 vj.push(uc);
             }
@@ -436,19 +574,17 @@ fn split_pair(si: Seg, sj: Seg, split_eps: f64, i: usize, j: usize, splits: &mut
         let t_c = w.dot(r) / r_len2;
         let t_d = (sj.b - si.a).dot(r) / r_len2;
         for t in [t_c, t_d] {
-            if (1e-9..1.0 - 1e-9).contains(&t)
-                && let Some(vi) = splits.get_mut(i)
-            {
-                vi.push(t);
+            if (1e-9..1.0 - 1e-9).contains(&t) {
+                ts_i.push(t);
             }
         }
-        let u_a = (-w).dot(s) / s_len2;
-        let u_b = (si.b - sj.a).dot(s) / s_len2;
-        for u in [u_a, u_b] {
-            if (1e-9..1.0 - 1e-9).contains(&u)
-                && let Some(vj) = splits.get_mut(j)
-            {
-                vj.push(u);
+        if let Some(vj) = ts_j {
+            let u_a = (-w).dot(s) / s_len2;
+            let u_b = (si.b - sj.a).dot(s) / s_len2;
+            for u in [u_a, u_b] {
+                if (1e-9..1.0 - 1e-9).contains(&u) {
+                    vj.push(u);
+                }
             }
         }
     }
@@ -754,5 +890,56 @@ mod tests {
         let far_box = Rect::new(1e30, 1e30, 1e30 + 100.0, 1e30 + 100.0).to_path(0.1);
         assert!(outline(&far_box, &[], 5.0).is_none());
         assert!(outline(&rect, &[], 1e30).is_none());
+    }
+
+    #[test]
+    fn zero_offset_extracts_outer_boundary_for_overlapping_compound_and_preserves_single_rect() {
+        let r0 = Rect::new(0.0, 0.0, 60.0, 60.0);
+        let single = outline(&r0.to_path(0.1), &[], 0.0).unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].first(), single[0].last());
+        let b_single = bounds_of(&single).unwrap();
+        assert!((b_single.x0 - 0.0).abs() < 1e-6 && (b_single.x1 - 60.0).abs() < 1e-6);
+
+        let r1 = Rect::new(30.0, 20.0, 90.0, 80.0);
+        let mut compound = r0.to_path(0.1);
+        compound.extend(r1.to_path(0.1).iter());
+        let rings = outline(&compound, &[], 0.0).unwrap();
+        assert_eq!(rings.len(), 1, "overlapping rects yield single outer boundary: {rings:?}");
+        let b = bounds_of(&rings).unwrap();
+        assert!((b.x0 - 0.0).abs() < 1e-6 && (b.y0 - 0.0).abs() < 1e-6 && (b.x1 - 90.0).abs() < 1e-6 && (b.y1 - 80.0).abs() < 1e-6, "{b:?}");
+        for w in rings[0].windows(2) {
+            let mid = w[0].lerp(w[1], 0.5);
+            let inside_both = mid.x > 30.1 && mid.x < 59.9 && mid.y > 20.1 && mid.y < 59.9;
+            assert!(!inside_both, "internal overlapping edge must not remain: {w:?}");
+        }
+    }
+
+    #[test]
+    fn open_subpath_clipped_before_offset_preserves_capsule_and_trims_outside() {
+        let clip = Rect::new(0.0, 0.0, 20.0, 100.0).to_path(0.1);
+
+        let mut inside_line = BezPath::new();
+        inside_line.move_to((10.0, 0.0));
+        inside_line.line_to((10.0, 100.0));
+        let capsule = outline(&inside_line, &[(&clip, false)], 3.0).unwrap();
+        assert_eq!(capsule.len(), 1);
+        let b = bounds_of(&capsule).unwrap();
+        assert!((b.x0 - 7.0).abs() < 0.25 && (b.x1 - 13.0).abs() < 0.25 && (b.y0 + 3.0).abs() < 0.25 && (b.y1 - 103.0).abs() < 0.25, "{b:?}");
+        let zero = outline(&inside_line, &[(&clip, false)], 0.0).unwrap();
+        assert_eq!(zero, vec![vec![Point::new(10.0, 0.0), Point::new(10.0, 100.0)]]);
+
+        let mut crossing_line = BezPath::new();
+        crossing_line.move_to((10.0, -20.0));
+        crossing_line.line_to((10.0, 120.0));
+        let trimmed = outline(&crossing_line, &[(&clip, false)], 3.0).unwrap();
+        assert_eq!(trimmed.len(), 1);
+        let tb = bounds_of(&trimmed).unwrap();
+        assert!((tb.y0 + 3.0).abs() < 0.25 && (tb.y1 - 103.0).abs() < 0.25, "{tb:?}");
+
+        let mut outside_line = BezPath::new();
+        outside_line.move_to((50.0, 0.0));
+        outside_line.line_to((50.0, 100.0));
+        assert!(outline(&outside_line, &[(&clip, false)], 3.0).unwrap().is_empty());
     }
 }

@@ -973,21 +973,25 @@ fn wrap_boundary_rings(
     if wrap.mode == WrapMode::Contour
         && let Some(src) = outline()
     {
-        let path = xf * src.path;
-        let frame_clip = src.frame.map(|f| xf * f);
-        let graphic_clip = src.graphic_clip.map(|(c, even_odd)| (xf * c, even_odd));
-        let mut clips: Vec<(&designcraft_geom::BezPath, bool)> = Vec::new();
-        if let Some(f) = &frame_clip {
-            clips.push((f, false));
-        }
-        if let Some((c, even_odd)) = &graphic_clip {
-            clips.push((c, *even_odd));
-        }
         let d = wrap.offsets[0].max(0.0);
-        return designcraft_geom::offset::outline(&path, &clips, d).unwrap_or_else(|| rect_ring(Rect::new(b.x0 - d, b.y0 - d, b.x1 + d, b.y1 + d)));
+        return contour_offset_rings(&src, xf, d).unwrap_or_else(|| rect_ring(Rect::new(b.x0 - d, b.y0 - d, b.x1 + d, b.y1 + d)));
     }
     let o = wrap.offsets;
     rect_ring(Rect::new(b.x0 - o[1], b.y0 - o[0], b.x1 + o[3], b.y1 + o[2]))
+}
+
+fn contour_offset_rings(src: &Outline, xf: Affine, offset: f64) -> Option<Vec<Vec<Point>>> {
+    let path = xf * src.path.clone();
+    let frame_clip = src.frame.as_ref().map(|f| xf * f);
+    let graphic_clip = src.graphic_clip.as_ref().map(|(c, even_odd)| (xf * c, *even_odd));
+    let mut clips: Vec<(&designcraft_geom::BezPath, bool)> = Vec::new();
+    if let Some(f) = &frame_clip {
+        clips.push((f, false));
+    }
+    if let Some((c, even_odd)) = &graphic_clip {
+        clips.push((c, *even_odd));
+    }
+    designcraft_geom::offset::outline(&path, &clips, offset.max(0.0))
 }
 
 fn rect_ring(r: Rect) -> Vec<Vec<Point>> {
@@ -1043,6 +1047,24 @@ fn wrap_exclusion(
         return Exclusion { rect, mode: wrap.mode, side, contour, after: None, anchor_baseline: None };
     }
     let contour = if wrap.mode == WrapMode::Contour { outline() } else { None }.and_then(|src| {
+        if let Some(spread_rings) = contour_offset_rings(&src, xf, o[0]) {
+            if spread_rings.is_empty() {
+                return Some(None);
+            }
+            let rings: Vec<Vec<Point>> = spread_rings
+                .into_iter()
+                .filter_map(|ring| {
+                    let mut pts: Vec<Point> = ring.into_iter().map(|p| inv * p).collect();
+                    if pts.len() >= 2 && pts.first() == pts.last() {
+                        pts.pop();
+                    }
+                    (pts.len() >= 2 && pts.iter().all(|p| p.x.is_finite() && p.y.is_finite())).then_some(pts)
+                })
+                .collect();
+            if !rings.is_empty() {
+                return Some(Some(Contour { rings, clip: Vec::new(), graphic_clip: Vec::new(), graphic_clip_even_odd: false, offset: [0.0; 2] }));
+            }
+        }
         // The offset is measured on the spread. Project its reach onto each inner axis.
         let [xx, yx, xy, yy, ..] = inv.as_coeffs();
         let offset = [o[0] * xx.hypot(xy), o[0] * yx.hypot(yy)];
@@ -1053,8 +1075,12 @@ fn wrap_exclusion(
         if let Some((clip, even_odd)) = &src.graphic_clip {
             c = c.within_graphic_clip(clip, *even_odd, inv * xf);
         }
-        Some(c)
+        Some(Some(c))
     });
+    if let Some(None) = contour {
+        return Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None };
+    }
+    let contour = contour.flatten();
     let rect = contour.as_ref().map_or_else(|| inv.transform_rect_bbox(r), Contour::bounds);
     Exclusion { rect, mode: wrap.mode, side, contour, after: None, anchor_baseline: None }
 }

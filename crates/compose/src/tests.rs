@@ -12602,3 +12602,44 @@ fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
     }
     assert!(graphic_wrap_outline(&d, &frame, Affine::IDENTITY).is_empty());
 }
+
+#[test]
+fn contour_wrap_outline_and_exclusion_agree_on_diagonal_edge() {
+    use designcraft_doc::{Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let pts = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(0.0, 100.0)];
+    let mut tri = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::single(SubPath::polyline(&pts, true)));
+    tri.wrap.mode = WrapMode::Contour;
+    tri.wrap.side = WrapSide::RightSide;
+    tri.wrap.offsets = [10.0; 4];
+
+    let expected = 50.0 + 10.0 * std::f64::consts::SQRT_2;
+    let rings = wrap_outline(&d, &tri, Affine::IDENTITY);
+    assert_eq!(rings.len(), 1);
+    let mut max_x = f64::NEG_INFINITY;
+    for w in rings[0].windows(2) {
+        let [a, b] = w else { continue };
+        if (a.y <= 50.0 && 50.0 <= b.y) || (b.y <= 50.0 && 50.0 <= a.y) {
+            let dy = b.y - a.y;
+            let x = if dy.abs() < 1e-12 { a.x.max(b.x) } else { a.x + (50.0 - a.y) / dy * (b.x - a.x) };
+            max_x = max_x.max(x);
+        }
+    }
+    assert!((max_x - expected).abs() < 0.5, "outline at y=50: {max_x} vs {expected}");
+
+    let ex = exclusion(&d, &tri, tri.xf, Affine::IDENTITY, false);
+    let spans = ex.contour.as_ref().unwrap().band_spans(49.9, 50.1);
+    let excl_right = spans.iter().map(|s| s.1).fold(f64::NEG_INFINITY, f64::max);
+    assert!((excl_right - expected).abs() < 0.5 && excl_right < 66.0, "exclusion at y=50: {excl_right} vs {expected}");
+
+    d.insert_item(SpreadRef::Doc(0), tri, None).unwrap();
+    let body = "alpha beta gamma delta epsilon zeta eta theta ".repeat(16);
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 240.0, 120.0), lid, &body, ParaFormat::default()).unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let mid_line = cs.frames[0].lines.iter().find(|l| l.baseline - l.ascent <= 50.0 && l.baseline >= 50.0).expect("line spanning y=50");
+    let line_expected = (100.0 - (mid_line.baseline - mid_line.ascent)) + 10.0 * std::f64::consts::SQRT_2;
+    assert!((mid_line.x0 - line_expected).abs() < 0.5, "composed line x0: {} vs {line_expected}", mid_line.x0);
+}

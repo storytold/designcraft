@@ -4845,3 +4845,63 @@ fn text_wrap_outline_covers_groups_graphics_anchored_and_skips_hidden() {
     app.run("anchored.select", json!({"story": sid.0, "index": 0})).unwrap();
     assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "selected anchored shows when Frame Edges off");
 }
+
+#[test]
+fn text_wrap_outline_covers_footnote_objects_and_skips_hidden_enclosing_group() {
+    use designcraft_doc::{AnchoredObject, Item, Shape, WrapMode};
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0));
+
+    // 1) Wrapping object inside a composed footnote (with no top-level anchored objects) draws its outline.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let tf = app.run("frame.create", json!({"rect": [100, 100, 420, 400], "content": "text", "text": "Body text"})).unwrap()["id"].as_u64().unwrap();
+    let sid = out_frame(&app.session.doc().unwrap().doc, tf).text_frame().unwrap().story;
+    app.run("text.select", json!({"story": sid.0, "anchor": 4, "focus": 4})).unwrap();
+    app.run("footnote.insert", json!({"text": "Note text"})).unwrap();
+    {
+        let st = app.session.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let lid = doc.default_layer();
+        let mut obj_item = Item::new(
+            designcraft_doc::ItemId(doc.alloc()),
+            lid,
+            Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(DRect::new(0.0, 0.0, 40.0, 30.0)),
+        );
+        obj_item.wrap.mode = WrapMode::BoundingBox;
+        obj_item.wrap.offsets = [5.0; 4];
+        let obj = AnchoredObject::new(obj_item, Default::default());
+        let note = std::sync::Arc::make_mut(&mut doc.story_mut(sid).unwrap().notes[0]);
+        note.text.insert_object(4, obj);
+        st.revision += 1;
+    }
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let doc = app.session.doc().unwrap().doc.clone();
+    let col = frames::layer_color(&doc, out_frame(&doc, tf));
+    let paths = wrap_outline_paths_for_color(&mut app, window, col);
+    assert_eq!(paths.len(), 1, "footnote anchored object wrap outline must draw: {paths:?}");
+    let layout = CanvasLayout::new(&doc, false);
+    let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+    let (a, _) = item_canvas_xf(&doc, &layout, designcraft_doc::ItemId(tf)).unwrap();
+    let frame_screen = xf.rect(a.transform_rect_bbox(out_frame(&doc, tf).bounds()));
+    let wrap_screen = Rect::from_points(&paths[0]);
+    assert!(wrap_screen.center().y > frame_screen.center().y, "footnote wrap outline sits near bottom of frame: {wrap_screen:?} vs {frame_screen:?}");
+
+    // 2) Anchored wrapping object inside a text frame whose enclosing group is hidden draws no outline.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let tf =
+        app.run("frame.create", json!({"rect": [100, 100, 400, 300], "content": "text", "text": "Hello world"})).unwrap()["id"].as_u64().unwrap();
+    let box_id = app.run("frame.create", json!({"rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [box_id], "mode": "boundingBox", "offset": 6})).unwrap();
+    let sid = out_frame(&app.session.doc().unwrap().doc, tf).text_frame().unwrap().story;
+    app.run("anchored.insert", json!({"ids": [box_id], "story": sid.0, "pos": 5})).unwrap();
+    let other = app.run("frame.create", json!({"rect": [420, 100, 500, 200]})).unwrap()["id"].as_u64().unwrap();
+    let gid = app.run("object.group", json!({"ids": [tf, other]})).unwrap()["id"].as_u64().unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let col = frames::layer_color(&app.session.doc().unwrap().doc, out_frame(&app.session.doc().unwrap().doc, tf));
+    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "visible grouped frame shows anchored wrap");
+    app.run("object.hide", json!({"ids": [gid]})).unwrap();
+    assert!(!out_frame(&app.session.doc().unwrap().doc, tf).hidden, "child frame keeps its own hidden=false");
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "hiding enclosing group hides anchored wrap");
+}
