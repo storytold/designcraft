@@ -489,6 +489,72 @@ fn idml_bounding_box_crop_is_measured_when_drawn_not_on_import() {
     assert!(close(exported), "{exported:?} vs {placed:?}");
 }
 
+/// InDesign records a Bounding Box crop's box in the IDML (`GraphicBounds`, in the PDF page's
+/// user space) and sets the graphic's size and position against it. That box can be larger than
+/// the one DesignCraft measures. Stretching the measured box over the recorded size scaled the art
+/// up unevenly and pushed its edges out of the frame: a chart's top and right labels were cut off
+/// (#3737). A recorded box that doesn't hold the page's drawing is for another file: measured.
+#[test]
+fn idml_bounding_box_crop_takes_the_box_the_document_recorded() {
+    // A placed PDF whose page draws one rectangle, about 100..300 x 532..592 in user space (y up).
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("frame.create", &json!({"rect": [100, 200, 300, 260], "content": "unassigned"})).unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
+    let b64 = s.execute("file.exportPdf", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
+    let mut t = Session::new();
+    t.execute("file.new", &json!({})).unwrap();
+    t.execute("file.place", &json!({"base64": b64, "name": "a.pdf", "pdfCrop": "contentVisible", "width": 200, "x": 20, "y": 30})).unwrap();
+    let bytes = designcraft_idml::export_idml(&t.doc().unwrap().doc);
+    let with_bounds = |bounds: &str| -> Document {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i).unwrap();
+            let mut body = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut body).unwrap();
+            if f.name().unwrap().starts_with("Spreads/") {
+                let text = String::from_utf8(body).unwrap();
+                let start = text.find("<GraphicBounds ").unwrap();
+                let end = start + text[start..].find("/>").unwrap() + 2;
+                body = format!("{}{bounds}{}", &text[..start], &text[end..]).into_bytes();
+            }
+            out.start_file(f.name().unwrap(), zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut out, &body).unwrap();
+        }
+        crate::cmd::interchange::import(&out.finish().unwrap().into_inner(), None).unwrap()
+    };
+    let close = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+    // DesignCraft's own export writes `GraphicBounds` from 0,0: only a size, so the box is measured.
+    let own = crate::cmd::interchange::import(&bytes, None).unwrap();
+    let measured = designcraft_render::shown_box(own.assets.values().next().unwrap()).expect("drawing measures the box");
+    assert!(measured[0] > 0.1 && measured[2] < 0.6, "the drawn rectangle, not the page: {measured:?}");
+
+    // Recorded about 10 pt out from the rectangle on every side (InDesign writes x0, y0, x1, y1).
+    let d = with_bounds(r#"<GraphicBounds Left="90" Top="522" Right="310" Bottom="602"/>"#);
+    let a = d.assets.values().next().unwrap();
+    let g = d.spreads.iter().flat_map(|sp| sp.items.iter()).find_map(|i| i.graphic().cloned()).unwrap();
+    assert!((g.size.0 - 220.0).abs() < 1e-9 && (g.size.1 - 80.0).abs() < 1e-9, "{:?}", g.size);
+    let drawn = designcraft_render::shown_box(a).expect("drawing finds the box");
+    let recorded = [90.0 / 612.0, 190.0 / 792.0, 310.0 / 612.0, 270.0 / 792.0];
+    assert!(close(drawn, recorded), "{drawn:?} vs {recorded:?}");
+    // So the page keeps its own size in graphic space: the art isn't scaled.
+    let page = (g.size.0 / (drawn[2] - drawn[0]), g.size.1 / (drawn[3] - drawn[1]));
+    assert!((page.0 - 612.0).abs() < 1e-6 && (page.1 - 792.0).abs() < 1e-6, "{page:?}");
+    let boxed = crate::cmd::interchange::with_pdf_boxes(&d);
+    let exported = boxed.assets.values().next().unwrap().shown_box().expect("PDF export gets the box");
+    assert!(close(exported, recorded), "{exported:?} vs {recorded:?}");
+
+    // A box that leaves out part of the drawing, or reaches off the page, isn't this file's.
+    for bounds in
+        [r#"<GraphicBounds Left="110" Top="522" Right="310" Bottom="602"/>"#, r#"<GraphicBounds Left="90" Top="522" Right="310" Bottom="900"/>"#]
+    {
+        let d = with_bounds(bounds);
+        let drawn = designcraft_render::shown_box(d.assets.values().next().unwrap()).expect("drawing measures the box");
+        assert!(close(drawn, measured), "{bounds}: {drawn:?} vs {measured:?}");
+    }
+}
+
 #[test]
 fn type_para_sets_a_drop_cap_that_survives_idml() {
     let mut s = Session::new();

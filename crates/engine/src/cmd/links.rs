@@ -957,7 +957,9 @@ fn relinked_from(a: &designcraft_doc::Asset, bytes: &[u8], px: (u32, u32), label
     a.mime = designcraft_render::image_mime(bytes).to_string();
     a.pixels = Some(px);
     a.page = page;
-    // A placed PDF keeps its crop choice; its box is found on the new file.
+    // A placed PDF keeps its crop choice; its box is found on the new file, not taken from the
+    // document that placed the old one.
+    a.pdf_recorded_box = None;
     super::file::crop_pdf_from(&mut a, bytes);
     Ok(a)
 }

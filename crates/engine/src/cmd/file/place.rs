@@ -221,7 +221,7 @@ pub(crate) fn crop_pdf_from(a: &mut Asset, bytes: &[u8]) -> Option<(f64, f64)> {
     if !crops_pdf(a) || !designcraft_render::is_pdf(bytes) {
         return None;
     }
-    let (frac, size) = designcraft_render::pdf_crop_box(bytes, a.page as usize, a.pdf_crop)?;
+    let (frac, size) = designcraft_render::pdf_crop_box_recorded(bytes, a.page as usize, a.pdf_crop, a.pdf_recorded_box)?;
     a.pdf_box = Some(frac);
     Some(size)
 }

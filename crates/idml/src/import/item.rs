@@ -369,6 +369,10 @@ impl<'r> Importer<'r> {
         // Where the box sits on the page needs the PDF parsed: the engine finds it after import.
         let pdf_crop =
             pdf_attribute.as_ref().and_then(craft_idml::model::PdfAttribute::crop).map_or(designcraft_doc::PdfCrop::Crop, names::pdf_crop_in);
+        // A Bounding Box crop's `GraphicBounds` are the box InDesign measured, in the page's user
+        // space: drawing takes them for the box when they still fit the file.
+        let content_crop = matches!(pdf_crop, designcraft_doc::PdfCrop::ContentVisible | designcraft_doc::PdfCrop::ContentAll);
+        let pdf_recorded_box = Some([l, t, r, b]).filter(|v| content_crop && v.iter().all(|x| x.is_finite()) && r > l && b > t);
         let mut read_from = None;
         if data.is_empty()
             && let Some(p) = &uri
@@ -419,6 +423,7 @@ impl<'r> Importer<'r> {
                 data: designcraft_doc::AssetData::embedded(preview.cloned().unwrap_or_else(|| Arc::new(data))),
                 pixels,
                 pdf_crop,
+                pdf_recorded_box,
                 proxy,
                 ..Default::default()
             },
