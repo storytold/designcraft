@@ -10998,6 +10998,190 @@ fn baseline_grid_follows_a_grouped_frame_to_its_page() {
     assert!((first - 61.0).abs() < 1e-6, "{first}");
 }
 
+/// Rotated, flipped, or non-upright text frames cannot align baselines to the horizontal document
+/// baseline grid; skipping it keeps identical rotated frames independent of spread y position.
+#[test]
+fn rotated_frames_skip_the_document_baseline_grid() {
+    use designcraft_doc::{Content, GridRelative, Item, ItemId, Leading, Shape};
+    let _ = FontDb::global().families();
+
+    let new_doc = || {
+        let mut d = Document::new(&NewDocument { width: 595.276, height: 841.89, pages: 1, facing_pages: false, ..Default::default() });
+        d.settings.baseline_grid.start = 36.0;
+        d.settings.baseline_grid.increment = 12.0;
+        d.settings.baseline_grid.relative_to = GridRelative::TopOfPage;
+        d
+    };
+    let add_frame = |d: &mut Document, w: f64, h: f64, text: &str, leading: f64, align: GridAlign, xf: Affine| {
+        let lid = d.default_layer();
+        let para = ParaFormat { para: ParaAttrs { grid_align: Some(align), ..Default::default() }, ..Default::default() };
+        let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, w, h), lid, text, para).unwrap();
+        let it = d.item_mut(fid).unwrap();
+        it.xf = xf;
+        let opts = &mut it.text_frame_mut().unwrap().options;
+        opts.first_baseline = FirstBaseline::Leading;
+        opts.inset = [0.0; 4];
+        let st = d.story_mut(sid).unwrap();
+        for p in &mut st.paras {
+            p.chars = designcraft_doc::CharAttrs { size: Some(9.0), leading: Some(Leading::Points(leading)), ..Default::default() };
+        }
+        st.format_chars(0..text.len(), |f| {
+            f.over.size = Some(9.0);
+            f.over.leading = Some(Leading::Points(leading));
+        });
+        (fid, sid)
+    };
+
+    let five = "Lorem ipsum dolor\nsit amet, consectetur\nadipiscing elit, sed\ndo eiusmod tempor\nincididunt ut labore";
+    let one = "Lorem ipsum dolor sit";
+    let ys = [40.0, 235.0, 430.0, 625.0];
+
+    // 90° and 270° rotated frames across 0/3/6/9 pt grid phase shifts (pages 1 and 2 of #3542).
+    for (h, text, expected_lines) in [(66.0, five, 5usize), (15.0, one, 1usize)] {
+        for (name, linear) in [
+            ("90 exact", Affine::new([0.0, 1.0, -1.0, 0.0, 0.0, 0.0])),
+            ("270 exact", Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, 0.0])),
+            ("90 rad", Affine::rotate(std::f64::consts::FRAC_PI_2)),
+            ("270 rad", Affine::rotate(-std::f64::consts::FRAC_PI_2)),
+        ] {
+            for y in ys {
+                let mut d = new_doc();
+                let xf = Affine::translate((220.0, y)) * linear;
+                let (_, sid_grid) = add_frame(&mut d, 150.0, h, text, 12.0, GridAlign::AllLines, xf);
+                let (_, sid_plain) = add_frame(&mut d, 150.0, h, text, 12.0, GridAlign::None, xf);
+                assert_eq!(frame_specs(&d, sid_grid)[0].grid, None, "{name} at y={y} must skip document grid");
+                let cs_grid = compose_story(&d, sid_grid, &ComposeOptions::default());
+                let cs_plain = compose_story(&d, sid_plain, &ComposeOptions::default());
+                assert!(!cs_grid.is_overset(), "{name} h={h} at y={y} went overset");
+                let b_grid: Vec<f64> = all_lines(&cs_grid).iter().map(|l| l.baseline).collect();
+                let b_plain: Vec<f64> = all_lines(&cs_plain).iter().map(|l| l.baseline).collect();
+                assert_eq!(b_grid.len(), expected_lines, "{name} h={h} at y={y}");
+                assert_eq!(b_grid.len(), b_plain.len());
+                for (a, b) in b_grid.iter().zip(&b_plain) {
+                    assert!((a - b).abs() < 1e-6, "{name} h={h} at y={y}: {b_grid:?} != {b_plain:?}");
+                }
+            }
+        }
+    }
+
+    // 9/15 pt in 150x80 frame: leading > 12 pt grid increment (page 3 of #3542).
+    {
+        let mut d = new_doc();
+        let rot270 = Affine::new([0.0, -1.0, 1.0, 0.0, 40.0, 190.0]);
+        let (_, sid_rot_grid) = add_frame(&mut d, 150.0, 80.0, five, 15.0, GridAlign::AllLines, rot270);
+        let (_, sid_rot_plain) = add_frame(&mut d, 150.0, 80.0, five, 15.0, GridAlign::None, rot270);
+        let (_, sid_upright_grid) = add_frame(&mut d, 150.0, 80.0, five, 15.0, GridAlign::AllLines, Affine::translate((400.0, 48.0)));
+        let cs_rot_grid = compose_story(&d, sid_rot_grid, &ComposeOptions::default());
+        let cs_rot_plain = compose_story(&d, sid_rot_plain, &ComposeOptions::default());
+        let cs_upright_grid = compose_story(&d, sid_upright_grid, &ComposeOptions::default());
+        assert!(!cs_rot_grid.is_overset());
+        assert_eq!(all_lines(&cs_rot_grid).len(), 5);
+        assert_eq!(all_lines(&cs_rot_grid).len(), all_lines(&cs_rot_plain).len());
+        // Upright control still snaps 15 pt leading onto 24 pt steps of the 12 pt document grid.
+        assert!(cs_upright_grid.is_overset());
+        assert_eq!(all_lines(&cs_upright_grid).len(), 3);
+    }
+
+    // 180°, arbitrary angles, vertical flip, and degenerate/non-finite transforms skip the grid.
+    for (label, xf) in [
+        ("180", Affine::rotate(std::f64::consts::PI)),
+        ("1.75 deg", Affine::rotate(1.75_f64.to_radians())),
+        ("30 deg", Affine::rotate(30.0_f64.to_radians())),
+        ("flipped y", Affine::scale_non_uniform(1.0, -1.0)),
+        ("zero xx", Affine::scale_non_uniform(0.0, 1.0)),
+        ("zero yy", Affine::scale_non_uniform(1.0, 0.0)),
+        ("nan", Affine::new([f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0])),
+    ] {
+        let mut d = new_doc();
+        let (_, sid) = add_frame(&mut d, 150.0, 66.0, five, 12.0, GridAlign::AllLines, Affine::translate((100.0, 100.0)) * xf);
+        assert_eq!(frame_specs(&d, sid)[0].grid, None, "{label} must not use document grid");
+    }
+
+    // Rotated parent group: upright child inside 90° group skips grid; -90° child inside +90° group aligns.
+    for (child_xf, expect_grid) in [(Affine::IDENTITY, false), (Affine::rotate(-std::f64::consts::FRAC_PI_2), true)] {
+        let mut d = new_doc();
+        let (fid, sid) = add_frame(&mut d, 150.0, 66.0, five, 12.0, GridAlign::AllLines, child_xf);
+        let (gid, lid) = (ItemId(d.alloc()), d.default_layer());
+        let sp = Arc::make_mut(&mut d.spreads[0]);
+        let at = sp.items.iter().position(|it| it.id == fid).unwrap();
+        let frame = sp.items.remove(at);
+        let mut g = Item::new(gid, lid, Shape::Group, designcraft_geom::PathData::default());
+        g.content = Content::Group { items: vec![frame] };
+        g.xf = Affine::translate((150.0, 150.0)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
+        sp.items.push(Arc::new(g));
+        assert_eq!(frame_specs(&d, sid)[0].grid.is_some(), expect_grid);
+    }
+
+    // Scaled upright frame maps spread grid y = 36 + 12n into inner space (divide by yy).
+    {
+        let mut d = new_doc();
+        let xf = Affine::translate((50.0, 10.0)) * Affine::scale_non_uniform(1.0, 2.0);
+        let (_, sid) = add_frame(&mut d, 150.0, 100.0, five, 12.0, GridAlign::AllLines, xf);
+        assert!(frame_specs(&d, sid)[0].grid.is_some());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        assert!(!lines.is_empty());
+        for l in lines {
+            let spread_y = (xf * designcraft_geom::Point::new(0.0, l.baseline)).y;
+            assert!(on_grid(spread_y, (36.0, 12.0)), "scaled frame spread_y={spread_y} off grid");
+        }
+    }
+}
+
+/// In a rotated frame, frame-relative custom baseline grids (TopOfFrame, TopInset) keep aligning
+/// independently of spread y, while page-relative custom grids (TopOfPage, TopMargin) are skipped.
+#[test]
+fn custom_frame_grid_in_rotated_frame_keeps_frame_relative_and_skips_page_relative() {
+    use designcraft_doc::{FrameBaselineGrid, FrameGridRelative as R, GridRelative, Leading};
+    let _ = FontDb::global().families();
+
+    let make_rotated = |relative_to: R, y: f64| {
+        let mut d = Document::new(&NewDocument { margins: designcraft_doc::Margins::uniform(36.0), ..Default::default() });
+        d.settings.baseline_grid.start = 0.0;
+        d.settings.baseline_grid.increment = 0.0;
+        d.settings.baseline_grid.relative_to = GridRelative::TopOfPage;
+        let lid = d.default_layer();
+        let para = ParaFormat { para: ParaAttrs { grid_align: Some(GridAlign::AllLines), ..Default::default() }, ..Default::default() };
+        let text = "One\nTwo\nThree";
+        let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 150.0, 80.0), lid, text, para).unwrap();
+        {
+            let it = d.item_mut(fid).unwrap();
+            it.xf = Affine::translate((220.0, y)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
+            let tf = it.text_frame_mut().unwrap();
+            tf.options.inset = [6.0, 0.0, 0.0, 0.0];
+            tf.options.baseline_grid = Some(FrameBaselineGrid { relative_to, ..FrameBaselineGrid::new(10.0, 13.0) });
+        }
+        let st = d.story_mut(sid).unwrap();
+        for p in &mut st.paras {
+            p.chars = designcraft_doc::CharAttrs { size: Some(11.0), leading: Some(Leading::Points(13.0)), ..Default::default() };
+        }
+        st.format_chars(0..text.len(), |f| {
+            f.over.size = Some(11.0);
+            f.over.leading = Some(Leading::Points(13.0));
+        });
+        (d, sid)
+    };
+
+    for (rel, origin) in [(R::TopOfFrame, 10.0), (R::TopInset, 16.0)] {
+        let (d1, s1) = make_rotated(rel, 40.0);
+        let (d2, s2) = make_rotated(rel, 235.0);
+        let g1 = frame_specs(&d1, s1)[0].grid;
+        let g2 = frame_specs(&d2, s2)[0].grid;
+        assert_eq!(g1, Some((origin, 13.0)), "{rel:?} at y=40");
+        assert_eq!(g2, Some((origin, 13.0)), "{rel:?} at y=235");
+        let l1: Vec<f64> = all_lines(&compose_story(&d1, s1, &ComposeOptions::default())).iter().map(|l| l.baseline).collect();
+        let l2: Vec<f64> = all_lines(&compose_story(&d2, s2, &ComposeOptions::default())).iter().map(|l| l.baseline).collect();
+        assert_eq!(l1.len(), 3);
+        assert_eq!(l1, l2);
+        assert!(l1.iter().all(|&b| on_grid(b, (origin, 13.0))), "{rel:?}: {l1:?}");
+    }
+
+    for rel in [R::TopOfPage, R::TopMargin] {
+        let (d, s) = make_rotated(rel, 40.0);
+        assert_eq!(frame_specs(&d, s)[0].grid, None, "{rel:?} in rotated frame must skip grid");
+    }
+}
+
 #[test]
 fn cache_recomposes_when_the_grid_reference_or_a_top_margin_changes() {
     use designcraft_doc::GridRelative;

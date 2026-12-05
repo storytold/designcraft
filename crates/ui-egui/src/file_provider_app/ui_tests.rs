@@ -2,7 +2,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 
 struct Window {
     app: DesignApp,
