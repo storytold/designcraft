@@ -2173,15 +2173,15 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         if !f.exclusions.is_empty() || f.outline.is_some() {
             let jump = cur.jump(f, advance, asc, tops);
             let line_start = glyphs.get(s).map_or(range_start, |g| g.byte);
-            // The rest of the paragraph, measured only as far as the narrowest segment it could
-            // make acceptable (see `free_slots`).
-            let mut rest = 0.0;
-            for g in glyphs.get(s..).unwrap_or_default() {
-                if rest >= base_size * 1.5 {
-                    break;
-                }
-                rest += g.adv;
-            }
+            // How wide a segment of a shaped frame must be to hold the rest of the paragraph (see
+            // `free_slots`). A drop cap's indent is the breaker's to add, so its lines keep the
+            // minimum.
+            let beside_cap = pp.drop_cap_lines > 0 && pp.drop_cap_chars > 0 && line_no < pp.drop_cap_lines as usize;
+            let rest = if f.outline.is_none() || beside_cap {
+                base_size * 1.5
+            } else {
+                rest_width(glyphs.get(s..).unwrap_or_default(), ind, base_size * 1.5)
+            };
             let mut tries = 0;
             loop {
                 let Some((next_baseline, segments)) = wrap_slot(f, col, baseline, asc, desc, jump, base_size, rest, rtl, line_start, &holds) else {
@@ -2648,7 +2648,14 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         let est_tops = Tops { typo_ascent: est_asc, cap: est_asc * 0.72, xh: est_asc * 0.5, em: base_chars.size * 0.88 };
         let est_first = estimate_first_baseline(&carry, carry_baseline, base_leading, cur.next_baseline(f, col, base_leading, est_asc, est_tops, pp));
         let est_jump = cur.jump(f, base_leading, est_asc, est_tops);
-        let slots = estimate_slots(f, col, est_first, est_jump, base_leading, base_chars.size, est_band, &glyphs[g0..], rtl, &carry);
+        let floor = base_chars.size * 1.5;
+        let est_rest = if f.outline.is_none() || beside_cap.is_some() {
+            floor
+        } else {
+            let ind = pp.left_indent + pp.right_indent + if line_no == 0 { pp.first_line_indent } else { 0.0 };
+            rest_width(&glyphs[g0..], ind, floor)
+        };
+        let slots = estimate_slots(f, col, est_first, est_jump, base_leading, base_chars.size, est_band, &glyphs[g0..], est_rest, rtl, &carry);
         let breaks = choose_paragraph_breaks(BreakInput {
             text: &story.text,
             glyphs: &glyphs[g0..],
@@ -5453,9 +5460,24 @@ fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, 
     free
 }
 
+/// How wide a segment of a shaped frame's outline must be for the rest of a paragraph, `glyphs`
+/// set with indents `ind` (see [`free_slots`]): `floor`, or less when the rest ends before it is
+/// that wide. A tab, whose width only the line's layout finds, or a forced break, after which
+/// more lines follow, keeps `floor`. The glyphs are read only until one of those decides it.
+fn rest_width(glyphs: &[Glyph], ind: f64, floor: f64) -> f64 {
+    let mut rest = ind;
+    for g in glyphs {
+        if rest >= floor || g.ch == '\t' || g.ch == story::RIGHT_INDENT_TAB || breaker::is_forced(g.ch) {
+            return floor;
+        }
+        rest += g.adv;
+    }
+    rest.min(floor)
+}
+
 /// Line slots for the breaker: the free segments of each line from baseline `first` down, `lead`
 /// apart, for lines with `band` (ascent, descent); `carry` holds segments left on the line above
-/// (they come first).
+/// (they come first). `rest` is how wide a segment of a shaped frame must be ([`rest_width`]).
 #[allow(clippy::too_many_arguments)]
 fn estimate_slots(
     f: &FrameSpec,
@@ -5466,6 +5488,7 @@ fn estimate_slots(
     size: f64,
     band: (f64, f64),
     glyphs: &[Glyph],
+    rest: f64,
     rtl: bool,
     carry: &[(f64, f64)],
 ) -> Vec<(f64, f64)> {
@@ -5483,7 +5506,7 @@ fn estimate_slots(
     // rest is broken again once that line is set.
     let line_start = glyphs.first().map_or(0, |g| g.byte);
     while v.len() < n + carry.len() {
-        let slots = match wrap_slot(f, col, b, band.0, band.1, jump, size, total, rtl, line_start, &|_| true) {
+        let slots = match wrap_slot(f, col, b, band.0, band.1, jump, size, rest, rtl, line_start, &|_| true) {
             Some((nb, s)) => {
                 b = nb;
                 s
