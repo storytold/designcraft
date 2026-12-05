@@ -21,6 +21,8 @@ craft-ui-shell = { workspace = true }
 # The panel dock's model and its JSON commands, on every target.
 craft-behavior = { workspace = true }
 craft-ui-panels = { workspace = true }
+# What the shared unsaved-changes question asks and answers.
+craft-quit = { workspace = true }
 craft-window-sdk = { workspace = true }
 craft-keymap = { workspace = true }
 # The Keyboard Shortcuts dialog (craft_menu::shortcuts), on the desktop and in the browser.

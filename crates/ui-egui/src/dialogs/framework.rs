@@ -26,7 +26,7 @@ pub(crate) struct Form {
     /// The width the dialog asks for, in points.
     pub(crate) width: f32,
     /// Extra footer buttons after accept and cancel: their labels (i18n keys) and the field each sets to `true` before
-    /// accepting (Close Document's Don't Save sets `discard`).
+    /// accepting (Save as IDML's Save as DesignCraft sets `asDesigncraft`).
     pub(crate) extra: &'static [(&'static str, &'static str)],
     /// Draws the footer's own content before the buttons over the draft (New Document's Preview and status line).
     pub(crate) footer: Option<fn(&mut DesignApp, &mut Ui, &mut Dialog)>,
@@ -175,7 +175,6 @@ pub(crate) fn form(id: &str) -> Option<Form> {
     match id {
         // Ported dialogs: one arm each, `"id" => Some(module::FORM),`.
         "alert" => Some(simple_forms::ALERT),
-        "closeDocument" => Some(simple_forms::CLOSE_DOCUMENT),
         "deletePages" => Some(simple_forms::DELETE_PAGES),
         "idmlLoss" => Some(simple_forms::IDML_LOSS),
         "updateLink" => Some(simple_forms::UPDATE_LINK),
@@ -352,6 +351,40 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
         }
         Some(false) => super::cancel(app),
         None => {}
+    }
+    if app.ui.dialog.is_none() {
+        closed(ctx);
+    }
+}
+
+/// Close Document's question: the shared unsaved-changes dialog (Save, Don't Save and Cancel), shown in
+/// this pass over the `closeDocument` draft. Save and Don't Save confirm the draft (Don't Save with `discard` set) and
+/// Cancel cancels it, so closing, saving first and Quit's approvals stay the existing controller's.
+pub(crate) fn show_unsaved(app: &mut DesignApp, ctx: &egui::Context, enabled: bool) {
+    use craft_quit::{CloseAnswer, CloseScope};
+    use craft_ui_panels::dialog::UnsavedChangesDialog;
+
+    let Some(d) = app.ui.dialog.as_ref() else { return };
+    let scope = if d.b("quitting") { CloseScope::Quit } else { CloseScope::Close };
+    let name = d.s("title");
+    // Each opening gets its own area, so the question's own open state starts open every time it is asked.
+    let opening = opening(ctx, &d.id);
+    let shown =
+        egui::Area::new(egui::Id::unique(("framework_dialog_host", "closeDocument", opening))).order(egui::Order::Foreground).show(ctx, |ui| {
+            if !enabled {
+                ui.disable();
+            }
+            UnsavedChangesDialog::new(scope, name).document_wording(true).show(ui)
+        });
+    let Some(answer) = shown.inner.answer.filter(|_| enabled) else { return };
+    match answer.answer {
+        CloseAnswer::Cancel => super::cancel(app),
+        answer => {
+            if let Some(d) = app.ui.dialog.as_mut() {
+                d.fields.insert("discard".into(), serde_json::json!(answer == CloseAnswer::DontSave));
+            }
+            let _ = super::confirm(app);
+        }
     }
     if app.ui.dialog.is_none() {
         closed(ctx);
