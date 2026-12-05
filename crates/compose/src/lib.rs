@@ -448,18 +448,10 @@ impl Contour {
 
     /// This outline counted only within `frame` (after `to_inner`); unclipped if the frame is
     /// empty or too detailed.
+    #[cfg(test)]
     fn within(self, frame: &designcraft_geom::BezPath, to_inner: designcraft_geom::Affine) -> Contour {
         match flatten_rings(frame, to_inner) {
             Some(clip) => Contour { clip, ..self },
-            None => self,
-        }
-    }
-
-    /// This outline counted only inside the graphic's clipping region `clip` (after `to_inner`),
-    /// filled even-odd when `even_odd` is set; unchanged if the region is empty or too detailed.
-    fn within_graphic_clip(self, clip: &designcraft_geom::BezPath, even_odd: bool, to_inner: designcraft_geom::Affine) -> Contour {
-        match flatten_rings(clip, to_inner) {
-            Some(graphic_clip) => Contour { graphic_clip, graphic_clip_even_odd: even_odd, ..self },
             None => self,
         }
     }
@@ -973,11 +965,29 @@ fn wrap_boundary_rings(
     if wrap.mode == WrapMode::Contour
         && let Some(src) = outline()
     {
-        let d = wrap.offsets[0].max(0.0);
-        return contour_offset_rings(&src, xf, d).unwrap_or_else(|| rect_ring(Rect::new(b.x0 - d, b.y0 - d, b.x1 + d, b.y1 + d)));
+        return match resolve_contour(b, &src, xf, wrap.offsets[0]) {
+            ResolvedContour::Rings(rings) => rings,
+            ResolvedContour::FallbackBox(fb) => rect_ring(fb),
+        };
     }
     let o = wrap.offsets;
     rect_ring(Rect::new(b.x0 - o[1], b.y0 - o[0], b.x1 + o[3], b.y1 + o[2]))
+}
+
+enum ResolvedContour {
+    Rings(Vec<Vec<Point>>),
+    FallbackBox(Rect),
+}
+
+fn resolve_contour(b: Rect, src: &Outline, xf: Affine, offset: f64) -> ResolvedContour {
+    if !offset.is_finite() {
+        return ResolvedContour::Rings(Vec::new());
+    }
+    let d = offset.max(0.0);
+    match contour_offset_rings(src, xf, d) {
+        Some(rings) => ResolvedContour::Rings(rings),
+        None => ResolvedContour::FallbackBox(Rect::new(b.x0 - d, b.y0 - d, b.x1 + d, b.y1 + d)),
+    }
 }
 
 fn contour_offset_rings(src: &Outline, xf: Affine, offset: f64) -> Option<Vec<Vec<Point>>> {
@@ -1046,43 +1056,44 @@ fn wrap_exclusion(
         let contour = matches!(wrap.mode, WrapMode::BoundingBox | WrapMode::Contour).then_some(custom);
         return Exclusion { rect, mode: wrap.mode, side, contour, after: None, anchor_baseline: None };
     }
-    let contour = if wrap.mode == WrapMode::Contour { outline() } else { None }.and_then(|src| {
-        if let Some(spread_rings) = contour_offset_rings(&src, xf, o[0]) {
-            if spread_rings.is_empty() {
-                return Some(None);
+    if wrap.mode == WrapMode::Contour
+        && let Some(src) = outline()
+    {
+        return match resolve_contour(b, &src, xf, o[0]) {
+            ResolvedContour::Rings(spread_rings) => {
+                let rings: Vec<Vec<Point>> = spread_rings
+                    .into_iter()
+                    .filter_map(|ring| {
+                        let is_closed = ring.len() >= 4 && ring.first() == ring.last();
+                        let mut pts: Vec<Point> = ring.into_iter().map(|p| inv * p).collect();
+                        if is_closed {
+                            pts.pop();
+                        } else if pts.len() >= 3 {
+                            // Retrace interior vertices back to the first so Region has zero
+                            // interior winding and closes along the open path instead of adding a
+                            // chord from end to start.
+                            for i in (1..pts.len() - 1).rev() {
+                                if let Some(&p) = pts.get(i) {
+                                    pts.push(p);
+                                }
+                            }
+                        }
+                        (pts.len() >= 2 && pts.iter().all(|p| p.x.is_finite() && p.y.is_finite())).then_some(pts)
+                    })
+                    .collect();
+                if rings.is_empty() {
+                    Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None }
+                } else {
+                    let contour = Contour { rings, clip: Vec::new(), graphic_clip: Vec::new(), graphic_clip_even_odd: false, offset: [0.0; 2] };
+                    Exclusion { rect: contour.bounds(), mode: wrap.mode, side, contour: Some(contour), after: None, anchor_baseline: None }
+                }
             }
-            let rings: Vec<Vec<Point>> = spread_rings
-                .into_iter()
-                .filter_map(|ring| {
-                    let mut pts: Vec<Point> = ring.into_iter().map(|p| inv * p).collect();
-                    if pts.len() >= 2 && pts.first() == pts.last() {
-                        pts.pop();
-                    }
-                    (pts.len() >= 2 && pts.iter().all(|p| p.x.is_finite() && p.y.is_finite())).then_some(pts)
-                })
-                .collect();
-            if !rings.is_empty() {
-                return Some(Some(Contour { rings, clip: Vec::new(), graphic_clip: Vec::new(), graphic_clip_even_odd: false, offset: [0.0; 2] }));
+            ResolvedContour::FallbackBox(fb) => {
+                Exclusion { rect: inv.transform_rect_bbox(fb), mode: wrap.mode, side, contour: None, after: None, anchor_baseline: None }
             }
-        }
-        // The offset is measured on the spread. Project its reach onto each inner axis.
-        let [xx, yx, xy, yy, ..] = inv.as_coeffs();
-        let offset = [o[0] * xx.hypot(xy), o[0] * yx.hypot(yy)];
-        let mut c = Contour::of(&src.path, inv * xf, offset)?;
-        if let Some(frame) = &src.frame {
-            c = c.within(frame, inv * xf);
-        }
-        if let Some((clip, even_odd)) = &src.graphic_clip {
-            c = c.within_graphic_clip(clip, *even_odd, inv * xf);
-        }
-        Some(Some(c))
-    });
-    if let Some(None) = contour {
-        return Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None };
+        };
     }
-    let contour = contour.flatten();
-    let rect = contour.as_ref().map_or_else(|| inv.transform_rect_bbox(r), Contour::bounds);
-    Exclusion { rect, mode: wrap.mode, side, contour, after: None, anchor_baseline: None }
+    Exclusion { rect: inv.transform_rect_bbox(r), mode: wrap.mode, side, contour: None, after: None, anchor_baseline: None }
 }
 
 /// The outline a contour wrap follows, in the frame's inner space, with what clips it.

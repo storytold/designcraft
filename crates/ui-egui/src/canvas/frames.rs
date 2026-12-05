@@ -797,7 +797,7 @@ fn story_has_wrapping_objects(doc: &Document, story: &designcraft_doc::Story, de
     }
     story.objects.iter().any(|o| item_has_visible_wrap(doc, &o.item, 0))
         || story.notes.iter().chain(&story.endnotes).any(|n| story_has_wrapping_objects(doc, &n.text, depth + 1))
-        || story.tables.values().any(|t| t.cells.iter().any(|c| story_has_wrapping_objects(doc, &c.text, depth + 1)))
+        || story.tables.values().any(|t| t.cells.iter().any(|c| c.graphic.is_none() && story_has_wrapping_objects(doc, &c.text, depth + 1)))
 }
 
 fn item_has_visible_wrap(doc: &Document, it: &Item, depth: usize) -> bool {
@@ -894,7 +894,9 @@ fn visit_frame_text_wraps(
     }
     for t in &ft.tables {
         for c in &t.cells {
-            if let Some(cft) = c.text.frames.first() {
+            if c.graphic.is_none()
+                && let Some(cft) = c.text.frames.first()
+            {
                 visit_frame_text_wraps(doc, cft, xf * Affine::translate(c.origin.to_vec2()), None, depth + 1, f);
             }
         }

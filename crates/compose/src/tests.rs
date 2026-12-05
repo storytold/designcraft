@@ -12643,3 +12643,40 @@ fn contour_wrap_outline_and_exclusion_agree_on_diagonal_edge() {
     let line_expected = (100.0 - (mid_line.baseline - mid_line.ascent)) + 10.0 * std::f64::consts::SQRT_2;
     assert!((mid_line.x0 - line_expected).abs() < 0.5, "composed line x0: {} vs {line_expected}", mid_line.x0);
 }
+
+#[test]
+fn contour_wrap_fallback_and_open_zero_offset_match_between_outline_and_exclusion() {
+    use designcraft_doc::{Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let pts = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(0.0, 100.0)];
+
+    // 1) Complexity fallback uses the same bounding box for both outline and exclusion.
+    let mut heavy = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::new(vec![SubPath::polyline(&pts, true); 1002]));
+    heavy.wrap.mode = WrapMode::Contour;
+    heavy.wrap.offsets = [0.0; 4];
+    let rings = wrap_outline(&d, &heavy, Affine::IDENTITY);
+    assert_eq!(rings.len(), 1);
+    let b = rings.iter().flatten().fold(Rect::from_points(rings[0][0], rings[0][0]), |r, &p| r.union_pt(p));
+    assert_eq!(b, Rect::new(0.0, 0.0, 100.0, 100.0));
+    let heavy_ex = exclusion(&d, &heavy, heavy.xf, Affine::IDENTITY, false);
+    assert!(heavy_ex.contour.is_none());
+    assert_eq!(heavy_ex.rect, Rect::new(0.0, 0.0, 100.0, 100.0));
+
+    // 2) Open contour path at zero offset stays open in both indicator and exclusion.
+    let mut open = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::single(SubPath::polyline(&pts, false)));
+    open.wrap.mode = WrapMode::Contour;
+    open.wrap.offsets = [0.0; 4];
+    let open_rings = wrap_outline(&d, &open, Affine::IDENTITY);
+    assert_eq!(open_rings.len(), 1);
+    assert_eq!(open_rings[0].len(), 3);
+    assert_ne!(open_rings[0].first(), open_rings[0].last());
+    let open_ex = exclusion(&d, &open, open.xf, Affine::IDENTITY, false);
+    let spans = open_ex.contour.as_ref().unwrap().band_spans(49.9, 50.1);
+    assert!(!spans.is_empty());
+    for (lo, hi) in spans {
+        assert!(lo >= 49.8 && hi <= 50.2, "open path at y=50 must exclude only hypotenuse, not x=0 or interior: ({lo}, {hi})");
+    }
+}

@@ -4905,3 +4905,48 @@ fn text_wrap_outline_covers_footnote_objects_and_skips_hidden_enclosing_group() 
     assert!(!out_frame(&app.session.doc().unwrap().doc, tf).hidden, "child frame keeps its own hidden=false");
     assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "hiding enclosing group hides anchored wrap");
 }
+
+#[test]
+fn text_wrap_outline_skips_retained_text_in_graphic_table_cell() {
+    use designcraft_doc::{AnchoredObject, Item, Shape, WrapMode};
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("cell.png");
+    std::fs::write(&png, designcraft_render::Rendered { width: 40, height: 40, pixels: vec![90; 40 * 40 * 4] }.to_png()).unwrap();
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0));
+
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let tf = app.run("frame.create", json!({"rect": [100, 100, 420, 320], "content": "text", "text": "Header"})).unwrap()["id"].as_u64().unwrap();
+    let sid = out_frame(&app.session.doc().unwrap().doc, tf).text_frame().unwrap().story;
+    app.run("text.select", json!({"story": sid.0, "anchor": 6, "focus": 6})).unwrap();
+    let tid = app.run("table.insert", json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    {
+        let st = app.session.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let lid = doc.default_layer();
+        let mut obj_item = Item::new(
+            designcraft_doc::ItemId(doc.alloc()),
+            lid,
+            Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(DRect::new(0.0, 0.0, 30.0, 20.0)),
+        );
+        obj_item.wrap.mode = WrapMode::BoundingBox;
+        obj_item.wrap.offsets = [5.0; 4];
+        let obj = AnchoredObject::new(obj_item, Default::default());
+        let table = std::sync::Arc::make_mut(doc.story_mut(sid).unwrap().tables.get_mut(&tid).unwrap());
+        table.cell_mut(0, 0).unwrap().text.insert_object(0, obj);
+        st.revision += 1;
+    }
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let col = frames::layer_color(&app.session.doc().unwrap().doc, out_frame(&app.session.doc().unwrap().doc, tf));
+    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "text cell draws anchored wrap outline");
+
+    app.run("table.placeGraphic", json!({"path": png.to_string_lossy(), "story": sid.0, "table": tid, "row": 0, "col": 0})).unwrap();
+    let doc = app.session.doc().unwrap().doc.clone();
+    let cell = doc.story(sid).unwrap().tables[&tid].cell(0, 0).unwrap();
+    assert!(cell.graphic.is_some() && !cell.text.objects.is_empty(), "retained cell text still holds anchored object");
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "graphic cell hides retained text wrap outline");
+
+    app.run("table.textCell", json!({"story": sid.0, "table": tid, "row": 0, "col": 0})).unwrap();
+    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "restoring text cell restores wrap outline");
+}

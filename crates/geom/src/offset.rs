@@ -67,7 +67,7 @@ pub fn outline(path: &BezPath, clips: &[(&BezPath, bool)], offset: f64) -> Optio
         for (&(clip, even_odd), &c_ext) in clips.iter().zip(&clip_exts) {
             let c_tol = (c_ext.max(1.0) * 2e-4).max(0.25);
             let c_subs = flatten_subpaths(clip, c_tol)?;
-            let c_closed: Vec<Vec<Point>> = c_subs.into_iter().filter_map(|(pts, closed)| (closed && pts.len() >= 3).then_some(pts)).collect();
+            let c_closed: Vec<Vec<Point>> = c_subs.into_iter().filter_map(|(pts, _)| (pts.len() >= 3).then_some(pts)).collect();
             clip_regions.push(Region::from_subpaths(&c_closed, even_odd));
         }
 
@@ -79,7 +79,11 @@ pub fn outline(path: &BezPath, clips: &[(&BezPath, bool)], offset: f64) -> Optio
             for r in &clip_regions {
                 all_edges.extend(r.edges.iter().copied());
             }
-            extract_boundary(&all_edges, |pt| src_region.contains(pt) && clip_regions.iter().all(|r| r.contains(pt)), scale, 0.0)?
+            let out = extract_boundary(&all_edges, |pt| src_region.contains(pt) && clip_regions.iter().all(|r| r.contains(pt)), scale, 0.0)?;
+            if out.is_empty() && any_intersection_sample(&src_region, &clip_regions) {
+                return None;
+            }
+            out
         };
         if !open_subs.is_empty() {
             open_subs = clip_open_subpaths(&open_subs, &clip_regions, scale)?;
@@ -372,6 +376,7 @@ fn extract_boundary(edges: &[(Point, Point)], inside: impl Fn(Point) -> bool, sc
     let snap_tol = (scale * 1e-6).clamp(1e-6, 1e-3);
     let mut directed: Vec<(Point, Point)> = Vec::new();
     let mut dedup_grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    let mut saw_inside_short = false;
 
     for (idx, &seg) in segs.iter().enumerate() {
         let mut ts = Vec::with_capacity(splits.get(idx).map_or(0, Vec::len) + 2);
@@ -390,14 +395,32 @@ fn extract_boundary(edges: &[(Point, Point)], inside: impl Fn(Point) -> bool, sc
             let q = seg.a + dir * t1;
             let d = q - p;
             let len = d.hypot();
-            if len <= seg_eps || !len.is_finite() {
+            if !len.is_finite() {
+                continue;
+            }
+            let min_step = min_probe_step(p, q);
+            if len <= seg_eps {
+                let mid = p.lerp(q, 0.5);
+                if inside(mid)
+                    || (len > 0.0 && {
+                        let left = Vec2::new(-d.y / len, d.x / len);
+                        inside(mid + left * min_step) || inside(mid - left * min_step)
+                    })
+                {
+                    saw_inside_short = true;
+                }
                 continue;
             }
             let left = Vec2::new(-d.y / len, d.x / len);
-            let step = probe_step(p, q, len, scale, offset_hint);
+            let mut step = probe_step(p, q, len, scale, offset_hint);
             let mid = p.lerp(q, 0.5);
-            let in_l = inside(mid + left * step);
-            let in_r = inside(mid - left * step);
+            let mut in_l = inside(mid + left * step);
+            let mut in_r = inside(mid - left * step);
+            while in_l == in_r && step > min_step {
+                step = (step * 0.1).max(min_step);
+                in_l = inside(mid + left * step);
+                in_r = inside(mid - left * step);
+            }
             if in_l == in_r {
                 continue;
             }
@@ -413,7 +436,21 @@ fn extract_boundary(edges: &[(Point, Point)], inside: impl Fn(Point) -> bool, sc
         }
     }
 
-    Some(chain_segments(&directed, cell))
+    let rings = chain_segments(&directed, cell);
+    if rings.is_empty() && (!directed.is_empty() || saw_inside_short) {
+        return None;
+    }
+    Some(rings)
+}
+
+fn any_intersection_sample(src: &Region, clips: &[Region]) -> bool {
+    let hit = |pt: Point| src.contains(pt) && clips.iter().all(|r| r.contains(pt));
+    src.edges.iter().chain(clips.iter().flat_map(|r| r.edges.iter())).any(|&(a, b)| hit(a) || hit(a.lerp(b, 0.5)))
+}
+
+fn min_probe_step(p: Point, q: Point) -> f64 {
+    let coord_mag = p.x.abs().max(p.y.abs()).max(q.x.abs()).max(q.y.abs()).max(1.0);
+    (coord_mag * 1e-11).max(1e-7)
 }
 
 fn probe_step(p: Point, q: Point, len: f64, scale: f64, offset_hint: f64) -> f64 {
@@ -421,9 +458,7 @@ fn probe_step(p: Point, q: Point, len: f64, scale: f64, offset_hint: f64) -> f64
     if offset_hint > 0.0 {
         step = step.min(offset_hint * 0.05);
     }
-    let coord_mag = p.x.abs().max(p.y.abs()).max(q.x.abs()).max(q.y.abs()).max(1.0);
-    let min_step = (coord_mag * 1e-11).max(1e-7);
-    step.min(len * 0.1).max(min_step)
+    step.min(len * 0.1).max(min_probe_step(p, q))
 }
 
 fn clip_open_subpaths(open_subs: &[Vec<Point>], clip_regions: &[Region], scale: f64) -> Option<Vec<Vec<Point>>> {
@@ -866,6 +901,16 @@ mod tests {
         let far = Rect::new(200.0, 200.0, 300.0, 300.0).to_path(0.1);
         let empty = outline(&shape, &[(&far, false)], 5.0).unwrap();
         assert!(empty.is_empty());
+
+        // Unclosed 3-vertex clip acts as a filled triangle (implicitly closed).
+        let mut unclosed_tri = BezPath::new();
+        unclosed_tri.move_to((20.0, 20.0));
+        unclosed_tri.line_to((80.0, 20.0));
+        unclosed_tri.line_to((20.0, 80.0));
+        let tri_rings = outline(&shape, &[(&unclosed_tri, false)], 5.0).unwrap();
+        assert_eq!(tri_rings.len(), 1);
+        let tb = bounds_of(&tri_rings).unwrap();
+        assert!((tb.x0 - 15.0).abs() < 0.25 && (tb.y0 - 15.0).abs() < 0.25 && tb.x1 < 95.0 && tb.y1 < 95.0, "{tb:?}");
     }
 
     #[test]
@@ -908,10 +953,17 @@ mod tests {
         assert_eq!(rings.len(), 1, "overlapping rects yield single outer boundary: {rings:?}");
         let b = bounds_of(&rings).unwrap();
         assert!((b.x0 - 0.0).abs() < 1e-6 && (b.y0 - 0.0).abs() < 1e-6 && (b.x1 - 90.0).abs() < 1e-6 && (b.y1 - 80.0).abs() < 1e-6, "{b:?}");
+        assert!(!point_in_ring(&rings[0], Point::new(10.0, 70.0)), "missing bottom-left corner must stay outside");
+        assert!(!point_in_ring(&rings[0], Point::new(80.0, 10.0)), "missing top-right corner must stay outside");
+        let in_union = |pt: Point| r0.contains(pt) || r1.contains(pt);
         for w in rings[0].windows(2) {
-            let mid = w[0].lerp(w[1], 0.5);
-            let inside_both = mid.x > 30.1 && mid.x < 59.9 && mid.y > 20.1 && mid.y < 59.9;
-            assert!(!inside_both, "internal overlapping edge must not remain: {w:?}");
+            let &[a, b] = w else { continue };
+            let d = b - a;
+            let len = d.hypot();
+            assert!(len > 1e-6);
+            let left = Vec2::new(-d.y / len, d.x / len);
+            let mid = a.lerp(b, 0.5);
+            assert_ne!(in_union(mid + left * 0.1), in_union(mid - left * 0.1), "segment must lie strictly on the union boundary: {w:?}");
         }
     }
 
@@ -941,5 +993,22 @@ mod tests {
         outside_line.move_to((50.0, 0.0));
         outside_line.line_to((50.0, 100.0));
         assert!(outline(&outside_line, &[(&clip, false)], 3.0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn narrow_clipped_strip_is_preserved_and_never_treated_as_empty() {
+        let shape = Rect::new(0.0, 0.0, 100.0, 100.0).to_path(0.1);
+        let strip_clip = Rect::new(99.9995, 0.0, 200.0, 100.0).to_path(0.1);
+        let rings = outline(&shape, &[(&strip_clip, false)], 10.0).unwrap();
+        assert_eq!(rings.len(), 1, "0.0005pt wide strip must survive pre-offset clipping: {rings:?}");
+        let b = bounds_of(&rings).unwrap();
+        assert!((b.x0 - 89.9995).abs() < 0.05 && (b.x1 - 110.0).abs() < 0.05 && (b.y0 + 10.0).abs() < 0.05 && (b.y1 - 110.0).abs() < 0.05, "{b:?}");
+
+        let sub_eps_clip = Rect::new(99.9999999, 0.0, 200.0, 100.0).to_path(0.1);
+        let sub_res = outline(&shape, &[(&sub_eps_clip, false)], 10.0);
+        assert!(!matches!(sub_res, Some(ref v) if v.is_empty()), "sub-epsilon overlap must fall back (None), never claim empty");
+
+        let disjoint = Rect::new(200.0, 200.0, 300.0, 300.0).to_path(0.1);
+        assert!(outline(&shape, &[(&disjoint, false)], 10.0).unwrap().is_empty());
     }
 }
