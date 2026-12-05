@@ -173,7 +173,8 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
         crate::cmd::native_links::start(&mut fresh, links);
         // A new state has a revision no state had before, so caches don't show the old document.
         crate::recovery::discard_document(s, index, recovery_dir.as_deref());
-        *s.doc_mut()? = fresh;
+        let old = std::mem::replace(s.doc_mut()?, fresh);
+        s.guard_save_removed_history(old.uid, old.history);
         Ok(json!({"path": path}))
     }
     #[cfg(target_arch = "wasm32")]

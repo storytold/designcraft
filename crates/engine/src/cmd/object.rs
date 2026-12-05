@@ -1100,9 +1100,18 @@ fn frame_create(s: &mut Session, p: &Value) -> Result<Value> {
         };
         if content == "text" {
             let (id, sid) = d.add_text_frame(sr, rect, lid, &text, ParaFormat { style: d.styles.default_paragraph.clone(), ..Default::default() })?;
-            if let Some(it) = d.item_mut(id) {
-                it.path = path;
-                it.shape = sh;
+            if sh != Shape::Rectangle {
+                if let Some(sp) = d.spread_mut(sr)
+                    && let Some(last) = sp.items.last_mut()
+                    && last.id == id
+                {
+                    let it = Arc::make_mut(last);
+                    it.path = path;
+                    it.shape = sh;
+                } else if let Some(it) = d.item_mut(id) {
+                    it.path = path;
+                    it.shape = sh;
+                }
             }
             super::text::set_story_direction(d, &[sid], vertical);
             *sel = if caret {
@@ -2194,13 +2203,57 @@ fn opt_u64(p: &Value, cmd: &str, key: &str) -> Result<Option<u64>> {
     }
 }
 
+/// Mutable handle to either a spread's top-level [`designcraft_doc::ItemList`] or a group's
+/// `Vec<Arc<Item>>`.
+enum SiblingsMut<'a> {
+    Top(&'a mut designcraft_doc::ItemList),
+    Group(&'a mut Vec<Arc<Item>>),
+}
+
+impl SiblingsMut<'_> {
+    fn len(&self) -> usize {
+        match self {
+            SiblingsMut::Top(l) => l.len(),
+            SiblingsMut::Group(v) => v.len(),
+        }
+    }
+    fn get(&self, i: usize) -> Option<&Arc<Item>> {
+        match self {
+            SiblingsMut::Top(l) => l.get(i),
+            SiblingsMut::Group(v) => v.get(i),
+        }
+    }
+    fn remove(&mut self, i: usize) -> Arc<Item> {
+        match self {
+            SiblingsMut::Top(l) => l.remove(i),
+            SiblingsMut::Group(v) => v.remove(i),
+        }
+    }
+    fn insert(&mut self, i: usize, item: Arc<Item>) {
+        match self {
+            SiblingsMut::Top(l) => l.insert(i, item),
+            SiblingsMut::Group(v) => v.insert(i, item),
+        }
+    }
+    fn replace(&mut self, new_items: Vec<Arc<Item>>) {
+        match self {
+            SiblingsMut::Top(l) => **l = new_items.into(),
+            SiblingsMut::Group(v) => **v = new_items,
+        }
+    }
+}
+
 /// The sibling list under the group at `parent` (the spread's top level when empty).
-fn siblings_mut<'a>(d: &'a mut Document, r: SpreadRef, parent: &[usize]) -> Option<&'a mut Vec<Arc<Item>>> {
-    let mut items = &mut d.spread_mut(r)?.items;
-    for &i in parent {
+fn siblings_mut<'a>(d: &'a mut Document, r: SpreadRef, parent: &[usize]) -> Option<SiblingsMut<'a>> {
+    let sp = d.spread_mut(r)?;
+    let Some((&first, rest)) = parent.split_first() else {
+        return Some(SiblingsMut::Top(&mut sp.items));
+    };
+    let mut items = Arc::make_mut(sp.items.get_mut(first)?).children_mut()?;
+    for &i in rest {
         items = Arc::make_mut(items.get_mut(i)?).children_mut()?;
     }
-    Some(items)
+    Some(SiblingsMut::Group(items))
 }
 
 /// Detach siblings from ordinary groups into their spread. Work on the command's private document copy so a bad
@@ -2312,8 +2365,15 @@ fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
         {
             return Err(bad(C, "group members stay on their group's layer"));
         }
-        let items = d.spread(loc.spread).map(|sp| sp.items.clone()).ok_or_else(|| no_object(first))?;
-        let items = parent.iter().try_fold(items, |items, &i| items.get(i).map(|g| g.children().to_vec())).ok_or_else(|| no_object(first))?;
+        let items: Vec<Arc<Item>> = match parent.split_first() {
+            None => d.spread(loc.spread).map(|sp| sp.items.iter().cloned().collect()).ok_or_else(|| no_object(first))?,
+            Some((&top_idx, rest)) => {
+                let top = d.spread(loc.spread).and_then(|sp| sp.items.get(top_idx)).ok_or_else(|| no_object(first))?;
+                rest.iter()
+                    .try_fold(top.children().to_vec(), |items, &i| items.get(i).map(|g| g.children().to_vec()))
+                    .ok_or_else(|| no_object(first))?
+            }
+        };
         // Moved objects keep their relative stacking order.
         let moved: Vec<Arc<Item>> = items.iter().filter(|i| ids.contains(&i.id)).cloned().collect();
         let rest: Vec<Arc<Item>> = items.iter().filter(|i| !ids.contains(&i.id)).cloned().collect();
@@ -2354,8 +2414,8 @@ fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(doc) = extracted_doc {
             *d = doc;
         }
-        let items = siblings_mut(d, spread, &parent).ok_or_else(|| bad(C, "the objects moved"))?;
-        *items = new_items;
+        let mut items = siblings_mut(d, spread, &parent).ok_or_else(|| bad(C, "the objects moved"))?;
+        items.replace(new_items);
         ok()
     })
 }
@@ -2451,7 +2511,7 @@ fn group(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, sel| {
         let plan = group_plan(d, &ids).map_err(|e| bad("object.group", e))?;
         let missing = || bad("object.group", "the objects to group are gone");
-        let siblings = siblings_mut(d, plan.spread, &plan.parent).ok_or_else(missing)?;
+        let mut siblings = siblings_mut(d, plan.spread, &plan.parent).ok_or_else(missing)?;
         let (Some(&back), Some(&front)) = (plan.indices.first(), plan.indices.last()) else { return Err(missing()) };
         let layer = siblings.get(back).ok_or_else(missing)?.layer;
         // Keep stacking order: remove front to back, then restore back-to-front order.
@@ -2467,8 +2527,9 @@ fn group(s: &mut Session, p: &Value) -> Result<Value> {
         let mut g = Item::new(gid, layer, Shape::Group, designcraft_geom::PathData::default());
         let at = (front + 1).saturating_sub(kids.len());
         g.content = Content::Group { items: kids };
-        let siblings = siblings_mut(d, plan.spread, &plan.parent).ok_or_else(missing)?;
-        siblings.insert(at.min(siblings.len()), Arc::new(g));
+        let mut siblings = siblings_mut(d, plan.spread, &plan.parent).ok_or_else(missing)?;
+        let len = siblings.len();
+        siblings.insert(at.min(len), Arc::new(g));
         *sel = Selection::items(vec![gid]);
         Ok(json!({"id": gid.0}))
     })
@@ -2810,8 +2871,17 @@ fn unlocked(d: &Document, it: &Item) -> bool {
 /// Refuses a path edit on `id` when it, a group it sits in, or its layer is locked.
 pub(super) fn path_editable(d: &Document, id: ItemId, cmd: &str) -> Result<()> {
     let loc = d.find(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
-    let mut items = d.spread(loc.spread).map(|sp| &sp.items[..]).unwrap_or_default();
-    for &i in &loc.path {
+    let Some((&first, rest)) = loc.path.split_first() else {
+        return Ok(());
+    };
+    let Some(top) = d.spread(loc.spread).and_then(|sp| sp.items.get(first)) else {
+        return Ok(());
+    };
+    if !unlocked(d, top) {
+        return Err(bad(cmd, "the path is locked"));
+    }
+    let mut items = top.children();
+    for &i in rest {
         let Some(it) = items.get(i) else { break };
         if !unlocked(d, it) {
             return Err(bad(cmd, "the path is locked"));
@@ -5477,7 +5547,7 @@ mod again_tests {
         s.execute("transform.again", &json!({})).unwrap();
         let d = &s.doc().unwrap().doc;
         assert_eq!(d.spreads[0].items.len(), n + 2);
-        let ys: Vec<f64> = d.spreads[0].items[n..].iter().map(|i| i.bounds().y0.round()).collect();
+        let ys: Vec<f64> = d.spreads[0].items.iter().skip(n).map(|i| i.bounds().y0.round()).collect();
         assert_eq!(ys[1] - ys[0], 60.0, "{ys:?}");
     }
 }
