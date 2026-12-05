@@ -1215,6 +1215,24 @@ fn frame_text_area(doc: &Document, st: &Story, item: &Item, tf: &designcraft_doc
     }
 }
 
+fn frame_grid(start: f64, inc: f64) -> Option<(f64, f64)> {
+    (inc > 0.0 && inc.is_finite() && start.is_finite()).then_some((start, inc))
+}
+
+/// Map a page-relative horizontal baseline grid (`spread y = start + n·inc`) into a frame's inner
+/// space through `xf` (inner → spread). Baselines can lie on horizontal page grid lines only when
+/// inner baselines stay horizontal (`yx ≈ 0`) and advance downward (`yy > 0`).
+fn page_grid_in_frame(xf: Affine, start: f64, inc: f64) -> Option<(f64, f64)> {
+    let [xx, yx, xy, yy, tx, ty] = xf.as_coeffs();
+    if ![xx, yx, xy, yy, tx, ty, start, inc].into_iter().all(f64::is_finite) {
+        return None;
+    }
+    if xx == 0.0 || yy <= 0.0 || yx.abs() > 1e-6 * xx.abs() {
+        return None;
+    }
+    frame_grid((start - ty) / yy, inc / yy)
+}
+
 /// Build the frame specs of a story from the document (geometry, wrap, page names, grid).
 pub fn frame_specs(doc: &Document, sid: StoryId) -> Vec<FrameSpec> {
     frame_specs_placed(doc, sid, &[])
@@ -1270,24 +1288,19 @@ pub(crate) fn frame_specs_placed(doc: &Document, sid: StoryId, placed: &[(ItemId
         let under = spread.and_then(|sp| sp.page_at_x(center_x).and_then(|pi| sp.pages.get(pi)));
         let page_rect = under.map(|pg| (inv.transform_rect_bbox(pg.bounds()), inv.transform_rect_bbox(pg.margin_rect())));
         let g = &doc.settings.baseline_grid;
-        // Grid lines are at spread y = start + n·inc (page tops are y = 0); map into inner space (translation only).
-        let ty = xf.translation().y;
-        let (start, inc) = match tf.options.baseline_grid {
-            None => (under.map_or(g.start, |pg| g.origin(pg)), g.increment),
+        let grid = match tf.options.baseline_grid {
+            None => page_grid_in_frame(xf, under.map_or(g.start, |pg| g.origin(pg)), g.increment),
             Some(f) => {
                 use designcraft_doc::FrameGridRelative as R;
-                // The frame's own edges are in inner space; `ty` takes them to spread y as it takes
-                // the grid back, so a frame-relative grid keeps its place in a turned frame.
-                let from = match f.relative_to {
-                    R::TopOfPage => 0.0,
-                    R::TopMargin => under.map_or(0.0, |pg| pg.margins.top),
-                    R::TopOfFrame => ty + item.inner_bounds().y0,
-                    R::TopInset => ty + item.text_area().y0,
-                };
-                (from + f.start, f.increment)
+                match f.relative_to {
+                    R::TopOfPage => page_grid_in_frame(xf, f.start, f.increment),
+                    R::TopMargin => page_grid_in_frame(xf, under.map_or(0.0, |pg| pg.margins.top) + f.start, f.increment),
+                    // Frame-relative grids live in inner space, so they keep their place in turned frames.
+                    R::TopOfFrame => frame_grid(item.inner_bounds().y0 + f.start, f.increment),
+                    R::TopInset => frame_grid(item.text_area().y0 + f.start, f.increment),
+                }
             }
         };
-        let grid = (inc > 0.0 && inc.is_finite() && start.is_finite()).then_some((start - ty, inc));
         // Type on a path: one line as long as the path (from the start offset).
         let (area, opts) = frame_text_area(doc, st, item, tf);
         // A non-rectangular frame keeps the top inset inward from its outline; its rectangular text
