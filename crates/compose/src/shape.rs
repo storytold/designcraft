@@ -1019,6 +1019,33 @@ fn word_map(key: WordKey) -> Arc<RwLock<WordMap>> {
     m
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Words [`shape_word`] shaped on this thread because the cache didn't have them.
+    pub(crate) static WORDS_SHAPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `word` shaped on its own, with no features and no text around it, through the word cache
+/// ([`shape_cached`] keeps its words the same way). Kashida justification shapes each word it
+/// lengthens several times, and composing the story again after an edit asks for the same words
+/// with the same tatweels.
+pub(crate) fn shape_word(face: &FontFace, word: &str, lang: Option<&'static str>) -> Arc<[ShapedGlyph]> {
+    let words = word_map((face.id(), false, false, format!("{:?}", &[] as &[Feature]), lang));
+    if let Some(g) = words.read().unwrap_or_else(|e| e.into_inner()).get(word) {
+        return g.clone();
+    }
+    #[cfg(test)]
+    WORDS_SHAPED.with(|n| n.set(n.get() + 1));
+    let context = designcraft_fonts::ShapeContext { language: lang, ..Default::default() };
+    let g: Arc<[ShapedGlyph]> = designcraft_fonts::shape_with_context(face, word, &[], |c| c, context).into();
+    let mut w = words.write().unwrap_or_else(|e| e.into_inner());
+    if w.len() >= WORD_CACHE_MAX {
+        w.clear();
+    }
+    w.insert(word.into(), g.clone());
+    g
+}
+
 /// Shape `src` word by word through a cache (like a browser's word cache): the text is split
 /// after each U+0020 so repeated words are shaped once. Shaping does not cross word spaces in the
 /// scripts we lay out, and clusters stay byte offsets into `src`.
