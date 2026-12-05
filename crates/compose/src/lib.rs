@@ -923,18 +923,94 @@ pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, lef
     Some(nothing_visible_wraps_nothing(doc, it, &g.wrap, e))
 }
 
+/// Visual text-wrap boundary polylines for `it` in spread space (empty when `it.wrap.mode == None`
+/// or nothing visible wraps). `parent` maps `it`'s parent space to the spread.
+pub fn wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Vec<Point>> {
+    if it.wrap.mode == WrapMode::None {
+        return Vec::new();
+    }
+    let xf = parent * it.xf;
+    let group = it.shape == designcraft_doc::Shape::Group;
+    let b = if group { parent.transform_rect_bbox(it.bounds()) } else { it.path.transformed(xf).bounds().unwrap_or(Rect::ZERO) };
+    wrap_boundary_rings(doc, it, &it.wrap, b, || (!group).then(|| contour_path(doc, it, &it.wrap)), xf)
+}
+
+/// Visual text-wrap boundary polylines for the graphic placed in `it` in spread space (empty when
+/// there is no graphic, none of it is shown, `g.wrap.mode == None`, or nothing visible wraps).
+pub fn graphic_wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Vec<Point>> {
+    let Some(g) = it.graphic() else { return Vec::new() };
+    if g.wrap.mode == WrapMode::None {
+        return Vec::new();
+    }
+    let Some(shown) = g.shown_bounds(it.inner_bounds()) else { return Vec::new() };
+    let xf = parent * it.xf;
+    wrap_boundary_rings(doc, it, &g.wrap, xf.transform_rect_bbox(shown), || Some(contour_path(doc, it, &g.wrap)), xf)
+}
+
+fn wrap_boundary_rings(
+    doc: &Document,
+    it: &Item,
+    wrap: &designcraft_doc::TextWrap,
+    b: Rect,
+    outline: impl FnOnce() -> Option<Outline>,
+    xf: Affine,
+) -> Vec<Vec<Point>> {
+    if is_empty_alpha_wrap(doc, it, wrap) {
+        return Vec::new();
+    }
+    // A custom boundary already includes the offsets.
+    if let Some(p) = &wrap.path {
+        if matches!(wrap.mode, WrapMode::BoundingBox | WrapMode::Contour)
+            && let Some(rings) = designcraft_geom::offset::outline(&(xf * p.to_bezpath()), &[], 0.0)
+        {
+            return rings;
+        }
+        return rect_ring(p.transformed(xf).bounds().unwrap_or(Rect::ZERO));
+    }
+    if !wrap.offsets.iter().all(|v| v.is_finite()) {
+        return Vec::new();
+    }
+    if wrap.mode == WrapMode::Contour
+        && let Some(src) = outline()
+    {
+        let path = xf * src.path;
+        let frame_clip = src.frame.map(|f| xf * f);
+        let graphic_clip = src.graphic_clip.map(|(c, even_odd)| (xf * c, even_odd));
+        let mut clips: Vec<(&designcraft_geom::BezPath, bool)> = Vec::new();
+        if let Some(f) = &frame_clip {
+            clips.push((f, false));
+        }
+        if let Some((c, even_odd)) = &graphic_clip {
+            clips.push((c, *even_odd));
+        }
+        let d = wrap.offsets[0].max(0.0);
+        return designcraft_geom::offset::outline(&path, &clips, d).unwrap_or_else(|| rect_ring(Rect::new(b.x0 - d, b.y0 - d, b.x1 + d, b.y1 + d)));
+    }
+    let o = wrap.offsets;
+    rect_ring(Rect::new(b.x0 - o[1], b.y0 - o[0], b.x1 + o[3], b.y1 + o[2]))
+}
+
+fn rect_ring(r: Rect) -> Vec<Vec<Point>> {
+    if !r.is_finite() || r.x0 > r.x1 || r.y0 > r.y1 || (r.x0 == r.x1 && r.y0 == r.y1) {
+        return Vec::new();
+    }
+    vec![vec![Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1), Point::new(r.x0, r.y0)]]
+}
+
 /// An Alpha Channel contour around an image with no pixel more opaque than the threshold leaves
 /// the text alone (the exclusion's mode becomes None).
-fn nothing_visible_wraps_nothing(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap, mut e: Exclusion) -> Exclusion {
-    if wrap.mode == WrapMode::Contour
+fn is_empty_alpha_wrap(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> bool {
+    wrap.mode == WrapMode::Contour
         && wrap.contour == designcraft_doc::ContourType::AlphaChannel
         && wrap.path.is_none()
-        && let Some(g) = it.graphic()
-        && let Some(o) = doc.alpha_outline(g.asset, wrap.alpha_threshold)
-        && o.width > 0
-        && o.height > 0
-        && o.outer.subpaths.is_empty()
-    {
+        && it
+            .graphic()
+            .and_then(|g| doc.alpha_outline(g.asset, wrap.alpha_threshold))
+            .is_some_and(|o| o.width > 0 && o.height > 0 && o.outer.subpaths.is_empty())
+}
+
+fn nothing_visible_wraps_nothing(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap, mut e: Exclusion) -> Exclusion {
+    if is_empty_alpha_wrap(doc, it, wrap) {
         e.mode = WrapMode::None;
         e.contour = None;
     }

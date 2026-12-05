@@ -671,3 +671,263 @@ fn draw_ports(
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WrapOwner {
+    Item(designcraft_doc::ItemId),
+    Anchored(designcraft_doc::AnchoredSel),
+}
+
+#[derive(Clone)]
+struct WrapOutlineEntry {
+    owner: WrapOwner,
+    color: Color32,
+    bounds: DRect,
+    rings: Vec<Vec<Point>>,
+}
+
+#[derive(Clone, Default)]
+struct WrapCache {
+    key: (u64, usize, u64, bool),
+    spreads: std::collections::HashMap<designcraft_doc::SpreadRef, std::sync::Arc<Vec<WrapOutlineEntry>>>,
+}
+
+/// Visual indicator for Text Wrap (the offset boundary around wrapping objects, groups, placed
+/// graphics, and wrapping anchored objects). Drawn in Normal mode when Frame Edges are on, or
+/// for selected items when Frame Edges are off.
+pub(super) fn draw_text_wraps(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
+    let Some(st) = app.session.active() else { return };
+    let show_all = app.ui.frame_edges;
+    if !show_all && st.selection.items.is_empty() && st.selection.anchored.is_none() {
+        return;
+    }
+    let key = (st.uid, std::sync::Arc::as_ptr(&st.doc) as usize, st.revision, st.editing_parents);
+    let cache_id = egui::Id::unique(("wrap_outlines", app.pane));
+    let mut cache = painter.ctx().data(|d| d.get_temp::<WrapCache>(cache_id)).unwrap_or_default();
+    if cache.key != key {
+        cache.key = key;
+        cache.spreads.clear();
+    }
+    let clip = painter.clip_rect();
+    let has_anchored = doc.has_anchored_items() && doc.stories.values().any(|s| story_has_wrapping_objects(doc, s));
+    let selected_items = (!show_all).then(|| selected_item_ids(doc, &st.selection));
+    let selected_anchored = st.selection.anchored;
+    let stroke_w = hair(painter);
+
+    for slot in &layout.slots {
+        let Some(sp) = doc.spread(slot.spread) else { continue };
+        let spread_has_item_wrap = sp.items.iter().any(|it| item_has_visible_wrap(doc, it, 0));
+        let spread_has_anchored = has_anchored && spread_has_wrapping_anchored(doc, slot.spread);
+        if !spread_has_item_wrap && !spread_has_anchored {
+            continue;
+        }
+        let entries = if let Some(cached) = cache.spreads.get(&slot.spread) {
+            std::sync::Arc::clone(cached)
+        } else {
+            let item_rough = sp.items.iter().any(|it| item_rough_in_view(doc, xf, clip, slot.xf, it, Affine::IDENTITY, 0));
+            let anchored_rough = spread_has_anchored && anchored_rough_in_view(app, doc, xf, clip, slot);
+            if !item_rough && !anchored_rough {
+                continue;
+            }
+            let mut built = Vec::new();
+            for it in &sp.items {
+                collect_item_wraps(doc, it, Affine::IDENTITY, None, 0, &mut built);
+            }
+            if spread_has_anchored {
+                collect_anchored_wraps(app, doc, slot.spread, &mut built);
+            }
+            let arc = std::sync::Arc::new(built);
+            cache.spreads.insert(slot.spread, std::sync::Arc::clone(&arc));
+            arc
+        };
+
+        for entry in entries.iter() {
+            if let Some(sel_ids) = &selected_items {
+                let shown = match entry.owner {
+                    WrapOwner::Item(id) => sel_ids.contains(&id),
+                    WrapOwner::Anchored(a) => selected_anchored == Some(a),
+                };
+                if !shown {
+                    continue;
+                }
+            }
+            if !in_view(xf, clip, slot.xf.transform_rect_bbox(entry.bounds), EDGE_MARGIN) {
+                continue;
+            }
+            let stroke = Stroke::new(stroke_w, entry.color.gamma_multiply(0.65));
+            for ring in &entry.rings {
+                let pts: Vec<Pos2> = ring.iter().map(|&p| xf.to_screen(slot.xf * p)).collect();
+                if pts.len() >= 2 && pts.iter().all(|q| q.x.is_finite() && q.y.is_finite()) {
+                    painter.add(egui::Shape::line(pts, stroke));
+                }
+            }
+        }
+    }
+    painter.ctx().data_mut(|d| d.insert_temp(cache_id, cache));
+}
+
+fn selected_item_ids(doc: &Document, sel: &Selection) -> std::collections::HashSet<designcraft_doc::ItemId> {
+    let mut out = std::collections::HashSet::new();
+    for &id in &sel.items {
+        if let Some(it) = doc.item(id) {
+            collect_selected_descendants(it, 0, &mut out);
+        } else {
+            out.insert(id);
+        }
+    }
+    out
+}
+
+fn collect_selected_descendants(it: &Item, depth: usize, out: &mut std::collections::HashSet<designcraft_doc::ItemId>) {
+    out.insert(it.id);
+    if depth >= PORT_GROUP_DEPTH {
+        return;
+    }
+    if matches!(it.content, Content::Group { .. }) {
+        for c in it.shown_children() {
+            collect_selected_descendants(c, depth + 1, out);
+        }
+    }
+}
+
+fn story_has_wrapping_objects(doc: &Document, story: &designcraft_doc::Story) -> bool {
+    story.objects.iter().any(|o| item_has_visible_wrap(doc, &o.item, 0))
+}
+
+fn item_has_visible_wrap(doc: &Document, it: &Item, depth: usize) -> bool {
+    if depth > PORT_GROUP_DEPTH || it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
+        return false;
+    }
+    if it.has_wrap() {
+        return true;
+    }
+    matches!(it.content, Content::Group { .. }) && it.shown_children().any(|c| item_has_visible_wrap(doc, c, depth + 1))
+}
+
+fn spread_has_wrapping_anchored(doc: &Document, spread: designcraft_doc::SpreadRef) -> bool {
+    doc.stories
+        .values()
+        .any(|st| story_has_wrapping_objects(doc, st) && st.frames.iter().any(|fid| doc.find(*fid).is_some_and(|loc| loc.spread == spread)))
+}
+
+fn rough_wrap_rect(b: DRect, wrap: &designcraft_doc::TextWrap, xf: Affine) -> DRect {
+    if let Some(p) = &wrap.path {
+        return p.transformed(xf).bounds().unwrap_or(DRect::ZERO);
+    }
+    let pad = wrap.offsets.iter().copied().filter(|v| v.is_finite() && *v > 0.0).fold(0.0, f64::max) * 2.0;
+    b.inflate(pad, pad)
+}
+
+fn item_rough_in_view(doc: &Document, xf: &Xf, clip: Rect, slot_xf: Affine, it: &Item, parent: Affine, depth: usize) -> bool {
+    if depth > PORT_GROUP_DEPTH || it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
+        return false;
+    }
+    let item_xf = parent * it.xf;
+    let item_bounds = || {
+        if it.shape == designcraft_doc::Shape::Group {
+            parent.transform_rect_bbox(it.bounds())
+        } else {
+            it.path.transformed(item_xf).bounds().unwrap_or(DRect::ZERO)
+        }
+    };
+    if it.wrap.mode != designcraft_doc::WrapMode::None
+        && in_view(xf, clip, slot_xf.transform_rect_bbox(rough_wrap_rect(item_bounds(), &it.wrap, item_xf)), EDGE_MARGIN)
+    {
+        return true;
+    }
+    match &it.content {
+        Content::Graphic(g) if g.wrap.mode != designcraft_doc::WrapMode::None => {
+            in_view(xf, clip, slot_xf.transform_rect_bbox(rough_wrap_rect(item_bounds(), &g.wrap, item_xf)), EDGE_MARGIN)
+        }
+        Content::Group { .. } => it.shown_children().any(|c| item_rough_in_view(doc, xf, clip, slot_xf, c, item_xf, depth + 1)),
+        _ => false,
+    }
+}
+
+fn for_each_placed_wrapping_anchored(
+    app: &DesignApp,
+    doc: &Document,
+    spread: designcraft_doc::SpreadRef,
+    mut f: impl FnMut(designcraft_doc::AnchoredSel, &Item, Affine),
+) {
+    for (sid, story) in &doc.stories {
+        if !story_has_wrapping_objects(doc, story) {
+            continue;
+        }
+        if !story.frames.iter().any(|fid| doc.find(*fid).is_some_and(|loc| loc.spread == spread)) {
+            continue;
+        }
+        let cs = app.session.cache.get(doc, *sid, None);
+        for ft in cs.frames.iter().filter(|ft| !ft.objects.is_empty()) {
+            let Some(loc) = doc.find(ft.frame) else { continue };
+            if loc.spread != spread {
+                continue;
+            }
+            let Some(frame) = doc.item_at(&loc) else { continue };
+            let top_layer = loc.path.first().and_then(|i| doc.spread(loc.spread)?.items.get(*i)).map_or(frame.layer, |top| top.layer);
+            if frame.hidden || doc.layer(top_layer).is_some_and(|l| !l.visible) || doc.layer(frame.layer).is_some_and(|l| !l.visible) {
+                continue;
+            }
+            let fxf = doc.parent_xf(&loc) * doc.text_xf(frame);
+            for o in &ft.objects {
+                let Some(obj) = story.objects.get(o.index) else { continue };
+                if !item_has_visible_wrap(doc, &obj.item, 0) {
+                    continue;
+                }
+                let xf = fxf * Affine::translate(o.origin.to_vec2());
+                f(designcraft_doc::AnchoredSel { story: *sid, index: o.index }, &obj.item, xf);
+            }
+        }
+    }
+}
+
+fn anchored_rough_in_view(app: &DesignApp, doc: &Document, xf: &Xf, clip: Rect, slot: &super::SpreadSlot) -> bool {
+    let mut visible = false;
+    for_each_placed_wrapping_anchored(app, doc, slot.spread, |_, item, parent| {
+        if !visible && item_rough_in_view(doc, xf, clip, slot.xf, item, parent, 0) {
+            visible = true;
+        }
+    });
+    visible
+}
+
+fn collect_anchored_wraps(app: &DesignApp, doc: &Document, spread: designcraft_doc::SpreadRef, out: &mut Vec<WrapOutlineEntry>) {
+    for_each_placed_wrapping_anchored(app, doc, spread, |sel, item, parent| {
+        collect_item_wraps(doc, item, parent, Some(WrapOwner::Anchored(sel)), 0, out);
+    });
+}
+
+fn collect_item_wraps(doc: &Document, it: &Item, parent: Affine, owner_override: Option<WrapOwner>, depth: usize, out: &mut Vec<WrapOutlineEntry>) {
+    if depth > PORT_GROUP_DEPTH || it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
+        return;
+    }
+    let owner = owner_override.unwrap_or(WrapOwner::Item(it.id));
+    let color = layer_color(doc, it);
+    if it.wrap.mode != designcraft_doc::WrapMode::None {
+        let rings = compose::wrap_outline(doc, it, parent);
+        if let Some(bounds) = rings_bounds(&rings) {
+            out.push(WrapOutlineEntry { owner, color, bounds, rings });
+        }
+    }
+    match &it.content {
+        Content::Graphic(g) if g.wrap.mode != designcraft_doc::WrapMode::None => {
+            let rings = compose::graphic_wrap_outline(doc, it, parent);
+            if let Some(bounds) = rings_bounds(&rings) {
+                out.push(WrapOutlineEntry { owner, color, bounds, rings });
+            }
+        }
+        Content::Group { .. } => {
+            let next_parent = parent * it.xf;
+            for c in it.shown_children() {
+                collect_item_wraps(doc, c, next_parent, owner_override, depth + 1, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rings_bounds(rings: &[Vec<Point>]) -> Option<DRect> {
+    let mut pts = rings.iter().flatten();
+    let &p0 = pts.next()?;
+    Some(pts.fold(DRect::from_points(p0, p0), |r, &p| r.union_pt(p)))
+}

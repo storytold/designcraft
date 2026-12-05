@@ -12511,3 +12511,94 @@ fn editing_a_paragraph_style_rebuilds_the_numbering_starts() {
     basic.para = ParaAttrs { list_name: Some("Steps".into()), ..numbered(designcraft_doc::NumberStyle::Arabic, "^#.") };
     assert_eq!(cache.number_starts(&d).lists_in(sid).count(), 1);
 }
+
+#[test]
+fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
+    use designcraft_doc::{AlphaOutline, AssetId, Content, ContourType, Graphic, Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let ring_bounds =
+        |rings: &[Vec<Point>]| rings.iter().flatten().fold(None::<Rect>, |acc, &p| Some(acc.map_or(Rect::from_points(p, p), |r| r.union_pt(p))));
+
+    // 1) WrapMode::None returns empty.
+    let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(50.0, 50.0, 150.0, 150.0)));
+    assert!(wrap_outline(&d, &it, Affine::IDENTITY).is_empty());
+
+    // 2) BoundingBox with asymmetric offsets matches exclusion(...).rect; collapsed negative offsets return empty.
+    it.wrap.mode = WrapMode::BoundingBox;
+    it.wrap.offsets = [10.0, 5.0, 20.0, 15.0];
+    let rings = wrap_outline(&d, &it, Affine::IDENTITY);
+    assert_eq!(rings.len(), 1);
+    let b = ring_bounds(&rings).unwrap();
+    let ex = exclusion(&d, &it, it.xf, Affine::IDENTITY, false);
+    assert_eq!(b, ex.rect);
+    it.wrap.offsets = [-60.0, 0.0, -60.0, 0.0];
+    assert!(wrap_outline(&d, &it, Affine::IDENTITY).is_empty());
+
+    // 3) Contour on a scaled L-shaped polygon expands in page/spread units and preserves concavity.
+    let pts = [(0.0, 0.0), (50.0, 0.0), (50.0, 20.0), (20.0, 20.0), (20.0, 50.0), (0.0, 50.0)].map(|(x, y)| Point::new(x, y));
+    let mut poly = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::single(SubPath::polyline(&pts, true)));
+    poly.xf = Affine::translate((100.0, 100.0)) * Affine::scale(2.0);
+    poly.wrap.mode = WrapMode::Contour;
+    poly.wrap.offsets = [12.0; 4];
+    let c_rings = wrap_outline(&d, &poly, Affine::IDENTITY);
+    assert_eq!(c_rings.len(), 1);
+    let cb = ring_bounds(&c_rings).unwrap();
+    let cex = exclusion(&d, &poly, poly.xf, Affine::IDENTITY, false);
+    assert!((cb.x0 - cex.rect.x0).abs() < 0.25 && (cb.y0 - cex.rect.y0).abs() < 0.25);
+    assert!((cb.x1 - cex.rect.x1).abs() < 0.25 && (cb.y1 - cex.rect.y1).abs() < 0.25);
+    // Concave notch around (190, 190) in spread space stays outside the offset polygon.
+    let mut w = 0i32;
+    for seg in c_rings[0].windows(2) {
+        let [a, b] = seg else { continue };
+        if (a.y <= 190.0 && 190.0 < b.y) || (b.y <= 190.0 && 190.0 < a.y) {
+            let x = a.x + (190.0 - a.y) / (b.y - a.y) * (b.x - a.x);
+            if x > 190.0 {
+                w += if b.y > a.y { 1 } else { -1 };
+            }
+        }
+    }
+    assert_eq!(w, 0, "concave notch must not be filled by wrap outline: {cb:?}");
+
+    // 4) Custom wrap.path follows wrap.path directly.
+    let custom = PathData::single(SubPath::polyline(&[Point::new(10.0, 10.0), Point::new(40.0, 10.0), Point::new(25.0, 40.0)], true));
+    poly.wrap.path = Some(custom);
+    let p_rings = wrap_outline(&d, &poly, Affine::IDENTITY);
+    assert_eq!(p_rings.len(), 1);
+    assert_eq!(ring_bounds(&p_rings).unwrap(), Rect::new(120.0, 120.0, 180.0, 180.0));
+
+    // 5) Graphic wrap outline follows g.wrap clipped to shown_bounds, and empty alpha mask yields empty.
+    let asset = AssetId(d.alloc());
+    let mut frame = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(20.0, 20.0, 120.0, 120.0)));
+    frame.content = Content::Graphic(Graphic {
+        layer_options: None,
+        asset,
+        size: (200.0, 200.0),
+        xf: Affine::translate((20.0, 20.0)),
+        clip: None,
+        auto_fit: Default::default(),
+        fit_align: 0,
+        crop: [0.0; 4],
+        wrap: designcraft_doc::TextWrap { mode: WrapMode::BoundingBox, offsets: [4.0, 6.0, 8.0, 10.0], ..Default::default() },
+        fill: Default::default(),
+    });
+    let g_rings = graphic_wrap_outline(&d, &frame, Affine::IDENTITY);
+    assert_eq!(ring_bounds(&g_rings).unwrap(), Rect::new(14.0, 16.0, 130.0, 128.0));
+
+    d.alpha_outlines.push(std::sync::Arc::new(AlphaOutline {
+        asset,
+        threshold: designcraft_doc::DEFAULT_ALPHA_THRESHOLD,
+        width: 100,
+        height: 100,
+        outer: PathData::default(),
+        holes: PathData::default(),
+        source: designcraft_doc::SourceKey(0),
+        serial: AlphaOutline::next_serial(),
+    }));
+    if let Content::Graphic(g) = &mut frame.content {
+        g.wrap.mode = WrapMode::Contour;
+        g.wrap.contour = ContourType::AlphaChannel;
+    }
+    assert!(graphic_wrap_outline(&d, &frame, Affine::IDENTITY).is_empty());
+}
