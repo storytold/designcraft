@@ -125,5 +125,29 @@ pub fn load(bytes: &[u8]) -> Result<Document, FormatError> {
     doc.mark_differing_margins_local();
     doc.renumber_duplicate_items();
     doc.check().map_err(|error| FormatError::NotOurs(error.to_string()))?;
+    normalize_story_revisions_on_load(&mut doc);
     Ok(doc)
+}
+
+/// Rebase extreme persisted top-level revisions while preserving each link's freshness.
+/// Keep the original parent revisions: a linked child may itself be a high-revision parent.
+fn normalize_story_revisions_on_load(doc: &mut Document) {
+    let original: HashMap<_, _> = doc.stories.iter().filter(|(_, story)| story.rev >= (1_u64 << 63)).map(|(&id, story)| (id, story.rev)).collect();
+    if original.is_empty() {
+        return;
+    }
+    for (id, story) in &mut doc.stories {
+        let rebase = original.contains_key(id);
+        let link = story.link.and_then(|(parent, copied)| original.get(&parent).map(|&rev| (parent, if copied == rev { 0 } else { u64::MAX })));
+        if !rebase && link.is_none() {
+            continue;
+        }
+        let story = Arc::make_mut(story);
+        if rebase {
+            story.rev = 0;
+        }
+        if let Some(link) = link {
+            story.link = Some(link);
+        }
+    }
 }

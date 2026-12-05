@@ -29,6 +29,12 @@ pub struct RecentChoice {
     pub connection_id: String,
     pub resource_id: String,
 }
+pub(crate) struct RecentGroup {
+    pub heading: String,
+    pub connection_id: String,
+    pub resources: Vec<Resource>,
+}
+
 pub struct Event {
     pub metadata: Value,
     pub bytes: Option<Vec<u8>>,
@@ -540,51 +546,31 @@ impl Host {
         s.finished.push_back(Terminal { request: request.into(), metadata, owner: TerminalOwner::Open });
         s.flush_finished();
     }
+    pub(crate) fn recent_group(&self, language: &str) -> Option<RecentGroup> {
+        let s = self.state();
+        let provider = s.provider.as_ref().filter(|_| s.enabled)?;
+        Some(RecentGroup { heading: recent_heading(language, &provider.label), connection_id: s.connection.clone(), resources: s.resources.clone() })
+    }
+
     /// Draw Recents without issuing IO. The caller dispatches a returned choice with app.run.
     pub fn recent_ui(&self, ui: &mut egui::Ui) -> Option<RecentChoice> {
         self.recent_ui_in(ui, "")
     }
+
     /// Uses the application's selected language, with the ordinary untranslated-key fallback.
     pub fn recent_ui_in(&self, ui: &mut egui::Ui, language: &str) -> Option<RecentChoice> {
-        self.recent_ui_with_height(ui, language, None)
-    }
-
-    pub(crate) fn start_screen_recents(&self, ui: &mut egui::Ui, language: &str) -> Option<RecentChoice> {
-        self.recent_ui_with_height(ui, language, Some(180.0))
-    }
-
-    fn recent_ui_with_height(&self, ui: &mut egui::Ui, language: &str, max_height: Option<f32>) -> Option<RecentChoice> {
-        let (label, resources, enabled, connection) = {
-            let s = self.state();
-            (s.provider.as_ref().map(|p| p.label.clone()), s.resources.clone(), s.enabled, s.connection.clone())
-        };
-        let label = label.filter(|_| enabled)?;
+        let group = self.recent_group(language)?;
         ui.add_space(12.0);
-        ui.label(crate::rtl::widget(ui, egui::RichText::new(recent_heading(language, &label)).strong()));
-        let choice = if resources.is_empty() {
+        ui.label(crate::rtl::widget(ui, egui::RichText::new(group.heading).strong()));
+        let mut choice = None;
+        if group.resources.is_empty() {
             ui.label(crate::rtl::widget(ui, egui::RichText::new(crate::i18n::tr(language, "No recent files from this provider")).weak()));
-            None
-        } else {
-            let render_rows = |ui: &mut egui::Ui| {
-                let mut choice = None;
-                for resource in resources {
-                    if ui.button(crate::rtl::widget(ui, &resource.name)).on_hover_text(&resource.updated_at).clicked() {
-                        choice = Some(RecentChoice { connection_id: connection.clone(), resource_id: resource.id });
-                    }
-                }
-                choice
-            };
-            if let Some(height) = max_height {
-                egui::ScrollArea::vertical()
-                    .id_salt(("start-provider-recents", &connection))
-                    .max_height(height)
-                    .min_scrolled_height(1.0)
-                    .show(ui, render_rows)
-                    .inner
-            } else {
-                render_rows(ui)
+        }
+        for resource in group.resources {
+            if ui.button(crate::rtl::widget(ui, &resource.name)).on_hover_text(&resource.updated_at).clicked() {
+                choice = Some(RecentChoice { connection_id: group.connection_id.clone(), resource_id: resource.id });
             }
-        };
+        }
         ui.separator();
         ui.label(crate::rtl::widget(ui, egui::RichText::new(crate::i18n::tr(language, "Recent files on this device")).weak()));
         choice

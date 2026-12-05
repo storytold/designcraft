@@ -20,13 +20,14 @@ fn choosing_idml_makes_save_suggest_and_write_idml() {
     assert_eq!(app.session.prefs.save_format, designcraft_engine::SaveFormat::Idml);
     // Save: the dialog suggests a .idml name; a name typed without an extension gets .idml.
     let dir = tempfile::tempdir().unwrap();
-    let typed = dir.path().join("Brochure").to_string_lossy().to_string();
+    let typed = dir.path().join("Brochure");
     let suggested = Arc::new(Mutex::new(String::new()));
     let seen = suggested.clone();
     app.answer_dialogs(move |request| {
         let craft_dialogs::Request::File(dialog) = request else { return craft_dialogs::Answer::Cancelled };
+        assert_eq!(dialog.kind, craft_dialogs::Kind::Save);
         *seen.lock().unwrap() = dialog.file_name.clone().unwrap_or_default();
-        craft_dialogs::Answer::Paths(vec![typed.clone().into()])
+        craft_dialogs::Answer::Saved { path: typed.clone(), filter: None }
     });
     app.run("app.save", json!({})).unwrap();
     app.settle_dialogs();
@@ -90,10 +91,13 @@ fn a_download_save_follows_the_save_format() {
     }
 }
 
-/// Answers every file dialog with `path` (as typed in it).
+/// Answers file dialogs with `path` using the response of the corresponding native panel.
 fn answer_with(app: &mut DesignApp, path: &std::path::Path) {
     let path = path.to_path_buf();
     app.answer_dialogs(move |request| match request {
+        craft_dialogs::Request::File(dialog) if dialog.kind == craft_dialogs::Kind::Save => {
+            craft_dialogs::Answer::Saved { path: path.clone(), filter: None }
+        }
         craft_dialogs::Request::File(_) => craft_dialogs::Answer::Paths(vec![path.clone()]),
         _ => craft_dialogs::Answer::Cancelled,
     });
@@ -104,6 +108,40 @@ fn document_with_a_note(app: &mut DesignApp, title: &str) {
     app.run("file.new", json!({"title": title})).unwrap();
     app.run("frame.create", json!({"rect": [72, 72, 400, 200], "content": "text", "text": "Hello"})).unwrap();
     app.run("note.new", json!({"text": "Check this"})).unwrap();
+}
+
+#[test]
+fn a_deferred_idml_save_uses_its_original_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    document_with_a_note(&mut app, "Original");
+    let original = app.session.active().unwrap().uid;
+    let path = dir.path().join("Original.idml");
+    app.run("app.saveDialog", json!({"path": path.to_string_lossy()})).unwrap();
+    app.run("file.new", json!({"title": "Later"})).unwrap();
+    let later = app.session.active().unwrap().uid;
+    crate::dialogs::confirm(&mut app).unwrap();
+    assert_eq!(app.session.active().unwrap().uid, original);
+    assert_eq!(app.session.active().unwrap().path.as_deref(), path.to_str());
+    let other = app.session.documents().iter().find(|doc| doc.uid == later).unwrap();
+    assert!(other.path.is_none());
+    assert!(path.exists());
+}
+
+#[test]
+fn a_deferred_idml_save_rejects_a_closed_original_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    document_with_a_note(&mut app, "Original");
+    let path = dir.path().join("Original.idml");
+    app.run("app.saveDialog", json!({"path": path.to_string_lossy()})).unwrap();
+    app.run("file.close", json!({"index": 0})).unwrap();
+    app.run("file.new", json!({"title": "Later"})).unwrap();
+    let later = app.session.active().unwrap().uid;
+    assert!(crate::dialogs::confirm(&mut app).is_err());
+    assert_eq!(app.session.active().unwrap().uid, later);
+    assert!(app.session.active().unwrap().path.is_none());
+    assert!(!path.exists());
 }
 
 /// CodeRabbit on #1105: a save as IDML that would lose editorial notes asks first. Cancel saves
