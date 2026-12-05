@@ -10722,6 +10722,31 @@ fn oval_frame_keeps_lines_an_inset_inside_the_outline() {
     }
 }
 
+/// A short paragraph in a small round frame is set where it fits (#3734): a band narrower than
+/// 1.5 em isn't a sliver when it holds the rest of the paragraph. A one-digit number at 24 pt in a
+/// 37 pt circle was overset, as no band of the circle is 1.5 em wide from the line's top to its
+/// descent. Longer text still leaves such bands empty (`oval_frame_sets_lines_inside_the_ellipse`).
+#[test]
+fn a_number_in_a_small_round_frame_is_set() {
+    let r = Rect::new(0.0, 0.0, 37.0, 37.0);
+    let (mut d, sid, fid) = doc_with("9", r, ParaAttrs { align: Some(Align::Center), ..Default::default() });
+    let it = d.item_mut(fid).unwrap();
+    it.path = designcraft_geom::shapes::ellipse(r);
+    it.text_frame_mut().unwrap().options.inset = [0.0; 4];
+    d.story_mut(sid).unwrap().format_chars(0..1, |f| f.over.size = Some(24.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "the digit is set");
+    let lines = all_lines(&cs);
+    assert_eq!(lines.len(), 1);
+    let l = lines[0];
+    assert!(l.x1 - l.x0 < 36.0, "in a band narrower than 1.5 em: {}..{}", l.x0, l.x1);
+    for p in line_corners(l) {
+        assert!(in_ellipse(r, p), "line corner {p:?} outside the circle");
+    }
+    let digit = l.glyphs.iter().find(|g| g.visible).unwrap();
+    assert!(digit.x >= l.x0 - 1e-6 && digit.x + digit.adv <= l.x1 + 1e-6, "the digit stays in its slot");
+}
+
 #[test]
 fn triangle_frame_lines_widen_downward() {
     use designcraft_geom::{Anchor, PathData, Point, SubPath};
