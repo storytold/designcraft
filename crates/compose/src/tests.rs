@@ -10692,7 +10692,16 @@ fn composing_kashidas_again_shapes_no_word_again() {
         (cs, shaped() - before)
     };
     let (first, first_shaped) = compose();
-    let (again, again_shaped) = compose();
+    // Other tests share the word cache and empty it when it holds too many fonts: a composition
+    // that saw that happen is tried again.
+    let clears = || crate::shape::WORD_CACHE_CLEARS.load(std::sync::atomic::Ordering::Relaxed);
+    let (again, again_shaped) = (0..20)
+        .find_map(|_| {
+            let before = clears();
+            let r = compose();
+            (clears() == before).then_some(r)
+        })
+        .expect("the word cache was emptied during every composition");
     let tatweels = |cs: &ComposedStory| {
         let glyphs = &cs.frame(fid).unwrap().lines[0].glyphs;
         let tatweel = glyphs.iter().find(|g| g.len > 0).unwrap().face.glyph_for('\u{0640}');
