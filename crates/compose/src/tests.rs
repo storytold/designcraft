@@ -11843,6 +11843,23 @@ fn cross_reference_text_breaks_at_its_spaces() {
     }
 }
 
+/// A page number in a table cell of a frame on a document page shows that page's number, as the
+/// frame's own text does. The cell took its page only from a story composed for a page (a parent
+/// item), so a footer table on a document page (an overridden parent item) showed `#` (#3730).
+#[test]
+fn a_page_number_in_a_table_cell_shows_the_page_of_its_frame() {
+    let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+    d.sections[0].start_number = Some(7);
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    table.cells[0] = designcraft_doc::Cell::with_text(&story::PAGE_NUMBER.to_string(), ParaFormat::default());
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let cell = cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed");
+    let shown: String =
+        cell.text.frames.iter().flat_map(|f| &f.lines).flat_map(|l| &l.glyphs).filter(|g| g.visible).map(|g| g.rendered_char).collect();
+    assert_eq!(shown, d.page_name(0));
+}
+
 /// A paragraph that runs on from a frame on page 9 into one on page 10: each page number shows
 /// the page of the frame its line is set in, and takes the width of that number. Shaping took the
 /// frame at the paragraph's start for all of them, so page 10 showed 9s (#2886).
