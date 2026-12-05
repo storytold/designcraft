@@ -176,6 +176,26 @@ fn style_dialogs_kenten_and_japanese_composition_reach_the_style_and_its_paragra
     assert!(style.chars.ruby_alignment.is_none() && style.chars.shatai_angle.is_none(), "nothing else is set");
 }
 
+/// A new document has no mojikumi table of its own (#3617): picking a built-in set in Paragraph Style Options and OK puts it on
+/// the paragraph style, the paragraph that follows the style has it, and the composer finds the set by that name.
+#[test]
+fn a_built_in_mojikumi_set_picked_in_a_new_document_reaches_the_style_and_its_paragraph() {
+    let mut app = body_style_app();
+    assert!(app.session.active().unwrap().doc.styles.mojikumi_tables.is_empty(), "a new document defines no set");
+    app.ui.dialog = Some(Dialog::new("paragraphStyleOptions", json!({"name": "Body", "section": "cjk.composition"})));
+    let mut h = kit::harness_sized(app, vec2(1400.0, 900.0));
+    kit::pick(&mut h, "Mojikumi Set:", "Half-Width Line-End Punctuation");
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    assert!(h.state().ui.dialog.is_none());
+
+    let doc = h.state().session.active().unwrap().doc.clone();
+    assert_eq!(doc.styles.para("Body").unwrap().para.mojikumi.as_deref(), Some("LineEndAllOneHalfEmEnum"));
+    assert!(doc.styles.mojikumi_tables.is_empty(), "the set is built in: the document still defines none");
+    assert!(matches!(designcraft_doc::mojikumi::Rules::resolve(&doc.styles, "LineEndAllOneHalfEmEnum"), Ok(Some(_))), "the composer applies it");
+    let a = st(&mut h).run("type.selectionAttrs", json!({})).unwrap();
+    assert_eq!(a["para"]["mojikumi"], "LineEndAllOneHalfEmEnum", "the paragraph follows its style");
+}
+
 /// A variable font with the named instances Regular and SemiBold, catalogued in the installed fonts, and a document with a
 /// paragraph style `Synthetic UI` set in it, open in Paragraph Style Options on Basic Character Formats.
 fn synthetic_style_dialog(family: &str) -> egui_kittest::Harness<'static, DesignApp> {
