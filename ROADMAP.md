@@ -1,5 +1,6 @@
 # DesignCraft roadmap
 
+- 2026-12-05: Placing a Word file imports its footnotes with their paragraph styles and character formatting, as the body is imported, so the footnote text style, the footnote reference's character style and the style of the footnotes' own numbers come in with them; the reference keeps its own style (#3752).
 - 2026-11-19: Arabic UI glyphs use installed Arabic fonts when the optional craft-fonts input is absent; Arabic-specific families keep letters and spaces in the same fallback face (#3018).
 - **2026-11-18 · UI1994:** Hidden-character marks follow frame, layer and containing-group
   visibility. Locked, visible layers still show marks; showing a hidden layer restores them.

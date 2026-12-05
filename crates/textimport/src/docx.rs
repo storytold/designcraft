@@ -363,6 +363,32 @@ struct ImportContext<'a> {
     note_bytes: usize,
     warnings: Vec<String>,
     numbering: NumberingState,
+    /// The footnote whose text is being imported: its own `w:footnoteRef` mark reads as a
+    /// reference to itself, and the footnote's number is drawn by the footnote options instead.
+    note: Option<u32>,
+    /// List numbering in footnote text, kept apart from the body's so a list in a footnote
+    /// doesn't move the body's numbers.
+    note_numbering: NumberingState,
+    /// Character styles of the footnotes' own number marks: kept, for the footnote options.
+    note_mark_styles: HashSet<String>,
+}
+
+/// Footnote `id`'s text with its paragraph styles and character formats, as the body is
+/// imported. A footnote holding a table keeps the plain text it had before (tables in footnotes
+/// are not composed).
+fn note_story(ctx: &mut ImportContext<'_>, id: u32) -> Story {
+    let Some(part) = ctx.doc.parts.get(&id) else { return Story::with_text(StoryId(0), "", ParaFormat::default()) };
+    if part.blocks.iter().any(|b| matches!(b.as_ref(), Block::Table(_))) {
+        return Story::with_text(StoryId(0), &plain_blocks(&part.blocks), ParaFormat::default());
+    }
+    let mut note = Story::new(StoryId(0));
+    let outer = ctx.note.replace(id);
+    std::mem::swap(&mut ctx.numbering, &mut ctx.note_numbering);
+    append_blocks(ctx, &part.blocks, &mut note);
+    std::mem::swap(&mut ctx.numbering, &mut ctx.note_numbering);
+    ctx.note = outer;
+    note.end_paragraphs_at_breaks();
+    note
 }
 
 fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) {
@@ -423,25 +449,50 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
             flush(st, &mut last_format, &mut chunk);
             if let Some(object) = p.objects.get(object_i) {
                 match object {
+                    // The footnote's own number mark, in its text: the footnote options number it.
+                    InlineObject::NoteRef { kind: NoteKind::Footnote, id, .. } if ctx.note == Some(*id) => {
+                        if let Some(f) = &last_format {
+                            ctx.note_mark_styles.insert(f.style.clone());
+                        }
+                    }
                     InlineObject::NoteRef { kind: NoteKind::Footnote, id, .. } => {
-                        let mut text = ctx.doc.parts.get(id).map(|part| plain_blocks(&part.blocks)).unwrap_or_default();
+                        let mut text = None;
                         if ctx.notes_done.contains(id) {
-                            text.clear();
                             add_warning(
                                 &mut ctx.warnings,
                                 format!("Footnote {id} is referenced more than once in the Word file: the text is kept at its first reference."),
                             );
-                        } else if ctx.note_bytes.saturating_add(text.len()) > MAX_NOTE_BYTES {
-                            text.clear();
-                            add_warning(
-                                &mut ctx.warnings,
-                                format!("The Word file's footnotes are longer than {} MB: the rest were imported empty.", MAX_NOTE_BYTES / (1 << 20)),
-                            );
-                        } else {
-                            ctx.notes_done.insert(*id);
-                            ctx.note_bytes = ctx.note_bytes.saturating_add(text.len());
+                        } else if ctx.note.is_none() {
+                            // A reference inside a footnote is left out, as before: Word doesn't
+                            // make them, and our footnotes don't nest.
+                            let note = note_story(ctx, *id);
+                            if ctx.note_bytes.saturating_add(note.text.len()) > MAX_NOTE_BYTES {
+                                add_warning(
+                                    &mut ctx.warnings,
+                                    format!(
+                                        "The Word file's footnotes are longer than {} MB: the rest were imported empty.",
+                                        MAX_NOTE_BYTES / (1 << 20)
+                                    ),
+                                );
+                            } else {
+                                ctx.notes_done.insert(*id);
+                                ctx.note_bytes = ctx.note_bytes.saturating_add(note.text.len());
+                                text = Some(note);
+                            }
                         }
-                        let _ = st.insert_note(st.len(), &text, ParaFormat::default());
+                        if ctx.note.is_none() {
+                            let at = st.len();
+                            if let Some(nid) = st.insert_note(at, "", ParaFormat::default())
+                                && let Some(text) = text
+                                && let Some(note) = st.notes.iter_mut().find(|n| n.id == nid)
+                            {
+                                std::sync::Arc::make_mut(note).text = text;
+                            }
+                            // The reference keeps its own run's formatting (Word's Footnote
+                            // Reference style), not the text's before it.
+                            let fmt = last_format.clone().unwrap_or_default();
+                            st.format_chars(at..st.len(), |f| *f = fmt.clone());
+                        }
                     }
                     InlineObject::NoteRef { .. } => {
                         ctx.warned_objects = true;
@@ -525,14 +576,20 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
         note_bytes: 0,
         warnings: Vec::new(),
         numbering: NumberingState::default(),
+        note: None,
+        note_numbering: NumberingState::default(),
+        note_mark_styles: HashSet::new(),
     };
     append_blocks(&mut ctx, &doc.body, &mut story);
     story.end_paragraphs_at_breaks();
     if ctx.warned_objects {
         add_warning(&mut ctx.warnings, "Images, drawings and endnotes in the Word file were not imported (place them separately).".into());
     }
-    let used_p: HashSet<String> = story.paras.iter().map(|p| p.style.clone()).collect();
-    let used_c: HashSet<String> = story.runs().map(|(_, f)| f.style.clone()).collect();
+    // Styles used in the body and in its footnotes, and on the footnotes' number marks.
+    let stories = || std::iter::once(&story).chain(story.notes.iter().map(|n| &n.text));
+    let used_p: HashSet<String> = stories().flat_map(|s| s.paras.iter().map(|p| p.style.clone())).collect();
+    let mut used_c: HashSet<String> = stories().flat_map(|s| s.runs().map(|(_, f)| f.style.clone())).collect();
+    used_c.extend(std::mem::take(&mut ctx.note_mark_styles));
     let keep = |list: &mut Vec<ImportedStyle>, used: &HashSet<String>| {
         let mut want = used.clone();
         let mut todo: Vec<String> = used.iter().cloned().collect();

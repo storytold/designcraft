@@ -256,6 +256,52 @@ fn imports_styles_runs_footnotes_and_tables() {
     assert_eq!(i.char_styles[0].chars.font_style.as_deref(), Some("Italic"));
 }
 
+/// Footnotes come in with their paragraph styles and character formatting, as the body does, and
+/// the styles they use come in with them: the footnote text style, the reference's character
+/// style, and the style of each footnote's own number. Footnotes were plain text in
+/// [Basic Paragraph], so none of their styles were used and all were left out.
+#[test]
+fn footnotes_keep_their_styles_and_formatting() {
+    let styles = format!(
+        r#"<w:styles {W}>
+              <w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+              <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/><w:basedOn w:val="Normal"/>
+                <w:rPr><w:sz w:val="20"/></w:rPr></w:style>
+              <w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/>
+                <w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
+              <w:style w:type="character" w:styleId="NoteNumber"><w:name w:val="Note Number"/><w:rPr><w:b/></w:rPr></w:style>
+            </w:styles>"#
+    );
+    let document = format!(
+        r#"<w:document {W}><w:body>
+              <w:p><w:r><w:t>Body</w:t></w:r><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="1"/></w:r>
+                <w:r><w:t xml:space="preserve"> more</w:t></w:r></w:p>
+            </w:body></w:document>"#
+    );
+    let notes = format!(
+        r#"<w:footnotes {W}><w:footnote w:id="0"><w:p/></w:footnote>
+              <w:footnote w:id="1"><w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>
+                <w:r><w:rPr><w:rStyle w:val="NoteNumber"/></w:rPr><w:footnoteRef/></w:r>
+                <w:r><w:t xml:space="preserve"> The </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>note</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+    let i = import(&docx(&document, &styles, &notes)).unwrap();
+    let st = &i.story;
+    st.check().unwrap();
+    assert_eq!(st.notes.len(), 1, "one footnote, not one inside another");
+    let note = &st.notes[0].text;
+    assert_eq!(note.text, " The note", "the footnote's own number mark is left to the footnote options");
+    assert!(note.notes.is_empty());
+    assert_eq!(note.paras[0].style, "Footnote Text");
+    assert_eq!(note.format_after(note.text.find("note").unwrap()).over.font_style.as_deref(), Some("Italic"));
+    let reference = st.text.find(designcraft_doc::FOOTNOTE_REF).unwrap();
+    assert_eq!(st.format_after(reference).style, "Footnote Reference", "the reference keeps its own style");
+    assert_eq!(st.format_after(0).style, NO_CHAR_STYLE, "the text before it keeps its own");
+    let paras: Vec<&str> = i.para_styles.iter().map(|s| s.name.as_str()).collect();
+    assert!(paras.contains(&"Footnote Text"), "{paras:?}");
+    let chars: Vec<&str> = i.char_styles.iter().map(|s| s.name.as_str()).collect();
+    assert!(chars.contains(&"Footnote Reference") && chars.contains(&"Note Number"), "{chars:?}");
+}
+
 /// Word stores its built-in heading names in lower case (`heading 1`); they come in under the
 /// name Word shows, `Heading 1`, as in v0.21.0.
 #[test]
