@@ -87,10 +87,20 @@ fn model_border(ex: &Exporter, s: Option<&StrokeSeg>, k: f64, opacity: f32) -> c
     let Some(color) = ex.model_color(&stroke.stroke.color, stroke.stroke.tint, opacity) else { return craft_pptx::Line::none() };
     let mut line = craft_pptx::Line::solid(color, stroke.stroke.weight * k);
     line.cap = Some(craft_pptx::style::LineCap::Flat);
-    line.dash = match stroke.stroke.kind {
-        StrokeType::Dashed { .. } => Some(craft_pptx::style::Dash::Preset { name: "dash".into() }),
-        StrokeType::Dotted => Some(craft_pptx::style::Dash::Preset { name: "sysDot".into() }),
-        _ => None,
+    // The pattern items use, not the fixed `dash` preset, so a dashed edge matches the PDF.
+    let st = &stroke.stroke;
+    let kind = ex.doc.stroke_kind(&st.kind);
+    line.dash = if let Some(mut pattern) = kind.dashes(st.weight).filter(|p| st.weight > 0.0 && p.len() <= designcraft_doc::MAX_DASH_ENTRIES) {
+        if pattern.len() % 2 == 1 {
+            pattern.extend(pattern.clone());
+        }
+        let pairs =
+            pattern.chunks(2).filter_map(|pair| pair.first().zip(pair.get(1))).map(|(dash, gap)| (*dash / st.weight, *gap / st.weight)).collect();
+        Some(craft_pptx::style::Dash::Custom { pattern: pairs })
+    } else if matches!(kind, StrokeType::Dotted) {
+        Some(craft_pptx::style::Dash::Preset { name: "sysDot".into() })
+    } else {
+        None
     };
     line
 }
@@ -167,6 +177,9 @@ fn table(ex: &mut Exporter, t: &TableFrag, m: Affine, k: f64, opacity: f32) {
     if t.cells.iter().any(|c| c.graphic.is_some()) {
         ex.warn("graphic cells are exported empty");
     }
+    if t.cells.iter().any(|c| !c.diagonals.is_empty() && !c.diagonals_in_front) {
+        ex.warn("diagonal lines drawn behind cell contents are exported without that drawing order");
+    }
     let edges_of = EdgeIndex::new(&t.strokes);
     let id = ex.id();
     let mut model = craft_pptx::table::Table {
@@ -223,6 +236,10 @@ fn table(ex: &mut Exporter, t: &TableFrag, m: Affine, k: f64, opacity: f32) {
                 edges_of.stroke(a, b)
             };
             cell.borders = ['L', 'R', 'T', 'B'].map(|side| Some(model_border(ex, edge(side), k, opacity)));
+            // Cell Options › Diagonal Lines.
+            let diagonal = |down: bool| placed.diagonals.iter().find(|s| ((s.a.x < s.b.x) == (s.a.y < s.b.y)) == down);
+            cell.diag_down = diagonal(true).map(|seg| model_border(ex, Some(seg), k, opacity));
+            cell.diag_up = diagonal(false).map(|seg| model_border(ex, Some(seg), k, opacity));
         }
     }
     ex.native_shapes.push(craft_pptx::Shape {

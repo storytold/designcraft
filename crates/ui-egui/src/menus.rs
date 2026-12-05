@@ -10,35 +10,37 @@ mod export;
 mod invoke;
 mod keys;
 mod quick_apply;
-mod run;
+pub(crate) mod run;
 mod state;
 mod tables;
 mod tree;
 mod ui_commands;
 
+/// A label as a framework menu row takes it: `&` doubled, since a single one marks the row's mnemonic.
+pub(crate) use bar::row_label;
 pub use bar::{menu_bar, menu_button};
 #[cfg(test)]
 use bar::{menu_bar_submenu, menu_column};
 #[cfg(test)]
 use context::{CONTEXT_CANVAS, CONTEXT_GRAPHIC_FRAME, CONTEXT_OBJECT, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT, CONTEXT_TEXT_FRAME, context_parse};
-pub use context::{ContextMenu, context_menu};
+pub use context::{ContextMenu, ContextPlace, context_menu};
 pub(crate) use export::{export_epub, export_pdf};
 pub use invoke::{activate, activate_native, close_document};
 #[cfg(not(target_arch = "wasm32"))]
 pub use keys::paste_chord_command;
-pub use keys::{forwarded_shortcuts, shortcuts};
-#[cfg(test)]
-use quick_apply::quick_commands;
+pub use keys::{forwarded_shortcuts, shortcuts, window_escape};
+#[cfg(not(target_arch = "wasm32"))]
+pub use quick_apply::quick_apply_catalog;
 pub use quick_apply::{QuickItem, command_search, palette, quick_apply_items};
+#[cfg(test)]
+use quick_apply::{picked_run, quick_commands, style_command};
 pub use run::run_ui;
-pub(crate) use run::save_then;
+pub(crate) use run::{LossyAnswer, LossySave, answer_idml_loss, save_then};
 pub use state::{
     checked, default_shortcut, enabled, menu_enabled, native_key_equivalent, native_menu_enabled, shortcut_label, shortcut_of, shortcut_text,
     tool_shortcut_label,
 };
 pub use tables::{CLASSIC_GROUPS, MENUS, TYPOGRAPHY_GROUPS, WORKSPACE_OPEN_PANELS, WORKSPACES, workspace_open_panel};
-#[cfg(test)]
-use tree::menu_items;
 pub use tree::{
     AppMenuItem, MAC_APP_MENU, OPEN_RECENT, all_menu_items, has_shown_item, menu_key, menu_tree, native_label, native_menu_tree, recent_items,
     recent_label,
@@ -64,6 +66,11 @@ fn cmd_item(id: &str, params: Value) -> Item {
     Item::Cmd { label, id: id.to_string(), params, shortcut }
 }
 
+#[cfg(test)]
+mod save_format_tests;
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+mod successor_tests;
 #[cfg(test)]
 mod tests;
 

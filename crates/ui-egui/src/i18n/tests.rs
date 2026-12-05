@@ -58,11 +58,14 @@ fn cached_lookup_preserves_every_translation_across_language_switches() {
     for (lang, table) in LANGUAGE_TABLES {
         for (key, expected) in *table {
             if !expected.trim().is_empty() {
-                assert_eq!(tr(lang, key), *expected, "{lang}: {key}");
+                let want = if *lang == "sv" { swedish_catalog().app_override("", key).unwrap_or(*expected) } else { *expected };
+                assert_eq!(tr(lang, key), want, "{lang}: {key}");
             }
             assert_eq!(tr("", key), *key);
         }
     }
+    // The Japanese table's ruby caption, which the ruby leading work added.
+    assert_eq!(tr("ja", "Ruby Adjusts Leading"), "ルビが行送りを調整");
     // Strings no catalog has stay as they are, in every language.
     let unknown = String::from("A user-defined untranslated label");
     for lang in LANGUAGES.iter().map(|(code, _)| *code).chain(["en", "unknown"]) {
@@ -271,6 +274,19 @@ fn contact_sheet_strings_are_translated_in_every_interface_language() {
     assert_eq!(["Columns", "Rows", "Gutter"].map(|s| tr("es", s)), ["Columnas", "Filas", "Medianil"]);
 }
 
+/// Find/Change's status lines read in every interface language, the count kept.
+#[test]
+fn find_change_status_lines_are_translated_in_every_interface_language() {
+    let strings = ["{count} match(es)", "{count} replacement(s) made", "{count} found", "{count} changed", "Found", "No matches"];
+    for (code, name) in LANGUAGES.iter().filter(|(code, _)| !code.is_empty()) {
+        for s in strings {
+            let text = tr(code, s);
+            assert!(text != s && !text.trim().is_empty(), "{name}: {s:?} is still English");
+            assert_eq!(text.contains("{count}"), s.contains("{count}"), "{name}: {s:?}");
+        }
+    }
+}
+
 /// The Links panel's captions for a status its background check hasn't found yet, and for when
 /// the check can't run.
 #[test]
@@ -284,6 +300,18 @@ fn links_panel_check_captions_are_localized_in_every_interface_language() {
                 assert_ne!(label, key, "{name} still shows the English caption");
                 assert!(!label.trim().is_empty(), "{name}: {key}");
             }
+        }
+    }
+}
+
+/// The View › Story Editor items are translated in every interface language.
+#[test]
+fn story_editor_view_items_are_localized_in_every_interface_language() {
+    for key in ["Show/Hide Depth Ruler", "Show/Hide Style Name Column", "Show/Hide Paragraph Break Marks"] {
+        for (code, name) in LANGUAGES.iter().filter(|(code, _)| !code.is_empty()) {
+            let label = tr(code, key);
+            assert_ne!(label, key, "{name}: {key}");
+            assert!(!label.trim().is_empty(), "{name}: {key}");
         }
     }
 }
@@ -308,7 +336,8 @@ fn context_captions_come_from_their_context_or_the_plain_translation() {
     for (lang, table) in CONTEXT_TABLES {
         for (key, scope, text) in *table {
             if !text.trim().is_empty() {
-                assert_eq!(tr_context(lang, key, scope), *text, "{lang}: {key} ({scope})");
+                let want = if *lang == "sv" { swedish_catalog().app_override(scope, key).unwrap_or(*text) } else { *text };
+                assert_eq!(tr_context(lang, key, scope), want, "{lang}: {key} ({scope})");
             }
         }
     }
@@ -512,6 +541,9 @@ fn interface_strings() -> HashSet<&'static str> {
     keys.extend(crate::menus::UI_COMMANDS.iter().map(|(_, label, _, _)| *label));
     // Tool names reach `tr` from the Tools panel.
     keys.extend(designcraft_tools::TOOL_GROUPS.iter().flat_map(|group| group.iter()).map(|tool| tool.label));
+    // Unit names reach `tr` from Preferences' Ruler Units list, which holds every unit (Q and H
+    // among them; the rulers' menus leave 級 (Q) out, as InDesign's Japanese list does).
+    keys.extend(designcraft_geom::Unit::ALL.iter().map(|unit| unit.label()));
     // So do the About window's tab names, app descriptions and the credits' column and sort labels.
     keys.extend(crate::about::ABOUT_TABS);
     keys.extend(crate::about::SIBLINGS.iter().map(|(_, _, what)| *what));
@@ -525,6 +557,7 @@ fn interface_strings() -> HashSet<&'static str> {
     keys.extend([
         "Auto-Sizing",
         "Color Theme",
+        "Enter a topic for this page reference.",
         "Imported {count} shortcuts from “{set}”; {unmatched} items not matched, {unreadable} unreadable.",
         "Minimum Height",
         "Minimum Width",
@@ -605,6 +638,7 @@ fn interface_strings() -> HashSet<&'static str> {
         "Redefine Document Style",
         "Report an issue",
         "Reverse the order",
+        "Ruby Adjusts Leading",
         "Sort Entries in Alphabetical Order",
         "Story {story} ← story {parent}",
         "Story Editor — {count} words",
@@ -640,4 +674,10 @@ fn czech_counts_use_the_plural_form_for_the_number() {
     }
     // A noun without plural forms keeps the plain translation.
     assert_eq!(count_label("cs", "a new noun", 3), "3 a new noun");
+}
+
+#[test]
+fn japanese_names_decimal_inches_as_indesign_does() {
+    // InDesign's Japanese unit lists (Preferences › Units & Increments) read デシマルインチ.
+    assert_eq!(tr("ja", designcraft_geom::units::Unit::InchesDecimal.label()), "デシマルインチ");
 }

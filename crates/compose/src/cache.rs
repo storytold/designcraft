@@ -15,6 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use designcraft_doc::numbering::NumberStarts;
 use designcraft_doc::{Document, Item, Story, StoryId, Styles};
 
 use crate::reuse::{Reuse, Trace};
@@ -63,6 +64,44 @@ struct Entry {
 /// The story an entry was composed from, its composition and that composition's trace.
 type Before = (Arc<Story>, Arc<ComposedStory>, Arc<Trace>);
 
+thread_local! {
+    /// Index builds running on this thread, by cache and which index (`true`: cross-reference
+    /// anchor pages). A composition that asks for an index that is still being built gets an empty
+    /// one instead of building it again: the running-header index composes every heading source,
+    /// and a source can be wrapped by a story anchored in a story that holds a running header, so
+    /// asking again would recurse until the stack ran out.
+    static BUILDING: std::cell::RefCell<Vec<(*const Cache, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Marks one of [`BUILDING`]'s entries for as long as the build it belongs to runs.
+struct Building((*const Cache, bool));
+
+impl Building {
+    /// `None` when that index is already being built for that cache on this thread.
+    fn start(cache: &Cache, xrefs: bool) -> Option<Building> {
+        let key = (cache as *const Cache, xrefs);
+        BUILDING.with(|b| {
+            let mut b = b.borrow_mut();
+            if b.contains(&key) {
+                return None;
+            }
+            b.push(key);
+            Some(Building(key))
+        })
+    }
+
+    /// Is an index being built for `cache` on this thread?
+    fn any(cache: &Cache) -> bool {
+        BUILDING.with(|b| b.borrow().iter().any(|k| std::ptr::eq(k.0, cache)))
+    }
+}
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        BUILDING.with(|b| b.borrow_mut().retain(|k| *k != self.0));
+    }
+}
+
 /// How many leading values of a [`signature`] identify the story's own allocation and revision;
 /// the rest is everything else the composition was made from.
 const STORY_SIG: usize = 2;
@@ -84,6 +123,8 @@ pub struct Cache {
     running: Mutex<Option<(u64, Arc<RunningIndex>)>>,
     /// Cross-reference anchor pages with the document signature they were built for.
     xrefs: Mutex<Option<(u64, Arc<crate::xref::XrefIndex>)>>,
+    /// List, footnote and endnote starts with the signature and spreads they were built for.
+    starts: Mutex<Option<StartsEntry>>,
     /// The composition each story (page-independent key) had before its latest recomposition,
     /// with the story revision it was composed from (repaint only the frames an edit changed).
     previous: Mutex<HashMap<StoryId, (Vec<usize>, Arc<ComposedStory>)>>,
@@ -100,17 +141,26 @@ fn hash_of(sig: &[usize]) -> usize {
     h.finish() as usize
 }
 
-/// Identity of everything a running header can depend on (stories, spreads, styles, variables).
+/// Identity of everything a running header can depend on (stories, spreads, layers, styles,
+/// variables).
 fn doc_signature(doc: &Document) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    // These indexes are built from compositions, including any temporary startup font fallback.
+    designcraft_fonts::FontDb::global().system_fonts_cataloged().hash(&mut h);
     for (id, st) in &doc.stories {
         (id.0, Arc::as_ptr(st) as usize, st.rev).hash(&mut h);
     }
     for sp in &doc.spreads {
         (Arc::as_ptr(sp) as usize).hash(&mut h);
     }
+    // A layer that starts or stops wrapping text can move text to other pages. Layers change in
+    // place: the spreads stay the same allocations.
+    for l in &doc.layers {
+        (l.id.0, l.wraps_text()).hash(&mut h);
+    }
     (Arc::as_ptr(&doc.styles) as usize).hash(&mut h);
+    doc.title.hash(&mut h);
     format!("{:?}", doc.text_variables).hash(&mut h);
     sections_hash(doc).hash(&mut h);
     // The compositions the indexes are built from also depend on these (see `signature`).
@@ -129,6 +179,50 @@ fn outlines_hash(doc: &Document) -> u64 {
         o.serial.hash(&mut h);
     }
     h.finish()
+}
+
+/// [`Cache::number_starts`]'s entry. Numbering follows the pages frames sit on and the paragraph
+/// styles, so it holds the spreads and styles it was built from: while held, they can't be edited
+/// in place (`Arc::make_mut` copies them) or freed and their addresses reused (a drag's previews),
+/// so `ptr_eq` means unchanged.
+struct StartsEntry {
+    sig: u64,
+    spreads: Vec<Arc<designcraft_doc::Spread>>,
+    styles: Arc<Styles>,
+    starts: Arc<NumberStarts>,
+}
+
+/// Where each list that continues across stories and that `sid` numbers starts in it, hashed.
+fn list_signature(starts: &NumberStarts, sid: StoryId) -> impl Iterator<Item = usize> + '_ {
+    starts.lists_in(sid).map(|l| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        l.hash(&mut h);
+        h.finish() as usize
+    })
+}
+
+/// A neighbour's document-wide numbering (its lists, footnotes and endnotes), which sets how
+/// long its text is and so where its wrapping objects sit.
+fn numbering_signature(starts: &NumberStarts, story: &Story) -> Vec<usize> {
+    let mut sig = vec![usize::MAX - 2];
+    if !story.notes.is_empty() {
+        sig.push(starts.footnote(story.id) as usize);
+    }
+    if !story.endnotes.is_empty() {
+        sig.push(starts.endnote(story.id) as usize);
+    }
+    sig.extend(list_signature(starts, story.id));
+    sig
+}
+
+/// Document-level state a story's text variables depend on.
+fn vars_signature(doc: &Document) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    format!("{:?}", doc.text_variables).hash(&mut h);
+    doc.title.hash(&mut h);
+    h.finish() as usize
 }
 
 /// Everything page names and section markers are made from.
@@ -197,6 +291,13 @@ impl Cache {
         let Some(story) = doc.stories.get(&sid) else { return Arc::new(ComposedStory { story: sid, ..Default::default() }) };
         let (mut sig, mut keep_items) = signature(doc, story);
         let neighbours = if cross { crate::wrap::neighbours(doc, sid) } else { Vec::new() };
+        // Numbering that continues from stories on earlier pages: this story's, and its
+        // neighbours' (their numbers move their text, and with it the objects that wrap this one).
+        let has_notes = |st: &Story| !st.notes.is_empty() || !st.endnotes.is_empty();
+        let starts = (doc.settings.lists.iter().any(|l| l.continue_across_stories)
+            || has_notes(story)
+            || neighbours.iter().any(|n| doc.stories.get(n).is_some_and(|st| has_notes(st))))
+        .then(|| self.number_starts(doc));
         let mut keep_stories = Vec::new();
         // A neighbour's signature goes in as its hash, and its items only once each: stories on
         // one spread share its wrapping items, so copying every neighbour's whole signature and
@@ -207,6 +308,12 @@ impl Cache {
                 let (s, k) = signature(doc, ns);
                 sig.push(usize::MAX - 1);
                 sig.push(hash_of(&s));
+                if let Some(starts) = &starts {
+                    sig.push(hash_of(&numbering_signature(starts, ns)));
+                }
+                if crate::vars::has_vars(ns) {
+                    sig.extend([doc.page_count(), vars_signature(doc)]);
+                }
                 keep_items.extend(k.into_iter().filter(|it| kept.insert(Arc::as_ptr(it))));
                 keep_stories.push(ns.clone());
             }
@@ -254,12 +361,9 @@ impl Cache {
         let with_vars = crate::vars::has_vars(story);
         let running = with_vars && crate::vars::has_running(doc, story);
         if with_vars {
-            // Variables depend on the page count, sections and definitions (and running headers on
-            // the whole document).
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            format!("{:?}", doc.text_variables).hash(&mut h);
-            sig.extend([doc.page_count(), h.finish() as usize]);
+            // Variables depend on the page count, title, sections and definitions (and running
+            // headers on the whole document).
+            sig.extend([doc.page_count(), vars_signature(doc)]);
             if running {
                 sig.push(doc_signature(doc) as usize);
             }
@@ -277,11 +381,12 @@ impl Cache {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             format!("{:?}", doc.footnote_options).hash(&mut h);
-            sig.extend([doc.footnote_start(sid) as usize, h.finish() as usize]);
+            let start = starts.as_ref().map_or(doc.footnote_options.start_at, |s| s.footnote(sid));
+            sig.extend([start as usize, h.finish() as usize]);
         }
         // Endnote numbers continue from stories on earlier pages.
         if !story.endnotes.is_empty() {
-            sig.push(doc.endnote_start(sid) as usize);
+            sig.push(starts.as_ref().map_or(doc.endnote_options.start_at, |s| s.endnote(sid)) as usize);
         }
         // User hyphenation exceptions.
         if !doc.hyphenation_exceptions.is_empty() {
@@ -301,11 +406,9 @@ impl Cache {
         sig.extend([a.superscript_size, a.superscript_position, a.subscript_size, a.subscript_position].into_iter().flat_map(bits));
         // Missing glyphs: fallback fonts or the font's box.
         sig.push(usize::from(doc.settings.glyph_fallback));
-        // Named lists continue from earlier stories.
-        for l in &doc.settings.lists {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            std::hash::Hash::hash(&doc.list_start(sid, &l.name), &mut h);
-            sig.push(std::hash::Hasher::finish(&h) as usize);
+        // Named lists continue from earlier stories: only the ones this story numbers.
+        if let Some(starts) = &starts {
+            sig.extend(list_signature(starts, sid));
         }
         let before = {
             let mut g = self.map.lock().unwrap_or_else(PoisonError::into_inner);
@@ -335,11 +438,26 @@ impl Cache {
         let (out, trace) = crate::wrap::compose_among_traced(
             doc,
             sid,
-            &ComposeOptions { page_name, section_marker, page, running, label: None, xrefs: with_xrefs.then(|| self.xref_index(doc)), placed },
+            &ComposeOptions {
+                page_name,
+                section_marker,
+                page,
+                running,
+                label: None,
+                xrefs: with_xrefs.then(|| self.xref_index(doc)),
+                placed,
+                starts,
+            },
             &others.iter().map(|o| &**o).collect::<Vec<_>>(),
             before.as_ref().map(|(story, composed, trace)| Reuse { story, composed, trace }),
         );
         let (out, trace) = (Arc::new(out), trace.map(Arc::new));
+        // A composition made while an index is being built can hold an empty running value or
+        // unresolved cross-references (the index is not finished): keep it out of the cache, so the
+        // composition made with the finished index replaces it.
+        if Building::any(self) {
+            return out;
+        }
         let mut g = self.map.lock().unwrap_or_else(PoisonError::into_inner);
         let stamp = g.1;
         if g.0.len() > 4096 {
@@ -390,7 +508,7 @@ impl Cache {
                 && x.glyphs
                     .iter()
                     .zip(&y.glyphs)
-                    .all(|(g, h)| g.gid == h.gid && g.style == h.style && (g.x - h.x).abs() < 1e-9 && (g.y - h.y).abs() < 1e-9)
+                    .all(|(g, h)| g.face == h.face && g.gid == h.gid && g.style == h.style && (g.x - h.x).abs() < 1e-9 && (g.y - h.y).abs() < 1e-9)
         };
         let mut out = Vec::new();
         for fb in &b.frames {
@@ -434,9 +552,11 @@ impl Cache {
         self.map.lock().unwrap_or_else(PoisonError::into_inner).0.clear();
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = None;
         *self.xrefs.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.starts.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
-    /// Anchor pages for cross-references (rebuilt when the document changes).
+    /// Anchor pages for cross-references (rebuilt when the document changes). An empty index while
+    /// this one is being built: a composition it needs asked for it again.
     pub fn xref_index(&self, doc: &Document) -> Arc<crate::xref::XrefIndex> {
         let sig = doc_signature(doc);
         if let Some((s, r)) = &*self.xrefs.lock().unwrap_or_else(PoisonError::into_inner)
@@ -450,12 +570,38 @@ impl Cache {
         {
             return r.clone();
         }
+        let Some(_building) = Building::start(self, true) else { return Arc::new(crate::xref::XrefIndex::default()) };
         let r = Arc::new(crate::xref::XrefIndex::build(doc, &|sid| self.get(doc, sid, None)));
         *self.xrefs.lock().unwrap_or_else(PoisonError::into_inner) = Some((sig, r.clone()));
         r
     }
 
-    /// The running-header index for `doc` (rebuilt when the document changes).
+    /// Where list, footnote and endnote numbering starts in each story (rebuilt when the document
+    /// or its numbering options change).
+    pub fn number_starts(&self, doc: &Document) -> Arc<NumberStarts> {
+        let sig = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            doc_signature(doc).hash(&mut h);
+            format!("{:?}{:?}{:?}", doc.settings.lists, doc.footnote_options, doc.endnote_options).hash(&mut h);
+            h.finish()
+        };
+        if let Some(e) = &*self.starts.lock().unwrap_or_else(PoisonError::into_inner)
+            && e.sig == sig
+            && Arc::ptr_eq(&e.styles, &doc.styles)
+            && e.spreads.len() == doc.spreads.len()
+            && e.spreads.iter().zip(&doc.spreads).all(|(a, b)| Arc::ptr_eq(a, b))
+        {
+            return e.starts.clone();
+        }
+        let r = Arc::new(doc.number_starts());
+        *self.starts.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(StartsEntry { sig, spreads: doc.spreads.clone(), styles: doc.styles.clone(), starts: r.clone() });
+        r
+    }
+
+    /// The running-header index for `doc` (rebuilt when the document changes). An empty index while
+    /// this one is being built: a composition it needs asked for it again.
     pub fn running_index(&self, doc: &Document) -> Arc<RunningIndex> {
         let sig = doc_signature(doc);
         if let Some((s, r)) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner)
@@ -469,6 +615,7 @@ impl Cache {
         {
             return r.clone();
         }
+        let Some(_building) = Building::start(self, false) else { return Arc::new(RunningIndex::default()) };
         let r = Arc::new(RunningIndex::build(doc, &|sid| self.get(doc, sid, None)));
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = Some((sig, r.clone()));
         r
@@ -492,6 +639,9 @@ fn signature(doc: &Document, story: &Arc<Story>) -> (Vec<usize>, Vec<Arc<Item>>)
         Arc::as_ptr(&doc.styles) as usize,
         sections_hash(doc) as usize,
         doc.font_scope as usize,
+        // Capture readiness before composing, not when publishing the entry: a scan finishing
+        // in between must not label an earlier fallback composition as catalog-complete.
+        usize::from(designcraft_fonts::FontDb::global().system_fonts_cataloged()),
         usize::from(g.relative_to == designcraft_doc::GridRelative::TopMargin),
         outlines_hash(doc) as usize,
     ];
@@ -516,6 +666,11 @@ fn signature(doc: &Document, story: &Arc<Story>) -> (Vec<usize>, Vec<Arc<Item>>)
             keep.push(top.clone());
             // Page position matters for page-number markers.
             sig.push(loc.top());
+            // The layer the frame is drawn on (its top-level item's) decides whether its anchored
+            // objects wrap other stories' text.
+            if crate::wrap::has_wrapping_objects(story) {
+                sig.push(usize::from(crate::layer_wraps_text(doc, top.layer)));
+            }
             if !spreads.contains(&loc.spread) {
                 spreads.push(loc.spread);
                 // The page under a frame (found by x) gives its grid origin, page rect and side.
@@ -529,8 +684,8 @@ fn signature(doc: &Document, story: &Arc<Story>) -> (Vec<usize>, Vec<Arc<Item>>)
                     it.walk(&mut |i| wraps |= i.has_wrap());
                     if wraps {
                         sig.push(Arc::as_ptr(it) as usize);
-                        // Wrap objects on hidden layers don't wrap text.
-                        sig.push(usize::from(doc.layer(it.layer).is_some_and(|l| l.visible)));
+                        // Wrap objects on a hidden layer that suppresses their wrap don't wrap text.
+                        sig.push(usize::from(crate::layer_wraps_text(doc, it.layer)));
                         keep.push(it.clone());
                     }
                 }

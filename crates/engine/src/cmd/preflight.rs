@@ -1,6 +1,6 @@
 //! Live preflight (the Preflight panel and the status-bar indicator): overset text, missing
 //! fonts and glyphs, missing or low-resolution graphics, RGB content in print documents, empty
-//! text frames, white or [Paper] set to overprint.
+//! text frames, white or [Paper] set to overprint; and, when asked for, total ink over a limit.
 
 use designcraft_compose::{Cache, ComposedStory};
 use designcraft_doc::{Content, Document, Intent, Item, SpreadRef};
@@ -9,9 +9,10 @@ use designcraft_geom::Affine;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{CommandSpec, LinkListChecks, cmd, has_doc};
+use super::{CommandSpec, LinkListChecks, bad, cmd, has_doc};
 use crate::{Result, Session};
 
+mod ink_limit;
 mod white_overprint;
 
 #[derive(Clone, Debug, Serialize)]
@@ -29,7 +30,7 @@ pub struct Issue {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(query "preflight.run", "Preflight Document", ["Window", "Output", "Preflight"], None,
-        "{minPpi?: 150} → issues [{severity, kind, message, item?, page?}]", has_doc, run)]
+        "{minPpi?: 150, inkLimit?: percent (total ink; each spread is separated at 72 dpi as ink.separations does)} → issues [{severity, kind, message, item?, page?}]", has_doc, run)]
 }
 
 fn page_of(d: &Document, sr: SpreadRef, it: &Item, parent: Affine) -> Option<usize> {
@@ -533,7 +534,15 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let min = p.get("minPpi").and_then(Value::as_f64).unwrap_or(150.0);
-    let issues = check(s, min);
+    let limit = match p.get("inkLimit") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_f64().filter(|v| v.is_finite() && *v >= 0.0).ok_or_else(|| bad("preflight.run", "`inkLimit`: a percentage"))? as f32),
+    };
+    let mut issues = check(s, min);
+    if let Some(limit) = limit {
+        let st = s.doc()?;
+        issues.extend(ink_limit::check(&st.doc, &s.cache, limit)?);
+    }
     let errors = issues.iter().filter(|i| i.severity == "error").count();
     Ok(json!({"errors": errors, "warnings": issues.len() - errors, "issues": issues}))
 }
