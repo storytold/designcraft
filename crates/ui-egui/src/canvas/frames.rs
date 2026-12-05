@@ -8,7 +8,7 @@ use super::{
 };
 
 /// Spread-space → canvas transform for an item at `loc`.
-pub(super) fn item_canvas_xf(doc: &Document, layout: &CanvasLayout, id: designcraft_doc::ItemId) -> Option<(Affine, &'static str)> {
+pub(crate) fn item_canvas_xf(doc: &Document, layout: &CanvasLayout, id: designcraft_doc::ItemId) -> Option<(Affine, &'static str)> {
     let loc = doc.find(id)?;
     // Items on spreads that aren't laid out (document pages while parents are being edited, or
     // the reverse) have no place on the canvas.
@@ -46,6 +46,7 @@ pub(super) fn path_screen(it: &Item, xf: &Xf, a: Affine) -> Vec<Vec<Pos2>> {
     out
 }
 
+/// Frame edges (Show/Hide Frame Edges): the items' outlines, parent items' dashed.
 pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
     if !app.ui.frame_edges {
         return;
@@ -59,26 +60,17 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
         let Some(sp) = doc.spread(slot.spread) else { continue };
         let a = slot.xf;
         // Parent items on document pages, and base parents' items on a parent spread: dotted edges.
-        for (pi, page) in sp.pages.iter().enumerate().filter(|_| parent_items) {
-            let mut overridden = None;
-            for (ppi, ppg) in doc.shown_parent_pages(slot.spread, pi) {
-                let Some(parent) = doc.parents.get(ppi) else { continue };
-                let Some(ppage) = parent.pages.get(ppg) else { continue };
-                let dx = page.x - ppage.x;
-                let shifted = a * Affine::translate((dx, 0.0));
-                for it in &parent.items {
-                    let bounds = it.bounds();
-                    if (parent.pages.len() > 1 && parent.page_at_x(bounds.center().x) != Some(ppg))
-                        || !in_view(xf, clip, shifted.transform_rect_bbox(bounds), EDGE_MARGIN)
-                        || overridden.get_or_insert_with(|| doc.overridden_parent_items(slot.spread, pi)).contains(&it.id)
-                    {
-                        continue;
-                    }
-                    let col = doc.layer(it.layer).map(|l| c32(l.color)).unwrap_or(Color32::LIGHT_BLUE);
-                    for poly in path_screen(it, xf, shifted) {
-                        for w in poly.windows(2) {
-                            dashed(painter, w[0], w[1], Stroke::new(hair(painter), col.gamma_multiply(0.8)), 2.0, 2.0);
-                        }
+        for pi in (0..sp.pages.len()).filter(|_| parent_items) {
+            for shown in doc.shown_parent_items(slot.spread, pi) {
+                let it = shown.item;
+                let shifted = a * Affine::translate((shown.dx, 0.0));
+                if !in_view(xf, clip, shifted.transform_rect_bbox(it.bounds()), EDGE_MARGIN) {
+                    continue;
+                }
+                let col = doc.layer(it.layer).map(|l| c32(l.color)).unwrap_or(Color32::LIGHT_BLUE);
+                for poly in path_screen(it, xf, shifted) {
+                    for w in poly.windows(2) {
+                        dashed(painter, w[0], w[1], Stroke::new(hair(painter), col.gamma_multiply(0.8)), 2.0, 2.0);
                     }
                 }
             }
@@ -86,7 +78,7 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
         let seen: Vec<&std::sync::Arc<Item>> =
             sp.items.iter().filter(|it| reach(it, 0).is_none_or(|r| in_view(xf, clip, a.transform_rect_bbox(r), EDGE_MARGIN))).collect();
         for it in &seen {
-            draw_item_edges(painter, xf, doc, it, a);
+            draw_item_edges(painter, xf, doc, &app.session.cache, it, a);
         }
         // Every overset frame, selected or not and inside groups too, shows its red mark at the
         // out port (InDesign shows it only on the selected frame; a report in Preflight is easy
@@ -142,7 +134,7 @@ fn reach(it: &Item, depth: usize) -> Option<DRect> {
     Some(it.xf.transform_rect_bbox(all.unwrap_or(DRect::ZERO)))
 }
 
-fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, it: &Item, a: Affine) {
+fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, cache: &compose::Cache, it: &Item, a: Affine) {
     if it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
         return;
     }
@@ -153,7 +145,7 @@ fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, it: &Item, 
         && it.is_group()
     {
         for c in items {
-            draw_item_edges(painter, xf, doc, c, a * it.xf);
+            draw_item_edges(painter, xf, doc, cache, c, a * it.xf);
         }
         return;
     }
@@ -165,6 +157,15 @@ fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, it: &Item, 
             painter.add(egui::Shape::line(poly, Stroke::new(hair(painter), col.gamma_multiply(0.75))));
         }
     }
+    // A text frame's column guides and inset box, paler than its edge, on every frame (#2398).
+    let guides = column_guides(doc, cache, it);
+    if !guides.is_empty() {
+        let m = a * doc.text_xf(it);
+        let stroke = Stroke::new(hair(painter), col.gamma_multiply(0.4));
+        for (p0, p1) in guides {
+            painter.line_segment([xf.to_screen(m * p0), xf.to_screen(m * p1)], stroke);
+        }
+    }
     // Empty graphic frame: the X.
     if it.object_style == designcraft_doc::BASIC_GRAPHICS_FRAME && matches!(it.content, Content::Unassigned) {
         let m = a * it.xf;
@@ -174,6 +175,38 @@ fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, it: &Item, 
     }
 }
 
+/// The column guides of a text frame, in its text space, where its composed text places the
+/// columns: for each gutter, the right edge of the column before it and the left edge of the column
+/// after it, over the columns' height; and, when the frame has an inset, the box its text is set
+/// in, as InDesign shows them (#2398). None for one column and no inset, text on a path, a frame
+/// the story doesn't reach, or the inset box of a frame that isn't a rectangle (only its top inset
+/// applies there).
+pub(super) fn column_guides(doc: &Document, cache: &compose::Cache, it: &Item) -> Vec<(Point, Point)> {
+    let Some(tf) = it.text_frame().filter(|tf| tf.options.path.is_none()) else { return vec![] };
+    let inset = it.shape == designcraft_doc::Shape::Rectangle && tf.options.inset.iter().any(|v| v.is_finite() && *v > 0.0);
+    if tf.options.columns <= 1 && !inset {
+        return vec![];
+    }
+    let cs = cache.get(doc, tf.story, None);
+    let Some(ft) = cs.frame(it.id) else { return vec![] };
+    // Right-to-left stories list their columns from the right: go by position.
+    let mut cols = ft.columns.clone();
+    cols.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    let mut out = Vec::new();
+    for pair in cols.windows(2) {
+        if let [l, r] = pair {
+            out.push((Point::new(l.x1, l.y0), Point::new(l.x1, l.y1)));
+            out.push((Point::new(r.x0, r.y0), Point::new(r.x0, r.y1)));
+        }
+    }
+    if inset && let Some(first) = cols.first() {
+        let area = cols.iter().fold(*first, |acc, c| acc.union(*c));
+        let [p0, p1, p2, p3] = [(area.x0, area.y0), (area.x1, area.y0), (area.x1, area.y1), (area.x0, area.y1)].map(|(x, y)| Point::new(x, y));
+        out.extend([(p0, p1), (p1, p2), (p2, p3), (p3, p0)]);
+    }
+    out
+}
+
 /// The X of an empty graphic frame, in its own space: a four-cornered frame joins its opposite
 /// corners, so a frame slanted with Direct Selection keeps its X corner to corner, as InDesign
 /// draws it; other shapes span their bounds.
@@ -181,7 +214,11 @@ pub(super) fn frame_x(it: &Item) -> [(Point, Point); 2] {
     // A rectangle (slanted or not: four corner points, no handles). Ellipses, polygons (a
     // four-sided one is a diamond) and curved paths keep the X across their bounds. Edited points
     // make any of them a path: a four-cornered one whose corners would cross as a plus (a diamond,
-    // edited) keeps the bounds too.
+    // edited) keeps the bounds too. A rectangle whose points were moved keeps two edges on its
+    // bounds (opposite ones when a side was slanted, adjacent ones when one corner moved), which a
+    // diamond doesn't have (one of its points moved in line with another gives it one): slanted by
+    // about its own width, one of its diagonals is near vertical, and the X still joins its
+    // corners (#2280).
     let crosses = |a: Point, b: Point| {
         let d = b - a;
         d.x.abs() > 0.18 * d.hypot() && d.y.abs() > 0.18 * d.hypot()
@@ -191,12 +228,28 @@ pub(super) fn frame_x(it: &Item) -> [(Point, Point); 2] {
         && sp.closed
         && let [c0, c1, c2, c3] = sp.anchors.as_slice()
         && sp.anchors.iter().all(|a| a.h_in == a.p && a.h_out == a.p)
-        && (it.shape == designcraft_doc::Shape::Rectangle || (crosses(c0.p, c2.p) && crosses(c1.p, c3.p)))
+        && (it.shape == designcraft_doc::Shape::Rectangle
+            || edges_on_bounds([c0.p, c1.p, c2.p, c3.p]) >= 2
+            || (crosses(c0.p, c2.p) && crosses(c1.p, c3.p)))
     {
         return [(c0.p, c2.p), (c1.p, c3.p)];
     }
     let r = it.inner_bounds();
     [(Point::new(r.x0, r.y0), Point::new(r.x1, r.y1)), (Point::new(r.x1, r.y0), Point::new(r.x0, r.y1))]
+}
+
+/// How many edges of the quadrilateral `c` lie along a side of its bounds.
+fn edges_on_bounds(c: [Point; 4]) -> usize {
+    let (x0, x1) = (c.iter().map(|p| p.x).fold(f64::INFINITY, f64::min), c.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max));
+    let (y0, y1) = (c.iter().map(|p| p.y).fold(f64::INFINITY, f64::min), c.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max));
+    let eps = 1e-9 * (x1 - x0 + y1 - y0).max(1.0);
+    let near = |a: f64, b: f64| (a - b).abs() <= eps;
+    let on = |a: Point, b: Point| (near(a.x, b.x) && (near(a.x, x0) || near(a.x, x1))) || (near(a.y, b.y) && (near(a.y, y0) || near(a.y, y1)));
+    // Three points in line along a side make a diagonal an edge (a triangle): it keeps the bounds X.
+    if on(c[0], c[2]) || on(c[1], c[3]) {
+        return 0;
+    }
+    (0..4).filter(|&k| on(c[k], c[(k + 1) % 4])).count()
 }
 
 /// Layer colour of the first selected item: live-corner marks are outlined in it.
@@ -375,6 +428,7 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         }
     }
     let mut union: Option<Rect> = None;
+    let mut single_center: Option<Pos2> = None;
     let mut color = Color32::from_rgb(79, 153, 255);
     let direct = matches!(app.session.tool_id(), "directSelection" | "pen" | "addAnchor" | "deleteAnchor" | "convertDirection");
     for id in &sel.items {
@@ -393,6 +447,9 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         }
         let b = xf.rect(a.transform_rect_bbox(it.bounds()));
         union = Some(union.map_or(b, |u| u.union(b)));
+        if sel.items.len() == 1 {
+            single_center = Some(xf.to_screen((a * it.xf) * it.local_bounds().center()));
+        }
         // Text frame ports, also of the frames inside a selected group (so an overset frame in a
         // group shows its red mark).
         let mut frames = Vec::new();
@@ -413,6 +470,19 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
                     painter.rect_filled(r, 0.0, Color32::WHITE);
                     painter.rect_stroke(r, 0.0, Stroke::new(hair(painter), brown), StrokeKind::Inside);
                 }
+            }
+        }
+    }
+    // A selected anchored object: its bounding box and handles where it sits in the text.
+    if let Some(pl) = designcraft_tools::anchored::selected(doc, &app.session.cache, layout, sel.anchored) {
+        let r = xf.rect(pl.canvas_rect);
+        painter.rect_stroke(r, 0.0, Stroke::new(1.0, color), StrokeKind::Middle);
+        painter.rect_filled(Rect::from_center_size(r.center(), vec2(3.5, 3.5)), 0.0, color);
+        if !pl.turned {
+            for h in designcraft_tools::select::handles(DRect::new(r.min.x as f64, r.min.y as f64, r.max.x as f64, r.max.y as f64)) {
+                let hr = Rect::from_center_size(pos2(h.x as f32, h.y as f32), vec2(6.5, 6.5));
+                painter.rect_filled(hr, 0.0, Color32::WHITE);
+                painter.rect_stroke(hr, 0.0, Stroke::new(hair(painter), color), StrokeKind::Inside);
             }
         }
     }
@@ -458,7 +528,8 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         }
         let hs = 6.5;
         // Centre point. The Selection tool draws the live-corner widget as an overlay.
-        painter.rect_filled(Rect::from_center_size(u.center(), vec2(3.5, 3.5)), 0.0, color);
+        let center = single_center.unwrap_or_else(|| u.center());
+        painter.rect_filled(Rect::from_center_size(center, vec2(3.5, 3.5)), 0.0, color);
         // A selected placed graphic has its own handles instead of the frame's.
         let graphic_selected =
             sel.content && sel.items.len() == 1 && doc.item(sel.items[0]).is_some_and(|i| matches!(i.content, Content::Graphic(_)));
