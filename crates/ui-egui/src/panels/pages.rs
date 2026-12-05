@@ -724,33 +724,52 @@ pub(super) fn select_spread_pages(
     app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, removal_seq, checked_revision, pages, anchor });
 }
 
-/// A page or a parent dropped on a page: what was dragged, the page it landed on and whether the drop copies (Alt).
-type PageDrop = (PageDrag, usize, bool);
+/// Whether moving `pages` to slot `insert_at` (`0..=page_count`) leaves the page order unchanged.
+pub(super) fn is_noop_move(pages: &[usize], insert_at: usize) -> bool {
+    let mut sorted = pages.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let (Some(&first), Some(&last)) = (sorted.first(), sorted.last()) else {
+        return true;
+    };
+    let contiguous = last.saturating_sub(first).saturating_add(1) == sorted.len();
+    contiguous && insert_at >= first && insert_at <= last.saturating_add(1)
+}
 
-/// Applies a drop on a page: pages reorder (Alt copies a page that is a spread of its own to where it is dropped, in one
-/// undo step; non-copyable Alt-drags are rejected instead of moving), parents apply.
+/// A resolved drop in the Pages panel: either reordering/copying page(s) to an insertion slot
+/// (`0..=page_count`), or applying a parent to a target page.
+enum PageDrop {
+    Reorder { pages: Vec<usize>, insert_at: usize, copy: bool },
+    ApplyParent { parent: Option<SpreadId>, pages: Vec<usize>, target: usize },
+}
+
+/// Applies a resolved drop: pages reorder to `insert_at` (Alt copies a page that is a spread of its own there, in one
+/// undo step; non-copyable Alt-drags are rejected by the drop targets), parents apply.
 fn apply_drop(app: &mut DesignApp, doc: &designcraft_doc::Document, drop: Option<PageDrop>) {
     match drop {
-        Some((PageDrag::Pages(from_pages), to, alt)) => match from_pages.as_slice() {
+        Some(PageDrop::Reorder { pages, insert_at, copy }) => match pages.as_slice() {
             [from] => {
                 let from = *from;
-                let copy = doc.page_loc(from).and_then(|(si, _)| (alt && doc.spreads.get(si).is_some_and(|s| s.pages.len() == 1)).then_some(si));
-                if let Some(si) = copy {
-                    let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "to": to}));
-                } else if !alt && from != to {
+                let copy_si = copy
+                    .then(|| doc.page_loc(from).and_then(|(si, _)| (doc.spreads.get(si).is_some_and(|s| s.pages.len() == 1)).then_some(si)))
+                    .flatten();
+                if let Some(si) = copy_si {
+                    let params =
+                        if insert_at == doc.page_count() { json!({"spread": si, "atEnd": true}) } else { json!({"spread": si, "to": insert_at}) };
+                    let _ = app.run("layout.pages.duplicateSpread", params);
+                } else if !copy && !is_noop_move(&pages, insert_at) {
+                    let to = insert_at.saturating_sub(usize::from(from < insert_at));
                     let _ = app.run("layout.pages.move", json!({"from": from, "to": to}));
                 }
             }
             [] => {}
-            _ if !alt && !from_pages.contains(&to) => {
-                let last = from_pages.last().copied().unwrap_or(0);
-                let insert_at = if to > last { to.saturating_add(1) } else { to };
-                let _ = app.run("layout.pages.move", json!({"pages": from_pages, "before": insert_at}));
+            _ if !copy && !is_noop_move(&pages, insert_at) => {
+                let _ = app.run("layout.pages.move", json!({"pages": pages, "before": insert_at}));
             }
             _ => {}
         },
-        Some((PageDrag::Parent { parent, pages }, to, _)) => {
-            let target_pages = if pages.len() > 1 && pages.contains(&to) { pages } else { vec![to] };
+        Some(PageDrop::ApplyParent { parent, pages, target }) => {
+            let target_pages = if pages.len() > 1 && pages.contains(&target) { pages } else { vec![target] };
             let _ = app.run("layout.pages.applyParent", json!({"pages": target_pages, "parent": parent.map(|id| id.0)}));
         }
         None => {}
