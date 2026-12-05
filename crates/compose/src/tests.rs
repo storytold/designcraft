@@ -1469,6 +1469,34 @@ fn tabs_align_to_stops() {
     assert!((l.end_x - 100.0).abs() < 0.5, "{}", l.end_x);
 }
 
+/// A number in a table cell whose paragraph has a decimal tab stop and no tab character lines up
+/// its decimal point on the stop, as if a tab came first (in a cell the Tab key moves to the next
+/// cell). It was set flush left (#3733). The same paragraph outside a table needs its tab.
+#[test]
+fn a_decimal_tab_stop_aligns_a_number_in_a_table_cell_without_a_tab() {
+    let number = "\u{2013}773.975";
+    let stop = designcraft_doc::TabStop { position: 34.0, align: TabAlign::Char, leader: String::new(), align_on: ".".into() };
+    let para = ParaFormat { para: ParaAttrs { tabs: Some(vec![stop]), ..Default::default() }, ..Default::default() };
+    let dot_x = |cs: &ComposedStory| {
+        let dot = number.find('.').unwrap();
+        cs.frames.iter().flat_map(|f| &f.lines).flat_map(|l| &l.glyphs).find(|g| g.len > 0 && g.byte == dot).map(|g| g.x)
+    };
+    let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    table.cells[0] = designcraft_doc::Cell::with_text(number, para.clone());
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let cell = cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed");
+    let in_cell = dot_x(&cell.text).expect("the decimal point is set");
+    assert!((in_cell - 34.0).abs() < 0.01, "the decimal point sits on the stop: {in_cell}");
+    // Outside a table, a paragraph without a tab doesn't move to its stop.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 100.0), lid, number, para).unwrap();
+    let in_frame = dot_x(&compose_story(&d, sid, &ComposeOptions::default())).unwrap();
+    assert!(in_frame < in_cell - 1.0, "{in_frame} vs {in_cell}");
+}
+
 const SWATCH_TEXT: &str = "Color holds it all together. A restrained palette of two or three swatches, applied consistently to headlines, rules and backgrounds, gives a publication its voice. Spot inks, tints and gradients are all just named swatches, so a single change ripples through every page.";
 
 /// Worst word-space ratio (excluding last lines) of `text` in a narrow justified column.
