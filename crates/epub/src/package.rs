@@ -5,12 +5,33 @@ use super::css::stylesheet_with;
 use super::fonts::font_file;
 use super::html::{Body, body_html};
 use super::markup::{EpubError, language_tag, story_markup, xml_attr, xml_text};
-use super::{Document, EpubOptions};
+use super::{BTreeMap, Block, Document, EpubOptions, reading_order};
 
 /// The table of contents' title in `language` (a BCP 47 tag or a language name's code), English
 /// for languages without one here.
 pub fn contents_title(language: &str) -> &'static str {
     craft_epub::contents_title(language)
+}
+
+/// The language most of the exported text is in, else English.
+fn text_language(doc: &Document) -> &'static str {
+    let mut chars = BTreeMap::<&'static str, usize>::new();
+    for block in reading_order(doc) {
+        let Block::Story(id) = block else { continue };
+        let Some(story) = doc.story(id) else { continue };
+        let runs: Vec<_> = story.runs().collect();
+        for (para, format) in story.para_ranges().into_iter().zip(&story.paras) {
+            let base = doc.styles.resolve_para(format).1;
+            let first = runs.partition_point(|(r, _)| r.end <= para.start);
+            for (r, f) in runs.iter().skip(first).take_while(|(r, _)| r.start < para.end) {
+                if let Some(tag) = designcraft_doc::language_tag(&doc.styles.resolve_char(&base, f).language) {
+                    let text = story.text.get(r.start.max(para.start)..r.end.min(para.end)).unwrap_or_default();
+                    *chars.entry(tag).or_default() += text.chars().count();
+                }
+            }
+        }
+    }
+    chars.into_iter().max_by_key(|(_, n)| *n).map_or("en", |(tag, _)| tag)
 }
 
 /// A page of a fixed-layout EPUB: its image (PNG), size in points and text (kept for search,
@@ -60,7 +81,9 @@ fn metadata(doc: &Document, opts: &EpubOptions, title: &str, language: &str) -> 
 /// A pre-paginated (fixed-layout) EPUB: one XHTML page per document page.
 pub fn export_fixed_epub(doc: &Document, pages: &[FixedPage], opts: &EpubOptions) -> Result<Vec<u8>, EpubError> {
     let title = capped_title(opts.title.clone().unwrap_or_else(|| doc.metadata_title().to_string()));
-    let lang = language_tag(&opts.language);
+    let text_lang = text_language(doc);
+    let language = if opts.language.trim().is_empty() { text_lang.to_owned() } else { opts.language.clone() };
+    let lang = language_tag(&language);
     let mut resources = Vec::with_capacity(pages.len().saturating_mul(2));
     let mut spine = Vec::with_capacity(pages.len());
     let mut navigation = Vec::with_capacity(pages.len());
@@ -100,8 +123,10 @@ pub fn export_fixed_epub(doc: &Document, pages: &[FixedPage], opts: &EpubOptions
 /// Export the document as a reflowable EPUB 3.
 pub fn export_epub(doc: &Document, opts: &EpubOptions) -> Result<Vec<u8>, EpubError> {
     let title = capped_title(opts.title.clone().unwrap_or_else(|| doc.metadata_title().to_string()));
-    let lang = language_tag(&opts.language);
-    let Body { html: body, images, toc, .. } = body_html(doc, true, opts.split.as_ref(), &|name, _, _| name.to_string());
+    let text_lang = text_language(doc);
+    let language = if opts.language.trim().is_empty() { text_lang.to_owned() } else { opts.language.clone() };
+    let lang = language_tag(&language);
+    let Body { html: body, images, toc, .. } = body_html(doc, true, opts.split.as_ref(), Some(text_lang), &|name, _, _| name.to_string());
     let chapters: Vec<String> = split_chapters(&body)
         .into_iter()
         .map(|part| {
@@ -131,7 +156,7 @@ pub fn export_epub(doc: &Document, opts: &EpubOptions) -> Result<Vec<u8>, EpubEr
             })
             .collect()
     };
-    let heading = opts.toc_title.as_deref().filter(|value| !value.trim().is_empty()).unwrap_or(contents_title(&opts.language));
+    let heading = opts.toc_title.as_deref().filter(|value| !value.trim().is_empty()).unwrap_or(contents_title(&language));
     let mut resources = Vec::new();
     let css = stylesheet_with(doc, &opts.generic_families, &opts.fonts);
     resources.push(craft_epub::Resource::new("css", "style.css", "text/css", css.into_bytes()));

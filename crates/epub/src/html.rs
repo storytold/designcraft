@@ -181,9 +181,16 @@ fn item_index<'a>(doc: &'a Document, order: &[Block]) -> std::collections::HashM
 
 /// The content in reading order as HTML sections and figures; `img_src` names each image
 /// (a package path, or a data URI for single-file HTML).
-pub(crate) fn body_html<'a>(doc: &'a Document, epub: bool, split: Option<&EpubSplit>, img_src: &dyn Fn(&str, &str, &[u8]) -> String) -> Body<'a> {
+pub(crate) fn body_html<'a>(
+    doc: &'a Document,
+    epub: bool,
+    split: Option<&EpubSplit>,
+    text_lang: Option<&str>,
+    img_src: &dyn Fn(&str, &str, &[u8]) -> String,
+) -> Body<'a> {
     let order = reading_order(doc);
     let mut writer = StoryWriter::new(doc, epub, Some(img_src));
+    writer.text_lang = text_lang.map(str::to_string);
     if let Some(split) = split {
         writer.split = split.clone();
     }
@@ -260,7 +267,7 @@ pub fn used_assets(doc: &Document) -> std::collections::BTreeSet<designcraft_doc
 /// Placed and anchored images (not video or sound) without alt text, by asset name: they are exported as
 /// decorative (`alt=""`), which an export can report.
 pub fn images_without_alt(doc: &Document) -> Vec<String> {
-    body_html(doc, true, None, &|name, _, _| name.to_string()).no_alt
+    body_html(doc, true, None, None, &|name, _, _| name.to_string()).no_alt
 }
 
 /// Options for [`export_html`].
@@ -283,7 +290,7 @@ pub fn export_html(doc: &Document, opts: &HtmlOptions) -> String {
     let lang = language_tag(language);
     // Each placement embeds its own copy of the asset; past the budget a placement gets no source.
     let spent = std::cell::Cell::new(0usize);
-    let body = body_html(doc, false, None, &|_, mime, data| {
+    let body = body_html(doc, false, None, None, &|_, mime, data| {
         let n = data.len().div_ceil(3).saturating_mul(4).saturating_add(mime.len() + 13);
         if n > MAX_DATA_URI_BYTES - spent.get() {
             return String::new();

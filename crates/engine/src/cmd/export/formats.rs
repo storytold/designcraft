@@ -289,7 +289,7 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = designcraft_epub::EpubOptions {
         title: p.get("title").and_then(Value::as_str).map(str::to_string),
         author: p.get("author").and_then(Value::as_str).map(str::to_string),
-        language: p.get("language").and_then(Value::as_str).unwrap_or("en").to_string(),
+        language: p.get("language").and_then(Value::as_str).unwrap_or_default().to_string(),
         identifier: p.get("identifier").and_then(Value::as_str).map(str::to_string),
         cover,
         toc_title: p.get("tocTitle").and_then(Value::as_str).map(str::to_string),

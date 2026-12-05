@@ -16,7 +16,7 @@ fn close_list(list: &mut Option<&str>, out: &mut String) {
 }
 
 /// Closes the open preformatted block and list, if any.
-fn close_blocks(list: &mut Option<&str>, pre: &mut Option<(String, bool)>, out: &mut String) {
+fn close_blocks(list: &mut Option<&str>, pre: &mut Option<(String, String)>, out: &mut String) {
     if pre.take().is_some() {
         out.push_str("</pre>\n");
     }
@@ -70,6 +70,8 @@ pub(crate) struct StoryWriter<'a, 'f> {
     heading_ids: Option<String>,
     /// Where EPUB content files start (see [`starts_chapter`]).
     pub(crate) split: EpubSplit,
+    /// The language the text is mostly in (EPUB only): text in another one is marked.
+    pub(crate) text_lang: Option<String>,
     /// Per story (by address): the byte offsets of its footnote and endnote references, so a note's
     /// index is a search, not a count over the text before it.
     note_refs: std::collections::HashMap<usize, (Vec<usize>, Vec<usize>)>,
@@ -99,6 +101,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             no_alt: Vec::new(),
             heading_ids: None,
             split: doc.settings.epub_split.clone(),
+            text_lang: None,
             note_refs: std::collections::HashMap::new(),
             variable_bytes: MAX_VARIABLE_BYTES,
         }
@@ -113,6 +116,15 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         });
         let list = if endnote { end } else { foot };
         list.partition_point(|&p| p < pos)
+    }
+
+    /// `lang` attributes for text in `language` inside an element in `outer` (a tag); none when
+    /// they agree, or the language is unknown.
+    fn lang_attr(&self, language: &str, outer: Option<&str>) -> String {
+        match (outer, designcraft_doc::language_tag(language)) {
+            (Some(outer), Some(tag)) if tag != outer => format!(" lang=\"{tag}\" xml:lang=\"{tag}\""),
+            _ => String::new(),
+        }
     }
 
     fn epub_type(&self, t: &str) -> String {
@@ -140,7 +152,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         let doc = self.doc;
         let mut lead = lead;
         let mut list: Option<&str> = None;
-        let mut pre: Option<(String, bool)> = None;
+        let mut pre: Option<(String, String)> = None;
         let runs: Vec<(std::ops::Range<usize>, &story::CharFormat)> = st.runs().collect();
         for (pi, (r, pf)) in st.para_ranges().into_iter().zip(&st.paras).enumerate() {
             let Some(text) = st.text.get(r.clone()) else { continue };
@@ -153,13 +165,14 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 let (tag, class) = export_mapping(&doc.styles, &pf.style, false, &self.pc);
                 let props = doc.styles.resolve_para(pf).0;
                 let rtl = props.direction == designcraft_doc::TextDirection::RightToLeft;
+                let attrs = format!("{}{}", if rtl { " dir=\"rtl\"" } else { "" }, self.lang_attr(&base.language, self.text_lang.as_deref()));
                 // Chapter files start only at top-level paragraphs, after any open list or
                 // preformatted block is closed, so each file stays balanced.
                 if depth == 0 && self.heading_ids.is_some() && starts_chapter(&self.split, &doc.styles, &pf.style) {
                     close_blocks(&mut list, &mut pre, out);
                     out.push_str(CHAPTER_MARK);
                 }
-                let continues_pre = tag == "pre" && pre.as_ref() == Some(&(class.clone(), rtl));
+                let continues_pre = tag == "pre" && pre.as_ref() == Some(&(class.clone(), attrs.clone()));
                 if !continues_pre && pre.take().is_some() {
                     out.push_str("</pre>\n");
                 }
@@ -182,7 +195,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                         Some(prefix) if depth == 0 && heading_level(tag).is_some() => format!(" id=\"{prefix}-p{pi}\""),
                         _ => String::new(),
                     };
-                    let _ = write!(out, "<{tag}{id} class=\"{}\"{}>", xml_attr(&class), if rtl { " dir=\"rtl\"" } else { "" });
+                    let _ = write!(out, "<{tag}{id} class=\"{}\"{attrs}>", xml_attr(&class));
                 }
                 out.push_str(lead);
                 if lead.is_empty() && text.trim().is_empty() {
@@ -195,7 +208,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 }
                 if tag == "pre" {
                     // Closed when the next paragraph isn't a line of the same block.
-                    pre = Some((class, rtl));
+                    pre = Some((class, attrs));
                 } else {
                     let _ = writeln!(out, "</{tag}>");
                 }
@@ -283,10 +296,12 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             };
             let style = override_css(doc, &f.style, &f.over);
             let style_attr = if style.is_empty() { String::new() } else { format!(" style=\"{}\"", xml_attr(&style)) };
-            if cls.is_empty() && style_attr.is_empty() {
+            let outer = self.text_lang.as_deref().map(|root| designcraft_doc::language_tag(&base.language).unwrap_or(root));
+            let lang = self.lang_attr(&doc.styles.resolve_char(base, f).language, outer);
+            if cls.is_empty() && style_attr.is_empty() && lang.is_empty() {
                 out.push_str(&t);
             } else {
-                let _ = write!(out, "<{ctag}{cls}{style_attr}>{t}</{ctag}>");
+                let _ = write!(out, "<{ctag}{cls}{style_attr}{lang}>{t}</{ctag}>");
             }
         }
     }
