@@ -136,8 +136,11 @@ impl CellLineExtent {
     }
 }
 
-/// Compose a cell story at width `w` (content space, top-left at the origin).
-fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, (left_page, right_page): (bool, bool)) -> CellLayout {
+/// Compose a cell story at width `w` (content space, top-left at the origin). `host` is the frame
+/// the table is set in: the cell takes its page side, and its page numbers, section markers and
+/// text variables show the host's page as the host's own text does (a story composed for a page,
+/// a parent item, still shows the page in `opts`).
+fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, host: &FrameSpec) -> CellLayout {
     let mut spec = FrameSpec {
         id: ItemId(0),
         area: Rect::new(0.0, 0.0, w.max(1.0), 1.0e6),
@@ -145,13 +148,13 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, (lef
         vertical: false,
         exclusions: vec![],
         outline: None,
-        page_name: opts.page_name.clone(),
-        section_marker: opts.section_marker.clone(),
-        page: opts.page,
-        parent: false,
+        page_name: host.page_name.clone(),
+        section_marker: host.section_marker.clone(),
+        page: host.page,
+        parent: host.parent,
         grid: None,
-        left_page,
-        right_page,
+        left_page: host.left_page,
+        right_page: host.right_page,
         page_rect: None,
     };
     let mut cs = crate::compose(doc, &cell.text, std::slice::from_ref(&spec), opts);
@@ -227,7 +230,7 @@ pub(crate) fn place_table(
     let (nr, nc) = (table.nrows(), table.ncols());
     let owners = table.owners();
     let is_owner = |r: usize, c: usize| owners[r * nc + c] == (r, c);
-    let side = (frames[cur.fi].left_page, frames[cur.fi].right_page);
+    let host = &frames[cur.fi];
     // Compose every owner cell.
     let mut layouts: Vec<Option<CellLayout>> = Vec::with_capacity(nr * nc);
     for r in 0..nr {
@@ -239,7 +242,7 @@ pub(crate) fn place_table(
             let cell = &table.cells[r * nc + c];
             let cs = (cell.col_span.max(1) as usize).min(nc - c);
             let w = colx[c + cs] - colx[c] - cell.insets[1] - cell.insets[3];
-            layouts.push(Some(compose_cell(doc, cell, w, opts, side)));
+            layouts.push(Some(compose_cell(doc, cell, w, opts, host)));
         }
     }
     // Row heights.
@@ -872,7 +875,11 @@ mod height_tests {
     }
 
     fn measure(cell: &Cell, width: f64) -> CellLayout {
-        compose_cell(&Document::new(&NewDocument::default()), cell, width, &ComposeOptions::default(), (false, false))
+        let mut doc = Document::new(&NewDocument::default());
+        let layer = doc.default_layer();
+        let (_, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 200.0), layer, "", ParaFormat::default()).unwrap();
+        let host = crate::frame_specs(&doc, sid).remove(0);
+        compose_cell(&doc, cell, width, &ComposeOptions::default(), &host)
     }
 
     fn compose_table(table: Table, height: f64) -> ComposedStory {
