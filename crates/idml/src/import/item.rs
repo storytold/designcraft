@@ -327,12 +327,14 @@ impl<'r> Importer<'r> {
                 } else {
                     // Page items pasted into this frame (Paste Into).
                     let outer = self.parent_layer.replace(item.layer);
-                    let kids: Vec<Arc<Item>> = e
-                        .elements()
-                        .filter(|c| matches!(c.local(), "Rectangle" | "Oval" | "Polygon" | "GraphicLine" | "Group" | "TextFrame"))
-                        .filter_map(|c| self.item(c, Affine::IDENTITY))
-                        .map(Arc::new)
-                        .collect();
+                    // A plain loop: this recurses, and iterator adapters cost a debug build
+                    // several frames, each holding an `Item`, per level.
+                    let mut kids = Vec::new();
+                    for c in e.elements().filter(|c| matches!(c.local(), "Rectangle" | "Oval" | "Polygon" | "GraphicLine" | "Group" | "TextFrame")) {
+                        if let Some(k) = self.item(c, Affine::IDENTITY) {
+                            kids.push(Arc::new(k));
+                        }
+                    }
                     self.parent_layer = outer;
                     if !kids.is_empty() {
                         item.content = Content::Group { items: kids };
