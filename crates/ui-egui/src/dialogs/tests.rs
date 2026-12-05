@@ -3094,13 +3094,11 @@ fn footnote_options_dialog_edits_custom_marks() {
         assert_eq!(d.s("style"), "arabic");
         d.fields.insert("style".into(), json!("custom"));
     }
-    // Drawn with Custom chosen: one empty row to start with (the window's first frame only
-    // measures it).
-    draw(&mut app, &ctx);
-    draw(&mut app, &ctx);
+    // This test edits the legacy dialog draft directly; the framework form owns its own
+    // rendered draft. Exercise the row operations here and the live form in text_forms tests.
     {
         let d = app.ui.dialog.as_mut().unwrap();
-        assert_eq!(d.n("markCount"), Some(1.0));
+        add_mark_row(d);
         add_mark_row(d);
         add_mark_row(d);
         assert_eq!(d.n("markCount"), Some(3.0));
@@ -3146,10 +3144,8 @@ fn footnote_options_dialog_cuts_a_long_mark() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
     app.run("app.footnoteOptionsDialog", json!({})).unwrap();
-    let ctx = egui::Context::default();
     app.ui.dialog.as_mut().unwrap().fields.insert("style".into(), json!("custom"));
-    draw(&mut app, &ctx);
-    draw(&mut app, &ctx);
+    add_mark_row(app.ui.dialog.as_mut().unwrap());
     let long = "\u{2726}".repeat(designcraft_doc::MAX_MARK_CHARS + 8);
     app.ui.dialog.as_mut().unwrap().fields.insert("mark.0.text".into(), json!(long));
     confirm(&mut app).unwrap();
