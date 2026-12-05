@@ -11860,6 +11860,56 @@ fn a_page_number_in_a_table_cell_shows_the_page_of_its_frame() {
     assert_eq!(shown, d.page_name(0));
 }
 
+/// A table set on in a frame on another page shows that page's number in its cells: when the
+/// whole table moves on, and in the rows and repeated header of a table that breaks across the
+/// pages. The cells were composed only for the frame the table starts in (#3730 review).
+#[test]
+fn a_page_number_in_a_table_cell_follows_the_page_its_row_is_set_on() {
+    let marker = story::PAGE_NUMBER.to_string();
+    let compose_in = |first_height: f64| {
+        let (mut d, sid, _) = doc_with("", Rect::new(36.0, 36.0, 156.0, 36.0 + first_height), ParaAttrs::default());
+        let mut table = designcraft_doc::Table::new(1, 6, 1, 1, 0, 100.0);
+        for cell in &mut table.cells {
+            *cell = designcraft_doc::Cell::with_text(&marker, ParaFormat::default());
+        }
+        d.story_mut(sid).unwrap().insert_table(0, table);
+        let mut specs = frame_specs(&d, sid);
+        specs[0].page_name = Some("9".into());
+        let mut next = specs[0].clone();
+        next.id = ItemId(1 << 40);
+        next.area = Rect::new(36.0, 36.0, 156.0, 756.0);
+        next.page_name = Some("10".into());
+        specs.push(next);
+        compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default())
+    };
+    // (shown text, repeated header) of each cell set in frame `fi`.
+    let cells = |cs: &ComposedStory, fi: usize| -> Vec<(String, bool)> {
+        cs.frames[fi]
+            .tables
+            .iter()
+            .flat_map(|t| &t.cells)
+            .map(|c| {
+                let shown =
+                    c.text.frames.iter().flat_map(|f| &f.lines).flat_map(|l| &l.glyphs).filter(|g| g.visible).map(|g| g.rendered_char).collect();
+                (shown, c.repeated)
+            })
+            .collect()
+    };
+    // A frame too short for the header and a row: the table moves on whole.
+    let moved = compose_in(10.0);
+    assert!(cells(&moved, 0).is_empty());
+    let on = cells(&moved, 1);
+    assert_eq!(on.len(), 7, "{on:?}");
+    assert!(on.iter().all(|(s, _)| s == "10"), "{on:?}");
+    // A frame for the header and a row or two: the table breaks, and its header repeats.
+    let split = compose_in(70.0);
+    let (first, second) = (cells(&split, 0), cells(&split, 1));
+    assert!(first.len() >= 2 && second.len() >= 2, "{first:?} {second:?}");
+    assert!(first.iter().all(|(s, _)| s == "9"), "{first:?}");
+    assert!(second.iter().all(|(s, _)| s == "10"), "{second:?}");
+    assert!(second.iter().any(|(_, repeated)| *repeated), "the header repeats: {second:?}");
+}
+
 /// A paragraph that runs on from a frame on page 9 into one on page 10: each page number shows
 /// the page of the frame its line is set in, and takes the width of that number. Shaping took the
 /// frame at the paragraph's start for all of them, so page 10 showed 9s (#2886).
