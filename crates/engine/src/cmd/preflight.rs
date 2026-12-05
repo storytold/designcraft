@@ -1,6 +1,7 @@
 //! Live preflight (the Preflight panel and the status-bar indicator): overset text, missing
 //! fonts and glyphs, missing or low-resolution graphics, RGB content in print documents, empty
-//! text frames, white or [Paper] set to overprint; and, when asked for, total ink over a limit.
+//! text frames, white or [Paper] set to overprint, hyphenation asked for in a language with no
+//! patterns; and, when asked for, total ink over a limit.
 
 use designcraft_compose::{Cache, ComposedStory};
 use designcraft_doc::{Content, Document, Intent, Item, SpreadRef};
@@ -12,6 +13,7 @@ use serde_json::{Value, json};
 use super::{CommandSpec, LinkListChecks, bad, cmd, has_doc};
 use crate::{Result, Session};
 
+mod hyphenation;
 mod ink_limit;
 mod white_overprint;
 
@@ -323,8 +325,10 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
             });
         }
     }
+    let mut unhyphenated = hyphenation::Found::new();
     // Nested note and cell text uses paragraph rules too.
     super::fonts::for_each_story(d, &mut |story| {
+        hyphenation::scan(d, cache, story, &mut unhyphenated);
         let ranges = story.para_ranges();
         // The byte ranges its frames show, asked for at the first white ruby or kenten.
         let mut shown = None;
@@ -415,6 +419,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
     for message in unsupported_typography {
         out.push(Issue { severity: "warning", kind: "unsupportedTypography", message, item: None, page: None });
     }
+    hyphenation::report(d, unhyphenated, &mut out);
     let (white_items, printed_frames) = white_overprint::printed(cache, d);
     for (item, parts) in white_text {
         // A frame PDF export leaves out (hidden, nonprinting, on a hidden or nonprintable layer,
