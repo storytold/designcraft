@@ -89,7 +89,14 @@ fn a_standard_is_kept_for_one_chapter_and_refused_for_a_merge() {
 #[test]
 fn options_that_cannot_be_honoured_are_errors() {
     let (_d, mut s) = book();
-    for p in [json!({"standard": "x9"}), json!({"pages": "9"}), json!({"pages": "5,1"})] {
+    for p in [
+        json!({"standard": "x9"}),
+        json!({"pages": "9"}),
+        json!({"pages": "5,1"}),
+        json!({"tagged": true}),
+        json!({"view": "fitPage"}),
+        json!({"author": "A. Writer"}),
+    ] {
         assert!(s.execute("book.exportPdf", &p).is_err(), "{p}");
     }
 }
