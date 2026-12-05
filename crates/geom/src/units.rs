@@ -155,7 +155,14 @@ pub fn parse_measure(input: &str, default: Unit) -> Result<f64, MeasureError> {
 /// Like [`parse_measure`] but `%` is resolved against `percent_base` (points).
 pub fn parse_measure_rel(input: &str, default: Unit, percent_base: Option<f64>) -> Result<f64, MeasureError> {
     let err = || MeasureError(input.to_string());
-    let s: String = input.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    let s: String = input
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| match c {
+            '\u{ff01}'..='\u{ff5e}' => char::from((c as u32 - 0xfee0) as u8).to_ascii_lowercase(),
+            _ => c.to_ascii_lowercase(),
+        })
+        .collect();
     if s.is_empty() {
         return Err(err());
     }
@@ -245,14 +252,15 @@ fn parse_single(tok: &str, default: Unit, percent_base: Option<f64>) -> Option<f
     let n: f64 = num.parse().ok()?;
     let unit = match suffix {
         "" => default,
-        "pt" | "pts" | "point" | "points" => Unit::Points,
+        "pt" | "pts" | "point" | "points" | "磅" | "点" | "點" | "ポイント" | "포인트" => Unit::Points,
         "px" | "pixel" | "pixels" => Unit::Pixels,
-        "in" | "inch" | "inches" | "\"" | "i" => Unit::Inches,
-        "mm" | "millimeter" | "millimeters" => Unit::Millimeters,
-        "cm" | "centimeter" | "centimeters" => Unit::Centimeters,
+        "in" | "inch" | "inches" | "\"" | "i" | "英寸" | "インチ" | "인치" | "˝" => Unit::Inches,
+        "mm" | "millimeter" | "millimeters" | "毫米" | "ミリ" | "㎜" | "밀리미터" => Unit::Millimeters,
+        "cm" | "centimeter" | "centimeters" | "厘米" | "公分" | "センチ" | "센티미터" => Unit::Centimeters,
         "ag" | "agate" | "agates" => Unit::Agates,
-        "q" => Unit::Q,
-        "h" | "ha" => Unit::Ha,
+        "q" | "級" | "급" | "gp" => Unit::Q,
+        "h" | "ha" | "歯" => Unit::Ha,
+        "pi" => Unit::Picas,
         _ => return None,
     };
     Some(unit.to_pt(n))
@@ -302,6 +310,24 @@ pub fn format_measure_prec(pt: f64, unit: Unit, decimals: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measurement_fields_accept_full_width_input_and_unit_words() {
+        for (input, ascii) in [
+            ("１２ｍｍ", "12mm"),
+            ("１３Ｑ", "13Q"),
+            ("５．５毫米　＋　２點", "5.5mm + 2pt"),
+            ("2公分", "2cm"),
+            ("1英寸", "1in"),
+            ("5㎜", "5mm"),
+            ("13級", "13Q"),
+            ("22歯", "22H"),
+            ("12포인트", "12pt"),
+            ("2pi", "2p"),
+        ] {
+            assert_eq!(parse_measure(input, Unit::Points), parse_measure(ascii, Unit::Points), "{input}");
+        }
+    }
 
     #[test]
     fn ruler_major_spacing_steps_1_2_5_10() {
