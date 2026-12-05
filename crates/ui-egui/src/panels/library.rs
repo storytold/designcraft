@@ -1043,6 +1043,22 @@ mod book_workflow_tests {
     }
 
     #[test]
+    fn installed_book_export_shows_its_warnings_in_the_status_line() {
+        let (f, mut app) = fixture(false);
+        let mut chapter = designcraft_engine::Session::new();
+        chapter.execute("file.open", &json!({"path":f.chapters[1]})).unwrap();
+        chapter.execute("page.transition", &json!({"pages":[1],"kind":"wipe"})).unwrap();
+        chapter.execute("file.save", &json!({})).unwrap();
+        let pdf = f._dir.path().join("Book.pdf").to_string_lossy().into_owned();
+        app.answer_dialogs(answer_with(Some(pdf)));
+        let mut h = harness(app);
+        export_pdf(&mut h);
+        h.state_mut().app.settle_dialogs();
+        let status = &h.state().app.ui.status;
+        assert!(status.contains(&f.chapters[1]) && status.contains("transitions"), "{status}");
+    }
+
+    #[test]
     fn installed_book_export_after_a_pdf_x_export_starts_without_a_standard() {
         let (f, mut app) = fixture(false);
         app.ui.pdf_export.standard = "x4".to_owned();
