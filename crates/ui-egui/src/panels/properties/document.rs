@@ -393,7 +393,7 @@ mod framework {
         let b = block(ui, h);
         let id = cid(ui, "adjust-layout");
         if button(ui, Some(sub(b, 0.0, 0.0, fw, h)), id, crate::i18n::tr(&lang, "Adjust Layout"), true).clicked() {
-            crate::dialogs::open_document_setup(app);
+            crate::dialogs::open_adjust_layout(app);
         }
         divider(ui);
         // Page: the page box, Insert Page and Delete Page, Edit Page.
