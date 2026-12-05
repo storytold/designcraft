@@ -6290,11 +6290,10 @@ fn split_drop_cap(
     // below the baseline. It's sized by its ink instead, ink to ink as a Latin cap is (the body's
     // capitals are inked from the cap line down to the baseline): from the ink top of the CJK text
     // after it down to that text's ink bottom on line `lines`, and raised (or, inked only above
-    // it, lowered) so its ink bottom sits there. Spaces (the nonbreaking one too) among its
-    // characters don't count; a Latin letter or a digit, fullwidth (Ａ, １) or not, makes it a
+    // it, lowered) so its ink bottom sits there. Spaces and punctuation among its characters
+    // don't count; a letter or a digit that isn't CJK (Latin, fullwidth Ａ or １ too) makes it a
     // mixed cap, sized by the cap height.
-    let cjk =
-        dc.iter().any(|g| cjk_drop_cap_char(g.ch)) && dc.iter().all(|g| g.len == 0 || g.is_space() || g.ch == shape::NBSP || cjk_drop_cap_char(g.ch));
+    let cjk = dc.iter().any(|g| cjk_drop_cap_char(g.ch)) && dc.iter().all(|g| g.len == 0 || cjk_drop_cap_char(g.ch) || !g.ch.is_alphanumeric());
     let (ink_top, ink_bottom) = if cjk { ink_extent(db, &dc) } else { (0.0, 0.0) };
     let (body_top, body_bottom) =
         if cjk { ink_extent(db, glyphs.iter().filter(|g| g.len > 0 && cjk_drop_cap_char(g.ch)).take(16)) } else { (0.0, 0.0) };
@@ -6302,7 +6301,8 @@ fn split_drop_cap(
     // (一, ー, 〜: ink under a third of an em tall) is a stroke, not a letter-sized shape: sized by
     // its ink it would be blown up to fill the drop, so it keeps the cap height.
     let tall = ink_top + ink_bottom > 0.0 && ink_top + ink_bottom >= own_size / 3.0;
-    let by_ink = cjk && lines > 1 && tall && body_top > 0.0;
+    // Text inked only below its baseline has a negative top, but it has ink to measure.
+    let by_ink = cjk && lines > 1 && tall && body_top + body_bottom > 0.0;
     let (own, target) = if by_ink { (ink_top + ink_bottom, drop + body_top + body_bottom) } else { (own, drop + cap) };
     let k = if own > 0.0 { target / own * ratio } else { 1.0 };
     let k = if lines == 1 { k.min(1.0) } else { k };

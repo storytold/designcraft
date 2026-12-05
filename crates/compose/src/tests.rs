@@ -5670,7 +5670,7 @@ fn hangul_drop_cap(family: &str, glyph: char, edit: impl FnOnce(&mut designcraft
 
 /// A three-line drop cap of `cap` (its 가 drawn as `glyph`), the text after it drawn as `body`.
 fn hangul_drop_cap_of(family: &str, glyph: char, body: char, cap: &str, edit: impl FnOnce(&mut designcraft_doc::Story, usize)) -> ComposedStory {
-    let mut map = vec![('가', glyph), (' ', ' '), ('\u{A0}', ' '), ('Ａ', 'A'), ('１', '1')];
+    let mut map = vec![('가', glyph), (' ', ' '), ('\u{A0}', ' '), ('\u{202F}', ' '), ('Ａ', 'A'), ('１', '1'), ('“', '"'), ('"', '"'), ('(', '(')];
     map.extend("나다라마바사".chars().map(|c| (c, body)));
     let font = designcraft_fonts::testing::font_mapping(family, &map).unwrap();
     designcraft_fonts::FontDb::global().add_font(font);
@@ -5720,6 +5720,43 @@ fn a_nonbreaking_space_in_a_cjk_drop_cap_keeps_it_sized_by_its_ink() {
     let dc = &lines[0].glyphs[0];
     let (_, bottom) = ink_of(dc, lines[0].baseline);
     assert!((bottom - lines[2].baseline).abs() < 0.01, "ink bottom {bottom}, line 3 {}", lines[2].baseline);
+}
+
+/// Punctuation and a narrow no-break space among a CJK drop cap's characters keep it CJK: only a
+/// letter or a digit that isn't CJK makes it mixed.
+#[test]
+fn punctuation_in_a_cjk_drop_cap_keeps_it_sized_by_its_ink() {
+    for (family, cap) in [
+        ("DC Test Drop Hangul Curly Quote", "“가"),
+        ("DC Test Drop Hangul Quote", "\"가"),
+        ("DC Test Drop Hangul Paren", "(가"),
+        ("DC Test Drop Hangul Narrow Nbsp", "가\u{202F}"),
+    ] {
+        let cs = hangul_drop_cap_of(family, 'g', 'H', cap, |_, _| {});
+        let lines = all_lines(&cs);
+        let ga = cap.find('가').unwrap();
+        let dc = lines[0].glyphs.iter().find(|g| g.byte == ga).unwrap();
+        let (_, bottom) = ink_of(dc, lines[0].baseline);
+        assert!((bottom - lines[2].baseline).abs() < 0.01, "{cap}: ink bottom {bottom}, line 3 {}", lines[2].baseline);
+    }
+}
+
+/// Text inked only below its baseline still has ink to measure: a CJK drop cap beside it is sized
+/// by that ink, not by the cap height.
+#[test]
+fn a_cjk_drop_cap_beside_text_inked_below_its_baseline_is_sized_by_its_ink() {
+    // The text after the drop cap is drawn as _ (ink only below the baseline).
+    let cs = hangul_drop_cap_of("DC Test Drop Hangul Underscore Text", 'g', '_', "가", |_, _| {});
+    let lines = all_lines(&cs);
+    let dc = &lines[0].glyphs[0];
+    let (top, bottom) = ink_of(dc, lines[0].baseline);
+    let body = |l: usize| {
+        let line = lines[l];
+        line.glyphs.iter().filter(|g| g.byte > 0).map(|g| ink_of(g, line.baseline)).find(|(t, b)| b > t).unwrap()
+    };
+    assert!(body(0).0 > lines[0].baseline, "the text is inked only below its baseline");
+    assert!((bottom - body(2).1).abs() < 0.01, "ink bottom {bottom}, the text's on line 3 {}", body(2).1);
+    assert!((top - body(0).0).abs() < 0.01, "ink top {top}, the text's on line 1 {}", body(0).0);
 }
 
 /// A fullwidth Latin letter or digit (Ａ, １) is a Latin letter or a digit: with one, a CJK drop
