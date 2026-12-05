@@ -288,6 +288,7 @@ fn ruby_longer(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharFields) {
         }
     });
     ccheck(ui, d, cf, "rubyAutoAlign", &tr(app, "Auto Align at Line Start/End"), true);
+    ccheck(ui, d, cf, "rubyAdjustLeading", &tr(app, "Ruby Adjusts Leading"), true);
 }
 
 /// Ruby Color / Kenten Color (`prefix` "ruby" or "kenten"): the fill or stroke swatch (Text Color: the text's own),

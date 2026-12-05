@@ -10,6 +10,8 @@
 //! The browser build has no native dialogs: Open goes through `Services::open_async` and the
 //! inbox, and Save hands the suggested name to `Services::download`.
 
+use std::path::PathBuf;
+
 use super::{DesignApp, Value, json};
 
 /// What runs with the chosen path, on the frame the answer arrives.
@@ -112,9 +114,24 @@ impl DesignApp {
         bound: Bound,
         then: impl FnOnce(&mut DesignApp, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
+        self.ask_open_at(purpose, bound, None, then)
+    }
+
+    /// Ask to open a file, suggesting `directory` as the starting location when given.
+    #[track_caller]
+    pub(crate) fn ask_open_at(
+        &mut self,
+        purpose: &str,
+        bound: Bound,
+        directory: Option<PathBuf>,
+        then: impl FnOnce(&mut DesignApp, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut dialog = craft_dialogs::FileDialog::open();
+            if let Some(directory) = directory {
+                dialog = dialog.directory(directory);
+            }
             for filter in open_filters(purpose) {
                 dialog = dialog.filter(filter.name, filter.extensions);
             }
@@ -123,23 +140,27 @@ impl DesignApp {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (purpose, bound, then);
+            let _ = (purpose, bound, directory, then);
             Err(NO_PICKER.into())
         }
     }
 
-    /// [`Self::ask_open`] for a dialog that takes several files: `then` runs with their paths,
+    /// [`Self::ask_open_at`] for a dialog that takes several files: `then` runs with their paths,
     /// in the order chosen.
     #[track_caller]
     pub(crate) fn ask_open_many(
         &mut self,
         purpose: &str,
         bound: Bound,
+        directory: Option<PathBuf>,
         then: impl FnOnce(&mut DesignApp, Vec<String>) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut dialog = craft_dialogs::FileDialog::open_many();
+            if let Some(directory) = directory {
+                dialog = dialog.directory(directory);
+            }
             for filter in open_filters(purpose) {
                 dialog = dialog.filter(filter.name, filter.extensions);
             }
@@ -148,9 +169,17 @@ impl DesignApp {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (purpose, bound, then);
+            let _ = (purpose, bound, directory, then);
             Err(NO_PICKER.into())
         }
+    }
+
+    /// A missing document directory leaves the starting location up to the system picker.
+    pub(crate) fn open_dialog_document_folder(&self) -> Option<PathBuf> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.session.active().and_then(|d| d.path.as_deref()).and_then(folder_of).filter(|folder| folder.is_dir());
+        #[cfg(target_arch = "wasm32")]
+        None
     }
 
     /// Ask for a folder, the dialog titled `title` (File › Export Layouts and Versions). `then`
@@ -463,9 +492,18 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
             OpenFilter { name: "Text (Word, RTF, plain, Excel)", extensions: &["docx", "rtf", "txt", "md", "xlsx"] },
             OpenFilter { name: "Video and sound", extensions: &["mp4", "m4v", "mov", "webm", "mp3", "m4a", "wav", "ogg"] },
         ],
-        _ => &[
+        // A document the Book panel adds, or a document to load styles from: a book is not one.
+        "document" | "styles" => &[
             OpenFilter { name: "DesignCraft, IDML or InDesign", extensions: &["designcraft", "idml", "indd", "indt"] },
             OpenFilter { name: "DesignCraft", extensions: &["designcraft"] },
+            OpenFilter { name: "InDesign Markup (IDML)", extensions: &["idml"] },
+            OpenFilter { name: "InDesign document or template (INDD, INDT)", extensions: &["indd", "indt"] },
+            OpenFilter { name: "All files", extensions: &[ALL_FILES] },
+        ],
+        _ => &[
+            OpenFilter { name: "DesignCraft, Book, IDML or InDesign", extensions: &["designcraft", "dcbook", "idml", "indd", "indt"] },
+            OpenFilter { name: "DesignCraft", extensions: &["designcraft"] },
+            OpenFilter { name: "Book", extensions: &["dcbook"] },
             OpenFilter { name: "InDesign Markup (IDML)", extensions: &["idml"] },
             OpenFilter { name: "InDesign document or template (INDD, INDT)", extensions: &["indd", "indt"] },
             // Files saved without an extension; `file.open` tells the formats apart by content.
@@ -602,6 +640,18 @@ mod tests {
             assert!(documents.first().is_some_and(|filter| filter.extensions.contains(&ext)), "{ext} is missing from the first Open filter");
         }
         assert!(documents.last().is_some_and(|filter| filter.extensions == [ALL_FILES]), "files without an extension can be picked");
+    }
+
+    /// The Book panel's Add Document and Load Styles take a document, never a book file, which
+    /// only File › Open lists.
+    #[test]
+    fn document_pickers_other_than_open_leave_out_book_files() {
+        let lists_books = |purpose: &str| open_filters(purpose).iter().any(|filter| filter.extensions.contains(&"dcbook"));
+        assert!(lists_books("open"), "File › Open lists book files");
+        for purpose in ["document", "styles"] {
+            assert!(!lists_books(purpose), "{purpose} lists book files");
+            assert!(open_filters(purpose).iter().any(|filter| filter.extensions.contains(&"designcraft")), "{purpose} lists documents");
+        }
     }
 
     #[test]

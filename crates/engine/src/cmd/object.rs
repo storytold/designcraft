@@ -80,7 +80,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Rotate",
             ["Object", "Transform"],
             None,
-            "{angle (degrees, CCW), ref?: 0..8 (reference point of the selection bounds, default 4: centre), ids?}",
+            "{angle (degrees, CCW), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), ids?}",
             has_selection,
             transform_rotate
         ),
@@ -124,7 +124,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shear",
             ["Object", "Transform"],
             None,
-            "{angle (degrees), ref?: 0..8 (reference point of the selection bounds, default 4: centre), ids?}",
+            "{angle (degrees), ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), ids?}",
             has_selection,
             |s, p| {
                 let a = f64_or(p, "angle", 0.0).clamp(-85.0, 85.0).to_radians().tan();
@@ -145,7 +145,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Flip",
             ["Object", "Transform"],
             None,
-            "{axis: horizontal|vertical, ref?: 0..8 (reference point of the selection bounds, default 4: centre), ids?}",
+            "{axis: horizontal|vertical, ref?: 0..8 (reference point of the selection bounds, default 4: centre; with one object or group, 4 is the object's own centre, not its bounding box's), ids?}",
             has_selection,
             |s, p| {
                 let h = str_param(p, "axis") != Some("vertical");
@@ -1164,6 +1164,17 @@ fn line_create(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Deep-copy items `ids` from `src` into `dst` spread `to` (fresh ids; text frames get story copies).
 pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: SpreadRef, off: Vec2) -> Result<Vec<ItemId>> {
+    duplicate_from_with_story_map(dst, src, ids, to, off).map(|(items, _)| items)
+}
+
+/// Copy items and retain the complete story-ID map, including stories in nested groups.
+pub(super) fn duplicate_from_with_story_map(
+    dst: &mut Document,
+    src: &Document,
+    ids: &[ItemId],
+    to: SpreadRef,
+    off: Vec2,
+) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
     let mut out = Vec::new();
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
     let mut item_ids = HashMap::new();
@@ -1183,7 +1194,7 @@ pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: Sp
     }
     reorder_copied_threads(dst, src, &story_map, &item_ids);
     retarget_copied_xrefs(dst, src, &story_map);
-    Ok(out)
+    Ok((out, story_map))
 }
 
 /// Groups, and tables and notes in table cells, nesting deeper than this are not copied: [`renumber`] reports them.
@@ -1826,8 +1837,8 @@ fn clear_transformations(s: &mut Session, p: &Value) -> Result<Value> {
             if matches!(it.content, Content::Group { .. }) && it.shape == Shape::Group {
                 continue;
             }
-            let c = it.bounds().center();
             let inner = it.inner_bounds().center();
+            let c = it.xf * inner;
             it.xf = Affine::translate(c - inner);
         }
         ok()
@@ -1839,7 +1850,11 @@ fn apply_about_ref(s: &mut Session, p: &Value, a: Affine) -> Result<Value> {
     let ids = targets(s, p)?;
     let rf = p.get("ref").and_then(Value::as_u64).unwrap_or(4).min(8) as usize;
     s.edit(|d, _| {
-        let c = designcraft_geom::reference_point(union_bounds(d, &ids), rf);
+        let single = ids.first().copied().filter(|first| ids.iter().all(|id| id == first));
+        let c = match (rf, single.and_then(|id| d.item(id))) {
+            (4, Some(it)) => it.xf * it.local_bounds().center(),
+            _ => designcraft_geom::reference_point(union_bounds(d, &ids), rf),
+        };
         let m = Affine::translate(c.to_vec2()) * a * Affine::translate(-c.to_vec2());
         for id in &ids {
             if let Some(it) = d.item_mut(*id) {
@@ -1915,7 +1930,7 @@ fn transform_values(s: &mut Session, p: &Value, ids: &[ItemId], rf: usize) -> Re
             let Some(it) = d.item(*id) else { continue };
             // The reference point, on the pasteboard, then in the measuring space.
             let full = d.find(*id).map_or(Affine::IDENTITY, |l| d.parent_xf(&l));
-            let spread_a = designcraft_geom::reference_point((full * it.xf).transform_rect_bbox(it.inner_bounds()), rf);
+            let spread_a = designcraft_geom::reference_point(it.transform_bounds_under(full), rf);
             let a = if totals { spread_a } else { full.inverse() * spread_a };
             let v = designcraft_geom::decompose::decompose(cur);
             let mut t = v;
@@ -2938,9 +2953,9 @@ pub fn text_frame_options_frames(s: &Session) -> Vec<ItemId> {
 }
 
 /// Text Frame Options act on the selected objects, or with the Type tool on the frames that hold
-/// the caret or the selected text.
+/// the caret or the selected text. A caret whose story gives no frame leaves nothing to act on.
 fn has_selection_or_text(s: &Session) -> std::result::Result<(), String> {
-    if s.active().is_some_and(|d| d.selection.text.is_some()) {
+    if s.active().is_some_and(|d| d.selection.text.is_some()) && !text_frame_options_frames(s).is_empty() {
         return Ok(());
     }
     has_selection(s)
@@ -5286,6 +5301,147 @@ mod reference_point_tests {
         s.execute("transform.flip", &json!({"axis": "horizontal", "ref": 5, "ids": [id.0]})).unwrap();
         let b = item(&s).bounds();
         assert!((b.x0 - 150.0).abs() < 1e-9 && (b.x1 - 200.0).abs() < 1e-9 && (b.y0 - 0.0).abs() < 1e-9, "{b:?}");
+    }
+
+    #[test]
+    fn rotating_uneven_objects_keeps_the_rotation_center_fixed() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let anchors = |s: &Session, id: ItemId| -> Vec<Point> {
+            let it = s.doc().unwrap().doc.item(id).unwrap();
+            it.path.subpaths.iter().flat_map(|sp| sp.anchors.iter().map(|a| it.xf * a.p)).collect()
+        };
+
+        // 3-sided polygon: 12 x 30° rotations return every vertex to its start, and Clear restores it too.
+        let tri = ItemId(
+            s.execute("frame.create", &json!({"rect": [100, 100, 200, 200], "shape": "polygon", "sides": 3, "content": "unassigned"})).unwrap()["id"]
+                .as_u64()
+                .unwrap(),
+        );
+        let tri_start = anchors(&s, tri);
+        let tri_center = Point::new(150.0, 150.0);
+        for _ in 0..12 {
+            s.execute("transform.rotate", &json!({"angle": 30, "ids": [tri.0]})).unwrap();
+            let it = s.doc().unwrap().doc.item(tri).unwrap();
+            assert!((it.transform_bounds_under(Affine::IDENTITY).center() - tri_center).hypot() < 1e-9);
+        }
+        for (got, want) in anchors(&s, tri).iter().zip(&tri_start) {
+            assert!((*got - *want).hypot() < 1e-6, "polygon drifted: {got:?} != {want:?}");
+        }
+        s.execute("transform.rotate", &json!({"angle": 45, "ids": [tri.0]})).unwrap();
+        s.execute("transform.clear", &json!({"ids": [tri.0]})).unwrap();
+        for (got, want) in anchors(&s, tri).iter().zip(&tri_start) {
+            assert!((*got - *want).hypot() < 1e-6, "clear shifted polygon: {got:?} != {want:?}");
+        }
+
+        // Irregular L-shaped path: +35°, +55°, -90° returns to the exact starting position.
+        let lshape = ItemId(
+            s.execute(
+                "path.create",
+                &json!({
+                    "anchors": [
+                        {"p": [100, 100]},
+                        {"p": [200, 100]},
+                        {"p": [200, 120]},
+                        {"p": [120, 120]},
+                        {"p": [120, 200]},
+                        {"p": [100, 200]}
+                    ],
+                    "closed": true
+                }),
+            )
+            .unwrap()["id"]
+                .as_u64()
+                .unwrap(),
+        );
+        let l_start = anchors(&s, lshape);
+        for angle in [35.0, 55.0, -90.0] {
+            s.execute("transform.rotate", &json!({"angle": angle, "ids": [lshape.0]})).unwrap();
+        }
+        for (got, want) in anchors(&s, lshape).iter().zip(&l_start) {
+            assert!((*got - *want).hypot() < 1e-6, "path drifted: {got:?} != {want:?}");
+        }
+
+        // Uneven group: both transform.rotate and transform.set keep its centre fixed.
+        let big = s.execute("frame.create", &json!({"rect": [100, 100, 200, 200], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let small = s.execute("frame.create", &json!({"rect": [200, 100, 220, 120], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let grp = ItemId(s.execute("object.group", &json!({"ids": [big, small]})).unwrap()["id"].as_u64().unwrap());
+        let grp_bounds0 = s.doc().unwrap().doc.item(grp).unwrap().bounds();
+        let grp_center = grp_bounds0.center();
+        for angle in [45.0, 45.0, -90.0] {
+            s.execute("transform.rotate", &json!({"angle": angle, "ids": [grp.0]})).unwrap();
+            let it = s.doc().unwrap().doc.item(grp).unwrap();
+            assert!((it.transform_bounds_under(Affine::IDENTITY).center() - grp_center).hypot() < 1e-9);
+        }
+        let b = s.doc().unwrap().doc.item(grp).unwrap().bounds();
+        assert!((b.x0 - grp_bounds0.x0).abs() < 1e-6 && (b.y0 - grp_bounds0.y0).abs() < 1e-6, "{b:?} != {grp_bounds0:?}");
+        for rot in [45.0, 90.0, 0.0] {
+            s.execute("transform.set", &json!({"rotation": rot, "ref": 4, "ids": [grp.0]})).unwrap();
+            let it = s.doc().unwrap().doc.item(grp).unwrap();
+            assert!((it.transform_bounds_under(Affine::IDENTITY).center() - grp_center).hypot() < 1e-9);
+        }
+        let b = s.doc().unwrap().doc.item(grp).unwrap().bounds();
+        assert!((b.x0 - grp_bounds0.x0).abs() < 1e-6 && (b.y0 - grp_bounds0.y0).abs() < 1e-6, "{b:?} != {grp_bounds0:?}");
+    }
+
+    #[test]
+    fn explicit_edge_reference_and_scale_inverse_stay_accurate_on_rotated_uneven_shapes() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let anchors = |s: &Session, id: ItemId| -> Vec<Point> {
+            let it = s.doc().unwrap().doc.item(id).unwrap();
+            it.path.subpaths.iter().flat_map(|sp| sp.anchors.iter().map(|a| it.xf * a.p)).collect()
+        };
+
+        // Right triangle rotated 45° CW: geometric bottom-centre (ref=7) is (50, 50), not the
+        // transformed inner-rect bottom (~120.71). Rotating about ref=7 keeps that geometric point fixed.
+        let rtri = ItemId(
+            s.execute("path.create", &json!({"anchors": [{"p": [0, 0]}, {"p": [100, 0]}, {"p": [0, 100]}], "closed": true})).unwrap()["id"]
+                .as_u64()
+                .unwrap(),
+        );
+        s.execute("transform.rotate", &json!({"angle": -45, "ids": [rtri.0]})).unwrap();
+        let bottom_before = designcraft_geom::reference_point(s.doc().unwrap().doc.item(rtri).unwrap().bounds(), 7);
+        assert!((bottom_before - Point::new(50.0, 50.0)).hypot() < 1e-6, "{bottom_before:?}");
+        let xf_before = s.doc().unwrap().doc.item(rtri).unwrap().xf;
+        let inner_at_bottom = xf_before.inverse() * bottom_before;
+        s.execute("transform.rotate", &json!({"angle": 30, "ref": 7, "ids": [rtri.0]})).unwrap();
+        let xf_after = s.doc().unwrap().doc.item(rtri).unwrap().xf;
+        assert!(((xf_after * inner_at_bottom) - bottom_before).hypot() < 1e-6, "ref=7 did not stay pinned at geometric bottom-centre");
+
+        // Rotated unassigned triangle: non-uniform and uniform scale/inverse pairs return every vertex
+        // to its pre-scale position without drifting when scale_item bakes the path.
+        let tri = ItemId(
+            s.execute("path.create", &json!({"anchors": [{"p": [50, 0]}, {"p": [100, 100]}, {"p": [0, 100]}], "closed": true})).unwrap()["id"]
+                .as_u64()
+                .unwrap(),
+        );
+        s.execute("transform.rotate", &json!({"angle": 45, "ids": [tri.0]})).unwrap();
+        let before_scale = anchors(&s, tri);
+        for (sx, sy) in [(2.0, 1.0), (0.5, 1.0), (2.0, 2.0), (0.5, 0.5)] {
+            s.execute("transform.scale", &json!({"sx": sx, "sy": sy, "ids": [tri.0]})).unwrap();
+        }
+        for (got, want) in anchors(&s, tri).iter().zip(&before_scale) {
+            assert!((*got - *want).hypot() < 1e-6, "scale/inverse drifted: {got:?} != {want:?}");
+        }
+
+        // Multi-selection of a rotated triangle enclosed in a square: the geometric outline union
+        // follows the square so rotating and reversing restores both objects without drift.
+        let inner_tri = ItemId(
+            s.execute("path.create", &json!({"anchors": [{"p": [0, 0]}, {"p": [100, 0]}, {"p": [0, 100]}], "closed": true})).unwrap()["id"]
+                .as_u64()
+                .unwrap(),
+        );
+        let angle = 53.13010235415598_f64;
+        s.execute("transform.rotate", &json!({"angle": -angle, "ids": [inner_tri.0]})).unwrap();
+        let sq = ItemId(s.execute("frame.create", &json!({"rect": [-25, -90, 125, 60], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap());
+        let tri_before = anchors(&s, inner_tri);
+        let sq_before = anchors(&s, sq);
+        s.execute("transform.rotate", &json!({"angle": -angle, "ids": [inner_tri.0, sq.0]})).unwrap();
+        s.execute("transform.rotate", &json!({"angle": angle, "ids": [inner_tri.0, sq.0]})).unwrap();
+        for (got, want) in anchors(&s, inner_tri).iter().zip(&tri_before).chain(anchors(&s, sq).iter().zip(&sq_before)) {
+            assert!((*got - *want).hypot() < 1e-6, "multi-selection rotated and reversed drifted: {got:?} != {want:?}");
+        }
     }
 }
 
