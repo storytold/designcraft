@@ -12,7 +12,10 @@ fn two_layer_pdf_generation(generation: i32) -> Vec<u8> {
 }
 
 fn two_layer_pdf_options(generation: i32, config: &str, trailer: &str) -> Vec<u8> {
-    let content = "/OC /a BDC 0 0 1 rg 0 0 50 100 re f EMC /OC /b BDC 1 0 0 rg 50 0 50 100 re f EMC";
+    two_layer_pdf_content(generation, config, trailer, "/OC /a BDC 0 0 1 rg 0 0 50 100 re f EMC /OC /b BDC 1 0 0 rg 50 0 50 100 re f EMC")
+}
+
+fn two_layer_pdf_content(generation: i32, config: &str, trailer: &str, content: &str) -> Vec<u8> {
     let objs = [
         format!(
             "<</Type/Catalog/Lang(en-GB)/Metadata 7 0 R/OutputIntents[8 0 R]/Pages 2 0 R/OCProperties<</OCGs[5 0 R 6 0 R]/D<</Order[5 0 R 6 0 R]/Name(Default)/Locked[5 0 R]{config}>>>>>>"
@@ -304,15 +307,20 @@ fn content_all_still_measures_layerless_and_stub_properties() {
 #[test]
 fn content_all_keeps_the_whole_page_when_layer_rewriting_is_unsupported() {
     use designcraft_doc::PdfCrop;
-    let mut bytes = two_layer_pdf_options(0, "/BaseState/OFF/ON[5 0 R]", "");
-    assert_eq!(designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentVisible).unwrap().1, (50.0, 100.0));
-    assert_eq!(designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentAll).unwrap().1, (100.0, 100.0));
+    let mut bytes =
+        two_layer_pdf_content(0, "/BaseState/OFF/ON[5 0 R]", "", "/OC /a BDC 0 0 1 rg 0 0 50 100 re f EMC /OC /b BDC 1 0 0 rg 50 0 40 100 re f EMC");
+    let visible = designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentVisible).unwrap();
+    let (_, (all_width, _)) = designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentAll).unwrap();
+    let whole = designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::Crop).unwrap();
+    let (_, (visible_width, _)) = visible;
+    let (_, (whole_width, _)) = whole;
+    assert!(all_width > visible_width && all_width < whole_width, "the all-content crop must include the hidden mark and exclude the blank margin");
     for _ in 0..32 {
         add_pdf_revision(&mut bytes);
     }
     assert!(designcraft_render::pdf_hide_layers(&bytes, &[]).is_none());
-    assert_eq!(designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentVisible).unwrap().1, (50.0, 100.0));
-    assert_eq!(designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentAll).unwrap(), ([0.0, 0.0, 1.0, 1.0], (100.0, 100.0)));
+    assert_eq!(designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentVisible).unwrap(), visible);
+    assert_eq!(designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentAll).unwrap(), whole);
 }
 
 #[test]
@@ -383,10 +391,10 @@ fn placed_pdf_all_on_is_distinct_from_defaults_and_survives_exports() {
     let idml = s.execute("file.exportIdml", &json!({})).unwrap();
     let bytes = super::super::file::base64_decode(idml["base64"].as_str().unwrap());
     let imported = designcraft_idml::import_idml(&bytes).unwrap();
-    let pdf_asset = imported.assets.values().find(|a| designcraft_render::is_pdf(&a.data)).unwrap();
-    assert!(designcraft_render::pdf_layers(&pdf_asset.data).iter().all(|(_, on)| *on));
+    let pdf_asset = imported.assets.values().find(|a| designcraft_render::is_pdf(&a.data.load().unwrap())).unwrap();
+    assert!(designcraft_render::pdf_layers(&pdf_asset.data.load().unwrap()).iter().all(|(_, on)| *on));
     assert!(s.execute("file.exportIdml", &json!({"embedImages":false})).is_err());
-    assert_eq!(s.doc().unwrap().doc.assets.values().find(|a| a.name == "off.pdf").unwrap().data.as_slice(), pdf);
+    assert_eq!(s.doc().unwrap().doc.assets.values().find(|a| a.name == "off.pdf").unwrap().data.load().unwrap().as_slice(), pdf);
     s.execute("object.layerOptions", &json!({"ids":[id],"hidden":[]})).unwrap();
     assert!(!visible(&mut s), "legacy empty list still resets defaults");
     s.execute("object.layerOptions", &json!({"ids":[id],"hidden":[],"useDefaults":false})).unwrap();
@@ -412,8 +420,8 @@ fn parent_page_choices_reach_idml_variants_and_raster_export() {
     // Embedded IDML: the parent-page placement gets its own variant, like a document one.
     let idml = s.execute("file.exportIdml", &json!({})).unwrap();
     let imported = designcraft_idml::import_idml(&super::super::file::base64_decode(idml["base64"].as_str().unwrap())).unwrap();
-    let asset = imported.assets.values().find(|a| designcraft_render::is_pdf(&a.data)).unwrap();
-    assert!(designcraft_render::pdf_layers(&asset.data).iter().all(|(_, on)| *on), "the embedded copy shows every layer");
+    let asset = imported.assets.values().find(|a| designcraft_render::is_pdf(&a.data.load().unwrap())).unwrap();
+    assert!(designcraft_render::pdf_layers(&asset.data.load().unwrap()).iter().all(|(_, on)| *on), "the embedded copy shows every layer");
     // An external-only copy would keep the original file's defaults: the choice is rejected.
     let err = s.execute("file.exportIdml", &json!({"embedImages": false})).unwrap_err().to_string();
     assert!(err.contains("embedded images"), "{err}");
@@ -437,7 +445,7 @@ fn an_anchored_placement_keeps_its_layer_choice_in_saves_and_exports() {
         id: asset,
         name: "anchored.pdf".into(),
         mime: "application/pdf".into(),
-        data: std::sync::Arc::new(pdf),
+        data: designcraft_doc::AssetData::embedded(pdf),
         ..Default::default()
     });
     let mut item =
@@ -464,10 +472,10 @@ fn an_anchored_placement_keeps_its_layer_choice_in_saves_and_exports() {
     // Embedded IDML carries a variant that shows every layer.
     let idml = s.execute("file.exportIdml", &json!({})).unwrap();
     let imported = designcraft_idml::import_idml(&super::super::file::base64_decode(idml["base64"].as_str().unwrap())).unwrap();
-    let copies: Vec<_> = imported.assets.values().filter(|a| designcraft_render::is_pdf(&a.data)).collect();
+    let copies: Vec<_> = imported.assets.values().filter(|a| designcraft_render::is_pdf(&a.data.load().unwrap())).collect();
     assert!(!copies.is_empty(), "the anchored placement is exported");
     assert!(
-        copies.iter().all(|a| designcraft_render::pdf_layers(&a.data).iter().all(|(_, on)| *on)),
+        copies.iter().all(|a| designcraft_render::pdf_layers(&a.data.load().unwrap()).iter().all(|(_, on)| *on)),
         "the embedded copy must not fall back to the file's defaults"
     );
     // An external-only copy would keep the original file's defaults.

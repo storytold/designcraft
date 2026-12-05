@@ -123,9 +123,9 @@ pub fn tool_definitions() -> Vec<Value> {
             "Execute command",
             "Run any DesignCraft command by id with JSON params (ids and params from list_commands). Examples: \
              {\"command\":\"frame.create\",\"params\":{\"rect\":[36,36,576,300],\"content\":\"text\",\"text\":\"Hello\"}} → {id, story}; \
-             {\"command\":\"type.char\",\"params\":{\"size\":24}}; {\"command\":\"edit.undo\"}. Coordinates are points in spread space. \
-             In the desktop app the UI-only commands (view.*, window.*, help.*, edit.dynamicSpelling, and app.* except app.links, \
-             which works everywhere) work too.",
+             {\"command\":\"type.char\",\"params\":{\"size\":24}}; {\"command\":\"edit.undo\"}. All lengths and coordinates are in points \
+             (72 pt = 1 in, 72/25.4 pt = 1 mm) in spread space. In the desktop app the UI-only commands (view.*, window.*, help.*, \
+             edit.dynamicSpelling, and app.* except app.links, which works everywhere) work too.",
             obj(json!({"command": string("Command id, e.g. frame.create"), "params": params_schema()}), &["command"]),
             false,
         ),
@@ -182,8 +182,9 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "new_document",
             "New document",
-            "Create a new document and make it active. Sizes are in points (72 pt = 1 in). sample:true opens the multi-page \
-             magazine sample instead.",
+            "Create a new document and make it active. All size parameters (width, height, gutter, margins, bleed, slug) are in \
+             points (72 pt = 1 in, 72/25.4 pt = 1 mm); `units` sets the document's ruler units only. sample:true opens the \
+             multi-page magazine sample instead.",
             obj(
                 json!({
                     "preset": string("Page size preset, e.g. \"Letter\", \"A4\", \"Tabloid\""),
@@ -191,13 +192,14 @@ pub fn tool_definitions() -> Vec<Value> {
                     "height": num("Page height (pt)"),
                     "pages": {"type": "integer", "minimum": 1, "description": "Number of pages"},
                     "facingPages": boolean("Facing pages (spreads)"),
+                    "binding": {"type": "string", "enum": ["leftToRight", "rightToLeft"], "description": "Binding: rightToLeft for Hebrew and Arabic books (page 1 a left page, spreads right to left)"},
                     "columns": {"type": "integer", "minimum": 1, "description": "Column count"},
                     "gutter": num("Column gutter (pt)"),
                     "margins": {"description": "Uniform margin (pt) or {top, bottom, inside, outside}", "anyOf": [{"type": "number"}, {"type": "object"}]},
                     "bleed": {"description": "Bleed on all sides (pt) or [top, bottom, inside, outside]", "anyOf": [{"type": "number"}, {"type": "array", "items": {"type": "number"}}]},
                     "title": string("Document title"),
                     "intent": {"type": "string", "enum": ["print", "web", "mobile"], "description": "Document intent"},
-                    "units": string("Ruler units, e.g. \"points\", \"picas\", \"millimeters\""),
+                    "units": {"type": "string", "enum": designcraft_geom::Unit::ALL, "description": "Document ruler units only (does not convert width, height, gutter, margins, bleed, or slug, which are always in points)"},
                     "startPage": {"type": "integer", "minimum": 1, "description": "Number of the first page"},
                     "slug": {"description": "Slug on all sides (pt) or [top, bottom, inside, outside]", "anyOf": [{"type": "number"}, {"type": "array", "items": {"type": "number"}}]},
                     "primaryTextFrame": boolean("Put a primary text frame on the parent page"),
@@ -406,7 +408,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "ui_set",
             "Set UI state",
             &app_only(
-                "Change UI state: panel to open or close, brightness, status text, rulers/guides/frameEdges/baselineGrid/documentGrid/textThreads, \
+                "Change UI state: panel to open or close, brightness, status text, rulers/guides/frameEdges/baselineGrid/documentGrid/textThreads/linkBadge, \
                  Control bar, dock expanded, screenMode, zoom, page (1-based), fit (page|spread).",
             ),
             obj(
@@ -415,6 +417,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "brightness": {"type": "string", "enum": ["dark", "mediumDark", "mediumLight", "light"]},
                     "rulers": {"type": "boolean"}, "guides": {"type": "boolean"}, "frameEdges": {"type": "boolean"},
                     "baselineGrid": {"type": "boolean"}, "documentGrid": {"type": "boolean"}, "textThreads": {"type": "boolean"},
+                    "linkBadge": boolean("Show the badge on linked graphics' frames (View › Extras › Show/Hide Link Badge)"),
                     "status": string("Status bar text"),
                     "controlBar": boolean("Show the Control bar"),
                     "closePanel": boolean("Close the panel that is showing"),
@@ -565,7 +568,10 @@ fn screenshot(b: &mut dyn Backend, a: &Args) -> Result<ToolResult, String> {
 fn private_temp_dir(prefix: &str) -> Result<std::path::PathBuf, String> {
     let nanos = std::time::SystemTime::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
     let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+    #[cfg(unix)]
     let mut builder = std::fs::DirBuilder::new();
+    #[cfg(not(unix))]
+    let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;

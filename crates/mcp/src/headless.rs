@@ -259,8 +259,8 @@ impl Headless {
             .renderer
             .render_page(&st.doc, &self.session.cache, page, scale, false, &RenderOptions { printing_only: true, ..Default::default() })
             .ok_or_else(|| format!("no page {page}"))?;
-        let lower = path.to_ascii_lowercase();
-        let bytes = if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { img.to_jpeg(90) } else { img.to_png() };
+        let jpeg = craft_file_formats::detect(path, &[]) == Some(craft_file_formats::Format::Jpeg);
+        let bytes = if jpeg { img.to_jpeg(90) } else { img.to_png() };
         designcraft_engine::io::write_file(path, &bytes)?;
         Ok(json!({"path": path, "width": img.width, "height": img.height}))
     }
@@ -306,7 +306,11 @@ impl Headless {
             "ui.text" => self.text(p),
             "ui.ime" => self.ime(p),
             "ui.render" => self.render(p),
-            "app.open" => self.exec("file.open", &json!({"path": s(p, "path")})),
+            // A book file opens as a book, as File › Open does in the app.
+            "app.open" => match s(p, "path") {
+                Some(path) if is_book_file(path) => self.exec("book.open", &json!({"path": path})),
+                path => self.exec("file.open", &json!({"path": path})),
+            },
             "app.save" => self.exec("file.save", &json!({"path": s(p, "path")})),
             "app.export" => self.export(p),
             "app.quit" => Ok(Value::Null),
@@ -314,6 +318,11 @@ impl Headless {
             other => Err(format!("unknown method `{other}`")),
         }
     }
+}
+
+/// A book file (.dcbook, any case), saved from the Book panel.
+fn is_book_file(name: &str) -> bool {
+    std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("dcbook"))
 }
 
 /// A supplied page must be a representable unsigned index; only omission selects page zero.
