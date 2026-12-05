@@ -1502,6 +1502,70 @@ fn dragging_the_zero_point_snaps_to_a_ruler_guide() {
     assert!((zp[0] - expected[0]).abs() < 0.5 && (zp[1] - expected[1]).abs() < 0.5, "{zp:?} vs {expected:?}");
 }
 
+/// Facing pages, page ruler origin: the zero point snaps across the spine to a guide on the
+/// facing page, and the drop is measured from that page, not the one under the pointer
+/// (#2635). The pointer sits 3 screen px left of the spine, on the left page; the vertical
+/// guide is half a screen px right of the spine, on the right page. Measured from the left
+/// page, the landing spot would be a page width off, so a single-page test can't catch that
+/// offset coming back.
+#[test]
+fn dragging_the_zero_point_snaps_across_the_spine_with_a_page_ruler_origin() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    // Spread 1: pages 2 and 3, facing. Page origin: each page restarts the rulers.
+    app.run("file.new", json!({"pages": 3, "facingPages": true})).unwrap();
+    app.run("document.preferences", json!({"rulerOrigin": "page"})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.settings.ruler_origin, designcraft_doc::RulerOrigin::Page, "the test needs a page ruler origin");
+    let mut h = fast_harness(app);
+    let rect = h.state().canvas_rect.unwrap();
+    // Bring the facing spread into view, as rulers_and_xy_fields_measure_from_the_zero_point_on_every_spread does.
+    let facing = designcraft_doc::SpreadRef::Doc(1);
+    let slot = {
+        let app = h.state_mut();
+        let layout = CanvasLayout::new(&app.session.active().unwrap().doc, false);
+        let slot = layout.slots.iter().position(|s| s.spread == facing).expect("a facing spread");
+        let v = app.view_mut().unwrap();
+        let zoom = v.zoom;
+        let c = layout.slots[slot].bounds.center();
+        v.origin = Point::new(c.x - rect.width() as f64 / 2.0 / zoom, c.y - rect.height() as f64 / 2.0 / zoom);
+        slot
+    };
+    h.run_steps(2);
+    let (dest, expected) = {
+        let app = h.state();
+        let xf = Xf::new(rect, app.view().unwrap());
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, false);
+        assert_eq!(current_slot(app, &layout), Some(slot), "the facing spread is in view");
+        let slot = &layout.slots[slot];
+        let sp = st.doc.spread(facing).unwrap();
+        let spine = sp.spine_x();
+        let off = 3.0 / xf.zoom;
+        // The vertical guide, half a screen px right of the spine: 3.5 screen px from the
+        // pointer, inside the 4 px snap zone.
+        let guide_x = spine + 0.5 / xf.zoom;
+        let guide_page = sp.pages.get(sp.page_at_x(guide_x).expect("the guide is on a page")).unwrap();
+        assert!(guide_page.x > spine - off, "the guide is on the facing page, not the pointer's");
+        let b = sp.bounds();
+        // 3 screen px off the crossing on both axes: the pointer is on the left page, the
+        // crossing on the right one.
+        let dest = xf.to_screen(slot.xf * Point::new(spine - off, 400.0 + off));
+        (dest, [guide_x - guide_page.x, 400.0 - b.y0])
+    };
+    // The guides go on the facing spread: the vertical one where the pointer will snap to,
+    // the horizontal one on the left page, whose x range the pointer sits in.
+    let guide_x = {
+        let app = h.state();
+        let st = app.session.active().unwrap();
+        st.doc.spread(facing).unwrap().spine_x() + 0.5 / Xf::new(rect, app.view().unwrap()).zoom
+    };
+    h.state_mut().run("guide.add", json!({"spread": 1, "orientation": "vertical", "position": guide_x})).unwrap();
+    h.state_mut().run("guide.add", json!({"spread": 1, "orientation": "horizontal", "position": 400.0, "at": 0.0})).unwrap();
+    let corner = rect.min - vec2(RULER / 2.0, RULER / 2.0);
+    corner_drag(&mut h, corner, dest);
+    let zp = zero_point(&h);
+    assert!((zp[0] - expected[0]).abs() < 0.5 && (zp[1] - expected[1]).abs() < 0.5, "{zp:?} vs {expected:?}");
+}
+
 /// Shift-dragging the zero point snaps to the ruler's ticks, as a Shift-dragged guide does
 /// (#2635): dropped 0.4 of a tick off the nearest tick on both axes, it lands on the ticks.
 #[test]
