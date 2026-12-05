@@ -157,8 +157,12 @@ pub(crate) fn print_pdf(
     let boxed = crate::cmd::interchange::with_pdf_boxes(doc);
     let doc: &designcraft_doc::Document = &boxed;
     let mut r = designcraft_pdf::export_pdf_with_report(doc, cache, opts).map_err(|e| EngineError::Other(e.to_string()))?;
-    // Flattening and effect rasterization replace placements, so inspect the source too.
-    if d.has_graphic_layer_visibility_overrides() && !r.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING) {
+    // Flattening and effect rasterization replace placements (and drop their layer choice), so
+    // inspect the source too. Placed PDFs drawn as vectors apply it and warn themselves.
+    if (fx_doc.is_some() || layered.is_some() || flattened.is_some())
+        && d.has_graphic_layer_visibility_overrides()
+        && !r.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING)
+    {
         r.warnings.push(designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING.into());
     }
     // Transparency Blend Space: the page group of pages with transparency. CMYK print output
