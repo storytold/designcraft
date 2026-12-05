@@ -666,7 +666,12 @@ impl DesignApp {
         }
         // The count of files left goes; what the save reports stays.
         self.status(String::new());
-        let saved = (waiting.save)(self);
+        // An agent's save runs inside its folders; a person's runs unconfined, even when it resumes
+        // while an agent's queued input is being applied.
+        let saved = match waiting.roots.as_ref() {
+            Some(roots) => designcraft_engine::file_access::confine(Some(roots), || (waiting.save)(self)),
+            None => designcraft_engine::file_access::unconfined(|| (waiting.save)(self)),
+        };
         if active != Some(uid)
             && let Some(i) = active.and_then(|a| index_of(self, a))
         {

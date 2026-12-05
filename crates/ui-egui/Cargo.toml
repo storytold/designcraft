@@ -71,3 +71,7 @@ toml = "1"
 craft-update = { workspace = true }
 craft-dialogs = { workspace = true }
 raw-window-handle = { workspace = true }
+# Agents in the open window: the ArtCraft Launcher's switch, the link host (control server, token,
+# connection file) and the Agents page of Preferences.
+craft-automation = { workspace = true, features = ["agents", "ui"] }
+craft-control = { workspace = true, features = ["agents"] }

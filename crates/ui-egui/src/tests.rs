@@ -1679,7 +1679,9 @@ fn control_screenshot_replies_with_the_saved_capture() {
     let (requests, receiver) = std::sync::mpsc::channel();
     app = app.with_control(receiver);
     let (reply, replies) = std::sync::mpsc::channel();
-    requests.send(ControlRequest { method: "ui.screenshot".into(), params: json!({"path": "control.png", "focus": false}), reply }).unwrap();
+    requests
+        .send(ControlRequest { method: "ui.screenshot".into(), params: json!({"path": "control.png", "focus": false}), reply, agent: None })
+        .unwrap();
     shot_frame(&mut app, &ctx, egui::vec2(640.0, 480.0));
     assert_eq!(app.pending_shots.len(), 1, "ui.screenshot is admitted, not issued from the queue");
     assert!(replies.try_recv().is_err(), "the reply waits for the capture");
@@ -1712,7 +1714,9 @@ fn control_screenshot_times_out_without_writing_a_file() {
     let (requests, receiver) = std::sync::mpsc::channel();
     app = app.with_control(receiver);
     let (reply, replies) = std::sync::mpsc::channel();
-    requests.send(ControlRequest { method: "ui.screenshot".into(), params: json!({"path": "control.png", "focus": false}), reply }).unwrap();
+    requests
+        .send(ControlRequest { method: "ui.screenshot".into(), params: json!({"path": "control.png", "focus": false}), reply, agent: None })
+        .unwrap();
     shot_frame(&mut app, &ctx, egui::vec2(640.0, 480.0));
     assert_eq!(app.pending_shots.len(), 1);
     app.pending_shots[0].deadline = 0.0;
@@ -2319,7 +2323,12 @@ fn design_generation_screenshot_switch_before_issue_does_not_capture_the_new_doc
     app = app.with_control(receiver);
     let (reply, replies) = std::sync::mpsc::channel();
     requests
-        .send(ControlRequest { method: "ui.screenshot".into(), params: json!({"path": "switch-before-issue.png", "focus": false}), reply })
+        .send(ControlRequest {
+            method: "ui.screenshot".into(),
+            params: json!({"path": "switch-before-issue.png", "focus": false}),
+            reply,
+            agent: None,
+        })
         .unwrap();
     shot_frame(&mut app, &ctx, egui::vec2(640.0, 480.0));
     assert_eq!(app.pending_shots.len(), 1, "ui.screenshot is admitted");

@@ -16,6 +16,9 @@ pub struct Headless {
     pub session: Session,
     pub renderer: Renderer,
     roots: Option<Arc<AutomationRoots>>,
+    /// Plain `designcraft-cli mcp` went headless: a tool that needs the window says there is none
+    /// here rather than how to start one by hand.
+    no_window: bool,
 }
 
 impl Default for Headless {
@@ -25,8 +28,12 @@ impl Default for Headless {
 }
 
 /// Hint appended to errors for methods that need a window.
-pub(crate) const NEEDS_APP: &str = "it needs the desktop app: start `designcraft --control 7979` and run the MCP server \
-with `designcraft-cli mcp --connect 7979`";
+pub(crate) const NEEDS_APP: &str = "it needs the open DesignCraft window: open DesignCraft and turn on the ArtCraft \
+Launcher's Settings › AI agents switch, then run plain `designcraft-cli mcp`";
+
+/// The same for plain `mcp`'s headless session, which looked for the window and found none.
+pub(crate) const NO_WINDOW: &str = "this session has no DesignCraft window: open DesignCraft and turn on the ArtCraft \
+Launcher's Settings › AI agents switch, or start `designcraft-cli mcp --when-closed launch`";
 
 const VIEW: ViewInfo = ViewInfo::at_zoom(1.0);
 
@@ -86,7 +93,18 @@ fn mods_from(p: &Value) -> Mods {
 impl Headless {
     /// A session with no document (the first `file.new` / `file.open` creates one).
     pub fn new() -> Self {
-        Self { session: Session::new(), renderer: Renderer::new(), roots: None }
+        Self { session: Session::new(), renderer: Renderer::new(), roots: None, no_window: false }
+    }
+
+    /// Plain `mcp`'s headless session: the window's tools say this session has none.
+    pub fn without_window(mut self) -> Self {
+        self.no_window = true;
+        self
+    }
+
+    /// What a method that needs the window answers here.
+    pub(crate) fn needs_app(&self) -> &'static str {
+        if self.no_window { NO_WINDOW } else { NEEDS_APP }
     }
 
     /// Confine every file the session's commands read and write to `roots`
@@ -110,7 +128,11 @@ impl Headless {
         designcraft_engine::check_params(id, params).map_err(|e| e.to_string())?;
         let r = self.session.execute(id, params).map_err(|e| {
             let ui_only = ["app.", "view.", "window."].iter().any(|p| id.starts_with(p));
-            if ui_only && designcraft_engine::find_command(id).is_none() { format!("`{id}` is a UI command; {NEEDS_APP}") } else { e.to_string() }
+            if ui_only && designcraft_engine::find_command(id).is_none() {
+                format!("`{id}` is a UI command; {}", self.needs_app())
+            } else {
+                e.to_string()
+            }
         });
         // Requests for a UI (file pickers, dialogs) have nobody to serve them here.
         self.session.ui_requests.clear();
@@ -131,7 +153,7 @@ impl Headless {
             let kind = s(e, "kind").unwrap_or("");
             let kind = pointer_kind(kind).ok_or_else(|| format!("unknown pointer kind `{kind}` (down|drag|up|move|doubleclick)"))?;
             if s(e, "space") == Some("screen") {
-                return Err(format!("screen-space pointer events: {NEEDS_APP}. Use spread coordinates instead"));
+                return Err(format!("screen-space pointer events: {}. Use spread coordinates instead", self.needs_app()));
             }
             let x = e.get("x").and_then(Value::as_f64).ok_or("pointer event needs numeric `x`")?;
             let y = e.get("y").and_then(Value::as_f64).ok_or("pointer event needs numeric `y`")?;
@@ -281,7 +303,10 @@ impl Backend for Headless {
     }
 
     fn describe(&self) -> String {
-        "headless (in-process engine, no window)".into()
+        match &self.roots {
+            Some(roots) => format!("headless (in-process engine, no window; files: {})", roots.describe()),
+            None => "headless (in-process engine, no window)".into(),
+        }
     }
 }
 
@@ -314,7 +339,8 @@ impl Headless {
             "app.save" => self.exec("file.save", &json!({"path": s(p, "path")})),
             "app.export" => self.export(p),
             "app.quit" => Ok(Value::Null),
-            m if m.starts_with("ui.") => Err(format!("`{m}` is not available headless; {NEEDS_APP}")),
+            crate::agents::FOLDERS_METHOD => Ok(crate::agents::folders_answer(self.roots.as_deref())),
+            m if m.starts_with("ui.") => Err(format!("`{m}` is not available headless; {}", self.needs_app())),
             other => Err(format!("unknown method `{other}`")),
         }
     }
