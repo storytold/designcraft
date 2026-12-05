@@ -6291,10 +6291,11 @@ fn split_drop_cap(
     // capitals are inked from the cap line down to the baseline): from the ink top of the CJK text
     // after it down to that text's ink bottom on line `lines`, and raised (or, inked only above
     // it, lowered) so its ink bottom sits there. Spaces and punctuation among its characters
-    // don't count; a letter or a digit that isn't CJK (Latin, fullwidth Ａ or １ too) makes it a
+    // don't count, neither for whether it's CJK nor for its ink (a quote or a bracket may reach
+    // past it); a letter or a digit that isn't CJK (Latin, fullwidth Ａ or １ too) makes it a
     // mixed cap, sized by the cap height.
     let cjk = dc.iter().any(|g| cjk_drop_cap_char(g.ch)) && dc.iter().all(|g| g.len == 0 || cjk_drop_cap_char(g.ch) || !g.ch.is_alphanumeric());
-    let (ink_top, ink_bottom) = if cjk { ink_extent(db, &dc) } else { (0.0, 0.0) };
+    let (ink_top, ink_bottom) = if cjk { ink_extent(db, dc.iter().filter(|g| cjk_drop_cap_char(g.ch))) } else { (0.0, 0.0) };
     let (body_top, body_bottom) =
         if cjk { ink_extent(db, glyphs.iter().filter(|g| g.len > 0 && cjk_drop_cap_char(g.ch)).take(16)) } else { (0.0, 0.0) };
     // A one-line drop cap isn't enlarged (see below), so it stays on its baseline. A flat cap

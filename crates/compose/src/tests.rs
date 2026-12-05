@@ -5723,7 +5723,9 @@ fn a_nonbreaking_space_in_a_cjk_drop_cap_keeps_it_sized_by_its_ink() {
 }
 
 /// Punctuation and a narrow no-break space among a CJK drop cap's characters keep it CJK: only a
-/// letter or a digit that isn't CJK makes it mixed.
+/// letter or a digit that isn't CJK makes it mixed. Nor do they count toward its ink: its CJK
+/// character runs from the text's ink top on line 1 to its ink bottom on line 3, however far a
+/// quote or a parenthesis reaches.
 #[test]
 fn punctuation_in_a_cjk_drop_cap_keeps_it_sized_by_its_ink() {
     for (family, cap) in [
@@ -5736,8 +5738,10 @@ fn punctuation_in_a_cjk_drop_cap_keeps_it_sized_by_its_ink() {
         let lines = all_lines(&cs);
         let ga = cap.find('가').unwrap();
         let dc = lines[0].glyphs.iter().find(|g| g.byte == ga).unwrap();
-        let (_, bottom) = ink_of(dc, lines[0].baseline);
+        let (top, bottom) = ink_of(dc, lines[0].baseline);
         assert!((bottom - lines[2].baseline).abs() < 0.01, "{cap}: ink bottom {bottom}, line 3 {}", lines[2].baseline);
+        let body = lines[0].glyphs.iter().find(|g| g.byte > cap.len()).unwrap();
+        assert!((top - ink_of(body, lines[0].baseline).0).abs() < 0.01, "{cap}: ink top {top}, the text's {}", ink_of(body, lines[0].baseline).0);
     }
 }
 
