@@ -341,10 +341,15 @@ fn document_setup_keeps_resized_pages_unless_the_size_is_edited() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"pages": 3})).unwrap();
     app.run("layout.pageSize", json!({"pages": [2], "width": 300, "height": 400})).unwrap();
-    let sizes =
-        |app: &DesignApp| app.session.active().unwrap().doc.spreads.iter().flat_map(|s| &s.pages).map(|p| (p.width, p.height)).collect::<Vec<_>>();
+    let parent = app.session.active().unwrap().doc.parents[0].id.0;
+    app.run("layout.parentPageSize", json!({"parent": parent, "page": 0, "width": 320, "height": 420})).unwrap();
+    let sizes = |app: &DesignApp| {
+        let doc = &app.session.active().unwrap().doc;
+        doc.spreads.iter().chain(&doc.parents).flat_map(|s| &s.pages).map(|p| (p.width, p.height)).collect::<Vec<_>>()
+    };
     let before = sizes(&app);
     assert_eq!(before[1], (300.0, 400.0));
+    assert_eq!(before[3], (320.0, 420.0));
     // Bleed only, then margins only: no page changes size.
     for edit in [json!({"bleedTop": "9 pt", "bleedBottom": "9 pt", "bleedInside": "9 pt", "bleedOutside": "9 pt"}), json!({"marginTop": "1p0"})] {
         crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
@@ -352,11 +357,30 @@ fn document_setup_keeps_resized_pages_unless_the_size_is_edited() {
         confirm(&mut app).unwrap();
         assert_eq!(sizes(&app), before, "{edit}");
     }
-    // An edited width still goes to every page.
+    // Edit the height while page 2 still has its own width.
+    assert_ne!(before[0].0, before[1].0);
+    crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
+    setup_fields(&mut app, json!({"height": "600 pt"}));
+    confirm(&mut app).unwrap();
+    let expected: Vec<_> = before.iter().map(|&(width, _)| (width, 600.0)).collect();
+    assert_eq!(sizes(&app), expected);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(sizes(&app), before);
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(sizes(&app), expected);
+    app.run("edit.undo", json!({})).unwrap();
+
+    // A width-only edit starts with the original, different heights.
     crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
     setup_fields(&mut app, json!({"width": "500 pt"}));
     confirm(&mut app).unwrap();
-    assert!(sizes(&app).iter().all(|s| s.0 == 500.0));
+    let expected: Vec<_> = before.iter().map(|&(_, height)| (500.0, height)).collect();
+    assert_eq!(sizes(&app), expected);
+
+    crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
+    setup_fields(&mut app, json!({"width": "520 pt", "height": "620 pt"}));
+    confirm(&mut app).unwrap();
+    assert_eq!(sizes(&app), vec![(520.0, 620.0); before.len()]);
 }
 
 #[test]
@@ -708,10 +732,11 @@ fn style_section_edit(sections: &[&str], fields: Value) -> Value {
 fn paragraph_style_options_keep_and_border_sections_reach_the_styled_paragraph() {
     let para = style_section_edit(
         &["keep", "border"],
-        json!({"p.keepWithNext": 2, "p.keepLinesTogether": true, "p.keepAllLines": false, "p.keepFirst": 3,
+        json!({"p.keepWithNext": 2, "p.keepWithPrevious": true, "p.keepLinesTogether": true, "p.keepAllLines": false, "p.keepFirst": 3,
             "p.startParagraph": "nextPage", "p.borderOn": true, "p.borderWeights": [2.0, 0.0, 2.0, 0.0]}),
     );
     assert_eq!(para["keepWithNext"], 2);
+    assert_eq!(para["keepWithPrevious"], true);
     assert_eq!(para["keepLinesTogether"], true);
     assert_eq!(para["keepAllLines"], false);
     assert_eq!(para["keepFirst"], 3);
@@ -3302,4 +3327,70 @@ fn document_setup_sends_the_binding_it_holds() {
     let sent = crate::dialogs::confirm(&mut app).unwrap();
     assert_eq!(sent["binding"].as_str(), Some("rightToLeft"), "payload: {sent}");
     assert!(app.session.active().unwrap().doc.settings.right_to_left_binding, "the document takes it");
+}
+
+/// The number fields of Insert Table and of Paragraph Style Options' sections are named from the
+/// captions beside them, not from their internal keys; each name listed is found exactly once.
+#[test]
+fn dialog_number_fields_are_named_from_their_captions() {
+    use super::table_layout_kit as kit;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let para = |section: &str, extra: Value| {
+        let mut fields = json!({"name": designcraft_doc::story::BASIC_PARAGRAPH, "section": section});
+        if let (Some(f), Value::Object(extra)) = (fields.as_object_mut(), extra) {
+            f.extend(extra);
+        }
+        Dialog::new("paragraphStyleOptions", fields)
+    };
+    let cases: Vec<(Dialog, &[&str])> = vec![
+        (Dialog::new("insertTable", Value::Null), &["Body Rows:", "Columns:", "Header Rows:", "Footer Rows:"]),
+        (para("chars", json!({})), &["Size:", "Leading:", "Tracking:"]),
+        (para("advanced", json!({})), &["Horizontal Scale:", "Vertical Scale:", "Baseline Shift:", "Skew:"]),
+        (para("indents", json!({})), &["Left Indent:", "First Line Indent:", "Right Indent:", "Space Before:", "Space After:"]),
+        (para("tabs", json!({})), &["X:"]),
+        (para("rules", json!({})), &["Weight:", "Tint:", "Gap Tint:", "Offset:", "Left Indent:", "Right Indent:"]),
+        (para("border", json!({})), &["Tint:", "Gap Tint:", "Top Left Corner", "Bottom Right Corner"]),
+        (para("shading", json!({})), &["Tint:", "Top Left Corner"]),
+        (para("keep", json!({})), &["Keep with Next:", "Start:", "End:"]),
+        (para("hyph", json!({})), &["Words with at Least:", "After First:", "Before Last:", "Hyphen Limit:", "Hyphenation Zone:"]),
+        (para("justify", json!({})), &["Auto Leading:"]),
+        (para("nested", json!({})), &["Lines:", "Characters:"]),
+        (
+            para("bullets", json!({"p.listType": "numbers", "p.startAt": 1, "p.listTab": 18})),
+            &["Level:", "Start At", "Left Indent:", "First Line Indent:", "Tab Position:"],
+        ),
+        (para("color", json!({})), &["Tint:", "Weight:"]),
+        (para("underline", json!({})), &["Weight:", "Offset:", "Tint:"]),
+    ];
+    for (dialog, names) in cases {
+        let what = format!("{} {}", dialog.id, dialog.s("section"));
+        let mut app = kit::app(1, false);
+        app.ui.dialog = Some(dialog);
+        let h = kit::harness_sized(app, egui::vec2(1400.0, 1000.0));
+        for name in names {
+            let count = h.query_all_by_role_and_label(Role::SpinButton, name).count() + h.query_all_by_role_and_label(Role::TextInput, name).count();
+            assert_eq!(count, 1, "{what}: the {name} field");
+        }
+    }
+}
+
+/// In a Chinese interface the number fields are named from the Chinese captions beside them.
+#[test]
+fn dialog_number_fields_are_named_from_translated_captions() {
+    use super::table_layout_kit as kit;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let cases: [(&str, &[&str]); 2] = [("chars", &["Size:", "Leading:", "Tracking:"]), ("advanced", &["Baseline Shift:", "Skew:"])];
+    for (section, captions) in cases {
+        let mut app = kit::app(1, false);
+        app.ui.language = "zh".into();
+        app.ui.dialog = Some(Dialog::new("paragraphStyleOptions", json!({"name": designcraft_doc::story::BASIC_PARAGRAPH, "section": section})));
+        let h = kit::harness_sized(app, egui::vec2(1400.0, 1000.0));
+        for caption in captions {
+            let name = crate::i18n::tr("zh", caption);
+            assert_ne!(name, *caption, "the catalog has a Chinese row for {caption}");
+            assert_eq!(h.query_all_by_role_and_label(Role::SpinButton, name).count(), 1, "{section}: the {name} field");
+        }
+    }
 }

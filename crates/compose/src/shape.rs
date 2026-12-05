@@ -71,6 +71,9 @@ pub struct Glyph {
     pub allow_kashidas: bool,
     pub safe_tatweel_before: bool,
     pub shaping_rtl: bool,
+    /// Tracking and manual kerning included in `adv`, the space after the character in reading
+    /// order. Right-to-left, that is at the glyph's left (see `reorder_visual`).
+    pub track: f64,
     /// The character's language as a BCP 47 tag ([`designcraft_doc::language_tag`]).
     pub lang: Option<&'static str>,
     /// Upright in a vertical frame: shaped top to bottom (`adv` is its vertical advance) and hung
@@ -171,6 +174,9 @@ fn shaping_key(p: &CharProps) -> CharProps {
 #[derive(Clone, Debug, Default)]
 pub struct SubstCtx {
     pub page_name: Option<String>,
+    /// The page names that replace `page_name` from a story byte on, in byte order: the lines of
+    /// a paragraph that runs on into a frame on another page show that page's number.
+    pub page_names_from: Vec<(usize, Option<String>)>,
     /// The section marker text of the page being composed (`None` on parent pages: "Section").
     pub section_marker: Option<String>,
     /// Text variable values by index (on the page being composed).
@@ -200,6 +206,14 @@ pub struct SubstCtx {
 impl SubstCtx {
     fn upright(&self) -> Upright {
         Upright { vertical: self.vertical, rotate_roman: self.rotate_roman }
+    }
+
+    /// The page name a page number marker at story byte `byte` shows.
+    pub fn page_name_at(&self, byte: usize) -> Option<&str> {
+        match self.page_names_from.iter().rev().find(|(from, _)| *from <= byte) {
+            Some((_, name)) => name.as_deref(),
+            None => self.page_name.as_deref(),
+        }
     }
 }
 
@@ -913,7 +927,7 @@ fn shape_run_raw(
                     let s = if c == story::SECTION_MARKER {
                         sub.section_marker.clone().unwrap_or_else(|| "Section".into())
                     } else {
-                        sub.page_name.clone().unwrap_or_else(|| "#".into())
+                        sub.page_name_at(i).unwrap_or("#").to_owned()
                     };
                     // Page numbers follow the text's Digits setting like typed figures do.
                     let mode = digit_mode(p, arabic_context);
@@ -1195,6 +1209,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         allow_kashidas: p.allow_kashidas,
         safe_tatweel_before: false,
         shaping_rtl: false,
+        track: 0.0,
         lang: designcraft_doc::language_tag(&p.language),
         upright: false,
         list_label: false,
@@ -1283,6 +1298,13 @@ fn shape_segment(
     let k_v = k * p.v_scale;
     let n = shaped.len();
     let fref = FaceRef::of(face);
+    // Cluster starts (story bytes) in logical order: a cluster ends where the next one starts.
+    let mut starts: Vec<usize> = shaped.iter().map(|g| range.start + g.cluster).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let joined_on = replacement.is_none() && p.positional_form != "Isolated";
+    // No tracking between two Arabic letters that join: InDesign keeps a joined word together.
+    let tracked_at = |sg: &ShapedGlyph| !(joined_on && joins_after_cluster(text, &starts, range.start + sg.cluster, range.end));
     for (gi, sg) in shaped.iter().enumerate() {
         let up = upright.get(gi).copied().unwrap_or(false);
         let (byte, len, ch) = if replacement.is_some() {
@@ -1317,10 +1339,13 @@ fn shape_segment(
         };
         let (ascent, descent) = if up { (em_top * k_v, -em_bottom * k_v) } else { (ascent, descent) };
         let body = adv;
+        let tracked = last_in_cluster && ch != SOFT_HYPHEN && tracked_at(sg);
+        let mut track = 0.0;
         if ch == SOFT_HYPHEN {
             adv = 0.0;
-        } else if last_in_cluster {
-            adv += tracking + manual;
+        } else if tracked {
+            track = tracking + manual;
+            adv += track;
         }
         let mark = face.glyph_is_mark(sg.gid);
         let mark_x = if mark { p.diacritic_x_offset.clamp(-1000.0, 1000.0) / 1000.0 * p.size * hs } else { 0.0 };
@@ -1374,11 +1399,21 @@ fn shape_segment(
             allow_kashidas: p.allow_kashidas,
             safe_tatweel_before: sg.safe_tatweel_before,
             shaping_rtl: sg.rtl,
+            track,
             lang,
             upright: up,
             list_label: false,
         });
     }
+}
+
+/// Whether the cluster starting at byte `cl` of `text` (ending at the next of `starts`, or at
+/// `end`) ends in an Arabic letter that joins the letter after it (marks skipped).
+fn joins_after_cluster(text: &str, starts: &[usize], cl: usize, end: usize) -> bool {
+    let to = starts.iter().copied().find(|&s| s > cl).unwrap_or(end);
+    let Some(last) = text.get(..to).and_then(|t| t.chars().rev().find(|c| !is_mark(*c))) else { return false };
+    let next = text.get(to..).and_then(|t| t.chars().find(|c| !is_mark(*c)));
+    (last == '\u{0640}' || crate::joins_next(last)) && next.is_some_and(|c| c == '\u{0640}' || crate::joins_prev(c))
 }
 
 /// `src` cut into runs set upright in vertical text (CJK, and with `rotate_roman` half-width
@@ -1496,6 +1531,7 @@ pub(crate) fn hyphen_after(g: &Glyph) -> Glyph {
     let mut h = g.clone();
     h.gid = gid;
     h.adv = g.face.advance(gid) * g.sx;
+    h.track = 0.0;
     h.dx = 0.0;
     h.dy = 0.0;
     h.byte = g.byte + g.len;

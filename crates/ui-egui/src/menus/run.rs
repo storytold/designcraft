@@ -97,6 +97,22 @@ fn is_idml_path(path: &str) -> bool {
     designcraft_engine::SaveFormat::of_path(path) == designcraft_engine::SaveFormat::Idml
 }
 
+/// A native save failure needs to stay visible even if another action changes the status line.
+fn run_native_save(app: &mut DesignApp, command: &str, params: Value) -> Result<Value, String> {
+    let result = app.run(command, params);
+    // Quit owns its confirmation and retry flow. Its error stays in the status line.
+    if let Err(error) = &result
+        && app.quitting.is_none()
+    {
+        if app.ui.dialog.as_ref().is_some_and(|dialog| dialog.id == "findChange") {
+            app.session.reset_find_scope();
+        }
+        let document = app.session.active().map(|active| active.doc.title.as_str()).unwrap_or_default();
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("alert", json!({"title": "Can't Save the File", "file": document, "message": error})));
+    }
+    result
+}
+
 /// File › Save As: asks where (suggesting the `ext` format), saves there, then runs `after`.
 #[track_caller]
 fn save_as_dialog(app: &mut DesignApp, ext: &str, after: After) -> Result<Value, String> {
@@ -108,7 +124,7 @@ fn save_as_dialog(app: &mut DesignApp, ext: &str, after: After) -> Result<Value,
 fn save_as_checked(app: &mut DesignApp, path: String, after: After) -> Result<Value, String> {
     guard_idml_loss(app, is_idml_path(&path), move |app, answer| match answer {
         LossyAnswer::SaveAnyway => save_when_checked(app, move |app| {
-            app.run("file.saveAs", json!({"path": path, "allowLoss": true}))?;
+            run_native_save(app, "file.saveAs", json!({"path": path, "allowLoss": true}))?;
             after(app)
         }),
         LossyAnswer::SaveAsDesigncraft => save_as_dialog(app, designcraft_engine::SaveFormat::Designcraft.extension(), after),
@@ -122,7 +138,7 @@ fn save_to_own_file(app: &mut DesignApp, after: After) -> Result<Value, String> 
     let idml = app.session.active().and_then(|d| d.path.as_deref()).is_some_and(is_idml_path);
     guard_idml_loss(app, idml, move |app, answer| match answer {
         LossyAnswer::SaveAnyway => save_when_checked(app, move |app| {
-            app.run("file.save", json!({"allowLoss": true}))?;
+            run_native_save(app, "file.save", json!({"allowLoss": true}))?;
             after(app)
         }),
         LossyAnswer::SaveAsDesigncraft => save_as_dialog(app, designcraft_engine::SaveFormat::Designcraft.extension(), after),
@@ -133,7 +149,9 @@ fn save_to_own_file(app: &mut DesignApp, after: After) -> Result<Value, String> 
 /// Save a Copy to `path`, asking first when that is an IDML save that would lose content.
 fn save_copy_checked(app: &mut DesignApp, path: String) -> Result<Value, String> {
     guard_idml_loss(app, is_idml_path(&path), move |app, answer| match answer {
-        LossyAnswer::SaveAnyway => save_when_checked(app, move |app| app.run("file.saveACopy", json!({"path": path, "allowLoss": true}))),
+        LossyAnswer::SaveAnyway => {
+            save_when_checked(app, move |app| run_native_save(app, "file.saveACopy", json!({"path": path, "allowLoss": true})))
+        }
         LossyAnswer::SaveAsDesigncraft => {
             let ext = designcraft_engine::SaveFormat::Designcraft.extension();
             let name = app.session.active().map(|d| format!("{} copy.{ext}", d.doc.title)).unwrap_or_default();
@@ -159,7 +177,9 @@ pub(crate) fn answer_idml_loss(app: &mut DesignApp, answer: LossyAnswer) -> Resu
 pub(crate) fn save_when_checked(app: &mut DesignApp, save: impl FnOnce(&mut DesignApp) -> Result<Value, String> + 'static) -> Result<Value, String> {
     let Some(st) = app.session.active().filter(|st| st.links.checking()) else { return save(app) };
     let (uid, remaining) = (st.uid, st.links.remaining());
-    app.waiting_save = Some(crate::WaitingSave { uid, save: Box::new(save) });
+    // An agent's save (its request, or a shortcut it queued) stays inside its folders when it runs later.
+    let roots = designcraft_engine::file_access::current();
+    app.waiting_save = Some(crate::WaitingSave { uid, roots, save: Box::new(save) });
     app.show_save_wait(remaining);
     Ok(json!({"waiting": true}))
 }
@@ -178,6 +198,25 @@ pub(crate) fn save_then(app: &mut DesignApp, after: impl FnOnce(&mut DesignApp) 
     save_as_dialog(app, ext, Box::new(after))
 }
 
+/// `app.agentSettings`: the agent settings of Preferences › AI Agents.
+#[cfg(not(target_arch = "wasm32"))]
+fn agent_settings(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    // Agent folders in force: an agent's request, or input it queued (clicks through Preferences).
+    // The agent settings choose those folders, so only the person changes them.
+    if p.as_object().is_some_and(|p| !p.is_empty()) && designcraft_engine::file_access::current().is_some() {
+        return Err("the agent settings choose the folders agents may use; only the person can change them, in Preferences › AI Agents".into());
+    }
+    match app.agents_mut() {
+        Some(agents) => agents.command(p),
+        None => Err("this window doesn't take agents: the ArtCraft Launcher lets agents into a Stable DesignCraft window".into()),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn agent_settings(_: &mut DesignApp, _: &Value) -> Result<Value, String> {
+    Err("agents work in the desktop app, not in the browser".into())
+}
+
 /// Run a UI command; `None` if `id` isn't one.
 pub fn run_ui(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
     let was_find = app.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange");
@@ -189,6 +228,9 @@ pub fn run_ui(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value, 
 }
 
 fn run_ui_inner(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    if id == "app.agentSettings" {
+        return Some(agent_settings(app, p));
+    }
     if is_window_control(id) && !window_control_available(app, id) {
         return Some(Err("custom window controls are not available in this host".into()));
     }
@@ -285,10 +327,11 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(Value::Null)
         }
         "app.placeWithOptions" => {
-            // Word/RTF Import Options: style mapping and conflicts before the text lands.
+            // Word/RTF Import Options: style mapping and conflicts before the text lands. Any other
+            // file is placed as File › Place does, so a multi-page PDF asks which page.
             let Some(path) = p.get("path").and_then(Value::as_str) else { return Some(rerun_with_path(app, "place", id, p, "path")) };
             if !matches!(craft_file_formats::detect(path, &[]), Some(craft_file_formats::Format::Docx | craft_file_formats::Format::Rtf)) {
-                return Some(app.place_file(json!({"path": path})));
+                return Some(app.place_path(path, false));
             }
             let info = match app.run("place.styles", json!({"path": path})) {
                 Ok(v) => v,

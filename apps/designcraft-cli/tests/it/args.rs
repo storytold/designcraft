@@ -369,9 +369,11 @@ fn the_repeatable_flags_all_take_effect() {
     ]);
     assert_eq!(ran.code, Some(0), "{:?}", ran.err);
     // One result line per `--cmd`, in the order given.
-    let results: Vec<&str> = ran.out.lines().collect();
+    // The files the exports wrote follow as `wrote` lines on stdout (#1214).
+    let (wrote, results): (Vec<&str>, Vec<&str>) = ran.out.lines().partition(|l| l.contains("\"wrote\""));
     assert_eq!(results.len(), 2, "{results:?}");
     assert_eq!(results[0], results[1]);
+    assert_eq!(wrote.len(), 2, "{wrote:?}");
     // And one file per `--export`.
     assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
     assert_eq!(ran.err.lines().filter(|l| l.starts_with("wrote ")).count(), 2, "{:?}", ran.err);

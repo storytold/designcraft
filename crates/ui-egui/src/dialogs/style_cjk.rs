@@ -104,6 +104,7 @@ pub(super) fn ruby_params(d: &Dialog) -> Value {
         ("rubyParentSpacing", "parentSpacing", 0.0),
         ("rubyAutoAlign", "autoAlign", 0.0),
         ("rubyAutoScaling", "autoScaling", 0.0),
+        ("rubyAdjustLeading", "adjustLeading", 0.0),
         ("rubyScalingMin", "scalingPercent", 100.0),
         ("rubyFill", "fill", 0.0),
         ("rubyStroke", "stroke", 0.0),

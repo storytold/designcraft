@@ -107,6 +107,9 @@ impl DesignApp {
             clipboard_guard_installed: false,
             story_editor: None,
             control_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: None,
+            agent_input_roots: None,
             pending_shots: vec![],
             queued_shots: vec![],
             shot_token: 0,
@@ -225,11 +228,21 @@ impl DesignApp {
         {
             self.logic_tick_ticks += 1;
         }
-        self.logic_tick(ctx);
+        // While an agent's queued input is applied, what it runs stays inside the agent's folders.
+        let roots = self.agent_input_roots.clone();
+        designcraft_engine::file_access::confine(roots.as_ref(), || self.logic_tick(ctx));
+        self.release_agent_input();
     }
 
-    /// Lay out the whole window.
+    /// Lay out the whole window. While an agent's queued input is applied, the commands it runs
+    /// (shortcuts, clicks on menus and dialogs) stay inside the agent's folders.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let roots = self.agent_input_roots.clone();
+        designcraft_engine::file_access::confine(roots.as_ref(), || self.ui_pass(ui));
+        self.release_agent_input();
+    }
+
+    fn ui_pass(&mut self, ui: &mut egui::Ui) {
         #[cfg(test)]
         {
             self.input_ticks += 1;
