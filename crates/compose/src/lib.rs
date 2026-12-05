@@ -5613,7 +5613,17 @@ fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &
         .collect();
     // Letter gaps: between visible glyphs (not after the line's last glyph).
     let last_box = line.iter().rposition(|g| !g.is_justify_space() && g.adv > 0.0).unwrap_or(0);
-    let is_box = |i: usize, g: &Glyph| i < last_box && !g.is_justify_space() && g.adv > 0.0 && (!g.locked_advance || g.break_after != Some(false));
+    // A kashida's tatweels, and the letter they follow, open no gap: the tatweels would come
+    // apart, or from their letter (as in Single Word Justification).
+    let kashida = |g: &Glyph| g.len == 0 && g.ch == '\u{0640}';
+    let is_box = |i: usize, g: &Glyph| {
+        i < last_box
+            && !g.is_justify_space()
+            && g.adv > 0.0
+            && (!g.locked_advance || g.break_after != Some(false))
+            && !kashida(g)
+            && !line.get(i + 1).is_some_and(kashida)
+    };
     let letter: Vec<f64> = line
         .iter()
         .enumerate()

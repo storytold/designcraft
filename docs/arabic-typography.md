@@ -35,7 +35,7 @@ positions are reversed. Physical left/right insertion commands account for direc
 | Kashidas | Paragraph and character switches, actual font coverage, shaper-approved insertion boundaries, nonjoiner protection, whole-cluster movement to keep marks attached; Kashida Width caps each join at a number of the font's tatweels (DesignCraft's own definition: 0 = none, 1–20; Auto, up to 1.5 em). `type.para` takes `"auto"` to give a paragraph Auto over its style's width; `null` removes the paragraph's own value |
 | Story direction | Independent right-to-left column flow, including span-column bounds |
 | Table direction | Right-to-left cell placement, merged spans, physical edge styles/borders, hit testing and left/right column insertion |
-| Serialization | Character controls, paragraph policy/width values, story/table directions survive native data and IDML round trips |
+| Serialization | Character controls, paragraph policy/width values, story/table directions survive native data and IDML round trips (except a paragraph's explicit Auto Kashida Width, which IDML doesn't keep; see Limitations) |
 
 ## Remaining limitations
 

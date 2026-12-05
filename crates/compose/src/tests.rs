@@ -10710,6 +10710,47 @@ fn single_word_justification_keeps_a_kashida_in_one_piece() {
     }
 }
 
+/// A justified line that has used its kashidas and its word spacing grows its letter gaps. Those
+/// gaps opened between a kashida's tatweels and before them too, and broke its stroke.
+#[test]
+fn letter_spacing_keeps_a_kashida_in_one_piece() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('ب', 'o'), ('س', 'n'), ('م', 'm'), (' ', ' '), ('\u{0640}', '_')];
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.set_system_fallback(false);
+    db.add_font(font_mapping("DC Test Kashida Letter Gaps", &glyphs).unwrap());
+    let text = "بسم بسم بسم";
+    // Kashidas of one tatweel and spaces at their desired width can't fill the line: the letter
+    // gaps take the rest.
+    let (mut d, sid, fid) = doc_with(
+        text,
+        Rect::new(0.0, 0.0, 400.0, 100.0),
+        ParaAttrs {
+            direction: Some(designcraft_doc::TextDirection::RightToLeft),
+            align: Some(Align::FullyJustified),
+            paragraph_kashida_width: Some(Some(1.0)),
+            word_space_max: Some(1.0),
+            letter_space_max: Some(0.5),
+            ..Default::default()
+        },
+    );
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+        f.over.font_family = Some("DC Test Kashida Letter Gaps".into());
+        f.over.size = Some(24.0);
+    });
+    let cs = compose_with_db(&d, d.story(sid).unwrap(), &frame_specs(&d, sid), &ComposeOptions::default(), &db);
+    let glyphs = &cs.frame(fid).unwrap().lines[0].glyphs;
+    let tatweel = glyphs.iter().find(|g| g.len > 0 && g.adv > 0.0).unwrap().face.glyph_for('\u{0640}');
+    let mut boxes: Vec<(f64, f64, bool)> =
+        glyphs.iter().map(|g| (g.x - g.dx, g.x - g.dx + g.face.advance(g.gid) * g.sx, g.len == 0 && g.gid == tatweel)).collect();
+    boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(boxes.iter().any(|b| b.2), "the line takes kashidas");
+    assert!(boxes.windows(2).filter(|p| !p[0].2 && !p[1].2).any(|p| p[1].0 - p[0].1 > 1.0), "other letter gaps open");
+    for p in boxes.windows(2).filter(|p| p[0].2 || p[1].2) {
+        assert!((p[1].0 - p[0].1).abs() < 1e-6, "a gap of {} beside a tatweel", p[1].0 - p[0].1);
+    }
+}
+
 /// Composing a kashida-justified story again shapes none of its lengthened words again. Each
 /// lengthened word is shaped several times (as it was, then with one tatweel and more), and every
 /// edit composes the story again: in a 160-page Arabic book each typed character took half a
