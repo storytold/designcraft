@@ -80,6 +80,7 @@ unicode-bidi = "0.3"
 unicode-script = "0.5"
 unicode-bidi-mirroring = "0.4"
 unicode-segmentation = "1"
+unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
 caseless = "0.2"
 regex = { version = "1", default-features = false, features = ["std", "unicode", "perf"] }
 fancy-regex = "0.19.2"
@@ -130,6 +131,10 @@ craft-window-sdk = { package = "craft-window", git = "https://github.com/storyto
 # Shared frontend components; keep this dependency above the engine boundary.
 # The craft UI framework umbrella (contract, widgets, panels, patterns, shell).
 craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "e36bae5681f79130dfa1e90daf0b89971ec63c5e" }
+# Agents in the open window through the ArtCraft Launcher's switch: the link host and the Agents
+# page (`craft-automation`), and the CLI's live client and agent settings (`craft-control`).
+craft-automation = { git = "https://github.com/storytold/craft-libs", rev = "e36bae5681f79130dfa1e90daf0b89971ec63c5e" }
+craft-control = { git = "https://github.com/storytold/craft-libs", rev = "e36bae5681f79130dfa1e90daf0b89971ec63c5e" }
 craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "e36bae5681f79130dfa1e90daf0b89971ec63c5e" }
 egui = "0.37"
 # Resizable table columns (About ▸ Contributors / Models); no image loaders.

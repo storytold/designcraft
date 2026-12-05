@@ -198,7 +198,7 @@ impl DesignApp {
     }
 
     /// True while an injected batch, control synthetic event or ordinary synthetic event remains queued.
-    fn synthetic_input_pending(&self) -> bool {
+    pub(super) fn synthetic_input_pending(&self) -> bool {
         self.synthetic_injected || !self.control_synthetic.is_empty() || !self.synthetic.is_empty()
     }
 
