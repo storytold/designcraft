@@ -818,6 +818,15 @@ fn page_boxes_must_nest() {
     assert_eq!(boxes("/ArtBox[-5 0 50 50]"), ["the art box extends past the media box"]);
 }
 
+/// #3646: the nesting check counts a box as the trim check does. A box of five numbers is no
+/// box, so a page with one is told it needs a trim box and nothing about where that box lies.
+#[test]
+fn boxes_that_are_not_rectangles_are_not_nested() {
+    let issues = check_pdfx4(&tiny_pdf("/BleedBox[0 0 300 300 1]/TrimBox[0 0 300 300 1]", ""));
+    assert!(issues.iter().any(|i| i == "every page needs a trim box"), "{issues:?}");
+    assert!(!issues.iter().any(|i| i.contains("extends past") || i.contains("cuts into")), "{issues:?}");
+}
+
 /// A one-page PDF whose page dictionary (with `entries`) is in an object stream, found through a
 /// cross-reference stream: as writers that use `/ObjStm` save it.
 fn object_stream_pdf(entries: &str) -> Vec<u8> {

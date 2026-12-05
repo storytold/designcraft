@@ -303,10 +303,11 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(Value::Null)
         }
         "app.placeWithOptions" => {
-            // Word/RTF Import Options: style mapping and conflicts before the text lands.
+            // Word/RTF Import Options: style mapping and conflicts before the text lands. Any other
+            // file is placed as File › Place does, so a multi-page PDF asks which page.
             let Some(path) = p.get("path").and_then(Value::as_str) else { return Some(rerun_with_path(app, "place", id, p, "path")) };
             if !matches!(craft_file_formats::detect(path, &[]), Some(craft_file_formats::Format::Docx | craft_file_formats::Format::Rtf)) {
-                return Some(app.place_file(json!({"path": path})));
+                return Some(app.place_path(path, false));
             }
             let info = match app.run("place.styles", json!({"path": path})) {
                 Ok(v) => v,

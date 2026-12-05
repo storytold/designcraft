@@ -492,9 +492,18 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
             OpenFilter { name: "Text (Word, RTF, plain, Excel)", extensions: &["docx", "rtf", "txt", "md", "xlsx"] },
             OpenFilter { name: "Video and sound", extensions: &["mp4", "m4v", "mov", "webm", "mp3", "m4a", "wav", "ogg"] },
         ],
-        _ => &[
+        // A document the Book panel adds, or a document to load styles from: a book is not one.
+        "document" | "styles" => &[
             OpenFilter { name: "DesignCraft, IDML or InDesign", extensions: &["designcraft", "idml", "indd", "indt"] },
             OpenFilter { name: "DesignCraft", extensions: &["designcraft"] },
+            OpenFilter { name: "InDesign Markup (IDML)", extensions: &["idml"] },
+            OpenFilter { name: "InDesign document or template (INDD, INDT)", extensions: &["indd", "indt"] },
+            OpenFilter { name: "All files", extensions: &[ALL_FILES] },
+        ],
+        _ => &[
+            OpenFilter { name: "DesignCraft, Book, IDML or InDesign", extensions: &["designcraft", "dcbook", "idml", "indd", "indt"] },
+            OpenFilter { name: "DesignCraft", extensions: &["designcraft"] },
+            OpenFilter { name: "Book", extensions: &["dcbook"] },
             OpenFilter { name: "InDesign Markup (IDML)", extensions: &["idml"] },
             OpenFilter { name: "InDesign document or template (INDD, INDT)", extensions: &["indd", "indt"] },
             // Files saved without an extension; `file.open` tells the formats apart by content.
@@ -631,6 +640,18 @@ mod tests {
             assert!(documents.first().is_some_and(|filter| filter.extensions.contains(&ext)), "{ext} is missing from the first Open filter");
         }
         assert!(documents.last().is_some_and(|filter| filter.extensions == [ALL_FILES]), "files without an extension can be picked");
+    }
+
+    /// The Book panel's Add Document and Load Styles take a document, never a book file, which
+    /// only File › Open lists.
+    #[test]
+    fn document_pickers_other_than_open_leave_out_book_files() {
+        let lists_books = |purpose: &str| open_filters(purpose).iter().any(|filter| filter.extensions.contains(&"dcbook"));
+        assert!(lists_books("open"), "File › Open lists book files");
+        for purpose in ["document", "styles"] {
+            assert!(!lists_books(purpose), "{purpose} lists book files");
+            assert!(open_filters(purpose).iter().any(|filter| filter.extensions.contains(&"designcraft")), "{purpose} lists documents");
+        }
     }
 
     #[test]
