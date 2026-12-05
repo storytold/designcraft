@@ -1115,6 +1115,9 @@ pub struct ComposeOptions {
     pub placed: Vec<(ItemId, Placement)>,
     /// Where document-wide numbering starts in each story (built from the document when absent).
     pub starts: Option<Arc<designcraft_doc::numbering::NumberStarts>>,
+    /// The story is a table cell's text: a paragraph without a tab of its own lines up on a first
+    /// tab stop that aligns on a character ([`aligns_on_cell_tab`]).
+    pub cell: bool,
 }
 
 /// Nesting depth past which wrap obstacles inside groups are not collected.
@@ -3222,6 +3225,11 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
             pp.tabs.push(designcraft_doc::TabStop { position: t, align: TabAlign::Left, leader: String::new(), align_on: String::new() });
             pp.tabs.sort_by(|a, b| a.position.total_cmp(&b.position));
         }
+    }
+    // In a table cell the Tab key moves to the next cell, so a decimal tab is rarely typed: a
+    // paragraph without one lines up on its character-aligned first stop as if it began with it.
+    if opts.cell && list_label.is_none() && aligns_on_cell_tab(pp, &story.text[prange.clone()]) {
+        prepend_label(db, &mut sp.glyphs, "\t", prange.start, base_chars, label_env, &mut table);
     }
     if paragraph == 0
         && let Some(label) = &opts.label
@@ -5541,6 +5549,18 @@ struct TabMeasure {
     optical_right: f64,
     cjk_right: f64,
     regular_hang: bool,
+}
+
+/// Does paragraph `pp` with text `text`, in a table cell, line up on its first tab stop without a
+/// tab of its own? It has text and no tab, is left aligned (another alignment overrides the
+/// stop), has no drop cap, and its first stop aligns on a character.
+fn aligns_on_cell_tab(pp: &ParaProps, text: &str) -> bool {
+    !text.is_empty()
+        && !text.contains('\t')
+        && pp.align == Align::Left
+        && pp.direction != designcraft_doc::TextDirection::RightToLeft
+        && pp.drop_cap_lines == 0
+        && pp.tabs.iter().min_by(|a, b| a.position.total_cmp(&b.position)).is_some_and(|t| t.align == TabAlign::Char)
 }
 
 /// Measure tabs left to right while preserving their stops across hanging margins.
