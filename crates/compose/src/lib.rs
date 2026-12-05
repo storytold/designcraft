@@ -5191,19 +5191,18 @@ fn lengthen_word(line: &[Glyph], text: &str, i: usize, seg: usize, room: f64) ->
     let src = text.get(b0..b1)?;
     let at = n.byte.checked_sub(b0).filter(|&at| src.is_char_boundary(at))?;
     let face = first.face.get();
-    let shape = |s: &str| {
-        let context = designcraft_fonts::ShapeContext { language: first.lang, ..Default::default() };
-        designcraft_fonts::shape_with_context(face, s, &[], |c| c, context)
-    };
+    // Through the word cache: the same words are lengthened again each time the story is composed.
+    let shape = |s: &str| shape::shape_word(face, s, first.lang);
     let width = |shaped: &[designcraft_fonts::ShapedGlyph]| shaped.iter().map(|s| f64::from(s.x_advance) * first.sx).sum::<f64>();
     let plain = shape(src);
     if plain.len() != word.len() || plain.iter().zip(word).any(|(s, g)| s.gid != g.gid) {
         return None;
     }
+    let plain_width = width(&plain);
     let with = |count: usize| {
         let tatweels = "\u{0640}".repeat(count);
         let shaped = shape(&format!("{}{tatweels}{}", src.get(..at).unwrap_or(""), src.get(at..).unwrap_or("")));
-        let added = width(&shaped) - width(&plain);
+        let added = width(&shaped) - plain_width;
         (shaped, added, tatweels.len())
     };
     let (_, one, _) = with(1);
@@ -5221,7 +5220,7 @@ fn lengthen_word(line: &[Glyph], text: &str, i: usize, seg: usize, room: f64) ->
     let mut letters: Vec<Glyph> = Vec::with_capacity(shaped.len());
     let mut tatweels: Vec<Glyph> = Vec::new();
     let mut seen: HashMap<usize, usize> = HashMap::new();
-    for s in &shaped {
+    for s in shaped.iter() {
         let in_run = (at..at + run).contains(&s.cluster);
         // The offset set on a mark by hand (Diacritic Position), kept over the shaper's own.
         let (mut g, (set_dx, set_dy)) = if in_run {
