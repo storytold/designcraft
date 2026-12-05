@@ -2173,9 +2173,18 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         if !f.exclusions.is_empty() || f.outline.is_some() {
             let jump = cur.jump(f, advance, asc, tops);
             let line_start = glyphs.get(s).map_or(range_start, |g| g.byte);
+            // The rest of the paragraph, measured only as far as the narrowest segment it could
+            // make acceptable (see `free_slots`).
+            let mut rest = 0.0;
+            for g in glyphs.get(s..).unwrap_or_default() {
+                if rest >= base_size * 1.5 {
+                    break;
+                }
+                rest += g.adv;
+            }
             let mut tries = 0;
             loop {
-                let Some((next_baseline, segments)) = wrap_slot(f, col, baseline, asc, desc, jump, base_size, rtl, line_start, &holds) else {
+                let Some((next_baseline, segments)) = wrap_slot(f, col, baseline, asc, desc, jump, base_size, rest, rtl, line_start, &holds) else {
                     baseline = baseline.max(col.y1) + 1.0;
                     carry.clear();
                     break;
@@ -5302,8 +5311,8 @@ const JUMP_EPS: f64 = 1e-6;
 /// The first baseline at or below `baseline` where a line with ascent `asc` has free segments in
 /// `col`, from its top to its baseline, one of which `holds` the line (its first word fits), and
 /// the segments from that one on (see [`free_slots`], never empty); None if there are none above
-/// the column bottom. `line_start` is the story byte the line starts at (see
-/// [`Exclusion::wraps_line`]).
+/// the column bottom. `size` and `rest` set the narrowest segment (see [`free_slots`]);
+/// `line_start` is the story byte the line starts at (see [`Exclusion::wraps_line`]).
 ///
 /// A line under a Jump Object wrap moves below it as `jump` says. Around a rectangular wrap the
 /// free space only grows where one in the line's band ends: the search jumps from one such bottom
@@ -5319,6 +5328,7 @@ fn wrap_slot(
     desc: f64,
     jump: Jump,
     size: f64,
+    rest: f64,
     rtl: bool,
     line_start: usize,
     holds: &dyn Fn(&(f64, f64)) -> bool,
@@ -5344,7 +5354,7 @@ fn wrap_slot(
         } else {
             // Segments before the first that `holds` the line's first word stay empty.
             let segs: Vec<(f64, f64)> =
-                free_slots(f, col, b - asc, b, desc, size, rtl, line_start).into_iter().skip_while(|seg| !holds(seg)).collect();
+                free_slots(f, col, b - asc, b, desc, size, rest, rtl, line_start).into_iter().skip_while(|seg| !holds(seg)).collect();
             if !segs.is_empty() {
                 return Some((b, segs));
             }
@@ -5377,9 +5387,12 @@ fn wrap_slot(
 /// object that lets text through on both sides has a segment on each side. When an object cuts
 /// the column, segments narrower than 1.5 em of `size` are skipped (slivers beside it); a column
 /// no object reaches is free however narrow (a one-character frame such as an article's closing
-/// tombstone). `line_start` is the story byte the line starts at (see [`Exclusion::wraps_line`]).
+/// tombstone). A shaped frame's outline is held to the same minimum, except by a segment as wide
+/// as `rest`, the rest of the paragraph: with nothing left to follow it, it isn't a sliver (a
+/// number in a small round frame). `line_start` is the story byte the line starts at (see
+/// [`Exclusion::wraps_line`]).
 #[allow(clippy::too_many_arguments)]
-fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, rtl: bool, line_start: usize) -> Vec<(f64, f64)> {
+fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, rest: f64, rtl: bool, line_start: usize) -> Vec<(f64, f64)> {
     // A shaped frame: the parts of the band its outline covers (a concave one can give several),
     // descenders included: they stay inside the frame. The part of the band above the column's
     // top is not tested, as in a rectangular frame: a Cap Height first line reaches above it.
@@ -5387,7 +5400,7 @@ fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, 
         Some(o) => o.intervals(col.x0, col.x1, y0.max(col.y0).min(y1), y1 + desc.max(0.0)),
         None => vec![(col.x0, col.x1)],
     };
-    let mut cut = f.outline.is_some();
+    let mut cut = false;
     for ex in f.exclusions.iter().filter(|e| e.wraps_line(line_start)) {
         let r = ex.rect;
         let overlaps_band = r.y0 < y1 && r.y1 > y0;
@@ -5431,6 +5444,8 @@ fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, 
     }
     if cut {
         free.retain(|(a, b)| b - a >= size * 1.5);
+    } else if f.outline.is_some() {
+        free.retain(|(a, b)| b - a >= (size * 1.5).min(rest));
     }
     if rtl {
         free.reverse();
@@ -5468,7 +5483,7 @@ fn estimate_slots(
     // rest is broken again once that line is set.
     let line_start = glyphs.first().map_or(0, |g| g.byte);
     while v.len() < n + carry.len() {
-        let slots = match wrap_slot(f, col, b, band.0, band.1, jump, size, rtl, line_start, &|_| true) {
+        let slots = match wrap_slot(f, col, b, band.0, band.1, jump, size, total, rtl, line_start, &|_| true) {
             Some((nb, s)) => {
                 b = nb;
                 s
