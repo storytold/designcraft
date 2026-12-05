@@ -287,11 +287,17 @@ fn refuse_unmergeable(p: &Value) -> Result<()> {
 /// through the whole book. Pages from a single chapter are that chapter's PDF as it is.
 #[cfg(not(target_arch = "wasm32"))]
 fn export_pdf(s: &Session, p: &Value) -> Result<(Vec<u8>, usize, Vec<String>)> {
+    export_pdf_with(s, p, load)
+}
+
+/// [`export_pdf`] reading chapters with `read`.
+#[cfg(not(target_arch = "wasm32"))]
+fn export_pdf_with(s: &Session, p: &Value, mut read: impl FnMut(&str) -> Result<designcraft_doc::Document>) -> Result<(Vec<u8>, usize, Vec<String>)> {
     const ID: &str = "book.exportPdf";
     let b = s.book.clone().ok_or_else(no_book)?;
     let paths = chapters(&b)?;
-    let mut docs = paths.iter().map(|path| load(path).map(Some)).collect::<Result<Vec<_>>>()?;
-    let counts: Vec<usize> = docs.iter().flatten().map(|d| d.page_count()).collect();
+    // One chapter's model at a time (#2154): count its pages and drop it, read it again to export.
+    let counts = paths.iter().map(|path| read(path).map(|d| d.page_count())).collect::<Result<Vec<_>>>()?;
     let total = counts.iter().sum();
     super::export::check_pdf_options(p, total)?;
     // Each contributing chapter, with its own 1-based pages (`None`: all of them).
@@ -326,7 +332,8 @@ fn export_pdf(s: &Session, p: &Value) -> Result<(Vec<u8>, usize, Vec<String>)> {
     let mut warnings = Vec::new();
     let mut files = Vec::new();
     for (i, pages) in parts {
-        let Some((path, mut d)) = paths.get(i).zip(docs.get_mut(i).and_then(Option::take)) else { continue };
+        let Some(path) = paths.get(i) else { continue };
+        let mut d = read(path)?;
         // The chapter's own fonts, for this export (skipped font files are logged).
         let _fonts = super::file::load_document_fonts(&mut d, path).0;
         let mut options = p.as_object().cloned().unwrap_or_default();

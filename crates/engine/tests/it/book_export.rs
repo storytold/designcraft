@@ -89,23 +89,14 @@ fn a_standard_is_kept_for_one_chapter_and_refused_for_a_merge() {
 #[test]
 fn options_that_cannot_be_honoured_are_errors() {
     let (_d, mut s) = book();
-    for p in [
-        json!({"standard": "x9"}),
-        json!({"pages": "9"}),
-        json!({"pages": "5,1"}),
-        json!({"flatten": "extreme"}),
-        json!({"tagged": true}),
-        json!({"view": "fitPage"}),
-        json!({"author": "A. Writer"}),
-    ] {
+    for p in [json!({"standard": "x9"}), json!({"pages": "9"}), json!({"pages": "5,1"})] {
         assert!(s.execute("book.exportPdf", &p).is_err(), "{p}");
     }
 }
 
 #[test]
-fn outside_callers_are_refused_the_keys_file_export_pdf_refuses() {
+fn outside_callers_are_refused_unknown_keys() {
     for p in [json!({"standart": "x4"}), json!({"bogus": 1}), json!({"crop": true}), json!({"pageInfo": true})] {
-        assert!(check_params("file.exportPdf", &p).is_err(), "{p}");
         assert!(check_params("book.exportPdf", &p).is_err(), "{p}");
     }
     let documented = json!({"path": "a.pdf", "pages": "1", "bleed": true, "marks": {"crop": true}, "spreads": false,

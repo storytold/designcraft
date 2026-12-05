@@ -600,14 +600,24 @@ pub fn open_pdf_export(app: &mut DesignApp) {
     app.ui.dialog = Some(Dialog::new("pdfExport", fields));
 }
 
-/// Book panel › Export to PDF: the Export PDF dialog, confirming to `book.exportPdf`. The
-/// standard and tagging start off, as a merge of chapters can't carry them.
+/// Whether exporting the open book merges several documents, which `book.exportPdf` can't do
+/// with a standard or tagging.
+fn book_export_merges(app: &DesignApp) -> bool {
+    app.session.book.as_ref().is_some_and(|b| b.documents.len() > 1)
+}
+
+/// Book panel › Export to PDF: the Export PDF dialog, confirming to `book.exportPdf`. For
+/// several documents the preset, standard and tagging start off, and the form keeps them off.
 pub fn open_book_pdf_export(app: &mut DesignApp) {
     open_pdf_export(app);
+    let merges = book_export_merges(app);
     if let Some(d) = app.ui.dialog.as_mut() {
         d.fields.insert("book".into(), json!(true));
-        d.fields.insert("standard".into(), json!("none"));
-        d.fields.insert("tagged".into(), json!(false));
+        if merges {
+            d.fields.insert("preset".into(), json!("Custom"));
+            d.fields.insert("standard".into(), json!("none"));
+            d.fields.insert("tagged".into(), json!(false));
+        }
     }
 }
 
@@ -2422,7 +2432,6 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         }
         "pdfExport" => {
             // Remember the last-used options; `pages` and `title` are per-job and not persisted.
-            app.ui.pdf_export.preset = d.s("preset");
             app.ui.pdf_export.compress_images = d.b("compressImages");
             app.ui.pdf_export.flatten = d.s("flatten");
             app.ui.pdf_export.flatten_chosen = true;
@@ -2435,6 +2444,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             app.ui.pdf_export.marks_offset = d.s("marksOffset");
             let book = d.b("book");
             if !book {
+                app.ui.pdf_export.preset = d.s("preset");
                 app.ui.pdf_export.standard = d.s("standard");
                 app.ui.pdf_export.tagged = d.b("tagged");
             }

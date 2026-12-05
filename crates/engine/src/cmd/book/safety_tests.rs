@@ -1,6 +1,7 @@
-use super::{ChapterBatch, MAX_BATCH_CHAPTERS};
+use super::{ChapterBatch, MAX_BATCH_CHAPTERS, export_pdf_with, load};
 use crate::Session;
 use serde_json::json;
+use std::sync::Arc;
 
 #[test]
 fn a_commit_failure_reports_the_completed_prefix_and_cleans_staging() {
@@ -49,4 +50,31 @@ fn chapter_record_limit_is_checked_before_staging_allocation() {
         Ok(_) => panic!("oversized book batch accepted"),
     };
     assert!(error.to_string().contains("4096"));
+}
+
+#[test]
+fn pdf_export_never_holds_two_chapters_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.execute("book.new", &json!({"path": dir.path().join("book.dcbook").to_string_lossy()})).unwrap();
+    for name in ["a.designcraft", "b.designcraft", "c.designcraft"] {
+        let path = dir.path().join(name).to_string_lossy().into_owned();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.saveAs", &json!({"path": path})).unwrap();
+        s.execute("file.close", &json!({})).unwrap();
+        s.execute("book.add", &json!({"path": path})).unwrap();
+    }
+    for p in [json!({}), json!({"pages": "2-3"})] {
+        // Every chapter model read so far, seen through its styles without keeping them alive.
+        let mut read = Vec::new();
+        let (_, pages, _) = export_pdf_with(&s, &p, |path| {
+            let held = read.iter().filter(|styles: &&std::sync::Weak<_>| styles.strong_count() > 0).count();
+            assert_eq!(held, 0, "reading {path} while earlier chapters are still loaded ({p})");
+            let d = load(path)?;
+            read.push(Arc::downgrade(&d.styles));
+            Ok(d)
+        })
+        .unwrap();
+        assert!(pages > 1 && read.len() > pages, "chapters were not read through the loader: {pages} {}", read.len());
+    }
 }

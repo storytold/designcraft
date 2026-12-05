@@ -5,7 +5,7 @@
 use super::find_forms::picker;
 use super::frame_forms::{captioned, check, field, select, text, text_chars};
 use super::framework::Form;
-use super::{Bound, Dialog, PDF_EXPORT_PRESETS, apply_pdf_preset, set_epub_cover};
+use super::{Bound, Dialog, PDF_EXPORT_PRESETS, apply_pdf_preset, book_export_merges, set_epub_cover};
 use crate::DesignApp;
 use craft_theme::variant::Tone;
 use craft_ui_panels::sections::{GroupBox, HeaderStrength, Section};
@@ -46,16 +46,22 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
     let layouts = app.session.active().map(|st| st.doc.layouts()).unwrap_or_default();
     let layout_options: Vec<(String, String)> =
         std::iter::once(("all".to_owned(), tr("All"))).chain(layouts.iter().map(|l| (l.name.clone(), l.name.clone()))).collect();
+    // Several documents of a book are merged, which keeps no standard and no tags.
+    let merges = d.b("book") && book_export_merges(app);
     // The fields as they were, to see a manual edit after the controls ran.
     let before = d.fields.clone();
     let mut preset_clicked = false;
     Stack::new().id_salt("pdf_export").fill_width().show(ui, |ui, _| {
         GroupBox::new(tr("General"), None).id_salt("pdf_export_general").show(ui, |ui, _| {
+            if merges {
+                note(ui, &tr("A book with several documents can't be exported with a preset, a PDF standard or tagging."));
+            }
             FieldGroup::new(tr("General")).id_salt("pdf_export_general_fields").show(ui, |ui, _| {
                 field(ui, &tr("Preset:"), "preset", |ui| {
-                    if let Some(next) = picker(ui, "preset", &tr("Preset:"), &d.s("preset"), &presets, false) {
-                        d.fields.insert("preset".into(), json!(next));
-                        apply_pdf_preset(d, &next);
+                    let was = d.s("preset");
+                    select(ui, d, "preset", &tr("Preset:"), &presets, !merges);
+                    if d.s("preset") != was {
+                        apply_pdf_preset(d, &d.s("preset"));
                         preset_clicked = true;
                     }
                 });
@@ -101,7 +107,7 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
         });
         GroupBox::new(tr("Advanced"), None).id_salt("pdf_export_advanced").show(ui, |ui, _| {
             FieldGroup::new(tr("Advanced")).id_salt("pdf_export_advanced_fields").show(ui, |ui, _| {
-                field(ui, &tr("Standard:"), "standard", |ui| select(ui, d, "standard", &tr("Standard:"), &standards, true));
+                field(ui, &tr("Standard:"), "standard", |ui| select(ui, d, "standard", &tr("Standard:"), &standards, !merges));
             });
         });
         // Spreads with transparency are rasterized at the preset's resolution.
@@ -109,7 +115,7 @@ fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
             FieldGroup::new(tr("Transparency Flattener")).id_salt("pdf_export_flattener_fields").show(ui, |ui, _| {
                 field(ui, &tr("Preset:"), "flatten", |ui| select(ui, d, "flatten", &tr("Preset:"), &flatteners, true));
             });
-            check(ui, d, "tagged", &tr("Tagged PDF"), true);
+            check(ui, d, "tagged", &tr("Tagged PDF"), !merges);
         });
     });
     // Any edit other than picking a preset means the settings are no longer that preset.
@@ -345,5 +351,66 @@ mod tests {
         let _ = h.get_by_label("No printer is available");
         kit::click(&mut h, BUTTON, "Cancel", 0);
         assert!(h.state().ui.dialog.is_none());
+    }
+
+    /// A book of `documents` one-page documents open over a document; the save dialog answers `Book.pdf` beside it.
+    fn app_with_book(documents: usize) -> (tempfile::TempDir, DesignApp, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = kit::app(1, false);
+        let run = |app: &mut DesignApp, id: &str, p: Value| app.session.execute(id, &p).unwrap();
+        run(&mut app, "book.new", json!({"path": dir.path().join("b.dcbook").to_string_lossy()}));
+        for i in 0..documents {
+            let path = dir.path().join(format!("{i}.designcraft")).to_string_lossy().into_owned();
+            run(&mut app, "file.new", json!({}));
+            run(&mut app, "file.saveAs", json!({"path": path}));
+            run(&mut app, "file.close", json!({}));
+            run(&mut app, "book.add", json!({"path": path}));
+        }
+        let pdf = dir.path().join("Book.pdf");
+        app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(pdf.to_string_lossy().into_owned())));
+        (dir, app, pdf)
+    }
+
+    const MERGE_HINT: &str = "A book with several documents can't be exported with a preset, a PDF standard or tagging.";
+
+    /// The options a merge of documents can't keep are off and say why, and the book export leaves the document
+    /// export's preset and standard as they were.
+    #[test]
+    fn book_export_of_several_documents_disables_what_a_merge_cannot_keep() {
+        let (_dir, mut app, pdf) = app_with_book(2);
+        app.ui.pdf_export.preset = "PDF/X-4".to_owned();
+        app.ui.pdf_export.standard = "x4".to_owned();
+        crate::dialogs::open_book_pdf_export(&mut app);
+        let mut h = kit::harness(app);
+        let _ = h.get_by_label(MERGE_HINT);
+        const COMBO: &[Role] = &[Role::ComboBox];
+        assert!(kit::disabled(&h, COMBO, "Preset:", 0), "the export preset");
+        assert!(kit::disabled(&h, COMBO, "Standard:", 0));
+        assert!(kit::disabled(&h, CHECK, "Tagged PDF", 0));
+        assert!(!kit::disabled(&h, COMBO, "Preset:", 1), "the flattener preset still works");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        h.state_mut().settle_dialogs();
+        assert!(std::fs::read(pdf).unwrap().starts_with(b"%PDF"));
+        let kept = &h.state().ui.pdf_export;
+        assert_eq!((kept.preset.as_str(), kept.standard.as_str()), ("PDF/X-4", "x4"));
+    }
+
+    /// The engine takes a preset and a standard for a book of one document, so the dialog does too, without keeping
+    /// them for the document export.
+    #[test]
+    fn book_export_of_one_document_takes_a_preset_without_keeping_it() {
+        let (_dir, mut app, pdf) = app_with_book(1);
+        let before = (app.ui.pdf_export.preset.clone(), app.ui.pdf_export.standard.clone());
+        crate::dialogs::open_book_pdf_export(&mut app);
+        let mut h = kit::harness(app);
+        assert!(h.query_by_label(MERGE_HINT).is_none());
+        assert!(!kit::disabled(&h, CHECK, "Tagged PDF", 0));
+        kit::pick(&mut h, "Preset:", "PDF/X-4");
+        assert_eq!(kit::draft(&h).s("standard"), "x4");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        h.state_mut().settle_dialogs();
+        assert!(String::from_utf8_lossy(&std::fs::read(pdf).unwrap()).contains("/OutputIntents"));
+        let kept = &h.state().ui.pdf_export;
+        assert_eq!((kept.preset.clone(), kept.standard.clone()), before);
     }
 }
