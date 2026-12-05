@@ -1,8 +1,46 @@
 use designcraft_geom::Unit;
 use egui_kittest::{Harness, kittest::Queryable};
 
+use super::rulers::{RULER_UNITS, ruler_units};
 use super::text_overlay::inverse_under;
 use super::*;
+
+/// H (歯) joins the ruler menus with Show CJK Features only, as in InDesign's Japanese ruler
+/// list; 級 (Q) is a text-size unit and never a ruler unit. #1074's English lists stay.
+#[test]
+fn ruler_menus_offer_h_with_show_cjk_features() {
+    assert_eq!(ruler_units(false, None), RULER_UNITS.to_vec());
+    assert!(!ruler_units(false, None).contains(&Unit::Q));
+    let units = ruler_units(true, None);
+    assert_eq!(units.len(), RULER_UNITS.len() + 1);
+    assert_eq!(&units[..RULER_UNITS.len()], &RULER_UNITS[..]);
+    assert_eq!(&units[RULER_UNITS.len()..], &[Unit::Ha][..]);
+    assert!(!units.contains(&Unit::Q), "InDesign's Japanese ruler list has 歯, not 級: {units:?}");
+    // A document already in Q or H keeps its unit, and the menu never repeats one.
+    for cjk in [false, true] {
+        let units = ruler_units(cjk, Some(Unit::Q));
+        assert_eq!(units.iter().filter(|u| **u == Unit::Q).count(), 1);
+        assert_eq!(*units.last().unwrap(), Unit::Q, "a document's Q stays at the end of the list");
+        assert_eq!(units.len(), RULER_UNITS.len() + 1 + usize::from(cjk), "Q is never one of the ruler's own units");
+        let units = ruler_units(cjk, Some(Unit::Ha));
+        assert_eq!(units.iter().filter(|u| **u == Unit::Ha).count(), 1);
+        assert_eq!(*units.last().unwrap(), Unit::Ha, "the CJK list keeps its InDesign order");
+        assert_eq!(units.len(), RULER_UNITS.len() + 1, "H is in the CJK list and appended for English menus");
+        let units = ruler_units(cjk, Some(Unit::Points));
+        assert_eq!(units.len(), if cjk { RULER_UNITS.len() + 1 } else { RULER_UNITS.len() });
+    }
+    // The gate follows the Japanese interface, as every other CJK-only feature does.
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    assert!(!crate::cjk_features(&app));
+    assert_eq!(ruler_units(crate::cjk_features(&app), None), RULER_UNITS.to_vec());
+    app.ui.language = "ja".into();
+    assert!(crate::cjk_features(&app));
+    let units = ruler_units(crate::cjk_features(&app), None);
+    assert!(units.contains(&Unit::Ha) && !units.contains(&Unit::Q), "{units:?}");
+    app.session.prefs.cjk_features = Some(false);
+    assert!(!crate::cjk_features(&app), "the explicit preference wins over the interface language");
+    assert_eq!(ruler_units(crate::cjk_features(&app), None), RULER_UNITS.to_vec());
+}
 
 /// A place-cursor drag past its 3-point threshold but short of egui's drag distance previews
 /// a frame, and the release places that frame: what's shown is what lands.
@@ -162,18 +200,18 @@ fn the_spine_sits_where_the_pages_of_a_right_to_left_spread_meet() {
 }
 
 #[test]
-fn the_spine_line_hides_with_the_other_guides() {
-    for (guides, mode) in [(false, ScreenMode::Normal), (true, ScreenMode::Preview), (true, ScreenMode::Presentation)] {
+fn the_spine_line_remains_visible_in_preview_modes() {
+    for mode in [ScreenMode::Preview, ScreenMode::Presentation] {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", serde_json::json!({"pages": 3, "facingPages": true})).unwrap();
-        app.ui.guides = guides;
+        app.run("file.new", serde_json::json!({"pages": 4, "facingPages": true})).unwrap();
+        canvas_shapes(&mut app);
+        app.run("view.goToPage", serde_json::json!({"page": 2})).unwrap();
+        app.ui.guides = true;
         app.ui.screen_mode = mode;
         let shapes = canvas_shapes(&mut app);
-        let st = app.session.active().unwrap();
-        let layout = CanvasLayout::new(&st.doc, false);
-        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
-        let left = xf.rect(layout.page_rect(&st.doc, 1).unwrap());
-        assert_eq!(vertical_lines_at(&shapes, left.max.x, left), 0, "guides={guides} mode={mode:?}");
+        let spine_lines =
+            shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == page_decor::PAGE_EDGE)).count();
+        assert_eq!(spine_lines, 1, "mode={mode:?}");
     }
 }
 
@@ -468,10 +506,9 @@ fn a_frame_with_pasted_in_content_shows_its_own_edge_only() {
     );
 }
 
-/// A frame slanted by about its own width has one diagonal near vertical. The X fell back to the
-/// bounds when either diagonal was near an axis, so while the top points were dragged across that
-/// range it jumped from the corners to the bounds and back; only a diamond, both of whose
-/// diagonals are near an axis, keeps the bounds (#2280).
+/// A rectangular frame slanted by about its own width has a nearly vertical diagonal. Its top
+/// and bottom edges still lie along the bounds, so the X stays corner to corner during the drag
+/// (#2280).
 #[test]
 fn a_frame_slanted_by_its_own_width_keeps_its_x_corner_to_corner() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -519,8 +556,7 @@ fn a_frame_slanted_by_its_own_width_keeps_its_x_corner_to_corner() {
         .collect();
     app.run("path.moveAnchors", json!({"id": trap, "anchors": corner, "dx": 50, "dy": 0})).unwrap();
     assert!(corner_x(&app, trap), "a trapezoid");
-    // One corner moved (50, 1): its two other edges stay on the bounds, side by side (noted in
-    // review).
+    // Moving one corner by (50, 1) leaves two adjacent edges along the bounds.
     let nudged = app.run("frame.create", json!({"rect": [900, 100, 960, 200]})).unwrap()["id"].as_u64().unwrap();
     let it = item_of(&app, nudged);
     let corner: Vec<Value> = it.path.subpaths[0]
@@ -539,9 +575,8 @@ fn a_frame_slanted_by_its_own_width_keeps_its_x_corner_to_corner() {
         it.path.subpaths[0].anchors.iter().enumerate().filter(|(_, a)| (it.xf * a.p).x > 730.0).map(|(k, _)| json!([0, k])).collect();
     app.run("path.moveAnchors", json!({"id": down, "anchors": right, "dx": 0, "dy": 100})).unwrap();
     assert!(corner_x(&app, down), "a frame whose right edge moved down 100 pt");
-    // A diamond keeps the bounds however far one of its points is moved sideways, and when the
-    // move puts it in line with the next point, giving the diamond one edge on its bounds (noted in
-    // review): only a rectangle has two opposite ones.
+    // The boundary-edge check accepts adjacent or opposite pairs. These single-point moves
+    // leave at most one qualifying edge, so the diamond keeps the bounds X.
     for dx in [15, 30, 50] {
         let p = app.run("frame.create", json!({"rect": [300, 300, 400, 360], "shape": "polygon", "sides": 4, "starInset": 0})).unwrap()["id"]
             .as_u64()
@@ -549,6 +584,8 @@ fn a_frame_slanted_by_its_own_width_keeps_its_x_corner_to_corner() {
         app.run("path.moveAnchors", json!({"id": p, "anchors": [[0, 0]], "dx": dx, "dy": 0})).unwrap();
         assert!(!corner_x(&app, p), "a diamond with a point moved {dx} pt");
     }
+    // Moving both opposite points to the right side puts their diagonal along the bounds.
+    // The boundary-edge check returns zero for this collinear case, so the X spans the bounds.
     let p = app.run("frame.create", json!({"rect": [300, 300, 400, 360], "shape": "polygon", "sides": 4, "starInset": 0})).unwrap()["id"]
         .as_u64()
         .unwrap();
@@ -1238,7 +1275,7 @@ fn the_paste_in_place_shortcut_pastes_in_place_and_plain_paste_offsets() {
     let clip = app.object_clip_text.clone().expect("the copy's placeholder text");
     let mut h = harness(app);
     let paste = |h: &mut Harness<'static, DesignApp>, modifiers: egui::Modifiers| {
-        // As egui-winit delivers ⌃⌥⇧V: the chord's paste and the V release, no V press; here the
+        // As egui-winit delivers Ctrl+Alt+Shift+V (Cmd on macOS): the chord's paste and the V release, no V press; here the
         // modifiers are released within the same frame.
         let release = egui::Event::Key { key: egui::Key::V, physical_key: None, pressed: false, repeat: false, modifiers };
         let none = egui::Event::ModifiersChanged(egui::Modifiers::NONE);
@@ -1249,12 +1286,17 @@ fn the_paste_in_place_shortcut_pastes_in_place_and_plain_paste_offsets() {
         assert_ne!(pasted.0, id);
         st.doc.item(pasted).unwrap().bounds()
     };
-    let linux = egui::Modifiers { alt: true, ctrl: true, shift: true, mac_cmd: false, command: true };
-    assert_eq!(paste(&mut h, linux), original, "Paste in Place");
-    let moved = paste(&mut h, egui::Modifiers::COMMAND);
+    let command = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND
+    };
+    let in_place = command | egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    assert_eq!(paste(&mut h, in_place), original, "Paste in Place");
+    let moved = paste(&mut h, command);
     assert!((moved.x0 - original.x0 - 12.0).abs() < 1e-9 && (moved.y0 - original.y0 - 12.0).abs() < 1e-9, "{moved:?}");
     // The modifiers went down in an earlier frame than the paste.
-    h.event_modifiers(egui::Event::Paste(clip.clone()), linux);
+    h.event_modifiers(egui::Event::Paste(clip.clone()), in_place);
     h.run_steps(2);
     let st = h.state().session.doc().unwrap();
     let pasted = *st.selection.items.first().expect("the copy is selected");
@@ -1743,6 +1785,59 @@ fn frame_edges_are_painted_for_the_frames_in_view() {
     assert_eq!(edges(Xf { origin: Point::new(layout.slots[0].bounds.x0, frame.y0 - 20.0), ..near }), 0);
 }
 
+/// A text frame of several columns shows both edges of each gutter, selected or not, inside the
+/// frame and where its text sets the columns; a frame with an inset shows the box its text is set
+/// in; one column and no inset shows only the frame's edge (#2398).
+#[test]
+fn text_frames_show_their_column_guides() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [100, 100, 400, 300], "content": "text", "text": "a"})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textFrameOptions", json!({"ids": [id], "columns": 3, "gutter": 12})).unwrap();
+    let single = app.run("frame.create", json!({"rect": [100, 400, 400, 500], "content": "text", "text": "b"})).unwrap()["id"].as_u64().unwrap();
+    let inset = app.run("frame.create", json!({"rect": [100, 550, 400, 650], "content": "text", "text": "c"})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textFrameOptions", json!({"ids": [inset], "inset": [12, 12, 12, 12]})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let doc = app.session.doc().unwrap().doc.clone();
+    let cache = &app.session.cache;
+    let it = out_frame(&doc, id);
+    let guides = super::frames::column_guides(&doc, cache, it);
+    // Two gutters, two edges each; each gutter's edges are 12 pt apart, inside the frame.
+    assert_eq!(guides.len(), 4, "{guides:?}");
+    let inner = it.inner_bounds();
+    for (p0, p1) in &guides {
+        assert!(p0.x == p1.x && p0.y < p1.y, "an upright line: {p0:?} {p1:?}");
+        assert!(inner.x0 < p0.x && p0.x < inner.x1 && inner.y0 <= p0.y && p1.y <= inner.y1, "inside the frame: {p0:?} {p1:?}");
+    }
+    for g in guides.chunks(2) {
+        assert!((g[1].0.x - g[0].0.x - 12.0).abs() < 1e-6, "a gutter's two edges: {g:?}");
+    }
+    assert!(super::frames::column_guides(&doc, cache, out_frame(&doc, single)).is_empty());
+    // The inset box: four sides, inside the frame by the inset.
+    let boxed = out_frame(&doc, inset);
+    let sides = super::frames::column_guides(&doc, cache, boxed);
+    assert_eq!(sides.len(), 4, "{sides:?}");
+    let b = boxed.inner_bounds();
+    for (p, q) in &sides {
+        for pt in [p, q] {
+            assert!(b.x0 < pt.x && pt.x < b.x1 && b.y0 < pt.y && pt.y < b.y1, "inside the frame: {pt:?}");
+        }
+    }
+    // On the canvas: the gutters and the inset box are painted with the frames' edges, though
+    // nothing is selected.
+    let layout = CanvasLayout::new(&doc, false);
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 800.0));
+    let (a, _) = item_canvas_xf(&doc, &layout, it.id).unwrap();
+    let frame = a.transform_rect_bbox(it.bounds());
+    let xf = Xf { min: Pos2::ZERO, origin: Point::new(frame.x0 - 20.0, frame.y0 - 20.0), zoom: 1.0, rot: 0, pivot: window.center() };
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+        draw_frames(&app, &ui.painter_at(window), &xf, &doc, &layout);
+    });
+    out.textures_delta.clear();
+    assert_eq!(out.shapes.iter().filter(|s| matches!(s.shape, egui::Shape::LineSegment { .. })).count(), guides.len() + sides.len());
+}
+
 /// A 40-line story and a short window onto the top of its page, at 100%: the app, the story's id
 /// and length, and the window.
 fn long_story_in_a_short_view() -> (DesignApp, u64, usize, Rect) {
@@ -1921,7 +2016,20 @@ fn live_corner_widget_and_diamonds_draw() {
     app.run("frame.create", json!({"rect": [100, 100, 300, 250], "content": "graphic"})).unwrap();
     let id = app.session.doc().unwrap().doc.spreads[0].items[0].id;
     app.run("selection.set", json!({"ids": [id.0]})).unwrap();
-    let mut h = crate::test_window::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).wgpu().build_ui_state(
+    let setup = egui_kittest::wgpu::default_wgpu_setup();
+    let instance = pollster::block_on(setup.new_instance());
+    let config = egui_wgpu::WgpuConfiguration { wgpu_setup: setup, ..Default::default() };
+    let renderer = match pollster::block_on(egui_wgpu::RenderState::create(&config, &instance, None, egui_wgpu::RendererOptions::PREDICTABLE)) {
+        Ok(state) => egui_kittest::wgpu::WgpuTestRenderer::from_render_state(state),
+        Err(egui_wgpu::WgpuError::CustomNativeAdapterSelectionError(reason))
+            if reason == "No adapter found" && (cfg!(target_os = "freebsd") || std::env::var_os("CI").is_none()) =>
+        {
+            eprintln!("skipped: no offscreen GPU adapter");
+            return;
+        }
+        Err(error) => panic!("failed to initialize offscreen renderer: {error}"),
+    };
+    let mut h = crate::test_window::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).renderer(renderer).build_ui_state(
         |ui, app: &mut DesignApp| {
             let ctx = ui.ctx().clone();
             app.logic(&ctx);
@@ -1938,20 +2046,13 @@ fn live_corner_widget_and_diamonds_draw() {
     };
     let widget = screen(&h, 300.0, 100.0) + vec2(0.0, 11.5);
     let diamond = screen(&h, 100.0, 100.0) + vec2(12.0, 0.0);
-    let yellow = |h: &mut Harness<'_, DesignApp>, p: Pos2| -> Option<bool> {
-        let img = match h.render() {
-            Ok(img) => img,
-            Err(e) => {
-                eprintln!("skipped: no offscreen renderer ({e})");
-                return None;
-            }
-        };
+    let yellow = |h: &mut Harness<'_, DesignApp>, p: Pos2| -> bool {
+        let img = h.render().expect("render UI screenshot");
         let px = img.get_pixel(p.x.round() as u32, p.y.round() as u32).0;
-        Some(px[0] > 200 && px[1] > 180 && px[2] < 100)
+        px[0] > 200 && px[1] > 180 && px[2] < 100
     };
-    let Some(w) = yellow(&mut h, widget) else { return };
-    assert!(w, "no widget at {widget:?}");
-    assert_eq!(yellow(&mut h, diamond), Some(false));
+    assert!(yellow(&mut h, widget), "no widget at {widget:?}");
+    assert!(!yellow(&mut h, diamond));
     h.hover_at(widget);
     h.step();
     for pressed in [true, false] {
@@ -1959,8 +2060,8 @@ fn live_corner_widget_and_diamonds_draw() {
         h.step();
     }
     h.run_steps(3);
-    assert_eq!(yellow(&mut h, diamond), Some(true), "no diamond at {diamond:?}");
-    assert_eq!(yellow(&mut h, widget), Some(false));
+    assert!(yellow(&mut h, diamond), "no diamond at {diamond:?}");
+    assert!(!yellow(&mut h, widget));
 }
 
 /// A harness whose frames are 1 ms apart, so two clicks make a double-click.
@@ -2065,6 +2166,233 @@ fn the_ruler_corner_drags_resets_and_locks_the_zero_point() {
     corner_click(&mut h, corner);
     corner_click(&mut h, corner);
     assert_ne!(zero_point(&h), [0.0, 0.0], "a locked zero point isn't reset");
+}
+
+/// Dragging the zero point snaps to ruler guides, as a dragged ruler guide does (#2635):
+/// dropped 3 screen px off the crossing of a vertical guide at x 200 and a horizontal
+/// guide at y 400, it lands on the crossing, not where the pointer is.
+#[test]
+fn dragging_the_zero_point_snaps_to_a_ruler_guide() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    for (orientation, position) in [("vertical", 200.0), ("horizontal", 400.0)] {
+        app.run("guide.add", json!({"orientation": orientation, "position": position})).unwrap();
+    }
+    let mut h = fast_harness(app);
+    let rect = h.state().canvas_rect.unwrap();
+    let corner = rect.min - vec2(RULER / 2.0, RULER / 2.0);
+    let (dest, expected) = {
+        let app = h.state();
+        let xf = Xf::new(rect, app.view().unwrap());
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, false);
+        let slot = layout.slots[current_slot(app, &layout).unwrap()];
+        // 3 screen px off the crossing on both axes: inside the 4 px snap zone.
+        let off = 3.0 / xf.zoom;
+        let dest = xf.to_screen(slot.xf * Point::new(200.0 + off, 400.0 + off));
+        let b = st.doc.spread(slot.spread).unwrap().bounds();
+        (dest, [200.0 - b.x0, 400.0 - b.y0])
+    };
+    corner_drag(&mut h, corner, dest);
+    let zp = zero_point(&h);
+    assert!((zp[0] - expected[0]).abs() < 0.5 && (zp[1] - expected[1]).abs() < 0.5, "{zp:?} vs {expected:?}");
+}
+
+/// Facing pages, page ruler origin: the zero point snaps across the spine to a guide on the
+/// facing page, and the drop is measured from that page, not the one under the pointer
+/// (#2635). The pointer sits 3 screen px left of the spine, on the left page; the vertical
+/// guide is half a screen px right of the spine, on the right page. Measured from the left
+/// page, the landing spot would be a page width off, so a single-page test can't catch that
+/// offset coming back.
+#[test]
+fn dragging_the_zero_point_snaps_across_the_spine_with_a_page_ruler_origin() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    // Spread 1: pages 2 and 3, facing. Page origin: each page restarts the rulers.
+    app.run("file.new", json!({"pages": 3, "facingPages": true})).unwrap();
+    app.run("document.preferences", json!({"rulerOrigin": "page"})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.settings.ruler_origin, designcraft_doc::RulerOrigin::Page, "the test needs a page ruler origin");
+    let mut h = fast_harness(app);
+    let rect = h.state().canvas_rect.unwrap();
+    // Bring the facing spread into view, as rulers_and_xy_fields_measure_from_the_zero_point_on_every_spread does.
+    let facing = designcraft_doc::SpreadRef::Doc(1);
+    let slot = {
+        let app = h.state_mut();
+        let layout = CanvasLayout::new(&app.session.active().unwrap().doc, false);
+        let slot = layout.slots.iter().position(|s| s.spread == facing).expect("a facing spread");
+        let v = app.view_mut().unwrap();
+        let zoom = v.zoom;
+        let c = layout.slots[slot].bounds.center();
+        v.origin = Point::new(c.x - rect.width() as f64 / 2.0 / zoom, c.y - rect.height() as f64 / 2.0 / zoom);
+        slot
+    };
+    h.run_steps(2);
+    let (dest, expected) = {
+        let app = h.state();
+        let xf = Xf::new(rect, app.view().unwrap());
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, false);
+        assert_eq!(current_slot(app, &layout), Some(slot), "the facing spread is in view");
+        let slot = &layout.slots[slot];
+        let sp = st.doc.spread(facing).unwrap();
+        let spine = sp.spine_x();
+        let off = 3.0 / xf.zoom;
+        // The vertical guide, half a screen px right of the spine: 3.5 screen px from the
+        // pointer, inside the 4 px snap zone.
+        let guide_x = spine + 0.5 / xf.zoom;
+        let guide_page = sp.pages.get(sp.page_at_x(guide_x).expect("the guide is on a page")).unwrap();
+        assert!(guide_page.x > spine - off, "the guide is on the facing page, not the pointer's");
+        let b = sp.bounds();
+        // 3 screen px off the crossing on both axes: the pointer is on the left page, the
+        // crossing on the right one.
+        let dest = xf.to_screen(slot.xf * Point::new(spine - off, 400.0 + off));
+        (dest, [guide_x - guide_page.x, 400.0 - b.y0])
+    };
+    // The guides go on the facing spread: the vertical one where the pointer will snap to,
+    // the horizontal one on the left page, whose x range the pointer sits in.
+    let guide_x = {
+        let app = h.state();
+        let st = app.session.active().unwrap();
+        st.doc.spread(facing).unwrap().spine_x() + 0.5 / Xf::new(rect, app.view().unwrap()).zoom
+    };
+    h.state_mut().run("guide.add", json!({"spread": 1, "orientation": "vertical", "position": guide_x})).unwrap();
+    h.state_mut().run("guide.add", json!({"spread": 1, "orientation": "horizontal", "position": 400.0, "at": 0.0})).unwrap();
+    let corner = rect.min - vec2(RULER / 2.0, RULER / 2.0);
+    corner_drag(&mut h, corner, dest);
+    let zp = zero_point(&h);
+    assert!((zp[0] - expected[0]).abs() < 0.5 && (zp[1] - expected[1]).abs() < 0.5, "{zp:?} vs {expected:?}");
+}
+
+/// Shift-dragging the zero point snaps to the ruler's ticks, as a Shift-dragged guide does
+/// (#2635): dropped 0.4 of a tick off the nearest tick on both axes, it lands on the ticks.
+#[test]
+fn shift_dragging_the_zero_point_snaps_to_a_ruler_tick() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let mut h = fast_harness(app);
+    let rect = h.state().canvas_rect.unwrap();
+    let corner = rect.min - vec2(RULER / 2.0, RULER / 2.0);
+    let (dest, expected) = {
+        let app = h.state();
+        let xf = Xf::new(rect, app.view().unwrap());
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, false);
+        let slot = layout.slots[current_slot(app, &layout).unwrap()];
+        let pieces = ruler_pieces(app, &st.doc, &layout, st.doc.zero_point());
+        let first = pieces.first().unwrap();
+        // 0.4 of a tick off the nearest tick on both axes, in canvas coordinates.
+        let (major_x, sub_x) = st.doc.settings.horizontal_units.ruler_ticks(xf.zoom);
+        let (major_y, sub_y) = st.doc.settings.vertical_units.ruler_ticks(xf.zoom);
+        let step_x = major_x / f64::from(sub_x.max(1));
+        let step_y = major_y / f64::from(sub_y.max(1));
+        let c = Point::new(first.2.x + 3.4 * step_x, first.2.y + 2.4 * step_y);
+        // The horizontal ruler restarts at each page: the piece under the point measures x,
+        // the first piece measures y.
+        let piece = pieces.iter().find(|(from, to, _)| *from <= c.x && c.x < *to).unwrap_or(first);
+        let tick = |v: f64, origin: f64, step: f64| origin + ((v - origin) / step).round() * step;
+        let t = Point::new(tick(c.x, piece.2.x, step_x), tick(c.y, first.2.y, step_y));
+        let b = st.doc.spread(slot.spread).unwrap().bounds();
+        let esp = slot.to_spread(t);
+        (xf.to_screen(c), [esp.x - b.x0, esp.y - b.y0])
+    };
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    h.step();
+    corner_drag(&mut h, corner, dest);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.step();
+    let zp = zero_point(&h);
+    assert!((zp[0] - expected[0]).abs() < 0.5 && (zp[1] - expected[1]).abs() < 0.5, "{zp:?} vs {expected:?}");
+}
+
+/// Command held, the zero point lands where the pointer is: snapping is suspended (#2635).
+/// Command-dragging from the corner makes guides instead, so this calls the shared spot
+/// directly, 3 screen px off the crossing of a vertical guide at 200 and a horizontal at 400.
+#[test]
+fn command_dragging_the_zero_point_does_not_snap() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    for (orientation, position) in [("vertical", 200.0), ("horizontal", 400.0)] {
+        app.run("guide.add", json!({"orientation": orientation, "position": position})).unwrap();
+    }
+    let h = fast_harness(app);
+    let rect = h.state().canvas_rect.unwrap();
+    let (dest, expected) = {
+        let app = h.state();
+        let xf = Xf::new(rect, app.view().unwrap());
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, false);
+        let slot = layout.slots[current_slot(app, &layout).unwrap()];
+        let off = 3.0 / xf.zoom;
+        let dest = xf.to_screen(slot.xf * Point::new(200.0 + off, 400.0 + off));
+        let b = st.doc.spread(slot.spread).unwrap().bounds();
+        let sp = slot.to_spread(xf.to_canvas(dest));
+        (dest, [sp.x - b.x0, sp.y - b.y0])
+    };
+    let app = h.state();
+    let xf = Xf::new(rect, app.view().unwrap());
+    let (zp, _) = zero_point_at(app, &xf, dest, egui::Modifiers::COMMAND).unwrap();
+    assert!((zp[0] - expected[0]).abs() < 0.5 && (zp[1] - expected[1]).abs() < 0.5, "{zp:?} vs {expected:?}");
+}
+
+/// Snap to Guides and Smart Guides off: the zero point goes where the pointer is (#2635).
+#[test]
+fn with_snapping_off_dragging_the_zero_point_stays_at_the_pointer() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    for (orientation, position) in [("vertical", 200.0), ("horizontal", 400.0)] {
+        app.run("guide.add", json!({"orientation": orientation, "position": position})).unwrap();
+    }
+    let mut h = fast_harness(app);
+    h.state_mut().ui.snap_to_guides = false;
+    h.state_mut().ui.smart_guides = false;
+    let rect = h.state().canvas_rect.unwrap();
+    let corner = rect.min - vec2(RULER / 2.0, RULER / 2.0);
+    let (dest, raw, crossing) = {
+        let app = h.state();
+        let xf = Xf::new(rect, app.view().unwrap());
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, false);
+        let slot = layout.slots[current_slot(app, &layout).unwrap()];
+        let off = 3.0 / xf.zoom;
+        let dest = xf.to_screen(slot.xf * Point::new(200.0 + off, 400.0 + off));
+        let b = st.doc.spread(slot.spread).unwrap().bounds();
+        (dest, [200.0 + off - b.x0, 400.0 + off - b.y0], [200.0 - b.x0, 400.0 - b.y0])
+    };
+    corner_drag(&mut h, corner, dest);
+    let zp = zero_point(&h);
+    assert!((zp[0] - raw[0]).abs() < 0.5 && (zp[1] - raw[1]).abs() < 0.5, "{zp:?} vs raw {raw:?}");
+    assert!((zp[0] - crossing[0]).abs() > 1.0 && (zp[1] - crossing[1]).abs() > 1.0, "{zp:?} snapped to {crossing:?}");
+}
+
+/// The baseline grid does not pull the zero point: like a dragged guide, it passes the
+/// baseline lines a moved object would meet (#2635). The default grid starts at 36 with a
+/// 12-point increment, so the line below is a baseline line; dropped 3 screen px off it, the
+/// zero point stays where the pointer is.
+#[test]
+fn dragging_the_zero_point_passes_the_baseline_grid() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let mut h = fast_harness(app);
+    let rect = h.state().canvas_rect.unwrap();
+    let corner = rect.min - vec2(RULER / 2.0, RULER / 2.0);
+    let (dest, expected) = {
+        let app = h.state();
+        let xf = Xf::new(rect, app.view().unwrap());
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, false);
+        let slot = layout.slots[current_slot(app, &layout).unwrap()];
+        let grid = &st.doc.settings.baseline_grid;
+        assert!(grid.increment.is_finite() && grid.increment > 0.0, "the test needs a baseline grid");
+        let page_y0 = st.doc.spread(slot.spread).unwrap().pages[0].bounds().y0;
+        let line = page_y0 + grid.start + grid.increment * 22.0;
+        // 3 screen px off the line: inside the 4 px snap zone.
+        let off = 3.0 / xf.zoom;
+        let dest = xf.to_screen(slot.xf * Point::new(100.0, line + off));
+        let b = st.doc.spread(slot.spread).unwrap().bounds();
+        (dest, [100.0 - b.x0, line + off - b.y0])
+    };
+    corner_drag(&mut h, corner, dest);
+    let zp = zero_point(&h);
+    assert!((zp[0] - expected[0]).abs() < 0.5 && (zp[1] - expected[1]).abs() < 0.5, "{zp:?} vs {expected:?}");
 }
 
 #[test]
@@ -3994,6 +4322,39 @@ fn a_turned_view_draws_the_plain_highlight_while_zooming() {
     }
 }
 
+#[test]
+fn selection_center_dot_stays_fixed_when_rotating_an_uneven_shape() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id =
+        app.session.execute("frame.create", &json!({"rect": [100, 100, 200, 200], "shape": "polygon", "sides": 3, "content": "unassigned"})).unwrap()
+            ["id"]
+            .as_u64()
+            .unwrap();
+    app.session.execute("transform.rotate", &json!({"angle": 45, "ids": [id]})).unwrap();
+    app.session.execute("selection.set", &json!({"ids": [id]})).unwrap();
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = CanvasLayout::new(&doc, false);
+    let xf = Xf { min: pos2(0.0, 0.0), origin: Point::new(0.0, 0.0), zoom: 1.0, rot: 0, pivot: pos2(0.0, 0.0) };
+    let ctx = crate::test_window::context();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        draw_selection(&app, ui.painter(), &xf, &doc, &layout);
+    });
+    output.textures_delta.clear();
+    let want = xf.to_screen(layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), Point::new(150.0, 150.0)));
+    let aabb = xf.to_screen(layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), doc.item(designcraft_doc::ItemId(id)).unwrap().bounds().center()));
+    assert!((aabb - want).length() > 10.0, "rotated triangle AABB centre shifts");
+    let dot = output
+        .shapes
+        .into_iter()
+        .find_map(|s| match s.shape {
+            egui::Shape::Rect(r) if (r.rect.width() - 3.5).abs() < 0.1 && (r.rect.height() - 3.5).abs() < 0.1 => Some(r.rect.center()),
+            _ => None,
+        })
+        .expect("selection centre dot painted");
+    assert!((dot - want).length() < 0.1, "centre dot at {dot:?}, want {want:?} (not AABB {aabb:?})");
+}
+
 /// Selecting an empty line's return on text set on a path draws a visible highlight along the path.
 #[test]
 fn path_text_empty_line_selection_draws_highlight() {
@@ -4077,4 +4438,227 @@ fn soft_wrapped_line_gets_no_stray_highlight_when_next_line_is_selected() {
     let tint = Color32::from_rgba_unmultiplied(80, 140, 255, 110);
     let painted = output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.fill == tint)).count();
     assert_eq!(painted, 0, "overset selection past a non-final path line must paint no highlight on that line");
+}
+
+/// Short drags past the 3 px tool threshold (but below egui's 6 px `max_click_dist`) and fast
+/// drags whose motion and release arrive in the same frame succeed on the first attempt for
+/// handle resizes and frame creation, without turning a quick follow-up drag into a double click (#3319).
+#[test]
+fn short_and_fast_frame_resizes_and_draws_succeed_on_first_attempt() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = designcraft_doc::ItemId(
+        app.run("frame.create", json!({"rect": [100, 100, 300, 200], "content": "text", "text": "Short"})).unwrap()["id"].as_u64().unwrap(),
+    );
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    app.session.set_tool("selection");
+    let mut h = crate::test_window::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut DesignApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(4);
+
+    let screen_of = |h: &Harness<'_, DesignApp>, x: f64, y: f64| {
+        let app = h.state();
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        xf.to_screen(layout.slots[0].xf * Point::new(x, y))
+    };
+    let right_edge = |h: &Harness<'_, DesignApp>| h.state().session.doc().unwrap().doc.item(id).unwrap().bounds().x1;
+
+    // 1) Short handle drag: 4.5 px inward (< egui's 6 px max_click_dist, >= 3 px tool threshold).
+    let handle = screen_of(&h, 300.0, 150.0);
+    let short_to = handle - vec2(4.5, 0.0);
+    assert!((short_to - handle).length() < h.ctx.options(|o| o.input_options.max_click_dist));
+    h.hover_at(handle);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: handle, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerMoved(short_to));
+    h.step();
+    h.event(egui::Event::PointerButton { pos: short_to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.step();
+    let after_short = right_edge(&h);
+    assert!(after_short < 300.0, "short handle resize must take effect on first attempt: right={after_short}");
+
+    // 2) Immediately dragging the relocated handle again (within double-click delay) must start
+    //    a resize rather than firing a double-click `object.fit`, and same-frame move+release
+    //    must not drop the drag.
+    let journal_before = h.state().session.journal.len();
+    let handle2 = screen_of(&h, after_short, 150.0);
+    let fast_to = handle2 - vec2(40.0, 0.0);
+    h.hover_at(handle2);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: handle2, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerMoved(fast_to));
+    h.event(egui::Event::PointerButton { pos: fast_to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    let after_fast = right_edge(&h);
+    assert!(
+        !h.state().session.journal[journal_before..].iter().any(|(cmd, _)| cmd == "object.fit"),
+        "follow-up drag after a short resize must not trigger double-click fit"
+    );
+    assert!(after_fast < after_short - 10.0, "same-frame move+release resize must not be dropped: {after_fast} vs {after_short}");
+
+    // 3) Short FrameTool drag (< max_click_dist, >= 3 px) creates a frame instead of opening the dialog.
+    let before_count = h.state().session.doc().unwrap().doc.spreads[0].items.len();
+    h.state_mut().session.set_tool("rectangleFrame");
+    h.step();
+    let draw_from = screen_of(&h, 400.0, 300.0);
+    let draw_to = draw_from + vec2(4.0, 4.0);
+    assert!((draw_to - draw_from).length() < h.ctx.options(|o| o.input_options.max_click_dist));
+    h.hover_at(draw_from);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: draw_from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerMoved(draw_to));
+    h.step();
+    h.event(egui::Event::PointerButton { pos: draw_to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(h.state().session.doc().unwrap().doc.spreads[0].items.len(), before_count + 1, "short frame draw creates a frame on first attempt");
+    assert!(h.state().ui.dialog.is_none(), "short frame draw must not open the click size dialog");
+}
+
+/// Pointer movement arriving after a primary release in the same pass must not turn a click into
+/// a drag or extend a drag past the release position.
+#[test]
+fn post_release_movement_in_same_pass_does_not_drag_past_release() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [100, 100, 300, 200]})).unwrap()["id"].as_u64().unwrap());
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    app.session.set_tool("selection");
+    let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
+    h.run_steps(4);
+
+    let screen_of = |h: &Harness<'_, crate::test_window::Window>, x: f64, y: f64| {
+        let app = &h.state().app;
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        xf.to_screen(layout.slots[0].xf * Point::new(x, y))
+    };
+    let spread_x = |h: &Harness<'_, crate::test_window::Window>, p: Pos2| {
+        let app = &h.state().app;
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        layout.slots[0].to_spread(xf.to_canvas(p)).x
+    };
+    let right_edge = |h: &Harness<'_, crate::test_window::Window>| h.state().app.session.doc().unwrap().doc.item(id).unwrap().bounds().x1;
+
+    // 1) Release at the press point followed by movement in the same pass must not resize.
+    let handle = screen_of(&h, 300.0, 150.0);
+    h.hover_at(handle);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: handle, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerButton { pos: handle, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.event(egui::Event::PointerMoved(handle - vec2(80.0, 0.0)));
+    h.run_steps(2);
+    assert!((right_edge(&h) - 300.0).abs() < 1e-6, "post-release motion must not resize: {}", right_edge(&h));
+
+    // 2) Pre-release drag to `mid`, release at `mid`, then post-release move to `far`:
+    //    the frame stops at `mid`, not `far`.
+    let mid = handle - vec2(20.0, 0.0);
+    let far = handle - vec2(120.0, 0.0);
+    let expected_mid_x = spread_x(&h, mid);
+    let far_x = spread_x(&h, far);
+    h.hover_at(handle);
+    h.step();
+    h.event(egui::Event::PointerButton { pos: handle, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.step();
+    h.event(egui::Event::PointerMoved(mid));
+    h.event(egui::Event::PointerButton { pos: mid, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.event(egui::Event::PointerMoved(far));
+    h.run_steps(2);
+    let after = right_edge(&h);
+    assert!(after < 300.0 - 5.0, "pre-release motion must still resize: {after}");
+    assert!(
+        (after - expected_mid_x).abs() < (after - far_x).abs(),
+        "resize must stop near release point {expected_mid_x}, not post-release {far_x}: got {after}"
+    );
+}
+
+/// Selection handles (Selection bounding-box handles, Direct Selection anchors, and handles
+/// extending past a frame edge) take priority over overlapping ruler and column guides (#3319, #2471).
+#[test]
+fn selected_frame_handle_wins_over_overlapping_ruler_and_column_guides() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.run("layout.marginsAndColumns", json!({"parent": "A", "columns": 2, "gutter": 12})).unwrap();
+    app.run("guide.add", json!({"orientation": "vertical", "position": 100})).unwrap();
+    let col_left = app.session.doc().unwrap().doc.spreads[0].pages[0].column_rects()[0].x1;
+    // Frame spans from the vertical ruler guide (100) to the interior column gutter's left edge.
+    let id = designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [100, 100, col_left, 200]})).unwrap()["id"].as_u64().unwrap());
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    app.session.set_tool("selection");
+    let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
+    h.run_steps(4);
+
+    let screen_of = |h: &Harness<'_, crate::test_window::Window>, x: f64, y: f64| {
+        let app = &h.state().app;
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        xf.to_screen(layout.slots[0].xf * Point::new(x, y))
+    };
+    let drag = |h: &mut Harness<'_, crate::test_window::Window>, a: Pos2, b: Pos2| {
+        h.hover_at(a);
+        h.step();
+        h.event(egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.step();
+        for k in 1..=4 {
+            h.hover_at(a + (b - a) * (k as f32 / 4.0));
+            h.step();
+        }
+        h.event(egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    };
+
+    // 1) Left-middle handle on the vertical ruler guide resizes the frame; the guide stays put.
+    let left_handle = screen_of(&h, 100.0, 150.0);
+    drag(&mut h, left_handle, left_handle + vec2(40.0, 0.0));
+    let left = h.state().app.session.doc().unwrap().doc.item(id).unwrap().bounds().x0;
+    let guide_x = h.state().app.session.doc().unwrap().doc.spreads[0].pages[0].guides[0].position;
+    assert!(left > 110.0, "handle resized the frame: left={left}");
+    assert_eq!(guide_x, 100.0, "ruler guide was not moved");
+    assert!(h.state().app.session.doc().unwrap().selection.guides.is_empty());
+
+    // 2) Dragging the same ruler guide away from any handle still moves the guide.
+    let guide_free = screen_of(&h, 100.0, 400.0);
+    drag(&mut h, guide_free, guide_free + vec2(30.0, 0.0));
+    let moved_guide = h.state().app.session.doc().unwrap().doc.spreads[0].pages[0].guides[0].position;
+    assert!(moved_guide > 110.0, "dragging guide away from handles still works: {moved_guide}");
+
+    // 3) Outer edge of the right-middle handle over an unlocked column guide resizes the frame
+    //    instead of dragging the column gutter (outside 4 px item hit, inside 6.5 px handle hit).
+    h.state_mut().app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    h.state_mut().app.run("view.lockColumnGuides", json!({"on": false})).unwrap();
+    h.run_steps(2);
+    let right_outer = screen_of(&h, col_left, 150.0) + vec2(4.5, 0.0);
+    drag(&mut h, right_outer, right_outer - vec2(40.0, 0.0));
+    let right = h.state().app.session.doc().unwrap().doc.item(id).unwrap().bounds().x1;
+    let gutter_left = h.state().app.session.doc().unwrap().doc.spreads[0].pages[0].column_rects()[0].x1;
+    assert!(right < col_left - 10.0, "handle over column guide resized the frame: right={right} vs {col_left}");
+    assert!((gutter_left - col_left).abs() < 1e-6, "column guide did not move: {gutter_left} vs {col_left}");
+
+    // 4) Direct Selection anchor over a ruler guide moves the anchor instead of the guide.
+    let anchor_x = h.state().app.session.doc().unwrap().doc.item(id).unwrap().bounds().x0;
+    h.state_mut().app.run("guide.add", json!({"orientation": "vertical", "position": anchor_x})).unwrap();
+    h.state_mut().app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    h.state_mut().app.session.set_tool("directSelection");
+    h.run_steps(2);
+    let anchor_pos = screen_of(&h, anchor_x, 100.0);
+    drag(&mut h, anchor_pos, anchor_pos + vec2(25.0, 0.0));
+    let guide2 = h.state().app.session.doc().unwrap().doc.spreads[0].pages[0].guides[1].position;
+    assert!((guide2 - anchor_x).abs() < 1e-6, "guide under direct-selection anchor did not move");
+    let tl_x = h.state().app.session.doc().unwrap().doc.item(id).unwrap().path.subpaths[0].anchors[0].p.x;
+    assert!(tl_x > anchor_x + 5.0, "direct-selection anchor moved over the guide: {tl_x} vs {anchor_x}");
 }

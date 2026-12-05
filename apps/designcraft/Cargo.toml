@@ -14,6 +14,8 @@ workspace = true
 craft-nightly = { workspace = true }
 designcraft-engine = { workspace = true }
 designcraft-ui-egui = { workspace = true }
+# The agent settings file and the folders agent requests run under (`designcraft_mcp::agents`).
+designcraft-mcp = { workspace = true }
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11", "links", "clipboard"] }
 egui = { workspace = true }
 serde = { workspace = true }
@@ -27,6 +29,8 @@ thiserror = { workspace = true }
 winresource = "0.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The launcher's switch and the stale connection file at start.
+craft-control = { workspace = true, features = ["agents"] }
 # Not called here: craft-dialogs shows the dialogs. rfd's default features keep its Wayland
 # support on, so portal dialogs get the window as their parent.
 rfd = { workspace = true }
