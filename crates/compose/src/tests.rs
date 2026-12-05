@@ -9730,6 +9730,22 @@ fn level_two_numbering_restarts_after_level_one() {
     assert_eq!(list_labels(&cs, LABEL_CHARS), ["1.1", "1.1", "1.2", "2.2", "2.3"]);
 }
 
+/// Numbered questions with an answer paragraph outside the list and a table between them are
+/// numbered on through the story: a paragraph or table that isn't in the list doesn't end it.
+/// Each one started the numbering again, so every question was "1." (#3732).
+#[test]
+fn numbering_carries_on_past_paragraphs_and_tables_outside_the_list() {
+    let (mut d, sid, _) = doc_with("Q\nA\nQ\nQ", Rect::new(0.0, 0.0, 300.0, 300.0), numbered(designcraft_doc::NumberStyle::Arabic, "^#."));
+    let story = d.story_mut(sid).unwrap();
+    story.paras[1].para.list_type = Some(designcraft_doc::ListType::None);
+    // A table between the second and the third question.
+    story.insert_table(6, designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let labels: Vec<String> = list_labels(&cs, LABEL_CHARS).into_iter().filter(|l| !l.is_empty()).collect();
+    assert_eq!(labels, ["1.", "2.", "3."]);
+}
+
 #[test]
 fn the_tab_position_places_the_text_after_the_label() {
     use designcraft_doc::ListType;

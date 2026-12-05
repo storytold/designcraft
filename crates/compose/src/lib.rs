@@ -1796,7 +1796,6 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
         keep_first: 1,
         keep_last: 1,
     });
-    *list_counter = ListCounter::default();
     boxes[paragraph] = None;
     cursor.pending += props.space_after;
     TableParagraphResult::Placed
@@ -3190,10 +3189,9 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
             Some(pp.number_label_in(list_counter))
         }
         designcraft_doc::ListType::Bullets => Some(pp.bullet_label()),
-        designcraft_doc::ListType::None => {
-            *list_counter = ListCounter::default();
-            None
-        }
+        // A paragraph outside the list doesn't end it: the next numbered paragraph carries on
+        // (only a start number or a higher level restarts it).
+        designcraft_doc::ListType::None => None,
     };
     // The label's glyphs at the paragraph start, and how many of them (up to its first tab)
     // the list alignment places.
