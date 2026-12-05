@@ -19,11 +19,27 @@ fn merge_pdfs_inner(parts: &[(Vec<u8>, Vec<(f32, f32)>)], title: Option<&str>) -
     for (bytes, sizes) in parts {
         let variant = crate::optional_content::prepare(&Arc::new(bytes.clone()), None)?;
         has_optional_content |= !sizes.is_empty() && variant.has_optional_content;
+        // The pages' trim and bleed boxes (bleed and printer's marks) carry over too.
+        let boxes = craft_pdf::syntax::Pdf::new(variant.data.clone()).map_err(|e| PdfError::Write(format!("{e:?}")))?;
         let src = krilla::pdf::Pdf::new(variant.data).map_err(|e| PdfError::Write(format!("{e:?}")))?;
         let doc = krilla::pdf::PdfDocument::new(Arc::new(src));
         for (i, &(w, h)) in sizes.iter().enumerate() {
             let size = Size::from_wh(w.max(1.0), h.max(1.0)).ok_or(PdfError::NoPages)?;
-            let mut page = pdf.start_page_with(PageSettings::new(size));
+            let mut settings = PageSettings::new(size);
+            if let Some(source) = boxes.pages().get(i) {
+                // PDF boxes count up from the bottom, the writer's down from the top.
+                let page_box = |key: &[u8]| {
+                    let r = source.raw().get::<craft_pdf::syntax::object::Rect>(key)?;
+                    krilla::geom::Rect::from_ltrb(r.x0 as f32, h - r.y1 as f32, r.x1 as f32, h - r.y0 as f32)
+                };
+                if let Some(r) = page_box(b"TrimBox") {
+                    settings = settings.with_trim_box(Some(r));
+                }
+                if let Some(r) = page_box(b"BleedBox") {
+                    settings = settings.with_bleed_box(Some(r));
+                }
+            }
+            let mut page = pdf.start_page_with(settings);
             let mut s = page.surface();
             #[cfg(all(test, not(target_arch = "wasm32")))]
             unwind_tests::inject(&mut s);
