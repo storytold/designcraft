@@ -555,6 +555,72 @@ fn idml_bounding_box_crop_takes_the_box_the_document_recorded() {
     }
 }
 
+/// Export IDML writes a Bounding Box crop as InDesign does: its `GraphicBounds` are the box it is
+/// drawn with, in the PDF page's user space, and its transform maps the graphic onto that box.
+/// Read back, the package crops to the same box and draws the art where it was, also when the
+/// graphic's size is no longer its box's (a file relinked after placing) and bounds from 0,0
+/// to that size would hold the drawing.
+#[test]
+fn idml_export_writes_a_bounding_box_crop_as_the_box_it_draws() {
+    // A placed PDF whose page draws one rectangle, about 100..300 x 532..592 in user space (y up).
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("frame.create", &json!({"rect": [100, 200, 300, 260], "content": "unassigned"})).unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
+    let b64 = s.execute("file.exportPdf", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
+    let mut t = Session::new();
+    t.execute("file.new", &json!({})).unwrap();
+    t.execute("file.place", &json!({"base64": b64, "name": "a.pdf", "pdfCrop": "contentVisible", "width": 200, "x": 20, "y": 30})).unwrap();
+    let placed: Document = (*t.doc().unwrap().doc).clone();
+    let pdf = placed.assets.values().next().unwrap().data.load().unwrap();
+    let measured = designcraft_render::shown_box(placed.assets.values().next().unwrap()).expect("drawing measures the box");
+    let user = designcraft_render::pdf_user_box(&pdf, 0, measured).unwrap();
+    assert!(user[0] > 95.0 && user[1] > 525.0 && user[2] < 305.0 && user[3] < 600.0, "the rectangle: {user:?}");
+    let close = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
+    // Where the page's rendered box lands on the spread: the item's and graphic's transforms,
+    // over the graphic's size.
+    let graphic = |d: &Document| {
+        let i = d.spreads.iter().flat_map(|sp| sp.items.iter()).find(|i| i.graphic().is_some()).unwrap();
+        let g = i.graphic().unwrap();
+        (g.asset, i.xf * g.xf * designcraft_geom::Affine::scale_non_uniform(g.size.0, g.size.1))
+    };
+    for size in [None, Some((320.0, 600.0))] {
+        let mut d = placed.clone();
+        if let Some(size) = size {
+            let sp = std::sync::Arc::make_mut(&mut d.spreads[0]);
+            let i = sp.items.iter_mut().find(|i| i.graphic().is_some()).unwrap();
+            if let designcraft_doc::Content::Graphic(g) = &mut std::sync::Arc::make_mut(i).content {
+                g.size = size;
+            }
+        }
+        let (bytes, _) = crate::cmd::interchange::idml_bytes(&d, &designcraft_idml::ExportOptions { embed_images: true }).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
+        let mut spread = String::new();
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i).unwrap();
+            if f.name().unwrap().starts_with("Spreads/") {
+                std::io::Read::read_to_string(&mut f, &mut spread).unwrap();
+            }
+        }
+        let start = spread.find("<GraphicBounds ").unwrap();
+        let el = &spread[start..start + spread[start..].find("/>").unwrap()];
+        let bounds: Vec<f64> = ["Left", "Top", "Right", "Bottom"]
+            .iter()
+            .map(|k| {
+                let v = &el[el.find(&format!("{k}=\"")).unwrap() + k.len() + 2..];
+                v[..v.find('"').unwrap()].parse().unwrap()
+            })
+            .collect();
+        assert!(close(&bounds, &user), "{size:?}: {el} vs {user:?}");
+
+        let back = crate::cmd::interchange::import(&bytes, None).unwrap();
+        let drawn = designcraft_render::shown_box(back.assets.values().next().unwrap()).expect("drawing finds the box");
+        assert!(close(&drawn, &measured), "{size:?}: {drawn:?} vs {measured:?}");
+        let (before, after) = (graphic(&d).1, graphic(&back).1);
+        assert!(close(&before.as_coeffs(), &after.as_coeffs()), "{size:?}: {before:?} vs {after:?}");
+    }
+}
+
 #[test]
 fn type_para_sets_a_drop_cap_that_survives_idml() {
     let mut s = Session::new();

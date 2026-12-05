@@ -377,9 +377,9 @@ impl<'r> Importer<'r> {
         if data.is_empty()
             && let Some(p) = &uri
         {
-            // Every placement of a linked file with one page and crop shares one asset; read the
-            // file once.
-            let key = (p.clone(), page, pdf_crop);
+            // Every placement of a linked file with one page and crop (and recorded box) shares
+            // one asset; read the file once.
+            let key = (p.clone(), page, pdf_crop, pdf_recorded_box.map(|b| b.map(f64::to_bits)));
             if let Some(id) = self.linked_assets.get(&key) {
                 let size = self.assets.get(id).and_then(|a| svg_viewbox_size(a.data.embedded_bytes()?)).unwrap_or(size);
                 return graphic(*id, size);

@@ -251,8 +251,8 @@ pub fn pdf_crop_box_recorded(
 
 /// The recorded box `b` (x0, y0, x1, y1 in user space) as fractions of the page as rendered
 /// (`size`, reached through `to_page`), when it lies within the `media` box and holds `measured`,
-/// the fractions of what the page draws. A box for another version of the file, or one that only
-/// gives a size (DesignCraft's IDML export writes `GraphicBounds` from 0,0), misses either.
+/// the fractions of what the page draws. A box recorded for another version of the file passes
+/// only while the new drawing still fits in it.
 fn recorded_crop(media: Rect, to_page: Affine, (w, h): (f64, f64), b: [f64; 4], measured: [f64; 4]) -> Option<[f64; 4]> {
     // Half a point, for a box written to a file rounded.
     const SLACK: f64 = 0.5;
@@ -262,6 +262,22 @@ fn recorded_crop(media: Rect, to_page: Affine, (w, h): (f64, f64), b: [f64; 4], 
     let [l, t, right, bottom] = measured;
     let holds = r.x0 <= l * w + SLACK && r.y0 <= t * h + SLACK && r.x1 >= right * w - SLACK && r.y1 >= bottom * h - SLACK;
     (on_page && holds && r.is_finite() && r.width() > 0.0 && r.height() > 0.0).then(|| [r.x0 / w, r.y0 / h, r.x1 / w, r.y1 / h])
+}
+
+/// `frac`, a box as fractions of PDF page `page` as rendered ([`pdf_crop_box`]), in the page's
+/// user space: x0, y0, x1, y1 in points, y up. IDML records a Bounding Box crop's
+/// `GraphicBounds` this way ([`designcraft_doc::Asset::pdf_recorded_box`]).
+pub fn pdf_user_box(bytes: &[u8], page: usize, frac: [f64; 4]) -> Option<[f64; 4]> {
+    let pdf = craft_pdf::open_slice(bytes, None).ok()?;
+    let p = pdf.pages().get(page)?;
+    let (w, h) = p.render_dimensions();
+    let (w, h) = (f64::from(w), f64::from(h));
+    let to_page = Affine::new(p.initial_transform(true).as_coeffs());
+    if !(w > 0.0 && h > 0.0) || to_page.determinant() == 0.0 {
+        return None;
+    }
+    let r = to_page.inverse().transform_rect_bbox(Rect::new(frac[0] * w, frac[1] * h, frac[2] * w, frac[3] * h));
+    (r.is_finite() && r.width() > 0.0 && r.height() > 0.0).then_some([r.x0, r.y0, r.x1, r.y1])
 }
 
 /// The part of the page a placed PDF shows ([`designcraft_doc::Asset::shown_box`]). A Bounding

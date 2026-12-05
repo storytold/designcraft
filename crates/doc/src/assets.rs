@@ -90,12 +90,16 @@ impl Asset {
         self.link = link;
     }
 
-    /// Whether `other` holds the same file: the same type, PDF page and crop, link and bytes. Files at
-    /// different paths stay apart even with identical bytes, since each can be updated or
-    /// relinked on its own. Assets without bytes (a link that couldn't be read) are the same only
-    /// when they link to the same path.
+    /// Whether `other` holds the same file: the same type, PDF page and crop (with the crop's
+    /// recorded box), link and bytes. Files at different paths stay apart even with identical
+    /// bytes, since each can be updated or relinked on its own. Assets without bytes (a link that
+    /// couldn't be read) are the same only when they link to the same path.
     pub fn same_file(&self, other: &Asset) -> bool {
         if self.mime != other.mime || self.page != other.page || self.pdf_crop != other.pdf_crop {
+            return false;
+        }
+        // Each placement was sized against its own recorded box: one asset per box.
+        if self.pdf_recorded_box != other.pdf_recorded_box {
             return false;
         }
         if self.link != other.link {

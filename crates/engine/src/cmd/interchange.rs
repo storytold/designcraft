@@ -66,8 +66,40 @@ pub(crate) fn has_applicable_pdf_layer_overrides(doc: &Document) -> bool {
 /// `doc` as an IDML package, with its placed PDFs' layer choices (as Export IDML and an IDML save
 /// write it).
 pub(crate) fn idml_bytes(doc: &Document, opts: &designcraft_idml::ExportOptions) -> Result<(Vec<u8>, Vec<String>)> {
+    let doc = with_recorded_boxes(doc);
+    let doc = doc.as_ref();
     let layer_doc = with_pdf_layer_variants(doc, opts.embed_images)?;
     Ok(designcraft_idml::export_idml_report(layer_doc.as_ref().unwrap_or(doc), opts))
+}
+
+/// `d` with each Bounding Box crop that no package recorded given the box it is drawn with, in
+/// the PDF page's user space ([`designcraft_doc::Asset::pdf_recorded_box`]). IDML export writes
+/// that box as the graphic's `GraphicBounds`, as InDesign does, so the package read back crops
+/// to it instead of measuring again or taking bounds that only give a size.
+fn with_recorded_boxes(d: &Document) -> std::borrow::Cow<'_, Document> {
+    use designcraft_doc::PdfCrop;
+    let boxes: Vec<_> = d
+        .assets
+        .values()
+        .filter(|a| {
+            a.pdf_recorded_box.is_none() && matches!(a.pdf_crop, PdfCrop::ContentVisible | PdfCrop::ContentAll) && a.mime == "application/pdf"
+        })
+        .filter_map(|a| {
+            let shown = designcraft_render::shown_box(a)?;
+            let bytes = a.data.load().ok()?;
+            Some((a.id, designcraft_render::pdf_user_box(&bytes, a.page as usize, shown)?))
+        })
+        .collect();
+    if boxes.is_empty() {
+        return std::borrow::Cow::Borrowed(d);
+    }
+    let mut out = d.clone();
+    for (id, b) in boxes {
+        if let Some(a) = out.assets.get_mut(&id) {
+            std::sync::Arc::make_mut(a).pdf_recorded_box = Some(b);
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Document>> {
