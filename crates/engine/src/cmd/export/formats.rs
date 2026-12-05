@@ -25,40 +25,53 @@ pub(super) fn print_booklet(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
-/// HTML and reflowable EPUB embed the EPS preview; keep the session's source bytes intact.
+/// HTML and reflowable EPUB read embedded bytes only: every used linked asset gets its output
+/// bytes embedded, and EPS its preview. The session's own assets stay as they are.
 fn eps_previews(d: &designcraft_doc::Document) -> (Cow<'_, designcraft_doc::Document>, Vec<String>) {
-    // Match the exporter's reading order (including Article exclusions), not every asset
-    // in the document: unused or hidden graphics must not prevent an export.
-    let mut used = std::collections::BTreeSet::new();
-    for block in designcraft_epub::reading_order(d) {
-        let designcraft_epub::Block::Image(id) = block else {
-            continue;
-        };
-        let Some(it) = d.item(id) else { continue };
-        let designcraft_doc::Content::Graphic(g) = &it.content else {
-            continue;
-        };
-        used.insert(g.asset);
-        if d.assets.get(&g.asset).is_some_and(|a| designcraft_doc::media_kind(&a.mime).is_some())
-            && let Some(poster) = it.media.as_ref().and_then(|m| m.poster)
-        {
-            used.insert(poster);
-        }
-    }
+    // Match the exporter's reading order and visible story content (including Article exclusions),
+    // not every asset in the document: unused or hidden graphics must not prevent an export.
+    let used = designcraft_epub::used_assets(d);
     let mut out = Cow::Borrowed(d);
     let mut warnings = Vec::new();
     for id in used {
-        let Some(a) = d.assets.get(&id).filter(|a| designcraft_images::is_eps(&a.data)) else {
-            continue;
+        let Some(a) = d.assets.get(&id) else { continue };
+        let linked = a.data.is_linked();
+        let got = match a.output_bytes() {
+            Ok(got) => got,
+            Err(e) => {
+                if linked {
+                    warnings.push(format!("{}: the linked file is unavailable ({e}); graphic omitted", a.name));
+                }
+                continue;
+            }
         };
-        let png = designcraft_images::eps_png(&a.data);
-        if png.is_none() {
-            warnings.push(format!("{}: unusable EPS preview; graphic omitted", a.name));
+        let bytes = got.bytes;
+        let eps = designcraft_images::is_eps(&bytes);
+        // Embedded bytes the writers read as they are; a linked asset's bytes are read here
+        // (the writers only see embedded data), and EPS is replaced by its preview.
+        if !eps && !linked {
+            continue;
         }
+        warnings.extend(got.warning);
+        let data = if eps {
+            let png = designcraft_images::eps_png(&bytes);
+            if png.is_none() {
+                warnings.push(format!("{}: unusable EPS preview; graphic omitted", a.name));
+            }
+            png.unwrap_or_default()
+        } else {
+            bytes.as_ref().clone()
+        };
         if let Some(a) = out.to_mut().assets.get_mut(&id) {
             let a = Arc::make_mut(a);
-            a.mime = "image/png".into();
-            a.data = Arc::new(png.unwrap_or_default());
+            if eps {
+                a.mime = "image/png".into();
+            } else if got.proxied
+                && let Some(proxy) = &a.proxy
+            {
+                a.mime = proxy.mime.clone();
+            }
+            a.data = designcraft_doc::AssetData::embedded(data);
         }
     }
     (out, warnings)
@@ -97,7 +110,7 @@ pub(super) fn export_pptx(s: &mut Session, p: &Value) -> Result<Value> {
         title: str_param(p, "title").map(str::to_string),
         author: str_param(p, "author").map(str::to_string),
         created: None,
-        embed_fonts: p.get("embedFonts").and_then(Value::as_bool).unwrap_or(true),
+        embed_fonts: p.get("embedFonts").and_then(Value::as_bool).unwrap_or(false),
     };
     // Object Export Options › Rasterize, and what PowerPoint has no objects for (a threaded frame
     // stays text: a picture of it would drop the rest of its story).
@@ -128,7 +141,7 @@ pub(super) fn has_story_target(s: &Session) -> std::result::Result<(), String> {
 
 pub(super) fn export_text(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "file.exportText";
-    let sid = crate::cmd::text::story_of(s, p).ok_or_else(|| bad(ID, "edit text or select a text frame"))?;
+    let sid = crate::cmd::text::validated_story_of(s, p, ID)?.ok_or_else(|| bad(ID, "edit text or select a text frame"))?;
     let doc = &s.doc()?.doc;
     let story = doc.stories.get(&sid).ok_or_else(|| bad(ID, format!("no story {}", sid.0)))?;
     let path = str_param(p, "path");
@@ -136,13 +149,13 @@ pub(super) fn export_text(s: &mut Session, p: &Value) -> Result<Value> {
         Some(f @ ("rtf" | "tagged")) => f,
         Some("txt") | Some("text") => "txt",
         Some(f) => return Err(bad(ID, format!("unknown format `{f}` (txt, rtf, tagged)"))),
-        None if path.is_some_and(|x| x.to_ascii_lowercase().ends_with(".rtf")) => "rtf",
+        None if path.is_some_and(|x| craft_file_formats::detect(x, &[]) == Some(craft_file_formats::Format::Rtf)) => "rtf",
         None => "txt",
     };
     let text = match format {
         "rtf" => designcraft_textimport::export::rtf(doc, story),
         "tagged" => designcraft_textimport::tagged::tagged_text(doc, story),
-        _ => designcraft_textimport::export::plain_text(story),
+        _ => designcraft_textimport::export::plain_text(doc, story),
     };
     match path {
         Some(path) => {
@@ -159,13 +172,30 @@ fn page_text(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, 
     let mut out = String::new();
     for st in d.stories.values() {
         let cs = cache.get(d, st.id, None);
+        let spans = d.visible_spans(st);
         for ft in &cs.frames {
             if d.page_of_item(ft.frame) != Some(abs) {
                 continue;
             }
+            // Pages render printing-only: a hidden or nonprinting frame or group around it, or a top-level item on a hidden or non-printable layer (members draw on its layer), isn't on the rendered page.
+            // Inside a multi-state object only the active state is drawn.
+            if d.find(ft.frame).is_some_and(|loc| {
+                (1..=loc.path.len()).any(|n| {
+                    d.item_at(&designcraft_doc::ItemLoc { spread: loc.spread, path: loc.path[..n].to_vec() }).is_some_and(|it| {
+                        it.hidden
+                            || it.nonprinting
+                            || n == 1 && d.layers.iter().any(|l| (!l.visible || !l.printable) && l.id == it.layer)
+                            || n < loc.path.len() && !it.states.is_empty() && loc.path[n] != it.active_state
+                    })
+                })
+            }) {
+                continue;
+            }
             for l in &ft.lines {
                 let r = l.range.start.min(st.text.len())..l.range.end.min(st.text.len());
-                let t: String = st.text[r].chars().filter(|c| !('\u{E000}'..='\u{F8FF}').contains(c)).collect();
+                // The line's text as it shows: hidden conditional text and deletions left out.
+                let t: String =
+                    designcraft_doc::Document::visible_text(st, &spans, r).chars().filter(|c| !('\u{E000}'..='\u{F8FF}').contains(c)).collect();
                 if !t.trim().is_empty() {
                     out.push_str(t.trim_end_matches('\n'));
                     out.push('\n');
@@ -388,13 +418,52 @@ mod pptx_tests {
         assert!(read(&mut z, "ppt/slides/slide1.xml").contains("<p:pic>"));
         let text: String = read(&mut z, "ppt/slides/slide2.xml").split("<a:t>").skip(1).filter_map(|t| t.split("</a:t>").next()).collect();
         assert!(text.contains("Notes on the Grid"), "{text}");
-        assert!(read(&mut z, "ppt/presentation.xml").contains("<p:embeddedFontLst>"));
-
-        let r = s.execute("file.exportPptx", &json!({"pages": "2-3", "embedFonts": false, "lineBreaks": "reflow"})).unwrap();
-        assert_eq!(r["slides"], 2);
+        // Fonts are not embedded unless asked (PowerPoint's own default), and the export says so.
+        let pres = read(&mut z, "ppt/presentation.xml");
+        assert!(!pres.contains("<p:embeddedFontLst>") && !pres.contains("embedTrueTypeFonts=\"1\""), "{pres}");
         assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("fonts are not embedded")));
+
+        // Asking for embedding is what writes the faces.
+        let r = s.execute("file.exportPptx", &json!({"pages": "2-3", "embedFonts": true, "lineBreaks": "reflow"})).unwrap();
+        assert_eq!(r["slides"], 2);
+        let mut z = unzip(r["base64"].as_str().unwrap());
+        let pres = read(&mut z, "ppt/presentation.xml");
+        assert!(pres.contains("embedTrueTypeFonts=\"1\"") && pres.contains("<p:embeddedFontLst>"), "{pres}");
+
+        let r = s.execute("file.exportPptx", &json!({"pages": "2-3", "lineBreaks": "reflow"})).unwrap();
+        assert_eq!(r["slides"], 2);
         assert!(s.execute("file.exportPptx", &json!({"lineBreaks": "wrap"})).is_err());
         assert!(s.execute("file.exportPptx", &json!({"pages": [9]})).is_err());
+    }
+
+    #[test]
+    fn cell_diagonal_lines_export_as_cell_diagonal_borders() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 0})).unwrap();
+        s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+        for (row, col, lines) in [(0, 0, "topLeft"), (0, 1, "topRight"), (1, 0, "crossed")] {
+            s.execute("table.setCell", &json!({"row": row, "col": col, "diagonal": {"lines": lines, "weight": 3}})).unwrap();
+        }
+        let r = s.execute("file.exportPptx", &json!({})).unwrap();
+        let x = read(&mut unzip(r["base64"].as_str().unwrap()), "ppt/slides/slide1.xml");
+        let cells: Vec<&str> = x.split("</a:tc>").filter(|c| c.contains("<a:tcPr")).collect();
+        assert_eq!(cells.len(), 4, "{x}");
+        let has = |c: &str| (c.contains("<a:lnTlToBr w=\"38100\""), c.contains("<a:lnBlToTr w=\"38100\""));
+        let got: Vec<(bool, bool)> = cells.iter().map(|c| has(c)).collect();
+        assert_eq!(got, [(true, false), (false, true), (true, true), (false, false)], "{x}");
+        // The diagonals follow the four edges and come before the cell's fill, in the schema's order.
+        let c = cells[2];
+        let at = |tag: &str| c.find(tag).unwrap_or(usize::MAX);
+        assert!(at("<a:lnB ") < at("<a:lnTlToBr") && at("<a:lnTlToBr") < at("<a:lnBlToTr"), "{c}");
+        assert!(c.rfind("Fill").is_some_and(|f| f > at("<a:lnBlToTr")), "{c}");
+        // The slide has no drawing order for them, so diagonals behind the contents are reported.
+        let behind = |r: &serde_json::Value| r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("diagonal lines"));
+        assert!(!behind(&r), "{}", r["warnings"]);
+        s.execute("table.setCell", &json!({"row": 1, "col": 0, "diagonal": {"inFront": false}})).unwrap();
+        let r = s.execute("file.exportPptx", &json!({})).unwrap();
+        assert!(behind(&r), "{}", r["warnings"]);
     }
 
     #[test]

@@ -3,11 +3,10 @@
 //! apps; Contributors and Models are the compiled-in credits (`crate::credits`).
 
 use designcraft_engine::links;
-use egui::{Color32, Rect, Sense, Stroke, pos2, vec2};
+use egui::{Color32, Rect, Stroke, pos2, vec2};
 use serde_json::json;
 
 use crate::DesignApp;
-use crate::theme::{Tokens, semibold};
 
 /// ArtCraft brand blue (from `docs/brand/artcraft-mark.svg`).
 pub const BRAND: Color32 = Color32::from_rgb(0x4e, 0x7b, 0xfb);
@@ -30,10 +29,9 @@ pub const SIBLINGS: &[(&str, &str, &str)] = &[
 /// The About window's tabs, in `UiState::about_tab` order (`help.about {tab}` names them in lowercase).
 pub const ABOUT_TABS: [&str; 3] = ["About", "Contributors", "Models"];
 
-/// Paint the ArtCraft mark into `rect` (square), rasterised once per size and cached.
-pub fn paint_mark(ui: &egui::Ui, rect: Rect, color: Color32) {
+/// Paint the ArtCraft mark into `rect` (square), rasterised once per size and cached, on a painter that is not a `Ui`'s (a framework picture's).
+pub fn paint_mark_in(ctx: &egui::Context, painter: &egui::Painter, rect: Rect, color: Color32) {
     use designcraft_render::vello_cpu::{self, kurbo, peniko};
-    let ctx = ui.ctx();
     let ppp = ctx.pixels_per_point();
     let px = ((rect.width().min(rect.height()) * ppp).round() as u32).clamp(8, 1024);
     let key = egui::Id::unique(("artcraft_mark", px, color.to_array()));
@@ -58,7 +56,7 @@ pub fn paint_mark(ui: &egui::Ui, rect: Rect, color: Color32) {
     });
     let side = rect.width().min(rect.height());
     let r = Rect::from_center_size(rect.center(), vec2(side, side));
-    ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    painter.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 }
 
 /// A speech-bubble glyph (drawn in code) for Discord buttons.
@@ -77,176 +75,376 @@ pub fn paint_chat_icon(p: &egui::Painter, c: egui::Pos2, s: f32, color: Color32)
     p.circle_filled(body.center() + vec2(s * 0.18, 0.0), eye, bg);
 }
 
-/// The Discord button's size for `label`: `min`, widened when the label would not fit inside it.
-pub fn discord_button_size(ctx: &egui::Context, label: &str, min: egui::Vec2) -> egui::Vec2 {
-    let galley = crate::rtl::plain(ctx, label, semibold((min.y * 0.42).max(11.0)), Color32::WHITE);
-    egui::vec2(min.x.max(min.y * 0.5 + 8.0 + galley.size().x + min.y), min.y)
-}
-
-/// The big "Join our Discord" button. Returns true when clicked. `size` is the minimum: a longer label
-/// widens the button (see `discord_button_size`) rather than spilling out of it.
-pub fn discord_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2) -> bool {
-    let size = discord_button_size(ui.ctx(), label, size);
-    let icon = size.y * 0.5;
-    let font = semibold((size.y * 0.42).max(11.0));
-    let galley = crate::rtl::plain(ui.ctx(), label, font, Color32::WHITE);
-    let total = icon + 8.0 + galley.size().x;
-    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
-    let resp = resp.on_hover_text(links::DISCORD).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let fill = if resp.hovered() { Color32::from_rgb(0x47, 0x52, 0xc4) } else { DISCORD };
-    ui.painter().rect_filled(r, size.y / 2.0, fill);
-    let x0 = r.center().x - total / 2.0;
-    paint_chat_icon(ui.painter(), pos2(x0 + icon / 2.0, r.center().y), icon, Color32::WHITE);
-    ui.painter().galley(pos2(x0 + icon + 8.0, r.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
-    resp.clicked()
-}
-
-/// A text link that opens `url`. Returns true when clicked.
-fn link(ui: &mut egui::Ui, text: &str, url: &str, color: Color32) -> bool {
-    let resp = ui.add(egui::Label::new(egui::RichText::new(text).size(13.0).color(color).underline()).sense(Sense::click()));
-    let resp = resp.on_hover_text(url).on_hover_cursor(egui::CursorIcon::PointingHand);
-    resp.clicked()
-}
-
 pub fn show(app: &mut DesignApp, ctx: &egui::Context) {
     if !app.ui.about {
         return;
     }
-    let t = Tokens::get(ctx);
-    let mut open: Option<&'static str> = None;
-    let area = egui::Id::unique("about");
-    let instance = area.with("placement");
-    let resp = crate::modal_drag::modal(ctx, area, instance).show(ctx, |ui| {
-        ui.set_width(if app.ui.about_tab == 0 { 460.0 } else { 820.0_f32.min(ctx.content_rect().width() - 40.0).max(460.0) });
-        // The tab row is the title row. The tabs register after the drag area, so they stay clickable.
-        let margin = egui::Frame::popup(ui.style()).inner_margin;
-        let top = ui.cursor().top();
-        let title_row = Rect::from_min_max(
-            pos2(ui.max_rect().left() - margin.leftf(), top - margin.topf()),
-            pos2(ui.max_rect().right() + margin.rightf(), top + ui.spacing().interact_size.y),
-        );
-        crate::modal_drag::title_drag(ui, instance, title_row);
-        ui.horizontal(|ui| {
-            for (i, l) in ABOUT_TABS.iter().enumerate() {
-                let i = i as u8;
-                if ui.selectable_label(app.ui.about_tab == i, crate::rtl::widget(ui, crate::i18n::tr(&app.ui.language, l))).clicked() {
-                    app.ui.about_tab = i;
-                }
-            }
-        });
-        ui.separator();
-        if app.ui.about_tab != 0 {
-            let h = 400.0_f32.min(ctx.content_rect().height() * 0.7).max(160.0);
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), h), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_min_height(h);
-                if app.ui.about_tab == 1 {
-                    crate::credits::contributors_ui(ui, &app.ui.language);
-                } else {
-                    crate::credits::models_ui(ui, &app.ui.language);
-                }
-            });
-            ui.separator();
-            ui.vertical_centered(|ui| {
-                if ui.button(crate::rtl::widget(ui, crate::i18n::tr(&app.ui.language, "  Close  "))).clicked() {
-                    app.ui.about = false;
-                }
-            });
-            return;
+    framework::show(app, ctx);
+}
+
+/// Help › About on the framework: a dialog with its three tabs, the same links, commands and credits.
+mod framework {
+    use super::{ABOUT_TABS, BRAND, DesignApp, SIBLINGS, json, links, paint_chat_icon, paint_mark_in};
+    use craft_ui_panels::dialog::Dialog as FrameworkDialog;
+    use craft_ui_panels::sections::{DialogRole, FooterButton};
+    use craft_ui_widgets::buttons::{Button, Link};
+    use craft_ui_widgets::choice::Segmented;
+    use craft_ui_widgets::contract::{Bind, Entry, LeastWidth, Politeness, Props as _, Show as _, ShowContainer as _, Sizing, announce};
+    use craft_ui_widgets::display::{Divider, Picture, PictureSize, Shade, Text};
+    use craft_ui_widgets::layout_components::{Row, Stack};
+    use craft_ui_widgets::list::{ThumbAspect, ThumbSize};
+    use craft_ui_widgets::primitives::{IconSpec, Span};
+    use craft_ui_widgets::runtime::overlay::Backdrop;
+    use craft_ui_widgets::style::{TypeRole, Variant};
+    use craft_ui_widgets::text::SelectableText;
+
+    /// The speech bubble of the Discord buttons.
+    #[derive(craft_ui::contract::MemoProps)]
+    struct Chat;
+
+    impl craft_ui_widgets::primitives::Glyph for Chat {
+        fn paint(
+            &self,
+            painter: &egui::Painter,
+            _tokens: &craft_ui_widgets::style::UiTokens,
+            rect: egui::Rect,
+            color: egui::Color32,
+            _mirrored: bool,
+        ) {
+            paint_chat_icon(painter, rect.center(), rect.width().min(rect.height()), color);
         }
-        ui.vertical_centered(|ui| {
-            ui.add_space(8.0);
-            let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
-            paint_mark(ui, r, BRAND);
-            ui.add_space(6.0);
-            ui.label(crate::rtl::widget(
-                ui,
-                egui::RichText::new(crate::i18n::tr(&app.ui.language, "DesignCraft")).font(semibold(26.0)).color(t.text_strong),
-            ));
-            crate::rtl::label(
-                ui,
-                egui::RichText::new(format!("{} {}", crate::i18n::tr(&app.ui.language, "Version"), env!("CARGO_PKG_VERSION")))
-                    .size(12.0)
-                    .color(t.text_dim),
-            );
-            ui.add_space(4.0);
-            ui.label(crate::rtl::widget(
-                ui,
-                egui::RichText::new(crate::i18n::tr(&app.ui.language, "Page layout for print and screen — fast, open and scriptable."))
-                    .size(13.0)
-                    .color(t.text),
-            ));
-            ui.label(crate::rtl::widget(
-                ui,
-                egui::RichText::new(crate::i18n::tr(&app.ui.language, "Part of the ArtCraft suite of open creative tools."))
-                    .size(12.0)
-                    .color(t.text_dim),
-            ));
-            ui.add_space(16.0);
-            if discord_button(ui, crate::i18n::tr(&app.ui.language, "Join the ArtCraft Discord"), vec2(300.0, 40.0)) {
-                open = Some("discord");
-            }
-            ui.add_space(4.0);
-            ui.label(crate::rtl::widget(
-                ui,
-                egui::RichText::new(crate::i18n::tr(&app.ui.language, "discord.gg/artcraft — help, feedback and show-and-tell"))
-                    .size(11.0)
-                    .color(t.text_dim),
-            ));
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                // Centre the row of links.
-                let w = 330.0;
-                ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                for (text, key) in
-                    [("DesignCraft page", "appPage"), ("GitHub", "github"), ("getartcraft.com", "website"), ("Report an issue", "issues")]
-                {
-                    if link(ui, crate::i18n::tr(&app.ui.language, text), links::get(key).unwrap_or_default(), t.accent) {
-                        open = Some(key);
-                    }
-                    ui.add_space(6.0);
-                }
-            });
-            ui.add_space(16.0);
-            ui.separator();
-            ui.add_space(6.0);
-            ui.label(crate::rtl::widget(
-                ui,
-                egui::RichText::new(crate::i18n::tr(&app.ui.language, "More ArtCraft apps")).font(semibold(12.0)).color(t.text_strong),
-            ));
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let pad = ui.spacing().button_padding.x * 2.0 + ui.spacing().item_spacing.x;
-                let w: f32 = SIBLINGS
-                    .iter()
-                    .map(|(_, n, _)| ui.painter().layout_no_wrap(n.to_string(), egui::FontId::proportional(12.0), Color32::WHITE).size().x + pad)
-                    .sum::<f32>()
-                    - ui.spacing().item_spacing.x;
-                ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                for (slug, name, what) in SIBLINGS {
-                    let url = format!("{}/apps/{slug}", links::WEBSITE);
-                    let b = ui
-                        .add(egui::Button::new(egui::RichText::new(*name).size(12.0)).corner_radius(10.0))
-                        .on_hover_text(format!("{} — {url}", crate::i18n::tr(&app.ui.language, what)));
-                    if b.clicked() {
-                        app.ui.pending_urls.push(url);
-                    }
-                }
-            });
-            ui.add_space(12.0);
-            ui.label(crate::rtl::widget(
-                ui,
-                egui::RichText::new(crate::i18n::tr(&app.ui.language, "Open source. No telemetry.")).size(11.0).color(t.text_dim),
-            ));
-            ui.add_space(8.0);
-            if ui.button(crate::rtl::widget(ui, crate::i18n::tr(&app.ui.language, "  Close  "))).clicked() {
-                app.ui.about = false;
+    }
+
+    /// The Join our Discord button: the accent button with the speech bubble before its label; whether it was clicked.
+    pub fn discord_button(ui: &mut egui::Ui, label: String, salt: &str) -> bool {
+        let face = Chat;
+        Button::new(label)
+            .id_salt(salt.to_owned())
+            .variant(Variant::PRIMARY)
+            .icon(IconSpec::glyph(&face))
+            .tooltip(links::DISCORD.to_owned())
+            .show(ui)
+            .clicked()
+    }
+
+    pub(super) fn show(app: &mut DesignApp, ctx: &egui::Context) {
+        let lang = app.ui.language.clone();
+        let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+        let mut opened = true;
+        let mut open: Option<&'static str> = None;
+        let mut urls: Vec<String> = Vec::new();
+        let tab = app.ui.about_tab;
+        let mut next_tab = tab;
+        let shown = egui::Area::new(egui::Id::unique("about_framework_host")).order(egui::Order::Foreground).show(ctx, |ui| {
+            FrameworkDialog::new(tr("About DesignCraft"))
+                .id_salt("about_dialog")
+                .opened(Bind::bound(&mut opened))
+                .backdrop(Backdrop::None)
+                .closable(false)
+                .outer_gesture(false)
+                .close_on_enter(false)
+                .least_width(if tab == 0 { LeastWidth::Dialog } else { LeastWidth::WideDialog })
+                .buttons(vec![FooterButton::new(tr("  Close  ").trim().to_owned(), DialogRole::Cancel)])
+                .show(ui, |ui, _| {
+                    Stack::new().id_salt("about").fill_width().show(ui, |ui, _| {
+                        let entries: Vec<Entry<String>> = ABOUT_TABS.iter().enumerate().map(|(i, l)| Entry::new(i.to_string(), tr(l))).collect();
+                        let out = Segmented::new(tr("About DesignCraft"), Bind::given(tab.to_string()), &entries).id_salt("about_tabs").show(ui);
+                        if let Some(picked) = out.events.committed().and_then(|v| v.parse::<u8>().ok()) {
+                            next_tab = picked;
+                        }
+                        match tab {
+                            1 => urls.extend(crate::credits::contributors_framework(ui, &lang)),
+                            2 => crate::credits::models_framework(ui, &lang),
+                            _ => about_page(ui, &lang, &mut open, &mut urls),
+                        }
+                    });
+                })
+                .output
+        });
+        app.ui.about_tab = next_tab;
+        app.ui.pending_urls.extend(urls);
+        if !opened || shown.inner.closed.is_some() || shown.inner.picked.is_some() {
+            app.ui.about = false;
+        }
+        if let Some(k) = open {
+            let _ = app.run(&format!("help.{k}"), json!({}));
+        }
+    }
+
+    fn about_page(ui: &mut egui::Ui, lang: &str, open: &mut Option<&'static str>, urls: &mut Vec<String>) {
+        let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+        Picture::painter("", ThumbAspect::SQUARE, move |cx, rect| paint_mark_in(cx.painter.ctx(), &cx.painter, rect, BRAND))
+            .id_salt("about_mark")
+            .extent(PictureSize::Thumb(ThumbSize::Large))
+            .show(ui);
+        // The channel's own name and version: DesignCraft (stable) or DesignCraft Nightly.
+        let channel = crate::channel::current();
+        let app_name = match channel {
+            crate::channel::Channel::Stable => tr("DesignCraft"),
+            crate::channel::Channel::NightlyV1 => channel.name().to_string(),
+        };
+        Text::new(app_name).role(TypeRole::Title).sizing(Sizing::FillWidth).show(ui);
+        let version = format!("{} {}", tr("Version"), crate::channel::version());
+        Row::new().id_salt("about_version_row").wrap(true).show(ui, |ui, _| {
+            SelectableText::spans(tr("Version"), vec![Span::new(version.as_str()).muted()]).id_salt("about_version").multiline().show(ui);
+            if Button::new(tr("Copy Version")).id_salt("about_copy_version").show(ui).clicked() {
+                ui.ctx().copy_text(crate::channel::version().to_owned());
+                announce(ui.ctx(), tr("Version copied"), Politeness::Polite);
             }
         });
-    });
-    if resp.should_close() {
-        app.ui.about = false;
+        // A nightly build says which commit it was made from; the links below include Report an issue.
+        if let Some(commit) = crate::channel::commit() {
+            let short = commit.get(..12).unwrap_or(commit);
+            Text::new(format!("nightly-v1 · {short}")).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+        }
+        Text::new(tr("Page layout for print and screen — fast, open and scriptable.")).sizing(Sizing::FillWidth).show(ui);
+        Text::new(tr("Part of the ArtCraft suite of open creative tools.")).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+        if discord_button(ui, tr("Join the ArtCraft Discord"), "about_discord") {
+            *open = Some("discord");
+        }
+        Text::new(tr("discord.gg/artcraft — help, feedback and show-and-tell"))
+            .role(TypeRole::Caption)
+            .shade(Shade::Muted)
+            .sizing(Sizing::FillWidth)
+            .show(ui);
+        Row::new().id_salt("about_links").wrap(true).show(ui, |ui, _| {
+            for (text, key) in [("DesignCraft page", "appPage"), ("GitHub", "github"), ("getartcraft.com", "website"), ("Report an issue", "issues")]
+            {
+                if Link::new(tr(text)).url(links::get(key).unwrap_or_default().to_string()).id_salt(key).show(ui).clicked() {
+                    *open = Some(key);
+                }
+            }
+        });
+        Divider::horizontal().show(ui);
+        Text::new(tr("More ArtCraft apps")).role(TypeRole::BodyStrong).sizing(Sizing::FillWidth).show(ui);
+        Row::new().id_salt("about_siblings").wrap(true).show(ui, |ui, _| {
+            for (slug, name, what) in SIBLINGS {
+                let url = format!("{}/apps/{slug}", links::WEBSITE);
+                if Button::new((*name).to_owned()).id_salt(("about_sibling", *slug)).tooltip(format!("{} — {url}", tr(what))).show(ui).clicked() {
+                    urls.push(url);
+                }
+            }
+        });
+        Text::new(tr("Open source. No telemetry.")).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
     }
-    if let Some(k) = open {
-        let _ = app.run(&format!("help.{k}"), json!({}));
+}
+
+/// The Join our Discord button as a framework component (see [`framework::discord_button`]).
+pub fn discord_framework(ui: &mut egui::Ui, label: String, salt: &str) -> bool {
+    framework::discord_button(ui, label, salt)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{DesignApp, Rect, json, pos2, vec2};
+    use egui::{Event, Key, Modifiers, OutputCommand, PointerButton, Pos2};
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+    fn run_frame(app: &mut DesignApp, ctx: &egui::Context, events: Vec<Event>, native_menu_cmd: Option<&str>) -> egui::FullOutput {
+        let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 900.0))), events, ..Default::default() };
+        app.raw_input_hook(ctx, &mut input);
+        let mut cmd = native_menu_cmd;
+        let mut out = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            if let Some(id) = cmd.take() {
+                crate::menus::activate_native(app, &ctx, id, &serde_json::Value::Null);
+            }
+            app.logic(&ctx);
+            app.ui(ui);
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    fn click(app: &mut DesignApp, ctx: &egui::Context, pos: Pos2) {
+        run_frame(app, ctx, vec![Event::PointerMoved(pos)], None);
+        run_frame(app, ctx, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }], None);
+        run_frame(app, ctx, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }], None);
+    }
+
+    fn copied_texts(out: &egui::FullOutput) -> Vec<String> {
+        out.platform_output
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn version_node_rect(out: &egui::FullOutput, expected_value: &str) -> Option<Rect> {
+        let update = out.platform_output.accesskit_update.as_ref()?;
+        let (_, node) = update.nodes.iter().find(|(_, node)| node.role() == egui::accesskit::Role::Label && node.value() == Some(expected_value))?;
+        let b = node.bounds()?;
+        Some(Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32)))
+    }
+
+    #[test]
+    fn about_version_is_selectable_and_copies_without_selecting_canvas() {
+        let ctx = crate::test_window::context();
+        ctx.enable_accesskit();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [36, 36, 200, 200]})).unwrap();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        app.run("help.about", json!({})).unwrap();
+
+        let expected = format!("Version {}", crate::channel::version());
+        let mut out = run_frame(&mut app, &ctx, vec![], None);
+        for _ in 0..5 {
+            out = run_frame(&mut app, &ctx, vec![], None);
+        }
+        let rect = version_node_rect(&out, &expected).expect("About dialog exposes the Version label with bounds");
+
+        // Clicking the version text focuses it; Select All + Copy copies the version text
+        // without leaking Ctrl/Cmd+A to the document canvas behind the About dialog.
+        click(&mut app, &ctx, pos2(rect.left() + 8.0, rect.center().y));
+        run_frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
+                Event::Key { key: Key::A, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::COMMAND },
+            ],
+            None,
+        );
+        let out = run_frame(&mut app, &ctx, vec![Event::Copy], None);
+        assert_eq!(copied_texts(&out), vec![expected.clone()]);
+        assert!(app.session.active().unwrap().selection.items.is_empty(), "Select All must not select canvas items behind About");
+
+        // Dragging across the version text selects a slice and Copy copies it.
+        let start = pos2(rect.left() + 4.0, rect.center().y);
+        let end = pos2(rect.left() + 36.0, rect.center().y);
+        run_frame(&mut app, &ctx, vec![Event::PointerMoved(start)], None);
+        run_frame(
+            &mut app,
+            &ctx,
+            vec![Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }],
+            None,
+        );
+        run_frame(&mut app, &ctx, vec![Event::PointerMoved(end)], None);
+        run_frame(
+            &mut app,
+            &ctx,
+            vec![Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }],
+            None,
+        );
+        let dragged = copied_texts(&run_frame(&mut app, &ctx, vec![Event::Copy], None));
+        assert!(
+            dragged.first().is_some_and(|s| !s.is_empty() && expected.starts_with(s) && s != &expected),
+            "dragging selected a prefix slice of the version line: {dragged:?}"
+        );
+
+        // macOS native menu bar Select All and Copy also forward to the focused version text.
+        run_frame(&mut app, &ctx, vec![], Some("edit.selectAll"));
+        run_frame(&mut app, &ctx, vec![], None);
+        run_frame(&mut app, &ctx, vec![], Some("edit.copy"));
+        let native_out = run_frame(&mut app, &ctx, vec![], None);
+        assert_eq!(copied_texts(&native_out), vec![expected]);
+        assert!(app.session.active().unwrap().selection.items.is_empty(), "native Select All must not select canvas items behind About");
+    }
+
+    #[test]
+    fn about_version_accessible_and_tab_passes_over() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("help.about", json!({})).unwrap();
+        let mut h = crate::test_window::open(app, vec2(1280.0, 900.0));
+
+        let expected = format!("Version {}", crate::channel::version());
+        let version = h.get_by(|n| n.role() == egui::accesskit::Role::Label && n.value().as_deref() == Some(expected.as_str()));
+        assert_eq!(version.accesskit_node().label().as_deref(), Some("Version"));
+        assert!(version.rect().width() > 0.0 && version.rect().height() > 0.0);
+
+        // Tabbing through the dialog passes over the read-only version text and reaches Copy Version without trapping focus.
+        let mut reached_copy = false;
+        for _ in 0..8 {
+            h.key_press(Key::Tab);
+            h.run_steps(2);
+            let version = h.get_by(|n| n.role() == egui::accesskit::Role::Label && n.value().as_deref() == Some(expected.as_str()));
+            assert!(!version.is_focused(), "Tab passes over read-only SelectableText");
+            if h.get_by_role_and_label(egui::accesskit::Role::Button, "Copy Version").is_focused() {
+                reached_copy = true;
+            }
+        }
+        assert!(reached_copy, "Tab reaches the Copy Version button");
+    }
+
+    fn focused_button_label(out: &egui::FullOutput) -> Option<String> {
+        let update = out.platform_output.accesskit_update.as_ref()?;
+        update
+            .nodes
+            .iter()
+            .find(|(id, node)| *id == update.focus && node.role() == egui::accesskit::Role::Button)
+            .and_then(|(_, node)| node.label().map(str::to_owned))
+    }
+
+    fn status_texts(out: &egui::FullOutput) -> Vec<String> {
+        let Some(update) = out.platform_output.accesskit_update.as_ref() else {
+            return Vec::new();
+        };
+        update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::Status)
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn about_copy_version_works_by_keyboard_without_selecting_canvas() {
+        let ctx = crate::test_window::context();
+        ctx.enable_accesskit();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [36, 36, 200, 200]})).unwrap();
+        app.run("edit.deselectAll", json!({})).unwrap();
+        app.run("help.about", json!({})).unwrap();
+
+        let mut out = run_frame(&mut app, &ctx, vec![], None);
+        for _ in 0..5 {
+            out = run_frame(&mut app, &ctx, vec![], None);
+        }
+
+        // Reach Copy Version strictly via keyboard Tab navigation with no pointer input.
+        let mut reached = false;
+        for _ in 0..16 {
+            if focused_button_label(&out).as_deref() == Some("Copy Version") {
+                reached = true;
+                break;
+            }
+            let _ = run_frame(
+                &mut app,
+                &ctx,
+                vec![
+                    Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+                    Event::Key { key: Key::Tab, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+                ],
+                None,
+            );
+            out = run_frame(&mut app, &ctx, vec![], None);
+        }
+        assert!(reached, "keyboard Tab reaches the Copy Version button in About");
+
+        // Activating Copy Version by keyboard copies the full version, announces confirmation,
+        // keeps About open, and leaves the document selection behind About untouched.
+        let pressed = run_frame(
+            &mut app,
+            &ctx,
+            vec![
+                Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+                Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+            ],
+            None,
+        );
+        let settled = run_frame(&mut app, &ctx, vec![], None);
+        let copied: Vec<String> = copied_texts(&pressed).into_iter().chain(copied_texts(&settled)).collect();
+        assert_eq!(copied, vec![crate::channel::version().to_owned()]);
+        assert!(
+            status_texts(&pressed).iter().chain(status_texts(&settled).iter()).any(|s| s.contains("Version copied")),
+            "Copy Version announces spoken confirmation in the live status region"
+        );
+        assert!(app.ui.about, "activating Copy Version keeps the About dialog open");
+        assert!(app.session.active().unwrap().selection.items.is_empty(), "keyboard Copy Version must not select canvas items behind About");
     }
 }
