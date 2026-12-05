@@ -871,6 +871,35 @@ fn stdio_cancel_and_batch_transcript() {
 }
 
 #[test]
+fn save_conflict_from_stale_save_document_keeps_the_disk() {
+    let path = tmp("stale-save-3413.designcraft");
+    let mut first = server();
+    ok(&mut first, "save_document", json!({"path":path}));
+    let mut stale = server();
+    ok(&mut stale, "open_document", json!({"path":path}));
+    ok(
+        &mut first,
+        "execute",
+        json!({"command":"frame.create","params":{"rect":[36,36,200,100],"content":"text","text":"First MCP writer","caret":false}}),
+    );
+    ok(&mut first, "save_document", json!({}));
+    let disk = std::fs::read(&path).unwrap();
+    ok(
+        &mut stale,
+        "execute",
+        json!({"command":"frame.create","params":{"rect":[36,36,200,100],"content":"text","text":"Unsaved MCP writer","caret":false}}),
+    );
+    let result = call(&mut stale, "save_document", json!({}));
+    assert_eq!(result["isError"], true, "{result}");
+    assert!(text_of(&result).contains("onDiskChanged"), "{result}");
+    assert_eq!(std::fs::read(&path).unwrap(), disk);
+    assert_eq!(ok(&mut stale, "inspect_document", json!({}))["dirty"], true);
+    ok(&mut stale, "execute", json!({"command":"edit.undo"}));
+    ok(&mut stale, "save_document", json!({"path":tmp("stale-save-copy-3413.designcraft")}));
+    assert_eq!(std::fs::read(&path).unwrap(), disk);
+}
+
+#[test]
 fn new_document_refuses_invalid_units_and_lists_ruler_units() {
     let defs = tool_definitions();
     let new_doc = defs.iter().find(|t| t["name"] == "new_document").unwrap();

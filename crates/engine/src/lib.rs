@@ -12,6 +12,8 @@ pub mod asset_io;
 pub mod atomic;
 pub mod autosize;
 pub mod cmd;
+#[cfg(not(target_arch = "wasm32"))]
+mod disk_version;
 pub mod dtd;
 pub mod file_access;
 pub mod guard;
@@ -95,6 +97,10 @@ pub struct DocState {
     pub selection: Selection,
     pub history: History,
     pub path: Option<String>,
+    /// Fingerprint of the exact bytes last read or written. Recovery states with
+    /// no verified baseline must use Save As rather than trusting the current disk contents.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) disk_version: Option<disk_version::DiskVersion>,
     /// Names the document state for caches keyed `(uid, revision)` (see
     /// [`DocState::bump_revision`]).
     pub revision: u64,
@@ -165,6 +171,8 @@ impl DocState {
             selection: Selection::default(),
             history: History { limit: 1000, ..Default::default() },
             path,
+            #[cfg(not(target_arch = "wasm32"))]
+            disk_version: None,
             revision,
             saved_revision: revision,
             active_layer,

@@ -35,7 +35,13 @@ fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
     let mut out = match str_param(p, "path") {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]
-            crate::io::write_file(path, &bytes).map_err(EngineError::Other)?;
+            {
+                let (disk_version, own) = crate::disk_version::DiskVersion::save(st, path, &bytes)?;
+                if own {
+                    // The export changes our disk baseline, not the document's saved/dirty state.
+                    s.doc_mut()?.disk_version = Some(disk_version);
+                }
+            }
             json!({"path": path, "bytes": bytes.len()})
         }
         None => json!({"base64": base64_encode(&bytes), "bytes": bytes.len()}),
@@ -492,7 +498,16 @@ pub(crate) fn open_idml(s: &mut Session, p: &Value) -> Result<Value> {
     let b = crate::io::read_file(path).map_err(EngineError::Other)?;
     #[cfg(target_arch = "wasm32")]
     let b: Vec<u8> = Vec::new();
-    open_idml_file(s, b, path)
+    #[cfg(not(target_arch = "wasm32"))]
+    let disk_version = crate::disk_version::DiskVersion::read(path, &b)?;
+    let result = open_idml_file(s, b, path)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Keep the source version even when the save preference leaves the import pathless:
+        // an explicit Save As/Copy to that source must not overwrite another writer.
+        s.doc_mut()?.disk_version = Some(disk_version);
+    }
+    Ok(result)
 }
 
 /// Open the IDML or InDesign file at `path`, whose content is `bytes`: titled by its file name,
