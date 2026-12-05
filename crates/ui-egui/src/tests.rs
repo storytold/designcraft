@@ -119,6 +119,41 @@ fn save_dialogs_start_beside_the_document_or_in_the_last_folder() {
     assert_eq!(last(&asked), elsewhere.path().join(untitled).to_string_lossy(), "a new document starts in the last folder used");
 }
 
+#[test]
+fn file_open_and_place_start_beside_the_active_document() {
+    use std::{cell::RefCell, path::PathBuf, rc::Rc};
+
+    let project = tempfile::tempdir().unwrap();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
+    let seen = asked.clone();
+    app.answer_dialogs(move |request| {
+        if let craft_dialogs::Request::File(dialog) = request {
+            seen.borrow_mut().push(dialog.directory.clone());
+        }
+        craft_dialogs::Answer::Cancelled
+    });
+    let check = |app: &mut DesignApp, command: &str, folder: Option<PathBuf>| {
+        app.run(command, json!({})).unwrap();
+        app.settle_dialogs();
+        assert_eq!(asked.borrow_mut().pop(), Some(folder), "{command}");
+    };
+
+    check(&mut app, "app.openDialog", None);
+    app.run("file.new", json!({})).unwrap();
+    for command in ["app.openDialog", "app.placeDialog"] {
+        check(&mut app, command, None);
+    }
+    app.session.active_mut().unwrap().path = Some(project.path().join("Layout.designcraft").to_str().unwrap().into());
+    for command in ["app.openDialog", "app.placeDialog"] {
+        check(&mut app, command, Some(project.path().to_path_buf()));
+    }
+    project.close().unwrap();
+    for command in ["app.openDialog", "app.placeDialog"] {
+        check(&mut app, command, None);
+    }
+}
+
 /// No name (Save with no document) suggested the remembered folder itself as the file, and a
 /// title with a slash moved the suggestion out of the document's folder.
 #[test]
@@ -2417,15 +2452,22 @@ fn temporary_png(name: &str) -> std::path::PathBuf {
     path
 }
 
-/// Build visible raw input with a pointer move and dropped-file handles.
+/// Build visible raw input from a file-manager drop with no pointer event.
 #[cfg(not(target_arch = "wasm32"))]
-fn visible_raw_with_drop(paths: &[&std::path::Path]) -> egui::RawInput {
+fn visible_raw_with_pointerless_drop(paths: &[&std::path::Path]) -> egui::RawInput {
     let mut raw = hidden_raw();
     let viewport = raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
     viewport.minimized = Some(false);
     viewport.occluded = Some(false);
-    raw.events.push(egui::Event::PointerMoved(egui::pos2(100.0, 100.0)));
     raw.dropped_files.extend(paths.iter().map(|path| dropped_file(path)));
+    raw
+}
+
+/// Build visible raw input with a pointer move and dropped-file handles.
+#[cfg(not(target_arch = "wasm32"))]
+fn visible_raw_with_drop(paths: &[&std::path::Path]) -> egui::RawInput {
+    let mut raw = visible_raw_with_pointerless_drop(paths);
+    raw.events.push(egui::Event::PointerMoved(egui::pos2(100.0, 100.0)));
     raw
 }
 
@@ -2439,6 +2481,79 @@ fn run_ui_pass(app: &mut DesignApp, ctx: &egui::Context, raw: egui::RawInput) {
     })
     .textures_delta
     .clear();
+}
+
+/// A reliable position fills the existing ellipse; an unknown one leaves the layout alone and
+/// loads the image for an explicit placement instead of guessing the centre of the view.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pointerless_single_image_drop_without_system_position_loads_the_place_cursor() {
+    for with_position in [true, false] {
+        let (mut app, ctx, _) = screenshot_app();
+        let ellipse = app.run("frame.create", json!({"shape": "ellipse", "content": "graphic", "rect": [36, 36, 136, 136]})).unwrap();
+        let ellipse = designcraft_doc::ItemId(ellipse["id"].as_u64().unwrap());
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let doc = &app.session.doc().unwrap().doc;
+        let layout = designcraft_tools::CanvasLayout::new(doc, false);
+        let slot = layout.slot(designcraft_doc::SpreadRef::Doc(0)).unwrap();
+        let inside =
+            canvas::Xf::new(app.canvas_rect.unwrap(), app.view().unwrap()).to_screen(slot.to_canvas(designcraft_geom::Point::new(86.0, 86.0)));
+        assert_eq!(canvas::drop_frame(&app, Some(inside)), Some(ellipse), "the fixture has an unlocked drop target");
+        let path = dropped_png("drop-ellipse-unknown-position");
+        let mut raw = pointerless_drop(&path, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0)));
+        let viewport = raw.viewports.get_mut(&raw.viewport_id).unwrap();
+        viewport.native_pixels_per_point = Some(1.0);
+        viewport.minimized = Some(false);
+        viewport.occluded = Some(false);
+        if with_position {
+            raw.events.push(egui::Event::PointerMoved(inside));
+        }
+        app.raw_input_hook(&ctx, &mut raw);
+        run_ui_pass(&mut app, &ctx, raw);
+        let _ = std::fs::remove_file(path);
+
+        let doc = &app.session.doc().unwrap().doc;
+        assert_eq!(doc.spreads[0].items.len(), 1, "a drop must not make a new frame at a guessed position (position supplied: {with_position})");
+        let content = &doc.item(ellipse).unwrap().content;
+        if with_position {
+            assert!(matches!(content, designcraft_doc::Content::Graphic(_)), "the existing ellipse received the image");
+            assert!(app.session.loaded.is_none(), "the image has already been placed");
+        } else {
+            assert!(matches!(content, designcraft_doc::Content::Unassigned), "a positionless drop must not guess a target");
+            assert!(loaded_names(&app).iter().any(|name| name.contains("drop-ellipse-unknown-position")), "the image is ready to place");
+            assert_eq!(app.ui.status, "Image loaded for placement");
+            assert!(
+                craft_ui::runtime::frame::take_output(&ctx).announcements.contains(&app.ui.status),
+                "announce placement without pointer movement"
+            );
+        }
+    }
+}
+
+/// Without pointer events, both a multiple-file drop and two singleton drops waiting for the same
+/// UI pass load all the images in arrival order, without adding any frames.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pointerless_native_image_drops_keep_queue_order() {
+    for separate in [false, true] {
+        let (mut app, ctx, _) = screenshot_app();
+        let first = dropped_png("drop-queue-first");
+        let second = dropped_png("drop-queue-second");
+        let mut raw = if separate {
+            let mut first_raw = visible_raw_with_pointerless_drop(&[&first]);
+            app.raw_input_hook(&ctx, &mut first_raw);
+            visible_raw_with_pointerless_drop(&[&second])
+        } else {
+            visible_raw_with_pointerless_drop(&[&first, &second])
+        };
+        app.raw_input_hook(&ctx, &mut raw);
+        run_ui_pass(&mut app, &ctx, raw);
+        let _ = (std::fs::remove_file(&first), std::fs::remove_file(&second));
+
+        let names = [&first, &second].map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
+        assert_eq!(loaded_names(&app), names, "dropped files queue in arrival order (separate: {separate})");
+        assert!(app.session.doc().unwrap().doc.spreads[0].items.is_empty(), "the loaded images are not placed before the next click");
+    }
 }
 
 /// A drop buffered before a document switch cannot add assets to the switched document.

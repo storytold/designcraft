@@ -16,15 +16,16 @@ impl DesignApp {
             open(request);
             return Ok(Value::Null);
         }
+        let directory = self.open_dialog_document_folder();
         // File › Place takes several files: they load the place cursor in the order chosen.
         if purpose == "place" {
-            return self.ask_open_many(purpose, file_dialogs::Bound::Document, |app, paths| match paths.as_slice() {
+            return self.ask_open_many(purpose, file_dialogs::Bound::Document, directory, |app, paths| match paths.as_slice() {
                 [path] => app.open_picked("place", path.clone()),
                 _ => app.place_paths(paths).map(|()| Value::Null),
             });
         }
         let purpose_owned = purpose.to_string();
-        self.ask_open(purpose, file_dialogs::Bound::App, move |app, path| app.open_picked(&purpose_owned, path))
+        self.ask_open_at(purpose, file_dialogs::Bound::App, directory, move |app, path| app.open_picked(&purpose_owned, path))
     }
 
     /// Open (`open`) or place (`place`) the file at `path`, chosen in a dialog or passed by a script.
@@ -45,6 +46,18 @@ impl DesignApp {
         let opened = self.open_file("book.open", json!({"path": path}))?;
         if let Err(e) = self.run("window.panel.activate", json!({"panel": "book"})) {
             log::warn!("{path}: {e}");
+        }
+        Ok(opened)
+    }
+
+    /// [`Self::open_path`] for the control channel's `app.open`: a book file opens in the Book
+    /// panel and anything else as `file.open` opens it (no `path` is `file.open`'s error). An error
+    /// is answered, not shown in an alert, so automation never waits on a click.
+    pub(crate) fn open_scripted(&mut self, path: Option<&str>) -> Result<Value, String> {
+        let Some(book) = path.filter(|p| is_book_file(p)) else { return self.run("file.open", json!({"path": path})) };
+        let opened = self.run("book.open", json!({"path": book}))?;
+        if let Err(e) = self.run("window.panel.activate", json!({"panel": "book"})) {
+            log::warn!("{book}: {e}");
         }
         Ok(opened)
     }
@@ -71,7 +84,7 @@ impl DesignApp {
     /// File › Place of the file at `path`, asking a multi-page PDF's Image Import Options first.
     /// With `append`, an image that loads the cursor queues after the ones already loaded rather
     /// than replacing them.
-    fn place_path(&mut self, path: &str, append: bool) -> Result<Value, String> {
+    pub(crate) fn place_path(&mut self, path: &str, append: bool) -> Result<Value, String> {
         // Image Import Options: a multi-page PDF asks which page.
         if path.to_ascii_lowercase().ends_with(".pdf") {
             let target = self.session.active().map(|d| d.uid);
@@ -364,10 +377,10 @@ impl DesignApp {
     }
 
     /// A file dropped on the window: documents open, a book opens in the Book panel, the swatches
-    /// in a swatch exchange (.ase) file are loaded, an image loads into the place cursor, and
-    /// anything else is placed on the spread
-    /// in view (a parent spread while parents are being edited). A file without an extension
-    /// opens when its content is a DesignCraft or IDML document.
+    /// in a swatch exchange (.ase) file are loaded, and placeable files are placed on the spread
+    /// in view (a parent spread while parents are being edited), or queued when the place cursor
+    /// already holds images. A file without an extension opens when its content is a DesignCraft
+    /// or IDML document.
     pub fn open_dropped(&mut self, path: &str) -> Result<Value, String> {
         self.open_dropped_at(path, None)
     }
@@ -1316,6 +1329,20 @@ pub(crate) mod browser_import_tests {
         let doc = &app.session.active().unwrap().doc;
         let designcraft_doc::Content::Graphic(g) = &doc.item(designcraft_doc::ItemId(frame)).unwrap().content else { panic!("a graphic") };
         doc.assets[&g.asset].name.clone()
+    }
+
+    /// #3685: Place with Import Options asks a multi-page PDF's page, as File › Place does, rather
+    /// than placing its first page.
+    #[test]
+    fn place_with_options_asks_a_multi_page_pdf_its_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("three.pdf").to_string_lossy().to_string();
+        std::fs::write(&path, pdf()).unwrap();
+        let mut app = app();
+        app.services.read = Some(Box::new(|p| std::fs::read(p).map_err(|e| e.to_string())));
+        app.run("app.placeWithOptions", json!({"path": path})).unwrap();
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("pdfImport"));
+        assert!(app.session.doc().unwrap().doc.assets.is_empty(), "nothing is placed before the page is chosen");
     }
 
     /// A PDF first in a native batch joins the cursor like the rest; the selected frame keeps its

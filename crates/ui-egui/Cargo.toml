@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 craft-ui = { workspace = true }
+craft-i18n = { workspace = true }
 # The craft UI framework: the whole interface, on the desktop and in the browser.
 craft-ui-widgets = { workspace = true }
 craft-color-ui = { workspace = true }
