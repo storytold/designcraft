@@ -243,23 +243,27 @@ impl Document {
         Ok(id)
     }
 
+    /// Remove an item (and its descendants) from its spread or group, leaving text frames in
+    /// their stories' threads. Anchoring a text frame needs its story to stay threaded to it
+    /// after the frame is no longer a spread item.
+    pub fn take_item(&mut self, id: ItemId) -> Result<Arc<Item>> {
+        let loc = self.find(id).ok_or(DocError::NoItem(id))?;
+        let sp = self.spread_mut(loc.spread).ok_or(DocError::NoItem(id))?;
+        if loc.path.len() == 1 {
+            return Ok(sp.items.remove(loc.path[0]));
+        }
+        let mut it: &mut Item = Arc::make_mut(&mut sp.items[loc.path[0]]);
+        for &i in &loc.path[1..loc.path.len() - 1] {
+            it = Arc::make_mut(&mut it.children_mut().ok_or(DocError::NoItem(id))?[i]);
+        }
+        let last = *loc.path.last().ok_or(DocError::NoItem(id))?;
+        Ok(it.children_mut().ok_or(DocError::NoItem(id))?.remove(last))
+    }
+
     /// Remove an item (and its descendants) from the document. Text frames leave their threads;
     /// stories that lose their last frame are deleted.
     pub fn remove_item(&mut self, id: ItemId) -> Result<Arc<Item>> {
-        let loc = self.find(id).ok_or(DocError::NoItem(id))?;
-        let removed = {
-            let sp = self.spread_mut(loc.spread).ok_or(DocError::NoItem(id))?;
-            if loc.path.len() == 1 {
-                sp.items.remove(loc.path[0])
-            } else {
-                let mut it: &mut Item = Arc::make_mut(&mut sp.items[loc.path[0]]);
-                for &i in &loc.path[1..loc.path.len() - 1] {
-                    it = Arc::make_mut(&mut it.children_mut().ok_or(DocError::NoItem(id))?[i]);
-                }
-                let last = *loc.path.last().ok_or(DocError::NoItem(id))?;
-                it.children_mut().ok_or(DocError::NoItem(id))?.remove(last)
-            }
-        };
+        let removed = self.take_item(id)?;
         let mut frames = Vec::new();
         removed.walk(&mut |i| {
             if let Some(t) = i.text_frame() {
@@ -1139,12 +1143,16 @@ mod placed_item_tests {
         assert!(item_hit(&group, Point::new(60.0, 60.0), 1.0));
     }
 
-    /// Placing or dropping a graphic fills a frame holding only nested graphics, not one holding
-    /// other objects.
+    /// Placing or dropping a graphic fills a frame holding one nested graphic, not one holding
+    /// several, or other objects.
     #[test]
-    fn a_frame_with_only_nested_graphics_takes_a_graphic() {
+    fn a_frame_with_one_nested_graphic_takes_a_graphic() {
         let frame = frame_with_nested_image();
         assert!(frame.takes_graphic());
+        let mut several = frame.clone();
+        let Content::Group { items } = &mut several.content else { panic!("a nested image") };
+        items.push(items[0].clone());
+        assert!(!several.takes_graphic(), "one graphic would replace them all");
         let mut other = frame.clone();
         other.content = Content::Group { items: vec![Arc::new(Item::new(ItemId(3), LayerId(1), Shape::Rectangle, Default::default()))] };
         assert!(!other.takes_graphic());
