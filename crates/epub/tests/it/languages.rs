@@ -11,7 +11,6 @@ fn text_languages_set_the_root_and_mark_what_differs() {
     let layer = doc.default_layer();
     let german = "Ein langer deutscher Absatz, der den Text beherrscht. English words";
     let (_, a) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 300.0, 100.0), layer, german, ParaFormat::default()).unwrap();
-    let english = german.find("English").unwrap();
     let (_, b) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 120.0, 300.0, 200.0), layer, "Court texte", ParaFormat::default()).unwrap();
     let english = german.find("English").unwrap();
     // German through the paragraph style, English and French as local language on top.
