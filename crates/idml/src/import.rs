@@ -23,6 +23,7 @@ use crate::{IdmlError, Result, sniff_image};
 mod document;
 mod frame;
 mod item;
+mod nesting;
 mod object_style;
 mod package;
 mod spread;

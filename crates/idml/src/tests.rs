@@ -12,6 +12,7 @@ mod clipping;
 mod decorations;
 mod facing_ltr;
 mod frame_grid;
+mod hostile;
 mod index_sort;
 mod liquid_guides;
 mod object_styles;
