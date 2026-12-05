@@ -384,10 +384,12 @@ fn note_story(ctx: &mut ImportContext<'_>, id: u32) -> Story {
     let mut note = Story::new(StoryId(0));
     let outer = ctx.note.replace(id);
     std::mem::swap(&mut ctx.numbering, &mut ctx.note_numbering);
+    // Word's numbers go on from one footnote to the next, but each footnote is composed on its
+    // own, with its list counters from the start: a list that goes on gets its Start At.
+    ctx.numbering.reset_model_counter();
     append_blocks(ctx, &part.blocks, &mut note);
     std::mem::swap(&mut ctx.numbering, &mut ctx.note_numbering);
     ctx.note = outer;
-    note.end_paragraphs_at_breaks();
     note
 }
 
@@ -496,7 +498,10 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                     }
                     InlineObject::NoteRef { .. } => {
                         ctx.warned_objects = true;
-                        let _ = st.insert_note(st.len(), "", ParaFormat::default());
+                        // In a footnote's text it is left out: our footnotes don't nest.
+                        if ctx.note.is_none() {
+                            let _ = st.insert_note(st.len(), "", ParaFormat::default());
+                        }
                     }
                     other => {
                         let text = other.plain_text();
@@ -511,6 +516,10 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                 ctx.warned_objects = true;
             }
             object_i = object_i.saturating_add(1);
+        } else if ctx.note.is_some() && matches!(c, craft_wordmodel::para::PAGE_BREAK | craft_wordmodel::para::COLUMN_BREAK) {
+            // A footnote is set in one frame: a page or column break there ends the paragraph,
+            // as it did when footnotes were imported as plain text.
+            chunk.push('\n');
         } else {
             chunk.push(word_text(c));
         }

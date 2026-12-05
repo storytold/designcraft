@@ -725,3 +725,40 @@ fn character_styles_do_not_take_the_document_defaults() {
     let mono = i.char_styles.iter().find(|s| s.name == "Mono").unwrap();
     assert!(mono.chars.font_family.is_some(), "a character style keeps its own font");
 }
+
+/// What a footnote holds stays in its one frame: a page break there ends the paragraph, and a
+/// list that goes on from one footnote to the next keeps counting, though each footnote is
+/// composed on its own.
+#[test]
+fn footnote_breaks_and_lists() {
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="991"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>
+                <w:pPr><w:ind w:left="480" w:hanging="480"/></w:pPr></w:lvl></w:abstractNum>
+              <w:num w:numId="1001"><w:abstractNumId w:val="991"/></w:num>
+            </w:numbering>"#
+    );
+    let numbered = r#"<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1001"/></w:numPr></w:pPr>"#;
+    let document = format!(
+        r#"<w:document {W}><w:body><w:p><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>
+              <w:r><w:footnoteReference w:id="2"/></w:r></w:p></w:body></w:document>"#
+    );
+    let footnotes = format!(
+        r#"<w:footnotes {W}>
+              <w:footnote w:id="1"><w:p>{numbered}<w:r><w:footnoteRef/></w:r><w:r><w:t>One</w:t></w:r>
+                <w:r><w:br w:type="page"/><w:t>After</w:t></w:r></w:p></w:footnote>
+              <w:footnote w:id="2"><w:p>{numbered}<w:r><w:footnoteRef/></w:r><w:r><w:t>Two</w:t></w:r></w:p></w:footnote>
+            </w:footnotes>"#
+    );
+    let i = import(&docx_parts(&[("word/document.xml", &document), ("word/numbering.xml", &numbering), ("word/footnotes.xml", &footnotes)])).unwrap();
+    let st = &i.story;
+    st.check().unwrap();
+    assert_eq!(st.notes.len(), 2);
+    let (one, two) = (&st.notes[0].text, &st.notes[1].text);
+    one.check().unwrap();
+    assert!(!one.text.contains([designcraft_doc::PAGE_BREAK, designcraft_doc::COLUMN_BREAK]), "{:?}", one.text);
+    let paras: Vec<&str> = one.para_ranges().into_iter().map(|r| &one.text[r]).collect();
+    assert_eq!(paras, ["One", "After"], "the page break ends the paragraph");
+    assert_eq!(label(one, 0), "1.\t");
+    assert_eq!(label(two, 0), "2.\t", "the list goes on in the second footnote");
+}

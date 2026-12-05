@@ -79,18 +79,29 @@ fn map_styles(
             s.based_on = Some(b.clone());
         }
     }
-    let n = imp.story.len();
-    imp.story.format_paras(0..n, |p| {
-        if let Some(m) = rename.get(&p.style) {
-            p.style = m.clone();
-        }
-    });
-    imp.story.format_chars(0..n, |f| {
-        if let Some(m) = rename.get(&f.style) {
-            f.style = m.clone();
-        }
+    with_notes(&mut imp.story, |story| {
+        let n = story.len();
+        story.format_paras(0..n, |p| {
+            if let Some(m) = rename.get(&p.style) {
+                p.style = m.clone();
+            }
+        });
+        story.format_chars(0..n, |f| {
+            if let Some(m) = rename.get(&f.style) {
+                f.style = m.clone();
+            }
+        });
     });
     rename
+}
+
+/// `f` on `story` and on the text of each of its footnotes, which an import brings with their
+/// own styles and formatting.
+fn with_notes(story: &mut Story, mut f: impl FnMut(&mut Story)) {
+    f(story);
+    for note in &mut story.notes {
+        f(&mut std::sync::Arc::make_mut(note).text);
+    }
 }
 
 fn add_styles(d: &mut Document, imp: &designcraft_textimport::Imported, conflict: Conflict) {
@@ -126,11 +137,14 @@ fn add_styles(d: &mut Document, imp: &designcraft_textimport::Imported, conflict
     }
 }
 
-/// "Remove styles and formatting": every paragraph [Basic Paragraph], no local formatting.
+/// "Remove styles and formatting": every paragraph [Basic Paragraph], no local formatting, in the
+/// footnotes too.
 fn strip(story: &mut Story) {
-    let n = story.len();
-    story.format_paras(0..n, |p| *p = ParaFormat { table: p.table, ..Default::default() });
-    story.format_chars(0..n, |f| *f = Default::default());
+    with_notes(story, |story| {
+        let n = story.len();
+        story.format_paras(0..n, |p| *p = ParaFormat { table: p.table, ..Default::default() });
+        story.format_chars(0..n, |f| *f = Default::default());
+    });
 }
 
 /// The story's whole text replaced by the import's (its frames stay).
@@ -510,19 +524,38 @@ pub(super) fn place_text(
 /// relationships that tell a reader where those parts are.
 #[cfg(test)]
 pub(crate) fn word_package(document: &str, styles: &str) -> Vec<u8> {
+    word_package_with_footnotes(document, styles, "")
+}
+
+/// [`word_package`] with a footnotes part, when `footnotes` isn't empty.
+#[cfg(test)]
+pub(crate) fn word_package_with_footnotes(document: &str, styles: &str, footnotes: &str) -> Vec<u8> {
     use std::io::Write;
     const CONTENT_TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#;
     const ROOT_RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
     const DOCUMENT_RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
+    // The footnotes part, and what points to it, only when there are footnotes.
+    let (types, rels) = if footnotes.is_empty() {
+        (CONTENT_TYPES.to_owned(), DOCUMENT_RELS.to_owned())
+    } else {
+        (
+            CONTENT_TYPES.replace("</Types>", r#"<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/></Types>"#),
+            DOCUMENT_RELS.replace("</Relationships>", r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>"#),
+        )
+    };
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let o = zip::write::SimpleFileOptions::default();
     for (n, c) in [
-        ("[Content_Types].xml", CONTENT_TYPES),
+        ("[Content_Types].xml", types.as_str()),
         ("_rels/.rels", ROOT_RELS),
-        ("word/_rels/document.xml.rels", DOCUMENT_RELS),
+        ("word/_rels/document.xml.rels", rels.as_str()),
         ("word/document.xml", document),
         ("word/styles.xml", styles),
+        ("word/footnotes.xml", footnotes),
     ] {
+        if c.is_empty() {
+            continue;
+        }
         w.start_file(n, o).unwrap();
         w.write_all(c.as_bytes()).unwrap();
     }
