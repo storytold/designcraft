@@ -168,12 +168,19 @@ impl Exporter<'_> {
             {
                 let ranges = para_ranges.get_or_insert_with(|| st.para_ranges());
                 let split = (prev + 1..pi).any(|k| {
-                    let blank = ranges.get(k).and_then(|r| st.text.get(r.clone())).is_some_and(|t| t.trim().is_empty());
-                    let non_list = st.paras.get(k).is_some_and(|pf| {
-                        let tag = doc.styles.export_tag(&pf.style, false).map(|e| e.tag.as_str()).unwrap_or("");
-                        para_list_spec(doc, pf, tag).is_none()
-                    });
-                    blank && non_list
+                    let Some(pf) = st.paras.get(k) else { return false };
+                    let text = ranges.get(k).and_then(|r| st.text.get(r.clone())).unwrap_or("");
+                    let visible_table = st.para_table(k).is_some()
+                        && ranges.get(k).and_then(|r| text.find(designcraft_doc::TABLE_ANCHOR).map(|at| r.start + at)).is_some_and(|at| {
+                            let (_, base) = doc.styles.resolve_para(pf);
+                            !doc.hides_run(&base, st.char_format_of(at))
+                        });
+                    if visible_table {
+                        return true;
+                    }
+                    let blank = text.trim().is_empty();
+                    let tag = doc.styles.export_tag(&pf.style, false).map(|e| e.tag.as_str()).unwrap_or("");
+                    blank && para_list_spec(doc, pf, tag).is_none()
                 });
                 if split {
                     flush_lists(&mut lists, &mut out);
@@ -638,7 +645,7 @@ fn list_numbering(pp: &designcraft_doc::ParaProps) -> krilla::tagging::ListNumbe
 }
 
 fn para_list_spec(doc: &Document, pf: &designcraft_doc::ParaFormat, tag: &str) -> Option<ListSpec> {
-    if (tag.len() == 2 && tag.starts_with('h')) || tag == "blockquote" {
+    if pf.table.is_some() || (tag.len() == 2 && tag.starts_with('h')) || tag == "blockquote" {
         return None;
     }
     let (pp, _) = doc.styles.resolve_para(pf);

@@ -1108,6 +1108,28 @@ fn tagged_list_boundaries_nesting_and_embedded_content() {
     let kept = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
     assert_eq!(structure(&kept), "Document(L(LI(Lbl(1.)LBody(One))LI(Lbl(2.)LBody(Two))))");
 
+    // An intervening visible table splits a list (whether its anchor paragraph has list_type None or inherits one),
+    // while a deleted table paragraph does not.
+    let mut d = doc_with_text("One\nTwo");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.format_paras(0..st.len(), |f| f.para.list_type = Some(ListType::Bullets));
+    let t = designcraft_doc::Table::new(1, 1, 1, 0, 0, 200.0);
+    let anchor = st.insert_table("One".len(), t);
+    let inherited = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&inherited), "Document(L(LI(Lbl(•)LBody(One)))L(LI(Lbl(•)LBody(Two))))");
+    assert_eq!(list_numberings(&inherited), ["Disc", "Disc"]);
+    d.story_mut(sid).unwrap().paras[1].para.list_type = Some(ListType::None);
+    let non_list = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&non_list), "Document(L(LI(Lbl(•)LBody(One)))L(LI(Lbl(•)LBody(Two))))");
+    assert_eq!(list_numberings(&non_list), ["Disc", "Disc"]);
+    d.story_mut(sid).unwrap().format_chars(anchor..anchor + designcraft_doc::TABLE_ANCHOR.len_utf8() + 1, |f| {
+        f.over.change = Some(designcraft_doc::ChangeMark::Deleted);
+    });
+    let deleted = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&deleted), "Document(L(LI(Lbl(•)LBody(One))LI(Lbl(•)LBody(Two))))");
+    assert_eq!(list_numberings(&deleted), ["Disc"]);
+
     // Level jump 1 -> 3 -> 2 -> 1 keeps every nested L inside the previous LI's LBody.
     let mut d = doc_with_text("Top\nDeep\nMid\nBack");
     let sid = *d.stories.keys().next().unwrap();
