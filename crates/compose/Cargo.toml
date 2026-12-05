@@ -22,7 +22,7 @@ log = { workspace = true }
 regex = { workspace = true }
 fancy-regex = { workspace = true }
 miniz_oxide = "0.8"
-hypher = { version = "0.1.8", default-features = false, features = ["alloc", "croatian", "dutch", "french", "german", "greek", "italian", "portuguese", "spanish", "norwegian", "danish", "hindi", "marathi", "bengali", "assamese", "gujarati", "panjabi", "oriya", "tamil", "telugu", "kannada", "malayalam"] }
+hypher = { version = "0.1.8", default-features = false, features = ["alloc", "croatian", "dutch", "estonian", "french", "german", "greek", "italian", "portuguese", "spanish", "norwegian", "danish", "hindi", "marathi", "bengali", "assamese", "gujarati", "panjabi", "oriya", "tamil", "telugu", "kannada", "malayalam"] }
 
 [dev-dependencies]
 designcraft-fonts = { workspace = true, features = ["testing"] }

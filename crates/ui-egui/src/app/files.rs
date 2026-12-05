@@ -50,6 +50,18 @@ impl DesignApp {
         Ok(opened)
     }
 
+    /// [`Self::open_path`] for the control channel's `app.open`: a book file opens in the Book
+    /// panel and anything else as `file.open` opens it (no `path` is `file.open`'s error). An error
+    /// is answered, not shown in an alert, so automation never waits on a click.
+    pub(crate) fn open_scripted(&mut self, path: Option<&str>) -> Result<Value, String> {
+        let Some(book) = path.filter(|p| is_book_file(p)) else { return self.run("file.open", json!({"path": path})) };
+        let opened = self.run("book.open", json!({"path": book}))?;
+        if let Err(e) = self.run("window.panel.activate", json!({"panel": "book"})) {
+            log::warn!("{book}: {e}");
+        }
+        Ok(opened)
+    }
+
     /// Open the document file at `path` as `file.open` does. Chosen by the person (File › Open,
     /// Open Recent, a drop, the operating system), the file is read on a worker thread where the
     /// host allows it ([`crate::Services::open_in_background`]) and opens on a later frame, with
@@ -654,7 +666,12 @@ impl DesignApp {
         }
         // The count of files left goes; what the save reports stays.
         self.status(String::new());
-        let saved = (waiting.save)(self);
+        // An agent's save runs inside its folders; a person's runs unconfined, even when it resumes
+        // while an agent's queued input is being applied.
+        let saved = match waiting.roots.as_ref() {
+            Some(roots) => designcraft_engine::file_access::confine(Some(roots), || (waiting.save)(self)),
+            None => designcraft_engine::file_access::unconfined(|| (waiting.save)(self)),
+        };
         if active != Some(uid)
             && let Some(i) = active.and_then(|a| index_of(self, a))
         {
