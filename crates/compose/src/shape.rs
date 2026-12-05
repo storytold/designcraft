@@ -1013,11 +1013,18 @@ fn word_map(key: WordKey) -> Arc<RwLock<WordMap>> {
     }
     if w.len() > 64 {
         w.clear();
+        #[cfg(test)]
+        WORD_CACHE_CLEARS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     let m = Arc::new(RwLock::new(HashMap::new()));
     w.push((key, m.clone()));
     m
 }
+
+/// Times the word cache was emptied, on any thread: tests run in parallel and share it, so a
+/// test that counts shaped words can see another test empty it.
+#[cfg(test)]
+pub(crate) static WORD_CACHE_CLEARS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(test)]
 thread_local! {
@@ -1041,6 +1048,8 @@ pub(crate) fn shape_word(face: &FontFace, word: &str, lang: Option<&'static str>
     let mut w = words.write().unwrap_or_else(|e| e.into_inner());
     if w.len() >= WORD_CACHE_MAX {
         w.clear();
+        #[cfg(test)]
+        WORD_CACHE_CLEARS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     w.insert(word.into(), g.clone());
     g
