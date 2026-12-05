@@ -1,4 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
+mod book_export;
+#[cfg(not(target_arch = "wasm32"))]
 mod book_safety;
 #[cfg(target_arch = "wasm32")]
 mod browser_print;
