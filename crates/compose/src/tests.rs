@@ -7065,6 +7065,45 @@ fn tracking_keeps_joined_arabic_letters_together() {
 }
 
 #[test]
+fn untracked_paragraph_skips_arabic_join_lookups() {
+    use designcraft_doc::Kerning;
+
+    let text = "word ".repeat(30);
+    let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+    let _ = crate::shape::take_join_lookup_steps();
+    let _ = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(crate::shape::take_join_lookup_steps(), 0);
+
+    // Tracking and manual kerning that cancel to 0 also need no join check.
+    let (mut d_cancel, sid_cancel, _) = doc_with(&text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+    d_cancel.story_mut(sid_cancel).unwrap().format_chars(0..text.len(), |f| {
+        f.over.tracking = Some(100.0);
+        f.over.kerning = Some(Kerning::Manual(-100.0));
+    });
+    let _ = crate::shape::take_join_lookup_steps();
+    let _ = compose_story(&d_cancel, sid_cancel, &ComposeOptions::default());
+    assert_eq!(crate::shape::take_join_lookup_steps(), 0);
+}
+
+#[test]
+fn tracked_paragraph_join_lookups_scale_subquadratically() {
+    let steps_for = |words: usize| -> usize {
+        let text = "word ".repeat(words);
+        let (mut d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.tracking = Some(50.0);
+        });
+        let _ = crate::shape::take_join_lookup_steps();
+        let _ = compose_story(&d, sid, &ComposeOptions::default());
+        crate::shape::take_join_lookup_steps()
+    };
+    let steps_n = steps_for(16);
+    let steps_8n = steps_for(128);
+    assert!(steps_n > 0, "tracked paragraph should perform join lookups");
+    assert!(steps_8n < steps_n * 20, "join lookups grew too fast from n to 8n: {steps_n} -> {steps_8n}");
+}
+
+#[test]
 fn arabic_joining_context_crosses_character_style_boundaries() {
     let text = "ببب";
     let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 600.0, 200.0), ParaAttrs::default());
