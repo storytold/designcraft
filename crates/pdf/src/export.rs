@@ -123,7 +123,14 @@ pub(crate) struct Exporter<'a> {
     /// spans (as InDesign lays it across the frame).
     pub(crate) text_area: Option<Rect>,
     /// Marked content of each (story, paragraph index), with the first byte each one shows.
-    pub(crate) para_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<(usize, Identifier)>>,
+    pub(crate) para_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<ParaTag>>,
+}
+
+/// One marked-content run of a paragraph, its first story byte and whether it is a list label.
+pub(crate) struct ParaTag {
+    pub(crate) first: usize,
+    pub(crate) id: Identifier,
+    pub(crate) list_label: bool,
 }
 
 impl CoverageImage {
