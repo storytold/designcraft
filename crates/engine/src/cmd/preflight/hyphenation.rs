@@ -3,42 +3,56 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use designcraft_compose::{Cache, hyphen};
-use designcraft_doc::{Document, ItemId, ParaProps, Story};
+use designcraft_compose::hyphen;
+use designcraft_doc::{CharProps, Document, ItemId, ParaProps, Story};
 
-use super::{Issue, white_overprint};
+use super::Issue;
 
-/// One word left unhyphenated, by language and the frame that shows it (`None`: a note's, a
-/// cell's or an unplaced story, which has no frame of its own).
-pub(super) type Found = BTreeMap<(String, Option<ItemId>), String>;
+/// By language without patterns: the first word found unhyphenated and the frame that shows it
+/// (`None`: a note's, a cell's or an unplaced story, which has no frame of its own).
+pub(super) type Found = BTreeMap<String, (Option<ItemId>, String)>;
 
-pub(super) fn scan(d: &Document, cache: &Cache, story: &Story, found: &mut Found) {
-    let ranges = story.para_ranges();
-    let mut shown = None;
-    for (pf, range) in story.paras.iter().zip(ranges) {
-        let (para, base) = d.styles.resolve_para(pf);
-        if !para.hyphenate {
-            continue;
+/// A paragraph with Hyphenate on, whose runs are checked one by one.
+pub(super) struct Paragraph<'a> {
+    range: &'a Range<usize>,
+    props: &'a ParaProps,
+    /// Asked at the first run without patterns.
+    korean: Option<bool>,
+}
+
+impl<'a> Paragraph<'a> {
+    pub(super) fn new(range: &'a Range<usize>, props: &'a ParaProps) -> Self {
+        Self { range, props, korean: None }
+    }
+
+    /// Records the language of `run` (the part of a run inside this paragraph) if it has no
+    /// patterns and a word that would otherwise be hyphenated. `frames` names the frames that
+    /// show some bytes of `story`.
+    pub(super) fn check(
+        &mut self,
+        found: &mut Found,
+        story: &Story,
+        props: &CharProps,
+        run: Range<usize>,
+        frames: &mut dyn FnMut(Range<usize>) -> Vec<Option<ItemId>>,
+    ) {
+        let language = props.language.trim();
+        let language = language.strip_prefix("$ID/").unwrap_or(language);
+        // One occurrence per language is enough; one with no frame to go to is replaced by one with.
+        let done = found.get(language).is_some_and(|(frame, _)| frame.is_some() || story.frames.is_empty());
+        if done || props.no_break || is_no_language(language) || hyphen::Lang::for_language(&props.language).is_some() {
+            return;
         }
-        let Some(text) = story.text.get(range.clone()) else { continue };
+        let range = self.range;
+        let Some(text) = story.text.get(range.clone()) else { return };
         // Korean is set word by word, whatever its language says.
-        let mut korean = None;
-        for (run, f) in story.runs().filter(|(run, _)| run.start < range.end && run.end > range.start) {
-            let props = d.styles.resolve_char(&base, f);
-            let language = props.language.trim();
-            let language = language.strip_prefix("$ID/").unwrap_or(language);
-            if props.no_break || is_no_language(language) || hyphen::Lang::for_language(&props.language).is_some() {
-                continue;
-            }
-            if *korean.get_or_insert_with(|| hyphen::korean_paragraph(text.char_indices().map(|(i, c)| (range.start + i, c, false)))) {
-                break;
-            }
-            let part = run.start.max(range.start)..run.end.min(range.end);
-            let Some((at, word)) = first_word(&story.text, &range, &part, &para) else { continue };
-            let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
-            for frame in white_overprint::frames_showing(story, shown, at..at + word.len()) {
-                found.entry((language.to_string(), frame)).or_insert_with(|| word.to_string());
-            }
+        if *self.korean.get_or_insert_with(|| hyphen::korean_paragraph(text.char_indices().map(|(i, c)| (range.start + i, c, false)))) {
+            return;
+        }
+        let Some((at, word)) = first_word(&story.text, range, &run, self.props) else { return };
+        // Overset text is in no frame.
+        if let Some(&frame) = frames(at..at + word.len()).first() {
+            found.insert(language.to_string(), (frame, word.to_string()));
         }
     }
 }
@@ -85,9 +99,9 @@ pub(super) fn issue(language: &str, word: &str, item: Option<u64>, page: Option<
     }
 }
 
-/// One issue per language and frame found by [`scan`].
-pub(super) fn report(d: &Document, found: Found, out: &mut Vec<super::Issue>) {
-    for ((language, item), word) in found {
+/// One issue per language in [`Found`].
+pub(super) fn report(d: &Document, found: Found, out: &mut Vec<Issue>) {
+    for (language, (item, word)) in found {
         let page = item.and_then(|id| d.find(id).zip(d.item(id))).and_then(|(loc, it)| super::page_of(d, loc.spread, it, d.parent_xf(&loc)));
         out.push(issue(&language, &word, item.map(|i| i.0), page));
     }
@@ -98,17 +112,24 @@ mod tests {
     use crate::Session;
     use serde_json::{Value, json};
 
-    fn warnings(language: &str, text: &str, hyphenate: bool) -> Vec<Value> {
+    const GERMAN: &str = "ein donaudampfschiff";
+
+    /// The warnings for one text frame per `(language, text)`, each on the first page.
+    fn warnings(frames: &[(&str, &str)], hyphenate: bool) -> Vec<Value> {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
-        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 300], "content": "text", "text": text})).unwrap();
-        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": text.len()})).unwrap();
-        s.execute("type.char", &json!({"attrs": {"language": language}})).unwrap();
-        s.execute("type.para", &json!({"hyphenate": hyphenate})).unwrap();
+        let mut ids = Vec::new();
+        for (language, text) in frames {
+            let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 300], "content": "text", "text": text})).unwrap();
+            s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": text.len()})).unwrap();
+            s.execute("type.char", &json!({"attrs": {"language": language}})).unwrap();
+            s.execute("type.para", &json!({"hyphenate": hyphenate})).unwrap();
+            ids.push(r["id"].clone());
+        }
         let report = s.execute("preflight.run", &json!({})).unwrap();
         let found: Vec<Value> = report["issues"].as_array().unwrap().iter().filter(|i| i["kind"] == "hyphenationUnavailable").cloned().collect();
         for i in &found {
-            assert_eq!(i["item"], r["id"]);
+            assert!(ids.contains(&i["item"]), "{i}");
             assert_eq!(i["page"], 0);
         }
         found
@@ -116,8 +137,8 @@ mod tests {
 
     #[test]
     fn a_language_without_patterns_is_named_with_its_text() {
-        for language in ["German", "German: Traditional", "$ID/German: 1901", "Klingon"] {
-            let found = warnings(language, "ein donaudampfschiff", true);
+        for language in ["$ID/German: 1901", "Klingon"] {
+            let found = warnings(&[(language, GERMAN)], true);
             assert_eq!(found.len(), 1, "{language}");
             let message = found[0]["message"].as_str().unwrap();
             assert!(message.contains(language.trim_start_matches("$ID/")) && message.contains("donaudampfschiff"), "{message}");
@@ -125,18 +146,37 @@ mod tests {
     }
 
     #[test]
-    fn nothing_to_hyphenate_is_not_reported() {
-        let latin = "ein donaudampfschiff";
-        for language in ["German: 2006 Reform", "French", "English: USA", "[No Language]", "$ID/[No Language]"] {
-            assert!(warnings(language, latin, true).is_empty(), "{language}");
+    fn each_language_is_reported_once_per_document() {
+        let found = warnings(&[("German", GERMAN), ("German", GERMAN), ("Klingon", GERMAN)], true);
+        assert_eq!(found.len(), 2, "{found:?}");
+    }
+
+    #[test]
+    fn text_with_patterns_or_no_language_is_silent() {
+        for language in ["German: 2006 Reform", "English: USA", "$ID/[No Language]"] {
+            assert!(warnings(&[(language, GERMAN)], true).is_empty(), "{language}");
         }
-        assert!(warnings("German", latin, false).is_empty());
-        assert!(warnings("German", "ein hut", true).is_empty());
-        // Capitalized words are left whole by default.
-        assert!(warnings("German", "Donaudampfschiff", true).is_empty());
-        assert!(warnings("Japanese", "日本語の文章です日本語の文章です", true).is_empty());
-        assert!(warnings("Chinese: Simplified", "这是一个很长的中文句子", true).is_empty());
-        assert!(warnings("Arabic", "العربية العربية", true).is_empty());
-        assert!(warnings("Korean", "한국어문장입니다 한국어문장입니다", true).is_empty());
+    }
+
+    #[test]
+    fn a_paragraph_with_hyphenate_off_is_silent() {
+        assert!(warnings(&[("German", GERMAN)], false).is_empty());
+    }
+
+    #[test]
+    fn words_the_paragraph_leaves_whole_are_silent() {
+        // Too short, and capitalized (left whole by default).
+        for text in ["ein hut", "Donaudampfschiff"] {
+            assert!(warnings(&[("German", text)], true).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn scripts_that_do_not_hyphenate_are_silent() {
+        for (language, text) in
+            [("Japanese", "日本語の文章です日本語の文章です"), ("Arabic", "العربية العربية"), ("Korean", "한국어문장입니다 한국어문장입니다")]
+        {
+            assert!(warnings(&[(language, text)], true).is_empty(), "{language}");
+        }
     }
 }

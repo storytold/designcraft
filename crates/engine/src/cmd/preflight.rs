@@ -328,9 +328,8 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
     let mut unhyphenated = hyphenation::Found::new();
     // Nested note and cell text uses paragraph rules too.
     super::fonts::for_each_story(d, &mut |story| {
-        hyphenation::scan(d, cache, story, &mut unhyphenated);
         let ranges = story.para_ranges();
-        // The byte ranges its frames show, asked for at the first white ruby or kenten.
+        // The byte ranges its frames show, asked for at the first warning that names a frame.
         let mut shown = None;
         for (pi, pf) in story.paras.iter().enumerate() {
             let (para, base) = d.styles.resolve_para(pf);
@@ -365,8 +364,15 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
                 unsupported_typography
                     .insert(format!("Kinsoku priority `{}` is preserved, but push-in/push-out priority is not applied", para.kinsoku_type));
             }
+            let mut hyphenated = para.hyphenate.then(|| hyphenation::Paragraph::new(range, &para));
             for (run, f) in story.runs().filter(|(run, _)| run.start < range.end && run.end > range.start) {
                 let props = d.styles.resolve_char(&base, f);
+                if let Some(p) = &mut hyphenated {
+                    p.check(&mut unhyphenated, story, &props, run.start.max(range.start)..run.end.min(range.end), &mut |at| {
+                        let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
+                        white_overprint::frames_showing(story, shown, at)
+                    });
+                }
                 let white = white_overprint::adornments(d, &props);
                 if !white.is_empty() {
                     let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
