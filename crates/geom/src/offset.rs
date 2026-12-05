@@ -377,6 +377,7 @@ fn extract_boundary(edges: &[(Point, Point)], inside: impl Fn(Point) -> bool, sc
     let mut directed: Vec<(Point, Point)> = Vec::new();
     let mut dedup_grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     let mut saw_inside_short = false;
+    let mut saw_unresolved = false;
 
     for (idx, &seg) in segs.iter().enumerate() {
         let mut ts = Vec::with_capacity(splits.get(idx).map_or(0, Vec::len) + 2);
@@ -414,6 +415,9 @@ fn extract_boundary(edges: &[(Point, Point)], inside: impl Fn(Point) -> bool, sc
             let left = Vec2::new(-d.y / len, d.x / len);
             let mut step = probe_step(p, q, len, scale, offset_hint);
             let mid = p.lerp(q, 0.5);
+            if min_step >= len * 0.5 {
+                saw_unresolved = true;
+            }
             let mut in_l = inside(mid + left * step);
             let mut in_r = inside(mid - left * step);
             while in_l == in_r && step > min_step {
@@ -437,7 +441,7 @@ fn extract_boundary(edges: &[(Point, Point)], inside: impl Fn(Point) -> bool, sc
     }
 
     let rings = chain_segments(&directed, cell);
-    if rings.is_empty() && (!directed.is_empty() || saw_inside_short) {
+    if rings.is_empty() && (!directed.is_empty() || saw_inside_short || saw_unresolved) {
         return None;
     }
     Some(rings)
@@ -450,7 +454,7 @@ fn any_intersection_sample(src: &Region, clips: &[Region]) -> bool {
 
 fn min_probe_step(p: Point, q: Point) -> f64 {
     let coord_mag = p.x.abs().max(p.y.abs()).max(q.x.abs()).max(q.y.abs()).max(1.0);
-    (coord_mag * 1e-11).max(1e-7)
+    (coord_mag * (64.0 * f64::EPSILON)).max(1e-7)
 }
 
 fn probe_step(p: Point, q: Point, len: f64, scale: f64, offset_hint: f64) -> f64 {
@@ -1010,5 +1014,22 @@ mod tests {
 
         let disjoint = Rect::new(200.0, 200.0, 300.0, 300.0).to_path(0.1);
         assert!(outline(&shape, &[(&disjoint, false)], 10.0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn large_coordinate_unit_square_preserves_outline_and_subresolution_falls_back() {
+        let unit = Rect::new(1e12 - 2.0, 0.0, 1e12 - 1.0, 1.0).to_path(0.1);
+        let rings = outline(&unit, &[], 0.0).expect("1x1 square near 1e12 must resolve");
+        assert_eq!(rings.len(), 1);
+        assert_eq!(rings[0].first(), rings[0].last());
+        let b = rings[0].iter().fold(Rect::from_points(rings[0][0], rings[0][0]), |r, &p| r.union_pt(p));
+        assert!((b.x0 - (1e12 - 2.0)).abs() <= 1e-3);
+        assert!((b.y0 - 0.0).abs() <= 1e-3);
+        assert!((b.x1 - (1e12 - 1.0)).abs() <= 1e-3);
+        assert!((b.y1 - 1.0).abs() <= 1e-3);
+
+        let sub = Rect::new(1e12 - 2.001, 0.0, 1e12 - 2.0, 0.001).to_path(0.1);
+        let res = outline(&sub, &[], 0.0);
+        assert!(res.is_none(), "sub-resolution shape at 1e12 must return None rather than empty: {res:?}");
     }
 }

@@ -12646,7 +12646,7 @@ fn contour_wrap_outline_and_exclusion_agree_on_diagonal_edge() {
 
 #[test]
 fn contour_wrap_fallback_and_open_zero_offset_match_between_outline_and_exclusion() {
-    use designcraft_doc::{Item, Shape};
+    use designcraft_doc::{Fill, Item, Shape};
     use designcraft_geom::{PathData, SubPath};
 
     let mut d = Document::new(&NewDocument::default());
@@ -12665,7 +12665,27 @@ fn contour_wrap_fallback_and_open_zero_offset_match_between_outline_and_exclusio
     assert!(heavy_ex.contour.is_none());
     assert_eq!(heavy_ex.rect, Rect::new(0.0, 0.0, 100.0, 100.0));
 
-    // 2) Open contour path at zero offset stays open in both indicator and exclusion.
+    // Asymmetric offsets on the complexity fallback must apply all four sides in both paths.
+    heavy.wrap.offsets = [0.0, 40.0, 0.0, 0.0];
+    let asym_rings = wrap_outline(&d, &heavy, Affine::IDENTITY);
+    assert_eq!(asym_rings.len(), 1);
+    let asym_b = asym_rings.iter().flatten().fold(Rect::from_points(asym_rings[0][0], asym_rings[0][0]), |r, &p| r.union_pt(p));
+    assert_eq!(asym_b, Rect::new(-40.0, 0.0, 100.0, 100.0));
+    let asym_ex = exclusion(&d, &heavy, heavy.xf, Affine::IDENTITY, false);
+    assert!(asym_ex.contour.is_none());
+    assert_eq!(asym_ex.rect, Rect::new(-40.0, 0.0, 100.0, 100.0));
+
+    // Rotated inverse transform on FallbackBox preserves the rotated rectangle instead of inflating to AABB.
+    heavy.wrap.offsets = [0.0; 4];
+    let rot_inv = Affine::rotate(std::f64::consts::FRAC_PI_4).inverse();
+    let rot_ex = exclusion(&d, &heavy, heavy.xf, rot_inv, false);
+    assert!(rot_ex.rect.width() > 130.0);
+    let rot_spans = rot_ex.contour.as_ref().expect("rotated fallback must keep contour").band_spans(69.7, 71.7);
+    assert!(!rot_spans.is_empty());
+    let span_width: f64 = rot_spans.iter().map(|&(lo, hi)| hi - lo).sum();
+    assert!(span_width < 40.0, "rotated fallback near diamond tip must be narrow: {rot_spans:?}");
+
+    // 2) Unfilled open contour path at zero offset stays open in both indicator and exclusion.
     let mut open = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::single(SubPath::polyline(&pts, false)));
     open.wrap.mode = WrapMode::Contour;
     open.wrap.offsets = [0.0; 4];
@@ -12679,4 +12699,16 @@ fn contour_wrap_fallback_and_open_zero_offset_match_between_outline_and_exclusio
     for (lo, hi) in spans {
         assert!(lo >= 49.8 && hi <= 50.2, "open path at y=50 must exclude only hypotenuse, not x=0 or interior: ({lo}, {hi})");
     }
+
+    // 3) Filled open 3+-vertex path closes implicitly in both indicator and exclusion to match rendered fill.
+    open.fill = Fill::swatch("Black");
+    let filled_rings = wrap_outline(&d, &open, Affine::IDENTITY);
+    assert_eq!(filled_rings.len(), 1);
+    assert_eq!(filled_rings[0].first(), filled_rings[0].last());
+    let filled_ex = exclusion(&d, &open, open.xf, Affine::IDENTITY, false);
+    let filled_spans = filled_ex.contour.as_ref().unwrap().band_spans(49.9, 50.1);
+    assert!(!filled_spans.is_empty());
+    let min_lo = filled_spans.iter().map(|&(lo, _)| lo).fold(f64::INFINITY, f64::min);
+    let max_hi = filled_spans.iter().map(|&(_, hi)| hi).fold(f64::NEG_INFINITY, f64::max);
+    assert!(min_lo <= 0.1 && max_hi >= 49.8, "filled open path at y=50 must exclude painted interior: {filled_spans:?}");
 }
