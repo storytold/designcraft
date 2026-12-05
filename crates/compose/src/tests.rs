@@ -1497,6 +1497,76 @@ fn a_decimal_tab_stop_aligns_a_number_in_a_table_cell_without_a_tab() {
     assert!(in_frame < in_cell - 1.0, "{in_frame} vs {in_cell}");
 }
 
+/// The text of a one-cell table `width` wide, with no insets, holding `text` (at `size`): its
+/// paragraph has a stop at 30 pt aligned as `align` (on "."), and a first line in a character
+/// style of another colour ("Lead").
+fn cell_with_a_stop(text: &str, align: TabAlign, width: f64, size: Option<f64>) -> std::sync::Arc<ComposedStory> {
+    let stop = designcraft_doc::TabStop { position: 30.0, align, leader: String::new(), align_on: ".".into() };
+    let nested = vec![designcraft_doc::NestedLineStyle { style: "Lead".into(), lines: 1 }];
+    let para =
+        ParaFormat { para: ParaAttrs { tabs: Some(vec![stop]), nested_line_styles: Some(nested), ..Default::default() }, ..Default::default() };
+    let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 200.0), ParaAttrs::default());
+    let chars = designcraft_doc::CharAttrs { fill: Some("[Registration]".into()), ..Default::default() };
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: "Lead".into(),
+        based_on: None,
+        chars,
+        shortcut: String::new(),
+    });
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, width);
+    table.cells[0] = designcraft_doc::Cell::with_text(text, para);
+    table.cells[0].insets = [0.0; 4];
+    if let Some(size) = size {
+        table.cells[0].text.format_chars(0..text.len(), |f| f.over.size = Some(size));
+    }
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed").text.clone()
+}
+
+/// The tab a table cell's paragraph lines up with (#3733) only moves its text along the line: a
+/// number set at 6 pt in a 12 pt paragraph keeps the first baseline of its own text.
+#[test]
+fn the_tab_a_table_cell_lines_up_with_keeps_the_line_height() {
+    let baseline = |align| all_lines(&cell_with_a_stop("773.975", align, 100.0, Some(6.0)))[0].baseline;
+    let (on_stop, flush) = (baseline(TabAlign::Char), baseline(TabAlign::Left));
+    assert!((on_stop - flush).abs() < 1e-6, "{on_stop} vs {flush}");
+}
+
+/// A nested line style ends where the line does once the tab a table cell lines up with (#3733)
+/// has moved the text along: the first line of "12.34 56.78" holds only "12.34".
+#[test]
+fn the_tab_a_table_cell_lines_up_with_counts_for_nested_line_styles() {
+    let cs = cell_with_a_stop("12.34 56.78", TabAlign::Char, 70.0, None);
+    let lines = all_lines(&cs);
+    assert_eq!(lines.len(), 2, "the tab moves the second number to the next line");
+    let lead = |l: &Line| {
+        l.glyphs.iter().filter(|g| g.len > 0 && g.visible).map(|g| cs.styles[g.style as usize].fill == "[Registration]").collect::<Vec<_>>()
+    };
+    assert!(lead(lines[0]).iter().all(|&r| r), "first line: {:?}", lead(lines[0]));
+    assert!(lead(lines[1]).iter().all(|&r| !r), "second line: {:?}", lead(lines[1]));
+}
+
+/// A drop cap of no characters is no drop cap: the cell's number still lines up on its stop.
+#[test]
+fn a_drop_cap_of_no_characters_leaves_a_cell_number_on_its_stop() {
+    let number = "773.975";
+    let stop = designcraft_doc::TabStop { position: 34.0, align: TabAlign::Char, leader: String::new(), align_on: ".".into() };
+    let para = ParaFormat {
+        para: ParaAttrs { tabs: Some(vec![stop]), drop_cap_lines: Some(2), drop_cap_chars: Some(0), ..Default::default() },
+        ..Default::default()
+    };
+    let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    table.cells[0] = designcraft_doc::Cell::with_text(number, para);
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let cell = cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed");
+    let dot = number.find('.').unwrap();
+    let x = all_lines(&cell.text).iter().flat_map(|l| &l.glyphs).find(|g| g.len > 0 && g.byte == dot).map(|g| g.x);
+    assert!(x.is_some_and(|x| (x - 34.0).abs() < 0.01), "the decimal point sits on the stop: {x:?}");
+}
+
 const SWATCH_TEXT: &str = "Color holds it all together. A restrained palette of two or three swatches, applied consistently to headlines, rules and backgrounds, gives a publication its voice. Spot inks, tints and gradients are all just named swatches, so a single change ripples through every page.";
 
 /// Worst word-space ratio (excluding last lines) of `text` in a narrow justified column.
