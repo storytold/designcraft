@@ -5219,8 +5219,13 @@ impl<'a> Word<'a> {
     }
 
     /// `s` (the word's text, edited) shaped in the word's face and language with `features`.
+    /// Without features, through the word cache: the same words are lengthened again each time
+    /// the story is composed.
     fn shape(&self, s: &str, features: &[designcraft_fonts::Feature]) -> Vec<designcraft_fonts::ShapedGlyph> {
         let first = &self.glyphs[0];
+        if features.is_empty() {
+            return shape::shape_word(first.face.get(), s, first.lang).to_vec();
+        }
         let context = designcraft_fonts::ShapeContext { language: first.lang, ..Default::default() };
         designcraft_fonts::shape_with_context(first.face.get(), s, features, |c| c, context)
     }
@@ -5296,7 +5301,7 @@ fn lengthen_word(line: &[Glyph], text: &str, i: usize, seg: usize, room: f64, mo
     let mut letters: Vec<Glyph> = Vec::with_capacity(shaped.len());
     let mut tatweels: Vec<Glyph> = Vec::new();
     let mut seen: HashMap<usize, usize> = HashMap::new();
-    for s in &shaped {
+    for s in shaped.iter() {
         let in_run = (at..at + run).contains(&s.cluster);
         // A tatweel has no offset set by hand (Diacritic Position); a letter or mark keeps its own.
         let (mut g, set) = if in_run {

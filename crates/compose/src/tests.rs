@@ -10787,3 +10787,43 @@ fn single_word_justification_keeps_a_kashida_in_one_piece() {
         assert!((p[1].0 - p[0].1).abs() < 1e-6, "a gap of {} beside a tatweel", p[1].0 - p[0].1);
     }
 }
+
+/// Composing a kashida-justified story again shapes none of its lengthened words again. Each
+/// lengthened word is shaped several times (as it was, then with one tatweel and more), and every
+/// edit composes the story again: in a 160-page Arabic book each typed character took half a
+/// second, half of it shaping the same words again.
+#[test]
+fn composing_kashidas_again_shapes_no_word_again() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('ب', 'o'), ('س', 'n'), ('م', 'm'), (' ', ' '), ('\u{0640}', '_')];
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.set_system_fallback(false);
+    db.add_font(font_mapping("DC Test Kashida Again", &glyphs).unwrap());
+    let text = "بسم بسم";
+    let (mut d, sid, fid) = doc_with(
+        text,
+        Rect::new(0.0, 0.0, 300.0, 100.0),
+        ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::FullyJustified), ..Default::default() },
+    );
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+        f.over.font_family = Some("DC Test Kashida Again".into());
+        f.over.size = Some(24.0);
+    });
+    let shaped = || crate::shape::WORDS_SHAPED.with(std::cell::Cell::get);
+    let compose = || {
+        let before = shaped();
+        let cs = compose_with_db(&d, d.story(sid).unwrap(), &frame_specs(&d, sid), &ComposeOptions::default(), &db);
+        (cs, shaped() - before)
+    };
+    let (first, first_shaped) = compose();
+    let (again, again_shaped) = compose();
+    let tatweels = |cs: &ComposedStory| {
+        let glyphs = &cs.frame(fid).unwrap().lines[0].glyphs;
+        let tatweel = glyphs.iter().find(|g| g.len > 0).unwrap().face.glyph_for('\u{0640}');
+        glyphs.iter().filter(|g| g.len == 0 && g.gid == tatweel).count()
+    };
+    assert!(tatweels(&first) > 0, "the line takes kashidas");
+    assert_eq!(tatweels(&again), tatweels(&first), "composing again gives the same kashidas");
+    assert!(first_shaped > 0, "the font is new, so its words are shaped the first time");
+    assert_eq!(again_shaped, 0, "composing again shaped {again_shaped} words again");
+}
