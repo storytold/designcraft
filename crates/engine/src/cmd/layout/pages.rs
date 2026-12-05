@@ -595,3 +595,54 @@ mod insert_count_tests {
         assert_eq!((r["pages"].as_u64(), r["total"].as_u64()), (Some(2), Some(6)));
     }
 }
+
+#[cfg(test)]
+mod move_pages_tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn move_pages_supports_before_after_and_to_with_single_undo_and_rejects_invalid_params() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 6, "facingPages": true})).unwrap();
+        let initial_ids: Vec<_> = (0..6).map(|i| s.doc().unwrap().doc.page(i).unwrap().id).collect();
+        let ids = |s: &Session| (0..6).map(|i| s.doc().unwrap().doc.page(i).unwrap().id).collect::<Vec<_>>();
+
+        // `before`: move [1, 3] before 5 -> [0, 2, 4, 1, 3, 5]
+        s.execute("layout.pages.move", &json!({"pages": [1, 3], "before": 5})).unwrap();
+        assert_eq!(ids(&s), [initial_ids[0], initial_ids[2], initial_ids[4], initial_ids[1], initial_ids[3], initial_ids[5]]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(ids(&s), initial_ids);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(ids(&s), [initial_ids[0], initial_ids[2], initial_ids[4], initial_ids[1], initial_ids[3], initial_ids[5]]);
+
+        // `after`: move [4, 5] after 0 -> [0, 3, 5, 2, 4, 1]
+        s.execute("layout.pages.move", &json!({"pages": [4, 5], "after": 0})).unwrap();
+        assert_eq!(ids(&s), [initial_ids[0], initial_ids[3], initial_ids[5], initial_ids[2], initial_ids[4], initial_ids[1]]);
+
+        // `to`: move [0, 2] to final start index 3 -> [3, 2, 4, 0, 5, 1]
+        s.execute("layout.pages.move", &json!({"pages": [0, 2], "to": 3})).unwrap();
+        assert_eq!(ids(&s), [initial_ids[3], initial_ids[2], initial_ids[4], initial_ids[0], initial_ids[5], initial_ids[1]]);
+
+        // Invalid invocations must error cleanly without mutating document or history.
+        let snap = ids(&s);
+        let undo_len = s.doc().unwrap().history.undo.len();
+        for bad in [
+            json!({"pages": [0], "from": 0, "before": 1}),
+            json!({"pages": [], "before": 0}),
+            json!({"pages": [0]}),
+            json!({"pages": [0], "before": 1, "after": 1}),
+            json!({"pages": [0], "before": 7}),
+            json!({"pages": [0], "after": 6}),
+            json!({"pages": [0, 2], "to": 5}),
+            json!({"pages": [0], "before": -1}),
+        ] {
+            assert!(s.execute("layout.pages.move", &bad).is_err(), "{bad}");
+            assert_eq!(ids(&s), snap, "{bad}");
+            assert_eq!(s.doc().unwrap().history.undo.len(), undo_len, "{bad}");
+        }
+        assert!(crate::check_params("layout.pages.move", &json!({"pages": [0, 2], "before": 4})).is_ok());
+        assert!(crate::check_params("layout.pages.move", &json!({"from": 0, "to": 2})).is_ok());
+    }
+}

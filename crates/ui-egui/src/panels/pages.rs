@@ -263,8 +263,8 @@ impl Default for PanelOptions {
 /// What is being dragged in the Pages panel.
 #[derive(Clone, Debug, PartialEq)]
 enum PageDrag {
-    /// A document page (absolute index).
-    Page(usize),
+    /// Document pages (sorted, deduplicated 0-based absolute indices).
+    Pages(Vec<usize>),
     /// A parent (`None` = [None]).
     Parent(Option<SpreadId>),
 }
@@ -372,6 +372,8 @@ struct Plan {
     /// The current page and its spread.
     cur: usize,
     cur_spread: Option<usize>,
+    /// Document pages currently selected in the Pages panel (0-based absolute indices).
+    selected_pages: Vec<usize>,
     /// The parent (index in `doc.parents`) the canvas shows while parents are edited.
     cur_parent: Option<usize>,
     /// Outside Edit Parents, the parent clicked in the list (the panel menu acts on it).
@@ -450,6 +452,7 @@ impl Plan {
         let pages_h = (space - parents_h).max(ROW_H);
         let cur = crate::canvas::current_page(app).unwrap_or(0);
         let cur_spread = doc.page_loc(cur).map(|l| l.0);
+        let selected_pages = selected_pages(app, doc, cur, editing_parents);
         let tallest = doc.spreads.iter().flat_map(|sp| sp.pages.iter().map(|p| p.height)).fold(doc.settings.page_height, f64::max).max(1.0);
         let th = opts.page_size.page_h();
         // Extra Small has no room for a thumbnail; Show Thumbnails off draws blank pages.
@@ -471,6 +474,7 @@ impl Plan {
             pages_h,
             cur,
             cur_spread,
+            selected_pages,
             cur_parent,
             selected_parent,
             tallest,
@@ -488,23 +492,185 @@ impl Plan {
     }
 }
 
+fn page_id_at(doc: &designcraft_doc::Document, abs: usize) -> Option<designcraft_doc::PageId> {
+    doc.page(abs).map(|p| p.id)
+}
+
+fn page_index_of(doc: &designcraft_doc::Document, id: designcraft_doc::PageId) -> Option<usize> {
+    doc.pages().find(|(_, _, p)| p.id == id).map(|(abs, _, _)| abs)
+}
+
+/// Explicit document-page selection for the active document:
+/// - `Some(vec![])` when explicitly cleared (toggling off the last selected page),
+/// - `Some(indices)` (sorted, deduplicated) when at least one selected page still exists,
+/// - `None` when there is no selection for this document or every selected page was deleted.
+pub(super) fn explicit_selection(app: &DesignApp, doc: &designcraft_doc::Document) -> Option<Vec<usize>> {
+    let uid = app.session.active()?.uid;
+    let sel = app.ui.pages_selection.as_ref().filter(|s| s.uid == uid)?;
+    if sel.pages.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut indices: Vec<usize> = sel.pages.iter().filter_map(|id| page_index_of(doc, *id)).collect();
+    indices.sort_unstable();
+    indices.dedup();
+    if indices.is_empty() { None } else { Some(indices) }
+}
+
+/// Selected 0-based page indices in the Pages panel; falls back to `[cur]` when no explicit
+/// selection is active (unless editing parents).
+pub(super) fn selected_pages(app: &DesignApp, doc: &designcraft_doc::Document, cur: usize, editing_parents: bool) -> Vec<usize> {
+    if let Some(indices) = explicit_selection(app, doc) {
+        return indices;
+    }
+    if !editing_parents && cur < doc.page_count() { vec![cur] } else { Vec::new() }
+}
+
+fn live_selection_ids(app: &DesignApp, doc: &designcraft_doc::Document, uid: u64, cur: usize, editing_parents: bool) -> Vec<designcraft_doc::PageId> {
+    if let Some(sel) = app.ui.pages_selection.as_ref().filter(|s| s.uid == uid) {
+        if sel.pages.is_empty() {
+            return Vec::new();
+        }
+        let live: Vec<_> = sel.pages.iter().copied().filter(|id| page_index_of(doc, *id).is_some()).collect();
+        if !live.is_empty() {
+            return live;
+        }
+    }
+    if !editing_parents { page_id_at(doc, cur).into_iter().collect() } else { Vec::new() }
+}
+
+fn resolve_anchor(app: &DesignApp, doc: &designcraft_doc::Document, uid: u64, cur: usize, editing_parents: bool) -> Option<usize> {
+    app.ui
+        .pages_selection
+        .as_ref()
+        .filter(|s| s.uid == uid)
+        .and_then(|s| s.anchor)
+        .and_then(|id| page_index_of(doc, id))
+        .or_else(|| (!editing_parents && cur < doc.page_count()).then_some(cur))
+}
+
+pub(super) fn select_single_page(app: &mut DesignApp, doc: &designcraft_doc::Document, abs: usize) {
+    let Some(uid) = app.session.active().map(|st| st.uid) else { return };
+    let Some(id) = page_id_at(doc, abs) else { return };
+    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, pages: vec![id], anchor: Some(id) });
+}
+
+pub(super) fn select_page_range(app: &mut DesignApp, doc: &designcraft_doc::Document, cur: usize, abs: usize, additive: bool, editing_parents: bool) {
+    let Some(uid) = app.session.active().map(|st| st.uid) else { return };
+    let Some(clicked_id) = page_id_at(doc, abs) else { return };
+    let anchor_abs = resolve_anchor(app, doc, uid, cur, editing_parents).unwrap_or(abs);
+    let (lo, hi) = (anchor_abs.min(abs), anchor_abs.max(abs));
+    let range_ids: Vec<_> = (lo..=hi).filter_map(|i| page_id_at(doc, i)).collect();
+    let pages = if additive {
+        let mut out = live_selection_ids(app, doc, uid, cur, editing_parents);
+        for id in range_ids {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
+    } else {
+        range_ids
+    };
+    let anchor = page_id_at(doc, anchor_abs).or(Some(clicked_id));
+    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, pages, anchor });
+}
+
+pub(super) fn toggle_page_selection(app: &mut DesignApp, doc: &designcraft_doc::Document, cur: usize, abs: usize, editing_parents: bool) {
+    let Some(uid) = app.session.active().map(|st| st.uid) else { return };
+    let Some(id) = page_id_at(doc, abs) else { return };
+    let mut pages = live_selection_ids(app, doc, uid, cur, editing_parents);
+    match pages.iter().position(|held| *held == id) {
+        Some(pos) => {
+            pages.remove(pos);
+        }
+        None => {
+            pages.push(id);
+        }
+    }
+    let anchor = if pages.is_empty() { None } else { Some(id) };
+    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, pages, anchor });
+}
+
+pub(super) fn select_spread_pages(
+    app: &mut DesignApp,
+    doc: &designcraft_doc::Document,
+    (first, len): (usize, usize),
+    (shift, cmd): (bool, bool),
+    (cur, editing_parents): (usize, bool),
+) {
+    let Some(uid) = app.session.active().map(|st| st.uid) else { return };
+    if len == 0 {
+        return;
+    }
+    let last = first.saturating_add(len).saturating_sub(1);
+    if shift {
+        let anchor_abs = resolve_anchor(app, doc, uid, cur, editing_parents).unwrap_or(first);
+        let (lo, hi) = (anchor_abs.min(first), anchor_abs.max(last));
+        let range_ids: Vec<_> = (lo..=hi).filter_map(|i| page_id_at(doc, i)).collect();
+        let pages = if cmd {
+            let mut out = live_selection_ids(app, doc, uid, cur, editing_parents);
+            for id in range_ids {
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+            out
+        } else {
+            range_ids
+        };
+        let anchor = page_id_at(doc, anchor_abs);
+        app.ui.pages_selection = Some(crate::state::PagesSelection { uid, pages, anchor });
+        return;
+    }
+    let spread_ids: Vec<_> = (first..=last).filter_map(|i| page_id_at(doc, i)).collect();
+    if cmd {
+        let mut out = live_selection_ids(app, doc, uid, cur, editing_parents);
+        let all_in = !spread_ids.is_empty() && spread_ids.iter().all(|id| out.contains(id));
+        if all_in {
+            out.retain(|id| !spread_ids.contains(id));
+        } else {
+            for id in &spread_ids {
+                if !out.contains(id) {
+                    out.push(*id);
+                }
+            }
+        }
+        let anchor = if out.is_empty() { None } else { spread_ids.first().copied() };
+        app.ui.pages_selection = Some(crate::state::PagesSelection { uid, pages: out, anchor });
+    } else {
+        let anchor = spread_ids.first().copied();
+        app.ui.pages_selection = Some(crate::state::PagesSelection { uid, pages: spread_ids, anchor });
+    }
+}
+
 /// A page or a parent dropped on a page: what was dragged, the page it landed on and whether the drop copies (Alt).
 type PageDrop = (PageDrag, usize, bool);
 
 /// Applies a drop on a page: pages reorder (Alt copies a page that is a spread of its own to where it is dropped, in one
 /// undo step; a page from a larger spread moves as usual), parents apply.
-fn apply_drop(app: &mut DesignApp, doc: &designcraft_doc::Document, drop: Option<PageDrop>) {
+fn apply_drop(app: &mut DesignApp, doc: &designcraft_doc::Document, selected: &[usize], drop: Option<PageDrop>) {
     match drop {
-        Some((PageDrag::Page(from), to, alt)) => {
-            let copy = doc.page_loc(from).and_then(|(si, _)| (alt && doc.spreads.get(si).is_some_and(|s| s.pages.len() == 1)).then_some(si));
-            if let Some(si) = copy {
-                let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "to": to}));
-            } else if from != to {
-                let _ = app.run("layout.pages.move", json!({"from": from, "to": to}));
+        Some((PageDrag::Pages(from_pages), to, alt)) => match from_pages.as_slice() {
+            [from] => {
+                let from = *from;
+                let copy = doc.page_loc(from).and_then(|(si, _)| (alt && doc.spreads.get(si).is_some_and(|s| s.pages.len() == 1)).then_some(si));
+                if let Some(si) = copy {
+                    let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "to": to}));
+                } else if from != to {
+                    let _ = app.run("layout.pages.move", json!({"from": from, "to": to}));
+                }
             }
-        }
+            [] => {}
+            _ if !from_pages.contains(&to) => {
+                let last = from_pages.last().copied().unwrap_or(0);
+                let insert_at = if to > last { to.saturating_add(1) } else { to };
+                let _ = app.run("layout.pages.move", json!({"pages": from_pages, "before": insert_at}));
+            }
+            _ => {}
+        },
         Some((PageDrag::Parent(parent), to, _)) => {
-            let _ = app.run("layout.pages.applyParent", json!({"pages": [to], "parent": parent.map(|id| id.0)}));
+            let pages = if selected.len() > 1 && selected.contains(&to) { selected.to_vec() } else { vec![to] };
+            let _ = app.run("layout.pages.applyParent", json!({"pages": pages, "parent": parent.map(|id| id.0)}));
         }
         None => {}
     }
@@ -517,15 +683,17 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::show(app, ui, &doc, &plan);
 }
 
-/// The panel menu's page commands, acting on the current page and its spread.
+/// The panel menu's page commands, acting on the selected pages (or the current page).
 pub fn panel_menu(app: &mut DesignApp, ui: &mut egui::Ui) {
     let Some(st) = app.session.active() else { return };
     let doc = st.doc.clone();
     let cur = crate::canvas::current_page(app).unwrap_or(0);
-    let Some((si, _)) = doc.page_loc(cur) else { return };
+    let selected = selected_pages(app, &doc, cur, st.editing_parents);
+    let lead = selected.first().copied().unwrap_or(cur);
+    let Some((si, _)) = doc.page_loc(lead).or_else(|| doc.page_loc(cur)) else { return };
     let layouts = doc.layouts();
     // The dock's menu button opens a framework menu: its rows are `MenuItem`s.
-    framework::panel_menu(app, ui, &doc, &layouts, cur, si);
+    framework::panel_menu(app, ui, &doc, &layouts, &selected, lead, si);
 }
 
 /// Panel Options…, with the panel's current options.
@@ -608,6 +776,9 @@ pub(crate) fn selected_parent(app: &DesignApp) -> Option<SpreadId> {
 /// Select parent `id` (None: none) of the active document in the parents list.
 pub(crate) fn select_parent(app: &mut DesignApp, id: Option<SpreadId>) {
     app.ui.pages_selected_parent = id.zip(app.session.active().map(|st| st.uid)).map(|(id, uid)| (uid, id));
+    if id.is_some() {
+        app.ui.pages_selection = None;
+    }
 }
 
 /// The parent the panel menu's parent commands act on: the one selected in the list, or the one
@@ -679,7 +850,7 @@ enum Act {
     NewParent,
     Parent(ParentAction, SpreadId),
     ApplyParent {
-        page: usize,
+        pages: Vec<usize>,
         parent: Option<SpreadId>,
     },
     /// A command on a page's parent items: Override All, Remove All Local Overrides, Detach All.
@@ -726,8 +897,8 @@ impl Act {
                 crate::menus::activate(app, "layout.parents.new", &serde_json::Value::Null);
             }
             Act::Parent(action, id) => action.run(app, doc, id),
-            Act::ApplyParent { page, parent } => {
-                let _ = app.run("layout.pages.applyParent", json!({"pages": [page], "parent": parent.map(|id| id.0)}));
+            Act::ApplyParent { pages, parent } => {
+                let _ = app.run("layout.pages.applyParent", json!({"pages": pages, "parent": parent.map(|id| id.0)}));
             }
             Act::PageCommand { id, page } => {
                 let _ = app.run(id, json!({"page": page}));
@@ -855,16 +1026,25 @@ fn parent_entries(lang: &str, doc: &designcraft_doc::Document, target: Option<Sp
 
 /// The entries of the menu of page `abs` in spread `si`, in InDesign's order: pages, parents, layouts and numbering,
 /// shuffling.
-fn page_entries(app: &DesignApp, doc: &designcraft_doc::Document, layouts: &[designcraft_doc::LayoutRange], abs: usize, si: usize) -> Vec<MenuEntry> {
+fn page_entries(
+    app: &DesignApp,
+    doc: &designcraft_doc::Document,
+    layouts: &[designcraft_doc::LayoutRange],
+    selected: &[usize],
+    abs: usize,
+    si: usize,
+) -> Vec<MenuEntry> {
     let lang = app.ui.language.as_str();
     let tr = |label: &str| crate::i18n::tr(lang, label).to_owned();
+    let multi = selected.len() > 1 && selected.contains(&abs);
+    let target_pages = if multi { selected.to_vec() } else { vec![abs] };
     let pages_in_spread = doc.spreads.get(si).map_or(1, |sp| sp.pages.len());
     let mut entries = vec![
         MenuEntry::item(tr("Insert Pages…"), Act::InsertPages(abs)),
         MenuEntry::item(tr("Move Pages…"), Act::MovePages(abs)),
         MenuEntry::item(tr("Duplicate Spread"), Act::DuplicateSpread { si, at_end: false }),
         MenuEntry::item(tr("Duplicate Spread at End of Document"), Act::DuplicateSpread { si, at_end: true }),
-        MenuEntry::item(tr("Delete Page"), Act::DeletePages(vec![abs])),
+        MenuEntry::item(if multi { tr("Delete Pages") } else { tr("Delete Page") }, Act::DeletePages(target_pages.clone())),
     ];
     if pages_in_spread > 1 {
         let first = doc.first_page_of_spread(si);
@@ -872,10 +1052,10 @@ fn page_entries(app: &DesignApp, doc: &designcraft_doc::Document, layouts: &[des
     }
     entries.push(MenuEntry::Sep);
     entries.extend(parent_entries(lang, doc, target_parent(app, doc), true));
-    let mut apply = vec![MenuEntry::item(tr("[None]"), Act::ApplyParent { page: abs, parent: None })];
+    let mut apply = vec![MenuEntry::item(tr("[None]"), Act::ApplyParent { pages: target_pages.clone(), parent: None })];
     for pp in &doc.parents {
         let label = pp.parent.as_ref().map(|i| i.label()).unwrap_or_default();
-        apply.push(MenuEntry::item(label, Act::ApplyParent { page: abs, parent: Some(pp.id) }));
+        apply.push(MenuEntry::item(label, Act::ApplyParent { pages: target_pages.clone(), parent: Some(pp.id) }));
     }
     entries.push(MenuEntry::Sub { label: tr("Apply Parent to Pages"), enabled: true, items: apply });
     entries.push(MenuEntry::item(tr("Override All Parent Page Items"), Act::PageCommand { id: "layout.overrideParentItems", page: abs }));
@@ -1395,7 +1575,10 @@ mod pages_footer_workflow_tests {
         event(&mut h, Event::PointerMoved(from + vec2(10.0, 0.0)));
         idle(&mut h, 2);
         assert!(
-            matches!(craft_ui_widgets::runtime::drag::active::<PageDrag>(&h.ctx).as_deref(), Some(PageDrag::Page(1))),
+            matches!(
+                craft_ui_widgets::runtime::drag::active::<PageDrag>(&h.ctx).as_deref(),
+                Some(PageDrag::Pages(pages)) if pages.as_slice() == [1]
+            ),
             "actual app thumbnail drag source"
         );
         for n in 1..=5 {

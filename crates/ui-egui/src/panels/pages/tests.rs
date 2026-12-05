@@ -290,6 +290,15 @@ mod framework_path {
         click_at(h, at, PointerButton::Primary);
     }
 
+    fn click_mods(h: &mut Installed, label: &str, modifiers: Modifiers) {
+        let at = pos_of(h, label);
+        event(h, Event::PointerMoved(at), modifiers);
+        for pressed in [true, false] {
+            press(h, at, PointerButton::Primary, pressed, modifiers);
+        }
+        steps(h, 4);
+    }
+
     fn right_click(h: &mut Installed, label: &str) {
         let at = pos_of(h, label);
         click_at(h, at, PointerButton::Secondary);
@@ -317,11 +326,15 @@ mod framework_path {
         steps(h, 4);
     }
 
-    fn key(h: &mut Installed, key: Key) {
+    fn key_mods(h: &mut Installed, k: Key, modifiers: Modifiers) {
         for pressed in [true, false] {
-            event(h, Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }, Modifiers::NONE);
+            event(h, Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers }, modifiers);
         }
         steps(h, 3);
+    }
+
+    fn key(h: &mut Installed, k: Key) {
+        key_mods(h, k, Modifiers::NONE);
     }
 
     fn document(h: &Installed) -> Arc<designcraft_doc::Document> {
@@ -801,5 +814,137 @@ mod framework_path {
         let dialog = h.state().ui.dialog.as_ref().expect("the section options opened");
         assert_eq!((dialog.id.as_str(), dialog.fields.get("page")), ("numberingSection", Some(&json!(3))));
         assert_eq!(crate::canvas::current_page(h.state()), Some(2), "the clicked page came into view");
+    }
+
+    /// A single click selects a page without moving the viewport; a double click navigates to it (also leaving Edit
+    /// Parents).
+    #[test]
+    fn single_click_selects_page_without_navigating_and_double_click_navigates() {
+        let mut h = open(app_with(5, false), vec2(300.0, 760.0));
+        assert_eq!(crate::canvas::current_page(h.state()), Some(0));
+        assert!(selected(&h, "Page 1"));
+        assert!(!selected(&h, "Page 4"));
+
+        click(&mut h, "Page 4");
+        assert_eq!(crate::canvas::current_page(h.state()), Some(0), "single click keeps the viewport on Page 1");
+        assert!(selected(&h, "Page 4"));
+        assert!(!selected(&h, "Page 1"));
+
+        double_click(&mut h, "Page 4");
+        assert_eq!(crate::canvas::current_page(h.state()), Some(3), "double click navigates to Page 4");
+        assert!(selected(&h, "Page 4"));
+
+        h.state_mut().run("layout.parents.edit", json!({"on": true})).unwrap();
+        steps(&mut h, 3);
+        click(&mut h, "Page 2");
+        assert!(h.state().session.active().unwrap().editing_parents, "single click stays in Edit Parents");
+        assert!(selected(&h, "Page 2"));
+
+        double_click(&mut h, "Page 2");
+        assert!(!h.state().session.active().unwrap().editing_parents, "double click leaves Edit Parents");
+        assert_eq!(crate::canvas::current_page(h.state()), Some(1));
+    }
+
+    /// Shift+click selects a range, Cmd/Ctrl+click toggles pages, and both the page context menu and footer trash act
+    /// on the selected pages in one undo step.
+    #[test]
+    fn shift_click_and_cmd_click_select_multiple_pages_and_delete_them() {
+        let mut h = open(app_with(8, false), vec2(300.0, 900.0));
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 5", Modifiers::SHIFT);
+        assert_eq!(crate::canvas::current_page(h.state()), Some(0));
+        for n in 1..=8 {
+            assert_eq!(selected(&h, &format!("Page {n}")), (2..=5).contains(&n), "range Page {n}");
+        }
+
+        click_mods(&mut h, "Page 7", Modifiers::COMMAND);
+        click_mods(&mut h, "Page 3", Modifiers::COMMAND);
+        for n in 1..=8 {
+            assert_eq!(selected(&h, &format!("Page {n}")), [2, 4, 5, 7].contains(&n), "toggled Page {n}");
+        }
+
+        // Right-clicking an unselected page offers single-page Delete Page; right-clicking a selected page offers
+        // multi-page Delete Pages and deletes all four in one undo step.
+        right_click(&mut h, "Page 6");
+        assert!(h.query_by_label("Delete Page").is_some());
+        assert!(h.query_by_label("Delete Pages").is_none());
+        key(&mut h, Key::Escape);
+
+        right_click(&mut h, "Page 5");
+        assert!(h.query_by_label("Delete Pages").is_some());
+        click(&mut h, "Delete Pages");
+        assert_eq!(document(&h).page_count(), 4);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page_count(), 8);
+
+        // Footer trash deletes the multi-selection, and does nothing when the last selected page is Cmd/Ctrl-toggled off.
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+        click(&mut h, "Delete selected pages");
+        assert_eq!(document(&h).page_count(), 6);
+
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 1", Modifiers::COMMAND);
+        assert!(!selected(&h, "Page 1"));
+        click(&mut h, "Delete selected pages");
+        assert_eq!(document(&h).page_count(), 6);
+    }
+
+    /// Dragging a selected page moves the whole multi-selection together in one undo step (keeping their relative order
+    /// and selection); dragging an unselected page moves only that page.
+    #[test]
+    fn dragging_multiple_selected_pages_moves_them_together_in_one_undo_step() {
+        let mut h = open(app_with(6, false), vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 3", Modifiers::COMMAND);
+        assert!(selected(&h, "Page 1") && selected(&h, "Page 3"));
+
+        let start = h.state().session.journal.len();
+        let (from, to) = (pos_of(&h, "Page 3"), pos_of(&h, "Page 5"));
+        drag(&mut h, from, to, Modifiers::NONE);
+        assert_eq!(journal_from(&h, start), [("layout.pages.move".to_owned(), json!({"pages": [0, 2], "before": 5}))]);
+        assert_eq!(ids(&h), [orig[1], orig[3], orig[4], orig[0], orig[2], orig[5]]);
+        // Selection follows the moved pages by id.
+        assert!(selected(&h, "Page 4") && selected(&h, "Page 5") && !selected(&h, "Page 1"));
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(ids(&h), orig);
+
+        // Dragging an unselected page moves only that page.
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 3", Modifiers::COMMAND);
+        let start = h.state().session.journal.len();
+        let (from, to) = (pos_of(&h, "Page 6"), pos_of(&h, "Page 2"));
+        drag(&mut h, from, to, Modifiers::NONE);
+        assert_eq!(journal_from(&h, start), [("layout.pages.move".to_owned(), json!({"from": 5, "to": 1}))]);
+        assert_eq!(ids(&h), [orig[0], orig[5], orig[1], orig[2], orig[3], orig[4]]);
+    }
+
+    /// Shift+Enter on a focused page extends the range selection without navigating; plain Enter navigates to it.
+    #[test]
+    fn keyboard_shift_enter_extends_page_selection_without_navigating() {
+        let mut h = open(app_with(5, false), vec2(300.0, 760.0));
+        let mut tries = 0;
+        while !h.get_by_label("Page 4").accesskit_node().is_focused() {
+            key(&mut h, Key::Tab);
+            tries += 1;
+            assert!(tries < 40, "Tab reaches Page 4");
+        }
+        key_mods(&mut h, Key::Enter, Modifiers::SHIFT);
+        assert_eq!(crate::canvas::current_page(h.state()), Some(0), "Shift+Enter does not navigate");
+        for n in 1..=5 {
+            assert_eq!(selected(&h, &format!("Page {n}")), (1..=4).contains(&n), "Page {n}");
+        }
+        key(&mut h, Key::Enter);
+        assert_eq!(crate::canvas::current_page(h.state()), Some(3), "Enter navigates to Page 4");
+        assert!(selected(&h, "Page 4") && !selected(&h, "Page 1"));
     }
 }

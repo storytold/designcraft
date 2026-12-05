@@ -180,14 +180,62 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
-        cmd!("layout.pages.move", "Move Pages…", ["Layout", "Pages"], None, "{from, to}", has_doc, |s, p| {
-            let from = p.get("from").and_then(Value::as_u64).ok_or_else(|| bad("layout.pages.move", "missing from"))? as usize;
-            let to = p.get("to").and_then(Value::as_u64).ok_or_else(|| bad("layout.pages.move", "missing to"))? as usize;
-            s.edit(|d, _| {
-                d.move_page(from, to)?;
-                ok()
-            })
-        }),
+        cmd!(
+            "layout.pages.move",
+            "Move Pages…",
+            ["Layout", "Pages"],
+            None,
+            "{from, to} or {pages: [0-based page indices], before?: 0..=pageCount, after?: 0-based page index, to?: final start index}",
+            has_doc,
+            |s, p| {
+                const ID: &str = "layout.pages.move";
+                if p.get("pages").is_some() {
+                    if p.get("from").is_some() {
+                        return Err(bad(ID, "give `from` or `pages`, not both"));
+                    }
+                    let n = s.doc()?.doc.page_count();
+                    let pages = page_indices(ID, n, p)?;
+                    if pages.is_empty() {
+                        return Err(bad(ID, "pages must not be empty"));
+                    }
+                    let (before, after, to) = (p.get("before"), p.get("after"), p.get("to"));
+                    let given = [before.is_some(), after.is_some(), to.is_some()].into_iter().filter(|&x| x).count();
+                    if given != 1 {
+                        return Err(bad(ID, "give exactly one of `before`, `after`, or `to` with `pages`"));
+                    }
+                    let parse_bound = |key: &str, v: &Value, max: usize| {
+                        v.as_u64()
+                            .and_then(|u| usize::try_from(u).ok())
+                            .filter(|&i| i <= max)
+                            .ok_or_else(|| bad(ID, format!("`{key}` must be 0..={max}, not {v}")))
+                    };
+                    let insert_at = if let Some(v) = before {
+                        parse_bound("before", v, n)?
+                    } else if let Some(v) = after {
+                        let i = parse_bound("after", v, n.saturating_sub(1))?;
+                        i.saturating_add(1)
+                    } else if let Some(v) = to {
+                        let mut moving = pages.clone();
+                        moving.sort_unstable();
+                        moving.dedup();
+                        let dest = parse_bound("to", v, n.saturating_sub(moving.len()))?;
+                        (0..n).filter(|i| moving.binary_search(i).is_err()).nth(dest).unwrap_or(n)
+                    } else {
+                        return Err(bad(ID, "missing target"));
+                    };
+                    return s.edit(|d, _| {
+                        d.move_pages(&pages, insert_at)?;
+                        ok()
+                    });
+                }
+                let from = p.get("from").and_then(Value::as_u64).ok_or_else(|| bad(ID, "missing from"))? as usize;
+                let to = p.get("to").and_then(Value::as_u64).ok_or_else(|| bad(ID, "missing to"))? as usize;
+                s.edit(|d, _| {
+                    d.move_page(from, to)?;
+                    ok()
+                })
+            }
+        ),
         cmd!(
             "layout.pages.duplicateSpread",
             "Duplicate Spread",
