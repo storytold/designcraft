@@ -5670,7 +5670,7 @@ fn hangul_drop_cap(family: &str, glyph: char, edit: impl FnOnce(&mut designcraft
 
 /// A three-line drop cap of `cap` (its 가 drawn as `glyph`), the text after it drawn as `body`.
 fn hangul_drop_cap_of(family: &str, glyph: char, body: char, cap: &str, edit: impl FnOnce(&mut designcraft_doc::Story, usize)) -> ComposedStory {
-    let mut map = vec![('가', glyph), (' ', ' ')];
+    let mut map = vec![('가', glyph), (' ', ' '), ('\u{A0}', ' '), ('Ａ', 'A'), ('１', '1')];
     map.extend("나다라마바사".chars().map(|c| (c, body)));
     let font = designcraft_fonts::testing::font_mapping(family, &map).unwrap();
     designcraft_fonts::FontDb::global().add_font(font);
@@ -5710,6 +5710,28 @@ fn a_space_in_a_cjk_drop_cap_keeps_it_sized_by_its_ink() {
     let dc = &lines[0].glyphs[0];
     let (_, bottom) = ink_of(dc, lines[0].baseline);
     assert!((bottom - lines[2].baseline).abs() < 0.01, "ink bottom {bottom}, line 3 {}", lines[2].baseline);
+}
+
+/// A nonbreaking space among a CJK drop cap's characters keeps it CJK, as a space does.
+#[test]
+fn a_nonbreaking_space_in_a_cjk_drop_cap_keeps_it_sized_by_its_ink() {
+    let cs = hangul_drop_cap_of("DC Test Drop Hangul Nbsp", 'g', 'H', "가\u{A0}", |_, _| {});
+    let lines = all_lines(&cs);
+    let dc = &lines[0].glyphs[0];
+    let (_, bottom) = ink_of(dc, lines[0].baseline);
+    assert!((bottom - lines[2].baseline).abs() < 0.01, "ink bottom {bottom}, line 3 {}", lines[2].baseline);
+}
+
+/// A fullwidth Latin letter or digit (Ａ, １) is a Latin letter or a digit: with one, a CJK drop
+/// cap is a mixed cap, sized by the cap height and set on its last line's baseline.
+#[test]
+fn a_fullwidth_letter_or_digit_makes_a_cjk_drop_cap_mixed() {
+    for (family, cap) in [("DC Test Drop Hangul Fullwidth A", "가Ａ"), ("DC Test Drop Hangul Fullwidth 1", "가１")] {
+        let cs = hangul_drop_cap_of(family, 'g', 'H', cap, |_, _| {});
+        let lines = all_lines(&cs);
+        let dc = &lines[0].glyphs[0];
+        assert!((lines[0].baseline + dc.y - lines[2].baseline).abs() < 1e-6, "{cap}: drop cap baseline {}", lines[0].baseline + dc.y);
+    }
 }
 
 /// Many CJK letters have no ink below the baseline (二, へ, ハ, and 으 in some Hangul fonts): a

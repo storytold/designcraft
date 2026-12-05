@@ -212,6 +212,13 @@ impl PlacedGlyph {
     }
 }
 
+/// A CJK character as a drop cap counts it (see `drop_cap`): one set upright in vertical text,
+/// but not a fullwidth Latin letter or digit (Ａ, ａ, １), which is a letter or a digit like the
+/// halfwidth ones and has their cap height.
+fn cjk_drop_cap_char(c: char) -> bool {
+    upright_in_vertical(c) && !matches!(c, '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ')
+}
+
 /// Characters set upright (unrotated) in vertical text.
 pub fn upright_in_vertical(c: char) -> bool {
     matches!(c as u32,
@@ -6283,12 +6290,14 @@ fn split_drop_cap(
     // below the baseline. It's sized by its ink instead, ink to ink as a Latin cap is (the body's
     // capitals are inked from the cap line down to the baseline): from the ink top of the CJK text
     // after it down to that text's ink bottom on line `lines`, and raised (or, inked only above
-    // it, lowered) so its ink bottom sits there. Spaces among its characters don't count; a Latin
-    // letter or a digit makes it a mixed cap, sized by the cap height.
-    let cjk = dc.iter().any(|g| upright_in_vertical(g.ch)) && dc.iter().all(|g| g.len == 0 || g.is_space() || upright_in_vertical(g.ch));
+    // it, lowered) so its ink bottom sits there. Spaces (the nonbreaking one too) among its
+    // characters don't count; a Latin letter or a digit, fullwidth (Ａ, １) or not, makes it a
+    // mixed cap, sized by the cap height.
+    let cjk =
+        dc.iter().any(|g| cjk_drop_cap_char(g.ch)) && dc.iter().all(|g| g.len == 0 || g.is_space() || g.ch == shape::NBSP || cjk_drop_cap_char(g.ch));
     let (ink_top, ink_bottom) = if cjk { ink_extent(db, &dc) } else { (0.0, 0.0) };
     let (body_top, body_bottom) =
-        if cjk { ink_extent(db, glyphs.iter().filter(|g| g.len > 0 && upright_in_vertical(g.ch)).take(16)) } else { (0.0, 0.0) };
+        if cjk { ink_extent(db, glyphs.iter().filter(|g| g.len > 0 && cjk_drop_cap_char(g.ch)).take(16)) } else { (0.0, 0.0) };
     // A one-line drop cap isn't enlarged (see below), so it stays on its baseline. A flat cap
     // (一, ー, 〜: ink under a third of an em tall) is a stroke, not a letter-sized shape: sized by
     // its ink it would be blown up to fill the drop, so it keeps the cap height.
