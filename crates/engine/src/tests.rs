@@ -1384,7 +1384,7 @@ fn gridify_while_drawing_frames() {
     }
     s.pointer(&PointerEvent::new(PointerKind::Up, 312.0, 212.0), v).unwrap();
     let d = &s.doc().unwrap().doc;
-    let new: Vec<_> = d.spreads[0].items[n0..].iter().map(|i| i.bounds()).collect();
+    let new: Vec<_> = d.spreads[0].items.iter().skip(n0).map(|i| i.bounds()).collect();
     assert_eq!(new.len(), 4, "2 columns × 2 rows");
     assert!((new[0].width() - 100.0).abs() < 1e-6 && (new[1].x0 - 212.0).abs() < 1e-6, "12 pt gutters: {new:?}");
     s.execute("edit.undo", &json!({})).unwrap();
@@ -3034,4 +3034,36 @@ fn switching_to_eyedropper_keeps_text_selection_and_copies_formatting() {
     s.set_tool("selection");
     assert!(s.doc().unwrap().selection.text.is_none());
     assert_eq!(s.doc().unwrap().selection.items, vec![body_id]);
+}
+
+/// Post-edit passes pruned by `ItemFlags` (auto-size, live captions, flex layout) still run when
+/// enabled on frames sitting in later chunks of a large spread (#3342).
+#[test]
+fn multi_chunk_spread_runs_autosize_and_live_caption_passes() {
+    let mut s = session();
+    for i in 0..140u32 {
+        let x = 20 + (i % 20) * 12;
+        let y = 20 + (i / 20) * 12;
+        s.execute("frame.create", &json!({"rect": [x, y, x + 10, y + 10], "shape": "rectangle", "content": "unassigned"})).unwrap();
+    }
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 140);
+
+    // Auto-size text frame created past the second 64-item leaf still grows when text is added.
+    let tf = s.execute("frame.create", &json!({"rect": [20, 200, 120, 220], "content": "text", "text": "Hi"})).unwrap();
+    let tf_id = designcraft_doc::ItemId(tf["id"].as_u64().unwrap());
+    s.execute("object.textFrameOptions", &json!({"ids": [tf_id.0], "autoSize": "heightOnly"})).unwrap();
+    let h_before = s.doc().unwrap().doc.item(tf_id).unwrap().bounds().height();
+    s.execute("text.insert", &json!({"text": "\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6"})).unwrap();
+    let h_after = s.doc().unwrap().doc.item(tf_id).unwrap().bounds().height();
+    assert!(h_after > h_before, "auto-size frame in a later chunk must grow ({h_before} -> {h_after})");
+
+    // Live caption created on a multi-chunk spread still updates when its source label changes.
+    let src = s.execute("frame.create", &json!({"rect": [200, 200, 260, 260], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.label", &json!({"ids": [src], "label": "First"})).unwrap();
+    let cap = s.execute("object.caption", &json!({"ids": [src], "text": "{label}", "live": true})).unwrap();
+    let cap_id = designcraft_doc::ItemId(cap["ids"][0].as_u64().unwrap());
+    let cap_story = s.doc().unwrap().doc.item(cap_id).unwrap().text_frame().unwrap().story;
+    assert_eq!(s.doc().unwrap().doc.story(cap_story).unwrap().text, "First");
+    s.execute("object.label", &json!({"ids": [src], "label": "Updated"})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(cap_story).unwrap().text, "Updated");
 }
