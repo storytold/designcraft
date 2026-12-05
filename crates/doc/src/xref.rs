@@ -410,15 +410,7 @@ impl Document {
         let r = ranges[pi].clone();
         let (pp, _) = self.styles.resolve_para(&st.paras[pi]);
         let para_num = match pp.list_type {
-            crate::ListType::Numbers if !r.is_empty() => {
-                // Count the run of numbered paragraphs before this one (empty ones have no number).
-                let n = (0..=pi)
-                    .rev()
-                    .take_while(|&k| self.styles.resolve_para(&st.paras[k]).0.list_type == crate::ListType::Numbers)
-                    .filter(|&k| ranges.get(k).is_some_and(|r| !r.is_empty()))
-                    .count();
-                pp.number_label(u32::try_from(n).unwrap_or(u32::MAX)).trim_end().to_string()
-            }
+            crate::ListType::Numbers if !r.is_empty() => self.paragraph_number(st, &ranges, pi).trim_end().to_string(),
             _ => String::new(),
         };
         Some(XrefValues {
@@ -429,6 +421,58 @@ impl Document {
             chapter: self.chapter_label(),
             file_name: self.title.clone(),
         })
+    }
+
+    /// The label of numbered paragraph `pi` of `st` (`ranges` are its paragraphs), numbered as
+    /// composition numbers it ([`crate::ListCounter`]): through the story, so a paragraph outside
+    /// the list, an empty one or a table between numbered paragraphs doesn't restart the count, and
+    /// a table's own paragraph takes no number. A named list counts its own paragraphs, after
+    /// those of the stories before when it continues across stories.
+    fn paragraph_number(&self, st: &Story, ranges: &[std::ops::Range<usize>], pi: usize) -> String {
+        let mut unnamed = crate::ListCounter::default();
+        let mut named: std::collections::HashMap<String, crate::ListCounter> = std::collections::HashMap::new();
+        let mut starts = None;
+        let mut label = String::new();
+        // A story's paragraphs mostly repeat a few formats: the first few are resolved once each.
+        const KEPT: usize = 32;
+        let mut resolved: Vec<(&crate::story::ParaFormat, crate::ParaProps)> = Vec::new();
+        for (k, r) in ranges.iter().enumerate().take(pi + 1) {
+            if r.is_empty() {
+                continue;
+            }
+            let f = &st.paras[k];
+            let local;
+            let pp = match resolved.iter().position(|(g, _)| g.style == f.style && g.para == f.para) {
+                Some(i) => &resolved[i].1,
+                None if resolved.len() < KEPT => {
+                    resolved.push((f, self.styles.resolve_para(f).0));
+                    &resolved[resolved.len() - 1].1
+                }
+                None => {
+                    local = self.styles.resolve_para(f).0;
+                    &local
+                }
+            };
+            if pp.list_type != crate::ListType::Numbers {
+                continue;
+            }
+            let counter = if pp.list_name.is_empty() {
+                if st.para_table(k).is_some() {
+                    continue;
+                }
+                &mut unnamed
+            } else {
+                named.entry(pp.list_name.clone()).or_insert_with(|| {
+                    let continues = self.settings.lists.iter().any(|l| l.name == pp.list_name && l.continue_across_stories);
+                    if continues { starts.get_or_insert_with(|| self.number_starts()).list(st.id, &pp.list_name) } else { Default::default() }
+                })
+            };
+            counter.advance(pp);
+            if k == pi {
+                label = pp.number_label_in(counter);
+            }
+        }
+        label
     }
 
     pub fn xref_format(&self, name: &str) -> Option<&XrefFormat> {

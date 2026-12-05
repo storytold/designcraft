@@ -9746,6 +9746,26 @@ fn numbering_carries_on_past_paragraphs_and_tables_outside_the_list() {
     assert_eq!(labels, ["1.", "2.", "3."]);
 }
 
+/// A Paragraph Number cross-reference shows the number its paragraph is set with, also past a
+/// paragraph outside the list and a table between the numbered ones (#3732): it counted only the
+/// unbroken run of numbered paragraphs before its destination, so the second question was "1.".
+#[test]
+fn a_paragraph_number_cross_reference_shows_the_number_its_paragraph_is_set_with() {
+    let (mut d, sid, _) = doc_with("Q\nA\nQ\nQ", Rect::new(0.0, 0.0, 300.0, 300.0), numbered(designcraft_doc::NumberStyle::Arabic, "^#."));
+    let story = d.story_mut(sid).unwrap();
+    story.paras[1].para.list_type = Some(designcraft_doc::ListType::None);
+    story.insert_table(6, designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0));
+    let questions: Vec<usize> = story.para_ranges().into_iter().filter(|r| story.text[r.clone()] == *"Q").map(|r| r.start).collect();
+    assert_eq!(questions.len(), 3);
+    let mut anchors: Vec<u64> = questions.iter().rev().map(|&at| story.insert_anchor(at, "Q")).collect();
+    anchors.reverse();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let labels: Vec<String> = list_labels(&cs, LABEL_CHARS).into_iter().filter(|l| !l.is_empty()).collect();
+    assert_eq!(labels, ["1.", "2.", "3."]);
+    let shown: Vec<String> = anchors.iter().map(|&a| d.xref_values(a).unwrap().para_num).collect();
+    assert_eq!(shown, labels);
+}
+
 #[test]
 fn the_tab_position_places_the_text_after_the_label() {
     use designcraft_doc::ListType;
