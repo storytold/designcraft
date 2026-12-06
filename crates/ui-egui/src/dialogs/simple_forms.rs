@@ -27,6 +27,8 @@ pub(crate) const ALERT: Form = Form::new(alert).width(440.0);
 pub(crate) const CLOSE_DOCUMENT: Form = Form::new(close_document).width(380.0).extra(&[("Don't Save", "discard")]);
 /// Delete Pages: the warning for pages that hold objects.
 pub(crate) const DELETE_PAGES: Form = Form::new(delete_pages).width(380.0);
+/// Book chapter writes outside the book folder need explicit consent.
+pub(crate) const BOOK_OUTSIDE_FOLDER: Form = Form::new(book_outside_folder).width(480.0);
 /// Save as IDML: what IDML would lose, with Save Anyway (accepting), Save as DesignCraft (the extra
 /// button sets `asDesigncraft`) and Don't ask again for this document.
 pub(crate) const IDML_LOSS: Form = Form::new(idml_loss).width(380.0).extra(&[("Save as DesignCraft…", "asDesigncraft")]);
@@ -141,6 +143,14 @@ fn alert(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
 fn close_document(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let text = tr(app, "“{}” has changes that are not saved. Save them before closing?").replace("{}", &d.s("title"));
     Text::new(text).show(ui);
+    None
+}
+
+fn book_outside_folder(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    Text::new(tr(app, "These chapters are not in the book's folder. Updating the book will rewrite them:")).show(ui);
+    for chapter in d.fields.get("chapters").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+        Text::new(chapter).show(ui);
+    }
     None
 }
 
@@ -589,6 +599,38 @@ mod tests {
         crate::dialogs::delete_pages(&mut app, vec![1]).unwrap();
         assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("deletePages"));
         app
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn book_outside_folder_modal_cancels_or_accepts_the_actual_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let inside = dir.path().join("book");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let chapter = outside.join("chapter.designcraft");
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.language = "en".to_owned();
+        app.run("book.new", json!({"path": inside.join("Book.dcbook").to_string_lossy()})).unwrap();
+        app.run("file.new", json!({})).unwrap();
+        app.run("file.saveAs", json!({"path": chapter.to_string_lossy()})).unwrap();
+        app.run("book.add", json!({"path": chapter.to_string_lossy()})).unwrap();
+        app.run("file.close", json!({})).unwrap();
+        let before = std::fs::read(&chapter).unwrap();
+        assert!(app.run("book.paginate", json!({})).is_err(), "without consent the engine refuses");
+        assert_eq!(std::fs::read(&chapter).unwrap(), before);
+        crate::panels::library::update_book(&mut app, "book.paginate");
+        let mut h = open(app);
+        assert!(shows(&h, &chapter.to_string_lossy()), "the actual outside path is shown");
+        click(&mut h, Role::Button, "Cancel");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(std::fs::read(&chapter).unwrap(), before, "Cancel never writes");
+        crate::panels::library::update_book(h.state_mut(), "book.paginate");
+        steps(&mut h, 3);
+        click(&mut h, Role::Button, "Update Anyway");
+        assert!(h.state().ui.dialog.is_none());
+        assert_ne!(std::fs::read(&chapter).unwrap(), before, "accepting performs the update");
     }
 
     #[test]

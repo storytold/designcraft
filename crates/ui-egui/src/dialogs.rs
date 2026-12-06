@@ -1532,6 +1532,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "closeDocument" => crate::i18n::tr(&app.ui.language, "Unsaved Changes"),
         "idmlLoss" => crate::i18n::tr(&app.ui.language, "Save as IDML"),
         "deletePages" => crate::i18n::tr(&app.ui.language, "Warning"),
+        "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Chapters Outside the Book's Folder"),
         "pagesPanelOptions" => crate::i18n::tr(&app.ui.language, "Panel Options"),
         "parentOptions" => crate::i18n::tr(&app.ui.language, "Parent Options"),
         "updateLink" => crate::i18n::tr(&app.ui.language, "Update Link"),
@@ -1571,6 +1572,7 @@ pub(crate) fn footer_labels(app: &DesignApp, d: &Dialog) -> (String, &'static st
         "colorTheme" => crate::i18n::tr(&app.ui.language, "Add to Swatches").to_string(),
         "closeDocument" => crate::i18n::tr(&app.ui.language, "  Save  ").to_string(),
         "updateLink" => crate::i18n::tr(&app.ui.language, "  Update  ").to_string(),
+        "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Update Anyway").to_string(),
         "findFont" => crate::i18n::tr(&app.ui.language, "Replace All").to_string(),
         "newDocument" => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Create")),
         crate::export_batch_dialog::ID => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Export…")),
@@ -2615,6 +2617,16 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             "window.newWorkspace",
             json!({"name": d.s("name"), "panelLocations": d.b("panelLocations"), "menuCustomization": d.b("menuCustomization")}),
         ),
+        "bookOutsideFolder" => match d.s("command").as_str() {
+            command @ ("book.paginate" | "book.syncStyles") => {
+                let current = app.run("book.outsideFolder", json!({"command": command}))?;
+                if current.get("chapters") != d.fields.get("chapters") {
+                    return Err(crate::i18n::tr(&app.ui.language, "The chapters outside the book's folder changed. Start the update again."));
+                }
+                app.run(command, json!({"allowOutside": true}))
+            }
+            other => Err(format!("not a book update: {other}")),
+        },
         "deletePages" => {
             if d.b("dontShowAgain") {
                 app.ui.skip_delete_pages_warning = true;
