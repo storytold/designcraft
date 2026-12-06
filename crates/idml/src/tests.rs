@@ -4281,7 +4281,7 @@ fn export_options_fixture(graphic: &str, oval: &str) -> Vec<u8> {
 /// Each item's alt text and whether it is decorative (an artifact).
 fn alt_texts(d: &Document) -> Vec<(String, bool)> {
     let mut out = Vec::new();
-    fn walk(items: &[std::sync::Arc<designcraft_doc::Item>], out: &mut Vec<(String, bool)>) {
+    fn walk<'a>(items: impl IntoIterator<Item = &'a std::sync::Arc<designcraft_doc::Item>>, out: &mut Vec<(String, bool)>) {
         for it in items {
             out.push((it.alt_text.clone(), it.export_options.artifact));
             if let designcraft_doc::Content::Group { items } = &it.content {
