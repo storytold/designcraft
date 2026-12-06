@@ -60,7 +60,7 @@ enum Drag {
         sel: designcraft_doc::AnchoredSel,
         start: Point,
         canvas_to_frame: Affine,
-        scale_center: Option<Point>,
+        scale_frame: Option<Rect>,
     },
     Rotate {
         center: Point,
@@ -570,6 +570,10 @@ fn anchored_handle_at(cx: &ToolContext, p: Point) -> Option<(crate::anchored::Pl
     let tol = cx.tol(5.0);
     let h = handles(pl.canvas_rect).iter().position(|h| (h.x - p.x).abs() <= tol && (h.y - p.y).abs() <= tol)?;
     Some((pl, h))
+}
+
+fn anchored_content_is_frontmost(cx: &ToolContext, placed: &crate::anchored::Placed, p: Point) -> bool {
+    cx.hit(p).is_none_or(|(_, id)| cx.doc.top_level_of(id).unwrap_or(id) == cx.doc.top_level_of(placed.frame).unwrap_or(placed.frame))
 }
 
 fn anchored_select(pl: &crate::anchored::Placed) -> Action {
@@ -1271,11 +1275,19 @@ impl SelectionTool {
                     json!({"from": rect_json(from), "to": rect_json(to), "content": ev.mods.cmd, "distribute": distribute}),
                 )]
             }
-            Drag::AnchoredContent { sel, start, canvas_to_frame, scale_center } => {
-                let params = if let Some(center) = scale_center {
+            Drag::AnchoredContent { sel, start, canvas_to_frame, scale_frame } => {
+                let params = if let Some(frame) = scale_frame {
+                    let center = frame.center();
                     let original = start - center;
                     let denominator = original.hypot2();
-                    let scale = if denominator > 1e-12 { ((p - center).dot(original) / denominator).clamp(0.01, 100.0) } else { 1.0 };
+                    let scale = if denominator > 1e-12 {
+                        (p - center).dot(original) / denominator
+                    } else {
+                        // A drag starting at the centre has no initial radial direction.
+                        let radius = (frame.width().max(frame.height()) * 0.5).max(1e-6);
+                        1.0 + (p - start).hypot() / radius
+                    };
+                    let scale = scale.clamp(0.01, 100.0);
                     json!({"story":sel.story.0,"index":sel.index,"scale":scale})
                 } else {
                     let delta = canvas_to_frame * p - canvas_to_frame * start;
@@ -1438,14 +1450,14 @@ impl Tool for SelectionTool {
             && matches!(object.item.content, Content::Graphic(_))
             && pl.canvas_rect.contains(p)
             && anchored_handle_at(cx, p).is_none()
-            && cx.hit(p).is_none_or(|(_, id)| cx.doc.top_level_of(id).unwrap_or(id) == cx.doc.top_level_of(pl.frame).unwrap_or(pl.frame))
+            && anchored_content_is_frontmost(cx, &pl, p)
             && let Some(loc) = cx.doc.find(pl.frame)
             && let Some(frame) = cx.doc.item(pl.frame)
         {
             let xf = cx.layout.xf(pl.spread) * cx.doc.parent_xf(&loc) * cx.doc.text_xf(frame);
             if xf.determinant().abs() > 1e-12 {
-                let scale_center = ev.mods.cmd.then_some(pl.canvas_rect.center());
-                self.drag = Drag::AnchoredContent { sel: pl.sel, start: p, canvas_to_frame: xf.inverse(), scale_center };
+                let scale_frame = ev.mods.cmd.then_some(pl.canvas_rect);
+                self.drag = Drag::AnchoredContent { sel: pl.sel, start: p, canvas_to_frame: xf.inverse(), scale_frame };
                 return vec![Action::Begin("Transform Anchored Image Content".into())];
             }
         }
@@ -1767,6 +1779,7 @@ impl Tool for SelectionTool {
             && self.loaded.is_none()
             && let Some(pl) = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored).filter(|pl| !pl.turned)
             && pl.canvas_rect.contains(p)
+            && anchored_content_is_frontmost(cx, &pl, p)
             && cx
                 .doc
                 .story(pl.sel.story)
@@ -2007,6 +2020,25 @@ mod anchored_content_tests {
     }
 
     #[test]
+    fn alt_hover_shows_hand_only_over_unobscured_anchored_content() {
+        let (mut d, host, _, point) = anchored_fixture();
+        let sid = d.item(host).unwrap().text_frame().unwrap().story;
+        let selection = Selection { anchored: Some(AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+        let cache = Cache::new();
+        let layout = CanvasLayout::new(&d, false);
+        let tool = SelectionTool::new(false);
+        let mods = Mods { alt: true, ..Default::default() };
+        assert_eq!(tool.cursor(&context(&d, &selection, &cache, &layout, 1.0), point, mods), Cursor::Hand);
+
+        let (spread, p) = layout.spread_at(point).unwrap();
+        let cover = Rect::new(p.x - 12.0, p.y - 12.0, p.x + 12.0, p.y + 12.0);
+        let (cover_id, _) = d.add_text_frame(spread, cover, d.default_layer(), "", Default::default()).unwrap();
+        let cx = context(&d, &selection, &cache, &layout, 1.0);
+        assert_eq!(cx.hit(point), Some((spread, cover_id)));
+        assert_ne!(tool.cursor(&cx, point, mods), Cursor::Hand);
+    }
+
+    #[test]
     fn alt_drag_uses_native_anchored_selection_for_content_move_and_scale() {
         let (d, host, _, _) = anchored_fixture();
         let sid = d.item(host).unwrap().text_frame().unwrap().story;
@@ -2035,6 +2067,15 @@ mod anchored_content_tests {
         let [Action::Preview(cmd, params)] = actions.as_slice() else { panic!("{actions:?}") };
         assert_eq!(cmd, "anchored.contentTransform");
         assert!(params["scale"].as_f64().is_some_and(|scale| scale > 1.0));
+        assert_eq!(tool.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Cancel]);
+        let start = placed.canvas_rect.center();
+        let to = start + Vec2::new(8.0, -3.0);
+        let press = PointerEvent::new(PointerKind::Down, start.x, start.y).with_mods(mods);
+        assert!(matches!(tool.pointer(&cx, &press).as_slice(), [Action::Begin(_)]));
+        let drag = PointerEvent::new(PointerKind::Drag, to.x, to.y).with_mods(mods);
+        let actions = tool.pointer(&cx, &drag);
+        assert!(matches!(actions.as_slice(), [Action::Preview(cmd, params)]
+            if cmd == "anchored.contentTransform" && params["scale"].as_f64().is_some_and(|scale| scale > 1.0)));
         assert_eq!(tool.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Cancel]);
         let actions = tool.key(&cx, ToolKey::Right, mods);
         assert!(
