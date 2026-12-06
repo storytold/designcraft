@@ -5201,8 +5201,10 @@ impl<'a> Word<'a> {
     /// features the default shaping doesn't use) or the word mixes faces or horizontal scales,
     /// so nothing is changed blindly.
     fn at(line: &'a [Glyph], text: &'a str, i: usize, seg: usize) -> Option<Self> {
-        let start = (seg..=i).rev().take_while(|&j| !line[j].is_space()).last()?;
-        let end = (i + 1..line.len()).find(|&j| line[j].is_space()).unwrap_or(line.len());
+        // A word ends at a space, and at a forced line break or the paragraph's end on the line.
+        let ends = |g: &Glyph| g.is_space() || matches!(g.ch, designcraft_doc::FORCED_LINE_BREAK | '\n') || designcraft_doc::is_break_char(g.ch);
+        let start = (seg..=i).rev().take_while(|&j| !ends(&line[j])).last()?;
+        let end = (i + 1..line.len()).find(|&j| ends(&line[j])).unwrap_or(line.len());
         let glyphs = line.get(start..end)?;
         let first = glyphs.first()?;
         // One face at one horizontal scale, so the word is measured as it is drawn.
