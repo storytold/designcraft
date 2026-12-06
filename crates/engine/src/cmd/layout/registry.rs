@@ -557,8 +557,12 @@ pub fn specs() -> Vec<CommandSpec> {
                         for sp in d.spreads.iter_mut().chain(d.parents.iter_mut()) {
                             let sp = std::sync::Arc::make_mut(sp);
                             for pg in &mut sp.pages {
-                                set_page_width(pg, d.settings.page_width);
-                                pg.height = d.settings.page_height;
+                                if let Some(w) = w {
+                                    set_page_width(pg, w);
+                                }
+                                if let Some(h) = h {
+                                    pg.height = h;
+                                }
                             }
                             sp.relayout();
                         }
