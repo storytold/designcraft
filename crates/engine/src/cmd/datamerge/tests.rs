@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use designcraft_doc::{Content, DataField, DataFieldKind, DataSource, Delimiter, HyperlinkDest, Selection, SourceStatus, StoryId, TextSel};
+use designcraft_doc::{
+    Content, DataField, DataFieldKind, DataSource, Delimiter, DelimiterOrigin, HyperlinkDest, Selection, SourceStatus, StoryId, TextSel,
+};
 use serde_json::{Value, json};
 
 use super::parse::{self, parse_csv};
@@ -349,16 +351,253 @@ fn data_source_discarded_quoted_fields_keep_records_and_warning_lines() {
 }
 
 #[test]
-fn data_source_delimiter_override_and_known_extensions_win() {
+fn data_source_delimiter_override_and_tsv_extension_win() {
     let body = "Name;City\nAda;London\n";
     let csv = parse::table_from_bytes(body.as_bytes(), "people.csv", None).unwrap();
-    assert_eq!(csv.delimiter, Delimiter::Comma);
-    assert_eq!(csv.rows, vec![vec!["Ada;London"]]);
-    let explicit = parse::table_from_bytes(body.as_bytes(), "people.csv", Some(Delimiter::Semicolon)).unwrap();
-    assert_eq!(explicit.rows, vec![vec!["Ada", "London"]]);
+    assert_eq!(csv.delimiter, Delimiter::Semicolon);
+    assert_eq!(csv.rows, vec![vec!["Ada", "London"]]);
+    let explicit_comma = parse::table_from_bytes(body.as_bytes(), "people.csv", Some(Delimiter::Comma)).unwrap();
+    assert_eq!(explicit_comma.delimiter, Delimiter::Comma);
+    assert_eq!(explicit_comma.rows, vec![vec!["Ada;London"]]);
+    let explicit_semi = parse::table_from_bytes(body.as_bytes(), "people.csv", Some(Delimiter::Semicolon)).unwrap();
+    assert_eq!(explicit_semi.rows, vec![vec!["Ada", "London"]]);
     let tab = parse::table_from_bytes(b"Name,Title\tCity\nAda,Analyst\tLondon", "people.tsv", None).unwrap();
     assert_eq!(tab.delimiter, Delimiter::Tab);
     assert_eq!(tab.rows, vec![vec!["Ada,Analyst", "London"]]);
+}
+
+/// #2874: a tab-delimited `.csv` file splits into separate fields and merges their values,
+/// while `.csv` files whose header splits on unquoted `,` stay comma-delimited.
+#[test]
+fn csv_name_sniffs_tab_and_semicolon_separators() {
+    let tab_csv = "Name\tPosition\tStrasse\tPLZ\tOrt\nAda\tLead\tHauptstr 1\t10115\tBerlin\nGrace\tAdmiral\tRing 2\t80331\tMunich\n";
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    let selected =
+        exec(&mut s, "data.source.select", json!({"bytes": crate::cmd::base64_encode(tab_csv.as_bytes()), "name": "CSV-Visitenkarten.csv"}));
+    assert_eq!(selected["records"], 2);
+    assert_eq!(
+        selected["fields"],
+        json!([
+            {"name": "Name", "kind": "text"},
+            {"name": "Position", "kind": "text"},
+            {"name": "Strasse", "kind": "text"},
+            {"name": "PLZ", "kind": "text"},
+            {"name": "Ort", "kind": "text"},
+        ])
+    );
+    let source = &s.documents()[0].doc.data_merge.sources[0];
+    assert_eq!(source.delimiter, Delimiter::Tab);
+    assert_eq!(source.rows, vec![vec!["Ada", "Lead", "Hauptstr 1", "10115", "Berlin"], vec!["Grace", "Admiral", "Ring 2", "80331", "Munich"]]);
+    let frame = text_frame(&mut s, [36.0, 36.0, 300.0, 120.0], "", None);
+    let story = frame["story"].as_u64().unwrap();
+    exec(&mut s, "data.placeholder.add", json!({"field": "Name", "role": "text", "story": story, "at": 0}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Ort", "role": "text", "story": story, "at": 8}));
+    let merged = exec(&mut s, "data.merge", json!({}));
+    assert_eq!(merged["records"], 2);
+    assert_eq!(texts(&s), vec!["AdaBerlin", "GraceMunich"]);
+
+    // Non-comma `.csv` files (including fully quoted `;`/`\t` headers containing commas) fall
+    // through to sniffing, while headers that split coherently on an unquoted `,` stay Comma.
+    for (name, body, expected_delimiter, expected_fields, expected_rows) in [
+        ("people.csv", "Name;City\nAda;London\n", Delimiter::Semicolon, vec!["Name", "City"], vec![vec!["Ada", "London"]]),
+        ("people.csv", "\"Name, First\"\tOrt\nAda\tBerlin\n", Delimiter::Tab, vec!["Name, First", "Ort"], vec![vec!["Ada", "Berlin"]]),
+        (
+            "people.csv",
+            "\"Name\";\"Last, First\"\n\"Ada\";\"Lovelace, Countess\"\n",
+            Delimiter::Semicolon,
+            vec!["Name", "Last, First"],
+            vec![vec!["Ada", "Lovelace, Countess"]],
+        ),
+        (
+            "people.csv",
+            "\"Name\"\t\"Last, First\"\n\"Ada\"\t\"Lovelace, Countess\"\n",
+            Delimiter::Tab,
+            vec!["Name", "Last, First"],
+            vec![vec!["Ada", "Lovelace, Countess"]],
+        ),
+        (
+            "export.csv",
+            "id,notes; comments\n1,a; b; c\n2,d; e; f\n",
+            Delimiter::Comma,
+            vec!["id", "notes; comments"],
+            vec![vec!["1", "a; b; c"], vec!["2", "d; e; f"]],
+        ),
+        ("people.csv", "Ort,\"Name;Vorname\"\nBerlin,\"a;b;c\"\n", Delimiter::Comma, vec!["Ort", "Name;Vorname"], vec![vec!["Berlin", "a;b;c"]]),
+        (
+            "people.csv",
+            "\"Name\",\"Last; First\"\n\"Ada\",\"Lovelace; Countess\"\n",
+            Delimiter::Comma,
+            vec!["Name", "Last; First"],
+            vec![vec!["Ada", "Lovelace; Countess"]],
+        ),
+        ("people.csv", "Name,Note\tx\nAda,hi\tthere\n", Delimiter::Comma, vec!["Name", "Note\tx"], vec![vec!["Ada", "hi\tthere"]]),
+        ("people.csv", "\"Name\tLabel\",City\nAda,London\n", Delimiter::Comma, vec!["Name\tLabel", "City"], vec![vec!["Ada", "London"]]),
+        (
+            "people.csv",
+            "\"\"\nName;Team;Role,Email\nAda;Core;Eng,ada@example.com\n",
+            Delimiter::Comma,
+            vec!["Name;Team;Role", "Email"],
+            vec![vec!["Ada;Core;Eng", "ada@example.com"]],
+        ),
+        (
+            "people.csv",
+            "Last, First\tEmail\tCity\nAda Lovelace\tada@example.com\tLondon\n",
+            Delimiter::Tab,
+            vec!["Last, First", "Email", "City"],
+            vec![vec!["Ada Lovelace", "ada@example.com", "London"]],
+        ),
+        (
+            "people.csv",
+            "Last, First;Email;City\nAda Lovelace;ada@example.com;London\n",
+            Delimiter::Semicolon,
+            vec!["Last, First", "Email", "City"],
+            vec![vec!["Ada Lovelace", "ada@example.com", "London"]],
+        ),
+        (
+            "people.csv",
+            "\"Name\",\"Note;Tag\"\nAda;Team\nGrace,Hello;2\n",
+            Delimiter::Comma,
+            vec!["Name", "Note;Tag"],
+            vec![vec!["Ada;Team", ""], vec!["Grace", "Hello;2"]],
+        ),
+        ("people.csv", "\"\"\nName\tCity\nAda\tLondon\n", Delimiter::Tab, vec!["Name", "City"], vec![vec!["Ada", "London"]]),
+        ("people.csv", "\"\"\nName;City\nAda;London\n", Delimiter::Semicolon, vec!["Name", "City"], vec![vec!["Ada", "London"]]),
+        ("people.csv", "alpha;beta\r\ngamma\r\n", Delimiter::Comma, vec!["alpha;beta"], vec![vec!["gamma"]]),
+        ("people.csv", "alpha\tbeta\r\ngamma\r\n", Delimiter::Comma, vec!["alpha\tbeta"], vec![vec!["gamma"]]),
+    ] {
+        let parsed = parse::table_from_bytes(body.as_bytes(), name, None).unwrap();
+        assert_eq!(parsed.delimiter, expected_delimiter, "{body:?}");
+        assert_eq!(parsed.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), expected_fields, "{body:?}");
+        assert_eq!(parsed.rows, expected_rows, "{body:?}");
+    }
+    let blank_tab_rows = format!("{}a;b\nc;d\n", "\t \t\n".repeat(25));
+    let after_blanks = parse::table_from_bytes(blank_tab_rows.as_bytes(), "people.csv", None).unwrap();
+    assert_eq!(after_blanks.delimiter, Delimiter::Semicolon);
+    assert_eq!(after_blanks.rows, vec![vec!["c", "d"]]);
+}
+
+/// #2874: updating a legacy saved single-field Comma source re-sniffs it, while deliberate
+/// explicit or already-detected single-column Comma sources keep their delimiter and schema.
+#[test]
+fn update_resniffs_legacy_single_field_comma_source_and_keeps_deliberate_comma() {
+    let dir = scratch("update_resniff");
+    let tab_path = dir.join("CSV-Visitenkarten.csv");
+    write(&tab_path, "Name\tOrt\nAda\tBerlin\n");
+
+    // 1. Legacy saved document (no `delimiterOrigin` field in JSON): Update re-sniffs and repairs it.
+    let mut legacy_doc = designcraft_doc::Document::new(&designcraft_doc::build::NewDocument::default());
+    let legacy_source: DataSource = serde_json::from_value(json!({
+        "id": 1,
+        "path": tab_path.to_string_lossy(),
+        "name": "CSV-Visitenkarten.csv",
+        "delimiter": "comma",
+        "fields": [{"name": "Name\tOrt", "kind": "text"}],
+        "rows": [["Ada\tBerlin"]],
+        "status": "ok",
+    }))
+    .unwrap();
+    assert_eq!(legacy_source.delimiter_origin, DelimiterOrigin::Legacy);
+    legacy_doc.data_merge.sources.push(legacy_source);
+    let legacy_file = dir.join("legacy.designcraft");
+    std::fs::write(&legacy_file, designcraft_format::save(&legacy_doc).unwrap()).unwrap();
+
+    let mut s = Session::new();
+    exec(&mut s, "file.open", json!({"path": &legacy_file}));
+    assert_eq!(s.documents()[0].doc.data_merge.sources[0].delimiter_origin, DelimiterOrigin::Legacy);
+    let fixed = exec(&mut s, "data.source.update", json!({}));
+    assert_eq!(fixed["fields"], json!([{"name": "Name", "kind": "text"}, {"name": "Ort", "kind": "text"}]));
+    let source = &s.documents()[0].doc.data_merge.sources[0];
+    assert_eq!(source.delimiter, Delimiter::Tab);
+    assert_eq!(source.delimiter_origin, DelimiterOrigin::Detected);
+    assert_eq!(source.rows, vec![vec!["Ada", "Berlin"]]);
+
+    // 2. Deliberate explicit Comma choice on a single-column source whose header contains `;`:
+    // Update (even after save + reopen) preserves Comma, field name, and placeholder resolution.
+    let explicit_path = dir.join("single_explicit.csv");
+    write(&explicit_path, "Notes;Tag\nAlpha;1\n");
+    let mut s2 = Session::new();
+    new_doc(&mut s2, 1);
+    let selected = exec(&mut s2, "data.source.select", json!({"path": &explicit_path, "delimiter": "comma"}));
+    assert_eq!(selected["fields"], json!([{"name": "Notes;Tag", "kind": "text"}]));
+    assert_eq!(s2.documents()[0].doc.data_merge.sources[0].delimiter_origin, DelimiterOrigin::Explicit);
+    let frame = text_frame(&mut s2, [36.0, 36.0, 300.0, 120.0], "", None);
+    let story = frame["story"].as_u64().unwrap();
+    exec(&mut s2, "data.placeholder.add", json!({"field": "Notes;Tag", "role": "text", "story": story, "at": 0}));
+    let saved_explicit = dir.join("explicit.designcraft");
+    exec(&mut s2, "file.save", json!({"path": &saved_explicit}));
+
+    write(&explicit_path, "Notes;Tag\nAlpha;1\nBeta;2\n");
+    let mut s3 = Session::new();
+    exec(&mut s3, "file.open", json!({"path": &saved_explicit}));
+    let updated = exec(&mut s3, "data.source.update", json!({}));
+    assert_eq!(updated["fields"], json!([{"name": "Notes;Tag", "kind": "text"}]));
+    let explicit_src = &s3.documents()[0].doc.data_merge.sources[0];
+    assert_eq!(explicit_src.delimiter, Delimiter::Comma);
+    assert_eq!(explicit_src.delimiter_origin, DelimiterOrigin::Explicit);
+    assert_eq!(explicit_src.rows, vec![vec!["Alpha;1"], vec!["Beta;2"]]);
+    let merged = exec(&mut s3, "data.merge", json!({}));
+    assert_eq!(merged["records"], 2);
+    assert_eq!(texts(&s3), vec!["Alpha;1", "Beta;2"]);
+
+    // 3. Auto-detected genuine single-column Comma source whose header contains `;`:
+    // Update keeps Comma even if a later edit adds an unquoted `;` in a data row.
+    let detected_path = dir.join("single_detected.csv");
+    write(&detected_path, "\"Notes; Comments\"\n\"First; item\"\n");
+    let mut s4 = Session::new();
+    new_doc(&mut s4, 1);
+    let auto = exec(&mut s4, "data.source.select", json!({"path": &detected_path}));
+    assert_eq!(auto["fields"], json!([{"name": "Notes; Comments", "kind": "text"}]));
+    assert_eq!(s4.documents()[0].doc.data_merge.sources[0].delimiter, Delimiter::Comma);
+    assert_eq!(s4.documents()[0].doc.data_merge.sources[0].delimiter_origin, DelimiterOrigin::Detected);
+    write(&detected_path, "\"Notes; Comments\"\n\"First; item\"\nSecond; item\n");
+    let updated_auto = exec(&mut s4, "data.source.update", json!({}));
+    assert_eq!(updated_auto["fields"], json!([{"name": "Notes; Comments", "kind": "text"}]));
+    let detected_src = &s4.documents()[0].doc.data_merge.sources[0];
+    assert_eq!(detected_src.delimiter, Delimiter::Comma);
+    assert_eq!(detected_src.delimiter_origin, DelimiterOrigin::Detected);
+    assert_eq!(detected_src.rows, vec![vec!["First; item"], vec!["Second; item"]]);
+}
+
+/// #2874: updating an older document without `delimiterOrigin` preserves the saved Comma delimiter
+/// when a placeholder or typed `<<Field>>` marker already binds to that single field.
+#[test]
+fn update_preserves_legacy_comma_source_with_active_field_bindings() {
+    let dir = scratch("update_legacy_bound");
+    let csv_path = dir.join("notes.csv");
+    write(&csv_path, "Notes;Tag\nAlpha;1\n");
+
+    for (label, anchored) in [("anchored", true), ("typed", false)] {
+        let mut s = Session::new();
+        new_doc(&mut s, 1);
+        let frame = text_frame(&mut s, [36.0, 36.0, 300.0, 120.0], if anchored { "" } else { "<<Notes;Tag>>" }, None);
+        let story = frame["story"].as_u64().unwrap();
+        exec(&mut s, "data.source.select", json!({"path": &csv_path, "delimiter": "comma"}));
+        if anchored {
+            exec(&mut s, "data.placeholder.add", json!({"field": "Notes;Tag", "role": "text", "story": story, "at": 0}));
+        }
+        // Simulate a pre-provenance save by resetting `delimiter_origin` to `Legacy` before writing.
+        let mut legacy_doc = s.documents()[0].doc.as_ref().clone();
+        legacy_doc.data_merge.sources[0].delimiter_origin = DelimiterOrigin::Legacy;
+        let doc_file = dir.join(format!("legacy_{label}.designcraft"));
+        std::fs::write(&doc_file, designcraft_format::save(&legacy_doc).unwrap()).unwrap();
+
+        write(&csv_path, "Notes;Tag\nAlpha;1\nBeta;2\n");
+        let mut reopened = Session::new();
+        exec(&mut reopened, "file.open", json!({"path": &doc_file}));
+        assert_eq!(reopened.documents()[0].doc.data_merge.sources[0].delimiter_origin, DelimiterOrigin::Legacy);
+
+        let updated = exec(&mut reopened, "data.source.update", json!({}));
+        assert_eq!(updated["fields"], json!([{"name": "Notes;Tag", "kind": "text"}]), "{label}");
+        let src = &reopened.documents()[0].doc.data_merge.sources[0];
+        assert_eq!(src.delimiter, Delimiter::Comma, "{label}");
+        assert_eq!(src.rows, vec![vec!["Alpha;1"], vec!["Beta;2"]], "{label}");
+
+        let merged = exec(&mut reopened, "data.merge", json!({}));
+        assert_eq!(merged["records"], 2, "{label}");
+        assert_eq!(texts(&reopened), vec!["Alpha;1", "Beta;2"], "{label}");
+        write(&csv_path, "Notes;Tag\nAlpha;1\n");
+    }
 }
 
 #[test]
@@ -448,6 +687,37 @@ fn xlsx(parts: &[(&str, &str)]) -> String {
         z.finish().unwrap();
     }
     crate::cmd::base64_encode(&buf.into_inner())
+}
+
+#[test]
+fn merged_spreadsheet_text_preserves_line_breaks_in_frames_and_cells() {
+    let book = xlsx(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="People" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+        ),
+        ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="rId1" Type="x" Target="worksheets/sheet1.xml"/></Relationships>"#),
+        ("xl/sharedStrings.xml", "<sst><si><t>Name</t></si><si><t>Ada_x000D__x000A_Grace_x000D_Katherine</t></si></sst>"),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c></row></sheetData></worksheet>"#,
+        ),
+    ]);
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    exec(&mut s, "data.source.select", json!({"bytes": book, "name": "people.xlsx"}));
+    let frame = text_frame(&mut s, [36.0, 36.0, 400.0, 200.0], " / <<Name>>", None);
+    exec(&mut s, "text.select", json!({"story": frame["story"], "anchor": 0, "focus": 0}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Name"}));
+    let table = "Label\t<<Name>>";
+    let frame = text_frame(&mut s, [36.0, 230.0, 400.0, 400.0], table, None);
+    exec(&mut s, "text.select", json!({"story": frame["story"], "anchor": 0, "focus": table.len()}));
+    exec(&mut s, "table.convertFromText", json!({"columnSeparator": "tab"}));
+
+    exec(&mut s, "data.merge", json!({}));
+    let text = "Ada\nGrace\nKatherine";
+    assert!(texts(&s).contains(&format!("{text} / {text}")), "merged frame: {:?}", texts(&s));
+    assert_eq!(cell_texts(&s), ["Label", text]);
 }
 
 #[test]
@@ -747,6 +1017,231 @@ fn role_overrides_column_kind_qr_and_hyperlink() {
     }
     kinds.sort();
     assert_eq!(kinds, vec!["email:a@b.c".to_string(), "url:https://example.com".to_string()]);
+}
+
+fn write_png_sized(path: &Path, width: u32, height: u32) {
+    let pixels = vec![255; width as usize * height as usize * 4];
+    let bytes = designcraft_render::Rendered { width, height, pixels }.to_png();
+    assert_eq!(designcraft_render::image_size(&bytes), Some((width, height)), "the fixture png must decode");
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// The images anchored in the stories of document `index`, as (file name, width, height), by name.
+fn inline_images(s: &Session, index: usize) -> Vec<(String, f64, f64)> {
+    let doc = &s.documents()[index].doc;
+    let mut out = Vec::new();
+    for st in doc.stories.values() {
+        for o in &st.objects {
+            if let Content::Graphic(g) = &o.item.content {
+                let name = doc.assets.get(&g.asset).map(|a| a.name.clone()).unwrap_or_default();
+                let (w, h) = o.size();
+                out.push((name, w, h));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// An image field inserted at a text insertion point placed the path as text. It places the
+/// image in the text: at its natural size, scaled down to fit the frame, with a missing file
+/// reported and its marker removed.
+#[test]
+fn an_image_field_at_the_insertion_point_merges_as_an_inline_image() {
+    let dir = scratch("inline-image");
+    let data = dir.join("data");
+    write_png_sized(&data.join("pics").join("small.png"), 40, 20);
+    write_png_sized(&data.join("pics").join("wide.png"), 800, 100);
+    write(&data.join("cards.csv"), "Name,@Photo\nAda,pics/small.png\nGrace,pics/wide.png\nKai,pics/none.png\n");
+
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    exec(&mut s, "data.source.select", json!({"path": data.join("cards.csv")}));
+    let made = text_frame(&mut s, [36.0, 36.0, 236.0, 236.0], "Photo: ", None);
+    exec(&mut s, "text.select", json!({"story": made["story"], "anchor": 7, "focus": 7}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Photo"}));
+    let template = &s.documents()[0].doc;
+    assert_eq!(template.stories.values().next().unwrap().text, "Photo: <<Photo>>");
+    let width = template.item(designcraft_doc::ItemId(made["id"].as_u64().unwrap())).unwrap().inner_bounds().width();
+
+    exec(&mut s, "data.preview", json!({"record": 1}));
+    assert_eq!(inline_images(&s, 0).len(), 1, "the preview shows the image");
+    exec(&mut s, "data.preview.stop", json!({}));
+
+    let r = exec(&mut s, "data.merge", json!({}));
+    assert_eq!(r["records"], 3);
+    let missing = r["missingImages"].as_array().unwrap();
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert_eq!((missing[0]["record"].as_u64(), missing[0]["path"].as_str()), (Some(3), Some("pics/none.png")));
+    let mark = designcraft_doc::OBJECT_MARK;
+    assert_eq!(texts(&s), vec!["Photo: ".to_string(), format!("Photo: {mark}"), format!("Photo: {mark}")]);
+    let placed = inline_images(&s, s.active_index().unwrap());
+    assert_eq!(placed.len(), 2, "{placed:?}");
+    let (small, wide) = (&placed[0], &placed[1]);
+    assert_eq!(small.0, "small.png");
+    assert!((small.1 - 40.0).abs() < 0.01 && (small.2 - 20.0).abs() < 0.01, "a small image keeps its natural size: {small:?}");
+    assert_eq!(wide.0, "wide.png");
+    assert!((wide.1 - width).abs() < 0.01 && (wide.2 - width / 8.0).abs() < 0.01, "a wide image is scaled down to the frame: {wide:?}");
+}
+
+/// A QR field at a text insertion point is refused instead of merging its payload as text.
+#[test]
+fn a_qr_field_at_the_insertion_point_is_refused() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, "@Photo,#Code\n/x.png,hello\n");
+    let made = text_frame(&mut s, [36.0, 36.0, 300.0, 300.0], "Hi ", None);
+    exec(&mut s, "text.select", json!({"story": made["story"], "anchor": 3, "focus": 3}));
+    let msg = err(&mut s, "data.placeholder.add", json!({"field": "Code"}));
+    assert!(msg.contains("bind to a frame"), "{msg}");
+    assert_eq!(texts(&s), vec!["Hi ".to_string()]);
+    assert!(s.documents()[0].doc.data_merge.placeholders.is_empty());
+}
+
+/// An explicit QR role at a text insertion point is refused too, rather than binding the QR code
+/// to a selected frame the caret is not in.
+#[test]
+fn an_explicit_qr_role_at_the_insertion_point_is_refused() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, "Name,#Code\nAda,hello\n");
+    let made = text_frame(&mut s, [36.0, 36.0, 300.0, 300.0], "Hi ", None);
+    let other = text_frame(&mut s, [36.0, 400.0, 300.0, 600.0], "", None);
+    let other_id = designcraft_doc::ItemId(other["id"].as_u64().unwrap());
+    let sid = StoryId(made["story"].as_u64().unwrap());
+    let doc = s.doc_mut().unwrap();
+    doc.selection = Selection::text(TextSel { story: sid, anchor: 3, focus: 3, frame: None, cell: None });
+    doc.selection.items = vec![other_id];
+    let msg = err(&mut s, "data.placeholder.add", json!({"field": "Code", "role": "qr"}));
+    assert!(msg.contains("bind to a frame"), "{msg}");
+    let doc = &s.documents()[0].doc;
+    assert!(doc.data_merge.placeholders.is_empty());
+    assert_eq!(doc.item(other_id).unwrap().label, "", "the other frame is not bound");
+}
+
+/// Fields inserted one after another at the insertion point keep their order: the caret moves
+/// past each marker, as after typing.
+#[test]
+fn fields_inserted_at_the_insertion_point_keep_their_order() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, "Name,City,@Photo\nAda,Paris,/x.png\n");
+    let made = text_frame(&mut s, [36.0, 36.0, 300.0, 300.0], "Hi ", None);
+    exec(&mut s, "text.select", json!({"story": made["story"], "anchor": 3, "focus": 3}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Name", "role": "text"}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "City", "role": "text"}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Photo"}));
+    assert_eq!(texts(&s), vec!["Hi <<Name>><<City>><<Photo>>".to_string()]);
+    let t = s.documents()[0].selection.text.unwrap();
+    assert_eq!((t.anchor, t.focus), (28, 28));
+}
+
+/// A typed `<<name>>` marker for an image column places the image too, from an absolute path;
+/// an explicit text role still writes the path as text.
+#[test]
+fn a_typed_image_marker_places_the_image_and_a_text_role_keeps_the_path() {
+    let dir = scratch("typed-image");
+    let pic = dir.join("pic.png");
+    write_png_sized(&pic, 10, 30);
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, &format!("@Photo\n{}\n", pic.display()));
+    text_frame(&mut s, [36.0, 36.0, 300.0, 300.0], "A <<Photo>> B", None);
+    let r = exec(&mut s, "data.merge", json!({}));
+    assert_eq!(r["missingImages"].as_array().map(Vec::len), Some(0));
+    assert_eq!(texts(&s), vec![format!("A {} B", designcraft_doc::OBJECT_MARK)]);
+    let placed = inline_images(&s, s.active_index().unwrap());
+    assert_eq!(placed.len(), 1);
+    assert!((placed[0].1 - 10.0).abs() < 0.01 && (placed[0].2 - 30.0).abs() < 0.01, "{placed:?}");
+
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, &format!("@Photo\n{}\n", pic.display()));
+    let made = text_frame(&mut s, [36.0, 36.0, 300.0, 300.0], "", None);
+    exec(&mut s, "text.select", json!({"story": made["story"], "anchor": 0, "focus": 0}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Photo", "role": "text"}));
+    exec(&mut s, "data.merge", json!({}));
+    assert_eq!(texts(&s), vec![pic.display().to_string()]);
+    assert!(inline_images(&s, s.active_index().unwrap()).is_empty());
+}
+
+/// An explicit image role at a text insertion point places an inline image too, and in a frame
+/// with two columns the image is scaled down to one column's width.
+#[test]
+fn an_inline_image_role_at_text_fits_one_column() {
+    let dir = scratch("inline-columns");
+    let pic = dir.join("wide.png");
+    write_png_sized(&pic, 800, 100);
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, &format!("@Photo\n{}\n", pic.display()));
+    let made = text_frame(&mut s, [36.0, 36.0, 456.0, 336.0], "", None);
+    exec(&mut s, "object.textFrameOptions", json!({"ids": [made["id"]], "columns": 2, "gutter": 20}));
+    exec(&mut s, "text.select", json!({"story": made["story"], "anchor": 0, "focus": 0}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Photo", "role": "image"}));
+    let r = exec(&mut s, "data.merge", json!({}));
+    assert_eq!(r["missingImages"].as_array().map(Vec::len), Some(0), "{r}");
+    let placed = inline_images(&s, s.active_index().unwrap());
+    assert_eq!(placed.len(), 1, "{placed:?}");
+    // 420 pt wide, less the 20 pt gutter, gives two 200 pt columns.
+    assert!((placed[0].1 - 200.0).abs() < 0.01 && (placed[0].2 - 25.0).abs() < 0.01, "{placed:?}");
+
+    // The story threads on into a 100 pt frame: the image fits that one, wherever the marker lands.
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, &format!("@Photo\n{}\n", pic.display()));
+    let made = text_frame(&mut s, [36.0, 36.0, 456.0, 336.0], "", None);
+    let small = exec(&mut s, "frame.create", json!({"rect": [36.0, 400.0, 136.0, 500.0], "content": "unassigned"}));
+    exec(&mut s, "text.thread", json!({"from": made["id"], "to": small["id"]}));
+    exec(&mut s, "text.select", json!({"story": made["story"], "anchor": 0, "focus": 0}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Photo"}));
+    exec(&mut s, "data.merge", json!({}));
+    let placed = inline_images(&s, s.active_index().unwrap());
+    assert_eq!(placed.len(), 1, "{placed:?}");
+    assert!(placed[0].1 <= 100.0 + 0.01, "{placed:?}");
+}
+
+/// A cell that starts with one separator (`\pics\a.png`) and names no file from the drive's root
+/// is found beside the data file.
+#[test]
+fn an_image_path_with_a_leading_separator_is_found_beside_the_data_file() {
+    let dir = scratch("rooted-image");
+    let data = dir.join("data");
+    write_png_sized(&data.join("dc-merge-rooted-pics").join("a.png"), 12, 12);
+    write(&data.join("cards.csv"), "@Photo\n\\dc-merge-rooted-pics\\a.png\n/dc-merge-rooted-pics/a.png\n");
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    exec(&mut s, "data.source.select", json!({"path": data.join("cards.csv")}));
+    let frame = exec(&mut s, "frame.create", json!({"rect": [36.0, 36.0, 80.0, 80.0], "content": "graphic"}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Photo", "item": frame["id"]}));
+    let r = exec(&mut s, "data.merge", json!({}));
+    assert_eq!(r["records"], 2);
+    assert_eq!(r["missingImages"].as_array().map(Vec::len), Some(0), "{r}");
+}
+
+/// A file at an earlier candidate that is not an image does not hide a valid image at a later
+/// one: the search goes on past it.
+#[test]
+fn a_non_image_file_beside_the_data_does_not_hide_the_image_beside_the_document() {
+    let dir = scratch("undecodable-image");
+    let (data, docs) = (dir.join("data"), dir.join("docs"));
+    write(&data.join("pics").join("a.png"), "not an image");
+    write_png_sized(&docs.join("pics").join("a.png"), 12, 12);
+    write(&data.join("cards.csv"), "@Photo\npics/a.png\n");
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    exec(&mut s, "data.source.select", json!({"path": data.join("cards.csv")}));
+    exec(&mut s, "file.save", json!({"path": docs.join("layout.designcraft")}));
+    let frame = exec(&mut s, "frame.create", json!({"rect": [36.0, 36.0, 80.0, 80.0], "content": "graphic"}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Photo", "item": frame["id"]}));
+    exec(&mut s, "data.options", json!({"linkImages": true}));
+    let r = exec(&mut s, "data.merge", json!({}));
+    assert_eq!(r["missingImages"].as_array().map(Vec::len), Some(0), "{r}");
+    let link = graphic_link(&s).unwrap_or_default();
+    assert!(link.contains("docs"), "{link}");
 }
 
 #[test]
@@ -1051,7 +1546,7 @@ fn update_remove_preview_inline_rows_and_old_files() {
     assert_eq!(s.documents()[0].doc.data_merge.sources[0].status, SourceStatus::Modified);
     assert_eq!(s.documents()[0].doc.data_merge.sources[0].fingerprint, fingerprint);
     assert_eq!(s.documents()[0].history.undo.len(), undo);
-    assert_eq!(s.documents()[s.active_index().unwrap()].doc.data_merge.sources[0].status, SourceStatus::Modified);
+    assert!(s.documents()[s.active_index().unwrap()].doc.data_merge.sources.is_empty());
 
     check_missing_merge_source(&dir);
     check_refused_facing_page_merge(&dir);
@@ -1130,6 +1625,7 @@ fn relative_path_and_reopen() {
         relative_path: Some("data.csv".into()),
         name: "data.csv".into(),
         delimiter: Delimiter::Comma,
+        delimiter_origin: DelimiterOrigin::Detected,
         sheet: None,
         fields: vec![DataField { name: "Name".into(), kind: DataFieldKind::Text }],
         rows: vec![vec!["Ada".into()]],
@@ -1311,6 +1807,173 @@ fn merged_records_give_anchored_objects_their_own_ids() {
     designcraft_format::load(&designcraft_format::save(doc).unwrap()).unwrap();
 }
 
+/// A record's copy gives the objects anchored in an endnote of a table cell or of a footnote ids of
+/// their own, and maps them, so placeholders on them follow the copy.
+#[test]
+fn record_copies_renumber_objects_anchored_in_nested_endnotes() {
+    use designcraft_doc::{AnchoredObject, ItemId, SpreadRef};
+    use std::sync::Arc;
+
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    let made = text_frame(&mut s, [36.0, 36.0, 400.0, 300.0], "Body", None);
+    let (frame, sid) = (ItemId(made["id"].as_u64().unwrap()), StoryId(made["story"].as_u64().unwrap()));
+    let a = exec(&mut s, "frame.create", json!({"rect": [450, 450, 474, 490]}))["id"].as_u64().unwrap();
+    let b = exec(&mut s, "frame.create", json!({"rect": [480, 450, 504, 490]}))["id"].as_u64().unwrap();
+    let mut src = s.doc().unwrap().doc.as_ref().clone();
+    let d = &mut src;
+    let take = |d: &mut designcraft_doc::Document, id: u64| {
+        let it = d.item(ItemId(id)).cloned().unwrap();
+        Arc::make_mut(&mut d.spreads[0]).items.retain(|i| i.id.0 != id);
+        AnchoredObject::new(it, Default::default())
+    };
+    let in_cell = take(d, a);
+    let in_footnote = take(d, b);
+    let mut table = designcraft_doc::Table::new(d.alloc(), 1, 1, 0, 0, 40.0);
+    let cell = &mut table.cells[0].text;
+    cell.insert_endnote(cell.len(), "Cell endnote", Default::default()).unwrap();
+    Arc::make_mut(&mut cell.endnotes[0]).text.insert_object(0, in_cell);
+    let st = d.story_mut(sid).unwrap();
+    st.insert_note(st.len(), "Footnote", Default::default()).unwrap();
+    let note = &mut Arc::make_mut(&mut st.notes[0]).text;
+    note.insert_endnote(note.len(), "Footnote endnote", Default::default()).unwrap();
+    Arc::make_mut(&mut note.endnotes[0]).text.insert_object(0, in_footnote);
+    st.insert_table(0, table);
+    src.check().unwrap();
+
+    let mut dst = src.clone();
+    let it = src.item(frame).cloned().unwrap();
+    let mut maps = super::fill::Maps::default();
+    super::fill::copy_item(&mut dst, &src, &it, SpreadRef::Doc(0), designcraft_geom::Vec2::new(0.0, 0.0), &mut maps).unwrap();
+    let ids: Vec<u64> = dst.anchored_items().into_iter().map(|(_, i)| i.id.0).collect();
+    let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+    assert_eq!((ids.len(), unique.len()), (4, 4), "the copies have ids of their own: {ids:?}");
+    for old in [a, b] {
+        assert!(maps.items.contains_key(&ItemId(old)), "object {old} is mapped to its copy");
+    }
+    dst.check().unwrap();
+}
+
+/// A story threaded through anchored text frames in two table cells keeps its thread order in a
+/// record's copy, so its text flows through the copied frames in the same order, whichever cell
+/// holds the first frame.
+#[test]
+fn record_copies_keep_the_thread_order_of_frames_anchored_in_cells() {
+    for first_in_first_cell in [true, false] {
+        thread_order_of_frames_anchored_in_cells(first_in_first_cell);
+    }
+}
+
+fn thread_order_of_frames_anchored_in_cells(first_in_first_cell: bool) {
+    use designcraft_doc::{AnchoredObject, ItemId, SpreadRef};
+    use std::sync::Arc;
+
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    let made = text_frame(&mut s, [36.0, 36.0, 400.0, 300.0], "Body", None);
+    let (frame, sid) = (ItemId(made["id"].as_u64().unwrap()), StoryId(made["story"].as_u64().unwrap()));
+    let first = text_frame(&mut s, [450.0, 450.0, 500.0, 490.0], "Threaded text", None);
+    let second = text_frame(&mut s, [450.0, 500.0, 500.0, 540.0], "", None);
+    exec(&mut s, "text.thread", json!({"from": first["id"], "to": second["id"]}));
+    let (a, b) = (first["id"].as_u64().unwrap(), second["id"].as_u64().unwrap());
+    let thread = StoryId(first["story"].as_u64().unwrap());
+    let mut src = s.doc().unwrap().doc.as_ref().clone();
+    assert_eq!(src.story(thread).unwrap().frames, vec![ItemId(a), ItemId(b)]);
+    let d = &mut src;
+    let take = |d: &mut designcraft_doc::Document, id: u64| {
+        let it = d.item(ItemId(id)).cloned().unwrap();
+        Arc::make_mut(&mut d.spreads[0]).items.retain(|i| i.id.0 != id);
+        AnchoredObject::new(it, Default::default())
+    };
+    let in_first = take(d, a);
+    let in_second = take(d, b);
+    let mut table = designcraft_doc::Table::new(d.alloc(), 1, 2, 0, 0, 80.0);
+    let (left, right) = if first_in_first_cell { (in_first, in_second) } else { (in_second, in_first) };
+    table.cells[0].text.insert_object(0, left);
+    table.cells[1].text.insert_object(0, right);
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    src.check().unwrap();
+
+    let mut dst = src.clone();
+    let it = src.item(frame).cloned().unwrap();
+    let mut maps = super::fill::Maps::default();
+    super::fill::copy_item(&mut dst, &src, &it, SpreadRef::Doc(0), designcraft_geom::Vec2::new(0.0, 0.0), &mut maps).unwrap();
+    let copy = maps.stories[&thread];
+    let expected = vec![maps.items[&ItemId(a)], maps.items[&ItemId(b)]];
+    assert_eq!(dst.story(copy).unwrap().frames, expected, "the copy's frames keep the thread order ({first_in_first_cell})");
+    dst.check().unwrap();
+}
+
+/// A record previewed into an image placeholder whose frame wraps with an Alpha Channel contour
+/// gets the image's outline, as an edit would.
+#[test]
+fn a_previewed_image_gets_its_alpha_channel_outline() {
+    let dir = scratch("alpha-preview");
+    let mut pixels = vec![0u8; 64 * 64 * 4];
+    for y in 0..64 {
+        for x in 16..48 {
+            pixels[(y * 64 + x) * 4 + 3] = 255;
+        }
+    }
+    std::fs::write(dir.join("cut.png"), designcraft_render::Rendered { width: 64, height: 64, pixels }.to_png()).unwrap();
+    write(&dir.join("pics.csv"), "Photo\ncut.png\n");
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    exec(&mut s, "data.source.select", json!({"path": dir.join("pics.csv")}));
+    let frame = exec(&mut s, "frame.create", json!({"rect": [0.0, 0.0, 200.0, 100.0], "content": "graphic"}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Photo", "role": "image", "item": frame["id"]}));
+    exec(&mut s, "object.textWrap", json!({"ids": [frame["id"]], "mode": "contour", "contour": "alphaChannel"}));
+    assert!(s.doc().unwrap().doc.alpha_outlines.is_empty(), "no image placed yet");
+    exec(&mut s, "data.preview", json!({"record": 1}));
+    let d = &s.doc().unwrap().doc;
+    assert_eq!(d.alpha_outlines.len(), 1, "the previewed image is traced");
+    assert!(d.alpha_outlines[0].width > 0 && !d.alpha_outlines[0].outer.subpaths.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The overset count data merge reports is composed with the merged images' Alpha Channel
+/// outlines: a caption over the image's transparent part is set, not counted as overset. With a
+/// bounding box wrap the same caption is overset, so the count depends on the outline.
+#[test]
+fn a_merge_counts_overset_text_with_the_merged_images_outlines() {
+    let (r, outlines) = merge_with_wrap("alpha-merge", json!({"mode": "contour", "contour": "alphaChannel", "offset": 0}));
+    assert_eq!(r["oversetStories"], 0, "the caption sits beside the image's visible pixels: {r}");
+    assert_eq!(outlines, 1, "the merged document has the image's outline");
+    let (r, _) = merge_with_wrap("alpha-merge-box", json!({"mode": "boundingBox", "offset": 0}));
+    assert_eq!(r["oversetStories"], 1, "the image's frame covers the caption: {r}");
+}
+
+/// Merges one record whose image is visible only in its left quarter into a graphic placeholder
+/// with the text wrap `wrap`, beside a caption over the image's transparent part. Returns the
+/// merge's answer and the number of nonempty Alpha Channel outlines in the merged document.
+fn merge_with_wrap(name: &str, wrap: Value) -> (Value, usize) {
+    let dir = scratch(name);
+    // Visible only in the left quarter.
+    let mut pixels = vec![0u8; 64 * 64 * 4];
+    for y in 0..64 {
+        for x in 0..16 {
+            pixels[(y * 64 + x) * 4 + 3] = 255;
+        }
+    }
+    std::fs::write(dir.join("cut.png"), designcraft_render::Rendered { width: 64, height: 64, pixels }.to_png()).unwrap();
+    write(&dir.join("pics.csv"), "Photo\ncut.png\n");
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    exec(&mut s, "data.source.select", json!({"path": dir.join("pics.csv")}));
+    let frame = exec(&mut s, "frame.create", json!({"rect": [100.0, 100.0, 300.0, 300.0], "content": "graphic"}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Photo", "role": "image", "item": frame["id"]}));
+    exec(&mut s, "data.options", json!({"fitting": "fitContentToFrame"}));
+    let mut params = wrap;
+    params["ids"] = json!([frame["id"]]);
+    exec(&mut s, "object.textWrap", params);
+    text_frame(&mut s, [220.0, 180.0, 290.0, 220.0], "Hi", None);
+    let r = exec(&mut s, "data.merge", json!({}));
+    let doc = &s.documents()[s.active_index().unwrap()].doc;
+    let outlines = doc.alpha_outlines.iter().filter(|o| o.width > 0 && !o.outer.subpaths.is_empty()).count();
+    let _ = std::fs::remove_dir_all(&dir);
+    (r, outlines)
+}
+
 /// The cell texts of the first table in the active document's first story that has one.
 fn cell_texts(s: &Session) -> Vec<String> {
     let doc = &s.documents()[s.active_index().unwrap()].doc;
@@ -1359,8 +2022,10 @@ fn a_field_converted_into_a_table_is_filled_in_its_cell() {
     exec(&mut s, "text.select", json!({"story": made["story"], "anchor": 0, "focus": 13}));
     exec(&mut s, "table.convertFromText", json!({"columnSeparator": "tab"}));
     assert_eq!(cell_texts(&s), ["Name", "<<Name>>"]);
+    assert_eq!(exec(&mut s, "data.fields", json!({}))[0]["uses"], 1);
     exec(&mut s, "data.preview", json!({"record": 1}));
     assert_eq!(cell_texts(&s), ["Name", "Ada"], "the field is filled in its cell");
+    assert_eq!(exec(&mut s, "data.fields", json!({}))[0]["uses"], 1, "the count reads the unfilled template while previewing");
 }
 
 /// A table `Who⇥Where` with the caret in its second cell, and a source with `Name` and `City`.
@@ -1418,6 +2083,25 @@ fn a_field_named_with_angle_brackets_is_refused_in_a_cell() {
     let _ = made;
 }
 
+/// An image field with the insertion point in a table cell is refused with a message about image
+/// fields, and nothing is inserted; with role text its marker goes into the cell.
+#[test]
+fn an_image_field_in_a_cell_is_refused_unless_its_role_is_text() {
+    let mut s = Session::new();
+    table_with_caret_in_cell(&mut s, "Name,@Photo\nAda,pics/a.png\n");
+    for params in [json!({"field": "Photo"}), json!({"field": "Photo", "role": "image"})] {
+        let e = s.execute("data.placeholder.add", &params).expect_err("refused").to_string();
+        assert!(e.contains("an image field can't go in a table cell or a note"), "{e}");
+        assert!(!e.contains("hyperlink"), "{e}");
+        assert_eq!(cell_texts(&s), ["Who", "Where"], "nothing inserted");
+    }
+    let r = exec(&mut s, "data.placeholder.add", json!({"field": "Photo", "role": "text"}));
+    assert_eq!(r["marker"], "<<Photo>>", "{r}");
+    assert_eq!(cell_texts(&s), ["Who", "<<Photo>>Where"]);
+    exec(&mut s, "data.preview", json!({"record": 1}));
+    assert_eq!(cell_texts(&s), ["Who", "pics/a.pngWhere"], "the text role merges the path");
+}
+
 /// Endnote text is filled too: it is a text inside its story, like a footnote's.
 #[test]
 fn a_field_in_an_endnote_is_filled() {
@@ -1431,6 +2115,7 @@ fn a_field_in_an_endnote_is_filled() {
         s.documents()[s.active_index().unwrap()].doc.stories.values().flat_map(|st| st.endnotes.iter().map(|e| e.text.text.clone())).collect()
     };
     assert_eq!(endnotes(&s), ["From <<City>>"]);
+    assert_eq!(exec(&mut s, "data.fields", json!({}))[1]["uses"], 1);
     exec(&mut s, "data.preview", json!({"record": 1}));
     assert_eq!(endnotes(&s), ["From London"]);
 }
@@ -1484,4 +2169,113 @@ fn select_records_stops_expanding_once_the_limit_is_met_but_still_checks_every_r
     // A later token that is out of range is still an error.
     assert!(parse::select_records(10, "range", 1, "1-10,5-11", Some(2)).is_err());
     assert!(parse::select_records(10, "range", 1, "1-2,0", Some(2)).is_err());
+}
+
+#[test]
+fn idml_reopen_relink_counts_existing_text_field() {
+    let dir = scratch("idml-field-count");
+    let csv = dir.join("people.csv");
+    let idml = dir.join("template.idml");
+    write(&csv, "Name\nAda\n");
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    text_frame(&mut s, [36.0, 36.0, 240.0, 80.0], "", None);
+    exec(&mut s, "data.source.select", json!({"path": csv}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Name"}));
+    assert_eq!(exec(&mut s, "data.fields", json!({}))[0]["uses"], 1);
+    exec(&mut s, "file.exportIdml", json!({"path": idml}));
+    let mut reopened = Session::new();
+    exec(&mut reopened, "file.openIdml", json!({"path": idml}));
+    exec(&mut reopened, "data.source.select", json!({"path": csv}));
+    let uses = exec(&mut reopened, "data.fields", json!({}))[0]["uses"].clone();
+    exec(&mut reopened, "data.merge", json!({}));
+    assert!(texts(&reopened).contains(&"Ada".to_string()));
+    assert_eq!(uses, 1);
+}
+
+#[test]
+fn fields_count_unbound_markers_without_double_counting_bound_placeholders() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, "Name\nAda\n");
+    text_frame(&mut s, [36.0, 36.0, 240.0, 80.0], "<<Name>> <<Name>>", None);
+    text_frame(&mut s, [36.0, 100.0, 240.0, 150.0], "", None);
+    exec(&mut s, "data.placeholder.add", json!({"field": "Name"}));
+    assert_eq!(exec(&mut s, "data.fields", json!({}))[0]["uses"], 3);
+    assert_eq!(exec(&mut s, "data.fields", json!({"csv": "Name\nAda\n"}))[0]["uses"], 0);
+}
+
+#[test]
+fn hyperlink_over_marker_does_not_hide_its_field_usage() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    select_csv(&mut s, "Name,Link\nAda,https://example.com\n");
+    let made = text_frame(&mut s, [36.0, 36.0, 240.0, 80.0], "<<Name>>", None);
+    exec(&mut s, "text.select", json!({"story": made["story"], "anchor": 0, "focus": 8}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Link", "role": "hyperlink"}));
+    let fields = exec(&mut s, "data.fields", json!({}));
+    assert_eq!(fields[0]["uses"], 1);
+    assert_eq!(fields[1]["uses"], 1);
+}
+
+#[test]
+fn merged_file_excludes_linked_source_but_template_can_merge_again() {
+    use std::io::Read;
+
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("source.csv");
+    write(&csv, "Visible,Unused\nFIRST_VISIBLE_3054,FIRST_UNUSED_3054\nSECOND_EXCLUDED_3054,SECOND_UNUSED_3054\n");
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    let frame = text_frame(&mut s, [36.0, 36.0, 300.0, 80.0], "", None);
+    exec(&mut s, "data.source.select", json!({"path": csv}));
+    exec(&mut s, "data.placeholder.add", json!({"field": "Visible", "story": frame["story"], "at": 0}));
+    exec(&mut s, "data.options", json!({"perPage": "single", "limit": 1}));
+    let merged = exec(&mut s, "data.merge", json!({}));
+    assert_eq!(merged["records"], 1);
+    assert_eq!(texts(&s), vec!["FIRST_VISIBLE_3054"]);
+    let path = dir.path().join("merged.designcraft");
+    exec(&mut s, "file.save", json!({"path": path}));
+    let bytes = std::fs::read(&path).unwrap();
+    let saved = designcraft_format::load(&bytes).unwrap();
+    assert!(saved.data_merge.sources.is_empty(), "the result must not retain the data source or its link");
+    assert!(saved.stories.values().any(|story| story.text == "FIRST_VISIBLE_3054"));
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).unwrap();
+        let mut contents = Vec::new();
+        entry.read_to_end(&mut contents).unwrap();
+        for excluded in ["FIRST_UNUSED_3054", "SECOND_EXCLUDED_3054", "SECOND_UNUSED_3054", "source.csv"] {
+            assert!(!contents.windows(excluded.len()).any(|part| part == excluded.as_bytes()), "{excluded} remains in {}", entry.name().unwrap());
+        }
+    }
+    exec(&mut s, "file.activate", json!({"index": 0}));
+    let source = &s.documents()[0].doc.data_merge.sources[0];
+    assert_eq!(source.rows.len(), 2);
+    assert_eq!(source.rows[1][1], "SECOND_UNUSED_3054");
+    assert!(source.path.is_some());
+    assert_eq!(exec(&mut s, "data.merge", json!({}))["records"], 1);
+    assert_eq!(texts(&s), vec!["FIRST_VISIBLE_3054"]);
+}
+
+/// The merged document opens on its first spread. Nothing asked for a view, so the new
+/// document's default view decided where the canvas looks, and on a multi-spread result its
+/// centre lands past spread 0 (#3049).
+#[test]
+fn data_merge_opens_the_first_spread() {
+    let mut s = Session::new();
+    new_doc(&mut s, 1);
+    text_frame(&mut s, [36.0, 36.0, 240.0, 80.0], "<<City>>", None);
+    select_csv(&mut s, "Name,City\nAda,London\nGrace,Paris\n");
+    exec(&mut s, "data.placeholder.add", json!({"field": "City"}));
+    let merged = exec(&mut s, "data.merge", json!({}));
+    assert_eq!(merged["records"], 2);
+    let Some(crate::UiRequest::View { params }) = s.ui_requests.iter().find(|r| matches!(r, crate::UiRequest::View { .. })) else {
+        panic!("the merge asks the canvas for a view on the merged document");
+    };
+    assert_eq!(
+        params["showSpread"],
+        serde_json::to_value(designcraft_doc::SpreadRef::Doc(0)).unwrap(),
+        "the merged document opens on its first spread"
+    );
 }

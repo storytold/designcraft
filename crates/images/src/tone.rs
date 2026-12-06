@@ -11,51 +11,25 @@ pub enum Tone {
     Bitmap,
 }
 
+/// Whether `bytes` is a 1-bit (bitmap mode) raster: TIFF, PNG, PSD or BMP with one channel and
+/// one bit per sample. Header-only (never decodes pixels).
+pub fn is_bitmap(bytes: &[u8]) -> bool {
+    craft_image_codecs::inspect_raster(bytes)
+        .ok()
+        .flatten()
+        .is_some_and(|info| info.channels == 1 && info.color_type == craft_image_codecs::RasterColorType::Bitmap)
+}
+
 /// The [`Tone`] of an image file, `None` when a swatch doesn't colour it.
 pub fn tone(bytes: &[u8]) -> Option<Tone> {
-    use image::{ExtendedColorType as E, ImageDecoder, ImageFormat as F};
-    if crate::is_psd(bytes) {
-        // Header: channels at 12, colour mode at 24 (big-endian). A second channel is alpha or spot.
-        let be = |i: usize| Some(u16::from_be_bytes([*bytes.get(i)?, *bytes.get(i + 1)?]));
-        return match (be(12)?, be(24)?) {
-            (1, 0) => Some(Tone::Bitmap),
-            (1, 1) => Some(Tone::Gray),
-            _ => None,
-        };
+    if let Some(info) = craft_image_codecs::inspect_raster(bytes).ok().flatten()
+        && info.channels > 1
+    {
+        return None;
     }
-    let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
-    match reader.format()? {
-        F::Png => {
-            // `image` expands 1-bit greys to 8 bits: the depth is IHDR's (signature, length, type,
-            // width, height, then the bit depth).
-            let gray = matches!(reader.into_decoder().ok()?.color_type(), image::ColorType::L8 | image::ColorType::L16);
-            let one_bit = *bytes.get(24)? == 1;
-            gray.then_some(if one_bit { Tone::Bitmap } else { Tone::Gray })
-        }
-        F::Tiff | F::Jpeg | F::Bmp => match reader.into_decoder().ok()?.original_color_type() {
-            E::L1 => Some(Tone::Bitmap),
-            E::L2 | E::L4 | E::L8 | E::L16 => Some(Tone::Gray),
-            _ => None,
-        },
-        // Indexed: what the palette holds decides. Transparent pixels are left out of a bitmap.
-        F::Gif => {
-            if crate::too_large_to_decode(bytes) {
-                return None;
-            }
-            let img = image::load_from_memory_with_format(bytes, F::Gif).ok()?.into_rgba8();
-            let mut opaque = true;
-            let mut two_level = true;
-            for p in img.pixels() {
-                let [r, g, b, a] = p.0;
-                match a {
-                    0 => opaque = false,
-                    255 if r == g && g == b => two_level &= r == 0 || r == 255,
-                    _ => return None,
-                }
-            }
-            if two_level { Some(Tone::Bitmap) } else { opaque.then_some(Tone::Gray) }
-        }
-        _ => None,
+    match craft_image_codecs::classify_tone(bytes)? {
+        craft_image_codecs::ToneClass::Bitmap => Some(Tone::Bitmap),
+        craft_image_codecs::ToneClass::Gray => Some(Tone::Gray),
     }
 }
 
@@ -114,17 +88,21 @@ mod tests {
         png
     }
 
-    /// A 1-bit TIFF (BlackIsZero), one row of 8 pixels, uncompressed.
+    /// A 1-bit TIFF (`photometric`: 0 = WhiteIsZero, 1 = BlackIsZero), one row of 8 pixels, uncompressed.
     fn tiff_1bit(bits: u8) -> Vec<u8> {
+        tiff_1bit_with(bits, 1)
+    }
+
+    fn tiff_1bit_with(bits: u8, photometric: u32) -> Vec<u8> {
         let entries: [(u16, u16, u32); 8] = [
-            (256, 3, 8), // width
-            (257, 3, 1), // height
-            (258, 3, 1), // bits per sample
-            (259, 3, 1), // no compression
-            (262, 3, 1), // BlackIsZero
-            (273, 4, 8), // strip offset
-            (278, 3, 1), // rows per strip
-            (279, 4, 1), // strip byte count
+            (256, 3, 8),           // width
+            (257, 3, 1),           // height
+            (258, 3, 1),           // bits per sample
+            (259, 3, 1),           // no compression
+            (262, 3, photometric), // PhotometricInterpretation
+            (273, 4, 8),           // strip offset
+            (278, 3, 1),           // rows per strip
+            (279, 4, 1),           // strip byte count
         ];
         let mut t = b"II*\0".to_vec();
         t.extend(10u32.to_le_bytes());
@@ -169,6 +147,7 @@ mod tests {
         assert_eq!(tone(&encode(&wide, 2, 2, ExtendedColorType::L16, Png)), Some(Tone::Gray));
         assert_eq!(tone(&png_1bit(8, 0b1010_0000)), Some(Tone::Bitmap));
         assert_eq!(tone(&tiff_1bit(0b1100_0000)), Some(Tone::Bitmap));
+        assert_eq!(tone(&tiff_1bit_with(0b1100_0000, 0)), Some(Tone::Bitmap));
         assert_eq!(tone(&psd_header(1, 1)), Some(Tone::Gray));
         assert_eq!(tone(&psd_header(1, 0)), Some(Tone::Bitmap));
 
@@ -178,6 +157,25 @@ mod tests {
         assert_eq!(tone(&encode(&bw, 2, 2, ExtendedColorType::Rgba8, Gif)), Some(Tone::Bitmap));
         let greys = rgba(&[[0, 0, 0, 255], [128, 128, 128, 255], [200, 200, 200, 255], [255, 255, 255, 255]]);
         assert_eq!(tone(&encode(&greys, 2, 2, ExtendedColorType::Rgba8, Gif)), Some(Tone::Gray));
+    }
+
+    #[test]
+    fn is_bitmap_matches_one_bit_rasters_only() {
+        use image::ImageFormat::{Gif, Jpeg, Png, Tiff};
+        assert!(is_bitmap(&tiff_1bit_with(0b1010_0000, 0)));
+        assert!(is_bitmap(&tiff_1bit_with(0b1010_0000, 1)));
+        assert!(is_bitmap(&png_1bit(8, 0b1010_0000)));
+        assert!(is_bitmap(&psd_header(1, 0)));
+
+        let grey = [0u8, 128, 255, 64];
+        assert!(!is_bitmap(&encode(&grey, 2, 2, ExtendedColorType::L8, Tiff)));
+        assert!(!is_bitmap(&encode(&grey, 2, 2, ExtendedColorType::L8, Png)));
+        assert!(!is_bitmap(&encode(&grey, 2, 2, ExtendedColorType::L8, Jpeg)));
+        assert!(!is_bitmap(&psd_header(1, 1)));
+        assert!(!is_bitmap(&psd_header(2, 0)));
+        let bw_gif = [[0u8, 0, 0, 255], [255, 255, 255, 255], [0, 0, 0, 255], [255, 255, 255, 255]].concat();
+        assert!(!is_bitmap(&encode(&bw_gif, 2, 2, ExtendedColorType::Rgba8, Gif)));
+        assert!(!is_bitmap(b""));
     }
 
     #[test]
