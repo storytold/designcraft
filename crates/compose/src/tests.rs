@@ -9633,6 +9633,47 @@ fn fixed_width_spaces_do_not_stretch_on_justified_lines() {
 }
 
 #[test]
+fn overlapping_grep_styles_combine_and_the_later_wins_per_attribute() {
+    // #3761: the later GREP style replaced the earlier one where they overlapped, so the ® in
+    // "Nori® LED" lost either the red or the underline depending on the rules' order.
+    let text = "Nori® LED und Nori® allein";
+    let g = |style: &str, pattern: &str| designcraft_doc::GrepStyle { style: style.into(), pattern: pattern.into() };
+    let mark = text.find('®').unwrap();
+    let led = text.find("LED").unwrap();
+    let second_mark = text.rfind('®').unwrap();
+    for (rules, want_mark_fill) in [
+        (vec![g("rot", "Nori® LED"), g("hoch", "®")], "Red"),
+        (vec![g("hoch", "®"), g("rot", "Nori® LED")], "Red"),
+        (vec![g("rot", "Nori® LED"), g("hoch", "®"), g("blau", "®")], "Blue"),
+    ] {
+        let para = ParaAttrs { grep_styles: Some(rules.clone()), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 400.0, 100.0), para);
+        for (name, chars) in [
+            ("rot", designcraft_doc::CharAttrs { fill: Some("Red".into()), ..Default::default() }),
+            ("hoch", designcraft_doc::CharAttrs { underline: Some(true), ..Default::default() }),
+            ("blau", designcraft_doc::CharAttrs { fill: Some("Blue".into()), ..Default::default() }),
+        ] {
+            std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+                name: name.into(),
+                based_on: None,
+                chars,
+                shortcut: String::new(),
+            });
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        let style = |b: usize| {
+            let g = lines.iter().flat_map(|l| &l.glyphs).find(|g| g.byte == b).unwrap();
+            &cs.styles[g.style as usize]
+        };
+        let names: Vec<&str> = rules.iter().map(|r| r.style.as_str()).collect();
+        assert_eq!((style(mark).fill.as_str(), style(mark).underline), (want_mark_fill, true), "the first ® takes both styles: {names:?}");
+        assert!(style(led).fill == "Red" && !style(led).underline, "the product name keeps only its own style: {names:?}");
+        assert!(style(second_mark).fill != "Red" && style(second_mark).underline, "a lone ® is only underlined: {names:?}");
+    }
+}
+
+#[test]
 fn grep_style_in_the_documents_dialect_keeps_short_words_with_the_next() {
     // `\l` (lowercase letter) and `\h` (horizontal space) aren't Rust regex syntax; the style used
     // to be skipped silently.
