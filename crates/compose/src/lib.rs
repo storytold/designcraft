@@ -5158,16 +5158,19 @@ fn insert_kashidas(line: &mut Vec<Glyph>, text: &str, pp: &ParaProps, seg: usize
     if points.is_empty() {
         return;
     }
-    // Each join takes up to 1.5 em of its own size; the line's length is shared evenly, and a
-    // join whose share passes its own cap leaves the rest to the word spaces.
+    // Each join takes up to 1.5 em of its own size; the line's length is shared evenly over the
+    // joins, and a join whose share passes its own cap leaves the rest to the word spaces.
+    // Kashidas are whole tatweels: a join that can't take one in its share (or can't be shaped
+    // again) passes the share on to the joins still to come.
     let cap = |g: &Glyph| g.size * 1.5;
-    let total = extra.min(points.iter().map(|&i| cap(&line[i])).sum());
-    let per = total / points.len() as f64;
+    let mut left = extra.min(points.iter().map(|&i| cap(&line[i])).sum());
     // From the end, so the indices of earlier words stay valid.
-    for &i in points.iter().rev() {
-        if let Some((range, glyphs, added)) = lengthen_word(line, text, i, seg, per.min(cap(&line[i]))) {
+    for (k, &i) in points.iter().rev().enumerate() {
+        let share = left / (points.len() - k) as f64;
+        if let Some((range, glyphs, added)) = lengthen_word(line, text, i, seg, share.min(cap(&line[i]))) {
             line.splice(range, glyphs);
             *extra -= added;
+            left -= added;
         }
     }
 }
@@ -5206,7 +5209,7 @@ fn lengthen_word(line: &[Glyph], text: &str, i: usize, seg: usize, room: f64) ->
         (shaped, added, tatweels.len())
     };
     let (_, one, _) = with(1);
-    if one <= 0.0 || one.is_nan() || one > room {
+    if one <= 0.0 || one.is_nan() || one > room + 1e-6 {
         return None;
     }
     // A font's kashida forms need not be one tatweel wide each: try down from the estimate.

@@ -10664,6 +10664,43 @@ fn single_word_justification_keeps_a_kashida_in_one_piece() {
     }
 }
 
+/// A line whose length, shared evenly, gives each join less than one tatweel still takes
+/// kashidas: a join that can't take a whole tatweel passes its share on. Every join got nothing,
+/// and the spaces took the whole length.
+#[test]
+fn kashidas_too_short_for_every_join_go_to_some() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('ب', 'o'), ('س', 'n'), ('م', 'm'), (' ', ' '), ('\u{0640}', '_')];
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.set_system_fallback(false);
+    db.add_font(font_mapping("DC Test Kashida Shares", &glyphs).unwrap());
+    let text = "بسم بسم بسم بسم بسم بسم";
+    let compose = |width: f64, align: Align| {
+        let (mut d, sid, fid) = doc_with(
+            text,
+            Rect::new(0.0, 0.0, width, 100.0),
+            ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(align), ..Default::default() },
+        );
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.font_family = Some("DC Test Kashida Shares".into());
+            f.over.size = Some(24.0);
+        });
+        let cs = compose_with_db(&d, d.story(sid).unwrap(), &frame_specs(&d, sid), &ComposeOptions::default(), &db);
+        cs.frame(fid).unwrap().lines[0].clone()
+    };
+    // The line's natural width, and one tatweel's.
+    let natural = compose(1000.0, Align::Right);
+    let width = natural.glyphs.iter().map(|g| g.adv).sum::<f64>();
+    let g = natural.glyphs.iter().find(|g| g.len > 0 && g.adv > 0.0).unwrap();
+    let tatweel = g.face.glyph_for('\u{0640}');
+    let one = g.face.advance(tatweel) * g.sx;
+    // Room for one and a half tatweels over six words.
+    let line = compose(width + 1.5 * one, Align::FullyJustified);
+    assert_eq!(line.glyphs.iter().filter(|g| g.len > 0).count(), natural.glyphs.iter().filter(|g| g.len > 0).count(), "one line");
+    let tatweels = line.glyphs.iter().filter(|g| g.len == 0 && g.gid == tatweel).count();
+    assert_eq!(tatweels, 1, "one whole tatweel fits the line");
+}
+
 /// Composing a kashida-justified story again shapes none of its lengthened words again. Each
 /// lengthened word is shaped several times (as it was, then with one tatweel and more), and every
 /// edit composes the story again: in a 160-page Arabic book each typed character took half a
