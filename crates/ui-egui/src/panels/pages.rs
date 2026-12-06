@@ -500,13 +500,39 @@ fn page_index_of(doc: &designcraft_doc::Document, id: designcraft_doc::PageId) -
     doc.pages().find(|(_, _, p)| p.id == id).map(|(abs, _, _)| abs)
 }
 
+/// Drops stale selection entries once the active document, identity epoch, or selected page IDs leave the live document.
+pub(crate) fn reconcile_selection(app: &mut DesignApp) {
+    let Some(st) = app.session.active() else {
+        app.ui.pages_selection = None;
+        return;
+    };
+    let Some(sel) = app.ui.pages_selection.as_mut() else {
+        return;
+    };
+    if sel.uid != st.uid || sel.identity_epoch != st.identity_epoch {
+        app.ui.pages_selection = None;
+        return;
+    }
+    if sel.pages.is_empty() {
+        sel.anchor = None;
+        return;
+    }
+    sel.pages.retain(|id| page_index_of(&st.doc, *id).is_some());
+    if sel.anchor.is_some_and(|id| page_index_of(&st.doc, id).is_none()) {
+        sel.anchor = None;
+    }
+    if sel.pages.is_empty() {
+        app.ui.pages_selection = None;
+    }
+}
+
 /// Explicit document-page selection for the active document:
 /// - `Some(vec![])` when explicitly cleared (toggling off the last selected page),
 /// - `Some(indices)` (sorted, deduplicated) when at least one selected page still exists,
 /// - `None` when there is no selection for this document or every selected page was deleted.
 pub(super) fn explicit_selection(app: &DesignApp, doc: &designcraft_doc::Document) -> Option<Vec<usize>> {
-    let uid = app.session.active()?.uid;
-    let sel = app.ui.pages_selection.as_ref().filter(|s| s.uid == uid)?;
+    let st = app.session.active()?;
+    let sel = app.ui.pages_selection.as_ref().filter(|s| s.uid == st.uid && s.identity_epoch == st.identity_epoch)?;
     if sel.pages.is_empty() {
         return Some(Vec::new());
     }
@@ -524,8 +550,14 @@ pub(super) fn selected_pages(app: &DesignApp, doc: &designcraft_doc::Document, c
     if !editing_parents && cur < doc.page_count() { vec![cur] } else { Vec::new() }
 }
 
-fn live_selection_ids(app: &DesignApp, doc: &designcraft_doc::Document, uid: u64, cur: usize, editing_parents: bool) -> Vec<designcraft_doc::PageId> {
-    if let Some(sel) = app.ui.pages_selection.as_ref().filter(|s| s.uid == uid) {
+fn live_selection_ids(
+    app: &DesignApp,
+    doc: &designcraft_doc::Document,
+    (uid, identity_epoch): (u64, u64),
+    cur: usize,
+    editing_parents: bool,
+) -> Vec<designcraft_doc::PageId> {
+    if let Some(sel) = app.ui.pages_selection.as_ref().filter(|s| s.uid == uid && s.identity_epoch == identity_epoch) {
         if sel.pages.is_empty() {
             return Vec::new();
         }
@@ -538,30 +570,41 @@ fn live_selection_ids(app: &DesignApp, doc: &designcraft_doc::Document, uid: u64
     if !editing_parents { page_id_at(doc, cur).into_iter().collect() } else { Vec::new() }
 }
 
-fn resolve_anchor(app: &DesignApp, doc: &designcraft_doc::Document, uid: u64, cur: usize, editing_parents: bool) -> Option<usize> {
-    app.ui
-        .pages_selection
-        .as_ref()
-        .filter(|s| s.uid == uid)
-        .and_then(|s| s.anchor)
-        .and_then(|id| page_index_of(doc, id))
-        .or_else(|| (!editing_parents && cur < doc.page_count()).then_some(cur))
+fn resolve_anchor(
+    app: &DesignApp,
+    doc: &designcraft_doc::Document,
+    (uid, identity_epoch): (u64, u64),
+    cur: usize,
+    editing_parents: bool,
+) -> Option<usize> {
+    if let Some(sel) = app.ui.pages_selection.as_ref().filter(|s| s.uid == uid && s.identity_epoch == identity_epoch) {
+        if sel.pages.is_empty() {
+            return None;
+        }
+        if let Some(idx) = sel.anchor.and_then(|id| page_index_of(doc, id)) {
+            return Some(idx);
+        }
+        if sel.pages.iter().any(|id| page_index_of(doc, *id).is_some()) {
+            return None;
+        }
+    }
+    (!editing_parents && cur < doc.page_count()).then_some(cur)
 }
 
 pub(super) fn select_single_page(app: &mut DesignApp, doc: &designcraft_doc::Document, abs: usize) {
-    let Some(uid) = app.session.active().map(|st| st.uid) else { return };
+    let Some((uid, identity_epoch)) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
     let Some(id) = page_id_at(doc, abs) else { return };
-    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, pages: vec![id], anchor: Some(id) });
+    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, pages: vec![id], anchor: Some(id) });
 }
 
 pub(super) fn select_page_range(app: &mut DesignApp, doc: &designcraft_doc::Document, cur: usize, abs: usize, additive: bool, editing_parents: bool) {
-    let Some(uid) = app.session.active().map(|st| st.uid) else { return };
+    let Some((uid, identity_epoch)) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
     let Some(clicked_id) = page_id_at(doc, abs) else { return };
-    let anchor_abs = resolve_anchor(app, doc, uid, cur, editing_parents).unwrap_or(abs);
+    let anchor_abs = resolve_anchor(app, doc, (uid, identity_epoch), cur, editing_parents).unwrap_or(abs);
     let (lo, hi) = (anchor_abs.min(abs), anchor_abs.max(abs));
     let range_ids: Vec<_> = (lo..=hi).filter_map(|i| page_id_at(doc, i)).collect();
     let pages = if additive {
-        let mut out = live_selection_ids(app, doc, uid, cur, editing_parents);
+        let mut out = live_selection_ids(app, doc, (uid, identity_epoch), cur, editing_parents);
         let mut seen: std::collections::HashSet<designcraft_doc::PageId> = out.iter().copied().collect();
         for id in range_ids {
             if seen.insert(id) {
@@ -573,13 +616,13 @@ pub(super) fn select_page_range(app: &mut DesignApp, doc: &designcraft_doc::Docu
         range_ids
     };
     let anchor = page_id_at(doc, anchor_abs).or(Some(clicked_id));
-    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, pages, anchor });
+    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, pages, anchor });
 }
 
 pub(super) fn toggle_page_selection(app: &mut DesignApp, doc: &designcraft_doc::Document, cur: usize, abs: usize, editing_parents: bool) {
-    let Some(uid) = app.session.active().map(|st| st.uid) else { return };
+    let Some((uid, identity_epoch)) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
     let Some(id) = page_id_at(doc, abs) else { return };
-    let mut pages = live_selection_ids(app, doc, uid, cur, editing_parents);
+    let mut pages = live_selection_ids(app, doc, (uid, identity_epoch), cur, editing_parents);
     match pages.iter().position(|held| *held == id) {
         Some(pos) => {
             pages.remove(pos);
@@ -589,7 +632,7 @@ pub(super) fn toggle_page_selection(app: &mut DesignApp, doc: &designcraft_doc::
         }
     }
     let anchor = if pages.is_empty() { None } else { Some(id) };
-    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, pages, anchor });
+    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, pages, anchor });
 }
 
 pub(super) fn select_spread_pages(
@@ -599,17 +642,17 @@ pub(super) fn select_spread_pages(
     (shift, cmd): (bool, bool),
     (cur, editing_parents): (usize, bool),
 ) {
-    let Some(uid) = app.session.active().map(|st| st.uid) else { return };
+    let Some((uid, identity_epoch)) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
     if len == 0 {
         return;
     }
     let last = first.saturating_add(len).saturating_sub(1);
     if shift {
-        let anchor_abs = resolve_anchor(app, doc, uid, cur, editing_parents).unwrap_or(first);
+        let anchor_abs = resolve_anchor(app, doc, (uid, identity_epoch), cur, editing_parents).unwrap_or(first);
         let (lo, hi) = (anchor_abs.min(first), anchor_abs.max(last));
         let range_ids: Vec<_> = (lo..=hi).filter_map(|i| page_id_at(doc, i)).collect();
         let pages = if cmd {
-            let mut out = live_selection_ids(app, doc, uid, cur, editing_parents);
+            let mut out = live_selection_ids(app, doc, (uid, identity_epoch), cur, editing_parents);
             for id in range_ids {
                 if !out.contains(&id) {
                     out.push(id);
@@ -620,12 +663,12 @@ pub(super) fn select_spread_pages(
             range_ids
         };
         let anchor = page_id_at(doc, anchor_abs);
-        app.ui.pages_selection = Some(crate::state::PagesSelection { uid, pages, anchor });
+        app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, pages, anchor });
         return;
     }
     let spread_ids: Vec<_> = (first..=last).filter_map(|i| page_id_at(doc, i)).collect();
     if cmd {
-        let mut out = live_selection_ids(app, doc, uid, cur, editing_parents);
+        let mut out = live_selection_ids(app, doc, (uid, identity_epoch), cur, editing_parents);
         let all_in = !spread_ids.is_empty() && spread_ids.iter().all(|id| out.contains(id));
         if all_in {
             out.retain(|id| !spread_ids.contains(id));
@@ -637,10 +680,10 @@ pub(super) fn select_spread_pages(
             }
         }
         let anchor = if out.is_empty() { None } else { spread_ids.first().copied() };
-        app.ui.pages_selection = Some(crate::state::PagesSelection { uid, pages: out, anchor });
+        app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, pages: out, anchor });
     } else {
         let anchor = spread_ids.first().copied();
-        app.ui.pages_selection = Some(crate::state::PagesSelection { uid, pages: spread_ids, anchor });
+        app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, pages: spread_ids, anchor });
     }
 }
 
@@ -678,6 +721,7 @@ fn apply_drop(app: &mut DesignApp, doc: &designcraft_doc::Document, drop: Option
 }
 
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
+    reconcile_selection(app);
     let Some(st) = app.session.active() else { return };
     let doc = st.doc.clone();
     let plan = Plan::new(app, ui, &doc, st.uid, st.editing_parents);
@@ -686,6 +730,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
 
 /// The panel menu's page commands, acting on the selected pages (or the current page).
 pub fn panel_menu(app: &mut DesignApp, ui: &mut egui::Ui) {
+    reconcile_selection(app);
     let Some(st) = app.session.active() else { return };
     let doc = st.doc.clone();
     let cur = crate::canvas::current_page(app).unwrap_or(0);
@@ -778,10 +823,10 @@ pub(crate) fn selected_parent(app: &DesignApp) -> Option<SpreadId> {
 
 /// Select parent `id` (None: none) of the active document in the parents list.
 pub(crate) fn select_parent(app: &mut DesignApp, id: Option<SpreadId>) {
-    if let Some(uid) = app.session.active().map(|st| st.uid) {
+    if let Some((uid, identity_epoch)) = app.session.active().map(|st| (st.uid, st.identity_epoch)) {
         app.ui.pages_selected_parent = id.map(|id| (uid, id));
         if id.is_some() {
-            app.ui.pages_selection = Some(crate::state::PagesSelection { uid, pages: Vec::new(), anchor: None });
+            app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, pages: Vec::new(), anchor: None });
         }
     } else {
         app.ui.pages_selected_parent = None;

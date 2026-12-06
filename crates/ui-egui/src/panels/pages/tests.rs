@@ -1101,4 +1101,81 @@ mod framework_path {
         steps(&mut h, 3);
         assert_eq!(ids(&h), orig);
     }
+
+    /// Shift+clicking a page or spread badge after explicitly clearing selection selects only the clicked target rather than
+    /// ranging from the current page.
+    #[test]
+    fn shift_click_after_explicit_clear_selects_only_clicked_page_or_spread() {
+        let mut h = open(app_with(4, true), vec2(300.0, 760.0));
+        assert_eq!(crate::canvas::current_page(h.state()), Some(0));
+
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 1", Modifiers::COMMAND);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(Vec::new()));
+
+        click_mods(&mut h, "Page 4", Modifiers::SHIFT);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![3]));
+
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(Vec::new()));
+
+        click_mods(&mut h, "2\u{2013}3", Modifiers::SHIFT);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1, 2]));
+    }
+
+    /// Undoing an inserted page invalidates removed selection entries and anchors immediately so a subsequent insert that
+    /// reuses the same PageId does not inherit selection, while multi-page reorders keep selection by PageId.
+    #[test]
+    fn undo_removing_inserted_page_invalidates_selection_and_anchor_before_page_id_reuse() {
+        let mut h = open(app_with(3, false), vec2(300.0, 760.0));
+
+        // 1. Insert Page A, select it, undo, and insert Page B reusing Page A's PageId.
+        h.state_mut().run("layout.pages.insert", json!({"after": 2, "count": 1})).unwrap();
+        steps(&mut h, 3);
+        let id_a = document(&h).page(3).unwrap().id;
+        click(&mut h, "Page 4");
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![3]));
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(explicit_selection(h.state(), &document(&h)), None);
+        h.state_mut().run("layout.pages.insert", json!({"after": 2, "count": 1})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page(3).unwrap().id, id_a, "restored allocator reuses PageId");
+        assert_eq!(explicit_selection(h.state(), &document(&h)), None);
+        assert!(!selected(&h, "Page 4"));
+
+        click_mods(&mut h, "Page 2", Modifiers::COMMAND);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![0, 1]));
+        click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1, 2]));
+
+        // 2. Partial survival: select Page 2 + inserted Page C (anchor on Page C), undo Page C, and insert Page D.
+        click(&mut h, "Page 2");
+        h.state_mut().run("layout.pages.insert", json!({"after": 3, "count": 1})).unwrap();
+        steps(&mut h, 3);
+        let id_c = document(&h).page(4).unwrap().id;
+        click_mods(&mut h, "Page 5", Modifiers::COMMAND);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1, 4]));
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.state_mut().run("layout.pages.insert", json!({"after": 3, "count": 1})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page(4).unwrap().id, id_c, "restored allocator reuses PageId");
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1]));
+        assert!(!selected(&h, "Page 5"));
+
+        // Invalidated anchor on a surviving selection must not fall back to Page D or cur (Page 1).
+        click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![2]));
+
+        // 3. Reorder preserves selected pages by PageId at their new indices.
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 3", Modifiers::COMMAND);
+        let moved_ids = [document(&h).page(0).unwrap().id, document(&h).page(2).unwrap().id];
+        h.state_mut().run("layout.pages.move", json!({"pages": [0, 2], "before": 5})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page(3).unwrap().id, moved_ids[0]);
+        assert_eq!(document(&h).page(4).unwrap().id, moved_ids[1]);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![3, 4]));
+    }
 }

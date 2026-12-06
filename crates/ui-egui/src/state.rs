@@ -87,6 +87,7 @@ pub enum ScreenMode {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PagesSelection {
     pub uid: u64,
+    pub identity_epoch: u64,
     pub pages: Vec<designcraft_doc::PageId>,
     pub anchor: Option<designcraft_doc::PageId>,
 }
