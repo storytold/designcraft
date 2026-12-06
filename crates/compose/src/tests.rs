@@ -10495,6 +10495,40 @@ fn cross_reference_text_breaks_at_its_spaces() {
 
 /// Kashida Width caps how many tatweels a kashida takes at one join (#3096): 0 none, and a larger
 /// width lets the same justified line take longer kashidas, the spaces taking what is left.
+/// Kashida Width 1 gives each join one tatweel at every type size. Rounding made one tatweel
+/// measure a hair over a cap of one tatweel, and the join took none at about a third of sizes.
+#[test]
+fn kashida_width_one_inserts_a_tatweel_at_every_size() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('ب', 'o'), ('س', 'n'), ('م', 'm'), (' ', ' '), ('\u{0640}', '_')];
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.set_system_fallback(false);
+    db.add_font(font_mapping("DC Test Kashida Width One", &glyphs).unwrap());
+    let text = "بسم بسم";
+    let (mut d, sid, fid) = doc_with(
+        text,
+        Rect::new(0.0, 0.0, 400.0, 100.0),
+        ParaAttrs {
+            direction: Some(designcraft_doc::TextDirection::RightToLeft),
+            align: Some(Align::FullyJustified),
+            paragraph_kashida_width: Some(Some(1.0)),
+            ..Default::default()
+        },
+    );
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test Kashida Width One".into()));
+    let missed: Vec<f64> = (80..=480)
+        .map(|k| f64::from(k) / 10.0)
+        .filter(|&size| {
+            d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(size));
+            let cs = compose_with_db(&d, d.story(sid).unwrap(), &frame_specs(&d, sid), &ComposeOptions::default(), &db);
+            let line = &cs.frame(fid).unwrap().lines[0];
+            let tatweel = line.glyphs.iter().find(|g| g.len > 0).unwrap().face.glyph_for('\u{0640}');
+            !line.glyphs.iter().any(|g| g.len == 0 && g.gid == tatweel)
+        })
+        .collect();
+    assert!(missed.is_empty(), "no kashida at {} sizes, such as {:?}", missed.len(), missed.first());
+}
+
 #[test]
 fn kashida_width_caps_the_tatweels_at_each_join() {
     use designcraft_fonts::testing::font_mapping;
