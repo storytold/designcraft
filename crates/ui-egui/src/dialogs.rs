@@ -2748,6 +2748,42 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     }
 }
 
+/// Document Footnote Options' Apply: `footnote.options` with the dialog's settings and custom marks.
+fn confirm_footnote_options(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let mut d = d;
+    drop_unusable_mark_styles(app, &mut d);
+    let pt = |k: &str| d.pt(k).map_or(Value::Null, |v| json!(v));
+    // Custom: the marks with text (none: back to the built-in style), and the built-in
+    // style kept underneath.
+    let custom = d.s("style") == CUSTOM_MARKS;
+    let marks = if custom { dialog_marks(&d) } else { Vec::new() };
+    let style = if custom { d.s("baseStyle") } else { d.s("style") };
+    let custom_marks =
+        if marks.is_empty() { Value::Null } else { json!({"marks": serde_json::to_value(&marks).unwrap_or_default(), "after": d.s("marksAfter")}) };
+    let mut p = json!({
+        "style": style, "startAt": d.n("startAt").unwrap_or(1.0).max(0.0) as u32, "restart": d.s("restart"),
+        "prefix": d.s("prefix"), "suffix": d.s("suffix"), "affixIn": d.s("affixIn"), "refPosition": d.s("refPosition"),
+        "refCharStyle": d.s("refCharStyle"), "paraStyle": d.s("paraStyle"),
+        "separator": d.s("separator").replace("^t", "\t").replace("^m", "\u{2003}").replace("^>", "\u{2002}"),
+        "spaceBefore": pt("spaceBefore"), "spaceBetween": pt("spaceBetween"), "firstBaseline": d.s("firstBaseline"),
+        "firstBaselineMin": pt("firstBaselineMin"), "spanColumns": d.b("spanColumns"),
+        "rule": {"on": d.b("rule.on"), "weight": pt("rule.weight"), "color": d.s("rule.color"), "width": pt("rule.width"),
+            "offset": pt("rule.offset"), "leftIndent": pt("rule.leftIndent")},
+    });
+    // Unparsable measures keep their current values.
+    if let Some(o) = p.as_object_mut() {
+        o.retain(|_, v| !v.is_null());
+    }
+    if let Some(r) = p.get_mut("rule").and_then(Value::as_object_mut) {
+        r.retain(|_, v| !v.is_null());
+    }
+    // After the measures: null clears the custom marks.
+    if let Some(o) = p.as_object_mut() {
+        o.insert("customMarks".into(), custom_marks);
+    }
+    app.run("footnote.options", p)
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
@@ -2772,43 +2808,7 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             app.run("xref.insert", params)
         }
-        "footnoteOptions" => {
-            let mut d = d;
-            drop_unusable_mark_styles(app, &mut d);
-            let pt = |k: &str| d.pt(k).map_or(Value::Null, |v| json!(v));
-            // Custom: the marks with text (none: back to the built-in style), and the built-in
-            // style kept underneath.
-            let custom = d.s("style") == CUSTOM_MARKS;
-            let marks = if custom { dialog_marks(&d) } else { Vec::new() };
-            let style = if custom { d.s("baseStyle") } else { d.s("style") };
-            let custom_marks = if marks.is_empty() {
-                Value::Null
-            } else {
-                json!({"marks": serde_json::to_value(&marks).unwrap_or_default(), "after": d.s("marksAfter")})
-            };
-            let mut p = json!({
-                "style": style, "startAt": d.n("startAt").unwrap_or(1.0).max(0.0) as u32, "restart": d.s("restart"),
-                "prefix": d.s("prefix"), "suffix": d.s("suffix"), "affixIn": d.s("affixIn"), "refPosition": d.s("refPosition"),
-                "refCharStyle": d.s("refCharStyle"), "paraStyle": d.s("paraStyle"),
-                "separator": d.s("separator").replace("^t", "\t").replace("^m", "\u{2003}").replace("^>", "\u{2002}"),
-                "spaceBefore": pt("spaceBefore"), "spaceBetween": pt("spaceBetween"), "firstBaseline": d.s("firstBaseline"),
-                "firstBaselineMin": pt("firstBaselineMin"), "spanColumns": d.b("spanColumns"),
-                "rule": {"on": d.b("rule.on"), "weight": pt("rule.weight"), "color": d.s("rule.color"), "width": pt("rule.width"),
-                    "offset": pt("rule.offset"), "leftIndent": pt("rule.leftIndent")},
-            });
-            // Unparsable measures keep their current values.
-            if let Some(o) = p.as_object_mut() {
-                o.retain(|_, v| !v.is_null());
-            }
-            if let Some(r) = p.get_mut("rule").and_then(Value::as_object_mut) {
-                r.retain(|_, v| !v.is_null());
-            }
-            // After the measures: null clears the custom marks.
-            if let Some(o) = p.as_object_mut() {
-                o.insert("customMarks".into(), custom_marks);
-            }
-            app.run("footnote.options", p)
-        }
+        "footnoteOptions" => confirm_footnote_options(app, d),
         "alert" => Ok(Value::Null),
         crate::effects_dialog::ID => crate::effects_dialog::confirm(app, &d),
         crate::export_batch_dialog::ID => crate::export_batch_dialog::confirm(app, &d),
