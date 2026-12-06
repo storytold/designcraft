@@ -10495,6 +10495,40 @@ fn cross_reference_text_breaks_at_its_spaces() {
 
 /// Kashida Width caps how many tatweels a kashida takes at one join (#3096): 0 none, and a larger
 /// width lets the same justified line take longer kashidas, the spaces taking what is left.
+/// Kashida Width 1 gives each join one tatweel at every type size. Rounding made one tatweel
+/// measure a hair over a cap of one tatweel, and the join took none at about a third of sizes.
+#[test]
+fn kashida_width_one_inserts_a_tatweel_at_every_size() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('ب', 'o'), ('س', 'n'), ('م', 'm'), (' ', ' '), ('\u{0640}', '_')];
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.set_system_fallback(false);
+    db.add_font(font_mapping("DC Test Kashida Width One", &glyphs).unwrap());
+    let text = "بسم بسم";
+    let (mut d, sid, fid) = doc_with(
+        text,
+        Rect::new(0.0, 0.0, 400.0, 100.0),
+        ParaAttrs {
+            direction: Some(designcraft_doc::TextDirection::RightToLeft),
+            align: Some(Align::FullyJustified),
+            paragraph_kashida_width: Some(Some(1.0)),
+            ..Default::default()
+        },
+    );
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test Kashida Width One".into()));
+    let missed: Vec<f64> = (80..=480)
+        .map(|k| f64::from(k) / 10.0)
+        .filter(|&size| {
+            d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(size));
+            let cs = compose_with_db(&d, d.story(sid).unwrap(), &frame_specs(&d, sid), &ComposeOptions::default(), &db);
+            let line = &cs.frame(fid).unwrap().lines[0];
+            let tatweel = line.glyphs.iter().find(|g| g.len > 0).unwrap().face.glyph_for('\u{0640}');
+            !line.glyphs.iter().any(|g| g.len == 0 && g.gid == tatweel)
+        })
+        .collect();
+    assert!(missed.is_empty(), "no kashida at {} sizes, such as {:?}", missed.len(), missed.first());
+}
+
 #[test]
 fn kashida_width_caps_the_tatweels_at_each_join() {
     use designcraft_fonts::testing::font_mapping;
@@ -10786,6 +10820,43 @@ fn single_word_justification_keeps_a_kashida_in_one_piece() {
     for p in boxes.windows(2).filter(|p| p[0].2 || p[1].2) {
         assert!((p[1].0 - p[0].1).abs() < 1e-6, "a gap of {} beside a tatweel", p[1].0 - p[0].1);
     }
+}
+
+/// A line whose length, shared evenly, gives each join less than one tatweel still takes
+/// kashidas: a join that can't take a whole tatweel passes its share on. Every join got nothing,
+/// and the spaces took the whole length.
+#[test]
+fn kashidas_too_short_for_every_join_go_to_some() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('ب', 'o'), ('س', 'n'), ('م', 'm'), (' ', ' '), ('\u{0640}', '_')];
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.set_system_fallback(false);
+    db.add_font(font_mapping("DC Test Kashida Shares", &glyphs).unwrap());
+    let text = "بسم بسم بسم بسم بسم بسم";
+    let compose = |width: f64, align: Align| {
+        let (mut d, sid, fid) = doc_with(
+            text,
+            Rect::new(0.0, 0.0, width, 100.0),
+            ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(align), ..Default::default() },
+        );
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.font_family = Some("DC Test Kashida Shares".into());
+            f.over.size = Some(24.0);
+        });
+        let cs = compose_with_db(&d, d.story(sid).unwrap(), &frame_specs(&d, sid), &ComposeOptions::default(), &db);
+        cs.frame(fid).unwrap().lines[0].clone()
+    };
+    // The line's natural width, and one tatweel's.
+    let natural = compose(1000.0, Align::Right);
+    let width = natural.glyphs.iter().map(|g| g.adv).sum::<f64>();
+    let g = natural.glyphs.iter().find(|g| g.len > 0 && g.adv > 0.0).unwrap();
+    let tatweel = g.face.glyph_for('\u{0640}');
+    let one = g.face.advance(tatweel) * g.sx;
+    // Room for one and a half tatweels over six words.
+    let line = compose(width + 1.5 * one, Align::FullyJustified);
+    assert_eq!(line.glyphs.iter().filter(|g| g.len > 0).count(), natural.glyphs.iter().filter(|g| g.len > 0).count(), "one line");
+    let tatweels = line.glyphs.iter().filter(|g| g.len == 0 && g.gid == tatweel).count();
+    assert_eq!(tatweels, 1, "one whole tatweel fits the line");
 }
 
 /// Composing a kashida-justified story again shapes none of its lengthened words again. Each
