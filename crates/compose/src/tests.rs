@@ -10773,8 +10773,9 @@ fn a_short_paragraph_in_a_round_frame_takes_a_band_that_holds_its_indents_and_ta
 }
 
 /// How wide a segment of a shaped frame must be for the rest of a paragraph (#3734): the text
-/// with the line's indents, up to the 1.5 em minimum. A tab, whose width only the line's layout
-/// finds, and a forced break, after which more lines follow, keep the minimum.
+/// with the line's indents and the mojikumi spacing at its edges, at its widest, up to the 1.5 em
+/// minimum. A tab, whose width only the line's layout finds, and a forced break, after which more
+/// lines follow, keep the minimum.
 #[test]
 fn a_shaped_frame_segment_holds_the_rest_of_the_paragraph_with_its_indents() {
     let floor = 18.0;
@@ -10790,6 +10791,20 @@ fn a_shaped_frame_segment_holds_the_rest_of_the_paragraph_with_its_indents() {
     let broken = shape_for_script_test("9\u{2028}9");
     assert!(broken.iter().any(|g| g.ch == story::FORCED_LINE_BREAK));
     assert_eq!(rest_width(&broken, 0.0, floor), floor, "a forced break keeps the minimum");
+    // The spacing mojikumi gives the line's first and last glyphs is in the segment.
+    let mut spaced = digit.clone();
+    spaced[0].moji.start = 3.0;
+    spaced.last_mut().unwrap().moji.end = 2.0;
+    assert_eq!(rest_width(&spaced, 0.0, floor), w + 5.0, "the line's edges are spaced");
+    spaced[0].moji.start = floor;
+    assert_eq!(rest_width(&spaced, 0.0, floor), floor);
+    // A negative advance (tight tracking on the last digit) doesn't narrow it below the widest the
+    // line gets before it.
+    let mut tight = shape_for_script_test("999");
+    let one = tight[0].adv;
+    assert!(2.0 * one < floor, "{one}");
+    tight[2].adv = -one / 2.0;
+    assert_eq!(rest_width(&tight, 0.0, floor), 2.0 * one, "the widest point, not the end");
 }
 
 #[test]
