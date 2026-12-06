@@ -1167,6 +1167,12 @@ pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: Sp
     duplicate_from_with_story_map(dst, src, ids, to, off).map(|(items, _)| items)
 }
 
+/// Deep-copy items `entries` `(id, target_spread, offset)` from `src` into `dst`, sharing one story-ID map
+/// so threaded stories and cross-references stay connected across spreads.
+pub fn duplicate_from_placed(dst: &mut Document, src: &Document, entries: &[(ItemId, SpreadRef, Vec2)]) -> Result<Vec<ItemId>> {
+    duplicate_placed_with_story_map(dst, src, entries).map(|(items, _)| items)
+}
+
 /// Copy items and retain the complete story-ID map, including stories in nested groups.
 pub(super) fn duplicate_from_with_story_map(
     dst: &mut Document,
@@ -1175,11 +1181,20 @@ pub(super) fn duplicate_from_with_story_map(
     to: SpreadRef,
     off: Vec2,
 ) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
+    let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
+    duplicate_placed_with_story_map(dst, src, &entries)
+}
+
+fn duplicate_placed_with_story_map(
+    dst: &mut Document,
+    src: &Document,
+    entries: &[(ItemId, SpreadRef, Vec2)],
+) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
     let mut out = Vec::new();
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
     let mut item_ids = HashMap::new();
-    for id in ids {
-        let Some(it) = src.item(*id) else { continue };
+    for &(id, to, off) in entries {
+        let Some(it) = src.item(id) else { continue };
         let mut copy = it.clone();
         copy.xf = Affine::translate(off) * copy.xf;
         if !renumber_in(dst, src, &mut copy, &mut story_map, 0, true, &mut item_ids) {

@@ -694,6 +694,13 @@ impl Document {
         Ok(())
     }
 
+    /// Whether [`Self::move_pages`] can reorder a multi-page selection in this document.
+    /// Multi-page moves flatten to single-page spreads and repaginate, which is unsupported when
+    /// any multi-page spread has `allow_shuffle == false`.
+    pub fn supports_multi_page_move(&self) -> bool {
+        !self.spreads.iter().any(|sp| !sp.allow_shuffle && sp.pages.len() > 1)
+    }
+
     /// Move distinct absolute `pages` (preserving their order relative to one another) to the gap
     /// before `insert_at` (`0..=page_count()`; items travel with their pages).
     pub fn move_pages(&mut self, pages: &[usize], insert_at: usize) -> Result<()> {
@@ -713,7 +720,7 @@ impl Document {
         let (Some(&first), Some(&last)) = (moving.first(), moving.last()) else {
             return Ok(());
         };
-        if self.spreads.iter().any(|sp| !sp.allow_shuffle && sp.pages.len() > 1) {
+        if !self.supports_multi_page_move() {
             return Err(DocError::Invalid("moving pages with a non-shuffling multi-page spread is not supported".into()));
         }
         let dest = insert_at.saturating_sub(moving.partition_point(|&m| m < insert_at));

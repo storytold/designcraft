@@ -402,13 +402,12 @@ fn menu_rows(ui: &mut Ui, entries: &[MenuEntry], picked: &mut Option<Act>) {
 pub(super) fn panel_menu(
     app: &mut DesignApp,
     ui: &mut Ui,
-    doc: &designcraft_doc::Document,
-    layouts: &[designcraft_doc::LayoutRange],
+    (doc, layouts): (&designcraft_doc::Document, &[designcraft_doc::LayoutRange]),
     selected: &[usize],
-    abs: usize,
-    si: usize,
+    (abs, si): (usize, usize),
+    allow_delete: bool,
 ) {
-    let entries = page_entries(app, doc, layouts, selected, abs, si);
+    let entries = page_entries(app, (doc, layouts), selected, (abs, si), allow_delete);
     let mut picked = None;
     menu_rows(ui, &entries, &mut picked);
     if let Some(act) = picked {
@@ -742,7 +741,7 @@ fn pages(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &
         let out = PageCell::plain().id_salt("pages_empty").show_at(ui, empty);
         let lang = app.ui.language.clone();
         let label = crate::i18n::tr(&lang, "Pages").to_owned();
-        if let Some(act) = context_menu(ui, label, &out.response, || empty_entries(&lang, p.cur)) {
+        if let Some(act) = context_menu(ui, label, &out.response, || empty_entries(&lang, &p.selected_pages, p.cur)) {
             act.run(app, doc, &p.layouts);
         }
     });
@@ -955,7 +954,7 @@ fn page(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &P
         *drop = Some((payload, abs, op == DropOperation::Copy));
     }
     let label = crate::i18n::tr(&app.ui.language, "Pages").to_owned();
-    if let Some(act) = context_menu(ui, label, &out.response, || page_entries(app, doc, &p.layouts, &p.selected_pages, abs, si)) {
+    if let Some(act) = context_menu(ui, label, &out.response, || page_entries(app, (doc, &p.layouts), &p.selected_pages, (abs, si), true)) {
         act.run(app, doc, &p.layouts);
     }
 }
@@ -1073,9 +1072,9 @@ fn footer_contents(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Docu
     let explicit = explicit_selection(app, doc);
     let delete_targets: Vec<usize> = explicit.clone().unwrap_or_else(|| vec![cur]);
     let fallback_targets: Vec<usize> = explicit.filter(|v| !v.is_empty()).unwrap_or_else(|| vec![cur]);
-    // A page has an absolute index: retire held input when its document, revision or selection target changes.
+    // A page has an absolute index: retire held input when its document, revision or current-page target changes.
     let target = app.session.active().map(|st| (st.uid, st.identity_epoch, st.revision, st.editing_parents));
-    let footer_id = ui.scope_id().with(("pages-footer", target, cur, &delete_targets));
+    let footer_id = ui.scope_id().with(("pages-footer", target, cur));
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
     let dragging = drag::active::<PageDrag>(ui.ctx()).is_some();

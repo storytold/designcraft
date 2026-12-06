@@ -283,7 +283,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         let sp = src_doc.spreads.get(si).cloned().ok_or_else(|| bad(ID, "no such spread"))?;
                         sources.push(sp);
                     }
-                    let mut first_copy = None;
+                    let mut first_copy_id: Option<designcraft_doc::PageId> = None;
                     for sp in &sources {
                         let after = if at_end {
                             d.page_count().saturating_sub(1)
@@ -294,10 +294,17 @@ pub fn specs() -> Vec<CommandSpec> {
                                 .unwrap_or_else(|| d.page_count().saturating_sub(1))
                         };
                         let parent = sp.pages.first().and_then(|pg| pg.parent);
-                        d.insert_pages(Some(after), sp.pages.len(), parent)?;
+                        let dst_ids = d.insert_pages(Some(after), sp.pages.len(), parent)?;
+                        if let Some(&id) = dst_ids.first() {
+                            first_copy_id.get_or_insert(id);
+                        }
                         // The copies are the pages they copy: size, margins, columns, guides, liquid rule.
-                        for (k, src) in sp.pages.iter().enumerate() {
-                            let Some((nsi, npi)) = d.page_loc(after + 1 + k) else { continue };
+                        for (src, &dst_id) in sp.pages.iter().zip(&dst_ids) {
+                            let Some((nsi, npi)) =
+                                d.spreads.iter().enumerate().find_map(|(si, nsp)| nsp.pages.iter().position(|pg| pg.id == dst_id).map(|pi| (si, pi)))
+                            else {
+                                continue;
+                            };
                             let nsp = std::sync::Arc::make_mut(&mut d.spreads[nsi]);
                             let pg = &mut nsp.pages[npi];
                             let dx = pg.x - src.x;
@@ -310,12 +317,28 @@ pub fn specs() -> Vec<CommandSpec> {
                             }
                             nsp.relayout();
                         }
-                        // Copy items onto the new spread(s) at the same positions from the pre-mutation snapshot.
-                        let ids: Vec<_> = sp.items.iter().map(|i| i.id).collect();
-                        let (nsi, _) = d.page_loc(after + 1).ok_or_else(|| bad(ID, "insert failed"))?;
-                        crate::cmd::object::duplicate_from(d, &src_doc, &ids, designcraft_doc::SpreadRef::Doc(nsi), designcraft_geom::Vec2::ZERO)?;
+                        // Resolve each copied page's settled spread and X coordinate after `relayout`, then copy items
+                        // onto the corresponding copied pages from the pre-mutation snapshot.
+                        let mut dst_pages = Vec::with_capacity(dst_ids.len());
+                        for &dst_id in &dst_ids {
+                            let loc = d
+                                .spreads
+                                .iter()
+                                .enumerate()
+                                .find_map(|(nsi, nsp)| nsp.pages.iter().find(|pg| pg.id == dst_id).map(|pg| (nsi, pg.x)))
+                                .ok_or_else(|| bad(ID, "insert failed"))?;
+                            dst_pages.push(loc);
+                        }
+                        let mut placed = Vec::with_capacity(sp.items.len());
+                        for it in &sp.items {
+                            let pi = sp.page_at_x(it.bounds().center().x).unwrap_or(0);
+                            let Some(src_pg) = sp.pages.get(pi) else { continue };
+                            let Some(&(nsi, dst_x)) = dst_pages.get(pi) else { continue };
+                            let dx = dst_x - src_pg.x;
+                            placed.push((it.id, designcraft_doc::SpreadRef::Doc(nsi), designcraft_geom::Vec2::new(dx, 0.0)));
+                        }
+                        crate::cmd::object::duplicate_from_placed(d, &src_doc, &placed)?;
                         let first = after + 1;
-                        first_copy.get_or_insert(first);
                         if !multi && let Some(to) = to {
                             // Moving a page shifts the ones between; order the moves so each copy keeps
                             // its place among the others.
@@ -332,7 +355,8 @@ pub fn specs() -> Vec<CommandSpec> {
                             return Ok(json!({"page": to}));
                         }
                     }
-                    Ok(json!({"page": first_copy.unwrap_or(0)}))
+                    let page = first_copy_id.and_then(|id| d.pages().find(|(_, _, pg)| pg.id == id).map(|(abs, _, _)| abs)).unwrap_or(0);
+                    Ok(json!({"page": page}))
                 })
             }
         ),

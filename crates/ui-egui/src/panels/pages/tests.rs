@@ -1010,4 +1010,95 @@ mod framework_path {
         steps(&mut h, 3);
         assert_eq!(document(&h).page_count(), 8);
     }
+
+    /// Selecting a parent clears all page selections, including the current page (Page 1), rather than falling back to `[cur]`.
+    #[test]
+    fn clicking_a_parent_clears_all_page_selections_including_current_page() {
+        let mut h = open(app_with(4, false), vec2(300.0, 760.0));
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+        assert!(selected(&h, "Page 1") && selected(&h, "Page 2") && selected(&h, "Page 3"));
+
+        click(&mut h, "A-Parent");
+        assert!(!selected(&h, "Page 1") && !selected(&h, "Page 2") && !selected(&h, "Page 3"));
+        assert!(selected(&h, "A-Parent"));
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(Vec::new()));
+        assert_eq!(selected_pages(h.state(), &document(&h), 0, false), Vec::<usize>::new());
+    }
+
+    /// Explicitly clearing the page selection keeps Delete Page / Delete Spread disabled in the dock's Pages panel menu.
+    #[test]
+    fn panel_menu_disables_delete_after_explicit_clear_instead_of_deleting_current_page() {
+        let mut app = app_with(4, true);
+        app.ui.dock_tab = "pages".into();
+        let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
+
+        // Double-click Page 2 so the current page lies on 2-page spread 1, then Cmd+click Page 2 to explicitly clear.
+        let at = h.get_by_label("Page 2").rect().center();
+        h.input_mut().events.push(Event::PointerMoved(at));
+        for pressed in [true, false, true, false] {
+            h.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        }
+        h.run_steps(4);
+        assert_eq!(crate::canvas::current_page(&h.state().app), Some(1));
+        h.input_mut().events.push(Event::ModifiersChanged(Modifiers::COMMAND));
+        for pressed in [true, false] {
+            h.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::COMMAND });
+        }
+        h.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(4);
+        assert_eq!(explicit_selection(&h.state().app, &h.state().app.session.doc().unwrap().doc), Some(Vec::new()));
+
+        let opener = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Pages Panel Menu")).rect().center();
+        h.input_mut().events.push(Event::PointerMoved(opener));
+        for pressed in [true, false] {
+            h.input_mut().events.push(Event::PointerButton { pos: opener, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        }
+        h.run_steps(4);
+
+        let delete_page = h.get_by_label("Delete Page");
+        let delete_spread = h.get_by_label("Delete Spread");
+        assert!(delete_page.accesskit_node().is_disabled(), "Delete Page must be disabled after explicit clear");
+        assert!(delete_spread.accesskit_node().is_disabled(), "Delete Spread must be disabled after explicit clear");
+        delete_page.click();
+        h.run_steps(3);
+        assert_eq!(h.state().app.session.doc().unwrap().doc.page_count(), 4);
+    }
+
+    /// Move Pages… from the page menu keeps `{from, to}` for a single/unselected page and opens `{pages}` for a multi-selection.
+    #[test]
+    fn move_pages_from_menu_opens_group_dialog_for_multi_selection_and_moves_together() {
+        let mut h = open(app_with(4, false), vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+
+        // Right-clicking an unselected page opens the single-page Move dialog.
+        right_click(&mut h, "Page 3");
+        click(&mut h, "Move Pages…");
+        let d = h.state().ui.dialog.as_ref().expect("single Move Pages dialog");
+        assert_eq!(d.id, "cmd:layout.pages.move");
+        assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(2)), Some(&json!(2)), None));
+        h.state_mut().ui.dialog = None;
+        steps(&mut h, 2);
+
+        // Right-clicking a selected page opens the group Move dialog and confirming moves both pages in one undo step.
+        right_click(&mut h, "Page 2");
+        click(&mut h, "Move Pages…");
+        let d = h.state_mut().ui.dialog.as_mut().expect("group Move Pages dialog");
+        assert_eq!(d.id, "cmd:layout.pages.move");
+        assert_eq!((d.fields.get("pages"), d.fields.get("from")), (Some(&json!([1, 3])), None));
+        d.fields.insert("before".into(), json!("0"));
+        crate::dialogs::confirm(h.state_mut()).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(ids(&h), [orig[1], orig[3], orig[0], orig[2]]);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(ids(&h), orig);
+    }
 }

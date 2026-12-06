@@ -677,4 +677,63 @@ mod move_pages_tests {
         assert!(crate::check_params("layout.pages.duplicateSpread", &json!({"spreads": [0, 4], "atEnd": true})).is_ok());
         assert!(crate::check_params("layout.pages.duplicateSpread", &json!({"spread": 0, "atEnd": true})).is_ok());
     }
+
+    #[test]
+    fn duplicate_spreads_places_items_on_corresponding_copied_pages_when_spread_splits() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 4, "width": 400, "height": 600, "facingPages": true})).unwrap();
+        let f0 = s.execute("frame.create", &json!({"spread": 0, "rect": [50, 50, 150, 100], "content": "text", "text": "S0"})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let f1 =
+            s.execute("frame.create", &json!({"spread": 1, "rect": [80, 100, 180, 150], "content": "text", "text": "Split thread"})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        let f2 = s.execute("frame.create", &json!({"spread": 1, "rect": [520, 100, 620, 150], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("text.thread", &json!({"from": f1, "to": f2})).unwrap();
+        let orig_story = s.doc().unwrap().doc.item(designcraft_doc::ItemId(f1)).unwrap().text_frame().unwrap().story;
+        let orig_ids = [designcraft_doc::ItemId(f0), designcraft_doc::ItemId(f1), designcraft_doc::ItemId(f2)];
+
+        // Duplicating spreads [0, 1] shifts spread 1's copy so its left and right pages land on two different spreads.
+        s.execute("layout.pages.duplicateSpread", &json!({"spreads": [0, 1]})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        assert_eq!(d.page_count(), 7);
+
+        let items_on =
+            |abs: usize| d.spreads.iter().flat_map(|sp| sp.items.iter()).filter(|it| d.page_of_item(it.id) == Some(abs)).cloned().collect::<Vec<_>>();
+        assert_eq!(items_on(0).len(), 1);
+        assert_eq!(items_on(1).len(), 1, "spread 0 copy on page 1");
+        assert_eq!(items_on(2).len(), 1, "original left page shifted to page 2");
+        assert_eq!(items_on(3).len(), 1, "original right page shifted to page 3");
+        assert_eq!(items_on(4).len(), 1, "copied left page landed on right slot of spread 2");
+        assert_eq!(items_on(5).len(), 1, "copied right page landed on left slot of spread 3");
+        assert!(items_on(6).is_empty());
+
+        let c_p1 = &items_on(4)[0];
+        let c_p2 = &items_on(5)[0];
+        assert!(!orig_ids.contains(&c_p1.id) && !orig_ids.contains(&c_p2.id));
+        let (s_p1, i_p1) = d.page_loc(4).unwrap();
+        let (s_p2, i_p2) = d.page_loc(5).unwrap();
+        assert_ne!(s_p1, s_p2, "the two copied pages split across spreads");
+        assert!((c_p1.bounds().center().x - d.spreads[s_p1].pages[i_p1].x - 130.0).abs() < 1e-6);
+        assert!((c_p2.bounds().center().x - d.spreads[s_p2].pages[i_p2].x - 170.0).abs() < 1e-6);
+        let copied_story = c_p1.text_frame().unwrap().story;
+        assert_ne!(copied_story, orig_story);
+        assert_eq!(d.next_frame(c_p1.id), Some(c_p2.id), "threaded story continues across the split spreads");
+    }
+
+    #[test]
+    fn duplicate_spreads_returns_shifted_first_copy_index_for_descending_spreads() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 8, "facingPages": true})).unwrap();
+        let orig_p7_id = s.doc().unwrap().doc.page(7).unwrap().id;
+        s.execute("frame.create", &json!({"spread": 4, "rect": [50, 50, 150, 150]})).unwrap();
+
+        let r = s.execute("layout.pages.duplicateSpread", &json!({"spreads": [4, 0], "atEnd": false})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        assert_eq!(d.page_count(), 10);
+        // Duplicating spread 4 inserts at index 8, then duplicating spread 0 inserts at index 1 and shifts spread 4's copy to 9.
+        assert_eq!(d.page(8).unwrap().id, orig_p7_id);
+        assert_eq!(r["page"], 9);
+    }
 }

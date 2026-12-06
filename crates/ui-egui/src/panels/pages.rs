@@ -689,12 +689,14 @@ pub fn panel_menu(app: &mut DesignApp, ui: &mut egui::Ui) {
     let Some(st) = app.session.active() else { return };
     let doc = st.doc.clone();
     let cur = crate::canvas::current_page(app).unwrap_or(0);
-    let selected = selected_pages(app, &doc, cur, st.editing_parents);
+    let explicit = explicit_selection(app, &doc);
+    let explicit_empty = explicit.as_ref().is_some_and(Vec::is_empty);
+    let selected = explicit.unwrap_or_else(|| if !st.editing_parents && cur < doc.page_count() { vec![cur] } else { Vec::new() });
     let lead = selected.first().copied().unwrap_or(cur);
     let Some((si, _)) = doc.page_loc(lead).or_else(|| doc.page_loc(cur)) else { return };
     let layouts = doc.layouts();
     // The dock's menu button opens a framework menu: its rows are `MenuItem`s.
-    framework::panel_menu(app, ui, &doc, &layouts, &selected, lead, si);
+    framework::panel_menu(app, ui, (&doc, &layouts), &selected, (lead, si), !explicit_empty);
 }
 
 /// Panel Options…, with the panel's current options.
@@ -776,9 +778,13 @@ pub(crate) fn selected_parent(app: &DesignApp) -> Option<SpreadId> {
 
 /// Select parent `id` (None: none) of the active document in the parents list.
 pub(crate) fn select_parent(app: &mut DesignApp, id: Option<SpreadId>) {
-    app.ui.pages_selected_parent = id.zip(app.session.active().map(|st| st.uid)).map(|(id, uid)| (uid, id));
-    if id.is_some() {
-        app.ui.pages_selection = None;
+    if let Some(uid) = app.session.active().map(|st| st.uid) {
+        app.ui.pages_selected_parent = id.map(|id| (uid, id));
+        if id.is_some() {
+            app.ui.pages_selection = Some(crate::state::PagesSelection { uid, pages: Vec::new(), anchor: None });
+        }
+    } else {
+        app.ui.pages_selected_parent = None;
     }
 }
 
@@ -842,7 +848,7 @@ impl ParentAction {
 #[derive(Clone)]
 enum Act {
     InsertPages(usize),
-    MovePages(usize),
+    MovePages(Vec<usize>),
     DuplicateSpread {
         si: usize,
         at_end: bool,
@@ -884,15 +890,23 @@ impl Act {
             Act::InsertPages(page) => {
                 crate::dialogs::open_insert_pages(app, page);
             }
-            Act::MovePages(page) => {
-                app.ui.dialog = Some(crate::dialogs::Dialog::new("cmd:layout.pages.move", json!({"from": page, "to": page})));
+            Act::MovePages(pages) => {
+                let params = if pages.len() > 1 {
+                    json!({"pages": pages})
+                } else {
+                    let page = pages.first().copied().unwrap_or(0);
+                    json!({"from": page, "to": page})
+                };
+                app.ui.dialog = Some(crate::dialogs::Dialog::new("cmd:layout.pages.move", params));
             }
             Act::DuplicateSpread { si, at_end } => {
                 let params = if at_end { json!({"spread": si, "atEnd": true}) } else { json!({"spread": si}) };
                 let _ = app.run("layout.pages.duplicateSpread", params);
             }
             Act::DeletePages(pages) => {
-                let _ = crate::dialogs::delete_pages(app, pages);
+                if !pages.is_empty() {
+                    let _ = crate::dialogs::delete_pages(app, pages);
+                }
             }
             Act::NewParent => {
                 crate::menus::activate(app, "layout.parents.new", &serde_json::Value::Null);
@@ -973,11 +987,12 @@ impl MenuEntry {
 }
 
 /// The entries of the menu on the panel's empty part, as InDesign's: the commands that need no page.
-fn empty_entries(lang: &str, cur: usize) -> Vec<MenuEntry> {
+fn empty_entries(lang: &str, selected: &[usize], cur: usize) -> Vec<MenuEntry> {
     let tr = |label: &str| crate::i18n::tr(lang, label).to_owned();
+    let move_pages = if selected.len() > 1 { selected.to_vec() } else { vec![cur] };
     vec![
         MenuEntry::item(tr("Insert Pages…"), Act::InsertPages(cur)),
-        MenuEntry::item(tr("Move Pages…"), Act::MovePages(cur)),
+        MenuEntry::item(tr("Move Pages…"), Act::MovePages(move_pages)),
         MenuEntry::Sep,
         MenuEntry::item(tr("Panel Options…"), Act::PanelOptions),
     ]
@@ -1029,27 +1044,28 @@ fn parent_entries(lang: &str, doc: &designcraft_doc::Document, target: Option<Sp
 /// shuffling.
 fn page_entries(
     app: &DesignApp,
-    doc: &designcraft_doc::Document,
-    layouts: &[designcraft_doc::LayoutRange],
+    (doc, layouts): (&designcraft_doc::Document, &[designcraft_doc::LayoutRange]),
     selected: &[usize],
-    abs: usize,
-    si: usize,
+    (abs, si): (usize, usize),
+    allow_delete: bool,
 ) -> Vec<MenuEntry> {
     let lang = app.ui.language.as_str();
     let tr = |label: &str| crate::i18n::tr(lang, label).to_owned();
     let multi = selected.len() > 1 && selected.contains(&abs);
     let target_pages = if multi { selected.to_vec() } else { vec![abs] };
+    let delete_pages = if allow_delete { target_pages.clone() } else { Vec::new() };
     let pages_in_spread = doc.spreads.get(si).map_or(1, |sp| sp.pages.len());
     let mut entries = vec![
         MenuEntry::item(tr("Insert Pages…"), Act::InsertPages(abs)),
-        MenuEntry::item(tr("Move Pages…"), Act::MovePages(abs)),
+        MenuEntry::item(tr("Move Pages…"), Act::MovePages(target_pages.clone())),
         MenuEntry::item(tr("Duplicate Spread"), Act::DuplicateSpread { si, at_end: false }),
         MenuEntry::item(tr("Duplicate Spread at End of Document"), Act::DuplicateSpread { si, at_end: true }),
-        MenuEntry::item(if multi { tr("Delete Pages") } else { tr("Delete Page") }, Act::DeletePages(target_pages.clone())),
+        MenuEntry::item(if multi { tr("Delete Pages") } else { tr("Delete Page") }, Act::DeletePages(delete_pages)).enabled(allow_delete),
     ];
     if pages_in_spread > 1 {
         let first = doc.first_page_of_spread(si);
-        entries.push(MenuEntry::item(tr("Delete Spread"), Act::DeletePages((first..first.saturating_add(pages_in_spread)).collect())));
+        let spread_pages = if allow_delete { (first..first.saturating_add(pages_in_spread)).collect() } else { Vec::new() };
+        entries.push(MenuEntry::item(tr("Delete Spread"), Act::DeletePages(spread_pages)).enabled(allow_delete));
     }
     entries.push(MenuEntry::Sep);
     entries.extend(parent_entries(lang, doc, target_parent(app, doc), true));
