@@ -802,4 +802,66 @@ mod framework_path {
         assert_eq!((dialog.id.as_str(), dialog.fields.get("page")), ("numberingSection", Some(&json!(3))));
         assert_eq!(crate::canvas::current_page(h.state()), Some(2), "the clicked page came into view");
     }
+
+    /// Apply Parent to Pages… opens from a page's context menu, the Pages panel menu, and the Layout menu prefilled
+    /// with the page and applies the chosen parent to a 1-based range.
+    #[test]
+    fn apply_parent_to_pages_opens_from_page_panel_and_layout_menus() {
+        let mut app = app_with(5, false);
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let a = app.session.doc().unwrap().doc.parents[0].id;
+        let b = app.session.doc().unwrap().doc.parents[1].id;
+        let mut h = open(app, vec2(320.0, 700.0));
+
+        right_click(&mut h, "Page 3");
+        click(&mut h, "Apply Parent to Pages…");
+        let d = h.state().ui.dialog.as_ref().expect("applyParent opened from page context menu");
+        assert_eq!((d.id.as_str(), d.s("pages").as_str(), d.s("parent").as_str()), ("applyParent", "3", a.0.to_string().as_str()));
+        crate::dialogs::cancel(h.state_mut());
+
+        select_parent(h.state_mut(), Some(b));
+        crate::menus::activate(h.state_mut(), "layout.pages.applyParent", &serde_json::Value::Null);
+        let d = h.state().ui.dialog.as_ref().expect("applyParent opened from Layout menu");
+        assert_eq!((d.id.as_str(), d.s("pages").as_str(), d.s("parent").as_str()), ("applyParent", "1", b.0.to_string().as_str()));
+        crate::dialogs::cancel(h.state_mut());
+
+        h.state_mut().run("layout.selectPage", json!({"page": 4})).unwrap();
+        crate::menus::activate(h.state_mut(), "layout.pages.applyParent", &serde_json::Value::Null);
+        let d = h.state().ui.dialog.as_ref().expect("applyParent uses selected page");
+        assert_eq!(d.s("pages"), "4");
+        crate::dialogs::cancel(h.state_mut());
+
+        // Pages panel menu (`panels::pages::panel_menu`) uses `page_entries` for the current page.
+        let mut panel_menu_app = app_with(5, false);
+        panel_menu_app.canvas_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 800.0)));
+        crate::canvas::go_to_page(&mut panel_menu_app, 1);
+        panel_menu_app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let b_id = panel_menu_app.session.doc().unwrap().doc.parents[1].id;
+        let ctx = egui::Context::default();
+        panel_menu_app.install_framework(&ctx);
+        panel_menu_app.raw_input_hook(&ctx, &mut egui::RawInput::default());
+        let mut ready = false;
+        let mut menu_h = Harness::builder().with_context(ctx).with_size(vec2(320.0, 400.0)).build_ui_state(
+            move |ui, app: &mut DesignApp| {
+                if !ready {
+                    crate::theme::install_fonts(ui.ctx(), &app.ui.language);
+                    ready = true;
+                    return;
+                }
+                if app.ui.dialog.is_none() {
+                    super::super::panel_menu(app, ui);
+                }
+            },
+            panel_menu_app,
+        );
+        steps(&mut menu_h, 3);
+        click(&mut menu_h, "Apply Parent to Pages…");
+        let d = menu_h.state_mut().ui.dialog.as_mut().expect("applyParent opened from Pages panel menu");
+        assert_eq!((d.id.as_str(), d.s("pages").as_str()), ("applyParent", "2"));
+        d.fields.insert("parent".into(), json!(b_id.0.to_string()));
+        d.fields.insert("pages".into(), json!("2-4"));
+        crate::dialogs::confirm(menu_h.state_mut()).unwrap();
+        let parents: Vec<_> = (0..5).map(|i| document(&menu_h).page(i).unwrap().parent).collect();
+        assert_eq!(parents[1..4], [Some(b_id), Some(b_id), Some(b_id)]);
+    }
 }

@@ -1,5 +1,6 @@
 //! Framework forms of the small dialogs: Alert, Unsaved Changes (Close Document), Delete Pages, Update Link, New
-//! Workspace, Rectangle (frame size), Go to Row, Go to Page, Insert Pages, Pages Panel Options and Parent Options.
+//! Workspace, Rectangle (frame size), Go to Row, Go to Page, Insert Pages, Apply Parent to Pages, Pages Panel Options
+//! and Parent Options.
 //!
 //! Each form edits the same `Dialog` draft its native body edits, and OK and Cancel go through the host's `confirm` and
 //! `cancel`, so the commands, the document and its undo steps are the ones the native windows produced. The native
@@ -8,6 +9,7 @@
 use super::Form;
 use crate::DesignApp;
 use crate::dialogs::Dialog;
+use craft_theme::variant::Tone;
 use craft_ui_panels::sections::GroupBox;
 use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup};
@@ -42,6 +44,8 @@ pub(crate) const GO_TO_ROW: Form = Form::new(go_to_row);
 pub(crate) const GO_TO_PAGE: Form = Form::new(go_to_page);
 /// Insert Pages: how many, where and with which parent.
 pub(crate) const INSERT_PAGES: Form = Form::new(insert_pages).width(440.0);
+/// Apply Parent to Pages: which parent and which 1-based page range.
+pub(crate) const APPLY_PARENT: Form = Form::new(apply_parent).width(380.0);
 /// Panel Options of the Pages panel.
 pub(crate) const PAGES_PANEL_OPTIONS: Form = Form::new(pages_panel_options).width(380.0);
 /// Parent Options: prefix, name and Based on Parent.
@@ -374,6 +378,45 @@ fn parent_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
     None
 }
 
+/// Apply Parent to Pages: which parent (including [None]) and which 1-based page range.
+fn apply_parent(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let st = app.session.active()?;
+    let (title, apply_label, to_pages, placeholder) =
+        (tr(app, "Apply Parent to Pages"), tr(app, "Apply Parent:"), tr(app, "To Pages:"), tr(app, "1-5, 8, all"));
+    let mut parents = vec![(String::new(), tr(app, "[None]"))];
+    parents.extend(st.doc.parents.iter().map(|p| (p.id.0.to_string(), p.parent.as_ref().map(|i| i.label()).unwrap_or_default())));
+    let parent_before = d.s("parent");
+    let pages_before = d.s("pages");
+    Stack::new().id_salt("simple_apply_parent").fill_width().show(ui, |ui, _| {
+        FieldGroup::new(title.clone()).show(ui, |ui, _| {
+            Field::new(apply_label.clone())
+                .id_salt("simple_apply_parent_pick")
+                .show(ui, |ui, _| choice(ui, d, "parent", apply_label.clone(), &parents, true));
+            Field::new(to_pages.clone()).id_salt("simple_apply_parent_pages").show(ui, |ui, _| {
+                let mut text = d.s("pages");
+                let out = TextField::new(to_pages.clone(), Bind::given(text.clone()))
+                    .id_salt(("simple_text", "pages"))
+                    .limit(None::<usize>)
+                    .placeholder(placeholder.clone())
+                    .show(ui);
+                for event in out.events {
+                    event.apply(&mut text);
+                }
+                if text != d.s("pages") {
+                    d.fields.insert("pages".into(), Value::String(text));
+                }
+            });
+        });
+        if d.s("parent") != parent_before || d.s("pages") != pages_before {
+            d.fields.remove("status");
+        }
+        if let Some(message) = status(app, d) {
+            Text::new(message).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
+        }
+    });
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,8 +514,12 @@ mod tests {
         for pressed in [true, false] {
             event(h, Event::Key { key: Key::A, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND });
         }
-        event(h, Event::Text(text.into()));
         event(h, Event::ModifiersChanged(Modifiers::NONE));
+        if text.is_empty() {
+            key(h, Key::Backspace);
+        } else {
+            event(h, Event::Text(text.into()));
+        }
         steps(h, 3);
     }
 
@@ -504,6 +551,7 @@ mod tests {
             "goToRow",
             "goToPage",
             "insertPages",
+            "applyParent",
             "pagesPanelOptions",
             "parentOptions",
         ] {
@@ -900,6 +948,108 @@ mod tests {
         assert_eq!(doc.parents[1].parent.as_ref().unwrap().prefix, "B", "nothing changed");
     }
 
+    #[test]
+    fn apply_parent_applies_range_and_none_in_one_undo_step_and_cancel_leaves_document() {
+        let mut app = app_of(5);
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let a = app.session.doc().unwrap().doc.parents[0].id;
+        let b = app.session.doc().unwrap().doc.parents[1].id;
+        let parents = |h: &Window| {
+            let doc = &h.state().session.doc().unwrap().doc;
+            (0..5).map(|i| doc.page(i).unwrap().parent).collect::<Vec<_>>()
+        };
+
+        // Prefills from page 2's parent (A-Parent) and 1-based page number "2".
+        crate::dialogs::open_apply_parent(&mut app, 1);
+        assert_eq!(app.ui.dialog.as_ref().map(|d| (d.id.as_str(), d.s("pages"), d.s("parent"))), Some(("applyParent", "2".into(), a.0.to_string())));
+
+        // When a parent is selected in the Pages panel, it prefills that parent instead.
+        crate::panels::pages::select_parent(&mut app, Some(b));
+        crate::dialogs::open_apply_parent(&mut app, 1);
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.s("parent")), Some(b.0.to_string()));
+        crate::panels::pages::select_parent(&mut app, None);
+        crate::dialogs::open_apply_parent(&mut app, 1);
+
+        let mut h = open(app);
+        assert!(h.query_by_role_and_label(Role::Dialog, "Apply Parent to Pages").is_some());
+        assert!(h.query_by_role_and_label(Role::ComboBox, "Apply Parent:").is_some());
+        assert!(h.query_by_role_and_label(Role::TextInput, "To Pages:").is_some());
+
+        pick(&mut h, "Apply Parent:", "B-Parent");
+        type_into(&mut h, Role::TextInput, "To Pages:", "1-3, 5");
+        assert_eq!(parents(&h), [Some(a); 5], "the draft changes nothing until OK");
+
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(parents(&h), [Some(b), Some(b), Some(b), Some(a), Some(b)]);
+        assert_eq!(journal(&h, "layout.pages.applyParent"), vec![json!({"pages": "1-3, 5", "parent": b.0})]);
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(parents(&h), [Some(a); 5], "one undo step restores all pages");
+
+        crate::dialogs::open_apply_parent(h.state_mut(), 0);
+        steps(&mut h, 3);
+        pick(&mut h, "Apply Parent:", "[None]");
+        type_into(&mut h, Role::TextInput, "To Pages:", "all");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(parents(&h), [None; 5]);
+
+        crate::dialogs::open_apply_parent(h.state_mut(), 0);
+        steps(&mut h, 3);
+        pick(&mut h, "Apply Parent:", "B-Parent");
+        type_into(&mut h, Role::TextInput, "To Pages:", "1-2");
+        let before = h.state().session.journal.len();
+        click(&mut h, Role::Button, "Cancel");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(h.state().session.journal.len(), before);
+        assert_eq!(parents(&h), [None; 5]);
+    }
+
+    #[test]
+    fn apply_parent_refuses_invalid_or_out_of_range_range_and_keeps_draft() {
+        let mut app = app_of(4);
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let a = app.session.doc().unwrap().doc.parents[0].id;
+        crate::dialogs::open_apply_parent(&mut app, 0);
+        let mut h = open(app);
+        pick(&mut h, "Apply Parent:", "B-Parent");
+
+        // Out-of-range keeps the dialog open with what was typed and why.
+        type_into(&mut h, Role::TextInput, "To Pages:", "2-9");
+        click(&mut h, Role::Button, "OK");
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("applyParent"));
+        assert_eq!(dialog(&h).s("pages"), "2-9");
+        let reason = dialog(&h).s("status");
+        assert!(!reason.is_empty() && shows(&h, &reason), "the reason shows: {reason:?}");
+        for i in 0..4 {
+            assert_eq!(h.state().session.doc().unwrap().doc.page(i).unwrap().parent, Some(a));
+        }
+
+        // Empty range is refused rather than applying to all pages.
+        type_into(&mut h, Role::TextInput, "To Pages:", "");
+        click(&mut h, Role::Button, "OK");
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("applyParent"));
+        assert_eq!(dialog(&h).s("pages"), "");
+        let empty_reason = dialog(&h).s("status");
+        assert!(!empty_reason.is_empty() && shows(&h, &empty_reason), "the reason shows: {empty_reason:?}");
+        for i in 0..4 {
+            assert_eq!(h.state().session.doc().unwrap().doc.page(i).unwrap().parent, Some(a));
+        }
+
+        // Editing the range clears the stale error and allows confirming a valid range.
+        type_into(&mut h, Role::TextInput, "To Pages:", "2-3");
+        assert!(dialog(&h).fields.get("status").is_none(), "editing clears stale error");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        let doc = &h.state().session.doc().unwrap().doc;
+        let b = doc.parents[1].id;
+        assert_eq!(
+            (doc.page(0).unwrap().parent, doc.page(1).unwrap().parent, doc.page(2).unwrap().parent, doc.page(3).unwrap().parent),
+            (Some(a), Some(b), Some(b), Some(a))
+        );
+    }
+
     /// One Escape cancels each of these dialogs with no command, as InDesign's do.
     #[test]
     fn escape_cancels_each_simple_dialog_without_a_command() {
@@ -915,6 +1065,11 @@ mod tests {
             Box::new(|| {
                 let mut app = app_of(3);
                 crate::dialogs::open_insert_pages(&mut app, 0);
+                app
+            }),
+            Box::new(|| {
+                let mut app = app_of(3);
+                crate::dialogs::open_apply_parent(&mut app, 0);
                 app
             }),
             Box::new(|| {

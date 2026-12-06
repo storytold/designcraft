@@ -184,6 +184,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "goToRow" => Some(simple_forms::GO_TO_ROW),
         "goToPage" => Some(simple_forms::GO_TO_PAGE),
         "insertPages" => Some(simple_forms::INSERT_PAGES),
+        "applyParent" => Some(simple_forms::APPLY_PARENT),
         "pagesPanelOptions" => Some(simple_forms::PAGES_PANEL_OPTIONS),
         "parentOptions" => Some(simple_forms::PARENT_OPTIONS),
         "insertTable" => Some(super::table_forms::INSERT),
