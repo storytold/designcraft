@@ -1,6 +1,7 @@
 //! Live preflight (the Preflight panel and the status-bar indicator): overset text, missing
 //! fonts and glyphs, missing or low-resolution graphics, RGB content in print documents, empty
-//! text frames, white or [Paper] set to overprint; and, when asked for, total ink over a limit.
+//! text frames, white or [Paper] set to overprint, hyphenation asked for in a language with no
+//! patterns; and, when asked for, total ink over a limit.
 
 use designcraft_compose::{Cache, ComposedStory};
 use designcraft_doc::{Content, Document, Intent, Item, SpreadRef};
@@ -12,6 +13,7 @@ use serde_json::{Value, json};
 use super::{CommandSpec, LinkListChecks, bad, cmd, has_doc};
 use crate::{Result, Session};
 
+mod hyphenation;
 mod ink_limit;
 mod white_overprint;
 
@@ -323,10 +325,11 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
             });
         }
     }
+    let mut unhyphenated = hyphenation::Found::new();
     // Nested note and cell text uses paragraph rules too.
     super::fonts::for_each_story(d, &mut |story| {
         let ranges = story.para_ranges();
-        // The byte ranges its frames show, asked for at the first white ruby or kenten.
+        // The byte ranges its frames show, asked for at the first warning that names a frame.
         let mut shown = None;
         for (pi, pf) in story.paras.iter().enumerate() {
             let (para, base) = d.styles.resolve_para(pf);
@@ -361,8 +364,25 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
                 unsupported_typography
                     .insert(format!("Kinsoku priority `{}` is preserved, but push-in/push-out priority is not applied", para.kinsoku_type));
             }
+            let mut hyphenated = para.hyphenate.then(|| {
+                let mut hidden = Vec::new();
+                if d.conditions.iter().any(|c| !c.visible) {
+                    for (run, f) in story.runs().filter(|(run, _)| run.start < range.end && run.end > range.start) {
+                        if hyphenation::is_hidden(d, &d.styles.resolve_char(&base, f)) {
+                            hidden.push(run.start.max(range.start)..run.end.min(range.end));
+                        }
+                    }
+                }
+                hyphenation::Paragraph::new(range, &para, hidden)
+            });
             for (run, f) in story.runs().filter(|(run, _)| run.start < range.end && run.end > range.start) {
                 let props = d.styles.resolve_char(&base, f);
+                if let Some(p) = &mut hyphenated {
+                    p.check(&mut unhyphenated, story, &props, run.start.max(range.start)..run.end.min(range.end), &mut |at| {
+                        let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
+                        white_overprint::frames_showing(story, shown, at)
+                    });
+                }
                 let white = white_overprint::adornments(d, &props);
                 if !white.is_empty() {
                     let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
@@ -415,6 +435,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
     for message in unsupported_typography {
         out.push(Issue { severity: "warning", kind: "unsupportedTypography", message, item: None, page: None });
     }
+    hyphenation::report(d, unhyphenated, &mut out);
     let (white_items, printed_frames) = white_overprint::printed(cache, d);
     for (item, parts) in white_text {
         // A frame PDF export leaves out (hidden, nonprinting, on a hidden or nonprintable layer,
