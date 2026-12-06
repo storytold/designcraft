@@ -8,11 +8,46 @@ the result as PNG images. It speaks newline-delimited JSON-RPC 2.0 on stdin/stdo
 ## Set it up
 
 Install the CLI, then register it with your agent tool as a stdio MCP server. The MCP client starts the server
-itself; don't run `designcraft-cli mcp` in a terminal, where it would only wait for input.
+itself; don't run `designcraft-cli mcp` in a terminal, where it would only wait for input. There are two setups:
+the agent works in the DesignCraft window you have open, or in a session of its own without a window.
 
 ```sh
 cargo install --path apps/designcraft-cli --locked     # copies designcraft-cli into ~/.cargo/bin
 ```
+
+### In the open DesignCraft window
+
+1. In DesignCraft, open *Preferences › AI Agents* and turn on **Allow Agent Control** (it is off until you turn
+   it on). The window then listens on loopback behind a token only you can read, and publishes where in its
+   settings folder (`agent-connection.json`, with the token in `agent-control.token` beside it). Turning it off,
+   or closing the window, stops it and removes the file. **Control Port** picks the port (0: any free port).
+2. Register plain `designcraft-cli mcp`, by the absolute path of the installed binary:
+
+```sh
+claude mcp add designcraft -- /absolute/install/root/bin/designcraft-cli mcp
+```
+
+```json
+{
+  "mcpServers": {
+    "designcraft": {
+      "command": "/absolute/install/root/bin/designcraft-cli",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Before every tool call the server reads `agent-connection.json` and works in the open window, so what the agent
+does shows up live; it signs in with a challenge handshake, so the token never crosses the wire, and a file a
+crashed window left behind is ignored. Agents in the window open and save files only inside the agent folders,
+by default `Documents/ArtCraft/Agents/DesignCraft` (the `agent_folders` tool says which), and can't change the agent settings
+themselves. With DesignCraft closed, the server starts it (when the app is installed beside the CLI) and waits for it (`--when-closed headless|error` works
+headless in those folders, or answers with an error, instead). While Allow Agent Control is off, plain
+`designcraft-cli mcp` works headless, as it did before. A window started with `designcraft --control PORT` keeps
+that channel for the whole run instead, and a DesignCraft Nightly window doesn't take agents.
+
+### Headless, confined to folders
 
 ```json
 {
@@ -27,7 +62,7 @@ cargo install --path apps/designcraft-cli --locked     # copies designcraft-cli 
 }
 ```
 
-The server runs its own in-process engine, without a window. A file a command opens by path must lie inside a read
+The server runs its own in-process engine, without a window, whatever the app's settings say. A file a command opens by path must lie inside a read
 root, and one it writes inside a write root; each flag may be given more than once. Fixed paths that are not agent
 input, such as the installed fonts `file.package` copies, are not checked
 ([Confining file access](#confining-file-access)). If the MCP client can't find `designcraft-cli` on `PATH`, put
@@ -64,7 +99,7 @@ installed binary in its registration instead of the bare name.
 
 ### Registering it by hand
 
-Register the CLI by its name with the arguments from [Set it up](#set-it-up), for example from a command line:
+Register the CLI by its name with the arguments from [Set it up](#set-it-up) (plain `mcp` for the open window), for example from a command line:
 
 ```sh
 claude mcp add designcraft -- designcraft-cli mcp --headless --automation-read-root /work/project --automation-write-root /work/project/out
@@ -190,7 +225,7 @@ files it was given rather than guarding against other software on the computer.
 
 ## Modes
 
-| | Headless (`mcp --headless`, or `mcp` with the roots) | Connected (`mcp --connect PORT`, deprecated) |
+| | Headless (`mcp --headless`, `mcp` with the roots, or plain `mcp` while agents may not use the window) | Connected (plain `mcp` with Allow Agent Control on, or `mcp --connect PORT`, deprecated) |
 |---|---|---|
 | Engine | In-process `designcraft_engine::Session`, starts with an empty Letter document (`--sample` opens the sample magazine) | The app's session, through its loopback control channel ([control-protocol.md](control-protocol.md)) |
 | Rendering | `designcraft-render` (CPU) | The app's renderer |

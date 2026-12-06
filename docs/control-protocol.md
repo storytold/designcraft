@@ -25,6 +25,17 @@ its request line is rejected first. At most 16 connections are served at once; f
 line and are closed. Clients that get an error reply should reconnect. The port has no authentication,
 so only enable it while you use it. Transport: `apps/designcraft/src/control_server.rs`.
 
+**The agents channel.** While agents may use DesignCraft (*Preferences › AI Agents › Allow Agent Control*;
+with the suite's AI-MCP flag, the ArtCraft Launcher's switch instead), the window also serves the same methods on a
+second loopback port, for agents (plain `designcraft-cli mcp`, [mcp.md](mcp.md#in-the-open-designcraft-window)).
+That port is the shared Craft server (`craft_automation::agents::AgentLink`): each connection must sign in first
+with the challenge handshake (`auth.challenge {clientNonce}` answered with `{serverNonce, serverProof}`, then
+`auth {proof}`) against the token in `agent-control.token` in the settings folder; `agent-connection.json` beside it
+names the port and the app's process id. A request line there is at most 1 MiB and a reply at most 8 MiB. Every
+request on it runs inside the agent folders (by default `Documents/ArtCraft/Agents/DesignCraft`): a file it reads or
+writes elsewhere is refused, as is input it queues that would, and it can't change the agent settings
+(`app.agentSettings`, Preferences). A window started with `--control` doesn't open the agents channel.
+
 ```json
 {"id": 1, "method": "engine.execute", "params": {"command": "frame.create", "params": {"rect": [36, 36, 300, 200], "content": "text"}}}
 {"id": 1, "ok": true, "result": {"id": 10, "story": 11}}
