@@ -36,7 +36,7 @@ positions are reversed. Physical left/right insertion commands account for direc
 | Story direction | Independent right-to-left column flow, including span-column bounds |
 | Table direction | Right-to-left cell placement, merged spans, physical edge styles/borders, hit testing and left/right column insertion |
 | Serialization | Character controls, paragraph policy/width values, story/table directions survive native data and IDML round trips |
-| Interface | Preferences › Type › Show Right-to-Left Features (`rtlFeatures`; until set, on for a right-to-left interface) shows Paragraph Direction buttons right after alignment in the Control panel (¶), the Paragraph panel and Properties › Paragraph, Paragraph Direction in Paragraph Style Options › Indents and Spacing, Binding as two buttons in New Document (`file.new {binding}`), Document Setup and Properties › Document, and the Table panel's Direction. The Paragraph panel menu's direction items are shown in every interface. It hides interface only; layout, IDML and commands work either way |
+| Interface | Preferences › Type › Show Right-to-Left Features (`rtlFeatures`; until set, on for a right-to-left interface) shows Paragraph Direction buttons right after alignment in the Control panel (¶), the Paragraph panel and Properties › Paragraph, Paragraph Direction in Paragraph Style Options › Indents and Spacing, Binding as two buttons in New Document (`file.new {binding}`), Document Setup and Properties › Document, the Table panel's Direction, and Story Direction in the Story panel and Object Style Options › Story Options. The Paragraph panel menu's direction items are shown in every interface. It hides interface only; layout, IDML and commands work either way |
 
 ## Remaining limitations
 

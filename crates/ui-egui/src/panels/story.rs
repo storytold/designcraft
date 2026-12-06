@@ -56,6 +56,30 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
             changes.push(json!({"opticalMarginSize": value}));
         }
     });
+    // Story Direction, under Show Right-to-Left Features or for a right-to-left story: the
+    // column order, the side the footnote rule starts on and where the frame ports sit.
+    // Stories that differ show neither selected, and show the buttons when one of them is
+    // right to left.
+    let rtl = options["direction"] == "rightToLeft" || options["anyRightToLeft"] == true;
+    if crate::show_rtl_control(app, rtl) {
+        use crate::framework_transform::{caption, icon_toggle};
+        ui.add_enabled_ui(enabled, |ui| {
+            Row::new().id_salt("story_direction").show(ui, |ui, _| {
+                caption(ui, None, &tr("Story Direction:"));
+                for (direction, icon, tip) in [
+                    ("leftToRight", "story-dir-ltr", "Left-to-Right Story Direction"),
+                    ("rightToLeft", "story-dir-rtl", "Right-to-Left Story Direction"),
+                ] {
+                    let on = options["direction"] == direction;
+                    let (at, _) = ui.allocate_exact_size(egui::vec2(23.0, 21.0), egui::Sense::hover());
+                    let id = ui.make_persistent_id(("story-direction", direction));
+                    if icon_toggle(ui, at, id, icon, &tr(tip), on) && !on && enabled {
+                        changes.push(json!({"direction": direction}));
+                    }
+                }
+            });
+        });
+    }
     for change in changes {
         let _ = app.run("story.options", change);
     }
@@ -63,8 +87,9 @@ fn show_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
 // STORY_OPTICAL_MARGIN_APPLICATION_END
 
 /// The Story panel: Optical Margin Alignment for the stories of the text selection or the
-/// selected text frames, and the type size its hang amounts are set for. Without text or a text
-/// frame selected, the controls are disabled.
+/// selected text frames, the type size its hang amounts are set for, and Story Direction (under
+/// Show Right-to-Left Features, or for a right-to-left story). Without text or a text frame
+/// selected, the controls are disabled.
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     show_framework(app, ui);
     // Room under the row, so the panel does not end at the window's edge.
@@ -136,12 +161,71 @@ mod tests {
         assert_eq!(size_field_text(&h).as_deref(), Some("30"));
     }
 
+    /// Story Direction shows under Show Right-to-Left Features, or for a right-to-left story with
+    /// the preference off in an English interface; each icon sets the story's direction.
+    #[test]
+    fn story_panel_story_direction_follows_show_right_to_left_features() {
+        use designcraft_doc::{StoryId, TextDirection};
+
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let story =
+            app.run("frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": "Columns", "caret": true})).unwrap()["story"]
+                .as_u64()
+                .unwrap();
+        app.run("edit.selectAll", json!({})).unwrap();
+        app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+        let mut h = harness(app);
+        let direction = |h: &Harness<'static, DesignApp>| h.state().session.active().unwrap().doc.story(StoryId(story)).unwrap().direction;
+        assert!(h.query_by_label("Right-to-Left Story Direction").is_none(), "hidden while the preference is off");
+        h.state_mut().run("prefs.set", json!({"rtlFeatures": true})).unwrap();
+        h.run_steps(3);
+        assert_eq!(h.get_by_label("Left-to-Right Story Direction").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+        h.get_by_label("Right-to-Left Story Direction").click();
+        h.run_steps(3);
+        assert_eq!(direction(&h), TextDirection::RightToLeft);
+        // With the preference off in an English interface, a right-to-left story still shows it.
+        h.state_mut().run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+        h.run_steps(3);
+        assert_eq!(h.get_by_label("Right-to-Left Story Direction").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+        h.get_by_label("Left-to-Right Story Direction").click();
+        h.run_steps(3);
+        assert_eq!(direction(&h), TextDirection::LeftToRight);
+    }
+
+    /// With the preference off, frames whose stories differ show the direction buttons (neither
+    /// pressed) when one of them is right to left; a click sets it for all of them.
+    #[test]
+    fn story_panel_shows_direction_for_a_selection_with_a_right_to_left_story() {
+        use designcraft_doc::TextDirection;
+
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("prefs.set", json!({"rtlFeatures": false})).unwrap();
+        let a = app.run("frame.create", json!({"rect": [72, 72, 300, 200], "content": "text", "text": "One", "caret": false})).unwrap();
+        let b = app.run("frame.create", json!({"rect": [72, 300, 300, 400], "content": "text", "text": "Two", "caret": false})).unwrap();
+        app.run("story.options", json!({"story": b["story"], "direction": "rightToLeft"})).unwrap();
+        app.run("selection.set", json!({"ids": [a["id"], b["id"]]})).unwrap();
+        let mut h = harness(app);
+        assert_eq!(h.get_by_label("Right-to-Left Story Direction").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
+        h.get_by_label("Right-to-Left Story Direction").click();
+        h.run_steps(3);
+        let doc = h.state().session.active().unwrap().doc.clone();
+        for r in [&a, &b] {
+            let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+            assert_eq!(doc.story(sid).unwrap().direction, TextDirection::RightToLeft);
+        }
+    }
+
     #[test]
     fn story_panel_is_disabled_without_text() {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({})).unwrap();
+        app.run("prefs.set", json!({"rtlFeatures": true})).unwrap();
         let mut h = harness(app);
         assert!(h.get_by_label("Optical Margin Alignment").accesskit_node().is_disabled());
+        assert!(h.get_by_label("Right-to-Left Story Direction").accesskit_node().is_disabled());
+        assert!(h.get_by_label("Left-to-Right Story Direction").accesskit_node().is_disabled());
         h.get_by_label("Optical Margin Alignment").click();
         h.run_steps(3);
         assert_eq!(h.get_by_label("Optical Margin Alignment").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
