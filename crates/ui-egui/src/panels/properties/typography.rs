@@ -80,6 +80,8 @@ enum ParagraphAction {
     Attrs(Value),
     /// The menu command with this id.
     Command(&'static str),
+    /// The engine command with this id and these parameters.
+    Run(&'static str, Value),
     /// Nothing (a row the app does not do yet).
     Nothing,
 }
@@ -91,11 +93,79 @@ struct ParagraphRow {
     enabled: bool,
     shortcut: Option<String>,
     action: ParagraphAction,
+    /// The rows of its submenu: a row with any opens it and runs nothing itself.
+    submenu: Vec<ParagraphRow>,
 }
 
 /// The Paragraph panel menu, in the order of InDesign's, in groups set off by separators.
-fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
-    let row = |label, checked, enabled, action| ParagraphRow { label, checked, enabled, shortcut: None, action };
+fn paragraph_menu_rows(app: &DesignApp, p: &Value, chars: &Value) -> Vec<Vec<ParagraphRow>> {
+    let row = |label, checked, enabled, action| ParagraphRow { label, checked, enabled, shortcut: None, action, submenu: Vec::new() };
+    let submenu = |label, rows| ParagraphRow { submenu: rows, ..row(label, None, true, ParagraphAction::Nothing) };
+    let toggle = |label, key: &str| {
+        let on = p[key].as_bool().unwrap_or(false);
+        row(label, Some(on), true, ParagraphAction::Attrs(json!({key: !on})))
+    };
+    // The composition settings lead the menu under Show CJK Features (as InDesign's): Hanging Type and Kinsoku Type,
+    // each a submenu, then the switches of Japanese composition and Auto Tate-chu-yoko Settings.
+    let composition = {
+        use crate::dialogs::style_cjk::{KINSOKU_HANGS, KINSOKU_TYPES, kinsoku_type_value};
+        let hang = p["kinsokuHang"].as_str().unwrap_or("none");
+        let kind = kinsoku_type_value(p["kinsokuType"].as_str().unwrap_or_default());
+        let mut rows: Vec<ParagraphRow> =
+            [("Hanging Type:", "kinsokuHang", hang, KINSOKU_HANGS), ("Kinsoku Type:", "kinsokuType", kind, KINSOKU_TYPES)]
+                .into_iter()
+                .map(|(label, key, current, options)| {
+                    submenu(label, options.iter().map(|&(v, l)| row(l, Some(v == current), true, ParagraphAction::Attrs(json!({key: v})))).collect())
+                })
+                .collect();
+        rows.extend([
+            toggle("Bunri-Kinshi", "bunriKinshi"),
+            row("Auto Tate-chu-yoko Settings…", None, true, ParagraphAction::Command("app.autoTcyDialog")),
+            toggle("Rensuuji", "rensuuji"),
+            toggle("Rotate Roman Characters in Vertical Text", "rotateRoman"),
+            toggle("Absorb Ideographic Space at Line End", "treatIdeographicSpaceAsSpace"),
+            toggle("Roman Word Break", "romanWordBreak"),
+        ]);
+        rows
+    };
+    // Grid Alignment: none, or the point of each line that sits on the grid. Only Align First Line to Grid is kept.
+    let grid_alignment = {
+        let aligned = p["gridAlign"].as_str().unwrap_or("none");
+        let current = match (aligned, p["gridReference"].as_str()) {
+            ("none", _) => "none",
+            (_, Some("baseline") | None) => "romanBaseline",
+            (_, Some(reference)) => reference,
+        };
+        let rows = crate::dialogs::style_cjk::GRID_ALIGNMENTS
+            .iter()
+            .map(|&(v, l)| {
+                let mut params = json!({"alignment": v});
+                if v != "none" && aligned == "firstLineOnly" {
+                    params["firstLineOnly"] = json!(true);
+                }
+                row(l, Some(v == current), true, ParagraphAction::Run("type.gridSettings", params))
+            })
+            .collect();
+        submenu("Grid Alignment:", rows)
+    };
+    // Paragraph gyoudori has no effect while gyoudori is automatic.
+    let paragraph_gyoudori = {
+        let on = p["paragraphGyoudori"].as_bool().unwrap_or(false);
+        let lines = p["gridGyoudori"].as_u64().unwrap_or(0);
+        row("Use Paragraph Gyoudori", Some(on), lines > 0, ParagraphAction::Run("type.gridSettings", json!({"paragraphGyoudori": !on})))
+    };
+    // Leading Model: where on the line its leading is measured from (a character attribute).
+    let leading_model = {
+        use crate::dialogs::style_cjk::LEADING_MODELS;
+        let current = chars["leadingModel"].as_str().unwrap_or("roman");
+        // Em Box Center (Down) is kept from IDML and not offered otherwise.
+        let rows = LEADING_MODELS
+            .iter()
+            .filter(|(v, _)| *v != "centerDown" || current == "centerDown")
+            .map(|&(v, l)| row(l, Some(v == current), true, ParagraphAction::Run("type.char", json!({"attrs": {"leadingModel": v}}))))
+            .collect();
+        submenu("Leading Model:", rows)
+    };
     let (single, [paragraph, single_line]) = composer_choice(p["composer"].as_str());
     let composers = vec![
         row("Paragraph Composer", Some(!single), true, ParagraphAction::Attrs(json!({"composer": paragraph}))),
@@ -105,7 +175,7 @@ fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
     let balance = p["balanceRagged"].as_bool().unwrap_or(false);
     // Story-wide Optical Margin Alignment is in the Story panel.
     let ignore = p["ignoreOpticalMargin"].as_bool().unwrap_or(false);
-    let options = vec![
+    let mut options = vec![
         row(
             "Only Align First Line to Grid",
             Some(grid == "firstLineOnly"),
@@ -132,6 +202,7 @@ fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
         enabled: true,
         shortcut: crate::menus::shortcut_of(app, id).map(|sc| crate::menus::shortcut_text(&sc)),
         action: ParagraphAction::Command(id),
+        submenu: Vec::new(),
     })
     .collect();
     // Restart Numbering at 1, or Continue Numbering from the paragraph before, for a numbered list.
@@ -162,7 +233,12 @@ fn paragraph_menu_rows(app: &DesignApp, p: &Value) -> Vec<Vec<ParagraphRow>> {
             row(label, Some(on), true, action)
         })
         .collect();
-    vec![composers, options, dialogs, lists, direction]
+    if !crate::cjk_features(app) {
+        return vec![composers, options, dialogs, lists, direction];
+    }
+    options.insert(0, grid_alignment);
+    options.push(paragraph_gyoudori);
+    vec![composition, composers, options, vec![leading_model], dialogs, lists, direction]
 }
 
 /// Runs what a Paragraph panel menu row does; as a menu choice, a command opens its dialog.
@@ -172,6 +248,11 @@ fn run_paragraph_action(app: &mut DesignApp, action: ParagraphAction) {
             let _ = app.run("type.para", json!({"attrs": attrs}));
         }
         ParagraphAction::Command(id) => crate::menus::activate(app, id, &Value::Null),
+        ParagraphAction::Run(id, params) => {
+            if let Err(e) = app.run(id, params) {
+                app.status(e);
+            }
+        }
         ParagraphAction::Nothing => {}
     }
 }
@@ -251,18 +332,21 @@ pub(crate) fn para_field_min(key: &str) -> f64 {
 mod framework {
     use super::{
         Align, DIGIT_OPTIONS, DesignApp, FIELD_H, GRID_BUTTONS, PANEL_FIELD_W, PARA_ALIGNS, PARA_DECORATIONS, PARA_ROWS, ParagraphAction,
-        SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, direction_attrs, direction_icon, full_width, json,
+        ParagraphRow, SAME_STYLE_SPACING, Ui, Value, axis_step, block, caption_width, digit_label, direction_attrs, direction_icon, full_width, json,
         para_field_min, paragraph_menu_rows, run_paragraph_action, show_typography_panel, sub, text_attrs, units, usable_axes, variable_font_style,
     };
     use crate::framework_transform::{
-        Artwork, Letters, MenuRow, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle,
-        letters_button, menu, number_field, swatch_select,
+        Artwork, Letters, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle, letters_button,
+        number_field, swatch_select,
     };
     use crate::panels::properties::text::framework::{kerning_field, language_select};
     use craft_behavior::EditEvent;
     use craft_ui_widgets::buttons::IconButton;
     use craft_ui_widgets::contract::{Bind, Props as _, Show as _};
+    use craft_ui_widgets::contract::{ShowContainer as _, Trigger};
     use craft_ui_widgets::controls::disclosure::Disclosure;
+    use craft_ui_widgets::display::Divider;
+    use craft_ui_widgets::menu::{Menu, MenuItem};
     use craft_ui_widgets::primitives::IconSpec;
     use craft_ui_widgets::value_drag::Slider;
 
@@ -589,7 +673,7 @@ mod framework {
             .tooltip(tr("Paragraph"))
             .popup(craft_ui_widgets::contract::PopupKind::Menu)
             .show_at(ui, sub(b, fw - 20.0, 0.0, 20.0, 21.0));
-        paragraph_menu(app, ui, &opener, &p);
+        paragraph_menu(app, ui, &opener, &p, &a["chars"]);
         // Paragraph Direction, right after alignment, under Show Right-to-Left Features or for a right-to-left
         // paragraph (the panel menu has it either way).
         let rtl = p["direction"] == "rightToLeft";
@@ -689,26 +773,61 @@ mod framework {
             }
         }
         ui.add_space(4.0);
+        // Kinsoku Set and Mojikumi Set end the panel under Show CJK Features, as InDesign's.
+        if crate::cjk_features(app) {
+            ui.add_space(6.0);
+            crate::panels::properties::text::framework::composition(app, ui, &p, fw, false);
+        }
     }
 
     /// The Paragraph panel menu hung from `opener`, its rows those of [`paragraph_menu_rows`].
-    fn paragraph_menu(app: &mut DesignApp, ui: &mut Ui, opener: &craft_ui_widgets::buttons::ButtonOutput, p: &Value) {
+    fn paragraph_menu(app: &mut DesignApp, ui: &mut Ui, opener: &craft_ui_widgets::buttons::ButtonOutput, p: &Value, chars: &Value) {
         let lang = app.ui.language.clone();
-        let groups = paragraph_menu_rows(app, p);
-        let labels: Vec<Vec<String>> = groups.iter().map(|g| g.iter().map(|r| crate::i18n::tr(&lang, r.label).to_owned()).collect()).collect();
-        let rows: Vec<Vec<MenuRow<'_, ParagraphAction>>> = groups
-            .iter()
-            .zip(&labels)
-            .map(|(g, l)| {
-                g.iter()
-                    .zip(l)
-                    .map(|(r, label)| MenuRow { key: r.action.clone(), label, checked: r.checked, enabled: r.enabled, shortcut: r.shortcut.clone() })
-                    .collect()
-            })
-            .collect();
+        let groups = paragraph_menu_rows(app, p, chars);
         let id = cid(ui, "paragraph-menu-rows");
-        if let Some(action) = menu(ui, id, crate::i18n::tr(&lang, "Paragraph"), opener, &rows) {
+        let ran = Menu::new(crate::i18n::tr(&lang, "Paragraph").to_owned())
+            .id(id)
+            .opened_by(opener, Trigger::Click)
+            .show(ui, |ui, _| {
+                let mut ran = None;
+                for (g, rows) in groups.iter().enumerate() {
+                    if g > 0 {
+                        Divider::horizontal().show(ui);
+                    }
+                    paragraph_menu_group(ui, &lang, id.with(g), rows, &mut ran);
+                }
+                ran
+            })
+            .inner
+            .flatten();
+        if let Some(action) = ran {
             run_paragraph_action(app, action);
+        }
+    }
+
+    /// The rows of one group of the Paragraph panel menu, or of a submenu of it; the row run is put in `ran`.
+    fn paragraph_menu_group(ui: &mut Ui, lang: &str, id: egui::Id, rows: &[ParagraphRow], ran: &mut Option<ParagraphAction>) {
+        for (r, row) in rows.iter().enumerate() {
+            // A submenu's name is the dialogs' field label in the translations, with its colon; a row that opens a
+            // dialog may be translated as the dialog's title, without the ellipsis.
+            let label = match (crate::i18n::tr(lang, row.label), row.label.strip_suffix('…')) {
+                (shown, Some(title)) if shown == row.label => format!("{}…", crate::i18n::tr(lang, title)),
+                (shown, _) => shown.trim_end_matches([':', '\u{ff1a}']).to_owned(),
+            };
+            if !row.submenu.is_empty() {
+                Menu::submenu_row_enabled(ui, label, row.enabled, |ui, _| paragraph_menu_group(ui, lang, id.with(("sub", r)), &row.submenu, ran));
+                continue;
+            }
+            let mut item = MenuItem::new(label).id(id.with(("row", r))).enabled(row.enabled);
+            if let Some(on) = row.checked {
+                item = item.check(on);
+            }
+            if let Some(shortcut) = &row.shortcut {
+                item = item.shortcut(shortcut.clone());
+            }
+            if item.show(ui).ran {
+                *ran = Some(row.action.clone());
+            }
         }
     }
 }
@@ -748,6 +867,82 @@ mod framework_tests {
         let at = h.query_all_by_label("Balance Ragged Lines").last().expect("the panel menu lists Balance Ragged Lines").rect().center();
         click_at(&mut h, at);
         assert_eq!(journal(&h, "type.para").last(), Some(&json!({"attrs": {"balanceRagged": true}})));
+    }
+
+    /// With Show CJK Features the Paragraph panel ends with the kinsoku set and the mojikumi set, and its menu starts
+    /// with Hanging Type and Kinsoku Type, each a submenu whose pick sets the paragraph; without, it has none of them.
+    #[test]
+    fn the_paragraph_panel_has_the_composition_settings_where_cjk_features_show() {
+        let mut app = document();
+        text_frame(&mut app, "漢字、仮名。");
+        app.run("prefs.set", json!({"cjkFeatures": false})).expect("the preference");
+        let mut h = open(app, crate::panels::properties::paragraph_panel);
+        assert!(!has(&h, Role::ComboBox, "Mojikumi Set"), "Western: no composition rows");
+        click(&mut h, Role::Button, "Paragraph");
+        assert!(h.query_all_by_label("Hanging Type").next().is_none(), "Western: no composition submenus");
+        h.key_press(egui::Key::Escape);
+        h.state_mut().run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+        steps(&mut h, 3);
+        pick(&mut h, "Mojikumi Set", "Half-Width Line-End Punctuation");
+        assert_eq!(text_attrs(&mut h)["para"]["mojikumi"], "LineEndAllOneHalfEmEnum");
+        pick(&mut h, "Kinsoku Set", "Hard Kinsoku");
+        assert_eq!(text_attrs(&mut h)["para"]["kinsoku"]["name"], "HardKinsoku");
+        for (submenu, entry, key, value) in
+            [("Hanging Type", "Standard", "kinsokuHang", "regular"), ("Kinsoku Type", "Push Out Only", "kinsokuType", "KinsokuPushOutOnly")]
+        {
+            click(&mut h, Role::Button, "Paragraph");
+            let at = h.query_all_by_label(submenu).last().expect("the submenu's row").rect().center();
+            click_at(&mut h, at);
+            let at = h.query_all_by_label(entry).last().expect("the submenu's entry").rect().center();
+            click_at(&mut h, at);
+            assert_eq!(text_attrs(&mut h)["para"][key], value, "{submenu} › {entry}");
+        }
+    }
+
+    /// With Show CJK Features the Paragraph panel menu has the switches of Japanese composition, Grid Alignment and
+    /// Leading Model as submenus, paragraph gyoudori and Auto Tate-chu-yoko Settings, and the panel has gyoudori.
+    #[test]
+    fn the_paragraph_panel_menu_has_the_japanese_composition_rows() {
+        let mut app = document();
+        text_frame(&mut app, "漢字、仮名。");
+        app.run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+        let mut h = open(app, crate::panels::properties::paragraph_panel);
+        let run = |h: &mut Window, path: &[&str]| {
+            click(h, Role::Button, "Paragraph");
+            for label in path {
+                let at = h.query_all_by_label(label).last().unwrap_or_else(|| panic!("no menu row {label}")).rect().center();
+                click_at(h, at);
+            }
+        };
+        for (label, key) in [
+            ("Bunri-Kinshi", "bunriKinshi"),
+            ("Rensuuji", "rensuuji"),
+            ("Rotate Roman Characters in Vertical Text", "rotateRoman"),
+            ("Absorb Ideographic Space at Line End", "treatIdeographicSpaceAsSpace"),
+            ("Roman Word Break", "romanWordBreak"),
+        ] {
+            let before = text_attrs(&mut h)["para"][key].as_bool().unwrap_or_else(|| panic!("{key} is a switch"));
+            run(&mut h, &[label]);
+            assert_eq!(text_attrs(&mut h)["para"][key], !before, "{label}");
+        }
+        // Grid Alignment sets the alignment and its reference, and keeps Only Align First Line to Grid.
+        run(&mut h, &["Grid Alignment", "Em Box Center"]);
+        let p = text_attrs(&mut h)["para"].clone();
+        assert_eq!((p["gridAlign"].as_str(), p["gridReference"].as_str()), (Some("allLines"), Some("emCenter")));
+        run(&mut h, &["Only Align First Line to Grid"]);
+        run(&mut h, &["Grid Alignment", "ICF Top"]);
+        let p = text_attrs(&mut h)["para"].clone();
+        assert_eq!((p["gridAlign"].as_str(), p["gridReference"].as_str()), (Some("firstLineOnly"), Some("icfTop")));
+        // Paragraph gyoudori waits for a gyoudori, which the panel's field sets.
+        type_into(&mut h, "Gyoudori", "2");
+        assert_eq!(text_attrs(&mut h)["para"]["gridGyoudori"], 2);
+        run(&mut h, &["Use Paragraph Gyoudori"]);
+        assert_eq!(text_attrs(&mut h)["para"]["paragraphGyoudori"], true);
+        run(&mut h, &["Leading Model", "Em Box Center"]);
+        assert_eq!(text_attrs(&mut h)["chars"]["leadingModel"], "center");
+        run(&mut h, &["Auto Tate-chu-yoko Settings…"]);
+        let d = h.state().ui.dialog.as_ref().expect("Auto Tate-chu-yoko Settings");
+        assert_eq!((d.id.as_str(), d.s("section").as_str()), ("paragraphLocal", "autoTcy"));
     }
 
     #[test]
