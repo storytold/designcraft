@@ -726,17 +726,22 @@ fn character_styles_do_not_take_the_document_defaults() {
     assert!(mono.chars.font_family.is_some(), "a character style keeps its own font");
 }
 
-/// What a footnote holds stays in its one frame: a page break there ends the paragraph, and a
-/// list that goes on from one footnote to the next keeps counting, though each footnote is
-/// composed on its own.
+/// What a footnote holds stays in its one frame: a page break there becomes a forced line break,
+/// so the text after it stays in the same numbered item; an empty paragraph keeps its line and its
+/// style; and a list that goes on from one footnote to the next keeps counting, though each
+/// footnote is composed on its own.
 #[test]
-fn footnote_breaks_and_lists() {
+fn footnote_breaks_empty_paragraphs_and_lists() {
     let numbering = format!(
         r#"<w:numbering {W}>
               <w:abstractNum w:abstractNumId="991"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>
                 <w:pPr><w:ind w:left="480" w:hanging="480"/></w:pPr></w:lvl></w:abstractNum>
               <w:num w:numId="1001"><w:abstractNumId w:val="991"/></w:num>
             </w:numbering>"#
+    );
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+              <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/></w:style></w:styles>"#
     );
     let numbered = r#"<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1001"/></w:numPr></w:pPr>"#;
     let document = format!(
@@ -747,18 +752,29 @@ fn footnote_breaks_and_lists() {
         r#"<w:footnotes {W}>
               <w:footnote w:id="1"><w:p>{numbered}<w:r><w:footnoteRef/></w:r><w:r><w:t>One</w:t></w:r>
                 <w:r><w:br w:type="page"/><w:t>After</w:t></w:r></w:p></w:footnote>
-              <w:footnote w:id="2"><w:p>{numbered}<w:r><w:footnoteRef/></w:r><w:r><w:t>Two</w:t></w:r></w:p></w:footnote>
+              <w:footnote w:id="2"><w:p>{numbered}<w:r><w:footnoteRef/></w:r><w:r><w:t>Two</w:t></w:r></w:p>
+                <w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p></w:footnote>
             </w:footnotes>"#
     );
-    let i = import(&docx_parts(&[("word/document.xml", &document), ("word/numbering.xml", &numbering), ("word/footnotes.xml", &footnotes)])).unwrap();
+    let i = import(&docx_parts(&[
+        ("word/document.xml", &document),
+        ("word/styles.xml", &styles),
+        ("word/numbering.xml", &numbering),
+        ("word/footnotes.xml", &footnotes),
+    ]))
+    .unwrap();
     let st = &i.story;
     st.check().unwrap();
     assert_eq!(st.notes.len(), 2);
     let (one, two) = (&st.notes[0].text, &st.notes[1].text);
-    one.check().unwrap();
-    assert!(!one.text.contains([designcraft_doc::PAGE_BREAK, designcraft_doc::COLUMN_BREAK]), "{:?}", one.text);
-    let paras: Vec<&str> = one.para_ranges().into_iter().map(|r| &one.text[r]).collect();
-    assert_eq!(paras, ["One", "After"], "the page break ends the paragraph");
+    let paras = |s: &Story| s.para_ranges().into_iter().map(|r| s.text[r].to_owned()).collect::<Vec<_>>();
+    for note in [one, two] {
+        note.check().unwrap();
+        assert!(!note.text.contains([designcraft_doc::PAGE_BREAK, designcraft_doc::COLUMN_BREAK]), "{:?}", note.text);
+    }
+    assert_eq!(paras(one), [format!("One{}After", designcraft_doc::FORCED_LINE_BREAK)], "one numbered item, one label");
+    assert_eq!(paras(two), ["Two", "", "Three"], "the empty paragraph keeps its line");
+    assert_ne!(two.paras[1].style, two.paras[2].style, "and its own style");
     assert_eq!(label(one, 0), "1.\t");
     assert_eq!(label(two, 0), "2.\t", "the list goes on in the second footnote");
 }

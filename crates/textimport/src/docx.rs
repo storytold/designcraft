@@ -517,9 +517,10 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
             }
             object_i = object_i.saturating_add(1);
         } else if ctx.note.is_some() && matches!(c, craft_wordmodel::para::PAGE_BREAK | craft_wordmodel::para::COLUMN_BREAK) {
-            // A footnote is set in one frame: a page or column break there ends the paragraph,
-            // as it did when footnotes were imported as plain text.
-            chunk.push('\n');
+            // A footnote is set in one frame: a page or column break there becomes a forced line
+            // break, so the text after it stays in the same paragraph (and the same numbered item,
+            // as in Word).
+            chunk.push(designcraft_doc::FORCED_LINE_BREAK);
         } else {
             chunk.push(word_text(c));
         }
@@ -529,14 +530,19 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
 
 fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], st: &mut Story) {
     let mut first = st.is_empty();
+    // Whether the last paragraph added no text. In a footnote an empty paragraph still gets its
+    // own line, as the plain-text import gave it (the body still loses it: #3778).
+    let mut was_empty = false;
     for block in blocks {
         match block.as_ref() {
             Block::Para(p) => {
-                if !first && !st.text.ends_with('\n') {
+                if !first && (!st.text.ends_with('\n') || (was_empty && ctx.note.is_some())) {
                     st.insert(st.len(), "\n");
                 }
                 first = false;
+                let before = st.len();
                 append_paragraph(ctx, p, st);
+                was_empty = st.len() == before;
             }
             Block::Table(table) => {
                 let rows: Vec<Vec<String>> = table.rows.iter().map(|r| r.cells.iter().map(|c| plain_blocks(&c.blocks)).collect()).collect();
@@ -545,6 +551,7 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
                     let t = Table::from_strings(id, &rows, 300.0, &ParaFormat::default(), &CharFormat::default());
                     st.insert_table(st.len(), t);
                     first = st.text.ends_with('\n');
+                    was_empty = false;
                 }
             }
         }
