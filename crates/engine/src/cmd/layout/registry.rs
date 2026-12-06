@@ -1004,7 +1004,22 @@ fn distinct_pages(pages: &[usize]) -> usize {
     v.len()
 }
 
-fn configure_copied_spread(d: &mut designcraft_doc::Document, sp: &designcraft_doc::Spread, dst_ids: &[designcraft_doc::PageId]) {
+fn configure_copied_spread_pages(d: &mut designcraft_doc::Document, sp: &designcraft_doc::Spread, dst_ids: &[designcraft_doc::PageId]) {
+    for (src, &dst_id) in sp.pages.iter().zip(dst_ids) {
+        let Some((nsi, npi)) = d.spreads.iter().enumerate().find_map(|(si, nsp)| nsp.pages.iter().position(|pg| pg.id == dst_id).map(|pi| (si, pi)))
+        else {
+            continue;
+        };
+        let nsp = Arc::make_mut(&mut d.spreads[nsi]);
+        let pg = &mut nsp.pages[npi];
+        // A copy on the other side of the spine has its dragged columns mirrored.
+        let columns = pg.columns_from(src);
+        (pg.width, pg.height, pg.margins, pg.columns, pg.liquid) = (src.width, src.height, src.margins, columns, src.liquid);
+        nsp.relayout();
+    }
+}
+
+fn copy_copied_spread_guides(d: &mut designcraft_doc::Document, sp: &designcraft_doc::Spread, dst_ids: &[designcraft_doc::PageId]) {
     for (src, &dst_id) in sp.pages.iter().zip(dst_ids) {
         let Some((nsi, npi)) = d.spreads.iter().enumerate().find_map(|(si, nsp)| nsp.pages.iter().position(|pg| pg.id == dst_id).map(|pi| (si, pi)))
         else {
@@ -1013,14 +1028,10 @@ fn configure_copied_spread(d: &mut designcraft_doc::Document, sp: &designcraft_d
         let nsp = Arc::make_mut(&mut d.spreads[nsi]);
         let pg = &mut nsp.pages[npi];
         let dx = pg.x - src.x;
-        // A copy on the other side of the spine has its dragged columns mirrored.
-        let columns = pg.columns_from(src);
-        (pg.width, pg.height, pg.margins, pg.columns, pg.liquid) = (src.width, src.height, src.margins, columns, src.liquid);
         pg.guides = src.guides.clone();
         for g in pg.guides.iter_mut().filter(|g| g.orientation == designcraft_doc::Orientation::Vertical) {
             g.position += dx;
         }
-        nsp.relayout();
     }
 }
 
@@ -1057,9 +1068,12 @@ fn duplicate_spreads(d: &mut designcraft_doc::Document, requested_spreads: &[usi
         single_after.get_or_insert(after);
         copied.push((sp, dst_ids));
     }
-    // Pass 2: configure every copied page after all spreads have settled.
+    // Pass 2: settle every copied page's dimensions and spread layout first, then offset guides from final `pg.x`.
     for (sp, dst_ids) in &copied {
-        configure_copied_spread(d, sp, dst_ids);
+        configure_copied_spread_pages(d, sp, dst_ids);
+    }
+    for (sp, dst_ids) in &copied {
+        copy_copied_spread_guides(d, sp, dst_ids);
     }
     // Pass 3: duplicate all copied items in a single batch so cross-spread threads and cross-references stay linked.
     let mut placed = Vec::new();

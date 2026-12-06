@@ -773,4 +773,27 @@ mod move_pages_tests {
         assert_eq!(story_0, story_4, "copied frames across duplicated spreads share one threaded story");
         assert_eq!(d.next_frame(copy_f0.id), Some(copy_f4.id), "source thread order stays linked across spreads");
     }
+
+    #[test]
+    fn duplicate_spreads_offsets_vertical_guides_after_copied_widths_settle() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 4, "width": 400, "height": 600, "facingPages": true, "binding": "rightToLeft"})).unwrap();
+        s.execute("layout.pageSize", &json!({"pages": [4], "width": 600})).unwrap();
+        let right_pi = s.doc().unwrap().doc.spreads[1].pages.iter().position(|p| p.x > 0.0).unwrap();
+        let orig_x = s.doc().unwrap().doc.spreads[1].pages[right_pi].x;
+        s.execute("guide.add", &json!({"spread": 1, "page": right_pi, "orientation": "vertical", "position": orig_x + 50.0})).unwrap();
+
+        s.execute("layout.pages.duplicateSpread", &json!({"spreads": [0, 1], "atEnd": true})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        assert_eq!(d.page_count(), 7);
+        let copied_pg = d.page(5).unwrap();
+        assert_eq!(copied_pg.width, 400.0);
+        assert_eq!(copied_pg.guides.len(), 1);
+        assert!(
+            (copied_pg.guides[0].position - (copied_pg.x + 50.0)).abs() < 1e-6,
+            "expected guide 50pt into copied page (x={}, got {})",
+            copied_pg.x,
+            copied_pg.guides[0].position
+        );
+    }
 }

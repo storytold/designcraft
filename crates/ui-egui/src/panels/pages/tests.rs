@@ -1196,5 +1196,43 @@ mod framework_path {
         assert_eq!(document(&h).page(3).unwrap().id, moved_ids[0]);
         assert_eq!(document(&h).page(4).unwrap().id, moved_ids[1]);
         assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![3, 4]));
+
+        // 4. Nested `script.run` executing undo + insert reuses the allocator PageId inside Session::execute
+        // before `after_engine` runs: replacement Page 6 must not inherit selection.
+        h.state_mut().run("layout.pages.insert", json!({"after": 4, "count": 1})).unwrap();
+        steps(&mut h, 3);
+        let id_e = document(&h).page(5).unwrap().id;
+        click(&mut h, "Page 6");
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![5]));
+
+        h.state_mut().run("script.run", json!({"text": "edit.undo {}\nlayout.pages.insert {\"after\":4,\"count\":1}"})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page(5).unwrap().id, id_e, "nested script reuses PageId");
+        assert_eq!(explicit_selection(h.state(), &document(&h)), None);
+        assert!(!selected(&h, "Page 6"));
+
+        // Selecting replacement Page 6 works cleanly, and a failed script rollback preserves selection.
+        click(&mut h, "Page 6");
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![5]));
+        assert!(h.state_mut().run("script.run", json!({"text": "edit.undo {}\nnope.command"})).is_err());
+        steps(&mut h, 3);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![5]));
+
+        // 5. Nested `script.run` invalidates partial [Page 2, inserted] selection and its anchor.
+        h.state_mut().run("layout.pages.insert", json!({"after": 5, "count": 1})).unwrap();
+        steps(&mut h, 3);
+        let id_f = document(&h).page(6).unwrap().id;
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 7", Modifiers::COMMAND);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1, 6]));
+
+        h.state_mut().run("script.run", json!({"text": "edit.undo {}\nlayout.pages.insert {\"after\":5,\"count\":1}"})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page(6).unwrap().id, id_f, "partial nested script reuses PageId");
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1]));
+        assert!(!selected(&h, "Page 7"));
+
+        click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![2]));
     }
 }

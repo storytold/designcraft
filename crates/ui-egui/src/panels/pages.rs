@@ -500,6 +500,10 @@ fn page_index_of(doc: &designcraft_doc::Document, id: designcraft_doc::PageId) -
     doc.pages().find(|(_, _, p)| p.id == id).map(|(abs, _, _)| abs)
 }
 
+fn page_survives(st: &designcraft_engine::DocState, removal_seq: u64, id: designcraft_doc::PageId) -> bool {
+    st.page_removed_at.get(&id).is_none_or(|&seq| seq <= removal_seq)
+}
+
 /// Drops stale selection entries once the active document, identity epoch, or selected page IDs leave the live document.
 pub(crate) fn reconcile_selection(app: &mut DesignApp) {
     let Some(st) = app.session.active() else {
@@ -515,14 +519,24 @@ pub(crate) fn reconcile_selection(app: &mut DesignApp) {
     }
     if sel.pages.is_empty() {
         sel.anchor = None;
+        sel.removal_seq = st.page_removal_seq;
+        sel.checked_revision = st.revision;
         return;
     }
-    sel.pages.retain(|id| page_index_of(&st.doc, *id).is_some());
-    if sel.anchor.is_some_and(|id| page_index_of(&st.doc, id).is_none()) {
+    if sel.checked_revision == st.revision && sel.removal_seq == st.page_removal_seq {
+        return;
+    }
+    let live: std::collections::HashSet<designcraft_doc::PageId> = st.doc.pages().map(|(_, _, p)| p.id).collect();
+    let seq = sel.removal_seq;
+    sel.pages.retain(|id| live.contains(id) && page_survives(st, seq, *id));
+    if sel.anchor.is_some_and(|id| !live.contains(&id) || !page_survives(st, seq, id)) {
         sel.anchor = None;
     }
     if sel.pages.is_empty() {
         app.ui.pages_selection = None;
+    } else {
+        sel.removal_seq = st.page_removal_seq;
+        sel.checked_revision = st.revision;
     }
 }
 
@@ -536,7 +550,11 @@ pub(super) fn explicit_selection(app: &DesignApp, doc: &designcraft_doc::Documen
     if sel.pages.is_empty() {
         return Some(Vec::new());
     }
-    let wanted: std::collections::HashSet<designcraft_doc::PageId> = sel.pages.iter().copied().collect();
+    let wanted: std::collections::HashSet<designcraft_doc::PageId> =
+        sel.pages.iter().copied().filter(|&id| page_survives(st, sel.removal_seq, id)).collect();
+    if wanted.is_empty() {
+        return None;
+    }
     let indices: Vec<usize> = doc.pages().filter_map(|(abs, _, p)| wanted.contains(&p.id).then_some(abs)).collect();
     if indices.is_empty() { None } else { Some(indices) }
 }
@@ -553,18 +571,21 @@ pub(super) fn selected_pages(app: &DesignApp, doc: &designcraft_doc::Document, c
 fn live_selection_ids(
     app: &DesignApp,
     doc: &designcraft_doc::Document,
-    (uid, identity_epoch): (u64, u64),
+    st: &designcraft_engine::DocState,
     cur: usize,
     editing_parents: bool,
 ) -> Vec<designcraft_doc::PageId> {
-    if let Some(sel) = app.ui.pages_selection.as_ref().filter(|s| s.uid == uid && s.identity_epoch == identity_epoch) {
+    if let Some(sel) = app.ui.pages_selection.as_ref().filter(|s| s.uid == st.uid && s.identity_epoch == st.identity_epoch) {
         if sel.pages.is_empty() {
             return Vec::new();
         }
-        let wanted: std::collections::HashSet<designcraft_doc::PageId> = sel.pages.iter().copied().collect();
-        let live: Vec<_> = doc.pages().filter_map(|(_, _, p)| wanted.contains(&p.id).then_some(p.id)).collect();
-        if !live.is_empty() {
-            return live;
+        let wanted: std::collections::HashSet<designcraft_doc::PageId> =
+            sel.pages.iter().copied().filter(|&id| page_survives(st, sel.removal_seq, id)).collect();
+        if !wanted.is_empty() {
+            let live: Vec<_> = doc.pages().filter_map(|(_, _, p)| wanted.contains(&p.id).then_some(p.id)).collect();
+            if !live.is_empty() {
+                return live;
+            }
         }
     }
     if !editing_parents { page_id_at(doc, cur).into_iter().collect() } else { Vec::new() }
@@ -573,18 +594,20 @@ fn live_selection_ids(
 fn resolve_anchor(
     app: &DesignApp,
     doc: &designcraft_doc::Document,
-    (uid, identity_epoch): (u64, u64),
+    st: &designcraft_engine::DocState,
     cur: usize,
     editing_parents: bool,
 ) -> Option<usize> {
-    if let Some(sel) = app.ui.pages_selection.as_ref().filter(|s| s.uid == uid && s.identity_epoch == identity_epoch) {
+    if let Some(sel) = app.ui.pages_selection.as_ref().filter(|s| s.uid == st.uid && s.identity_epoch == st.identity_epoch) {
         if sel.pages.is_empty() {
             return None;
         }
-        if let Some(idx) = sel.anchor.and_then(|id| page_index_of(doc, id)) {
+        if let Some(idx) = sel.anchor.filter(|&id| page_survives(st, sel.removal_seq, id)).and_then(|id| page_index_of(doc, id)) {
             return Some(idx);
         }
-        if sel.pages.iter().any(|id| page_index_of(doc, *id).is_some()) {
+        let wanted: std::collections::HashSet<designcraft_doc::PageId> =
+            sel.pages.iter().copied().filter(|&id| page_survives(st, sel.removal_seq, id)).collect();
+        if !wanted.is_empty() && doc.pages().any(|(_, _, p)| wanted.contains(&p.id)) {
             return None;
         }
     }
@@ -592,47 +615,58 @@ fn resolve_anchor(
 }
 
 pub(super) fn select_single_page(app: &mut DesignApp, doc: &designcraft_doc::Document, abs: usize) {
-    let Some((uid, identity_epoch)) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
+    let Some((uid, identity_epoch, removal_seq, checked_revision)) =
+        app.session.active().map(|st| (st.uid, st.identity_epoch, st.page_removal_seq, st.revision))
+    else {
+        return;
+    };
     let Some(id) = page_id_at(doc, abs) else { return };
-    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, pages: vec![id], anchor: Some(id) });
+    app.ui.pages_selection =
+        Some(crate::state::PagesSelection { uid, identity_epoch, removal_seq, checked_revision, pages: vec![id], anchor: Some(id) });
 }
 
 pub(super) fn select_page_range(app: &mut DesignApp, doc: &designcraft_doc::Document, cur: usize, abs: usize, additive: bool, editing_parents: bool) {
-    let Some((uid, identity_epoch)) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
     let Some(clicked_id) = page_id_at(doc, abs) else { return };
-    let anchor_abs = resolve_anchor(app, doc, (uid, identity_epoch), cur, editing_parents).unwrap_or(abs);
-    let (lo, hi) = (anchor_abs.min(abs), anchor_abs.max(abs));
-    let range_ids: Vec<_> = (lo..=hi).filter_map(|i| page_id_at(doc, i)).collect();
-    let pages = if additive {
-        let mut out = live_selection_ids(app, doc, (uid, identity_epoch), cur, editing_parents);
-        let mut seen: std::collections::HashSet<designcraft_doc::PageId> = out.iter().copied().collect();
-        for id in range_ids {
-            if seen.insert(id) {
-                out.push(id);
+    let (uid, identity_epoch, removal_seq, checked_revision, pages, anchor) = {
+        let Some(st) = app.session.active() else { return };
+        let anchor_abs = resolve_anchor(app, doc, st, cur, editing_parents).unwrap_or(abs);
+        let (lo, hi) = (anchor_abs.min(abs), anchor_abs.max(abs));
+        let range_ids: Vec<_> = (lo..=hi).filter_map(|i| page_id_at(doc, i)).collect();
+        let pages = if additive {
+            let mut out = live_selection_ids(app, doc, st, cur, editing_parents);
+            let mut seen: std::collections::HashSet<designcraft_doc::PageId> = out.iter().copied().collect();
+            for id in range_ids {
+                if seen.insert(id) {
+                    out.push(id);
+                }
             }
-        }
-        out
-    } else {
-        range_ids
+            out
+        } else {
+            range_ids
+        };
+        let anchor = page_id_at(doc, anchor_abs).or(Some(clicked_id));
+        (st.uid, st.identity_epoch, st.page_removal_seq, st.revision, pages, anchor)
     };
-    let anchor = page_id_at(doc, anchor_abs).or(Some(clicked_id));
-    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, pages, anchor });
+    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, removal_seq, checked_revision, pages, anchor });
 }
 
 pub(super) fn toggle_page_selection(app: &mut DesignApp, doc: &designcraft_doc::Document, cur: usize, abs: usize, editing_parents: bool) {
-    let Some((uid, identity_epoch)) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
     let Some(id) = page_id_at(doc, abs) else { return };
-    let mut pages = live_selection_ids(app, doc, (uid, identity_epoch), cur, editing_parents);
-    match pages.iter().position(|held| *held == id) {
-        Some(pos) => {
-            pages.remove(pos);
+    let (uid, identity_epoch, removal_seq, checked_revision, pages, anchor) = {
+        let Some(st) = app.session.active() else { return };
+        let mut pages = live_selection_ids(app, doc, st, cur, editing_parents);
+        match pages.iter().position(|held| *held == id) {
+            Some(pos) => {
+                pages.remove(pos);
+            }
+            None => {
+                pages.push(id);
+            }
         }
-        None => {
-            pages.push(id);
-        }
-    }
-    let anchor = if pages.is_empty() { None } else { Some(id) };
-    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, pages, anchor });
+        let anchor = if pages.is_empty() { None } else { Some(id) };
+        (st.uid, st.identity_epoch, st.page_removal_seq, st.revision, pages, anchor)
+    };
+    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, removal_seq, checked_revision, pages, anchor });
 }
 
 pub(super) fn select_spread_pages(
@@ -642,49 +676,52 @@ pub(super) fn select_spread_pages(
     (shift, cmd): (bool, bool),
     (cur, editing_parents): (usize, bool),
 ) {
-    let Some((uid, identity_epoch)) = app.session.active().map(|st| (st.uid, st.identity_epoch)) else { return };
     if len == 0 {
         return;
     }
     let last = first.saturating_add(len).saturating_sub(1);
-    if shift {
-        let anchor_abs = resolve_anchor(app, doc, (uid, identity_epoch), cur, editing_parents).unwrap_or(first);
-        let (lo, hi) = (anchor_abs.min(first), anchor_abs.max(last));
-        let range_ids: Vec<_> = (lo..=hi).filter_map(|i| page_id_at(doc, i)).collect();
-        let pages = if cmd {
-            let mut out = live_selection_ids(app, doc, (uid, identity_epoch), cur, editing_parents);
-            for id in range_ids {
-                if !out.contains(&id) {
-                    out.push(id);
+    let (uid, identity_epoch, removal_seq, checked_revision, pages, anchor) = {
+        let Some(st) = app.session.active() else { return };
+        if shift {
+            let anchor_abs = resolve_anchor(app, doc, st, cur, editing_parents).unwrap_or(first);
+            let (lo, hi) = (anchor_abs.min(first), anchor_abs.max(last));
+            let range_ids: Vec<_> = (lo..=hi).filter_map(|i| page_id_at(doc, i)).collect();
+            let pages = if cmd {
+                let mut out = live_selection_ids(app, doc, st, cur, editing_parents);
+                for id in range_ids {
+                    if !out.contains(&id) {
+                        out.push(id);
+                    }
                 }
-            }
-            out
+                out
+            } else {
+                range_ids
+            };
+            let anchor = page_id_at(doc, anchor_abs);
+            (st.uid, st.identity_epoch, st.page_removal_seq, st.revision, pages, anchor)
         } else {
-            range_ids
-        };
-        let anchor = page_id_at(doc, anchor_abs);
-        app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, pages, anchor });
-        return;
-    }
-    let spread_ids: Vec<_> = (first..=last).filter_map(|i| page_id_at(doc, i)).collect();
-    if cmd {
-        let mut out = live_selection_ids(app, doc, (uid, identity_epoch), cur, editing_parents);
-        let all_in = !spread_ids.is_empty() && spread_ids.iter().all(|id| out.contains(id));
-        if all_in {
-            out.retain(|id| !spread_ids.contains(id));
-        } else {
-            for id in &spread_ids {
-                if !out.contains(id) {
-                    out.push(*id);
+            let spread_ids: Vec<_> = (first..=last).filter_map(|i| page_id_at(doc, i)).collect();
+            if cmd {
+                let mut out = live_selection_ids(app, doc, st, cur, editing_parents);
+                let all_in = !spread_ids.is_empty() && spread_ids.iter().all(|id| out.contains(id));
+                if all_in {
+                    out.retain(|id| !spread_ids.contains(id));
+                } else {
+                    for id in &spread_ids {
+                        if !out.contains(id) {
+                            out.push(*id);
+                        }
+                    }
                 }
+                let anchor = if out.is_empty() { None } else { spread_ids.first().copied() };
+                (st.uid, st.identity_epoch, st.page_removal_seq, st.revision, out, anchor)
+            } else {
+                let anchor = spread_ids.first().copied();
+                (st.uid, st.identity_epoch, st.page_removal_seq, st.revision, spread_ids, anchor)
             }
         }
-        let anchor = if out.is_empty() { None } else { spread_ids.first().copied() };
-        app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, pages: out, anchor });
-    } else {
-        let anchor = spread_ids.first().copied();
-        app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, pages: spread_ids, anchor });
-    }
+    };
+    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, removal_seq, checked_revision, pages, anchor });
 }
 
 /// A page or a parent dropped on a page: what was dragged, the page it landed on and whether the drop copies (Alt).
@@ -823,10 +860,13 @@ pub(crate) fn selected_parent(app: &DesignApp) -> Option<SpreadId> {
 
 /// Select parent `id` (None: none) of the active document in the parents list.
 pub(crate) fn select_parent(app: &mut DesignApp, id: Option<SpreadId>) {
-    if let Some((uid, identity_epoch)) = app.session.active().map(|st| (st.uid, st.identity_epoch)) {
+    if let Some((uid, identity_epoch, removal_seq, checked_revision)) =
+        app.session.active().map(|st| (st.uid, st.identity_epoch, st.page_removal_seq, st.revision))
+    {
         app.ui.pages_selected_parent = id.map(|id| (uid, id));
         if id.is_some() {
-            app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, pages: Vec::new(), anchor: None });
+            app.ui.pages_selection =
+                Some(crate::state::PagesSelection { uid, identity_epoch, removal_seq, checked_revision, pages: Vec::new(), anchor: None });
         }
     } else {
         app.ui.pages_selected_parent = None;

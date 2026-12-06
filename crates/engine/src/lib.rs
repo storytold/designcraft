@@ -120,6 +120,10 @@ pub struct DocState {
     pub fonts: Option<Arc<FontScope>>,
     /// What the open found for its linked files, and their background check.
     pub links: cmd::native_links::OpenLinks,
+    /// Monotonic counter incremented when `edit.undo`/`edit.redo` removes page IDs from `doc`.
+    pub page_removal_seq: u64,
+    /// Latest `page_removal_seq` at which each `PageId` was removed by undo/redo.
+    pub page_removed_at: std::collections::HashMap<designcraft_doc::PageId, u64>,
 }
 
 /// A document's font scope ([`designcraft_fonts::FontDb::load_document_fonts`]): its fonts are
@@ -177,6 +181,8 @@ impl DocState {
             preview_record: None,
             fonts: None,
             links: Default::default(),
+            page_removal_seq: 0,
+            page_removed_at: std::collections::HashMap::new(),
         }
     }
     /// The stories of the text selection, selected cells, and selected text frames, in target order without duplicates.
@@ -191,6 +197,21 @@ impl DocState {
             }
         }
         stories
+    }
+
+    /// Records any `PageId`s present in `old_doc` that were dropped from `self.doc` by undo/redo so
+    /// cached UI selections do not carry over if a subsequent command reuses those IDs before UI
+    /// reconciliation runs.
+    pub fn record_removed_pages(&mut self, old_doc: &Document) {
+        let live: std::collections::HashSet<designcraft_doc::PageId> = self.doc.pages().map(|(_, _, p)| p.id).collect();
+        let removed: Vec<_> = old_doc.pages().filter_map(|(_, _, p)| (!live.contains(&p.id)).then_some(p.id)).collect();
+        if !removed.is_empty() {
+            self.page_removal_seq = self.page_removal_seq.saturating_add(1);
+            let seq = self.page_removal_seq;
+            for id in removed {
+                self.page_removed_at.insert(id, seq);
+            }
+        }
     }
 
     /// The document changed: it gets a revision no document state had before. A cancelled
