@@ -12164,6 +12164,7 @@ fn with_table(bytes: &[u8], tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
             (bytes[r..r + 4].try_into().unwrap(), bytes[off..off + len].to_vec())
         })
         .collect();
+    tables.retain(|t| t.0 != *tag);
     tables.push((*tag, data.to_vec()));
     tables.sort_by_key(|t| t.0);
     let n = tables.len();
