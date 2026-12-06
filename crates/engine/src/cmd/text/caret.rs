@@ -327,16 +327,19 @@ fn is_word_cluster(g: &str) -> bool {
     g.chars().next().is_some_and(is_word)
 }
 
+/// The end of the word at or after `i`. The clusters are those of the whole text, so a caret that
+/// Backspace left between a letter and its mark counts as inside that letter's word.
 pub fn next_word(s: &str, i: usize) -> usize {
+    let i = i.min(s.len());
     let mut j = i;
     let mut seen = false;
-    for (k, g) in s[i..].grapheme_indices(true) {
+    for (k, g) in s.grapheme_indices(true).skip_while(|&(k, g)| k + g.len() <= i) {
         if is_word_cluster(g) {
             seen = true;
         } else if seen {
-            return i + k;
+            return k.max(i);
         }
-        j = i + k + g.len();
+        j = k + g.len();
     }
     j
 }
@@ -854,7 +857,7 @@ mod sentence_selection_tests {
 mod thai_caret_tests {
     use serde_json::json;
 
-    use super::next_char;
+    use super::{next_char, next_word};
     use crate::Session;
 
     #[test]
@@ -867,6 +870,19 @@ mod thai_caret_tests {
         assert_eq!(next_char(text, 0), "\u{1F1E6}\u{1F1E8}".len());
         assert_eq!(next_char("กี่ป", 0), "กี่".len());
         assert_eq!(next_char("กี่", "กี่".len()), "กี่".len());
+    }
+
+    #[test]
+    fn next_word_from_inside_a_cluster_ends_the_current_word() {
+        // Backspace left the caret between the base letter and its vowel/tone marks: the word
+        // that letter belongs to ends at its own end, not at the end of the next word.
+        let text = "กี่ปี น้ำ";
+        let base = "ก".len();
+        assert_eq!(next_word(text, base), "กี่ปี".len());
+        assert_eq!(next_word(text, "กี".len()), "กี่ปี".len());
+        assert_eq!(next_word("กี่ น้ำ", base), "กี่".len());
+        assert_eq!(next_word(text, "กี่ปี น".len()), text.len());
+        assert_eq!(next_word(text, text.len()), text.len());
     }
 
     /// The caret steps over a Thai letter with its vowel and tone mark as one character, by
