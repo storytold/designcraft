@@ -1,13 +1,10 @@
 //! Spreads, pages, margins, columns, guides; parent ("master") spreads; sections.
 
-use std::sync::Arc;
-
 use designcraft_geom::Rect;
 use serde::{Deserialize, Serialize};
 
 use crate::attrs::NumberStyle;
 use crate::ids::{ItemId, PageId, SpreadId};
-use crate::item::Item;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,9 +150,9 @@ impl Guide {
     pub fn visible_in(&self, d: &crate::Document) -> bool {
         self.layer.is_none_or(|l| d.layer(l).is_none_or(|l| l.visible && l.show_guides))
     }
-    /// Can be dragged: neither it nor its layer is locked.
+    /// Can be dragged: neither it nor its layer is locked, nor are the layer's guides.
     pub fn editable_in(&self, d: &crate::Document) -> bool {
-        !self.locked && self.layer.is_none_or(|l| d.layer(l).is_none_or(|l| !l.locked && l.visible && l.show_guides))
+        !self.locked && self.layer.is_none_or(|l| d.layer(l).is_none_or(|l| !l.locked && !l.lock_guides && l.visible && l.show_guides))
     }
 }
 
@@ -386,7 +383,7 @@ pub struct Spread {
     pub id: SpreadId,
     pub pages: Vec<Page>,
     /// Items in z-order (last = front). Coordinates are spread space.
-    pub items: Vec<Arc<Item>>,
+    pub items: crate::ItemList,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ParentInfo>,
     #[serde(default = "yes")]
@@ -432,6 +429,21 @@ impl Spread {
             None if !self.pages.is_empty() && self.pages.iter().all(|p| p.side == PageSide::Left) => self.bounds().x1,
             None => self.bounds().center().x,
         }
+    }
+    /// The edges where two pages of the spread meet, left to right: the x of each shared edge and
+    /// the vertical span of the two pages together. Pages are taken in position order, so
+    /// right-to-left binding and any page count work; pages that don't touch (an imported spread
+    /// can keep gaps between them) share no edge.
+    pub fn page_seams(&self) -> Vec<(f64, f64, f64)> {
+        /// Facing edges this close (in points) meet: page positions are sums of widths.
+        const TOUCH: f64 = 1e-6;
+        let mut pages: Vec<Rect> = self.pages.iter().map(Page::bounds).collect();
+        pages.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        pages
+            .windows(2)
+            .filter(|w| (w[1].x0 - w[0].x1).abs() <= TOUCH * w[0].x1.abs().max(1.0))
+            .map(|w| (w[1].x0, w[0].y0.min(w[1].y0), w[0].y1.max(w[1].y1)))
+            .collect()
     }
     /// Indices of the leftmost and rightmost pages. A right-to-left bound spread lists its right
     /// page first, so list order says nothing about position.
@@ -512,6 +524,10 @@ pub struct Section {
     pub marker: String,
     #[serde(default)]
     pub include_prefix: bool,
+    /// The name of the alternate layout this section starts (Pages panel: a column of its own).
+    /// A layout runs from its section to the next section that starts a layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
 }
 
 #[cfg(test)]
@@ -674,7 +690,7 @@ mod tests {
         let s = Spread {
             id: SpreadId(1),
             pages: vec![page(PageSide::Left, 0.0), page(PageSide::Right, 612.0)],
-            items: vec![],
+            items: crate::ItemList::new(),
             parent: None,
             allow_shuffle: true,
         };
@@ -684,20 +700,43 @@ mod tests {
         assert_eq!(s.page_at_x(5000.0), Some(1));
     }
 
+    /// Seams are where two pages' facing edges meet, in position order: one per shared edge for
+    /// any page count or binding, none across a gap, spanning both pages' heights.
+    #[test]
+    fn page_seams_are_shared_edges_only() {
+        let spread = |pages| Spread { id: SpreadId(1), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true };
+        let full = (0.0, 792.0);
+        // A facing pair, listed in either order (right-to-left binding lists the right page first).
+        for pages in [vec![page(PageSide::Left, 0.0), page(PageSide::Right, 612.0)], vec![page(PageSide::Right, 612.0), page(PageSide::Left, 0.0)]] {
+            assert_eq!(spread(pages).page_seams(), vec![(612.0, full.0, full.1)]);
+        }
+        // Three pages: two seams; a single page: none.
+        let three = spread(vec![page(PageSide::Left, 0.0), page(PageSide::Right, 612.0), page(PageSide::Right, 1224.0)]);
+        assert_eq!(three.page_seams(), vec![(612.0, 0.0, 792.0), (1224.0, 0.0, 792.0)]);
+        assert!(spread(vec![page(PageSide::Single, 0.0)]).page_seams().is_empty());
+        // A gap between the pages, as an import can keep: no shared edge.
+        assert!(spread(vec![page(PageSide::Left, 0.0), page(PageSide::Right, 700.0)]).page_seams().is_empty());
+        // Pages of different heights: the seam spans both.
+        let mut tall = page(PageSide::Right, 612.0);
+        tall.height = 1000.0;
+        assert_eq!(spread(vec![page(PageSide::Left, 0.0), tall]).page_seams(), vec![(612.0, 0.0, 1000.0)]);
+    }
+
     /// The outside bleed goes on the leftmost and rightmost pages, also when right-to-left
     /// binding lists the right page first.
     #[test]
     fn bleed_rect_uses_the_outer_pages() {
         let bleed = [1.0, 2.0, 3.0, 4.0];
         for pages in [vec![page(PageSide::Left, 0.0), page(PageSide::Right, 612.0)], vec![page(PageSide::Right, 612.0), page(PageSide::Left, 0.0)]] {
-            let s = Spread { id: SpreadId(1), pages, items: vec![], parent: None, allow_shuffle: true };
+            let s = Spread { id: SpreadId(1), pages, items: crate::ItemList::new(), parent: None, allow_shuffle: true };
             assert_eq!(s.bleed_rect(bleed), Some(Rect::new(-4.0, -1.0, 1228.0, 794.0)));
             assert_eq!(s.bleed_rect([0.0; 4]), None);
             // The slug is measured the same way, from the page edges.
             assert_eq!(s.slug_rect(bleed), s.bleed_rect(bleed));
             assert_eq!(s.slug_rect([0.0; 4]), None);
         }
-        let lone_left = Spread { id: SpreadId(1), pages: vec![page(PageSide::Left, 0.0)], items: vec![], parent: None, allow_shuffle: true };
+        let lone_left =
+            Spread { id: SpreadId(1), pages: vec![page(PageSide::Left, 0.0)], items: crate::ItemList::new(), parent: None, allow_shuffle: true };
         assert_eq!(lone_left.bleed_rect(bleed), Some(Rect::new(-4.0, -1.0, 615.0, 794.0)));
     }
 }
