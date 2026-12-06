@@ -94,8 +94,7 @@ pub(super) fn typing_format(s: &Session) -> Option<&TypingFormat> {
 /// Is `flag` on in the character format at the start of the first formatting target?
 pub(super) fn char_flag_on(s: &Session, flag: impl Fn(&CharAttrs) -> Option<bool>) -> bool {
     format_targets(s).first().is_some_and(|t| {
-        s.doc()
-            .ok()
+        s.active()
             .and_then(|d| d.doc.text_story(t.story, t.cell))
             .is_some_and(|st| flag(&st.char_format_at(if t.range.is_empty() { t.range.start } else { t.range.start + 1 }).over) == Some(true))
     })
@@ -107,7 +106,7 @@ pub(super) fn para_toggle(s: &mut Session, p: &Value, cmd: &str, attr: &str, get
     let on = match bool_param(p, "on", cmd)? {
         Some(v) => v,
         None => !format_targets(s).first().is_some_and(|t| {
-            s.doc().ok().is_some_and(|d| {
+            s.active().is_some_and(|d| {
                 d.doc
                     .text_story(t.story, t.cell)
                     .and_then(|st| st.paras.get(st.para_at(t.range.start)))
