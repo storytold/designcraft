@@ -18,11 +18,14 @@ pub(super) struct Paragraph<'a> {
     props: &'a ParaProps,
     /// Asked at the first run without patterns.
     korean: Option<bool>,
+    /// The parts of the paragraph that conditional text hides: not set, so not a word to report
+    /// and not a vote in the Korean test.
+    hidden: Vec<Range<usize>>,
 }
 
 impl<'a> Paragraph<'a> {
-    pub(super) fn new(range: &'a Range<usize>, props: &'a ParaProps) -> Self {
-        Self { range, props, korean: None }
+    pub(super) fn new(range: &'a Range<usize>, props: &'a ParaProps, hidden: Vec<Range<usize>>) -> Self {
+        Self { range, props, korean: None, hidden }
     }
 
     /// Records the language of `run` (the part of a run inside this paragraph) if it has no
@@ -43,10 +46,16 @@ impl<'a> Paragraph<'a> {
         if done || props.no_break || is_no_language(language) || hyphen::Lang::for_language(&props.language).is_some() {
             return;
         }
+        if self.hidden.iter().any(|h| h.start < run.end && run.start < h.end) {
+            return;
+        }
         let range = self.range;
         let Some(text) = story.text.get(range.clone()) else { return };
-        // Korean is set word by word, whatever its language says.
-        if *self.korean.get_or_insert_with(|| hyphen::korean_paragraph(text.char_indices().map(|(i, c)| (range.start + i, c, false)))) {
+        // Korean is set word by word, whatever its language says. Hidden text takes no part.
+        let hidden = &self.hidden;
+        if *self.korean.get_or_insert_with(|| {
+            hyphen::korean_paragraph(text.char_indices().map(|(i, c)| (range.start + i, c, hidden.iter().any(|h| h.contains(&(range.start + i))))))
+        }) {
             return;
         }
         let Some((at, word)) = first_word(&story.text, range, &run, self.props) else { return };
@@ -72,19 +81,33 @@ fn hyphenates(c: char) -> bool {
             | '\u{1C90}'..='\u{1CBF}' | '\u{1E00}'..='\u{1FFF}' | '\u{2D00}'..='\u{2D2F}')
 }
 
+/// Whether conditional text hides `props`' text: every condition on it is switched off.
+pub(super) fn is_hidden(d: &Document, props: &CharProps) -> bool {
+    !props.conditions.is_empty() && props.conditions.iter().all(|c| d.conditions.iter().any(|x| x.name == *c && !x.visible))
+}
+
 /// The first word starting in `part` that the paragraph's settings would let hyphenation break.
 fn first_word<'a>(story: &'a str, para: &Range<usize>, part: &Range<usize>, pp: &ParaProps) -> Option<(usize, &'a str)> {
     let text = story.get(para.clone())?;
-    text.split(char::is_whitespace)
+    // Only the tokens `part` touches, so a paragraph of many runs is read once, not once per run.
+    let (from, to) = (part.start.checked_sub(para.start)?, part.end.checked_sub(para.start)?);
+    let start = text.get(..from)?.rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+    let end = text.get(to..)?.find(char::is_whitespace).map_or(text.len(), |i| to + i);
+    let window = text.get(start..end)?;
+    let min = (pp.hyph_min_word as usize).max(2).max((pp.hyph_after_first + pp.hyph_before_last) as usize);
+    window
+        .split(char::is_whitespace)
         .filter(|token| !hyphen::keep_whole(token))
         .flat_map(|token| token.split(|c: char| c.is_ascii_punctuation() || c.is_ascii_digit() || matches!(c, '–' | '—')))
         .map(|w| w.trim_matches(|c: char| !c.is_alphabetic()))
-        .map(|w| (para.start + (w.as_ptr() as usize - text.as_ptr() as usize), w))
+        .map(|w| (para.start + start + (w.as_ptr() as usize - window.as_ptr() as usize), w))
         .filter(|(at, _)| part.contains(at))
-        .find(|(_, w)| {
+        .find(|&(at, w)| {
             !w.contains('\u{00AD}')
                 && (pp.hyph_capitalized || !w.starts_with(char::is_uppercase))
-                && w.chars().filter(|&c| hyphenates(c)).count() >= (pp.hyph_min_word as usize).max(2)
+                && w.chars().filter(|&c| hyphenates(c)).count() >= min
+                // The paragraph's last word is left whole unless the paragraph allows it.
+                && (pp.hyph_last_word || text.get(at - para.start + w.len()..).is_some_and(|rest| rest.chars().any(char::is_alphabetic)))
         })
 }
 
@@ -112,10 +135,15 @@ mod tests {
     use crate::Session;
     use serde_json::{Value, json};
 
-    const GERMAN: &str = "ein donaudampfschiff";
+    const GERMAN: &str = "donaudampfschiff und ein";
 
     /// The warnings for one text frame per `(language, text)`, each on the first page.
     fn warnings(frames: &[(&str, &str)], hyphenate: bool) -> Vec<Value> {
+        warnings_with(frames, &json!({"hyphenate": hyphenate}))
+    }
+
+    /// As [`warnings`], with `para` as the paragraph settings.
+    fn warnings_with(frames: &[(&str, &str)], para: &Value) -> Vec<Value> {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         let mut ids = Vec::new();
@@ -123,7 +151,7 @@ mod tests {
             let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 300], "content": "text", "text": text})).unwrap();
             s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": text.len()})).unwrap();
             s.execute("type.char", &json!({"attrs": {"language": language}})).unwrap();
-            s.execute("type.para", &json!({"hyphenate": hyphenate})).unwrap();
+            s.execute("type.para", para).unwrap();
             ids.push(r["id"].clone());
         }
         let report = s.execute("preflight.run", &json!({})).unwrap();
@@ -169,6 +197,47 @@ mod tests {
         for text in ["ein hut", "Donaudampfschiff"] {
             assert!(warnings(&[("German", text)], true).is_empty(), "{text}");
         }
+    }
+
+    #[test]
+    fn the_last_word_of_a_paragraph_is_left_whole_unless_allowed() {
+        // A new document's paragraphs don't hyphenate their last word.
+        assert!(warnings(&[("German", "ein donaudampfschiff")], true).is_empty());
+        assert_eq!(warnings_with(&[("German", "ein donaudampfschiff")], &json!({"hyphenate": true, "hyphLastWord": true})).len(), 1);
+    }
+
+    #[test]
+    fn the_example_is_a_word_with_room_for_a_break() {
+        // "hallo" is long enough for the minimum word length, but with 3 characters kept at each end it has no break.
+        let para = json!({"hyphenate": true, "hyphMinWord": 5, "hyphAfterFirst": 3, "hyphBeforeLast": 3});
+        let found = warnings_with(&[("German", "hallo und donaudampfschiff ende")], &para);
+        assert_eq!(found.len(), 1);
+        let message = found[0]["message"].as_str().unwrap();
+        assert!(message.contains("donaudampfschiff") && !message.contains("hallo"), "{message}");
+    }
+
+    #[test]
+    fn hidden_text_does_not_make_a_paragraph_korean() {
+        let visible = "donaudampfschiff und ein ende ";
+        let hangul = "한국어문장입니다".repeat(4);
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let text = format!("{visible}{hangul}");
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 300], "content": "text", "text": text})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": text.len()})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"language": "German"}})).unwrap();
+        s.execute("type.para", &json!({"hyphenate": true})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": visible.len(), "focus": text.len()})).unwrap();
+        s.execute("condition.new", &json!({"name": "Hidden"})).unwrap();
+        s.execute("condition.apply", &json!({"name": "Hidden"})).unwrap();
+        let count = |s: &mut Session| {
+            let report = s.execute("preflight.run", &json!({})).unwrap();
+            report["issues"].as_array().unwrap().iter().filter(|i| i["kind"] == "hyphenationUnavailable").count()
+        };
+        // Shown, the Hangul outweighs the German and the paragraph is set word by word.
+        assert_eq!(count(&mut s), 0);
+        s.execute("condition.options", &json!({"name": "Hidden", "visible": false})).unwrap();
+        assert_eq!(count(&mut s), 1);
     }
 
     #[test]

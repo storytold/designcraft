@@ -364,7 +364,17 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
                 unsupported_typography
                     .insert(format!("Kinsoku priority `{}` is preserved, but push-in/push-out priority is not applied", para.kinsoku_type));
             }
-            let mut hyphenated = para.hyphenate.then(|| hyphenation::Paragraph::new(range, &para));
+            let mut hyphenated = para.hyphenate.then(|| {
+                let mut hidden = Vec::new();
+                if d.conditions.iter().any(|c| !c.visible) {
+                    for (run, f) in story.runs().filter(|(run, _)| run.start < range.end && run.end > range.start) {
+                        if hyphenation::is_hidden(d, &d.styles.resolve_char(&base, f)) {
+                            hidden.push(run.start.max(range.start)..run.end.min(range.end));
+                        }
+                    }
+                }
+                hyphenation::Paragraph::new(range, &para, hidden)
+            });
             for (run, f) in story.runs().filter(|(run, _)| run.start < range.end && run.end > range.start) {
                 let props = d.styles.resolve_char(&base, f);
                 if let Some(p) = &mut hyphenated {
