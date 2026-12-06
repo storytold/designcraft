@@ -134,7 +134,12 @@ pub(super) fn create_object(s: &mut Session, p: &Value) -> Result<Value> {
     const CREATE: &str = "style.object.create";
     check_swatches(CREATE, s, p)?;
     let from_sel = bool_param(CREATE, p, "fromSelection")?.unwrap_or(true);
-    let src = if from_sel { s.doc()?.selection.items.first().and_then(|i| s.doc().ok()?.doc.item(*i).cloned()) } else { None };
+    let src = if from_sel {
+        let d = s.doc()?;
+        d.selection.items.first().and_then(|i| d.doc.item(*i).cloned())
+    } else {
+        None
+    };
     let mut os = ObjectStyle::default();
     if let Some(it) = &src {
         os.fill = Some(it.fill.clone());
