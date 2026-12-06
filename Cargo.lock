@@ -2483,7 +2483,6 @@ dependencies = [
  "craft-prepress",
  "craft-print",
  "craft-svg",
- "craft-wingman",
  "craft-xml",
  "designcraft-color",
  "designcraft-compose",

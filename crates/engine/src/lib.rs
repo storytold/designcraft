@@ -7,7 +7,6 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
-craft_wingman::host! {
 pub mod asset_io;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod atomic;
@@ -1056,4 +1055,3 @@ fn push_undo(st: &mut DocState, e: HistoryEntry) -> (Option<HistoryEntry>, Vec<H
 
 #[cfg(test)]
 mod tests;
-} // wingman:host
