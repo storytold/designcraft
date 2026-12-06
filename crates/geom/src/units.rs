@@ -88,7 +88,7 @@ impl Unit {
             Unit::Agates => "Agates",
             Unit::Pixels => "Pixels",
             Unit::Q => "Q",
-            Unit::Ha => "Ha",
+            Unit::Ha => "H",
         }
     }
 
@@ -155,7 +155,14 @@ pub fn parse_measure(input: &str, default: Unit) -> Result<f64, MeasureError> {
 /// Like [`parse_measure`] but `%` is resolved against `percent_base` (points).
 pub fn parse_measure_rel(input: &str, default: Unit, percent_base: Option<f64>) -> Result<f64, MeasureError> {
     let err = || MeasureError(input.to_string());
-    let s: String = input.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    let s: String = input
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| match c {
+            '\u{ff01}'..='\u{ff5e}' => char::from((c as u32 - 0xfee0) as u8).to_ascii_lowercase(),
+            _ => c.to_ascii_lowercase(),
+        })
+        .collect();
     if s.is_empty() {
         return Err(err());
     }
@@ -245,14 +252,15 @@ fn parse_single(tok: &str, default: Unit, percent_base: Option<f64>) -> Option<f
     let n: f64 = num.parse().ok()?;
     let unit = match suffix {
         "" => default,
-        "pt" | "pts" | "point" | "points" => Unit::Points,
+        "pt" | "pts" | "point" | "points" | "磅" | "点" | "點" | "ポイント" | "포인트" => Unit::Points,
         "px" | "pixel" | "pixels" => Unit::Pixels,
-        "in" | "inch" | "inches" | "\"" | "i" => Unit::Inches,
-        "mm" | "millimeter" | "millimeters" => Unit::Millimeters,
-        "cm" | "centimeter" | "centimeters" => Unit::Centimeters,
+        "in" | "inch" | "inches" | "\"" | "i" | "英寸" | "インチ" | "인치" | "˝" => Unit::Inches,
+        "mm" | "millimeter" | "millimeters" | "毫米" | "ミリ" | "㎜" | "밀리미터" => Unit::Millimeters,
+        "cm" | "centimeter" | "centimeters" | "厘米" | "公分" | "センチ" | "센티미터" => Unit::Centimeters,
         "ag" | "agate" | "agates" => Unit::Agates,
-        "q" => Unit::Q,
-        "h" | "ha" => Unit::Ha,
+        "q" | "級" | "급" | "gp" => Unit::Q,
+        "h" | "ha" | "歯" => Unit::Ha,
+        "pi" => Unit::Picas,
         _ => return None,
     };
     Some(unit.to_pt(n))
@@ -302,6 +310,24 @@ pub fn format_measure_prec(pt: f64, unit: Unit, decimals: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measurement_fields_accept_full_width_input_and_unit_words() {
+        for (input, ascii) in [
+            ("１２ｍｍ", "12mm"),
+            ("１３Ｑ", "13Q"),
+            ("５．５毫米　＋　２點", "5.5mm + 2pt"),
+            ("2公分", "2cm"),
+            ("1英寸", "1in"),
+            ("5㎜", "5mm"),
+            ("13級", "13Q"),
+            ("22歯", "22H"),
+            ("12포인트", "12pt"),
+            ("2pi", "2p"),
+        ] {
+            assert_eq!(parse_measure(input, Unit::Points), parse_measure(ascii, Unit::Points), "{input}");
+        }
+    }
 
     #[test]
     fn ruler_major_spacing_steps_1_2_5_10() {
@@ -413,6 +439,48 @@ mod tests {
                 assert!((back - v).abs() < 1e-3, "{u:?}: {v} -> {s} -> {back}");
             }
         }
+    }
+
+    /// Q (級) and H (歯) are the Japanese DTP units: a quarter millimetre each, distinct in name
+    /// and display though equal in length.
+    #[test]
+    fn japanese_q_and_h_units() {
+        assert_eq!(Unit::Q.points(), 0.25 * PT_PER_MM);
+        assert_eq!(Unit::Ha.points(), 0.25 * PT_PER_MM);
+        assert!(close(Unit::Q.to_pt(4.0), PT_PER_MM), "4 Q = 1 mm");
+        assert!(close(Unit::Ha.to_pt(4.0), PT_PER_MM), "4 H = 1 mm");
+        assert!(close(Unit::Q.to_pt(1.0), 0.708_661_417_322_834_6), "1 Q = 0.7086614 pt");
+        assert!(close(Unit::Q.from_pt(PT_PER_MM), 4.0));
+        assert!(close(Unit::Ha.from_pt(Unit::Q.to_pt(13.0)), 13.0));
+        // Parsing: either case, surrounding spaces, a negative value and the word form "ha".
+        for s in ["12Q", "12q", "12 q", " 12Q ", "12H", "12h", "12ha"] {
+            assert!(close(p(s), Unit::Q.to_pt(12.0)), "{s}");
+        }
+        assert!(close(p("-6Q"), -6.0 * 0.25 * PT_PER_MM));
+        assert!(close(p("13Q+1mm"), 13.0 * PT_PER_MM / 4.0 + PT_PER_MM));
+        for bad in ["12Z", "Q", "12Q2", "12Qx"] {
+            assert!(parse_measure(bad, Unit::Points).is_err(), "{bad}");
+        }
+        // Display: the unit's own symbol after the number, trimmed as before.
+        assert_eq!(format_measure(Unit::Q.to_pt(13.0), Unit::Q), "13 Q");
+        assert_eq!(format_measure(Unit::Ha.to_pt(22.5), Unit::Ha), "22.5 H");
+        assert_eq!(format_measure(Unit::Q.to_pt(12.0), Unit::Millimeters), "3 mm");
+        // Existing units are unchanged.
+        assert_eq!(format_measure(72.0, Unit::Points), "72 pt");
+        assert_eq!(format_measure(72.0, Unit::Millimeters), "25.4 mm");
+    }
+
+    /// The unit list Preferences draws from holds both, with the symbols the Japanese edition shows.
+    #[test]
+    fn every_unit_has_a_label_and_a_symbol() {
+        for u in Unit::ALL {
+            assert!(!u.label().is_empty() && !u.suffix().is_empty(), "{u:?}");
+        }
+        assert!(Unit::ALL.contains(&Unit::Q) && Unit::ALL.contains(&Unit::Ha), "the Preferences list holds Q and H");
+        assert_eq!(Unit::Q.label(), "Q");
+        assert_eq!(Unit::Ha.label(), "H");
+        assert_eq!(Unit::Q.suffix(), " Q");
+        assert_eq!(Unit::Ha.suffix(), " H");
     }
 
     #[test]
