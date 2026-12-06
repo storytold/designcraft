@@ -129,12 +129,22 @@ sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" \
 plutil -lint "$APP/Contents/Info.plist"
 printf 'APPL????' >"$APP/Contents/PkgInfo"
 
+can_exec_arch() {
+  local host_arch
+  host_arch="$(uname -m)"
+  [[ "$ARCH" = universal || ( "$ARCH" = aarch64 && "$host_arch" = arm64 ) || ( "$ARCH" = x86_64 && "$host_arch" = x86_64 ) ]]
+}
+
 # Sign inside-out: nested code first, then the bundle itself (no --deep on the final signature).
 sign --options runtime "$APP/Contents/MacOS/designcraft-cli"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP/Contents/MacOS/DesignCraft"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP"
 codesign --verify --strict --deep --verbose=2 "$APP"
-"$APP/Contents/MacOS/designcraft-cli" --version
+if can_exec_arch; then
+  "$APP/Contents/MacOS/designcraft-cli" --version
+else
+  echo "==> skipping bundled designcraft-cli --version (cannot execute $ARCH binary on $(uname -m) host)"
+fi
 
 if [[ "$NOTARIZE" = 1 ]]; then
   ditto -c -k --keepParent "$APP" "$WORK/DesignCraft-notarize.zip"
@@ -208,6 +218,10 @@ ditto -c -k --keepParent "$CLI_DIR" "$CLI_ZIP"
 # A bare Mach-O can't carry a stapled ticket; Gatekeeper looks the notarization up online.
 if [[ "$NOTARIZE" = 1 ]]; then notarize "$CLI_ZIP"; fi
 
-"$CLI_DIR/designcraft-cli" --version
+if can_exec_arch; then
+  "$CLI_DIR/designcraft-cli" --version
+else
+  echo "==> skipping designcraft-cli --version (cannot execute $ARCH binary on $(uname -m) host)"
+fi
 echo "==> done"
 ls -lh "$DMG" "$CLI_ZIP"
