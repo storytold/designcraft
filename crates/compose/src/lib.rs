@@ -1115,6 +1115,9 @@ pub struct ComposeOptions {
     pub placed: Vec<(ItemId, Placement)>,
     /// Where document-wide numbering starts in each story (built from the document when absent).
     pub starts: Option<Arc<designcraft_doc::numbering::NumberStarts>>,
+    /// The story is a table cell's text: a paragraph without a tab of its own lines up on a first
+    /// tab stop that aligns on a character ([`aligns_on_cell_tab`]).
+    pub cell: bool,
 }
 
 /// Nesting depth past which wrap obstacles inside groups are not collected.
@@ -1847,6 +1850,9 @@ struct NestedLineStyleInput<'a, 'b, 'font> {
     style_table: &'a mut StyleTable<'b>,
     env: shape::TypeEnv,
     shaped: &'a mut shape::ShapedPara,
+    /// A table cell's paragraph that lines up on its stop without a tab of its own
+    /// ([`aligns_on_cell_tab`]): the tab layout adds is measured too.
+    cell_tab: bool,
 }
 
 fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
@@ -1873,6 +1879,7 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
         style_table: table,
         env,
         shaped: sp,
+        cell_tab,
     } = input;
     if !pp.nested_line_styles.is_empty() && cur.fi < frames.len() {
         // Nested line styles: find where the first lines end in this column, restyle them, and
@@ -1889,6 +1896,9 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
             // of the vector, and the drop cap's character still votes (#1688).
             let korean = hyphen::korean_paragraph(gl.iter().map(|g| (g.byte, g.ch, g.list_label || g.generated_text.is_some())));
             let dc = split_drop_cap(db, &mut gl, drop_end, pp.drop_cap_lines, base_leading, base_cap, drop_grid, drop_align, drop_tabs);
+            if cell_tab {
+                prepend_cell_tab(db, &mut gl, prange.start, base_chars, shape::TypeEnv { adv: Default::default(), ..env }, &mut *table);
+            }
             let width = |j: usize| {
                 let ind = match &dc {
                     Some(dc) if j < dc.lines => dc.indent(),
@@ -3156,6 +3166,13 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     let drop_align = pp.drop_cap_align_left && pp.direction == designcraft_doc::TextDirection::LeftToRight;
     // Tab stops for the drop cap, with the start-side indent (the right one, right to left).
     let drop_tab_indent = if pp.direction == designcraft_doc::TextDirection::RightToLeft { pp.right_indent } else { pp.left_indent };
+    // In a table cell the Tab key moves to the next cell, so a decimal tab is rarely typed: a
+    // paragraph without one, a list label or a drop cap lines up on its character-aligned first
+    // stop as if it began with it.
+    let cell_tab = opts.cell
+        && pp.list_type == designcraft_doc::ListType::None
+        && drop_end == prange.start
+        && aligns_on_cell_tab(pp, &story.text[prange.clone()]);
     apply_nested_line_styles(NestedLineStyleInput {
         db,
         doc,
@@ -3179,6 +3196,7 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         style_table: &mut table,
         env,
         shaped: &mut sp,
+        cell_tab,
     });
     // Rules in Text Color: the colour of the paragraph's first character (rule above) and last
     // character (rule below).
@@ -3245,6 +3263,9 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
             pp.tabs.push(designcraft_doc::TabStop { position: t, align: TabAlign::Left, leader: String::new(), align_on: String::new() });
             pp.tabs.sort_by(|a, b| a.position.total_cmp(&b.position));
         }
+    }
+    if cell_tab {
+        prepend_cell_tab(db, &mut sp.glyphs, prange.start, base_chars, label_env, &mut table);
     }
     if paragraph == 0
         && let Some(label) = &opts.label
@@ -5569,6 +5590,43 @@ struct TabMeasure {
     optical_right: f64,
     cjk_right: f64,
     regular_hang: bool,
+}
+
+/// Does paragraph `pp` with text `text`, in a table cell, line up on its first tab stop without a
+/// tab of its own? It has text and no tab (nor a right indent tab), is left aligned (another
+/// alignment overrides the stop), and its first stop aligns on a character.
+fn aligns_on_cell_tab(pp: &ParaProps, text: &str) -> bool {
+    !text.is_empty()
+        && !text.contains(['\t', story::RIGHT_INDENT_TAB])
+        && pp.align == Align::Left
+        && pp.direction != designcraft_doc::TextDirection::RightToLeft
+        && pp.tabs.iter().min_by(|a, b| a.position.total_cmp(&b.position)).is_some_and(|t| t.align == TabAlign::Char)
+}
+
+/// Put the tab that lines a table cell's paragraph up on its stop ([`aligns_on_cell_tab`]) before
+/// its glyphs. It only moves the text along the line, so it is set in the font, size and character
+/// style of the first character shown after it (hidden conditional text is passed over), as a tab
+/// typed in that character's formatting would be. The line's height and first baseline stay the
+/// text's, and the tab is underlined or struck through only when the text is. A paragraph whose
+/// text is all hidden gets no tab.
+fn prepend_cell_tab(
+    db: &ScopedFonts<'_>,
+    glyphs: &mut Vec<Glyph>,
+    at: usize,
+    base: &designcraft_doc::CharProps,
+    env: shape::TypeEnv,
+    table: &mut StyleTable<'_>,
+) {
+    let Some(next) = glyphs.iter().find(|g| g.ch != shape::HIDDEN) else { return };
+    let (face, gid) = (next.face, next.face.glyph_for(' '));
+    let scale = (next.sx, next.sy, next.space, next.style, next.character_alignment, next.leading_model);
+    let height = (next.size, next.ascent, next.typo_ascent, next.descent, next.leading, next.cap, next.xh, next.shift);
+    let n = prepend_label(db, glyphs, "\t", at, base, env, table);
+    for g in glyphs.iter_mut().take(n) {
+        (g.face, g.gid) = (face, gid);
+        (g.sx, g.sy, g.space, g.style, g.character_alignment, g.leading_model) = scale;
+        (g.size, g.ascent, g.typo_ascent, g.descent, g.leading, g.cap, g.xh, g.shift) = height;
+    }
 }
 
 /// Measure tabs left to right while preserving their stops across hanging margins.
