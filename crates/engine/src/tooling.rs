@@ -90,14 +90,17 @@ impl Session {
         }
     }
 
-    /// Clear transient tool gesture state whenever the active document has changed.
+    /// Clear transient document-scoped tool gestures (such as an outer-edge table drag) whenever
+    /// the active document changes, without discarding interactions owned by a `DocState` or an
+    /// active IME composition.
     pub(crate) fn sync_tool_doc(&mut self) {
         let uid = self.active().map(|d| d.uid);
         if self.tool_doc != uid {
             self.tool_doc = uid;
-            self.tool = designcraft_tools::create(self.tool.id());
-            self.temp_tool = None;
-            self.refused_gesture = false;
+            self.tool.clear_document_gesture();
+            if let Some(t) = self.temp_tool.as_deref_mut() {
+                t.clear_document_gesture();
+            }
         }
     }
 

@@ -114,7 +114,13 @@ enum FrameEdge {
     Miss,
 }
 
-fn edge_at_frame(cx: &ToolContext, sr: SpreadRef, it: &designcraft_doc::Item, pos: Point) -> FrameEdge {
+fn edge_at_frame(
+    cx: &ToolContext,
+    sr: SpreadRef,
+    it: &designcraft_doc::Item,
+    pos: Point,
+    stories: &mut std::collections::HashMap<StoryId, std::sync::Arc<compose::ComposedStory>>,
+) -> FrameEdge {
     let Some(sid) = it.text_frame().map(|tf| tf.story) else { return FrameEdge::Miss };
     let Some(story) = cx.doc.story(sid) else { return FrameEdge::Miss };
     if story.tables.is_empty() {
@@ -127,11 +133,11 @@ fn edge_at_frame(cx: &ToolContext, sr: SpreadRef, it: &designcraft_doc::Item, po
     }
     let inv = xf.inverse();
     let local = inv * pos;
-    let cs = cx.cache.get(cx.doc, sid, None);
+    let cs = stories.entry(sid).or_insert_with(|| cx.cache.get(cx.doc, sid, None));
     let Some(fi) = cs.frames.iter().position(|f| f.frame == it.id) else {
         return FrameEdge::Miss;
     };
-    if let Some(hit) = compose::hit_table_edge(&cs, fi, &story.tables, local, cx.tol(EDGE_OUTER_PX) / det.sqrt()) {
+    if let Some(hit) = compose::hit_table_edge(cs, fi, &story.tables, local, cx.tol(EDGE_OUTER_PX) / det.sqrt()) {
         let d_inner = match hit.edge {
             compose::TableEdge::Column(_) => Vec2::new(0.0, 1.0),
             compose::TableEdge::Row(_) => Vec2::new(if hit.rtl { -1.0 } else { 1.0 }, 0.0),
@@ -159,12 +165,13 @@ fn edge_at(cx: &ToolContext, pos: Point) -> Option<EdgeHit> {
     let hit_tol = cx.tol(4.0);
     let mut items: Vec<&designcraft_doc::Item> = spread.items.iter().map(std::sync::Arc::as_ref).collect();
     items.sort_by_key(|it| cx.doc.layer_rank(it.layer));
+    let mut stories = std::collections::HashMap::new();
     for it in items.into_iter().rev() {
         let layer = cx.doc.layer(it.layer);
         if it.hidden || layer.is_some_and(|l| !l.visible || l.locked) || (is_parent && it.locked) {
             continue;
         }
-        match edge_at_frame(cx, sr, it, pos) {
+        match edge_at_frame(cx, sr, it, pos, &mut stories) {
             FrameEdge::Hit(hit) => return Some(hit),
             FrameEdge::Occluded => return None,
             FrameEdge::Miss => {}
@@ -740,6 +747,12 @@ impl Tool for TypeTool {
 
     fn busy(&self) -> bool {
         self.drawing || self.border.is_some() || self.edge.is_some()
+    }
+
+    fn clear_document_gesture(&mut self) {
+        if self.edge.take().is_some() {
+            self.start = None;
+        }
     }
 
     fn wants_text(&self, cx: &ToolContext) -> bool {

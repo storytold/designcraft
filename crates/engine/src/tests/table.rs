@@ -1702,4 +1702,40 @@ fn assert_document_switch_cancels_edge_drag(v: crate::ViewInfo) {
     s4.pointer(&PointerEvent::new(PointerKind::Drag, d0_col2.x, d0_col2.y), v).unwrap();
     s4.pointer(&PointerEvent::new(PointerKind::Up, d0_col2.x, d0_col2.y), v).unwrap();
     assert_eq!(s4.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(2, 2, 2, 2));
+
+    assert_doc_switch_preserves_interactions_and_ime(v);
+}
+
+fn assert_doc_switch_preserves_interactions_and_ime(v: crate::ViewInfo) {
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    // Returning to a document after switching away preserves its interaction-owning drag so Up still commits cleanly.
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.set_active(0);
+    s.set_tool("rectangle");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 20.0, 20.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 100.0, 90.0), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some());
+    s.set_active(1);
+    s.set_active(0);
+    s.pointer(&PointerEvent::new(PointerKind::Up, 100.0, 90.0), v).unwrap();
+    let st = s.doc().unwrap();
+    assert!(st.interaction.is_none());
+    assert_eq!(st.history.undo.len(), 1);
+
+    // A New Document preview that preserves the active IME composition keeps it intact until committed.
+    let f = s.execute("frame.create", &json!({"rect": [120, 120, 320, 220], "content": "text", "text": ""})).unwrap();
+    let sid = doc::StoryId(f["story"].as_u64().unwrap());
+    s.set_tool("type");
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+    s.tool_preedit("あ", None, v).unwrap();
+    assert!(s.tool_composing());
+    s.preview_new_document(&json!({"pages": 1})).unwrap();
+    s.end_new_document_preview().unwrap();
+    assert!(s.tool_composing());
+    s.tool_ime_commit("あ", v).unwrap();
+    assert!(!s.tool_composing());
+    assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "あ");
 }

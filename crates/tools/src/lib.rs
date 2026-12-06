@@ -531,6 +531,8 @@ pub trait Tool: Send {
     fn busy(&self) -> bool {
         false
     }
+    /// Active document changed: drop transient gesture state that does not own a document interaction.
+    fn clear_document_gesture(&mut self) {}
     /// The tool takes typed text (Type tool with a caret): single-key shortcuts are suppressed.
     fn wants_text(&self, _cx: &ToolContext) -> bool {
         false
