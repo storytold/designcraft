@@ -3,7 +3,11 @@ mod catalog;
 mod parity;
 
 use crate::DesignApp;
-use craft_wingman::{Host, Tool};
+use craft_wingman::{
+    Host, Tool,
+    arguments::{Action, action},
+    dock,
+};
 use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -37,73 +41,13 @@ pub(super) fn pane(app: &mut DesignApp, ui: &mut egui::Ui) {
     if !app.wingman_open {
         return;
     }
-    let max = (ui.available_width() * 0.65).max(1.0);
-    let frame = egui::Frame::NONE.fill(crate::theme::Tokens::get(ui.ctx()).app_bar).inner_margin(8);
-    let closed = egui::Panel::right("wingman")
-        .resizable(true)
-        .min_size(max.min(195.0))
-        .default_size(max.min(330.0))
-        .max_size(max)
-        .frame(frame)
-        .show(ui, |ui| {
-            let mut chat = std::mem::take(&mut app.wingman);
-            let closed = chat.show(ui, app);
-            app.wingman = chat;
-            closed
-        })
-        .inner;
+    let fill = crate::theme::Tokens::get(ui.ctx()).app_bar;
+    let mut chat = std::mem::take(&mut app.wingman);
+    let closed = dock::right(ui, "wingman", 1.0, fill, app.wingman_launcher, |ui| chat.show(ui, app));
+    app.wingman = chat;
     if closed {
         app.wingman_open = false;
-        if let Some(id) = app.wingman_launcher {
-            ui.memory_mut(|m| m.request_focus(id));
-        }
     }
-}
-struct Action {
-    tool: Tool,
-    name: &'static str,
-    command: &'static str,
-    schema: Value,
-}
-
-fn action(name: &'static str, command: &'static str, section: &str, description: &str, properties: Value, required: &[&str]) -> Action {
-    let schema = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
-    Action { tool: Tool::new(name, description, schema.clone(), !command.is_empty()).section(section), name, command, schema }
-}
-
-fn arguments(name: &str, args: &Value) -> Result<Action, String> {
-    let action = actions().into_iter().find(|spec| spec.name == name).ok_or("Unknown Wingman tool")?;
-    let obj = args.as_object().ok_or("Expected a JSON object")?;
-    for key in action.schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        if !obj.contains_key(key) {
-            return Err(format!("Missing {key}"));
-        }
-    }
-    for (key, value) in obj {
-        let prop = action.schema["properties"].get(key).ok_or_else(|| format!("Unknown parameter {key}"))?;
-        let valid = match prop["type"].as_str() {
-            Some("object") => value.is_object() && value.to_string().len() <= 65536,
-            Some("integer") => value.is_i64() || value.is_u64(),
-            Some("number") => value.is_number(),
-            Some("string") => value.as_str().is_some_and(|s| s.len() <= 65536),
-            Some("boolean") => value.is_boolean(),
-            Some("array") => value.as_array().is_some_and(|a| {
-                a.len() >= prop["minItems"].as_u64().unwrap_or(0) as usize
-                    && a.len() <= prop["maxItems"].as_u64().unwrap_or(256) as usize
-                    && a.iter().all(|v| if prop["items"]["type"] == "integer" { v.is_u64() } else { v.is_number() })
-            }),
-            _ => false,
-        };
-        if !valid
-            || prop["enum"].as_array().is_some_and(|values| !values.contains(value))
-            || value
-                .as_f64()
-                .is_some_and(|v| prop["minimum"].as_f64().is_some_and(|min| v < min) || prop["maximum"].as_f64().is_some_and(|max| v > max))
-        {
-            return Err(format!("Invalid {key}: expected {prop}"));
-        }
-    }
-    Ok(action)
 }
 
 fn actions() -> Vec<Action> {
@@ -351,10 +295,10 @@ impl Host for DesignApp {
     }
     fn tools(&self) -> Vec<Tool> {
         let has_document = self.session.active().is_some();
-        actions().into_iter().filter(|a| has_document || a.name == "find_design_command").map(|s| s.tool).collect()
+        actions().into_iter().filter(|a| has_document || a.name() == "find_design_command").map(Action::into_tool).collect()
     }
     fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
-        let spec = arguments(name, args)?;
+        let spec = Action::resolve(actions(), name, args)?;
         match name {
             "find_design_command" => return Ok(catalog::browse(self, args)),
             "read_design_command" | "edit_design_command" => return catalog::run(self, name == "edit_design_command", args),
@@ -364,7 +308,7 @@ impl Host for DesignApp {
             return self.reference(args["view"].as_str().ok_or("Expected a view name")?).ok_or_else(|| "No active document".into());
         }
         let d = self.session.active().ok_or("No layout document is open")?;
-        if !spec.command.is_empty() && (self.ui.dialog.is_some() || d.interaction.is_some()) {
+        if !spec.command().is_empty() && (self.ui.dialog.is_some() || d.interaction.is_some()) {
             return Err("Finish the current dialog or canvas gesture before editing".into());
         }
         let offset = args["offset"].as_u64().unwrap_or(0) as usize;
@@ -384,7 +328,7 @@ impl Host for DesignApp {
                 let text: String = chars.by_ref().take(args["limit"].as_u64().unwrap_or(2048) as usize).collect();
                 Ok(json!({"offset":offset,"next":offset+text.len(),"more":chars.next().is_some(),"text":text}))
             }
-            _ => self.run(spec.command, args.clone()),
+            _ => self.run(spec.command(), args.clone()),
         }
     }
 }
