@@ -12777,4 +12777,60 @@ fn coloured_marks_only_paint() {
     colour_marks(&mut d, sid, text);
     let (_, coloured) = layout(&d, sid);
     close(&plain, &coloured, "mojikumi");
+
+    // A style change elsewhere in the segment keeps each unit whole: a ligature with a mark after
+    // it (manual kerning once per unit) and a Devanagari syllable with a spacing vowel sign
+    // (tracking once per syllable).
+    let colour =
+        |d: &mut Document, sid: StoryId, r: std::ops::Range<usize>| d.story_mut(sid).unwrap().format_chars(r, |f| f.over.fill = Some("Cyan".into()));
+    for (text, tracking, kerning) in
+        [("ff\u{0301} z", None, Some(designcraft_doc::Kerning::Manual(100.0))), ("\u{0915}\u{093E} \u{0915}\u{093E}", Some(100.0), None)]
+    {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        d.settings.glyph_fallback = true;
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.tracking = tracking;
+            f.over.kerning = kerning;
+        });
+        let (_, plain) = layout(&d, sid);
+        if plain.iter().any(|g| g.0 == 0) {
+            continue;
+        }
+        let last_word = text.rfind(' ').unwrap_or(0) + 1;
+        colour(&mut d, sid, last_word..text.len());
+        let (_, coloured) = layout(&d, sid);
+        close(&plain, &coloured, text);
+    }
+
+    // Fatha typed before shadda: the shaper puts shadda first and merges their clusters; each
+    // mark still takes its own colour.
+    let text = "\u{0628}\u{064E}\u{0651}\u{0628}";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+    d.settings.glyph_fallback = true;
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("Noto Naskh Arabic".into()));
+    let shadda = text.find('\u{0651}').unwrap();
+    colour(&mut d, sid, shadda..shadda + 2);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let glyphs: Vec<_> = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).collect();
+    let fill_of = |c: char| glyphs.iter().find(|g| g.gid != 0 && g.gid == g.face.glyph_for(c)).map(|g| cs.styles[g.style as usize].fill.clone());
+    if let (Some(s), Some(f)) = (fill_of('\u{0651}'), fill_of('\u{064E}')) {
+        assert_eq!((s.as_str(), f.as_str()), ("Cyan", "[Black]"), "the shadda alone takes the colour");
+    }
+
+    // Upright Latin in vertical text: the mark takes its own colour too.
+    let text = "\u{7E26}\u{66F8}x\u{0301}z";
+    let (mut d, sid, _) = doc_with(text, Rect::new(100.0, 100.0, 200.0, 400.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().vertical = true;
+    d.story_mut(sid).unwrap().paras[0].para.rotate_roman = Some(true);
+    let (_, plain) = layout(&d, sid);
+    colour_marks(&mut d, sid, text);
+    let (cs, coloured) = layout(&d, sid);
+    close(&plain, &coloured, "vertical");
+    let marks: Vec<_> = all_lines(&cs)
+        .iter()
+        .flat_map(|l| l.glyphs.iter())
+        .filter(|g| g.face.glyph_is_mark(g.gid))
+        .map(|g| cs.styles[g.style as usize].fill.clone())
+        .collect();
+    assert!(!marks.is_empty() && marks.iter().all(|f| f == "Cyan"), "vertical: {marks:?}");
 }

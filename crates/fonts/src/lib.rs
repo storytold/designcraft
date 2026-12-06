@@ -336,6 +336,9 @@ pub fn shape_vertical(face: &FontFace, text: &str, features: &[Feature], map: im
         if let Some(language) = context.language.and_then(|t| t.parse::<Language>().ok()) {
             buf.set_language(language);
         }
+        if context.split_marks {
+            buf.set_cluster_level(harfrust::BufferClusterLevel::MonotoneCharacters);
+        }
         buf.guess_segment_properties();
         buf.set_direction(Direction::TopToBottom);
         let gb = shaper.shape(buf, ShapeOptions::new().features(features).font_funcs(Some(&mut funcs)));
