@@ -237,6 +237,57 @@ fn centre_spread_rect(app: &mut DesignApp, spread: SpreadRef, r: DRect) {
     }
 }
 
+/// Screen points kept between the caret and the edge of the view when the view follows it.
+const CARET_MARGIN: f32 = 8.0;
+
+/// Keep the caret in sight. When it has moved (typing, the arrow keys, a command that takes it into a
+/// note, undo) to where its line isn't wholly in view, scroll just enough to show the whole line (as
+/// InDesign does), keeping zoom. Scrolling by hand doesn't move the caret, so it never pulls the view
+/// back; nor does showing another document. `rect` is the unrotated view, as `Xf::new` takes it.
+pub(crate) fn follow_caret(app: &mut DesignApp, ctx: &egui::Context, rect: Rect) {
+    let Some(st) = app.session.active() else { return };
+    // Where the caret is, not the whole selection: Select All moves only the anchor, and the caret
+    // that did not move keeps the view where it is.
+    let caret = st.selection.text.map(|t| designcraft_doc::TextSel { anchor: t.focus, ..t });
+    let now = (st.uid, st.editing_parents, caret);
+    let key = egui::Id::unique("canvas-caret-seen").with(app.pane);
+    let seen = ctx.data(|d| d.get_temp::<(u64, bool, Option<designcraft_doc::TextSel>)>(key));
+    if seen == Some(now) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, now));
+    // A document (or its parent pages) just shown keeps its view. In a split, only the pane with the
+    // keyboard follows the caret; the other keeps its place, and having recorded the caret, it
+    // doesn't jump when it takes the keyboard.
+    if seen.is_none_or(|(uid, parents, _)| (uid, parents) != (now.0, now.1)) || now.2.is_none() || !super::input::keyboard_pane(app) {
+        return;
+    }
+    let Some(v) = app.view().copied().filter(|v| v.fitted) else { return };
+    let Some((top, bottom)) = app.session.text_caret(app.view_info()) else { return };
+    let xf = Xf::new(rect, &v);
+    let (a, b) = (xf.unrotate(xf.to_screen(top)), xf.unrotate(xf.to_screen(bottom)));
+    let area = rect.shrink(CARET_MARGIN);
+    // How far the line's ends stand outside the area along one axis; a line longer than the area
+    // shows from its start.
+    let shift = |lo: f32, hi: f32, min: f32, max: f32| {
+        if lo < min || hi - lo > max - min {
+            lo - min
+        } else if hi > max {
+            hi - max
+        } else {
+            0.0
+        }
+    };
+    let dx = shift(a.x.min(b.x), a.x.max(b.x), area.min.x, area.max.x);
+    let dy = shift(a.y.min(b.y), a.y.max(b.y), area.min.y, area.max.y);
+    if (dx == 0.0 && dy == 0.0) || !dx.is_finite() || !dy.is_finite() || v.zoom <= 0.0 {
+        return;
+    }
+    if let Some(v) = app.view_mut() {
+        v.origin = Point::new(v.origin.x + f64::from(dx) / v.zoom, v.origin.y + f64::from(dy) / v.zoom);
+    }
+}
+
 /// The document's pages by id, in page order.
 fn page_ids(doc: &Document) -> Vec<designcraft_doc::ids::PageId> {
     doc.spreads.iter().flat_map(|s| s.pages.iter().map(|p| p.id)).collect()

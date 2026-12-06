@@ -2,9 +2,10 @@
 //! it instead of assuming 72 ppi (#1991: a 600 px photo saved at 600 dpi places one inch wide).
 //! Delegates container resolution probes to `craft-image-codecs` (`file_resolution`, which reads
 //! JPEG Photoshop ResolutionInfo -> XMP -> EXIF -> JFIF, PNG eXIf, WebP EXIF, and classic TIFF;
-//! plus `exif_resolution` and `bmp_probe::pixels_per_meter`) and PSD `ResolutionInfo` to
-//! [`crate::psd`]. PNG `pHYs` is read locally in `f64` before falling back to `file_resolution`
-//! for `eXIf`. GIF and files without (usable) metadata report nothing and keep the
+//! plus `exif_resolution`, `png_probe::pixels_per_meter`, and `bmp_probe::pixels_per_meter`) and
+//! PSD `ResolutionInfo` to [`crate::psd`]. JPEG EXIF orientation uses the shared strict APP1
+//! reader (`jpeg_probe::strict_exif_orientation`: `"Exif\0\0"` with complete segment bounds,
+//! before the first scan). GIF and files without (usable) metadata report nothing and keep the
 //! pixel-is-a-point size.
 
 /// Dots per inch in x and y, when the file carries usable resolution metadata.
@@ -12,42 +13,42 @@ pub fn raster_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
     if bytes.len() < 8 {
         return None;
     }
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+    let dpi = if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         && let Some(dpi) = png_resolution(bytes)
     {
-        return Some(dpi);
-    }
-    if bytes.starts_with(b"BM") {
-        return bmp_resolution(bytes);
-    }
-    if crate::is_psd(bytes) {
-        return crate::psd::resolution(bytes);
-    }
-    craft_image_codecs::resolution_probe::file_resolution(bytes).map(|(x, y)| (f64::from(x), f64::from(y)))
+        Some(dpi)
+    } else if bytes.starts_with(b"BM") {
+        bmp_resolution(bytes)
+    } else if crate::is_psd(bytes) {
+        crate::psd::resolution(bytes)
+    } else {
+        craft_image_codecs::resolution_probe::file_resolution(bytes).map(|(x, y)| (f64::from(x), f64::from(y)))
+    }?;
+    Some(if (5..=8).contains(&orientation(bytes)) { (dpi.1, dpi.0) } else { dpi })
 }
 
-/// The pHYs chunk: pixels-per-unit in x and y plus the unit (1 = meter -> dpi, in f64).
-fn png_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
-    let mut pos = 8;
-    loop {
-        let len = u32::from_be_bytes(bytes.get(pos..pos + 4)?.try_into().ok()?) as usize;
-        let kind = bytes.get(pos + 4..pos + 8)?;
-        if kind == b"pHYs" {
-            let data = bytes.get(pos + 8..pos + 8 + 9)?;
-            let (x, y) = (u32::from_be_bytes(data[0..4].try_into().ok()?), u32::from_be_bytes(data[4..8].try_into().ok()?));
-            if data[8] == 1 && x > 0 && y > 0 {
-                return Some((x as f64 * 0.0254, y as f64 * 0.0254));
-            }
-            return None;
-        }
-        if kind == b"IEND" || kind == b"IDAT" {
-            return None;
-        }
-        pos = pos.checked_add(8)?.checked_add(len)?.checked_add(4)?;
-        if pos >= bytes.len() {
-            return None;
-        }
+/// The EXIF/TIFF orientation (1–8) of `bytes`, or 1 when absent or unreadable.
+fn orientation(bytes: &[u8]) -> u16 {
+    if bytes.starts_with(b"\xFF\xD8\xFF") {
+        return craft_image_codecs::jpeg_probe::strict_exif_orientation(bytes);
     }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return craft_image_codecs::png_probe::header(bytes).map_or(1, |(_, _, o)| o);
+    }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        return craft_image_codecs::webp_probe::header(bytes).map_or(1, |(_, _, o)| o);
+    }
+    if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        return craft_image_codecs::tiff_orientation(bytes);
+    }
+    1
+}
+
+/// PNG `pHYs` pixels-per-metre via the shared probe: meters -> dpi in `f64` (preserving exact
+/// placement DPI without `dpi_of_ppm` snapping).
+fn png_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
+    let (x, y) = craft_image_codecs::png_probe::pixels_per_meter(bytes)?;
+    Some((f64::from(x) * 0.0254, f64::from(y) * 0.0254))
 }
 
 /// A parsed density is usable when both axes are finite, positive and below the absurdity cap
