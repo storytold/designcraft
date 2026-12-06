@@ -1988,7 +1988,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Direct Selection Tool", "Nástroj Přímý výběr"),
     ("Display name", "Zobrazované jméno"),
     ("Distribute Rows Evenly", "Rozmístit řádky rovnoměrně"),
-    ("Don't Save", "Neukládat"),
     ("Drag Rows or Columns", "Přetáhnout řádky nebo sloupce"),
     ("Ellipse Frame Tool", "Nástroj Eliptický rámeček"),
     ("Ellipse Tool", "Nástroj Elipsa"),
@@ -2086,7 +2085,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("the default printer", "výchozí"),
     ("Type on a Path Tool", "Nástroj Text na cestě"),
     ("Type Tool", "Nástroj Text"),
-    ("Unsaved Changes", "Neuložené změny"),
     ("Update Data Source", "Aktualizovat zdroj dat"),
     ("Use Document Style Definition", "Použít definici stylu v dokumentu"),
     ("Username", "Uživatelské jméno"),
@@ -2111,7 +2109,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "{name}: import byl zrušen, protože je otevřený dialog; vyberte soubor znovu",
     ),
     ("{name}: {count} step(s) done", "{name}: hotovo kroků: {count}"),
-    ("“{}” has changes that are not saved. Save them before closing?", "„{}“ obsahuje neuložené změny. Uložit je před zavřením?"),
 ];
 
 /// Czech count captions: English noun → [one (1), few (2–4), other (0, 5 and more)].

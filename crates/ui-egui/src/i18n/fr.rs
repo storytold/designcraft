@@ -88,7 +88,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Document Endnote Options", "Options de notes de fin de document"),
     ("Document Footnote Options", "Options de notes de bas de page du document"),
     ("Document RGB", "RVB du document"),
-    ("Don't Save", "Ne pas enregistrer"),
     ("Done", "Terminé"),
     ("Double Left Quotation Marks", "Guillemets doubles ouvrants"),
     ("Double Right Quotation Marks", "Guillemets doubles fermants"),
@@ -395,7 +394,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("URL:", "URL :"),
     ("Unassigned", "Non attribué"),
     ("Units", "Unités"),
-    ("Unsaved Changes", "Modifications non enregistrées"),
     ("Update Data Source", "Mettre à jour la source de données"),
     ("Username", "Nom d'utilisateur"),
     ("Validate from Root Element", "Valider à partir de l'élément racine"),
@@ -438,8 +436,4 @@ pub(super) const TABLE: &[(&str, &str)] = &[
         "{name} : importation annulée car une boîte de dialogue était ouverte ; choisissez à nouveau le fichier",
     ),
     ("{name}: {count} step(s) done", "{name} : {count} étape(s) effectuée(s)"),
-    (
-        "“{}” has changes that are not saved. Save them before closing?",
-        "« {} » contient des modifications non enregistrées. Les enregistrer avant de fermer ?",
-    ),
 ];
