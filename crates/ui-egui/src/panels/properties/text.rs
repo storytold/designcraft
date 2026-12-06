@@ -203,8 +203,8 @@ pub(crate) mod framework {
         set_temp_bool, shaped_inset, show_panel, show_typography_panel, sub, temp_bool, text_attrs, text_frame_target, units, vec2, widgets,
     };
     use crate::framework_transform::{
-        Letters, MenuRow, Number, Quantity, button, button_width, check, choice, font_style_select, icon_button, icon_number, icon_tip, icon_toggle,
-        letters_button, menu, more_options, number_field,
+        Letters, MenuRow, Number, Quantity, button, button_width, caption, check, choice, font_style_select, icon_button, icon_number, icon_tip,
+        icon_toggle, letters_button, menu, more_options, number_field,
     };
     use crate::panels::properties::object::framework::{SwatchFor, swatch_chip};
     use craft_behavior::Mixed;
@@ -579,6 +579,63 @@ pub(crate) mod framework {
             let _ = app.run("type.para", json!({"attrs": {"hyphenate": on}}));
         }
         ui.add_space(4.0);
+        if crate::cjk_features(app) {
+            composition(app, ui, p, fw, true);
+        }
+    }
+
+    /// Properties › Paragraph after •••, with Show CJK Features: the selected paragraphs' kinsoku set, kinsoku type (a
+    /// line that kinsoku leaves too long or too short is taken in or pushed out), hanging punctuation and mojikumi
+    /// set, as Paragraph Style Options has them for a style. Each pick is one `type.para`.
+    /// The composition rows of a paragraph: its kinsoku set and mojikumi set and, with `all`, its kinsoku type and
+    /// hanging type too (the Paragraph panel has those two in its panel menu, as InDesign's).
+    pub(in crate::panels::properties) fn composition(app: &mut DesignApp, ui: &mut Ui, p: &Value, fw: f32, all: bool) {
+        use crate::dialogs::style_cjk::{
+            KINSOKU_HANGS, KINSOKU_TYPES, kinsoku_label, kinsoku_sets, kinsoku_type_value, mojikumi_menu, mojikumi_value,
+        };
+        /// The Kinsoku Set entry for no set of the paragraph's own: the composer's default rules.
+        const DEFAULT_RULES: &str = "\u{2}default";
+        const CAPTION_W: f32 = 84.0;
+        let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
+        let lang = app.ui.language.clone();
+        let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
+        let translated = |options: &[(&str, &str)]| options.iter().map(|(value, shown)| ((*value).to_owned(), tr(shown))).collect::<Vec<_>>();
+        let sets = kinsoku_sets(&doc);
+        let mut kinsoku = vec![(DEFAULT_RULES.to_owned(), tr("Default Rules"))];
+        kinsoku.extend(sets.iter().map(|k| (k.name.clone(), kinsoku_label(&lang, &k.name))));
+        let mojikumi = mojikumi_value(p["mojikumi"].as_str().unwrap_or_default()).to_owned();
+        let rows = [
+            ("kinsoku", "Kinsoku Set:", p["kinsoku"]["name"].as_str().unwrap_or(DEFAULT_RULES).to_owned(), kinsoku),
+            ("kinsokuType", "Kinsoku Type:", kinsoku_type_value(p["kinsokuType"].as_str().unwrap_or_default()).to_owned(), translated(KINSOKU_TYPES)),
+            ("kinsokuHang", "Hanging Type:", p["kinsokuHang"].as_str().unwrap_or("none").to_owned(), translated(KINSOKU_HANGS)),
+            ("mojikumi", "Mojikumi Set:", mojikumi.clone(), mojikumi_menu(&lang, &doc, &mojikumi)),
+        ];
+        for (key, name, current, choices) in rows {
+            if !all && matches!(key, "kinsokuType" | "kinsokuHang") {
+                continue;
+            }
+            let b = block(ui, FIELD_H);
+            // The translations have these names as the dialogs' field labels, with their colon.
+            let shown = tr(name);
+            let label = shown.trim_end_matches([':', '\u{ff1a}']).to_owned();
+            // The Paragraph panel captions them with the colon, as InDesign's.
+            caption(ui, Some(sub(b, 0.0, 0.0, CAPTION_W, FIELD_H)), if all { &label } else { &shown });
+            let at = sub(b, CAPTION_W + 4.0, 0.0, (fw - CAPTION_W - 4.0).max(60.0), FIELD_H);
+            let Some(picked) = choice(ui, Some(at), cid(ui, ("composition", key)), &label, Some(current), &choices, None) else {
+                ui.add_space(4.0);
+                continue;
+            };
+            let value = match key {
+                // `null` is no set of the paragraph's own; a set goes by value, as the model keeps it.
+                "kinsoku" if picked == DEFAULT_RULES => Value::Null,
+                "kinsoku" => sets.iter().find(|k| k.name == picked).and_then(|k| serde_json::to_value(k).ok()).unwrap_or(Value::Null),
+                _ => json!(picked),
+            };
+            if let Err(e) = app.run("type.para", json!({"attrs": {key: value}})) {
+                app.status(e);
+            }
+            ui.add_space(4.0);
+        }
     }
 
     pub(in crate::panels::properties) fn bullets_section(app: &mut DesignApp, ui: &mut Ui) {
@@ -893,5 +950,50 @@ mod framework_tests {
         assert!(item(&h, id).graphic().is_some_and(|g| g.auto_fit != designcraft_doc::Fitting::None));
         assert!(undo_steps(&h) > steps, "the edits are undoable");
         assert!(has(&h, Role::Button, "Options"), "Frame Fitting Options… is beside the buttons");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+mod composition_tests {
+    use super::super::framework_test_kit as kit;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use serde_json::json;
+
+    /// Paragraph's ••• with Show CJK Features has the kinsoku set, kinsoku type, hanging type and mojikumi set of the
+    /// selected paragraphs, and each pick sets it in one command; without CJK features it has none of them.
+    #[test]
+    fn paragraph_more_sets_the_composition_of_the_selected_paragraphs() {
+        let mut app = kit::document();
+        let (_, story) = kit::text_frame(&mut app, "漢字、仮名。");
+        kit::select_text(&mut app, story, 3);
+        app.run("prefs.set", json!({"cjkFeatures": false})).expect("the preference");
+        let mut h = kit::open(app, crate::panels::properties::show);
+        // Character's ••• comes first, Paragraph's second.
+        let more = h.get_all_by_label("More Options").nth(1).expect("Paragraph's •••").rect().center();
+        kit::click_at(&mut h, more);
+        assert!(kit::has(&h, Role::CheckBox, "Hyphenate") && !kit::has(&h, Role::ComboBox, "Mojikumi Set"), "Western: no composition rows");
+        h.state_mut().run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+        kit::steps(&mut h, 3);
+        let para = |h: &mut kit::Window| kit::text_attrs(h)["para"].clone();
+        assert!(para(&mut h)["kinsoku"].is_null() && para(&mut h)["mojikumi"] == "", "a new document's text has neither set");
+
+        kit::pick(&mut h, "Mojikumi Set", "Half-Width Line-End Punctuation");
+        assert_eq!(para(&mut h)["mojikumi"], "LineEndAllOneHalfEmEnum");
+        kit::pick(&mut h, "Kinsoku Set", "Hard Kinsoku");
+        assert_eq!(para(&mut h)["kinsoku"]["name"], "HardKinsoku");
+        kit::pick(&mut h, "Kinsoku Type", "Push Out First");
+        assert_eq!(para(&mut h)["kinsokuType"], "KinsokuPushOutFirst");
+        kit::pick(&mut h, "Hanging Type", "Standard");
+        assert_eq!(para(&mut h)["kinsokuHang"], "regular");
+        assert_eq!(kit::journal(&h, "type.para").len(), 4, "one command for each");
+        // The selects show what the paragraph has.
+        for shown in ["Half-Width Line-End Punctuation", "Hard Kinsoku", "Push Out First", "Standard"] {
+            assert!(h.query_all_by(|n| n.role() == Role::ComboBox && n.value().as_deref() == Some(shown)).next().is_some(), "{shown}");
+        }
+        // Default Rules takes the paragraph's own set away.
+        kit::pick(&mut h, "Kinsoku Set", "Default Rules");
+        assert!(para(&mut h)["kinsoku"].is_null());
     }
 }
