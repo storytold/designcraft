@@ -461,8 +461,9 @@ pub(super) fn text_frame_pref(o: &TextFrameOptions, rule_color: &str) -> El {
     )
 }
 
-/// `<ClippingPathSettings>` with the outline (graphic space is the image's inner space, whose
-/// `GraphicBounds` start at 0,0).
+/// `<ClippingPathSettings>` with the outline, in the image's inner space, where its
+/// `GraphicBounds` are: from 0,0, or a Bounding Box crop's box in the PDF page's user space, onto
+/// which the caller has mapped the outline.
 fn clipping_settings(c: &designcraft_doc::ClippingPath) -> El {
     let mut geometry = path_geometry(&c.path);
     geometry.name = "ClippingPathGeometry".into();

@@ -898,11 +898,11 @@ fn reload(path: impl AsRef<Path>) -> Result<(Vec<u8>, (u32, u32))> {
 
 /// The replacement for `a`: bytes read from the file at `read`, linked to it (its absolute path,
 /// and its path relative to the `document` file) with a new hash and proxy.
-fn relinked_asset(a: &designcraft_doc::Asset, read: &Path, document: Option<&Path>) -> Result<Arc<designcraft_doc::Asset>> {
+fn relinked_asset(a: &designcraft_doc::Asset, read: &Path, document: Option<&Path>, update: bool) -> Result<Arc<designcraft_doc::Asset>> {
     // The size and time from before the read: a change during it is seen by the next check.
     let before = super::datamerge::fingerprint_of(read);
     let (bytes, px) = reload(read)?;
-    let mut a = relinked_from(a, &bytes, px, &read.display().to_string())?;
+    let mut a = relinked_from(a, &bytes, px, &read.display().to_string(), update)?;
     a.name = file_name(&read.to_string_lossy());
     let file = FileLink::of(read, before);
     give_bytes(&mut a, bytes, Some(file), false, document);
@@ -918,7 +918,7 @@ fn relinked_bytes(a: &designcraft_doc::Asset, name: &str, bytes: Vec<u8>) -> Res
         designcraft_render::check_pdf_input_size(bytes.len()).map_err(|e| bad("links", format!("{name}: {e}")))?;
     }
     let px = designcraft_render::image_size(&bytes).ok_or_else(|| bad("links", format!("{name}: unsupported or corrupt image")))?;
-    let mut a = relinked_from(a, &bytes, px, name)?;
+    let mut a = relinked_from(a, &bytes, px, name, false)?;
     let same = a.link.as_deref().is_some_and(|old| link_file_name(old).eq_ignore_ascii_case(name));
     if !same {
         a.set_link(Some(name.to_string()), None);
@@ -943,8 +943,9 @@ fn link_file_name(link: &str) -> &str {
 }
 
 /// `a` with a new file's type, page and pixel size (`px`), its PDF crop found on the new bytes
-/// (`label` names the file in errors). The caller gives it the bytes and its name.
-fn relinked_from(a: &designcraft_doc::Asset, bytes: &[u8], px: (u32, u32), label: &str) -> Result<designcraft_doc::Asset> {
+/// (`label` names the file in errors). The caller gives it the bytes and its name. `update`: the
+/// bytes are a new version of `a`'s own file (Update), not another file (Relink).
+fn relinked_from(a: &designcraft_doc::Asset, bytes: &[u8], px: (u32, u32), label: &str, update: bool) -> Result<designcraft_doc::Asset> {
     let page = if designcraft_render::is_pdf(bytes) { a.page } else { 0 };
     let px = if page > 0 {
         designcraft_render::pdf_page_size(bytes, page as usize)
@@ -957,9 +958,13 @@ fn relinked_from(a: &designcraft_doc::Asset, bytes: &[u8], px: (u32, u32), label
     a.mime = designcraft_render::image_mime(bytes).to_string();
     a.pixels = Some(px);
     a.page = page;
-    // A placed PDF keeps its crop choice; its box is found on the new file, not taken from the
-    // document that placed the old one.
-    a.pdf_recorded_box = None;
+    // A placed PDF keeps its crop choice. A new version of its file keeps the Bounding Box recorded
+    // for it while its drawing still fits there, so the art keeps its scale in the graphic's size
+    // (#3737); another file's box is found on it, not taken from the document that placed the old
+    // one.
+    if !update {
+        a.pdf_recorded_box = None;
+    }
     super::file::crop_pdf_from(&mut a, bytes);
     Ok(a)
 }
@@ -989,7 +994,7 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let a = st.doc.assets.get(&aid).ok_or_else(|| bad("links.relink", "no such graphic"))?;
     // Build the replacement before the edit: a file that cannot be read leaves the document as it was.
-    let fresh = relinked_asset(a, Path::new(&path), st.path.as_deref().map(Path::new))?;
+    let fresh = relinked_asset(a, Path::new(&path), st.path.as_deref().map(Path::new), false)?;
     let r = s.edit(|d, _| {
         let name = fresh.name.clone();
         d.assets.insert(aid, fresh);
@@ -1062,7 +1067,7 @@ fn relink_folder(s: &mut Session, p: &Value) -> Result<Value> {
     let mut fresh = Vec::new();
     for (aid, path) in todo {
         let a = d.assets.get(&aid).ok_or_else(|| bad("links.relinkFolder", "no such graphic"))?;
-        fresh.push((aid, relinked_asset(a, &path, document)?));
+        fresh.push((aid, relinked_asset(a, &path, document, false)?));
     }
     let n = fresh.len();
     if n > 0 {
@@ -1399,7 +1404,7 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
         d.assets.values().filter(|a| all || only_asset == Some(a.id.0)).filter(|a| image_status(a, document, images, Some(&open)).0 == "modified")
     {
         if let Some(at) = update_source(a, document) {
-            fresh.push((a.id, relinked_asset(a, &at, document)?));
+            fresh.push((a.id, relinked_asset(a, &at, document, true)?));
         }
     }
     drop(open);

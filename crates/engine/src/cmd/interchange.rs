@@ -80,7 +80,7 @@ pub(crate) fn idml_bytes(doc: &Document, opts: &designcraft_idml::ExportOptions)
 /// `GraphicBounds`, as InDesign does, so the package read back crops to it instead of measuring
 /// again or taking bounds that only give a size. Also → a warning for each placed crop whose box
 /// can't be found because its PDF can't be read: it is written with only its size.
-fn with_recorded_boxes(d: &Document) -> (std::borrow::Cow<'_, Document>, Vec<String>) {
+pub(crate) fn with_recorded_boxes(d: &Document) -> (std::borrow::Cow<'_, Document>, Vec<String>) {
     use designcraft_doc::PdfCrop;
     let placed: std::collections::HashSet<_> = d.placed_items().into_iter().filter_map(|i| i.graphic().map(|g| g.asset)).collect();
     let mut unread = Vec::new();

@@ -781,9 +781,10 @@ pub struct Asset {
     /// A Bounding Box crop's box as recorded when the PDF was placed: x0, y0, x1, y1 in the page's
     /// user space (points, y up), which IDML writes as the graphic's `GraphicBounds` Left, Top,
     /// Right and Bottom. A package read in gives the box its document recorded; placing or
-    /// relinking a file records the box measured on it. The placement's size and position were
-    /// set against it, so drawing takes it for the crop when it lies on the page and holds all the
-    /// page draws (`designcraft_render::shown_box`); a file that changed since is measured.
+    /// relinking a file records the box measured on it, and updating a changed file keeps the box
+    /// while the new drawing fits in it. The placement's size and position were set against it, so
+    /// drawing takes it for the crop when it lies on the page and holds all the page draws
+    /// (`designcraft_render::shown_box`); a file that changed since is measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_recorded_box: Option<[f64; 4]>,
 }

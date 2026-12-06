@@ -685,6 +685,72 @@ fn idml_export_writes_the_bounding_box_crop_of_a_link_that_is_missing() {
     assert!(close(&before.as_coeffs(), &after.as_coeffs()), "{before:?} vs {after:?}");
 }
 
+/// A PDF file at `path` whose page draws one black rectangle, `rect` in page coordinates (y down).
+fn write_rectangle_pdf(path: &std::path::Path, rect: [f64; 4]) {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("frame.create", &json!({"rect": rect, "content": "unassigned"})).unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
+    s.execute("file.exportPdf", &json!({"path": path.to_string_lossy()})).unwrap();
+}
+
+/// Updating a changed PDF keeps its Bounding Box crop's recorded box while the new drawing fits in
+/// it, so the art keeps its scale in the graphic's size (#3737). A drawing that outgrows the box is
+/// measured, and the recorded box follows what is drawn, so Export IDML writes that box.
+#[test]
+fn updating_a_bounding_box_crop_keeps_its_box_while_the_drawing_fits() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = dir.path().join("a.pdf");
+    write_rectangle_pdf(&pdf, [100.0, 200.0, 300.0, 260.0]);
+    let mut t = Session::new();
+    t.execute("file.new", &json!({})).unwrap();
+    t.execute("file.place", &json!({"path": pdf.to_string_lossy(), "pdfCrop": "contentVisible", "width": 200, "x": 20, "y": 30})).unwrap();
+    crate::cmd::native_links::wait(&mut t);
+    let asset = |t: &Session| t.doc().unwrap().doc.assets.values().next().unwrap().clone();
+    let close = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
+    let placed = asset(&t);
+    let recorded = placed.pdf_recorded_box.expect("placing records the box");
+
+    // The new version draws inside the old box: the crop stays.
+    write_rectangle_pdf(&pdf, [120.0, 210.0, 280.0, 250.0]);
+    assert_eq!(t.execute("links.update", &json!({})).unwrap()["updated"], 1);
+    let a = asset(&t);
+    assert_eq!(a.pdf_recorded_box, Some(recorded));
+    assert!(close(&a.shown_box().unwrap(), &placed.shown_box().unwrap()), "{:?} vs {:?}", a.shown_box(), placed.shown_box());
+
+    // A version that draws past it: measured, and recorded as drawn.
+    write_rectangle_pdf(&pdf, [50.0, 150.0, 350.0, 300.0]);
+    assert_eq!(t.execute("links.update", &json!({})).unwrap()["updated"], 1);
+    let a = asset(&t);
+    let shown = a.shown_box().unwrap();
+    assert!(shown[2] - shown[0] > placed.shown_box().unwrap()[2] - placed.shown_box().unwrap()[0], "{shown:?}");
+    let user = designcraft_render::pdf_user_box(&std::fs::read(&pdf).unwrap(), 0, shown).unwrap();
+    assert!(a.pdf_recorded_box.is_some_and(|b| close(&b, &user)), "{:?} vs {user:?}", a.pdf_recorded_box);
+}
+
+/// File › Package's IDML copy writes a Bounding Box crop as Export IDML does: its box in the PDF
+/// page's user space, also for a crop placed before boxes were recorded (#3737).
+#[test]
+fn package_idml_writes_a_bounding_box_crop_as_the_box_it_draws() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = dir.path().join("a.pdf");
+    write_rectangle_pdf(&pdf, [100.0, 200.0, 300.0, 260.0]);
+    let mut t = Session::new();
+    t.execute("file.new", &json!({"title": "Cropped"})).unwrap();
+    t.execute("file.place", &json!({"path": pdf.to_string_lossy(), "pdfCrop": "contentVisible", "width": 200, "x": 20, "y": 30})).unwrap();
+    crate::cmd::native_links::wait(&mut t);
+    // As a document saved before placements recorded the box.
+    let st = t.doc_mut().unwrap();
+    let a = std::sync::Arc::make_mut(std::sync::Arc::make_mut(&mut st.doc).assets.values_mut().next().unwrap());
+    a.pdf_recorded_box = None;
+    let user = designcraft_render::pdf_user_box(&std::fs::read(&pdf).unwrap(), 0, a.shown_box().unwrap()).unwrap();
+    let out = dir.path().join("package");
+    let r = t.execute("file.package", &json!({"dir": out.to_string_lossy(), "idml": true, "pdf": false})).unwrap();
+    let bounds = graphic_bounds(&std::fs::read(out.join("Cropped.idml")).unwrap());
+    assert!(bounds.iter().zip(user).all(|(x, y)| (x - y).abs() < 1e-6), "{bounds:?} vs {user:?}");
+    assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{}", r["warnings"]);
+}
+
 #[test]
 fn type_para_sets_a_drop_cap_that_survives_idml() {
     let mut s = Session::new();
