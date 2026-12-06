@@ -26,6 +26,12 @@ const DOCUMENT_EXTENSIONS: [&str; 4] = ["designcraft", "idml", "indd", "indt"];
 
 /// The parts of a `/`-separated package path (a browser gives folder files paths such as
 /// `Issue 12/Document Fonts/Palatino.ttf`; `\` from a zip made on Windows counts too).
+/// The names of the entries in a zip; an entry whose name can't be read is left out, as a file
+/// that is neither a document nor a font would be.
+fn zip_names<R: std::io::Read + std::io::Seek>(z: &zip::ZipArchive<R>) -> Vec<String> {
+    z.file_names().filter_map(|n| n.ok()).map(std::borrow::Cow::into_owned).collect()
+}
+
 fn parts(path: &str) -> Vec<&str> {
     path.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").collect()
 }
@@ -175,7 +181,8 @@ pub fn is_zipped_package(bytes: &[u8]) -> bool {
     bytes.starts_with(b"PK\x03\x04")
         && !designcraft_idml::is_idml(bytes)
         && !designcraft_format::is_designcraft(bytes)
-        && zip::ZipArchive::new(std::io::Cursor::new(bytes)).is_ok_and(|z| z.len() <= MAX_PACKAGE_FILES && package_document(z.file_names()).is_some())
+        && zip::ZipArchive::new(std::io::Cursor::new(bytes))
+            .is_ok_and(|z| z.len() <= MAX_PACKAGE_FILES && package_document(zip_names(&z).iter().map(String::as_str)).is_some())
 }
 
 /// Why a zip entry wasn't read.
@@ -218,7 +225,7 @@ pub(super) fn open_zipped_package(s: &mut Session, bytes: &[u8]) -> Result<Value
     if z.len() > MAX_PACKAGE_FILES {
         return Err(bad(ID, format!("too many files in the zip ({}; at most {MAX_PACKAGE_FILES})", z.len())));
     }
-    let names: Vec<String> = z.file_names().map(str::to_string).collect();
+    let names = zip_names(&z);
     let document = package_document(names.iter().map(String::as_str))
         .ok_or_else(|| bad(ID, "no DesignCraft, IDML or InDesign document in the zip"))?
         .to_string();
