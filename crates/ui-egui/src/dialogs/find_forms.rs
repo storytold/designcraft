@@ -487,6 +487,15 @@ fn find_font(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         if !d.s("error").is_empty() {
             line(ui, &d.s("error"));
         }
+        // In a browser, which can't look beside the file: the package folder (or its Document Fonts folder) brings the
+        // document's own fonts, as opening it on the desktop does.
+        if missing_count > 0
+            && app.services.pick_folder.is_some()
+            && Button::new(tr("Choose the Document's Folder…")).id_salt("find_font_document_folder").show(ui).clicked()
+            && let Err(e) = app.pick_folder("documentFonts")
+        {
+            d.fields.insert("error".into(), json!(e));
+        }
         line(
             &mut *ui,
             &tr("Fonts in Document: {count}    Missing: {missing}")
@@ -681,6 +690,30 @@ mod tests {
     }
 
     /// Regression: Replace All sends the chosen font and replacement to `font.replace` and keeps the dialog open.
+    /// In a browser (it has a folder picker and can't look beside the file), Find Font offers Choose the Document's
+    /// Folder… while fonts are missing, and the button asks for the document's fonts; on the desktop, or with none
+    /// missing, there is no such button.
+    #[test]
+    fn find_font_offers_the_documents_folder_in_a_browser_while_fonts_are_missing() {
+        const BUTTON_LABEL: &str = "Choose the Document's Folder\u{2026}";
+        let fonts = |missing: bool| json!({"_fonts": [{"family": "Gone Family", "style": "Regular", "missing": missing}]});
+        let h = open(app_with_text(), "findFont", fonts(true));
+        assert!(!kit::shows(&h, BUTTON_LABEL), "the desktop reads the folder beside the file itself");
+        let asked: std::sync::Arc<std::sync::Mutex<Vec<String>>> = std::sync::Arc::default();
+        let browser = || {
+            let mut app = app_with_text();
+            let seen = asked.clone();
+            app.services.pick_folder = Some(Box::new(move |request: crate::ImportRequest| seen.lock().unwrap().push(request.purpose)));
+            app
+        };
+        let h = open(browser(), "findFont", fonts(false));
+        assert!(!kit::shows(&h, BUTTON_LABEL), "nothing is missing");
+        let mut h = open(browser(), "findFont", fonts(true));
+        kit::click(&mut h, BUTTON, BUTTON_LABEL, 0);
+        assert_eq!(*asked.lock().unwrap(), ["folder:documentFonts"]);
+        assert_eq!(kit::draft(&h).s("error"), "", "the request went out");
+    }
+
     #[test]
     fn find_font_replace_all_sends_the_draft_and_stays_open() {
         let mut h = open(app_with_text(), "findFont", json!({}));
