@@ -223,6 +223,12 @@ pub(crate) fn crop_pdf_from(a: &mut Asset, bytes: &[u8]) -> Option<(f64, f64)> {
     }
     let (frac, size) = designcraft_render::pdf_crop_box_recorded(bytes, a.page as usize, a.pdf_crop, a.pdf_recorded_box)?;
     a.pdf_box = Some(frac);
+    // A Bounding Box crop keeps the box it was measured as, in the page's user space, as a package
+    // records it ([`Asset::pdf_recorded_box`]). IDML export writes that box without reading the
+    // file again, so a link that is missing by then still gets the box it is drawn with.
+    if a.pdf_recorded_box.is_none() && matches!(a.pdf_crop, PdfCrop::ContentVisible | PdfCrop::ContentAll) {
+        a.pdf_recorded_box = designcraft_render::pdf_user_box(bytes, a.page as usize, frac);
+    }
     Some(size)
 }
 
