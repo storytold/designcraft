@@ -167,6 +167,9 @@ pub(super) fn create_object(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(om) = optical_margin_param(CREATE, p, os.optical_margin)? {
         os.optical_margin = om;
     }
+    if os.story_direction.is_some() && p.get("opticalMargin").is_some_and(Value::is_null) {
+        return Err(bad(CREATE, "a style with a Story Direction always sets Optical Margin: `opticalMargin` can't be null"));
+    }
     os.optical_margin = with_story_options(os.story_direction, os.optical_margin);
     if let Some(e) = effects_param("style.object.create", p, os.effects.as_ref().unwrap_or(&Effects::default()))? {
         os.effects = Some(e);
@@ -439,6 +442,9 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(om) = optical_margin_param(CMD, p, old.optical_margin)? {
         new.optical_margin = om;
     }
+    if new.story_direction.is_some() && p.get("opticalMargin").is_some_and(Value::is_null) {
+        return Err(bad(CMD, "a style with a Story Direction always sets Optical Margin: `opticalMargin` can't be null"));
+    }
     new.optical_margin = with_story_options(new.story_direction, new.optical_margin);
     if p.get("rename").is_some_and(|r| !r.is_string()) {
         return Err(bad(CMD, "`rename` must be a style name"));
@@ -655,10 +661,9 @@ mod story_direction_tests {
         s.execute("style.object.create", &json!({"name": "Hebrew", "storyDirection": "rightToLeft"})).unwrap();
         let os = s.doc().unwrap().doc.styles.object_style("Hebrew").cloned().unwrap();
         assert_eq!(os.optical_margin, Some(designcraft_doc::OpticalMargin::default()));
+        assert!(s.execute("style.object.create", &json!({"name": "Bad", "storyDirection": "rightToLeft", "opticalMargin": null})).is_err());
         s.execute("style.object.apply", &json!({"name": "Hebrew", "ids": [f["id"]]})).unwrap();
-        let r = s
-            .execute("style.object.edit", &json!({"name": "Hebrew", "paragraphStyle": "Hebrew Body", "storyDirection": "leftToRight"}))
-            .unwrap();
+        let r = s.execute("style.object.edit", &json!({"name": "Hebrew", "paragraphStyle": "Hebrew Body", "storyDirection": "leftToRight"})).unwrap();
         assert_eq!(r["restyled"], 1, "{r}");
     }
 
