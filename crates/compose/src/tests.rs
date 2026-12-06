@@ -12809,12 +12809,16 @@ fn coloured_marks_only_paint() {
     d.settings.glyph_fallback = true;
     d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("Noto Naskh Arabic".into()));
     let shadda = text.find('\u{0651}').unwrap();
-    colour(&mut d, sid, shadda..shadda + 2);
-    let cs = compose_story(&d, sid, &ComposeOptions::default());
-    let glyphs: Vec<_> = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).collect();
-    let fill_of = |c: char| glyphs.iter().find(|g| g.gid != 0 && g.gid == g.face.glyph_for(c)).map(|g| cs.styles[g.style as usize].fill.clone());
-    if let (Some(s), Some(f)) = (fill_of('\u{0651}'), fill_of('\u{064E}')) {
-        assert_eq!((s.as_str(), f.as_str()), ("Cyan", "[Black]"), "the shadda alone takes the colour");
+    let mark_fills = |d: &Document| {
+        let cs = compose_story(d, sid, &ComposeOptions::default());
+        let glyphs: Vec<_> = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).collect();
+        let fill_of = |c: char| glyphs.iter().find(|g| g.gid != 0 && g.gid == g.face.glyph_for(c)).map(|g| cs.styles[g.style as usize].fill.clone());
+        (fill_of('\u{0651}'), fill_of('\u{064E}'))
+    };
+    // Only a face that draws the two marks as glyphs of their own can colour them apart.
+    if let (Some(_), Some(_)) = mark_fills(&d) {
+        colour(&mut d, sid, shadda..shadda + 2);
+        assert_eq!(mark_fills(&d), (Some("Cyan".to_string()), Some("[Black]".to_string())), "the shadda alone takes the colour");
     }
 
     // Upright Latin in vertical text: the mark takes its own colour too.

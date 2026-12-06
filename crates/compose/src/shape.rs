@@ -1048,15 +1048,17 @@ fn word_map(key: WordKey) -> Arc<RwLock<WordMap>> {
 /// reorders, such as fatha before shadda) is resolved by the glyph each character maps to.
 /// Glyphs with no match keep their unit's first character.
 fn paint_bytes(src: &str, layout: &[ShapedGlyph], split: &[ShapedGlyph], glyph_for: impl Fn(char) -> u32) -> Vec<usize> {
+    use std::collections::{HashMap, HashSet};
     let starts = |g: &[ShapedGlyph]| {
         let mut s: Vec<usize> = g.iter().map(|g| g.cluster).collect();
         s.sort_unstable();
         s.dedup();
         s
     };
-    let end_of = |starts: &[usize], at: usize| starts.iter().copied().find(|&s| s > at).unwrap_or(src.len());
+    // A cluster ends where the next one starts (found by binary search in the sorted starts).
+    let end_of = |starts: &[usize], at: usize| starts.get(starts.partition_point(|&s| s <= at)).copied().unwrap_or(src.len());
     let split_starts = starts(split);
-    let mut claimed: Vec<usize> = Vec::new();
+    let mut claimed: HashSet<usize> = HashSet::new();
     let own: Vec<usize> = split
         .iter()
         .map(|g| {
@@ -1066,22 +1068,25 @@ fn paint_bytes(src: &str, layout: &[ShapedGlyph], split: &[ShapedGlyph], glyph_f
             }
             let at = chars.char_indices().map(|(i, c)| (g.cluster + i, c)).find(|&(at, c)| glyph_for(c) == g.gid && !claimed.contains(&at));
             at.map_or(g.cluster, |(at, _)| {
-                claimed.push(at);
+                claimed.insert(at);
                 at
             })
         })
         .collect();
     let layout_starts = starts(layout);
-    let mut used = vec![false; split.len()];
+    // The split glyphs of each layout unit, in order: a layout glyph only looks in its own unit.
+    let mut pools: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (j, g) in split.iter().enumerate() {
+        if let Some(&unit) = layout_starts[..layout_starts.partition_point(|&s| s <= g.cluster)].last() {
+            pools.entry(unit).or_default().push(j);
+        }
+    }
     layout
         .iter()
         .map(|g| {
             let unit = g.cluster..end_of(&layout_starts, g.cluster);
-            let found = (0..split.len()).find(|&j| !used[j] && split[j].gid == g.gid && unit.contains(&split[j].cluster));
-            found.map_or(g.cluster, |j| {
-                used[j] = true;
-                own[j].clamp(unit.start, unit.end.saturating_sub(1).max(unit.start))
-            })
+            let found = pools.get_mut(&g.cluster).and_then(|pool| pool.iter().position(|&j| split[j].gid == g.gid).map(|k| pool.remove(k)));
+            found.map_or(g.cluster, |j| own[j].clamp(unit.start, unit.end.saturating_sub(1).max(unit.start)))
         })
         .collect()
 }
