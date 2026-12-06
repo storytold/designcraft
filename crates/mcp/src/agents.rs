@@ -67,15 +67,11 @@ pub fn read_settings(dir: &Path) -> AgentSettings {
     settings
 }
 
-/// DesignCraft's own consent saved in `dir` ([`CONSENT_KEY`]); off when nothing is saved or the
-/// file can't be read. As in PhotoCraft, a saved usable Control Port (1-65535) without the key reads
-/// as on; a saved value wins.
+/// DesignCraft's own consent saved in `dir` ([`CONSENT_KEY`]): on only when it is saved as `true`.
+/// A missing key, any other value, or a file that can't be read is off; a saved Control Port is
+/// configuration, not consent.
 pub fn read_consent(dir: &Path) -> bool {
-    let Some(saved) = read_saved(dir) else { return false };
-    match saved.get(CONSENT_KEY) {
-        Some(consent) => consent.as_bool().unwrap_or(false),
-        None => saved.get("controlPort").and_then(Value::as_u64).is_some_and(|p| (1..=65535).contains(&p)),
-    }
+    read_saved(dir).is_some_and(|saved| saved.get(CONSENT_KEY) == Some(&Value::Bool(true)))
 }
 
 /// The saved agent settings file as a JSON object; `None` when it is missing, too large or not one.

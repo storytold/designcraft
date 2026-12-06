@@ -413,7 +413,7 @@ fn mcp(args: &[String]) -> Result<(), String> {
     let backend: Box<dyn Backend> = match (connect, settings) {
         (Some(c), _) => {
             eprintln!(
-                "designcraft-cli: `mcp --connect` is deprecated and will be removed in a later release: plain `designcraft-cli mcp` works in the open DesignCraft window once Preferences › AI Agents › Let AI agents use this window is on"
+                "designcraft-cli: `mcp --connect` is deprecated and will be removed in a later release: plain `designcraft-cli mcp` works in the open DesignCraft window once Preferences › AI Agents › Let AI agents use this window is on (with the suite's AI-MCP flag, while the ArtCraft Launcher's Settings › AI agents switch names DesignCraft)"
             );
             let addr = control_addr(&c);
             Box::new(

@@ -241,3 +241,19 @@ fn a_closed_app_set_to_error_says_so() {
     assert!(failed && text.contains("isn't running"), "{text}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Only a saved `connectAgents: true` lets agents into the window: a Control Port saved before the
+/// setting existed (or with it missing) is configuration, not consent.
+#[test]
+fn a_saved_control_port_is_not_consent() {
+    let dir = folder("consent");
+    std::fs::write(dir.join(agents::SETTINGS_FILE), json!({"controlPort": 7979}).to_string()).unwrap();
+    assert!(!agents::read_consent(&dir), "a saved Control Port let agents in");
+    let mut settings = AgentSettings::default();
+    settings.control_port = 7979;
+    agents::write_settings(&dir, &settings, true).unwrap();
+    assert!(agents::read_consent(&dir), "the person's consent was not read back");
+    agents::write_settings(&dir, &settings, false).unwrap();
+    assert!(!agents::read_consent(&dir));
+    let _ = std::fs::remove_dir_all(dir);
+}

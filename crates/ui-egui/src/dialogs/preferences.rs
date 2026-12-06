@@ -95,13 +95,14 @@ fn agents_section(app: &mut DesignApp, ui: &mut Ui, lang: &str) {
     Text::new(tr("These settings are saved as you change them; Cancel doesn't undo them.")).shade(Shade::Muted).show(ui);
     if !mcp_flag {
         // DesignCraft's own consent, which lets agents in without the flag. Set only here, by the
-        // person's own click, never by a command.
+        // person's own click, never by a command or by input the `--control` channel queued.
         let out = Checkbox::new(Bind::given(consent))
             .label(tr("Let AI agents use this window"))
             .id_salt(("preferences_check", "agents.connectAgents"))
             .show(ui);
+        let synthetic = app.control_input();
         if let Some(next) = edited(out.events, consent)
-            && let Some(Err(e)) = app.agents_mut().map(|agents| agents.set_consent(next))
+            && let Some(Err(e)) = app.agents_mut().map(|agents| agents.set_consent(next, synthetic))
         {
             app.status(e);
         }
@@ -127,7 +128,8 @@ fn agents_section(app: &mut DesignApp, ui: &mut Ui, lang: &str) {
     } else {
         if next.allow_agent_control != settings.allow_agent_control {
             // Allow Agent Control, like the consent, is set only by the person's own click.
-            if let Some(Err(e)) = app.agents_mut().map(|agents| agents.set_allow_agent_control(next.allow_agent_control)) {
+            let synthetic = app.control_input();
+            if let Some(Err(e)) = app.agents_mut().map(|agents| agents.set_allow_agent_control(next.allow_agent_control, synthetic)) {
                 app.status(e);
             }
             return;
