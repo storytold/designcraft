@@ -10849,6 +10849,95 @@ fn oval_frame_keeps_lines_an_inset_inside_the_outline() {
     }
 }
 
+/// A short paragraph in a small round frame is set where it fits (#3734): a band narrower than
+/// 1.5 em isn't a sliver when it holds the rest of the paragraph. A one-digit number at 24 pt in a
+/// 37 pt circle was overset, as no band of the circle is 1.5 em wide from the line's top to its
+/// descent. Longer text still leaves such bands empty (`oval_frame_sets_lines_inside_the_ellipse`).
+#[test]
+fn a_number_in_a_small_round_frame_is_set() {
+    let r = Rect::new(0.0, 0.0, 37.0, 37.0);
+    let (mut d, sid, fid) = doc_with("9", r, ParaAttrs { align: Some(Align::Center), ..Default::default() });
+    let it = d.item_mut(fid).unwrap();
+    it.path = designcraft_geom::shapes::ellipse(r);
+    it.text_frame_mut().unwrap().options.inset = [0.0; 4];
+    d.story_mut(sid).unwrap().format_chars(0..1, |f| f.over.size = Some(24.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "the digit is set");
+    let lines = all_lines(&cs);
+    assert_eq!(lines.len(), 1);
+    let l = lines[0];
+    assert!(l.x1 - l.x0 < 36.0, "in a band narrower than 1.5 em: {}..{}", l.x0, l.x1);
+    for p in line_corners(l) {
+        assert!(in_ellipse(r, p), "line corner {p:?} outside the circle");
+    }
+    let digit = l.glyphs.iter().find(|g| g.visible).unwrap();
+    assert!(digit.x >= l.x0 - 1e-6 && digit.x + digit.adv <= l.x1 + 1e-6, "the digit stays in its slot");
+}
+
+/// A short paragraph in a round frame takes a band narrower than 1.5 em only when that band holds
+/// it with its indents, and not when a tab is in it (#3734): "1 2" with a left indent stays on one
+/// line, and a tab, whose width only the line's layout finds, keeps the 1.5 em minimum.
+#[test]
+fn a_short_paragraph_in_a_round_frame_takes_a_band_that_holds_its_indents_and_tabs() {
+    let set = |d: f64, text: &str, para: ParaAttrs, size: f64| {
+        let r = Rect::new(0.0, 0.0, d, d);
+        let (mut doc, sid, fid) = doc_with(text, r, ParaAttrs { align: Some(Align::Center), ..para });
+        let it = doc.item_mut(fid).unwrap();
+        it.path = designcraft_geom::shapes::ellipse(r);
+        it.text_frame_mut().unwrap().options.inset = [0.0; 4];
+        doc.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(size));
+        compose_story(&doc, sid, &ComposeOptions::default())
+    };
+    let cs = set(62.0, "1 2", ParaAttrs { left_indent: Some(2.0), ..Default::default() }, 12.0);
+    let lines = all_lines(&cs);
+    assert_eq!(lines.len(), 1, "both digits on one line");
+    assert_eq!(lines[0].glyphs.iter().filter(|g| g.rendered_char.is_ascii_digit()).count(), 2);
+
+    let stop = designcraft_doc::TabStop { position: 10.0, align: TabAlign::Left, leader: String::new(), align_on: String::new() };
+    let cs = set(44.0, "\t9", ParaAttrs { tabs: Some(vec![stop]), ..Default::default() }, 24.0);
+    let l = all_lines(&cs)[0];
+    assert!(l.x1 - l.x0 >= 18.0 - 1e-6, "the tab's line is 1.5 em of 12 pt wide: {}..{}", l.x0, l.x1);
+}
+
+/// How wide a segment of a shaped frame must be for the rest of a paragraph (#3734): the text
+/// with the line's indents and the mojikumi spacing at its edges, at its widest, up to the 1.5 em
+/// minimum. A tab, whose width only the line's layout finds, and a forced break, after which more
+/// lines follow, keep the minimum.
+#[test]
+fn a_shaped_frame_segment_holds_the_rest_of_the_paragraph_with_its_indents() {
+    let floor = 18.0;
+    let digit = shape_for_script_test("9");
+    let w: f64 = digit.iter().map(|g| g.adv).sum();
+    assert!(w > 0.0 && w + 4.0 < floor, "{w}");
+    assert_eq!(rest_width(&digit, 0.0, floor), w);
+    assert_eq!(rest_width(&digit, 4.0, floor), w + 4.0, "the indents are in the segment too");
+    assert_eq!(rest_width(&digit, floor, floor), floor);
+    let tabbed = shape_for_script_test("\t9");
+    assert!(tabbed.iter().any(|g| g.ch == '\t'));
+    assert_eq!(rest_width(&tabbed, 0.0, floor), floor, "a tab keeps the minimum");
+    let broken = shape_for_script_test("9\u{2028}9");
+    assert!(broken.iter().any(|g| g.ch == story::FORCED_LINE_BREAK));
+    assert_eq!(rest_width(&broken, 0.0, floor), floor, "a forced break keeps the minimum");
+    // The spacing mojikumi gives the line's first and last glyphs is in the segment.
+    let mut spaced = digit.clone();
+    spaced[0].moji.start = 3.0;
+    spaced.last_mut().unwrap().moji.end = 2.0;
+    assert_eq!(rest_width(&spaced, 0.0, floor), w + 5.0, "the line's edges are spaced");
+    // A line end that takes space back is measured with it.
+    spaced.last_mut().unwrap().moji.end = -3.0;
+    let tight_end = rest_width(&spaced, 0.0, floor);
+    assert!((tight_end - w).abs() < 1e-9, "{tight_end} vs {w}");
+    spaced[0].moji.start = floor;
+    assert_eq!(rest_width(&spaced, 0.0, floor), floor);
+    // A negative advance (tight tracking on the last digit) doesn't narrow it below the widest the
+    // line gets before it.
+    let mut tight = shape_for_script_test("999");
+    let one = tight[0].adv;
+    assert!(2.0 * one < floor, "{one}");
+    tight[2].adv = -one / 2.0;
+    assert_eq!(rest_width(&tight, 0.0, floor), 2.0 * one, "the widest point, not the end");
+}
+
 #[test]
 fn triangle_frame_lines_widen_downward() {
     use designcraft_geom::{Anchor, PathData, Point, SubPath};
