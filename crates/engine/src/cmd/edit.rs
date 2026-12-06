@@ -282,8 +282,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     return Err(super::bad("edit.undo", "nothing to undo"));
                 };
                 let label = e.label.clone();
-                st.history.redo.push(HistoryEntry { label: label.clone(), doc: st.doc.clone(), selection: st.selection.clone() });
+                let prev_doc = st.doc.clone();
+                st.history.redo.push(HistoryEntry { label: label.clone(), doc: prev_doc.clone(), selection: st.selection.clone() });
                 st.doc = doc;
+                st.record_removed_pages(&prev_doc);
                 st.selection = e.selection.clone();
                 st.bump_revision();
                 (st.uid, label, e)
@@ -304,8 +306,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     return Err(super::bad("edit.redo", "nothing to redo"));
                 };
                 let label = e.label.clone();
-                st.history.undo.push(HistoryEntry { label: label.clone(), doc: st.doc.clone(), selection: st.selection.clone() });
+                let prev_doc = st.doc.clone();
+                st.history.undo.push(HistoryEntry { label: label.clone(), doc: prev_doc.clone(), selection: st.selection.clone() });
                 st.doc = doc;
+                st.record_removed_pages(&prev_doc);
                 st.selection = e.selection.clone();
                 st.bump_revision();
                 (st.uid, label, e)

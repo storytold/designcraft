@@ -2860,7 +2860,7 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 app.session.active().map(|st| st.doc.layouts().iter().map(|l| l.name.clone()).collect()).unwrap_or_default();
             let mut p = Map::new();
             let index_source = d.fields.get(INDEX_SOURCE).filter(|_| cid == INDEX_REFERENCE);
-            for f in command_fields(doc) {
+            for f in dialog_command_fields(cid, &d, doc) {
                 match d.fields.get(&f.key) {
                     Some(Value::String(v)) if cid == INDEX_REFERENCE && f.key == "topic" => {
                         // Let the engine take an unchanged prefill from the selection (a literal `>` is not a level separator).
@@ -3504,25 +3504,30 @@ pub struct CommandField {
     pub hint: String,
 }
 
-/// Parameters of a command from its documentation string: the top-level keys of the first `{…}`.
-pub fn command_fields(doc: &str) -> Vec<CommandField> {
-    let Some(start) = doc.find('{') else { return vec![] };
+fn brace_span(doc: &str) -> Option<(usize, usize)> {
+    let start = doc.find('{')?;
     let mut depth = 0i32;
     let mut end = doc.len();
-    for (i, c) in doc[start..].char_indices() {
+    for (i, c) in doc.get(start..)?.char_indices() {
         match c {
             '{' | '[' | '(' => depth += 1,
             '}' | ']' | ')' => {
                 depth -= 1;
                 if depth == 0 {
-                    end = start + i;
+                    end = start.saturating_add(i);
                     break;
                 }
             }
             _ => {}
         }
     }
-    let body = &doc[start + 1..end];
+    Some((start, end))
+}
+
+/// Parameters of a command from its documentation string: the top-level keys of the first `{…}`.
+pub fn command_fields(doc: &str) -> Vec<CommandField> {
+    let Some((start, end)) = brace_span(doc) else { return vec![] };
+    let Some(body) = doc.get(start.saturating_add(1)..end) else { return vec![] };
     let mut parts = Vec::new();
     let (mut depth, mut from) = (0i32, 0usize);
     for (i, c) in body.char_indices() {
@@ -3572,6 +3577,21 @@ pub fn command_fields(doc: &str) -> Vec<CommandField> {
         });
     }
     out
+}
+
+/// Parameters of a `cmd:` dialog: uses the second `{…}` form when `layout.pages.move` is opened for a page group.
+pub(crate) fn dialog_command_fields(command: &str, d: &Dialog, doc: &str) -> Vec<CommandField> {
+    if command == "layout.pages.move"
+        && d.fields.contains_key("pages")
+        && let Some((_, first_end)) = brace_span(doc)
+        && let Some(rest) = doc.get(first_end.saturating_add(1)..)
+    {
+        let alt = command_fields(rest);
+        if !alt.is_empty() {
+            return alt;
+        }
+    }
+    command_fields(doc)
 }
 
 fn humanize(key: &str) -> String {
