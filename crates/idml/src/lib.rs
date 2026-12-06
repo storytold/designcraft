@@ -71,6 +71,9 @@ pub struct Unwritten {
     /// Endnotes: their text stays in the endnote frame as plain text, numbers included, but the
     /// references and the notes themselves are gone.
     pub endnotes: usize,
+    /// User hyphenation exceptions: not written at all, so the words they cover can break
+    /// differently when the package is opened again.
+    pub hyphenation_exceptions: usize,
 }
 
 impl Unwritten {
@@ -81,11 +84,14 @@ impl Unwritten {
 }
 
 /// What [`export_idml`] leaves out of `d`. Editorial notes and endnotes are anchored only in
-/// stories (not in table cells or footnotes), so the stories are all there is to count.
+/// stories (not in table cells or footnotes), so the stories are all there is to count;
+/// hyphenation exceptions belong to the document.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
-    d.stories.values().fold(Unwritten::default(), |u, st| Unwritten {
+    let all = Unwritten { hyphenation_exceptions: d.hyphenation_exceptions.len(), ..Unwritten::default() };
+    d.stories.values().fold(all, |u, st| Unwritten {
         editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
         endnotes: u.endnotes.saturating_add(st.endnotes.len()),
+        ..u
     })
 }
 

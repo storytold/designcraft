@@ -76,6 +76,10 @@ pub(crate) fn export_with_limit(doc: &Document, opts: &ExportOptions, embed_limi
     let mut ex = Ex::new(doc, opts);
     ex.embed_limit = embed_limit;
     let parts = ex.build();
+    let exceptions = doc.hyphenation_exceptions.len();
+    if exceptions > 0 {
+        ex.warnings.push(format!("{exceptions} hyphenation exception(s) are not written to IDML: the words they cover can break differently"));
+    }
     (zip_parts(&parts), ex.warnings)
 }
 
