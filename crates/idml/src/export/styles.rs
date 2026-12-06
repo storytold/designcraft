@@ -145,6 +145,17 @@ impl<'a> Ex<'a> {
                 el.push(settings);
             }
             if let Some(e) = &os.effects {
+                let kept = [
+                    ("Inner Shadow", e.inner_shadow.on),
+                    ("Outer Glow", e.outer_glow.on),
+                    ("Inner Glow", e.inner_glow.on),
+                    ("Bevel and Emboss", e.bevel.on),
+                    ("Satin", e.satin.on),
+                ];
+                let lost: Vec<&str> = kept.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect();
+                if !lost.is_empty() {
+                    self.warnings.push(format!("object style {}: {} are not written to the style", os.name, lost.join(", ")));
+                }
                 let mut t = El::new("TransparencySetting");
                 for c in self.effect_els(e, true) {
                     t.push(c);

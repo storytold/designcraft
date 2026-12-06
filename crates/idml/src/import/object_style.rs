@@ -1,6 +1,8 @@
 use designcraft_geom::corners::Corner;
 
 use super::values::{finite, tint};
+use designcraft_doc::{Bevel, GlowTechnique, InnerGlow, InnerShadow, OuterGlow, Satin};
+
 use super::{DirectionalFeather, DropShadow, Effects, El, GradientFeather, Importer, Stroke, names};
 
 /// The four corners of a paragraph border or shading (`prefix` `ParagraphBorder` /
@@ -72,16 +74,15 @@ impl<'r> Importer<'r> {
             let def = DropShadow::default();
             fx.drop_shadow = DropShadow {
                 on: true,
-                color: ds.color.as_deref().map(|c| self.swatch_ref(c)).unwrap_or(def.color),
+                color: ds.color.as_deref().filter(|c| !c.is_empty() && *c != "n").map_or(def.color, |c| self.swatch_ref(c)),
                 opacity: ds.opacity.map(|o| (o / 100.0) as f32).unwrap_or(def.opacity),
                 angle: names_angle(x, y),
                 distance: x.hypot(y),
                 size: ds.size.unwrap_or(def.size),
                 spread: ds.spread.unwrap_or(def.spread),
                 global_light: false,
-                // Without the attribute (earlier DesignCraft exports) the shadow stays Normal, as it
-                // rendered then; a new shadow's default is Multiply.
-                mode: ds.blend_mode.as_deref().map_or(designcraft_color::BlendMode::Normal, names::blend_in),
+                // InDesign leaves out its default, Multiply.
+                mode: ds.blend_mode.as_deref().map_or(def.mode, names::blend_in),
             };
         }
         if let Some(f) = settings.feather.as_ref().filter(|f| f.mode.as_deref().is_some_and(|m| m != "None")) {
@@ -100,6 +101,86 @@ impl<'r> Importer<'r> {
             let w = |value| finite(value).unwrap_or(0.0).max(0.0);
             fx.directional_feather = DirectionalFeather { on: true, widths: df.widths.map(w) };
         }
+        // Missing attributes take InDesign's defaults, which the model's defaults follow.
+        let opacity = |o: Option<f64>, def: f32| finite(o).map_or(def, |o| (o / 100.0).clamp(0.0, 1.0) as f32);
+        let len = |v: Option<f64>, def: f64| finite(v).map_or(def, |v| v.max(0.0));
+        let percent = |v: Option<f64>, def: f64| finite(v).map_or(def, |v| v.clamp(0.0, 100.0));
+        let mode = |m: Option<&str>, def| m.map_or(def, names::blend_in);
+        let technique = |t: Option<&str>| match t {
+            Some("Precise") => GlowTechnique::Precise,
+            _ => GlowTechnique::Softer,
+        };
+        if let Some(s) = settings.inner_shadow.as_ref().filter(|s| s.applied) {
+            let def = InnerShadow::default();
+            fx.inner_shadow = InnerShadow {
+                on: true,
+                color: s.color.as_deref().filter(|c| !c.is_empty() && *c != "n").map_or(def.color, |c| self.swatch_ref(c)),
+                opacity: opacity(s.opacity, def.opacity),
+                angle: finite(s.angle).unwrap_or(def.angle),
+                // As the drop shadow: the file's angle, since the document's global light is not read.
+                global_light: false,
+                distance: len(s.distance, def.distance),
+                size: len(s.size, def.size),
+                choke: percent(s.choke_amount, def.choke),
+                mode: mode(s.blend_mode.as_deref(), def.mode),
+            };
+        }
+        if let Some(g) = settings.outer_glow.as_ref().filter(|g| g.applied) {
+            let def = OuterGlow::default();
+            fx.outer_glow = OuterGlow {
+                on: true,
+                color: g.color.as_deref().filter(|c| !c.is_empty() && *c != "n").map_or(def.color, |c| self.swatch_ref(c)),
+                opacity: opacity(g.opacity, def.opacity),
+                size: len(g.size, def.size),
+                spread: percent(g.spread, def.spread),
+                mode: mode(g.blend_mode.as_deref(), def.mode),
+            };
+        }
+        if let Some(g) = settings.inner_glow.as_ref().filter(|g| g.applied) {
+            let def = InnerGlow::default();
+            fx.inner_glow = InnerGlow {
+                on: true,
+                color: g.color.as_deref().filter(|c| !c.is_empty() && *c != "n").map_or(def.color, |c| self.swatch_ref(c)),
+                opacity: opacity(g.opacity, def.opacity),
+                size: len(g.size, def.size),
+                choke: percent(g.spread, def.choke),
+                center: g.source.as_deref() == Some("CenterSourced"),
+                mode: mode(g.blend_mode.as_deref(), def.mode),
+                technique: technique(g.technique.as_deref()),
+            };
+        }
+        if let Some(b) = settings.bevel_and_emboss.as_ref().filter(|b| b.applied) {
+            let def = Bevel::default();
+            if let Some(style) = b.style.as_deref().filter(|s| *s != "InnerBevel") {
+                let w = format!("Bevel and Emboss style `{style}` is not available; read as Inner Bevel");
+                if !self.warnings.contains(&w) {
+                    self.warnings.push(w);
+                }
+            }
+            fx.bevel = Bevel {
+                on: true,
+                size: len(b.size, def.size),
+                depth: len(b.depth, def.depth),
+                angle: finite(b.angle).unwrap_or(def.angle),
+                global_light: false,
+                highlight: b.highlight_color.as_deref().filter(|c| !c.is_empty() && *c != "n").map_or(def.highlight, |c| self.swatch_ref(c)),
+                highlight_opacity: opacity(b.highlight_opacity, def.highlight_opacity),
+                shadow: b.shadow_color.as_deref().filter(|c| !c.is_empty() && *c != "n").map_or(def.shadow, |c| self.swatch_ref(c)),
+                shadow_opacity: opacity(b.shadow_opacity, def.shadow_opacity),
+            };
+        }
+        if let Some(s) = settings.satin.as_ref().filter(|s| s.applied) {
+            let def = Satin::default();
+            fx.satin = Satin {
+                on: true,
+                color: s.color.as_deref().filter(|c| !c.is_empty() && *c != "n").map_or(def.color, |c| self.swatch_ref(c)),
+                opacity: opacity(s.opacity, def.opacity),
+                angle: finite(s.angle).unwrap_or(def.angle),
+                distance: len(s.distance, def.distance),
+                size: len(s.size, def.size),
+                invert: s.invert_effect.unwrap_or(def.invert),
+            };
+        }
     }
 
     /// An object style's drop shadow and feather. Each is read when the effects category turns it
@@ -112,7 +193,25 @@ impl<'r> Importer<'r> {
         if !styles.iter().any(|style| craft_idml::model::Values::of(style).self_id() == reference.as_deref()) {
             styles.push(model.clone());
         }
-        let t = craft_idml::model::ObjectStyleStack::from_styles(&styles, reference.as_deref(), false).enabled_shadow_feather()?;
+        let stack = craft_idml::model::ObjectStyleStack::from_styles(&styles, reference.as_deref(), false);
+        // Frames take these effects from the style's settings; the style itself keeps only its
+        // drop shadow and feather.
+        if let Some(t) = stack.merged_child(&craft_idml::El::new("ObjectStyle"), "TransparencySetting") {
+            let s = craft_idml::model::TransparencySetting::from_el(&t);
+            let applied = [
+                ("Inner Shadow", s.inner_shadow.is_some_and(|v| v.applied)),
+                ("Outer Glow", s.outer_glow.is_some_and(|v| v.applied)),
+                ("Inner Glow", s.inner_glow.is_some_and(|v| v.applied)),
+                ("Bevel and Emboss", s.bevel_and_emboss.is_some_and(|v| v.applied)),
+                ("Satin", s.satin.is_some_and(|v| v.applied)),
+            ];
+            let lost: Vec<&str> = applied.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect();
+            if !lost.is_empty() {
+                let name = craft_idml::model::Values::of(&model).get("Name").or(reference.as_deref()).unwrap_or("(unnamed)").to_owned();
+                self.warnings.push(format!("object style {name}: {} are kept on its frames but not in the style", lost.join(", ")));
+            }
+        }
+        let t = stack.enabled_shadow_feather()?;
         let t = crate::xml::from_craft(t);
         let mut fx = Effects::default();
         self.effects_in(&t, &mut fx);
