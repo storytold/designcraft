@@ -13,6 +13,7 @@ workspace = true
 testing = []
 
 [dependencies]
+craft-wingman.workspace = true
 craft-mime = { workspace = true }
 craft-print = { workspace = true }
 craft-docpath = { workspace = true }

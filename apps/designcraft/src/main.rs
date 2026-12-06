@@ -13,6 +13,7 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+craft_wingman::host! {
 #[cfg(target_os = "macos")]
 mod apple_events;
 // The build script includes this file by path; the crate needs it only for its tests.
@@ -649,11 +650,6 @@ fn main() -> std::process::ExitCode {
                 session.recovery_dir = profile::recovery_dir();
                 let recovered = session.execute("file.recovery.open", &serde_json::json!({})).ok();
                 let mut app = DesignApp::new(session, services());
-                if !no_prefs()
-                    && let Some(dir) = profile::config_dir()
-                {
-                    designcraft_ui_egui::set_wingman_config_dir(dir);
-                }
                 // The window's frame, which the framework's title bar follows: set once, before the runtime is installed.
                 app.integrated_titlebar = cfg!(target_os = "macos");
                 app.custom_titlebar = cfg!(target_os = "windows");
@@ -984,3 +980,4 @@ mod refusal_dialog_tests {
         assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
     }
 }
+} // wingman:host

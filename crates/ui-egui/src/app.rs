@@ -70,12 +70,6 @@ impl DesignApp {
         #[cfg(not(target_arch = "wasm32"))]
         let dialog_wake = std::sync::Arc::new(std::sync::OnceLock::new());
         DesignApp {
-            #[cfg(not(target_arch = "wasm32"))]
-            wingman: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            wingman_open: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            wingman_launcher: None,
             pending_pdf: None,
             pending_pdf_rest: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -238,8 +232,6 @@ impl DesignApp {
         let roots = self.agent_input_roots.clone();
         designcraft_engine::file_access::confine(roots.as_ref(), || self.logic_tick(ctx));
         self.release_agent_input();
-        #[cfg(not(target_arch = "wasm32"))]
-        crate::wingman::close_if_unavailable(self);
     }
 
     /// Lay out the whole window. While an agent's queued input is applied, the commands it runs
@@ -312,8 +304,6 @@ impl DesignApp {
                 toolbar::show(self, ui);
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        crate::wingman::pane(self, ui);
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.pasteboard)).show(ui, |ui| {
             // The panel layout holds the canvas as its protected `canvas` panel.
             if presenting || self.ui.hidden_panels != 0 {

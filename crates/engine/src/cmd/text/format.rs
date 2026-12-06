@@ -142,9 +142,9 @@ pub(crate) fn validate_char_size(attrs: &CharAttrs, command_id: &str) -> Result<
 }
 
 /// Type size limits (InDesign's, and the ones `type.ruby` already uses).
-pub const MIN_TYPE_SIZE: f64 = 0.1;
+pub(crate) const MIN_TYPE_SIZE: f64 = 0.1;
 
-pub const MAX_TYPE_SIZE: f64 = 1296.0;
+pub(crate) const MAX_TYPE_SIZE: f64 = 1296.0;
 
 /// Left and right indents, Space Before, Space After and Space Between Paragraphs Using Same
 /// Style: 0 to 15552 pt, the limit `object.textFrameOptions` applies to its Paragraph Spacing

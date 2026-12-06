@@ -23,7 +23,6 @@ pub(crate) use caret::{story_of, validated_story_of};
 pub(crate) use edit::delete_selection;
 pub use edit::{PLACEHOLDER, quote_marks};
 use edit::{change_case, delete, delete_surrounding, fill_placeholder, insert};
-pub use format::{MAX_TYPE_SIZE, MIN_TYPE_SIZE};
 pub(crate) use format::{
     Target, TypingFormat, apply_char_attrs, effective_char_format, format_chars, format_paras, format_targets, format_targets_pub,
     justification_order_error, justification_rows_changed, justification_rows_named, rename_typing_swatch, validate_char_fill,

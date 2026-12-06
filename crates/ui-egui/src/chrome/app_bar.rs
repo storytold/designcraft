@@ -338,8 +338,6 @@ mod framework {
         let asks: RefCell<Vec<Ask>> = RefCell::new(Vec::new());
         let app_ref: &DesignApp = app;
         let mut close = false;
-        #[cfg(not(target_arch = "wasm32"))]
-        let mut launcher = None;
         let resp = egui::Panel::top("app_bar").frame(egui::Frame::NONE).resizable(false).show(ui, |ui| {
             let out = TitleBar::new().title_when_native().show_titled(
                 ui,
@@ -362,10 +360,6 @@ mod framework {
                     }
                 },
                 |ui, _| {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        launcher = crate::wingman::launcher(app_ref, ui);
-                    }
                     // Always one click away: the ArtCraft community Discord.
                     if crate::about::discord_framework(ui, "Discord".to_owned(), "app_bar_discord") {
                         asks.borrow_mut().push(Ask::Run("help.discord", json!({})));
@@ -383,16 +377,6 @@ mod framework {
             );
             close = out.close_requested;
         });
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            app.wingman_launcher = launcher.map(|(id, _)| id);
-            if let Some((_, open)) = launcher {
-                if app.wingman_open && !open {
-                    app.wingman.close();
-                }
-                app.wingman_open = open;
-            }
-        }
         let r = resp.response.rect;
         ui.painter().line_segment([egui::pos2(r.min.x, r.max.y), egui::pos2(r.max.x, r.max.y)], egui::Stroke::new(1.0, t.border));
         for ask in asks.into_inner() {

@@ -6,6 +6,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+craft_wingman::host! {
 /// DesignCraft as craft-update knows it, with its 128 px icon and accent colour: the update
 /// prompt shows both, and an AppImage's menu entry gets the icon.
 #[cfg(not(target_arch = "wasm32"))]
@@ -68,10 +69,6 @@ pub use control::{ControlRequest, ControlResponse};
 pub use prefs::ReadPreferences;
 
 mod app;
-#[cfg(not(target_arch = "wasm32"))]
-craft_wingman::bind!(designcraft);
-#[cfg(not(target_arch = "wasm32"))]
-pub use craft_wingman::set_config_dir as set_wingman_config_dir;
 mod clock;
 mod framework_host;
 #[cfg(test)]
@@ -178,12 +175,6 @@ pub(crate) struct WaitingSave {
 }
 
 pub struct DesignApp {
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman: craft_wingman::Wingman,
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman_open: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman_launcher: Option<egui::Id>,
     pending_pdf: Option<ImportedFile>,
     /// The files of the batch after `pending_pdf`, which wait for its Import Options.
     pending_pdf_rest: Vec<ImportedFile>,
@@ -594,3 +585,4 @@ pub(crate) mod test_window {
         h.run_steps(4);
     }
 }
+} // wingman:host

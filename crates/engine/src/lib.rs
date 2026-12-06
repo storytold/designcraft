@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+craft_wingman::host! {
 pub mod asset_io;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod atomic;
@@ -1021,3 +1022,4 @@ pub(crate) use push_undo as record_undo;
 
 #[cfg(test)]
 mod tests;
+} // wingman:host
