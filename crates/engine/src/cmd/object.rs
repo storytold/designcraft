@@ -1467,7 +1467,30 @@ fn renumber_anchored(
     depth: usize,
     ids: &mut HashMap<ItemId, ItemId>,
 ) -> bool {
-    renumber_anchored_in(dst, src, st, stories, depth, 0, ids)
+    let complete = renumber_anchored_in(dst, src, st, stories, depth, 0, ids);
+    if complete {
+        remap_copied_captions(st, ids, 0);
+    }
+    complete
+}
+
+/// Remap explicit captions after every anchored item in the bounded story copy has a fresh id.
+fn remap_copied_captions(st: &mut Story, ids: &HashMap<ItemId, ItemId>, level: usize) {
+    for o in &mut st.objects {
+        let obj = Arc::make_mut(o);
+        obj.caption_id = obj.caption_id.and_then(|id| ids.get(&id).copied());
+    }
+    if level >= MAX_COPY_DEPTH {
+        return;
+    }
+    for t in st.tables.values_mut() {
+        for c in &mut Arc::make_mut(t).cells {
+            remap_copied_captions(&mut c.text, ids, level + 1);
+        }
+    }
+    for n in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
+        remap_copied_captions(&mut Arc::make_mut(n).text, ids, level + 1);
+    }
 }
 
 /// [`renumber_anchored`] for a story `level` table cells and notes below the story copy.
@@ -8613,7 +8636,7 @@ mod anchored_copy_tests {
         let inner_story = d.stories.get(&inner_sid).unwrap().clone();
         d.remove_item(inner).unwrap();
         d.stories.insert(inner_sid, inner_story);
-        d.story_mut(host_sid).unwrap().insert_object(0, AnchoredObject { item, position: Default::default() });
+        d.story_mut(host_sid).unwrap().insert_object(0, AnchoredObject { item, position: Default::default(), caption_id: None });
         d.check().unwrap();
         let src = d.clone();
         let copy = duplicate_from(&mut d, &src, &[host], SpreadRef::Doc(0), Vec2::new(10.0, 10.0)).unwrap();
@@ -8645,7 +8668,7 @@ mod anchored_copy_tests {
             let story = d.stories.get(&sid).unwrap().clone();
             d.remove_item(id).unwrap();
             d.stories.insert(sid, story);
-            d.story_mut(into).unwrap().insert_object(0, AnchoredObject { item, position: Default::default() });
+            d.story_mut(into).unwrap().insert_object(0, AnchoredObject { item, position: Default::default(), caption_id: None });
         }
         d.check().unwrap();
         let src = d.clone();
