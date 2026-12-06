@@ -12712,3 +12712,58 @@ fn contour_wrap_fallback_and_open_zero_offset_match_between_outline_and_exclusio
     let max_hi = filled_spans.iter().map(|&(_, hi)| hi).fold(f64::NEG_INFINITY, f64::max);
     assert!(min_lo <= 0.1 && max_hi >= 49.8, "filled open path at y=50 must exclude painted interior: {filled_spans:?}");
 }
+
+#[test]
+fn empty_paths_skip_wrap_and_open_loop_stays_unfilled() {
+    use designcraft_doc::{Content, Fill, Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+
+    // Empty non-group items produce no outline or exclusion in BoundingBox or Contour mode.
+    let mut empty = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::default());
+    empty.wrap.offsets = [10.0; 4];
+    for mode in [WrapMode::BoundingBox, WrapMode::Contour] {
+        empty.wrap.mode = mode;
+        assert!(wrap_outline(&d, &empty, Affine::IDENTITY).is_empty());
+        assert_eq!(exclusion(&d, &empty, empty.xf, Affine::IDENTITY, false).mode, WrapMode::None);
+    }
+
+    // Empty groups (no children or only empty-path children) also skip wrapping.
+    let mut empty_group = Item::new(ItemId(d.alloc()), lid, Shape::Group, PathData::default());
+    empty_group.content = Content::Group { items: vec![std::sync::Arc::new(empty.clone())] };
+    empty_group.wrap.mode = WrapMode::BoundingBox;
+    empty_group.wrap.offsets = [10.0; 4];
+    assert!(wrap_outline(&d, &empty_group, Affine::IDENTITY).is_empty());
+    assert_eq!(exclusion(&d, &empty_group, empty_group.xf, Affine::IDENTITY, false).mode, WrapMode::None);
+
+    // An empty item with an explicit custom wrap.path still wraps around that custom path.
+    empty.wrap.mode = WrapMode::BoundingBox;
+    empty.wrap.path = Some(PathData::single(SubPath::polyline(
+        &[Point::new(20.0, 20.0), Point::new(60.0, 20.0), Point::new(60.0, 60.0), Point::new(20.0, 60.0)],
+        true,
+    )));
+    let custom_rings = wrap_outline(&d, &empty, Affine::IDENTITY);
+    assert_eq!(custom_rings.len(), 1);
+    let custom_ex = exclusion(&d, &empty, empty.xf, Affine::IDENTITY, false);
+    assert_eq!(custom_ex.mode, WrapMode::BoundingBox);
+    assert_eq!(custom_ex.rect, Rect::new(20.0, 20.0, 60.0, 60.0));
+
+    // An unfilled open polyline whose last point coincides with its first stays open (does not fill interior).
+    let loop_pts = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(0.0, 100.0), Point::new(0.0, 0.0)];
+    let mut loop_open = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::single(SubPath::polyline(&loop_pts, false)));
+    loop_open.wrap.mode = WrapMode::Contour;
+    loop_open.wrap.offsets = [0.0; 4];
+    let open_ex = exclusion(&d, &loop_open, loop_open.xf, Affine::IDENTITY, false);
+    let open_spans = open_ex.contour.as_ref().expect("open loop contour").band_spans(49.9, 50.1);
+    assert!(open_spans.iter().any(|&(lo, hi)| lo <= 0.1 && (-0.1..5.0).contains(&hi)), "missing x=0 edge in {open_spans:?}");
+    assert!(open_spans.iter().any(|&(lo, hi)| lo <= 50.2 && hi >= 49.8 && lo > 45.0), "missing hypotenuse edge in {open_spans:?}");
+    assert!(!open_spans.iter().any(|&(lo, hi)| lo < 25.0 && hi > 25.0), "unfilled open loop must not exclude interior: {open_spans:?}");
+
+    // Giving the open loop a non-None fill closes it implicitly, excluding the interior.
+    loop_open.fill = Fill::swatch("Black");
+    let filled_ex = exclusion(&d, &loop_open, loop_open.xf, Affine::IDENTITY, false);
+    let filled_spans = filled_ex.contour.as_ref().expect("filled loop contour").band_spans(49.9, 50.1);
+    assert!(filled_spans.iter().any(|&(lo, hi)| lo <= 25.0 && hi >= 25.0), "filled loop must exclude interior: {filled_spans:?}");
+}

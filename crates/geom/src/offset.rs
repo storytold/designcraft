@@ -17,6 +17,13 @@ const MAX_OUTPUT_SEGMENTS: usize = 32768;
 /// Number of horizontal strips in `Region`'s spatial index.
 const STRIP_COUNT: usize = 64;
 
+/// One boundary polyline produced by [`outline_parts`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Polyline {
+    pub points: Vec<Point>,
+    pub closed: bool,
+}
+
 /// Outer boundary polylines of `path`, optionally clipped to each `(clip_path, even_odd)` in
 /// `clips`, then expanded outward by `offset` (>= 0) in the same coordinate space.
 ///
@@ -24,6 +31,12 @@ const STRIP_COUNT: usize = 64;
 /// Returns `None` when the input is non-finite, empty, or exceeds complexity bounds (callers
 /// fall back to an expanded bounding box).
 pub fn outline(path: &BezPath, clips: &[(&BezPath, bool)], offset: f64) -> Option<Vec<Vec<Point>>> {
+    outline_parts(path, clips, offset).map(|parts| parts.into_iter().map(|p| p.points).collect())
+}
+
+/// Outer boundary [`Polyline`]s of `path`, preserving whether each zero-offset subpath is open or
+/// closed so callers do not rely on endpoint coincidence.
+pub fn outline_parts(path: &BezPath, clips: &[(&BezPath, bool)], offset: f64) -> Option<Vec<Polyline>> {
     if !offset.is_finite() {
         return None;
     }
@@ -92,7 +105,13 @@ pub fn outline(path: &BezPath, clips: &[(&BezPath, bool)], offset: f64) -> Optio
             return Some(Vec::new());
         }
         if d <= 1e-6 {
-            return Some(clipped_closed.into_iter().chain(open_subs).collect());
+            return Some(
+                clipped_closed
+                    .into_iter()
+                    .map(|points| Polyline { points, closed: true })
+                    .chain(open_subs.into_iter().map(|points| Polyline { points, closed: false }))
+                    .collect(),
+            );
         }
         closed_subs = clipped_closed
             .into_iter()
@@ -110,9 +129,15 @@ pub fn outline(path: &BezPath, clips: &[(&BezPath, bool)], offset: f64) -> Optio
         if !closed_subs.is_empty() {
             let src_region = Region::from_subpaths(&closed_subs, false);
             let closed_rings = extract_boundary(&src_region.edges, |pt| src_region.contains(pt), scale, 0.0)?;
-            return Some(closed_rings.into_iter().chain(open_subs).collect());
+            return Some(
+                closed_rings
+                    .into_iter()
+                    .map(|points| Polyline { points, closed: true })
+                    .chain(open_subs.into_iter().map(|points| Polyline { points, closed: false }))
+                    .collect(),
+            );
         }
-        return Some(open_subs);
+        return Some(open_subs.into_iter().map(|points| Polyline { points, closed: false }).collect());
     }
 
     // Stroking the flattened straight-segment path avoids cubic-offset cusps and swallowtails.
@@ -142,6 +167,7 @@ pub fn outline(path: &BezPath, clips: &[(&BezPath, bool)], offset: f64) -> Optio
     let src_closed = Region::from_subpaths(&closed_subs, false);
 
     extract_boundary(&ribbon.edges, |pt| src_closed.contains(pt) || ribbon.contains(pt), scale, d)
+        .map(|rings| rings.into_iter().map(|points| Polyline { points, closed: true }).collect())
 }
 
 /// Checks element count and finite bounds, returning the larger of extent and coordinate magnitude.
@@ -1041,5 +1067,24 @@ mod tests {
             stacked.extend(Rect::new(0.0, y0, 100.0, y0 + 1.0).to_path(0.1).iter());
         }
         assert!(outline(&stacked, &[], 0.0).is_none());
+    }
+
+    #[test]
+    fn outline_parts_distinguishes_open_loop_from_closed_polygon() {
+        let mut open_loop = BezPath::new();
+        open_loop.move_to((0.0, 0.0));
+        open_loop.line_to((100.0, 0.0));
+        open_loop.line_to((0.0, 100.0));
+        open_loop.line_to((0.0, 0.0));
+        let open_parts = outline_parts(&open_loop, &[], 0.0).expect("open loop resolves");
+        assert_eq!(open_parts.len(), 1);
+        assert!(!open_parts[0].closed);
+        assert_eq!(open_parts[0].points.len(), 4);
+
+        let mut closed_poly = open_loop.clone();
+        closed_poly.close_path();
+        let closed_parts = outline_parts(&closed_poly, &[], 0.0).expect("closed polygon resolves");
+        assert_eq!(closed_parts.len(), 1);
+        assert!(closed_parts[0].closed);
     }
 }

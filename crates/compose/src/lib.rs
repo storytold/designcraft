@@ -895,13 +895,23 @@ fn rings_band_extent(rings: &[Vec<Point>], y0: f64, y1: f64) -> Option<(f64, f64
     (lo <= hi).then_some((lo, hi))
 }
 
+fn group_has_bounds(it: &Item, depth: usize) -> bool {
+    if depth > MAX_WRAP_DEPTH {
+        return false;
+    }
+    it.children().iter().any(|c| if c.shape == designcraft_doc::Shape::Group { group_has_bounds(c, depth + 1) } else { c.path.bounds().is_some() })
+}
+
 /// The wrap exclusion of `other` (an item whose inner space maps to the spread by `xf`) for a
 /// frame whose inner space is reached from the spread by `inv`. `left_page` places the object on
 /// a left page (for the spine sides).
 pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_page: bool) -> Exclusion {
     let group = other.shape == designcraft_doc::Shape::Group;
-    let b =
-        if group { (xf * other.xf.inverse()).transform_rect_bbox(other.bounds()) } else { other.path.transformed(xf).bounds().unwrap_or(Rect::ZERO) };
+    let b = if group {
+        group_has_bounds(other, 0).then(|| (xf * other.xf.inverse()).transform_rect_bbox(other.bounds()))
+    } else {
+        other.path.transformed(xf).bounds()
+    };
     let e = wrap_exclusion(&other.wrap, b, || (!group).then(|| contour_path(doc, other, &other.wrap)), xf, inv, left_page);
     nothing_visible_wraps_nothing(doc, other, &other.wrap, e)
 }
@@ -911,7 +921,7 @@ pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_pag
 pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, left_page: bool) -> Option<Exclusion> {
     let g = it.graphic()?;
     let shown = g.shown_bounds(it.inner_bounds())?;
-    let e = wrap_exclusion(&g.wrap, xf.transform_rect_bbox(shown), || Some(contour_path(doc, it, &g.wrap)), xf, inv, left_page);
+    let e = wrap_exclusion(&g.wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &g.wrap)), xf, inv, left_page);
     Some(nothing_visible_wraps_nothing(doc, it, &g.wrap, e))
 }
 
@@ -923,7 +933,7 @@ pub fn wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Vec<Point>
     }
     let xf = parent * it.xf;
     let group = it.shape == designcraft_doc::Shape::Group;
-    let b = if group { parent.transform_rect_bbox(it.bounds()) } else { it.path.transformed(xf).bounds().unwrap_or(Rect::ZERO) };
+    let b = if group { group_has_bounds(it, 0).then(|| parent.transform_rect_bbox(it.bounds())) } else { it.path.transformed(xf).bounds() };
     wrap_boundary_rings(doc, it, &it.wrap, b, || (!group).then(|| contour_path(doc, it, &it.wrap)), xf)
 }
 
@@ -936,14 +946,14 @@ pub fn graphic_wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Ve
     }
     let Some(shown) = g.shown_bounds(it.inner_bounds()) else { return Vec::new() };
     let xf = parent * it.xf;
-    wrap_boundary_rings(doc, it, &g.wrap, xf.transform_rect_bbox(shown), || Some(contour_path(doc, it, &g.wrap)), xf)
+    wrap_boundary_rings(doc, it, &g.wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &g.wrap)), xf)
 }
 
 fn wrap_boundary_rings(
     doc: &Document,
     it: &Item,
     wrap: &designcraft_doc::TextWrap,
-    b: Rect,
+    b: Option<Rect>,
     outline: impl FnOnce() -> Option<Outline>,
     xf: Affine,
 ) -> Vec<Vec<Point>> {
@@ -957,8 +967,11 @@ fn wrap_boundary_rings(
         {
             return rings;
         }
-        return rect_ring(p.transformed(xf).bounds().unwrap_or(Rect::ZERO));
+        return p.transformed(xf).bounds().map_or_else(Vec::new, rect_ring);
     }
+    let Some(b) = b else {
+        return Vec::new();
+    };
     if !wrap.offsets.iter().all(|v| v.is_finite()) {
         return Vec::new();
     }
@@ -966,7 +979,7 @@ fn wrap_boundary_rings(
         && let Some(src) = outline()
     {
         return match resolve_contour(b, &src, xf, wrap.offsets) {
-            ResolvedContour::Rings(rings) => rings,
+            ResolvedContour::Rings(rings) => rings.into_iter().map(|r| r.points).collect(),
             ResolvedContour::FallbackBox(fb) => rect_ring(fb),
         };
     }
@@ -975,7 +988,7 @@ fn wrap_boundary_rings(
 }
 
 enum ResolvedContour {
-    Rings(Vec<Vec<Point>>),
+    Rings(Vec<designcraft_geom::offset::Polyline>),
     FallbackBox(Rect),
 }
 
@@ -990,7 +1003,7 @@ fn resolve_contour(b: Rect, src: &Outline, xf: Affine, offsets: [f64; 4]) -> Res
     }
 }
 
-fn contour_offset_rings(src: &Outline, xf: Affine, offset: f64) -> Option<Vec<Vec<Point>>> {
+fn contour_offset_rings(src: &Outline, xf: Affine, offset: f64) -> Option<Vec<designcraft_geom::offset::Polyline>> {
     let path = xf * src.path.clone();
     let frame_clip = src.frame.as_ref().map(|f| xf * f);
     let graphic_clip = src.graphic_clip.as_ref().map(|(c, even_odd)| (xf * c, *even_odd));
@@ -1001,7 +1014,7 @@ fn contour_offset_rings(src: &Outline, xf: Affine, offset: f64) -> Option<Vec<Ve
     if let Some((c, even_odd)) = &graphic_clip {
         clips.push((c, *even_odd));
     }
-    designcraft_geom::offset::outline(&path, &clips, offset.max(0.0))
+    designcraft_geom::offset::outline_parts(&path, &clips, offset.max(0.0))
 }
 
 fn rect_ring(r: Rect) -> Vec<Vec<Point>> {
@@ -1035,14 +1048,12 @@ fn nothing_visible_wraps_nothing(doc: &Document, it: &Item, wrap: &designcraft_d
 /// contour in the inner space `xf` maps to the spread (None: around the bounds).
 fn wrap_exclusion(
     wrap: &designcraft_doc::TextWrap,
-    b: Rect,
+    b: Option<Rect>,
     outline: impl FnOnce() -> Option<Outline>,
     xf: Affine,
     inv: Affine,
     left_page: bool,
 ) -> Exclusion {
-    let o = wrap.offsets;
-    let r = Rect::new(b.x0 - o[1], b.y0 - o[0], b.x1 + o[3], b.y1 + o[2]);
     let side = match wrap.side {
         WrapSide::TowardsSpine if left_page => WrapSide::RightSide,
         WrapSide::TowardsSpine => WrapSide::LeftSide,
@@ -1056,6 +1067,11 @@ fn wrap_exclusion(
         let contour = matches!(wrap.mode, WrapMode::BoundingBox | WrapMode::Contour).then_some(custom);
         return Exclusion { rect, mode: wrap.mode, side, contour, after: None, anchor_baseline: None };
     }
+    let Some(b) = b else {
+        return Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None };
+    };
+    let o = wrap.offsets;
+    let r = Rect::new(b.x0 - o[1], b.y0 - o[0], b.x1 + o[3], b.y1 + o[2]);
     if wrap.mode == WrapMode::Contour
         && let Some(src) = outline()
     {
@@ -1064,10 +1080,11 @@ fn wrap_exclusion(
                 let rings: Vec<Vec<Point>> = spread_rings
                     .into_iter()
                     .filter_map(|ring| {
-                        let is_closed = ring.len() >= 4 && ring.first() == ring.last();
-                        let mut pts: Vec<Point> = ring.into_iter().map(|p| inv * p).collect();
-                        if is_closed {
-                            pts.pop();
+                        let mut pts: Vec<Point> = ring.points.into_iter().map(|p| inv * p).collect();
+                        if ring.closed {
+                            if pts.len() >= 4 && pts.first() == pts.last() {
+                                pts.pop();
+                            }
                         } else if pts.len() >= 3 {
                             // Retrace interior vertices back to the first so Region has zero
                             // interior winding and closes along the open path instead of adding a
