@@ -10738,12 +10738,13 @@ fn composing_kashidas_again_shapes_no_word_again() {
         (cs, shaped() - before)
     };
     let (first, first_shaped) = compose();
-    // Other tests share the word cache and empty it when it holds too many fonts: a composition
-    // that saw that happen is tried again.
+    // Other tests share the word cache and empty it when it holds too many fonts. Each try fills
+    // the cache, then composes again; a try that saw it emptied is made again.
     let clears = || crate::shape::WORD_CACHE_CLEARS.load(std::sync::atomic::Ordering::Relaxed);
     let (again, again_shaped) = (0..20)
         .find_map(|_| {
             let before = clears();
+            compose();
             let r = compose();
             (clears() == before).then_some(r)
         })
