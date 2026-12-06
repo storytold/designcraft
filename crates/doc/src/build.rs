@@ -39,6 +39,25 @@ pub const PRESETS: &[Preset] = &[
     Preset { name: "A5", intent: Intent::Print, width: 148.0 * MM, height: 210.0 * MM, units: Unit::Millimeters },
     Preset { name: "A6", intent: Intent::Print, width: 105.0 * MM, height: 148.0 * MM, units: Unit::Millimeters },
     Preset { name: "B5", intent: Intent::Print, width: 176.0 * MM, height: 250.0 * MM, units: Unit::Millimeters },
+    // Common Japanese print and paper sizes (JIS B6 and the publishing and postal sizes): 文庫
+    // 105×148 mm, 新書 103×182, 四六判 127×188, 菊判 152×227, AB判 210×257, ハガキ 100×148,
+    // 往復ハガキ 148×200, B6 (JIS) 128×182 and 名刺 91×55 mm. B6 here is JIS B6 (128×182 mm), not
+    // ISO B6 (125×176 mm); 文庫 is 105×148 mm, the same size as A6.
+    Preset { name: "Bunko (105 × 148 mm)", intent: Intent::Print, width: 105.0 * MM, height: 148.0 * MM, units: Unit::Millimeters },
+    Preset { name: "Shinsho (103 × 182 mm)", intent: Intent::Print, width: 103.0 * MM, height: 182.0 * MM, units: Unit::Millimeters },
+    Preset { name: "Shiroku (127 × 188 mm)", intent: Intent::Print, width: 127.0 * MM, height: 188.0 * MM, units: Unit::Millimeters },
+    Preset { name: "Kiku (152 × 227 mm)", intent: Intent::Print, width: 152.0 * MM, height: 227.0 * MM, units: Unit::Millimeters },
+    Preset { name: "AB (210 × 257 mm)", intent: Intent::Print, width: 210.0 * MM, height: 257.0 * MM, units: Unit::Millimeters },
+    Preset { name: "Japanese Postcard (100 × 148 mm)", intent: Intent::Print, width: 100.0 * MM, height: 148.0 * MM, units: Unit::Millimeters },
+    Preset {
+        name: "Japanese Double Postcard (148 × 200 mm)",
+        intent: Intent::Print,
+        width: 148.0 * MM,
+        height: 200.0 * MM,
+        units: Unit::Millimeters,
+    },
+    Preset { name: "B6 (JIS 128 × 182 mm)", intent: Intent::Print, width: 128.0 * MM, height: 182.0 * MM, units: Unit::Millimeters },
+    Preset { name: "Japanese Business Card (91 × 55 mm)", intent: Intent::Print, width: 91.0 * MM, height: 55.0 * MM, units: Unit::Millimeters },
     Preset { name: "Business Card", intent: Intent::Print, width: 252.0, height: 144.0, units: Unit::Picas },
     Preset { name: "Postcard", intent: Intent::Print, width: 432.0, height: 288.0, units: Unit::Picas },
     Preset { name: "Web 1920 × 1080", intent: Intent::Web, width: 1920.0, height: 1080.0, units: Unit::Pixels },
@@ -846,7 +865,9 @@ impl Document {
 
     /// Parent pages drawn behind page `page` of spread `sr`, back to front, as (parent index,
     /// parent page index). A document page shows its parent and that parent's bases; a parent page
-    /// shows the parents its spread is based on.
+    /// shows the parents its spread is based on. A parent page that hides its own parent's items
+    /// (Show Parent Items off) ends the walk: nothing behind it shows through. Whether the page
+    /// itself shows parent items is up to the caller ([`Self::shown_parent_items`] checks it).
     pub fn shown_parent_pages(&self, sr: SpreadRef, page: usize) -> Vec<(usize, usize)> {
         let Some(pg) = self.spread(sr).and_then(|sp| sp.pages.get(page)) else { return Vec::new() };
         let chain = match sr {
@@ -860,7 +881,54 @@ impl Document {
                 c
             }
         };
-        chain.into_iter().filter_map(|i| Some((i, self.parents.get(i)?.parent_page_at(pg.side, page)?))).collect()
+        // Front to back, so that a parent page hiding its parent's items can end the walk. Each
+        // parent page is mapped from the page in front of it (C's right page to B's only page,
+        // and that one to A's first), not from the page the walk started on.
+        let mut out = Vec::new();
+        let (mut side, mut index) = (pg.side, page);
+        for i in chain.into_iter().rev() {
+            let Some(ps) = self.parents.get(i) else { continue };
+            let Some(j) = ps.parent_page_at(side, index) else { continue };
+            out.push((i, j));
+            let Some(ppg) = ps.pages.get(j) else { continue };
+            if !ppg.show_parent_items {
+                break;
+            }
+            (side, index) = (ppg.side, j);
+        }
+        out.reverse();
+        out
+    }
+
+    /// The parent items drawn behind page `page` of spread `sr`, back to front: the deepest base
+    /// parent's first, each parent's in z-order. They are the items of [`Self::shown_parent_pages`]
+    /// on the parent page shown (on a facing parent, the page an item's centre is on), less
+    /// [`Self::overridden_parent_items`] (B based on A hides the A items B's page overrides,
+    /// wherever B shows). Empty when the page hides parent items.
+    /// Drawing, export, hit testing, snapping and overriding all go through this list.
+    pub fn shown_parent_items(&self, sr: SpreadRef, page: usize) -> Vec<ShownParentItem<'_>> {
+        let Some(pg) = self.spread(sr).and_then(|sp| sp.pages.get(page)) else { return Vec::new() };
+        if !pg.show_parent_items {
+            return Vec::new();
+        }
+        let overridden = self.overridden_parent_items(sr, page);
+        let mut out = Vec::new();
+        for (ppi, ppage) in self.shown_parent_pages(sr, page) {
+            let Some(parent) = self.parents.get(ppi) else { continue };
+            let Some(ppg) = parent.pages.get(ppage) else { continue };
+            let dx = pg.x - ppg.x;
+            for it in &parent.items {
+                // Parent items belong to the parent page they sit on.
+                if parent.pages.len() > 1 && parent.page_at_x(it.bounds().center().x) != Some(ppage) {
+                    continue;
+                }
+                if overridden.contains(&it.id) {
+                    continue;
+                }
+                out.push(ShownParentItem { item: it, dx });
+            }
+        }
+        out
     }
 
     /// The parent items page `page` of spread `sr` leaves out because they are overridden: the
@@ -950,6 +1018,14 @@ impl Document {
         }
         warnings
     }
+}
+
+/// A parent item drawn behind a page (see [`Document::shown_parent_items`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ShownParentItem<'a> {
+    pub item: &'a Item,
+    /// x offset from the item's parent spread to the spread showing it.
+    pub dx: f64,
 }
 
 /// Deepest `based_on` chain followed.
@@ -1147,6 +1223,66 @@ mod tests {
         assert_eq!(d.parent_page_for(0), None);
     }
 
+    /// The Japanese print page sizes: the millimetre dimensions the names give, and the presets
+    /// that were here before keep theirs.
+    #[test]
+    fn japanese_page_presets() {
+        for (name, w_mm, h_mm) in [
+            ("Bunko (105 × 148 mm)", 105.0, 148.0),
+            ("Shinsho (103 × 182 mm)", 103.0, 182.0),
+            ("Shiroku (127 × 188 mm)", 127.0, 188.0),
+            ("Kiku (152 × 227 mm)", 152.0, 227.0),
+            ("AB (210 × 257 mm)", 210.0, 257.0),
+            ("Japanese Postcard (100 × 148 mm)", 100.0, 148.0),
+            ("Japanese Double Postcard (148 × 200 mm)", 148.0, 200.0),
+            ("B6 (JIS 128 × 182 mm)", 128.0, 182.0),
+            ("Japanese Business Card (91 × 55 mm)", 91.0, 55.0),
+        ] {
+            let p = PRESETS.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("{name} is a preset"));
+            assert_eq!((p.intent, p.units), (Intent::Print, Unit::Millimeters), "{name}");
+            // The name promises millimetres; 0.01 mm is the tolerance the presets are held to.
+            assert!((p.width - w_mm * MM).abs() < 0.01 * MM, "{name}: width {} pt", p.width);
+            assert!((p.height - h_mm * MM).abs() < 0.01 * MM, "{name}: height {} pt", p.height);
+            let nd = NewDocument::from_preset(name).unwrap();
+            assert_eq!((nd.width, nd.height), (p.width, p.height), "{name}");
+            assert_eq!((nd.intent, nd.units), (Intent::Print, Unit::Millimeters), "{name}");
+            assert!(nd.facing_pages, "{name} is a print size, so it starts with facing pages");
+        }
+        // Every preset that was here before is still there, at the size it was.
+        for name in [
+            "Letter",
+            "Legal",
+            "Tabloid",
+            "Letter - Half",
+            "A0",
+            "A1",
+            "A2",
+            "A3",
+            "A4",
+            "A5",
+            "A6",
+            "B5",
+            "Business Card",
+            "Postcard",
+            "Web 1920 × 1080",
+            "Web 1366 × 768",
+            "Web 1024 × 768",
+            "Mobile 1080 × 1920",
+            "Mobile 390 × 844",
+            "Tablet 1024 × 1366",
+        ] {
+            assert!(NewDocument::from_preset(name).is_some(), "{name} stays a preset");
+        }
+        let letter = NewDocument::from_preset("Letter").unwrap();
+        assert_eq!((letter.width, letter.height), (612.0, 792.0));
+        let a4 = NewDocument::from_preset("A4").unwrap();
+        assert!((a4.width - 210.0 * MM).abs() < 1e-9 && (a4.height - 297.0 * MM).abs() < 1e-9);
+        let b5 = NewDocument::from_preset("B5").unwrap();
+        assert!((b5.width - 176.0 * MM).abs() < 1e-9 && (b5.height - 250.0 * MM).abs() < 1e-9);
+        let postcard = NewDocument::from_preset("Postcard").unwrap();
+        assert_eq!((postcard.width, postcard.height), (432.0, 288.0));
+    }
+
     fn base(d: &mut Document, pi: usize, on: Option<SpreadId>) {
         Arc::make_mut(&mut d.parents[pi]).parent.as_mut().unwrap().based_on = on;
     }
@@ -1169,6 +1305,104 @@ mod tests {
         assert!(d.parent_base_cycles(0, a));
         assert!(!d.parent_base_cycles(2, a));
         assert!(d.fix_parent_bases().is_empty());
+    }
+
+    /// Facing parents C ← B ← A (C based on B, B on A), one box on each right page. A page using
+    /// C shows all three boxes, deepest first. An override on the page or on a parent page in
+    /// front of the item hides it, also on a parent spread showing it; a parent page hiding its
+    /// parent's items ends the chain; a cycle in `based_on` ends the walk.
+    #[test]
+    fn nested_parents_show_their_whole_chain() {
+        let mut d = Document::new(&NewDocument { pages: 3, ..Default::default() });
+        let lid = d.default_layer();
+        let a = d.parents[0].id;
+        let b = d.add_parent("B", "Parent", 1, 0.0, Margins::uniform(36.0));
+        let c = d.add_parent("C", "Parent", 1, 0.0, Margins::uniform(36.0));
+        base(&mut d, 1, Some(a));
+        base(&mut d, 2, Some(b));
+        // One box on each parent's right page (x 612–1224), one on A's left page.
+        let mut ids = Vec::new();
+        for pi in 0..3 {
+            let id = ItemId(d.alloc());
+            let r = designcraft_geom::Rect::new(700.0, 100.0 + pi as f64 * 50.0, 800.0, 140.0 + pi as f64 * 50.0);
+            d.insert_item(SpreadRef::Parent(pi), Item::new(id, lid, crate::Shape::Rectangle, designcraft_geom::shapes::rectangle(r)), None).unwrap();
+            ids.push(id);
+        }
+        let left = ItemId(d.alloc());
+        let r = designcraft_geom::Rect::new(100.0, 100.0, 200.0, 140.0);
+        d.insert_item(SpreadRef::Parent(0), Item::new(left, lid, crate::Shape::Rectangle, designcraft_geom::shapes::rectangle(r)), None).unwrap();
+        // Page 3 is the right page of spread [2 3]; page 1 (a single right page at x 0) uses A.
+        d.apply_parent(&[2], Some(c)).unwrap();
+        let shown = |d: &Document, sr: SpreadRef, page: usize| -> Vec<ItemId> { d.shown_parent_items(sr, page).iter().map(|s| s.item.id).collect() };
+        assert_eq!(d.shown_parent_pages(SpreadRef::Doc(1), 1), vec![(0, 1), (1, 1), (2, 1)]);
+        assert_eq!(shown(&d, SpreadRef::Doc(1), 1), ids);
+        assert_eq!(shown(&d, SpreadRef::Parent(2), 1), ids[..2]);
+        assert_eq!(shown(&d, SpreadRef::Doc(1), 0), vec![left], "the left page shows A's left page");
+        let dx: Vec<f64> = d.shown_parent_items(SpreadRef::Doc(0), 0).iter().map(|s| s.dx).collect();
+        assert_eq!(dx, vec![-612.0], "page 1 shows A's right page 612 pt to the left");
+
+        // B's right page overrides A's box; the page overrides C's.
+        Arc::make_mut(&mut d.parents[1]).pages[1].overridden.push(ids[0]);
+        Arc::make_mut(&mut d.spreads[1]).pages[1].overridden.push(ids[2]);
+        assert_eq!(shown(&d, SpreadRef::Doc(1), 1), vec![ids[1]]);
+        assert_eq!(shown(&d, SpreadRef::Parent(2), 1), vec![ids[1]], "C's spread hides what B overrides");
+        assert_eq!(shown(&d, SpreadRef::Doc(0), 0), vec![ids[0]], "A alone is not affected");
+        Arc::make_mut(&mut d.parents[1]).pages[1].overridden.clear();
+        Arc::make_mut(&mut d.spreads[1]).pages[1].overridden.clear();
+
+        // B's right page hides its parent's items: A's box is gone wherever B shows.
+        Arc::make_mut(&mut d.parents[1]).pages[1].show_parent_items = false;
+        assert_eq!(d.shown_parent_pages(SpreadRef::Doc(1), 1), vec![(1, 1), (2, 1)]);
+        assert_eq!(shown(&d, SpreadRef::Doc(1), 1), ids[1..]);
+        assert_eq!(shown(&d, SpreadRef::Parent(2), 1), vec![ids[1]]);
+        assert!(shown(&d, SpreadRef::Parent(1), 1).is_empty());
+        assert_eq!(shown(&d, SpreadRef::Parent(1), 0), vec![left], "B's left page still shows A's");
+        // So does C's: only C's own box is left.
+        Arc::make_mut(&mut d.parents[2]).pages[1].show_parent_items = false;
+        assert_eq!(d.shown_parent_pages(SpreadRef::Doc(1), 1), vec![(2, 1)]);
+        assert_eq!(shown(&d, SpreadRef::Doc(1), 1), vec![ids[2]]);
+        // The page hides parent items: nothing.
+        Arc::make_mut(&mut d.spreads[1]).pages[1].show_parent_items = false;
+        assert!(shown(&d, SpreadRef::Doc(1), 1).is_empty());
+        Arc::make_mut(&mut d.spreads[1]).pages[1].show_parent_items = true;
+        Arc::make_mut(&mut d.parents[1]).pages[1].show_parent_items = true;
+        Arc::make_mut(&mut d.parents[2]).pages[1].show_parent_items = true;
+
+        // A cycle (A based on C, as a damaged file may have it) ends the walk.
+        base(&mut d, 0, Some(c));
+        assert_eq!(shown(&d, SpreadRef::Doc(1), 1), ids);
+    }
+
+    /// Each parent in the chain is mapped from the parent page in front of it: C (two pages) based
+    /// on B (one page) based on A (two pages). C's right page shows B's only page, and that one
+    /// shows A's first page, not A's right page.
+    #[test]
+    fn nested_parents_map_each_page_from_the_one_in_front() {
+        let mut d = Document::new(&NewDocument { pages: 3, ..Default::default() });
+        let lid = d.default_layer();
+        let a = d.parents[0].id;
+        let b = d.add_parent("B", "Parent", 1, 0.0, Margins::uniform(36.0));
+        let c = d.add_parent("C", "Parent", 1, 0.0, Margins::uniform(36.0));
+        base(&mut d, 1, Some(a));
+        base(&mut d, 2, Some(b));
+        // B keeps one single-sided page.
+        let bs = Arc::make_mut(&mut d.parents[1]);
+        bs.pages.truncate(1);
+        bs.pages[0].side = PageSide::Single;
+        bs.relayout();
+        // One box on each of A's pages.
+        let mut ids = Vec::new();
+        for x in [100.0, 700.0] {
+            let id = ItemId(d.alloc());
+            let r = designcraft_geom::Rect::new(x, 100.0, x + 100.0, 140.0);
+            d.insert_item(SpreadRef::Parent(0), Item::new(id, lid, crate::Shape::Rectangle, designcraft_geom::shapes::rectangle(r)), None).unwrap();
+            ids.push(id);
+        }
+        d.apply_parent(&[2], Some(c)).unwrap();
+        assert_eq!(d.shown_parent_pages(SpreadRef::Doc(1), 1), vec![(0, 0), (1, 0), (2, 1)]);
+        assert_eq!(d.shown_parent_items(SpreadRef::Doc(1), 1).iter().map(|s| s.item.id).collect::<Vec<_>>(), vec![ids[0]]);
+        assert_eq!(d.shown_parent_pages(SpreadRef::Parent(2), 1), vec![(0, 0), (1, 0)]);
+        assert_eq!(d.shown_parent_items(SpreadRef::Parent(2), 1).iter().map(|s| s.item.id).collect::<Vec<_>>(), vec![ids[0]]);
     }
 
     /// A cycle or a dangling base from a file is cleared with a warning; walks stay bounded before that.

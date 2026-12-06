@@ -167,6 +167,7 @@ pub(super) fn create_object(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(om) = optical_margin_param(CREATE, p, os.optical_margin)? {
         os.optical_margin = om;
     }
+    os.optical_margin = with_story_options(os.story_direction, os.optical_margin);
     if let Some(e) = effects_param("style.object.create", p, os.effects.as_ref().unwrap_or(&Effects::default()))? {
         os.effects = Some(e);
     }
@@ -196,6 +197,16 @@ fn check_swatches(cmd: &str, s: &Session, p: &Value) -> Result<()> {
 }
 
 /// `storyDirection`: leftToRight or rightToLeft, or null (the object style sets none).
+/// A style with Story Options always sets Optical Margin Alignment, as InDesign's does: one that
+/// sets a Story Direction and no optical margin sets it off, at the default size. (Story Direction
+/// itself can stay unset, InDesign's `UnknownDirection`.)
+fn with_story_options(
+    direction: Option<designcraft_doc::TextDirection>,
+    optical_margin: Option<designcraft_doc::OpticalMargin>,
+) -> Option<designcraft_doc::OpticalMargin> {
+    optical_margin.or_else(|| direction.map(|_| designcraft_doc::OpticalMargin::default()))
+}
+
 fn story_direction_param(cmd: &str, p: &Value) -> Result<Option<Option<designcraft_doc::TextDirection>>> {
     match p.get("storyDirection") {
         None => Ok(None),
@@ -428,6 +439,7 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(om) = optical_margin_param(CMD, p, old.optical_margin)? {
         new.optical_margin = om;
     }
+    new.optical_margin = with_story_options(new.story_direction, new.optical_margin);
     if p.get("rename").is_some_and(|r| !r.is_string()) {
         return Err(bad(CMD, "`rename` must be a style name"));
     }
@@ -523,7 +535,8 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
         );
         // Each paragraph of the frames using the style takes the new paragraph style (or chain)
         // while it is in the old one's; when the style set none before, every paragraph does.
-        let mut restyled = 0;
+        // The stories the edit restyled, each counted once.
+        let mut restyled: Vec<designcraft_doc::StoryId> = Vec::new();
         if new.paragraph_style.is_some() && (new.paragraph_style != old.paragraph_style || new.apply_next_style != old.apply_next_style) {
             // Frames on spreads and parents, in groups, and anchored in stories, table cells and
             // notes (as IDML import places them).
@@ -543,7 +556,7 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
                         }
                     }
                     st.rev = st.rev.wrapping_add(1);
-                    restyled += 1;
+                    restyled.push(sid);
                 }
             }
         }
@@ -575,11 +588,13 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 if changed {
                     st.rev = st.rev.wrapping_add(1);
-                    restyled += 1;
+                    if !restyled.contains(&sid) {
+                        restyled.push(sid);
+                    }
                 }
             }
         }
-        Ok(json!({"name": new.name, "updated": updated, "restyled": restyled}))
+        Ok(json!({"name": new.name, "updated": updated, "restyled": restyled.len()}))
     })
 }
 
@@ -626,6 +641,25 @@ mod story_direction_tests {
         s.execute("style.object.edit", &json!({"name": "Hebrew Frame", "storyDirection": null})).unwrap();
         s.execute("style.object.apply", &json!({"name": "Hebrew Frame", "ids": [f["id"]]})).unwrap();
         assert_eq!(direction(&s, a), TextDirection::RightToLeft);
+    }
+
+    /// A style that sets a Story Direction sets Optical Margin Alignment too (off, at the default
+    /// size), as InDesign's Story Options do; editing a style's paragraph style and its direction
+    /// together counts each story once.
+    #[test]
+    fn a_direction_style_sets_optical_margin_and_counts_each_story_once() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Hebrew Body"})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": "One"})).unwrap();
+        s.execute("style.object.create", &json!({"name": "Hebrew", "storyDirection": "rightToLeft"})).unwrap();
+        let os = s.doc().unwrap().doc.styles.object_style("Hebrew").cloned().unwrap();
+        assert_eq!(os.optical_margin, Some(designcraft_doc::OpticalMargin::default()));
+        s.execute("style.object.apply", &json!({"name": "Hebrew", "ids": [f["id"]]})).unwrap();
+        let r = s
+            .execute("style.object.edit", &json!({"name": "Hebrew", "paragraphStyle": "Hebrew Body", "storyDirection": "leftToRight"}))
+            .unwrap();
+        assert_eq!(r["restyled"], 1, "{r}");
     }
 
     /// A new text frame's story takes the default text frame style's Story Options (InDesign

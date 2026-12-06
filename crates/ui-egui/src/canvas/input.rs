@@ -1,7 +1,7 @@
 use super::caret;
 use super::column_guides::{COLUMN_DRAG, ColumnDrag, column_guide_drag};
 use super::guides::guide_drag;
-use super::ime::{finish_pending_ime_delete, ime_event};
+use super::ime::{finish_pending_ime_delete, ime_event, japanese_input_source, typed_text};
 use super::rulers::zero_point_drag;
 use super::scroll::{mods, navigation_space, pan, spring_zoom_input, spring_zoom_mode, wheel_alt};
 use super::view::zoom_at;
@@ -60,21 +60,30 @@ fn field_focused_id(ctx: &egui::Context) -> egui::Id {
 pub fn begin_frame(ctx: &egui::Context) {
     let (id, focused) = (field_focused_id(ctx), ctx.text_edit_focused());
     ctx.data_mut(|d| d.insert_temp(id, focused));
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let now = ctx.input(|i| i.modifiers);
-        // The modifiers last frame ended with are the ones this frame's events began with.
-        ctx.data_mut(|d| {
-            let (_, end) = d.get_temp::<(egui::Modifiers, egui::Modifiers)>(modifiers_id()).unwrap_or((now, now));
-            d.insert_temp(modifiers_id(), (end, now));
-        });
-    }
+    let now = ctx.input(|i| i.modifiers);
+    // The modifiers last frame ended with are the ones this frame's events began with.
+    ctx.data_mut(|d| {
+        let (_, end) = d.get_temp::<(egui::Modifiers, egui::Modifiers)>(modifiers_id()).unwrap_or((now, now));
+        d.insert_temp(modifiers_id(), (end, now));
+    });
 }
 
 /// (held when this frame's events began, held after them).
-#[cfg(not(target_arch = "wasm32"))]
 fn modifiers_id() -> egui::Id {
     egui::Id::unique("canvas-frame-modifiers")
+}
+
+/// Distance (screen pixels) a primary press on the canvas must move before it becomes a drag,
+/// matching the tools' 3 px threshold instead of waiting for egui's 6 px `max_click_dist`.
+const DRAG_THRESHOLD_PX: f32 = 3.0;
+
+/// Active primary press owned by the canvas: where it went down, the last screen position sent
+/// to the tool, and whether it has crossed into a drag.
+#[derive(Clone, Copy, Debug)]
+struct CanvasPress {
+    origin: Pos2,
+    last: Pos2,
+    dragging: bool,
 }
 
 /// The open canvas context menu a right-click asked for: what it is for, where the click was, the last pass that
@@ -231,6 +240,20 @@ fn primary_release_before_press(events: &[egui::Event]) -> (Option<Pos2>, bool) 
     (before, after)
 }
 
+/// Where the primary button was last released in `events` (after its last primary press, if any).
+fn primary_release_pos(events: &[egui::Event]) -> Option<Pos2> {
+    events
+        .iter()
+        .rev()
+        .map_while(|event| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(Some(*pos)),
+            egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. } => None,
+            _ => Some(None),
+        })
+        .find_map(|pos| pos)
+        .filter(|pos| pos.is_finite())
+}
+
 /// Where the primary button went down this pass, if egui no longer holds the press origin. A pointer that left (or whose
 /// last event was malformed, which the input hook turns into `PointerGone`) ends the gesture: an earlier press of the pass
 /// is not recovered past it, so a later release cannot complete it.
@@ -319,11 +342,25 @@ fn hand_pan(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::Response, xf: &
 }
 
 /// A release ends the press run's last click; remembers where and when for the next press.
-fn note_release(ui: &egui::Ui, clicks_id: egui::Id, latest: Option<Pos2>, now: f64) {
+/// A press that became a drag is not a click, even if released within `max_click_dist` of where
+/// it started, so the next press counts from one.
+fn note_release(ui: &egui::Ui, clicks_id: egui::Id, latest: Option<Pos2>, now: f64, dragged: bool) {
     if let Some(c) = ui.data(|d| d.get_temp::<Clicks>(clicks_id)) {
-        let dist = ui.ctx().options(|o| o.input_options.max_click_dist);
-        ui.data_mut(|d| d.insert_temp(clicks_id, release_clicks(c, latest.unwrap_or(c.pos), now, dist)));
+        let pos = latest.unwrap_or(c.pos);
+        let next = if dragged {
+            Clicks { at: now, pos, n: 0 }
+        } else {
+            let dist = ui.ctx().options(|o| o.input_options.max_click_dist);
+            release_clicks(c, pos, now, dist)
+        };
+        ui.data_mut(|d| d.insert_temp(clicks_id, next));
     }
+}
+
+/// Text typed with no composition: into the story the caret is in now.
+fn insert_typed(app: &mut DesignApp, t: &str, shift: bool) {
+    let japanese = app.input_source.as_deref().is_some_and(japanese_input_source);
+    let _ = app.run("text.insert", json!({"text": typed_text(t, japanese, shift)}));
 }
 
 /// Typing, IME input, a paste or a key press restarts the caret's blink.
@@ -365,7 +402,9 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     let pos = |p: Pos2| xf.to_canvas(p);
     let mut events: Vec<PointerEvent> = Vec::new();
     let down_id = egui::Id::unique(("canvas_pointer_down", app.pane));
+    let press_id = egui::Id::unique(("canvas_pointer_press", app.pane));
     let mut down: bool = ui.data(|d| d.get_temp(down_id)).unwrap_or(false);
+    let mut press: Option<CanvasPress> = if down { ui.data(|d| d.get_temp(press_id)) } else { None };
     let clicks_id = egui::Id::unique(("canvas_clicks", app.pane));
     let (pressed, released, origin, latest, now) =
         ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.press_origin(), i.pointer.latest_pos(), i.time));
@@ -373,6 +412,19 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
     // Recover the actual primary press position, preserving the origin for held gestures.
     let origin = origin.or_else(|| recent_primary_press(ui));
     let in_view = |o: Pos2| if xf.rot == 0 { rect.contains(o) } else { resp.rect.contains(o) };
+    let push_drag = |events: &mut Vec<PointerEvent>, press: &mut Option<CanvasPress>, p: Pos2, egui_dragged: bool| {
+        if !p.is_finite() {
+            return;
+        }
+        let Some(st) = press.as_mut() else { return };
+        if !st.dragging && (egui_dragged || (p - st.origin).length() >= DRAG_THRESHOLD_PX) {
+            st.dragging = true;
+        }
+        if st.dragging && p != st.last {
+            events.push(PointerEvent { kind: PointerKind::Drag, pos: pos(p), mods: m, clicks: 1 });
+            st.last = p;
+        }
+    };
     // The craft UI runtime gives a pass at most one press, as its last pointer event, so the pass that carries a new
     // press can also carry the release of the press held from an earlier pass, before it. That release ends the held
     // press first, at its own position: the tool sees one press and its release, then the next press.
@@ -382,9 +434,11 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         && let (Some(at), after) = ui.input(|i| primary_release_before_press(&i.events))
     {
         let at = if at.is_finite() { at } else { latest.unwrap_or(rect.center()) };
-        note_release(ui, clicks_id, Some(at), now);
+        push_drag(&mut events, &mut press, at, false);
+        note_release(ui, clicks_id, Some(at), now, press.is_some_and(|st| st.dragging));
         events.push(PointerEvent { kind: PointerKind::Up, pos: pos(at), mods: m, clicks: 1 });
         down = false;
+        press = None;
         released = after;
     }
     if pressed
@@ -400,16 +454,18 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         caret::reset(ui.ctx());
         events.push(PointerEvent { kind: PointerKind::Down, pos: pos(o), mods: m, clicks: n });
         down = true;
+        press = Some(CanvasPress { origin: o, last: o, dragging: false });
     }
-    // The place cursor draws a frame from 3 points (its own threshold), before egui starts a
-    // drag (at `max_click_dist`): follow the pointer from there, so a release between the two
-    // places the frame that was previewed.
-    let place_drag = app.session.tool_id() == "placeGun" && origin.zip(latest).is_some_and(|(o, p)| (o - p).length() >= 3.0);
-    if down
-        && ((resp.dragged() && resp.drag_delta() != egui::Vec2::ZERO) || place_drag)
-        && let Some(p) = latest
-    {
-        events.push(PointerEvent { kind: PointerKind::Drag, pos: pos(p), mods: m, clicks: 1 });
+    let drag_pos = if released { ui.input(|i| primary_release_pos(&i.events)).or(latest) } else { latest };
+    // Deliver drags from the tools' 3 px threshold instead of waiting for egui's 6 px
+    // `max_click_dist` (and flush pre-release motion up to the release position without pulling
+    // in movement that arrived after the release).
+    if down && let Some(p) = drag_pos {
+        if press.is_some() {
+            push_drag(&mut events, &mut press, p, resp.dragged());
+        } else if resp.dragged() && resp.drag_delta() != egui::Vec2::ZERO {
+            events.push(PointerEvent { kind: PointerKind::Drag, pos: pos(p), mods: m, clicks: 1 });
+        }
     }
     // Power Zoom: holding the Hand tool still for half a second turns the press into one.
     let hold_id = egui::Id::unique(("canvas_hold", app.pane));
@@ -419,14 +475,22 @@ pub(super) fn handle_input(app: &mut DesignApp, ui: &mut egui::Ui, resp: &egui::
         events.push(PointerEvent { kind: PointerKind::Down, pos: p, mods: Mods { alt: true, ..m }, clicks: 1 });
     }
     if down && released {
-        note_release(ui, clicks_id, latest, now);
-        let p = latest.unwrap_or(rect.center());
+        note_release(ui, clicks_id, drag_pos, now, press.is_some_and(|st| st.dragging));
+        let p = drag_pos.unwrap_or(rect.center());
         events.push(PointerEvent { kind: PointerKind::Up, pos: pos(p), mods: m, clicks: 1 });
         down = false;
+        press = None;
     } else if !down && let Some(p) = resp.hover_pos() {
         events.push(PointerEvent { kind: PointerKind::Move, pos: pos(p), mods: m, clicks: 1 });
     }
-    ui.data_mut(|d| d.insert_temp(down_id, down));
+    ui.data_mut(|d| {
+        d.insert_temp(down_id, down);
+        if let Some(st) = press.filter(|_| down) {
+            d.insert_temp(press_id, st);
+        } else {
+            d.remove::<CanvasPress>(press_id);
+        }
+    });
     for e in events {
         if let Err(err) = app.session.pointer(&e, vi) {
             app.status(err.to_string());
@@ -470,29 +534,24 @@ fn canvas_events(app: &mut DesignApp, ui: &egui::Ui, wants_text: bool, vi: desig
     // text must not delete the character before it).
     let composing_at_start = app.session.tool_composing();
     let evs = ui.input(|i| i.events.clone());
-    // Native only: egui-winit sends a ⌘+V chord as a paste without its key press, so the modifiers
-    // held at the paste tell Paste in Place from Paste. The web also gets the key press, and the
-    // shortcut table has already run the command. A chord's modifiers may be released in the same
-    // frame, hence the modifiers held at each event.
-    #[cfg(not(target_arch = "wasm32"))]
+    // The modifiers held at each event: they may be released later in the same frame. Shift+Space
+    // needs them, and so does Paste in Place natively, where egui-winit sends a ⌘+V chord as a
+    // paste without its key press (the web also gets the key press, and the shortcut table has
+    // already run the command).
     let mut held =
         ui.data(|d| d.get_temp::<(egui::Modifiers, egui::Modifiers)>(modifiers_id())).map_or_else(|| ui.input(|i| i.modifiers), |(start, _)| start);
     for e in evs {
         restart_caret_blink(ui.ctx(), &e);
+        if let egui::Event::ModifiersChanged(m) = &e {
+            held = *m;
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        let chord = {
-            if let egui::Event::ModifiersChanged(m) = &e {
-                held = *m;
-            }
-            if matches!(e, egui::Event::Paste(_)) { crate::menus::paste_chord_command(app, held) } else { None }
-        };
+        let chord = if matches!(e, egui::Event::Paste(_)) { crate::menus::paste_chord_command(app, held) } else { None };
         let composing = composing_at_start || app.session.tool_composing();
         match e {
             egui::Event::Ime(ime) if wants_text => ime_event(app, ui.ctx(), ime, vi),
             // Keys the IME passes through come as text only while nothing is marked.
-            egui::Event::Text(t) if wants_text && !composing => {
-                let _ = app.run("text.insert", json!({"text": t}));
-            }
+            egui::Event::Text(t) if wants_text && !composing => insert_typed(app, &t, held.shift),
             // The IME owns the keyboard until it commits: no typing, clipboard or editing keys.
             egui::Event::Text(_)
             | egui::Event::Paste(_)

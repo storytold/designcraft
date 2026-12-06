@@ -196,7 +196,12 @@ pub fn pdf_crop_box(bytes: &[u8], page: usize, crop: designcraft_doc::PdfCrop) -
             if pdf_layers::has_optional_content(&pdf) {
                 // If all-on rewriting is unsupported, a visible-only box could cut
                 // off hidden content. Keep the entire page conservatively instead.
-                pdf_hide_layers(bytes, &[]).and_then(|all_on| pdf_bounds::page_content_bounds(&all_on, page)).unwrap_or(WHOLE)
+                // The rewrite honours the same input limit as `pdf_hide_layers`.
+                check_pdf_input_size(bytes.len())
+                    .ok()
+                    .and_then(|()| pdf_layers::rewrite_layer_visibility(&pdf, &[]))
+                    .and_then(|all_on| pdf_bounds::page_content_bounds(&all_on, page))
+                    .unwrap_or(WHOLE)
             } else {
                 pdf_bounds::page_content_bounds(bytes, page).unwrap_or(WHOLE)
             }

@@ -101,7 +101,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!("style.paragraph.apply", "Apply Paragraph Style", [], None, "{name, clearOverrides?: bool}", has_text_or_frames, apply_para),
-        cmd!("style.character.apply", "Apply Character Style", [], None, "{name}", has_text_or_frames, apply_char),
+        cmd!("style.character.apply", "Apply Character Style", [], None, "{name, clearOverrides?: bool}", has_text_or_frames, apply_char),
         cmd!(
             "style.paragraph.redefine",
             "Redefine Paragraph Style",

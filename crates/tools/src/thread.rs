@@ -15,7 +15,8 @@ use crate::{CanvasLayout, Cursor, Mods, Overlay, ToolContext, rect_json, spread_
 /// Port square size, in screen pixels.
 pub const PORT_SIZE_PX: f64 = 8.5;
 /// The in port sits this far below the top-left corner, the out port this far above the
-/// bottom-right corner (screen pixels along the frame edge).
+/// bottom-right corner (screen pixels along the frame edge); in a right-to-left story, below the
+/// top-right and above the bottom-left corners (see [`port_center`]).
 const IN_PORT_PX: f64 = 14.5;
 const OUT_PORT_PX: f64 = 12.0;
 /// Screen pixels around a port that still hit it.
