@@ -580,7 +580,26 @@ pub fn open_print(app: &mut DesignApp) {
     let printer = p["default"].as_str().map(str::to_string).or_else(|| p["printers"][0].as_str().map(str::to_string)).unwrap_or_default();
     app.ui.dialog = Some(Dialog::new(
         "print",
-        json!({"printers": p["printers"], "printer": printer, "copies": 1, "range": "all", "pages": "1", "spreads": false, "marks": false, "bleed": false}),
+        json!({
+            "printers": p["printers"],
+            "printer": printer,
+            "copies": 1,
+            "range": "all",
+            "pages": "1",
+            "sequence": "all",
+            "reverseOrder": false,
+            "spreads": false,
+            "scaling": "shrinkToFit",
+            "bleed": false,
+            "marksCrop": false,
+            "marksBleed": false,
+            "marksPageInfo": false,
+            "marksWeight": "0.25 pt",
+            "marksOffset": "6 pt",
+            "standard": "none",
+            "flatten": "",
+            "compressImages": false,
+        }),
     ));
 }
 
@@ -639,6 +658,16 @@ fn set_epub_cover(app: &mut DesignApp, path: String) -> Result<Value, String> {
 const PDF_EXPORT_PRESETS: &[&str] =
     &["Desktop Printing", "Commercial Printing", "Screen and Email", "PDF/X-1a:2003", "PDF/X-4", "PDF/A-2b", "Custom"];
 
+fn marks_params(d: &Dialog) -> Value {
+    json!({
+        "crop": d.b("marksCrop"),
+        "bleed": d.b("marksBleed"),
+        "pageInfo": d.b("marksPageInfo"),
+        "weight": d.pt("marksWeight").unwrap_or(0.25),
+        "offset": d.pt("marksOffset").unwrap_or(6.0),
+    })
+}
+
 /// The `file.exportPdf` options the Export PDF dialog's fields stand for (pages and title aside).
 fn pdf_export_params(d: &Dialog) -> Value {
     let mut params = json!({
@@ -647,17 +676,38 @@ fn pdf_export_params(d: &Dialog) -> Value {
         "spreads": d.b("spreads"),
         "bleed": d.b("bleed"),
         "tagged": d.b("tagged"),
-        "marks": {
-            "crop": d.b("marksCrop"),
-            "bleed": d.b("marksBleed"),
-            "pageInfo": d.b("marksPageInfo"),
-            "weight": d.pt("marksWeight").unwrap_or(0.25),
-            "offset": d.pt("marksOffset").unwrap_or(6.0),
-        },
+        "marks": marks_params(d),
     });
     let flatten = d.s("flatten");
     params["flatten"] = if flatten.is_empty() { json!(false) } else { json!(flatten) };
     params
+}
+
+/// The `file.print` options the Print dialog's fields stand for (alternate-layout choices aside).
+pub(crate) fn print_params(d: &Dialog) -> Value {
+    let pages = if d.s("range") == "range" { json!(d.s("pages")) } else { Value::Null };
+    let printer = d.s("printer");
+    let sequence = d.s("sequence");
+    let scaling = d.s("scaling");
+    let standard = d.s("standard");
+    let flatten = d.s("flatten");
+    // Keep backwards compatibility if a draft sets the legacy boolean `marks: true` directly.
+    let any_mark = d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo");
+    let marks = if !any_mark && d.b("marks") { json!(true) } else { marks_params(d) };
+    json!({
+        "printer": if printer.is_empty() { Value::Null } else { json!(printer) },
+        "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
+        "pages": pages,
+        "sequence": if sequence.is_empty() { "all".to_string() } else { sequence },
+        "reverseOrder": d.b("reverseOrder"),
+        "spreads": d.b("spreads"),
+        "scaling": if scaling.is_empty() { "shrinkToFit".to_string() } else { scaling },
+        "bleed": d.b("bleed"),
+        "marks": marks,
+        "standard": if standard.is_empty() { "none".to_string() } else { standard },
+        "flatten": if flatten.is_empty() { json!(false) } else { json!(flatten) },
+        "compressImages": d.b("compressImages"),
+    })
 }
 
 /// The PDF presets a document can be exported with, by name (Custom aside).
@@ -2361,10 +2411,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             Ok(placed)
         }
         "print" => {
-            let pages = if d.s("range") == "range" { json!(d.s("pages")) } else { Value::Null };
-            let printer = d.s("printer");
-            let mut params = json!({"printer": if printer.is_empty() { Value::Null } else { json!(printer) }, "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
-                "pages": pages, "spreads": d.b("spreads"), "marks": d.b("marks"), "bleed": d.b("bleed")});
+            let mut params = print_params(&d);
             if d.s("range") == "layouts" {
                 let chosen = d.fields.get("layouts").cloned().unwrap_or_else(|| json!([]));
                 if chosen.as_array().is_some_and(Vec::is_empty) {
