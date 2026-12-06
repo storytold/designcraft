@@ -40,7 +40,15 @@ const ALLOWED: &[(&str, &str)] = &[
     ),
     (
         "mcp/src/tools.rs",
-        "`screenshot` reads back the PNG the connected app just wrote. Connected mode cannot be combined with the roots (the CLI refuses the pair), and the app's own engine checks the path it writes",
+        "`screenshot` reads back the PNG the connected app just wrote. Connected mode cannot be combined with the roots (the CLI refuses the pair), and the app's own engine checks the path it writes (in the open window, against the agent folders)",
+    ),
+    (
+        "engine/src/profile.rs",
+        "finds the app's own settings folder: it only tests whether a portable marker exists beside the executable and whether that install's data folder takes a file; no command parameter or document field names either",
+    ),
+    (
+        "mcp/src/agents.rs",
+        "reads and writes the agent settings file in the app's own settings folder (fixed name, not agent input); the settings choose the agent folders, so no agent folder may hold them",
     ),
 ];
 

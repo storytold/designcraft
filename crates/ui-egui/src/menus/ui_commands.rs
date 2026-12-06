@@ -119,6 +119,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.palette", "Quick Apply…", Some("Cmd+Return"), "{} — search styles and commands"),
     ("app.preferences", "Preferences…", Some("Cmd+K"), "{}"),
+    (
+        "app.agentSettings",
+        "Agent Settings",
+        None,
+        "{controlPort?, readRoot?, writeRoot?, whenAppClosed?: launch|headless|error} — the agent settings of Preferences › AI Agents; without params, the settings and where the agents link stands",
+    ),
     ("window.uiScale", "UI Scaling", None, "{scale: 0.5–3 (1 = 100%)} — the size of the whole interface"),
     (
         "app.keyboardShortcuts",
@@ -182,7 +188,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
         "{tab?: border|shading} — border and shading of the selected paragraphs (type.para)",
     ),
     ("app.spanColumnsDialog", "Span Columns…", None, "{} — span or split columns of the selected paragraphs (type.para)"),
-    ("app.keepOptionsDialog", "Keep Options…", None, "{} — Keep with Next and Keep Lines Together of the selected paragraphs (type.para)"),
+    (
+        "app.keepOptionsDialog",
+        "Keep Options…",
+        None,
+        "{} — Keep with Next, Keep with Previous and Keep Lines Together of the selected paragraphs (type.para)",
+    ),
     (
         "app.nestedStylesDialog",
         "Drop Caps and Nested Styles…",
