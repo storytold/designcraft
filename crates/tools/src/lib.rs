@@ -309,24 +309,35 @@ impl ToolContext<'_> {
         let mut found: std::collections::HashMap<ItemId, (&Item, Affine)> = std::collections::HashMap::new();
         // Pre-order with an explicit stack: a deep group tree must not exhaust the call stack.
         fn walk<'a>(
-            items: &'a [std::sync::Arc<Item>],
+            items: &'a designcraft_doc::ItemList,
             want: &mut std::collections::HashSet<ItemId>,
             found: &mut std::collections::HashMap<ItemId, (&'a Item, Affine)>,
         ) {
-            let mut stack = vec![(items.iter(), Affine::IDENTITY)];
-            while let Some((kids, xf)) = stack.last_mut() {
+            for top in items {
                 if want.is_empty() {
                     return;
                 }
-                let Some(it) = kids.next() else {
-                    stack.pop();
-                    continue;
-                };
-                let xf = *xf;
-                if want.remove(&it.id) {
-                    found.insert(it.id, (it, xf));
+                if want.remove(&top.id) {
+                    found.insert(top.id, (top, Affine::IDENTITY));
                 }
-                stack.push((it.children().iter(), xf * it.xf));
+                if top.children().is_empty() {
+                    continue;
+                }
+                let mut stack = vec![(top.children().iter(), top.xf)];
+                while let Some((kids, xf)) = stack.last_mut() {
+                    if want.is_empty() {
+                        return;
+                    }
+                    let Some(it) = kids.next() else {
+                        stack.pop();
+                        continue;
+                    };
+                    let xf = *xf;
+                    if want.remove(&it.id) {
+                        found.insert(it.id, (it, xf));
+                    }
+                    stack.push((it.children().iter(), xf * it.xf));
+                }
             }
         }
         for r in self.doc.spread_refs() {

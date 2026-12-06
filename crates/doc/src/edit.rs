@@ -155,8 +155,12 @@ impl Document {
     pub fn find(&self, id: ItemId) -> Option<ItemLoc> {
         for r in self.spread_refs() {
             let mut path = Vec::new();
-            if find_in(&self.spread(r)?.items, id, &mut path) {
-                return Some(ItemLoc { spread: r, path });
+            for (i, it) in self.spread(r)?.items.iter().enumerate() {
+                path.push(i);
+                if it.id == id || find_in(it.children(), id, &mut path) {
+                    return Some(ItemLoc { spread: r, path });
+                }
+                path.pop();
             }
         }
         None
@@ -220,15 +224,16 @@ impl Document {
     /// Spread-space transform of the parent group chain of the item at `loc` (identity at top level).
     pub fn parent_xf(&self, loc: &ItemLoc) -> designcraft_geom::Affine {
         let mut xf = designcraft_geom::Affine::IDENTITY;
-        if let Some(sp) = self.spread(loc.spread) {
-            let mut items = &sp.items;
-            for &i in &loc.path[..loc.path.len().saturating_sub(1)] {
-                let it = &items[i];
+        let ancestors = &loc.path[..loc.path.len().saturating_sub(1)];
+        if let (Some(sp), Some((&first, rest))) = (self.spread(loc.spread), ancestors.split_first())
+            && let Some(top) = sp.items.get(first)
+        {
+            xf *= top.xf;
+            let mut items = top.children();
+            for &i in rest {
+                let Some(it) = items.get(i) else { break };
                 xf *= it.xf;
-                items = match &it.content {
-                    Content::Group { items } => items,
-                    _ => break,
-                };
+                items = it.children();
             }
         }
         xf
@@ -238,8 +243,13 @@ impl Document {
     pub fn insert_item(&mut self, r: SpreadRef, item: Item, index: Option<usize>) -> Result<ItemId> {
         let id = item.id;
         let sp = self.spread_mut(r).ok_or_else(|| DocError::Invalid(format!("no spread {r:?}")))?;
-        let i = index.unwrap_or(sp.items.len()).min(sp.items.len());
-        sp.items.insert(i, Arc::new(item));
+        match index {
+            None => sp.items.push(Arc::new(item)),
+            Some(i) => {
+                let i = i.min(sp.items.len());
+                sp.items.insert(i, Arc::new(item));
+            }
+        }
         Ok(id)
     }
 
