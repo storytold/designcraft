@@ -1,3 +1,7 @@
+include = [
+    { path = "../../craft-ai-integrations/integrations/wingman/.cargo/editor.toml", optional = true },
+]
+
 # Local builds pick up the optional craft-fonts checkout next to this repo (Inter etc.). When the
 # directory is missing the build warns and carries on with egui's bundled fonts and system fonts.
 [env]

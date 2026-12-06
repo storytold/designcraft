@@ -17,7 +17,11 @@ fn die(message: &str) -> ! {
     std::process::exit(1);
 }
 
+#[path = "../../build-support/wingman.rs"]
+mod wingman_build;
+
 fn main() {
+    wingman_build::main();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=DESIGNCRAFT_BUILD_CHANNEL");
     println!("cargo:rerun-if-env-changed=DESIGNCRAFT_VERSION");
