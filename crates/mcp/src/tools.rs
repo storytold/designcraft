@@ -227,7 +227,7 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "place_image",
             "Place image",
-            "Place an image (PNG, JPEG, WebP, GIF, TIFF) from a file `path` or `base64` data. It goes into `frame` (or the selected \
+            "Place an image (PNG, JPEG, WebP, GIF, TIFF, PDF, AI, EPS) from a file `path` or `base64` data. It goes into `frame` (or the selected \
              empty/graphic frame), otherwise into a new frame at x, y (default: the page's top-left margin) with an optional width.",
             obj(
                 json!({
