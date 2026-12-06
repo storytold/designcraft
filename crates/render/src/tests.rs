@@ -111,6 +111,43 @@ fn to_png_survives_a_mismatched_buffer() {
     assert!(Rendered { width: 0, height: 0, pixels: vec![] }.to_png().len() < 1024);
 }
 
+/// Page PNG export must not leave a 1px fringe: `(width×scale).round()` can disagree with
+/// `scale` so the page edge lands between pixels and AA blends into transparent void (a grey line).
+#[test]
+fn page_png_export_has_no_edge_fringe_on_fractional_page_sizes() {
+    let mm = 72.0 / 25.4;
+    // A4 in mm → non-integer points; at scale 2 the rounded pixel size ≠ width*scale.
+    let mut d = Document::new(&NewDocument { width: 210.0 * mm, height: 297.0 * mm, facing_pages: false, ..Default::default() });
+    let page = d.spreads[0].pages[0].bounds();
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    let mut box_ = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(page));
+    box_.fill = Fill::swatch("C=0 M=100 Y=0 K=0");
+    d.insert_item(SpreadRef::Doc(0), box_, None).unwrap();
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let img = r.render_page(&d, &cache, 0, 2.0, false, &RenderOptions::default()).unwrap();
+    let ink = |p: [u8; 4]| p[0] > 180 && p[1] < 80 && p[2] > 100;
+    let center = img.pixel(img.width / 2, img.height / 2);
+    let matches_center = |p: [u8; 4]| p[3] == 255 && p[..3].iter().zip(center[..3].iter()).all(|(a, b)| a.abs_diff(*b) <= 4);
+    // Interior and every border pixel must be solid ink — not a light AA fringe against void.
+    for (x, y) in [
+        (0, 0),
+        (img.width - 1, 0),
+        (0, img.height - 1),
+        (img.width - 1, img.height - 1),
+        (img.width / 2, 0),
+        (img.width / 2, img.height - 1),
+        (0, img.height / 2),
+        (img.width - 1, img.height / 2),
+        (img.width / 2, img.height / 2),
+    ] {
+        let p = img.pixel(x, y);
+        assert!(ink(p) && matches_center(p), "fringe at ({x},{y}): {p:?} size={}×{}", img.width, img.height);
+    }
+}
+
 #[test]
 fn to_png_parity_color_alpha_no_icc_no_phys_and_zero_guard() {
     let rendered = Rendered {
@@ -913,6 +950,41 @@ fn dotted_strokes_draw_every_dot() {
     let outline = kurbo::stroke(kurbo::Shape::path_elements(&edge, 0.01), &stroke, &kurbo::StrokeOpts::default(), 0.01);
     let dots = outline.elements().iter().filter(|e| matches!(e, kurbo::PathEl::MoveTo(_))).count();
     assert_eq!(dots, 13);
+}
+
+/// An IDML `StrokeStyle/$ID/Dashed` names no dash array, and `type: "dashed"` on a cell
+/// stroke sets none either, so the stroke drew **solid** — a dashed rule came back solid from
+/// an IDML round trip (#1467). With no pattern of its own it draws three weights on, two off,
+/// which is what a dashed paragraph border and a cell stroke already resolved to.
+#[test]
+fn a_dashed_stroke_without_a_pattern_draws_dashed() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut line = |y: f64, kind: designcraft_doc::StrokeType| {
+        let id = designcraft_doc::ItemId(d.alloc());
+        let path = designcraft_geom::shapes::line(designcraft_geom::Point::new(100.0, y), designcraft_geom::Point::new(400.0, y));
+        let mut it = Item::new(id, lid, designcraft_doc::Shape::GraphicLine, path);
+        it.stroke = designcraft_doc::Stroke { swatch: designcraft_color::swatch::BLACK.into(), weight: 2.0, kind, ..Default::default() };
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    };
+    // Weight 2, so the dashes are 6 pt on and 4 pt off from x = 100.
+    line(200.0, designcraft_doc::StrokeType::Dashed { pattern: vec![] });
+    line(300.0, designcraft_doc::StrokeType::Dashed { pattern: vec![6.0, 4.0] });
+    line(400.0, designcraft_doc::StrokeType::Solid);
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let img = r.render_page(&d, &cache, 0, 1.0, false, &RenderOptions::default()).unwrap();
+    let ink = |x: u32, y: u32| img.pixel(x, y)[0] < 64;
+    let paper = |x: u32, y: u32| img.pixel(x, y)[0] > 192;
+    for y in [200, 300] {
+        assert!(ink(102, y), "{y}: the first dash");
+        assert!(paper(108, y), "{y}: the first gap");
+        assert!(ink(112, y), "{y}: the second dash");
+        assert!(paper(118, y), "{y}: the second gap");
+    }
+    // The solid line has no gaps, which is how the dashed ones looked before.
+    assert!(ink(102, 400) && ink(108, 400) && ink(112, 400) && ink(118, 400));
 }
 
 /// The size the image cache budgets for a decode is the size the decode has: a PDF page by the

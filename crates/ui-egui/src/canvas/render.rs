@@ -81,6 +81,7 @@ fn grid_areas(layout: &CanvasLayout) -> Vec<(designcraft_doc::SpreadRef, DRect)>
 /// The display options that change how the canvas texture looks without touching the document.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DisplayKey {
+    font_cataloged: bool,
     quality: designcraft_render::DisplayQuality,
     rich_black: bool,
     overprint_preview: bool,
@@ -98,6 +99,8 @@ pub struct DisplayKey {
 pub(super) fn display_key(app: &DesignApp) -> DisplayKey {
     let (ui, prefs) = (&app.ui, &app.session.prefs);
     DisplayKey {
+        // Discovery can replace fallback outlines without a document edit or view change.
+        font_cataloged: designcraft_fonts::FontDb::global().system_fonts_cataloged(),
         quality: ui.display_quality,
         rich_black: ui.rich_black,
         overprint_preview: ui.overprint_preview,
