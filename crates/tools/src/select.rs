@@ -1426,8 +1426,8 @@ impl Tool for SelectionTool {
         {
             return actions;
         }
-        // Alt edits image content using the existing anchored selection, never an item id
-        // in Selection.items. Ordinary frame resizing remains upstream's implementation.
+        // Alt edits image content from its body; Cmd+Alt scales it. Native handles
+        // always keep their frame resize, including Alt from the centre.
         if !self.direct
             && matches!(ev.kind, PointerKind::Down)
             && ev.click_count() < 2
@@ -1436,15 +1436,15 @@ impl Tool for SelectionTool {
             && let Some(pl) = crate::anchored::selected(cx.doc, cx.cache, cx.layout, cx.selection.anchored).filter(|pl| !pl.turned)
             && let Some(object) = cx.doc.story(pl.sel.story).and_then(|story| story.objects.get(pl.sel.index))
             && matches!(object.item.content, Content::Graphic(_))
-            && (pl.canvas_rect.contains(p) || anchored_handle_at(cx, p).is_some())
-            && (anchored_handle_at(cx, p).is_some()
-                || cx.hit(p).is_none_or(|(_, id)| cx.doc.top_level_of(id).unwrap_or(id) == cx.doc.top_level_of(pl.frame).unwrap_or(pl.frame)))
+            && pl.canvas_rect.contains(p)
+            && anchored_handle_at(cx, p).is_none()
+            && cx.hit(p).is_none_or(|(_, id)| cx.doc.top_level_of(id).unwrap_or(id) == cx.doc.top_level_of(pl.frame).unwrap_or(pl.frame))
             && let Some(loc) = cx.doc.find(pl.frame)
             && let Some(frame) = cx.doc.item(pl.frame)
         {
             let xf = cx.layout.xf(pl.spread) * cx.doc.parent_xf(&loc) * cx.doc.text_xf(frame);
             if xf.determinant().abs() > 1e-12 {
-                let scale_center = anchored_handle_at(cx, p).map(|_| pl.canvas_rect.center());
+                let scale_center = ev.mods.cmd.then_some(pl.canvas_rect.center());
                 self.drag = Drag::AnchoredContent { sel: pl.sel, start: p, canvas_to_frame: xf.inverse(), scale_center };
                 return vec![Action::Begin("Transform Anchored Image Content".into())];
             }
@@ -1924,8 +1924,6 @@ mod anchored_content_tests {
         d.story_mut(sid).unwrap().insert_object(0, AnchoredObject::new(item, Default::default()));
         let c = Cache::new();
         let l = CanvasLayout::new(&d, false);
-        let s = Selection::default();
-        let _ = s;
         let placed = crate::anchored::placed(&d, &c, &l, None).into_iter().find(|placed| placed.sel.story == sid).unwrap();
         (d, host, id, placed.canvas_rect.center())
     }
@@ -1969,6 +1967,46 @@ mod anchored_content_tests {
     }
 
     #[test]
+    fn alt_press_on_every_anchored_handle_keeps_native_centred_frame_resize() {
+        let (d, host, _, _) = anchored_fixture();
+        let sid = d.item(host).unwrap().text_frame().unwrap().story;
+        let selection = Selection { anchored: Some(AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+        let cache = Cache::new();
+        let layout = CanvasLayout::new(&d, false);
+        let cx = context(&d, &selection, &cache, &layout, 1.0);
+        let placed = crate::anchored::selected(&d, &cache, &layout, selection.anchored).unwrap();
+        for shift in [false, true] {
+            for cmd in [false, true] {
+                let mods = Mods { alt: true, shift, cmd, ..Default::default() };
+                for handle in handles(placed.canvas_rect) {
+                    let mut tool = SelectionTool::new(false);
+                    // Both inside and outside the frame's outline must keep the native handle.
+                    for offset in [0.98, 1.02] {
+                        let start = placed.canvas_rect.center() + (handle - placed.canvas_rect.center()) * offset;
+                        assert_eq!(tool.pointer(&cx, &PointerEvent::new(PointerKind::Down, start.x, start.y).with_mods(mods)), vec![Action::Handled]);
+                        let to = placed.canvas_rect.center() + (handle - placed.canvas_rect.center()) * 1.25;
+                        assert_eq!(tool.pointer(&cx, &PointerEvent::new(PointerKind::Drag, to.x, to.y).with_mods(mods)), vec![Action::Handled]);
+                        let actions = tool.pointer(&cx, &PointerEvent::new(PointerKind::Up, to.x, to.y).with_mods(mods));
+                        let [Action::Exec(id, params)] = actions.as_slice() else { panic!("{actions:?}") };
+                        assert_eq!(id, "anchored.resize");
+                        assert_eq!(params["content"], json!(cmd));
+                        let rect = |key: &str| {
+                            let v = params[key].as_array().unwrap();
+                            Rect::new(v[0].as_f64().unwrap(), v[1].as_f64().unwrap(), v[2].as_f64().unwrap(), v[3].as_f64().unwrap())
+                        };
+                        let (from, to) = (rect("from"), rect("to"));
+                        assert!((from.center() - to.center()).hypot() < 1e-8);
+                        assert!(to.width() > from.width() || to.height() > from.height());
+                        if shift {
+                            assert!((to.width() / to.height() - from.width() / from.height()).abs() < 1e-8);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn alt_drag_uses_native_anchored_selection_for_content_move_and_scale() {
         let (d, host, _, _) = anchored_fixture();
         let sid = d.item(host).unwrap().text_frame().unwrap().story;
@@ -1989,7 +2027,8 @@ mod anchored_content_tests {
         assert!(params["dx"].as_f64().is_some_and(|dx| dx > 0.0));
         assert!(params["dy"].as_f64().is_some_and(|dy| dy < 0.0));
         assert_eq!(tool.pointer(&cx, &PointerEvent::new(PointerKind::Up, to.x, to.y)), vec![Action::Commit]);
-        let start = handles(placed.canvas_rect)[2];
+        let mods = Mods { cmd: true, ..mods };
+        let start = placed.canvas_rect.center() + Vec2::new(10.0, 5.0);
         let to = placed.canvas_rect.center() + (start - placed.canvas_rect.center()) * 1.25;
         assert!(matches!(tool.pointer(&cx, &PointerEvent::new(PointerKind::Down, start.x, start.y).with_mods(mods)).as_slice(), [Action::Begin(_)]));
         let actions = tool.pointer(&cx, &PointerEvent::new(PointerKind::Drag, to.x, to.y).with_mods(mods));
