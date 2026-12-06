@@ -10741,11 +10741,17 @@ fn letter_spacing_keeps_a_kashida_in_one_piece() {
     let cs = compose_with_db(&d, d.story(sid).unwrap(), &frame_specs(&d, sid), &ComposeOptions::default(), &db);
     let glyphs = &cs.frame(fid).unwrap().lines[0].glyphs;
     let tatweel = glyphs.iter().find(|g| g.len > 0 && g.adv > 0.0).unwrap().face.glyph_for('\u{0640}');
-    let mut boxes: Vec<(f64, f64, bool)> =
-        glyphs.iter().map(|g| (g.x - g.dx, g.x - g.dx + g.face.advance(g.gid) * g.sx, g.len == 0 && g.gid == tatweel)).collect();
+    // Each glyph's ink box, left to right, whether it is a tatweel, and whether it is a letter.
+    let mut boxes: Vec<(f64, f64, bool, bool)> = glyphs
+        .iter()
+        .map(|g| {
+            let letter = g.len > 0 && text[g.byte..].chars().next().is_some_and(|c| c != ' ');
+            (g.x - g.dx, g.x - g.dx + g.face.advance(g.gid) * g.sx, g.len == 0 && g.gid == tatweel, letter)
+        })
+        .collect();
     boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
     assert!(boxes.iter().any(|b| b.2), "the line takes kashidas");
-    assert!(boxes.windows(2).filter(|p| !p[0].2 && !p[1].2).any(|p| p[1].0 - p[0].1 > 1.0), "other letter gaps open");
+    assert!(boxes.windows(2).filter(|p| p[0].3 && p[1].3).any(|p| p[1].0 - p[0].1 > 1.0), "gaps between letters open");
     for p in boxes.windows(2).filter(|p| p[0].2 || p[1].2) {
         assert!((p[1].0 - p[0].1).abs() < 1e-6, "a gap of {} beside a tatweel", p[1].0 - p[0].1);
     }
