@@ -579,7 +579,7 @@ pub(super) fn overset_marks<'a>(
     app: &DesignApp,
     doc: &Document,
     layout: &CanvasLayout,
-    items: &'a [std::sync::Arc<Item>],
+    items: impl IntoIterator<Item = &'a std::sync::Arc<Item>>,
     zoom: f64,
     ported: &std::collections::HashSet<designcraft_doc::ItemId>,
 ) -> Vec<(&'a Item, Point)> {
@@ -593,24 +593,38 @@ pub(super) fn overset_marks<'a>(
 }
 
 /// The visible text frames among `items` (groups walked) that end an overset story.
-pub(super) fn overset_frames<'a>(app: &DesignApp, doc: &Document, items: &'a [std::sync::Arc<Item>], depth: usize, out: &mut Vec<&'a Item>) {
+pub(super) fn overset_frames<'a>(
+    app: &DesignApp,
+    doc: &Document,
+    items: impl IntoIterator<Item = &'a std::sync::Arc<Item>>,
+    depth: usize,
+    out: &mut Vec<&'a Item>,
+) {
     if depth > PORT_GROUP_DEPTH {
         return;
     }
     for it in items {
-        if it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
-            continue;
-        }
-        match &it.content {
-            Content::Text(tf) => {
-                let Some(story) = doc.story(tf.story) else { continue };
-                if story.frames.last() == Some(&it.id) && app.session.cache.get(doc, tf.story, None).is_overset() {
-                    out.push(it);
-                }
+        overset_frames_in_item(app, doc, it, depth, out);
+    }
+}
+
+fn overset_frames_in_item<'a>(app: &DesignApp, doc: &Document, it: &'a Item, depth: usize, out: &mut Vec<&'a Item>) {
+    if depth > PORT_GROUP_DEPTH || it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
+        return;
+    }
+    match &it.content {
+        Content::Text(tf) => {
+            let Some(story) = doc.story(tf.story) else { return };
+            if story.frames.last() == Some(&it.id) && app.session.cache.get(doc, tf.story, None).is_overset() {
+                out.push(it);
             }
-            Content::Group { items } => overset_frames(app, doc, items, depth + 1, out),
-            _ => {}
         }
+        Content::Group { items } => {
+            for child in items {
+                overset_frames_in_item(app, doc, child, depth + 1, out);
+            }
+        }
+        _ => {}
     }
 }
 

@@ -285,6 +285,178 @@ fn double_clicking_the_status_bar_error_count_opens_the_preflight_panel() {
     assert!(crate::panel_docking::showing(&h.state().app, "preflight"));
 }
 
+/// Locate the status bar's zoom spin button (rect and accessible value) and its presets chevron button.
+fn status_zoom_nodes<S>(h: &egui_kittest::Harness<'static, S>, label: &str) -> (egui::Rect, String, egui::Rect) {
+    use egui::accesskit::Role;
+    let bar = status_bar_rect(h);
+    let (spin_rect, value) = h
+        .query_all_by(|n| n.role() == Role::SpinButton && n.label().as_deref() == Some(label))
+        .find(|n| bar.contains(n.rect().center()))
+        .map(|n| (n.rect(), n.value().unwrap_or_default()))
+        .expect("the status bar's zoom field");
+    let chevron = h
+        .query_all_by(|n| n.role() == Role::Button)
+        .find(|n| bar.contains(n.rect().center()) && spin_rect.intersects(n.rect()))
+        .expect("the status bar zoom presets button")
+        .rect();
+    (spin_rect, value, chevron)
+}
+
+#[test]
+fn status_bar_zoom_field_edits_by_typing_and_picks_from_presets() {
+    use egui::Key;
+    let mut app = app();
+    app.run("file.new", serde_json::json!({})).unwrap();
+    let mut h = test_window::open(app, vec2(1200.0, 700.0));
+    h.state_mut().app.run("view.zoom", serde_json::json!({"zoom": 1.0})).unwrap();
+    h.run_steps(3);
+
+    let bar = status_bar_rect(&h);
+    let (spin_rect, value, _) = status_zoom_nodes(&h, "Zoom");
+    assert_eq!(value, "100%");
+    assert!(bar.min.x <= spin_rect.min.x && spin_rect.max.x <= bar.max.x && spin_rect.width() > 40.0, "{spin_rect:?} inside {bar:?}");
+    let first_spread = h.get_by_label("First Spread").rect();
+    assert!(spin_rect.max.x <= first_spread.min.x + 1.0, "zoom field {spin_rect:?} must not overlap {first_spread:?}");
+
+    let type_zoom = |h: &mut egui_kittest::Harness<'static, test_window::Window>, text: &str, commit: Key| {
+        let canvas = h.state().app.canvas_rect.expect("canvas rect");
+        click_in(h, canvas.center());
+        let (spin_rect, _, chevron_rect) = status_zoom_nodes(h, "Zoom");
+        let number_area = pos2((spin_rect.min.x + chevron_rect.min.x) * 0.5, spin_rect.center().y);
+        click_in(h, number_area);
+        assert!(h.query_all_by_label("1600%").next().is_none(), "clicking the numbers must not open presets");
+        h.event(egui::Event::Text(text.into()));
+        h.key_press(commit);
+        h.run_steps(4);
+    };
+
+    // Clicking the numeric text activates input without opening the presets list, and select_on_focus replaces it.
+    type_zoom(&mut h, "150", Key::Enter);
+    assert!((h.state().app.view().unwrap().zoom - 1.5).abs() < 1e-6);
+    assert_eq!(status_zoom_nodes(&h, "Zoom").1, "150%");
+
+    // Decimal percentage with '%' suffix works as well.
+    type_zoom(&mut h, "12.5%", Key::Enter);
+    assert!((h.state().app.view().unwrap().zoom - 0.125).abs() < 1e-6);
+    assert_eq!(status_zoom_nodes(&h, "Zoom").1, "12.5%");
+
+    // Out-of-range values clamp cleanly to 5%..=4000%.
+    for (typed, expected_zoom, expected_text) in [("1", 0.05, "5%"), ("9999", 40.0, "4000%")] {
+        type_zoom(&mut h, typed, Key::Enter);
+        assert!((h.state().app.view().unwrap().zoom - expected_zoom).abs() < 1e-6, "typed {typed}");
+        assert_eq!(status_zoom_nodes(&h, "Zoom").1, expected_text);
+    }
+
+    // Invalid input and Escape leave the zoom untouched.
+    h.state_mut().app.run("view.zoom", serde_json::json!({"zoom": 1.0})).unwrap();
+    h.run_steps(3);
+    type_zoom(&mut h, "abc", Key::Enter);
+    assert!((h.state().app.view().unwrap().zoom - 1.0).abs() < 1e-6);
+
+    type_zoom(&mut h, "333", Key::Escape);
+    assert!((h.state().app.view().unwrap().zoom - 1.0).abs() < 1e-6);
+
+    // Clicking the dropdown arrow opens presets and picking one applies it.
+    let (_, _, chevron_rect) = status_zoom_nodes(&h, "Zoom");
+    click_in(&mut h, chevron_rect.center());
+    for preset in ["5%", "12.5%", "200%", "1600%"] {
+        assert!(h.query_all_by_label(preset).next().is_some(), "preset {preset} must be listed");
+    }
+    let pick = h.get_all_by_label("200%").last().unwrap().rect().center();
+    click_in(&mut h, pick);
+    assert!((h.state().app.view().unwrap().zoom - 2.0).abs() < 1e-6);
+    assert_eq!(status_zoom_nodes(&h, "Zoom").1, "200%");
+}
+
+#[test]
+fn status_bar_zoom_field_keyboard_accessibility_and_document_isolation() {
+    use egui::{Key, Modifiers, accesskit::Role};
+    let mut app = app();
+    app.run("file.new", serde_json::json!({"title": "Doc 1"})).unwrap();
+    let frame_id = designcraft_doc::ItemId(app.run("frame.create", serde_json::json!({"rect": [72, 72, 200, 200]})).unwrap()["id"].as_u64().unwrap());
+    app.run("selection.set", serde_json::json!({"ids": [frame_id.0]})).unwrap();
+    app.run("tool.select", serde_json::json!({"tool": "rectangleFrame"})).unwrap();
+    app.run("file.new", serde_json::json!({"title": "Doc 2"})).unwrap();
+    app.run("file.activate", serde_json::json!({"index": 0})).unwrap();
+
+    let mut h = test_window::open(app, vec2(1200.0, 700.0));
+    h.state_mut().app.run("view.zoom", serde_json::json!({"zoom": 1.0})).unwrap();
+    h.run_steps(3);
+    let frame_before = h.state().app.session.active().unwrap().doc.item(frame_id).unwrap().bounds();
+
+    // Alt+Down opens presets from keyboard, ArrowDown + Enter selects a preset, and Escape closes without applying.
+    let (spin_rect, _, chevron_rect) = status_zoom_nodes(&h, "Zoom");
+    click_in(&mut h, pos2((spin_rect.min.x + chevron_rect.min.x) * 0.5, spin_rect.center().y));
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowDown);
+    h.run_steps(4);
+    assert!(h.query_all_by_label("1600%").next().is_some(), "Alt+Down opens presets dropdown");
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!((h.state().app.view().unwrap().zoom - 2.0).abs() < 1e-6, "ArrowDown + Enter applies 200% preset");
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowDown);
+    h.run_steps(4);
+    assert!(h.query_all_by_label("1600%").next().is_some(), "Alt+Down reopens presets dropdown");
+    h.key_press(Key::Escape);
+    h.run_steps(20);
+    assert!(h.query_all_by_label("1600%").next().is_none(), "Escape closes presets dropdown");
+    h.state_mut().app.run("view.zoom", serde_json::json!({"zoom": 1.0})).unwrap();
+    h.run_steps(3);
+
+    // Pressing a tool shortcut key while focused stays in the zoom field instead of switching tools.
+    h.key_press(Key::V);
+    h.run_steps(2);
+    assert_eq!(h.state().app.session.tool_id(), "rectangleFrame", "tool shortcut must not leak while typing zoom");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    // ArrowUp steps zoom up without nudging the selected frame on the canvas.
+    let (spin_rect, _, chevron_rect) = status_zoom_nodes(&h, "Zoom");
+    click_in(&mut h, pos2((spin_rect.min.x + chevron_rect.min.x) * 0.5, spin_rect.center().y));
+    h.key_press(Key::ArrowUp);
+    h.run_steps(4);
+    assert!(h.state().app.view().unwrap().zoom > 1.0, "ArrowUp steps zoom up");
+    assert_eq!(h.state().app.session.active().unwrap().doc.item(frame_id).unwrap().bounds(), frame_before);
+
+    // Tab moves focus out of the zoom field without trapping the keyboard.
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+    let bar = status_bar_rect(&h);
+    assert!(
+        !h.query_all_by(|n| n.is_focused() && n.role() == Role::SpinButton && n.label().as_deref() == Some("Zoom"))
+            .any(|n| bar.contains(n.rect().center())),
+        "Tab moves focus out of the zoom field"
+    );
+
+    // Initialize both documents at 100% zoom before creating a draft so switching to Doc 2
+    // neither auto-fits nor resets any mistakenly committed draft.
+    h.state_mut().app.run("file.activate", serde_json::json!({"index": 1})).unwrap();
+    h.run_steps(3);
+    h.state_mut().app.run("view.zoom", serde_json::json!({"zoom": 1.0})).unwrap();
+    h.run_steps(2);
+    assert!((h.state().app.view().unwrap().zoom - 1.0).abs() < 1e-6);
+    h.state_mut().app.run("file.activate", serde_json::json!({"index": 0})).unwrap();
+    h.run_steps(3);
+    h.state_mut().app.run("view.zoom", serde_json::json!({"zoom": 1.0})).unwrap();
+    h.run_steps(3);
+
+    // Uncommitted zoom draft on Doc 1 must not commit to Doc 2 when switching documents.
+    let (spin_rect, _, chevron_rect) = status_zoom_nodes(&h, "Zoom");
+    click_in(&mut h, pos2((spin_rect.min.x + chevron_rect.min.x) * 0.5, spin_rect.center().y));
+    h.event(egui::Event::Text("250".into()));
+    h.run_steps(2);
+    h.state_mut().app.run("file.activate", serde_json::json!({"index": 1})).unwrap();
+    h.run_steps(3);
+    assert!((h.state().app.view().unwrap().zoom - 1.0).abs() < 1e-6, "activating Doc 2 must not commit Doc 1's draft");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!((h.state().app.view().unwrap().zoom - 1.0).abs() < 1e-6, "Doc 2 must not receive Doc 1's stale draft on Enter");
+    h.state_mut().app.run("file.activate", serde_json::json!({"index": 0})).unwrap();
+    h.run_steps(3);
+    assert!((h.state().app.view().unwrap().zoom - 1.0).abs() < 1e-6, "Doc 1's stale draft was discarded");
+}
+
 /// The window with the interface the shipping app draws: the framework's document tabs at the top, a new document per name.
 fn tabs_window(titles: &[String], active: usize, size: egui::Vec2) -> egui_kittest::Harness<'static, Framed> {
     let mut app = app();
