@@ -12152,6 +12152,127 @@ fn cross_reference_text_breaks_at_its_spaces() {
     }
 }
 
+/// A page number in a table cell of a frame on a document page shows that page's number, as the
+/// frame's own text does. The cell took its page only from a story composed for a page (a parent
+/// item), so a footer table on a document page (an overridden parent item) showed `#` (#3730).
+#[test]
+fn a_page_number_in_a_table_cell_shows_the_page_of_its_frame() {
+    let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+    d.sections[0].start_number = Some(7);
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    table.cells[0] = designcraft_doc::Cell::with_text(&story::PAGE_NUMBER.to_string(), ParaFormat::default());
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let cell = cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed");
+    let shown: String =
+        cell.text.frames.iter().flat_map(|f| &f.lines).flat_map(|l| &l.glyphs).filter(|g| g.visible).map(|g| g.rendered_char).collect();
+    assert_eq!(shown, d.page_name(0));
+}
+
+/// A table set on in a frame on another page shows that page's number in its cells: when the
+/// whole table moves on, and in the rows and repeated header of a table that breaks across the
+/// pages. The cells were composed only for the frame the table starts in (#3730 review).
+#[test]
+fn a_page_number_in_a_table_cell_follows_the_page_its_row_is_set_on() {
+    let marker = story::PAGE_NUMBER.to_string();
+    let compose_in = |first_height: f64| {
+        let (mut d, sid, _) = doc_with("", Rect::new(36.0, 36.0, 156.0, 36.0 + first_height), ParaAttrs::default());
+        let mut table = designcraft_doc::Table::new(1, 6, 1, 1, 0, 100.0);
+        for cell in &mut table.cells {
+            *cell = designcraft_doc::Cell::with_text(&marker, ParaFormat::default());
+        }
+        d.story_mut(sid).unwrap().insert_table(0, table);
+        let mut specs = frame_specs(&d, sid);
+        specs[0].page_name = Some("9".into());
+        let mut next = specs[0].clone();
+        next.id = ItemId(1 << 40);
+        next.area = Rect::new(36.0, 36.0, 156.0, 756.0);
+        next.page_name = Some("10".into());
+        specs.push(next);
+        compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default())
+    };
+    // (shown text, repeated header) of each cell set in frame `fi`.
+    let cells = |cs: &ComposedStory, fi: usize| -> Vec<(String, bool)> {
+        cs.frames[fi]
+            .tables
+            .iter()
+            .flat_map(|t| &t.cells)
+            .map(|c| {
+                let shown =
+                    c.text.frames.iter().flat_map(|f| &f.lines).flat_map(|l| &l.glyphs).filter(|g| g.visible).map(|g| g.rendered_char).collect();
+                (shown, c.repeated)
+            })
+            .collect()
+    };
+    // A frame too short for the header and a row: the table moves on whole.
+    let moved = compose_in(10.0);
+    assert!(cells(&moved, 0).is_empty());
+    let on = cells(&moved, 1);
+    assert_eq!(on.len(), 7, "{on:?}");
+    assert!(on.iter().all(|(s, _)| s == "10"), "{on:?}");
+    // A frame for the header and a row or two: the table breaks, and its header repeats.
+    let split = compose_in(70.0);
+    let (first, second) = (cells(&split, 0), cells(&split, 1));
+    assert!(first.len() >= 2 && second.len() >= 2, "{first:?} {second:?}");
+    assert!(first.iter().all(|(s, _)| s == "9"), "{first:?}");
+    assert!(second.iter().all(|(s, _)| s == "10"), "{second:?}");
+    assert!(second.iter().any(|(_, repeated)| *repeated), "the header repeats: {second:?}");
+}
+
+/// A table that moves on to a frame on the other side of the spread sets its page-showing cells
+/// for that side, also where the two frames' pages are otherwise alike (parent frames with no
+/// page name): a page number aligned towards the spine sits right on a left page and left on a
+/// right page.
+#[test]
+fn a_page_number_in_a_table_cell_follows_the_side_its_table_moves_to() {
+    let (mut d, sid, _) = doc_with("", Rect::new(36.0, 36.0, 156.0, 46.0), ParaAttrs::default());
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    let para = ParaFormat { para: ParaAttrs { align: Some(Align::TowardsSpine), ..Default::default() }, ..Default::default() };
+    table.cells[0] = designcraft_doc::Cell::with_text(&story::PAGE_NUMBER.to_string(), para);
+    table.cells[0].insets = [0.0; 4];
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let mut specs = frame_specs(&d, sid);
+    (specs[0].left_page, specs[0].right_page) = (true, false);
+    let mut next = specs[0].clone();
+    next.id = ItemId(1 << 40);
+    next.area = Rect::new(36.0, 36.0, 156.0, 756.0);
+    (next.left_page, next.right_page) = (false, true);
+    assert_eq!(
+        (next.page, next.parent, &next.page_name, &next.section_marker),
+        (specs[0].page, specs[0].parent, &specs[0].page_name, &specs[0].section_marker)
+    );
+    specs.push(next);
+    let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+    let cell = cs.frames[1].tables.first().and_then(|t| t.cells.first()).expect("the table moves on to the right page");
+    let x = all_lines(&cell.text).iter().flat_map(|l| &l.glyphs).find(|g| g.visible).map(|g| g.x);
+    assert!(x.is_some_and(|x| x < 1.0), "flush left, towards the spine of a right page: {x:?}");
+}
+
+/// A page number in the footnote of a table cell follows the table to the page it is set on, as
+/// the cell's own text does.
+#[test]
+fn a_page_number_in_a_cell_footnote_follows_the_table_to_its_page() {
+    let (mut d, sid, _) = doc_with("", Rect::new(36.0, 36.0, 156.0, 46.0), ParaAttrs::default());
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    table.cells[0] = designcraft_doc::Cell::with_text("x", ParaFormat::default());
+    table.cells[0].text.insert_note(1, &story::PAGE_NUMBER.to_string(), ParaFormat::default());
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let mut specs = frame_specs(&d, sid);
+    specs[0].page_name = Some("9".into());
+    let mut next = specs[0].clone();
+    next.id = ItemId(1 << 40);
+    next.area = Rect::new(36.0, 36.0, 156.0, 756.0);
+    next.page_name = Some("10".into());
+    specs.push(next);
+    let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+    let cell = cs.frames[1].tables.first().and_then(|t| t.cells.first()).expect("the table moves on to page 10");
+    let note = cell.text.frames.iter().flat_map(|f| &f.notes).next().expect("the cell's footnote is set");
+    let shown: String =
+        note.text.frames.iter().flat_map(|f| &f.lines).flat_map(|l| &l.glyphs).filter(|g| g.visible).map(|g| g.rendered_char).collect();
+    // The footnote's number, then the page.
+    assert_eq!(shown, format!("{}10", note.label), "{shown}");
+}
+
 /// A paragraph that runs on from a frame on page 9 into one on page 10: each page number shows
 /// the page of the frame its line is set in, and takes the width of that number. Shaping took the
 /// frame at the paragraph's start for all of them, so page 10 showed 9s (#2886).
