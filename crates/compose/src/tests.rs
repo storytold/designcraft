@@ -12856,3 +12856,166 @@ fn editing_a_paragraph_style_rebuilds_the_numbering_starts() {
     basic.para = ParaAttrs { list_name: Some("Steps".into()), ..numbered(designcraft_doc::NumberStyle::Arabic, "^#.") };
     assert_eq!(cache.number_starts(&d).lists_in(sid).count(), 1);
 }
+
+/// Colouring combining marks (a GREP style on each haraka, say) only paints: every glyph keeps the
+/// place it has in one style, with tracking, kashida justification and a mojikumi gap, while each
+/// mark takes its own colour.
+#[test]
+fn coloured_marks_only_paint() {
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    let layout = |d: &Document, sid: StoryId| {
+        let cs = compose_story(d, sid, &ComposeOptions::default());
+        let gs: Vec<_> = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).map(|g| (g.gid, g.byte, g.len, g.x, g.y, g.adv)).collect();
+        (cs, gs)
+    };
+    let close = |a: &[(u32, usize, usize, f64, f64, f64)], b: &[(u32, usize, usize, f64, f64, f64)], what: &str| {
+        assert_eq!(a.len(), b.len(), "{what}: glyph count");
+        for (x, y) in a.iter().zip(b) {
+            assert_eq!((x.0, x.1, x.2), (y.0, y.1, y.2), "{what}");
+            assert!((x.3 - y.3).abs() < 1e-6 && (x.4 - y.4).abs() < 1e-6 && (x.5 - y.5).abs() < 1e-6, "{what}: {x:?} moved to {y:?}");
+        }
+    };
+    let colour_marks = |d: &mut Document, sid: StoryId, text: &str| {
+        for (i, c) in text.char_indices().filter(|&(_, c)| matches!(c as u32, 0x0300..=0x036F | 0x064B..=0x0652)) {
+            d.story_mut(sid).unwrap().format_chars(i..i + c.len_utf8(), |f| f.over.fill = Some("Cyan".into()));
+        }
+    };
+    let rtl_justified =
+        ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::FullyJustified), ..Default::default() };
+
+    // Tracking: added once after each base-plus-marks unit, as in one style.
+    for text in ["x\u{0301}z x\u{0301}z", "بُسْمِ بِسْمِ"] {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        d.settings.glyph_fallback = true;
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.tracking = Some(100.0));
+        let (_, plain) = layout(&d, sid);
+        if plain.iter().any(|g| g.0 == 0) {
+            continue;
+        }
+        colour_marks(&mut d, sid, text);
+        let (cs, coloured) = layout(&d, sid);
+        close(&plain, &coloured, "tracking");
+        let marks = all_lines(&cs)
+            .iter()
+            .flat_map(|l| l.glyphs.iter())
+            .filter(|g| g.face.glyph_is_mark(g.gid))
+            .map(|g| cs.styles[g.style as usize].fill.clone())
+            .collect::<Vec<_>>();
+        assert!(!marks.is_empty() && marks.iter().all(|f| f == "Cyan"), "{text}: every mark takes its own colour: {marks:?}");
+    }
+
+    // Kashida: the line keeps its join sites between marked letters.
+    let text = "بُسْمِ بُسْمِ";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 180.0, 100.0), rtl_justified);
+    d.settings.glyph_fallback = true;
+    let (_, plain) = layout(&d, sid);
+    if !plain.iter().any(|g| g.0 == 0) {
+        colour_marks(&mut d, sid, text);
+        let (cs, coloured) = layout(&d, sid);
+        close(&plain, &coloured, "kashida");
+        let l = &cs.frames[0].lines[0];
+        assert!(l.glyphs.iter().any(|g| g.len == 0 && g.gid == g.face.glyph_for('\u{0640}')), "kashidas still inserted");
+    }
+
+    // Mojikumi: the gap after a base with marks stays.
+    let text = "A\u{0323}\u{0301}1";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs::default());
+    Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+        name: "Clusters".into(),
+        based_on: "SimpChineseDefault".into(),
+        overrides: vec![MojikumiAki {
+            target_class: 18,
+            side_class: 25,
+            after: true,
+            minimum: 1.0,
+            desired: 1.0,
+            maximum: 1.0,
+            ..Default::default()
+        }],
+    });
+    d.story_mut(sid).unwrap().paras[0].para.mojikumi = Some("MojikumiTable/Clusters".into());
+    let (_, plain) = layout(&d, sid);
+    colour_marks(&mut d, sid, text);
+    let (_, coloured) = layout(&d, sid);
+    close(&plain, &coloured, "mojikumi");
+
+    // A style change elsewhere in the segment keeps each unit whole: a ligature with a mark after
+    // it (manual kerning once per unit) and a Devanagari syllable with a spacing vowel sign
+    // (tracking once per syllable).
+    let colour =
+        |d: &mut Document, sid: StoryId, r: std::ops::Range<usize>| d.story_mut(sid).unwrap().format_chars(r, |f| f.over.fill = Some("Cyan".into()));
+    for (text, tracking, kerning) in
+        [("ff\u{0301} z", None, Some(designcraft_doc::Kerning::Manual(100.0))), ("\u{0915}\u{093E} \u{0915}\u{093E}", Some(100.0), None)]
+    {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        d.settings.glyph_fallback = true;
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.tracking = tracking;
+            f.over.kerning = kerning;
+        });
+        let (_, plain) = layout(&d, sid);
+        if plain.iter().any(|g| g.0 == 0) {
+            continue;
+        }
+        let last_word = text.rfind(' ').unwrap_or(0) + 1;
+        colour(&mut d, sid, last_word..text.len());
+        let (_, coloured) = layout(&d, sid);
+        close(&plain, &coloured, text);
+    }
+
+    // Fatha typed before shadda: the shaper puts shadda first and merges their clusters; each
+    // mark still takes its own colour.
+    let text = "\u{0628}\u{064E}\u{0651}\u{0628}";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+    d.settings.glyph_fallback = true;
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("Noto Naskh Arabic".into()));
+    let shadda = text.find('\u{0651}').unwrap();
+    let mark_fills = |d: &Document| {
+        let cs = compose_story(d, sid, &ComposeOptions::default());
+        let glyphs: Vec<_> = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).collect();
+        let fill_of = |c: char| glyphs.iter().find(|g| g.gid != 0 && g.gid == g.face.glyph_for(c)).map(|g| cs.styles[g.style as usize].fill.clone());
+        (fill_of('\u{0651}'), fill_of('\u{064E}'))
+    };
+    // Only a face that draws the two marks as glyphs of their own can colour them apart.
+    if let (Some(_), Some(_)) = mark_fills(&d) {
+        colour(&mut d, sid, shadda..shadda + 2);
+        assert_eq!(mark_fills(&d), (Some("Cyan".to_string()), Some("[Black]".to_string())), "the shadda alone takes the colour");
+    }
+
+    // Two marks the shaper reorders over a capital, drawn with the face's substituted forms (an
+    // accent above a capital): each one still takes its own colour.
+    // Source Sans 3 substitutes these marks over a capital even without `case`; All Caps adds it.
+    let text = "X\u{0315}\u{0301}z";
+    for caps in [None, Some(designcraft_doc::Capitalization::AllCaps)] {
+        let marked = |at: std::ops::Range<usize>| {
+            let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+            d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+                f.over.font_family = Some("Source Sans 3".into());
+                f.over.capitalization = caps;
+            });
+            colour(&mut d, sid, at);
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let glyphs: Vec<_> = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).filter(|g| g.face.glyph_is_mark(g.gid)).collect();
+            glyphs.iter().filter(|g| cs.styles[g.style as usize].fill == "Cyan").map(|g| g.gid).collect::<Vec<_>>()
+        };
+        let (comma, acute) = (marked(1..3), marked(3..5));
+        assert!(comma.len() == 1 && acute.len() == 1 && comma != acute, "{caps:?}: each mark alone takes the colour: {comma:?} {acute:?}");
+    }
+
+    // Upright Latin in vertical text: the mark takes its own colour too.
+    let text = "\u{7E26}\u{66F8}x\u{0301}z";
+    let (mut d, sid, _) = doc_with(text, Rect::new(100.0, 100.0, 200.0, 400.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().vertical = true;
+    d.story_mut(sid).unwrap().paras[0].para.rotate_roman = Some(true);
+    let (_, plain) = layout(&d, sid);
+    colour_marks(&mut d, sid, text);
+    let (cs, coloured) = layout(&d, sid);
+    close(&plain, &coloured, "vertical");
+    let marks: Vec<_> = all_lines(&cs)
+        .iter()
+        .flat_map(|l| l.glyphs.iter())
+        .filter(|g| g.face.glyph_is_mark(g.gid))
+        .map(|g| cs.styles[g.style as usize].fill.clone())
+        .collect();
+    assert!(!marks.is_empty() && marks.iter().all(|f| f == "Cyan"), "vertical: {marks:?}");
+}
