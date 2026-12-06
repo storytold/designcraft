@@ -246,7 +246,7 @@ pub fn class(c: char) -> i16 {
         // numerals, enclosed characters and shapes stay as they were until each is checked against
         // the annex. Annex A.27 lists the same code points again as proportional forms (Western
         // characters, cl-27): this classifies by code point and does not tell the two apart.
-        '§' | '†' | '※' | '→' | '○' | '★' | '①' | 'Ⅱ' => 12,
+        '§' | '†' | '※' | '○' | '★' | '①' | 'Ⅱ' => 12,
         '０'..='９' => 24,
         '0'..='9' => 25,
         '\u{2e80}'..='\u{a4cf}' | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}' | '\u{ff01}'..='\u{ff60}' | '\u{20000}'..='\u{323af}' => 12,
@@ -307,14 +307,14 @@ mod tests {
         let styles = Styles::default();
         let rules = Rules::resolve(&styles, "LineEndAllOneHalfEmEnum").unwrap().unwrap();
         let digit = class('6');
-        for c in ['※', '→', '○', '★', '①', 'Ⅱ', '§', '†'] {
+        for c in ['※', '○', '★', '①', 'Ⅱ', '§', '†'] {
             assert_eq!(class(c), 12, "{c}");
             assert_eq!(rules.pair(class(c), class('こ')).desired, 0.0, "{c}こ");
             assert_eq!(rules.pair(class(c), digit).desired, 0.25, "{c}6");
         }
         // The neighbours not classified yet: the minus sign (a Western character in the annex),
-        // other arrows, operators, enclosed characters and shapes.
-        for c in ['\u{2212}', '\u{2211}', '\u{2260}', '\u{2191}', '\u{2461}', '\u{25a1}', '\u{2663}', '¶', '‖', '‡'] {
+        // arrows, operators, enclosed characters and shapes.
+        for c in ['\u{2212}', '→', '\u{2211}', '\u{2260}', '\u{2191}', '\u{2461}', '\u{25a1}', '\u{2663}', '¶', '‖', '‡'] {
             assert_ne!(class(c), 12, "{c:?}");
         }
     }
