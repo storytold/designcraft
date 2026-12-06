@@ -10796,6 +10796,10 @@ fn a_shaped_frame_segment_holds_the_rest_of_the_paragraph_with_its_indents() {
     spaced[0].moji.start = 3.0;
     spaced.last_mut().unwrap().moji.end = 2.0;
     assert_eq!(rest_width(&spaced, 0.0, floor), w + 5.0, "the line's edges are spaced");
+    // A line end that takes space back is measured with it.
+    spaced.last_mut().unwrap().moji.end = -3.0;
+    let tight_end = rest_width(&spaced, 0.0, floor);
+    assert!((tight_end - w).abs() < 1e-9, "{tight_end} vs {w}");
     spaced[0].moji.start = floor;
     assert_eq!(rest_width(&spaced, 0.0, floor), floor);
     // A negative advance (tight tracking on the last digit) doesn't narrow it below the widest the

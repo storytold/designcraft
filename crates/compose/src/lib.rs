@@ -5462,10 +5462,12 @@ fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, 
 
 /// How wide a segment of a shaped frame's outline must be for the rest of a paragraph, `glyphs`
 /// set with indents `ind` (see [`free_slots`]): `floor`, or less when the rest ends before it is
-/// that wide. The width is the widest the line gets as it is set, with the mojikumi spacing its
-/// edges take ([`mojikumi::edges`]), so a negative advance doesn't give back width the breaker has
-/// already met. A tab, whose width only the line's layout finds, or a forced break, after which
-/// more lines follow, keeps `floor`. The glyphs are read only until one of those decides it.
+/// that wide. The width is the widest the line gets as the breaker sets it: each cut it weighs,
+/// after a glyph, with the mojikumi spacing the line's start takes and the spacing its end takes
+/// there ([`mojikumi::edges`]). So a negative advance doesn't give back width the breaker has
+/// already met, and a line end that takes space back is measured with it. A tab, whose width only
+/// the line's layout finds, or a forced break, after which more lines follow, keeps `floor`. The
+/// glyphs are read only until one of those decides it.
 fn rest_width(glyphs: &[Glyph], ind: f64, floor: f64) -> f64 {
     let mut rest = ind + glyphs.first().map_or(0.0, |g| g.moji.start);
     let mut widest = rest;
@@ -5474,9 +5476,9 @@ fn rest_width(glyphs: &[Glyph], ind: f64, floor: f64) -> f64 {
             return floor;
         }
         rest += g.adv;
-        widest = widest.max(rest);
+        widest = widest.max(rest + g.moji.end);
     }
-    widest.max(rest + glyphs.last().map_or(0.0, |g| g.moji.end)).min(floor)
+    widest.min(floor)
 }
 
 /// Line slots for the breaker: the free segments of each line from baseline `first` down, `lead`
