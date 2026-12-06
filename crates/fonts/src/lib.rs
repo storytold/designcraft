@@ -740,6 +740,63 @@ mod resolution_tests {
     }
 
     #[test]
+    fn another_face_s_legacy_regular_does_not_stand_for_a_missing_regular() {
+        // Only the Black face is installed: a document's "Regular" is a missing style, drawn in
+        // the nearest weight, not satisfied by Black's RIBBI subfamily name.
+        let bytes = testing::with_names(
+            &testing::font_with("Legacy Sans", &['A']).unwrap(),
+            &[(3, 1, 0x409, 1, "Legacy Sans Black"), (3, 1, 0x409, 2, "Regular"), (3, 1, 0x409, 16, "Legacy Sans"), (3, 1, 0x409, 17, "Black")],
+        )
+        .unwrap();
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.add_font(bytes);
+        let scope = db.scoped(0);
+        assert!(scope.has_family("Legacy Sans"));
+        assert!(!scope.has_style("Legacy Sans", "Regular"));
+        assert!(scope.has_style("Legacy Sans", "Black"));
+    }
+
+    #[test]
+    fn matching_localized_families_keep_legacy_style_aliases() {
+        let bytes = testing::with_names(
+            &testing::font_with("Legacy Sans", &['A']).unwrap(),
+            &[
+                (3, 1, 0x409, 1, "Legacy Sans"),
+                (3, 1, 0x804, 1, "Localized Sans"),
+                (3, 1, 0x804, 2, "Localized Medium"),
+                (3, 1, 0x804, 16, "Localized Sans"),
+                (3, 1, 0x409, 17, "Medium"),
+            ],
+        )
+        .unwrap();
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.add_font(bytes);
+        let scope = db.scoped(0);
+        assert!(scope.has_style("Localized Sans", "Localized Medium"));
+    }
+
+    #[test]
+    fn matching_translation_does_not_hide_a_legacy_family_split() {
+        let bytes = testing::with_names(
+            &testing::font_with("Legacy Sans", &['A']).unwrap(),
+            &[
+                (3, 1, 0x409, 1, "Legacy Sans Black"),
+                (3, 1, 0x804, 1, "Localized Sans"),
+                (3, 1, 0x409, 2, "Regular"),
+                (3, 1, 0x409, 16, "Legacy Sans"),
+                (3, 1, 0x804, 16, "Localized Sans"),
+                (3, 1, 0x409, 17, "Black"),
+            ],
+        )
+        .unwrap();
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.add_font(bytes);
+        let scope = db.scoped(0);
+        assert!(scope.has_style("Legacy Sans", "Black"));
+        assert!(!scope.has_style("Legacy Sans", "Regular"));
+    }
+
+    #[test]
     fn adobe_faces_fall_back_to_their_open_source_counterparts() {
         let db = FontDb::with_font_dirs(Vec::new());
         for family in ["Noto Serif JP", "Noto Sans JP", "Source Serif 4", "Source Sans 3"] {
