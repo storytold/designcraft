@@ -1154,7 +1154,8 @@ fn wrap_obstacles(
     let xf = parent * it.xf;
     let left = || left_page(parent.transform_rect_bbox(it.bounds()).center().x);
     // An exclusion whose mode came back None (nothing visible to wrap) is left out.
-    if it.wrap.mode != WrapMode::None {
+    // A group's wrap acts on other text: not on the text of a frame inside that group.
+    if it.wrap.mode != WrapMode::None && !group_holds(it, skip, 0) {
         out.extend(Some(exclusion(doc, it, xf, inv, left())).filter(|e| e.mode != WrapMode::None));
     }
     match &it.content {
@@ -1168,6 +1169,13 @@ fn wrap_obstacles(
         }
         _ => {}
     }
+}
+
+/// Whether `it` is a group with the item `id` somewhere inside it, in any of its states.
+fn group_holds(it: &Item, id: ItemId, depth: usize) -> bool {
+    matches!(it.content, Content::Group { .. })
+        && depth <= MAX_WRAP_DEPTH
+        && it.children().iter().any(|c| c.id == id || group_holds(c, id, depth + 1))
 }
 
 /// Adds to `exclusions` the objects on `sp` that wrap the text of frame `item`. Only objects that
@@ -5385,7 +5393,8 @@ fn wrap_slot(
 }
 
 /// Free segments of `col` in the band `y0..y1` (a line's top to its baseline: descenders may reach
-/// into the wrap; a shaped frame's outline holds them too, `desc` below `y1`), in the order text
+/// into the wrap; a shaped frame's outline holds them too, `desc` below `y1` and, in a horizontal
+/// frame, no lower than the text area's bottom), in the order text
 /// fills them (left to right, or right to left for right-to-left paragraphs); empty if the band is blocked. A line beside an
 /// object that lets text through on both sides has a segment on each side. When an object cuts
 /// the column, segments narrower than 1.5 em of `size` are skipped (slivers beside it); a column
@@ -5395,9 +5404,13 @@ fn wrap_slot(
 fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, rtl: bool, line_start: usize) -> Vec<(f64, f64)> {
     // A shaped frame: the parts of the band its outline covers (a concave one can give several),
     // descenders included: they stay inside the frame. The part of the band above the column's
-    // top is not tested, as in a rectangular frame: a Cap Height first line reaches above it.
+    // top is not tested, as in a rectangular frame: a Cap Height first line reaches above it. Nor,
+    // in a horizontal frame, is the part below the text area's bottom, where a rectangular frame
+    // lets the last line's descenders hang; a vertical frame keeps them inside, as it does when
+    // the line is fitted.
+    let bottom = if f.vertical { f64::INFINITY } else { f.area.y1.max(y1) };
     let mut free = match &f.outline {
-        Some(o) => o.intervals(col.x0, col.x1, y0.max(col.y0).min(y1), y1 + desc.max(0.0)),
+        Some(o) => o.intervals(col.x0, col.x1, y0.max(col.y0).min(y1), (y1 + desc.max(0.0)).min(bottom)),
         None => vec![(col.x0, col.x1)],
     };
     let mut cut = f.outline.is_some();

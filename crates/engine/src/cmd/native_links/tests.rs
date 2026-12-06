@@ -385,3 +385,42 @@ fn recovery_keeps_images_not_yet_saved_as_links() {
     let a = asset(&r, id);
     assert_eq!((a.storage, a.data.embedded_bytes().map(|b| b.to_vec())), (Storage::Embedded, Some(png(30))));
 }
+
+#[test]
+fn panicking_after_links_progress_restores_rewritten_history() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let id = place(&mut s, &png(42));
+    // Clear the placed asset's hash, then record an undo entry whose snapshot also lacks a hash.
+    let key = {
+        let st = s.doc_mut().unwrap();
+        let d = Arc::make_mut(&mut st.doc);
+        let a = Arc::make_mut(d.assets.get_mut(&id).unwrap());
+        a.link_hash = None;
+        a.data.key()
+    };
+    s.execute("frame.create", &json!({"rect": [10, 10, 80, 80]})).unwrap();
+    assert!(s.doc().unwrap().history.undo.last().unwrap().doc.assets[&id].link_hash.is_none());
+
+    // Attach a pending Prepared outcome that rewrites `link_hash` across doc + history.
+    let job = Arc::new(super::Job::default());
+    {
+        let mut state = super::lock(&job);
+        state.results.push(super::Outcome::Prepared { key, hash: "deadbeef".into(), proxy: None });
+        state.done = true;
+    }
+    s.doc_mut().unwrap().links.job = Some(Arc::new(super::JobHandle(job)));
+
+    let err = s
+        .guarded("test.links.panic", |s| {
+            s.execute("links.progress", &json!({}))?;
+            assert_eq!(s.doc().unwrap().history.undo.last().unwrap().doc.assets[&id].link_hash.as_deref(), Some("deadbeef"));
+            panic!("boom");
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("boom"), "{err}");
+    assert!(
+        s.doc().unwrap().history.undo.last().unwrap().doc.assets[&id].link_hash.is_none(),
+        "guard rollback must restore undo history rewritten by links.progress"
+    );
+}

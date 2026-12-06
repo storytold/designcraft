@@ -10,7 +10,7 @@ use designcraft_tools::{Action, CanvasLayout, Cursor, Mods, Overlay, PointerEven
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::{EngineError, HistoryEntry, Interaction, Result, Session, record_undo};
+use crate::{EngineError, HistoryEntry, Interaction, Result, Session};
 
 /// Something the UI should do in response to a tool or command.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -377,7 +377,8 @@ impl Session {
                     st.bump_revision();
                 }
             }
-            record_undo(st, HistoryEntry { label: it.label, doc: it.doc, selection: it.selection });
+            let entry = HistoryEntry { label: it.label, doc: it.doc, selection: it.selection };
+            self.record_undo_entry(entry);
         }
         if let Some((c, p)) = it.preview {
             self.journal.push((c, p));
