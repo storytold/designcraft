@@ -10,12 +10,16 @@
 //!                                      # run a command script (crates/engine/src/script.rs): `$N.path` references
 //! designcraft-cli app [--port PORT] COMMAND [JSON]   # run a command in the running app (designcraft --control PORT)
 //! designcraft-cli app [--port PORT] --method METHOD [JSON]   # any control-channel method (ui.screenshot, ui.render, …)
-//! designcraft-cli mcp [--connect PORT] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...
-//!                                      # MCP server over stdio (docs/mcp.md); the roots confine the files it reads and writes
+//! designcraft-cli mcp [--headless | --when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...
+//!                                      # MCP server over stdio (docs/mcp.md): in the open window while the ArtCraft
+//!                                      # Launcher's AI agents switch lets agents in, else headless; the roots confine
+//!                                      # the files a headless session reads and writes
 //! designcraft-cli perf [--pages N] [--frames N] [--chars N] [--images N] [--runs N] [--strict]  # budgets on a synthetic stress document
 //! designcraft-cli bench FILE [--runs N]  # the same measurements on one document
 //! designcraft-cli validate-pdf FILE.pdf [--standard x4|x1a]   # the built-in PDF/X-4 or PDF/X-1a checks (default: the
 //!                                      # file's own GTS_PDFXVersion)
+//! designcraft-cli thumbnail FILE.designcraft OUT.png [SIZE]   # the file's first-page preview, fitted to SIZE
+//!                                      # (the freedesktop thumbnailer for Linux file managers)
 //! designcraft-cli links                   # Discord, website, app page and GitHub links
 //! designcraft-cli --version               # print the version
 //! ```
@@ -40,7 +44,7 @@ use designcraft_engine::Session;
 use serde_json::{Value, json};
 
 /// The usage block. Shared by `--help` (stdout, success) and an unknown command (stderr, failure).
-const USAGE: &str = "usage: designcraft-cli run [--in FILE | --sample] [--cmd ID[=JSON]]... [--page N] [--scale S] [--pdf-options JSON] [--export OUT] [--all-pages DIR]\n         (--page, --scale and --pdf-options apply to the exports that follow them)\n       designcraft-cli commands [FILTER]\n       designcraft-cli describe COMMAND\n       designcraft-cli script [FILE|-] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]\n       designcraft-cli app [--port PORT] COMMAND [JSON] | --method METHOD [JSON]\n       designcraft-cli mcp [--connect PORT] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...\n         the roots confine every file the agent's commands read (open, placed images, data sources, libraries) and\n         write (save, export, package) to those folders, links followed. Each may be given more than once; a kind\n         left out grants none of its access.\n         They run the in-process server, so they conflict with --connect (a running app is not confined by them).\n       designcraft-cli perf [--pages N] [--runs N] [--strict]\n       designcraft-cli bench FILE [--runs N]\n       designcraft-cli validate-pdf FILE.pdf  # built-in PDF/X-4 checks (including visible unembedded fonts)\n       designcraft-cli links\n       designcraft-cli --version";
+const USAGE: &str = "usage: designcraft-cli run [--in FILE | --sample] [--cmd ID[=JSON]]... [--page N] [--scale S] [--pdf-options JSON] [--export OUT] [--all-pages DIR]\n         (--page, --scale and --pdf-options apply to the exports that follow them)\n         stdout carries one JSON line per --cmd result and one {\"wrote\": PATH, ...} line per file written, including by a --cmd, in the order they happen;\n         the human lines stay on stderr\n       designcraft-cli commands [FILTER]\n       designcraft-cli describe COMMAND\n       designcraft-cli script [FILE|-] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]\n       designcraft-cli app [--port PORT] COMMAND [JSON] | --method METHOD [JSON]\n       designcraft-cli mcp [--headless | --when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...\n         works in the open DesignCraft window while the ArtCraft Launcher's Settings > AI agents switch lets agents\n         use it (the window keeps them to its agent folders; with it closed, its closed-app choice), headless while the\n         switch is off; --headless (or --sample) is always\n         headless; --when-closed overrides the app's choice for when it is closed (start it, headless, or an error).\n         The roots make the session headless (the window can't be kept inside them) and confine every file its\n         commands read (open, placed images, data sources, libraries) and write (save, export, package) to those\n         folders, links followed. Each may be given more than\n         once; a kind left out grants none of its access.\n         --connect PORT (an app started with `designcraft --control PORT`) still works for one release; it is\n         deprecated and takes no roots.\n       designcraft-cli perf [--pages N] [--frames N] [--chars N] [--images N] [--runs N] [--strict]\n       designcraft-cli bench FILE [--runs N]\n       designcraft-cli validate-pdf FILE.pdf [--standard x4|x1a]  # built-in PDF/X checks (including visible unembedded fonts; the standard defaults to the file's own)\n       designcraft-cli thumbnail FILE.designcraft OUT.png [SIZE]  # the saved first-page preview, at most SIZE px\n       designcraft-cli links\n       designcraft-cli --version";
 
 /// `script --help`: the script syntax, otherwise only in `describe script.run` and docs/agents.md.
 const SCRIPT_HELP: &str = r#"usage: designcraft-cli script [FILE|-] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]
@@ -96,8 +100,105 @@ fn stdout_failed(e: std::io::Error) -> ! {
     std::process::exit(1);
 }
 
+/// Options whose value is a path, and so can be written `./-name` when it starts with `-`, the
+/// shell's own way out. None of them has an `--opt=value` form (the automation roots, parsed in
+/// [`automation_args`], do and say so themselves).
+const PATH_OPTIONS: [&str; 4] = ["--in", "--export", "--all-pages", "--save"];
+
+/// An option's value, refusing the next token when it is another option: `--export --scale` used
+/// to write a file called `--scale`.
+fn value(a: &str, next: Option<&String>) -> Result<String, String> {
+    match next {
+        None => Err(format!("{a} needs a value")),
+        Some(v) if !can_be_value(v) => {
+            // The way out is worth offering only where the value could be such a name.
+            let out = if PATH_OPTIONS.contains(&a) { format!("; if you did mean that name, write `./{v}`") } else { String::new() };
+            Err(format!("{a} needs a value and `{v}` is another option{out}"))
+        }
+        Some(v) => Ok(v.clone()),
+    }
+}
+
+/// Whether a token can be an option's value. A negative number can; anything else that starts
+/// with `-` is another option. `-inf` and `-nan` parse as numbers too, so a bad `--scale` still
+/// reaches the check that reports it rather than being called an option.
+fn can_be_value(v: &str) -> bool {
+    !(v.starts_with('-') && v.len() > 1 && v.parse::<f64>().is_err())
+}
+
+/// Whether `sub` is a subcommand [`USAGE`] lists. Read from the usage text rather than written
+/// out again, so a subcommand added there cannot be missing here.
+fn is_subcommand(sub: &str) -> bool {
+    !sub.starts_with('-') && USAGE.lines().any(|line| usage_subcommand(line) == Some(sub))
+}
+
+/// The subcommand a `USAGE` line introduces, if it introduces one.
+fn usage_subcommand(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    trimmed
+        .strip_prefix("usage: designcraft-cli ")
+        .or_else(|| trimmed.strip_prefix("designcraft-cli "))
+        .and_then(|rest| rest.split_whitespace().next())
+}
+
+/// The usage lines for one subcommand, for `<sub> --help`. Each line of [`USAGE`] names its
+/// subcommand, and the indented lines after it belong to it.
+fn usage_for(sub: &str) -> String {
+    let mut out = Vec::new();
+    let mut keep = false;
+    for line in USAGE.lines() {
+        if let Some(named) = usage_subcommand(line) {
+            keep = named == sub;
+        }
+        if keep {
+            out.push(line);
+        }
+    }
+    if out.is_empty() { USAGE.to_string() } else { out.join("\n") }
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // `std::env::args` panics on an argument that is not UTF-8 ("called `Result::unwrap()` on an
+    // `Err` value"), which a Latin-1 file name on Linux or macOS is. Such a name cannot be passed
+    // through to the engine, whose paths are `str`, so it is a usage error here rather than a
+    // crash (photocraft#1108).
+    let mut args: Vec<String> = Vec::new();
+    for arg in std::env::args_os().skip(1) {
+        match arg.into_string() {
+            Ok(a) => args.push(a),
+            Err(bad) => {
+                eprintln!("designcraft-cli: `{}` is not valid UTF-8, so it cannot be used as an argument", bad.to_string_lossy());
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    // The Launcher's nightly-v1 profile is a desktop-only contract. Never let its arguments fall
+    // through to the CLI's directory and credential discovery (which would read the stable
+    // profile), and answer before any subcommand parses them. A file name after `--` is a file.
+    if args
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--launch-profile" || arg == "--profile-root" || arg.starts_with("--launch-profile=") || arg.starts_with("--profile-root="))
+    {
+        eprintln!("designcraft-cli: nightly-v1 is supported only by the DesignCraft desktop launcher protocol");
+        return ExitCode::from(2);
+    }
+    // `<sub> --help` asks about that subcommand, which every parser but `script`'s read as an
+    // unknown option (photocraft#423). It goes to stdout and succeeds, as `--help` does.
+    //
+    // Only for a subcommand that exists. Without that, `designcraft-cli typo --help` printed the
+    // whole usage and *succeeded*, so a misspelled command was an error on its own and not an
+    // error with `--help` after it -- and a script checking the exit status would carry on
+    // (noted in review). An unknown one now falls through to the dispatch, which fails as it
+    // does for `typo` alone.
+    if let Some(sub) = args.first().map(String::as_str)
+        && !matches!(sub, "--help" | "-h" | "help" | "script")
+        && is_subcommand(sub)
+        && args[1..].iter().any(|a| a == "--help" || a == "-h")
+    {
+        outln!("{}", usage_for(sub));
+        return ExitCode::SUCCESS;
+    }
     match args.first().map(String::as_str) {
         Some("--version" | "-V" | "version") => {
             outln!("designcraft-cli {}", env!("CARGO_PKG_VERSION"));
@@ -124,6 +225,7 @@ fn main() -> ExitCode {
         Some("perf") => report(perf::perf(&args[1..])),
         Some("bench") => report(perf::bench(&args[1..])),
         Some("validate-pdf") => report(validate_pdf(args.get(1..).unwrap_or_default())),
+        Some("thumbnail") => report(thumbnail(&args[1..])),
         Some("links") => {
             use designcraft_engine::links::{APP_PAGE, DISCORD, GITHUB, ISSUES, WEBSITE};
             outln!("Discord   {DISCORD}\nWebsite   {WEBSITE}\nApp page  {APP_PAGE}\nGitHub    {GITHUB}\nIssues    {ISSUES}");
@@ -156,7 +258,6 @@ fn report(r: Result<(), String>) -> ExitCode {
 
 fn validate_pdf(args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: designcraft-cli validate-pdf FILE.pdf [--standard x4|x1a]";
-    const X1A: &[u8] = b"/GTS_PDFXVersion(PDF/X-1:";
     let mut path = None;
     let mut standard = None;
     let mut it = args.iter();
@@ -172,7 +273,7 @@ fn validate_pdf(args: &[String]) -> Result<(), String> {
     let standard = match standard.map(designcraft_pdf::Standard::parse) {
         Some(Some(s)) => s,
         Some(None) => return Err(USAGE.into()),
-        None if bytes.windows(X1A.len()).any(|w| w == X1A) => designcraft_pdf::Standard::PdfX1a,
+        None if designcraft_pdf::pdfx_version(&bytes).is_some_and(|v| v.starts_with("PDF/X-1:")) => designcraft_pdf::Standard::PdfX1a,
         None => designcraft_pdf::Standard::PdfX4,
     };
     let (name, issues) = match standard {
@@ -188,13 +289,80 @@ fn validate_pdf(args: &[String]) -> Result<(), String> {
     if valid { Ok(()) } else { Err(format!("{path} failed {name} validation")) }
 }
 
-/// `mcp` (headless, in-process engine) or `mcp --connect PORT|HOST:PORT` (drive a running app
-/// started with `designcraft --control PORT`). JSON-RPC on stdin/stdout; logs on stderr.
+/// `thumbnail FILE OUT [SIZE]`: the first-page preview saved in a `.designcraft` file, as a PNG
+/// whose longer side is at most SIZE pixels (never enlarged). It is the freedesktop thumbnailer
+/// (`packaging/linux/ai.storyteller.designcraft.thumbnailer`), so it only reads the preview: a file
+/// without one fails, and the file manager keeps the file type's icon.
+fn thumbnail(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: designcraft-cli thumbnail FILE.designcraft OUT.png [SIZE]";
+    let [input, out, rest @ ..] = args else { return Err(USAGE.into()) };
+    let size = match rest {
+        [] => None,
+        [s] => Some(s.parse::<u32>().ok().filter(|s| *s > 0).ok_or_else(|| format!("bad SIZE `{s}`: expected a positive number of pixels"))?),
+        _ => return Err(USAGE.into()),
+    };
+    if names_the_same_file(input.as_ref(), out.as_ref()) {
+        return Err(format!("{out} is the document {input}: the thumbnail would replace it"));
+    }
+    let file = std::fs::File::open(input).map_err(|e| format!("{input}: {e}"))?;
+    let preview = designcraft_format::read_preview(std::io::BufReader::new(file))
+        .ok_or_else(|| format!("{input} has no preview (a DesignCraft file saved before they had one, or not a DesignCraft file)"))?;
+    let png = fit_png(preview, size).map_err(|e| format!("{input}: the preview can't be read: {e}"))?;
+    designcraft_engine::atomic::write_atomic(std::path::Path::new(out), &png).map_err(|e| format!("{out}: {e}"))
+}
+
+/// Whether `out` is the file `input` names: the same path, a symlink to it or, on Unix, a hard
+/// link (the same device and inode). An `out` that doesn't exist yet can't be the input.
+fn names_the_same_file(input: &std::path::Path, out: &std::path::Path) -> bool {
+    let (Ok(a), Ok(b)) = (std::fs::canonicalize(input), std::fs::canonicalize(out)) else { return false };
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(&a), std::fs::metadata(&b)) {
+            return (a.dev(), a.ino()) == (b.dev(), b.ino());
+        }
+    }
+    false
+}
+
+/// `png` with its longer side brought down to `size`. A picture already that small is returned
+/// as it is; it is decoded anyway, so a broken one is an error rather than an unreadable thumbnail.
+fn fit_png(png: Vec<u8>, size: Option<u32>) -> Result<Vec<u8>, String> {
+    // The preview comes from the file: it may claim any size.
+    let info = craft_image_codecs::inspect_raster(&png).map_err(|e| e.to_string())?.ok_or("invalid PNG preview")?;
+    if info.width > 4096 || info.height > 4096 {
+        return Err("preview is larger than 4096 pixels".into());
+    }
+    let decoded = craft_image_codecs::decode(&png).map_err(|e| e.to_string())?;
+    let Some(size) = size.filter(|s| decoded.width().max(decoded.height()) > *s) else { return Ok(png) };
+    let rgba = image::RgbaImage::from_raw(decoded.width(), decoded.height(), decoded.to_rgba8()).ok_or("invalid PNG pixel data")?;
+    let resized = image::DynamicImage::ImageRgba8(rgba).resize(size, size, image::imageops::FilterType::Triangle).to_rgba8();
+    let encoded = craft_image_codecs::Image::from_u8(resized.width(), resized.height(), craft_image_codecs::ChannelLayout::Rgba, resized.into_raw())
+        .map_err(|e| e.to_string())?;
+    craft_image_codecs::encode(&encoded, craft_image_codecs::Format::Png, &Default::default()).map_err(|e| e.to_string())
+}
+
+/// The options of `mcp`.
+const MCP_USAGE: &str = "usage: designcraft-cli mcp [--headless | --when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...";
+
+/// `mcp`: the MCP server on stdio. Plain `mcp` works in the open DesignCraft window while the
+/// ArtCraft Launcher's *Settings › AI agents* switch lets agents use it (with DesignCraft closed, its
+/// closed-app choice), and headless while the switch is off
+/// (`designcraft_mcp::agents::Live`); `--headless` (or `--sample`, a headless document) always
+/// headless, and so is `mcp` with automation roots, which the window can't be kept inside.
+/// `--connect PORT|HOST:PORT` drives an app started with `designcraft --control PORT`, kept for one
+/// release and deprecated. JSON-RPC on stdin/stdout; logs on stderr.
 fn mcp(args: &[String]) -> Result<(), String> {
     use designcraft_engine::file_access::{self, AutomationRoots};
+    use designcraft_mcp::agents;
     use designcraft_mcp::{Backend, Headless, Remote, Server, control_addr};
     let mut connect: Option<String> = None;
     let mut sample = false;
+    let mut headless = false;
+    let mut when_closed = None;
     let mut roots_args = automation_args::AutomationArgs::default();
     let mut it = args.iter().cloned();
     while let Some(a) = it.next() {
@@ -202,44 +370,84 @@ fn mcp(args: &[String]) -> Result<(), String> {
             continue;
         }
         match a.as_str() {
-            "--connect" => connect = Some(it.next().ok_or("--connect needs a port or host:port")?),
+            "--connect" => connect = Some(value(&a, it.next().as_ref())?),
             "--sample" => sample = true,
-            other => {
-                return Err(format!(
-                    "unknown mcp option `{other}` (usage: designcraft-cli mcp [--connect PORT] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...)"
-                ));
+            "--headless" => headless = true,
+            "--when-closed" => {
+                let v = value(&a, it.next().as_ref())?;
+                when_closed = Some(
+                    craft_control::agents::WhenAppClosed::parse(&v)
+                        .ok_or_else(|| format!("--when-closed {v}: expected launch, headless or error"))?,
+                );
             }
+            other => return Err(format!("unknown mcp option `{other}` ({MCP_USAGE})")),
         }
+    }
+    if headless && when_closed.is_some() {
+        return Err("--headless never looks for the window, so --when-closed has nothing to decide; give one of them".into());
+    }
+    if connect.is_some() && (headless || when_closed.is_some()) {
+        return Err("--connect drives the app at that port; it takes neither --headless nor --when-closed".into());
     }
     let read: Vec<&std::path::Path> = roots_args.read_roots.iter().map(std::path::PathBuf::as_path).collect();
     let write: Vec<&std::path::Path> = roots_args.write_roots.iter().map(std::path::PathBuf::as_path).collect();
     let roots = AutomationRoots::new(&read, &write)?;
     if roots.is_some() && connect.is_some() {
-        return Err("--automation-read-root and --automation-write-root confine the in-process server; a running app is not confined by them, \
-so drop --connect (or use --connect without the roots)"
+        return Err("--automation-read-root and --automation-write-root confine the in-process server; a running app is not confined by them, so drop --connect (or use --connect without the roots)"
             .into());
     }
-    let backend: Box<dyn Backend> = match connect {
-        Some(c) => {
+    // The open window's file commands run in its own process, inside its agent folders, where the
+    // command's roots can't reach: with roots, `mcp` is headless inside them, never in the window.
+    if roots.is_some() && when_closed.is_some() {
+        return Err("with --automation-read-root or --automation-write-root the session is headless inside them and never looks for the window, so --when-closed has nothing to decide; give one of them"
+            .into());
+    }
+    if let Some(roots) = &roots {
+        // Every thread of this process, not only the server's: nothing reaches past the roots.
+        file_access::confine_process(roots.clone());
+        eprintln!("designcraft-cli: files confined: {}", roots.describe());
+    }
+    // Plain `mcp` finds the window through the settings folder; a `--sample` document is headless.
+    let settings = if connect.is_some() || headless || sample || roots.is_some() { None } else { designcraft_engine::profile::settings_dir() };
+    let backend: Box<dyn Backend> = match (connect, settings) {
+        (Some(c), _) => {
+            eprintln!(
+                "designcraft-cli: `mcp --connect` is deprecated and will be removed in a later release: plain `designcraft-cli mcp` works in the open DesignCraft window while the ArtCraft Launcher's Settings › AI agents switch lets agents use it"
+            );
             let addr = control_addr(&c);
             Box::new(
                 Remote::connect(&addr)
                     .map_err(|e| format!("cannot connect to the DesignCraft app at {addr}: {e} (start it with `designcraft --control PORT`)"))?,
             )
         }
-        None => {
+        (None, Some(dir)) => {
+            let mut cfg = agents::LiveConfig::new(dir, Box::new(|| Ok(Headless::with_document())));
+            cfg.when_closed = when_closed;
+            cfg.launch = std::env::current_exe().ok().and_then(|cli| craft_control::agents::launcher(&cli, agents::APP_EXE));
+            Box::new(agents::live(cfg))
+        }
+        (None, None) => {
+            // A `--sample` session is headless by choice: the closed-app choice has nothing to decide.
+            if let Some(choice) = when_closed.filter(|c| !sample && *c != craft_control::agents::WhenAppClosed::Headless) {
+                return Err(format!(
+                    "--when-closed {}: DesignCraft has no settings folder here, so the open window can't be found or started; use --headless",
+                    choice.name()
+                ));
+            }
+            if roots.is_some() && !(headless || sample) {
+                eprintln!("designcraft-cli: the open DesignCraft window can't be kept inside the automation roots; working headless inside them");
+            } else if !(headless || sample) {
+                eprintln!("designcraft-cli: DesignCraft has no settings folder here, so the open window can't be found; working headless");
+            }
             let mut h = Headless::with_document();
             // `--sample` is the operator's own choice, made before the roots come into force.
             if sample {
-                h.session.execute("file.newSample", &json!({})).map_err(|e| e.to_string())?;
+                file_access::unconfined(|| h.session.execute("file.newSample", &json!({}))).map_err(|e| e.to_string())?;
             }
-            if let Some(roots) = roots {
-                // Every thread of this process, not only the server's: nothing reaches past the roots.
-                file_access::confine_process(roots.clone());
-                eprintln!("designcraft-cli: files confined: {}", roots.describe());
-                h = h.with_automation_roots(Some(roots));
-            }
-            Box::new(h)
+            // Writes stay out of the settings folder (the agent settings, the token), even when a
+            // write root holds it.
+            let roots = roots.map(|roots| agents::guarded(roots, designcraft_engine::profile::settings_dir().as_deref())).transpose()?;
+            Box::new(h.with_automation_roots(roots))
         }
     };
     eprintln!("designcraft-cli: MCP server on stdio ({})", backend.describe());
@@ -252,21 +460,28 @@ so drop --connect (or use --connect without the roots)"
 /// They apply to the exports that follow them, so one after the last export would do nothing.
 fn option_after_last_export(args: &[String]) -> Option<&str> {
     let mut unused = None;
-    let mut it = args.iter();
+    let mut it = args.iter().peekable();
+    // A value is skipped only where the next token can be one. Taking it whatever it is read
+    // `--scale --export out.png` as --scale applied to no export, so a missing value was
+    // reported as the order of the options -- and "put it before its --export" is advice for a
+    // list that already does that (photocraft#7071).
     while let Some(a) = it.next() {
+        let is_opt = matches!(a.as_str(), "--page" | "--scale" | "--pdf-options" | "--export" | "--all-pages" | "--in" | "--cmd");
         match a.as_str() {
-            "--page" | "--scale" | "--pdf-options" => {
-                unused = unused.or(Some(a.as_str()));
-                it.next();
-            }
-            "--export" | "--all-pages" => {
-                unused = None;
-                it.next();
-            }
-            "--in" | "--cmd" => {
-                it.next();
-            }
+            "--page" | "--scale" | "--pdf-options" => unused = unused.or(Some(a.as_str())),
+            "--export" | "--all-pages" => unused = None,
             _ => {}
+        }
+        if is_opt {
+            match it.peek() {
+                Some(v) if can_be_value(v.as_str()) => {
+                    it.next();
+                }
+                // The option has no value. That is what is wrong with the line, so this check
+                // stands aside and lets `value()` say so: reporting the order instead advised
+                // moving an option that is already where it belongs (photocraft#7071).
+                _ => return None,
+            }
         }
     }
     unused
@@ -307,7 +522,28 @@ impl Export {
     }
 }
 
+/// Every option that takes a value has one, checked before anything runs. Found later, a missing
+/// value is reported only after the exports before it have been written -- and `run --export
+/// first.png --scale --export second.png` would then have overwritten an existing `first.png` on
+/// an invocation that fails (noted in review).
+fn values_present(args: &[String]) -> Result<(), String> {
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        i += 1;
+        if !matches!(a.as_str(), "--in" | "--cmd" | "--export" | "--all-pages" | "--page" | "--scale" | "--pdf-options") {
+            continue;
+        }
+        value(a, args.get(i))?;
+        // Step over the value, so one that looks like an option is not checked as one.
+        i += 1;
+    }
+    Ok(())
+}
+
 fn run(args: &[String]) -> Result<(), String> {
+    // Before the order check and before any export: a value error is about the line as written,
+    // and reporting it must not cost a file that was already there.
+    values_present(args)?;
     if let Some(opt) = option_after_last_export(args) {
         return Err(format!(
             "{opt} has no --export or --all-pages after it; options apply to the exports that follow them, so put it before its --export"
@@ -328,7 +564,7 @@ fn run(args: &[String]) -> Result<(), String> {
     // Earlier --cmd results, for `$N.path` references.
     let mut results: Vec<Value> = Vec::new();
     while let Some(a) = it.next() {
-        let mut val = || it.next().cloned().ok_or_else(|| format!("{a} needs a value"));
+        let mut val = || value(a, it.next());
         match a.as_str() {
             "--in" => {
                 let p = val()?;
@@ -354,6 +590,60 @@ fn run(args: &[String]) -> Result<(), String> {
                 results.push(r.clone());
                 if !r.is_null() {
                     outln!("{}", serde_json::to_string(&r).unwrap_or_default());
+                }
+                // A command writes a file too, and a run reports every file it writes (#1214).
+                // The commands that do answer with the path they wrote -- which they may have
+                // normalised, so it is theirs and not the one asked for -- and the number of
+                // bytes that went into it. A command that only names a path it read (`file.open`,
+                // `book.list`) has no `bytes`, so it reports nothing here.
+                if let Some(path) = r.get("path").and_then(Value::as_str)
+                    && let Some(bytes) = r.get("bytes").cloned().filter(Value::is_number)
+                {
+                    eprintln!("wrote {path} ({bytes} bytes)");
+                    let mut line = json!({"wrote": path, "bytes": bytes});
+                    for key in ["pages", "sheets", "slides"] {
+                        if let Some(v) = r.get(key) {
+                            line[key] = v.clone();
+                        }
+                    }
+                    line["warnings"] = warnings(&r);
+                    wrote(line);
+                }
+                // A command that writes several files (file.package, links.copyTo, an export of
+                // every page) answers with the files it wrote rather than one `path`, so each of
+                // them is reported in turn -- the run reports every file it writes (#1214).
+                //
+                // An entry is a path, or a record that carries one along with what the command
+                // knows about it. Reading only the string form let a record-shaped list go by
+                // without a single line.
+                //
+                // A record counts only when its file reached the disk: `file.exportBatch` with
+                // `dryRun` plans the files (no `bytes`), and without `dir` it hands their bytes
+                // back as `base64` -- in both the `path` is only the planned name.
+                for file in r.get("files").and_then(Value::as_array).into_iter().flatten() {
+                    if file.is_object() && (!file.get("bytes").is_some_and(Value::is_number) || file.get("base64").is_some()) {
+                        continue;
+                    }
+                    let path = match file {
+                        Value::String(path) => path.as_str(),
+                        _ => match file.get("path").and_then(Value::as_str) {
+                            Some(path) => path,
+                            None => continue,
+                        },
+                    };
+                    let mut line = json!({"wrote": path});
+                    // Whatever the record says about the file it names; a plain path says only
+                    // its own name, and `bytes` is left out rather than guessed.
+                    for key in ["bytes", "page", "pages", "width", "height"] {
+                        if let Some(v) = file.get(key).filter(|v| !v.is_null()) {
+                            line[key] = v.clone();
+                        }
+                    }
+                    match line.get("bytes") {
+                        Some(bytes) => eprintln!("wrote {path} ({bytes} bytes)"),
+                        None => eprintln!("wrote {path}"),
+                    }
+                    wrote(line);
                 }
             }
             "--page" => page = val()?.parse().map_err(|_| "bad --page")?,
@@ -398,10 +688,12 @@ fn handle_export(s: &mut Session, out: &str, page: usize, scale: f64, pdf_opts: 
             for w in r["warnings"].as_array().into_iter().flatten() {
                 eprintln!("warning: {}", w.as_str().unwrap_or_default());
             }
+            wrote(json!({"wrote": out, "pages": r["pages"], "bytes": r["bytes"], "warnings": warnings(&r)}));
         }
         Export::Document => {
             s.execute("file.saveAs", &json!({"path": out})).map_err(|e| e.to_string())?;
             eprintln!("saved {out}");
+            wrote(json!({"wrote": out, "saved": true}));
         }
         Export::Pptx => {
             let r = s.execute("file.exportPptx", &json!({"path": out})).map_err(|e| e.to_string())?;
@@ -409,10 +701,17 @@ fn handle_export(s: &mut Session, out: &str, page: usize, scale: f64, pdf_opts: 
             for w in r["warnings"].as_array().into_iter().flatten() {
                 eprintln!("warning: {}", w.as_str().unwrap_or_default());
             }
+            wrote(json!({"wrote": out, "slides": r["slides"], "bytes": r["bytes"], "warnings": warnings(&r)}));
         }
         Export::Command(cmd) => {
             let r = s.execute(cmd, &json!({"path": out})).map_err(|e| e.to_string())?;
             eprintln!("wrote {out} ({} bytes)", r["bytes"]);
+            for w in r["warnings"].as_array().into_iter().flatten() {
+                eprintln!("warning: {}", w.as_str().unwrap_or_default());
+            }
+            // EPUB and HTML exports report what they left out: the line carries it as the PDF
+            // and deck lines do.
+            wrote(json!({"wrote": out, "bytes": r["bytes"], "warnings": warnings(&r)}));
         }
     }
     Ok(())
@@ -426,11 +725,27 @@ fn export(s: &mut Session, out: &str, page: usize, scale: f64) -> Result<(), Str
     let img = r
         .render_page(&st.doc, &s.cache, page, scale, true, &designcraft_render::RenderOptions { printing_only: true, ..Default::default() })
         .ok_or("no such page")?;
-    let lower = out.to_lowercase();
-    let bytes = if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { img.to_jpeg(90) } else { img.to_png() };
+    let jpeg = craft_file_formats::detect(out, &[]) == Some(craft_file_formats::Format::Jpeg);
+    let bytes = if jpeg { img.to_jpeg(90) } else { img.to_png() };
     designcraft_engine::atomic::write_atomic(std::path::Path::new(out), &bytes).map_err(|e| format!("{out}: {e}"))?;
-    eprintln!("wrote {out} ({}×{}, {:.1} ms, {} glyphs)", img.width, img.height, t.elapsed().as_secs_f64() * 1000.0, r.stats.glyphs);
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    eprintln!("wrote {out} ({}×{}, {ms:.1} ms, {} glyphs)", img.width, img.height, r.stats.glyphs);
+    wrote(json!({"wrote": out, "width": img.width, "height": img.height, "ms": ms, "glyphs": r.stats.glyphs}));
     Ok(())
+}
+
+/// The warnings of an export result, as an array whether it reported any or none: a command that
+/// returns none left `warnings` null, and a reader of these lines should not have to tell the two
+/// apart.
+fn warnings(r: &Value) -> Value {
+    Value::Array(r["warnings"].as_array().cloned().unwrap_or_default())
+}
+
+/// A file this run wrote, as one JSON line on stdout -- the same place a `--cmd` result goes, so a
+/// script can read what was written without merging in stderr (#1214). The line on stderr stays as
+/// it is, for anyone reading along.
+fn wrote(result: Value) {
+    outln!("{}", serde_json::to_string(&result).unwrap_or_default());
 }
 
 /// `describe ID`: one command's documentation.
@@ -470,11 +785,11 @@ fn script(args: &[String]) -> Result<(), String> {
     let mut keep_going = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        let mut val = || it.next().cloned().ok_or_else(|| format!("{a} needs a value"));
+        let mut val = || value(a, it.next());
         match a.as_str() {
             "--in" => {
                 let p = val()?;
-                let cmd = if p.to_lowercase().ends_with(".idml") { "file.openIdml" } else { "file.open" };
+                let cmd = if craft_file_formats::detect(&p, &[]) == Some(craft_file_formats::Format::Idml) { "file.openIdml" } else { "file.open" };
                 setup.push((cmd.into(), json!({"path": p})));
             }
             "--sample" => setup.push(("file.newSample".into(), json!({}))),
@@ -520,11 +835,15 @@ fn script(args: &[String]) -> Result<(), String> {
     let report = if keep_going {
         // Run every step; failures become {"error": …} results.
         let mut results: Vec<Value> = Vec::new();
-        for st in &steps {
+        let mut failed = None;
+        for (i, st) in steps.iter().enumerate() {
             let r = designcraft_engine::script::resolve(&st.params, &results).and_then(|p| exec(b, &st.command, p));
-            results.push(r.unwrap_or_else(|e| json!({"error": e, "command": st.command})));
+            results.push(r.unwrap_or_else(|e| {
+                failed.get_or_insert_with(|| (i, st.command.clone(), e.clone()));
+                json!({"error": e, "command": st.command})
+            }));
         }
-        designcraft_engine::script::Report { results, failed: None }
+        designcraft_engine::script::Report { results, failed }
     } else {
         designcraft_engine::script::run(&steps, |id, p| exec(b, id, p))
     };
@@ -534,7 +853,7 @@ fn script(args: &[String]) -> Result<(), String> {
         }
         for (kind, out) in &export {
             let p = json!({"path": out});
-            match kind {
+            let r = match kind {
                 // PNG / JPEG of the first page.
                 Export::Image => b.call("app.export", p)?,
                 Export::Pdf => exec(b, "file.exportPdf", p)?,
@@ -543,6 +862,11 @@ fn script(args: &[String]) -> Result<(), String> {
                 Export::Pptx => exec(b, "file.exportPptx", p)?,
                 Export::Command(cmd) => exec(b, cmd, p)?,
             };
+            // What the export itself reports (effects rasterised, transparency flattened…) goes
+            // to stderr, as `run --export` prints it: the report on stdout covers only the steps.
+            for w in r["warnings"].as_array().into_iter().flatten() {
+                eprintln!("warning: {}", w.as_str().unwrap_or_default());
+            }
         }
     }
     outln!("{}", serde_json::to_string_pretty(&report.to_json()).unwrap_or_default());

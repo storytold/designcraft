@@ -28,8 +28,11 @@ fn label_font() -> egui::FontId {
 pub enum NumKind<'a> {
     /// A length in points shown in `Unit`; accepts any unit and arithmetic.
     Measure(Unit),
-    /// A plain number with a display suffix (`%`, `°`, ` pt`).
+    /// A plain number with a display suffix (`%`, `°`).
     Number { suffix: &'a str, decimals: usize },
+    /// A length in points shown as `12.5 pt` (type size, leading, stroke weight…). Like a measure
+    /// it reads any unit and arithmetic (`13Q`, `5mm`, `9pt+1H`); a bare number is points.
+    Points { decimals: usize },
 }
 
 impl NumKind<'_> {
@@ -42,6 +45,7 @@ impl NumKind<'_> {
                 let s = if s == "-0" { "0".to_string() } else { s };
                 format!("{s}{suffix}")
             }
+            NumKind::Points { decimals } => NumKind::Number { suffix: " pt", decimals }.format(v),
         }
     }
     pub fn parse(&self, s: &str) -> Option<f64> {
@@ -53,6 +57,7 @@ impl NumKind<'_> {
                     s.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | '*' | '/' | '(' | ')' | ' ')).collect();
                 parse_measure(cleaned.trim(), Unit::Points).ok().or_else(|| cleaned.trim().parse().ok())
             }
+            NumKind::Points { .. } => parse_measure(s, Unit::Points).ok(),
         }
     }
     /// One spinner click (points for measures).
@@ -63,7 +68,7 @@ impl NumKind<'_> {
                 Unit::Inches | Unit::InchesDecimal => 72.0 / 16.0,
                 Unit::Millimeters | Unit::Centimeters | Unit::Q | Unit::Ha => Unit::Millimeters.to_pt(1.0),
             },
-            NumKind::Number { .. } => 1.0,
+            NumKind::Number { .. } | NumKind::Points { .. } => 1.0,
         }
     }
 }
@@ -91,8 +96,17 @@ impl<'a> NumField<'a> {
     pub fn measure(id: &'a str, value: Option<f64>, unit: Unit) -> Self {
         Self::new(id, value, NumKind::Measure(unit))
     }
+    /// A number shown with `suffix` (`%`, `°`). A ` pt` suffix makes it a length in points that
+    /// reads any unit ([`Self::points`]), so no point field reads `13Q` as 13 pt.
     pub fn number(id: &'a str, value: Option<f64>, suffix: &'a str, decimals: usize) -> Self {
+        if suffix == " pt" {
+            return Self::points(id, value, decimals);
+        }
         Self::new(id, value, NumKind::Number { suffix, decimals })
+    }
+    /// A length in points (type size, leading, stroke weight…): shows `12 pt`, reads any unit.
+    pub fn points(id: &'a str, value: Option<f64>, decimals: usize) -> Self {
+        Self::new(id, value, NumKind::Points { decimals })
     }
     /// Initialize a numeric field with no name, label or empty text, a 72-point width, no spinner or presets, the full range and the enabled state.
     fn new(id: &'a str, value: Option<f64>, kind: NumKind<'a>) -> Self {
@@ -172,6 +186,12 @@ impl<'a> NumField<'a> {
     /// a spinner click, ↑/↓ while focused (Shift = ×10) or a preset).
     pub fn show(self, ui: &mut Ui) -> Option<f64> {
         self.show_or_clear(ui).flatten()
+    }
+
+    /// The id of the text editor a [`NumField`] with id `id` shows in `ui`: request focus on it
+    /// to put the keyboard there (a dialog does so once for its first field when it opens).
+    pub fn editor_id(ui: &Ui, id: &str) -> egui::Id {
+        ui.scope_id().with(id).with("te")
     }
 
     /// The spinner segment's up and down buttons; the value a click on one gives.
@@ -290,8 +310,12 @@ impl<'a> NumField<'a> {
             // whatever was typed, as in InDesign.
             let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
             let typed_over_auto = self.parens && !buf.trim_start().starts_with('(');
+            // Otherwise a field left as it shows its value commits nothing: reading the rounded
+            // text back would round the value (13Q is 9.2126 pt, shown as 9.21 pt).
+            let unchanged = !typed_over_auto && self.value.is_some_and(|old| buf.trim() == self.fmt(old).trim());
             if escaped {
             } else if let Some(v) = self.parse(&buf).map(clamp)
+                && !unchanged
                 && (typed_over_auto || self.value.is_none_or(|old| (old - v).abs() > 1e-9))
             {
                 out = Some(v);
@@ -395,70 +419,9 @@ pub fn dropdown_h(ui: &mut Ui, text: &str, width: f32, h: f32) -> Response {
     resp
 }
 
-/// A dropdown that lists `items` and returns the picked index.
-pub fn dropdown_list(ui: &mut Ui, text: &str, width: f32, items: &[String], current: Option<usize>) -> Option<usize> {
-    let resp = dropdown(ui, text, width);
-    let mut out = None;
-    egui::Popup::menu(&resp).show(|ui| {
-        ui.set_min_width(width);
-        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-            for (i, it) in items.iter().enumerate() {
-                if ui.selectable_label(current == Some(i), it).clicked() {
-                    out = Some(i);
-                    ui.close();
-                }
-            }
-        });
-    });
-    out
-}
-
-/// A 20 pt outline button (1 pt `#747474`, transparent fill, centred label).
-pub fn outline_button(ui: &mut Ui, label: &str, width: f32) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let (r, resp) = ui.allocate_exact_size(vec2(width, BUTTON_H), Sense::click());
-    let p = ui.painter();
-    if resp.is_pointer_button_down_on() {
-        p.rect_filled(r, 2.0, t.well);
-    } else if resp.hovered() {
-        p.rect_filled(r, 2.0, t.hover);
-    }
-    p.rect_stroke(r, 2.0, Stroke::new(1.0, t.field_border), StrokeKind::Inside);
-    crate::rtl::paint(p, r.center(), egui::Align2::CENTER_CENTER, label, label_font(), t.text);
-    // Screen readers (and tests) find it by its label.
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    resp
-}
-
-/// Two half-width buttons side by side (10 pt gutter); returns which was clicked.
-pub fn button_pair(ui: &mut Ui, a: &str, b: &str) -> (bool, bool) {
-    let w = (full_width(ui) - 10.0) / 2.0;
-    let mut out = (false, false);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        out.0 = outline_button(ui, a, w).clicked();
-        out.1 = outline_button(ui, b, w).clicked();
-    });
-    out
-}
-
 /// Width of a full-width row in the Properties panel (214 pt in a 253 pt panel).
 pub fn full_width(ui: &Ui) -> f32 {
     (ui.available_width() - 8.0).max(60.0)
-}
-
-/// An underlined link label (`Stroke`, `Corner`, `Opacity`) that opens the full panel.
-pub fn link_label(ui: &mut Ui, text: &str, width: f32) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let (r, resp) = ui.allocate_exact_size(vec2(width, FIELD_H), Sense::click());
-    let g = crate::rtl::plain(ui.ctx(), text, label_font(), t.text);
-    let pos = pos2(r.min.x, r.center().y - g.size().y / 2.0);
-    let w = g.size().x;
-    ui.painter().galley(pos, g, t.text);
-    let y = r.center().y + 6.5;
-    ui.painter().line_segment([pos2(r.min.x, y), pos2(r.min.x + w, y)], Stroke::new(1.0, if resp.hovered() { t.text_strong } else { t.text_dim }));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, text));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// `•••` more-options, right-aligned on its own row at the bottom of a section.
@@ -512,23 +475,6 @@ pub fn section(ui: &mut Ui, title: &str, _default_open: bool) -> bool {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
     ui.add_space(3.0);
     true
-}
-
-/// A section header whose controls sit on the same row (Rulers & Grids, Guides, Flex Layout):
-/// returns the remaining rect to the right of the title.
-pub fn section_row(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    let t = Tokens::get(ui.ctx());
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.set_min_height(23.0);
-        let (r, _) = ui.allocate_exact_size(vec2(100.0, 23.0), Sense::hover());
-        crate::rtl::paint(ui.painter(), r.left_center(), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(11.5), t.text_strong);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(4.0);
-            add(ui)
-        });
-    });
-    ui.add_space(6.0);
 }
 
 /// The 1.5 pt section rule, full panel width.
@@ -608,11 +554,6 @@ pub fn swatch_colors(doc: &designcraft_doc::Document, name: &str, tint: f32) -> 
         return (None, Some((conv(a.color), conv(b.color))));
     }
     (doc.resolve_color(name, tint).map(conv), None)
-}
-
-/// A 21 pt icon toggle (active = `#303030` well with a 1 pt rim).
-pub fn icon_toggle(ui: &mut Ui, icon: &str, on: bool, tip: &str) -> Response {
-    icon_toggle_sized(ui, icon, on, tip, vec2(23.0, 21.0))
 }
 
 /// Paint an icon toggle at the requested size and expose it as a selected button named by its tooltip.
@@ -843,6 +784,25 @@ mod tests {
         let m = NumKind::Measure(Unit::Picas);
         assert_eq!(m.parse("1p0+0p6"), Some(18.0));
         assert_eq!(m.step(), 1.0);
+    }
+
+    /// A length field in points reads the unit typed, as InDesign's do (`12pt` in a Q field shows
+    /// 16.933 Q): `13Q` is 9.213 pt, not 13 pt.
+    #[test]
+    fn points_kind_reads_any_unit() {
+        let k = NumKind::Points { decimals: 2 };
+        assert_eq!(k.format(12.5), "12.5 pt");
+        let close = |s: &str, pt: f64| (k.parse(s).unwrap() - pt).abs() < 1e-9;
+        assert!(close("12", 12.0) && close("12 pt", 12.0) && close("1p", 12.0));
+        assert!(close("13Q", 13.0 * designcraft_geom::units::PT_PER_Q), "{:?}", k.parse("13Q"));
+        assert!(close("22H", 22.0 * designcraft_geom::units::PT_PER_Q));
+        assert!(close("5mm", 5.0 * designcraft_geom::units::PT_PER_MM));
+        assert!(close("9pt+1H", 9.0 + designcraft_geom::units::PT_PER_Q));
+        assert_eq!(k.parse("13x"), None, "an unknown unit is an invalid value, not 13 pt");
+        // Every ` pt` field reads units, whichever constructor made it (the Control panel's Font
+        // Size, Leading and Baseline Shift, Character ••• Baseline Shift…).
+        assert_eq!(NumField::number("a", None, " pt", 2).kind, NumKind::Points { decimals: 2 });
+        assert_eq!(NumField::number("a", None, "%", 0).kind, NumKind::Number { suffix: "%", decimals: 0 });
     }
 
     /// A disabled field's preset button is disabled in AccessKit and cannot open a popup.

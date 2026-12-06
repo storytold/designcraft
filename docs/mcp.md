@@ -5,6 +5,36 @@ other agents drive DesignCraft: create documents, lay out frames and text, apply
 the result as PNG images. It speaks newline-delimited JSON-RPC 2.0 on stdin/stdout (protocol `2025-06-18`, also
 `2025-03-26` and `2024-11-05`); logs go to stderr. The implementation is the `designcraft-mcp` crate.
 
+## Agents in the open DesignCraft window
+
+The ArtCraft Launcher has one switch for every Craft app: *Settings › AI agents › Let AI agents use Craft apps*.
+While it is on, the launcher adds one `ArtCraft` entry to Claude Desktop, Claude Code, Cursor and LM Studio and
+keeps a list of the apps agents may use. DesignCraft writes no MCP client configuration of its own.
+
+While that list names DesignCraft (and the suite's `AI-MCP` flag is on), the open DesignCraft window lets agents in:
+
+- The window listens on loopback with a token and publishes where in its settings folder
+  (`agent-connection.json`, with the token in `agent-control.token` beside it, readable only by you). It stops,
+  and removes the file, when the switch turns off or the window closes. The port is the Control Port of
+  *Preferences › AI Agents* (0: any free port).
+- Plain `designcraft-cli mcp` reads that file before every tool call and works in the open window, so what the
+  agent does shows up live. It signs in with the challenge handshake: the window first proves it holds the token,
+  and the token itself never crosses the wire. A file a crashed window left behind names a port nothing serves,
+  and is ignored.
+- Agents in the window open and save files only inside the agent folders: the read and write folders of
+  *Preferences › AI Agents*, or `Documents/ArtCraft/Agents/DesignCraft` for an empty one. The `agent_folders`
+  tool says which. The agents cannot change these settings themselves.
+- With DesignCraft closed, *When DesignCraft Is Closed* decides: start it and wait until it lets agents in, work
+  headless with the agent folders, or answer with an error. `--when-closed launch|headless|error` overrides it for
+  one MCP server, and `--headless` never looks for the window. A session that went headless stays headless.
+- With the switch off, `designcraft-cli mcp` works headless, as before, with the folders its command line gives.
+  With `--automation-read-root` or `--automation-write-root` it is headless inside them whatever the switch says
+  ([below](#confining-file-access)).
+
+*Preferences › AI Agents* shows whether agents can connect and on which port; it has no switch of its own. A
+window started with `designcraft --control PORT` keeps that channel for the whole run and doesn't take agents
+through the switch. A DesignCraft Nightly window never does.
+
 ## Register it
 
 ### From source (development)
@@ -34,18 +64,22 @@ the client after changing it. A GUI-launched client may not read shell configura
 If it still reports `ENOENT` or "executable not found", use the absolute path to the
 installed binary in its registration instead of the bare name.
 
-### Headless and connected registration
+### Registering it by hand
 
-After installation, register the CLI by name:
+With the ArtCraft Launcher's switch on, the launcher's `ArtCraft` entry already reaches DesignCraft. To register
+the CLI yourself, use its name:
 
 ```sh
-# Headless: an in-process engine, no window
+# The open window while the launcher's switch lets agents in (with DesignCraft closed: its
+# When DesignCraft Is Closed choice); headless while the switch is off
 claude mcp add designcraft -- designcraft-cli mcp
 
-# Drive the running desktop app (install/start the desktop app separately)
-designcraft --control 7979
-claude mcp add designcraft-app -- designcraft-cli mcp --connect 7979
+# Always headless: an in-process engine, no window
+claude mcp add designcraft-headless -- designcraft-cli mcp --headless
 ```
+
+`designcraft-cli mcp --connect 7979` (with `designcraft --control 7979`) still drives that window for one more
+release. It is deprecated: it prints a line saying so on stderr, and will be removed.
 
 Other MCP clients use the same command line, e.g. in a JSON config:
 
@@ -75,14 +109,27 @@ The release packages ship `designcraft-cli` alongside the desktop app, so no bui
 |---|---|
 | Windows (MSI) | `%LOCALAPPDATA%\Programs\ArtCraft\DesignCraft\designcraft-cli.exe` by default (`C:\Program Files\ArtCraft\DesignCraft\designcraft-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
 | Linux (deb, rpm) | `/usr/bin/designcraft-cli` |
-| macOS | the separate `designcraft-cli-<version>-macos-<arch>.zip` release asset (the `.app` holds only the desktop app) |
+| macOS (DMG) | `/Applications/DesignCraft.app/Contents/MacOS/designcraft-cli` after installing the app; the separate CLI ZIP is also available |
 
 ```sh
 # Windows (PowerShell), default install folder
 claude mcp add designcraft -- "$env:LOCALAPPDATA\Programs\ArtCraft\DesignCraft\designcraft-cli.exe" mcp
-# Linux, or macOS with the CLI unzipped onto PATH
+# macOS, app installed in Applications
+claude mcp add designcraft -- "/Applications/DesignCraft.app/Contents/MacOS/designcraft-cli" mcp
+# Linux, or the separate CLI unzipped onto PATH
 claude mcp add designcraft -- designcraft-cli mcp
 ```
+
+The bundled macOS CLI can also run headless jobs directly, without an MCP client or a window:
+
+```sh
+"/Applications/DesignCraft.app/Contents/MacOS/designcraft-cli" --version
+"/Applications/DesignCraft.app/Contents/MacOS/designcraft-cli" commands frame.create
+```
+
+If the app lives elsewhere, use its actual path. Updating the app updates its bundled CLI; moving
+it requires updating any saved command or MCP configuration path. Removing the app removes this
+CLI too. An independently installed CLI is unaffected, and the DMG adds nothing to `PATH`.
 
 ## Confining file access
 
@@ -129,8 +176,11 @@ config works across the suite) keep the agent to the folders you give it:
   its nearest existing folder's links are followed and the rest must be plain names, so `..` below a
   folder that doesn't exist is refused, as is a link that leads nowhere (writing through it would
   create its target). The result is compared with each root by whole folder names: `/work2/x` is not
-  inside `/work`. On Windows case is ignored, UNC paths (`\\server\share\...`) are resolved like
-  drive-letter ones, and device names (`CON`, `NUL`, `COM1`...) are refused.
+  inside `/work`. On Windows case is ignored, and device names (`CON`, `NUL`, `COM1`, `COM¹`, including before a colon) are refused.
+  A network path (`\\server\share\...`, `\\?\UNC\...`, WebDAV's `\\host@SSL\share\...`), a device path (`\\.\...`) or a
+  verbatim path that isn't a disk (a volume by its `\\?\Volume{…}` name is local) is refused by its name before anything looks it up, since looking it up would
+  contact that host, unless a root is on the same server and share (or the same verbatim prefix). A link whose
+  target is one of those is refused from the link's text, before it is followed. A \\?\ path with a `..` in it is refused, since Windows opens such a path as written and would follow a link before the `..`. On Windows a name that ends in a period or a space, in a path or as a link's target, is refused too, since Windows trims it where it looks a name up.
 - A refused path is an ordinary tool error the agent can read and correct, for example
   `automation path rejected: outside the write root /work/project/out: /etc/x.designcraft` (with
   several, `outside the write roots /work/project/out, /tmp/scratch: ...`) or
@@ -139,9 +189,13 @@ config works across the suite) keep the agent to the folders you give it:
   one folder per use (`--flag <dir>` or `--flag=<dir>`) and may be used again for more.
 
 The flags confine the in-process server, so `--connect` together with them is an error: the server
-would otherwise talk to an app that isn't confined. DesignCraft's desktop app has no equivalent flags
-yet, so a running app (`designcraft --control`) is not confined. `--sample` is the operator's own
-choice and is opened before the roots apply.
+would otherwise talk to an app that isn't confined. For the same reason plain `designcraft-cli mcp`
+with them is always headless, inside exactly the roots it was given: the open window runs its file
+commands in its own process, inside its agent folders
+([above](#agents-in-the-open-designcraft-window)), where the roots can't reach, and a kind the
+command leaves out is not filled with an agent folder. `--when-closed` together with them is an
+error. A window started with `designcraft --control` is not confined. `--sample` is the operator's own choice, is opened before the roots apply, and makes
+the session headless.
 
 What the roots do not cover: commands that take no path still read and change the open document,
 and `inspect_document` returns it. The system font scan, the installed fonts that `file.package`
@@ -161,7 +215,11 @@ files it was given rather than guarding against other software on the computer.
 
 ## Modes
 
-| | Headless (`mcp`) | Connected (`mcp --connect PORT` or `HOST:PORT`) |
+Plain `mcp` works in the open window when it finds one ([above](#agents-in-the-open-designcraft-window)); the
+window there is the connected column, with the agent folders. Without a window it is headless while the switch is
+off, and with the switch on it follows *When DesignCraft Is Closed* (start it, headless, or an error).
+
+| | Headless (`mcp --headless`, or `mcp` without a window) | Connected (the open window, or `mcp --connect PORT`, deprecated) |
 |---|---|---|
 | Engine | In-process `designcraft_engine::Session`, starts with an empty Letter document (`--sample` opens the sample magazine) | The app's session, through its loopback control channel ([control-protocol.md](control-protocol.md)) |
 | Rendering | `designcraft-render` (CPU) | The app's renderer |
@@ -172,10 +230,16 @@ In connected mode every tool maps to a control-channel method (`engine.execute`,
 what the agent does shows up live in the window. A failed request is not resent: the operation may have completed,
 so inspect the document before retrying. The next request re-establishes the connection.
 
+## Table targets
+
+Table IDs can repeat across stories. For `execute` commands that target an existing table, supply `story` with `table`
+when an ID repeats. An ambiguous table-only request returns an error. Supplied `story` and `table` values must be
+nonnegative integers; `null` and values of other types return an error.
+
 ## Coordinates
 
-Points (1/72 in), y down, in **spread** space: on a single-page spread the page's top-left is (0, 0); on a facing
-spread the right page starts at x = page width. `inspect_document` lists page bounds per spread. Page indices in
+Points (1/72 in; 72 / 25.4 pt = 1 mm), y down, in **spread** space: on a single-page spread the page's top-left is (0, 0); on a facing
+spread the right page starts at x = page width. All command length parameters — including `width`, `height`, `gutter`, `margins`, `bleed` and `slug` on `file.new` / `new_document` — are in points; `units` on `file.new` sets the document's ruler units only. `inspect_document` lists page bounds per spread. Page indices in
 `render_page` / `export_png` are 0-based. Commands that create items take `spread`: a body spread index, or
 `{"kind": "parent", "index": 0}` for a parent spread (its index in `parents` of `inspect_document`); any other
 value is an error. `pointer` events in connected mode may use `"space": "screen"` (egui points,
@@ -193,6 +257,14 @@ is an error that gives the story length in bytes, and the story is left unchange
 that has a `cell` (`{table, row, col}`) is in that table cell's text, and its `start` / `end` count from the start of
 the cell.
 
+## Tables without a selection
+
+A table command acts on the selected cells or on the table that holds the insertion point. A command whose params list
+`story?` and `table?` also runs when nothing in a table is selected, or the selection is one it can't act on, if the
+call passes `table` (the id that `table.insert` and `table.get` return) and, optionally, `story`. A `table` that is not
+in the document, or not in the given `story`, is an error, and so is a `story` that is not a non-negative integer. The
+Table menu items stay disabled while nothing in a table is selected.
+
 ## Text and image fitting
 
 Hyphenation is on by default for new text (`hyphenate: true`). To turn it off, select the text or a text frame,
@@ -203,6 +275,16 @@ execute          {"command": "type.para", "params": {"attrs": {"hyphenate": fals
 ```
 
 With a text selection, this formats the selected paragraphs; with selected text frames, it formats their whole stories.
+
+`object.textFrameOptions` (columns, inset spacing, vertical justification and the rest of Text Frame Options) acts on
+the selected frames or on the `ids` the call passes. With the Type tool and no frame selected, it acts on the frame that
+shows the insertion point, or on every frame that holds part of the selected text, not on the other frames of the
+thread. With the insertion point in a footnote or a table cell, it acts on the frame that shows the footnote or the
+cell. An empty `ids`, or an `ids` that is not a list of object ids, is an error. Options a frame already has leave the document unchanged and add no undo step.
+
+```text
+execute          {"command": "object.textFrameOptions", "params": {"verticalJustification": "center", "inset": 6}}
+```
 
 Use `execute` with `object.fit` to fit a selected graphic frame (or pass `ids`):
 
@@ -224,12 +306,13 @@ Use `execute` with `object.fit` to fit a selected graphic frame (or pass `ids`):
 | `inspect_document` | Pages, spreads, items (ids, bounds, fill, story), stories (overset), layers, styles, swatches, selection |
 | `get_story` | Text, frames, paragraphs, lines, overset of a story (`story` or text `frame`) |
 | `set_story_text` | Replace a story's text (`\n` = new paragraph) |
-| `new_document` | `file.new` (preset, intent, units, width, height, pages, startPage, facingPages, columns, gutter, margins, bleed, slug, title, primaryTextFrame) or `sample: true` |
+| `new_document` | `file.new` (preset, intent, units [ruler units only], width, height, pages, startPage, facingPages, binding, columns, gutter, margins, bleed, slug, title, primaryTextFrame — all sizes in pt) or `sample: true` |
 | `open_document` / `save_document` | Native `.designcraft` files |
 | `place_image` | Image from `path` or `base64` into `frame`, the selected frame, or a new frame at x, y, width |
 | `render_page` | Render a page → MCP image content (PNG, base64); optional `path` to also save it |
 | `export_png` | Write a page as PNG (or JPEG by extension) |
-| `screenshot` | Whole app window → image content (connected only; captured to a temp file and read back) |
+| `screenshot` | Whole app window → image content (connected only; in the open window it comes back in the reply, through `--connect` it is captured to a temp file and read back) |
+| `agent_folders` | Where this session opens and saves files: `read_folder` and `write_folder`, or `unrestricted` for a session without folders |
 | `select_tool` | Activate a tool (`selection`, `type`, `rectangleFrame`, `line`, …) |
 | `pointer` | Mouse gesture events (`down`/`drag`/`up`/`move`/`doubleclick`) for the active tool, optional `tool` |
 | `key` | Key press with modifiers (headless: active tool → command shortcuts → tool shortcuts) |
@@ -241,6 +324,19 @@ Use `execute` with `object.fit` to fit a selected graphic frame (or pass `ids`):
 
 Tool failures come back as results with `isError: true` and a message the model can act on; protocol errors use
 JSON-RPC error codes. Resources: `designcraft://document` (document.inspect) and `designcraft://commands`.
+
+Every input schema is closed (`additionalProperties: false`), and the server checks keys at every level it lists
+them: a misspelt key in a `batch` step, a `pointer` event or `mods` is a `-32602` error naming its path, e.g.
+``unknown argument `commands[0].parms` for `batch` ``. Command `params` are checked against the command's own
+description, as above. A `script` step written as JSON takes only `command` and `params`.
+
+Every tool carries all four MCP hints. The read-only tools (`list_commands`, `inspect_document`, `get_story`,
+`menu_list`, `ui_inspect`, `agent_folders`) are idempotent and not destructive. `new_document`, `open_document`, `select_tool`,
+`ui_set` and `dialog_cancel` change state without destroying any; the other tools that edit or write may.
+`set_story_text`, `save_document`, `export_png`, `render_page`, `screenshot`, `select_tool`, `ui_set`,
+`dialog_set` and `dialog_cancel` are idempotent. A panic that escapes outside a command (rendering, inspection,
+the connection to the app) is reported as a tool error and the server keeps running. Exports complete
+synchronously, so there is no progress or cancellation to report.
 
 ## Example
 

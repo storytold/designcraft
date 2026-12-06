@@ -113,12 +113,22 @@ pub fn current_page(app: &DesignApp) -> Option<usize> {
     let layout = CanvasLayout::new(&st.doc, st.editing_parents);
     let i = current_slot(app, &layout)?;
     let slot = layout.slots.get(i)?;
-    let SpreadRef::Doc(si) = slot.spread else { return Some(0) };
+    let SpreadRef::Doc(si) = slot.spread else { return None };
     let v = app.view()?;
     let r = app.canvas_rect?;
     let c = slot.to_spread(Point::new(v.origin.x + r.width() as f64 / 2.0 / v.zoom, slot.bounds.center().y));
     let pi = st.doc.spreads[si].page_at_x(c.x).unwrap_or(0);
     Some(st.doc.first_page_of_spread(si) + pi)
+}
+
+/// The Page tool selection, or the page in view, without crossing canvas modes.
+pub fn page_target(app: &DesignApp) -> Option<(SpreadRef, usize)> {
+    let st = app.session.active()?;
+    let selected = CanvasLayout::new(&st.doc, st.editing_parents).selected_page(&st.doc, &st.selection);
+    if st.editing_parents && st.selection.parent_page.is_some() {
+        return selected;
+    }
+    selected.or_else(|| current_spread_page(app))
 }
 
 /// The spread (document or parent) under the view centre and the page index within it: where
@@ -135,22 +145,58 @@ pub fn current_spread_page(app: &DesignApp) -> Option<(SpreadRef, usize)> {
     Some((slot.spread, pg))
 }
 
-/// While parent spreads are being edited: (parent spread index, page index within it) under the
-/// view centre. `None` when document pages are shown.
+/// The selected parent page, or the parent page under the view centre.
 pub fn current_parent_page(app: &DesignApp) -> Option<(usize, usize)> {
-    let st = app.session.active()?;
-    if !st.editing_parents {
-        return None;
+    let (SpreadRef::Parent(si), pi) = page_target(app)? else { return None };
+    Some((si, pi))
+}
+
+/// The page box's entries (the status bar's, and Properties › Page), as InDesign's: the
+/// document's pages by name, then the parents by label ("A-Parent").
+pub struct PageBox {
+    pub names: Vec<String>,
+    /// The entry in view: the parent shown while parents are edited, else the page.
+    pub current: usize,
+    /// How many of `names` are pages; the parents follow.
+    pub pages: usize,
+    parents: Vec<designcraft_doc::SpreadId>,
+}
+
+impl PageBox {
+    /// The name of the entry in view ("3", "A-Parent").
+    pub fn current_name(&self) -> &str {
+        self.names.get(self.current).map_or("", String::as_str)
     }
-    let layout = CanvasLayout::new(&st.doc, true);
-    let i = current_slot(app, &layout)?;
-    let slot = layout.slots.get(i)?;
-    let SpreadRef::Parent(pi) = slot.spread else { return None };
-    let v = app.view()?;
-    let r = app.canvas_rect?;
-    let c = slot.to_spread(Point::new(v.origin.x + r.width() as f64 / 2.0 / v.zoom, slot.bounds.center().y));
-    let qi = st.doc.parents.get(pi)?.page_at_x(c.x).unwrap_or(0);
-    Some((pi, qi))
+}
+
+pub fn page_box(app: &DesignApp) -> Option<PageBox> {
+    let st = app.session.active()?;
+    let pages = st.doc.page_count();
+    let mut names: Vec<String> = (0..pages).map(|i| app.session.page_label(i)).collect();
+    names.extend(st.doc.parents.iter().map(|p| p.parent.as_ref().map(|i| i.label()).unwrap_or_default()));
+    let current = match current_parent_page(app) {
+        Some((pi, _)) => pages + pi,
+        None => current_page(app).unwrap_or(0).min(pages.saturating_sub(1)),
+    };
+    Some(PageBox { names, current, pages, parents: st.doc.parents.iter().map(|p| p.id).collect() })
+}
+
+/// Shows entry `i` of `b`: a page (leaving the parents, if they are shown) or a parent.
+pub fn page_box_go(app: &mut DesignApp, b: &PageBox, i: usize) {
+    if i < b.pages {
+        if app.session.active().is_some_and(|st| st.editing_parents) {
+            let _ = app.run("layout.parents.edit", serde_json::json!({"on": false}));
+            // Fit the page's spread first, then centre the page: a later refit would centre the
+            // spread, and the page box would then show its other page.
+            let spread = app.session.active().and_then(|st| st.doc.page_loc(i)).map(|(si, _)| SpreadRef::Doc(si));
+            if let Some(r) = spread {
+                show_spread(app, r);
+            }
+        }
+        go_to_page(app, i);
+    } else if let Some(id) = b.parents.get(i - b.pages) {
+        let _ = app.run("layout.parents.edit", serde_json::json!({"parent": id.0}));
+    }
 }
 
 /// Scroll so absolute page `abs` is centred (keeps zoom). A jump Go Back can return from.
@@ -167,6 +213,78 @@ fn centre_page(app: &mut DesignApp, abs: usize) {
     let Some(rect) = app.canvas_rect else { return };
     if let Some(v) = app.view_mut() {
         v.origin = Point::new(pr.center().x - rect.width() as f64 / 2.0 / v.zoom, pr.center().y - rect.height() as f64 / 2.0 / v.zoom);
+    }
+}
+
+/// Scroll so `r`, a rectangle on spread `spread` as the canvas lays it out now, is in the middle of
+/// the view from top to bottom, and from side to side when no part of it is in view across (keeps
+/// zoom). A jump Go Back can return from.
+pub fn go_to_spread_rect(app: &mut DesignApp, spread: SpreadRef, r: DRect) {
+    note_jump(app, false);
+    centre_spread_rect(app, spread, r);
+    note_jump(app, true);
+}
+
+fn centre_spread_rect(app: &mut DesignApp, spread: SpreadRef, r: DRect) {
+    let Some(st) = app.session.active() else { return };
+    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let Some(b) = layout.slot(spread).map(|s| s.xf.transform_rect_bbox(r)) else { return };
+    let Some(rect) = app.canvas_rect else { return };
+    if let Some(v) = app.view_mut() {
+        let (w, h) = (rect.width() as f64 / v.zoom, rect.height() as f64 / v.zoom);
+        let x = if b.x1 > v.origin.x && b.x0 < v.origin.x + w { v.origin.x } else { b.center().x - w / 2.0 };
+        v.origin = Point::new(x, b.center().y - h / 2.0);
+    }
+}
+
+/// Screen points kept between the caret and the edge of the view when the view follows it.
+const CARET_MARGIN: f32 = 8.0;
+
+/// Keep the caret in sight. When it has moved (typing, the arrow keys, a command that takes it into a
+/// note, undo) to where its line isn't wholly in view, scroll just enough to show the whole line (as
+/// InDesign does), keeping zoom. Scrolling by hand doesn't move the caret, so it never pulls the view
+/// back; nor does showing another document. `rect` is the unrotated view, as `Xf::new` takes it.
+pub(crate) fn follow_caret(app: &mut DesignApp, ctx: &egui::Context, rect: Rect) {
+    let Some(st) = app.session.active() else { return };
+    // Where the caret is, not the whole selection: Select All moves only the anchor, and the caret
+    // that did not move keeps the view where it is.
+    let caret = st.selection.text.map(|t| designcraft_doc::TextSel { anchor: t.focus, ..t });
+    let now = (st.uid, st.editing_parents, caret);
+    let key = egui::Id::unique("canvas-caret-seen").with(app.pane);
+    let seen = ctx.data(|d| d.get_temp::<(u64, bool, Option<designcraft_doc::TextSel>)>(key));
+    if seen == Some(now) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, now));
+    // A document (or its parent pages) just shown keeps its view. In a split, only the pane with the
+    // keyboard follows the caret; the other keeps its place, and having recorded the caret, it
+    // doesn't jump when it takes the keyboard.
+    if seen.is_none_or(|(uid, parents, _)| (uid, parents) != (now.0, now.1)) || now.2.is_none() || !super::input::keyboard_pane(app) {
+        return;
+    }
+    let Some(v) = app.view().copied().filter(|v| v.fitted) else { return };
+    let Some((top, bottom)) = app.session.text_caret(app.view_info()) else { return };
+    let xf = Xf::new(rect, &v);
+    let (a, b) = (xf.unrotate(xf.to_screen(top)), xf.unrotate(xf.to_screen(bottom)));
+    let area = rect.shrink(CARET_MARGIN);
+    // How far the line's ends stand outside the area along one axis; a line longer than the area
+    // shows from its start.
+    let shift = |lo: f32, hi: f32, min: f32, max: f32| {
+        if lo < min || hi - lo > max - min {
+            lo - min
+        } else if hi > max {
+            hi - max
+        } else {
+            0.0
+        }
+    };
+    let dx = shift(a.x.min(b.x), a.x.max(b.x), area.min.x, area.max.x);
+    let dy = shift(a.y.min(b.y), a.y.max(b.y), area.min.y, area.max.y);
+    if (dx == 0.0 && dy == 0.0) || !dx.is_finite() || !dy.is_finite() || v.zoom <= 0.0 {
+        return;
+    }
+    if let Some(v) = app.view_mut() {
+        v.origin = Point::new(v.origin.x + f64::from(dx) / v.zoom, v.origin.y + f64::from(dy) / v.zoom);
     }
 }
 

@@ -73,6 +73,8 @@ fn digits_map_to_their_script() {
 
 #[test]
 fn language_names_map_to_bcp47_tags() {
+    assert_eq!(language_tag("Estonian"), Some("et"));
+    assert_eq!(language_tag("$ID/Estonian"), Some("et"));
     assert_eq!(language_tag("English: USA"), Some("en-US"));
     assert_eq!(language_tag("English: Australian"), Some("en"));
     assert_eq!(language_tag("Turkish"), Some("tr"));
@@ -87,9 +89,37 @@ fn language_names_map_to_bcp47_tags() {
     assert_eq!(language_tag("Farsi"), Some("fa"));
     assert_eq!(language_tag("Urdu"), Some("ur"));
     assert_eq!(language_tag("Hebrew"), Some("he"));
+    assert_eq!(language_tag("Esperanto"), Some("eo"));
+    assert_eq!(language_tag("$ID/Esperanto"), Some("eo"));
     assert_eq!(language_tag("[No Language]"), None);
     assert_eq!(language_tag("Klingon"), None);
     assert_eq!(language_tag(""), None);
+}
+
+/// Indian languages by the names the Language menu and IDML use, so their text gets the font's
+/// localized forms (Marathi ल and श) and hyphenates with its own patterns.
+#[test]
+fn indian_language_names_map_to_their_tags() {
+    for (name, tag) in [
+        ("Hindi", "hi"),
+        ("Marathi", "mr"),
+        ("Bengali", "bn"),
+        ("Bangla", "bn"),
+        ("Assamese", "as"),
+        ("Gujarati", "gu"),
+        ("Punjabi", "pa"),
+        ("Panjabi", "pa"),
+        ("Odia", "or"),
+        ("Oriya", "or"),
+        ("Tamil", "ta"),
+        ("Telugu", "te"),
+        ("Kannada", "kn"),
+        ("Malayalam", "ml"),
+        ("$ID/Malayalam", "ml"),
+    ] {
+        assert_eq!(language_tag(name), Some(tag), "{name}");
+    }
+    assert_eq!(language_tag("hi_IN"), Some("hi-IN"));
 }
 
 #[test]

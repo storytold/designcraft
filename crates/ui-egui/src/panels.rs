@@ -3,7 +3,7 @@
 pub mod cell_stroke;
 pub mod conditions;
 mod font_menu;
-pub use font_menu::{FONT_MENU_HEIGHT, FontMenu, FontPick, SAMPLES as FONT_SAMPLES, font_menu_header, font_menu_list};
+pub use font_menu::{FontMenu, FontPick, SAMPLES as FONT_SAMPLES, font_menu_header, font_menu_list};
 pub mod datamerge;
 pub mod glyphs;
 pub mod interactive;
@@ -22,6 +22,9 @@ pub mod typography;
 
 #[cfg(test)]
 mod color_panel_tests;
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+mod successor_tests;
 
 use designcraft_doc::{Content, StrokeAlign, WrapMode};
 use designcraft_geom::Rect;
@@ -36,6 +39,9 @@ use crate::theme::Tokens;
 pub struct SelInfo {
     /// Bounds measured from the rulers' zero point (as the X/Y fields show them).
     pub page_rect: Rect,
+    /// Width and height of the selected objects themselves (with points selected, `page_rect`
+    /// measures the points).
+    pub object_size: (f64, f64),
     pub count: usize,
     pub fill: String,
     pub stroke: String,
@@ -53,11 +59,12 @@ pub struct SelInfo {
     /// Uniform corner (shape, size) — the first corner.
     pub corner: (designcraft_geom::corners::CornerShape, f64),
     pub wrap_invert: bool,
-    /// Text wrap side and contour type ids (`bothSides`, `sameAsClipping`, …).
-    pub wrap_side: String,
-    pub wrap_contour: String,
     /// Text wrap offsets: top, left, bottom, right.
     pub wrap_offsets: [f64; 4],
+    pub wrap_side: String,
+    pub wrap_contour: String,
+    /// Contour Options › Include Inside Edges (an Alpha Channel contour).
+    pub wrap_inside_edges: bool,
     pub locked: bool,
 }
 
@@ -80,6 +87,19 @@ pub fn color_target(app: &mut DesignApp) -> Option<(String, f32, String, f32)> {
     }
     let i = sel_info(app)?;
     Some((i.fill, sel_tint(app, false), i.stroke, sel_tint(app, true)))
+}
+
+/// [`color_target`], or with nothing selected the colours new shapes get (the Color and Swatches
+/// panels then edit those, as InDesign's do).
+pub fn color_target_or_defaults(app: &mut DesignApp) -> Option<(String, f32, String, f32)> {
+    color_target(app).or_else(|| {
+        let state = app.session.active()?;
+        if !state.selection.items.is_empty() || state.selection.text.is_some() || state.selection.cells.is_some() {
+            return None;
+        }
+        let colors = &state.doc.settings.new_object;
+        Some((colors.fill.clone(), colors.fill_tint, colors.stroke.clone(), colors.stroke_tint))
+    })
 }
 
 /// Apply a swatch (and tint) to the fill or stroke of what colour edits apply to.
@@ -162,6 +182,22 @@ pub fn guide_field(app: &DesignApp) -> Option<GuideField> {
     value.is_finite().then_some(GuideField { guide: *g, orientation: guide.orientation, value, origin, unit })
 }
 
+/// The anchor points selected with Direct Selection, each with where it is in its spread.
+pub fn selected_anchor_points(app: &DesignApp) -> Vec<((designcraft_doc::ItemId, usize, usize), designcraft_geom::Point)> {
+    let Some(st) = app.session.active() else { return vec![] };
+    let d = &st.doc;
+    st.selection
+        .anchors
+        .iter()
+        .filter_map(|&(id, si, ai)| {
+            let loc = d.find(id)?;
+            let it = d.item(id)?;
+            let a = it.path.subpaths.get(si)?.anchors.get(ai)?;
+            Some(((id, si, ai), (d.parent_xf(&loc) * it.xf) * a.p))
+        })
+        .collect()
+}
+
 pub fn sel_info(app: &DesignApp) -> Option<SelInfo> {
     let st = app.session.active()?;
     if st.selection.items.is_empty() {
@@ -183,7 +219,13 @@ pub fn sel_info(app: &DesignApp) -> Option<SelInfo> {
         };
         b = Some(b.map_or(ib, |r| r.union(ib)));
     }
-    let b = b?;
+    let object_size = b.map_or((0.0, 0.0), |r| (r.width(), r.height()));
+    // Points selected with Direct Selection: Transform measures the points, not their paths.
+    let points = selected_anchor_points(app);
+    let b = match points.split_first() {
+        Some(((_, p0), rest)) => rest.iter().fold(Rect::from_points(*p0, *p0), |r, (_, p)| r.union_pt(*p)),
+        None => b?,
+    };
     let first = d.item(st.selection.items[0])?;
     let loc = d.find(first.id)?;
     let o = d.ruler_origin(loc.spread, b.center().x)?;
@@ -201,6 +243,7 @@ pub fn sel_info(app: &DesignApp) -> Option<SelInfo> {
     };
     Some(SelInfo {
         page_rect: Rect::new(b.x0 - o.x, b.y0 - o.y, b.x1 - o.x, b.y1 - o.y),
+        object_size,
         count: st.selection.items.len(),
         fill: first.fill.swatch.clone(),
         stroke: first.stroke.swatch.clone(),
@@ -213,17 +256,23 @@ pub fn sel_info(app: &DesignApp) -> Option<SelInfo> {
         kind: first.default_label(),
         is_graphic: matches!(first.content, Content::Graphic(_)),
         is_text: first.is_text_frame(),
-        stroke_kind: serde_json::to_value(&first.stroke.kind)
-            .ok()
-            .and_then(|v| v.get("kind").and_then(Value::as_str).map(str::to_string).or_else(|| v.as_str().map(str::to_string)))
-            .unwrap_or_else(|| "solid".into()),
+        stroke_kind: stroke_kind_id(&first.stroke.kind),
         corner: (first.corners.corners[0].shape, first.corners.corners[0].size),
         wrap_invert: tw.invert,
         wrap_side: serde_json::to_value(tw.side).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
         wrap_contour: serde_json::to_value(tw.contour).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
         wrap_offsets: tw.offsets,
+        wrap_inside_edges: tw.inside_edges,
         locked: first.locked,
     })
+}
+
+/// The JSON kind string for a stroke type (`solid`, `dashed`, `thickThin`, …).
+pub fn stroke_kind_id(kind: &designcraft_doc::StrokeType) -> String {
+    serde_json::to_value(kind)
+        .ok()
+        .and_then(|v| v.get("kind").and_then(Value::as_str).map(str::to_string).or_else(|| v.as_str().map(str::to_string)))
+        .unwrap_or_else(|| "solid".into())
 }
 
 /// Resolved attributes at the text selection (or the selected text frames).
@@ -260,21 +309,13 @@ pub fn text_attrs(app: &mut DesignApp) -> Option<Value> {
     if v.is_null() { None } else { Some(serde_json::to_value(v).ok()?) }
 }
 
-/// Count preflight errors: overset stories (more checks land with the Preflight panel).
-pub fn preflight_errors(app: &DesignApp) -> usize {
-    // Memoized per document snapshot (the status bar asks every frame).
-    static MEMO: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
-    let Some(st) = app.session.active() else { return 0 };
-    let key = std::sync::Arc::as_ptr(&st.doc) as usize;
-    let mut g = MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((k, n)) = *g
-        && k == key
-    {
-        return n;
+/// Count the preflight errors last found for the active document: `None` until its first check
+/// ends, and 0 with no document open.
+pub fn preflight_errors(app: &mut DesignApp, ctx: &egui::Context) -> Option<usize> {
+    match crate::preflight_worker::issues(app, ctx) {
+        Some(issues) => Some(issues.iter().filter(|i| i.severity == "error").count()),
+        None => app.session.active().is_none().then_some(0),
     }
-    let n = designcraft_engine::cmd::preflight::check(&app.session, 150.0).iter().filter(|i| i.severity == "error").count();
-    *g = Some((key, n));
-    n
 }
 
 /// Height of one swatch-menu row.
@@ -393,10 +434,7 @@ pub fn font_combo(
     current: &str,
     width: f32,
 ) -> Option<FontPick> {
-    let menu = font_menu(app);
-    let shown = if current.is_empty() { "—".to_string() } else { font_label(app, &menu, current) };
-    let field = ui.push_id(id_salt, |ui| crate::widgets::dropdown(ui, &shown, width)).inner;
-    font_popup(app, ui, &field, &menu, current)
+    font_menu::framework::combo(app, ui, id_salt, current, width)
 }
 
 /// The Font menu ([`font_menu_header`]) in a menu under `field` (a font field the caller draws in
@@ -404,7 +442,7 @@ pub fn font_combo(
 /// the font picked.
 pub fn font_popup(
     app: &mut DesignApp,
-    ui: &egui::Ui,
+    ui: &mut egui::Ui,
     field: &egui::Response,
     menu: &[designcraft_fonts::FamilyInfo],
     current: &str,
@@ -417,12 +455,7 @@ pub fn font_popup(
         info.label = Some(crate::i18n::tr(&app.ui.language, "Font Family").to_owned());
         info
     });
-    let width = field.rect.width();
-    craft_ui::combo::Menu::new(ui, field)
-        .height(FONT_MENU_HEIGHT)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show_ui_with_header(|ui| font_menu_header(app, ui, menu, current, width), font_menu_list)
-        .flatten()
+    font_menu::framework::popup(app, ui, field, menu, current)
 }
 
 /// The style a pick sets: the one picked, else the family's Regular (else its first).
@@ -440,10 +473,17 @@ pub fn apply_font(app: &mut DesignApp, pick: &FontPick) {
     let _ = app.run("type.char", json!({"attrs": {"fontFamily": pick.family, "fontStyle": style}}));
 }
 
-/// The text's font family field: [`font_combo`], applied to the text.
+/// The text's font family field: the Font menu's field, applied to the text.
 pub fn font_family_picker(app: &mut DesignApp, ui: &mut egui::Ui, current: &str, width: f32) {
-    if let Some(f) = font_combo(app, ui, "font_family", current, width) {
-        apply_font(app, &f);
+    let id = ui.scope_id().with("font_family");
+    let (at, _) = ui.allocate_exact_size(egui::vec2(width, crate::widgets::FIELD_H), egui::Sense::hover());
+    font_family_field(app, ui, id, current, at);
+}
+
+/// The Font menu's field in `at`, with `id`, showing `current`, applied to the text when a font is picked.
+pub fn font_family_field(app: &mut DesignApp, ui: &mut egui::Ui, id: egui::Id, current: &str, at: egui::Rect) {
+    if let Some(pick) = font_menu::framework::combo_at(app, ui, id, current, at) {
+        apply_font(app, &pick);
     }
 }
 
@@ -460,37 +500,47 @@ pub fn style_shown(current: &str) -> String {
 }
 
 pub fn font_style_picker(app: &mut DesignApp, ui: &mut egui::Ui, family: &str, current: &str, width: f32) {
-    let styles = fonts(app).styles(family);
-    let mut pick = None;
-    let combo = craft_ui::ComboBox::from_id_salt("font_style").selected_text(style_shown(current)).width(width).show_ui(ui, |ui| {
-        for s in &styles {
-            if ui.selectable_label(s == current, s).clicked() {
-                pick = Some(s.clone());
-            }
-        }
-    });
-    let _ = crate::widgets::name_combo(combo, crate::i18n::tr(&app.ui.language, "Font Style"));
-    if let Some(s) = pick {
+    let id = ui.scope_id().with("font_style");
+    let (at, _) = ui.allocate_exact_size(egui::vec2(width, crate::widgets::FIELD_H), egui::Sense::hover());
+    if let Some(s) = crate::framework_transform::font_style_select(app, ui, Some(at), id, family, current) {
         let _ = app.run("type.char", json!({"attrs": {"fontStyle": s}}));
     }
 }
 
 pub fn para_style_picker(app: &mut DesignApp, ui: &mut egui::Ui, current: &str, overridden: bool, width: f32) {
     let names: Vec<String> = app.session.active().map(|d| d.doc.styles.paragraph.iter().map(|p| p.name.clone()).collect()).unwrap_or_default();
-    let mut pick = None;
-    let shown = crate::i18n::style_name(&app.ui.language, current);
-    let label = if overridden { format!("{shown}+") } else { shown.to_string() };
-    let combo = craft_ui::ComboBox::from_id_salt("para_style").selected_text(crate::rtl::widget(ui, label)).width(width).show_ui(ui, |ui| {
-        for n in names.iter().filter(|n| *n != designcraft_doc::NO_PARA_STYLE) {
-            if ui.selectable_label(n == current, crate::rtl::widget(ui, crate::i18n::style_name(&app.ui.language, n))).clicked() {
-                pick = Some(n.clone());
-            }
-        }
-    });
-    let _ = crate::widgets::name_combo(combo, crate::i18n::tr(&app.ui.language, "Paragraph Style"));
-    if let Some(n) = pick {
+    if let Some(n) = para_style_select(app, ui, &names, current, overridden, width) {
         let _ = app.run("style.paragraph.apply", json!({"name": n, "clearOverrides": false}));
     }
+}
+
+/// The paragraph style select `width` wide in the flow: the document's paragraph styles by the names the menus show,
+/// the current one with `+` after it on the face when its text has overrides. The style picked this pass.
+fn para_style_select(app: &DesignApp, ui: &mut egui::Ui, names: &[String], current: &str, overridden: bool, width: f32) -> Option<String> {
+    use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _};
+    use craft_ui_widgets::pickers::Select;
+    let lang = &app.ui.language;
+    let shown = crate::i18n::style_name(lang, current);
+    let face = if overridden { format!("{shown}+") } else { shown.to_string() };
+    let entries: Vec<Entry<String>> = names
+        .iter()
+        .filter(|n| *n != designcraft_doc::NO_PARA_STYLE)
+        .map(|n| {
+            let entry = Entry::new(n.clone(), crate::i18n::style_name(lang, n).to_owned());
+            if n == current { entry.closed_label(face.clone()) } else { entry }
+        })
+        .collect();
+    let held = names.iter().find(|n| *n == current && *n != designcraft_doc::NO_PARA_STYLE).cloned();
+    let held = held.map_or(craft_behavior::Mixed::Mixed, craft_behavior::Mixed::Same);
+    let id = ui.scope_id().with("para_style");
+    let (at, _) = ui.allocate_exact_size(egui::vec2(width, crate::widgets::FIELD_H), egui::Sense::hover());
+    Select::new(crate::i18n::tr(lang, "Paragraph Style").to_owned(), Bind::given(held), &entries)
+        .id(id)
+        .placeholder(face)
+        .show_at(ui, at)
+        .events
+        .committed()
+        .cloned()
 }
 
 #[cfg(test)]

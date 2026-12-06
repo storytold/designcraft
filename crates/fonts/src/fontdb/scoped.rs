@@ -62,10 +62,36 @@ impl ScopedFonts<'_> {
             return false;
         }
         let face = self.face(family, style);
+        Self::is_named_style(&face, family, style)
+            || (face.coords.is_empty() && Self::names_family(&face, family) && face.style_aliases.iter().any(|alias| norm(alias) == norm(style)))
+    }
+
+    /// Is `face` one `family` names? `face` takes a face's legacy family name
+    /// (`Source Serif 4 Semibold`, name ID 1) to its typographic family and looks the style up
+    /// there, so `Source Serif 4 Semibold` `Regular` finds Source Serif 4 Regular: another
+    /// face, which Find Font and preflight called exact (#2618).
+    fn names_family(face: &FontFace, family: &str) -> bool {
+        let names = |f: &str| f.eq_ignore_ascii_case(&face.family) || face.family_aliases.iter().any(|alias| alias.eq_ignore_ascii_case(f));
+        std::iter::once(family).chain(alternate_names(family)).any(names)
+    }
+
+    /// Is `face`, found for `family`, named `style` by its own style name or, for an optical-size
+    /// face, its WWS names? Not by an alias: a Light face's legacy subfamily is often "Regular".
+    fn is_named_style(face: &FontFace, family: &str, style: &str) -> bool {
+        // A style with axis settings (`Regular {wght:650}`) matches by its base name only on a
+        // face those settings apply to (an instance); a static face draws without them.
+        let axes_apply = !style.contains('{') || !face.coords.is_empty();
+        let wws_named = |w: &(String, String)| {
+            std::iter::once(family).chain(alternate_names(family)).any(|f| w.0.eq_ignore_ascii_case(f))
+                && norm(&w.1) == norm(base_style(style))
+                && axes_apply
+        };
+        if !Self::names_family(face, family) {
+            return face.wws.as_ref().is_some_and(wws_named);
+        }
         norm(&face.style) == norm(style)
-            || (face.coords.is_empty() && face.style_aliases.iter().any(|alias| norm(alias) == norm(style)))
             // An optical-size face asked for by its WWS names.
-            || face.wws.as_ref().is_some_and(|w| w.0.eq_ignore_ascii_case(family) && norm(&w.1) == norm(style))
+            || face.wws.as_ref().is_some_and(wws_named)
     }
 
     /// Prefer known metric-compatible substitutes, then an appropriate script family. This
@@ -79,9 +105,22 @@ impl ScopedFonts<'_> {
             "times new roman" | "times" => &["Liberation Serif", "Times New Roman", "Times"],
             "courier new" | "courier" => &["Liberation Mono", "Courier New", "Courier"],
             _ if lower.contains("arabic") || lower.contains("naskh") => &["Amiri", "Noto Naskh Arabic", "Geeza Pro"],
+            // Adobe's Japanese and Latin faces (not installed without a Creative Cloud licence) fall
+            // back to their open-source counterparts: Source Han / Noto CJK are Adobe-Google's,
+            // Source Serif / Sans are Adobe's own answers to Minion and Myriad. 明朝 (Japanese
+            // serif) is matched here, before the Chinese 宋 arm below, which therefore no longer
+            // needs it.
+            _ if family.contains("明朝") || (lower.starts_with("koz") && lower.contains("min")) || lower.starts_with("ryumin") => {
+                &["Source Han Serif JP", "Noto Serif JP", "Noto Serif CJK JP", "Yu Mincho", "BIZ UDMincho", "MS Mincho"]
+            }
+            _ if family.contains("ゴシック") || lower.starts_with("koz") || lower.starts_with("gothicbbb") => {
+                &["Source Han Sans JP", "Noto Sans JP", "Noto Sans CJK JP", "Yu Gothic", "BIZ UDPGothic", "MS Gothic"]
+            }
+            _ if lower.starts_with("minion") => &["Source Serif 4", "Source Serif Pro", "Liberation Serif"],
+            _ if lower.starts_with("myriad") => &["Source Sans 3", "Source Sans Pro", "Liberation Sans"],
             _ if family.contains('楷') => &["Kaiti SC", "STKaiti", "KaiTi", "Songti SC"],
             _ if family.contains("仿宋") => &["STFangsong", "FangSong", "Songti SC"],
-            _ if family.contains('宋') || family.contains("明朝") => &["Songti SC", "Noto Serif CJK SC", "SimSun"],
+            _ if family.contains('宋') => &["Songti SC", "Noto Serif CJK SC", "SimSun"],
             _ if family.contains('黑') || family.contains("雅黑") => &["PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei"],
             _ if family.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) => &["Songti SC", "Noto Serif CJK SC", "PingFang SC"],
             _ => &[],
@@ -258,6 +297,19 @@ impl ScopedFonts<'_> {
 
     fn find_or_load(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
         if let Some(f) = self.find(family, style) {
+            // Only another style of the family is loaded. Of the document's fonts alone, without a
+            // face named that style (the closest style, or a Light face whose legacy subfamily is
+            // "Regular"): the installed family, not loaded yet, may have one (#2619). Of a family
+            // loaded already: the asked style may have been installed since (#2617).
+            #[cfg(not(target_arch = "wasm32"))]
+            if !style.contains('{') {
+                if !Self::is_named_style(&f, family, style) && !self.db.is_loaded(family) && self.db.load_cataloged(family) {
+                    return self.find(family, style);
+                }
+                if !Self::is_style(&f, family, style) && self.db.load_cataloged_style(family, style) {
+                    return self.find(family, style);
+                }
+            }
             return Some(f);
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -265,6 +317,16 @@ impl ScopedFonts<'_> {
             return self.find(family, style);
         }
         None
+    }
+
+    /// Is `face`, found for `family`, the `style` asked for (by its own, a localized or its WWS
+    /// style name), not the closest of another style?
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_style(face: &FontFace, family: &str, style: &str) -> bool {
+        let ns = norm(style);
+        norm(&face.style) == ns
+            || (face.coords.is_empty() && face.style_aliases.iter().any(|alias| norm(alias) == ns))
+            || face.wws.as_ref().is_some_and(|w| w.0.eq_ignore_ascii_case(family) && norm(&w.1) == ns)
     }
 
     /// The family and style of the face whose PostScript name is `name`, ignoring case (the
@@ -316,7 +378,7 @@ impl ScopedFonts<'_> {
     /// `Style {wght:650,wdth:90}`: the named style's font at those axis values, made on first use.
     fn instance(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
         let open = style.find('{')?;
-        let base = self.find(family, style[..open].trim())?;
+        let base = self.find_or_load(family, style[..open].trim())?;
         if base.skrifa().is_none_or(|f| f.axes().is_empty()) {
             return Some(base);
         }
@@ -325,6 +387,14 @@ impl ScopedFonts<'_> {
             return Some(f.clone());
         }
         let mut coords = base.coords.clone();
+        // The font's own axes, and where each tag is in `coords`: a setting for an axis the font
+        // doesn't have changes nothing, so it isn't kept (a style string is document input).
+        let axes: std::collections::HashSet<[u8; 4]> =
+            base.skrifa().map(|f| f.axes().iter().map(|a| a.tag().to_be_bytes()).collect()).unwrap_or_default();
+        let mut at: std::collections::HashMap<[u8; 4], usize> = std::collections::HashMap::new();
+        for (i, (t, _)) in coords.iter().enumerate() {
+            at.entry(*t).or_insert(i);
+        }
         for kv in style[open + 1..].trim_end_matches('}').split(',') {
             let (k, v) = kv.split_once(':')?;
             let k = k.trim().as_bytes();
@@ -333,9 +403,13 @@ impl ScopedFonts<'_> {
                 return None;
             }
             let tag = [k[0], k[1], k[2], k[3]];
-            match coords.iter_mut().find(|(t, _)| *t == tag) {
+            match at.get(&tag).and_then(|i| coords.get_mut(*i)) {
                 Some(c) => c.1 = v,
-                None => coords.push((tag, v)),
+                None if axes.contains(&tag) => {
+                    at.insert(tag, coords.len());
+                    coords.push((tag, v));
+                }
+                None => {}
             }
         }
         let f = make_face(base.bytes.clone(), base.source.clone(), base.index, base.family.clone(), style.to_string(), coords)?;
@@ -347,17 +421,23 @@ impl ScopedFonts<'_> {
             return self.instance(family, style);
         }
         let faces = self.db.read_faces();
-        // The document's fonts first: they stand in for other fonts of the same name.
+        // The document's fonts first: they stand in for other fonts of the same name and style,
+        // and add to the other styles of their family (#2619).
         let named = |f: &&Arc<FontFace>| f.family.eq_ignore_ascii_case(family);
         let own: Vec<&Arc<FontFace>> = self.own().iter().filter(named).collect();
-        let mut cands: Vec<&Arc<FontFace>> = if own.is_empty() { faces.iter().filter(named).collect() } else { own };
+        // An installed face of a style the document has is replaced by it, so it isn't a candidate either.
+        let kept = |f: &&Arc<FontFace>| !own.iter().any(|o| norm(&o.style) == norm(&f.style));
+        let mut cands: Vec<&Arc<FontFace>> = own.iter().copied().chain(faces.iter().filter(named).filter(kept)).collect();
         // No face of that typographic family: the family may be a WWS name, whose faces carry
         // their WWS style names.
         let by_wws = cands.is_empty();
         if by_wws {
             let aliased = |f: &&Arc<FontFace>| has_wws_family(f, family);
             let own: Vec<&Arc<FontFace>> = self.own().iter().filter(aliased).collect();
-            cands = if own.is_empty() { faces.iter().filter(aliased).collect() } else { own };
+            // These faces are told apart by their WWS style names (see `style_of`), not their typographic ones.
+            let wws_style = |f: &FontFace| norm(f.wws.as_ref().map_or(&f.style, |w| &w.1));
+            let kept = |f: &&Arc<FontFace>| !own.iter().any(|o| wws_style(o) == wws_style(f));
+            cands = own.iter().copied().chain(faces.iter().filter(aliased).filter(kept)).collect();
         }
         if cands.is_empty() {
             return None;
@@ -390,7 +470,14 @@ impl ScopedFonts<'_> {
     /// then load order, the document's fonts last) that covers `c`. On native, system fonts are
     /// cataloged and loaded lazily the first time no loaded face covers a character.
     pub fn fallback_for(&self, c: char, exclude: u32, language: Option<&str>) -> Option<Arc<FontFace>> {
-        if let Some(chain) = cjk_chain(c, language).or_else(|| script_chain(c))
+        self.fallback_for_styled(c, exclude, language, None)
+    }
+
+    /// [`Self::fallback_for`] following the style of the font that was asked for: `Some(true)`
+    /// takes the sans chain, so a missing Dotum or Gothic face is replaced by a sans one instead
+    /// of by the first installed serif (#1692). `None` keeps the chain as it was.
+    pub fn fallback_for_styled(&self, c: char, exclude: u32, language: Option<&str>, prefer_sans: Option<bool>) -> Option<Arc<FontFace>> {
+        if let Some(chain) = cjk_chain(c, language, prefer_sans).or_else(|| script_chain(c))
             && let Some(f) = chain.iter().find_map(|family| self.chain_face(family, c, exclude))
         {
             return Some(f);

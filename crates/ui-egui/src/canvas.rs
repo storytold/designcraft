@@ -14,12 +14,14 @@ use serde_json::{Value, json};
 
 use crate::{DesignApp, ScreenMode, View, theme::Tokens};
 
+mod caret;
 mod column_guides;
 mod frames;
 mod guides;
 mod ime;
 mod input;
 mod page_decor;
+mod place_cursor;
 mod render;
 mod rulers;
 mod scroll;
@@ -28,41 +30,47 @@ mod tool_overlays;
 mod view;
 
 use column_guides::{COLUMN_DRAG, ColumnDrag, column_guide_at, spread_x_across};
-use frames::{draw_frames, draw_selection};
 #[cfg(test)]
-use frames::{item_canvas_xf, overset_frames, overset_marks, ported_frames, text_frames_in};
+pub(crate) use frames::item_canvas_xf;
+#[cfg(test)]
+#[cfg(test)]
+use frames::{LinkBadge, frame_x, overset_frames, overset_marks, ported_frames, text_frames_in};
+use frames::{draw_frames, draw_link_badge, draw_selection, link_badges, link_statuses};
 use guides::{GUIDE_DRAG, GUIDE_PRESS, GuideDrag, GuidePress, guide_readout, guide_spot, moving_guides, readout_at};
 #[cfg(test)]
 use guides::{guide_at, guide_drag_delta, guide_measure};
 use ime::ime_canvas_pass;
 pub(crate) use ime::{CanvasIme, ime_observe};
 pub(crate) use input::forwarded_keys;
-pub use input::{begin_frame, context_menu_open};
+pub use input::{begin_frame, context_menu_open, drop_frame};
 use input::{context_menu, draw_cursor_badge, handle_input, pointer_elsewhere};
 #[cfg(test)]
 use input::{press_count, release_clicks};
 #[cfg(test)]
 use page_decor::{MAX_BASELINES, baseline_grid_lines};
 use page_decor::{dashed, draw_flattener_preview, draw_guides, shown_area};
-pub use render::DisplayKey;
 use render::render_texture;
+pub use render::{DisplayKey, color_at};
 #[cfg(test)]
 use render::{c32, invalidate_on_display_change, screen_options};
 pub(crate) use rulers::fmt_tick;
 #[cfg(test)]
 use rulers::ruler_pieces;
+#[cfg(test)]
+use rulers::zero_point_at;
 use rulers::{draw_rulers, ruler_units_menus};
 use scroll::{mods, navigation_space, scrollbars, spring_zoom_mode};
 pub use text_overlay::selected_text;
 use text_overlay::{draw_dynamic_spelling, draw_hidden_characters};
 #[cfg(test)]
-use text_overlay::{draw_text_selection, hidden_marks};
+use text_overlay::{draw_text_selection, frame_hidden_marks, hidden_marks};
 use tool_overlays::draw_tool_overlays;
 pub(crate) use view::page_in_view;
 use view::present_fit;
 pub use view::{
-    apply_view_request, can_go_through_history, current_page, current_parent_page, current_slot, current_spread, current_spread_page, drop_point,
-    fit, go_through_history, go_to_page, set_zoom, show_spread, step_spread, view_centre, zoom_at,
+    PageBox, apply_view_request, can_go_through_history, current_page, current_parent_page, current_slot, current_spread, current_spread_page,
+    drop_point, fit, go_through_history, go_to_page, go_to_spread_rect, page_box, page_box_go, page_target, set_zoom, show_spread, step_spread,
+    view_centre, zoom_at,
 };
 
 pub const RULER: f32 = 15.0;
@@ -133,6 +141,13 @@ impl Xf {
     }
 }
 
+/// Whether the canvas rectangle `r`, grown by `margin` screen points, reaches into `clip`. A
+/// rectangle with a coordinate that is not finite counts as in view.
+fn in_view(xf: &Xf, clip: Rect, r: DRect, margin: f32) -> bool {
+    let s = xf.rect(r);
+    !s.is_finite() || s.expand(margin).intersects(clip)
+}
+
 /// A guide being dragged out or moved: its line, what caught it, and where it is beside the pointer (#1282).
 fn draw_guide_drag(app: &DesignApp, painter: &egui::Painter, xf: &Xf, g: &GuideDrag, p: Pos2, rect: Rect, t: &Tokens) {
     let col = Color32::from_rgb(74, 227, 255);
@@ -188,7 +203,9 @@ fn paint_render(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Documen
             // Preview: only the shown area of each spread keeps its content.
             for slot in &layout.slots {
                 let r = shown_area(app, doc, xf, slot);
-                painter.with_clip_rect(r.intersect(screen)).add(egui::Shape::mesh(mesh.clone()));
+                if r.intersects(screen) {
+                    painter.with_clip_rect(r.intersect(screen)).add(egui::Shape::mesh(mesh.clone()));
+                }
             }
         } else {
             painter.add(egui::Shape::mesh(mesh));
@@ -208,10 +225,69 @@ fn present_click(app: &mut DesignApp, ui: &egui::Ui, resp: &egui::Response, rect
     }
 }
 
+/// Where the canvas of the pane that has the keyboard was drawn in this pass: its response id, for [`take_key_focus`].
+/// One per viewport (`key_target`): the second window's canvas is that window's key target, which the root pass must
+/// not take.
+const KEY_TARGET: &str = "canvas_key_target";
+
+/// The key-target slot of `viewport`.
+fn key_target(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(KEY_TARGET).with(viewport)
+}
+
+/// Where the canvas of a pane was drawn the pass before: its response id, to tell whether it holds egui focus.
+const CANVAS_LAST: &str = "canvas_last_response";
+
+/// The canvas is the window's default key target, as the page is in InDesign: with nothing else holding egui focus at the
+/// end of the pass, the canvas takes it. The craft UI runtime's key stage leaves Escape, Tab and the clipboard events in
+/// egui's input while egui focus is on an app widget (`FocusedRecord::foreign`), but strips them for the framework when
+/// nothing has focus, which is what the app's own canvas code (tool keys, text editing, Presentation, the shortcut
+/// dispatcher) cannot read. The end of the pass, not the canvas's own place in it: a framework focus move (Tab to the next
+/// stop) gives its focus when that stop registers, which can be after the canvas is drawn, and it must not lose it to the
+/// canvas. Not while a dialog, Quick Apply, the About window or an open framework popup or menu takes the keys; the
+/// focus a click gave stays where it is. Each viewport's pass takes its own canvas: the root window's at the end of its
+/// pass, New Window's at the end of its own.
+pub(crate) fn take_key_focus(app: &DesignApp, ctx: &egui::Context) {
+    use craft_ui_widgets::runtime::overlay::{OpenFilter, any_open};
+    // `egui::Id` has no `Default`, so `remove_temp` cannot take it: read it, then remove it.
+    let key = key_target(ctx.viewport_id());
+    let Some(canvas) = ctx.data(|data| data.get_temp::<egui::Id>(key)) else { return };
+    ctx.data_mut(|data| data.remove::<egui::Id>(key));
+    if ctx.memory(|memory| memory.focused().is_some())
+        || app.ui.dialog.is_some()
+        || app.ui.palette.is_some()
+        || app.ui.about
+        || any_open(ctx, OpenFilter::Keys)
+    {
+        return;
+    }
+    ctx.memory_mut(|memory| memory.request_focus(canvas));
+}
+
+/// View ▸ Show Link Badges: each placed graphic's link status in its corner.
+fn draw_link_badges(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Painter, doc: &Document, layout: &CanvasLayout, xf: &Xf) {
+    if !app.ui.link_badge {
+        return;
+    }
+    let status = link_statuses(app, ctx, doc);
+    for (c, badge, col) in link_badges(doc, layout, xf, &status) {
+        draw_link_badge(painter, c, badge, col);
+    }
+}
+
 /// Lay out the canvas, scrollbars and rulers, presentation mode, fit/view state, input handling and painting.
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     let outer = ui.available_rect_before_wrap();
+    // A sizing or measuring run of the dock's body shows the canvas too: the framework runs a body more than once to find
+    // its size, in a scope of its own and not always over the rect it then draws in. The canvas fills what it is given, so
+    // such a run only takes that space. The view rect, the render, the pane's focus record, the cursor, the menus and the
+    // task bar belong to the run that is drawn: from a measuring run they rendered the texture at the measured size,
+    // recorded a view rect and a focus target the drawn canvas does not have, and took the pass's input twice.
+    if ui.is_sizing_pass() || craft_ui_widgets::runtime::measure::active(ui.ctx()) {
+        ui.allocate_rect(outer, Sense::hover());
+        return;
+    }
     let rot = app.view().map_or(0, |v| v.rotation % 4);
     let presenting = app.ui.screen_mode == ScreenMode::Presentation;
     // Scrollbars sit outside the view (right and bottom); rulers and the view share the rest.
@@ -222,7 +298,18 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let screen = if rulers { Rect::from_min_max(full.min + vec2(RULER, RULER), full.max) } else { full };
     let rect = view_rect(screen, rot);
     app.canvas_rect = Some(rect);
-    let resp = ui.allocate_rect(full, Sense::click_and_drag());
+    // Not a Tab stop: egui's Tab traversal never lands on the canvas (the framework's panels cycle among themselves and Tab on
+    // the page hides them). A widget that is not `FOCUSABLE` cannot hold focus either (egui drops it where the widget is
+    // made), so the canvas is focusable exactly while it has focus: it takes focus by request (`take_key_focus`, a click) and
+    // then keeps it, and Tab from another widget cannot reach it.
+    let last = egui::Id::unique(CANVAS_LAST).with(app.pane);
+    let held = ui.data(|data| data.get_temp::<egui::Id>(last)).is_some_and(|id| ui.memory(|memory| memory.has_focus(id)));
+    let resp = ui.allocate_rect(full, if held { Sense::click_and_drag() } else { Sense::CLICK | Sense::DRAG });
+    ui.data_mut(|data| data.insert_temp(last, resp.id));
+    if input::keyboard_pane(app) {
+        let key = key_target(ui.ctx().viewport_id());
+        ui.data_mut(|data| data.insert_temp(key, resp.id));
+    }
     if presenting {
         // One spread at a time, as large as the screen allows; a click shows the next one,
         // Shift-click the previous one. Tools and selection don't see the input.
@@ -233,6 +320,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             fit(app, rect, "spread");
         }
         handle_input(app, ui, &resp, rect);
+        view::follow_caret(app, ui.ctx(), rect);
     }
     if bars {
         scrollbars(app, ui, outer, screen, rect, &t);
@@ -252,8 +340,11 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let preview = app.ui.screen_mode != ScreenMode::Normal;
     let bg = if app.ui.screen_mode == ScreenMode::Presentation { Color32::BLACK } else { t.pasteboard };
     painter.rect_filled(screen, 0.0, bg);
+    // The spreads whose pages, shadow or edge reach into the view: the others paint none of them.
+    let clip = painter.clip_rect();
+    let in_sight: Vec<&SpreadSlot> = layout.slots.iter().filter(|slot| in_view(&xf, clip, slot.bounds, 2.0)).collect();
     // Page shadow: a hard 1.5 pt black offset on the right and bottom (InDesign 2026).
-    for slot in &layout.slots {
+    for slot in &in_sight {
         let r = xf.rect(slot.bounds);
         painter.rect_filled(r.translate(vec2(1.5, 1.5)), 0.0, Color32::BLACK);
     }
@@ -261,7 +352,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     // not the shadow's black, until its render arrives.
     let [r, g, b, _] = doc.resolve_color(designcraft_color::swatch::PAPER, 1.0).unwrap_or(designcraft_color::Color::WHITE).to_rgba8(1.0);
     let paper = Color32::from_rgb(r, g, b);
-    for slot in &layout.slots {
+    for slot in &in_sight {
         for page in doc.spread(slot.spread).map(|sp| sp.pages.as_slice()).unwrap_or_default() {
             painter.rect_filled(xf.rect(slot.xf.transform_rect_bbox(page.bounds())), 0.0, paper);
         }
@@ -271,8 +362,11 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     paint_render(app, &painter, &xf, &doc, &layout, screen, preview);
     crate::separations::paint(app, ui.ctx(), &painter, &xf, &layout, screen);
     let hair = 1.0 / ui.ctx().pixels_per_point();
-    for slot in &layout.slots {
-        painter.rect_stroke(xf.rect(slot.bounds), 0.0, Stroke::new(hair, Color32::from_rgb(0x4a, 0x4a, 0x4a)), StrokeKind::Outside);
+    for slot in &in_sight {
+        painter.rect_stroke(xf.rect(slot.bounds), 0.0, Stroke::new(hair, page_decor::PAGE_EDGE), StrokeKind::Outside);
+        if let Some(spread) = doc.spread(slot.spread) {
+            page_decor::draw_spine(&painter, &xf, slot, spread);
+        }
     }
     if !preview {
         let drag = ui.data(|d| d.get_temp::<GuideDrag>(egui::Id::unique(GUIDE_DRAG)));
@@ -311,6 +405,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             painter.circle_stroke(c, 8.0, Stroke::new(1.5, Color32::from_white_alpha(170)));
             painter.circle_stroke(c, 4.0, Stroke::new(1.5, Color32::from_white_alpha(170)));
         }
+        draw_link_badges(app, ui.ctx(), &painter, &doc, &layout, &xf);
     }
     draw_tool_overlays(app, &painter, &xf);
     ime_canvas_pass(app, ui.ctx(), &xf);
@@ -319,6 +414,8 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         ruler_units_menus(app, &resp, full, rect, &doc);
     }
     context_menu(app, ui, &resp);
+    // The task bar hangs in an area of its own, shown from the drawn run only (a measuring run returned above): from a
+    // measuring run too, its components would open their stages twice in one pass, under the ids the real run gives them.
     if let Some(r) = sel_rect
         && !preview
         && r.intersects(screen)
@@ -327,44 +424,143 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     }
     // Cursor.
     if let Some(p) = resp.hover_pos().filter(|p| screen.contains(*p) && !elsewhere) {
-        let wants_text = app.session.wants_text();
-        let space = navigation_space(app, ui.ctx());
-        let zoom = spring_zoom_mode(app, ui.ctx(), space);
-        let middle = ui.input(|i| i.pointer.middle_down());
-        let alt_hand: bool = ui.data(|d| d.get_temp(egui::Id::unique(("canvas_alt_hand", app.pane)))).unwrap_or(false);
-        let tool_drag: bool = ui.data(|d| d.get_temp(egui::Id::unique(("canvas_pointer_down", app.pane)))).unwrap_or(false);
-        let alt_text = wants_text && !tool_drag && ui.input(|i| i.modifiers.alt);
-        let c = if middle || alt_hand {
-            Cursor::HandGrab
-        } else if zoom {
-            if ui.input(|i| i.modifiers.alt) { Cursor::ZoomOut } else { Cursor::ZoomIn }
-        } else if (space && !ui.input(|i| i.modifiers.command)) || alt_text {
-            Cursor::Hand
-        } else {
-            app.session.cursor(xf.to_canvas(p), ui.input(|i| mods(i, false)), app.view_info())
-        };
-        // A column guide that a press would drag, or one being dragged: a resize cursor across it.
-        let dragging = ui.data(|d| d.get_temp::<ColumnDrag>(egui::Id::unique((COLUMN_DRAG, app.pane)))).map(|g| g.spread);
-        let column = dragging.or_else(|| {
-            let menu_open = context_menu_open(ui.ctx());
-            (!space && !zoom && !middle && !alt_hand && !tool_drag && !menu_open && xf.rot == 0)
-                .then(|| column_guide_at(app, &xf, p).map(|h| h.0))
-                .flatten()
-        });
-        let c = match column {
-            Some(r) if spread_x_across(app, r) => Cursor::ResizeH,
-            Some(_) => Cursor::ResizeV,
-            None => c,
-        };
+        let c = pointer_cursor(app, ui, &xf, p);
         let icon = crate::cursors::show(ui.ctx(), &mut app.cursors, c, p);
         ui.ctx().set_cursor_icon(icon);
         draw_cursor_badge(&painter, p, c, &t);
+        if c == Cursor::LoadedGraphic {
+            draw_loaded_thumbnail(app, &painter, p, &t);
+        }
     }
     // A second viewport has no panels, dialogs or Quick Apply after its canvas: observe here,
     // once, as the end of its pass. The root viewport observes at the end of `DesignApp::ui`.
     if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
         ime_observe(app, ui.ctx());
     }
+}
+
+/// The cursor under the pointer at `p` over the canvas: the navigation hands, then the guide
+/// resize cursors, then the active tool's.
+fn pointer_cursor(app: &mut DesignApp, ui: &egui::Ui, xf: &Xf, p: Pos2) -> Cursor {
+    let wants_text = app.session.wants_text();
+    let space = navigation_space(app, ui.ctx());
+    let zoom = spring_zoom_mode(app, ui.ctx(), space);
+    let middle = ui.input(|i| i.pointer.middle_down());
+    let alt_hand: bool = ui.data(|d| d.get_temp(egui::Id::unique(("canvas_alt_hand", app.pane)))).unwrap_or(false);
+    let tool_drag: bool = ui.data(|d| d.get_temp(egui::Id::unique(("canvas_pointer_down", app.pane)))).unwrap_or(false);
+    let alt_text = wants_text && !tool_drag && ui.input(|i| i.modifiers.alt);
+    let c = if middle || alt_hand {
+        Cursor::HandGrab
+    } else if zoom {
+        if ui.input(|i| i.modifiers.alt) { Cursor::ZoomOut } else { Cursor::ZoomIn }
+    } else if (space && !ui.input(|i| i.modifiers.command)) || alt_text {
+        Cursor::Hand
+    } else {
+        app.session.cursor(xf.to_canvas(p), ui.input(|i| mods(i, false)), app.view_info())
+    };
+    // A column guide that a press would drag, or one being dragged: a resize cursor across it.
+    let dragging = ui.data(|d| d.get_temp::<ColumnDrag>(egui::Id::unique((COLUMN_DRAG, app.pane)))).map(|g| g.spread);
+    let column = dragging.or_else(|| {
+        let menu_open = context_menu_open(ui.ctx());
+        (!space && !zoom && !middle && !alt_hand && !tool_drag && !menu_open && xf.rot == 0)
+            .then(|| column_guide_at(app, xf, p).map(|h| h.0))
+            .flatten()
+    });
+    let c = match column {
+        Some(r) if spread_x_across(app, r) => Cursor::ResizeH,
+        Some(_) => Cursor::ResizeV,
+        None => c,
+    };
+    // A ruler guide being dragged keeps the cursor across it until it is dropped, over the
+    // canvas too (the tool's cursor took over as soon as the pointer left the ruler). Only
+    // while the button is down: a drag state left behind by a skipped release doesn't stick.
+    let dragging = ui.input(|i| i.pointer.primary_down());
+    match ui.data(|d| d.get_temp::<GuideDrag>(egui::Id::unique(GUIDE_DRAG))).filter(|_| dragging).map(|g| g.orientation) {
+        Some(designcraft_doc::Orientation::Horizontal) => Cursor::ResizeV,
+        Some(designcraft_doc::Orientation::Vertical) => Cursor::ResizeH,
+        None => c,
+    }
+}
+
+/// Longest side of the loaded place cursor's thumbnail, in points.
+const LOADED_THUMB: f32 = 128.0;
+
+/// The loaded place cursor's thumbnail, as InDesign shows it: the graphic, at most 128 pt on its
+/// longer side, hanging from the pointer, with an image badge in its corner.
+fn draw_loaded_thumbnail(app: &DesignApp, painter: &egui::Painter, p: Pos2, t: &Tokens) {
+    let (Some(l), Ok(st)) = (app.session.loaded.as_ref(), app.session.doc()) else { return };
+    let (w, h) = (l.size.0 as f32, l.size.1 as f32);
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return;
+    }
+    let k = LOADED_THUMB / w.max(h);
+    let r = Rect::from_min_size(p + vec2(2.0, 2.0), vec2(w * k, h * k));
+    if let Some(tex) = loaded_thumb_texture(painter.ctx(), &st.doc, l.asset, l.size) {
+        painter.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_white_alpha(225));
+    } else {
+        // Not drawable here (an unreadable file): its frame only.
+        painter.rect_stroke(r, 0.0, Stroke::new(1.0, t.measure_text), StrokeKind::Inside);
+    }
+    let badge = Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(16.0, 12.0));
+    painter.rect_filled(badge, 2.0, t.measure_bg);
+    let ink = Stroke::new(1.2, t.measure_text);
+    let inner = badge.shrink2(vec2(3.0, 2.5));
+    painter.rect_stroke(inner, 0.5, ink, StrokeKind::Middle);
+    painter.add(egui::Shape::line(
+        vec![pos2(inner.min.x, inner.max.y), pos2(inner.min.x + 3.5, inner.min.y + 2.5), pos2(inner.max.x, inner.max.y)],
+        ink,
+    ));
+    place_cursor::draw_loaded_count(app, painter, badge);
+}
+
+/// The loaded graphic's thumbnail texture, cached per image data.
+fn loaded_thumb_texture(ctx: &egui::Context, doc: &Document, asset: designcraft_doc::AssetId, size: (f64, f64)) -> Option<egui::TextureHandle> {
+    let a = doc.assets.get(&asset)?;
+    // Twice the thumbnail's size in pixels, for high-density screens.
+    let scale = (2.0 * f64::from(LOADED_THUMB) / size.0.max(size.1)).min(1.0);
+    proxy_texture(ctx, "loaded_thumb", &a.data, a.page, size.0, scale, 1024)
+}
+
+/// A texture of `data` drawn `width_pt` wide at `scale` device pixels per point for an overlay,
+/// cached per image data, without waiting for a decode: an image still decoding in the
+/// background shows another cached level of it (redrawn as decodes finish), or nothing yet.
+pub(super) fn proxy_texture(
+    ctx: &egui::Context,
+    name: &str,
+    data: &designcraft_doc::AssetData,
+    page: u32,
+    width_pt: f64,
+    scale: f64,
+    max_side: usize,
+) -> Option<egui::TextureHandle> {
+    use designcraft_render::images::{Mip, generation, mip_now};
+    let key = egui::Id::unique((name, data.key(), page));
+    // `None`: the level asked for; else the generation a stand-in was drawn at.
+    let cached = ctx.data(|d| d.get_temp::<(egui::TextureHandle, Option<u64>)>(key));
+    if let Some((t, stand_in)) = &cached
+        && stand_in.is_none_or(|g| g == generation())
+    {
+        return Some(t.clone());
+    }
+    let shown = generation();
+    let (pm, ready) = match mip_now(data, page, width_pt, scale) {
+        Mip::Ready(pm) => (pm, true),
+        Mip::Pending(Some(pm)) => (pm, false),
+        Mip::Pending(None) => return cached.map(|(t, _)| t),
+        Mip::Failed => {
+            ctx.data_mut(|d| d.remove::<(egui::TextureHandle, Option<u64>)>(key));
+            return None;
+        }
+    };
+    let (pw, ph) = (pm.width() as usize, pm.height() as usize);
+    if pw == 0 || ph == 0 {
+        return None;
+    }
+    let ci = egui::ColorImage::from_rgba_premultiplied([pw, ph], pm.data_as_u8_slice());
+    let max = ctx.input(|i| i.max_texture_side).min(max_side);
+    let t = ctx.load_texture(name, crate::widgets::fit_texture(ci, max), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, (t.clone(), (!ready).then_some(shown))));
+    Some(t)
 }
 
 /// Presses in a row on the canvas: the last press's count, and where and when it was released
@@ -384,5 +580,8 @@ mod parent_canvas_tests;
 #[path = "guide_selection_tests.rs"]
 mod guide_selection_tests;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+mod successor_tests;
 #[cfg(test)]
 mod tests;

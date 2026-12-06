@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use designcraft_doc::{CharAttrs, Document, Story};
+use designcraft_doc::{CharAttrs, Document, Story, Styles};
 use designcraft_fonts::FontSource;
 use serde_json::{Value, json};
 
@@ -14,7 +14,7 @@ use crate::{Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "font.list", "Fonts in Document", [], None, "{} → [{family, style, characters, missing, styleMissing, source: bundled|installed|document|added (null when missing), matchStatus: exact|styleSubstitute|missing, resolvedFamily, resolvedStyle, replacementFamily, replacementStyle}] (missing first)", has_doc, |s, _| {
+        cmd!(query "font.list", "Fonts in Document", [], None, "{} → [{family, style, characters, inStylesOnly (true when only paragraph, character or composite styles no text uses name it; characters 0), missing, styleMissing, source: bundled|installed|document|added (null when missing), matchStatus: exact|styleSubstitute|missing, resolvedFamily, resolvedStyle, replacementFamily, replacementStyle, fsType, restrictedLicence, bitmapOnly, noSubsetting, editable, previewPrint (the OS/2 fsType embedding bits of the face that sets the text and what they mean; null when missing or the face has no OS/2 table)}] (missing first)", has_doc, |s, _| {
             Ok(Value::Array(list(&s.doc()?.doc)))
         }),
         cmd!(
@@ -75,27 +75,93 @@ pub(super) struct UsedFont {
     pub resolved_style: String,
     pub replacement_family: String,
     pub replacement_style: String,
+    /// The OS/2 `fsType` of the face that sets the text (`resolved_*`); None when missing or the
+    /// face has no OS/2 table (as are the bits below).
+    pub fs_type: Option<u16>,
+    /// Restricted License embedding (bit 1 without bits 2–3).
+    pub restricted_licence: Option<bool>,
+    /// Bitmap embedding only (bit 9).
+    pub bitmap_only: Option<bool>,
+    /// No subsetting (bit 8): the font may only be embedded whole.
+    pub no_subsetting: Option<bool>,
+    /// Editable embedding (bit 3).
+    pub editable: Option<bool>,
+    /// Preview & Print embedding (bit 2).
+    pub preview_print: Option<bool>,
 }
 
 fn list(d: &Document) -> Vec<Value> {
-    used_fonts(d).into_iter().map(|font| json!(font)).collect()
+    let mut used = FontTally::new();
+    for_each_story(d, &mut |st| tally_story(d, st, &mut used));
+    let in_text: std::collections::BTreeSet<_> = used.keys().cloned().collect();
+    tally_styles(d, &mut used);
+    describe_fonts(d, used)
+        .into_iter()
+        .map(|font| {
+            let in_styles_only = !in_text.contains(&(font.family.clone(), font.style.clone()));
+            let mut value = json!(font);
+            value["inStylesOnly"] = json!(in_styles_only);
+            value
+        })
+        .collect()
 }
 
-type FontTally = BTreeMap<(String, String), (usize, std::collections::BTreeSet<char>)>;
+/// Add (with no characters) the fonts that paragraph, character and composite styles name, so
+/// that a font only an unused style sets is listed, and can be replaced, too. A style is listed
+/// under the font style it resolves to, which is what `font.replace` matches it by.
+fn tally_styles(d: &Document, used: &mut FontTally) {
+    let styles = &d.styles;
+    let paragraph = styles.paragraph.iter().filter_map(|ps| Some((ps.chars.font_family.clone()?, para_font_style(styles, &ps.name))));
+    // A character style that sets no font style takes it from the paragraph it is used in, so no
+    // font style row stands for it: it is left out here, and `font.replace` without a style
+    // still changes it.
+    let character = styles.character.iter().filter_map(|cs| Some((cs.chars.font_family.clone()?, char_font_style(styles, &cs.name)?)));
+    for (family, style) in paragraph.chain(character) {
+        if let Some(composite) = styles.composite_font(&family) {
+            for e in &composite.entries {
+                used.entry((e.family.clone(), e.style.clone())).or_default();
+            }
+        } else {
+            used.entry((family, style)).or_default();
+        }
+    }
+}
+
+/// The font style paragraph style `name` resolves to, through its Based On chain.
+fn para_font_style(styles: &Styles, name: &str) -> String {
+    styles.resolve_para_style(name).1.font_style
+}
+
+/// The font style character style `name` sets, through its Based On chain; None when none does
+/// (the style then takes it from the paragraph it is used in).
+fn char_font_style(styles: &Styles, name: &str) -> Option<String> {
+    styles.char_style_attrs(name).font_style
+}
+
+pub(super) type FontTally = BTreeMap<(String, String), (usize, std::collections::BTreeSet<char>)>;
 
 /// Count the characters of every run of one story against the font each resolves to.
 fn tally_story(d: &Document, st: &Story, used: &mut FontTally) {
-    let ranges = st.para_ranges();
-    for (pi, r) in ranges.iter().enumerate() {
-        let (_, base) = d.styles.resolve_para(&st.paras[pi]);
+    tally_range(d, st, 0..st.text.len(), used);
+}
+
+/// Count the characters in the byte range `within` of a story against the font each resolves to;
+/// a composite font counts each character under the font of its entry. An empty paragraph counts
+/// the font of its mark, which still sets its line.
+pub(super) fn tally_range(d: &Document, st: &Story, within: std::ops::Range<usize>, used: &mut FontTally) {
+    let to_end = within.end >= st.text.len();
+    for (pi, r) in st.para_ranges().iter().enumerate() {
+        let Some(para) = st.paras.get(pi) else { continue };
+        let (_, base) = d.styles.resolve_para(para);
+        let mark = r.is_empty() && within.start <= r.start && (r.start < within.end || to_end);
         for (rr, fmt) in st.runs() {
-            let n = st.text[rr.start.max(r.start)..rr.end.min(r.end).max(rr.start.max(r.start))].chars().count();
-            if n == 0 && !(r.is_empty() && rr.contains(&r.start)) {
+            let start = rr.start.max(r.start).max(within.start);
+            let text = st.text.get(start..rr.end.min(r.end).min(within.end).max(start)).unwrap_or("");
+            if text.is_empty() && !(mark && rr.contains(&r.start)) {
                 continue;
             }
             let p = d.styles.resolve_char(&base, fmt);
             if let Some(f) = d.styles.composite_font(&p.font_family) {
-                let text = st.text.get(rr.start.max(r.start)..rr.end.min(r.end).max(rr.start.max(r.start))).unwrap_or("");
                 for c in text.chars() {
                     if let Some(e) = f.entry(c) {
                         let entry = used.entry((e.family.clone(), e.style.clone())).or_default();
@@ -105,17 +171,23 @@ fn tally_story(d: &Document, st: &Story, used: &mut FontTally) {
                 }
             } else {
                 let entry = used.entry((p.font_family, p.font_style)).or_default();
-                entry.0 += n;
-                entry.1.extend(st.text.get(rr.start.max(r.start)..rr.end.min(r.end).max(rr.start.max(r.start))).unwrap_or("").chars());
+                entry.0 += text.chars().count();
+                entry.1.extend(text.chars());
             }
         }
     }
 }
 
 pub(super) fn used_fonts(d: &Document) -> Vec<UsedFont> {
-    let db = designcraft_fonts::FontDb::global().scoped(d.font_scope);
     let mut used = FontTally::new();
     for_each_story(d, &mut |st| tally_story(d, st, &mut used));
+    describe_fonts(d, used)
+}
+
+/// The tallied fonts as this document's fonts resolve them: missing, a substitute style, or the
+/// face itself (missing ones first).
+pub(super) fn describe_fonts(d: &Document, used: FontTally) -> Vec<UsedFont> {
+    let db = designcraft_fonts::FontDb::global().scoped(d.font_scope);
     let mut out: Vec<UsedFont> = used
         .into_iter()
         .map(|((family, style), (n, characters))| {
@@ -124,6 +196,8 @@ pub(super) fn used_fonts(d: &Document) -> Vec<UsedFont> {
             let resolved = db.face(&family, &style);
             let characters: Vec<char> = characters.into_iter().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).collect();
             let replacement = db.replacement_face(&family, &style, &characters);
+            let fs_type = (!missing).then(|| resolved.fs_type()).flatten();
+            let bit = |mask: u16| fs_type.map(|t| t & mask != 0);
             let source = (!missing).then(|| match db.face(&family, &style).source {
                 FontSource::Bundled => "bundled",
                 FontSource::Installed(_) => "installed",
@@ -148,6 +222,12 @@ pub(super) fn used_fonts(d: &Document) -> Vec<UsedFont> {
                 resolved_style: resolved.style.clone(),
                 replacement_family: replacement.family.clone(),
                 replacement_style: replacement.style.clone(),
+                fs_type,
+                restricted_licence: fs_type.map(|_| resolved.restricted_licence()),
+                bitmap_only: bit(0x0200),
+                no_subsetting: bit(0x0100),
+                editable: bit(0x0008),
+                preview_print: bit(0x0004),
             }
         })
         .collect();
@@ -155,10 +235,12 @@ pub(super) fn used_fonts(d: &Document) -> Vec<UsedFont> {
     out
 }
 
-/// Replace the font in a sparse attribute set (only where the family is set); true when it changed.
-fn swap(a: &mut CharAttrs, family: &str, style: Option<&str>, to_family: &str, to_style: Option<&str>) -> bool {
+/// Replace the font in a sparse attribute set (only where the family is set); `effective` is the
+/// font style the set resolves to (None when it takes the style from elsewhere, so it matches no
+/// given style). True when it changed.
+fn swap(a: &mut CharAttrs, effective: Option<&str>, family: &str, style: Option<&str>, to_family: &str, to_style: Option<&str>) -> bool {
     let fam_ok = a.font_family.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(family));
-    let style_ok = style.is_none_or(|s| a.font_style.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(s)));
+    let style_ok = style.is_none_or(|s| effective.is_some_and(|e| e.eq_ignore_ascii_case(s)));
     if !fam_ok || !style_ok {
         return false;
     }
@@ -237,10 +319,12 @@ fn replace(s: &mut Session, p: &Value) -> Result<Value> {
         if styles_too {
             let st = d.styles_mut();
             for ps in &mut st.paragraph {
-                changed += swap(&mut ps.chars, &family, style.as_deref(), &to_family, to_style.as_deref()) as usize;
+                let effective = para_font_style(&original_styles, &ps.name);
+                changed += swap(&mut ps.chars, Some(&effective), &family, style.as_deref(), &to_family, to_style.as_deref()) as usize;
             }
             for cs in &mut st.character {
-                changed += swap(&mut cs.chars, &family, style.as_deref(), &to_family, to_style.as_deref()) as usize;
+                let effective = char_font_style(&original_styles, &cs.name);
+                changed += swap(&mut cs.chars, effective.as_deref(), &family, style.as_deref(), &to_family, to_style.as_deref()) as usize;
             }
             for f in &mut st.composite_fonts {
                 for e in &mut f.entries {
@@ -295,6 +379,55 @@ mod tests {
         assert!(s.execute("font.list", &json!({})).unwrap().as_array().unwrap().iter().all(|f| f["missing"] == false));
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(before, s.execute("font.list", &json!({})).unwrap());
+    }
+
+    /// `font.list` reports each face's OS/2 fsType and what its bits allow, so a caller can
+    /// refuse a face whose licence doesn't allow the export it is about to make.
+    #[test]
+    fn font_list_reports_the_embedding_licence_bits() {
+        use designcraft_fonts::testing::{font_with, with_fs_type, with_table_len};
+        const FAMILY: &str = "DocFont List FsType";
+        const FS_TYPES: [u16; 3] = [0x0002, 0x0108, 0x0204];
+        for fs_type in FS_TYPES {
+            designcraft_fonts::FontDb::global()
+                .add_font(with_fs_type(font_with(&format!("{FAMILY} {fs_type:04x}"), &['W']).unwrap(), fs_type).unwrap());
+        }
+        // An OS/2 table cut to nothing can't be read: as if the font had none.
+        designcraft_fonts::FontDb::global().add_font(with_table_len(font_with(&format!("{FAMILY} no OS/2"), &['W']).unwrap(), b"OS/2", 0).unwrap());
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        // "W W W W Plain Gone": each W in one of the fonts above, Plain in the default (bundled)
+        // font, Gone in a family that isn't available.
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "W W W W Plain Gone"})).unwrap();
+        let sid = s.doc().unwrap().doc.item(designcraft_doc::ItemId(r["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+        let set = |s: &mut Session, at: usize, end: usize, family: &str| {
+            s.execute("text.select", &json!({"story": sid.0, "anchor": at, "focus": end})).unwrap();
+            s.execute("type.char", &json!({"fontFamily": family, "fontStyle": "Regular"})).unwrap();
+        };
+        for (i, fs_type) in FS_TYPES.into_iter().enumerate() {
+            set(&mut s, i * 2, i * 2 + 1, &format!("{FAMILY} {fs_type:04x}"));
+        }
+        set(&mut s, 6, 7, &format!("{FAMILY} no OS/2"));
+        set(&mut s, 14, 18, "Nonexistent Sans");
+        let l = s.execute("font.list", &json!({})).unwrap();
+        let rows = l.as_array().unwrap();
+        let entry = |family: &str| rows.iter().find(|f| f["family"] == family).unwrap_or_else(|| panic!("{family}: {l}"));
+        let bits = |e: &Value| ["fsType", "restrictedLicence", "bitmapOnly", "noSubsetting", "editable", "previewPrint"].map(|k| e[k].clone());
+        let (t, f) = (json!(true), json!(false));
+        assert_eq!(entry(&format!("{FAMILY} 0002"))["source"], "added", "{l}");
+        assert_eq!(bits(entry(&format!("{FAMILY} 0002"))), [json!(0x0002), t.clone(), f.clone(), f.clone(), f.clone(), f.clone()], "{l}");
+        assert_eq!(bits(entry(&format!("{FAMILY} 0108"))), [json!(0x0108), f.clone(), f.clone(), t.clone(), t.clone(), f.clone()], "{l}");
+        assert_eq!(bits(entry(&format!("{FAMILY} 0204"))), [json!(0x0204), f.clone(), t.clone(), f.clone(), f.clone(), t.clone()], "{l}");
+        // The bundled fonts are OFL: installable embedding, every bit clear.
+        let bundled = rows.iter().find(|r| r["source"] == "bundled").unwrap_or_else(|| panic!("no bundled face: {l}"));
+        assert_eq!(bits(bundled), [json!(0), f.clone(), f.clone(), f.clone(), f.clone(), f], "{l}");
+        // A face without an OS/2 table doesn't say what its licence allows.
+        assert_eq!(entry(&format!("{FAMILY} no OS/2"))["missing"], false, "{l}");
+        assert_eq!(bits(entry(&format!("{FAMILY} no OS/2"))), [(); 6].map(|()| Value::Null), "{l}");
+        // A missing face has no file to read.
+        let missing = entry("Nonexistent Sans");
+        assert_eq!(missing["missing"], true, "{l}");
+        assert_eq!(bits(missing), [(); 6].map(|()| Value::Null), "{l}");
     }
 
     #[test]
@@ -468,5 +601,39 @@ mod resolution_tests {
         assert_eq!(after[0]["matchStatus"], "exact");
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(before, s.execute("font.list", &json!({})).unwrap());
+    }
+
+    /// #2618: a face's legacy family name with a style it doesn't have (`Source Serif 4
+    /// Semibold` `Regular`, which the lookup takes to Source Serif 4 Regular) is a substitute,
+    /// not exact; the typographic name and an alternate spelling of it stay exact.
+    #[test]
+    fn a_legacy_family_name_resolving_to_another_face_is_a_style_substitute() {
+        let status = |family: &str, style: &str| {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            s.execute("frame.create", &json!({"rect":[20,20,300,400],"content":"text","text":"Body"})).unwrap();
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let sid = *d.stories.keys().next().unwrap();
+            d.story_mut(sid).unwrap().format_chars(0..4, |f| {
+                f.over.font_family = Some(family.into());
+                f.over.font_style = Some(style.into());
+            });
+            let list = s.execute("font.list", &json!({})).unwrap();
+            let font = list.as_array().unwrap().iter().find(|f| f["family"] == family).cloned().unwrap();
+            let preflight = s.execute("preflight.run", &json!({})).unwrap();
+            let flagged = preflight["issues"].as_array().unwrap().iter().any(|i| i["kind"] == "missingFontStyle");
+            (font, flagged)
+        };
+        let (font, flagged) = status("Source Serif 4 Semibold", "Regular");
+        assert_eq!((font["resolvedFamily"].as_str(), font["resolvedStyle"].as_str()), (Some("Source Serif 4"), Some("Regular")), "{font}");
+        assert_eq!(font["matchStatus"], "styleSubstitute", "{font}");
+        assert_eq!(font["styleMissing"], true);
+        assert_eq!(font["missing"], false);
+        assert!(flagged, "preflight reports the substituted style");
+        for (family, style) in [("Source Serif 4", "Semibold"), ("Source Serif 4 (OTF)", "Semibold"), ("Source Serif 4", "Regular")] {
+            let (font, flagged) = status(family, style);
+            assert_eq!(font["matchStatus"], "exact", "{family} {style}: {font}");
+            assert!(!flagged, "{family} {style}");
+        }
     }
 }

@@ -1,4 +1,4 @@
-use super::guides::{guide_at, over_item};
+use super::guides::{guide_at, over_handle, over_item};
 use super::rulers::ruler_pieces;
 use super::{CanvasLayout, DRect, DesignApp, Document, Point, Pos2, Rect, ScreenMode, SpreadRef, Xf, json};
 
@@ -51,9 +51,9 @@ pub(super) fn column_guide_at(app: &DesignApp, xf: &Xf, p: Pos2) -> Option<(Spre
             _ => None,
         })
     })?;
-    // A ruler guide there takes the press first (see `guide_drag`).
+    // A ruler guide or selection handle there takes the press first (see `guide_drag`).
     let ruler_guide = !app.ui.guides_locked && guide_at(app, xf, p).is_some();
-    (!ruler_guide && !over_item(app, xf, p)).then_some(hit)
+    (!ruler_guide && !over_handle(app, xf, p) && !over_item(app, xf, p)).then_some(hit)
 }
 
 /// Whether spread `r`'s x axis runs across the screen (the spread view is not turned a quarter).
@@ -106,6 +106,7 @@ fn snap_gutter(app: &DesignApp, g: &ColumnDrag, want: f64, shift: bool, zoom: f6
         snap: designcraft_tools::SnapView { smart_dimensions: false, smart_spacing: false, ..app.ui.snap_view() },
         unit: app.ui.units,
         stroke_in_front: false,
+        loaded: None,
     };
     let rect = DRect::new(want, m.y0, want + width, m.y1);
     let s = designcraft_tools::snap::snap(

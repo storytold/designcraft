@@ -56,6 +56,8 @@ impl FontDb {
             catalog: RwLock::new(Vec::new()),
             #[cfg(not(target_arch = "wasm32"))]
             installed_files: Mutex::new(HashMap::new()),
+            #[cfg(not(target_arch = "wasm32"))]
+            styles_tried: RwLock::new(HashMap::new()),
             font_dirs,
             font_files: Vec::new,
             #[cfg(not(target_arch = "wasm32"))]
@@ -199,9 +201,18 @@ impl FontDb {
         self.scoped(0).fallback_for(c, exclude, language)
     }
 
+    /// [`ScopedFonts::fallback_for_styled`] on the shared scope.
+    pub fn fallback_for_styled(&self, c: char, exclude: u32, language: Option<&str>, prefer_sans: Option<bool>) -> Option<Arc<FontFace>> {
+        self.scoped(0).fallback_for_styled(c, exclude, language, prefer_sans)
+    }
+
     /// The box drawn for `face`'s missing glyph (.notdef) when the font's own has no outline, in
     /// font units, y-down: a hollow rectangle across the glyph's advance, cap height tall. `None`
     /// when the font draws its own.
+    ///
+    /// Contract: `Some` means exactly that the font's .notdef (glyph 0) has an empty outline, so
+    /// callers may test `missing_box(face).is_some()` for "this font's .notdef is empty" (PDF export
+    /// prints such a glyph as nothing, while [`FontDb::outline`] and the screen show this box).
     pub fn missing_box(&self, face: &FontFace) -> Option<BezPath> {
         if !font_outline(face, 0).elements().is_empty() {
             return None;
