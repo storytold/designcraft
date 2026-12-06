@@ -800,7 +800,23 @@ fn list(
                         (shown_w > 0.0).then(|| (pw as f64 / (shown_w / 72.0)).round())
                     })();
                     let page = u.page.map(|p| d.page_name(p));
-                    json!({"id": it.id.0, "page": page, "ppi": ppi})
+                    let mut out = json!({"id": it.id.0, "page": page, "ppi": ppi});
+                    // InDesign's Object Layer Options when this placement overrides the file's
+                    // layer visibility: each layer, as listed, and whether the placement shows it.
+                    if let Content::Graphic(g) = &it.content
+                        && let Some(o) = g.layer_options.as_ref().filter(|o| o.has_visibility_overrides())
+                    {
+                        let layers: Vec<Value> = o
+                            .layers
+                            .iter()
+                            .map(|l| {
+                                let name = l.get("Name").map(|n| n.strip_prefix("$ID/").unwrap_or(n)).unwrap_or("");
+                                json!({"name": name, "visible": l.get("CurrentVisibility").or_else(|| l.get("OriginalVisibility")).is_none_or(|v| v == "true")})
+                            })
+                            .collect();
+                        out["layers"] = Value::Array(layers);
+                    }
+                    out
                 })
                 .collect();
             let pdf_crop = (a.mime == "application/pdf").then(|| a.pdf_crop.name());
@@ -988,19 +1004,42 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let a = st.doc.assets.get(&aid).ok_or_else(|| bad("links.relink", "no such graphic"))?;
     // Build the replacement before the edit: a file that cannot be read leaves the document as it was.
     let fresh = relinked_asset(a, Path::new(&path), st.path.as_deref().map(Path::new))?;
+    let flat = flat_raster(&fresh.mime);
     let r = s.edit(|d, _| {
         let name = fresh.name.clone();
         d.assets.insert(aid, fresh);
+        if flat && !d.drop_layer_options(aid) {
+            return Err(too_deep("links.relink"));
+        }
         Ok(json!({"name": name}))
-    });
+    })?;
     s.link_checks.images.clear();
     designcraft_doc::asset_data::links_changed();
-    r
+    Ok(r)
+}
+
+/// A relink to a flat file that can't reach every graphic to drop its layer options.
+fn too_deep(cmd: &str) -> EngineError {
+    bad(cmd, "the document nests too deeply to update the layer options of every placement")
+}
+
+/// A file format with no layers to show or hide, by the type read from its bytes: the Object
+/// Layer Options kept for the old file name layers the new one doesn't have, so a relink drops them.
+fn flat_raster(mime: &str) -> bool {
+    matches!(mime, "image/tiff" | "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/bmp")
 }
 
 /// `links.relinkFolder`: relink graphics to same-named files in a folder and/or with another
 /// extension (the missing ones by default).
 fn relink_folder(s: &mut Session, p: &Value) -> Result<Value> {
+    // The checks are lent to the relink and always put back, whichever way it returns.
+    let mut images = std::mem::take(&mut s.link_checks.images);
+    let r = relink_folder_with(s, p, &mut images);
+    s.link_checks.images = images;
+    r
+}
+
+fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> Result<Value> {
     let dir = str_param(p, "dir").map(std::path::PathBuf::from);
     if let Some(dir) = &dir {
         // Refused outright: candidates outside the automation read root would only look missing.
@@ -1015,14 +1054,12 @@ fn relink_folder(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let missing_only = p.get("missingOnly").and_then(Value::as_bool).unwrap_or(dir.is_some() && ext.is_none());
     let only: Option<Vec<u64>> = p.get("assets").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect());
-    let mut images = std::mem::take(&mut s.link_checks.images);
     let st = s.doc()?;
     let (d, document) = (&st.doc, st.path.as_deref().map(Path::new));
     let mut todo: Vec<(AssetId, std::path::PathBuf)> = Vec::new();
     let mut not_found = Vec::new();
     for a in d.assets.values() {
-        if only.as_ref().is_some_and(|o| !o.contains(&a.id.0))
-            || (missing_only && image_status(a, document, &mut images, Some(&st.links)).0 != "missing")
+        if only.as_ref().is_some_and(|o| !o.contains(&a.id.0)) || (missing_only && image_status(a, document, images, Some(&st.links)).0 != "missing")
         {
             continue;
         }
@@ -1064,16 +1101,20 @@ fn relink_folder(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let n = fresh.len();
     if n > 0 {
-        s.edit(|d, _| {
+        let r = s.edit(|d, _| {
             for (aid, a) in fresh {
+                let flat = flat_raster(&a.mime);
                 d.assets.insert(aid, a);
+                if flat && !d.drop_layer_options(aid) {
+                    return Err(too_deep("links.relinkFolder"));
+                }
             }
             Ok(())
-        })?;
+        });
+        r?;
         images.clear();
         designcraft_doc::asset_data::links_changed();
     }
-    s.link_checks.images = images;
     Ok(json!({"relinked": n, "notFound": not_found}))
 }
 
@@ -1200,7 +1241,11 @@ fn relink_files(s: &mut Session, p: &Value) -> Result<Value> {
     if n > 0 {
         s.edit(|d, _| {
             for (aid, a) in fresh {
+                let flat = flat_raster(&a.mime);
                 d.assets.insert(aid, a);
+                if flat && !d.drop_layer_options(aid) {
+                    return Err(too_deep(ID));
+                }
             }
             Ok(())
         })?;
@@ -2202,6 +2247,164 @@ mod text_link_read_tests {
         assert_eq!(status_of(&big, 10), "modified");
         assert!(read(&big).unwrap_err().contains("larger than"));
         assert!(!super::checkable_size(MAX_TEXT_LINK_BYTES as usize + 1), "placing it doesn't link it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod relink_layer_options_tests {
+    use super::*;
+
+    fn hidden_layer() -> designcraft_doc::GraphicLayerOptions {
+        let layer = |kv: &[(&str, &str)]| kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        designcraft_doc::GraphicLayerOptions {
+            layers: vec![
+                layer(&[("Name", "Background"), ("OriginalVisibility", "true"), ("CurrentVisibility", "false")]),
+                layer(&[("Name", "Notes"), ("OriginalVisibility", "false")]),
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn with_hidden_layer(s: &mut Session) {
+        let ids: Vec<ItemId> = s.doc().unwrap().doc.spreads[0].items.iter().map(|it| it.id).collect();
+        s.edit(|d, _| {
+            for id in &ids {
+                if let Some(Content::Graphic(g)) = d.item_mut(*id).map(|it| &mut it.content) {
+                    g.layer_options = Some(hidden_layer());
+                }
+            }
+            Ok(json!({}))
+        })
+        .unwrap();
+    }
+
+    /// The same graphic anchored in a story and in a table cell too.
+    fn anchor_a_copy(s: &mut Session) {
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 400, 400], "content": "text", "text": "Host"})).unwrap();
+        let sid = StoryId(r["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 4, "focus": 4})).unwrap();
+        s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        s.edit(|d, _| {
+            let item = d.spreads[0].items.iter().find(|it| matches!(&it.content, Content::Graphic(_))).unwrap().as_ref().clone();
+            let g = item.graphic().unwrap();
+            let story = d.story_mut(sid).unwrap();
+            Arc::make_mut(story.tables.values_mut().next().unwrap()).cells[0].graphic = Some(g.clone());
+            story.insert_object(0, designcraft_doc::AnchoredObject { item, position: Default::default() });
+            Ok(json!({}))
+        })
+        .unwrap();
+    }
+
+    fn anchored_has_layer_options(s: &Session) -> bool {
+        let stories = || s.doc().unwrap().doc.stories.values();
+        stories().flat_map(|st| st.objects.iter()).any(|o| matches!(&o.item.content, Content::Graphic(g) if g.layer_options.is_some()))
+            && stories()
+                .flat_map(|st| st.tables.values())
+                .flat_map(|t| t.cells.iter())
+                .any(|c| c.graphic.as_ref().is_some_and(|g| g.layer_options.is_some()))
+    }
+
+    fn any_anchored_layer_options(s: &Session) -> bool {
+        let stories = || s.doc().unwrap().doc.stories.values();
+        stories().flat_map(|st| st.objects.iter()).any(|o| matches!(&o.item.content, Content::Graphic(g) if g.layer_options.is_some()))
+            || stories()
+                .flat_map(|st| st.tables.values())
+                .flat_map(|t| t.cells.iter())
+                .any(|c| c.graphic.as_ref().is_some_and(|g| g.layer_options.is_some()))
+    }
+
+    fn has_layer_options(s: &Session) -> bool {
+        s.doc().unwrap().doc.spreads[0].items.iter().any(|it| matches!(&it.content, Content::Graphic(g) if g.layer_options.is_some()))
+    }
+
+    #[test]
+    fn relinking_to_a_file_with_no_layers_drops_the_old_layer_options() {
+        let dir = std::env::temp_dir().join(format!("dc-relink-layers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200u8; 64] }.to_png();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"##;
+        // Named for the other format: the bytes, not the name, say whether it has layers.
+        let (a, b, c) = (dir.join("a.svg"), dir.join("b.png"), dir.join("flat.svg"));
+        std::fs::write(&a, svg).unwrap();
+        std::fs::write(&b, svg).unwrap();
+        std::fs::write(&c, &png).unwrap();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.place", &json!({"path": a.to_string_lossy()})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        let asset = s.doc().unwrap().doc.assets.keys().next().copied().unwrap();
+        with_hidden_layer(&mut s);
+        let listed = s.execute("links.list", &json!({})).unwrap();
+        assert_eq!(
+            listed[0]["uses"][0]["layers"],
+            json!([{"name": "Background", "visible": false}, {"name": "Notes", "visible": false}]),
+            "{listed}"
+        );
+        anchor_a_copy(&mut s);
+        s.execute("links.relink", &json!({"asset": asset.0, "path": b.to_string_lossy()})).unwrap();
+        assert!(has_layer_options(&s) && anchored_has_layer_options(&s), "a file that can have layers keeps them");
+        s.execute("links.relink", &json!({"asset": asset.0, "path": c.to_string_lossy()})).unwrap();
+        assert!(!has_layer_options(&s), "a flat raster has no layers to hide");
+        assert!(!any_anchored_layer_options(&s), "anchored and table cell copies drop them too");
+        // Relinking by folder and extension drops them the same way.
+        let d2 = dir.join("png");
+        std::fs::create_dir_all(&d2).unwrap();
+        std::fs::write(d2.join("flat.png"), &png).unwrap();
+        with_hidden_layer(&mut s);
+        assert!(has_layer_options(&s));
+        s.execute("links.relinkFolder", &json!({"dir": d2.to_string_lossy(), "extension": "png", "missingOnly": false})).unwrap();
+        assert!(!has_layer_options(&s), "a folder relink to a flat raster drops them");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A graphic nested past the traversal limit can't lose its layer options, so the relink is
+    /// refused and the document is left as it was.
+    #[test]
+    fn a_relink_that_cant_reach_every_placement_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("dc-relink-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200u8; 64] }.to_png();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"##;
+        let (a, c) = (dir.join("a.svg"), dir.join("flat.png"));
+        std::fs::write(&a, svg).unwrap();
+        std::fs::write(&c, &png).unwrap();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.place", &json!({"path": a.to_string_lossy()})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        let asset = s.doc().unwrap().doc.assets.keys().next().copied().unwrap();
+        with_hidden_layer(&mut s);
+        s.edit(|d, _| {
+            let sp = Arc::make_mut(&mut d.spreads[0]);
+            let mut it = sp.items[0].as_ref().clone();
+            for k in 0..70 {
+                let mut g = it.clone();
+                g.id = ItemId(10_000 + k);
+                g.content = Content::Group { items: vec![Arc::new(it)] };
+                it = g;
+            }
+            sp.items[0] = Arc::new(it);
+            Ok(json!({}))
+        })
+        .unwrap();
+        // A check remembered from an earlier list.
+        s.link_checks
+            .images
+            .insert((asset, designcraft_doc::SourceKey(1), dir.join("a.svg")), (designcraft_doc::datamerge::Fingerprint { size: 1, mtime: 1 }, true));
+        let checks = s.link_checks.len();
+        let before = s.doc().unwrap().doc.clone();
+        let err = s.execute("links.relink", &json!({"asset": asset.0, "path": c.to_string_lossy()})).unwrap_err();
+        assert!(err.to_string().contains("nests too deeply"), "{err}");
+        let after = &s.doc().unwrap().doc;
+        assert!(Arc::ptr_eq(&before.assets[&asset], &after.assets[&asset]), "the old file stays linked");
+        assert_eq!(s.link_checks.len(), checks, "a refused relink keeps the link checks");
+        std::fs::write(dir.join("a.png"), &png).unwrap();
+        let err = s.execute("links.relinkFolder", &json!({"dir": dir.to_string_lossy(), "extension": "png", "missingOnly": false})).unwrap_err();
+        assert!(err.to_string().contains("nests too deeply"), "{err}");
+        assert_eq!(s.link_checks.len(), checks, "a refused folder relink keeps them too");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
