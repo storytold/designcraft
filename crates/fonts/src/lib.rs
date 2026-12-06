@@ -757,6 +757,25 @@ mod resolution_tests {
     }
 
     #[test]
+    fn matching_localized_families_keep_legacy_style_aliases() {
+        let bytes = testing::with_names(
+            &testing::font_with("Legacy Sans", &['A']).unwrap(),
+            &[
+                (3, 1, 0x409, 1, "Legacy Sans"),
+                (3, 1, 0x804, 1, "Localized Sans"),
+                (3, 1, 0x804, 2, "Localized Medium"),
+                (3, 1, 0x804, 16, "Localized Sans"),
+                (3, 1, 0x409, 17, "Medium"),
+            ],
+        )
+        .unwrap();
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.add_font(bytes);
+        let scope = db.scoped(0);
+        assert!(scope.has_style("Localized Sans", "Localized Medium"));
+    }
+
+    #[test]
     fn adobe_faces_fall_back_to_their_open_source_counterparts() {
         let db = FontDb::with_font_dirs(Vec::new());
         for family in ["Noto Serif JP", "Noto Sans JP", "Source Serif 4", "Source Sans 3"] {

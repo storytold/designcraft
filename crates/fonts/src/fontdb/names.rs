@@ -41,6 +41,31 @@ pub(super) fn name(font: &skrifa::FontRef<'_>, ids: &[StringId]) -> Option<Strin
     ids.iter().find_map(|id| font.localized_strings(*id).english_or_first().map(capped).filter(|s| !s.is_empty()))
 }
 
+/// Only discard legacy style aliases when comparable family names disagree.
+/// Missing translations cannot establish that the name IDs describe different families.
+pub(super) fn legacy_family_differs(font: &skrifa::FontRef<'_>) -> bool {
+    let legacy: Vec<_> = font
+        .localized_strings(StringId::FAMILY_NAME)
+        .take(256)
+        .map(|entry| (entry.language().map(str::to_owned), capped(entry)))
+        .filter(|(_, value)| !value.trim().is_empty())
+        .collect();
+    let mut compared = false;
+    for entry in font.localized_strings(StringId::TYPOGRAPHIC_FAMILY_NAME).take(256) {
+        let value = capped(&entry);
+        if value.trim().is_empty() {
+            continue;
+        }
+        for (_, legacy_value) in legacy.iter().filter(|(language, _)| language.as_deref() == entry.language()) {
+            compared = true;
+            if value.eq_ignore_ascii_case(legacy_value) {
+                return false;
+            }
+        }
+    }
+    compared
+}
+
 /// A face's family and style names (the default instance's style for a variable font).
 /// Is a face of `family` and `style` among `faces`?
 pub(super) fn has_face(faces: &[Arc<FontFace>], family: &str, style: &str) -> bool {
