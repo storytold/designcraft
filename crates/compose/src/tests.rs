@@ -10701,6 +10701,33 @@ fn kashidas_too_short_for_every_join_go_to_some() {
     assert_eq!(tatweels, 1, "one whole tatweel fits the line");
 }
 
+/// The word before a forced line break takes kashidas like the line's other words. It ran on to
+/// the break, so shaping it again didn't match the line, and it took none.
+#[test]
+fn the_word_before_a_forced_line_break_takes_kashidas() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('ب', 'o'), ('س', 'n'), ('م', 'm'), (' ', ' '), ('\u{0640}', '_')];
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.set_system_fallback(false);
+    db.add_font(font_mapping("DC Test Kashida Break", &glyphs).unwrap());
+    let text = "بسم بسم\u{2028}بسم";
+    let (mut d, sid, fid) = doc_with(
+        text,
+        Rect::new(0.0, 0.0, 300.0, 100.0),
+        ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::FullyJustified), ..Default::default() },
+    );
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+        f.over.font_family = Some("DC Test Kashida Break".into());
+        f.over.size = Some(24.0);
+    });
+    let cs = compose_with_db(&d, d.story(sid).unwrap(), &frame_specs(&d, sid), &ComposeOptions::default(), &db);
+    let line = &cs.frame(fid).unwrap().lines[0];
+    let tatweel = line.glyphs.iter().find(|g| g.len > 0).unwrap().face.glyph_for('\u{0640}');
+    // The words that took tatweels, by the byte of the letter they follow.
+    let words: std::collections::BTreeSet<usize> = line.glyphs.iter().filter(|g| g.len == 0 && g.gid == tatweel).map(|g| g.byte).collect();
+    assert_eq!(words.len(), 2, "both words on the line take kashidas: {words:?}");
+}
+
 /// Composing a kashida-justified story again shapes none of its lengthened words again. Each
 /// lengthened word is shaped several times (as it was, then with one tatweel and more), and every
 /// edit composes the story again: in a 160-page Arabic book each typed character took half a
