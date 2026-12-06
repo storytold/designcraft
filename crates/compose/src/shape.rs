@@ -613,7 +613,10 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
         shape_run(db, &story.text, range, &first.props, first.env, &StyleRuns(&runs), sub, &mut glyphs);
         // A cluster (a ligature, a letter with its marks) that spans two styles would paint one
         // of them in the other's colour: shape those pieces apart instead.
-        let spans_cut = |g: &Glyph| runs[1..].iter().any(|&(cut, _)| g.byte < cut && cut < g.byte + g.len);
+        // A base with its marks merged into one glyph (a mark ligature, as some Naskh faces draw
+        // shadda with fatha) keeps its shaping: the glyph takes its first character's style.
+        let marks_only_after_first = |g: &Glyph| story.text.get(g.byte..g.byte + g.len).is_some_and(|s| s.chars().skip(1).all(is_mark));
+        let spans_cut = |g: &Glyph| runs[1..].iter().any(|&(cut, _)| g.byte < cut && cut < g.byte + g.len) && !marks_only_after_first(g);
         if group.len() > 1 && glyphs[start..].iter().any(spans_cut) {
             glyphs.truncate(start);
             for p in group {
@@ -1040,6 +1043,57 @@ fn word_map(key: WordKey) -> Arc<RwLock<WordMap>> {
 /// Shape `src` word by word through a cache (like a browser's word cache): the text is split
 /// after each U+0020 so repeated words are shaped once. Shaping does not cross word spaces in the
 /// scripts we lay out, and clusters stay byte offsets into `src`.
+/// The start of the base-plus-marks unit that holds byte `at` of `src`: back over combining marks
+/// to the character they sit on.
+fn mark_unit_start(src: &str, at: usize) -> usize {
+    let mut start = at.min(src.len());
+    while src[start..].chars().next().is_some_and(is_mark) {
+        match src[..start].char_indices().next_back() {
+            Some((i, _)) => start = i,
+            None => break,
+        }
+    }
+    start
+}
+
+/// Puts each glyph of marks shaped in clusters of their own back in its base-plus-marks unit.
+/// `paint` keeps each glyph's own character, which picks its style.
+fn rejoin_mark_units(src: &str, shaped: &mut Vec<ShapedGlyph>, paint: &mut Vec<usize>, upright: &mut Vec<bool>) {
+    for g in shaped.iter_mut() {
+        g.cluster = mark_unit_start(src, g.cluster);
+    }
+    // Inside a unit, glyphs go back to the order one cluster is shaped in: text order left to
+    // right, reversed right to left.
+    let mut i = 0;
+    while i < shaped.len() {
+        let j = (i + 1..shaped.len()).find(|&k| shaped[k].cluster != shaped[i].cluster).unwrap_or(shaped.len());
+        if j - i > 1 {
+            let mut order: Vec<usize> = (i..j).collect();
+            if shaped[i].rtl {
+                order.sort_by_key(|&k| std::cmp::Reverse(paint[k]));
+            } else {
+                order.sort_by_key(|&k| paint[k]);
+            }
+            let g: Vec<ShapedGlyph> = order.iter().map(|&k| shaped[k]).collect();
+            let p: Vec<usize> = order.iter().map(|&k| paint[k]).collect();
+            let u: Vec<bool> = order.iter().map(|&k| upright.get(k).copied().unwrap_or(false)).collect();
+            shaped.splice(i..j, g);
+            paint.splice(i..j, p);
+            if upright.len() >= j {
+                upright.splice(i..j, u);
+            }
+            // The unit's kashida site is the one before its base, as for one cluster.
+            let unit = shaped[i].cluster;
+            if let Some(safe) = (i..j).find(|&k| paint[k] == unit).map(|k| shaped[k].safe_tatweel_before) {
+                for g in &mut shaped[i..j] {
+                    g.safe_tatweel_before = safe;
+                }
+            }
+        }
+        i = j;
+    }
+}
+
 fn shape_cached(
     face: &FontFace,
     src: &str,
@@ -1047,7 +1101,7 @@ fn shape_cached(
     lang: Option<&'static str>,
     caps: bool,
     vertical: bool,
-    (before, after): (&str, &str),
+    context: designcraft_fonts::ShapeContext<'_>,
 ) -> Vec<ShapedGlyph> {
     use designcraft_fonts::ShapeContext;
     let map = |c: char| if caps { c.to_uppercase().next().unwrap_or(c) } else { c };
@@ -1058,8 +1112,8 @@ fn shape_cached(
             designcraft_fonts::shape_with_context(face, s, feats, map, context)
         }
     };
-    if src.len() < 2 || !src.contains(' ') || src.chars().any(designcraft_fonts::is_rtl) {
-        return shape(src, ShapeContext { before, after, language: lang });
+    if context.split_marks || src.len() < 2 || !src.contains(' ') || src.chars().any(designcraft_fonts::is_rtl) {
+        return shape(src, context);
     }
     let words = word_map((face.id(), vertical, caps, format!("{feats:?}"), lang));
     let pieces: Vec<&str> = src.split_inclusive(' ').collect();
@@ -1284,14 +1338,24 @@ fn shape_segment(
     // Tate-chu-yoko is set across the line, so it stays horizontal.
     let mut shaped: Vec<ShapedGlyph> = Vec::new();
     let mut upright: Vec<bool> = Vec::new();
+    // A style that changes inside the segment may change on a mark (a coloured haraka).
+    let split_marks = styles.0.len() > 1 && replacement.is_none();
     for (r, up) in upright_runs(src, vertical && !p.tate_chu_yoko, mode.rotate_roman) {
         let around = match replacement {
             None => (text.get(..range.start + r.start).unwrap_or(""), text.get(range.start + r.end..).unwrap_or("")),
             Some(_) => ("", ""),
         };
-        let g = shape_cached(face, &src[r.clone()], if up { &upright_feats } else { &feats }, lang, caps, up, around);
+        let context = designcraft_fonts::ShapeContext { before: around.0, after: around.1, language: lang, split_marks };
+        let g = shape_cached(face, &src[r.clone()], if up { &upright_feats } else { &feats }, lang, caps, up, context);
         upright.extend(std::iter::repeat_n(up, g.len()));
         shaped.extend(g.into_iter().map(|g| ShapedGlyph { cluster: g.cluster + r.start, ..g }));
+    }
+    // With marks shaped in clusters of their own, each glyph's own character picks its style
+    // (`paint`), and the glyph then rejoins its base's cluster, so tracking, kashida sites and
+    // mojikumi see the same base-plus-marks units as text in one style.
+    let mut paint: Vec<usize> = shaped.iter().map(|g| g.cluster).collect();
+    if split_marks {
+        rejoin_mark_units(src, &mut shaped, &mut paint, &mut upright);
     }
     // Upright glyphs fill the ideographic em box across the line.
     let (em_top, em_bottom) = face.em_box();
@@ -1370,7 +1434,7 @@ fn shape_segment(
             cap,
             xh,
             size,
-            style: styles.at(byte),
+            style: styles.at(if split_marks { range.start + paint[gi] } else { byte }),
             no_break: p.no_break,
             locked_advance: p.jidori > 0,
             tcy: p.tate_chu_yoko.then_some([0.0; 3]),
