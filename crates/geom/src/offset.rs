@@ -361,12 +361,12 @@ fn extract_boundary(edges: &[(Point, Point)], inside: impl Fn(Point) -> bool, sc
             if sj.min_x > si.max_x + split_eps {
                 break;
             }
-            if sj.max_y < si.min_y - split_eps || sj.min_y > si.max_y + split_eps {
-                continue;
-            }
             tests += 1;
             if tests > MAX_INTERSECTION_TESTS {
                 return None;
+            }
+            if sj.max_y < si.min_y - split_eps || sj.min_y > si.max_y + split_eps {
+                continue;
             }
             split_pair(si, sj, split_eps, i, j, &mut splits);
         }
@@ -1031,5 +1031,15 @@ mod tests {
         let sub = Rect::new(1e12 - 2.001, 0.0, 1e12 - 2.0, 0.001).to_path(0.1);
         let res = outline(&sub, &[], 0.0);
         assert!(res.is_none(), "sub-resolution shape at 1e12 must return None rather than empty: {res:?}");
+    }
+
+    #[test]
+    fn stacked_disjoint_bars_hit_intersection_scan_cap() {
+        let mut stacked = BezPath::new();
+        for k in 0..600 {
+            let y0 = f64::from(k) * 4.0;
+            stacked.extend(Rect::new(0.0, y0, 100.0, y0 + 1.0).to_path(0.1).iter());
+        }
+        assert!(outline(&stacked, &[], 0.0).is_none());
     }
 }
