@@ -678,10 +678,7 @@ enum Act {
     DeletePages(Vec<usize>),
     NewParent,
     Parent(ParentAction, SpreadId),
-    ApplyParent {
-        page: usize,
-        parent: Option<SpreadId>,
-    },
+    ApplyParent(usize),
     /// A command on a page's parent items: Override All, Remove All Local Overrides, Detach All.
     PageCommand {
         id: &'static str,
@@ -726,8 +723,8 @@ impl Act {
                 crate::menus::activate(app, "layout.parents.new", &serde_json::Value::Null);
             }
             Act::Parent(action, id) => action.run(app, doc, id),
-            Act::ApplyParent { page, parent } => {
-                let _ = app.run("layout.pages.applyParent", json!({"pages": [page], "parent": parent.map(|id| id.0)}));
+            Act::ApplyParent(page) => {
+                crate::dialogs::open_apply_parent(app, page);
             }
             Act::PageCommand { id, page } => {
                 let _ = app.run(id, json!({"page": page}));
@@ -872,12 +869,7 @@ fn page_entries(app: &DesignApp, doc: &designcraft_doc::Document, layouts: &[des
     }
     entries.push(MenuEntry::Sep);
     entries.extend(parent_entries(lang, doc, target_parent(app, doc), true));
-    let mut apply = vec![MenuEntry::item(tr("[None]"), Act::ApplyParent { page: abs, parent: None })];
-    for pp in &doc.parents {
-        let label = pp.parent.as_ref().map(|i| i.label()).unwrap_or_default();
-        apply.push(MenuEntry::item(label, Act::ApplyParent { page: abs, parent: Some(pp.id) }));
-    }
-    entries.push(MenuEntry::Sub { label: tr("Apply Parent to Pages"), enabled: true, items: apply });
+    entries.push(MenuEntry::item(tr("Apply Parent to Pages…"), Act::ApplyParent(abs)));
     entries.push(MenuEntry::item(tr("Override All Parent Page Items"), Act::PageCommand { id: "layout.overrideParentItems", page: abs }));
     entries.push(MenuEntry::Sub {
         label: tr("Parent Pages"),

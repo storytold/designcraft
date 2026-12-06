@@ -71,6 +71,7 @@ impl Dialog {
             "newDocument" => crate::new_document::defaults(),
             "contactSheet" => json!({"columns": 3, "rows": 4, "gutter": "6pt", "margin": "36pt"}),
             "goToPage" => json!({"page": "1"}),
+            "applyParent" => json!({"parent": "", "pages": "1"}),
             "epubExport" => json!({"split": false, "mode": "style", "style": designcraft_doc::BASIC_PARAGRAPH, "coverImage": ""}),
             "qrCode" => json!({"type": "url", "content": "https://", "color": "[Black]"}),
             "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0}),
@@ -210,6 +211,17 @@ pub(crate) fn open_insert_pages(app: &mut DesignApp, abs: usize) {
     let abs = abs.min(st.doc.page_count().saturating_sub(1));
     let parent = st.doc.page(abs).and_then(|p| p.parent).map_or_else(String::new, |id| id.0.to_string());
     app.ui.dialog = Some(Dialog::new("insertPages", json!({"count": 1, "insert": "after", "page": abs, "parent": parent})));
+}
+
+/// Apply Parent to Pages…, prefilled with page `abs` (1-based) and the selected or page's parent.
+pub(crate) fn open_apply_parent(app: &mut DesignApp, abs: usize) {
+    let Some(st) = app.session.active() else { return };
+    let abs = abs.min(st.doc.page_count().saturating_sub(1));
+    let parent = crate::panels::pages::target_parent(app, &st.doc)
+        .or_else(|| st.doc.page(abs).and_then(|p| p.parent))
+        .or_else(|| st.doc.parents.first().map(|p| p.id))
+        .map_or_else(String::new, |id| id.0.to_string());
+    app.ui.dialog = Some(Dialog::new("applyParent", json!({"parent": parent, "pages": abs.saturating_add(1).to_string()})));
 }
 
 /// Separators the Convert dialogs offer by name; anything else typed in the field is the
@@ -1488,6 +1500,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "goToRow" => crate::i18n::tr(&app.ui.language, "Go to Row"),
         "goToPage" => crate::i18n::tr(&app.ui.language, "Go to Page"),
         "insertPages" => crate::i18n::tr(&app.ui.language, "Insert Pages"),
+        "applyParent" => crate::i18n::tr(&app.ui.language, "Apply Parent to Pages"),
         "insertTable" => crate::i18n::tr(&app.ui.language, "Insert Table…").trim_end_matches('…').trim_end(),
         // The menu items' translations (every language has them), without the ellipsis.
         "convertTextToTable" => crate::i18n::tr(&app.ui.language, "Convert Text to Table…").trim_end_matches('…').trim_end(),
@@ -2628,6 +2641,23 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let r = app.run("layout.parents.options", json!({"parent": parent, "prefix": d.s("prefix"), "name": d.s("name"), "basedOn": base}));
             if let Err(e) = &r {
                 // A refused prefix or name: the dialog stays, with what was typed, saying why.
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                app.ui.dialog = Some(d);
+            }
+            r
+        }
+        "applyParent" => {
+            let parent = match d.fields.get("parent") {
+                None | Some(Value::Null) => Value::Null,
+                Some(Value::String(s)) if s.is_empty() || s == "[None]" => Value::Null,
+                Some(Value::String(s)) => s.parse::<u64>().map_or_else(|_| Value::String(s.clone()), |id| json!(id)),
+                Some(v) => v.clone(),
+            };
+            let pages = d.fields.get("pages").cloned().unwrap_or_else(|| json!(""));
+            let r = app.run("layout.pages.applyParent", json!({"pages": pages, "parent": parent}));
+            if let Err(e) = &r {
+                // An invalid or out-of-range range keeps the dialog open with what was typed and why.
                 let mut d = d;
                 d.fields.insert("status".into(), json!(e));
                 app.ui.dialog = Some(d);
