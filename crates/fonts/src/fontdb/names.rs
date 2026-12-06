@@ -50,20 +50,19 @@ pub(super) fn legacy_family_differs(font: &skrifa::FontRef<'_>) -> bool {
         .map(|entry| (entry.language().map(str::to_owned), capped(entry)))
         .filter(|(_, value)| !value.trim().is_empty())
         .collect();
-    let mut compared = false;
     for entry in font.localized_strings(StringId::TYPOGRAPHIC_FAMILY_NAME).take(256) {
         let value = capped(&entry);
         if value.trim().is_empty() {
             continue;
         }
-        for (_, legacy_value) in legacy.iter().filter(|(language, _)| language.as_deref() == entry.language()) {
-            compared = true;
-            if value.eq_ignore_ascii_case(legacy_value) {
-                return false;
-            }
+        let mut comparable = legacy.iter().filter(|(language, _)| language.as_deref() == entry.language()).peekable();
+        // Alternate records for this language may match, but a translation for a
+        // different language cannot override a demonstrated family split here.
+        if comparable.peek().is_some() && !comparable.any(|(_, legacy_value)| value.eq_ignore_ascii_case(legacy_value)) {
+            return true;
         }
     }
-    compared
+    false
 }
 
 /// A face's family and style names (the default instance's style for a variable font).
