@@ -212,6 +212,9 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
                         .any(|it| it.graphic().is_some() && !it.locked && st.doc.layer(it.layer).is_none_or(|layer| !layer.locked))
                 }));
     }
+    if id == "app.insertPageBreak" {
+        return enabled(app, "text.insert");
+    }
     // Em Space and En Space go in at an insertion point only; they do not replace selected text.
     if matches!(id, "app.insertEmSpace" | "app.insertEnSpace") {
         let caret = app.session.active().and_then(|d| d.selection.text).is_some_and(|t| t.is_caret());
