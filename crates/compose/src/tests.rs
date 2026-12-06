@@ -8822,7 +8822,8 @@ fn a_line_is_not_broken_on_shrink_a_tate_chu_yoko_group_cannot_give() {
     let lid = d.default_layer();
     let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 200.0, 200.0), lid, text, ParaFormat::default()).unwrap();
     let st = d.story_mut(sid).unwrap();
-    for (at, _) in text.char_indices().filter(|(_, c)| *c == '2' || *c == '3') {
+    // Each pair of digits is one group: it starts at a digit that follows a kanji.
+    for (at, _) in text.char_indices().filter(|&(at, c)| c.is_ascii_digit() && !text[..at].ends_with(|p: char| p.is_ascii_digit())) {
         st.format_chars(at..at + 2, |f| f.over.tate_chu_yoko = Some(true));
     }
     st.vertical = true;
