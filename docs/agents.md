@@ -6,7 +6,7 @@ three ways — pick whichever fits the agent:
 | Surface | Use it when | Entry point |
 |---|---|---|
 | **CLI** | One-shot jobs, shell pipelines, CI: build or edit a document and export it | `designcraft-cli run`, `script`, `app`, `describe`, `commands` |
-| **MCP** | Claude and other MCP clients; images of pages come back as content. A headless server on stdio, confined to the folders you give it | `designcraft-cli mcp --headless --automation-read-root DIR --automation-write-root DIR` ([mcp.md](mcp.md#set-it-up)) |
+| **MCP** | Claude and other MCP clients; images of pages come back as content. A headless stdio server the MCP client starts; the files it opens and saves stay inside the folders you give it | `designcraft-cli mcp --headless --automation-read-root DIR --automation-write-root DIR` ([mcp.md](mcp.md#set-it-up)) |
 | **Control channel** | Your own client driving the running app (JSON lines over TCP) | `designcraft --control 7979` ([control-protocol.md](control-protocol.md)) |
 
 ## Discover commands

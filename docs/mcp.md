@@ -7,12 +7,11 @@ the result as PNG images. It speaks newline-delimited JSON-RPC 2.0 on stdin/stdo
 
 ## Set it up
 
-Build the CLI, then register it with your agent tool as a stdio MCP server, confined to the folders the agent may
-use:
+Install the CLI, then register it with your agent tool as a stdio MCP server. The MCP client starts the server
+itself; don't run `designcraft-cli mcp` in a terminal, where it would only wait for input.
 
 ```sh
-cargo build --release -p designcraft-cli     # target/release/designcraft-cli (designcraft-cli.exe on Windows)
-designcraft-cli mcp --headless --automation-read-root /work/project --automation-write-root /work/project/out
+cargo install --path apps/designcraft-cli --locked     # copies designcraft-cli into ~/.cargo/bin
 ```
 
 ```json
@@ -28,10 +27,11 @@ designcraft-cli mcp --headless --automation-read-root /work/project --automation
 }
 ```
 
-The server runs its own in-process engine, without a window. Every file a command reads must lie inside a read
-root and every file it writes inside a write root; each flag may be given more than once
-([Confining file access](#confining-file-access)). Use the absolute path to the binary if the MCP client can't find
-it on `PATH` ([below](#register-it)).
+The server runs its own in-process engine, without a window. A file a command opens by path must lie inside a read
+root, and one it writes inside a write root; each flag may be given more than once. Fixed paths that are not agent
+input, such as the installed fonts `file.package` copies, are not checked
+([Confining file access](#confining-file-access)). If the MCP client can't find `designcraft-cli` on `PATH`, put
+the absolute path to the installed binary in `command` ([below](#register-it)).
 
 ## Register it
 
@@ -282,7 +282,7 @@ Use `execute` with `object.fit` to fit a selected graphic frame (or pass `ids`):
 | `place_image` | Image from `path` or `base64` into `frame`, the selected frame, or a new frame at x, y, width |
 | `render_page` | Render a page → MCP image content (PNG, base64); optional `path` to also save it |
 | `export_png` | Write a page as PNG (or JPEG by extension) |
-| `screenshot` | Whole app window → image content (connected only; captured to a temp file and read back) |
+| `screenshot` | Whole app window → image content (connected only; with `path` the PNG is also kept there, otherwise it goes through a private temporary file that is read back and removed) |
 | `agent_folders` | Where this session opens and saves files: `read_folder` and `write_folder`, or `unrestricted` for a session without folders |
 | `select_tool` | Activate a tool (`selection`, `type`, `rectangleFrame`, `line`, …) |
 | `pointer` | Mouse gesture events (`down`/`drag`/`up`/`move`/`doubleclick`) for the active tool, optional `tool` |
