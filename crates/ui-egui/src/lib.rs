@@ -69,7 +69,7 @@ pub use prefs::ReadPreferences;
 
 mod app;
 #[cfg(not(target_arch = "wasm32"))]
-mod wingman;
+craft_wingman::bind!(designcraft);
 #[cfg(not(target_arch = "wasm32"))]
 pub use craft_wingman::set_config_dir as set_wingman_config_dir;
 mod clock;
