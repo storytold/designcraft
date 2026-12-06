@@ -242,6 +242,107 @@ pub fn read_dir(path: impl AsRef<Path>) -> std::io::Result<std::fs::ReadDir> {
     std::fs::read_dir(path)
 }
 
+/// Canonical destination identity, including whether its name existed during resolution.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct WriteTarget {
+    pub path: PathBuf,
+    pub existed: bool,
+}
+
+/// Resolve using write authority only. Genuine Save As need not read an existing destination
+/// outside the read roots; content verification still uses the read gateway.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_target(path: impl AsRef<Path>) -> Result<WriteTarget, String> {
+    let path = path.as_ref();
+    touch(path);
+    crate::file_access::check_write(path)?;
+    let resolve = || -> std::io::Result<WriteTarget> {
+        let resolved = follow_write_links(path)?;
+        let path = resolved.as_path();
+        match std::fs::canonicalize(path) {
+            Ok(found) => Ok(WriteTarget { path: found, existed: true }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+                let name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing file name"))?;
+                Ok(WriteTarget { path: std::fs::canonicalize(parent)?.join(name), existed: false })
+            }
+            Err(e) => Err(e),
+        }
+    };
+    resolve().map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Match the atomic writer's treatment of a final symbolic link, including a dangling link
+/// whose target will be created. Canonicalizing only its parent would mistake that alias for a
+/// genuinely different Save As destination. Every hop stays inside the write authority.
+#[cfg(not(target_arch = "wasm32"))]
+fn follow_write_links(path: &Path) -> std::io::Result<PathBuf> {
+    let mut target = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&target) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let next = std::fs::read_link(&target)?;
+                target = if next.is_relative() { target.parent().unwrap_or_else(|| Path::new(".")).join(next) } else { next };
+                crate::file_access::check_write(&target).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+            }
+            Ok(_) => return Ok(target),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(target),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "too many levels of symbolic links"))
+}
+
+/// A bounded streaming content fingerprint through the normal read-root checks. Metadata alone
+/// cannot detect another writer preserving the size and modification time.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn file_digest(path: impl AsRef<Path>) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let path = path.as_ref();
+    touch(path);
+    crate::file_access::check_read(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    let file = open_read(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a bounded regular file"));
+    }
+    let mut input = file.take(MAX_FILE_BYTES + 1);
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = input.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > MAX_FILE_BYTES {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "file grew beyond the read limit"));
+        }
+        hash.update(&buffer[..n]);
+    }
+    Ok(hash.finalize().into())
+}
+
+/// Stage a document, then verify its known disk version before the atomic writer flushes and
+/// replaces it. A refused check cleans up staging and never replaces the destination.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_file_checked(path: impl AsRef<Path>, bytes: &[u8], verify: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    use std::io::Write;
+    let path = path.as_ref();
+    touch(path);
+    crate::file_access::check_write(path)?;
+    crate::atomic::write_atomic_with(path, |file| {
+        file.write_all(bytes)?;
+        verify().map_err(std::io::Error::other)
+    })
+    .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 #[cfg(test)]
 mod read_tests {
     use super::*;
