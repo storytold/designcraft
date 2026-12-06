@@ -645,4 +645,36 @@ mod move_pages_tests {
         assert!(crate::check_params("layout.pages.move", &json!({"pages": [0, 2], "before": 4})).is_ok());
         assert!(crate::check_params("layout.pages.move", &json!({"from": 0, "to": 2})).is_ok());
     }
+
+    #[test]
+    fn duplicate_spreads_snapshots_sources_before_repagination_in_one_undo_step() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 8, "facingPages": true})).unwrap();
+        s.execute("frame.create", &json!({"spread": 0, "rect": [100, 100, 200, 200]})).unwrap();
+        s.execute("frame.create", &json!({"spread": 4, "rect": [100, 100, 200, 200]})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.spreads.len(), 5);
+
+        // Duplicating spreads [0, 4] (Page 1 and Page 8) repaginates after the first spread, yet must only add
+        // 2 pages (10 total, not 11) in one undo step.
+        s.execute("layout.pages.duplicateSpread", &json!({"spreads": [0, 4], "atEnd": true})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        assert_eq!(d.page_count(), 10);
+        let (s8, _) = d.page_loc(8).unwrap();
+        let (s9, _) = d.page_loc(9).unwrap();
+        // Page 9 shares facing Spread 4 with original Page 8; Page 10 lands on Spread 5 with only Page 8's item.
+        assert_eq!(d.spreads[s8].items.len(), 2);
+        assert_eq!(d.spreads[s9].items.len(), 1);
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.page_count(), 8);
+
+        let undo_len = s.doc().unwrap().history.undo.len();
+        for bad in [json!({"spread": 0, "spreads": [0]}), json!({"spreads": []}), json!({"spreads": [0], "to": 0}), json!({"spreads": [99]})] {
+            assert!(s.execute("layout.pages.duplicateSpread", &bad).is_err(), "{bad}");
+            assert_eq!(s.doc().unwrap().doc.page_count(), 8, "{bad}");
+            assert_eq!(s.doc().unwrap().history.undo.len(), undo_len, "{bad}");
+        }
+        assert!(crate::check_params("layout.pages.duplicateSpread", &json!({"spreads": [0, 4], "atEnd": true})).is_ok());
+        assert!(crate::check_params("layout.pages.duplicateSpread", &json!({"spread": 0, "atEnd": true})).is_ok());
+    }
 }

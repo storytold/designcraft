@@ -241,56 +241,98 @@ pub fn specs() -> Vec<CommandSpec> {
             "Duplicate Spread",
             ["Layout", "Pages"],
             None,
-            "{spread, atEnd?: bool (Duplicate Spread at End of Document; the Pages panel's New Page button takes a dropped page there), to?: page index the copied pages move to in the same undo step (the Pages panel's Alt-drag)} → {page: the copy's first page (0-based)} — the spread's pages (size, margins, columns, guides, liquid rule) and items",
+            "{spread, atEnd?: bool (Duplicate Spread at End of Document; the Pages panel's New Page button takes a dropped page there), to?: page index the copied pages move to in the same undo step (the Pages panel's Alt-drag)} or {spreads: [0-based spread indices], atEnd?: bool (Duplicate Spreads at End of Document)} → {page: the copy's first page (0-based)} — the spread's pages (size, margins, columns, guides, liquid rule) and items",
             has_doc,
             |s, p| {
-                let si = p.get("spread").and_then(Value::as_u64).unwrap_or(0) as usize;
+                const ID: &str = "layout.pages.duplicateSpread";
                 let at_end = p.get("atEnd").and_then(Value::as_bool).unwrap_or(false);
                 let to = p.get("to").and_then(Value::as_u64).map(|t| t as usize);
+                let mut requested_spreads = Vec::new();
+                let multi = if let Some(raw_list) = p.get("spreads") {
+                    if p.get("spread").is_some() {
+                        return Err(bad(ID, "give `spread` or `spreads`, not both"));
+                    }
+                    if to.is_some() {
+                        return Err(bad(ID, "`to` is not supported with `spreads`"));
+                    }
+                    let arr = raw_list.as_array().ok_or_else(|| bad(ID, "spreads takes a list of spread indices"))?;
+                    if arr.is_empty() {
+                        return Err(bad(ID, "spreads must not be empty"));
+                    }
+                    let mut seen = std::collections::HashSet::new();
+                    for v in arr {
+                        let n = v.as_u64().ok_or_else(|| bad(ID, format!("spreads takes whole numbers, and {v} is not one")))?;
+                        let si = usize::try_from(n).unwrap_or(usize::MAX);
+                        if seen.insert(si) {
+                            requested_spreads.push(si);
+                        }
+                    }
+                    true
+                } else {
+                    requested_spreads.push(p.get("spread").and_then(Value::as_u64).unwrap_or(0) as usize);
+                    false
+                };
                 s.edit(|d, _| {
-                    let sp = d.spreads.get(si).cloned().ok_or_else(|| bad("layout.pages.duplicateSpread", "no such spread"))?;
-                    // The copies land at `to`..`to + n` of the document with them in it.
+                    // Snapshot the document and every source spread before any `insert_pages` call repaginates spreads.
                     if to.is_some_and(|t| t > d.page_count()) {
-                        return Err(bad("layout.pages.duplicateSpread", "no such page"));
+                        return Err(bad(ID, "no such page"));
                     }
-                    let after = if at_end { d.page_count() - 1 } else { d.first_page_of_spread(si) + sp.pages.len() - 1 };
-                    let parent = sp.pages.first().and_then(|p| p.parent);
-                    d.insert_pages(Some(after), sp.pages.len(), parent)?;
-                    // The copies are the pages they copy: size, margins, columns, guides, liquid rule.
-                    for (k, src) in sp.pages.iter().enumerate() {
-                        let Some((nsi, npi)) = d.page_loc(after + 1 + k) else { continue };
-                        let nsp = std::sync::Arc::make_mut(&mut d.spreads[nsi]);
-                        let pg = &mut nsp.pages[npi];
-                        let dx = pg.x - src.x;
-                        // A copy on the other side of the spine has its dragged columns mirrored.
-                        let columns = pg.columns_from(src);
-                        (pg.width, pg.height, pg.margins, pg.columns, pg.liquid) = (src.width, src.height, src.margins, columns, src.liquid);
-                        pg.guides = src.guides.clone();
-                        for g in pg.guides.iter_mut().filter(|g| g.orientation == designcraft_doc::Orientation::Vertical) {
-                            g.position += dx;
-                        }
-                        nsp.relayout();
+                    let src_doc = d.clone();
+                    let mut sources = Vec::with_capacity(requested_spreads.len());
+                    for si in requested_spreads {
+                        let sp = src_doc.spreads.get(si).cloned().ok_or_else(|| bad(ID, "no such spread"))?;
+                        sources.push(sp);
                     }
-                    // Copy items onto the new spread(s) at the same positions.
-                    let src = d.clone();
-                    let ids: Vec<_> = sp.items.iter().map(|i| i.id).collect();
-                    let (nsi, _) = d.page_loc(after + 1).ok_or_else(|| bad("layout.pages.duplicateSpread", "insert failed"))?;
-                    crate::cmd::object::duplicate_from(d, &src, &ids, designcraft_doc::SpreadRef::Doc(nsi), designcraft_geom::Vec2::ZERO)?;
-                    let first = after + 1;
-                    let Some(to) = to else { return Ok(json!({"page": first})) };
-                    // Moving a page shifts the ones between; order the moves so each copy keeps
-                    // its place among the others.
-                    let n = sp.pages.len();
-                    if first < to {
-                        for k in (0..n).rev() {
-                            d.move_page(first + k, to + k)?;
+                    let mut first_copy = None;
+                    for sp in &sources {
+                        let after = if at_end {
+                            d.page_count().saturating_sub(1)
+                        } else {
+                            sp.pages
+                                .last()
+                                .and_then(|last| d.pages().find(|(_, _, pg)| pg.id == last.id).map(|(abs, _, _)| abs))
+                                .unwrap_or_else(|| d.page_count().saturating_sub(1))
+                        };
+                        let parent = sp.pages.first().and_then(|pg| pg.parent);
+                        d.insert_pages(Some(after), sp.pages.len(), parent)?;
+                        // The copies are the pages they copy: size, margins, columns, guides, liquid rule.
+                        for (k, src) in sp.pages.iter().enumerate() {
+                            let Some((nsi, npi)) = d.page_loc(after + 1 + k) else { continue };
+                            let nsp = std::sync::Arc::make_mut(&mut d.spreads[nsi]);
+                            let pg = &mut nsp.pages[npi];
+                            let dx = pg.x - src.x;
+                            // A copy on the other side of the spine has its dragged columns mirrored.
+                            let columns = pg.columns_from(src);
+                            (pg.width, pg.height, pg.margins, pg.columns, pg.liquid) = (src.width, src.height, src.margins, columns, src.liquid);
+                            pg.guides = src.guides.clone();
+                            for g in pg.guides.iter_mut().filter(|g| g.orientation == designcraft_doc::Orientation::Vertical) {
+                                g.position += dx;
+                            }
+                            nsp.relayout();
                         }
-                    } else {
-                        for k in 0..n {
-                            d.move_page(first + k, to + k)?;
+                        // Copy items onto the new spread(s) at the same positions from the pre-mutation snapshot.
+                        let ids: Vec<_> = sp.items.iter().map(|i| i.id).collect();
+                        let (nsi, _) = d.page_loc(after + 1).ok_or_else(|| bad(ID, "insert failed"))?;
+                        crate::cmd::object::duplicate_from(d, &src_doc, &ids, designcraft_doc::SpreadRef::Doc(nsi), designcraft_geom::Vec2::ZERO)?;
+                        let first = after + 1;
+                        first_copy.get_or_insert(first);
+                        if !multi && let Some(to) = to {
+                            // Moving a page shifts the ones between; order the moves so each copy keeps
+                            // its place among the others.
+                            let n = sp.pages.len();
+                            if first < to {
+                                for k in (0..n).rev() {
+                                    d.move_page(first + k, to + k)?;
+                                }
+                            } else {
+                                for k in 0..n {
+                                    d.move_page(first + k, to + k)?;
+                                }
+                            }
+                            return Ok(json!({"page": to}));
                         }
                     }
-                    Ok(json!({"page": to}))
+                    Ok(json!({"page": first_copy.unwrap_or(0)}))
                 })
             }
         ),

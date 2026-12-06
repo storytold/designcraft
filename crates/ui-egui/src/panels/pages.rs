@@ -265,8 +265,8 @@ impl Default for PanelOptions {
 enum PageDrag {
     /// Document pages (sorted, deduplicated 0-based absolute indices).
     Pages(Vec<usize>),
-    /// A parent (`None` = [None]).
-    Parent(Option<SpreadId>),
+    /// A parent (`None` = [None]) and the page indices that were selected when the drag started.
+    Parent { parent: Option<SpreadId>, pages: Vec<usize> },
 }
 
 /// The footer: page count and buttons, always at the panel's bottom.
@@ -510,9 +510,8 @@ pub(super) fn explicit_selection(app: &DesignApp, doc: &designcraft_doc::Documen
     if sel.pages.is_empty() {
         return Some(Vec::new());
     }
-    let mut indices: Vec<usize> = sel.pages.iter().filter_map(|id| page_index_of(doc, *id)).collect();
-    indices.sort_unstable();
-    indices.dedup();
+    let wanted: std::collections::HashSet<designcraft_doc::PageId> = sel.pages.iter().copied().collect();
+    let indices: Vec<usize> = doc.pages().filter_map(|(abs, _, p)| wanted.contains(&p.id).then_some(abs)).collect();
     if indices.is_empty() { None } else { Some(indices) }
 }
 
@@ -530,7 +529,8 @@ fn live_selection_ids(app: &DesignApp, doc: &designcraft_doc::Document, uid: u64
         if sel.pages.is_empty() {
             return Vec::new();
         }
-        let live: Vec<_> = sel.pages.iter().copied().filter(|id| page_index_of(doc, *id).is_some()).collect();
+        let wanted: std::collections::HashSet<designcraft_doc::PageId> = sel.pages.iter().copied().collect();
+        let live: Vec<_> = doc.pages().filter_map(|(_, _, p)| wanted.contains(&p.id).then_some(p.id)).collect();
         if !live.is_empty() {
             return live;
         }
@@ -562,8 +562,9 @@ pub(super) fn select_page_range(app: &mut DesignApp, doc: &designcraft_doc::Docu
     let range_ids: Vec<_> = (lo..=hi).filter_map(|i| page_id_at(doc, i)).collect();
     let pages = if additive {
         let mut out = live_selection_ids(app, doc, uid, cur, editing_parents);
+        let mut seen: std::collections::HashSet<designcraft_doc::PageId> = out.iter().copied().collect();
         for id in range_ids {
-            if !out.contains(&id) {
+            if seen.insert(id) {
                 out.push(id);
             }
         }
@@ -648,7 +649,7 @@ type PageDrop = (PageDrag, usize, bool);
 
 /// Applies a drop on a page: pages reorder (Alt copies a page that is a spread of its own to where it is dropped, in one
 /// undo step; a page from a larger spread moves as usual), parents apply.
-fn apply_drop(app: &mut DesignApp, doc: &designcraft_doc::Document, selected: &[usize], drop: Option<PageDrop>) {
+fn apply_drop(app: &mut DesignApp, doc: &designcraft_doc::Document, drop: Option<PageDrop>) {
     match drop {
         Some((PageDrag::Pages(from_pages), to, alt)) => match from_pages.as_slice() {
             [from] => {
@@ -668,9 +669,9 @@ fn apply_drop(app: &mut DesignApp, doc: &designcraft_doc::Document, selected: &[
             }
             _ => {}
         },
-        Some((PageDrag::Parent(parent), to, _)) => {
-            let pages = if selected.len() > 1 && selected.contains(&to) { selected.to_vec() } else { vec![to] };
-            let _ = app.run("layout.pages.applyParent", json!({"pages": pages, "parent": parent.map(|id| id.0)}));
+        Some((PageDrag::Parent { parent, pages }, to, _)) => {
+            let target_pages = if pages.len() > 1 && pages.contains(&to) { pages } else { vec![to] };
+            let _ = app.run("layout.pages.applyParent", json!({"pages": target_pages, "parent": parent.map(|id| id.0)}));
         }
         None => {}
     }

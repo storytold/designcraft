@@ -447,7 +447,7 @@ pub(super) fn show(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Docu
             footer_contents(app, ui, doc, p.cur);
         },
     );
-    apply_drop(app, doc, &p.selected_pages, drop);
+    apply_drop(app, doc, drop);
 }
 
 /// The divider: drag it to show more or fewer parents.
@@ -531,6 +531,12 @@ fn parents_list(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
     let mut selected = active.map_or_else(Selection::default, Selection::single);
     let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), p.parents_h));
     let new_label = tr("New Parent");
+    let drag_pages_id = ui.scope_id().with("parent-drag-pages");
+    let drag_pages = ctx
+        .data(|d| d.get_temp::<(u64, Vec<usize>)>(drag_pages_id))
+        .filter(|(uid, _)| *uid == p.uid)
+        .map(|(_, pages)| pages)
+        .unwrap_or_else(|| p.selected_pages.clone());
     let out = ui
         .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             ui.set_min_size(rect.size());
@@ -540,9 +546,9 @@ fn parents_list(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
                 .arrows_select(true)
                 .sizing(Sizing::Fill)
                 .selection(Bind::bound(&mut selected))
-                .drag_payload(|drag: &ListDrag<ParentKey>| match drag.grabbed {
-                    ParentKey::None => Some(PageDrag::Parent(None)),
-                    ParentKey::Parent(id) => Some(PageDrag::Parent(Some(id))),
+                .drag_payload(move |drag: &ListDrag<ParentKey>| match drag.grabbed {
+                    ParentKey::None => Some(PageDrag::Parent { parent: None, pages: drag_pages.clone() }),
+                    ParentKey::Parent(id) => Some(PageDrag::Parent { parent: Some(id), pages: drag_pages.clone() }),
                     ParentKey::New => None,
                 })
                 .show_items(ui, &source, &mut |key, _| {
@@ -567,25 +573,38 @@ fn parents_list(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
     let mut picked = None;
     let mut edit = None;
     let mut menu = None;
+    let mut pointer_lead = false;
+    let mut committed = false;
     // An arrow key that moves the selection over New Parent does not make a parent; a click or Enter on it does.
     let by_keys = out.events.iter().any(|event| matches!(event, CollectionEvent::LeadMoved { by: LeadSource::Keys, .. }));
     for event in out.events {
         match event {
             CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
+                committed = true;
                 if let Some(key) = keys.last().copied().filter(|key| !(by_keys && *key == ParentKey::New)) {
                     picked = Some(key);
                 }
             }
             // The lead moves on the press, the pick comes on the release: New Parent is an action, so only the pick runs it
             // (the press and the release would make two parents).
-            CollectionEvent::LeadMoved { key, by: LeadSource::Pointer } if key != ParentKey::New => picked = Some(key),
+            CollectionEvent::LeadMoved { key, by: LeadSource::Pointer } if key != ParentKey::New => {
+                pointer_lead = true;
+                picked = Some(key);
+            }
             CollectionEvent::Activate(key) => {
+                committed = true;
                 picked = Some(key);
                 edit = Some(key);
             }
             CollectionEvent::ContextMenu(request) => menu = Some(request),
             _ => {}
         }
+    }
+    let primary_down = ctx.input(|i| i.pointer.primary_down());
+    if pointer_lead && !committed && primary_down {
+        ctx.data_mut(|d| d.insert_temp(drag_pages_id, (p.uid, p.selected_pages.clone())));
+    } else if !primary_down || committed {
+        ctx.data_mut(|d| d.remove_temp::<(u64, Vec<usize>)>(drag_pages_id));
     }
     match picked {
         Some(ParentKey::None) => select_parent(app, None),
@@ -674,7 +693,7 @@ fn parent_tile(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document
         .id_salt(("pages_parent", id.map(|id| id.0)))
         .chosen(active)
         .fills_selection(Vec2::ZERO, 0)
-        .drags(PageDrag::Parent(id), row.label.clone())
+        .drags(PageDrag::Parent { parent: id, pages: p.selected_pages.clone() }, row.label.clone())
         .tooltip(row.label.clone())
         .painted(move |painter, rect, look| {
             // The selection's fill is the cell's (`fills_selection`); the pointer's tint shows on the others.
@@ -1082,11 +1101,17 @@ fn footer_contents(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Docu
                     let mut spreads: Vec<usize> = pages.iter().filter_map(|&p| doc.page_loc(p).map(|(si, _)| si)).collect();
                     spreads.sort_unstable();
                     spreads.dedup();
-                    for si in spreads {
-                        let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "atEnd": true}));
+                    match spreads.as_slice() {
+                        [si] => {
+                            let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "atEnd": true}));
+                        }
+                        [] => {}
+                        _ => {
+                            let _ = app.run("layout.pages.duplicateSpread", json!({"spreads": spreads, "atEnd": true}));
+                        }
                     }
                 }
-                Some(PageDrag::Parent(_)) => {}
+                Some(PageDrag::Parent { .. }) => {}
                 None => {
                     if plus.clicked() {
                         let after = fallback_targets.last().copied().unwrap_or(cur);

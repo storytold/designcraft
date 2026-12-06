@@ -947,4 +947,67 @@ mod framework_path {
         assert_eq!(crate::canvas::current_page(h.state()), Some(3), "Enter navigates to Page 4");
         assert!(selected(&h, "Page 4") && !selected(&h, "Page 1"));
     }
+
+    /// Dragging a parent from the parents list onto a selected page applies it to every selected page in one undo
+    /// step, dragging onto an unselected page applies only to that page, and plain clicking clears page selection.
+    #[test]
+    fn dragging_parent_from_parents_list_applies_to_selected_pages_while_clicking_clears_selection() {
+        let mut app = app_with(5, false);
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let (a_id, b_id) = {
+            let doc = &app.session.active().unwrap().doc;
+            (doc.parents[0].id, doc.parents[1].id)
+        };
+        let mut h = open(app, vec2(300.0, 760.0));
+        // Confirm we are testing the default parents list view (not tiles).
+        assert!(h.state().ui.pages_panel.parents_vertical);
+
+        // Select Pages 2..=4 and drag B-Parent from the parents list onto Page 3.
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 4", Modifiers::SHIFT);
+        let (from, to) = (pos_of(&h, "B-Parent"), pos_of(&h, "Page 3"));
+        drag(&mut h, from, to, Modifiers::NONE);
+        let parents = |h: &Installed| {
+            let d = document(h);
+            (0..5).map(|i| d.page(i).unwrap().parent).collect::<Vec<_>>()
+        };
+        assert_eq!(parents(&h), [Some(a_id), Some(b_id), Some(b_id), Some(b_id), Some(a_id)]);
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(parents(&h), [Some(a_id); 5]);
+
+        // Dragging onto an unselected page applies only to that page.
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 4", Modifiers::SHIFT);
+        let (from, to) = (pos_of(&h, "B-Parent"), pos_of(&h, "Page 5"));
+        drag(&mut h, from, to, Modifiers::NONE);
+        assert_eq!(parents(&h), [Some(a_id), Some(a_id), Some(a_id), Some(a_id), Some(b_id)]);
+
+        // Plain click on B-Parent without dragging clears the page selection and selects B-Parent.
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 4", Modifiers::SHIFT);
+        assert!(selected(&h, "Page 2") && selected(&h, "Page 3") && selected(&h, "Page 4"));
+        click(&mut h, "B-Parent");
+        assert!(!selected(&h, "Page 2") && !selected(&h, "Page 3") && !selected(&h, "Page 4"));
+        assert!(selected(&h, "B-Parent"));
+    }
+
+    /// Dropping non-adjacent selected spreads onto Create duplicates their original pages once (10 pages, not 11) in
+    /// one undo step.
+    #[test]
+    fn dropping_multiple_selected_pages_on_create_duplicates_original_spreads_once() {
+        let mut h = open(app_with(8, true), vec2(300.0, 900.0));
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 8", Modifiers::COMMAND);
+        assert!(selected(&h, "Page 1") && selected(&h, "Page 8"));
+
+        let (from, to) = (pos_of(&h, "Page 8"), pos_of(&h, "Create new page"));
+        drag(&mut h, from, to, Modifiers::NONE);
+        assert_eq!(document(&h).page_count(), 10);
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page_count(), 8);
+    }
 }
