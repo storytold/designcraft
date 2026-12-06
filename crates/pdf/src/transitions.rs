@@ -92,7 +92,8 @@ impl Xref {
             let end = find(section, b"startxref", t)?;
             next = int_after(&String::from_utf8_lossy(section.get(t..end)?), "/Prev");
         }
-        None
+        // A chain of exactly MAX_XREF_SECTIONS is complete; one that needs another section is refused.
+        next.is_none().then_some(Self(offsets))
     }
 }
 
@@ -247,7 +248,7 @@ pub(crate) fn display_document_title(bytes: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod bracket_tests {
-    use super::{add_page_entries, bracketed};
+    use super::{Xref, add_page_entries, bracketed};
 
     #[test]
     fn bracketed_ignores_a_close_before_the_open() {
@@ -267,5 +268,24 @@ mod bracket_tests {
         }
         out.extend_from_slice(b"trailer\n<</Size 3/Root 1 0 R>>\nstartxref\n0\n%%EOF\n");
         assert!(add_page_entries(&out, &[Some("/Rotate 0".to_string())]).is_none());
+    }
+
+    /// A chain of `n` empty xref sections linked by /Prev.
+    fn xref_chain(n: usize) -> Vec<u8> {
+        let mut pdf = b"%PDF-1.6\n".to_vec();
+        let mut prev = None;
+        for _ in 0..n {
+            let at = pdf.len();
+            let p = prev.map_or(String::new(), |p| format!("/Prev {p}"));
+            pdf.extend_from_slice(format!("xref\ntrailer\n<<{p}>>\nstartxref\n{at}\n%%EOF\n").as_bytes());
+            prev = Some(at);
+        }
+        pdf
+    }
+
+    #[test]
+    fn a_complete_chain_of_the_maximum_sections_is_read() {
+        assert!(Xref::read(&xref_chain(super::MAX_XREF_SECTIONS)).is_some());
+        assert!(Xref::read(&xref_chain(super::MAX_XREF_SECTIONS + 1)).is_none());
     }
 }
