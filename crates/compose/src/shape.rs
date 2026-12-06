@@ -1044,10 +1044,18 @@ fn word_map(key: WordKey) -> Arc<RwLock<WordMap>> {
 /// inside a segment. `layout` is `src` shaped as in one style: its clusters stay the units that
 /// tracking, kashida sites and mojikumi see. `split` is the same text shaped with a cluster per
 /// character. Within each layout unit a glyph takes the character of the split glyph with the
-/// same id; a split cluster that still holds several characters (the shaper merges marks it
-/// reorders, such as fatha before shadda) is resolved by the glyph each character maps to.
-/// Glyphs with no match keep their unit's first character.
-fn paint_bytes(src: &str, layout: &[ShapedGlyph], split: &[ShapedGlyph], glyph_for: impl Fn(char) -> u32) -> Vec<usize> {
+/// same id. A split cluster that still holds several characters (the shaper merges marks it
+/// reorders, such as fatha typed before shadda) is resolved by the glyph each character maps to,
+/// or else by the glyph `forms` shapes for the unit's base with that character alone (a mark the
+/// font substitutes, such as an accent above a capital). Glyphs with no match keep their unit's
+/// first character.
+fn paint_bytes(
+    src: &str,
+    layout: &[ShapedGlyph],
+    split: &[ShapedGlyph],
+    glyph_for: impl Fn(char) -> u32,
+    forms: impl Fn(&str) -> Vec<u32>,
+) -> Vec<usize> {
     use std::collections::{HashMap, HashSet};
     let starts = |g: &[ShapedGlyph]| {
         let mut s: Vec<usize> = g.iter().map(|g| g.cluster).collect();
@@ -1057,6 +1065,9 @@ fn paint_bytes(src: &str, layout: &[ShapedGlyph], split: &[ShapedGlyph], glyph_f
     };
     // A cluster ends where the next one starts (found by binary search in the sorted starts).
     let end_of = |starts: &[usize], at: usize| starts.get(starts.partition_point(|&s| s <= at)).copied().unwrap_or(src.len());
+    // The layout unit that holds byte `at`.
+    let layout_starts = starts(layout);
+    let unit_of = |at: usize| layout_starts[..layout_starts.partition_point(|&s| s <= at)].last().copied();
     let split_starts = starts(split);
     let mut claimed: HashSet<usize> = HashSet::new();
     let own: Vec<usize> = split
@@ -1066,18 +1077,25 @@ fn paint_bytes(src: &str, layout: &[ShapedGlyph], split: &[ShapedGlyph], glyph_f
             if chars.chars().nth(1).is_none() {
                 return g.cluster;
             }
-            let at = chars.char_indices().map(|(i, c)| (g.cluster + i, c)).find(|&(at, c)| glyph_for(c) == g.gid && !claimed.contains(&at));
+            let base = unit_of(g.cluster).filter(|&u| u < g.cluster).and_then(|u| src.get(u..)).and_then(|t| t.chars().next());
+            let draws = |c: char| {
+                glyph_for(c) == g.gid
+                    || base.is_some_and(|b| {
+                        let alone: String = [b, c].iter().collect();
+                        forms(&alone).contains(&g.gid)
+                    })
+            };
+            let at = chars.char_indices().map(|(i, c)| (g.cluster + i, c)).find(|&(at, c)| !claimed.contains(&at) && draws(c));
             at.map_or(g.cluster, |(at, _)| {
                 claimed.insert(at);
                 at
             })
         })
         .collect();
-    let layout_starts = starts(layout);
     // The split glyphs of each layout unit, in order: a layout glyph only looks in its own unit.
     let mut pools: HashMap<usize, Vec<usize>> = HashMap::new();
     for (j, g) in split.iter().enumerate() {
-        if let Some(&unit) = layout_starts[..layout_starts.partition_point(|&s| s <= g.cluster)].last() {
+        if let Some(unit) = unit_of(g.cluster) {
             pools.entry(unit).or_default().push(j);
         }
     }
@@ -1353,8 +1371,18 @@ fn shape_segment(
         if split_marks {
             let split =
                 shape_cached(face, &src[r.clone()], run_feats, lang, caps, up, designcraft_fonts::ShapeContext { split_marks: true, ..context });
-            let glyph_for = |c: char| face.glyph_for(if caps { c.to_uppercase().next().unwrap_or(c) } else { c });
-            paint.extend(paint_bytes(&src[r.clone()], &g, &split, glyph_for).into_iter().map(|b| b + r.start));
+            let map = |c: char| if caps { c.to_uppercase().next().unwrap_or(c) } else { c };
+            let glyph_for = |c: char| face.glyph_for(map(c));
+            let forms = |s: &str| {
+                let alone = designcraft_fonts::ShapeContext { language: lang, ..Default::default() };
+                let g = if up {
+                    designcraft_fonts::shape_vertical(face, s, run_feats, map, alone)
+                } else {
+                    designcraft_fonts::shape_with_context(face, s, run_feats, map, alone)
+                };
+                g.into_iter().map(|g| g.gid).collect::<Vec<u32>>()
+            };
+            paint.extend(paint_bytes(&src[r.clone()], &g, &split, glyph_for, forms).into_iter().map(|b| b + r.start));
         }
         upright.extend(std::iter::repeat_n(up, g.len()));
         shaped.extend(g.into_iter().map(|g| ShapedGlyph { cluster: g.cluster + r.start, ..g }));

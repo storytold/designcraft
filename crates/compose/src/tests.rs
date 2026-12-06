@@ -12821,6 +12821,20 @@ fn coloured_marks_only_paint() {
         assert_eq!(mark_fills(&d), (Some("Cyan".to_string()), Some("[Black]".to_string())), "the shadda alone takes the colour");
     }
 
+    // Two marks the shaper reorders over a capital, drawn with the face's substituted forms (an
+    // accent above a capital): each one still takes its own colour.
+    let text = "X\u{0315}\u{0301}z";
+    let marked = |at: std::ops::Range<usize>| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("Source Sans 3".into()));
+        colour(&mut d, sid, at);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let glyphs: Vec<_> = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).filter(|g| g.face.glyph_is_mark(g.gid)).collect();
+        glyphs.iter().filter(|g| cs.styles[g.style as usize].fill == "Cyan").map(|g| g.gid).collect::<Vec<_>>()
+    };
+    let (comma, acute) = (marked(1..3), marked(3..5));
+    assert!(comma.len() == 1 && acute.len() == 1 && comma != acute, "each mark alone takes the colour: {comma:?} {acute:?}");
+
     // Upright Latin in vertical text: the mark takes its own colour too.
     let text = "\u{7E26}\u{66F8}x\u{0301}z";
     let (mut d, sid, _) = doc_with(text, Rect::new(100.0, 100.0, 200.0, 400.0), ParaAttrs::default());
