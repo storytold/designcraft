@@ -600,6 +600,17 @@ pub fn open_pdf_export(app: &mut DesignApp) {
     app.ui.dialog = Some(Dialog::new("pdfExport", fields));
 }
 
+/// Book panel › Export to PDF: the Export PDF dialog, confirming to `book.exportPdf`. The
+/// standard and tagging start off, as a merge of chapters can't carry them.
+pub fn open_book_pdf_export(app: &mut DesignApp) {
+    open_pdf_export(app);
+    if let Some(d) = app.ui.dialog.as_mut() {
+        d.fields.insert("book".into(), json!(true));
+        d.fields.insert("standard".into(), json!("none"));
+        d.fields.insert("tagged".into(), json!(false));
+    }
+}
+
 /// File › Export EPUB…: the EPUB Export Options dialog, seeded from the document's Split
 /// Document setting.
 pub fn open_epub_export(app: &mut DesignApp) {
@@ -2412,7 +2423,6 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         "pdfExport" => {
             // Remember the last-used options; `pages` and `title` are per-job and not persisted.
             app.ui.pdf_export.preset = d.s("preset");
-            app.ui.pdf_export.standard = d.s("standard");
             app.ui.pdf_export.compress_images = d.b("compressImages");
             app.ui.pdf_export.flatten = d.s("flatten");
             app.ui.pdf_export.flatten_chosen = true;
@@ -2423,7 +2433,11 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             app.ui.pdf_export.marks_page_info = d.b("marksPageInfo");
             app.ui.pdf_export.marks_weight = d.s("marksWeight");
             app.ui.pdf_export.marks_offset = d.s("marksOffset");
-            app.ui.pdf_export.tagged = d.b("tagged");
+            let book = d.b("book");
+            if !book {
+                app.ui.pdf_export.standard = d.s("standard");
+                app.ui.pdf_export.tagged = d.b("tagged");
+            }
 
             let mut params = pdf_export_params(&d);
             let pages = d.s("pages");
@@ -2436,6 +2450,11 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let doc_name = app.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
             if !title.is_empty() {
                 params["title"] = json!(title);
+            }
+            if book {
+                return app.ask_save("Book.pdf", Bound::App, move |app, path| {
+                    app.run("book.exportPdf", with_path(&params, "path", path)).inspect_err(|e| app.status_error("Book", e.clone()))
+                });
             }
             let stem = if title.is_empty() { doc_name } else { title };
             let name = if stem.is_empty() { "Export.pdf".to_string() } else { format!("{stem}.pdf") };
