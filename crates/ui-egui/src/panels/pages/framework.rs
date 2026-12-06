@@ -116,13 +116,20 @@ impl Outcome for PageCellOutput {
 struct OnCell {
     rect: Rect,
     accepts: fn(&PageDrag) -> bool,
+    allow_copy: bool,
+    over: std::cell::Cell<bool>,
 }
 
 impl DropTarget<PageDrag> for OnCell {
     type Drop = (PageDrag, DropOperation);
 
-    fn accept(&self, payload: &PageDrag, _: Pos2, op: DropOperation) -> Option<Self::Drop> {
-        (self.accepts)(payload).then(|| (payload.clone(), op))
+    fn accept(&self, payload: &PageDrag, at: Pos2, op: DropOperation) -> Option<Self::Drop> {
+        if matches!(payload, PageDrag::Pages(_)) && op == DropOperation::Copy && !self.allow_copy {
+            return None;
+        }
+        let ok = (self.accepts)(payload);
+        self.over.set(ok && self.rect.contains(at));
+        ok.then(|| (payload.clone(), op))
     }
 
     fn mark(&self, _: &Self::Drop) -> DropMark {
@@ -141,7 +148,7 @@ pub(super) struct PageCell<'a> {
     selected: bool,
     size: Vec2,
     drag: Option<(PageDrag, Label)>,
-    takes: Option<fn(&PageDrag) -> bool>,
+    takes: Option<(fn(&PageDrag) -> bool, bool)>,
     paint: Option<Paint<'a>>,
     look: Look,
     click: Option<Click>,
@@ -205,9 +212,9 @@ impl<'a> PageCell<'a> {
         self
     }
 
-    /// The cell takes the drops `accepts` takes.
-    pub(super) fn takes(mut self, accepts: fn(&PageDrag) -> bool) -> Self {
-        self.takes = Some(accepts);
+    /// The cell takes the drops `accepts` takes. `allow_copy` enables Alt-drop spread duplication.
+    pub(super) fn takes(mut self, accepts: fn(&PageDrag) -> bool, allow_copy: bool) -> Self {
+        self.takes = Some((accepts, allow_copy));
         self
     }
 
@@ -290,10 +297,10 @@ impl Component for PageCell<'_> {
             let double = !activation.by_key && matches!(phase, PressPhase::Release { start, .. } if start.clicks == 2);
             self.click = Some(Click { double, by_key: activation.by_key, mods: activation.mods });
         }
-        if let Some(accepts) = self.takes {
-            let rect = cx.rect;
-            self.look.over = cx.dragging::<PageDrag>().is_some_and(|(payload, at)| rect.contains(at) && accepts(&payload));
-            self.dropped = cx.drop_target::<PageDrag, _>(&OnCell { rect, accepts });
+        if let Some((accepts, allow_copy)) = self.takes {
+            let target = OnCell { rect: cx.rect, accepts, allow_copy, over: std::cell::Cell::new(false) };
+            self.dropped = cx.drop_target::<PageDrag, _>(&target);
+            self.look.over = target.over.get();
         }
     }
 
@@ -344,6 +351,22 @@ fn full_uv() -> Rect {
 /// A cell is happy with any page or parent dropped on it.
 fn takes_any(_: &PageDrag) -> bool {
     true
+}
+
+/// Whether the active drag is a single-page spread that Alt-drop can duplicate.
+fn single_spread_copyable(ctx: &egui::Context, doc: &designcraft_doc::Document) -> bool {
+    drag::active::<PageDrag>(ctx).is_some_and(|d| {
+        matches!(
+            &*d,
+            PageDrag::Pages(ps)
+                if ps.len() == 1
+                    && ps
+                        .first()
+                        .copied()
+                        .and_then(|p| doc.page_loc(p))
+                        .is_some_and(|(si, _)| doc.spreads.get(si).is_some_and(|s| s.pages.len() == 1))
+        )
+    })
 }
 
 /// A parent's icon in `rect`, `h` high: its rendered spread, or blank pages when it has none, and the outline of each of
@@ -906,7 +929,7 @@ fn page(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &P
         .id_salt(("pages_page", abs))
         .chosen(selected)
         .drags(PageDrag::Pages(drag_pages), badge)
-        .takes(takes_any)
+        .takes(takes_any, single_spread_copyable(&ctx, doc))
         .painted(move |painter, rect, look| {
             let tint = if selected { SELECTED_TINT } else { Color32::WHITE };
             match &tex {

@@ -728,7 +728,7 @@ pub(super) fn select_spread_pages(
 type PageDrop = (PageDrag, usize, bool);
 
 /// Applies a drop on a page: pages reorder (Alt copies a page that is a spread of its own to where it is dropped, in one
-/// undo step; a page from a larger spread moves as usual), parents apply.
+/// undo step; non-copyable Alt-drags are rejected instead of moving), parents apply.
 fn apply_drop(app: &mut DesignApp, doc: &designcraft_doc::Document, drop: Option<PageDrop>) {
     match drop {
         Some((PageDrag::Pages(from_pages), to, alt)) => match from_pages.as_slice() {
@@ -737,12 +737,12 @@ fn apply_drop(app: &mut DesignApp, doc: &designcraft_doc::Document, drop: Option
                 let copy = doc.page_loc(from).and_then(|(si, _)| (alt && doc.spreads.get(si).is_some_and(|s| s.pages.len() == 1)).then_some(si));
                 if let Some(si) = copy {
                     let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "to": to}));
-                } else if from != to {
+                } else if !alt && from != to {
                     let _ = app.run("layout.pages.move", json!({"from": from, "to": to}));
                 }
             }
             [] => {}
-            _ if !from_pages.contains(&to) => {
+            _ if !alt && !from_pages.contains(&to) => {
                 let last = from_pages.last().copied().unwrap_or(0);
                 let insert_at = if to > last { to.saturating_add(1) } else { to };
                 let _ = app.run("layout.pages.move", json!({"pages": from_pages, "before": insert_at}));

@@ -1026,6 +1026,52 @@ mod framework_path {
         assert_eq!(selected_pages(h.state(), &document(&h), 0, false), Vec::<usize>::new());
     }
 
+    /// Alt-dragging either a multi-page selection or a page from a 2-page spread rejects copy instead of falling back
+    /// to moving pages.
+    #[test]
+    fn alt_dragging_non_copyable_selection_rejects_copy_instead_of_moving() {
+        let mut h = open(app_with(4, true), vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+        let p2 = pos_of(&h, "Page 2");
+        let p4 = pos_of(&h, "Page 4");
+
+        // 1. Multi-page Alt-drag ([Page 1, Page 4] onto Page 2): no drop mark and no move/copy on release.
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        let from_p1 = pos_of(&h, "Page 1");
+        let start = h.state().session.journal.len();
+        event(&mut h, Event::PointerMoved(from_p1), Modifiers::ALT);
+        press(&mut h, from_p1, PointerButton::Primary, true, Modifiers::ALT);
+        event(&mut h, Event::PointerMoved(from_p1 + vec2(12.0, 0.0)), Modifiers::ALT);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(p2), Modifiers::ALT);
+        steps(&mut h, 2);
+        assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None);
+        press(&mut h, p2, PointerButton::Primary, false, Modifiers::ALT);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+        assert_eq!(h.state().session.journal.len(), start);
+
+        // 2. Single Page 2 Alt-drag (source lies on 2-page spread [Page 2, Page 3] onto Page 4): no drop mark and no move/copy.
+        click(&mut h, "Page 2");
+        let start = h.state().session.journal.len();
+        event(&mut h, Event::PointerMoved(p2), Modifiers::ALT);
+        press(&mut h, p2, PointerButton::Primary, true, Modifiers::ALT);
+        event(&mut h, Event::PointerMoved(p2 + vec2(12.0, 0.0)), Modifiers::ALT);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(p4), Modifiers::ALT);
+        steps(&mut h, 2);
+        assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None);
+        press(&mut h, p4, PointerButton::Primary, false, Modifiers::ALT);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+        assert_eq!(h.state().session.journal.len(), start);
+    }
+
     /// Explicitly clearing the page selection keeps Delete Page / Delete Spread disabled in the dock's Pages panel menu.
     #[test]
     fn panel_menu_disables_delete_after_explicit_clear_instead_of_deleting_current_page() {
