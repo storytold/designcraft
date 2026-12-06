@@ -33,7 +33,8 @@ with the challenge handshake (`auth.challenge {clientNonce}` answered with `{ser
 `auth {proof}`) against the token in `agent-control.token` in the settings folder; `agent-connection.json` beside it
 names the port and the app's process id. A request line there is at most 1 MiB and a reply at most 8 MiB. Every
 request on it runs inside the agent folders (by default `Documents/ArtCraft/Agents/DesignCraft`): a file it reads or
-writes elsewhere is refused, as is input it queues that would, and it can't change the agent settings
+writes elsewhere is refused (fixed paths that are not agent input, such as the installed fonts `file.package` copies,
+are not checked; the package it writes is), as is input it queues that would, and it can't change the agent settings
 (`app.agentSettings`, Preferences). A window started with `--control` doesn't open the agents channel.
 
 ```json
