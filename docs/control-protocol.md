@@ -25,7 +25,7 @@ its request line is rejected first. At most 16 connections are served at once; f
 line and are closed. Clients that get an error reply should reconnect. The port has no authentication,
 so only enable it while you use it. Transport: `apps/designcraft/src/control_server.rs`.
 
-**The agents channel.** While agents may use DesignCraft (*Preferences › AI Agents › Allow Agent Control*;
+**The agents channel.** While agents may use DesignCraft (*Preferences › AI Agents › Let AI agents use this window*;
 with the suite's AI-MCP flag, the ArtCraft Launcher's switch instead), the window also serves the same methods on a
 second loopback port, for agents (plain `designcraft-cli mcp`, [mcp.md](mcp.md#in-the-open-designcraft-window)).
 That port is the shared Craft server (`craft_automation::agents::AgentLink`): each connection must sign in first

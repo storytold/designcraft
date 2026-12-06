@@ -1,6 +1,6 @@
 //! Agents in the open window: DesignCraft's side of the ArtCraft Launcher's switch.
 //!
-//! While the person lets agents use DesignCraft (Preferences › AI Agents › Allow Agent Control; with
+//! While the person lets agents use DesignCraft (Preferences › AI Agents › Let AI agents use this window; with
 //! the suite's `AI-MCP` flag, the ArtCraft Launcher's *Settings › AI agents* switch instead), the
 //! desktop app serves agents on loopback and publishes where in its settings folder
 //! (`craft_automation::agents::AgentLink`). Plain `designcraft-cli mcp` reads that file
@@ -39,8 +39,8 @@ pub const APP_EXE: &str = "designcraft";
 /// reads the current choice before every tool call.
 pub const SETTINGS_FILE: &str = "agents.json";
 /// The key of DesignCraft's own consent in [`SETTINGS_FILE`]: without the suite's `AI-MCP` flag,
-/// Preferences › AI Agents › Allow Agent Control lets agents into the open window (off until the
-/// person turns it on). With the flag the launcher's switch decides instead.
+/// Preferences › AI Agents › Let AI agents use this window lets agents into the open window (off
+/// until the person turns it on). With the flag the launcher's switch decides instead.
 pub const CONSENT_KEY: &str = "connectAgents";
 /// The control method the `agent_folders` tool calls.
 pub const FOLDERS_METHOD: &str = "agent.folders";
@@ -106,7 +106,8 @@ pub fn write_settings(dir: &Path, settings: &AgentSettings, consent: bool) -> st
 }
 
 /// Whether the person lets agents use DesignCraft now, with the settings saved in `dir`: with the
-/// suite's `AI-MCP` flag, the launcher's switch; without it, Allow Agent Control ([`CONSENT_KEY`]).
+/// suite's `AI-MCP` flag, the launcher's switch; without it, Let AI agents use this window
+/// ([`CONSENT_KEY`]).
 pub fn allowed_now(dir: &Path) -> bool {
     shared::agents_allowed(shared::mcp_flag(), shared::launcher_allows(LAUNCHER_APP_ID), read_consent(dir))
 }

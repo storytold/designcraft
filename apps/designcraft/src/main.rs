@@ -267,7 +267,7 @@ fn services() -> Services {
     }
 }
 
-/// The window's agents link: the person's consent (Allow Agent Control; with the `AI-MCP` flag the
+/// The window's agents link: the person's consent (Let AI agents use this window; with the `AI-MCP` flag the
 /// ArtCraft Launcher's switch), the agent settings saved in the settings folder (where `designcraft-cli mcp` reads them) and the folders agent requests run in.
 fn agents(ctx: &egui::Context, control_port: Option<u16>) -> designcraft_ui_egui::agents::Agents {
     use designcraft_mcp::agents as cli;
@@ -689,7 +689,7 @@ fn main() -> std::process::ExitCode {
                     app = app.with_control(rx);
                 }
                 // Agents in the open window: while the person lets agents in (Preferences › AI
-                // Agents › Allow Agent Control; with the `AI-MCP` flag, the ArtCraft Launcher's
+                // Agents › Let AI agents use this window; with the `AI-MCP` flag, the ArtCraft Launcher's
                 // switch), the window serves agents and publishes where. Not in a Nightly session,
                 // which the launcher doesn't list. With `--control` the launch
                 // options manage the connection for the whole run instead.

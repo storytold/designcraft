@@ -17,10 +17,10 @@ cargo install --path apps/designcraft-cli --locked     # copies designcraft-cli 
 
 ### In the open DesignCraft window
 
-1. In DesignCraft, open *Preferences › AI Agents* and turn on **Allow Agent Control** (it is off until you turn
+1. In DesignCraft, open *Preferences › AI Agents* and turn on **Let AI agents use this window** (it is off until you turn
    it on). The window then listens on loopback behind a token only you can read, and publishes where in its
    settings folder (`agent-connection.json`, with the token in `agent-control.token` beside it). Turning it off,
-   or closing the window, stops it and removes the file. **Control Port** picks the port (0: any free port).
+   or closing the window, stops it and removes the file. **Allow Agent Control** on the same page (on by default) must stay on; off keeps agents out. **Control Port** picks the port (0: any free port).
 2. Register plain `designcraft-cli mcp`, by the absolute path of the installed binary:
 
 ```sh
@@ -43,7 +43,7 @@ does shows up live; it signs in with a challenge handshake, so the token never c
 crashed window left behind is ignored. Agents in the window open and save files only inside the agent folders,
 by default `Documents/ArtCraft/Agents/DesignCraft` (the `agent_folders` tool says which), and can't change the agent settings
 themselves. With DesignCraft closed, the server starts it (when the app is installed beside the CLI) and waits for it (`--when-closed headless|error` works
-headless in those folders, or answers with an error, instead). While Allow Agent Control is off, plain
+headless in those folders, or answers with an error, instead). While Let AI agents use this window is off, plain
 `designcraft-cli mcp` works headless, as it did before. A window started with `designcraft --control PORT` keeps
 that channel for the whole run instead, and a DesignCraft Nightly window doesn't take agents.
 
@@ -225,7 +225,7 @@ files it was given rather than guarding against other software on the computer.
 
 ## Modes
 
-| | Headless (`mcp --headless`, `mcp` with the roots, or plain `mcp` while agents may not use the window) | Connected (plain `mcp` with Allow Agent Control on, or `mcp --connect PORT`, deprecated) |
+| | Headless (`mcp --headless`, `mcp` with the roots, or plain `mcp` while agents may not use the window) | Connected (plain `mcp` with Let AI agents use this window on, or `mcp --connect PORT`, deprecated) |
 |---|---|---|
 | Engine | In-process `designcraft_engine::Session`, starts with an empty Letter document (`--sample` opens the sample magazine) | The app's session, through its loopback control channel ([control-protocol.md](control-protocol.md)) |
 | Rendering | `designcraft-render` (CPU) | The app's renderer |
