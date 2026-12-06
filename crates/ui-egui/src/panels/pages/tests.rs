@@ -1100,6 +1100,25 @@ mod framework_path {
         h.state_mut().run("edit.undo", json!({})).unwrap();
         steps(&mut h, 3);
         assert_eq!(ids(&h), orig);
+
+        // Single-clicking Page 4 (while viewport stays on cur = 0) and opening empty-area Move Pages… targets Page 4.
+        let p4 = h.get_by_label("Page 4").rect();
+        let empty_below = egui::pos2(p4.center().x, p4.max.y + 40.0);
+        click(&mut h, "Page 4");
+        click_at(&mut h, empty_below, PointerButton::Secondary);
+        click(&mut h, "Move Pages…");
+        let d = h.state().ui.dialog.as_ref().expect("single selected Move Pages dialog from empty menu");
+        assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(3)), Some(&json!(3)), None));
+        h.state_mut().ui.dialog = None;
+        steps(&mut h, 2);
+
+        // After explicitly clearing selection, empty-area Move Pages… falls back to current page (cur = 0).
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(Vec::new()));
+        click_at(&mut h, empty_below, PointerButton::Secondary);
+        click(&mut h, "Move Pages…");
+        let d = h.state().ui.dialog.as_ref().expect("fallback cur Move Pages dialog from empty menu");
+        assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(0)), Some(&json!(0)), None));
     }
 
     /// Shift+clicking a page or spread badge after explicitly clearing selection selects only the clicked target rather than

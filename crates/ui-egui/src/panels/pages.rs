@@ -1034,7 +1034,7 @@ impl MenuEntry {
 /// The entries of the menu on the panel's empty part, as InDesign's: the commands that need no page.
 fn empty_entries(lang: &str, selected: &[usize], cur: usize) -> Vec<MenuEntry> {
     let tr = |label: &str| crate::i18n::tr(lang, label).to_owned();
-    let move_pages = if selected.len() > 1 { selected.to_vec() } else { vec![cur] };
+    let move_pages = if selected.is_empty() { vec![cur] } else { selected.to_vec() };
     vec![
         MenuEntry::item(tr("Insert Pages…"), Act::InsertPages(cur)),
         MenuEntry::item(tr("Move Pages…"), Act::MovePages(move_pages)),

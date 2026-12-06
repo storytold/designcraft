@@ -736,4 +736,41 @@ mod move_pages_tests {
         assert_eq!(d.page(8).unwrap().id, orig_p7_id);
         assert_eq!(r["page"], 9);
     }
+
+    #[test]
+    fn duplicate_spreads_keeps_threaded_story_linked_across_multiple_spreads() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 8, "width": 400, "height": 600, "facingPages": true})).unwrap();
+        let f0 =
+            s.execute("frame.create", &json!({"spread": 0, "rect": [50, 50, 150, 100], "content": "text", "text": "Across spreads"})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        let f4 = s.execute("frame.create", &json!({"spread": 4, "rect": [80, 100, 180, 150], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("text.thread", &json!({"from": f0, "to": f4})).unwrap();
+        let orig_story = s.doc().unwrap().doc.item(designcraft_doc::ItemId(f0)).unwrap().text_frame().unwrap().story;
+
+        let r = s.execute("layout.pages.duplicateSpread", &json!({"spreads": [4, 0], "atEnd": false})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        assert_eq!(d.page_count(), 10);
+        assert_eq!(r["page"], 9);
+
+        let items_on =
+            |abs: usize| d.spreads.iter().flat_map(|sp| sp.items.iter()).filter(|it| d.page_of_item(it.id) == Some(abs)).cloned().collect::<Vec<_>>();
+        let copy_0_items = items_on(1);
+        let copy_4_items = items_on(9);
+        assert_eq!(copy_0_items.len(), 1);
+        assert_eq!(copy_4_items.len(), 1);
+        let copy_f0 = &copy_0_items[0];
+        let copy_f4 = &copy_4_items[0];
+        let (s0, p0) = d.page_loc(1).unwrap();
+        let (s4, p4) = d.page_loc(9).unwrap();
+        assert!((copy_f0.bounds().center().x - d.spreads[s0].pages[p0].x - 100.0).abs() < 1e-6);
+        assert!((copy_f4.bounds().center().x - d.spreads[s4].pages[p4].x - 130.0).abs() < 1e-6);
+
+        let story_0 = copy_f0.text_frame().unwrap().story;
+        let story_4 = copy_f4.text_frame().unwrap().story;
+        assert_ne!(story_0, orig_story);
+        assert_eq!(story_0, story_4, "copied frames across duplicated spreads share one threaded story");
+        assert_eq!(d.next_frame(copy_f0.id), Some(copy_f4.id), "source thread order stays linked across spreads");
+    }
 }
