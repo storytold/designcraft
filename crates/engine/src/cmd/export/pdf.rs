@@ -108,6 +108,7 @@ pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = options(p, s.doc()?.doc.page_count())?;
     let warn_pages = opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(s, pages) } else { pages.to_vec() });
     r.warnings.extend(crate::cmd::preflight::overset_warnings(s, warn_pages.as_deref()));
+    r.warnings.extend(super::font_warnings::warnings(&s.doc()?.doc, &s.cache, &opts, warn_pages.as_deref()));
     match str_param(p, "path") {
         Some(path) => {
             write_file(path, &r.bytes)?;
