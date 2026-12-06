@@ -14,6 +14,7 @@ fn run(s: &mut crate::Session, p: &Value) -> Result<Value> {
     // Undo); they collapse into this command's single one. A step that fails rolls the
     // successful prefix back (document, selection and history), so a half-run script never
     // strands edits that can't be undone (#709).
+    s.guard_save_all_histories();
     s.in_undo_step = false;
     let before = s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone(), d.history.clone()));
     let report = s.run_script(&steps);
