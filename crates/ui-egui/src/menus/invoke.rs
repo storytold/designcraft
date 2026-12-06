@@ -35,7 +35,8 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
     if params.is_null()
         && let Some(page) = crate::effects_dialog::page_of_command(id)
     {
-        crate::effects_dialog::open(app, page);
+        // A refusal is already on the status line.
+        let _ = crate::effects_dialog::open(app, page);
         return;
     }
     if params.is_null() && id == "swatch.addColorTheme" {
