@@ -4841,6 +4841,22 @@ fn imports_shadows_glows_bevel_and_satin_with_indesign_defaults() {
     .unwrap();
     assert!(rep.document.spreads[0].items[0].effects.bevel.on);
     assert!(rep.warnings.iter().any(|w| w.contains("Emboss") && w.contains("Bevel")), "{:?}", rep.warnings);
+
+    // A satin blend mode or outer glow technique the model can't keep is reported, not dropped silently.
+    let warnings = |satin: &str, glow: &str| {
+        let t = format!(
+            r#"<TransparencySetting><OuterGlowSetting Applied="true" Technique="{glow}"/><SatinSetting Applied="true" BlendMode="{satin}"/></TransparencySetting>"#
+        );
+        let rep = import_idml_report(&feather_fixture_zip(&t), &|_| None).unwrap();
+        let fx = &rep.document.spreads[0].items[0].effects;
+        assert!(fx.outer_glow.on && fx.satin.on, "{fx:?}");
+        rep.warnings
+    };
+    let w = warnings("Screen", "Precise");
+    assert!(w.iter().any(|w| w.contains("Satin") && w.contains("Screen")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("Outer Glow") && w.contains("Precise")), "{w:?}");
+    let w = warnings("Multiply", "Softer");
+    assert!(!w.iter().any(|w| w.contains("Satin") || w.contains("Outer Glow")), "{w:?}");
 }
 
 #[test]

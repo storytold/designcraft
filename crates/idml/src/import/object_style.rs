@@ -127,6 +127,10 @@ impl<'r> Importer<'r> {
         }
         if let Some(g) = settings.outer_glow.as_ref().filter(|g| g.applied) {
             let def = OuterGlow::default();
+            // The outer glow is always Softer, InDesign's default.
+            if let Some(t) = g.technique.as_deref().filter(|t| *t != "Softer") {
+                self.warn_once(format!("Outer Glow technique `{t}` is not available; read as Softer"));
+            }
             fx.outer_glow = OuterGlow {
                 on: true,
                 color: g.color.as_deref().filter(|c| !c.is_empty() && *c != "n").map_or(def.color, |c| self.swatch_ref(c)),
@@ -152,10 +156,7 @@ impl<'r> Importer<'r> {
         if let Some(b) = settings.bevel_and_emboss.as_ref().filter(|b| b.applied) {
             let def = Bevel::default();
             if let Some(style) = b.style.as_deref().filter(|s| *s != "InnerBevel") {
-                let w = format!("Bevel and Emboss style `{style}` is not available; read as Inner Bevel");
-                if !self.warnings.contains(&w) {
-                    self.warnings.push(w);
-                }
+                self.warn_once(format!("Bevel and Emboss style `{style}` is not available; read as Inner Bevel"));
             }
             fx.bevel = Bevel {
                 on: true,
@@ -171,6 +172,10 @@ impl<'r> Importer<'r> {
         }
         if let Some(s) = settings.satin.as_ref().filter(|s| s.applied) {
             let def = Satin::default();
+            // The satin is always multiplied, InDesign's default.
+            if let Some(m) = s.blend_mode.as_deref().filter(|m| *m != "Multiply") {
+                self.warn_once(format!("Satin blend mode `{m}` is not available; read as Multiply"));
+            }
             fx.satin = Satin {
                 on: true,
                 color: s.color.as_deref().filter(|c| !c.is_empty() && *c != "n").map_or(def.color, |c| self.swatch_ref(c)),
@@ -180,6 +185,13 @@ impl<'r> Importer<'r> {
                 size: len(s.size, def.size),
                 invert: s.invert_effect.unwrap_or(def.invert),
             };
+        }
+    }
+
+    /// Adds `w` to the import warnings unless it is there already.
+    fn warn_once(&mut self, w: String) {
+        if !self.warnings.contains(&w) {
+            self.warnings.push(w);
         }
     }
 
