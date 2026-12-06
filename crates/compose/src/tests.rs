@@ -11910,6 +11910,35 @@ fn a_page_number_in_a_table_cell_follows_the_page_its_row_is_set_on() {
     assert!(second.iter().any(|(_, repeated)| *repeated), "the header repeats: {second:?}");
 }
 
+/// A table that moves on to a frame on the other side of the spread sets its page-showing cells
+/// for that side, also where the two frames' pages are otherwise alike (parent frames with no
+/// page name): a page number aligned towards the spine sits right on a left page and left on a
+/// right page.
+#[test]
+fn a_page_number_in_a_table_cell_follows_the_side_its_table_moves_to() {
+    let (mut d, sid, _) = doc_with("", Rect::new(36.0, 36.0, 156.0, 46.0), ParaAttrs::default());
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    let para = ParaFormat { para: ParaAttrs { align: Some(Align::TowardsSpine), ..Default::default() }, ..Default::default() };
+    table.cells[0] = designcraft_doc::Cell::with_text(&story::PAGE_NUMBER.to_string(), para);
+    table.cells[0].insets = [0.0; 4];
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let mut specs = frame_specs(&d, sid);
+    (specs[0].left_page, specs[0].right_page) = (true, false);
+    let mut next = specs[0].clone();
+    next.id = ItemId(1 << 40);
+    next.area = Rect::new(36.0, 36.0, 156.0, 756.0);
+    (next.left_page, next.right_page) = (false, true);
+    assert_eq!(
+        (next.page, next.parent, &next.page_name, &next.section_marker),
+        (specs[0].page, specs[0].parent, &specs[0].page_name, &specs[0].section_marker)
+    );
+    specs.push(next);
+    let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+    let cell = cs.frames[1].tables.first().and_then(|t| t.cells.first()).expect("the table moves on to the right page");
+    let x = all_lines(&cell.text).iter().flat_map(|l| &l.glyphs).find(|g| g.visible).map(|g| g.x);
+    assert!(x.is_some_and(|x| x < 1.0), "flush left, towards the spine of a right page: {x:?}");
+}
+
 /// A page number in the footnote of a table cell follows the table to the page it is set on, as
 /// the cell's own text does.
 #[test]

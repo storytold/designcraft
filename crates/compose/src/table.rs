@@ -150,9 +150,15 @@ fn shows_its_page(text: &designcraft_doc::Story) -> bool {
     any(text, 0) || crate::vars::has_vars(text)
 }
 
-/// Whether frames `a` and `b` show the same page to the text set in them (see [`compose_cell`]).
+/// Whether frames `a` and `b` show the same page to the text set in them, on the same side of the
+/// spread (see [`compose_cell`]).
 fn same_page(a: &FrameSpec, b: &FrameSpec) -> bool {
-    a.page == b.page && a.parent == b.parent && a.page_name == b.page_name && a.section_marker == b.section_marker
+    a.page == b.page
+        && a.parent == b.parent
+        && a.page_name == b.page_name
+        && a.section_marker == b.section_marker
+        && a.left_page == b.left_page
+        && a.right_page == b.right_page
 }
 
 /// Compose a cell story at width `w` (content space, top-left at the origin). `host` is the frame
