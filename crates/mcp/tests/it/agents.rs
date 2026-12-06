@@ -97,16 +97,16 @@ fn a_file_kept_for_the_window_stays_in_its_agent_folders() {
     let _ = std::fs::remove_dir_all(base);
 }
 
-fn yes() -> bool {
+fn yes(_: &Path) -> bool {
     true
 }
 
-fn no() -> bool {
+fn no(_: &Path) -> bool {
     false
 }
 
 /// The live backend for the settings folder `dir`, with the switch `allowed`.
-fn live(dir: &Path, allowed: fn() -> bool, default: Option<PathBuf>) -> Server {
+fn live(dir: &Path, allowed: fn(&Path) -> bool, default: Option<PathBuf>) -> Server {
     let mut cfg = LiveConfig::new(dir.to_path_buf(), Box::new(|| Ok(Headless::with_document())));
     cfg.allowed = allowed;
     cfg.default_folder = default;
@@ -162,7 +162,7 @@ fn a_closed_app_set_to_headless_keeps_agents_in_its_agent_folder() {
     std::fs::create_dir_all(&outside).unwrap();
     let mut settings = AgentSettings::default();
     settings.when_app_closed = WhenAppClosed::Headless;
-    agents::write_settings(&settings_dir, &settings).unwrap();
+    agents::write_settings(&settings_dir, &settings, false).unwrap();
     let mut server = live(&settings_dir, yes, Some(agent_folder.clone()));
     let (_, folders) = tool(&mut server, "agent_folders", json!({}));
     assert!(folders.contains("Agents") && !folders.contains("unrestricted"), "{folders}");
@@ -235,9 +235,25 @@ fn a_closed_app_set_to_error_says_so() {
     let dir = folder("error");
     let mut settings = AgentSettings::default();
     settings.when_app_closed = WhenAppClosed::Error;
-    agents::write_settings(&dir, &settings).unwrap();
+    agents::write_settings(&dir, &settings, false).unwrap();
     let mut server = live(&dir, yes, None);
     let (failed, text) = tool(&mut server, "inspect_document", json!({}));
     assert!(failed && text.contains("isn't running"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Only a saved `connectAgents: true` lets agents into the window: a Control Port saved before the
+/// setting existed (or with it missing) is configuration, not consent.
+#[test]
+fn a_saved_control_port_is_not_consent() {
+    let dir = folder("consent");
+    std::fs::write(dir.join(agents::SETTINGS_FILE), json!({"controlPort": 7979}).to_string()).unwrap();
+    assert!(!agents::read_consent(&dir), "a saved Control Port let agents in");
+    let mut settings = AgentSettings::default();
+    settings.control_port = 7979;
+    agents::write_settings(&dir, &settings, true).unwrap();
+    assert!(agents::read_consent(&dir), "the person's consent was not read back");
+    agents::write_settings(&dir, &settings, false).unwrap();
+    assert!(!agents::read_consent(&dir));
     let _ = std::fs::remove_dir_all(dir);
 }

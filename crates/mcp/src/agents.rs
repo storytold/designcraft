@@ -1,8 +1,9 @@
 //! Agents in the open window: DesignCraft's side of the ArtCraft Launcher's switch.
 //!
-//! While the launcher's *Settings › AI agents* switch names DesignCraft (behind the suite's
-//! `AI-MCP` flag), the desktop app serves agents on loopback and publishes where in its settings
-//! folder (`craft_automation::agents::AgentLink`). Plain `designcraft-cli mcp` reads that file
+//! While the person lets agents use DesignCraft (Preferences › AI Agents › Let AI agents use this window; with
+//! the suite's `AI-MCP` flag, the ArtCraft Launcher's *Settings › AI agents* switch instead), the
+//! desktop app serves agents on loopback and publishes where in its settings folder
+//! (`craft_automation::agents::AgentLink`). Plain `designcraft-cli mcp` reads that file
 //! before every tool call ([`live`], over the shared `craft_control::agents::Live`), so an MCP
 //! client's configuration holds no port and no token, and the app may start, quit or move to
 //! another port while the client stays connected. Adding DesignCraft to MCP clients is the
@@ -33,9 +34,14 @@ pub const APP_NAME: &str = "DesignCraft";
 /// The desktop app's file name beside the CLI (without `.exe`).
 pub const APP_EXE: &str = "designcraft";
 /// The agent settings in the settings folder: `{"controlPort", "readRoot", "writeRoot",
-/// "whenAppClosed", "allowAgentControl"}` (`craft_control::agents::AgentSettings`). The app writes it
-/// when they change, so `designcraft-cli mcp` reads the current choice before every tool call.
+/// "whenAppClosed", "allowAgentControl"}` (`craft_control::agents::AgentSettings`) and DesignCraft's
+/// own consent ([`CONSENT_KEY`]). The app writes it when they change, so `designcraft-cli mcp`
+/// reads the current choice before every tool call.
 pub const SETTINGS_FILE: &str = "agents.json";
+/// The key of DesignCraft's own consent in [`SETTINGS_FILE`]: without the suite's `AI-MCP` flag,
+/// Preferences › AI Agents › Let AI agents use this window lets agents into the open window (off
+/// until the person turns it on). With the flag the launcher's switch decides instead.
+pub const CONSENT_KEY: &str = "connectAgents";
 /// The control method the `agent_folders` tool calls.
 pub const FOLDERS_METHOD: &str = "agent.folders";
 
@@ -45,12 +51,7 @@ const MAX_SETTINGS_FILE: u64 = 64 * 1024;
 /// The agent settings saved in `dir`; the defaults when nothing is saved or the file can't be
 /// read, so neither the app nor the CLI fails over them. One bad value resets only itself.
 pub fn read_settings(dir: &Path) -> AgentSettings {
-    let Ok(file) = std::fs::File::open(dir.join(SETTINGS_FILE)) else { return AgentSettings::default() };
-    let mut text = String::new();
-    if file.take(MAX_SETTINGS_FILE + 1).read_to_string(&mut text).is_err() || text.len() as u64 > MAX_SETTINGS_FILE {
-        return AgentSettings::default();
-    }
-    let Ok(Value::Object(saved)) = serde_json::from_str::<Value>(&text) else { return AgentSettings::default() };
+    let Some(saved) = read_saved(dir) else { return AgentSettings::default() };
     let mut settings = AgentSettings::default();
     for (key, value) in saved {
         let mut one = serde_json::to_value(&settings).unwrap_or_default();
@@ -66,20 +67,45 @@ pub fn read_settings(dir: &Path) -> AgentSettings {
     settings
 }
 
-/// Saves `settings` in `dir` (created when missing), replacing the file in one step so a
-/// `designcraft-cli mcp` reading it at the same time sees the old or the new settings, never half.
-pub fn write_settings(dir: &Path, settings: &AgentSettings) -> std::io::Result<()> {
+/// DesignCraft's own consent saved in `dir` ([`CONSENT_KEY`]): on only when it is saved as `true`.
+/// A missing key, any other value, or a file that can't be read is off; a saved Control Port is
+/// configuration, not consent.
+pub fn read_consent(dir: &Path) -> bool {
+    read_saved(dir).is_some_and(|saved| saved.get(CONSENT_KEY) == Some(&Value::Bool(true)))
+}
+
+/// The saved agent settings file as a JSON object; `None` when it is missing, too large or not one.
+fn read_saved(dir: &Path) -> Option<serde_json::Map<String, Value>> {
+    let file = std::fs::File::open(dir.join(SETTINGS_FILE)).ok()?;
+    let mut text = String::new();
+    if file.take(MAX_SETTINGS_FILE + 1).read_to_string(&mut text).is_err() || text.len() as u64 > MAX_SETTINGS_FILE {
+        return None;
+    }
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(saved)) => Some(saved),
+        _ => None,
+    }
+}
+
+/// Saves `settings` and DesignCraft's own `consent` ([`CONSENT_KEY`]) in `dir` (created when
+/// missing), replacing the file in one step so a `designcraft-cli mcp` reading it at the same time
+/// sees the old or the new settings, never half.
+pub fn write_settings(dir: &Path, settings: &AgentSettings, consent: bool) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let text = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
+    let mut value = serde_json::to_value(settings).map_err(std::io::Error::other)?;
+    if let Some(o) = value.as_object_mut() {
+        o.insert(CONSENT_KEY.into(), Value::Bool(consent));
+    }
+    let text = serde_json::to_vec_pretty(&value).map_err(std::io::Error::other)?;
     // The app's own file: written whatever folders an agent request is confined to.
     designcraft_engine::file_access::unconfined(|| designcraft_engine::atomic::write_atomic(&dir.join(SETTINGS_FILE), &text))
 }
 
-/// Whether the person lets agents use DesignCraft now: with the suite's `AI-MCP` flag, the
-/// launcher's switch. DesignCraft had no agent consent of its own before the switch, so without
-/// the flag agents get a session without a window, as `mcp` always gave them.
-pub fn allowed_now() -> bool {
-    shared::agents_allowed(shared::mcp_flag(), shared::launcher_allows(LAUNCHER_APP_ID), false)
+/// Whether the person lets agents use DesignCraft now, with the settings saved in `dir`: with the
+/// suite's `AI-MCP` flag, the launcher's switch; without it, Let AI agents use this window
+/// ([`CONSENT_KEY`]).
+pub fn allowed_now(dir: &Path) -> bool {
+    shared::agents_allowed(shared::mcp_flag(), shared::launcher_allows(LAUNCHER_APP_ID), read_consent(dir))
 }
 
 /// What a session with these folders may read and write: the read folder, and the write folder,
@@ -136,8 +162,9 @@ pub struct LiveConfig {
     /// Starts the app; `None` when this install can't.
     pub launch: Option<shared::LaunchFn>,
     pub launch_timeout: Duration,
-    /// Whether agents may use the app now ([`allowed_now`]); tests replace it.
-    pub allowed: fn() -> bool,
+    /// Whether agents may use the app now, with the settings in this folder ([`allowed_now`]);
+    /// tests replace it.
+    pub allowed: fn(&Path) -> bool,
     /// The default agent folder for an empty folder setting; tests replace it.
     pub default_folder: Option<PathBuf>,
     /// Makes each new headless session.
@@ -172,7 +199,7 @@ pub struct Live {
 /// Builds plain `mcp`'s backend from `cfg`.
 pub fn live(cfg: LiveConfig) -> Live {
     let LiveConfig { config_dir, when_closed, launch, launch_timeout, allowed, default_folder, headless } = cfg;
-    let consent = move |dir: &Path| Consent::new(allowed(), read_settings(dir));
+    let consent = move |dir: &Path| Consent::new(allowed(dir), read_settings(dir));
     let connect = |w: &shared::Window| -> Result<Shared, String> {
         // Signs in now, so a listener that can't prove it holds the token is never used.
         let remote = Remote::agents(w.port, w.token.clone()).map_err(|e| e.to_string())?;
@@ -190,7 +217,7 @@ pub fn live(cfg: LiveConfig) -> Live {
             // No folder at all. With agents let in, that is an agent folder that couldn't be made:
             // nothing may be opened or saved. Only with agents not let in does the session keep
             // `mcp`'s old unconfined behaviour without automation roots.
-            None if allowed() && read_settings(&settings_dir).allow_agent_control => Some(AutomationRoots::none()),
+            None if allowed(&settings_dir) && read_settings(&settings_dir).allow_agent_control => Some(AutomationRoots::none()),
             None => None,
         };
         let roots = roots.map(|roots| guarded(roots, Some(&settings_dir))).transpose()?;
@@ -244,9 +271,7 @@ impl Backend for Live {
         match self.live.current() {
             Some(Route::Window(w)) => lock(&w).describe(),
             Some(Route::Headless(h)) => lock(&h).describe(),
-            None => format!(
-                "the open {APP_NAME} window while the ArtCraft Launcher's switch lets agents in, otherwise its closed-app choice, or headless with the switch off"
-            ),
+            None => format!("the open {APP_NAME} window while agents may use it, otherwise its closed-app choice, or headless while they may not"),
         }
     }
 }
