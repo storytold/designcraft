@@ -10524,6 +10524,39 @@ fn anchored_object_wraps_its_own_storys_later_lines() {
     assert!((o.origin.y - top).abs() < 1e-6);
 }
 
+/// An inline object lowered below its baseline (a negative Y offset) wraps the lines after its
+/// anchor, as an object in the other positions does (#3729): with Jump Object they start below
+/// it. They were set over it, as an inline object wrapped none of its own story.
+#[test]
+fn a_lowered_inline_object_wraps_its_own_storys_later_lines() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject};
+    let text = format!("Intro\n{}", [LOREM; 2].join(" "));
+    let compose = |wrap: WrapMode| {
+        let (mut d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, 800.0), ParaAttrs::default());
+        let lid = d.default_layer();
+        let shape = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 200.0, 120.0));
+        let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, shape);
+        it.wrap.mode = wrap;
+        // At the end of "Intro", hanging 100 pt below that line's baseline.
+        d.story_mut(sid).unwrap().insert_object(5, AnchoredObject::new(it, AnchorPosition::Inline { y_offset: -100.0 }));
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let (plain, wrapped) = (compose(WrapMode::None), compose(WrapMode::JumpObject));
+    assert!(!wrapped.is_overset());
+    let bottom = |cs: &ComposedStory| {
+        let o = &cs.frames[0].objects[0];
+        (o.origin.y, o.origin.y + o.size.1)
+    };
+    let (top, end) = bottom(&wrapped);
+    assert_eq!(bottom(&plain), (top, end), "the object stays where its line puts it");
+    let (pl, wl) = (all_lines(&plain), all_lines(&wrapped));
+    assert!((pl[0].baseline - wl[0].baseline).abs() < 1e-6, "the anchor's line doesn't move");
+    assert!(pl[1].baseline - pl[1].ascent < end, "without a wrap the next line is set over the object");
+    for l in &wl[1..] {
+        assert!(l.baseline - l.ascent >= end - 1e-6, "a line at {} starts above the object's bottom {end}", l.baseline);
+    }
+}
+
 /// Vertical Justification › Justify with a Paragraph Spacing Limit: the space goes between the
 /// paragraphs (up to the limit each), the lines of a paragraph keep their leading; past the limit
 /// the rest spreads over every line. Without a limit it spreads over every line.
