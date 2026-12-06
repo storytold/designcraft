@@ -339,6 +339,20 @@ fn cjk_break(a: &Glyph, b: &Glyph, sp: &Spacing) -> bool {
     cjk_pair(a, b, sp.korean_char_breaks) && kinsoku_allows(a.ch, b.ch)
 }
 
+/// Is the boundary between `a` and `b` a word boundary for the ragged overrun allowance? A CJK
+/// character is a word of its own (the text may break between any two), as is a place the
+/// paragraph marks with an explicit `break_after`. A hyphenation point, or a break at an explicit
+/// hyphen or slash, stays inside its word: the allowance measures the word, and such a point only
+/// divides it when the line must break there.
+fn overrun_word_break(a: &Glyph, b: &Glyph, sp: &Spacing) -> bool {
+    !b.is_space()
+        && !is_forced(b.ch)
+        && b.ch != SOFT_HYPHEN
+        && !a.no_break
+        && a.break_after != Some(false)
+        && (a.break_after == Some(true) || cjk_break(a, b, sp))
+}
+
 pub fn is_forced(c: char) -> bool {
     use designcraft_doc::story::{FORCED_LINE_BREAK, is_break_char};
     c == FORCED_LINE_BREAK || is_break_char(c)
@@ -812,10 +826,77 @@ fn prefix_sums(items: &[Item]) -> PrefixSums {
     PrefixSums { sw, sy, sz, so, sc, sb }
 }
 
+/// Glyph advances, word-space advances and word-space counts up to each glyph: the raw material
+/// of the ragged overrun allowance (see [`GlyphSums::overrun_fit_eps`]).
+struct GlyphSums {
+    adv: Vec<f64>,
+    space_adv: Vec<f64>,
+    spaces: Vec<usize>,
+}
+
+impl GlyphSums {
+    fn new(glyphs: &[Glyph]) -> Self {
+        let mut sums = GlyphSums { adv: vec![0.0; glyphs.len() + 1], space_adv: vec![0.0; glyphs.len() + 1], spaces: vec![0; glyphs.len() + 1] };
+        for (i, g) in glyphs.iter().enumerate() {
+            sums.adv[i + 1] = sums.adv[i] + g.adv;
+            let space = g.is_space();
+            sums.space_adv[i + 1] = sums.space_adv[i] + if space { g.adv } else { 0.0 };
+            sums.spaces[i + 1] = sums.spaces[i] + usize::from(space);
+        }
+        sums
+    }
+
+    /// The fit epsilon of a candidate line: the fixed rounding epsilon, or where that is wider,
+    /// the ragged overrun allowance. On a ragged line, InDesign tolerates an overrun of 1% of the
+    /// word the line's last space starts, together with the space before it — in the paragraph
+    /// composer 1% more (of one more word space) for each further space in the line, on every
+    /// ragged line, not only the last one (issue #3034). A CJK character is a word of its own, so
+    /// a CJK run after the space counts from its last character, not as one long word. Justified
+    /// lines stretch to the measure and keep the fixed epsilon, so they never end visibly overfull.
+    /// Never used to change advances, only to decide whether an overfull line is accepted.
+    ///
+    /// The line runs from glyph `start_g` (where the previous break left it) to `end_g` (where
+    /// this one happens). The span is bounded to it: spaces the previous line consumed are
+    /// skipped, and hanging spaces at the end take no room on the line. Tabs (including
+    /// right-indent tabs) have a breaking advance that differs from where they are finally
+    /// placed, so the glyphs before the trailing word cannot be summed and tabbed paragraphs
+    /// keep the fixed epsilon.
+    fn overrun_fit_eps(&self, glyphs: &[Glyph], sp: &Spacing, has_tabs: bool, start_g: usize, end_g: usize) -> f64 {
+        let mut fit_eps = FIT_EPS;
+        if sp.justify || has_tabs {
+            return fit_eps;
+        }
+        let end_g = end_g.min(glyphs.len());
+        let mut s = start_g.min(end_g);
+        while s < end_g && glyphs[s].is_space() {
+            s += 1;
+        }
+        let mut e = end_g;
+        while e > s && glyphs[e - 1].is_space() {
+            e -= 1;
+        }
+        if self.spaces[e] > self.spaces[s] {
+            let space_g = (s..e).rev().find(|&j| glyphs[j].is_space()).unwrap_or(s);
+            // A breakable CJK character after the last space starts the trailing word: the whole
+            // run back to the space would let its last character overrun by 1% of every character.
+            let word_g = (space_g + 1..e).rev().find(|&j| overrun_word_break(&glyphs[j - 1], &glyphs[j], sp));
+            let start = word_g.unwrap_or(space_g);
+            // The trailing word together with the space before it, plus one word space
+            // more for each further space in the line.
+            let trailing = self.adv[e] - self.adv[start];
+            let further_spaces = self.space_adv[start] - self.space_adv[s];
+            fit_eps = fit_eps.max(0.01 * (trailing + further_spaces));
+        }
+        fit_eps
+    }
+}
+
 fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let PassInput { items, item_glyphs, glyphs, spacing: sp, width, tolerance: tol, emergency } = input;
     let m = items.len();
     let PrefixSums { sw, sy, sz, so, sc, sb } = prefix_sums(items);
+    let sums = GlyphSums::new(glyphs);
+    let has_tabs = glyphs.iter().any(|g| g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB);
     let first_box = items.iter().find(|i| i.kind == Kind::Box);
     let first_hang = first_box.map_or(0.0, |b| b.hang);
     let first_elastic = first_box.map_or([0.0; 2], |b| b.start_elastic);
@@ -853,6 +934,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
         let mut last_removed: Option<usize> = None;
         for &a in &active {
             let n = arena[a];
+            let fit_eps = sums.overrun_fit_eps(glyphs, sp, has_tabs, item_glyphs.get(n.pos).copied().unwrap_or(0), item_glyphs[b]);
             let l = sw[b] - n.tw + pw - it.hang;
             let target = width(n.line).max(1.0);
             let mut y = [0.0; 3];
@@ -863,9 +945,10 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             }
             y[0] = (y[0] + it.edge_elastic[0]).max(0.0);
             z[0] = (z[0] + it.edge_elastic[1]).max(0.0);
-            // A line that overruns its measure by a rounding error fits exactly.
+            // A line that overruns its measure by a rounding error (or by the allowed 1% of its
+            // trailing word on a ragged line) fits exactly.
             let d = target - l;
-            let d = if d < 0.0 && d > -FIT_EPS { 0.0 } else { d };
+            let d = if d < 0.0 && d > -fit_eps { 0.0 } else { d };
             // Word spaces take the stretch past every tier; a line without one opens its CJK
             // characters (every box after the break at `n.pos` is on this line). A no-break
             // space is a word space set as a box: its line rates as it did.
@@ -1022,6 +1105,21 @@ fn emergency_split(glyphs: &[Glyph], start: usize, i: usize) -> usize {
     (start + 1..=i).rev().find(|&j| allowed(j)).unwrap_or(i)
 }
 
+/// Where the trailing word of the ragged overrun allowance starts on the line: at the last space,
+/// or after it at the last word break (a CJK character boundary) when one follows the space.
+fn trailing_word_base(last_space: Option<(usize, f64)>, last_word_break: Option<(usize, f64)>) -> Option<f64> {
+    last_space.map(|(space_g, space_x)| match last_word_break {
+        Some((word_g, word_x)) if word_g > space_g => word_x,
+        _ => space_x,
+    })
+}
+
+/// The last word break before the end of a line being built: the boundary after `a` starts a new
+/// trailing word for the overrun allowance when it is one (see [`overrun_word_break`]).
+fn word_break_after(last: Option<(usize, f64)>, a: &Glyph, b: &Glyph, pos: usize, x: f64, sp: &Spacing) -> Option<(usize, f64)> {
+    if overrun_word_break(a, b, sp) { Some((pos, x)) } else { last }
+}
+
 /// Greedy first-fit breaking (single-line composer; also used for paragraphs with tabs).
 ///
 /// `tab(line, x, i)` is the advance of the tab glyph `i` when it starts `x` from the start of
@@ -1044,6 +1142,9 @@ pub fn greedy(
         return vec![Break { start: 0, end: 0, next: 0, hyphen: false, forced: true }];
     }
     let may_hyphenate = |hyphens: u32| sp.hyphen_limit == 0 || hyphens < sp.hyphen_limit;
+    // Tabs (including right-indent tabs) have a breaking advance that differs from where they are
+    // finally placed, so the glyphs before the trailing word cannot be summed for the allowance.
+    let has_tabs = glyphs.iter().any(|g| g.ch == '\t' || g.ch == designcraft_doc::story::RIGHT_INDENT_TAB);
     while start < n {
         let w = width(line).max(1.0);
         let mut x = -hang_left(&glyphs[start], sp) + glyphs[start].moji.start;
@@ -1051,6 +1152,9 @@ pub fn greedy(
         let mut last_natural: Option<(usize, bool)> = None;
         let mut last_ok: Option<(usize, bool)> = None; // (break position = end glyph, hyphen)
         let mut last_space: Option<(usize, f64)> = None; // (break position, line width there)
+        // The last non-space word break (a CJK character boundary), as (break position, line
+        // width there): the trailing word starts there, not at an earlier space.
+        let mut last_word_break: Option<(usize, f64)> = None;
         let mut i = start;
         let mut brk: Option<(usize, bool, bool)> = None;
         // The last glyph before `i` that is not a soft hyphen, kept as `i` advances.
@@ -1082,15 +1186,24 @@ pub fn greedy(
             let adv = if g.ch == '\t' { tab(line, x, i) } else { g.adv };
             let end_shrink = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only())[1];
             let available = shrink + sp.box_elastic(g).1.iter().sum::<f64>() + end_shrink;
+            // InDesign tolerates a ragged line overrunning its measure by 1% of the word being
+            // completed together with the space before it. A CJK character is a word of its own,
+            // so a CJK run after the space counts from its last character, not as one long word.
+            // It is a fit allowance only: advances stay natural, so a frame fitted to the text in
+            // InDesign does not overset here. Justified lines are stretched to the measure and keep
+            // the fixed epsilon, so they do not end visibly past the edge.
+            let trailing_base = trailing_word_base(last_space, last_word_break);
+            let trailing_allowance = if sp.justify || has_tabs { 0.0 } else { trailing_base.map_or(0.0, |base| (x + adv - hang_r - base).max(0.0)) };
+            let fit_eps = FIT_EPS.max(0.01 * trailing_allowance);
             if sp.kinsoku_cjk
                 && sp.kinsoku_priority == 2
-                && x + adv - hang_r > w + FIT_EPS
+                && x + adv - hang_r > w + fit_eps
                 && let Some((end, hyphen)) = last_natural
             {
                 brk = Some((end, hyphen, false));
                 break;
             }
-            if x + adv - hang_r > w + available.max(0.0) + FIT_EPS
+            if x + adv - hang_r > w + available.max(0.0) + fit_eps
                 && i > start
                 && (last_ok.is_some() || glyphs.get(i - 1).is_none_or(|p| p.break_after != Some(false) && !p.no_break))
             {
@@ -1124,6 +1237,7 @@ pub fn greedy(
                     || dot_break(text, glyphs, i)
                     || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp))
                 {
+                    last_word_break = word_break_after(last_word_break, g, &glyphs[i + 1], i + 1, x, sp);
                     last_ok = Some((i + 1, false));
                     if x - hang_r <= w + FIT_EPS {
                         last_natural = last_ok;

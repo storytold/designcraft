@@ -218,30 +218,32 @@ fn spread_delta_to_canvas(xf: Affine, d: Vec2) -> Vec2 {
 
 /// The anchor points inside `r` (canvas) of the unlocked, visible paths, groups' members included.
 fn anchors_in(cx: &ToolContext, r: Rect) -> Vec<(ItemId, usize, usize)> {
-    fn walk(cx: &ToolContext, items: &[std::sync::Arc<Item>], r: Rect, out: &mut Vec<(ItemId, usize, usize)>) {
-        for it in items {
-            let locked = it.locked || cx.doc.layer(it.layer).is_some_and(|l| l.locked || !l.visible);
-            if locked || it.hidden {
-                continue;
+    fn walk_item(cx: &ToolContext, it: &Item, r: Rect, out: &mut Vec<(ItemId, usize, usize)>) {
+        let locked = it.locked || cx.doc.layer(it.layer).is_some_and(|l| l.locked || !l.visible);
+        if locked || it.hidden {
+            return;
+        }
+        if let Content::Group { items } = &it.content {
+            for child in items {
+                walk_item(cx, child, r, out);
             }
-            if let Content::Group { items } = &it.content {
-                walk(cx, items, r, out);
-                continue;
-            }
-            let Some(xf) = cx.item_canvas_xf(it.id) else { continue };
-            let m = xf * it.xf;
-            for (si, ai, a) in it.path.anchors() {
-                let q = m * a.p;
-                if q.x >= r.x0 && q.x <= r.x1 && q.y >= r.y0 && q.y <= r.y1 {
-                    out.push((it.id, si, ai));
-                }
+            return;
+        }
+        let Some(xf) = cx.item_canvas_xf(it.id) else { return };
+        let m = xf * it.xf;
+        for (si, ai, a) in it.path.anchors() {
+            let q = m * a.p;
+            if q.x >= r.x0 && q.x <= r.x1 && q.y >= r.y0 && q.y <= r.y1 {
+                out.push((it.id, si, ai));
             }
         }
     }
     let mut out = Vec::new();
     for slot in &cx.layout.slots {
         if let Some(sp) = cx.doc.spread(slot.spread) {
-            walk(cx, &sp.items, r, &mut out);
+            for it in &sp.items {
+                walk_item(cx, it, r, &mut out);
+            }
         }
     }
     out
@@ -693,7 +695,7 @@ fn rotate_zone(cx: &ToolContext, p: Point) -> Option<Point> {
         let d = (c - p).hypot();
         let outside = p.x < b.x0 || p.x > b.x1 || p.y < b.y0 || p.y > b.y1;
         if d > inner && d <= outer && outside {
-            return Some(b.center());
+            return cx.selection_transform_center();
         }
     }
     None

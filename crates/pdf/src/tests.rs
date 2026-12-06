@@ -691,6 +691,65 @@ fn pdfa_leaves_out_form_fields_added_after_validation() {
     assert!(a.warnings.iter().any(|w| w.contains("PDF/A-2b") && w.contains("left out")), "{:?}", a.warnings);
 }
 
+/// A text frame converted to a form field kept drawing its text into the page, under the field's
+/// opaque widget: hidden in a viewer, but still in the file for anyone who moves the field or
+/// extracts the text (#2810). Where the fields are left out (PDF/X), the text is all there is.
+#[test]
+fn a_form_fields_frame_text_is_not_hidden_under_its_widget() {
+    let mut d = doc_with_a_text_field();
+    let lid = d.default_layer();
+    d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 300.0, 80.0), lid, "Visible label", ParaFormat::default()).unwrap();
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("/AcroForm"), "the field is exported");
+    let text = extract_text(&bytes).concat();
+    assert!(text.contains("Visible label"), "other text stays: {text:?}");
+    assert!(!text.contains("private"), "the field's frame text must not be in the PDF: {text:?}");
+    let opts = PdfOptions { standard: Standard::PdfX4, created: Some(1_700_000_000), ..Default::default() };
+    let x4 = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+    assert!(extract_text(&x4.bytes).concat().contains("my private text"), "without the field, the text is drawn");
+}
+
+/// A page with a text frame converted to a text field holding "my private text".
+fn doc_with_a_text_field() -> Document {
+    let mut d = Document::new(&NewDocument { pages: 1, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let (id, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 100.0, 300.0, 140.0), lid, "my private text", ParaFormat::default()).unwrap();
+    d.item_mut(id).unwrap().form_field = Some(designcraft_doc::FormField {
+        kind: designcraft_doc::FieldKind::TextField,
+        name: "name".into(),
+        value: String::new(),
+        options: Vec::new(),
+        multiline: false,
+        required: false,
+        font_size: 0.0,
+    });
+    d
+}
+
+#[test]
+fn a_field_that_cannot_be_added_keeps_its_frame_text() {
+    let d = doc_with_a_text_field();
+    let report = {
+        // As when the written file's structure isn't the kind forms::add_fields reads.
+        let _unreadable = crate::forms::unreadable_tests::unreadable();
+        export_pdf_with_report(&d, &Cache::new(), &PdfOptions::default()).unwrap()
+    };
+    assert!(report.warnings.iter().any(|w| w.contains("couldn't be added")), "{:?}", report.warnings);
+    assert!(!String::from_utf8_lossy(&report.bytes).contains("/AcroForm"), "no field to hide under");
+    let text = extract_text(&report.bytes).concat();
+    assert!(text.contains("my private text"), "the frame's text is drawn when its field can't be: {text:?}");
+}
+
+#[test]
+fn a_booklet_keeps_a_field_frames_text() {
+    // A booklet adds no form fields, so the text is the only thing showing the field.
+    let d = doc_with_a_text_field();
+    let report = export_booklet(&d, &Cache::new(), &BookletOptions::default()).unwrap();
+    assert!(!String::from_utf8_lossy(&report.bytes).contains("/AcroForm"), "a booklet adds no fields");
+    let text = extract_text(&report.bytes).concat();
+    assert!(text.contains("my private text"), "{text:?}");
+}
+
 #[test]
 fn missing_glyphs_print_as_the_fonts_notdef() {
     // Source Serif 4 lacks 語: its .notdef box is drawn as a path, not as a .notdef glyph
@@ -959,6 +1018,119 @@ fn link_annotation_export_refuses_non_web_schemes() {
     assert!(!s.contains("javascript:"), "a javascript URL is not exported: {s}");
 }
 
+/// Each page's annotations: the URI of the link (empty for none) and the rectangle (empty for
+/// none), so an annotation with neither still counts.
+fn page_links(bytes: Vec<u8>) -> Vec<Vec<(String, Vec<f32>)>> {
+    use craft_pdf::syntax::object::{Array, Dict};
+    let pdf = craft_pdf::syntax::Pdf::new(bytes).expect("parse");
+    pdf.pages()
+        .iter()
+        .map(|page| {
+            let Some(annots) = page.raw().get::<Array>(b"Annots") else { return Vec::new() };
+            annots
+                .iter::<Dict>()
+                .map(|a| {
+                    let uri = a.get::<Dict>(b"A").and_then(|a| a.get::<craft_pdf::syntax::object::String>(b"URI"));
+                    let uri = uri.map(|u| String::from_utf8_lossy(u.as_bytes()).into_owned()).unwrap_or_default();
+                    (uri, a.get::<Array>(b"Rect").map(|r| r.iter::<f32>().collect()).unwrap_or_default())
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A multi-state object draws only its active state, so only a link in that state goes into
+/// the PDF: a link in another state would be a clickable area over nothing (#2913 review).
+#[test]
+fn only_the_active_state_of_a_multi_state_object_links() {
+    use designcraft_doc::{Content, Hyperlink, HyperlinkDest, HyperlinkSource, Shape};
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let state = |d: &mut Document, r: Rect| Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
+    let (a, b) = (state(&mut d, Rect::new(100.0, 100.0, 200.0, 160.0)), state(&mut d, Rect::new(300.0, 100.0, 400.0, 160.0)));
+    let (aid, bid) = (a.id, b.id);
+    let mut group = Item::new(ItemId(d.alloc()), lid, Shape::Group, designcraft_geom::PathData::default());
+    group.content = Content::Group { items: vec![std::sync::Arc::new(a), std::sync::Arc::new(b)] };
+    group.states = vec!["A".into(), "B".into()];
+    let gid = group.id;
+    d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+    for (id, name, item) in [(1, "a", aid), (2, "b", bid)] {
+        d.hyperlinks.push(Hyperlink {
+            id,
+            name: name.into(),
+            source: HyperlinkSource::Item { id: item },
+            dest: HyperlinkDest::Url(format!("https://example.com/{name}")),
+        });
+    }
+    let links = |d: &Document| page_links(export_pdf(d, &Cache::new(), &PdfOptions::default()).unwrap()).concat();
+    // Each state links over itself: y 100 to 160 from the top of a 792 pt page.
+    let a = ("https://example.com/a".to_owned(), vec![100.0, 632.0, 200.0, 692.0]);
+    let b = ("https://example.com/b".to_owned(), vec![300.0, 632.0, 400.0, 692.0]);
+    assert_eq!(links(&d), [a], "state A shows");
+    d.item_mut(gid).unwrap().active_state = 1;
+    assert_eq!(links(&d), [b], "state B shows");
+}
+
+/// A hyperlink on a parent page's item or text links on every page that shows it, where it is
+/// drawn there; a page that hides its parent items has no link, nor has a hidden or nonprinting
+/// parent item, which the PDF does not draw (#2910).
+#[test]
+fn links_on_a_parent_page_link_on_its_pages() {
+    use designcraft_doc::story::PAGE_NUMBER;
+    use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource, Shape};
+    let mut d = Document::new(&NewDocument { pages: 12, facing_pages: false, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let rect = |r: Rect| designcraft_geom::shapes::rectangle(r);
+    let box_id = ItemId(d.alloc());
+    d.insert_item(SpreadRef::Parent(0), Item::new(box_id, lid, Shape::Rectangle, rect(Rect::new(100.0, 100.0, 200.0, 160.0))), None).unwrap();
+    let hidden_id = ItemId(d.alloc());
+    let mut hidden = Item::new(hidden_id, lid, Shape::Rectangle, rect(Rect::new(300.0, 100.0, 400.0, 160.0)));
+    hidden.hidden = true;
+    d.insert_item(SpreadRef::Parent(0), hidden, None).unwrap();
+    let unprinted_id = ItemId(d.alloc());
+    let mut unprinted = Item::new(unprinted_id, lid, Shape::Rectangle, rect(Rect::new(300.0, 200.0, 400.0, 260.0)));
+    unprinted.nonprinting = true;
+    d.insert_item(SpreadRef::Parent(0), unprinted, None).unwrap();
+    let folio = format!("{PAGE_NUMBER} Folio");
+    let (_, sid) = d.add_text_frame(SpreadRef::Parent(0), Rect::new(36.0, 700.0, 300.0, 740.0), lid, &folio, ParaFormat::default()).unwrap();
+    let word = folio.len() - 5;
+    for (id, name, source) in [
+        (1, "box", HyperlinkSource::Item { id: box_id }),
+        (2, "folio", HyperlinkSource::Text { story: sid, start: word, end: folio.len() }),
+        (3, "hidden", HyperlinkSource::Item { id: hidden_id }),
+        (4, "nonprinting", HyperlinkSource::Item { id: unprinted_id }),
+    ] {
+        d.hyperlinks.push(Hyperlink { id, name: name.into(), source, dest: HyperlinkDest::Url(format!("https://example.com/{name}")) });
+    }
+    std::sync::Arc::make_mut(&mut d.spreads[1]).pages[0].show_parent_items = false;
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap();
+    let pages = page_links(bytes);
+    assert_eq!(pages.len(), 12);
+    assert!(pages[1].is_empty(), "page 2 hides its parent items: {:?}", pages[1]);
+    let mut starts = Vec::new();
+    for (i, links) in pages.iter().enumerate().filter(|(i, _)| *i != 1) {
+        let uris: Vec<&str> = links.iter().map(|(u, _)| u.as_str()).collect();
+        assert_eq!(
+            uris,
+            ["https://example.com/box", "https://example.com/folio"],
+            "page {}: one of each, none for the hidden or nonprinting box",
+            i + 1
+        );
+        // On a spread of its own, the box links where it is drawn: x 100 to 200, y 100 to 160 from
+        // the top of a 792 pt page.
+        assert_eq!(links[0].1, [100.0, 632.0, 200.0, 692.0], "page {}", i + 1);
+        // The word is on the line at the frame's top (y 700 down), after the page's number.
+        let r = &links[1].1;
+        assert!(r[0] > 36.0 && r[3] <= 92.5 && r[3] > 52.0, "page {}: {r:?}", i + 1);
+        starts.push((i + 1, r[0]));
+    }
+    // Each page's own number: one digit up to page 9, two from page 10, so the word starts
+    // further right on pages 10 to 12.
+    let near = starts.iter().map(|s| s.1).fold(f32::MAX, f32::min);
+    let far: Vec<usize> = starts.iter().filter(|s| s.1 > near + 3.0).map(|s| s.0).collect();
+    assert_eq!(far, [10, 11, 12], "{starts:?}");
+}
+
 /// A clipping path on a placed image becomes a clip in the page content, inside the frame's.
 #[test]
 fn clipping_path_clips_the_image() {
@@ -1015,6 +1187,40 @@ fn based_on_parent_items_export_base_first() {
     let (cyan, magenta) = (s.find("1 0 0 0 k"), s.find("0 1 0 0 k"));
     assert!(cyan.is_some() && magenta.is_some(), "both parents' items are on the page");
     assert!(cyan < magenta, "the base parent's item is drawn first");
+}
+
+/// Parent B based on A, used by a page: an A item that B's page overrides, and every A item once
+/// B's page hides its parent's items, stays out of the PDF; B's own item is exported.
+#[test]
+fn base_items_a_parent_page_overrides_or_hides_do_not_export() {
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..NewDocument::default() });
+    d.swatches.push(Swatch::color("Base Cyan", Color::cmyk(1.0, 0.0, 0.0, 0.0)));
+    d.swatches.push(Swatch::color("Parent Magenta", Color::cmyk(0.0, 1.0, 0.0, 0.0)));
+    let a = d.parents[0].id;
+    let b = d.add_parent("B", "Opening", 1, 12.0, designcraft_doc::Margins::uniform(36.0));
+    std::sync::Arc::make_mut(&mut d.parents[1]).parent.as_mut().unwrap().based_on = Some(a);
+    d.apply_parent(&[0], Some(b)).unwrap();
+    let lid = d.default_layer();
+    let mut ids = Vec::new();
+    for (pi, swatch, r) in [(0, "Base Cyan", Rect::new(36.0, 36.0, 136.0, 136.0)), (1, "Parent Magenta", Rect::new(200.0, 36.0, 300.0, 136.0))] {
+        let mut it = Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
+        it.fill = Fill::swatch(swatch);
+        ids.push(it.id);
+        d.insert_item(SpreadRef::Parent(pi), it, None).unwrap();
+    }
+    // A valid one-page PDF with B's magenta item and without A's cyan one.
+    let check = |d: &Document, why: &str| {
+        let bytes = export_pdf(d, &Cache::new(), &PdfOptions { compress: false, ..PdfOptions::default() }).expect("export");
+        let pdf = craft_pdf::syntax::Pdf::new(bytes.clone()).expect("a valid PDF");
+        assert_eq!(pdf.pages().len(), 1, "{why}");
+        let s = String::from_utf8_lossy(&bytes);
+        assert!(!s.contains("1 0 0 0 k") && s.contains("0 1 0 0 k"), "{why}");
+    };
+    std::sync::Arc::make_mut(&mut d.parents[1]).pages[0].overridden.push(ids[0]);
+    check(&d, "B overrides A's item");
+    std::sync::Arc::make_mut(&mut d.parents[1]).pages[0].overridden.clear();
+    std::sync::Arc::make_mut(&mut d.parents[1]).pages[0].show_parent_items = false;
+    check(&d, "B hides A's items");
 }
 
 /// Form fields and buttons that don't print stay out of the PDF: inside a hidden group, on a
@@ -1134,6 +1340,107 @@ fn empty_and_populated_export_metadata_preserve_key_presence() {
         assert!(s.contains(key), "missing populated metadata {key}");
     }
     assert!(s.contains("Synthetic title") && s.contains("Test author"));
+}
+
+#[test]
+fn viewer_title_follows_the_effective_nonblank_metadata_title() {
+    use craft_pdf::syntax::{
+        Pdf,
+        object::{Dict, Stream},
+    };
+
+    for (document, file_info, override_title, expected) in [
+        ("Document title", "", None, Some("Document title")),
+        ("File name", "File Info title", None, Some("File Info title")),
+        ("File name", "File Info title", Some("Export title"), Some("Export title")),
+        ("", "", Some("Export title"), Some("Export title")),
+        ("", "", None, None),
+        (" \t\n", "\u{2003}", None, None),
+        ("File name", "File Info title", Some(""), None),
+        ("File name", "File Info title", Some(" \t\u{2003}"), None),
+    ] {
+        for tagged in [false, true] {
+            let mut d = doc_with_text("A tagged paragraph");
+            d.title = document.into();
+            d.file_info.document_title = file_info.into();
+            let opts = PdfOptions { tagged, title: override_title.map(str::to_owned), created: Some(1_700_000_000), ..Default::default() };
+            let bytes = export_pdf(&d, &Cache::new(), &opts).unwrap();
+            let pdf = Pdf::new(bytes.clone()).unwrap();
+            let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
+            let display = catalog.get::<Dict<'_>>(b"ViewerPreferences").and_then(|p| p.get::<bool>(b"DisplayDocTitle"));
+            assert_eq!(display == Some(true), expected.is_some(), "{document:?}, {file_info:?}, {override_title:?}, tagged={tagged}");
+            if let Some(title) = expected {
+                assert_eq!(crate::pdfx::info_text(&bytes, &pdf, b"Title").as_deref(), Some(title));
+                let xmp = catalog.get::<Stream<'_>>(b"Metadata").unwrap().decoded().unwrap().into_owned();
+                let xmp = String::from_utf8(xmp).unwrap();
+                assert!(xmp.contains("<dc:title>") && xmp.contains(title));
+            }
+            assert_eq!(catalog.contains_key(b"StructTreeRoot"), tagged);
+            if tagged {
+                assert_eq!(catalog.get::<Dict<'_>>(b"MarkInfo").unwrap().get::<bool>(b"Marked"), Some(true));
+            }
+            assert_eq!(pdf.pages().len(), 2);
+        }
+    }
+}
+
+#[test]
+fn displaying_the_title_preserves_existing_viewer_and_catalog_entries() {
+    use craft_pdf::syntax::{
+        Pdf,
+        object::{Dict, Name},
+    };
+
+    let mut d = doc_with_text("Keep the structure tree");
+    d.title.clear();
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    let parsed = Pdf::new(bytes.clone()).unwrap();
+    let root = parsed.xref().root_id();
+    let catalog = parsed.xref().get::<Dict<'_>>(root).unwrap();
+    let catalog = crate::optional_content::edited(
+        &catalog,
+        &[(b"ViewerPreferences", b"<</HideToolbar true/Direction/R2L/DisplayDocTitle false>>"), (b"PageMode", b"/FullScreen")],
+    )
+    .unwrap();
+    let bytes = crate::optional_content::append(&bytes, &[(root, catalog)], root).unwrap();
+    let bytes = crate::transitions::display_document_title(&bytes).unwrap();
+    let pdf = Pdf::new(bytes.clone()).unwrap();
+    let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
+    let preferences = catalog.get::<Dict<'_>>(b"ViewerPreferences").unwrap();
+    assert_eq!(preferences.get::<bool>(b"DisplayDocTitle"), Some(true));
+    assert_eq!(preferences.get::<bool>(b"HideToolbar"), Some(true));
+    assert_eq!(preferences.get::<Name<'_>>(b"Direction").unwrap().as_ref(), b"R2L");
+    assert_eq!(catalog.get::<Name<'_>>(b"PageMode").unwrap().as_ref(), b"FullScreen");
+    assert!(catalog.get::<Dict<'_>>(b"StructTreeRoot").is_some());
+    assert!(catalog.get::<Dict<'_>>(b"Pages").is_some());
+    assert_eq!(pdf.pages().len(), 2);
+    assert_eq!(crate::transitions::display_document_title(&bytes).unwrap(), bytes, "already enabled: no update needed");
+}
+
+#[test]
+fn titled_standard_exports_keep_metadata_and_output_intents() {
+    use craft_pdf::syntax::{
+        Pdf,
+        object::{Array, Dict, Stream},
+    };
+
+    let mut d = Document::new(&NewDocument::default());
+    d.file_info.document_title = "Standard export title".into();
+    for standard in [Standard::PdfX4, Standard::PdfX1a, Standard::PdfA2b] {
+        let opts = PdfOptions { standard, created: Some(1_700_000_000), ..Default::default() };
+        let bytes = export_pdf(&d, &Cache::new(), &opts).unwrap();
+        let pdf = Pdf::new(bytes.clone()).unwrap();
+        let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
+        assert_eq!(catalog.get::<Dict<'_>>(b"ViewerPreferences").unwrap().get::<bool>(b"DisplayDocTitle"), Some(true), "{standard:?}");
+        assert_eq!(crate::pdfx::info_text(&bytes, &pdf, b"Title").as_deref(), Some("Standard export title"), "{standard:?}");
+        assert!(catalog.get::<Stream<'_>>(b"Metadata").is_some());
+        assert_eq!(pdf.pages().len(), 1);
+        if standard.is_pdfx() {
+            assert!(catalog.get::<Array<'_>>(b"OutputIntents").is_some());
+            let issues = if standard == Standard::PdfX4 { check_pdfx4(&bytes) } else { check_pdfx1a(&bytes) };
+            assert!(issues.is_empty(), "{standard:?}: {issues:?}");
+        }
+    }
 }
 
 /// File › File Info goes into the PDF's document information and XMP; the export options' title
