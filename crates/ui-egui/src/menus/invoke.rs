@@ -76,12 +76,7 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         return;
     }
     if params.is_null() && id == "layout.pages.applyParent" {
-        let cur = app
-            .session
-            .active()
-            .and_then(|st| st.selection.page.filter(|&p| p < st.doc.page_count()))
-            .or_else(|| crate::canvas::current_page(app))
-            .unwrap_or(0);
+        let cur = crate::dialogs::apply_parent_target_page(app);
         crate::dialogs::open_apply_parent(app, cur);
         return;
     }

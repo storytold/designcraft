@@ -354,6 +354,13 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
         Some(false) => super::cancel(app),
         None => {}
     }
+    if let Some(d) = app.ui.dialog.as_mut()
+        && std::mem::take(&mut d.announce_status)
+        && let Some(raw) = d.fields.get("status").and_then(serde_json::Value::as_str)
+        && !raw.is_empty()
+    {
+        craft_ui_widgets::contract::announce(ctx, crate::i18n::tr(&app.ui.language, raw), craft_ui_widgets::contract::Politeness::Polite);
+    }
     if app.ui.dialog.is_none() {
         closed(ctx);
     }

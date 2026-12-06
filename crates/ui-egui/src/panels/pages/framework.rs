@@ -405,7 +405,8 @@ pub(super) fn panel_menu(
     abs: usize,
     si: usize,
 ) {
-    let entries = page_entries(app, doc, layouts, abs, si);
+    let apply_parent_page = crate::dialogs::apply_parent_target_page(app);
+    let entries = page_entries(app, doc, layouts, abs, si, apply_parent_page);
     let mut picked = None;
     menu_rows(ui, &entries, &mut picked);
     if let Some(act) = picked {
@@ -917,7 +918,7 @@ fn page(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &P
         *drop = Some((payload, abs, op == DropOperation::Copy));
     }
     let label = crate::i18n::tr(&app.ui.language, "Pages").to_owned();
-    if let Some(act) = context_menu(ui, label, &out.response, || page_entries(app, doc, &p.layouts, abs, si)) {
+    if let Some(act) = context_menu(ui, label, &out.response, || page_entries(app, doc, &p.layouts, abs, si, abs)) {
         act.run(app, doc, &p.layouts);
     }
 }

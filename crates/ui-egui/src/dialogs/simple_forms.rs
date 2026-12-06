@@ -381,8 +381,7 @@ fn parent_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
 /// Apply Parent to Pages: which parent (including [None]) and which 1-based page range.
 fn apply_parent(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let st = app.session.active()?;
-    let (title, apply_label, to_pages, placeholder) =
-        (tr(app, "Apply Parent to Pages"), tr(app, "Apply Parent:"), tr(app, "To Pages:"), tr(app, "1-5, 8, all"));
+    let (title, apply_label, to_pages) = (tr(app, "Apply Parent to Pages"), tr(app, "Apply Parent:"), tr(app, "To Pages:"));
     let mut parents = vec![(String::new(), tr(app, "[None]"))];
     parents.extend(st.doc.parents.iter().map(|p| (p.id.0.to_string(), p.parent.as_ref().map(|i| i.label()).unwrap_or_default())));
     let parent_before = d.s("parent");
@@ -397,7 +396,7 @@ fn apply_parent(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
                 let out = TextField::new(to_pages.clone(), Bind::given(text.clone()))
                     .id_salt(("simple_text", "pages"))
                     .limit(None::<usize>)
-                    .placeholder(placeholder.clone())
+                    .placeholder("1-5, 8, all")
                     .show(ui);
                 for event in out.events {
                     event.apply(&mut text);
@@ -409,6 +408,7 @@ fn apply_parent(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
         });
         if d.s("parent") != parent_before || d.s("pages") != pages_before {
             d.fields.remove("status");
+            d.announce_status = false;
         }
         if let Some(message) = status(app, d) {
             Text::new(message).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
@@ -498,6 +498,24 @@ mod tests {
     fn click(h: &mut Window, role: Role, label: &str) {
         let at = h.query_all_by_role_and_label(role, label).next().unwrap_or_else(|| panic!("no {role:?} named {label}")).rect().center();
         click_at(h, at);
+    }
+
+    /// Clicks `role`/`label` and returns all live-region announcements emitted during the click and following 3 settle frames.
+    fn click_announcements(h: &mut Window, role: Role, label: &str) -> Vec<String> {
+        let _ = craft_ui::runtime::frame::take_output(&h.ctx);
+        let at = h.query_all_by_role_and_label(role, label).next().unwrap_or_else(|| panic!("no {role:?} named {label}")).rect().center();
+        let mut out = Vec::new();
+        event(h, Event::PointerMoved(at));
+        out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        for pressed in [true, false] {
+            event(h, Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        }
+        for _ in 0..3 {
+            steps(h, 1);
+            out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        }
+        out
     }
 
     /// Chooses `option` in the menu named `label`: opens it, then clicks the listed entry.
@@ -995,6 +1013,15 @@ mod tests {
         assert!(h.state().ui.dialog.is_none());
         assert_eq!(parents(&h), [None; 5]);
 
+        // Re-opening on a page with no parent keeps [None] instead of falling back to A-Parent.
+        crate::panels::pages::select_parent(h.state_mut(), None);
+        crate::dialogs::open_apply_parent(h.state_mut(), 0);
+        steps(&mut h, 3);
+        assert_eq!(dialog(&h).s("parent"), "", "page without a parent prefills [None]");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(parents(&h), [None; 5]);
+
         crate::dialogs::open_apply_parent(h.state_mut(), 0);
         steps(&mut h, 3);
         pick(&mut h, "Apply Parent:", "B-Parent");
@@ -1015,24 +1042,29 @@ mod tests {
         let mut h = open(app);
         pick(&mut h, "Apply Parent:", "B-Parent");
 
-        // Out-of-range keeps the dialog open with what was typed and why.
+        // Out-of-range keeps the dialog open with what was typed and why, announced once.
         type_into(&mut h, Role::TextInput, "To Pages:", "2-9");
-        click(&mut h, Role::Button, "OK");
+        let announced = click_announcements(&mut h, Role::Button, "OK");
         assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("applyParent"));
         assert_eq!(dialog(&h).s("pages"), "2-9");
         let reason = dialog(&h).s("status");
         assert!(!reason.is_empty() && shows(&h, &reason), "the reason shows: {reason:?}");
+        assert_eq!(announced, vec![reason.clone()], "the refusal is announced once");
+        let _ = craft_ui::runtime::frame::take_output(&h.ctx);
+        steps(&mut h, 1);
+        assert!(craft_ui::runtime::frame::take_output(&h.ctx).announcements.is_empty(), "later renders do not re-announce");
         for i in 0..4 {
             assert_eq!(h.state().session.doc().unwrap().doc.page(i).unwrap().parent, Some(a));
         }
 
         // Empty range is refused rather than applying to all pages.
         type_into(&mut h, Role::TextInput, "To Pages:", "");
-        click(&mut h, Role::Button, "OK");
+        let empty_announced = click_announcements(&mut h, Role::Button, "OK");
         assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("applyParent"));
         assert_eq!(dialog(&h).s("pages"), "");
         let empty_reason = dialog(&h).s("status");
         assert!(!empty_reason.is_empty() && shows(&h, &empty_reason), "the reason shows: {empty_reason:?}");
+        assert_eq!(empty_announced, vec![empty_reason.clone()], "new refusal is announced once");
         for i in 0..4 {
             assert_eq!(h.state().session.doc().unwrap().doc.page(i).unwrap().parent, Some(a));
         }
@@ -1048,6 +1080,29 @@ mod tests {
             (doc.page(0).unwrap().parent, doc.page(1).unwrap().parent, doc.page(2).unwrap().parent, doc.page(3).unwrap().parent),
             (Some(a), Some(b), Some(b), Some(a))
         );
+    }
+
+    #[test]
+    fn apply_parent_refuses_switched_or_reverted_document_and_keeps_draft() {
+        let mut app = app_of(3);
+        crate::dialogs::open_apply_parent(&mut app, 0);
+        let mut h = open(app);
+        pick(&mut h, "Apply Parent:", "[None]");
+        type_into(&mut h, Role::TextInput, "To Pages:", "all");
+
+        h.state_mut().run("file.new", json!({"pages": 3, "facingPages": false})).unwrap();
+        let other_a = h.state().session.doc().unwrap().doc.parents[0].id;
+        steps(&mut h, 2);
+
+        let announced = click_announcements(&mut h, Role::Button, "OK");
+        let d = h.state().ui.dialog.as_ref().expect("switched-document confirmation keeps applyParent open");
+        assert_eq!((d.id.as_str(), d.s("pages").as_str(), d.s("parent").as_str()), ("applyParent", "all", ""));
+        let reason = d.s("status");
+        assert!(!reason.is_empty() && shows(&h, &reason), "the reason shows: {reason:?}");
+        assert_eq!(announced, vec![reason]);
+        for i in 0..3 {
+            assert_eq!(h.state().session.doc().unwrap().doc.page(i).unwrap().parent, Some(other_a));
+        }
     }
 
     /// One Escape cancels each of these dialogs with no command, as InDesign's do.

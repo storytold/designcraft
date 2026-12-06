@@ -852,7 +852,14 @@ fn parent_entries(lang: &str, doc: &designcraft_doc::Document, target: Option<Sp
 
 /// The entries of the menu of page `abs` in spread `si`, in InDesign's order: pages, parents, layouts and numbering,
 /// shuffling.
-fn page_entries(app: &DesignApp, doc: &designcraft_doc::Document, layouts: &[designcraft_doc::LayoutRange], abs: usize, si: usize) -> Vec<MenuEntry> {
+fn page_entries(
+    app: &DesignApp,
+    doc: &designcraft_doc::Document,
+    layouts: &[designcraft_doc::LayoutRange],
+    abs: usize,
+    si: usize,
+    apply_parent_page: usize,
+) -> Vec<MenuEntry> {
     let lang = app.ui.language.as_str();
     let tr = |label: &str| crate::i18n::tr(lang, label).to_owned();
     let pages_in_spread = doc.spreads.get(si).map_or(1, |sp| sp.pages.len());
@@ -869,7 +876,7 @@ fn page_entries(app: &DesignApp, doc: &designcraft_doc::Document, layouts: &[des
     }
     entries.push(MenuEntry::Sep);
     entries.extend(parent_entries(lang, doc, target_parent(app, doc), true));
-    entries.push(MenuEntry::item(tr("Apply Parent to Pages…"), Act::ApplyParent(abs)));
+    entries.push(MenuEntry::item(tr("Apply Parent to Pages…"), Act::ApplyParent(apply_parent_page)));
     entries.push(MenuEntry::item(tr("Override All Parent Page Items"), Act::PageCommand { id: "layout.overrideParentItems", page: abs }));
     entries.push(MenuEntry::Sub {
         label: tr("Parent Pages"),

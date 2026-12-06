@@ -831,7 +831,15 @@ mod framework_path {
         assert_eq!(d.s("pages"), "4");
         crate::dialogs::cancel(h.state_mut());
 
-        // Pages panel menu (`panels::pages::panel_menu`) uses `page_entries` for the current page.
+        // Right-clicking a page keeps the clicked page rather than selection.page.
+        right_click(&mut h, "Page 3");
+        click(&mut h, "Apply Parent to Pages…");
+        let d = h.state().ui.dialog.as_ref().expect("page context menu keeps clicked page");
+        assert_eq!(d.s("pages"), "3");
+        crate::dialogs::cancel(h.state_mut());
+
+        // Pages panel menu (`panels::pages::panel_menu`): Apply Parent uses `selection.page` when in range and falls
+        // back to the viewport page, while other panel menu entries keep the viewport page.
         let mut panel_menu_app = app_with(5, false);
         panel_menu_app.canvas_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 800.0)));
         crate::canvas::go_to_page(&mut panel_menu_app, 1);
@@ -856,8 +864,21 @@ mod framework_path {
         );
         steps(&mut menu_h, 3);
         click(&mut menu_h, "Apply Parent to Pages…");
-        let d = menu_h.state_mut().ui.dialog.as_mut().expect("applyParent opened from Pages panel menu");
+        let d = menu_h.state().ui.dialog.as_ref().expect("applyParent opened from Pages panel menu");
         assert_eq!((d.id.as_str(), d.s("pages").as_str()), ("applyParent", "2"));
+        crate::dialogs::cancel(menu_h.state_mut());
+
+        menu_h.state_mut().run("layout.selectPage", json!({"page": 4})).unwrap();
+        steps(&mut menu_h, 2);
+        click(&mut menu_h, "Insert Pages…");
+        let insert_dialog = menu_h.state().ui.dialog.as_ref().expect("insertPages opened from Pages panel menu");
+        assert_eq!((insert_dialog.id.as_str(), insert_dialog.fields.get("page")), ("insertPages", Some(&json!(1))));
+        crate::dialogs::cancel(menu_h.state_mut());
+
+        steps(&mut menu_h, 2);
+        click(&mut menu_h, "Apply Parent to Pages…");
+        let d = menu_h.state_mut().ui.dialog.as_mut().expect("applyParent opened from Pages panel menu with selected page");
+        assert_eq!((d.id.as_str(), d.s("pages").as_str()), ("applyParent", "4"));
         d.fields.insert("parent".into(), json!(b_id.0.to_string()));
         d.fields.insert("pages".into(), json!("2-4"));
         crate::dialogs::confirm(menu_h.state_mut()).unwrap();

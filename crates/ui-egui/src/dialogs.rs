@@ -59,6 +59,12 @@ pub struct Dialog {
     /// edit replaces them, so a dialog whose document holds other contents knows it was edited.
     #[serde(skip)]
     pub contents: Option<std::sync::Arc<designcraft_doc::Document>>,
+    /// The document `(uid, identity_epoch)` the dialog opened on, when confirmation must stay on it.
+    #[serde(skip)]
+    pub(crate) document: Option<(u64, u64)>,
+    /// Whether `fields["status"]` holds a new refusal to announce once through the polite live region.
+    #[serde(skip)]
+    pub(crate) announce_status: bool,
 }
 
 impl Dialog {
@@ -120,7 +126,7 @@ impl Dialog {
         if id == "ruby" {
             fields.entry("section".to_string()).or_insert(json!("cjk.rubyPlacement"));
         }
-        Dialog { id: id.into(), fields, unit: Unit::Picas, vertical_unit: None, contents: None }
+        Dialog { id: id.into(), fields, unit: Unit::Picas, vertical_unit: None, contents: None, document: None, announce_status: false }
     }
     /// Set a field and report a genuine Find domain/mode transition to the caller.
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
@@ -213,15 +219,36 @@ pub(crate) fn open_insert_pages(app: &mut DesignApp, abs: usize) {
     app.ui.dialog = Some(Dialog::new("insertPages", json!({"count": 1, "insert": "after", "page": abs, "parent": parent})));
 }
 
+/// The page Apply Parent to Pages… targets when opened from a menu without a clicked page:
+/// the selected page when in range, otherwise the page in view.
+pub(crate) fn apply_parent_target_page(app: &DesignApp) -> usize {
+    app.session
+        .active()
+        .and_then(|st| st.selection.page.filter(|&p| p < st.doc.page_count()))
+        .or_else(|| crate::canvas::current_page(app))
+        .unwrap_or(0)
+}
+
+/// The Apply Parent to Pages dialog for `ui.dialog.open`, bound to the document active when it opened.
+pub(crate) fn apply_parent_dialog(app: &DesignApp, fields: Value) -> Dialog {
+    let mut d = Dialog::new("applyParent", fields);
+    d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    d
+}
+
 /// Apply Parent to Pages…, prefilled with page `abs` (1-based) and the selected or page's parent.
 pub(crate) fn open_apply_parent(app: &mut DesignApp, abs: usize) {
     let Some(st) = app.session.active() else { return };
     let abs = abs.min(st.doc.page_count().saturating_sub(1));
     let parent = crate::panels::pages::target_parent(app, &st.doc)
-        .or_else(|| st.doc.page(abs).and_then(|p| p.parent))
-        .or_else(|| st.doc.parents.first().map(|p| p.id))
+        .or_else(|| match st.doc.page(abs) {
+            Some(page) => page.parent,
+            None => st.doc.parents.first().map(|p| p.id),
+        })
         .map_or_else(String::new, |id| id.0.to_string());
-    app.ui.dialog = Some(Dialog::new("applyParent", json!({"parent": parent, "pages": abs.saturating_add(1).to_string()})));
+    let mut d = Dialog::new("applyParent", json!({"parent": parent, "pages": abs.saturating_add(1).to_string()}));
+    d.document = Some((st.uid, st.identity_epoch));
+    app.ui.dialog = Some(d);
 }
 
 /// Separators the Convert dialogs offer by name; anything else typed in the field is the
@@ -2648,18 +2675,26 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             r
         }
         "applyParent" => {
-            let parent = match d.fields.get("parent") {
-                None | Some(Value::Null) => Value::Null,
-                Some(Value::String(s)) if s.is_empty() || s == "[None]" => Value::Null,
-                Some(Value::String(s)) => s.parse::<u64>().map_or_else(|_| Value::String(s.clone()), |id| json!(id)),
-                Some(v) => v.clone(),
+            let active = app.session.active().map(|st| (st.uid, st.identity_epoch));
+            let r = if active.is_none() && d.document.is_none() {
+                Err("no document open".into())
+            } else if active != d.document {
+                Err("Apply Parent to Pages: the document the dialog opened on is no longer active".into())
+            } else {
+                let parent = match d.fields.get("parent") {
+                    None | Some(Value::Null) => Value::Null,
+                    Some(Value::String(s)) if s.is_empty() || s == "[None]" => Value::Null,
+                    Some(Value::String(s)) => s.parse::<u64>().map_or_else(|_| Value::String(s.clone()), |id| json!(id)),
+                    Some(v) => v.clone(),
+                };
+                let pages = d.fields.get("pages").cloned().unwrap_or_else(|| json!(""));
+                app.run("layout.pages.applyParent", json!({"pages": pages, "parent": parent}))
             };
-            let pages = d.fields.get("pages").cloned().unwrap_or_else(|| json!(""));
-            let r = app.run("layout.pages.applyParent", json!({"pages": pages, "parent": parent}));
             if let Err(e) = &r {
-                // An invalid or out-of-range range keeps the dialog open with what was typed and why.
+                // An invalid range or switched/reverted document keeps the dialog open with what was typed and why.
                 let mut d = d;
                 d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
             }
             r

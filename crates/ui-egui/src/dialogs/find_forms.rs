@@ -328,6 +328,8 @@ fn format_settings(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
         unit: d.unit,
         vertical_unit: None,
         contents: None,
+        document: None,
+        announce_status: false,
     };
     if fd.s("section").is_empty() {
         fd.fields.insert("section".into(), json!("style"));
