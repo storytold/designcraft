@@ -11910,6 +11910,31 @@ fn a_page_number_in_a_table_cell_follows_the_page_its_row_is_set_on() {
     assert!(second.iter().any(|(_, repeated)| *repeated), "the header repeats: {second:?}");
 }
 
+/// A page number in the footnote of a table cell follows the table to the page it is set on, as
+/// the cell's own text does.
+#[test]
+fn a_page_number_in_a_cell_footnote_follows_the_table_to_its_page() {
+    let (mut d, sid, _) = doc_with("", Rect::new(36.0, 36.0, 156.0, 46.0), ParaAttrs::default());
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    table.cells[0] = designcraft_doc::Cell::with_text("x", ParaFormat::default());
+    table.cells[0].text.insert_note(1, &story::PAGE_NUMBER.to_string(), ParaFormat::default());
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let mut specs = frame_specs(&d, sid);
+    specs[0].page_name = Some("9".into());
+    let mut next = specs[0].clone();
+    next.id = ItemId(1 << 40);
+    next.area = Rect::new(36.0, 36.0, 156.0, 756.0);
+    next.page_name = Some("10".into());
+    specs.push(next);
+    let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+    let cell = cs.frames[1].tables.first().and_then(|t| t.cells.first()).expect("the table moves on to page 10");
+    let note = cell.text.frames.iter().flat_map(|f| &f.notes).next().expect("the cell's footnote is set");
+    let shown: String =
+        note.text.frames.iter().flat_map(|f| &f.lines).flat_map(|l| &l.glyphs).filter(|g| g.visible).map(|g| g.rendered_char).collect();
+    // The footnote's number, then the page.
+    assert_eq!(shown, format!("{}10", note.label), "{shown}");
+}
+
 /// A paragraph that runs on from a frame on page 9 into one on page 10: each page number shows
 /// the page of the frame its line is set in, and takes the width of that number. Shaping took the
 /// frame at the paragraph's start for all of them, so page 10 showed 9s (#2886).

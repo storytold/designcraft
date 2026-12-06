@@ -137,12 +137,15 @@ impl CellLineExtent {
 }
 
 /// Does a cell's text show something of the page it is set on: a page number (this page's, the
-/// next or the previous), a section marker or a text variable, in the cell or in a table inside it?
+/// next or the previous), a section marker or a text variable, in the cell, its footnotes and
+/// endnotes, or a table inside it?
 fn shows_its_page(text: &designcraft_doc::Story) -> bool {
     use designcraft_doc::story::{NEXT_PAGE_NUMBER, PAGE_NUMBER, PREV_PAGE_NUMBER, SECTION_MARKER};
     fn any(st: &designcraft_doc::Story, depth: usize) -> bool {
         st.text.contains([PAGE_NUMBER, NEXT_PAGE_NUMBER, PREV_PAGE_NUMBER, SECTION_MARKER])
-            || (depth < 32 && st.tables.values().flat_map(|t| &t.cells).any(|c| any(&c.text, depth + 1)))
+            || (depth < 32
+                && (st.tables.values().flat_map(|t| &t.cells).any(|c| any(&c.text, depth + 1))
+                    || st.notes.iter().chain(&st.endnotes).any(|n| any(&n.text, depth + 1))))
     }
     any(text, 0) || crate::vars::has_vars(text)
 }
