@@ -1577,18 +1577,19 @@ fn a_right_indent_tab_in_a_cell_leaves_its_number_at_the_left() {
     assert!(first.is_some_and(|x| x.abs() < 0.01), "the number starts at the cell's edge: {first:?}");
 }
 
-/// A one-cell table holding `number` with `local` applied to it. Its paragraph is in style "Cell",
-/// whose character attributes are `chars` and whose one stop, at 30 pt, aligns with `align` on
-/// ".". The cell's first baseline is `first`.
+/// A one-cell table holding `number`, with `local` applied to the cell's story. Its paragraph is
+/// in style "Cell", whose character attributes are `chars` and whose one stop, at 30 pt, aligns
+/// with `align` on ".". The cell's first baseline is `first`. Condition "Hidden" is hidden.
 fn cell_in_a_style(
     number: &str,
     chars: designcraft_doc::CharAttrs,
-    local: impl FnMut(&mut designcraft_doc::CharFormat),
+    local: impl FnOnce(&mut designcraft_doc::Story),
     first: designcraft_doc::FirstBaseline,
     align: TabAlign,
 ) -> std::sync::Arc<ComposedStory> {
     let stop = designcraft_doc::TabStop { position: 30.0, align, leader: String::new(), align_on: ".".into() };
     let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 200.0), ParaAttrs::default());
+    d.conditions.push(designcraft_doc::Condition { name: "Hidden".into(), color: [255, 0, 0], visible: false });
     std::sync::Arc::make_mut(&mut d.styles).paragraph.push(designcraft_doc::ParagraphStyle {
         name: "Cell".into(),
         based_on: None,
@@ -1601,7 +1602,7 @@ fn cell_in_a_style(
     table.cells[0] = designcraft_doc::Cell::with_text(number, ParaFormat { style: "Cell".into(), ..Default::default() });
     table.cells[0].insets = [0.0; 4];
     table.cells[0].first_baseline = first;
-    table.cells[0].text.format_chars(0..number.len(), local);
+    local(&mut table.cells[0].text);
     d.story_mut(sid).unwrap().insert_table(0, table);
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed").text.clone()
@@ -1614,7 +1615,8 @@ fn cell_in_a_style(
 fn the_tab_a_table_cell_lines_up_with_is_ruled_only_where_its_text_is() {
     use designcraft_doc::{CharAttrs, FirstBaseline};
     let ruled = |chars: CharAttrs, underline: bool| {
-        let cs = cell_in_a_style("12.34", chars, |f| f.over.underline = Some(underline), FirstBaseline::Ascent, TabAlign::Char);
+        let number = |st: &mut designcraft_doc::Story| st.format_chars(0..5, |f| f.over.underline = Some(underline));
+        let cs = cell_in_a_style("12.34", chars, number, FirstBaseline::Ascent, TabAlign::Char);
         let lines = all_lines(&cs);
         let glyphs: Vec<_> = lines.iter().flat_map(|l| &l.glyphs).collect();
         let tab = glyphs.iter().find(|g| g.rendered_char == '\t').expect("the cell lines up on a tab");
@@ -1623,6 +1625,33 @@ fn the_tab_a_table_cell_lines_up_with_is_ruled_only_where_its_text_is() {
     };
     assert_eq!(ruled(CharAttrs { underline: Some(true), ..Default::default() }, false), (false, false));
     assert_eq!(ruled(CharAttrs::default(), true), (true, true));
+}
+
+/// The tab a table cell lines up with (#3733) takes the formatting of the first character shown
+/// after it: hidden conditional text before the number, underlined, doesn't underline the gap. A
+/// cell whose text is all hidden gets no tab.
+#[test]
+fn the_tab_a_table_cell_lines_up_with_passes_over_hidden_text() {
+    use designcraft_doc::{CharAttrs, FirstBaseline};
+    let hide = |range: std::ops::Range<usize>| {
+        move |st: &mut designcraft_doc::Story| {
+            st.format_chars(range, |f| {
+                f.over.conditions = Some(vec!["Hidden".into()]);
+                f.over.underline = Some(true);
+            })
+        }
+    };
+    let tabs = |text: &str, hidden: std::ops::Range<usize>| {
+        let cs = cell_in_a_style(text, CharAttrs::default(), hide(hidden), FirstBaseline::Ascent, TabAlign::Char);
+        all_lines(&cs)
+            .iter()
+            .flat_map(|l| &l.glyphs)
+            .filter(|g| g.rendered_char == '\t')
+            .map(|g| cs.styles[g.style as usize].underline)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tabs("x12.34", 0..1), [false], "one tab, not underlined");
+    assert_eq!(tabs("12.34", 0..5), Vec::<bool>::new(), "no tab");
 }
 
 /// With an Em Box Height first baseline, the tab a table cell lines up with (#3733) keeps the
@@ -1639,9 +1668,11 @@ fn the_tab_a_table_cell_lines_up_with_keeps_the_em_box_of_its_text() {
     designcraft_fonts::FontDb::global().add_font(b);
     let chars = CharAttrs { font_family: Some("EmBoxCell 900".into()), font_style: Some("Regular".into()), size: Some(10.0), ..Default::default() };
     let baseline = |align| {
-        let number = |f: &mut designcraft_doc::CharFormat| {
-            f.over.font_family = Some("Source Sans 3".into());
-            f.over.font_style = Some("Regular".into());
+        let number = |st: &mut designcraft_doc::Story| {
+            st.format_chars(0..5, |f| {
+                f.over.font_family = Some("Source Sans 3".into());
+                f.over.font_style = Some("Regular".into());
+            })
         };
         all_lines(&cell_in_a_style("12.34", chars.clone(), number, FirstBaseline::EmboxHeight, align))[0].baseline
     };

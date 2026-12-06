@@ -5577,9 +5577,10 @@ fn aligns_on_cell_tab(pp: &ParaProps, text: &str) -> bool {
 
 /// Put the tab that lines a table cell's paragraph up on its stop ([`aligns_on_cell_tab`]) before
 /// its glyphs. It only moves the text along the line, so it is set in the font, size and character
-/// style of the character after it, as a tab typed in that character's formatting would be. The
-/// line's height and first baseline stay the text's, and the tab is underlined or struck through
-/// only when the text is.
+/// style of the first character shown after it (hidden conditional text is passed over), as a tab
+/// typed in that character's formatting would be. The line's height and first baseline stay the
+/// text's, and the tab is underlined or struck through only when the text is. A paragraph whose
+/// text is all hidden gets no tab.
 fn prepend_cell_tab(
     db: &ScopedFonts<'_>,
     glyphs: &mut Vec<Glyph>,
@@ -5588,11 +5589,11 @@ fn prepend_cell_tab(
     env: shape::TypeEnv,
     table: &mut StyleTable<'_>,
 ) {
-    let n = prepend_label(db, glyphs, "\t", at, base, env, table);
-    let Some(next) = glyphs.get(n) else { return };
+    let Some(next) = glyphs.iter().find(|g| g.ch != shape::HIDDEN) else { return };
     let (face, gid) = (next.face, next.face.glyph_for(' '));
     let scale = (next.sx, next.sy, next.space, next.style, next.character_alignment, next.leading_model);
     let height = (next.size, next.ascent, next.typo_ascent, next.descent, next.leading, next.cap, next.xh, next.shift);
+    let n = prepend_label(db, glyphs, "\t", at, base, env, table);
     for g in glyphs.iter_mut().take(n) {
         (g.face, g.gid) = (face, gid);
         (g.sx, g.sy, g.space, g.style, g.character_alignment, g.leading_model) = scale;
