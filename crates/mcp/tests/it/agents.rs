@@ -97,16 +97,16 @@ fn a_file_kept_for_the_window_stays_in_its_agent_folders() {
     let _ = std::fs::remove_dir_all(base);
 }
 
-fn yes() -> bool {
+fn yes(_: &Path) -> bool {
     true
 }
 
-fn no() -> bool {
+fn no(_: &Path) -> bool {
     false
 }
 
 /// The live backend for the settings folder `dir`, with the switch `allowed`.
-fn live(dir: &Path, allowed: fn() -> bool, default: Option<PathBuf>) -> Server {
+fn live(dir: &Path, allowed: fn(&Path) -> bool, default: Option<PathBuf>) -> Server {
     let mut cfg = LiveConfig::new(dir.to_path_buf(), Box::new(|| Ok(Headless::with_document())));
     cfg.allowed = allowed;
     cfg.default_folder = default;
@@ -162,7 +162,7 @@ fn a_closed_app_set_to_headless_keeps_agents_in_its_agent_folder() {
     std::fs::create_dir_all(&outside).unwrap();
     let mut settings = AgentSettings::default();
     settings.when_app_closed = WhenAppClosed::Headless;
-    agents::write_settings(&settings_dir, &settings).unwrap();
+    agents::write_settings(&settings_dir, &settings, false).unwrap();
     let mut server = live(&settings_dir, yes, Some(agent_folder.clone()));
     let (_, folders) = tool(&mut server, "agent_folders", json!({}));
     assert!(folders.contains("Agents") && !folders.contains("unrestricted"), "{folders}");
@@ -235,7 +235,7 @@ fn a_closed_app_set_to_error_says_so() {
     let dir = folder("error");
     let mut settings = AgentSettings::default();
     settings.when_app_closed = WhenAppClosed::Error;
-    agents::write_settings(&dir, &settings).unwrap();
+    agents::write_settings(&dir, &settings, false).unwrap();
     let mut server = live(&dir, yes, None);
     let (failed, text) = tool(&mut server, "inspect_document", json!({}));
     assert!(failed && text.contains("isn't running"), "{text}");

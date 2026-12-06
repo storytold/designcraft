@@ -477,7 +477,8 @@ fn without_verbatim_prefix_keeps_a_share_a_share() {
 /// Plain `mcp` follows the ArtCraft Launcher's switch: off, a session without a window and with
 /// no folders of its own; on (the suite's `AI-MCP` flag and the launcher's list naming
 /// `designcraft`) with DesignCraft closed and set to work headless, a session kept to the agent
-/// folders of the app's settings.
+/// folders of the app's settings. Without the flag, Allow Agent Control (`connectAgents`) lets
+/// agents in the same way.
 #[test]
 fn plain_mcp_follows_the_launchers_switch() {
     let base = std::env::temp_dir().join(format!("dc-cli-switch-{}", std::process::id()));
@@ -513,6 +514,17 @@ fn plain_mcp_follows_the_launchers_switch() {
     let (success, stderr, replies) = mcp_session_with(&off, &[], &calls[..1]);
     assert!(success, "{stderr}");
     assert!(text(&replies[0]).contains("unrestricted"), "switch off: {}", text(&replies[0]));
+
+    // Without the flag, the person's Allow Agent Control lets agents in, as the launcher's switch does.
+    std::fs::write(
+        settings.join("agents.json"),
+        serde_json::json!({"whenAppClosed": "headless", "readRoot": agents_s, "writeRoot": agents_s, "connectAgents": true}).to_string(),
+    )
+    .unwrap();
+    let (success, stderr, replies) = mcp_session_with(&off, &[], &calls[..1]);
+    assert!(success, "{stderr}");
+    let folders: serde_json::Value = serde_json::from_str(text(&replies[0])).unwrap();
+    assert!(folders["write_folder"].as_str().is_some_and(|f| f.ends_with("agents")), "Allow Agent Control without the flag: {folders}");
 
     let on = env("AI-MCP");
     let on: Vec<(&str, &str)> = on.iter().map(|(k, v)| (*k, v.as_str())).collect();

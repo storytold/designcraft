@@ -1,4 +1,5 @@
-//! Agents in the open window: the ArtCraft Launcher's switch lets agents into this window.
+//! Agents in the open window: Preferences › AI Agents › Allow Agent Control lets agents into this
+//! window; with the suite's `AI-MCP` flag, the ArtCraft Launcher's switch decides instead.
 //!
 //! The switch, the control server, its token and the connection file `designcraft-cli mcp` finds
 //! the window by are the framework's (`craft_automation::agents::AgentSwitch` and `AgentLink`).
@@ -22,8 +23,9 @@ use crate::control::{AgentScope, ControlRequest};
 /// The UI command the Agents page runs to change the agent settings.
 pub const SETTINGS_COMMAND: &str = "app.agentSettings";
 
-/// Saves the agent settings where `designcraft-cli mcp` reads them; `Err` says why it couldn't.
-pub type SaveFn = Box<dyn Fn(&AgentSettings) -> Result<(), String>>;
+/// Saves the agent settings and DesignCraft's own consent (Allow Agent Control without the `AI-MCP`
+/// flag) where `designcraft-cli mcp` reads them; `Err` says why it couldn't.
+pub type SaveFn = Box<dyn Fn(&AgentSettings, bool) -> Result<(), String>>;
 /// The scope agent requests run in for these folders; `Err` when they can't be used.
 pub type ScopeFn = Box<dyn Fn(&AgentFolders) -> Result<AgentScope, String>>;
 
@@ -35,6 +37,8 @@ pub struct Agents {
     launch: AgentLinkStatus,
     switch: AgentSwitch,
     settings: AgentSettings,
+    /// DesignCraft's own consent: without the flag, Allow Agent Control lets agents in.
+    consent: bool,
     save: SaveFn,
     scope_for: ScopeFn,
     channel: Option<ControlChannel>,
@@ -54,6 +58,7 @@ impl Agents {
             launch: AgentLinkStatus::default(),
             switch,
             settings,
+            consent: false,
             save,
             scope_for,
             channel: None,
@@ -68,6 +73,13 @@ impl Agents {
         self.link = None;
         self.launch.port = Some(port);
         self.launch.launch_flags = true;
+        self
+    }
+
+    /// The person's saved consent (Allow Agent Control without the `AI-MCP` flag; off until they
+    /// turn it on).
+    pub fn with_consent(mut self, consent: bool) -> Self {
+        self.consent = consent;
         self
     }
 
@@ -87,21 +99,43 @@ impl Agents {
         self.link.as_ref().map_or(&self.launch, AgentLink::status)
     }
 
-    /// The suite's `AI-MCP` flag: the launcher's switch decides, and the Agents page shows.
+    /// The suite's `AI-MCP` flag: the launcher's switch decides, and the Agents page shows the
+    /// launcher's rows; without it the page shows Allow Agent Control.
     pub fn mcp_flag(&self) -> bool {
         self.switch.mcp_flag()
     }
 
-    /// Whether the launcher's switch lets agents use DesignCraft now.
+    /// DesignCraft's own consent (Allow Agent Control without the flag).
+    pub fn consent(&self) -> bool {
+        self.consent
+    }
+
+    /// Whether agents may use DesignCraft now: with the flag the launcher's switch, without it
+    /// Allow Agent Control.
     pub fn allowed(&self) -> bool {
-        // DesignCraft had no agent consent of its own before the switch.
-        self.switch.allows(false)
+        self.switch.allows(self.consent)
     }
 
     /// Saves `settings` and applies them on the next [`Self::sync`].
     pub fn set(&mut self, settings: AgentSettings) -> Result<(), String> {
-        (self.save)(&settings)?;
+        (self.save)(&settings, self.consent)?;
         self.settings = settings;
+        Ok(())
+    }
+
+    /// Saves the person's consent and applies it on the next [`Self::sync`]. Only the person's own
+    /// click on Preferences › AI Agents calls this: no command sets it, so no request (an agent's,
+    /// or one on the `--control` channel) can grant agents access. Turning it on also clears an
+    /// Allow Agent Control saved off in the settings file, which would keep agents out.
+    pub fn set_consent(&mut self, consent: bool) -> Result<(), String> {
+        if designcraft_engine::file_access::current().is_some() {
+            return Err("only the person can let agents in, in Preferences › AI Agents".into());
+        }
+        let mut settings = self.settings.clone();
+        settings.allow_agent_control |= consent;
+        (self.save)(&settings, consent)?;
+        self.settings = settings;
+        self.consent = consent;
         Ok(())
     }
 
@@ -144,8 +178,10 @@ impl Agents {
         Some(ControlRequest::for_agent(request.method, request.params, request.reply, scope))
     }
 
-    /// `app.agentSettings`: without params, the settings and where the link stands; with params,
-    /// saves those settings (`controlPort`, `readRoot`, `writeRoot`, `whenAppClosed`).
+    /// `app.agentSettings`: without params, the settings, the person's consent (`connectAgents`) and
+    /// where the link stands; with params, saves those settings (`controlPort`, `readRoot`,
+    /// `writeRoot`, `whenAppClosed`). The consent is not among them: only the person's click sets it
+    /// ([`Self::set_consent`]).
     pub fn command(&mut self, params: &Value) -> Result<Value, String> {
         let given = params.as_object().filter(|p| !p.is_empty());
         if let Some(given) = given {
@@ -159,7 +195,13 @@ impl Agents {
             let next: AgentSettings = serde_json::from_value(next).map_err(|e| format!("`{SETTINGS_COMMAND}`: {e}"))?;
             self.set(next)?;
         }
-        Ok(json!({"settings": self.settings, "status": self.status(), "allowed": self.allowed(), "mcpFlag": self.mcp_flag()}))
+        Ok(json!({
+            "settings": self.settings,
+            "connectAgents": self.consent,
+            "status": self.status(),
+            "allowed": self.allowed(),
+            "mcpFlag": self.mcp_flag(),
+        }))
     }
 }
 
@@ -175,7 +217,7 @@ mod tests {
     fn agents(dir: &std::path::Path, switch: AgentSwitch) -> Agents {
         let mut settings = AgentSettings::default();
         settings.control_port = 0;
-        Agents::new(Some(dir.to_path_buf()), "DesignCraft test".into(), switch, settings, Box::new(|_| Ok(())), Box::new(scope))
+        Agents::new(Some(dir.to_path_buf()), "DesignCraft test".into(), switch, settings, Box::new(|_, _| Ok(())), Box::new(scope))
             .with_default_folder(Some(dir.join("Agents")))
     }
 
@@ -194,6 +236,27 @@ mod tests {
         assert!(dir.path().join(CONNECTION_FILE).exists(), "the CLI finds the window through the connection file");
         drop(on);
         assert!(!dir.path().join(CONNECTION_FILE).exists(), "a closed window leaves no connection file");
+    }
+
+    #[test]
+    fn allow_agent_control_lets_agents_into_the_window_without_the_flag() {
+        let ctx = crate::test_window::context();
+        let host = WindowHost::of(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let mut off = agents(dir.path(), AgentSwitch::fixed(false, false));
+        off.sync(&host);
+        assert!(off.status().port.is_none(), "listening without the person's consent");
+        let mut on = agents(dir.path(), AgentSwitch::fixed(false, false)).with_consent(true);
+        on.sync(&host);
+        assert!(on.status().port.is_some() && dir.path().join(CONNECTION_FILE).exists(), "Allow Agent Control left agents out: {:?}", on.status());
+        // Turning it off stops the link at once.
+        on.set_consent(false).unwrap();
+        on.sync(&host);
+        assert!(on.status().port.is_none() && !dir.path().join(CONNECTION_FILE).exists(), "still listening after Allow Agent Control was turned off");
+        // With the flag the launcher's switch decides, whatever the app's own consent says.
+        let mut flag = agents(dir.path(), AgentSwitch::fixed(true, false)).with_consent(true);
+        flag.sync(&host);
+        assert!(flag.status().port.is_none(), "the app's consent overrode the launcher's switch");
     }
 
     /// One line out, one line back.
@@ -240,7 +303,7 @@ mod tests {
             "DesignCraft test".into(),
             AgentSwitch::fixed(true, true),
             settings,
-            Box::new(|_| Ok(())),
+            Box::new(|_, _| Ok(())),
             scope_for,
         )
         .with_default_folder(Some(inside.clone()));
@@ -267,6 +330,7 @@ mod tests {
                 call("ui.screenshot", json!({"path": shot_out})),
                 call("agent.folders", json!({})),
                 call("engine.execute", json!({"command": "app.agentSettings", "params": {"writeRoot": "/"}})),
+                call("engine.execute", json!({"command": "app.agentSettings", "params": {"connectAgents": true}})),
             )
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -274,7 +338,7 @@ mod tests {
             app.logic(&ctx);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        let (stranger, outside_save, inside_save, shot, folders, settings) = client.join().unwrap();
+        let (stranger, outside_save, inside_save, shot, folders, settings, consent) = client.join().unwrap();
         assert_eq!(stranger["ok"], false, "{stranger}");
         assert_eq!(outside_save["ok"], false, "saved outside the agent folder: {outside_save}");
         assert!(outside_save["error"].as_str().unwrap().contains("outside the write root"), "{outside_save}");
@@ -283,6 +347,8 @@ mod tests {
         assert_eq!(shot["ok"], false, "a screenshot was let out of the agent folder: {shot}");
         assert!(folders["result"]["write_folder"].as_str().is_some_and(|f| f.ends_with("Agents")), "{folders}");
         assert_eq!(settings["ok"], false, "an agent changed its own folders: {settings}");
+        assert_eq!(consent["ok"], false, "an agent granted itself access: {consent}");
+        assert!(!app.agents().unwrap().consent(), "an agent's request turned on Allow Agent Control");
         // The person's own runs are not confined.
         assert!(app.run("file.save", json!({"path": save_out})).is_ok());
     }
@@ -299,6 +365,15 @@ mod tests {
         assert!(app.agents().unwrap().settings().write_root.is_empty());
         app.run(SETTINGS_COMMAND, change).unwrap();
         assert!(!app.agents().unwrap().settings().write_root.is_empty(), "the person's change was not saved");
+        // No command grants agents access, not even on the unconfined `--control` channel: only the
+        // person's click on Preferences does, and never under an agent's folders.
+        assert!(app.run(SETTINGS_COMMAND, json!({"connectAgents": true})).is_err());
+        assert!(app.run(SETTINGS_COMMAND, json!({"allowAgentControl": false})).is_err());
+        let agents = app.agents_mut().unwrap();
+        assert!(designcraft_engine::file_access::confine(Some(&none), || agents.set_consent(true)).is_err());
+        assert!(!agents.consent(), "an agent's queued click turned on Allow Agent Control");
+        agents.set_consent(true).unwrap();
+        assert!(agents.consent(), "the person's click was not saved");
     }
 
     #[test]

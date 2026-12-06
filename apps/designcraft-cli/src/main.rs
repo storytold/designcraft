@@ -11,8 +11,8 @@
 //! designcraft-cli app [--port PORT] COMMAND [JSON]   # run a command in the running app (designcraft --control PORT)
 //! designcraft-cli app [--port PORT] --method METHOD [JSON]   # any control-channel method (ui.screenshot, ui.render, …)
 //! designcraft-cli mcp [--headless | --when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...
-//!                                      # MCP server over stdio (docs/mcp.md): in the open window while the ArtCraft
-//!                                      # Launcher's AI agents switch lets agents in, else headless; the roots confine
+//!                                      # MCP server over stdio (docs/mcp.md): in the open window while agents may use
+//!                                      # it (Preferences > AI Agents), else headless; the roots confine
 //!                                      # the files a headless session reads and writes
 //! designcraft-cli perf [--pages N] [--frames N] [--chars N] [--images N] [--runs N] [--strict]  # budgets on a synthetic stress document
 //! designcraft-cli bench FILE [--runs N]  # the same measurements on one document
@@ -44,7 +44,7 @@ use designcraft_engine::Session;
 use serde_json::{Value, json};
 
 /// The usage block. Shared by `--help` (stdout, success) and an unknown command (stderr, failure).
-const USAGE: &str = "usage: designcraft-cli run [--in FILE | --sample] [--cmd ID[=JSON]]... [--page N] [--scale S] [--pdf-options JSON] [--export OUT] [--all-pages DIR]\n         (--page, --scale and --pdf-options apply to the exports that follow them)\n         stdout carries one JSON line per --cmd result and one {\"wrote\": PATH, ...} line per file written, including by a --cmd, in the order they happen;\n         the human lines stay on stderr\n       designcraft-cli commands [FILTER]\n       designcraft-cli describe COMMAND\n       designcraft-cli script [FILE|-] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]\n       designcraft-cli app [--port PORT] COMMAND [JSON] | --method METHOD [JSON]\n       designcraft-cli mcp [--headless | --when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...\n         works in the open DesignCraft window while the ArtCraft Launcher's Settings > AI agents switch lets agents\n         use it (the window keeps them to its agent folders; with it closed, its closed-app choice), headless while the\n         switch is off; --headless (or --sample) is always\n         headless; --when-closed overrides the app's choice for when it is closed (start it, headless, or an error).\n         The roots make the session headless (the window can't be kept inside them) and confine every file its\n         commands read (open, placed images, data sources, libraries) and write (save, export, package) to those\n         folders, links followed. Each may be given more than\n         once; a kind left out grants none of its access.\n         --connect PORT (an app started with `designcraft --control PORT`) still works for one release; it is\n         deprecated and takes no roots.\n       designcraft-cli perf [--pages N] [--frames N] [--chars N] [--images N] [--runs N] [--strict]\n       designcraft-cli bench FILE [--runs N]\n       designcraft-cli validate-pdf FILE.pdf [--standard x4|x1a]  # built-in PDF/X checks (including visible unembedded fonts; the standard defaults to the file's own)\n       designcraft-cli thumbnail FILE.designcraft OUT.png [SIZE]  # the saved first-page preview, at most SIZE px\n       designcraft-cli links\n       designcraft-cli --version";
+const USAGE: &str = "usage: designcraft-cli run [--in FILE | --sample] [--cmd ID[=JSON]]... [--page N] [--scale S] [--pdf-options JSON] [--export OUT] [--all-pages DIR]\n         (--page, --scale and --pdf-options apply to the exports that follow them)\n         stdout carries one JSON line per --cmd result and one {\"wrote\": PATH, ...} line per file written, including by a --cmd, in the order they happen;\n         the human lines stay on stderr\n       designcraft-cli commands [FILTER]\n       designcraft-cli describe COMMAND\n       designcraft-cli script [FILE|-] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]\n       designcraft-cli app [--port PORT] COMMAND [JSON] | --method METHOD [JSON]\n       designcraft-cli mcp [--headless | --when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...\n         works in the open DesignCraft window while agents may use it (Preferences > AI Agents > Allow Agent Control;\n         with the suite's AI-MCP flag, the ArtCraft Launcher's switch). The window keeps them to its agent folders;\n         with it closed, its closed-app choice; headless while agents may not use it; --headless (or --sample) is always\n         headless; --when-closed overrides the app's choice for when it is closed (start it, headless, or an error).\n         The roots make the session headless (the window can't be kept inside them) and confine every file its\n         commands read (open, placed images, data sources, libraries) and write (save, export, package) to those\n         folders, links followed. Each may be given more than\n         once; a kind left out grants none of its access.\n         --connect PORT (an app started with `designcraft --control PORT`) still works for one release; it is\n         deprecated and takes no roots.\n       designcraft-cli perf [--pages N] [--frames N] [--chars N] [--images N] [--runs N] [--strict]\n       designcraft-cli bench FILE [--runs N]\n       designcraft-cli validate-pdf FILE.pdf [--standard x4|x1a]  # built-in PDF/X checks (including visible unembedded fonts; the standard defaults to the file's own)\n       designcraft-cli thumbnail FILE.designcraft OUT.png [SIZE]  # the saved first-page preview, at most SIZE px\n       designcraft-cli links\n       designcraft-cli --version";
 
 /// `script --help`: the script syntax, otherwise only in `describe script.run` and docs/agents.md.
 const SCRIPT_HELP: &str = r#"usage: designcraft-cli script [FILE|-] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]
@@ -348,9 +348,10 @@ fn fit_png(png: Vec<u8>, size: Option<u32>) -> Result<Vec<u8>, String> {
 /// The options of `mcp`.
 const MCP_USAGE: &str = "usage: designcraft-cli mcp [--headless | --when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...";
 
-/// `mcp`: the MCP server on stdio. Plain `mcp` works in the open DesignCraft window while the
-/// ArtCraft Launcher's *Settings › AI agents* switch lets agents use it (with DesignCraft closed, its
-/// closed-app choice), and headless while the switch is off
+/// `mcp`: the MCP server on stdio. Plain `mcp` works in the open DesignCraft window while agents may
+/// use it (Preferences › AI Agents › Allow Agent Control; with the suite's `AI-MCP` flag, the
+/// ArtCraft Launcher's switch; with DesignCraft closed, its closed-app choice), and headless while
+/// they may not
 /// (`designcraft_mcp::agents::Live`); `--headless` (or `--sample`, a headless document) always
 /// headless, and so is `mcp` with automation roots, which the window can't be kept inside.
 /// `--connect PORT|HOST:PORT` drives an app started with `designcraft --control PORT`, kept for one
@@ -412,7 +413,7 @@ fn mcp(args: &[String]) -> Result<(), String> {
     let backend: Box<dyn Backend> = match (connect, settings) {
         (Some(c), _) => {
             eprintln!(
-                "designcraft-cli: `mcp --connect` is deprecated and will be removed in a later release: plain `designcraft-cli mcp` works in the open DesignCraft window while the ArtCraft Launcher's Settings › AI agents switch lets agents use it"
+                "designcraft-cli: `mcp --connect` is deprecated and will be removed in a later release: plain `designcraft-cli mcp` works in the open DesignCraft window once Preferences › AI Agents › Allow Agent Control is on"
             );
             let addr = control_addr(&c);
             Box::new(

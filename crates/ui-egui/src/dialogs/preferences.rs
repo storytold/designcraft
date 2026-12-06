@@ -65,14 +65,15 @@ const APP_SECTIONS: &[(&str, &str)] = &[
     ("files", "File Handling"),
 ];
 
-/// The AI Agents section: the shared Agents page of the Craft apps, listed while this window takes agents and the
-/// suite's `AI-MCP` flag is on (the ArtCraft Launcher's switch decides; the page has no switch of its own).
+/// The AI Agents section: the shared Agents page of the Craft apps, listed while this window takes agents. Without the
+/// suite's `AI-MCP` flag it shows Allow Agent Control and Control Port; with it the launcher's rows (the ArtCraft
+/// Launcher's switch decides; the page has no switch of its own).
 const AGENTS_SECTION: (&str, &str) = ("agents", "AI Agents");
 
 /// Whether Preferences lists [`AGENTS_SECTION`].
 #[cfg(not(target_arch = "wasm32"))]
 fn agents_section_shown(app: &DesignApp) -> bool {
-    app.agents().is_some_and(crate::agents::Agents::mcp_flag)
+    app.agents().is_some()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -90,13 +91,19 @@ fn agents_section(app: &mut DesignApp, ui: &mut Ui, lang: &str) {
     const KEY: &str = "agents";
     let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
     let Some(agents) = app.agents() else { return };
-    let (settings, status) = (agents.settings().clone(), agents.status().clone());
+    let (settings, status, mcp_flag) = (agents.settings().clone(), agents.status().clone(), agents.mcp_flag());
+    // Without the flag the page's Allow Agent Control is DesignCraft's own consent, which lets agents in.
+    let consent = agents.consent() && settings.allow_agent_control;
     Text::new(tr("These settings are saved as you change them; Cancel doesn't undo them.")).shade(Shade::Muted).show(ui);
     let mut draft = SettingsDraft::default();
-    if draft.replace(&json!({ KEY: &settings })).is_err() {
+    let mut shown = serde_json::to_value(&settings).unwrap_or_default();
+    if !mcp_flag {
+        shown["allowAgentControl"] = json!(consent);
+    }
+    if draft.replace(&json!({ KEY: shown })).is_err() {
         return;
     }
-    let out = AgentsPage::new(KEY, &mut draft, &status).mcp_flag(true).show(ui);
+    let out = AgentsPage::new(KEY, &mut draft, &status).mcp_flag(mcp_flag).show(ui);
     if out.browsing.is_some() {
         // DesignCraft gives the shared page no file service yet: say so rather than do nothing.
         app.status(tr("Browse… isn't available on this page yet: type the folder's path."));
@@ -104,9 +111,25 @@ fn agents_section(app: &mut DesignApp, ui: &mut Ui, lang: &str) {
     if !out.changed {
         return;
     }
-    let Some(next) = draft.get::<AgentSettings>(KEY).filter(|next| *next != settings) else { return };
-    let params =
-        json!({"controlPort": next.control_port, "readRoot": next.read_root, "writeRoot": next.write_root, "whenAppClosed": next.when_app_closed});
+    let Some(next) = draft.get::<AgentSettings>(KEY) else { return };
+    let params = if mcp_flag {
+        if next == settings {
+            return;
+        }
+        json!({"controlPort": next.control_port, "readRoot": next.read_root, "writeRoot": next.write_root, "whenAppClosed": next.when_app_closed})
+    } else {
+        if next.allow_agent_control != consent {
+            // The person's consent is set only here, by their own click, never by a command.
+            if let Some(Err(e)) = app.agents_mut().map(|agents| agents.set_consent(next.allow_agent_control)) {
+                app.status(e);
+            }
+            return;
+        }
+        if next.control_port == settings.control_port {
+            return;
+        }
+        json!({"controlPort": next.control_port})
+    };
     if let Err(e) = app.run(crate::agents::SETTINGS_COMMAND, params) {
         app.status(e);
     }
