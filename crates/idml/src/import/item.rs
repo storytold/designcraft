@@ -160,9 +160,10 @@ impl<'r> Importer<'r> {
             }
             it.wrap = tw;
         }
-        // Type on a path.
-        if !matches!(&model_item.kind, craft_idml::model::ItemKind::TextFrame)
-            && let Some(tp) = model_item.text_path()
+        // Type on a path: a TextPath child holds the story. It may sit on a plain
+        // path (Polygon/GraphicLine) or on an item the converter wrote as a TextFrame, whose
+        // own ParentStory is then an empty story (#3522).
+        if let Some(tp) = model_item.text_path()
         {
             let story_self = tp.parent_story().unwrap_or("n").to_string();
             if let Some(story) = self.story_ids.get(&story_self).copied() {
@@ -216,18 +217,6 @@ impl<'r> Importer<'r> {
     fn read_content(&mut self, e: &El, model_item: &craft_idml::model::PageItem, tag: &str, id: ItemId, item: &mut Item) {
         match tag {
             "TextFrame" => {
-                let mut story_self = model_item.parent_story().unwrap_or("n").to_string();
-                let story = match self.story_ids.get(&story_self) {
-                    Some(s) => *s,
-                    None => {
-                        let sid = StoryId(self.alloc());
-                        self.stories.insert(sid, Story::new(sid));
-                        // Threaded by this key (an anchored frame isn't on a spread to find it by).
-                        story_self = format!("#orphan{}", sid.0);
-                        self.story_ids.insert(story_self.clone(), sid);
-                        sid
-                    }
-                };
                 // Options the frame doesn't set come from its object style chain.
                 let style_chain = self.object_style_chain(e);
                 let prefs: Vec<&El> = std::iter::once(e).chain(style_chain.iter()).filter_map(|s| s.find("TextFramePreference")).collect();
@@ -251,6 +240,28 @@ impl<'r> Importer<'r> {
                         });
                     }
                 }
+                // Type on a path: the TextPath child (read above) already set the story and the
+                // path options. Keep them and take the frame's other options, instead of the
+                // frame's own (empty) ParentStory, which would drop the text (#3522).
+                if let Content::Text(tf) = &mut item.content
+                    && tf.options.path.is_some()
+                {
+                    let path = tf.options.path.take();
+                    tf.options = TextFrameOptions { path, ..options };
+                    return;
+                }
+                let mut story_self = model_item.parent_story().unwrap_or("n").to_string();
+                let story = match self.story_ids.get(&story_self) {
+                    Some(s) => *s,
+                    None => {
+                        let sid = StoryId(self.alloc());
+                        self.stories.insert(sid, Story::new(sid));
+                        // Threaded by this key (an anchored frame isn't on a spread to find it by).
+                        story_self = format!("#orphan{}", sid.0);
+                        self.story_ids.insert(story_self.clone(), sid);
+                        sid
+                    }
+                };
                 item.content = Content::Text(TextFrame { story, options });
                 self.ctx.threads.push((
                     id,
