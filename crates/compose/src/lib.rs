@@ -448,18 +448,10 @@ impl Contour {
 
     /// This outline counted only within `frame` (after `to_inner`); unclipped if the frame is
     /// empty or too detailed.
+    #[cfg(test)]
     fn within(self, frame: &designcraft_geom::BezPath, to_inner: designcraft_geom::Affine) -> Contour {
         match flatten_rings(frame, to_inner) {
             Some(clip) => Contour { clip, ..self },
-            None => self,
-        }
-    }
-
-    /// This outline counted only inside the graphic's clipping region `clip` (after `to_inner`),
-    /// filled even-odd when `even_odd` is set; unchanged if the region is empty or too detailed.
-    fn within_graphic_clip(self, clip: &designcraft_geom::BezPath, even_odd: bool, to_inner: designcraft_geom::Affine) -> Contour {
-        match flatten_rings(clip, to_inner) {
-            Some(graphic_clip) => Contour { graphic_clip, graphic_clip_even_odd: even_odd, ..self },
             None => self,
         }
     }
@@ -903,13 +895,23 @@ fn rings_band_extent(rings: &[Vec<Point>], y0: f64, y1: f64) -> Option<(f64, f64
     (lo <= hi).then_some((lo, hi))
 }
 
+fn group_has_bounds(it: &Item, depth: usize) -> bool {
+    if depth > MAX_WRAP_DEPTH {
+        return false;
+    }
+    it.children().iter().any(|c| if c.shape == designcraft_doc::Shape::Group { group_has_bounds(c, depth + 1) } else { c.path.bounds().is_some() })
+}
+
 /// The wrap exclusion of `other` (an item whose inner space maps to the spread by `xf`) for a
 /// frame whose inner space is reached from the spread by `inv`. `left_page` places the object on
 /// a left page (for the spine sides).
 pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_page: bool) -> Exclusion {
     let group = other.shape == designcraft_doc::Shape::Group;
-    let b =
-        if group { (xf * other.xf.inverse()).transform_rect_bbox(other.bounds()) } else { other.path.transformed(xf).bounds().unwrap_or(Rect::ZERO) };
+    let b = if group {
+        group_has_bounds(other, 0).then(|| (xf * other.xf.inverse()).transform_rect_bbox(other.bounds()))
+    } else {
+        other.path.transformed(xf).bounds()
+    };
     let e = wrap_exclusion(&other.wrap, b, || (!group).then(|| contour_path(doc, other, &other.wrap)), xf, inv, left_page);
     nothing_visible_wraps_nothing(doc, other, &other.wrap, e)
 }
@@ -919,22 +921,123 @@ pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_pag
 pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, left_page: bool) -> Option<Exclusion> {
     let g = it.graphic()?;
     let shown = g.shown_bounds(it.inner_bounds())?;
-    let e = wrap_exclusion(&g.wrap, xf.transform_rect_bbox(shown), || Some(contour_path(doc, it, &g.wrap)), xf, inv, left_page);
+    let e = wrap_exclusion(&g.wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &g.wrap)), xf, inv, left_page);
     Some(nothing_visible_wraps_nothing(doc, it, &g.wrap, e))
+}
+
+/// Visual text-wrap boundary polylines for `it` in spread space (empty when `it.wrap.mode == None`
+/// or nothing visible wraps). `parent` maps `it`'s parent space to the spread.
+pub fn wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Vec<Point>> {
+    if it.wrap.mode == WrapMode::None {
+        return Vec::new();
+    }
+    let xf = parent * it.xf;
+    let group = it.shape == designcraft_doc::Shape::Group;
+    let b = if group { group_has_bounds(it, 0).then(|| parent.transform_rect_bbox(it.bounds())) } else { it.path.transformed(xf).bounds() };
+    wrap_boundary_rings(doc, it, &it.wrap, b, || (!group).then(|| contour_path(doc, it, &it.wrap)), xf)
+}
+
+/// Visual text-wrap boundary polylines for the graphic placed in `it` in spread space (empty when
+/// there is no graphic, none of it is shown, `g.wrap.mode == None`, or nothing visible wraps).
+pub fn graphic_wrap_outline(doc: &Document, it: &Item, parent: Affine) -> Vec<Vec<Point>> {
+    let Some(g) = it.graphic() else { return Vec::new() };
+    if g.wrap.mode == WrapMode::None {
+        return Vec::new();
+    }
+    let Some(shown) = g.shown_bounds(it.inner_bounds()) else { return Vec::new() };
+    let xf = parent * it.xf;
+    wrap_boundary_rings(doc, it, &g.wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &g.wrap)), xf)
+}
+
+fn wrap_boundary_rings(
+    doc: &Document,
+    it: &Item,
+    wrap: &designcraft_doc::TextWrap,
+    b: Option<Rect>,
+    outline: impl FnOnce() -> Option<Outline>,
+    xf: Affine,
+) -> Vec<Vec<Point>> {
+    if is_empty_alpha_wrap(doc, it, wrap) {
+        return Vec::new();
+    }
+    // A custom boundary already includes the offsets.
+    if let Some(p) = &wrap.path {
+        if matches!(wrap.mode, WrapMode::BoundingBox | WrapMode::Contour)
+            && let Some(rings) = designcraft_geom::offset::outline(&(xf * p.to_bezpath()), &[], 0.0)
+        {
+            return rings;
+        }
+        return p.transformed(xf).bounds().map_or_else(Vec::new, rect_ring);
+    }
+    let Some(b) = b else {
+        return Vec::new();
+    };
+    if !wrap.offsets.iter().all(|v| v.is_finite()) {
+        return Vec::new();
+    }
+    if wrap.mode == WrapMode::Contour
+        && let Some(src) = outline()
+    {
+        return match resolve_contour(b, &src, xf, wrap.offsets) {
+            ResolvedContour::Rings(rings) => rings.into_iter().map(|r| r.points).collect(),
+            ResolvedContour::FallbackBox(fb) => rect_ring(fb),
+        };
+    }
+    let o = wrap.offsets;
+    rect_ring(Rect::new(b.x0 - o[1], b.y0 - o[0], b.x1 + o[3], b.y1 + o[2]))
+}
+
+enum ResolvedContour {
+    Rings(Vec<designcraft_geom::offset::Polyline>),
+    FallbackBox(Rect),
+}
+
+fn resolve_contour(b: Rect, src: &Outline, xf: Affine, offsets: [f64; 4]) -> ResolvedContour {
+    if !offsets.iter().all(|v| v.is_finite()) {
+        return ResolvedContour::Rings(Vec::new());
+    }
+    let d = offsets[0].max(0.0);
+    match contour_offset_rings(src, xf, d) {
+        Some(rings) => ResolvedContour::Rings(rings),
+        None => ResolvedContour::FallbackBox(Rect::new(b.x0 - offsets[1], b.y0 - offsets[0], b.x1 + offsets[3], b.y1 + offsets[2])),
+    }
+}
+
+fn contour_offset_rings(src: &Outline, xf: Affine, offset: f64) -> Option<Vec<designcraft_geom::offset::Polyline>> {
+    let path = xf * src.path.clone();
+    let frame_clip = src.frame.as_ref().map(|f| xf * f);
+    let graphic_clip = src.graphic_clip.as_ref().map(|(c, even_odd)| (xf * c, *even_odd));
+    let mut clips: Vec<(&designcraft_geom::BezPath, bool)> = Vec::new();
+    if let Some(f) = &frame_clip {
+        clips.push((f, false));
+    }
+    if let Some((c, even_odd)) = &graphic_clip {
+        clips.push((c, *even_odd));
+    }
+    designcraft_geom::offset::outline_parts(&path, &clips, offset.max(0.0))
+}
+
+fn rect_ring(r: Rect) -> Vec<Vec<Point>> {
+    if !r.is_finite() || r.x0 > r.x1 || r.y0 > r.y1 || (r.x0 == r.x1 && r.y0 == r.y1) {
+        return Vec::new();
+    }
+    vec![vec![Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1), Point::new(r.x0, r.y0)]]
 }
 
 /// An Alpha Channel contour around an image with no pixel more opaque than the threshold leaves
 /// the text alone (the exclusion's mode becomes None).
-fn nothing_visible_wraps_nothing(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap, mut e: Exclusion) -> Exclusion {
-    if wrap.mode == WrapMode::Contour
+fn is_empty_alpha_wrap(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> bool {
+    wrap.mode == WrapMode::Contour
         && wrap.contour == designcraft_doc::ContourType::AlphaChannel
         && wrap.path.is_none()
-        && let Some(g) = it.graphic()
-        && let Some(o) = doc.alpha_outline(g.asset, wrap.alpha_threshold)
-        && o.width > 0
-        && o.height > 0
-        && o.outer.subpaths.is_empty()
-    {
+        && it
+            .graphic()
+            .and_then(|g| doc.alpha_outline(g.asset, wrap.alpha_threshold))
+            .is_some_and(|o| o.width > 0 && o.height > 0 && o.outer.subpaths.is_empty())
+}
+
+fn nothing_visible_wraps_nothing(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap, mut e: Exclusion) -> Exclusion {
+    if is_empty_alpha_wrap(doc, it, wrap) {
         e.mode = WrapMode::None;
         e.contour = None;
     }
@@ -945,14 +1048,12 @@ fn nothing_visible_wraps_nothing(doc: &Document, it: &Item, wrap: &designcraft_d
 /// contour in the inner space `xf` maps to the spread (None: around the bounds).
 fn wrap_exclusion(
     wrap: &designcraft_doc::TextWrap,
-    b: Rect,
+    b: Option<Rect>,
     outline: impl FnOnce() -> Option<Outline>,
     xf: Affine,
     inv: Affine,
     left_page: bool,
 ) -> Exclusion {
-    let o = wrap.offsets;
-    let r = Rect::new(b.x0 - o[1], b.y0 - o[0], b.x1 + o[3], b.y1 + o[2]);
     let side = match wrap.side {
         WrapSide::TowardsSpine if left_page => WrapSide::RightSide,
         WrapSide::TowardsSpine => WrapSide::LeftSide,
@@ -966,21 +1067,79 @@ fn wrap_exclusion(
         let contour = matches!(wrap.mode, WrapMode::BoundingBox | WrapMode::Contour).then_some(custom);
         return Exclusion { rect, mode: wrap.mode, side, contour, after: None, anchor_baseline: None };
     }
-    let contour = if wrap.mode == WrapMode::Contour { outline() } else { None }.and_then(|src| {
-        // The offset is measured on the spread. Project its reach onto each inner axis.
-        let [xx, yx, xy, yy, ..] = inv.as_coeffs();
-        let offset = [o[0] * xx.hypot(xy), o[0] * yx.hypot(yy)];
-        let mut c = Contour::of(&src.path, inv * xf, offset)?;
-        if let Some(frame) = &src.frame {
-            c = c.within(frame, inv * xf);
-        }
-        if let Some((clip, even_odd)) = &src.graphic_clip {
-            c = c.within_graphic_clip(clip, *even_odd, inv * xf);
-        }
-        Some(c)
-    });
-    let rect = contour.as_ref().map_or_else(|| inv.transform_rect_bbox(r), Contour::bounds);
-    Exclusion { rect, mode: wrap.mode, side, contour, after: None, anchor_baseline: None }
+    let Some(b) = b else {
+        return Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None };
+    };
+    let o = wrap.offsets;
+    let r = Rect::new(b.x0 - o[1], b.y0 - o[0], b.x1 + o[3], b.y1 + o[2]);
+    if wrap.mode == WrapMode::Contour
+        && let Some(src) = outline()
+    {
+        return match resolve_contour(b, &src, xf, o) {
+            ResolvedContour::Rings(spread_rings) => {
+                let rings: Vec<Vec<Point>> = spread_rings
+                    .into_iter()
+                    .filter_map(|ring| {
+                        let mut pts: Vec<Point> = ring.points.into_iter().map(|p| inv * p).collect();
+                        if ring.closed {
+                            if pts.len() >= 4 && pts.first() == pts.last() {
+                                pts.pop();
+                            }
+                        } else if pts.len() >= 3 {
+                            // Retrace interior vertices back to the first so Region has zero
+                            // interior winding and closes along the open path instead of adding a
+                            // chord from end to start.
+                            for i in (1..pts.len() - 1).rev() {
+                                if let Some(&p) = pts.get(i) {
+                                    pts.push(p);
+                                }
+                            }
+                        }
+                        (pts.len() >= 2 && pts.iter().all(|p| p.x.is_finite() && p.y.is_finite())).then_some(pts)
+                    })
+                    .collect();
+                if rings.is_empty() {
+                    Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None }
+                } else {
+                    let contour = Contour { rings, clip: Vec::new(), graphic_clip: Vec::new(), graphic_clip_even_odd: false, offset: [0.0; 2] };
+                    Exclusion { rect: contour.bounds(), mode: wrap.mode, side, contour: Some(contour), after: None, anchor_baseline: None }
+                }
+            }
+            ResolvedContour::FallbackBox(fb) => {
+                let c = inv.as_coeffs();
+                if !fb.is_finite() || fb.x0 > fb.x1 || fb.y0 > fb.y1 || (fb.x0 == fb.x1 && fb.y0 == fb.y1) || !c.iter().all(|v| v.is_finite()) {
+                    Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None }
+                } else if c[1].abs() <= 1e-12 && c[2].abs() <= 1e-12 {
+                    let rect = inv.transform_rect_bbox(fb);
+                    if !rect.is_finite() {
+                        Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None }
+                    } else {
+                        Exclusion { rect, mode: wrap.mode, side, contour: None, after: None, anchor_baseline: None }
+                    }
+                } else {
+                    let corners = vec![
+                        inv * Point::new(fb.x0, fb.y0),
+                        inv * Point::new(fb.x1, fb.y0),
+                        inv * Point::new(fb.x1, fb.y1),
+                        inv * Point::new(fb.x0, fb.y1),
+                    ];
+                    if !corners.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+                        Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None }
+                    } else {
+                        let contour = Contour {
+                            rings: vec![corners],
+                            clip: Vec::new(),
+                            graphic_clip: Vec::new(),
+                            graphic_clip_even_odd: false,
+                            offset: [0.0; 2],
+                        };
+                        Exclusion { rect: contour.bounds(), mode: wrap.mode, side, contour: Some(contour), after: None, anchor_baseline: None }
+                    }
+                }
+            }
+        };
+    }
+    Exclusion { rect: inv.transform_rect_bbox(r), mode: wrap.mode, side, contour: None, after: None, anchor_baseline: None }
 }
 
 /// The outline a contour wrap follows, in the frame's inner space, with what clips it.
@@ -1024,14 +1183,53 @@ fn contour_path(doc: &Document, it: &Item, wrap: &designcraft_doc::TextWrap) -> 
     if kind == designcraft_doc::ContourType::SameAsClipping
         && let Some((path, _)) = it.graphic().and_then(|g| g.clip_region())
     {
-        return Outline::clipped_by(path, frame);
+        return Outline::clipped_by(close_open_subpaths(path), frame);
     }
     if kind == designcraft_doc::ContourType::BoundingBox
         && let Some(r) = it.graphic().and_then(|g| g.shown_bounds(it.inner_bounds()))
     {
         return Outline::clipped_by(designcraft_geom::kurbo::Shape::to_path(&r, 0.1), frame);
     }
-    Outline { path: frame, frame: None, graphic_clip: None }
+    let path = if it.fill.is_none() { frame } else { close_open_subpaths(frame) };
+    Outline { path, frame: None, graphic_clip: None }
+}
+
+fn close_open_subpaths(bp: designcraft_geom::BezPath) -> designcraft_geom::BezPath {
+    use designcraft_geom::PathEl;
+
+    let mut out = designcraft_geom::BezPath::new();
+    let mut segs = 0usize;
+    let mut closed = true;
+    for el in bp.elements().iter().copied() {
+        match el {
+            PathEl::MoveTo(_) => {
+                if !closed && segs >= 2 {
+                    out.close_path();
+                }
+                segs = 0;
+                closed = false;
+                out.push(el);
+            }
+            PathEl::LineTo(_) => {
+                segs += 1;
+                closed = false;
+                out.push(el);
+            }
+            PathEl::QuadTo(_, _) | PathEl::CurveTo(_, _, _) => {
+                segs += 2;
+                closed = false;
+                out.push(el);
+            }
+            PathEl::ClosePath => {
+                closed = true;
+                out.push(el);
+            }
+        }
+    }
+    if !closed && segs >= 2 {
+        out.close_path();
+    }
+    out
 }
 
 /// One frame of the thread, ready for composition.
