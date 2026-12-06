@@ -379,15 +379,17 @@ pub(super) fn draw_hidden_characters(app: &DesignApp, painter: &egui::Painter, x
 fn hidden_characters_frame(doc: &Document, frame: designcraft_doc::ItemId) -> Option<(designcraft_doc::ItemLoc, &designcraft_doc::Item)> {
     let loc = doc.find(frame)?;
     let spread = doc.spread(loc.spread)?;
-    let mut items = spread.items.as_slice();
-    for &index in &loc.path {
-        let item = items.get(index)?;
+    let (&first, rest) = loc.path.split_first()?;
+    let mut item = spread.items.get(first)?.as_ref();
+    if item.hidden || doc.layer(item.layer).is_some_and(|layer| !layer.visible) {
+        return None;
+    }
+    for &index in rest {
+        item = item.children().get(index)?.as_ref();
         if item.hidden || doc.layer(item.layer).is_some_and(|layer| !layer.visible) {
             return None;
         }
-        items = item.children();
     }
-    let item = doc.item_at(&loc)?;
     Some((loc, item))
 }
 

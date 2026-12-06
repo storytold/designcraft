@@ -5,6 +5,36 @@ other agents drive DesignCraft: create documents, lay out frames and text, apply
 the result as PNG images. It speaks newline-delimited JSON-RPC 2.0 on stdin/stdout (protocol `2025-06-18`, also
 `2025-03-26` and `2024-11-05`); logs go to stderr. The implementation is the `designcraft-mcp` crate.
 
+## Agents in the open DesignCraft window
+
+The ArtCraft Launcher has one switch for every Craft app: *Settings › AI agents › Let AI agents use Craft apps*.
+While it is on, the launcher adds one `ArtCraft` entry to Claude Desktop, Claude Code, Cursor and LM Studio and
+keeps a list of the apps agents may use. DesignCraft writes no MCP client configuration of its own.
+
+While that list names DesignCraft (and the suite's `AI-MCP` flag is on), the open DesignCraft window lets agents in:
+
+- The window listens on loopback with a token and publishes where in its settings folder
+  (`agent-connection.json`, with the token in `agent-control.token` beside it, readable only by you). It stops,
+  and removes the file, when the switch turns off or the window closes. The port is the Control Port of
+  *Preferences › AI Agents* (0: any free port).
+- Plain `designcraft-cli mcp` reads that file before every tool call and works in the open window, so what the
+  agent does shows up live. It signs in with the challenge handshake: the window first proves it holds the token,
+  and the token itself never crosses the wire. A file a crashed window left behind names a port nothing serves,
+  and is ignored.
+- Agents in the window open and save files only inside the agent folders: the read and write folders of
+  *Preferences › AI Agents*, or `Documents/ArtCraft/Agents/DesignCraft` for an empty one. The `agent_folders`
+  tool says which. The agents cannot change these settings themselves.
+- With DesignCraft closed, *When DesignCraft Is Closed* decides: start it and wait until it lets agents in, work
+  headless with the agent folders, or answer with an error. `--when-closed launch|headless|error` overrides it for
+  one MCP server, and `--headless` never looks for the window. A session that went headless stays headless.
+- With the switch off, `designcraft-cli mcp` works headless, as before, with the folders its command line gives.
+  With `--automation-read-root` or `--automation-write-root` it is headless inside them whatever the switch says
+  ([below](#confining-file-access)).
+
+*Preferences › AI Agents* shows whether agents can connect and on which port; it has no switch of its own. A
+window started with `designcraft --control PORT` keeps that channel for the whole run and doesn't take agents
+through the switch. A DesignCraft Nightly window never does.
+
 ## Register it
 
 ### From source (development)
@@ -34,18 +64,22 @@ the client after changing it. A GUI-launched client may not read shell configura
 If it still reports `ENOENT` or "executable not found", use the absolute path to the
 installed binary in its registration instead of the bare name.
 
-### Headless and connected registration
+### Registering it by hand
 
-After installation, register the CLI by name:
+With the ArtCraft Launcher's switch on, the launcher's `ArtCraft` entry already reaches DesignCraft. To register
+the CLI yourself, use its name:
 
 ```sh
-# Headless: an in-process engine, no window
+# The open window while the launcher's switch lets agents in (with DesignCraft closed: its
+# When DesignCraft Is Closed choice); headless while the switch is off
 claude mcp add designcraft -- designcraft-cli mcp
 
-# Drive the running desktop app (install/start the desktop app separately)
-designcraft --control 7979
-claude mcp add designcraft-app -- designcraft-cli mcp --connect 7979
+# Always headless: an in-process engine, no window
+claude mcp add designcraft-headless -- designcraft-cli mcp --headless
 ```
+
+`designcraft-cli mcp --connect 7979` (with `designcraft --control 7979`) still drives that window for one more
+release. It is deprecated: it prints a line saying so on stderr, and will be removed.
 
 Other MCP clients use the same command line, e.g. in a JSON config:
 
@@ -155,9 +189,13 @@ config works across the suite) keep the agent to the folders you give it:
   one folder per use (`--flag <dir>` or `--flag=<dir>`) and may be used again for more.
 
 The flags confine the in-process server, so `--connect` together with them is an error: the server
-would otherwise talk to an app that isn't confined. DesignCraft's desktop app has no equivalent flags
-yet, so a running app (`designcraft --control`) is not confined. `--sample` is the operator's own
-choice and is opened before the roots apply.
+would otherwise talk to an app that isn't confined. For the same reason plain `designcraft-cli mcp`
+with them is always headless, inside exactly the roots it was given: the open window runs its file
+commands in its own process, inside its agent folders
+([above](#agents-in-the-open-designcraft-window)), where the roots can't reach, and a kind the
+command leaves out is not filled with an agent folder. `--when-closed` together with them is an
+error. A window started with `designcraft --control` is not confined. `--sample` is the operator's own choice, is opened before the roots apply, and makes
+the session headless.
 
 What the roots do not cover: commands that take no path still read and change the open document,
 and `inspect_document` returns it. The system font scan, the installed fonts that `file.package`
@@ -177,7 +215,11 @@ files it was given rather than guarding against other software on the computer.
 
 ## Modes
 
-| | Headless (`mcp`) | Connected (`mcp --connect PORT` or `HOST:PORT`) |
+Plain `mcp` works in the open window when it finds one ([above](#agents-in-the-open-designcraft-window)); the
+window there is the connected column, with the agent folders. Without a window it is headless while the switch is
+off, and with the switch on it follows *When DesignCraft Is Closed* (start it, headless, or an error).
+
+| | Headless (`mcp --headless`, or `mcp` without a window) | Connected (the open window, or `mcp --connect PORT`, deprecated) |
 |---|---|---|
 | Engine | In-process `designcraft_engine::Session`, starts with an empty Letter document (`--sample` opens the sample magazine) | The app's session, through its loopback control channel ([control-protocol.md](control-protocol.md)) |
 | Rendering | `designcraft-render` (CPU) | The app's renderer |
@@ -269,7 +311,8 @@ Use `execute` with `object.fit` to fit a selected graphic frame (or pass `ids`):
 | `place_image` | Image from `path` or `base64` into `frame`, the selected frame, or a new frame at x, y, width |
 | `render_page` | Render a page → MCP image content (PNG, base64); optional `path` to also save it |
 | `export_png` | Write a page as PNG (or JPEG by extension) |
-| `screenshot` | Whole app window → image content (connected only; captured to a temp file and read back) |
+| `screenshot` | Whole app window → image content (connected only; in the open window it comes back in the reply, through `--connect` it is captured to a temp file and read back) |
+| `agent_folders` | Where this session opens and saves files: `read_folder` and `write_folder`, or `unrestricted` for a session without folders |
 | `select_tool` | Activate a tool (`selection`, `type`, `rectangleFrame`, `line`, …) |
 | `pointer` | Mouse gesture events (`down`/`drag`/`up`/`move`/`doubleclick`) for the active tool, optional `tool` |
 | `key` | Key press with modifiers (headless: active tool → command shortcuts → tool shortcuts) |
@@ -288,7 +331,7 @@ them: a misspelt key in a `batch` step, a `pointer` event or `mods` is a `-32602
 description, as above. A `script` step written as JSON takes only `command` and `params`.
 
 Every tool carries all four MCP hints. The read-only tools (`list_commands`, `inspect_document`, `get_story`,
-`menu_list`, `ui_inspect`) are idempotent and not destructive. `new_document`, `open_document`, `select_tool`,
+`menu_list`, `ui_inspect`, `agent_folders`) are idempotent and not destructive. `new_document`, `open_document`, `select_tool`,
 `ui_set` and `dialog_cancel` change state without destroying any; the other tools that edit or write may.
 `set_story_text`, `save_document`, `export_png`, `render_page`, `screenshot`, `select_tool`, `ui_set`,
 `dialog_set` and `dialog_cancel` are idempotent. A panic that escapes outside a command (rendering, inspection,

@@ -72,6 +72,9 @@ pub(crate) struct Exporter<'a> {
     /// change while it runs, and asking the cache checks every frame of the story again.
     composed: HashMap<(designcraft_doc::StoryId, Option<usize>), Arc<designcraft_compose::ComposedStory>>,
     pub opts: &'a PdfOptions,
+    /// The frames that get a form-field widget: their text isn't drawn as well (#2810). Empty for
+    /// an export that adds no fields, such as a booklet.
+    pub(crate) field_items: std::collections::HashSet<designcraft_doc::ItemId>,
     /// Current sheet's visible area (spread space) for culling.
     pub clip: Rect,
     pub warnings: Vec<String>,
@@ -101,7 +104,8 @@ pub(crate) struct Exporter<'a> {
     pub reverse_cmaps: HashMap<u32, Arc<HashMap<u32, char>>>,
     /// Convert CMYK to RGB (PDF/A: krilla needs a CMYK output profile we don't ship yet).
     pub rgb_only: bool,
-    /// PDF/X-1a: RGB process colours converted here with black point compensation.
+    /// PDF/X-1a: RGB process colours converted here with the colour settings' rendering intent and
+    /// black point compensation.
     pub(crate) x1a_process: Option<crate::pdfx1a::ProcessConversion>,
     /// Tagged PDF: the structure in reading order (stories gather their frames' content).
     tags: Vec<TagEntry>,
