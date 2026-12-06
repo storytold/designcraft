@@ -1,7 +1,8 @@
 //! Type tool (T): click in a frame to place the caret, drag in a frame to select text, drag on
 //! empty canvas to draw a new text frame, click on empty canvas to deselect. Keys move the caret / delete; typing goes through
 //! `text.insert` (sent by the UI as text input). Dragging a table's row or column border resizes
-//! it (`table.resizeBorder`).
+//! it (`table.resizeBorder`); clicking or dragging a table's top edge, start edge, or top-start
+//! corner selects columns, rows, or the whole table (`table.select`).
 //!
 //! IME: the marked text of a composition is a preview of `text.insert` at the caret (so it lays
 //! out in place like typed text), underlined, until the IME commits it (one `text.insert`, one
@@ -11,8 +12,8 @@
 use std::ops::Range;
 
 use designcraft_compose as compose;
-use designcraft_doc::{ItemId, TextSel};
-use designcraft_geom::{Affine, Point, Vec2};
+use designcraft_doc::{ItemId, SpreadRef, StoryId, TextSel};
+use designcraft_geom::{Affine, Point, Rect, Vec2};
 use serde_json::json;
 
 use crate::{Action, Cursor, Mods, Overlay, PointerEvent, PointerKind, Tool, ToolContext, ToolKey, frame::snapped_drag_rect, rect_json, spread_json};
@@ -46,9 +47,137 @@ pub struct TypeTool {
     preedit: Option<Preedit>,
     /// A press on a table row or column border: a drag resizes it.
     border: Option<BorderDrag>,
+    /// A press on a table's top edge, start edge, or top-start corner: selects columns, rows, or
+    /// the whole table, and extends across tracks while dragged.
+    edge: Option<EdgeSelect>,
     /// A press on empty page or pasteboard: a click (with or without Shift) deselects, as in
     /// InDesign; a drag draws a new text frame instead.
     deselect: bool,
+}
+
+/// Reach outside a table's outer edge (in screen pixels) for row, column, and table selection.
+const EDGE_OUTER_PX: f64 = 4.0;
+
+/// A table selection edge hit on hover or press, with the frame's canvas → inner-space mapping.
+#[derive(Clone, Copy)]
+struct EdgeHit {
+    frame: ItemId,
+    story: StoryId,
+    hit: compose::TableEdgeHit,
+    inv: Affine,
+    cursor: Cursor,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EdgeAxis {
+    Column,
+    Row,
+    Table,
+}
+
+/// Active column, row, or table selection started on a table's outer edge.
+#[derive(Clone, Copy)]
+struct EdgeSelect {
+    frame: ItemId,
+    story: StoryId,
+    table: u64,
+    axis: EdgeAxis,
+    anchor: (usize, usize),
+    last: (usize, usize),
+    frag_rect: Rect,
+    inv: Affine,
+    cursor: Cursor,
+}
+
+/// Map a canvas-space inward direction vector (`+x` right, `+y` down) to the 8-way selection arrow.
+fn select_cursor(d: Vec2) -> Cursor {
+    if !(d.x.is_finite() && d.y.is_finite()) || (d.x == 0.0 && d.y == 0.0) {
+        return Cursor::TableSelectS;
+    }
+    let idx = (d.y.atan2(d.x) / std::f64::consts::FRAC_PI_4).round().rem_euclid(8.0) as usize;
+    match idx {
+        0 => Cursor::TableSelectE,
+        1 => Cursor::TableSelectSe,
+        2 => Cursor::TableSelectS,
+        3 => Cursor::TableSelectSw,
+        4 => Cursor::TableSelectW,
+        5 => Cursor::TableSelectNw,
+        6 => Cursor::TableSelectN,
+        _ => Cursor::TableSelectNe,
+    }
+}
+
+fn hit_item_with_tol(cx: &ToolContext, pos: Point, px: f64) -> Option<ItemId> {
+    let (sr, sp) = cx.layout.spread_at(pos)?;
+    let tol = cx.tol(px);
+    match sr {
+        SpreadRef::Doc(si) => cx.doc.hit_item(si, sp, tol),
+        SpreadRef::Parent(_) => cx.doc.hit_parent_item(sr, sp, tol),
+    }
+}
+
+/// The table selection edge (top edge, start edge, or top-start corner) near canvas point `pos`.
+fn edge_at(cx: &ToolContext, pos: Point) -> Option<EdgeHit> {
+    let id = cx.hit(pos).map(|(_, id)| id).or_else(|| hit_item_with_tol(cx, pos, EDGE_OUTER_PX * 1.5))?;
+    let it = cx.doc.item(id)?;
+    let sid = it.text_frame()?.story;
+    let story = cx.doc.story(sid)?;
+    if story.tables.is_empty() {
+        return None;
+    }
+    let xf = cx.item_canvas_xf(id)? * cx.doc.text_xf(it);
+    let det = xf.determinant().abs();
+    if !(det.is_finite() && det > 1e-12) {
+        return None;
+    }
+    let inv = xf.inverse();
+    let local = inv * pos;
+    let cs = cx.cache.get(cx.doc, sid, None);
+    let fi = cs.frames.iter().position(|f| f.frame == id)?;
+    let hit = compose::hit_table_edge(&cs, fi, &story.tables, local, cx.tol(EDGE_OUTER_PX) / det.sqrt())?;
+    let d_inner = match hit.edge {
+        compose::TableEdge::Column(_) => Vec2::new(0.0, 1.0),
+        compose::TableEdge::Row(_) => Vec2::new(if hit.rtl { -1.0 } else { 1.0 }, 0.0),
+        compose::TableEdge::Table => Vec2::new(if hit.rtl { -1.0 } else { 1.0 }, 1.0),
+    };
+    let origin = xf * Point::ORIGIN;
+    let d = (xf * Point::new(d_inner.x, d_inner.y)) - origin;
+    Some(EdgeHit { frame: id, story: sid, hit, inv, cursor: select_cursor(d) })
+}
+
+fn edge_anchor(cx: &ToolContext, story: StoryId, table: u64, axis: EdgeAxis, idx: usize, shift: bool) -> (usize, usize) {
+    if !shift || axis == EdgeAxis::Table {
+        return (idx, idx);
+    }
+    let Some(t) = cx.doc.story(story).and_then(|s| s.tables.get(&table)) else {
+        return (idx, idx);
+    };
+    let (nr, nc) = (t.nrows(), t.ncols());
+    if let Some(ts) = cx.selection.cells.filter(|ts| ts.story == story && ts.table == table) {
+        let r = ts.range;
+        return match axis {
+            EdgeAxis::Column if !(r.c0 == 0 && r.c1 + 1 == nc && !(r.r0 == 0 && r.r1 + 1 == nr)) => (r.c0, r.c1),
+            EdgeAxis::Row if !(r.r0 == 0 && r.r1 + 1 == nr && !(r.c0 == 0 && r.c1 + 1 == nc)) => (r.r0, r.r1),
+            _ => (idx, idx),
+        };
+    }
+    if let Some(c) = cx.selection.text.filter(|t| t.story == story).and_then(|t| t.cell).filter(|c| c.table == table && c.footnote_id().is_none()) {
+        return match axis {
+            EdgeAxis::Column => (c.col, c.col),
+            EdgeAxis::Row => (c.row, c.row),
+            EdgeAxis::Table => (idx, idx),
+        };
+    }
+    (idx, idx)
+}
+
+fn edge_select_action(story: StoryId, table: u64, frame: ItemId, axis: EdgeAxis, range: (usize, usize)) -> Action {
+    let params = match axis {
+        EdgeAxis::Column => json!({"story": story.0, "table": table, "frame": frame.0, "cols": [range.0, range.1], "what": "column"}),
+        EdgeAxis::Row => json!({"story": story.0, "table": table, "frame": frame.0, "rows": [range.0, range.1], "what": "row"}),
+        EdgeAxis::Table => json!({"story": story.0, "table": table, "frame": frame.0, "what": "table"}),
+    };
+    Action::Exec("table.select".into(), params)
 }
 
 /// A table border under the pointer, and the frame's canvas → inner-space mapping.
@@ -242,6 +371,7 @@ impl TypeTool {
         self.cell_drag = None;
         self.unit = None;
         self.border = None;
+        self.edge = None;
         self.convert = None;
         self.deselect = false;
         if ev.kind == PointerKind::Down
@@ -249,6 +379,31 @@ impl TypeTool {
         {
             self.border = Some(b);
             return vec![];
+        }
+        if let Some(e) = edge_at(cx, ev.pos) {
+            let (axis, anchor, range) = match e.hit.edge {
+                compose::TableEdge::Column(c) => {
+                    let a = edge_anchor(cx, e.story, e.hit.table, EdgeAxis::Column, c, ev.mods.shift);
+                    (EdgeAxis::Column, a, (a.0.min(c), a.1.max(c)))
+                }
+                compose::TableEdge::Row(r) => {
+                    let a = edge_anchor(cx, e.story, e.hit.table, EdgeAxis::Row, r, ev.mods.shift);
+                    (EdgeAxis::Row, a, (a.0.min(r), a.1.max(r)))
+                }
+                compose::TableEdge::Table => (EdgeAxis::Table, (0, 0), (0, 0)),
+            };
+            self.edge = Some(EdgeSelect {
+                frame: e.frame,
+                story: e.story,
+                table: e.hit.table,
+                axis,
+                anchor,
+                last: range,
+                frag_rect: e.hit.rect,
+                inv: e.inv,
+                cursor: e.cursor,
+            });
+            return vec![edge_select_action(e.story, e.hit.table, e.frame, axis, range)];
         }
         // Text frames take the caret (locked ones too, as in InDesign); an empty frame
         // becomes one, unless it's locked: then the press draws a new text frame over it.
@@ -299,6 +454,79 @@ impl TypeTool {
             }
             return b.drag(ev.pos, ev.mods.shift);
         }
+        if let Some(e) = self.edge.as_mut() {
+            let Some(table) = cx.doc.story(e.story).and_then(|s| s.tables.get(&e.table)) else {
+                return vec![];
+            };
+            let (frame, next) = match e.axis {
+                EdgeAxis::Table => return vec![],
+                EdgeAxis::Column => {
+                    let local = e.inv * ev.pos;
+                    let Some(c) = compose::table_column_at_x(table, e.frag_rect, local.x, true) else {
+                        return vec![];
+                    };
+                    (e.frame, (e.anchor.0.min(c), e.anchor.1.max(c)))
+                }
+                EdgeAxis::Row => {
+                    let cs = cx.cache.get(cx.doc, e.story, None);
+                    let tol = cx.tol(EDGE_OUTER_PX);
+                    let mut found = None;
+                    let mut fallback: Option<(f64, ItemId, usize)> = None;
+                    for ft in &cs.frames {
+                        let Some(it) = cx.doc.item(ft.frame) else { continue };
+                        let Some(xf) = cx.item_canvas_xf(ft.frame).map(|a| a * cx.doc.text_xf(it)) else { continue };
+                        let det = xf.determinant().abs();
+                        if !(det.is_finite() && det > 1e-12) {
+                            continue;
+                        }
+                        let local = xf.inverse() * ev.pos;
+                        let local_tol = tol / det.sqrt();
+                        for frag in ft.tables.iter().filter(|t| t.table == e.table) {
+                            if (frag.rect.x0 - local_tol..=frag.rect.x1 + local_tol).contains(&local.x)
+                                && (frag.rect.y0..=frag.rect.y1).contains(&local.y)
+                                && let Some(row) = compose::table_row_at_y(frag, local.y, false)
+                            {
+                                found = Some((ft.frame, row));
+                                break;
+                            }
+                            if frag.rect.x0.is_finite()
+                                && frag.rect.x1.is_finite()
+                                && frag.rect.y0.is_finite()
+                                && frag.rect.y1.is_finite()
+                                && frag.rect.x0 <= frag.rect.x1
+                                && frag.rect.y0 <= frag.rect.y1
+                            {
+                                let clamped = Point::new(local.x.clamp(frag.rect.x0, frag.rect.x1), local.y.clamp(frag.rect.y0, frag.rect.y1));
+                                if let Some(row) = compose::table_row_at_y(frag, clamped.y, true) {
+                                    let d = (ev.pos - xf * clamped).hypot();
+                                    if d.is_finite() && fallback.is_none_or(|(bd, ..)| d < bd) {
+                                        fallback = Some((d, ft.frame, row));
+                                    }
+                                }
+                            }
+                        }
+                        if found.is_some() {
+                            break;
+                        }
+                    }
+                    let (frame, r) = match found {
+                        Some(hit) => hit,
+                        None => {
+                            let Some((_, frame, row)) = fallback else {
+                                return vec![];
+                            };
+                            (frame, row)
+                        }
+                    };
+                    (frame, (e.anchor.0.min(r), e.anchor.1.max(r)))
+                }
+            };
+            if next == e.last {
+                return vec![];
+            }
+            e.last = next;
+            return vec![edge_select_action(e.story, e.table, frame, e.axis, next)];
+        }
         if self.cell_drag.is_some() {
             return vec![];
         }
@@ -338,6 +566,9 @@ impl TypeTool {
         let start = self.start.take();
         if let Some(b) = self.border.take() {
             return if b.begun { vec![Action::Commit] } else { vec![] };
+        }
+        if self.edge.take().is_some() {
+            return vec![];
         }
         if let Some((fid, from)) = self.cell_drag.take() {
             let sp = cx.layout.spread_at(ev.pos).map(|(_, p)| p).unwrap_or(ev.pos);
@@ -396,6 +627,10 @@ impl Tool for TypeTool {
         {
             self.start = None;
             return if b.begun { vec![Action::Cancel] } else { vec![] };
+        }
+        if key == ToolKey::Escape && self.edge.take().is_some() {
+            self.start = None;
+            return vec![];
         }
         // The IME owns the keys while it composes (the UI holds them back; this is a guard).
         if cx.selection.text.is_none() || self.preedit.is_some() {
@@ -464,11 +699,14 @@ impl Tool for TypeTool {
         if let Some(b) = self.border.as_ref().copied().or_else(|| if self.start.is_none() { border_at(cx, p) } else { None }) {
             return b.cursor();
         }
+        if let Some(c) = self.edge.as_ref().map(|e| e.cursor).or_else(|| if self.start.is_none() { edge_at(cx, p).map(|e| e.cursor) } else { None }) {
+            return c;
+        }
         Cursor::Text
     }
 
     fn busy(&self) -> bool {
-        self.drawing || self.border.is_some()
+        self.drawing || self.border.is_some() || self.edge.is_some()
     }
 
     fn wants_text(&self, cx: &ToolContext) -> bool {

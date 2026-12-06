@@ -829,6 +829,140 @@ pub fn hit_border(cs: &ComposedStory, fi: usize, tables: &std::collections::BTre
     best.map(|(_, h)| h)
 }
 
+/// What a click on a table's outer edge selects, found by [`hit_table_edge`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableEdge {
+    /// The table's top edge above logical column `0..ncols`.
+    Column(usize),
+    /// The table's start edge beside logical row `0..nrows` (left in LTR, right in RTL).
+    Row(usize),
+    /// The table's top-start corner (top-left in LTR, top-right in RTL): selects the whole table.
+    Table,
+}
+
+/// A table's selection edge under the pointer, found by [`hit_table_edge`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TableEdgeHit {
+    pub table: u64,
+    pub edge: TableEdge,
+    /// `true` in a right-to-left table (start edge is physical right).
+    pub rtl: bool,
+    /// Fragment bounds in frame inner space.
+    pub rect: Rect,
+}
+
+/// Logical column index (`0..ncols`) at frame-inner `x` across a table fragment's `rect`.
+/// When `clamp` is true, positions outside `rect` clamp to the first or last logical column.
+pub fn table_column_at_x(table: &Table, rect: Rect, x: f64, clamp: bool) -> Option<usize> {
+    let nc = table.ncols();
+    if nc == 0 || !x.is_finite() || !rect.x0.is_finite() || !rect.x1.is_finite() {
+        return None;
+    }
+    let rtl = table.options.direction == designcraft_doc::TextDirection::RightToLeft;
+    let from_start = if rtl { rect.x1 - x } else { x - rect.x0 };
+    if !clamp && (from_start < 0.0 || from_start > rect.width()) {
+        return None;
+    }
+    let mut acc = 0.0;
+    for (i, col) in table.columns.iter().enumerate() {
+        acc += col.width;
+        if from_start < acc {
+            return Some(i);
+        }
+    }
+    Some(nc - 1)
+}
+
+/// Logical row index (`0..nrows`) at frame-inner `y` within `frag` (including repeated header and
+/// footer rows). When `clamp` is true, positions outside `frag.rect` clamp to its top or bottom row.
+pub fn table_row_at_y(frag: &TableFrag, y: f64, clamp: bool) -> Option<usize> {
+    if !y.is_finite() || !frag.rect.y0.is_finite() || !frag.rect.y1.is_finite() || frag.rect.y0 > frag.rect.y1 {
+        return None;
+    }
+    if !clamp && (y < frag.rect.y0 || y > frag.rect.y1) {
+        return None;
+    }
+    let y = y.clamp(frag.rect.y0, frag.rect.y1);
+    if let Some(&(r, _, _)) = frag.rows.iter().find(|&&(_, top, bottom)| y >= top && y < bottom) {
+        return Some(r);
+    }
+    let repeated = |inclusive: bool| {
+        frag.cells
+            .iter()
+            .filter(|c| c.repeated && c.rect.y0 <= y && if inclusive { y <= c.rect.y1 } else { y < c.rect.y1 })
+            .min_by(|a, b| a.rect.height().total_cmp(&b.rect.height()))
+            .map(|c| c.row)
+    };
+    if let Some(r) = repeated(false) {
+        return Some(r);
+    }
+    if let Some(&(r, _, _)) = frag.rows.iter().rfind(|&&(_, top, bottom)| y >= top && y <= bottom) {
+        return Some(r);
+    }
+    repeated(true)
+}
+
+/// The table selection edge (top edge for a column, start edge for a row, top-start corner for the
+/// table) within `tol` of `p` (frame inner space) in frame `fi`, nearest first.
+pub fn hit_table_edge(
+    cs: &ComposedStory,
+    fi: usize,
+    tables: &std::collections::BTreeMap<u64, Arc<Table>>,
+    p: Point,
+    tol: f64,
+) -> Option<TableEdgeHit> {
+    if !(tol.is_finite() && tol > 0.0 && p.x.is_finite() && p.y.is_finite()) {
+        return None;
+    }
+    let ft = cs.frames.get(fi)?;
+    let mut best: Option<(f64, TableEdgeHit)> = None;
+    let mut offer = |d: f64, hit: TableEdgeHit| {
+        if best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, hit));
+        }
+    };
+    for t in &ft.tables {
+        if !t.rect.inflate(tol, tol).contains(p) || t.rect.width() <= 0.0 || t.rect.height() <= 0.0 {
+            continue;
+        }
+        let Some(table) = tables.get(&t.table) else { continue };
+        if table.nrows() == 0 || table.ncols() == 0 {
+            continue;
+        }
+        let rtl = table.options.direction == designcraft_doc::TextDirection::RightToLeft;
+        let top_row_h = t
+            .rows
+            .first()
+            .filter(|(_, top, _)| (*top - t.rect.y0).abs() <= 0.01)
+            .map(|(_, top, bottom)| bottom - top)
+            .or_else(|| t.cells.iter().filter(|c| (c.rect.y0 - t.rect.y0).abs() <= 0.01).map(|c| c.rect.height()).reduce(f64::min))
+            .unwrap_or_else(|| t.rect.height());
+        let start_col_w = table.columns.first().map_or(0.0, |c| c.width);
+        let inner_y = (tol * 0.75).min((top_row_h * 0.25).max(0.0));
+        let inner_x = (tol * 0.75).min((start_col_w * 0.25).max(0.0));
+        let on_top = p.y >= t.rect.y0 - tol && p.y <= t.rect.y0 + inner_y;
+        let start_x = if rtl { t.rect.x1 } else { t.rect.x0 };
+        let on_start = if rtl { p.x >= start_x - inner_x && p.x <= start_x + tol } else { p.x >= start_x - tol && p.x <= start_x + inner_x };
+        match (on_top, on_start) {
+            (true, true) => {
+                offer((p.x - start_x).hypot(p.y - t.rect.y0), TableEdgeHit { table: t.table, edge: TableEdge::Table, rtl, rect: t.rect });
+            }
+            (true, false) => {
+                if let Some(col) = table_column_at_x(table, t.rect, p.x, false) {
+                    offer((p.y - t.rect.y0).abs(), TableEdgeHit { table: t.table, edge: TableEdge::Column(col), rtl, rect: t.rect });
+                }
+            }
+            (false, true) => {
+                if let Some(row) = table_row_at_y(t, p.y, false) {
+                    offer((p.x - start_x).abs(), TableEdgeHit { table: t.table, edge: TableEdge::Row(row), rtl, rect: t.rect });
+                }
+            }
+            (false, false) => {}
+        }
+    }
+    best.map(|(_, h)| h)
+}
+
 /// Frame index and placed cell for a cell address (the first, non-repeated occurrence).
 pub fn find_cell(cs: &ComposedStory, table: u64, row: usize, col: usize) -> Option<(usize, &TableFrag, &PlacedCell)> {
     let mut found = None;

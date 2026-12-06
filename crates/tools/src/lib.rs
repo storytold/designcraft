@@ -505,6 +505,15 @@ pub enum Cursor {
     Unthread,
     LoadedGraphic,
     NotAllowed,
+    /// Table row/column/table selection arrow pointing in the given direction (canvas space).
+    TableSelectE,
+    TableSelectSe,
+    TableSelectS,
+    TableSelectSw,
+    TableSelectW,
+    TableSelectNw,
+    TableSelectN,
+    TableSelectNe,
 }
 
 pub trait Tool: Send {

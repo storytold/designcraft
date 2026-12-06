@@ -1511,3 +1511,112 @@ fn index_next_paragraphs_saturates_instead_of_wrapping() {
     assert_eq!(l[0]["range"]["type"], "nextParagraphs");
     assert_eq!(l[0]["range"]["value"], u32::MAX);
 }
+
+#[test]
+fn pointer_edge_clicks_and_drags_select_columns_rows_and_table() {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind};
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let frame = s.execute("frame.create", &json!({"rect": [72, 72, 432, 400], "content": "text", "text": ""})).unwrap();
+    let fid = frame["id"].as_u64().unwrap();
+    let sid = frame["story"].as_u64().unwrap();
+    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    s.set_tool("type");
+
+    let v = crate::ViewInfo::at_zoom(1.0);
+    let (frag_rect, col_centers, row_centers, xf) = {
+        let st = s.doc().unwrap();
+        let layout = s.layout();
+        let item_id = doc::ItemId(fid);
+        let loc = st.doc.find(item_id).unwrap();
+        let it = st.doc.item_at(&loc).unwrap();
+        let xf = layout.xf(loc.spread) * st.doc.parent_xf(&loc) * st.doc.text_xf(it);
+        let cs = s.cache.get(&st.doc, doc::StoryId(sid), None);
+        let frag = &cs.frames[0].tables[0];
+        let cols: Vec<f64> = (0..3).map(|c| frag.cell(0, c).unwrap().rect.center().x).collect();
+        let rows: Vec<f64> = (0..3).map(|r| frag.cell(r, 0).unwrap().rect.center().y).collect();
+        (frag.rect, cols, rows, xf)
+    };
+
+    // Clicking the top edge with nothing selected selects the column and records the frame.
+    let col1 = xf * designcraft_geom::Point::new(col_centers[1], frag_rect.y0 - 2.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, col1.x, col1.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, col1.x, col1.y), v).unwrap();
+    assert_eq!(s.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(0, 1, 2, 1));
+    assert_eq!(s.doc().unwrap().selection.text.and_then(|t| t.frame).map(|f| f.0), Some(fid));
+
+    // Shift+click on column 2 extends the column selection.
+    let col2 = xf * designcraft_geom::Point::new(col_centers[2], frag_rect.y0 - 2.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, col2.x, col2.y).with_mods(Mods { shift: true, ..Mods::default() }), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, col2.x, col2.y), v).unwrap();
+    assert_eq!(s.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(0, 1, 2, 2));
+
+    // Dragging along the start edge selects rows 0..=2.
+    let row0 = xf * designcraft_geom::Point::new(frag_rect.x0 - 2.0, row_centers[0]);
+    let row2 = xf * designcraft_geom::Point::new(frag_rect.x0 - 2.0, row_centers[2]);
+    s.pointer(&PointerEvent::new(PointerKind::Down, row0.x, row0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, row2.x, row2.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, row2.x, row2.y), v).unwrap();
+    assert_eq!(s.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(0, 0, 2, 2));
+
+    // Clicking the top-start corner selects the whole table.
+    s.pointer(&PointerEvent::new(PointerKind::Down, col1.x, col1.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, col1.x, col1.y), v).unwrap();
+    assert_eq!(s.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(0, 1, 2, 1));
+    let corner = xf * designcraft_geom::Point::new(frag_rect.x0 - 2.5, frag_rect.y0 - 2.5);
+    s.pointer(&PointerEvent::new(PointerKind::Down, corner.x, corner.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, corner.x, corner.y), v).unwrap();
+    assert_eq!(s.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(0, 0, 2, 2));
+
+    // Selecting column 1 and deleting it removes that single column.
+    s.pointer(&PointerEvent::new(PointerKind::Down, col1.x, col1.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, col1.x, col1.y), v).unwrap();
+    s.execute("table.deleteColumn", &json!({})).unwrap();
+    assert_eq!(table_for(&s, sid, tid).ncols(), 2);
+
+    // `table.select` refuses malformed or foreign `frame` parameters.
+    let other = s.execute("frame.create", &json!({"rect": [72, 420, 200, 500], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+    for bad in [json!("bad"), json!(-1), Value::Null, json!(other)] {
+        assert!(s.execute("table.select", &json!({"story": sid, "table": tid, "frame": bad, "what": "table"})).is_err(), "{bad}");
+    }
+
+    // Dragging from a row edge in frame 1 to a continuation fragment in threaded frame 2 extends across frames.
+    let mut s2 = Session::new();
+    s2.execute("file.new", &json!({"pages": 1})).unwrap();
+    let f1 = s2.execute("frame.create", &json!({"rect": [72, 72, 272, 130], "content": "text", "text": ""})).unwrap();
+    let f2 = s2.execute("frame.create", &json!({"rect": [72, 200, 272, 320], "content": "text", "text": ""})).unwrap();
+    let f1_id = f1["id"].as_u64().unwrap();
+    let f2_id = f2["id"].as_u64().unwrap();
+    let sid2 = s2.execute("text.thread", &json!({"from": f1_id, "to": f2_id})).unwrap()["story"].as_u64().unwrap();
+    s2.execute("text.select", &json!({"story": sid2, "anchor": 0, "focus": 0})).unwrap();
+    s2.execute("table.insert", &json!({"rows": 4, "cols": 2})).unwrap();
+    for r in 0..4 {
+        s2.execute("table.setRowHeight", &json!({"row": r, "height": 20, "mode": "exactly"})).unwrap();
+    }
+    s2.set_tool("type");
+    let (p_start, p_end, p_past) = {
+        let st = s2.doc().unwrap();
+        let layout = s2.layout();
+        let cs = s2.cache.get(&st.doc, doc::StoryId(sid2), None);
+        let frag1 = &cs.frames[0].tables[0];
+        let frag2 = &cs.frames[1].tables[0];
+        let xf1 = layout.xf(st.doc.find(doc::ItemId(f1_id)).unwrap().spread) * st.doc.text_xf(st.doc.item(doc::ItemId(f1_id)).unwrap());
+        let xf2 = layout.xf(st.doc.find(doc::ItemId(f2_id)).unwrap().spread) * st.doc.text_xf(st.doc.item(doc::ItemId(f2_id)).unwrap());
+        let row1 = frag1.rows.last().unwrap();
+        let row3 = frag2.rows.last().unwrap();
+        (
+            xf1 * designcraft_geom::Point::new(frag1.rect.x0 - 2.0, (row1.1 + row1.2) / 2.0),
+            xf2 * designcraft_geom::Point::new(frag2.rect.x0 + 10.0, (row3.1 + row3.2) / 2.0),
+            xf2 * designcraft_geom::Point::new(frag2.rect.x0 - 20.0, frag2.rect.y1 + 20.0),
+        )
+    };
+    s2.pointer(&PointerEvent::new(PointerKind::Down, p_start.x, p_start.y), v).unwrap();
+    s2.pointer(&PointerEvent::new(PointerKind::Drag, p_end.x, p_end.y), v).unwrap();
+    assert_eq!(s2.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(1, 0, 3, 1));
+    s2.pointer(&PointerEvent::new(PointerKind::Drag, p_past.x, p_past.y), v).unwrap();
+    s2.pointer(&PointerEvent::new(PointerKind::Up, p_past.x, p_past.y), v).unwrap();
+    assert_eq!(s2.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(1, 0, 3, 1));
+    assert_eq!(s2.doc().unwrap().selection.text.and_then(|t| t.frame).map(|f| f.0), Some(f2_id));
+}
