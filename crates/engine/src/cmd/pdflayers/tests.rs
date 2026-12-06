@@ -12,7 +12,10 @@ fn two_layer_pdf_generation(generation: i32) -> Vec<u8> {
 }
 
 fn two_layer_pdf_options(generation: i32, config: &str, trailer: &str) -> Vec<u8> {
-    let content = "/OC /a BDC 0 0 1 rg 0 0 50 100 re f EMC /OC /b BDC 1 0 0 rg 50 0 50 100 re f EMC";
+    two_layer_pdf_content(generation, config, trailer, "/OC /a BDC 0 0 1 rg 0 0 50 100 re f EMC /OC /b BDC 1 0 0 rg 50 0 50 100 re f EMC")
+}
+
+fn two_layer_pdf_content(generation: i32, config: &str, trailer: &str, content: &str) -> Vec<u8> {
     let objs = [
         format!(
             "<</Type/Catalog/Lang(en-GB)/Metadata 7 0 R/OutputIntents[8 0 R]/Pages 2 0 R/OCProperties<</OCGs[5 0 R 6 0 R]/D<</Order[5 0 R 6 0 R]/Name(Default)/Locked[5 0 R]{config}>>>>>>"
@@ -304,15 +307,20 @@ fn content_all_still_measures_layerless_and_stub_properties() {
 #[test]
 fn content_all_keeps_the_whole_page_when_layer_rewriting_is_unsupported() {
     use designcraft_doc::PdfCrop;
-    let mut bytes = two_layer_pdf_options(0, "/BaseState/OFF/ON[5 0 R]", "");
-    assert_eq!(designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentVisible).unwrap().1, (50.0, 100.0));
-    assert_eq!(designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentAll).unwrap().1, (100.0, 100.0));
+    let mut bytes =
+        two_layer_pdf_content(0, "/BaseState/OFF/ON[5 0 R]", "", "/OC /a BDC 0 0 1 rg 0 0 50 100 re f EMC /OC /b BDC 1 0 0 rg 50 0 40 100 re f EMC");
+    let visible = designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentVisible).unwrap();
+    let (_, (all_width, _)) = designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentAll).unwrap();
+    let whole = designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::Crop).unwrap();
+    let (_, (visible_width, _)) = visible;
+    let (_, (whole_width, _)) = whole;
+    assert!(all_width > visible_width && all_width < whole_width, "the all-content crop must include the hidden mark and exclude the blank margin");
     for _ in 0..32 {
         add_pdf_revision(&mut bytes);
     }
     assert!(designcraft_render::pdf_hide_layers(&bytes, &[]).is_none());
-    assert_eq!(designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentVisible).unwrap().1, (50.0, 100.0));
-    assert_eq!(designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentAll).unwrap(), ([0.0, 0.0, 1.0, 1.0], (100.0, 100.0)));
+    assert_eq!(designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentVisible).unwrap(), visible);
+    assert_eq!(designcraft_render::pdf_crop_box(&bytes, 0, PdfCrop::ContentAll).unwrap(), whole);
 }
 
 #[test]

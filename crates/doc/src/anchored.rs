@@ -106,11 +106,8 @@ pub struct AnchoredObject {
     pub item: Item,
     #[serde(default)]
     pub position: AnchorPosition,
-    /// Explicit one-to-one link to an anchored text-frame caption in the same story.
-    /// None means unlinked, is the default, and is omitted from serialization.
-    /// Never infer a caption from adjacent body text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub caption_id: Option<crate::ids::ItemId>,
+    pub caption_id: Option<ItemId>,
 }
 
 impl AnchoredObject {
@@ -206,7 +203,13 @@ fn walk_mut(it: &mut Item, f: &mut dyn FnMut(&mut Item)) {
 }
 
 /// Does `st` (or a footnote or cell in it) hold anchored objects?
-fn has_items(st: &Story) -> bool {
+pub(crate) fn has_items(st: &Story) -> bool {
+    if !st.objects.is_empty() {
+        return true;
+    }
+    if st.notes.is_empty() && st.endnotes.is_empty() && st.tables.is_empty() {
+        return false;
+    }
     let mut todo = vec![st];
     while let Some(s) = todo.pop() {
         if !s.objects.is_empty() {
@@ -341,7 +344,7 @@ fn anchored_scope_mut(st: &mut Story, id: ItemId, depth: usize) -> Option<&mut S
 impl Document {
     /// Does any story (its footnotes and table cells included) hold anchored objects?
     pub fn has_anchored_items(&self) -> bool {
-        self.stories.values().any(|s| has_items(s))
+        self.stories.has_anchored_items()
     }
 
     /// Owning text of a direct anchored object, including notes, endnotes and table cells.
@@ -373,17 +376,21 @@ impl Document {
     /// empty story when `src` hasn't it) threaded to the copied frames that show it, copying the
     /// frames anchored in those stories the same way.
     pub fn adopt_anchored(&mut self, st: &mut Story, src: &dyn Fn(StoryId) -> Option<Arc<Story>>) {
-        self.adopt(st, src, None, &mut Vec::new(), &mut HashMap::new());
+        let mut ids = HashMap::new();
+        self.adopt(&mut |f| items_mut(st, 0, f), src, None, &mut Vec::new(), &mut HashMap::new(), &mut ids);
+        remap_adopted_captions(st, &ids, 0);
     }
 
     /// [`Document::adopt_anchored`] for text copied from document `src`: the copies of the
     /// stories its anchored text frames show also take the assets they place along from `src`
     /// (or reuse the same file here), since `src`'s asset ids may name other files here.
     pub fn adopt_anchored_from(&mut self, st: &mut Story, src: &Document) {
-        self.adopt(st, &|id| src.stories.get(&id).cloned(), Some(src), &mut Vec::new(), &mut HashMap::new());
+        let mut ids = HashMap::new();
+        self.adopt(&mut |f| items_mut(st, 0, f), &|id| src.stories.get(&id).cloned(), Some(src), &mut Vec::new(), &mut HashMap::new(), &mut ids);
+        remap_adopted_captions(st, &ids, 0);
     }
 
-    /// `st` contains the copied anchored items. `path`: the stories being copied (a frame
+    /// `visit` runs a function on every copied item. `path`: the stories being copied (a frame
     /// showing one of them again gets an empty story, so copies never nest without end).
     /// `assets`: the document the copied stories' assets are in, when it isn't this one.
     /// `copies`: the copy made of each source story in this operation. A story shown by frames in
@@ -391,23 +398,22 @@ impl Document {
     /// so a graph of shared stories doesn't multiply into exponentially many copies.
     fn adopt(
         &mut self,
-        st: &mut Story,
+        visit: &mut dyn FnMut(&mut dyn FnMut(&mut Item)),
         src: &dyn Fn(StoryId) -> Option<Arc<Story>>,
         assets: Option<&Document>,
         path: &mut Vec<StoryId>,
         copies: &mut HashMap<StoryId, StoryId>,
+        ids: &mut HashMap<ItemId, ItemId>,
     ) {
         let mut next = self.next_id;
         let mut frames = Vec::new();
-        let mut ids = HashMap::new();
-        items_mut(st, 0, &mut |i| {
-            let old = i.id;
+        visit(&mut |i| {
             next = next.saturating_add(1);
+            let old = i.id;
             i.id = ItemId(next);
             ids.insert(old, i.id);
             frames.extend(i.text_frame().map(|t| (i.id, t.story)));
         });
-        remap_adopted_captions(st, &ids, 0);
         self.next_id = next;
         // The story each copied frame shows: the operation's copy of its story, or an empty one
         // where copying would loop or nest too deep.
@@ -439,7 +445,8 @@ impl Document {
                         crate::remap_story_assets(&mut copy, &map);
                     }
                     path.push(old);
-                    self.adopt(&mut copy, src, assets, path, copies);
+                    self.adopt(&mut |f| items_mut(&mut copy, 0, f), src, assets, path, copies, ids);
+                    remap_adopted_captions(&mut copy, ids, 0);
                     path.pop();
                     copy
                 }
@@ -454,7 +461,7 @@ impl Document {
             };
             self.stories.insert(id, Arc::new(copy));
         }
-        items_mut(st, 0, &mut |i| {
+        visit(&mut |i| {
             if let Some(id) = shows.get(&i.id)
                 && let Some(t) = i.text_frame_mut()
             {
@@ -464,6 +471,13 @@ impl Document {
         for (fid, _) in frames {
             if let Some(st) = shows.get(&fid).and_then(|id| self.stories.get_mut(id)) {
                 Arc::make_mut(st).frames.push(fid);
+            }
+        }
+        for (old, new) in copies.iter() {
+            if let (Some(source), Some(copy)) = (src(*old), self.stories.get_mut(new)) {
+                let copy = Arc::make_mut(copy);
+                let order: HashMap<_, _> = source.frames.iter().enumerate().filter_map(|(i, id)| ids.get(id).map(|new| (*new, i))).collect();
+                copy.frames.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
             }
         }
     }
@@ -481,24 +495,13 @@ impl Document {
             items(st, 0, &mut |i| out.push((i.id, i.text_frame().map(|t| t.story))));
             out
         };
-        for (id, st) in &self.stories {
-            match old.stories.get(id) {
-                Some(before) if Arc::ptr_eq(before, st) => {}
-                Some(before) => {
-                    if before.frames != st.frames || anchored(before) != anchored(st) {
-                        return true;
-                    }
-                }
-                None => {
-                    if has_items(st) {
-                        return true;
-                    }
-                }
-            }
-        }
-        // A removed story: its anchored items went with it, or an anchored frame may show it.
-        let removed = old.stories.iter().filter(|(id, _)| !self.stories.contains_key(id));
-        removed.into_iter().any(|(_, st)| has_items(st) || self.has_anchored_items())
+        let self_has_anchored = self.has_anchored_items();
+        self.stories.any_diff(&old.stories, |_, cur, prev| match (cur, prev) {
+            (Some(st), Some(before)) => before.frames != st.frames || anchored(before) != anchored(st),
+            (Some(st), None) => has_items(st),
+            (None, Some(st)) => has_items(st) || self_has_anchored,
+            (None, None) => false,
+        })
     }
 
     /// Ids of the items on spreads and parents, and of the items anchored in stories.
@@ -527,8 +530,9 @@ impl Document {
     /// missing). Returns how many items, threads and stories changed.
     pub fn fix_anchored_text_frames(&mut self) -> usize {
         let mut changed = 0;
-        // Story-local insertion can allocate ids beyond the document's current counter.
-        self.next_id = self.next_id.max(self.live_items().iter().map(|id| id.0).max().unwrap_or(0));
+        // Reserve story-local insertion ids before allocating repair copies. Invalid loaded
+        // ids must not poison the allocator (in particular, u64::MAX must not make alloc overflow).
+        self.next_id = self.next_id.max(self.live_items().iter().map(|id| id.0).filter(|id| *id <= crate::MAX_NEXT_ID).max().unwrap_or(0));
         // Fresh ids for copies: items on spreads keep theirs, then the first in story order.
         let mut seen = HashSet::new();
         for sp in self.spreads.iter().chain(&self.parents) {
@@ -607,7 +611,16 @@ impl Document {
                     // Only the stories the copy reaches, as they are now (copies made for earlier
                     // frames included).
                     let reachable = self.anchored_stories(&copy);
-                    self.adopt(&mut copy, &|s| reachable.get(&s).cloned(), None, &mut vec![sid], &mut HashMap::new());
+                    let mut ids = HashMap::new();
+                    self.adopt(
+                        &mut |f| items_mut(&mut copy, 0, f),
+                        &|s| reachable.get(&s).cloned(),
+                        None,
+                        &mut vec![sid],
+                        &mut HashMap::new(),
+                        &mut ids,
+                    );
+                    remap_adopted_captions(&mut copy, &ids, 0);
                     copy.frames = vec![fid];
                     self.stories.insert(id, Arc::new(copy));
                     id
@@ -663,6 +676,18 @@ mod tests {
         let n = h.len();
         h.insert_object(n, AnchoredObject::new(it, AnchorPosition::default()));
         (sid, fid)
+    }
+
+    #[test]
+    fn invalid_fragment_item_ids_cannot_poison_the_document_allocator() {
+        let (mut d, sid) = doc();
+        let mut object = AnchoredObject::default();
+        object.item.id = ItemId(u64::MAX);
+        d.story_mut(sid).unwrap().insert_object(0, object);
+        d.fix_anchored_text_frames();
+        let id = d.alloc();
+        assert!(id <= crate::MAX_NEXT_ID);
+        assert!(d.check().is_err(), "invalid fragment remains a validation error, never an allocator panic");
     }
 
     /// Repair duplicate copies independently in body text, footnotes and table-cell scopes.

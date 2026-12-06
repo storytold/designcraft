@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use designcraft_doc::{
-    DataField, DataFieldKind, DataSource, Delimiter, Document, ItemId, MergeOptions, Page, Placeholder, PlaceholderAnchor, PlaceholderRole,
-    Selection, SourceStatus, SpreadRef, StoryId,
+    DataField, DataFieldKind, DataSource, Delimiter, DelimiterOrigin, Document, ItemId, MergeOptions, Page, Placeholder, PlaceholderAnchor,
+    PlaceholderRole, Selection, SourceStatus, SpreadRef, StoryId,
 };
 use designcraft_geom::{Rect, Vec2};
 use serde_json::{Value, json};
@@ -104,16 +104,22 @@ fn source_file(src: &DataSource, document: Option<&Path>) -> Option<PathBuf> {
 }
 
 fn source_update(s: &mut Session, _p: &Value) -> Result<Value> {
-    let (path, name, delimiter, sheet) = {
+    let (path, name, delimiter, resniff, sheet) = {
         let st = s.doc()?;
         let src = st.doc.data_merge.sources.first().ok_or_else(|| bad("data.source.update", "select a data source"))?;
         let path = src.path.clone().ok_or_else(|| bad("data.source.update", "this source has no file to update"))?;
         let at =
             crate::io::document_path(&path, st.path.as_deref().map(Path::new)).map_err(|why| bad("data.source.update", format!("{path}: {why}")))?;
-        (at.to_string_lossy().into_owned(), src.name.clone(), src.delimiter, src.sheet.clone())
+        let resniff = src.delimiter_origin == DelimiterOrigin::Legacy
+            && src.delimiter == Delimiter::Comma
+            && src.fields.len() == 1
+            && src.fields.first().is_some_and(|f| f.name.contains(['\t', ';']))
+            && !fill::doc_references_any_field(&st.doc, &src.fields);
+        let delimiter = if resniff { None } else { Some(src.delimiter) };
+        (at.to_string_lossy().into_owned(), src.name.clone(), delimiter, resniff, src.sheet.clone())
     };
     let bytes = read_path(&path).map_err(|e| bad("data.source.update", e))?;
-    let table = parse_file(&bytes, &name, Some(delimiter), sheet.as_deref()).map_err(|e| bad("data.source.update", e))?;
+    let table = parse_file(&bytes, &name, delimiter, sheet.as_deref()).map_err(|e| bad("data.source.update", e))?;
     let report = json!({
         "fields": field_pairs(&table.fields),
         "records": table.rows.len(),
@@ -125,6 +131,9 @@ fn source_update(s: &mut Session, _p: &Value) -> Result<Value> {
         src.rows = table.rows;
         src.warnings = table.warnings;
         src.delimiter = table.delimiter;
+        if resniff {
+            src.delimiter_origin = DelimiterOrigin::Detected;
+        }
         src.fingerprint = fingerprint_of(Path::new(&path));
         src.status = SourceStatus::Ok;
         Ok(report)
@@ -147,8 +156,27 @@ fn fields_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(src) = st.doc.data_merge.sources.first() else {
         return Ok(json!([]));
     };
-    let placeholders = st.doc.data_merge.placeholders.clone();
-    Ok(fields_json(&src.fields, |name| placeholders.iter().filter(|ph| ph.field == name).count()))
+    let doc = st.preview_stash.as_deref().unwrap_or(st.doc.as_ref());
+    let placeholders = &doc.data_merge.placeholders;
+    let mut marker_counts = std::collections::HashMap::<String, usize>::new();
+    for (story_id, story) in &doc.stories {
+        // The generated endnote frame repeats note text already counted in its owning story.
+        if Some(*story_id) == doc.endnote_story {
+            continue;
+        }
+        for (start, end, name) in fill::find_markers(&story.text) {
+            // A bound placeholder already accounts for its marker in the usage count.
+            let covered = placeholders.iter().any(|ph| {
+                matches!((&ph.role, &ph.anchor), (PlaceholderRole::Text | PlaceholderRole::Image, PlaceholderAnchor::Text { story, start: a, end: b })
+                    if story == story_id && start < *b && end > *a)
+            });
+            if !covered {
+                *marker_counts.entry(name).or_default() += 1;
+            }
+        }
+        fill::count_nested_markers(story, &mut marker_counts, 0);
+    }
+    Ok(fields_json(&src.fields, |name| placeholders.iter().filter(|ph| ph.field == name).count() + marker_counts.get(name).copied().unwrap_or(0)))
 }
 
 fn placeholder_add(s: &mut Session, p: &Value) -> Result<Value> {
@@ -259,8 +287,8 @@ fn merge_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     // so this template edit does not push an undo step. The fingerprint stays the last read.
     if let Some(status) = linked_status {
         remember_source_status(s, status);
-        set_source_status(&mut merged, status);
     }
+    merged.data_merge.sources.clear();
     merged.data_merge.placeholders.clear();
     merged.title = format!("{} merged", src.title);
     let pages = merged.page_count();
@@ -270,6 +298,10 @@ fn merge_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let records = selected.len();
     let missing_json: Vec<Value> = missing.iter().map(|m| json!({"record": m.record, "field": m.field, "path": m.path})).collect();
     s.add_document(DocState::new(merged, None));
+    // The merged document opens on its first spread: left to the fresh default view, the canvas
+    // centres wherever that view puts it, which lands past spread 0 on a multi-spread result
+    // (#3049).
+    s.ui_requests.push(crate::UiRequest::View { params: json!({"showSpread": designcraft_doc::SpreadRef::Doc(0)}) });
     Ok(json!({
         "records": records,
         "pages": pages,
@@ -734,6 +766,7 @@ fn read_source(p: &Value) -> std::result::Result<(DataSource, Value), String> {
         relative_path: None,
         name,
         delimiter: table.delimiter,
+        delimiter_origin: if delimiter.is_some() { DelimiterOrigin::Explicit } else { DelimiterOrigin::Detected },
         sheet,
         fields: table.fields,
         rows: table.rows,

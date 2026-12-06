@@ -698,7 +698,7 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 if !changed.is_empty() {
                     if let Some(n) = &char_style {
-                        super::style::apply_char_style(st, &styles, n, &changed);
+                        super::style::apply_char_style(st, &styles, n, &changed, false);
                     }
                     if !over.is_empty() || !cleared.is_empty() {
                         st.format_chars(changed, |f| {

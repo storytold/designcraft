@@ -55,12 +55,15 @@ impl Renderer {
     pub fn render(&mut self, doc: &Document, cache: &Cache, spreads: &[Placed], size: (u32, u32), view: Affine, opts: &RenderOptions) -> Rendered {
         let start = now();
         let (width, height) = size;
+        // Capture before drawing: publication during a render must not tag earlier fallback
+        // pixels as catalog-complete when the viewport is inserted below.
+        let inputs = blendspace::ViewInputs { threads: self.threads, font_cataloged: designcraft_fonts::FontDb::global().system_fonts_cataloged() };
         RICH_BLACK.with(|r| r.set(opts.rich_black));
         PLATE.with(|p| p.set(opts.plate));
         self.kept.begin(doc);
         // A kept view had every image drawn.
         self.images_pending = false;
-        if let Some(hit) = self.cmyk_view.as_ref().filter(|entry| entry.matches(doc, spreads, width, height, view, opts, self.threads)) {
+        if let Some(hit) = self.cmyk_view.as_ref().filter(|entry| entry.matches(doc, spreads, width, height, view, opts, inputs)) {
             let image = hit.image();
             self.stats = hit.stats();
             self.stats.micros = now().saturating_sub(start);
@@ -76,7 +79,7 @@ impl Renderer {
         let deferred = images::take_deferred();
         self.images_pending = deferred;
         if self.cmyk_ran && !deferred && image.pixels.len() <= blendspace::CachedView::MAX_BYTES {
-            self.cmyk_view = Some(blendspace::CachedView::new(doc, spreads, view, opts, &image, self.stats, self.threads));
+            self.cmyk_view = Some(blendspace::CachedView::new(doc, spreads, view, opts, &image, self.stats, inputs));
         }
         self.stats.micros = now().saturating_sub(start);
         image
@@ -176,7 +179,12 @@ impl Renderer {
             log::warn!("page {abs} at {scale} px/pt would be {w}×{h} pixels: too large to render");
             return None;
         }
-        let view = Affine::scale(scale) * Affine::translate(-r.origin().to_vec2());
+        // Snap X/Y scale independently so the page rectangle lands on integer pixel edges.
+        // Using `scale` alone after `(width*scale).round()` leaves a sub-pixel gap or overhang;
+        // AA then blends the last row/column into the transparent void (a light fringe on export).
+        let sx = w as f64 / r.width().max(1e-12);
+        let sy = h as f64 / r.height().max(1e-12);
+        let view = Affine::scale_non_uniform(sx, sy) * Affine::translate(-r.origin().to_vec2());
         let mut o = opts.clone();
         o.background = Some([255, 255, 255, 255]);
         Some(self.render(doc, cache, &[Placed { spread: SpreadRef::Doc(si), xf: Affine::translate(Vec2::ZERO) }], (w, h), view, &o))
