@@ -843,7 +843,9 @@ fn object_style_effects_follow_the_style_until_overridden() {
 
 /// `style.object.create` and `edit` refuse an unknown swatch, a misspelled setting (a stroke type's
 /// included), a word or null for a switch, a rename that isn't a name, a corner size outside
-/// 0–10000 pt and a stroke gap tint outside 0–1.
+/// 0–10000 pt, a stroke gap tint outside 0–1, and a stroke type `object.stroke` refuses (a dash
+/// pattern of zeros or of 65 lengths, stripes that are empty, too many or past the weight, an
+/// unknown stroke style).
 #[test]
 fn object_style_parameters_are_checked() {
     let mut s = session();
@@ -863,6 +865,12 @@ fn object_style_parameters_are_checked() {
         json!({"stroke": {"type": {"kind": "dashed", "pattern": [2, 2], "patern": [4, 4]}}}),
         json!({"stroke": {"type": {"kind": "solid", "pattern": [2, 2]}}}),
         json!({"stroke": {"type": {"bands": [[0, 0.5]]}}}),
+        json!({"stroke": {"type": {"kind": "dashed", "pattern": [0, 0]}}}),
+        json!({"stroke": {"type": {"kind": "dashed", "pattern": vec![4; 65]}}}),
+        json!({"stroke": {"type": {"kind": "stripes", "bands": []}}}),
+        json!({"stroke": {"type": {"kind": "stripes", "bands": [[0.5, 0.7]]}}}),
+        json!({"stroke": {"type": {"kind": "stripes", "bands": vec![[0.0, 0.01]; 65]}}}),
+        json!({"stroke": {"type": {"kind": "style", "name": "Nope"}}}),
     ] {
         let mut p = bad.clone();
         p["name"] = json!("Framed");
@@ -880,6 +888,12 @@ fn object_style_parameters_are_checked() {
     }
     let names: Vec<_> = s.doc().unwrap().doc.styles.object.iter().map(|o| o.name.clone()).collect();
     assert!(!names.iter().any(|n| n == "Other" || n == "Odd"), "{names:?}");
+    // A stroke type the style already has is kept, even when its stroke style was deleted since.
+    s.execute("strokeStyle.new", &json!({"name": "Rails", "type": "stripes", "bands": [[0, 0.3], [0.7, 0.3]]})).unwrap();
+    let rails = json!({"kind": "style", "name": "Rails"});
+    s.execute("style.object.edit", &json!({"name": "Framed", "stroke": {"type": rails}})).unwrap();
+    s.execute("strokeStyle.delete", &json!({"name": "Rails"})).unwrap();
+    s.execute("style.object.edit", &json!({"name": "Framed", "stroke": {"type": rails, "weight": 3}})).unwrap();
 }
 
 /// An edit that leaves the style as it is answers with the same fields as one that changes it.
@@ -1370,7 +1384,7 @@ fn gridify_while_drawing_frames() {
     }
     s.pointer(&PointerEvent::new(PointerKind::Up, 312.0, 212.0), v).unwrap();
     let d = &s.doc().unwrap().doc;
-    let new: Vec<_> = d.spreads[0].items[n0..].iter().map(|i| i.bounds()).collect();
+    let new: Vec<_> = d.spreads[0].items.iter().skip(n0).map(|i| i.bounds()).collect();
     assert_eq!(new.len(), 4, "2 columns × 2 rows");
     assert!((new[0].width() - 100.0).abs() < 1e-6 && (new[1].x0 - 212.0).abs() < 1e-6, "12 pt gutters: {new:?}");
     s.execute("edit.undo", &json!({})).unwrap();
@@ -3020,4 +3034,36 @@ fn switching_to_eyedropper_keeps_text_selection_and_copies_formatting() {
     s.set_tool("selection");
     assert!(s.doc().unwrap().selection.text.is_none());
     assert_eq!(s.doc().unwrap().selection.items, vec![body_id]);
+}
+
+/// Post-edit passes pruned by `ItemFlags` (auto-size, live captions, flex layout) still run when
+/// enabled on frames sitting in later chunks of a large spread (#3342).
+#[test]
+fn multi_chunk_spread_runs_autosize_and_live_caption_passes() {
+    let mut s = session();
+    for i in 0..140u32 {
+        let x = 20 + (i % 20) * 12;
+        let y = 20 + (i / 20) * 12;
+        s.execute("frame.create", &json!({"rect": [x, y, x + 10, y + 10], "shape": "rectangle", "content": "unassigned"})).unwrap();
+    }
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 140);
+
+    // Auto-size text frame created past the second 64-item leaf still grows when text is added.
+    let tf = s.execute("frame.create", &json!({"rect": [20, 200, 120, 220], "content": "text", "text": "Hi"})).unwrap();
+    let tf_id = designcraft_doc::ItemId(tf["id"].as_u64().unwrap());
+    s.execute("object.textFrameOptions", &json!({"ids": [tf_id.0], "autoSize": "heightOnly"})).unwrap();
+    let h_before = s.doc().unwrap().doc.item(tf_id).unwrap().bounds().height();
+    s.execute("text.insert", &json!({"text": "\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6"})).unwrap();
+    let h_after = s.doc().unwrap().doc.item(tf_id).unwrap().bounds().height();
+    assert!(h_after > h_before, "auto-size frame in a later chunk must grow ({h_before} -> {h_after})");
+
+    // Live caption created on a multi-chunk spread still updates when its source label changes.
+    let src = s.execute("frame.create", &json!({"rect": [200, 200, 260, 260], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.label", &json!({"ids": [src], "label": "First"})).unwrap();
+    let cap = s.execute("object.caption", &json!({"ids": [src], "text": "{label}", "live": true})).unwrap();
+    let cap_id = designcraft_doc::ItemId(cap["ids"][0].as_u64().unwrap());
+    let cap_story = s.doc().unwrap().doc.item(cap_id).unwrap().text_frame().unwrap().story;
+    assert_eq!(s.doc().unwrap().doc.story(cap_story).unwrap().text, "First");
+    s.execute("object.label", &json!({"ids": [src], "label": "Updated"})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(cap_story).unwrap().text, "Updated");
 }

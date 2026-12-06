@@ -65,6 +65,56 @@ const APP_SECTIONS: &[(&str, &str)] = &[
     ("files", "File Handling"),
 ];
 
+/// The AI Agents section: the shared Agents page of the Craft apps, listed while this window takes agents and the
+/// suite's `AI-MCP` flag is on (the ArtCraft Launcher's switch decides; the page has no switch of its own).
+const AGENTS_SECTION: (&str, &str) = ("agents", "AI Agents");
+
+/// Whether Preferences lists [`AGENTS_SECTION`].
+#[cfg(not(target_arch = "wasm32"))]
+fn agents_section_shown(app: &DesignApp) -> bool {
+    app.agents().is_some_and(crate::agents::Agents::mcp_flag)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn agents_section_shown(_: &DesignApp) -> bool {
+    false
+}
+
+/// The AI Agents section over the saved agent settings. A change runs `app.agentSettings`, which saves it where
+/// `designcraft-cli mcp` reads it, at once: OK and Cancel don't apply to it, and the page says so.
+#[cfg(not(target_arch = "wasm32"))]
+fn agents_section(app: &mut DesignApp, ui: &mut Ui, lang: &str) {
+    use craft_automation::agents::AgentSettings;
+    use craft_automation::ui::agents::AgentsPage;
+    use craft_ui::patterns::preferences::SettingsDraft;
+    const KEY: &str = "agents";
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_owned();
+    let Some(agents) = app.agents() else { return };
+    let (settings, status) = (agents.settings().clone(), agents.status().clone());
+    Text::new(tr("These settings are saved as you change them; Cancel doesn't undo them.")).shade(Shade::Muted).show(ui);
+    let mut draft = SettingsDraft::default();
+    if draft.replace(&json!({ KEY: &settings })).is_err() {
+        return;
+    }
+    let out = AgentsPage::new(KEY, &mut draft, &status).mcp_flag(true).show(ui);
+    if out.browsing.is_some() {
+        // DesignCraft gives the shared page no file service yet: say so rather than do nothing.
+        app.status(tr("Browse… isn't available on this page yet: type the folder's path."));
+    }
+    if !out.changed {
+        return;
+    }
+    let Some(next) = draft.get::<AgentSettings>(KEY).filter(|next| *next != settings) else { return };
+    let params =
+        json!({"controlPort": next.control_port, "readRoot": next.read_root, "writeRoot": next.write_root, "whenAppClosed": next.when_app_closed});
+    if let Err(e) = app.run(crate::agents::SETTINGS_COMMAND, params) {
+        app.status(e);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn agents_section(_: &mut DesignApp, _: &mut Ui, _: &str) {}
+
 /// The height both panes keep, so a lower section's options stay in view.
 const PANE_HEIGHT: f32 = 440.0;
 /// What the dialog's title, footer and padding take of the window's height: the panes stay within what is left, and scroll.
@@ -87,7 +137,11 @@ fn edited<T: Bindable>(events: EditEvents<T>, before: T) -> Option<T> {
 /// The section list on the left, a divider down the dialog's body, and the chosen section's options on the right.
 fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let has_doc = d.fields.contains_key("horizontalUnits") && !d.b("defaults");
-    let sections = if has_doc { DOCUMENT_SECTIONS } else { APP_SECTIONS };
+    let mut sections = if has_doc { DOCUMENT_SECTIONS } else { APP_SECTIONS }.to_vec();
+    if agents_section_shown(app) {
+        sections.push(AGENTS_SECTION);
+    }
+    let sections = sections.as_slice();
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
     // A section the list doesn't have shows General, as the native body does.
@@ -146,6 +200,7 @@ fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
                         choose_text(ui, d, "displayQuality", &tr("Default View:"), &held, &choices, &lang);
                     }),
                     "units" => units(ui, d, &lang),
+                    "agents" => agents_section(app, ui, &lang),
                     _ => general(app, ui, d),
                 }
                 if let Some(status) = d.fields.get("status").and_then(Value::as_str) {
