@@ -67,6 +67,7 @@ impl Session {
             log::warn!("ending the IME composition: {e}");
         }
         self.tool = designcraft_tools::create(id);
+        self.tool_doc = self.active().map(|d| d.uid);
         self.temp_tool = None;
         self.refused_gesture = false;
         if matches!(self.tool.id(), "selection" | "directSelection") {
@@ -86,6 +87,17 @@ impl Session {
         {
             st.selection.items = vec![f];
             st.selection.cells = None;
+        }
+    }
+
+    /// Clear transient tool gesture state whenever the active document has changed.
+    pub(crate) fn sync_tool_doc(&mut self) {
+        let uid = self.active().map(|d| d.uid);
+        if self.tool_doc != uid {
+            self.tool_doc = uid;
+            self.tool = designcraft_tools::create(self.tool.id());
+            self.temp_tool = None;
+            self.refused_gesture = false;
         }
     }
 
@@ -148,6 +160,7 @@ impl Session {
     }
 
     pub fn pointer(&mut self, ev: &PointerEvent, view: ViewInfo) -> Result<()> {
+        self.sync_tool_doc();
         // A press ends a composition, keeping its marked text as typed (like clicking away from
         // one in a native text view); the UI tells the system IME to drop it.
         if matches!(ev.kind, PointerKind::Down | PointerKind::DoubleClick) {
@@ -179,6 +192,7 @@ impl Session {
     }
 
     pub fn tool_key(&mut self, key: ToolKey, mods: Mods, view: ViewInfo) -> Result<bool> {
+        self.sync_tool_doc();
         // Keys belong to the IME while it composes: nothing else (Escape's deselect) takes them.
         if self.tool.composing() {
             return Ok(true);
@@ -190,10 +204,12 @@ impl Session {
     }
 
     pub fn overlays(&mut self, view: ViewInfo) -> Vec<Overlay> {
+        self.sync_tool_doc();
         self.with_ctx(view, |s, cx| s.gesture_tool().overlays(cx)).unwrap_or_default()
     }
 
     pub fn cursor(&mut self, p: designcraft_geom::Point, mods: Mods, view: ViewInfo) -> Cursor {
+        self.sync_tool_doc();
         // Cmd held over the canvas shows the selection tool a press would borrow.
         if mods.cmd
             && self.temp_tool.is_none()
@@ -226,6 +242,7 @@ impl Session {
     /// IME marked text at the text caret (see `Tool::ime_preedit`; `active_chars` counts
     /// characters of `text`). It shows in place as a preview: no undo step, nothing journaled.
     pub fn tool_preedit(&mut self, text: &str, active_chars: Option<std::ops::Range<usize>>, view: ViewInfo) -> Result<()> {
+        self.sync_tool_doc();
         let actions = self.with_ctx(view, |s, cx| s.tool.ime_preedit(cx, text, active_chars)).unwrap_or_default();
         let r = self.run_actions(actions);
         if r.is_err() && self.tool.composing() {
@@ -242,6 +259,7 @@ impl Session {
     /// The IME committed `text`: it replaces the marked text as one `text.insert` (one undo step,
     /// one journaled command).
     pub fn tool_ime_commit(&mut self, text: &str, view: ViewInfo) -> Result<()> {
+        self.sync_tool_doc();
         let actions = self.with_ctx(view, |s, cx| s.tool.ime_commit(cx, text)).unwrap_or_default();
         self.run_actions(actions)
     }

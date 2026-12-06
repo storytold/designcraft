@@ -604,4 +604,47 @@ fn hit_table_edge_resolves_ltr_rtl_merged_repeated_small_and_hostile() {
     let mut inverted = frag2.clone();
     std::mem::swap(&mut inverted.rect.y0, &mut inverted.rect.y1);
     assert_eq!(table_row_at_y(&inverted, body_y, true), None);
+
+    assert_merged_repeated_row_edges();
+}
+
+fn assert_merged_repeated_row_edges() {
+    // Vertically merged repeated header and footer rows must resolve each logical row band individually.
+    let mut merged_repeat = rule_table(3, 2, 2, 2);
+    merged_repeat.columns.iter_mut().for_each(|c| c.width = 40.0);
+    merged_repeat.options.repeat_header = true;
+    merged_repeat.options.repeat_footer = true;
+    merged_repeat.merge(CellRange::new(0, 0, 1, 0)).unwrap();
+    merged_repeat.merge(CellRange::new(0, 1, 1, 1)).unwrap();
+    merged_repeat.merge(CellRange::new(5, 0, 6, 0)).unwrap();
+    merged_repeat.merge(CellRange::new(5, 1, 6, 1)).unwrap();
+    let mut doc = Document::new(&NewDocument::default());
+    let layer = doc.default_layer();
+    let (f1, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 120.0, 110.0), layer, "", ParaFormat::default()).unwrap();
+    let (f2, _) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 200.0, 120.0, 360.0), layer, "", ParaFormat::default()).unwrap();
+    doc.thread(f1, f2).unwrap();
+    doc.story_mut(sid).unwrap().insert_table(0, merged_repeat);
+    let composed = crate::compose_story(&doc, sid, &ComposeOptions::default());
+    let map = doc.story(sid).unwrap().tables.clone();
+    let m_frag1 = &composed.frames[0].tables[0];
+    let m_frag2 = &composed.frames[1].tables[0];
+    assert!(m_frag2.cell(0, 0).unwrap().repeated);
+    assert!(m_frag2.cell(1, 0).is_none(), "vertical merge leaves only owner row 0 in placed cells");
+    for (row_idx, offset) in [(0, 10.0), (1, 30.0)] {
+        assert_eq!(
+            hit_table_edge(&composed, 1, &map, Point::new(m_frag2.rect.x0 - 2.0, m_frag2.rect.y0 + offset), 4.0).map(|h| h.edge),
+            Some(TableEdge::Row(row_idx)),
+            "repeated header row {row_idx} in frag2"
+        );
+    }
+    assert!(m_frag1.cell(5, 0).unwrap().repeated);
+    assert!(m_frag1.cell(6, 0).is_none(), "vertical merge leaves only owner row 5 in placed footer cells");
+    let footer_start_y = m_frag1.cell(5, 0).unwrap().rect.y0;
+    for (row_idx, offset) in [(5, 10.0), (6, 30.0)] {
+        assert_eq!(
+            hit_table_edge(&composed, 0, &map, Point::new(m_frag1.rect.x0 - 2.0, footer_start_y + offset), 4.0).map(|h| h.edge),
+            Some(TableEdge::Row(row_idx)),
+            "repeated footer row {row_idx} in frag1"
+        );
+    }
 }

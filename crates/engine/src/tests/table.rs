@@ -1596,7 +1596,7 @@ fn pointer_edge_clicks_and_drags_select_columns_rows_and_table() {
         s2.execute("table.setRowHeight", &json!({"row": r, "height": 20, "mode": "exactly"})).unwrap();
     }
     s2.set_tool("type");
-    let (p_start, p_end, p_past) = {
+    let (p_start, p_mid, p_past) = {
         let st = s2.doc().unwrap();
         let layout = s2.layout();
         let cs = s2.cache.get(&st.doc, doc::StoryId(sid2), None);
@@ -1605,18 +1605,101 @@ fn pointer_edge_clicks_and_drags_select_columns_rows_and_table() {
         let xf1 = layout.xf(st.doc.find(doc::ItemId(f1_id)).unwrap().spread) * st.doc.text_xf(st.doc.item(doc::ItemId(f1_id)).unwrap());
         let xf2 = layout.xf(st.doc.find(doc::ItemId(f2_id)).unwrap().spread) * st.doc.text_xf(st.doc.item(doc::ItemId(f2_id)).unwrap());
         let row1 = frag1.rows.last().unwrap();
-        let row3 = frag2.rows.last().unwrap();
+        let row2 = &frag2.rows[0];
         (
             xf1 * designcraft_geom::Point::new(frag1.rect.x0 - 2.0, (row1.1 + row1.2) / 2.0),
-            xf2 * designcraft_geom::Point::new(frag2.rect.x0 + 10.0, (row3.1 + row3.2) / 2.0),
+            xf2 * designcraft_geom::Point::new(frag2.rect.x0 + 10.0, (row2.1 + row2.2) / 2.0),
             xf2 * designcraft_geom::Point::new(frag2.rect.x0 - 20.0, frag2.rect.y1 + 20.0),
         )
     };
     s2.pointer(&PointerEvent::new(PointerKind::Down, p_start.x, p_start.y), v).unwrap();
-    s2.pointer(&PointerEvent::new(PointerKind::Drag, p_end.x, p_end.y), v).unwrap();
-    assert_eq!(s2.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(1, 0, 3, 1));
+    s2.pointer(&PointerEvent::new(PointerKind::Drag, p_mid.x, p_mid.y), v).unwrap();
+    assert_eq!(s2.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(1, 0, 2, 1));
+    assert_eq!(s2.doc().unwrap().selection.text.and_then(|t| t.frame).map(|f| f.0), Some(f2_id));
     s2.pointer(&PointerEvent::new(PointerKind::Drag, p_past.x, p_past.y), v).unwrap();
     s2.pointer(&PointerEvent::new(PointerKind::Up, p_past.x, p_past.y), v).unwrap();
     assert_eq!(s2.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(1, 0, 3, 1));
     assert_eq!(s2.doc().unwrap().selection.text.and_then(|t| t.frame).map(|f| f.0), Some(f2_id));
+
+    assert_repeated_header_drag_updates_frame(v);
+    assert_document_switch_cancels_edge_drag(v);
+}
+
+fn assert_repeated_header_drag_updates_frame(v: crate::ViewInfo) {
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    // Dragging from header row 0 in frame 1 to repeated header row 0 in frame 2 updates TextSel.frame even though range stays [0,0].
+    let mut s3 = Session::new();
+    s3.execute("file.new", &json!({"pages": 1})).unwrap();
+    let h1_id = s3.execute("frame.create", &json!({"rect": [72, 72, 272, 130], "content": "text", "text": ""})).unwrap()["id"].as_u64().unwrap();
+    let h2_id = s3.execute("frame.create", &json!({"rect": [72, 200, 272, 320], "content": "text", "text": ""})).unwrap()["id"].as_u64().unwrap();
+    let sid3 = s3.execute("text.thread", &json!({"from": h1_id, "to": h2_id})).unwrap()["story"].as_u64().unwrap();
+    s3.execute("text.select", &json!({"story": sid3, "anchor": 0, "focus": 0})).unwrap();
+    s3.execute("table.insert", &json!({"rows": 3, "cols": 2, "headerRows": 1})).unwrap();
+    for r in 0..4 {
+        s3.execute("table.setRowHeight", &json!({"row": r, "height": 20, "mode": "exactly"})).unwrap();
+    }
+    s3.set_tool("type");
+    let (h_start, h_repeat) = {
+        let st = s3.doc().unwrap();
+        let layout = s3.layout();
+        let cs = s3.cache.get(&st.doc, doc::StoryId(sid3), None);
+        let frag1 = &cs.frames[0].tables[0];
+        let frag2 = &cs.frames[1].tables[0];
+        assert!(frag2.cell(0, 0).unwrap().repeated);
+        let xf1 = layout.xf(st.doc.find(doc::ItemId(h1_id)).unwrap().spread) * st.doc.text_xf(st.doc.item(doc::ItemId(h1_id)).unwrap());
+        let xf2 = layout.xf(st.doc.find(doc::ItemId(h2_id)).unwrap().spread) * st.doc.text_xf(st.doc.item(doc::ItemId(h2_id)).unwrap());
+        (
+            xf1 * designcraft_geom::Point::new(frag1.rect.x0 - 2.0, frag1.rect.y0 + 10.0),
+            xf2 * designcraft_geom::Point::new(frag2.rect.x0 - 2.0, frag2.rect.y0 + 10.0),
+        )
+    };
+    s3.pointer(&PointerEvent::new(PointerKind::Down, h_start.x, h_start.y), v).unwrap();
+    assert_eq!(s3.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(0, 0, 0, 1));
+    assert_eq!(s3.doc().unwrap().selection.text.and_then(|t| t.frame).map(|f| f.0), Some(h1_id));
+    s3.pointer(&PointerEvent::new(PointerKind::Drag, h_repeat.x, h_repeat.y), v).unwrap();
+    s3.pointer(&PointerEvent::new(PointerKind::Up, h_repeat.x, h_repeat.y), v).unwrap();
+    assert_eq!(s3.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(0, 0, 0, 1));
+    assert_eq!(s3.doc().unwrap().selection.text.and_then(|t| t.frame).map(|f| f.0), Some(h2_id));
+}
+
+fn assert_document_switch_cancels_edge_drag(v: crate::ViewInfo) {
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    // Switching the active document mid-drag cancels the transient edge gesture so Document B's selection stays untouched.
+    let mut s4 = Session::new();
+    s4.execute("file.new", &json!({"pages": 1})).unwrap();
+    let d0_f = s4.execute("frame.create", &json!({"rect": [72, 72, 432, 400], "content": "text", "text": ""})).unwrap();
+    let d0_fid = d0_f["id"].as_u64().unwrap();
+    let d0_sid = d0_f["story"].as_u64().unwrap();
+    s4.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap();
+    s4.execute("edit.deselectAll", &json!({})).unwrap();
+    let (d0_col0, d0_col2) = {
+        let st = s4.doc().unwrap();
+        let layout = s4.layout();
+        let loc = st.doc.find(doc::ItemId(d0_fid)).unwrap();
+        let xf = layout.xf(loc.spread) * st.doc.text_xf(st.doc.item_at(&loc).unwrap());
+        let frag = &s4.cache.get(&st.doc, doc::StoryId(d0_sid), None).frames[0].tables[0];
+        (
+            xf * designcraft_geom::Point::new(frag.cell(0, 0).unwrap().rect.center().x, frag.rect.y0 - 2.0),
+            xf * designcraft_geom::Point::new(frag.cell(0, 2).unwrap().rect.center().x, frag.rect.y0 - 2.0),
+        )
+    };
+    s4.execute("file.new", &json!({"pages": 1})).unwrap();
+    let d1_f = s4.execute("frame.create", &json!({"rect": [72, 72, 432, 400], "content": "text", "text": ""})).unwrap();
+    let d1_sid = d1_f["story"].as_u64().unwrap();
+    let d1_tid = s4.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    s4.execute("table.select", &json!({"story": d1_sid, "table": d1_tid, "rows": [2, 2], "cols": [2, 2]})).unwrap();
+
+    s4.execute("file.activate", &json!({"index": 0})).unwrap();
+    s4.set_tool("type");
+    s4.pointer(&PointerEvent::new(PointerKind::Down, d0_col0.x, d0_col0.y), v).unwrap();
+    assert!(s4.tool_busy());
+    assert_eq!(s4.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(0, 0, 2, 0));
+
+    s4.execute("file.activate", &json!({"index": 1})).unwrap();
+    assert!(!s4.tool_busy());
+    s4.pointer(&PointerEvent::new(PointerKind::Drag, d0_col2.x, d0_col2.y), v).unwrap();
+    s4.pointer(&PointerEvent::new(PointerKind::Up, d0_col2.x, d0_col2.y), v).unwrap();
+    assert_eq!(s4.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(2, 2, 2, 2));
 }

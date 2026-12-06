@@ -60,6 +60,8 @@ pub struct TableFrag {
     /// The table rows in the fragment, each with its top and bottom; repeated header and footer
     /// rows are left out.
     pub rows: Vec<(usize, f64, f64)>,
+    /// Repeated header and footer rows in the fragment, each with its top and bottom.
+    pub repeated_rows: Vec<(usize, f64, f64)>,
     pub strokes: Vec<StrokeSeg>,
     /// Index of the fragment's (glyph-less) line in the frame's lines.
     pub line: usize,
@@ -101,6 +103,10 @@ impl TableFrag {
             }
         }
         for r in &mut self.rows {
+            r.1 += dy;
+            r.2 += dy;
+        }
+        for r in &mut self.repeated_rows {
             r.1 += dy;
             r.2 += dy;
         }
@@ -528,6 +534,7 @@ fn emit(
         rect: Rect::new(x0, top, right, bottom),
         cells,
         rows: rows.iter().filter(|r| !r.2).map(|&(r, y, _)| (r, y, y + heights[r])).collect(),
+        repeated_rows: rows.iter().filter(|r| r.2).map(|&(r, y, _)| (r, y, y + heights[r])).collect(),
         strokes,
         line,
         first,
@@ -883,23 +890,11 @@ pub fn table_row_at_y(frag: &TableFrag, y: f64, clamp: bool) -> Option<usize> {
         return None;
     }
     let y = y.clamp(frag.rect.y0, frag.rect.y1);
-    if let Some(&(r, _, _)) = frag.rows.iter().find(|&&(_, top, bottom)| y >= top && y < bottom) {
+    let bands = || frag.rows.iter().chain(&frag.repeated_rows);
+    if let Some(&(r, _, _)) = bands().find(|&&(_, top, bottom)| y >= top && y < bottom) {
         return Some(r);
     }
-    let repeated = |inclusive: bool| {
-        frag.cells
-            .iter()
-            .filter(|c| c.repeated && c.rect.y0 <= y && if inclusive { y <= c.rect.y1 } else { y < c.rect.y1 })
-            .min_by(|a, b| a.rect.height().total_cmp(&b.rect.height()))
-            .map(|c| c.row)
-    };
-    if let Some(r) = repeated(false) {
-        return Some(r);
-    }
-    if let Some(&(r, _, _)) = frag.rows.iter().rfind(|&&(_, top, bottom)| y >= top && y <= bottom) {
-        return Some(r);
-    }
-    repeated(true)
+    bands().filter(|&&(_, top, bottom)| y >= top && y <= bottom).max_by(|a, b| a.2.total_cmp(&b.2)).map(|&(r, _, _)| r)
 }
 
 /// The table selection edge (top edge for a column, start edge for a row, top-start corner for the
@@ -932,10 +927,10 @@ pub fn hit_table_edge(
         let rtl = table.options.direction == designcraft_doc::TextDirection::RightToLeft;
         let top_row_h = t
             .rows
-            .first()
-            .filter(|(_, top, _)| (*top - t.rect.y0).abs() <= 0.01)
+            .iter()
+            .chain(&t.repeated_rows)
+            .find(|(_, top, _)| (*top - t.rect.y0).abs() <= 0.01)
             .map(|(_, top, bottom)| bottom - top)
-            .or_else(|| t.cells.iter().filter(|c| (c.rect.y0 - t.rect.y0).abs() <= 0.01).map(|c| c.rect.height()).reduce(f64::min))
             .unwrap_or_else(|| t.rect.height());
         let start_col_w = table.columns.first().map_or(0.0, |c| c.width);
         let inner_y = (tol * 0.75).min((top_row_h * 0.25).max(0.0));

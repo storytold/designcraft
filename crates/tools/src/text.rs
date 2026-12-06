@@ -84,6 +84,7 @@ struct EdgeSelect {
     axis: EdgeAxis,
     anchor: (usize, usize),
     last: (usize, usize),
+    last_frame: ItemId,
     frag_rect: Rect,
     inv: Affine,
     cursor: Cursor,
@@ -107,42 +108,72 @@ fn select_cursor(d: Vec2) -> Cursor {
     }
 }
 
-fn hit_item_with_tol(cx: &ToolContext, pos: Point, px: f64) -> Option<ItemId> {
-    let (sr, sp) = cx.layout.spread_at(pos)?;
-    let tol = cx.tol(px);
-    match sr {
-        SpreadRef::Doc(si) => cx.doc.hit_item(si, sp, tol),
-        SpreadRef::Parent(_) => cx.doc.hit_parent_item(sr, sp, tol),
-    }
+enum FrameEdge {
+    Hit(EdgeHit),
+    Occluded,
+    Miss,
 }
 
-/// The table selection edge (top edge, start edge, or top-start corner) near canvas point `pos`.
-fn edge_at(cx: &ToolContext, pos: Point) -> Option<EdgeHit> {
-    let id = cx.hit(pos).map(|(_, id)| id).or_else(|| hit_item_with_tol(cx, pos, EDGE_OUTER_PX * 1.5))?;
-    let it = cx.doc.item(id)?;
-    let sid = it.text_frame()?.story;
-    let story = cx.doc.story(sid)?;
+fn edge_at_frame(cx: &ToolContext, sr: SpreadRef, it: &designcraft_doc::Item, pos: Point) -> FrameEdge {
+    let Some(sid) = it.text_frame().map(|tf| tf.story) else { return FrameEdge::Miss };
+    let Some(story) = cx.doc.story(sid) else { return FrameEdge::Miss };
     if story.tables.is_empty() {
-        return None;
+        return FrameEdge::Miss;
     }
-    let xf = cx.item_canvas_xf(id)? * cx.doc.text_xf(it);
+    let xf = cx.layout.xf(sr) * cx.doc.text_xf(it);
     let det = xf.determinant().abs();
     if !(det.is_finite() && det > 1e-12) {
-        return None;
+        return FrameEdge::Miss;
     }
     let inv = xf.inverse();
     let local = inv * pos;
     let cs = cx.cache.get(cx.doc, sid, None);
-    let fi = cs.frames.iter().position(|f| f.frame == id)?;
-    let hit = compose::hit_table_edge(&cs, fi, &story.tables, local, cx.tol(EDGE_OUTER_PX) / det.sqrt())?;
-    let d_inner = match hit.edge {
-        compose::TableEdge::Column(_) => Vec2::new(0.0, 1.0),
-        compose::TableEdge::Row(_) => Vec2::new(if hit.rtl { -1.0 } else { 1.0 }, 0.0),
-        compose::TableEdge::Table => Vec2::new(if hit.rtl { -1.0 } else { 1.0 }, 1.0),
+    let Some(fi) = cs.frames.iter().position(|f| f.frame == it.id) else {
+        return FrameEdge::Miss;
     };
-    let origin = xf * Point::ORIGIN;
-    let d = (xf * Point::new(d_inner.x, d_inner.y)) - origin;
-    Some(EdgeHit { frame: id, story: sid, hit, inv, cursor: select_cursor(d) })
+    if let Some(hit) = compose::hit_table_edge(&cs, fi, &story.tables, local, cx.tol(EDGE_OUTER_PX) / det.sqrt()) {
+        let d_inner = match hit.edge {
+            compose::TableEdge::Column(_) => Vec2::new(0.0, 1.0),
+            compose::TableEdge::Row(_) => Vec2::new(if hit.rtl { -1.0 } else { 1.0 }, 0.0),
+            compose::TableEdge::Table => Vec2::new(if hit.rtl { -1.0 } else { 1.0 }, 1.0),
+        };
+        let origin = xf * Point::ORIGIN;
+        let d = (xf * Point::new(d_inner.x, d_inner.y)) - origin;
+        return FrameEdge::Hit(EdgeHit { frame: it.id, story: sid, hit, inv, cursor: select_cursor(d) });
+    }
+    if cs.frames[fi].tables.iter().any(|t| t.rect.contains(local)) {
+        return FrameEdge::Occluded;
+    }
+    FrameEdge::Miss
+}
+
+/// The table selection edge (top edge, start edge, or top-start corner) near canvas point `pos`.
+fn edge_at(cx: &ToolContext, pos: Point) -> Option<EdgeHit> {
+    let (sr, sp) = cx.layout.spread_at(pos)?;
+    let spread = cx.doc.spread(sr)?;
+    let has_tables = spread.items.iter().any(|it| it.text_frame().and_then(|tf| cx.doc.story(tf.story)).is_some_and(|s| !s.tables.is_empty()));
+    if !has_tables {
+        return None;
+    }
+    let is_parent = matches!(sr, SpreadRef::Parent(_));
+    let hit_tol = cx.tol(4.0);
+    let mut items: Vec<&designcraft_doc::Item> = spread.items.iter().map(std::sync::Arc::as_ref).collect();
+    items.sort_by_key(|it| cx.doc.layer_rank(it.layer));
+    for it in items.into_iter().rev() {
+        let layer = cx.doc.layer(it.layer);
+        if it.hidden || layer.is_some_and(|l| !l.visible || l.locked) || (is_parent && it.locked) {
+            continue;
+        }
+        match edge_at_frame(cx, sr, it, pos) {
+            FrameEdge::Hit(hit) => return Some(hit),
+            FrameEdge::Occluded => return None,
+            FrameEdge::Miss => {}
+        }
+        if designcraft_doc::edit_hit(it, sp, hit_tol) {
+            return None;
+        }
+    }
+    None
 }
 
 fn edge_anchor(cx: &ToolContext, story: StoryId, table: u64, axis: EdgeAxis, idx: usize, shift: bool) -> (usize, usize) {
@@ -399,6 +430,7 @@ impl TypeTool {
                 axis,
                 anchor,
                 last: range,
+                last_frame: e.frame,
                 frag_rect: e.hit.rect,
                 inv: e.inv,
                 cursor: e.cursor,
@@ -521,10 +553,11 @@ impl TypeTool {
                     (frame, (e.anchor.0.min(r), e.anchor.1.max(r)))
                 }
             };
-            if next == e.last {
+            if next == e.last && frame == e.last_frame {
                 return vec![];
             }
             e.last = next;
+            e.last_frame = frame;
             return vec![edge_select_action(e.story, e.table, frame, e.axis, next)];
         }
         if self.cell_drag.is_some() {

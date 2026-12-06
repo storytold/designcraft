@@ -1913,6 +1913,49 @@ fn type_tool_selects_table_columns_rows_and_table_from_edges() {
         t.pointer(&cx, &PointerEvent::new(PointerKind::Down, rtl_row.x, rtl_row.y)),
         vec![Action::Exec("table.select".into(), serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "rows": [1, 1], "what": "row"}))]
     );
+
+    assert_overflow_table_edge_selection();
+}
+
+fn assert_overflow_table_edge_selection() {
+    // Table wider than its text frame: columns extending past the frame still hit while front items occlude them.
+    let mut od = Document::new(&NewDocument::default());
+    let olid = od.default_layer();
+    let (oid, osid) = od.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 200.0, 400.0), olid, "", ParaFormat::default()).unwrap();
+    let otid = od.alloc();
+    od.story_mut(osid).unwrap().insert_table(0, designcraft_doc::Table::new(otid, 3, 3, 0, 0, 240.0));
+    let behind = ItemId(od.alloc());
+    od.insert_item(SpreadRef::Doc(0), Item::new(behind, olid, Shape::Rectangle, shapes::rectangle(Rect::new(220.0, 60.0, 380.0, 140.0))), Some(0))
+        .unwrap();
+    let (os, oc, ol) = (Selection::default(), Cache::new(), CanvasLayout::new(&od, false));
+    let ocx = ctx(&od, &os, &oc, &ol);
+    let oit = od.item(oid).unwrap();
+    let ocs = oc.get(&od, osid, None);
+    let ofrag = &ocs.frames[0].tables[0];
+    let oxf = ocx.item_canvas_xf(oid).unwrap() * od.text_xf(oit);
+    let over_col2 = oxf * Point::new(ofrag.cell(0, 2).unwrap().rect.center().x, ofrag.rect.y0 - 2.0);
+    assert!(over_col2.x > 250.0, "column 2 extends beyond the 100 pt frame: {over_col2:?}");
+    let mut t = create("type");
+    assert_eq!(t.cursor(&ocx, over_col2, Mods::default()), Cursor::TableSelectS);
+    assert_eq!(
+        t.pointer(&ocx, &PointerEvent::new(PointerKind::Down, over_col2.x, over_col2.y)),
+        vec![Action::Exec(
+            "table.select".into(),
+            serde_json::json!({"story": osid.0, "table": otid, "frame": oid.0, "cols": [2, 2], "what": "column"})
+        )]
+    );
+    assert!(t.pointer(&ocx, &PointerEvent::new(PointerKind::Up, over_col2.x, over_col2.y)).is_empty());
+
+    let front = ItemId(od.alloc());
+    od.insert_item(SpreadRef::Doc(0), Item::new(front, olid, Shape::Rectangle, shapes::rectangle(Rect::new(220.0, 60.0, 380.0, 140.0))), None)
+        .unwrap();
+    let ocx_front = ctx(&od, &os, &oc, &ol);
+    assert_eq!(t.cursor(&ocx_front, over_col2, Mods::default()), Cursor::Text);
+    assert!(!matches!(
+        t.pointer(&ocx_front, &PointerEvent::new(PointerKind::Down, over_col2.x, over_col2.y)).as_slice(),
+        [Action::Exec(cmd, _)] if cmd == "table.select"
+    ));
+    let _ = t.pointer(&ocx_front, &PointerEvent::new(PointerKind::Up, over_col2.x, over_col2.y));
 }
 
 #[test]
