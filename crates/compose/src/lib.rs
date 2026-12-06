@@ -5189,8 +5189,10 @@ fn insert_kashidas(line: &mut Vec<Glyph>, text: &str, pp: &ParaProps, seg: usize
 /// when shaping the word's text again doesn't give the glyphs on the line (substituted or
 /// generated text, features the default shaping doesn't use), so nothing is changed blindly.
 fn lengthen_word(line: &[Glyph], text: &str, i: usize, seg: usize, room: f64, most: usize) -> Option<(Range<usize>, Vec<Glyph>, f64)> {
-    let start = (seg..=i).rev().take_while(|&j| !line[j].is_space()).last()?;
-    let end = (i + 1..line.len()).find(|&j| line[j].is_space()).unwrap_or(line.len());
+    // A word ends at a space, and at a forced line break or the paragraph's end on the line.
+    let ends = |g: &Glyph| g.is_space() || matches!(g.ch, designcraft_doc::FORCED_LINE_BREAK | '\n') || designcraft_doc::is_break_char(g.ch);
+    let start = (seg..=i).rev().take_while(|&j| !ends(&line[j])).last()?;
+    let end = (i + 1..line.len()).find(|&j| ends(&line[j])).unwrap_or(line.len());
     let word = line.get(start..end)?;
     let n = line.get(i + 1)?;
     let first = word.first()?;
