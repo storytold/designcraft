@@ -1567,6 +1567,88 @@ fn a_drop_cap_of_no_characters_leaves_a_cell_number_on_its_stop() {
     assert!(x.is_some_and(|x| (x - 34.0).abs() < 0.01), "the decimal point sits on the stop: {x:?}");
 }
 
+/// A cell paragraph with a right indent tab of its own isn't lined up on its first stop (#3733):
+/// its number stays at the left of the cell, and the right indent tab sets what follows it.
+#[test]
+fn a_right_indent_tab_in_a_cell_leaves_its_number_at_the_left() {
+    let text = format!("12.34{}X", story::RIGHT_INDENT_TAB);
+    let cs = cell_with_a_stop(&text, TabAlign::Char, 100.0, None);
+    let first = all_lines(&cs).iter().flat_map(|l| &l.glyphs).find(|g| g.len > 0 && g.visible).map(|g| g.x);
+    assert!(first.is_some_and(|x| x.abs() < 0.01), "the number starts at the cell's edge: {first:?}");
+}
+
+/// A one-cell table holding `number` with `local` applied to it. Its paragraph is in style "Cell",
+/// whose character attributes are `chars` and whose one stop, at 30 pt, aligns with `align` on
+/// ".". The cell's first baseline is `first`.
+fn cell_in_a_style(
+    number: &str,
+    chars: designcraft_doc::CharAttrs,
+    local: impl FnMut(&mut designcraft_doc::CharFormat),
+    first: designcraft_doc::FirstBaseline,
+    align: TabAlign,
+) -> std::sync::Arc<ComposedStory> {
+    let stop = designcraft_doc::TabStop { position: 30.0, align, leader: String::new(), align_on: ".".into() };
+    let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 200.0), ParaAttrs::default());
+    std::sync::Arc::make_mut(&mut d.styles).paragraph.push(designcraft_doc::ParagraphStyle {
+        name: "Cell".into(),
+        based_on: None,
+        next_style: None,
+        para: ParaAttrs { tabs: Some(vec![stop]), ..Default::default() },
+        chars,
+        shortcut: String::new(),
+    });
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    table.cells[0] = designcraft_doc::Cell::with_text(number, ParaFormat { style: "Cell".into(), ..Default::default() });
+    table.cells[0].insets = [0.0; 4];
+    table.cells[0].first_baseline = first;
+    table.cells[0].text.format_chars(0..number.len(), local);
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed").text.clone()
+}
+
+/// The tab a table cell lines up with (#3733) is set in the formatting of the number after it.
+/// A paragraph style's underline that the number turns off doesn't rule the gap before it, and an
+/// underline on the number alone does.
+#[test]
+fn the_tab_a_table_cell_lines_up_with_is_ruled_only_where_its_text_is() {
+    use designcraft_doc::{CharAttrs, FirstBaseline};
+    let ruled = |chars: CharAttrs, underline: bool| {
+        let cs = cell_in_a_style("12.34", chars, |f| f.over.underline = Some(underline), FirstBaseline::Ascent, TabAlign::Char);
+        let lines = all_lines(&cs);
+        let glyphs: Vec<_> = lines.iter().flat_map(|l| &l.glyphs).collect();
+        let tab = glyphs.iter().find(|g| g.rendered_char == '\t').expect("the cell lines up on a tab");
+        let digit = glyphs.iter().find(|g| g.len > 0).expect("the number is set");
+        (cs.styles[tab.style as usize].underline, cs.styles[digit.style as usize].underline)
+    };
+    assert_eq!(ruled(CharAttrs { underline: Some(true), ..Default::default() }, false), (false, false));
+    assert_eq!(ruled(CharAttrs::default(), true), (true, true));
+}
+
+/// With an Em Box Height first baseline, the tab a table cell lines up with (#3733) keeps the
+/// baseline of the number's font. The paragraph's font has a taller em box.
+#[test]
+fn the_tab_a_table_cell_lines_up_with_keeps_the_em_box_of_its_text() {
+    use designcraft_doc::{CharAttrs, FirstBaseline};
+    // A CJK font (JIS code page) without its `BASE` table, whose one-em typo box tops 0.9 em above
+    // the baseline. Source Sans 3, the number's font, tops 0.83 em.
+    let mut b = test_font("EmBoxCell 900", Some(&[(TYPO_ASCENDER, 900), (TYPO_DESCENDER, -100), (CODE_PAGES_HIGH, 1 << 1)]));
+    let tables = u16::from_be_bytes([b[4], b[5]]) as usize;
+    let rec = (0..tables).map(|t| 12 + 16 * t).find(|&r| &b[r..r + 4] == b"BASE").unwrap();
+    b[rec..rec + 4].copy_from_slice(b"BASX");
+    designcraft_fonts::FontDb::global().add_font(b);
+    let chars = CharAttrs { font_family: Some("EmBoxCell 900".into()), font_style: Some("Regular".into()), size: Some(10.0), ..Default::default() };
+    let baseline = |align| {
+        let number = |f: &mut designcraft_doc::CharFormat| {
+            f.over.font_family = Some("Source Sans 3".into());
+            f.over.font_style = Some("Regular".into());
+        };
+        all_lines(&cell_in_a_style("12.34", chars.clone(), number, FirstBaseline::EmboxHeight, align))[0].baseline
+    };
+    let (on_stop, flush) = (baseline(TabAlign::Char), baseline(TabAlign::Left));
+    assert!((on_stop - flush).abs() < 1e-6, "{on_stop} vs {flush}");
+}
+
 const SWATCH_TEXT: &str = "Color holds it all together. A restrained palette of two or three swatches, applied consistently to headlines, rules and backgrounds, gives a publication its voice. Spot inks, tints and gradients are all just named swatches, so a single change ripples through every page.";
 
 /// Worst word-space ratio (excluding last lines) of `text` in a narrow justified column.

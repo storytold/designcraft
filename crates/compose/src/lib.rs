@@ -5565,19 +5565,21 @@ struct TabMeasure {
 }
 
 /// Does paragraph `pp` with text `text`, in a table cell, line up on its first tab stop without a
-/// tab of its own? It has text and no tab, is left aligned (another alignment overrides the
-/// stop), and its first stop aligns on a character.
+/// tab of its own? It has text and no tab (nor a right indent tab), is left aligned (another
+/// alignment overrides the stop), and its first stop aligns on a character.
 fn aligns_on_cell_tab(pp: &ParaProps, text: &str) -> bool {
     !text.is_empty()
-        && !text.contains('\t')
+        && !text.contains(['\t', story::RIGHT_INDENT_TAB])
         && pp.align == Align::Left
         && pp.direction != designcraft_doc::TextDirection::RightToLeft
         && pp.tabs.iter().min_by(|a, b| a.position.total_cmp(&b.position)).is_some_and(|t| t.align == TabAlign::Char)
 }
 
 /// Put the tab that lines a table cell's paragraph up on its stop ([`aligns_on_cell_tab`]) before
-/// its glyphs. It only moves the text along the line, so it takes the height of the character
-/// after it, as a tab typed there would: the line's height and first baseline stay the text's.
+/// its glyphs. It only moves the text along the line, so it is set in the font, size and character
+/// style of the character after it, as a tab typed in that character's formatting would be. The
+/// line's height and first baseline stay the text's, and the tab is underlined or struck through
+/// only when the text is.
 fn prepend_cell_tab(
     db: &ScopedFonts<'_>,
     glyphs: &mut Vec<Glyph>,
@@ -5588,8 +5590,12 @@ fn prepend_cell_tab(
 ) {
     let n = prepend_label(db, glyphs, "\t", at, base, env, table);
     let Some(next) = glyphs.get(n) else { return };
+    let (face, gid) = (next.face, next.face.glyph_for(' '));
+    let scale = (next.sx, next.sy, next.space, next.style, next.character_alignment, next.leading_model);
     let height = (next.size, next.ascent, next.typo_ascent, next.descent, next.leading, next.cap, next.xh, next.shift);
     for g in glyphs.iter_mut().take(n) {
+        (g.face, g.gid) = (face, gid);
+        (g.sx, g.sy, g.space, g.style, g.character_alignment, g.leading_model) = scale;
         (g.size, g.ascent, g.typo_ascent, g.descent, g.leading, g.cap, g.xh, g.shift) = height;
     }
 }
