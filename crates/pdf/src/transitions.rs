@@ -97,7 +97,8 @@ impl Xref {
 }
 
 /// Byte range of object `id`'s body (between `obj` and `endobj`) where `xref` places it; `None`
-/// when the object is free, unknown, or its header isn't there.
+/// when the object is free, unknown, or its header isn't there. The body ends at the first `endobj`
+/// after the header, found by byte search: enough for the catalog, page and metadata objects read here.
 pub(crate) fn object(pdf: &[u8], xref: &Xref, id: usize) -> Option<std::ops::Range<usize>> {
     let start = (*xref.0.get(&id)?)?;
     let head = format!("{id} 0 obj");

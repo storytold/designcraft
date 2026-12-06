@@ -369,9 +369,14 @@ mod tests {
     /// Placements of one asset share one embedded file (`/EmbeddedFile`), each with its own screen annotation.
     #[test]
     fn placements_of_one_asset_embed_it_once() {
-        let mut pdf = b"%PDF-1.4\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>\nendobj\n".to_vec();
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut table = String::from("xref\n0 4\n0000000000 65535 f \n");
+        for (id, body) in ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>", "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>"].iter().enumerate() {
+            table.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+            pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", id + 1).as_bytes());
+        }
         let xref = pdf.len();
-        pdf.extend_from_slice(format!("xref\n0 4\n0000000000 65535 f \ntrailer\n<</Size 4/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        pdf.extend_from_slice(format!("{table}trailer\n<</Size 4/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
         let data = std::sync::Arc::new(vec![7u8; 5000]);
         let other = std::sync::Arc::new(vec![9u8; 3000]);
         let m = |d: &std::sync::Arc<Vec<u8>>| {
