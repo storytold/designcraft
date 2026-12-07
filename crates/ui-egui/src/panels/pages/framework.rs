@@ -34,9 +34,9 @@ use serde_json::json;
 
 use super::{
     Act, BADGE, DIVIDER_H, FOOTER_H, LAYOUT_HEADER_H, MenuEntry, NEW_PARENT_H, PageDrag, PageDrop, ParentRow, Plan, SELECTED_TINT, ThumbOf,
-    apply_drop, empty_entries, explicit_selection, layout_entries, layout_index, layout_size, open_create_alternate, open_layout_options,
-    page_entries, parent_entries, select_page_range, select_parent, select_single_page, select_spread_pages, spread_label, spread_range, thumb,
-    tile_width, toggle_page_selection, truncate,
+    apply_drop, clear_page_selection, empty_entries, explicit_selection, layout_entries, layout_index, layout_size, open_create_alternate,
+    open_layout_options, page_entries, parent_entries, select_page_range, select_parent, select_single_page, select_spread_pages, spread_label,
+    spread_range, thumb, tile_width, toggle_page_selection, truncate,
 };
 use crate::DesignApp;
 use crate::icons;
@@ -553,12 +553,7 @@ fn parents_list(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
     let mut selected = active.map_or_else(Selection::default, Selection::single);
     let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), p.parents_h));
     let new_label = tr("New Parent");
-    let drag_pages_id = ui.scope_id().with("parent-drag-pages");
-    let drag_pages = ctx
-        .data(|d| d.get_temp::<(u64, Vec<usize>)>(drag_pages_id))
-        .filter(|(uid, _)| *uid == p.uid)
-        .map(|(_, pages)| pages)
-        .unwrap_or_else(|| p.selected_pages.clone());
+    let drag_pages = p.selected_pages.clone();
     let out = ui
         .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             ui.set_min_size(rect.size());
@@ -595,26 +590,16 @@ fn parents_list(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
     let mut picked = None;
     let mut edit = None;
     let mut menu = None;
-    let mut pointer_lead = false;
-    let mut committed = false;
     // An arrow key that moves the selection over New Parent does not make a parent; a click or Enter on it does.
     let by_keys = out.events.iter().any(|event| matches!(event, CollectionEvent::LeadMoved { by: LeadSource::Keys, .. }));
     for event in out.events {
         match event {
             CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
-                committed = true;
                 if let Some(key) = keys.last().copied().filter(|key| !(by_keys && *key == ParentKey::New)) {
                     picked = Some(key);
                 }
             }
-            // The lead moves on the press, the pick comes on the release: New Parent is an action, so only the pick runs it
-            // (the press and the release would make two parents).
-            CollectionEvent::LeadMoved { key, by: LeadSource::Pointer } if key != ParentKey::New => {
-                pointer_lead = true;
-                picked = Some(key);
-            }
             CollectionEvent::Activate(key) => {
-                committed = true;
                 picked = Some(key);
                 edit = Some(key);
             }
@@ -622,14 +607,11 @@ fn parents_list(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
             _ => {}
         }
     }
-    let primary_down = ctx.input(|i| i.pointer.primary_down());
-    if pointer_lead && !committed && primary_down {
-        ctx.data_mut(|d| d.insert_temp(drag_pages_id, (p.uid, p.selected_pages.clone())));
-    } else if !primary_down || committed {
-        ctx.data_mut(|d| d.remove_temp::<(u64, Vec<usize>)>(drag_pages_id));
-    }
     match picked {
-        Some(ParentKey::None) => select_parent(app, None),
+        Some(ParentKey::None) => {
+            select_parent(app, None);
+            clear_page_selection(app);
+        }
         Some(ParentKey::Parent(id)) => select_parent(app, Some(id)),
         // New Parent in one click: the next free prefix (B, C…), named Parent.
         Some(ParentKey::New) => {
@@ -729,6 +711,9 @@ fn parent_tile(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document
         .show_at(ui, tile);
     if let Some(click) = out.click {
         select_parent(app, id);
+        if id.is_none() {
+            clear_page_selection(app);
+        }
         if click.double
             && let Some(id) = id
         {
@@ -919,11 +904,7 @@ fn page(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &P
     let selected = p.selected_pages.contains(&abs);
     let name = app.session.page_label(abs);
     let drag_pages = if selected && p.selected_pages.len() > 1 { p.selected_pages.clone() } else { vec![abs] };
-    let badge = if drag_pages.len() > 1 {
-        crate::i18n::tr(&app.ui.language, "{count} Pages").replace("{count}", &drag_pages.len().to_string())
-    } else {
-        name.clone()
-    };
+    let badge = if drag_pages.len() > 1 { crate::i18n::count_label(&app.ui.language, "pages", drag_pages.len()) } else { name.clone() };
     let tex = (p.thumbnails && ui.is_rect_visible(at)).then(|| thumb(app, &ctx, ThumbOf::Page(abs), p.th)).flatten();
     let out = PageCell::button(format!("Page {name}"))
         .id_salt(("pages_page", abs))
@@ -1049,13 +1030,14 @@ enum SizePick {
 }
 
 /// An action of the footer.
-fn footer_button(ui: &mut Ui, icon: &'static str, selected: bool, label: &str, id: egui::Id, popup: bool) -> egui::Response {
+fn footer_button(ui: &mut Ui, icon: &'static str, selected: bool, enabled: bool, label: &str, id: egui::Id, popup: bool) -> egui::Response {
     let glyph = PanelIcon(icon);
     let mut button = IconButton::new(IconSpec::glyph(&glyph))
         .label(label.to_owned())
         .id(id)
         .size(craft_theme::ControlSize::Sm)
         .variant(Variant::GHOST)
+        .enabled(enabled)
         .selected(selected)
         .tooltip(label.to_owned());
     if popup {
@@ -1094,6 +1076,7 @@ pub(super) fn footer(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Do
 fn footer_contents(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, cur: usize) {
     let explicit = explicit_selection(app, doc);
     let delete_targets: Vec<usize> = explicit.clone().unwrap_or_else(|| vec![cur]);
+    let can_delete = !delete_targets.is_empty();
     let fallback_targets: Vec<usize> = explicit.filter(|v| !v.is_empty()).unwrap_or_else(|| vec![cur]);
     // A page has an absolute index: retire held input when its document, revision or current-page target changes.
     let target = app.session.active().map(|st| (st.uid, st.identity_epoch, st.revision, st.editing_parents));
@@ -1108,15 +1091,14 @@ fn footer_contents(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Docu
             .replace("{spreads}", &doc.spreads.len().to_string());
         Text::new(counts).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if footer_button(ui, "trash", false, &tr("Delete selected pages"), footer_id.with("trash"), false).clicked() && !delete_targets.is_empty()
-            {
+            if footer_button(ui, "trash", false, can_delete, &tr("Delete selected pages"), footer_id.with("trash"), false).clicked() && can_delete {
                 let _ = crate::dialogs::delete_pages(app, delete_targets.clone());
             }
             // Create new page; pages dropped on it are duplicated at the end of the document.
             let create = tr("Create new page");
             let shown = DropAction::new(|payload: &PageDrag| matches!(payload, PageDrag::Pages(_)))
                 .id(footer_id.with("plus-drop"))
-                .show(ui, |ui, _| footer_button(ui, "plus", dragging, &create, footer_id.with("plus"), false));
+                .show(ui, |ui, _| footer_button(ui, "plus", dragging, true, &create, footer_id.with("plus"), false));
             let plus = shown.inner.unwrap_or_else(|| shown.output.response.clone());
             match shown.output.dropped {
                 Some(PageDrag::Pages(pages)) => {
@@ -1144,7 +1126,7 @@ fn footer_contents(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Docu
             // Edit page size: InDesign's presets for the selected page(s), or Custom Page Size….
             let lead = fallback_targets.first().copied().unwrap_or(cur);
             let one_based: Vec<usize> = fallback_targets.iter().map(|&p| p + 1).collect();
-            let size = footer_button(ui, "panel-pages", false, &tr("Edit page size"), footer_id.with("panel-pages"), true);
+            let size = footer_button(ui, "panel-pages", false, true, &tr("Edit page size"), footer_id.with("panel-pages"), true);
             let picked = Menu::new(tr("Edit page size"))
                 .id(footer_id.with("size-menu"))
                 .opened_by(&size, Trigger::Click)

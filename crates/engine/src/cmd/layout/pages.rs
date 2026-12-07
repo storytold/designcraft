@@ -637,6 +637,8 @@ mod move_pages_tests {
             json!({"pages": [0], "after": 6}),
             json!({"pages": [0, 2], "to": 5}),
             json!({"pages": [0], "before": -1}),
+            json!({"from": 0, "to": 2, "before": 1}),
+            json!({"from": 0, "to": 2, "after": 5}),
         ] {
             assert!(s.execute("layout.pages.move", &bad).is_err(), "{bad}");
             assert_eq!(ids(&s), snap, "{bad}");
@@ -669,7 +671,15 @@ mod move_pages_tests {
         assert_eq!(s.doc().unwrap().doc.page_count(), 8);
 
         let undo_len = s.doc().unwrap().history.undo.len();
-        for bad in [json!({"spread": 0, "spreads": [0]}), json!({"spreads": []}), json!({"spreads": [0], "to": 0}), json!({"spreads": [99]})] {
+        for bad in [
+            json!({"spread": 0, "spreads": [0]}),
+            json!({"spreads": []}),
+            json!({"spreads": [0], "to": 0}),
+            json!({"spreads": [0], "to": -1}),
+            json!({"spreads": [0], "to": 1.5}),
+            json!({"spreads": [0], "to": "2"}),
+            json!({"spreads": [99]}),
+        ] {
             assert!(s.execute("layout.pages.duplicateSpread", &bad).is_err(), "{bad}");
             assert_eq!(s.doc().unwrap().doc.page_count(), 8, "{bad}");
             assert_eq!(s.doc().unwrap().history.undo.len(), undo_len, "{bad}");
@@ -795,5 +805,34 @@ mod move_pages_tests {
             copied_pg.x,
             copied_pg.guides[0].position
         );
+    }
+
+    #[test]
+    fn doc_state_shares_and_bounds_removed_page_tracking() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+        let mut doc_a = (*s.doc().unwrap().doc).clone();
+        doc_a.insert_pages(Some(0), 600, None).unwrap();
+        let mut doc_b = doc_a.clone();
+        doc_b.insert_pages(Some(600), 600, None).unwrap();
+        doc_b.delete_pages(&(1..=600).collect::<Vec<_>>()).unwrap();
+
+        let st = s.doc_mut().unwrap();
+        st.record_removed_pages(&doc_a);
+        assert_eq!(st.page_removed_at.len(), 600);
+        assert_eq!(st.page_removed_floor, 0);
+        let snap = st.clone_without_history();
+        assert!(std::sync::Arc::ptr_eq(&st.page_removed_at, &snap.page_removed_at));
+
+        st.record_removed_pages(&doc_b);
+        assert!(st.page_removed_at.len() <= 1024);
+        assert_eq!(st.page_removed_at.len(), 600);
+        assert_eq!(st.page_removed_floor, 1);
+
+        let mut huge = (*st.doc).clone();
+        huge.insert_pages(Some(0), 1100, None).unwrap();
+        st.record_removed_pages(&huge);
+        assert!(st.page_removed_at.is_empty());
+        assert_eq!(st.page_removed_floor, 3);
     }
 }

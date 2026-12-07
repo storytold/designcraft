@@ -878,7 +878,7 @@ mod framework_path {
         steps(&mut h, 3);
         assert_eq!(document(&h).page_count(), 8);
 
-        // Footer trash deletes the multi-selection, and does nothing when the last selected page is Cmd/Ctrl-toggled off.
+        // Footer trash deletes the multi-selection, and becomes disabled and inactive when the last selected page is Cmd/Ctrl-toggled off.
         click(&mut h, "Page 2");
         click_mods(&mut h, "Page 3", Modifiers::SHIFT);
         click(&mut h, "Delete selected pages");
@@ -887,8 +887,11 @@ mod framework_path {
         click(&mut h, "Page 1");
         click_mods(&mut h, "Page 1", Modifiers::COMMAND);
         assert!(!selected(&h, "Page 1"));
+        assert!(h.get_by_label("Delete selected pages").accesskit_node().is_disabled());
         click(&mut h, "Delete selected pages");
         assert_eq!(document(&h).page_count(), 6);
+        click(&mut h, "Page 1");
+        assert!(!h.get_by_label("Delete selected pages").accesskit_node().is_disabled());
     }
 
     /// Dragging a selected page moves the whole multi-selection together in one undo step (keeping their relative order
@@ -949,7 +952,8 @@ mod framework_path {
     }
 
     /// Dragging a parent from the parents list onto a selected page applies it to every selected page in one undo
-    /// step, dragging onto an unselected page applies only to that page, and plain clicking clears page selection.
+    /// step (preserving the page selection during and after the drag), dragging onto an unselected page applies only to
+    /// that page, and plain clicking clears page selection.
     #[test]
     fn dragging_parent_from_parents_list_applies_to_selected_pages_while_clicking_clears_selection() {
         let mut app = app_with(5, false);
@@ -966,12 +970,25 @@ mod framework_path {
         click(&mut h, "Page 2");
         click_mods(&mut h, "Page 4", Modifiers::SHIFT);
         let (from, to) = (pos_of(&h, "B-Parent"), pos_of(&h, "Page 3"));
-        drag(&mut h, from, to, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        // Pressing and dragging a parent must keep the target page selection alive rather than clearing it early.
+        assert!(selected(&h, "Page 2") && selected(&h, "Page 3") && selected(&h, "Page 4"));
+        assert!(!selected(&h, "B-Parent"));
+        for n in 1..=5 {
+            event(&mut h, Event::PointerMoved(from + (to - from) * (n as f32 / 5.0)), Modifiers::NONE);
+        }
+        press(&mut h, to, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
         let parents = |h: &Installed| {
             let d = document(h);
             (0..5).map(|i| d.page(i).unwrap().parent).collect::<Vec<_>>()
         };
         assert_eq!(parents(&h), [Some(a_id), Some(b_id), Some(b_id), Some(b_id), Some(a_id)]);
+        assert!(selected(&h, "Page 2") && selected(&h, "Page 3") && selected(&h, "Page 4"));
+        assert!(!selected(&h, "B-Parent"));
 
         h.state_mut().run("edit.undo", json!({})).unwrap();
         steps(&mut h, 3);
@@ -984,13 +1001,14 @@ mod framework_path {
         drag(&mut h, from, to, Modifiers::NONE);
         assert_eq!(parents(&h), [Some(a_id), Some(a_id), Some(a_id), Some(a_id), Some(b_id)]);
 
-        // Plain click on B-Parent without dragging clears the page selection and selects B-Parent.
+        // Plain click on B-Parent without dragging clears the page selection, selects B-Parent, and disables Trash.
         click(&mut h, "Page 2");
         click_mods(&mut h, "Page 4", Modifiers::SHIFT);
         assert!(selected(&h, "Page 2") && selected(&h, "Page 3") && selected(&h, "Page 4"));
         click(&mut h, "B-Parent");
         assert!(!selected(&h, "Page 2") && !selected(&h, "Page 3") && !selected(&h, "Page 4"));
         assert!(selected(&h, "B-Parent"));
+        assert!(h.get_by_label("Delete selected pages").accesskit_node().is_disabled());
     }
 
     /// Dropping non-adjacent selected spreads onto Create duplicates their original pages once (10 pages, not 11) in
@@ -1011,19 +1029,63 @@ mod framework_path {
         assert_eq!(document(&h).page_count(), 8);
     }
 
-    /// Selecting a parent clears all page selections, including the current page (Page 1), rather than falling back to `[cur]`.
+    /// Selecting any parent (`A-Parent` or `[None]`) clears all page selections, including the current page (Page 1),
+    /// rather than falling back to `[cur]`.
     #[test]
     fn clicking_a_parent_clears_all_page_selections_including_current_page() {
-        let mut h = open(app_with(4, false), vec2(300.0, 760.0));
-        click(&mut h, "Page 1");
-        click_mods(&mut h, "Page 3", Modifiers::SHIFT);
-        assert!(selected(&h, "Page 1") && selected(&h, "Page 2") && selected(&h, "Page 3"));
+        for vertical in [true, false] {
+            let mut app = app_with(4, false);
+            app.ui.pages_panel.parents_vertical = vertical;
+            let mut h = open(app, vec2(300.0, 760.0));
+            click(&mut h, "Page 1");
+            click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+            assert!(selected(&h, "Page 1") && selected(&h, "Page 2") && selected(&h, "Page 3"));
 
-        click(&mut h, "A-Parent");
-        assert!(!selected(&h, "Page 1") && !selected(&h, "Page 2") && !selected(&h, "Page 3"));
-        assert!(selected(&h, "A-Parent"));
-        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(Vec::new()));
-        assert_eq!(selected_pages(h.state(), &document(&h), 0, false), Vec::<usize>::new());
+            click(&mut h, "A-Parent");
+            assert!(!selected(&h, "Page 1") && !selected(&h, "Page 2") && !selected(&h, "Page 3"));
+            assert!(selected(&h, "A-Parent"));
+            assert_eq!(explicit_selection(h.state(), &document(&h)), Some(Vec::new()));
+            assert_eq!(selected_pages(h.state(), &document(&h), 0, false), Vec::<usize>::new());
+            assert!(h.get_by_label("Delete selected pages").accesskit_node().is_disabled());
+
+            click(&mut h, "Page 1");
+            click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+            assert!(!h.get_by_label("Delete selected pages").accesskit_node().is_disabled());
+
+            click(&mut h, "[None]");
+            assert!(!selected(&h, "Page 1") && !selected(&h, "Page 2") && !selected(&h, "Page 3"));
+            assert_eq!(explicit_selection(h.state(), &document(&h)), Some(Vec::new()));
+            assert_eq!(selected_pages(h.state(), &document(&h), 0, false), Vec::<usize>::new());
+            assert!(h.get_by_label("Delete selected pages").accesskit_node().is_disabled());
+        }
+    }
+
+    /// Right-clicking a page in a multi-selection duplicates all selected spreads in one undo step, while
+    /// right-clicking an unselected page duplicates only that page's spread.
+    #[test]
+    fn context_menu_duplicate_spreads_duplicates_all_selected_spreads_in_one_undo_step() {
+        let mut h = open(app_with(8, true), vec2(300.0, 900.0));
+        // Spread 1 = [Page 2, Page 3], Spread 4 = [Page 8] -> 2 + 1 = 3 pages added.
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 8", Modifiers::COMMAND);
+        assert!(selected(&h, "Page 2") && selected(&h, "Page 8"));
+
+        // Unselected Page 6 (Spread 3 = [Page 6, Page 7]) keeps singular Duplicate Spread.
+        right_click(&mut h, "Page 6");
+        assert!(h.query_by_label("Duplicate Spread").is_some());
+        assert!(h.query_by_label("Duplicate Spreads").is_none());
+        key(&mut h, Key::Escape);
+
+        // Selected Page 8 offers plural Duplicate Spreads and duplicates Spreads 1 and 4 in one undo step.
+        right_click(&mut h, "Page 8");
+        assert!(h.query_by_label("Duplicate Spreads").is_some());
+        assert!(h.query_by_label("Duplicate Spreads at End of Document").is_some());
+        click(&mut h, "Duplicate Spreads");
+        assert_eq!(document(&h).page_count(), 11);
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page_count(), 8);
     }
 
     /// Alt-dragging either a multi-page selection or a page from a 2-page spread rejects copy instead of falling back

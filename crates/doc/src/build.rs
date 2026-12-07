@@ -720,13 +720,13 @@ impl Document {
         let (Some(&first), Some(&last)) = (moving.first(), moving.last()) else {
             return Ok(());
         };
+        if last.saturating_sub(first).saturating_add(1) == moving.len() && (first..=last.saturating_add(1)).contains(&insert_at) {
+            return Ok(());
+        }
         if !self.supports_multi_page_move() {
             return Err(DocError::Invalid("moving pages with a non-shuffling multi-page spread is not supported".into()));
         }
         let dest = insert_at.saturating_sub(moving.partition_point(|&m| m < insert_at));
-        if last.saturating_sub(first).saturating_add(1) == moving.len() && (first..=last.saturating_add(1)).contains(&insert_at) {
-            return Ok(());
-        }
         let facing = self.settings.facing_pages;
         self.settings.facing_pages = false;
         self.repaginate();

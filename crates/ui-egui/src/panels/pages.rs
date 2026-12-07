@@ -501,7 +501,7 @@ fn page_index_of(doc: &designcraft_doc::Document, id: designcraft_doc::PageId) -
 }
 
 fn page_survives(st: &designcraft_engine::DocState, removal_seq: u64, id: designcraft_doc::PageId) -> bool {
-    st.page_removed_at.get(&id).is_none_or(|&seq| seq <= removal_seq)
+    removal_seq >= st.page_removed_floor && st.page_removed_at.get(&id).is_none_or(|&seq| seq <= removal_seq)
 }
 
 /// Drops stale selection entries once the active document, identity epoch, or selected page IDs leave the live document.
@@ -541,7 +541,7 @@ pub(crate) fn reconcile_selection(app: &mut DesignApp) {
 }
 
 /// Explicit document-page selection for the active document:
-/// - `Some(vec![])` when explicitly cleared (toggling off the last selected page),
+/// - `Some(vec![])` when explicitly cleared (toggling off the last selected page or picking a parent),
 /// - `Some(indices)` (sorted, deduplicated) when at least one selected page still exists,
 /// - `None` when there is no selection for this document or every selected page was deleted.
 pub(super) fn explicit_selection(app: &DesignApp, doc: &designcraft_doc::Document) -> Option<Vec<usize>> {
@@ -765,7 +765,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::show(app, ui, &doc, &plan);
 }
 
-/// The panel menu's page commands, acting on the selected pages (or the current page).
+/// The panel menu's page commands, acting on the selected pages (or the current page; Delete stays disabled when selection was explicitly cleared).
 pub fn panel_menu(app: &mut DesignApp, ui: &mut egui::Ui) {
     reconcile_selection(app);
     let Some(st) = app.session.active() else { return };
@@ -858,15 +858,22 @@ pub(crate) fn selected_parent(app: &DesignApp) -> Option<SpreadId> {
     app.ui.pages_selected_parent.filter(|(u, _)| *u == uid).map(|(_, id)| id)
 }
 
-/// Select parent `id` (None: none) of the active document in the parents list.
-pub(crate) fn select_parent(app: &mut DesignApp, id: Option<SpreadId>) {
+/// Clear all explicitly selected document pages (recording an empty selection so actions do not fall back to `cur`).
+pub(super) fn clear_page_selection(app: &mut DesignApp) {
     if let Some((uid, identity_epoch, removal_seq, checked_revision)) =
         app.session.active().map(|st| (st.uid, st.identity_epoch, st.page_removal_seq, st.revision))
     {
+        app.ui.pages_selection =
+            Some(crate::state::PagesSelection { uid, identity_epoch, removal_seq, checked_revision, pages: Vec::new(), anchor: None });
+    }
+}
+
+/// Select parent `id` (None: none) of the active document in the parents list, clearing page selection when picking a named parent.
+pub(crate) fn select_parent(app: &mut DesignApp, id: Option<SpreadId>) {
+    if let Some(uid) = app.session.active().map(|st| st.uid) {
         app.ui.pages_selected_parent = id.map(|id| (uid, id));
         if id.is_some() {
-            app.ui.pages_selection =
-                Some(crate::state::PagesSelection { uid, identity_epoch, removal_seq, checked_revision, pages: Vec::new(), anchor: None });
+            clear_page_selection(app);
         }
     } else {
         app.ui.pages_selected_parent = None;
@@ -935,7 +942,7 @@ enum Act {
     InsertPages(usize),
     MovePages(Vec<usize>),
     DuplicateSpread {
-        si: usize,
+        spreads: Vec<usize>,
         at_end: bool,
     },
     DeletePages(Vec<usize>),
@@ -984,8 +991,14 @@ impl Act {
                 };
                 app.ui.dialog = Some(crate::dialogs::Dialog::new("cmd:layout.pages.move", params));
             }
-            Act::DuplicateSpread { si, at_end } => {
-                let params = if at_end { json!({"spread": si, "atEnd": true}) } else { json!({"spread": si}) };
+            Act::DuplicateSpread { spreads, at_end } => {
+                let params = match spreads.as_slice() {
+                    [si] if at_end => json!({"spread": si, "atEnd": true}),
+                    [si] => json!({"spread": si}),
+                    [] => return,
+                    _ if at_end => json!({"spreads": spreads, "atEnd": true}),
+                    _ => json!({"spreads": spreads}),
+                };
                 let _ = app.run("layout.pages.duplicateSpread", params);
             }
             Act::DeletePages(pages) => {
@@ -1140,11 +1153,25 @@ fn page_entries(
     let target_pages = if multi { selected.to_vec() } else { vec![abs] };
     let delete_pages = if allow_delete { target_pages.clone() } else { Vec::new() };
     let pages_in_spread = doc.spreads.get(si).map_or(1, |sp| sp.pages.len());
+    let mut target_spreads: Vec<usize> =
+        if multi { target_pages.iter().filter_map(|&p| doc.page_loc(p).map(|(s, _)| s)).collect() } else { vec![si] };
+    target_spreads.sort_unstable();
+    target_spreads.dedup();
+    if target_spreads.is_empty() {
+        target_spreads.push(si);
+    }
+    let multi_spreads = target_spreads.len() > 1;
     let mut entries = vec![
         MenuEntry::item(tr("Insert Pages…"), Act::InsertPages(abs)),
         MenuEntry::item(tr("Move Pages…"), Act::MovePages(target_pages.clone())),
-        MenuEntry::item(tr("Duplicate Spread"), Act::DuplicateSpread { si, at_end: false }),
-        MenuEntry::item(tr("Duplicate Spread at End of Document"), Act::DuplicateSpread { si, at_end: true }),
+        MenuEntry::item(
+            if multi_spreads { tr("Duplicate Spreads") } else { tr("Duplicate Spread") },
+            Act::DuplicateSpread { spreads: target_spreads.clone(), at_end: false },
+        ),
+        MenuEntry::item(
+            if multi_spreads { tr("Duplicate Spreads at End of Document") } else { tr("Duplicate Spread at End of Document") },
+            Act::DuplicateSpread { spreads: target_spreads, at_end: true },
+        ),
         MenuEntry::item(if multi { tr("Delete Pages") } else { tr("Delete Page") }, Act::DeletePages(delete_pages)).enabled(allow_delete),
     ];
     if pages_in_spread > 1 {

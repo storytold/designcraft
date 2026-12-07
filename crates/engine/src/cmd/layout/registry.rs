@@ -228,6 +228,9 @@ pub fn specs() -> Vec<CommandSpec> {
                         ok()
                     });
                 }
+                if p.get("before").is_some() || p.get("after").is_some() {
+                    return Err(bad(ID, "`before` and `after` require `pages`"));
+                }
                 let from = p.get("from").and_then(Value::as_u64).ok_or_else(|| bad(ID, "missing from"))? as usize;
                 let to = p.get("to").and_then(Value::as_u64).ok_or_else(|| bad(ID, "missing to"))? as usize;
                 s.edit(|d, _| {
@@ -252,7 +255,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     if p.get("spread").is_some() {
                         return Err(bad(ID, "give `spread` or `spreads`, not both"));
                     }
-                    if to.is_some() {
+                    if p.get("to").is_some() {
                         return Err(bad(ID, "`to` is not supported with `spreads`"));
                     }
                     let arr = raw_list.as_array().ok_or_else(|| bad(ID, "spreads takes a list of spread indices"))?;

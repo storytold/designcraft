@@ -708,6 +708,9 @@ fn move_pages_validates_bounds_and_fixed_spreads_before_mutation() {
 
     d.page_to_spread(3, 1).unwrap();
     let fixed = d.spreads.clone();
+    assert!(d.move_pages(&[0, 1], 0).is_ok());
+    assert!(d.move_pages(&[0, 1], 2).is_ok());
+    assert_eq!(d.spreads, fixed);
     assert!(matches!(d.move_pages(&[0, 1], 4), Err(DocError::Invalid(_))));
     assert_eq!(d.spreads, fixed);
 }
