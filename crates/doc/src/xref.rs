@@ -425,9 +425,10 @@ impl Document {
 
     /// The label of numbered paragraph `pi` of `st` (`ranges` are its paragraphs), numbered as
     /// composition numbers it ([`crate::ListCounter`]): through the story, so a paragraph outside
-    /// the list, an empty one or a table between numbered paragraphs doesn't restart the count, and
-    /// a table's own paragraph takes no number. A named list counts its own paragraphs, after
-    /// those of the stories before when it continues across stories.
+    /// the list, an empty one or a table between numbered paragraphs doesn't restart the count.
+    /// Empty and tracked-deleted paragraphs take no number, nor does a table's own paragraph in the
+    /// default list. A named list counts its own paragraphs, after those of the stories before when
+    /// it continues across stories.
     fn paragraph_number(&self, st: &Story, ranges: &[std::ops::Range<usize>], pi: usize) -> String {
         let mut unnamed = crate::ListCounter::default();
         let mut named: std::collections::HashMap<String, crate::ListCounter> = std::collections::HashMap::new();
@@ -436,8 +437,9 @@ impl Document {
         // A story's paragraphs mostly repeat a few formats: the first few are resolved once each.
         const KEPT: usize = 32;
         let mut resolved: Vec<(&crate::story::ParaFormat, crate::ParaProps)> = Vec::new();
+        let deleted = st.deleted_paras(ranges);
         for (k, r) in ranges.iter().enumerate().take(pi + 1) {
-            if r.is_empty() {
+            if r.is_empty() || deleted[k] {
                 continue;
             }
             let f = &st.paras[k];

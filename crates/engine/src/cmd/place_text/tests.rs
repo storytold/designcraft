@@ -412,3 +412,51 @@ fn autoflow_counts_a_break_and_the_start_option_it_meets_once() {
     assert_eq!(designcraft_compose::compose_story(&d, sid, &Default::default()).overset_at, None);
     assert!(d.next_id - ids < 2000, "{} ids", d.next_id - ids);
 }
+
+/// A Word file whose numbered lists are separated by a plain paragraph is numbered as Word numbers
+/// it once composed (#3732): a new list starts at 1, and the first list carries on after it.
+#[test]
+fn word_lists_after_a_plain_paragraph_compose_with_their_own_numbers() {
+    use std::io::Write;
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let numbering = format!(
+        r#"<w:numbering {W}>
+          <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+          <w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+          <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+          <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>
+        </w:numbering>"#
+    );
+    let item = |num: &str, text: &str| {
+        format!(r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{num}"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#)
+    };
+    let body = [item("1", "a"), item("1", "b"), "<w:p><w:r><w:t>Between</w:t></w:r></w:p>".to_string(), item("2", "c"), item("1", "d")].concat();
+    let document = format!(r#"<w:document {W}><w:body>{body}</w:body></w:document>"#);
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default();
+    for (n, c) in [
+        ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_string()),
+        ("word/_rels/document.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#.to_string()),
+        ("word/document.xml", document),
+        ("word/numbering.xml", numbering),
+    ] {
+        w.start_file(n, o).unwrap();
+        w.write_all(c.as_bytes()).unwrap();
+    }
+    let bytes = w.finish().unwrap().into_inner();
+    let mut s = crate::Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r =
+        s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&bytes), "name": "lists.docx", "x": 72, "y": 72, "width": 300})).unwrap();
+    let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+    let d = s.doc().unwrap().doc.clone();
+    let cs = designcraft_compose::compose_story(&d, sid, &Default::default());
+    // The generated glyphs at each line's start: its label.
+    let labels: Vec<String> = cs
+        .frames
+        .iter()
+        .flat_map(|f| &f.lines)
+        .map(|l| l.glyphs.iter().take_while(|g| g.len == 0).filter(|g| g.visible).map(|g| g.rendered_char).collect())
+        .collect();
+    assert_eq!(labels, ["1.", "2.", "", "1.", "3."]);
+}

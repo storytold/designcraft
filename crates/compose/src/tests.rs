@@ -9766,6 +9766,21 @@ fn a_paragraph_number_cross_reference_shows_the_number_its_paragraph_is_set_with
     assert_eq!(shown, labels);
 }
 
+/// A Paragraph Number cross-reference doesn't count a numbered paragraph that tracked changes
+/// delete, as composition doesn't (#3732): "Q", a deleted "Gone", then "Q" numbers 1., 2.
+#[test]
+fn a_paragraph_number_cross_reference_skips_a_deleted_paragraph() {
+    let (mut d, sid, _) = doc_with("Q\nGone\nQ", Rect::new(0.0, 0.0, 300.0, 300.0), numbered(designcraft_doc::NumberStyle::Arabic, "^#."));
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(2..7, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    assert_eq!(story.deleted_paras(&story.para_ranges()), [false, true, false]);
+    let anchor = story.insert_anchor(7, "Q");
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let labels: Vec<String> = list_labels(&cs, LABEL_CHARS).into_iter().filter(|l| !l.is_empty()).collect();
+    assert_eq!(labels, ["1.", "2."]);
+    assert_eq!(d.xref_values(anchor).unwrap().para_num, "2.");
+}
+
 #[test]
 fn the_tab_position_places_the_text_after_the_label() {
     use designcraft_doc::ListType;

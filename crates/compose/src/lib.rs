@@ -4490,31 +4490,9 @@ fn rewind(
     }
 }
 
-/// Paragraphs that tracked changes delete: all their text is deleted, and so is their return or
-/// the return before them (then they join a paragraph and add nothing to it). Composing skips them.
+/// Paragraphs that tracked changes delete ([`Story::deleted_paras`]). Composing skips them.
 pub fn deleted_paras(story: &Story, ranges: &[Range<usize>]) -> Vec<bool> {
-    let mut spans: Vec<Range<usize>> = Vec::new();
-    for (r, f) in story.runs() {
-        if f.over.change != Some(designcraft_doc::ChangeMark::Deleted) {
-            continue;
-        }
-        match spans.last_mut() {
-            Some(l) if l.end == r.start => l.end = r.end,
-            _ => spans.push(r),
-        }
-    }
-    if spans.is_empty() {
-        return vec![false; ranges.len()];
-    }
-    let covered = |r: Range<usize>| {
-        r.is_empty() || spans.get(spans.partition_point(|s| s.end <= r.start)).is_some_and(|s| s.start <= r.start && s.end >= r.end)
-    };
-    let return_deleted = |r: &Range<usize>| r.end < story.text.len() && covered(r.end..r.end + 1);
-    ranges
-        .iter()
-        .enumerate()
-        .map(|(i, r)| covered(r.clone()) && (return_deleted(r) || i.checked_sub(1).and_then(|p| ranges.get(p)).is_some_and(return_deleted)))
-        .collect()
+    story.deleted_paras(ranges)
 }
 
 /// Where a placed paragraph sits (for keep resolution).

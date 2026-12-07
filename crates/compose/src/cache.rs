@@ -370,10 +370,11 @@ impl Cache {
         }
         let with_xrefs = crate::xref::has_xrefs(story);
         if with_xrefs {
-            // Cross-references show other stories' text and pages.
+            // Cross-references show other stories' text and pages, and paragraph numbers that
+            // follow the lists' Continue Across Stories setting.
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            format!("{:?}", doc.xref_formats).hash(&mut h);
+            format!("{:?}{:?}", doc.xref_formats, doc.settings.lists).hash(&mut h);
             sig.extend([doc_signature(doc) as usize, h.finish() as usize]);
         }
         if !story.notes.is_empty() {

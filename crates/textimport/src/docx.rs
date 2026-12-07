@@ -259,10 +259,6 @@ impl NumberingState {
 
         Some(a)
     }
-
-    fn reset_model_counter(&mut self) {
-        self.model_counter = ListCounter::default();
-    }
 }
 
 fn para_attrs(p: &WordParaProps) -> ParaAttrs {
@@ -376,12 +372,11 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
         None => p.props.style.as_deref().and_then(|id| style_numbering(id, ctx.doc)),
     };
     let list_attrs = num_ref.and_then(|nr| ctx.numbering.next_para(nr, ctx.doc));
+    // A paragraph outside a list leaves the model's count, as composition carries a list on past it.
     if let Some(la) = list_attrs {
         let direct = attrs;
         attrs = la;
         attrs.merge(&direct);
-    } else {
-        ctx.numbering.reset_model_counter();
     }
 
     st.format_paras(para_at..para_at, |fmt| *fmt = ParaFormat { style: style.clone(), para: attrs.clone(), ..Default::default() });
