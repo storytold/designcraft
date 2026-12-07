@@ -289,7 +289,8 @@ fn oversized_edit_menu_scrolls_to_preferences() {
     // (and the strips at its ends); it has no scroll bar track, which the egui menu's version of this test pressed.
     let in_view = |h: &egui_kittest::Harness<'_, DesignApp>| {
         let menu = shown_rect(h, Role::Menu, "Edit")?;
-        shown_rect(h, Role::MenuItem, "Preferences…").filter(|row| screen.contains_rect(*row) && menu.contains_rect(*row))
+        // AccessKit clips an off-screen row to an empty rect at the visible edge, which `contains_rect` accepts.
+        shown_rect(h, Role::MenuItem, "Preferences…").filter(|row| row.area() > 0.0 && screen.contains_rect(*row) && menu.contains_rect(*row))
     };
     assert!(in_view(&h).is_none(), "Preferences… starts out of view");
     for _ in 0..20 {
