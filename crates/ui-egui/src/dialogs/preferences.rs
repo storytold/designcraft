@@ -132,7 +132,8 @@ fn agents_section(app: &mut DesignApp, ui: &mut Ui, lang: &str) {
             if let Some(Err(e)) = app.agents_mut().map(|agents| agents.set_allow_agent_control(next.allow_agent_control, synthetic)) {
                 app.status(e);
             }
-            return;
+            // A Control Port edit committed in the same frame (its field loses focus to the click)
+            // is saved below rather than lost.
         }
         if next.control_port == settings.control_port {
             return;

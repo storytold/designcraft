@@ -540,7 +540,7 @@ fn plain_mcp_follows_the_launchers_switch() {
 
 /// With only `--automation-read-root`, plain `mcp` grants no writes at all, even with the switch on
 /// and the app set to work headless in its agent folder: that folder doesn't fill the kind the
-/// command left out, and the open window (which can't be kept inside the roots) isn't used.
+/// command left out, and no window is used (none is open here).
 #[test]
 fn plain_mcp_with_one_root_stays_inside_the_command_roots() {
     let base = std::env::temp_dir().join(format!("dc-cli-one-root-{}", std::process::id()));
@@ -615,8 +615,8 @@ fn mcp_options_for_the_window() {
         // needs it is refused rather than turned into a headless session.
         (&["mcp", "--when-closed", "error"][..], "no settings folder"),
         (&["mcp", "--when-closed", "launch"][..], "no settings folder"),
-        // With roots the session is headless inside them, so there is no window to decide about.
-        (&["mcp", "--when-closed", "headless", "--automation-read-root", "."][..], "--when-closed has nothing to decide"),
+        // Roots don't make that choice moot: the window inside them may still be wanted.
+        (&["mcp", "--when-closed", "error", "--automation-read-root", "."][..], "no settings folder"),
     ] {
         let o = cli().args(args).env("DESIGNCRAFT_CONFIG_DIR", "").stdin(Stdio::null()).output().unwrap();
         let err = String::from_utf8_lossy(&o.stderr);

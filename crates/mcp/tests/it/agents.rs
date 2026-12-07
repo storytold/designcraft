@@ -140,6 +140,51 @@ fn plain_mcp_works_in_the_window_the_connection_file_names() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// With automation roots, the window is used only while its agent folders lie inside them; a window
+/// whose folders reach past them gets nothing, and the session works headless inside the roots.
+#[test]
+fn mcp_with_roots_uses_the_window_only_inside_them() {
+    let base = folder("roots-window");
+    let (settings_dir, work) = (base.join("settings"), base.join("work"));
+    let (agents_folder, elsewhere) = (work.join("agents"), base.join("elsewhere"));
+    for dir in [&settings_dir, &agents_folder, &elsewhere] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let token = security::generate_token().unwrap();
+    std::fs::write(settings_dir.join(TOKEN_FILE), &token).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(settings_dir.join(TOKEN_FILE), std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let (port, seen) = fake_window(token, json!({}));
+    write_connection(&settings_dir, &Connection::new(port, settings_dir.join(TOKEN_FILE), "DesignCraft test")).unwrap();
+    let server_with = |folder: &Path| {
+        let mut settings = AgentSettings::default();
+        settings.read_root = folder.to_string_lossy().into_owned();
+        settings.write_root = settings.read_root.clone();
+        agents::write_settings(&settings_dir, &settings, true).unwrap();
+        let mut cfg = LiveConfig::new(settings_dir.clone(), Box::new(|| Ok(Headless::with_document())));
+        cfg.allowed = yes;
+        cfg.default_folder = None;
+        cfg.roots = designcraft_engine::file_access::AutomationRoots::new(&[work.as_path()], &[work.as_path()]).unwrap();
+        Server::new(Box::new(agents::live(cfg)))
+    };
+
+    let mut server = server_with(&agents_folder);
+    let (failed, text) = tool(&mut server, "inspect_document", json!({}));
+    assert!(!failed, "{text}");
+    assert_eq!(seen.recv().unwrap(), "document.inspect", "the window inside the roots wasn't used");
+
+    let mut server = server_with(&elsewhere);
+    let (failed, text) = tool(&mut server, "inspect_document", json!({}));
+    assert!(!failed, "{text}");
+    let (_, folders) = tool(&mut server, "agent_folders", json!({}));
+    assert!(folders.contains("work") && !folders.contains("elsewhere"), "not headless inside the roots: {folders}");
+    assert!(seen.try_recv().is_err(), "a call reached a window whose folders lie outside the roots");
+    let _ = std::fs::remove_dir_all(base);
+}
+
 #[test]
 fn without_a_window_plain_mcp_works_headless() {
     // The switch off: a session without a window, with the command's folders (none: unconfined, as

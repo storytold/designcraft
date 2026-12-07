@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use craft_control::agents::{self as shared, AgentFolders, AgentSettings, Consent, HeadlessFolders, Route, WhenAppClosed};
-use designcraft_engine::file_access::AutomationRoots;
+use designcraft_engine::file_access::{Access, AutomationRoots};
 use serde_json::{Value, json};
 
 use crate::backend::{Backend, Remote};
@@ -169,6 +169,10 @@ pub struct LiveConfig {
     pub default_folder: Option<PathBuf>,
     /// Makes each new headless session.
     pub headless: HeadlessFn,
+    /// The command's automation roots (`--automation-read-root`, `--automation-write-root`): a
+    /// headless session works inside them, and the window is used only while its agent folders
+    /// lie inside them ([`window_inside`]).
+    pub roots: Option<Arc<AutomationRoots>>,
 }
 
 impl LiveConfig {
@@ -182,6 +186,7 @@ impl LiveConfig {
             allowed: allowed_now,
             default_folder: shared::default_folder(APP_NAME),
             headless,
+            roots: None,
         }
     }
 }
@@ -194,11 +199,34 @@ type Shared = Rc<RefCell<Box<dyn Backend>>>;
 /// is the shared `craft_control::agents::Live`; a session that went headless stays headless.
 pub struct Live {
     live: shared::Live<Shared, Shared>,
+    /// The command's roots and what the window's folders are checked against ([`window_inside`]).
+    roots: Option<Arc<AutomationRoots>>,
+    config_dir: PathBuf,
+    default_folder: Option<PathBuf>,
+    /// Makes the headless session inside the roots for a window whose folders aren't.
+    outside: Box<dyn Fn() -> Result<Shared, String>>,
+    /// That session once made: it stays, so documents don't move under the agent.
+    kept: RefCell<Option<Shared>>,
+}
+
+/// `None` when the window's agent folders, saved in `dir` (`default` for an empty setting), lie
+/// inside `roots`: the window may read its read folder and read and write its write folder, so
+/// the roots must grant the same. Otherwise why not.
+pub fn window_inside(roots: &AutomationRoots, dir: &Path, default: Option<&Path>) -> Option<String> {
+    let folders = read_settings(dir).folders_with(default);
+    let checks = folders.read.iter().map(|f| (f, Access::Read)).chain(folders.write.iter().flat_map(|f| [(f, Access::Read), (f, Access::Write)]));
+    for (folder, access) in checks {
+        if let Err(e) = roots.check(folder, access) {
+            return Some(format!("the {APP_NAME} window's agent folder {} isn't inside the automation roots ({e})", folder.display()));
+        }
+    }
+    None
 }
 
 /// Builds plain `mcp`'s backend from `cfg`.
 pub fn live(cfg: LiveConfig) -> Live {
-    let LiveConfig { config_dir, when_closed, launch, launch_timeout, allowed, default_folder, headless } = cfg;
+    let LiveConfig { config_dir, when_closed, launch, launch_timeout, allowed, default_folder, headless, roots } = cfg;
+    let headless = Arc::new(headless);
     let consent = move |dir: &Path| Consent::new(allowed(dir), read_settings(dir));
     let connect = |w: &shared::Window| -> Result<Shared, String> {
         // Signs in now, so a listener that can't prove it holds the token is never used.
@@ -206,9 +234,21 @@ pub fn live(cfg: LiveConfig) -> Live {
         Ok(Rc::new(RefCell::new(Box::new(remote) as Box<dyn Backend>)))
     };
     let settings_dir = config_dir.clone();
-    // The command gives no roots here (with them, `designcraft-cli mcp` is headless inside them and
-    // never asks for this backend): the folders are the app's agent folders, or none.
+    // A session inside the command's roots (which the caller keeps out of the settings folder).
+    let in_roots = {
+        let (headless, roots) = (Arc::clone(&headless), roots.clone());
+        move || -> Result<Shared, String> {
+            let session = headless()?.with_automation_roots(roots.clone()).without_window();
+            Ok(Rc::new(RefCell::new(Box::new(session) as Box<dyn Backend>)))
+        }
+    };
+    let outside = in_roots.clone();
+    let has_roots = roots.is_some();
+    // Without the command's roots, the folders are the app's agent folders, or none.
     let make_headless = move |folders: &HeadlessFolders| -> Result<Shared, String> {
+        if has_roots {
+            return in_roots();
+        }
         let session = headless()?;
         let read: Vec<&Path> = folders.read.iter().map(PathBuf::as_path).collect();
         let write: Vec<&Path> = folders.write.iter().map(PathBuf::as_path).collect();
@@ -224,19 +264,30 @@ pub fn live(cfg: LiveConfig) -> Live {
         let session = session.with_automation_roots(roots).without_window();
         Ok(Rc::new(RefCell::new(Box::new(session) as Box<dyn Backend>)))
     };
-    let mut shared_cfg = shared::LiveConfig::new(APP_NAME, config_dir, consent, connect, make_headless);
+    let mut shared_cfg = shared::LiveConfig::new(APP_NAME, config_dir.clone(), consent, connect, make_headless);
     shared_cfg.when_closed = when_closed;
     shared_cfg.launch = launch;
     shared_cfg.launch_timeout = launch_timeout;
-    shared_cfg.default_folder = default_folder;
-    Live { live: shared::Live::new(shared_cfg) }
+    shared_cfg.default_folder = default_folder.clone();
+    Live { live: shared::Live::new(shared_cfg), roots, config_dir, default_folder, outside: Box::new(outside), kept: RefCell::new(None) }
 }
 
 impl Live {
     /// The backend this call goes to.
     fn route(&self) -> Result<Shared, String> {
+        if let Some(kept) = self.kept.borrow().as_ref() {
+            return Ok(Rc::clone(kept));
+        }
         Ok(match self.live.resolve()? {
-            Route::Window(w) => w,
+            Route::Window(w) => match self.roots.as_deref().and_then(|r| window_inside(r, &self.config_dir, self.default_folder.as_deref())) {
+                None => w,
+                Some(why) => {
+                    eprintln!("designcraft-cli: {why}; working headless inside the roots");
+                    let session = (self.outside)()?;
+                    *self.kept.borrow_mut() = Some(Rc::clone(&session));
+                    session
+                }
+            },
             Route::Headless(h) => h,
         })
     }
@@ -268,6 +319,9 @@ impl Backend for Live {
     }
 
     fn describe(&self) -> String {
+        if let Some(kept) = self.kept.borrow().as_ref() {
+            return lock(kept).describe();
+        }
         match self.live.current() {
             Some(Route::Window(w)) => lock(&w).describe(),
             Some(Route::Headless(h)) => lock(&h).describe(),
