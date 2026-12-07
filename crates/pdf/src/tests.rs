@@ -1096,6 +1096,19 @@ fn tagged_list_boundaries_nesting_and_embedded_content() {
     let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
     assert_eq!(structure(&bytes), "Document(L(LI(Lbl(1.)LBody(A1)))L(LI(Lbl(1.)LBody(B1)))L(LI(Lbl(1.)LBody(R1))LI(Lbl(2.)LBody(R2))))");
 
+    // Non-1 explicit restart (`start_at = 10`) splits into a new L, while ordinary continuation (`start_at = None`) stays in the same L.
+    let mut d = doc_with_text("First\nSecond\nTenth\nEleventh");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.format_paras(0..st.len(), |f| f.para.list_type = Some(ListType::Numbers));
+    st.paras[2].para.start_at = Some(Some(10));
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(
+        structure(&bytes),
+        "Document(L(LI(Lbl(1.)LBody(First))LI(Lbl(2.)LBody(Second)))L(LI(Lbl(10.)LBody(Tenth))LI(Lbl(11.)LBody(Eleventh))))"
+    );
+    assert_eq!(list_numberings(&bytes), ["Decimal", "Decimal"]);
+
     // A blank non-list paragraph splits a list, whereas a blank list paragraph keeps one L.
     let mut d = doc_with_text("One\n\nTwo");
     let sid = *d.stories.keys().next().unwrap();

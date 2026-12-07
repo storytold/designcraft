@@ -654,7 +654,7 @@ fn para_list_spec(doc: &Document, pf: &designcraft_doc::ParaFormat, tag: &str) -
     }
     let level = pp.list_level.clamp(1, designcraft_doc::LIST_LEVELS as u32);
     let list_name = if pp.list_type == designcraft_doc::ListType::Numbers { pp.list_name.clone() } else { String::new() };
-    let restart = pp.list_type == designcraft_doc::ListType::Numbers && pp.start_at == Some(1);
+    let restart = pp.list_type == designcraft_doc::ListType::Numbers && pp.start_at.is_some();
     Some(ListSpec { level, key: ListKey { list_type: pp.list_type, list_name, numbering: list_numbering(&pp) }, restart })
 }
 
