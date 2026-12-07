@@ -13,7 +13,7 @@ jobs:
       packages: pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev zstd
       command: |
         set -euo pipefail
-        test "$(git cat-file -p HEAD | sed -n 's/^parent //p')" = cfeb3a7f382965acccf56d4cc06a77eef0a11b08
+        test "$(git cat-file -p HEAD | sed -n 's/^parent //p')" = 13c60d065a537904229b3c823df3035cc5ea48f0
         root="$RUNNER_TEMP/rfc0093-release-packs"
         archives="$RUNNER_TEMP/rfc0093-archives"
         mkdir -p "$root"/fr "$root"/it "$archives"
@@ -35,3 +35,4 @@ jobs:
         for locale in fr-FR it-IT; do
           grep -E "^$locale \"automobile\".*shared=\\[[0-9][^]]*\\].*Pattern" "$packed"
         done
+        env -u CRAFT_I18N_DIR -u CRAFT_PROOF_EMBED cargo test --locked -p designcraft-pdf --lib automatic_hyphenation_pdf_follows_composed_line_ends -- --nocapture

@@ -90,7 +90,13 @@ fn automatic_hyphenation_pdf_follows_composed_line_ends() {
     designcraft_fonts::FontDb::global().add_font(font);
     for composer in [designcraft_doc::Composer::SingleLine, designcraft_doc::Composer::Paragraph] {
         for (language, word, width, visible_hyphen) in
-            [("English", "internationalization", 70.0, true), ("Hindi", "विद्यार्थी", 45.0, false), ("Punjabi", "ਪੰਜਾਬੀ", 30.0, false)]
+            [
+                ("English", "internationalization", 70.0, true),
+                ("French", "l'imprimerie", 62.0, true),
+                ("Italian", "dell'automobile", 75.0, true),
+                ("Hindi", "विद्यार्थी", 45.0, false),
+                ("Punjabi", "ਪੰਜਾਬੀ", 30.0, false),
+            ]
         {
             let text = [word; 8].join(" ");
             let mut d = Document::new(&NewDocument::default());
@@ -107,7 +113,7 @@ fn automatic_hyphenation_pdf_follows_composed_line_ends() {
                 .unwrap();
             d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
                 f.over.language = Some(language.into());
-                if language != "English" {
+                if !visible_hyphen {
                     f.over.font_family = Some("DC Indic Test".into());
                 }
             });
@@ -122,6 +128,9 @@ fn automatic_hyphenation_pdf_follows_composed_line_ends() {
                 .map(|line| {
                     let mut s: String = text[line.range.clone()].chars().filter(|c| !c.is_whitespace()).collect();
                     if line.hyphenated && visible_hyphen {
+                        if matches!(language, "French" | "Italian") {
+                            assert!(!s.ends_with(char::from(39u8)), "{language}, {composer:?}: hyphen directly after an elision: {s:?}");
+                        }
                         s.push('-');
                     }
                     s
@@ -148,6 +157,7 @@ fn automatic_hyphenation_pdf_follows_composed_line_ends() {
                 }
                 let pdf_lines: Vec<String> = pdf_lines.into_iter().map(|(_, s)| s).collect();
                 assert_eq!(pdf_lines, composed_lines, "{language}, {composer:?}, {tagged}: PDF line ends differ from the composed ones");
+                eprintln!("PDF line ends: {language} {composer:?} tagged={tagged} {automatic_breaks} automatic breaks matched");
             }
         }
     }
