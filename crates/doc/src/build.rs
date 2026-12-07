@@ -749,17 +749,45 @@ impl Document {
         self.spreads.extend(taken);
         self.spreads.extend(tail);
         let k = moving.len();
-        let new_pos = |i: usize| {
-            let rem_idx = i.saturating_sub(moving.partition_point(|&m| m < i));
-            if rem_idx < dest { rem_idx } else { rem_idx.saturating_add(k) }
+        let new_pos_of = |i: usize| match moving.binary_search(&i) {
+            Ok(pos) => dest.saturating_add(pos),
+            Err(before) => {
+                let rem_idx = i.saturating_sub(before);
+                if rem_idx < dest { rem_idx } else { rem_idx.saturating_add(k) }
+            }
         };
         let mut sections = std::mem::take(&mut self.sections);
-        for sec in sections.iter_mut().filter(|s| s.start > 0) {
-            sec.start = if moving.binary_search(&sec.start).is_ok() {
-                (sec.start..n).find(|i| moving.binary_search(i).is_err()).map_or(n, new_pos)
-            } else {
-                new_pos(sec.start)
+        sections.sort_by_key(|s| s.start);
+        let had_zero = sections.first().is_some_and(|s| s.start == 0);
+        // Each section anchors within its own pre-move span `start..end`:
+        // - its original start if that page stays behind,
+        // - otherwise the first staying page still inside this section,
+        // - otherwise (all pages of the section moved) its moved start page.
+        // Disjoint spans mapped through the bijection `new_pos_of` yield distinct starts in `0..n`,
+        // so moving an entire numbered section preserves every section's numbering metadata.
+        let starts: Vec<usize> = sections.iter().map(|s| s.start).collect();
+        for (idx, sec) in sections.iter_mut().enumerate() {
+            let Some(&start) = starts.get(idx) else {
+                continue;
             };
+            if start >= n {
+                continue;
+            }
+            let end = starts.get(idx.saturating_add(1)..).and_then(|rest| rest.iter().copied().find(|&next| next > start)).unwrap_or(n).min(n);
+            let anchor = if moving.binary_search(&start).is_err() {
+                start
+            } else if let Some(stay) = (start..end).find(|i| moving.binary_search(i).is_err()) {
+                stay
+            } else {
+                start
+            };
+            sec.start = new_pos_of(anchor);
+        }
+        if had_zero
+            && !sections.iter().any(|s| s.start == 0)
+            && let Some(first) = sections.first_mut()
+        {
+            first.start = 0;
         }
         sections.sort_by_key(|s| s.start);
         self.sections = settle_sections(sections, n);

@@ -1229,6 +1229,53 @@ mod framework_path {
         assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(0)), Some(&json!(0)), None));
     }
 
+    /// Grouped Move Pages… rejects confirmation without mutating any document or Undo/Redo history when another
+    /// document becomes active or the originating document reorders pages while the dialog is open.
+    #[test]
+    fn move_pages_group_dialog_rejects_stale_confirm_after_doc_switch_or_reorder() {
+        let doc_snaps = |h: &Installed| {
+            h.state()
+                .session
+                .documents()
+                .iter()
+                .map(|st| (st.uid, st.doc.pages().map(|(_, _, p)| p.id).collect::<Vec<_>>(), st.history.undo.len(), st.history.redo.len()))
+                .collect::<Vec<_>>()
+        };
+
+        // 1. Document switch while the grouped Move Pages… dialog is open.
+        let mut h = open(app_with(4, false), vec2(300.0, 760.0));
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        right_click(&mut h, "Page 2");
+        click(&mut h, "Move Pages…");
+        let d = h.state_mut().ui.dialog.as_mut().expect("group Move Pages dialog");
+        d.fields.insert("before".into(), json!("0"));
+
+        h.state_mut().run("file.new", json!({"pages": 4, "facingPages": false})).unwrap();
+        assert_eq!(h.state().session.documents().len(), 2);
+        let before = doc_snaps(&h);
+        let err = crate::dialogs::confirm(h.state_mut()).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(doc_snaps(&h), before);
+        assert!(h.state().ui.dialog.as_ref().is_some_and(|d| d.id == "cmd:layout.pages.move" && !d.s("status").is_empty()));
+
+        // 2. Reordering pages in the same document while the grouped Move Pages… dialog is open.
+        let mut h = open(app_with(4, false), vec2(300.0, 760.0));
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        right_click(&mut h, "Page 2");
+        click(&mut h, "Move Pages…");
+        let d = h.state_mut().ui.dialog.as_mut().expect("group Move Pages dialog");
+        d.fields.insert("before".into(), json!("0"));
+
+        h.state_mut().run("layout.pages.move", json!({"from": 0, "to": 3})).unwrap();
+        let before = doc_snaps(&h);
+        let err = crate::dialogs::confirm(h.state_mut()).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(doc_snaps(&h), before);
+        assert!(h.state().ui.dialog.as_ref().is_some_and(|d| d.id == "cmd:layout.pages.move" && !d.s("status").is_empty()));
+    }
+
     /// Shift+clicking a page or spread badge after explicitly clearing selection selects only the clicked target rather than
     /// ranging from the current page.
     #[test]

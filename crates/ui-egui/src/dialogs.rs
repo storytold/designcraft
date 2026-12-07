@@ -43,6 +43,47 @@ pub(crate) mod table_layout_kit;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
 
+#[derive(Clone, Debug)]
+pub(crate) struct MovePagesSource {
+    uid: u64,
+    identity_epoch: u64,
+    removal_seq: u64,
+    page_order: Vec<designcraft_doc::PageId>,
+}
+
+impl MovePagesSource {
+    fn capture(st: &designcraft_engine::DocState) -> Self {
+        Self {
+            uid: st.uid,
+            identity_epoch: st.identity_epoch,
+            removal_seq: st.page_removal_seq,
+            page_order: st.doc.pages().map(|(_, _, p)| p.id).collect(),
+        }
+    }
+
+    fn matches(&self, st: &designcraft_engine::DocState) -> bool {
+        if st.uid != self.uid || st.identity_epoch != self.identity_epoch {
+            return false;
+        }
+        if st.page_removal_seq != self.removal_seq {
+            let survives = |id: &designcraft_doc::PageId| {
+                self.removal_seq >= st.page_removed_floor && st.page_removed_at.get(id).is_none_or(|&seq| seq <= self.removal_seq)
+            };
+            if !self.page_order.iter().all(survives) {
+                return false;
+            }
+        }
+        let mut cur = st.doc.pages();
+        for &id in &self.page_order {
+            let Some((_, _, pg)) = cur.next() else { return false };
+            if pg.id != id {
+                return false;
+            }
+        }
+        cur.next().is_none()
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Dialog {
     pub id: String,
@@ -59,6 +100,10 @@ pub struct Dialog {
     /// edit replaces them, so a dialog whose document holds other contents knows it was edited.
     #[serde(skip)]
     pub contents: Option<std::sync::Arc<designcraft_doc::Document>>,
+    /// The document identity and page order when Move Pages… opened, so confirming after switching
+    /// documents or reordering pages rejects cleanly without touching another target.
+    #[serde(skip)]
+    pub(crate) move_pages_source: Option<MovePagesSource>,
 }
 
 impl Dialog {
@@ -119,7 +164,7 @@ impl Dialog {
         if id == "ruby" {
             fields.entry("section".to_string()).or_insert(json!("cjk.rubyPlacement"));
         }
-        Dialog { id: id.into(), fields, unit: Unit::Picas, vertical_unit: None, contents: None }
+        Dialog { id: id.into(), fields, unit: Unit::Picas, vertical_unit: None, contents: None, move_pages_source: None }
     }
     /// Set a field and report a genuine Find domain/mode transition to the caller.
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
@@ -210,6 +255,19 @@ pub(crate) fn open_insert_pages(app: &mut DesignApp, abs: usize) {
     let abs = abs.min(st.doc.page_count().saturating_sub(1));
     let parent = st.doc.page(abs).and_then(|p| p.parent).map_or_else(String::new, |id| id.0.to_string());
     app.ui.dialog = Some(Dialog::new("insertPages", json!({"count": 1, "insert": "after", "page": abs, "parent": parent})));
+}
+
+/// Move Pages…, bound to the active document identity and page order when the dialog opened.
+pub(crate) fn open_move_pages(app: &mut DesignApp, pages: Vec<usize>) {
+    let params = if pages.len() > 1 {
+        json!({"pages": pages})
+    } else {
+        let page = pages.first().copied().unwrap_or(0);
+        json!({"from": page, "to": page})
+    };
+    let mut dialog = Dialog::new("cmd:layout.pages.move", params);
+    dialog.move_pages_source = app.session.active().map(MovePagesSource::capture);
+    app.ui.dialog = Some(dialog);
 }
 
 /// Separators the Convert dialogs offer by name; anything else typed in the field is the
@@ -2890,6 +2948,8 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             if cid == "layout.alternate.options" {
                 drop_unchanged_size(&d, &mut p);
             }
+            let move_pages_stale =
+                cid == "layout.pages.move" && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
             let r = if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
                 Err(crate::i18n::tr(&app.ui.language, "The text selection changed. Reopen New Page Reference to use the current selection.").into())
             } else if index_source.is_some()
@@ -2897,6 +2957,8 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 && d.fields.get("topic").and_then(Value::as_str).is_some_and(|topic| topic.trim().is_empty())
             {
                 Err(crate::i18n::tr(&app.ui.language, "Enter a topic for this page reference.").into())
+            } else if move_pages_stale {
+                Err(crate::i18n::tr(&app.ui.language, "The document or its pages changed. Reopen Move Pages to move the current pages.").into())
             } else {
                 app.run(cid, Value::Object(p))
             };

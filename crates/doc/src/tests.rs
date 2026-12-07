@@ -714,3 +714,64 @@ fn move_pages_validates_bounds_and_fixed_spreads_before_mutation() {
     assert!(matches!(d.move_pages(&[0, 1], 4), Err(DocError::Invalid(_))));
     assert_eq!(d.spreads, fixed);
 }
+
+#[test]
+fn move_pages_preserves_entire_moved_numbered_sections() {
+    let sec = |start: usize, start_number: Option<u32>, style: NumberStyle, prefix: &str| Section {
+        start,
+        start_number,
+        style,
+        prefix: prefix.into(),
+        marker: String::new(),
+        include_prefix: false,
+        layout: None,
+    };
+
+    // 1. Move all pages of the last section ([4, 5]) earlier to index 2.
+    let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, ..Default::default() });
+    d.sections.push(sec(4, Some(10), NumberStyle::UpperRoman, "R-"));
+    d.move_pages(&[4, 5], 2).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.len(), 2);
+    assert_eq!(d.sections[1].start, 2);
+    assert_eq!(d.sections[1].style, NumberStyle::UpperRoman);
+    assert_eq!(d.sections[1].prefix, "R-");
+    assert_eq!((d.page_number(2), d.page_number(3)), (10, 11));
+
+    // 2. Move all pages of the last section ([4, 5]) to the front (index 0).
+    let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, ..Default::default() });
+    d.sections.push(sec(4, Some(10), NumberStyle::UpperRoman, "R-"));
+    d.move_pages(&[4, 5], 0).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.len(), 2);
+    assert_eq!((d.sections[0].start, d.sections[0].style, d.page_number(0)), (0, NumberStyle::UpperRoman, 10));
+    assert_eq!((d.sections[1].start, d.sections[1].style, d.page_number(2)), (2, NumberStyle::Arabic, 1));
+
+    // 3. Move an entire middle section ([2, 3]) past a third section ([4, 5]) to the end (index 6).
+    let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, ..Default::default() });
+    d.sections.push(sec(2, Some(1), NumberStyle::UpperLetters, "A-"));
+    d.sections.push(sec(4, Some(5), NumberStyle::LowerRoman, "r-"));
+    d.move_pages(&[2, 3], 6).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.len(), 3);
+    assert_eq!((d.sections[0].start, d.sections[0].style), (0, NumberStyle::Arabic));
+    assert_eq!((d.sections[1].start, d.sections[1].style, d.sections[1].prefix.as_str(), d.page_number(2)), (2, NumberStyle::LowerRoman, "r-", 5));
+    assert_eq!((d.sections[2].start, d.sections[2].style, d.sections[2].prefix.as_str(), d.page_number(4)), (4, NumberStyle::UpperLetters, "A-", 1));
+
+    // 4. Move an entire single-page middle section ([2]) to the end, and move the first section ([0, 1]) to the end.
+    let mut d = Document::new(&NewDocument { pages: 5, facing_pages: false, ..Default::default() });
+    d.sections.push(sec(2, Some(20), NumberStyle::UpperLetters, "M-"));
+    d.sections.push(sec(3, Some(30), NumberStyle::LowerRoman, "L-"));
+    d.move_pages(&[2], 5).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.len(), 3);
+    assert_eq!((d.sections[2].start, d.sections[2].style, d.page_number(4)), (4, NumberStyle::UpperLetters, 20));
+
+    let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, ..Default::default() });
+    d.sections.push(sec(2, Some(1), NumberStyle::UpperLetters, "A-"));
+    d.sections.push(sec(4, Some(5), NumberStyle::LowerRoman, "r-"));
+    d.move_pages(&[0, 1], 6).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.len(), 3);
+    assert_eq!(d.sections[0].start, 0);
+}

@@ -983,13 +983,7 @@ impl Act {
                 crate::dialogs::open_insert_pages(app, page);
             }
             Act::MovePages(pages) => {
-                let params = if pages.len() > 1 {
-                    json!({"pages": pages})
-                } else {
-                    let page = pages.first().copied().unwrap_or(0);
-                    json!({"from": page, "to": page})
-                };
-                app.ui.dialog = Some(crate::dialogs::Dialog::new("cmd:layout.pages.move", params));
+                crate::dialogs::open_move_pages(app, pages);
             }
             Act::DuplicateSpread { spreads, at_end } => {
                 let params = match spreads.as_slice() {
