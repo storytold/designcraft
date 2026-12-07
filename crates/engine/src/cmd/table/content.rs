@@ -286,11 +286,10 @@ mod sort_tests {
         let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
         s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 0})).unwrap();
         s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
-        s.execute("table.rowHeight", &json!({"height": 100})).ok();
         // A red image into the first cell.
         let px: Vec<u8> = (0..40 * 40).flat_map(|_| [255, 0, 0, 255]).collect();
         let png = designcraft_render::Rendered { width: 40, height: 40, pixels: px }.to_png();
-        s.execute("table.setCell", &json!({"rows": [0, 0], "cols": [0, 0], "text": ""})).ok();
+        s.execute("table.setCell", &json!({"rows": [0, 0], "cols": [0, 0], "text": ""})).unwrap();
         let g = s.execute("table.placeGraphic", &json!({"base64": crate::cmd::file::base64_encode(&png), "name": "r.png", "fit": "fill"})).unwrap();
         assert_eq!((g["row"].as_u64(), g["col"].as_u64()), (Some(0), Some(0)));
         let d = s.doc().unwrap().doc.clone();

@@ -45,6 +45,36 @@ pub(crate) fn check_stroke_type_fields(v: &Value, base_kind: Option<&str>, cmd: 
     }
 }
 
+/// A stroke type a command may set: a dash pattern as [`StrokeType::valid_dash_pattern`]
+/// accepts, 1 to [`MAX_DASH_ENTRIES`](designcraft_doc::MAX_DASH_ENTRIES) stripes that each
+/// start at 0 or later, have a width above 0 and end inside the weight, or a stroke style
+/// the document defines whose own dash pattern or stripes pass the same checks.
+pub(crate) fn check_stroke_kind(doc: &Document, kind: &designcraft_doc::StrokeType, cmd: &str) -> Result<()> {
+    use designcraft_doc::StrokeType;
+    match kind {
+        StrokeType::Dashed { pattern } if !StrokeType::valid_dash_pattern(pattern) => {
+            Err(bad(cmd, "type: a dash `pattern` needs 1 to 64 lengths, each 0 or 0.1 to 10000 pt, not all 0"))
+        }
+        StrokeType::Stripes { bands }
+            if bands.is_empty()
+                || bands.len() > designcraft_doc::MAX_DASH_ENTRIES
+                || !bands
+                    .iter()
+                    .all(|(start, width)| start.is_finite() && width.is_finite() && *start >= 0.0 && *width > 0.0 && start + width <= 1.0 + 1e-9) =>
+        {
+            Err(bad(cmd, "type: stripes need 1 to 64 `bands`: [[start, width], …] inside 0–1"))
+        }
+        StrokeType::Style { name } => match doc.stroke_styles.iter().find(|s| s.name == *name) {
+            None => Err(bad(cmd, format!("type: no stroke style `{name}`; create one with `strokeStyle.new`"))),
+            // A style naming another style draws solid; only a dash pattern or stripes can fail to draw.
+            Some(def) if matches!(def.kind, StrokeType::Style { .. }) => Ok(()),
+            Some(def) => check_stroke_kind(doc, &def.kind, cmd)
+                .map_err(|_| bad(cmd, format!("type: stroke style `{name}` has a dash pattern or stripes that can't draw"))),
+        },
+        _ => Ok(()),
+    }
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -287,7 +317,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Stroke",
             [],
             None,
-            "{swatch?, tint?: 0–1, weight?: 0–1000 pt, align?: center|inside|outside, type?: {kind: solid|dashed|dotted|thickThin|thinThick|thinThin|thickThick|thinThickThin|thickThinThick|wavy|hashed|stripes|style, pattern?: [dash, gap, …] (dashed: required, points), bands?: [[start, width], …] (stripes: required, fractions of stroke weight), name?: string (style: required, document stroke style name)} (other kinds take no extra fields; unknown type fields are errors), cap?: butt|round|projecting, join?: miter|round|bevel, miterLimit?: 1–500, start?, end?: none|simple|simpleWide|triangle|triangleWide|barbed|curved|circle|circleSolid|square|squareSolid|bar, gapSwatch?, gapTint?: 0–1, gapOverprint?: bool, ids?} (a value out of range or not listed is an error). With nothing selected: the stroke of new shapes",
+            "{swatch?, tint?: 0–1, weight?: 0–1000 pt, align?: center|inside|outside, type?: {kind: solid|dashed|dotted|thickThin|thinThick|thinThin|thickThick|thinThickThin|thickThinThick|wavy|hashed|stripes|style, pattern?: [dash, gap, …] (dashed: required, 1 to 64 lengths in points, each 0 or 0.1 to 10000, not all 0), bands?: [[start, width], …] (stripes: required, 1 to 64 bands as fractions of stroke weight, width above 0, ending inside 0–1), name?: string (style: required, a stroke style of the document)} (other kinds take no extra fields; unknown type fields are errors), cap?: butt|round|projecting, join?: miter|round|bevel, miterLimit?: 1–500, start?, end?: none|simple|simpleWide|triangle|triangleWide|barbed|curved|circle|circleSolid|square|squareSolid|bar, gapSwatch?, gapTint?: 0–1, gapOverprint?: bool, ids?} (a value out of range or not listed is an error). With nothing selected: the stroke of new shapes",
             has_doc,
             |s, p| {
                 let kind: Option<designcraft_doc::StrokeType> = p
@@ -297,6 +327,9 @@ pub fn specs() -> Vec<CommandSpec> {
                         serde_json::from_value(v.clone()).map_err(|e| bad("object.stroke", format!("type: {e}")))
                     })
                     .transpose()?;
+                if let Some(kind) = &kind {
+                    check_stroke_kind(&s.doc()?.doc, kind, "object.stroke")?;
+                }
                 for key in ["swatch", "gapSwatch"] {
                     if let Some(name) = p.get(key).and_then(Value::as_str) {
                         known_swatch(&s.doc()?.doc, name, "object.stroke", key)?;
@@ -1100,9 +1133,18 @@ fn frame_create(s: &mut Session, p: &Value) -> Result<Value> {
         };
         if content == "text" {
             let (id, sid) = d.add_text_frame(sr, rect, lid, &text, ParaFormat { style: d.styles.default_paragraph.clone(), ..Default::default() })?;
-            if let Some(it) = d.item_mut(id) {
-                it.path = path;
-                it.shape = sh;
+            if sh != Shape::Rectangle {
+                if let Some(sp) = d.spread_mut(sr)
+                    && let Some(last) = sp.items.last_mut()
+                    && last.id == id
+                {
+                    let it = Arc::make_mut(last);
+                    it.path = path;
+                    it.shape = sh;
+                } else if let Some(it) = d.item_mut(id) {
+                    it.path = path;
+                    it.shape = sh;
+                }
             }
             super::text::set_story_direction(d, &[sid], vertical);
             *sel = if caret {
@@ -2194,13 +2236,57 @@ fn opt_u64(p: &Value, cmd: &str, key: &str) -> Result<Option<u64>> {
     }
 }
 
+/// Mutable handle to either a spread's top-level [`designcraft_doc::ItemList`] or a group's
+/// `Vec<Arc<Item>>`.
+enum SiblingsMut<'a> {
+    Top(&'a mut designcraft_doc::ItemList),
+    Group(&'a mut Vec<Arc<Item>>),
+}
+
+impl SiblingsMut<'_> {
+    fn len(&self) -> usize {
+        match self {
+            SiblingsMut::Top(l) => l.len(),
+            SiblingsMut::Group(v) => v.len(),
+        }
+    }
+    fn get(&self, i: usize) -> Option<&Arc<Item>> {
+        match self {
+            SiblingsMut::Top(l) => l.get(i),
+            SiblingsMut::Group(v) => v.get(i),
+        }
+    }
+    fn remove(&mut self, i: usize) -> Arc<Item> {
+        match self {
+            SiblingsMut::Top(l) => l.remove(i),
+            SiblingsMut::Group(v) => v.remove(i),
+        }
+    }
+    fn insert(&mut self, i: usize, item: Arc<Item>) {
+        match self {
+            SiblingsMut::Top(l) => l.insert(i, item),
+            SiblingsMut::Group(v) => v.insert(i, item),
+        }
+    }
+    fn replace(&mut self, new_items: Vec<Arc<Item>>) {
+        match self {
+            SiblingsMut::Top(l) => **l = new_items.into(),
+            SiblingsMut::Group(v) => **v = new_items,
+        }
+    }
+}
+
 /// The sibling list under the group at `parent` (the spread's top level when empty).
-fn siblings_mut<'a>(d: &'a mut Document, r: SpreadRef, parent: &[usize]) -> Option<&'a mut Vec<Arc<Item>>> {
-    let mut items = &mut d.spread_mut(r)?.items;
-    for &i in parent {
+fn siblings_mut<'a>(d: &'a mut Document, r: SpreadRef, parent: &[usize]) -> Option<SiblingsMut<'a>> {
+    let sp = d.spread_mut(r)?;
+    let Some((&first, rest)) = parent.split_first() else {
+        return Some(SiblingsMut::Top(&mut sp.items));
+    };
+    let mut items = Arc::make_mut(sp.items.get_mut(first)?).children_mut()?;
+    for &i in rest {
         items = Arc::make_mut(items.get_mut(i)?).children_mut()?;
     }
-    Some(items)
+    Some(SiblingsMut::Group(items))
 }
 
 /// Detach siblings from ordinary groups into their spread. Work on the command's private document copy so a bad
@@ -2312,8 +2398,15 @@ fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
         {
             return Err(bad(C, "group members stay on their group's layer"));
         }
-        let items = d.spread(loc.spread).map(|sp| sp.items.clone()).ok_or_else(|| no_object(first))?;
-        let items = parent.iter().try_fold(items, |items, &i| items.get(i).map(|g| g.children().to_vec())).ok_or_else(|| no_object(first))?;
+        let items: Vec<Arc<Item>> = match parent.split_first() {
+            None => d.spread(loc.spread).map(|sp| sp.items.iter().cloned().collect()).ok_or_else(|| no_object(first))?,
+            Some((&top_idx, rest)) => {
+                let top = d.spread(loc.spread).and_then(|sp| sp.items.get(top_idx)).ok_or_else(|| no_object(first))?;
+                rest.iter()
+                    .try_fold(top.children().to_vec(), |items, &i| items.get(i).map(|g| g.children().to_vec()))
+                    .ok_or_else(|| no_object(first))?
+            }
+        };
         // Moved objects keep their relative stacking order.
         let moved: Vec<Arc<Item>> = items.iter().filter(|i| ids.contains(&i.id)).cloned().collect();
         let rest: Vec<Arc<Item>> = items.iter().filter(|i| !ids.contains(&i.id)).cloned().collect();
@@ -2354,8 +2447,8 @@ fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(doc) = extracted_doc {
             *d = doc;
         }
-        let items = siblings_mut(d, spread, &parent).ok_or_else(|| bad(C, "the objects moved"))?;
-        *items = new_items;
+        let mut items = siblings_mut(d, spread, &parent).ok_or_else(|| bad(C, "the objects moved"))?;
+        items.replace(new_items);
         ok()
     })
 }
@@ -2451,7 +2544,7 @@ fn group(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|d, sel| {
         let plan = group_plan(d, &ids).map_err(|e| bad("object.group", e))?;
         let missing = || bad("object.group", "the objects to group are gone");
-        let siblings = siblings_mut(d, plan.spread, &plan.parent).ok_or_else(missing)?;
+        let mut siblings = siblings_mut(d, plan.spread, &plan.parent).ok_or_else(missing)?;
         let (Some(&back), Some(&front)) = (plan.indices.first(), plan.indices.last()) else { return Err(missing()) };
         let layer = siblings.get(back).ok_or_else(missing)?.layer;
         // Keep stacking order: remove front to back, then restore back-to-front order.
@@ -2467,8 +2560,9 @@ fn group(s: &mut Session, p: &Value) -> Result<Value> {
         let mut g = Item::new(gid, layer, Shape::Group, designcraft_geom::PathData::default());
         let at = (front + 1).saturating_sub(kids.len());
         g.content = Content::Group { items: kids };
-        let siblings = siblings_mut(d, plan.spread, &plan.parent).ok_or_else(missing)?;
-        siblings.insert(at.min(siblings.len()), Arc::new(g));
+        let mut siblings = siblings_mut(d, plan.spread, &plan.parent).ok_or_else(missing)?;
+        let len = siblings.len();
+        siblings.insert(at.min(len), Arc::new(g));
         *sel = Selection::items(vec![gid]);
         Ok(json!({"id": gid.0}))
     })
@@ -2810,8 +2904,17 @@ fn unlocked(d: &Document, it: &Item) -> bool {
 /// Refuses a path edit on `id` when it, a group it sits in, or its layer is locked.
 pub(super) fn path_editable(d: &Document, id: ItemId, cmd: &str) -> Result<()> {
     let loc = d.find(id).ok_or(designcraft_doc::DocError::NoItem(id))?;
-    let mut items = d.spread(loc.spread).map(|sp| &sp.items[..]).unwrap_or_default();
-    for &i in &loc.path {
+    let Some((&first, rest)) = loc.path.split_first() else {
+        return Ok(());
+    };
+    let Some(top) = d.spread(loc.spread).and_then(|sp| sp.items.get(first)) else {
+        return Ok(());
+    };
+    if !unlocked(d, top) {
+        return Err(bad(cmd, "the path is locked"));
+    }
+    let mut items = top.children();
+    for &i in rest {
         let Some(it) = items.get(i) else { break };
         if !unlocked(d, it) {
             return Err(bad(cmd, "the path is locked"));
@@ -5477,7 +5580,7 @@ mod again_tests {
         s.execute("transform.again", &json!({})).unwrap();
         let d = &s.doc().unwrap().doc;
         assert_eq!(d.spreads[0].items.len(), n + 2);
-        let ys: Vec<f64> = d.spreads[0].items[n..].iter().map(|i| i.bounds().y0.round()).collect();
+        let ys: Vec<f64> = d.spreads[0].items.iter().skip(n).map(|i| i.bounds().y0.round()).collect();
         assert_eq!(ys[1] - ys[0], 60.0, "{ys:?}");
     }
 }
@@ -6793,10 +6896,99 @@ mod stroke_type_tests {
         }
     }
 
+    /// A dash pattern, stripes or style name that couldn't draw is refused, with or without a
+    /// selection, and the document stays as it was.
+    #[test]
+    fn stroke_types_that_cannot_draw_are_refused() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [0, 0, 100, 100]})).unwrap()["id"].clone();
+        for (kind, hint) in [
+            (json!({"kind": "dashed", "pattern": [0, 0]}), "pattern"),
+            (json!({"kind": "dashed", "pattern": []}), "pattern"),
+            (json!({"kind": "dashed", "pattern": [4, -2]}), "pattern"),
+            (json!({"kind": "dashed", "pattern": [4, 0.01]}), "pattern"),
+            (json!({"kind": "dashed", "pattern": [4, 20_000]}), "pattern"),
+            (json!({"kind": "dashed", "pattern": vec![4; 65]}), "pattern"),
+            (json!({"kind": "stripes", "bands": []}), "bands"),
+            (json!({"kind": "stripes", "bands": [[0.5, 0.7]]}), "bands"),
+            (json!({"kind": "stripes", "bands": [[-0.1, 0.5]]}), "bands"),
+            (json!({"kind": "stripes", "bands": [[0.2, 0]]}), "bands"),
+            (json!({"kind": "stripes", "bands": vec![[0.0, 0.01]; 65]}), "bands"),
+            (json!({"kind": "style", "name": "Nope"}), "Nope"),
+        ] {
+            for ids in [Some(json!([id])), Some(json!([])), None] {
+                let mut params = json!({"swatch": "[Black]", "type": kind});
+                match &ids {
+                    Some(ids) => params["ids"] = ids.clone(),
+                    // No ids and nothing selected: the stroke would go to new shapes.
+                    None => {
+                        s.execute("edit.deselectAll", &json!({})).unwrap();
+                    }
+                }
+                let before = s.doc().unwrap().doc.clone();
+                let error = s.execute("object.stroke", &params).unwrap_err();
+                assert!(matches!(error, crate::EngineError::BadParams { .. }), "{error}");
+                assert!(error.to_string().contains(hint), "{kind} {ids:?}: {error}");
+                assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "{kind} {ids:?}: nothing changed");
+            }
+        }
+        s.execute("object.stroke", &json!({"ids": [id], "type": {"kind": "dashed", "pattern": [0, 4, 0.1, 10_000]}})).unwrap();
+        s.execute("object.stroke", &json!({"ids": [id], "type": {"kind": "stripes", "bands": [[0, 0.5], [0.5, 0.5]]}})).unwrap();
+    }
+
+    /// A stroke style whose stripes or dash pattern can't draw (as a document import may bring in)
+    /// is refused by `object.stroke` and by an object style's stroke, and the document stays as it
+    /// was; a stroke style that draws is still accepted.
+    #[test]
+    fn stroke_styles_that_cannot_draw_are_refused() {
+        use designcraft_doc::{ItemId, StrokeStyleDef, StrokeType};
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [0, 0, 100, 100]})).unwrap()["id"].clone();
+        s.edit(|d, _| {
+            d.stroke_styles.push(StrokeStyleDef { name: "Empty".into(), kind: StrokeType::Stripes { bands: vec![] } });
+            d.stroke_styles.push(StrokeStyleDef { name: "Wide".into(), kind: StrokeType::Stripes { bands: vec![(0.5, 0.7)] } });
+            d.stroke_styles.push(StrokeStyleDef { name: "Zeros".into(), kind: StrokeType::Dashed { pattern: vec![0.0, 0.0] } });
+            d.stroke_styles.push(StrokeStyleDef { name: "Rails".into(), kind: StrokeType::Stripes { bands: vec![(0.0, 0.3), (0.7, 0.3)] } });
+            Ok(())
+        })
+        .unwrap();
+        for name in ["Empty", "Wide", "Zeros"] {
+            let kind = json!({"kind": "style", "name": name});
+            let before = s.doc().unwrap().doc.clone();
+            let error = s.execute("object.stroke", &json!({"ids": [id], "swatch": "[Black]", "type": kind})).unwrap_err();
+            assert!(matches!(error, crate::EngineError::BadParams { .. }), "{error}");
+            assert!(error.to_string().contains(name), "{name}: {error}");
+            let error = s.execute("style.object.create", &json!({"name": format!("S{name}"), "stroke": {"type": kind}})).unwrap_err();
+            assert!(matches!(error, crate::EngineError::BadParams { .. }), "{error}");
+            assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "{name}: nothing changed");
+        }
+        let rails = json!({"kind": "style", "name": "Rails"});
+        s.execute("object.stroke", &json!({"ids": [id], "type": rails})).unwrap();
+        s.execute("style.object.create", &json!({"name": "SRails", "stroke": {"type": rails}})).unwrap();
+        // A type given to `style.object.create` is checked even when the selected object already has it.
+        let item: ItemId = serde_json::from_value(id.clone()).unwrap();
+        s.edit(|d, sel| {
+            if let Some(it) = d.item_mut(item) {
+                it.stroke.kind = StrokeType::Stripes { bands: vec![] };
+            }
+            sel.items = vec![item];
+            Ok(())
+        })
+        .unwrap();
+        let before = s.doc().unwrap().doc.clone();
+        let empty = json!({"kind": "stripes", "bands": []});
+        let error = s.execute("style.object.create", &json!({"name": "SEmpty", "stroke": {"type": empty}})).unwrap_err();
+        assert!(matches!(error, crate::EngineError::BadParams { .. }), "{error}");
+        assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "nothing changed");
+    }
+
     #[test]
     fn stroke_types_apply_all_supported_variants() {
         let mut s = crate::Session::new();
         s.execute("file.new", &json!({})).unwrap();
+        s.execute("strokeStyle.new", &json!({"name": "Rails", "type": "stripes", "bands": [[0, 0.3], [0.7, 0.3]]})).unwrap();
         let id = s.execute("frame.create", &json!({"rect": [0, 0, 100, 100]})).unwrap()["id"].as_u64().unwrap();
         for kind in [
             json!({"kind": "solid"}),
