@@ -166,6 +166,17 @@ fn same_page(a: &FrameSpec, b: &FrameSpec) -> bool {
 /// text variables show the host's page as the host's own text does (a story composed for a page,
 /// a parent item, still shows the page in `opts`).
 fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, host: &FrameSpec) -> CellLayout {
+    // The host's page reaches the cell's markers and variables through the options, not the
+    // measuring frame: a frame with a page would let a Next Odd or Even Page start move the cell's
+    // text on past its only frame.
+    let paged;
+    let opts = match host.page {
+        Some(page) if opts.page.is_none() => {
+            paged = ComposeOptions { page: Some(page), ..opts.clone() };
+            &paged
+        }
+        _ => opts,
+    };
     let mut spec = FrameSpec {
         id: ItemId(0),
         area: Rect::new(0.0, 0.0, w.max(1.0), 1.0e6),
@@ -175,7 +186,7 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, host
         outline: None,
         page_name: host.page_name.clone(),
         section_marker: host.section_marker.clone(),
-        page: host.page,
+        page: None,
         parent: host.parent,
         grid: None,
         left_page: host.left_page,

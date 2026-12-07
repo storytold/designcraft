@@ -11911,9 +11911,8 @@ fn a_page_number_in_a_table_cell_follows_the_page_its_row_is_set_on() {
 }
 
 /// A table that moves on to a frame on the other side of the spread sets its page-showing cells
-/// for that side, also where the two frames' pages are otherwise alike (parent frames with no
-/// page name): a page number aligned towards the spine sits right on a left page and left on a
-/// right page.
+/// for that side, also where the two frames' pages are otherwise alike: a page number aligned
+/// towards the spine sits right on a left page and left on a right page.
 #[test]
 fn a_page_number_in_a_table_cell_follows_the_side_its_table_moves_to() {
     let (mut d, sid, _) = doc_with("", Rect::new(36.0, 36.0, 156.0, 46.0), ParaAttrs::default());
@@ -11937,6 +11936,26 @@ fn a_page_number_in_a_table_cell_follows_the_side_its_table_moves_to() {
     let cell = cs.frames[1].tables.first().and_then(|t| t.cells.first()).expect("the table moves on to the right page");
     let x = all_lines(&cell.text).iter().flat_map(|l| &l.glyphs).find(|g| g.visible).map(|g| g.x);
     assert!(x.is_some_and(|x| x < 1.0), "flush left, towards the spine of a right page: {x:?}");
+}
+
+/// A cell paragraph that starts on the next odd or even page stays in its cell on a page of the
+/// other parity: the cell has no other frame to move on to. Its page number still shows its page.
+#[test]
+fn a_cell_paragraph_starting_on_the_next_odd_or_even_page_stays_in_its_cell() {
+    use designcraft_doc::StartParagraph;
+    for (page, start) in [(0, StartParagraph::NextEvenPage), (1, StartParagraph::NextOddPage)] {
+        let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..Default::default() });
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(page), Rect::new(36.0, 36.0, 300.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+        let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 200.0);
+        let para = ParaFormat { para: ParaAttrs { start_paragraph: Some(start), ..Default::default() }, ..Default::default() };
+        table.cells[0] = designcraft_doc::Cell::with_text(&format!("Visible {}", story::PAGE_NUMBER), para);
+        d.story_mut(sid).unwrap().insert_table(0, table);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let cell = cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed");
+        let shown: String = all_lines(&cell.text).iter().flat_map(|l| &l.glyphs).filter(|g| g.visible).map(|g| g.rendered_char).collect();
+        assert_eq!(shown, format!("Visible {}", page + 1), "{start:?} on page {}", page + 1);
+    }
 }
 
 /// A page number in the footnote of a table cell follows the table to the page it is set on, as
