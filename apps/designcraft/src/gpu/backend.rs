@@ -166,7 +166,19 @@ pub fn choose(candidates: &[Backend], previous: &Record, version: &str, skipped:
 
 /// The record in `path`; a missing or unreadable file is an empty record.
 pub fn read(path: &Path) -> Record {
-    std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("graphics: cannot read {}: {e}", path.display());
+            }
+            return Record::default();
+        }
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        log::warn!("graphics: {} is not a valid record: {e}", path.display());
+        Record::default()
+    })
 }
 
 /// Write `record` to `path` (creating the directory).
