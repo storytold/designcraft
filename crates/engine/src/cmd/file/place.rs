@@ -1454,7 +1454,7 @@ mod layout_place_tests {
         assert!(asset.data.embedded_bytes().is_none());
         let expected_photo = std::path::absolute(&photo).unwrap();
         assert_eq!(asset.link.as_deref(), expected_photo.to_str());
-        assert_ne!(asset.link_relative.as_deref(), Some("Links/photo.png"), "relative link must be rebased to dst");
+        assert_eq!(asset.link_relative.as_deref(), Some("../pkg/Links/photo.png"), "relative link must be rebased to dst");
         let list = dst.execute("links.list", &json!({})).unwrap();
         assert_eq!(list[0]["storage"], "linked");
         assert_eq!(list[0]["status"], "ok");

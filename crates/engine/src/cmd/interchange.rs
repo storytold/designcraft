@@ -209,6 +209,9 @@ fn import_within(
                 && let Some(bytes) = data.resident()
             {
                 resolved_links.borrow_mut().insert(link.to_string(), (path, true));
+                // `import_idml_linked`'s `read_link` callback returns an owned `Vec<u8>`, so
+                // reusing resident bytes for another placement of the same file makes a
+                // short-lived copy (up to `cap`) until `link_asset` drops the embedded buffer.
                 return Some((*bytes).clone());
             }
             let (path, data, fingerprint) = read_packaged_link(link, package, cap)?;
@@ -1019,10 +1022,19 @@ mod tests {
         assert_eq!(confined_asset.storage, designcraft_doc::Storage::Linked);
         assert!(confined_asset.data.embedded_bytes().is_none());
 
-        // Sparse file above MAX_LINKED_BYTES (1 GiB) is rejected via metadata without reading.
-        let huge = dir.join("Links").join("huge.png");
-        std::fs::File::create(&huge).unwrap().set_len(designcraft_doc::asset_data::MAX_LINKED_BYTES + 1).unwrap();
-        assert!(read_packaged_link("Links/huge.png", Some(&package), designcraft_doc::asset_data::MAX_LINKED_BYTES).is_none());
+        // Over a small injected cap: `read_packaged_link` refuses via metadata without reading.
+        assert!(read_packaged_link("Links/logo.png", Some(&package), (png.len() - 1) as u64).is_none());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let over = dir.join("Links").join("unreadable_over_cap.png");
+            std::fs::write(&over, &png).unwrap();
+            std::fs::set_permissions(&over, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read(&over).is_err() {
+                assert!(read_packaged_link("Links/unreadable_over_cap.png", Some(&package), (png.len() - 1) as u64).is_none());
+            }
+            std::fs::set_permissions(&over, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
 
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1035,7 +1047,7 @@ mod tests {
         let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
-            let name = entry.name().to_string();
+            let name = entry.name()?.to_string();
             let method = entry.compression();
             let mut buf = Vec::new();
             entry.read_to_end(&mut buf)?;

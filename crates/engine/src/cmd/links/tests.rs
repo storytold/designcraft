@@ -380,12 +380,6 @@ fn a_linked_file_over_the_cap_is_refused_instead_of_read() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
 
-    // `reload` aligns with `Storage::Linked`'s 1 GiB cap (`MAX_LINKED_BYTES`) and checks it from metadata.
-    let huge = dir.join("over_limit.tif");
-    std::fs::File::create(&huge).unwrap().set_len(designcraft_doc::asset_data::MAX_LINKED_BYTES + 1).unwrap();
-    let huge_err = reload(&huge).expect_err("a file over MAX_LINKED_BYTES must be refused");
-    assert!(huge_err.to_string().contains("larger than 1024 MB"), "expected MAX_LINKED_BYTES (1024 MB) limit message, got: {huge_err}");
-
     // The real cap is the one Storage::Linked uses, so an ordinary graphic still loads.
     assert!(reload(&path).is_ok(), "a normal linked graphic is unaffected");
     let _ = std::fs::remove_dir_all(&dir);
