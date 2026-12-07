@@ -920,7 +920,8 @@ pub fn hit_table_edge(
         if !t.rect.inflate(tol, tol).contains(p) || t.rect.width() <= 0.0 || t.rect.height() <= 0.0 {
             continue;
         }
-        if ft.tables.iter().enumerate().any(|(oi, o)| oi != ti && o.rect.contains(p)) {
+        let in_t = t.rect.contains(p);
+        if ft.tables.iter().enumerate().any(|(oi, o)| oi != ti && o.rect.contains(p) && (!in_t || oi > ti)) {
             continue;
         }
         let Some(table) = tables.get(&t.table) else { continue };

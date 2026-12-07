@@ -784,6 +784,9 @@ impl Tool for TypeTool {
         if text.is_empty() || cx.selection.text.is_none() {
             return if self.preedit.take().is_some() { vec![Action::Cancel] } else { vec![] };
         }
+        if self.edge.take().is_some() {
+            self.start = None;
+        }
         let mut out = Vec::new();
         if self.preedit.is_none() {
             out.push(Action::Begin("Type".into()));

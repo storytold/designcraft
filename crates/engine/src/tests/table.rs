@@ -1707,7 +1707,94 @@ fn assert_document_switch_cancels_edge_drag(v: crate::ViewInfo) {
     assert_eq!(s4.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(0, 0, 2, 0));
 
     assert_edge_escape_and_empty_frame(v);
+    assert_edge_edit_settles_gesture(v);
+    assert_doc_switch_clears_text_drag(v);
     assert_doc_switch_preserves_interactions_and_ime(v);
+}
+
+fn assert_edge_edit_settles_gesture(v: crate::ViewInfo) {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let f = s.execute("frame.create", &json!({"rect": [72, 72, 432, 400], "content": "text", "text": ""})).unwrap();
+    let fid = f["id"].as_u64().unwrap();
+    let sid = doc::StoryId(f["story"].as_u64().unwrap());
+    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    s.set_tool("type");
+
+    let (col0, col2) = {
+        let st = s.doc().unwrap();
+        let layout = s.layout();
+        let loc = st.doc.find(doc::ItemId(fid)).unwrap();
+        let xf = layout.xf(loc.spread) * st.doc.parent_xf(&loc) * st.doc.text_xf(st.doc.item_at(&loc).unwrap());
+        let frag = &s.cache.get(&st.doc, sid, None).frames[0].tables[0];
+        (
+            xf * designcraft_geom::Point::new(frag.cell(0, 0).unwrap().rect.center().x, frag.rect.y0 - 2.0),
+            xf * designcraft_geom::Point::new(frag.cell(0, 2).unwrap().rect.center().x, frag.rect.y0 - 2.0),
+        )
+    };
+    let cell_text = |s: &Session| s.doc().unwrap().doc.story(sid).unwrap().tables[&tid].cell(0, 0).unwrap().text.text.clone();
+    let undo_before = s.doc().unwrap().history.undo.len();
+
+    s.pointer(&PointerEvent::new(PointerKind::Down, col0.x, col0.y), v).unwrap();
+    s.execute("text.insert", &json!({"text": "x"})).unwrap();
+    assert!(s.doc().unwrap().interaction.is_none());
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo_before + 1);
+    assert_eq!(cell_text(&s), "x");
+    s.pointer(&PointerEvent::new(PointerKind::Drag, col2.x, col2.y), v).unwrap();
+    s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, col2.x, col2.y), v).unwrap();
+    assert_eq!(cell_text(&s), "x");
+    assert!(s.doc().unwrap().interaction.is_none());
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(cell_text(&s), "");
+
+    s.pointer(&PointerEvent::new(PointerKind::Down, col0.x, col0.y), v).unwrap();
+    s.tool_preedit("あ", None, v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, col2.x, col2.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, col2.x, col2.y), v).unwrap();
+    s.tool_ime_commit("あ", v).unwrap();
+    assert_eq!(cell_text(&s), "あ");
+    assert!(s.doc().unwrap().interaction.is_none());
+}
+
+fn assert_doc_switch_clears_text_drag(v: crate::ViewInfo) {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind};
+
+    let glyph_pt = |s: &Session, fid: doc::ItemId, sid: doc::StoryId, idx: usize| {
+        let st = s.doc().unwrap();
+        let layout = s.layout();
+        let loc = st.doc.find(fid).unwrap();
+        let xf = layout.xf(loc.spread) * st.doc.parent_xf(&loc) * st.doc.text_xf(st.doc.item_at(&loc).unwrap());
+        let cs = s.cache.get(&st.doc, sid, None);
+        let line = &cs.frames[0].lines[0];
+        let g = &line.glyphs[idx];
+        xf * designcraft_geom::Point::new(g.x + g.adv * 0.5, line.baseline - 2.0)
+    };
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let f0 = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "hello world"})).unwrap();
+    let (fid0, sid0) = (doc::ItemId(f0["id"].as_u64().unwrap()), doc::StoryId(f0["story"].as_u64().unwrap()));
+    s.execute("text.select", &json!({"story": sid0.0, "anchor": 0, "focus": 5})).unwrap();
+    s.set_tool("type");
+
+    let p0 = glyph_pt(&s, fid0, sid0, 2);
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    assert!(s.text_drag, "pressing inside selected text starts text_drag");
+
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let f1 = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "alpha beta"})).unwrap();
+    let (fid1, sid1) = (doc::ItemId(f1["id"].as_u64().unwrap()), doc::StoryId(f1["story"].as_u64().unwrap()));
+    s.execute("text.select", &json!({"story": sid1.0, "anchor": 0, "focus": 0})).unwrap();
+
+    let p1 = glyph_pt(&s, fid1, sid1, 8);
+    s.pointer(&PointerEvent::new(PointerKind::Down, p1.x, p1.y).with_mods(Mods { shift: true, ..Mods::default() }), v).unwrap();
+    assert!(!s.text_drag, "switching documents cleared Doc 0 text_drag");
+    s.pointer(&PointerEvent::new(PointerKind::Up, p1.x, p1.y), v).unwrap();
+    assert!(s.doc().unwrap().selection.text.unwrap().focus > 0);
+    assert_eq!(s.doc().unwrap().doc.story(sid1).unwrap().text, "alpha beta");
 }
 
 fn assert_edge_escape_and_empty_frame(v: crate::ViewInfo) {

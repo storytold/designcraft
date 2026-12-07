@@ -768,6 +768,17 @@ impl Session {
         if self.tool.composing() && id != "file.recovery.save" && spec.is_some_and(|c| c.journal || c.undoable) {
             self.end_composition()?;
         }
+        // A command that changes the document or selection settles an active selection-only tool
+        // gesture first so its open interaction neither suppresses undo nor lets a later Drag or
+        // Escape restore the press-time document over the edit.
+        if id != "file.recovery.save"
+            && let Some(c) = spec
+            && (c.journal || c.undoable)
+            && self.has_selection_interaction()
+            && self.check_enabled(c, id, params).is_ok()
+        {
+            self.settle_selection_gesture();
+        }
         self.guarded(id, |s| s.execute_unguarded(id, params, spec))
     }
 

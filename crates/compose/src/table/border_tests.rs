@@ -648,6 +648,7 @@ fn assert_merged_repeated_row_edges() {
         );
     }
     assert_adjacent_table_blocks_edge_hit();
+    assert_overlapping_front_table_edge_hits();
 }
 
 fn assert_adjacent_table_blocks_edge_hit() {
@@ -670,4 +671,30 @@ fn assert_adjacent_table_blocks_edge_hit() {
     assert_eq!(hit_table_edge(&composed, 0, &map, p_in_a, tol), None);
     let on_b_top = hit_table_edge(&composed, 0, &map, Point::new(frag_b.cell(0, 1).unwrap().rect.center().x, frag_b.rect.y0 + 0.5), 4.0);
     assert_eq!(on_b_top.map(|h| (h.table, h.edge)), Some((78, TableEdge::Column(1))));
+}
+
+fn assert_overlapping_front_table_edge_hits() {
+    let mut doc = Document::new(&NewDocument::default());
+    let layer = doc.default_layer();
+    let (fid, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 240.0, 50.0), layer, "", ParaFormat::default()).unwrap();
+    doc.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    let mut ta = rule_table(2, 2, 0, 0);
+    for c in &mut ta.columns {
+        c.width = 110.0;
+    }
+    let mut tb = rule_table(2, 2, 0, 0);
+    tb.id = 78;
+    doc.story_mut(sid).unwrap().insert_table(0, ta);
+    let end = doc.story(sid).unwrap().len();
+    doc.story_mut(sid).unwrap().insert_table(end, tb);
+    let composed = crate::compose_story(&doc, sid, &ComposeOptions::default());
+    assert_eq!(composed.frames[0].tables.len(), 2);
+    let frag_a = &composed.frames[0].tables[0];
+    let frag_b = &composed.frames[0].tables[1];
+    let p = Point::new(frag_b.cell(0, 0).unwrap().rect.center().x, frag_b.rect.y0 + 0.5);
+    assert!(frag_a.rect.contains(p) && frag_b.rect.contains(p), "expected frag_a and frag_b to overlap at {p:?}");
+    let map = doc.story(sid).unwrap().tables.clone();
+    assert_eq!(hit_table_edge(&composed, 0, &map, p, 4.0).map(|h| (h.table, h.edge)), Some((78, TableEdge::Column(0))));
+    let p_only_a = Point::new(frag_a.cell(0, 0).unwrap().rect.center().x, frag_a.rect.y0 + 0.5);
+    assert_eq!(hit_table_edge(&composed, 0, &map, p_only_a, 4.0).map(|h| (h.table, h.edge)), Some((77, TableEdge::Column(0))));
 }

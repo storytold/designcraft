@@ -98,6 +98,7 @@ impl Session {
         if self.tool_doc != uid {
             let prev = self.tool_doc;
             self.tool_doc = uid;
+            self.text_drag = false;
             let mut settle = self.tool.clear_document_gesture();
             if let Some(t) = self.temp_tool.as_deref_mut() {
                 settle |= t.clear_document_gesture();
@@ -118,6 +119,29 @@ impl Session {
             && let Some((c, p)) = it.preview
         {
             self.journal.push((c, p));
+        }
+    }
+
+    pub(crate) fn has_selection_interaction(&self) -> bool {
+        self.active().is_some_and(|st| st.interaction.as_ref().is_some_and(|it| it.tool && Arc::ptr_eq(&it.doc, &st.doc)))
+    }
+
+    /// Settle an active selection-only tool gesture on the active document before a command mutates
+    /// the document or selection, clearing tool-local edge state so later Drag/Escape events cannot
+    /// revert the edit.
+    pub(crate) fn settle_selection_gesture(&mut self) {
+        if !self.has_selection_interaction() {
+            return;
+        }
+        let mut cleared = self.tool.clear_document_gesture();
+        if let Some(t) = self.temp_tool.as_deref_mut() {
+            cleared |= t.clear_document_gesture();
+        }
+        if cleared {
+            if let Some(uid) = self.active().map(|st| st.uid) {
+                self.settle_selection_interaction_of(uid);
+            }
+            self.refused_gesture = false;
         }
     }
 
