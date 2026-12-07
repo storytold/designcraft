@@ -15,7 +15,7 @@ use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui_widgets::contract::{Bind, Entry, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui_widgets::display::{Shade, Text};
-use craft_ui_widgets::form::{Field, FieldGroup};
+use craft_ui_widgets::form::{Field, FieldGroup, Help};
 use craft_ui_widgets::layout_components::{Row, Stack};
 use craft_ui_widgets::pickers::Select;
 use craft_ui_widgets::style::TypeRole;
@@ -378,35 +378,55 @@ fn parent_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
     None
 }
 
-/// Apply Parent to Pages: which parent (including [None]) and which 1-based page range.
+/// Apply Parent to Pages: which parent (including [None]) and which 1-based absolute page range.
 fn apply_parent(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
-    let st = app.session.active()?;
-    let (title, apply_label, to_pages) = (tr(app, "Apply Parent to Pages"), tr(app, "Apply Parent:"), tr(app, "To Pages:"));
+    let active_id = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    let editable = d.document.is_some() && active_id == d.document;
+    let bound = d.document.and_then(|(uid, epoch)| app.session.documents().iter().find(|st| st.uid == uid && st.identity_epoch == epoch));
+    let (title, apply_label, to_pages, placeholder, pages_help) = (
+        tr(app, "Apply Parent to Pages"),
+        tr(app, "Apply Parent:"),
+        tr(app, "To Pages:"),
+        tr(app, "1-5, 8"),
+        tr(app, "Absolute page positions (not section labels), e.g. 1-5, 8 or all"),
+    );
     let mut parents = vec![(String::new(), tr(app, "[None]"))];
-    parents.extend(st.doc.parents.iter().map(|p| (p.id.0.to_string(), p.parent.as_ref().map(|i| i.label()).unwrap_or_default())));
-    let parent_before = d.s("parent");
-    let pages_before = d.s("pages");
+    if let Some(st) = bound {
+        parents.extend(st.doc.parents.iter().map(|p| (p.id.0.to_string(), p.parent.as_ref().map(|i| i.label()).unwrap_or_default())));
+    }
+    let parent_before = crate::dialogs::apply_parent_selected(d);
+    let pages_before = crate::dialogs::apply_parent_pages_text(d);
     Stack::new().id_salt("simple_apply_parent").fill_width().show(ui, |ui, _| {
         FieldGroup::new(title.clone()).show(ui, |ui, _| {
-            Field::new(apply_label.clone())
-                .id_salt("simple_apply_parent_pick")
-                .show(ui, |ui, _| choice(ui, d, "parent", apply_label.clone(), &parents, true));
-            Field::new(to_pages.clone()).id_salt("simple_apply_parent_pages").show(ui, |ui, _| {
-                let mut text = d.s("pages");
+            Field::new(apply_label.clone()).id_salt("simple_apply_parent_pick").show(ui, |ui, _| {
+                let current = crate::dialogs::apply_parent_selected(d);
+                let entries: Vec<Entry<String>> = parents.iter().map(|(value, caption)| Entry::new(value.clone(), caption.clone())).collect();
+                let out = Select::new(apply_label.clone(), Bind::given(current.clone()), &entries)
+                    .id_salt(("simple_select", "parent"))
+                    .enabled(editable)
+                    .show(ui);
+                if editable && let Some(next) = out.events.committed().filter(|next| **next != current) {
+                    d.fields.insert("parent".into(), json!(next));
+                }
+            });
+            Field::new(to_pages.clone()).id_salt("simple_apply_parent_pages").help(Help::Text(pages_help.clone().into())).show(ui, |ui, _| {
+                let current = crate::dialogs::apply_parent_pages_text(d);
+                let mut text = current.clone();
                 let out = TextField::new(to_pages.clone(), Bind::given(text.clone()))
                     .id_salt(("simple_text", "pages"))
                     .limit(None::<usize>)
-                    .placeholder("1-5, 8, all")
+                    .placeholder(placeholder.clone())
+                    .enabled(editable)
                     .show(ui);
                 for event in out.events {
                     event.apply(&mut text);
                 }
-                if text != d.s("pages") {
+                if editable && text != current {
                     d.fields.insert("pages".into(), Value::String(text));
                 }
             });
         });
-        if d.s("parent") != parent_before || d.s("pages") != pages_before {
+        if crate::dialogs::apply_parent_selected(d) != parent_before || crate::dialogs::apply_parent_pages_text(d) != pages_before {
             d.fields.remove("status");
             d.announce_status = false;
         }
@@ -992,6 +1012,7 @@ mod tests {
         assert!(h.query_by_role_and_label(Role::Dialog, "Apply Parent to Pages").is_some());
         assert!(h.query_by_role_and_label(Role::ComboBox, "Apply Parent:").is_some());
         assert!(h.query_by_role_and_label(Role::TextInput, "To Pages:").is_some());
+        assert!(shows(&h, "Absolute page positions (not section labels), e.g. 1-5, 8 or all"));
 
         pick(&mut h, "Apply Parent:", "B-Parent");
         type_into(&mut h, Role::TextInput, "To Pages:", "1-3, 5");
@@ -1083,16 +1104,23 @@ mod tests {
     }
 
     #[test]
-    fn apply_parent_refuses_switched_or_reverted_document_and_keeps_draft() {
+    fn apply_parent_refuses_switched_document_and_keeps_bound_choices() {
         let mut app = app_of(3);
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let b = app.session.doc().unwrap().doc.parents[1].id;
         crate::dialogs::open_apply_parent(&mut app, 0);
         let mut h = open(app);
         pick(&mut h, "Apply Parent:", "[None]");
         type_into(&mut h, Role::TextInput, "To Pages:", "all");
 
         h.state_mut().run("file.new", json!({"pages": 3, "facingPages": false})).unwrap();
-        let other_a = h.state().session.doc().unwrap().doc.parents[0].id;
+        h.state_mut().run("layout.parents.new", json!({"prefix": "C"})).unwrap();
+        let other_a = h.state().session.documents()[1].doc.parents[0].id;
         steps(&mut h, 2);
+
+        assert!(h.get_by_role_and_label(Role::ComboBox, "Apply Parent:").accesskit_node().is_disabled());
+        assert!(h.get_by_role_and_label(Role::TextInput, "To Pages:").accesskit_node().is_disabled());
+        assert!(!shows(&h, "C-Parent"), "other document parents never show");
 
         let announced = click_announcements(&mut h, Role::Button, "OK");
         let d = h.state().ui.dialog.as_ref().expect("switched-document confirmation keeps applyParent open");
@@ -1101,8 +1129,59 @@ mod tests {
         assert!(!reason.is_empty() && shows(&h, &reason), "the reason shows: {reason:?}");
         assert_eq!(announced, vec![reason]);
         for i in 0..3 {
-            assert_eq!(h.state().session.doc().unwrap().doc.page(i).unwrap().parent, Some(other_a));
+            assert_eq!(h.state().session.documents()[1].doc.page(i).unwrap().parent, Some(other_a));
         }
+
+        h.state_mut().run("file.activate", json!({"index": 0})).unwrap();
+        steps(&mut h, 2);
+        assert!(!h.get_by_role_and_label(Role::ComboBox, "Apply Parent:").accesskit_node().is_disabled());
+        assert!(!h.get_by_role_and_label(Role::TextInput, "To Pages:").accesskit_node().is_disabled());
+        pick(&mut h, "Apply Parent:", "B-Parent");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        for i in 0..3 {
+            assert_eq!(h.state().session.documents()[0].doc.page(i).unwrap().parent, Some(b));
+            assert_eq!(h.state().session.documents()[1].doc.page(i).unwrap().parent, Some(other_a));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn apply_parent_refuses_reverted_document_and_keeps_draft() {
+        let mut app = app_of(3);
+        let dir = tempfile::tempdir().unwrap();
+        app.run("file.saveAs", json!({"path": dir.path().join("revert.designcraft")})).unwrap();
+        let initial_a = app.session.doc().unwrap().doc.parents[0].id;
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        crate::dialogs::open_apply_parent(&mut app, 0);
+        let mut h = open(app);
+        pick(&mut h, "Apply Parent:", "[None]");
+        type_into(&mut h, Role::TextInput, "To Pages:", "all");
+
+        h.state_mut().run("file.revert", json!({})).unwrap();
+        steps(&mut h, 2);
+        assert!(h.get_by_role_and_label(Role::ComboBox, "Apply Parent:").accesskit_node().is_disabled());
+        assert!(h.get_by_role_and_label(Role::TextInput, "To Pages:").accesskit_node().is_disabled());
+
+        let announced = click_announcements(&mut h, Role::Button, "OK");
+        let d = h.state().ui.dialog.as_ref().expect("reverted-document confirmation keeps applyParent open");
+        assert_eq!((d.id.as_str(), d.s("pages").as_str(), d.s("parent").as_str()), ("applyParent", "all", ""));
+        let reason = d.s("status");
+        assert!(!reason.is_empty() && shows(&h, &reason), "the reason shows: {reason:?}");
+        assert_eq!(announced, vec![reason]);
+        for i in 0..3 {
+            assert_eq!(h.state().session.doc().unwrap().doc.page(i).unwrap().parent, Some(initial_a));
+        }
+
+        // Non-string JSON field values opened via ui.dialog.open match what the form displays when confirmed.
+        let non_string = crate::dialogs::apply_parent_dialog(h.state(), json!({"parent": null, "pages": 3}));
+        h.state_mut().ui.dialog = Some(non_string);
+        steps(&mut h, 3);
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, "To Pages:").accesskit_node().value().as_deref(), Some("3"));
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        let doc = &h.state().session.doc().unwrap().doc;
+        assert_eq!((doc.page(0).unwrap().parent, doc.page(1).unwrap().parent, doc.page(2).unwrap().parent), (Some(initial_a), Some(initial_a), None));
     }
 
     /// One Escape cancels each of these dialogs with no command, as InDesign's do.

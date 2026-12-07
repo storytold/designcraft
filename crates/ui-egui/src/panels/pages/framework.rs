@@ -396,7 +396,8 @@ fn menu_rows(ui: &mut Ui, entries: &[MenuEntry], picked: &mut Option<Act>) {
 }
 
 /// The panel menu's rows, for the page `abs` in spread `si`, in the framework `Menu` the dock's menu button opens: the entry
-/// run does what its command does, and the menu closes.
+/// run does what its command does, and the menu closes. Apply Parent to Pages… targets the selected page when in range,
+/// falling back to `abs` (the page in view).
 pub(super) fn panel_menu(
     app: &mut DesignApp,
     ui: &mut Ui,

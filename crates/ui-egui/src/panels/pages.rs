@@ -851,7 +851,8 @@ fn parent_entries(lang: &str, doc: &designcraft_doc::Document, target: Option<Sp
 }
 
 /// The entries of the menu of page `abs` in spread `si`, in InDesign's order: pages, parents, layouts and numbering,
-/// shuffling.
+/// shuffling. `apply_parent_page` is the 0-based page passed to Apply Parent to Pages… (the clicked page `abs` in a
+/// page context menu, or the selected/current page in the panel menu).
 fn page_entries(
     app: &DesignApp,
     doc: &designcraft_doc::Document,

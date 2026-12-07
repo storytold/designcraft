@@ -699,6 +699,36 @@ mod automation_contract_tests {
         assert!(app.ui.dialog.is_none());
         assert_eq!(app.session.documents()[0].doc.page(0).unwrap().parent, None);
     }
+
+    #[test]
+    fn apply_parent_control_clears_status_on_set_and_matches_non_string_fields() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        app.run("layout.pages.insert", json!({"count": 2})).unwrap();
+        let doc_parent = app.session.doc().unwrap().doc.parents[0].id;
+
+        // ui.dialog.set clears stale refusal status.
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.open", json!({"id": "applyParent", "fields": {"parent": "", "pages": "2-9"}}))["ok"], true);
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({}))["ok"], false);
+        assert!(app.ui.dialog.as_ref().unwrap().fields.contains_key("status"));
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"field": "pages", "value": "2"}))["ok"], true);
+        assert!(!app.ui.dialog.as_ref().unwrap().fields.contains_key("status"));
+
+        // Non-string scalar `pages: 3` displays `"3"` and confirms `"3"` (page 3), while `[0, 1]` displays as JSON and refuses.
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.open", json!({"id": "applyParent", "fields": {"parent": null, "pages": 3}}))["ok"], true);
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!((crate::dialogs::apply_parent_selected(d).as_str(), crate::dialogs::apply_parent_pages_text(d).as_str()), ("", "3"));
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({}))["ok"], true);
+        let doc = &app.session.doc().unwrap().doc;
+        assert_eq!(
+            (doc.page(0).unwrap().parent, doc.page(1).unwrap().parent, doc.page(2).unwrap().parent),
+            (Some(doc_parent), Some(doc_parent), None)
+        );
+
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.open", json!({"id": "applyParent", "fields": {"parent": null, "pages": [0, 1]}}))["ok"], true);
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({}))["ok"], false);
+        assert_eq!(app.session.doc().unwrap().doc.page(0).unwrap().parent, Some(doc_parent));
+    }
     /// #3643: `app.open` opens a book file as File › Open does, in the Book panel, rather than
     /// reading it as a document.
     #[test]

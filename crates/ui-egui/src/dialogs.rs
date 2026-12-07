@@ -132,6 +132,10 @@ impl Dialog {
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
         let before =
             (self.id == "findChange" && matches!(key, "scope" | "story" | "objectMode")).then(|| (self.b("objectMode"), find_change_params(self)));
+        if self.id == "applyParent" && matches!(key, "parent" | "pages") && self.fields.get(key) != Some(&value) {
+            self.fields.remove("status");
+            self.announce_status = false;
+        }
         self.fields.insert(key.into(), value);
         before.is_some_and(|(object_mode, params)| {
             object_mode != self.b("objectMode") || !designcraft_engine::cmd::same_find_domain(&params, &find_change_params(self))
@@ -236,7 +240,39 @@ pub(crate) fn apply_parent_dialog(app: &DesignApp, fields: Value) -> Dialog {
     d
 }
 
-/// Apply Parent to Pages…, prefilled with page `abs` (1-based) and the selected or page's parent.
+/// The `"parent"` key shown in the Apply Parent selector (`""` for `[None]`, numeric id string for a parent).
+pub(crate) fn apply_parent_selected(d: &Dialog) -> String {
+    match d.fields.get("parent") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) if s.is_empty() || s == "[None]" => String::new(),
+        Some(Value::Number(n)) => n.as_u64().map_or_else(|| n.to_string(), |id| id.to_string()),
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+    }
+}
+
+/// The `"pages"` text of an Apply Parent dialog, shared by the form and confirmation so what the field displays is
+/// always what OK sends.
+pub(crate) fn apply_parent_pages_text(d: &Dialog) -> String {
+    match d.fields.get("pages") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+    }
+}
+
+fn apply_parent_confirm_parent(d: &Dialog) -> Value {
+    let key = apply_parent_selected(d);
+    if key.is_empty() {
+        Value::Null
+    } else if let Ok(id) = key.parse::<u64>() {
+        json!(id)
+    } else {
+        Value::String(key)
+    }
+}
+
+/// Apply Parent to Pages…, prefilled with 0-based page index `abs` (shown 1-based in To Pages) and the selected or page's parent.
 pub(crate) fn open_apply_parent(app: &mut DesignApp, abs: usize) {
     let Some(st) = app.session.active() else { return };
     let abs = abs.min(st.doc.page_count().saturating_sub(1));
@@ -2681,13 +2717,8 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             } else if active != d.document {
                 Err("Apply Parent to Pages: the document the dialog opened on is no longer active".into())
             } else {
-                let parent = match d.fields.get("parent") {
-                    None | Some(Value::Null) => Value::Null,
-                    Some(Value::String(s)) if s.is_empty() || s == "[None]" => Value::Null,
-                    Some(Value::String(s)) => s.parse::<u64>().map_or_else(|_| Value::String(s.clone()), |id| json!(id)),
-                    Some(v) => v.clone(),
-                };
-                let pages = d.fields.get("pages").cloned().unwrap_or_else(|| json!(""));
+                let parent = apply_parent_confirm_parent(&d);
+                let pages = Value::String(apply_parent_pages_text(&d));
                 app.run("layout.pages.applyParent", json!({"pages": pages, "parent": parent}))
             };
             if let Err(e) = &r {
