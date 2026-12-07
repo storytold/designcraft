@@ -150,8 +150,10 @@ smoke_version() {
     "$bin" --version
   elif [[ "$ARCH" = x86_64 ]] && arch -x86_64 /usr/bin/true 2>/dev/null; then
     arch -x86_64 "$bin" --version
-  else
+  elif [[ "$ARCH" = x86_64 ]]; then
     warn "macOS: skipped $(basename "$bin") --version (cannot execute $ARCH binary on $host_arch host without Rosetta)"
+  else
+    warn "macOS: skipped $(basename "$bin") --version (cannot execute $ARCH binary on $host_arch host)"
   fi
 }
 
