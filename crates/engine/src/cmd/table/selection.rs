@@ -27,9 +27,15 @@ pub(super) fn select(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
         Some(v) => {
             let fid = designcraft_doc::ItemId(v.as_u64().ok_or_else(|| bad("table.select", "`frame` must be a nonnegative integer"))?);
-            let in_story = s.doc()?.doc.story(g.story).is_some_and(|st| st.frames.contains(&fid));
+            let st = s.doc()?;
+            let in_story = st.doc.story(g.story).is_some_and(|story| story.frames.contains(&fid));
             if !in_story {
                 return Err(bad("table.select", format!("frame {} is not in story {}", fid.0, g.story.0)));
+            }
+            let cs = s.cache.get(&st.doc, g.story, None);
+            let shows_table = cs.frame(fid).is_some_and(|ft| ft.tables.iter().any(|t| t.table == g.table));
+            if !shows_table {
+                return Err(bad("table.select", format!("frame {} does not show table {}", fid.0, g.table)));
             }
             Some(fid)
         }

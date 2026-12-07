@@ -90,17 +90,34 @@ impl Session {
         }
     }
 
-    /// Clear transient document-scoped tool gestures (such as an outer-edge table drag) whenever
-    /// the active document changes, without discarding interactions owned by a `DocState` or an
-    /// active IME composition.
+    /// Notify the active tool when the active document changes so tools implementing
+    /// `Tool::clear_document_gesture` drop stale document-local press/drag state without
+    /// disturbing open document-mutating interactions or IME compositions.
     pub(crate) fn sync_tool_doc(&mut self) {
         let uid = self.active().map(|d| d.uid);
         if self.tool_doc != uid {
+            let prev = self.tool_doc;
             self.tool_doc = uid;
-            self.tool.clear_document_gesture();
+            let mut settle = self.tool.clear_document_gesture();
             if let Some(t) = self.temp_tool.as_deref_mut() {
-                t.clear_document_gesture();
+                settle |= t.clear_document_gesture();
             }
+            if settle {
+                if let Some(prev_uid) = prev {
+                    self.settle_selection_interaction_of(prev_uid);
+                }
+                self.refused_gesture = false;
+            }
+        }
+    }
+
+    fn settle_selection_interaction_of(&mut self, uid: u64) {
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
+            && st.interaction.as_ref().is_some_and(|it| it.tool && Arc::ptr_eq(&it.doc, &st.doc))
+            && let Some(it) = st.interaction.take()
+            && let Some((c, p)) = it.preview
+        {
+            self.journal.push((c, p));
         }
     }
 

@@ -1702,8 +1702,50 @@ fn assert_document_switch_cancels_edge_drag(v: crate::ViewInfo) {
     s4.pointer(&PointerEvent::new(PointerKind::Drag, d0_col2.x, d0_col2.y), v).unwrap();
     s4.pointer(&PointerEvent::new(PointerKind::Up, d0_col2.x, d0_col2.y), v).unwrap();
     assert_eq!(s4.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(2, 2, 2, 2));
+    s4.execute("file.activate", &json!({"index": 0})).unwrap();
+    assert!(s4.doc().unwrap().interaction.is_none());
+    assert_eq!(s4.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(0, 0, 2, 0));
 
+    assert_edge_escape_and_empty_frame(v);
     assert_doc_switch_preserves_interactions_and_ime(v);
+}
+
+fn assert_edge_escape_and_empty_frame(v: crate::ViewInfo) {
+    use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let f1 = s.execute("frame.create", &json!({"rect": [72, 72, 320, 280], "content": "text", "text": ""})).unwrap()["id"].as_u64().unwrap();
+    let f2 = s.execute("frame.create", &json!({"rect": [72, 320, 320, 460], "content": "text", "text": ""})).unwrap()["id"].as_u64().unwrap();
+    let sid = s.execute("text.thread", &json!({"from": f1, "to": f2})).unwrap()["story"].as_u64().unwrap();
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let tid = s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    s.set_tool("type");
+
+    // `f2` belongs to `sid` but shows no fragment of `tid`, so `table.select` refuses it while accepting `f1`.
+    assert!(s.execute("table.select", &json!({"story": sid, "table": tid, "frame": f2, "what": "table"})).is_err());
+    s.execute("table.select", &json!({"story": sid, "table": tid, "frame": f1, "cols": [1, 1], "what": "column"})).unwrap();
+    let undo_before = s.doc().unwrap().history.undo.len();
+
+    let (row0, row2) = {
+        let st = s.doc().unwrap();
+        let layout = s.layout();
+        let loc = st.doc.find(doc::ItemId(f1)).unwrap();
+        let xf = layout.xf(loc.spread) * st.doc.parent_xf(&loc) * st.doc.text_xf(st.doc.item_at(&loc).unwrap());
+        let frag = &s.cache.get(&st.doc, doc::StoryId(sid), None).frames[0].tables[0];
+        (
+            xf * designcraft_geom::Point::new(frag.rect.x0 - 2.0, frag.cell(0, 0).unwrap().rect.center().y),
+            xf * designcraft_geom::Point::new(frag.rect.x0 - 2.0, frag.cell(2, 0).unwrap().rect.center().y),
+        )
+    };
+    s.pointer(&PointerEvent::new(PointerKind::Down, row0.x, row0.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, row2.x, row2.y), v).unwrap();
+    assert_eq!(s.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(0, 0, 2, 2));
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    s.pointer(&PointerEvent::new(PointerKind::Up, row2.x, row2.y), v).unwrap();
+    assert_eq!(s.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(0, 1, 2, 1));
+    assert!(s.doc().unwrap().interaction.is_none());
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo_before);
 }
 
 fn assert_doc_switch_preserves_interactions_and_ime(v: crate::ViewInfo) {

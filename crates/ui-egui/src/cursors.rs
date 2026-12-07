@@ -1,6 +1,7 @@
 //! Tool cursors drawn in code: black glyphs with a white halo, so they read on any page colour.
 //! The Selection tool's filled arrow, Direct Selection's hollow arrow, the pen nib with a badge for
-//! what a click does (add, delete, close, convert, continue), and a curved double arrow for rotating.
+//! what a click does (add, delete, close, convert, continue), a curved double arrow for rotating,
+//! and eight directional solid arrows for table row, column, and table selection.
 //! Cursors without a glyph stay system cursors.
 //!
 //! Linux (X11) and Windows show the glyphs as OS cursors ([`Images`]): the system moves them itself,

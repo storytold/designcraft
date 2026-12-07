@@ -209,13 +209,13 @@ fn edge_anchor(cx: &ToolContext, story: StoryId, table: u64, axis: EdgeAxis, idx
     (idx, idx)
 }
 
-fn edge_select_action(story: StoryId, table: u64, frame: ItemId, axis: EdgeAxis, range: (usize, usize)) -> Action {
+fn edge_select_preview(story: StoryId, table: u64, frame: ItemId, axis: EdgeAxis, range: (usize, usize)) -> Action {
     let params = match axis {
         EdgeAxis::Column => json!({"story": story.0, "table": table, "frame": frame.0, "cols": [range.0, range.1], "what": "column"}),
         EdgeAxis::Row => json!({"story": story.0, "table": table, "frame": frame.0, "rows": [range.0, range.1], "what": "row"}),
         EdgeAxis::Table => json!({"story": story.0, "table": table, "frame": frame.0, "what": "table"}),
     };
-    Action::Exec("table.select".into(), params)
+    Action::Preview("table.select".into(), params)
 }
 
 /// A table border under the pointer, and the frame's canvas → inner-space mapping.
@@ -412,13 +412,16 @@ impl TypeTool {
         self.edge = None;
         self.convert = None;
         self.deselect = false;
+        let on_border = border_at(cx, ev.pos);
         if ev.kind == PointerKind::Down
-            && let Some(b) = border_at(cx, ev.pos)
+            && let Some(b) = on_border
         {
             self.border = Some(b);
             return vec![];
         }
-        if let Some(e) = edge_at(cx, ev.pos) {
+        if on_border.is_none()
+            && let Some(e) = edge_at(cx, ev.pos)
+        {
             let (axis, anchor, range) = match e.hit.edge {
                 compose::TableEdge::Column(c) => {
                     let a = edge_anchor(cx, e.story, e.hit.table, EdgeAxis::Column, c, ev.mods.shift);
@@ -442,7 +445,7 @@ impl TypeTool {
                 inv: e.inv,
                 cursor: e.cursor,
             });
-            return vec![edge_select_action(e.story, e.hit.table, e.frame, axis, range)];
+            return vec![Action::Begin("Select Table".into()), edge_select_preview(e.story, e.hit.table, e.frame, axis, range)];
         }
         // Text frames take the caret (locked ones too, as in InDesign); an empty frame
         // becomes one, unless it's locked: then the press draws a new text frame over it.
@@ -512,8 +515,12 @@ impl TypeTool {
                     let mut found = None;
                     let mut fallback: Option<(f64, ItemId, usize)> = None;
                     for ft in &cs.frames {
-                        let Some(it) = cx.doc.item(ft.frame) else { continue };
-                        let Some(xf) = cx.item_canvas_xf(ft.frame).map(|a| a * cx.doc.text_xf(it)) else { continue };
+                        if !ft.tables.iter().any(|t| t.table == e.table) {
+                            continue;
+                        }
+                        let Some(loc) = cx.doc.find(ft.frame) else { continue };
+                        let Some(it) = cx.doc.item_at(&loc) else { continue };
+                        let xf = cx.layout.xf(loc.spread) * cx.doc.parent_xf(&loc) * cx.doc.text_xf(it);
                         let det = xf.determinant().abs();
                         if !(det.is_finite() && det > 1e-12) {
                             continue;
@@ -565,7 +572,7 @@ impl TypeTool {
             }
             e.last = next;
             e.last_frame = frame;
-            return vec![edge_select_action(e.story, e.table, frame, e.axis, next)];
+            return vec![edge_select_preview(e.story, e.table, frame, e.axis, next)];
         }
         if self.cell_drag.is_some() {
             return vec![];
@@ -608,7 +615,7 @@ impl TypeTool {
             return if b.begun { vec![Action::Commit] } else { vec![] };
         }
         if self.edge.take().is_some() {
-            return vec![];
+            return vec![Action::Commit];
         }
         if let Some((fid, from)) = self.cell_drag.take() {
             let sp = cx.layout.spread_at(ev.pos).map(|(_, p)| p).unwrap_or(ev.pos);
@@ -670,7 +677,7 @@ impl Tool for TypeTool {
         }
         if key == ToolKey::Escape && self.edge.take().is_some() {
             self.start = None;
-            return vec![];
+            return vec![Action::Cancel];
         }
         // The IME owns the keys while it composes (the UI holds them back; this is a guard).
         if cx.selection.text.is_none() || self.preedit.is_some() {
@@ -749,10 +756,20 @@ impl Tool for TypeTool {
         self.drawing || self.border.is_some() || self.edge.is_some()
     }
 
-    fn clear_document_gesture(&mut self) {
-        if self.edge.take().is_some() {
+    fn clear_document_gesture(&mut self) -> bool {
+        let had_edge = self.edge.take().is_some();
+        self.selecting = None;
+        self.cell_drag = None;
+        self.unit = None;
+        self.convert = None;
+        self.deselect = false;
+        if self.border.as_ref().is_some_and(|b| !b.begun) {
+            self.border = None;
+        }
+        if !self.drawing && self.border.is_none() {
             self.start = None;
         }
+        had_edge
     }
 
     fn wants_text(&self, cx: &ToolContext) -> bool {

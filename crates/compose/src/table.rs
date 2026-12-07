@@ -916,8 +916,11 @@ pub fn hit_table_edge(
             best = Some((d, hit));
         }
     };
-    for t in &ft.tables {
+    for (ti, t) in ft.tables.iter().enumerate() {
         if !t.rect.inflate(tol, tol).contains(p) || t.rect.width() <= 0.0 || t.rect.height() <= 0.0 {
+            continue;
+        }
+        if ft.tables.iter().enumerate().any(|(oi, o)| oi != ti && o.rect.contains(p)) {
             continue;
         }
         let Some(table) = tables.get(&t.table) else { continue };

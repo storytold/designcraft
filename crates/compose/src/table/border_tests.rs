@@ -647,4 +647,27 @@ fn assert_merged_repeated_row_edges() {
             "repeated footer row {row_idx} in frag1"
         );
     }
+    assert_adjacent_table_blocks_edge_hit();
+}
+
+fn assert_adjacent_table_blocks_edge_hit() {
+    let mut doc = Document::new(&NewDocument::default());
+    let layer = doc.default_layer();
+    let (_, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 120.0, 200.0), layer, "", ParaFormat::default()).unwrap();
+    let mut ta = rule_table(2, 2, 0, 0);
+    ta.id = 77;
+    let mut tb = rule_table(2, 2, 0, 0);
+    tb.id = 78;
+    doc.story_mut(sid).unwrap().insert_table(0, ta);
+    let end = doc.story(sid).unwrap().len();
+    doc.story_mut(sid).unwrap().insert_table(end, tb);
+    let composed = crate::compose_story(&doc, sid, &ComposeOptions::default());
+    let map = doc.story(sid).unwrap().tables.clone();
+    let frag_a = &composed.frames[0].tables[0];
+    let frag_b = &composed.frames[0].tables[1];
+    let tol = (frag_b.rect.y0 - frag_a.rect.y1).max(0.0) + 4.0;
+    let p_in_a = Point::new(frag_a.cell(1, 1).unwrap().rect.center().x, frag_a.rect.y1 - 1.5);
+    assert_eq!(hit_table_edge(&composed, 0, &map, p_in_a, tol), None);
+    let on_b_top = hit_table_edge(&composed, 0, &map, Point::new(frag_b.cell(0, 1).unwrap().rect.center().x, frag_b.rect.y0 + 0.5), 4.0);
+    assert_eq!(on_b_top.map(|h| (h.table, h.edge)), Some((78, TableEdge::Column(1))));
 }
