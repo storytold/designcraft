@@ -179,6 +179,30 @@ impl DocState {
             links: Default::default(),
         }
     }
+
+    /// Clone all document state except undo/redo history so [`Session::guarded`] avoids copying up
+    /// to 1,000 history entries on every command.
+    pub(crate) fn clone_without_history(&self) -> Self {
+        DocState {
+            doc: self.doc.clone(),
+            selection: self.selection.clone(),
+            history: History { limit: self.history.limit, ..Default::default() },
+            path: self.path.clone(),
+            revision: self.revision,
+            saved_revision: self.saved_revision,
+            saved_doc: self.saved_doc.clone(),
+            active_layer: self.active_layer,
+            interaction: self.interaction.clone(),
+            editing_parents: self.editing_parents,
+            uid: self.uid,
+            identity_epoch: self.identity_epoch,
+            recovery_entries: self.recovery_entries.clone(),
+            preview_stash: self.preview_stash.clone(),
+            preview_record: self.preview_record,
+            fonts: self.fonts.clone(),
+            links: self.links.clone(),
+        }
+    }
     /// The stories of the text selection, selected cells, and selected text frames, in target order without duplicates.
     pub fn selected_story_ids(&self) -> Vec<StoryId> {
         let mut stories: Vec<StoryId> = self.selection.text.map(|t| t.story).into_iter().chain(self.selection.cells.map(|c| c.story)).collect();
@@ -516,6 +540,8 @@ pub struct Session {
     /// polled): a file of the recorded size and time isn't read again, and one touched but not
     /// changed is read once.
     pub(crate) link_checks: cmd::LinkListChecks,
+    /// Per-nesting-level history rollback logs while [`Session::guarded`] is active.
+    pub(crate) guard_history: Vec<guard::GuardFrame>,
 }
 
 impl Default for Session {
@@ -555,6 +581,7 @@ impl Session {
             recovery_owner: recovery::Owner::new(),
             text_clipboard: None,
             link_checks: Default::default(),
+            guard_history: Vec::new(),
             ui_requests: vec![],
             loaded: None,
             loaded_queue: Default::default(),
@@ -686,7 +713,8 @@ impl Session {
                 self.unload_place_cursor();
             }
             self.reset_find_scope();
-            self.docs.remove(i);
+            let removed = self.docs.remove(i);
+            self.guard_save_removed_history(removed.uid, removed.history);
             self.active = if self.docs.is_empty() { None } else { Some(i.min(self.docs.len() - 1)) };
             if self.docs.is_empty() {
                 // Retire this document generation's cache. In-flight render jobs may still
@@ -881,7 +909,7 @@ impl Session {
     /// selection from before the command. A command run by an undoable one leaves the step to it:
     /// one command is one undo step.
     fn record_undo_step(&mut self, spec: &CommandSpec, before: Option<(u64, Arc<Document>, Selection)>, nested: bool) {
-        if let (Some((uid, old, selection)), Some(st)) = (before, self.active_mut())
+        if let (Some((uid, old, selection)), Some(st)) = (before, self.active())
             && st.uid == uid
             && !Arc::ptr_eq(&old, &st.doc)
             && st.interaction.is_none()
@@ -889,8 +917,17 @@ impl Session {
             && !nested
         {
             let entry = HistoryEntry { label: spec.label.to_string(), doc: old, selection };
-            push_undo(st, entry);
+            self.record_undo_entry(entry);
         }
+    }
+
+    /// Push one undo entry on the active document and record an O(1) rollback delta if
+    /// [`Self::guarded`] is active.
+    pub(crate) fn record_undo_entry(&mut self, entry: HistoryEntry) {
+        let Some(st) = self.active_mut() else { return };
+        let uid = st.uid;
+        let (evicted, old_redo) = push_undo(st, entry);
+        self.guard_record_push(uid, evicted, old_redo);
     }
 
     /// Smart Text Reflow for the primary story: add threaded pages while it oversets; remove
@@ -1009,15 +1046,12 @@ fn follow_anchored(doc: &Document, a: designcraft_doc::AnchoredSel, id: designcr
     Some(designcraft_doc::AnchoredSel { index, ..a })
 }
 
-fn push_undo(st: &mut DocState, e: HistoryEntry) {
+fn push_undo(st: &mut DocState, e: HistoryEntry) -> (Option<HistoryEntry>, Vec<HistoryEntry>) {
     st.history.undo.push(e);
-    st.history.redo.clear();
-    if st.history.undo.len() > st.history.limit.max(1) {
-        st.history.undo.remove(0);
-    }
+    let old_redo = std::mem::take(&mut st.history.redo);
+    let evicted = (st.history.undo.len() > st.history.limit.max(1)).then(|| st.history.undo.remove(0));
+    (evicted, old_redo)
 }
-
-pub(crate) use push_undo as record_undo;
 
 #[cfg(test)]
 mod tests;

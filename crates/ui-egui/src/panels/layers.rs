@@ -229,7 +229,7 @@ mod framework {
     }
 
     impl Lines {
-        fn build(doc: &Document, spread: &[Arc<Item>], memory: &Memory, active: LayerId) -> Lines {
+        fn build(doc: &Document, spread: &designcraft_doc::ItemList, memory: &Memory, active: LayerId) -> Lines {
             let mut rows = Vec::new();
             for l in &doc.layers {
                 let key = LayerKey::Layer(l.id);
@@ -363,7 +363,7 @@ mod framework {
         selected: Vec<ItemId>,
         language: String,
         location: String,
-        spread: Vec<Arc<Item>>,
+        spread: designcraft_doc::ItemList,
     }
 
     impl Panel {
