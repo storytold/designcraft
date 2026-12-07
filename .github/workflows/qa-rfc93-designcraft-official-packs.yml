@@ -1,0 +1,36 @@
+name: QA RFC 0093 official DesignCraft packs
+on:
+  push:
+    branches: [qa/rfc93-designcraft-official-packs]
+permissions:
+  contents: read
+jobs:
+  proof:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04"]'
+      timeout-minutes: 60
+      packages: pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev zstd
+      command: |
+        set -euo pipefail
+        test "$(git cat-file -p HEAD | sed -n 's/^parent //p')" = 70948c410def80fb6d55687a6c746187826cef3d
+        root="$RUNNER_TEMP/rfc0093-release-packs"
+        mkdir -p "$root"/fr "$root"/it
+        baseline="$RUNNER_TEMP/rfc0093-no-pack.log"
+        packed="$RUNNER_TEMP/rfc0093-real-pack.log"
+        for locale in fr it; do
+          curl --fail --show-error --silent --location --proto '=https' --max-time 120 --output "$root/$locale.tar.zst" "https://github.com/storytold/craft-i18n/releases/download/language-packs-2/$locale.tar.zst"
+        done
+        ( cd "$root"; printf '%s\n' '62b340e78f46264c14848f03c8d7475da4e777b5ee9ac047e9fd9b1f58030cd9  fr.tar.zst' 'e8117470e64f7dfcf6158d32f80235733ac1191bb3f73863633b3be41fd1a0d8  it.tar.zst' | sha256sum -c - )
+        for locale in fr it; do
+          tar --zstd -xf "$root/$locale.tar.zst" -C "$root/$locale" pack.toml hyphenation.pat
+          test -s "$root/$locale/hyphenation.pat"
+        done
+        env -u CRAFT_I18N_DIR -u CRAFT_PROOF_EMBED cargo run --locked -p designcraft-compose --example hyphenation_parity | tee "$baseline"
+        env -u CRAFT_I18N_DIR -u CRAFT_PROOF_EMBED cargo run --locked -p designcraft-compose --example hyphenation_parity -- "$root" | tee "$packed"
+        grep -F 'Embedded proof data locales: []' "$baseline"
+        grep -F 'Embedded proof data locales: []' "$packed"
+        grep -F 'Installed proof pack locales: ["fr", "it"]' "$packed"
+        for locale in fr-FR it-IT; do
+          grep -E "^$locale \"automobile\".*shared=\\[[0-9][^]]*\\].*Pattern" "$packed"
+        done
