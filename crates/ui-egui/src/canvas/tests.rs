@@ -4847,11 +4847,11 @@ fn text_wrap_outline_covers_groups_graphics_anchored_and_skips_hidden() {
 }
 
 #[test]
-fn text_wrap_outline_covers_footnote_objects_and_skips_hidden_enclosing_group() {
+fn text_wrap_outline_skips_footnote_and_table_objects_and_hidden_enclosing_group() {
     use designcraft_doc::{AnchoredObject, Item, Shape, WrapMode};
     let window = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0));
 
-    // 1) Wrapping object inside a composed footnote (with no top-level anchored objects) draws its outline.
+    // 1) Wrapping object inside a footnote draws no wrap outline (compose never wraps around footnote objects).
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
     let tf = app.run("frame.create", json!({"rect": [100, 100, 420, 400], "content": "text", "text": "Body text"})).unwrap()["id"].as_u64().unwrap();
@@ -4878,42 +4878,9 @@ fn text_wrap_outline_covers_footnote_objects_and_skips_hidden_enclosing_group() 
     app.run("edit.deselectAll", json!({})).unwrap();
     let doc = app.session.doc().unwrap().doc.clone();
     let col = frames::layer_color(&doc, out_frame(&doc, tf));
-    let paths = wrap_outline_paths_for_color(&mut app, window, col);
-    assert_eq!(paths.len(), 1, "footnote anchored object wrap outline must draw: {paths:?}");
-    let layout = CanvasLayout::new(&doc, false);
-    let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
-    let (a, _) = item_canvas_xf(&doc, &layout, designcraft_doc::ItemId(tf)).unwrap();
-    let frame_screen = xf.rect(a.transform_rect_bbox(out_frame(&doc, tf).bounds()));
-    let wrap_screen = Rect::from_points(&paths[0]);
-    assert!(wrap_screen.center().y > frame_screen.center().y, "footnote wrap outline sits near bottom of frame: {wrap_screen:?} vs {frame_screen:?}");
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "footnote anchored object must not draw wrap outline");
 
-    // 2) Anchored wrapping object inside a text frame whose enclosing group is hidden draws no outline.
-    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({})).unwrap();
-    let tf =
-        app.run("frame.create", json!({"rect": [100, 100, 400, 300], "content": "text", "text": "Hello world"})).unwrap()["id"].as_u64().unwrap();
-    let box_id = app.run("frame.create", json!({"rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
-    app.run("object.textWrap", json!({"ids": [box_id], "mode": "boundingBox", "offset": 6})).unwrap();
-    let sid = out_frame(&app.session.doc().unwrap().doc, tf).text_frame().unwrap().story;
-    app.run("anchored.insert", json!({"ids": [box_id], "story": sid.0, "pos": 5})).unwrap();
-    let other = app.run("frame.create", json!({"rect": [420, 100, 500, 200]})).unwrap()["id"].as_u64().unwrap();
-    let gid = app.run("object.group", json!({"ids": [tf, other]})).unwrap()["id"].as_u64().unwrap();
-    app.run("edit.deselectAll", json!({})).unwrap();
-    let col = frames::layer_color(&app.session.doc().unwrap().doc, out_frame(&app.session.doc().unwrap().doc, tf));
-    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "visible grouped frame shows anchored wrap");
-    app.run("object.hide", json!({"ids": [gid]})).unwrap();
-    assert!(!out_frame(&app.session.doc().unwrap().doc, tf).hidden, "child frame keeps its own hidden=false");
-    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "hiding enclosing group hides anchored wrap");
-}
-
-#[test]
-fn text_wrap_outline_skips_retained_text_in_graphic_table_cell() {
-    use designcraft_doc::{AnchoredObject, Item, Shape, WrapMode};
-    let dir = tempfile::tempdir().unwrap();
-    let png = dir.path().join("cell.png");
-    std::fs::write(&png, designcraft_render::Rendered { width: 40, height: 40, pixels: vec![90; 40 * 40 * 4] }.to_png()).unwrap();
-    let window = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0));
-
+    // 2) Wrapping object inside a table cell draws no wrap outline (compose never wraps around cell objects).
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
     let tf = app.run("frame.create", json!({"rect": [100, 100, 420, 320], "content": "text", "text": "Header"})).unwrap()["id"].as_u64().unwrap();
@@ -4939,14 +4906,62 @@ fn text_wrap_outline_skips_retained_text_in_graphic_table_cell() {
     }
     app.run("edit.deselectAll", json!({})).unwrap();
     let col = frames::layer_color(&app.session.doc().unwrap().doc, out_frame(&app.session.doc().unwrap().doc, tf));
-    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "text cell draws anchored wrap outline");
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "table cell object must not draw wrap outline");
 
-    app.run("table.placeGraphic", json!({"path": png.to_string_lossy(), "story": sid.0, "table": tid, "row": 0, "col": 0})).unwrap();
-    let doc = app.session.doc().unwrap().doc.clone();
-    let cell = doc.story(sid).unwrap().tables[&tid].cell(0, 0).unwrap();
-    assert!(cell.graphic.is_some() && !cell.text.objects.is_empty(), "retained cell text still holds anchored object");
-    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "graphic cell hides retained text wrap outline");
+    // 3) Top-level anchored wrapping object inside a text frame hides when its enclosing group is hidden.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let tf =
+        app.run("frame.create", json!({"rect": [100, 100, 400, 300], "content": "text", "text": "Hello world"})).unwrap()["id"].as_u64().unwrap();
+    let box_id = app.run("frame.create", json!({"rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [box_id], "mode": "boundingBox", "offset": 6})).unwrap();
+    let sid = out_frame(&app.session.doc().unwrap().doc, tf).text_frame().unwrap().story;
+    app.run("anchored.insert", json!({"ids": [box_id], "story": sid.0, "pos": 5})).unwrap();
+    let other = app.run("frame.create", json!({"rect": [420, 100, 500, 200]})).unwrap()["id"].as_u64().unwrap();
+    let gid = app.run("object.group", json!({"ids": [tf, other]})).unwrap()["id"].as_u64().unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let col = frames::layer_color(&app.session.doc().unwrap().doc, out_frame(&app.session.doc().unwrap().doc, tf));
+    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "visible grouped frame shows anchored wrap");
+    app.run("object.hide", json!({"ids": [gid]})).unwrap();
+    assert!(!out_frame(&app.session.doc().unwrap().doc, tf).hidden, "child frame keeps its own hidden=false");
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "hiding enclosing group hides anchored wrap");
+}
 
-    app.run("table.textCell", json!({"story": sid.0, "table": tid, "row": 0, "col": 0})).unwrap();
-    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "restoring text cell restores wrap outline");
+#[test]
+fn text_wrap_cache_hits_across_frames_and_selection_changes_and_invalidates_on_edit() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [120, 120, 220, 220]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [id], "mode": "boundingBox", "offset": 10})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    let ctx = crate::test_window::context();
+    let spread = designcraft_doc::SpreadRef::Doc(0);
+    let step = |app: &mut DesignApp| {
+        let raw = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| show(app, ui));
+        out.textures_delta.clear();
+    };
+
+    step(&mut app);
+    let ptr1 = frames::wrap_cache_spread_ptr(&ctx, app.pane, spread).expect("cache populated on frame 1");
+    step(&mut app);
+    let ptr2 = frames::wrap_cache_spread_ptr(&ctx, app.pane, spread).expect("cache retained on frame 2");
+    assert_eq!(ptr2, ptr1, "WrapCache must hit across consecutive frames with deterministic Id::unique");
+
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    step(&mut app);
+    let ptr3 = frames::wrap_cache_spread_ptr(&ctx, app.pane, spread).expect("cache retained on selection.set");
+    assert_eq!(ptr3, ptr1, "selection.set must not rebuild WrapCache");
+
+    app.run("edit.deselectAll", json!({})).unwrap();
+    step(&mut app);
+    let ptr4 = frames::wrap_cache_spread_ptr(&ctx, app.pane, spread).expect("cache retained on deselectAll");
+    assert_eq!(ptr4, ptr1, "edit.deselectAll must not rebuild WrapCache");
+
+    app.run("object.textWrap", json!({"ids": [id], "mode": "boundingBox", "offset": 24})).unwrap();
+    step(&mut app);
+    let ptr5 = frames::wrap_cache_spread_ptr(&ctx, app.pane, spread).expect("cache rebuilt after document edit");
+    assert_ne!(ptr5, ptr1, "editing document wrap offset must invalidate WrapCache");
 }

@@ -688,8 +688,18 @@ struct WrapOutlineEntry {
 
 #[derive(Clone, Default)]
 struct WrapCache {
-    key: (u64, usize, u64, bool, bool),
+    doc: std::sync::Weak<Document>,
+    key: (u64, bool, bool, Option<u32>),
+    anchored_spreads: std::collections::HashSet<designcraft_doc::SpreadRef>,
     spreads: std::collections::HashMap<designcraft_doc::SpreadRef, std::sync::Arc<Vec<WrapOutlineEntry>>>,
+}
+
+#[cfg(test)]
+pub(super) fn wrap_cache_spread_ptr(ctx: &egui::Context, pane: u8, spread: designcraft_doc::SpreadRef) -> Option<usize> {
+    ctx.data(|d| {
+        d.get_temp::<WrapCache>(egui::Id::unique(("wrap_outlines", pane)))
+            .and_then(|c| c.spreads.get(&spread).map(|e| std::sync::Arc::as_ptr(e) as usize))
+    })
 }
 
 /// Visual indicator for Text Wrap (the offset boundary around wrapping objects, groups, placed
@@ -702,29 +712,43 @@ pub(super) fn draw_text_wraps(app: &DesignApp, painter: &egui::Painter, xf: &Xf,
         return;
     }
     let cataloged = designcraft_fonts::FontDb::global().system_fonts_cataloged();
-    let key = (st.uid, std::sync::Arc::as_ptr(&st.doc) as usize, st.revision, st.editing_parents, cataloged);
+    let key = (st.uid, st.editing_parents, cataloged, st.fonts.as_ref().map(|f| f.0));
     let cache_id = egui::Id::unique(("wrap_outlines", app.pane));
     let mut cache = painter.ctx().data(|d| d.get_temp::<WrapCache>(cache_id)).unwrap_or_default();
-    if cache.key != key {
+    if cache.key != key || !cache.doc.upgrade().is_some_and(|d| std::sync::Arc::ptr_eq(&d, &st.doc)) {
+        cache.doc = std::sync::Arc::downgrade(&st.doc);
         cache.key = key;
         cache.spreads.clear();
+        cache.anchored_spreads.clear();
+        if doc.has_anchored_items() {
+            for story in doc.stories.values().filter(|s| story_has_wrapping_objects(doc, s)) {
+                for fid in &story.frames {
+                    if let Some(loc) = doc.find(*fid) {
+                        cache.anchored_spreads.insert(loc.spread);
+                    }
+                }
+            }
+        }
     }
     let clip = painter.clip_rect();
-    let has_anchored = doc.has_anchored_items() && doc.stories.values().any(|s| story_has_wrapping_objects(doc, s, 0));
     let selected_items = (!show_all).then(|| selected_item_ids(doc, &st.selection));
     let selected_anchored = st.selection.anchored;
     let stroke_w = hair(painter);
 
     for slot in &layout.slots {
-        let Some(sp) = doc.spread(slot.spread) else { continue };
-        let spread_has_item_wrap = sp.items.iter().any(|it| item_has_visible_wrap(doc, it, 0));
-        let spread_has_anchored = has_anchored && spread_has_wrapping_anchored(doc, slot.spread);
-        if !spread_has_item_wrap && !spread_has_anchored {
-            continue;
-        }
         let entries = if let Some(cached) = cache.spreads.get(&slot.spread) {
+            if cached.is_empty() {
+                continue;
+            }
             std::sync::Arc::clone(cached)
         } else {
+            let Some(sp) = doc.spread(slot.spread) else { continue };
+            let spread_has_anchored = cache.anchored_spreads.contains(&slot.spread);
+            let spread_has_item_wrap = sp.items.iter().any(|it| item_has_visible_wrap(doc, it, 0));
+            if !spread_has_item_wrap && !spread_has_anchored {
+                cache.spreads.insert(slot.spread, std::sync::Arc::new(Vec::new()));
+                continue;
+            }
             let item_rough = sp.items.iter().any(|it| item_rough_in_view(doc, xf, clip, slot.xf, it, Affine::IDENTITY, 0));
             let anchored_rough = spread_has_anchored && anchored_rough_in_view(app, doc, xf, clip, slot);
             if !item_rough && !anchored_rough {
@@ -791,13 +815,8 @@ fn collect_selected_descendants(it: &Item, depth: usize, out: &mut std::collecti
     }
 }
 
-fn story_has_wrapping_objects(doc: &Document, story: &designcraft_doc::Story, depth: usize) -> bool {
-    if depth > PORT_GROUP_DEPTH {
-        return false;
-    }
+fn story_has_wrapping_objects(doc: &Document, story: &designcraft_doc::Story) -> bool {
     story.objects.iter().any(|o| item_has_visible_wrap(doc, &o.item, 0))
-        || story.notes.iter().chain(&story.endnotes).any(|n| story_has_wrapping_objects(doc, &n.text, depth + 1))
-        || story.tables.values().any(|t| t.cells.iter().any(|c| c.graphic.is_none() && story_has_wrapping_objects(doc, &c.text, depth + 1)))
 }
 
 fn item_has_visible_wrap(doc: &Document, it: &Item, depth: usize) -> bool {
@@ -808,12 +827,6 @@ fn item_has_visible_wrap(doc: &Document, it: &Item, depth: usize) -> bool {
         return true;
     }
     matches!(it.content, Content::Group { .. }) && it.shown_children().any(|c| item_has_visible_wrap(doc, c, depth + 1))
-}
-
-fn spread_has_wrapping_anchored(doc: &Document, spread: designcraft_doc::SpreadRef) -> bool {
-    doc.stories
-        .values()
-        .any(|st| story_has_wrapping_objects(doc, st, 0) && st.frames.iter().any(|fid| doc.find(*fid).is_some_and(|loc| loc.spread == spread)))
 }
 
 fn rough_wrap_rect(b: DRect, wrap: &designcraft_doc::TextWrap, xf: Affine) -> DRect {
@@ -869,40 +882,6 @@ fn visible_item_at<'a>(doc: &'a Document, loc: &designcraft_doc::ItemLoc) -> Opt
     Some(it)
 }
 
-fn visit_frame_text_wraps(
-    doc: &Document,
-    ft: &compose::FrameText,
-    xf: Affine,
-    top_story: Option<designcraft_doc::StoryId>,
-    depth: usize,
-    f: &mut impl FnMut(WrapOwner, &Item, Affine),
-) {
-    if depth > PORT_GROUP_DEPTH {
-        return;
-    }
-    for o in &ft.objects {
-        if item_has_visible_wrap(doc, &o.object.item, 0) {
-            let owner = top_story
-                .map_or(WrapOwner::Item(o.object.item.id), |story| WrapOwner::Anchored(designcraft_doc::AnchoredSel { story, index: o.index }));
-            f(owner, &o.object.item, xf * Affine::translate(o.origin.to_vec2()));
-        }
-    }
-    for n in &ft.notes {
-        if let Some(nft) = n.text.frames.first() {
-            visit_frame_text_wraps(doc, nft, xf * Affine::translate(n.origin.to_vec2()), None, depth + 1, f);
-        }
-    }
-    for t in &ft.tables {
-        for c in &t.cells {
-            if c.graphic.is_none()
-                && let Some(cft) = c.text.frames.first()
-            {
-                visit_frame_text_wraps(doc, cft, xf * Affine::translate(c.origin.to_vec2()), None, depth + 1, f);
-            }
-        }
-    }
-}
-
 fn for_each_placed_wrapping_anchored(
     app: &DesignApp,
     doc: &Document,
@@ -910,21 +889,26 @@ fn for_each_placed_wrapping_anchored(
     mut f: impl FnMut(WrapOwner, &Item, Affine),
 ) {
     for (sid, story) in &doc.stories {
-        if !story_has_wrapping_objects(doc, story, 0) {
+        if !story_has_wrapping_objects(doc, story) {
             continue;
         }
         if !story.frames.iter().any(|fid| doc.find(*fid).is_some_and(|loc| loc.spread == spread)) {
             continue;
         }
         let cs = app.session.cache.get(doc, *sid, None);
-        for ft in cs.frames.iter().filter(|ft| !ft.objects.is_empty() || !ft.notes.is_empty() || !ft.tables.is_empty()) {
+        for ft in cs.frames.iter().filter(|ft| !ft.objects.is_empty()) {
             let Some(loc) = doc.find(ft.frame) else { continue };
             if loc.spread != spread {
                 continue;
             }
             let Some(frame) = visible_item_at(doc, &loc) else { continue };
             let fxf = doc.parent_xf(&loc) * doc.text_xf(frame);
-            visit_frame_text_wraps(doc, ft, fxf, Some(*sid), 0, &mut f);
+            for o in &ft.objects {
+                if item_has_visible_wrap(doc, &o.object.item, 0) {
+                    let owner = WrapOwner::Anchored(designcraft_doc::AnchoredSel { story: *sid, index: o.index });
+                    f(owner, &o.object.item, fxf * Affine::translate(o.origin.to_vec2()));
+                }
+            }
         }
     }
 }

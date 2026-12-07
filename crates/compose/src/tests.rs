@@ -12535,6 +12535,7 @@ fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
     assert_eq!(b, ex.rect);
     it.wrap.offsets = [-60.0, 0.0, -60.0, 0.0];
     assert!(wrap_outline(&d, &it, Affine::IDENTITY).is_empty());
+    assert_eq!(exclusion(&d, &it, it.xf, Affine::IDENTITY, false).mode, WrapMode::None);
 
     // 3) Contour on a scaled L-shaped polygon expands in page/spread units and preserves concavity.
     let pts = [(0.0, 0.0), (50.0, 0.0), (50.0, 20.0), (20.0, 20.0), (20.0, 50.0), (0.0, 50.0)].map(|(x, y)| Point::new(x, y));
@@ -12766,4 +12767,104 @@ fn empty_paths_skip_wrap_and_open_loop_stays_unfilled() {
     let filled_ex = exclusion(&d, &loop_open, loop_open.xf, Affine::IDENTITY, false);
     let filled_spans = filled_ex.contour.as_ref().expect("filled loop contour").band_spans(49.9, 50.1);
     assert!(filled_spans.iter().any(|&(lo, hi)| lo <= 25.0 && hi >= 25.0), "filled loop must exclude interior: {filled_spans:?}");
+}
+
+#[test]
+fn acute_corner_negative_bbox_and_open_custom_path_match_composition() {
+    use designcraft_doc::{Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+
+    // 1) Acute triangle apex keeps full 12 pt outward clearance in both outline and composed lines.
+    let (mut d, sid, _) = doc_with(&"word ".repeat(200), Rect::new(0.0, 0.0, 300.0, 260.0), ParaAttrs::default());
+    let lid = d.default_layer();
+    let apex = Point::new(150.0, 100.0);
+    let mut tri = Item::new(
+        ItemId(d.alloc()),
+        lid,
+        Shape::Polygon,
+        PathData::single(SubPath::polyline(&[apex, Point::new(165.0, 220.0), Point::new(135.0, 220.0)], true)),
+    );
+    tri.wrap.mode = WrapMode::Contour;
+    tri.wrap.side = WrapSide::BothSides;
+    tri.wrap.offsets = [12.0; 4];
+
+    let rings = wrap_outline(&d, &tri, Affine::IDENTITY);
+    assert_eq!(rings.len(), 1);
+    let outline_y0 = rings.iter().flatten().map(|p| p.y).fold(f64::INFINITY, f64::min);
+    let ex = exclusion(&d, &tri, tri.xf, Affine::IDENTITY, false);
+    assert!(outline_y0 <= 88.5, "round offset outline must reach y <= 88.5, got {outline_y0}");
+    assert!((outline_y0 - ex.rect.y0).abs() < 0.25, "outline y0 {outline_y0} vs exclusion {}", ex.rect.y0);
+
+    d.insert_item(SpreadRef::Doc(0), tri, None).unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    assert!(
+        lines.iter().any(|l| {
+            let top = l.baseline - l.ascent;
+            top < 98.0 && l.baseline > 88.5 && (l.x1 <= apex.x || l.x0 >= apex.x)
+        }),
+        "expected lines in the apex clearance band y=88.5..98 splitting around x=150"
+    );
+    for l in &lines {
+        let top = l.baseline - l.ascent;
+        let dx = if apex.x < l.x0 {
+            l.x0 - apex.x
+        } else if apex.x > l.x1 {
+            apex.x - l.x1
+        } else {
+            0.0
+        };
+        let dy = if apex.y < top {
+            top - apex.y
+        } else if apex.y > l.baseline {
+            apex.y - l.baseline
+        } else {
+            0.0
+        };
+        assert!(dx.hypot(dy) >= 11.2, "composed segment {:?}..{:?} intruded into 12pt apex circle: {dx} {dy}", l.x0, l.x1);
+    }
+
+    // 2) Negative BoundingBox offsets that invert the rectangle drop both outline and exclusion.
+    let (mut d2, sid2, _) = doc_with(&"word ".repeat(200), Rect::new(0.0, 0.0, 250.0, 200.0), ParaAttrs::default());
+    let lid2 = d2.default_layer();
+    let mut inv_box = Item::new(ItemId(d2.alloc()), lid2, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(50.0, 50.0, 150.0, 150.0)));
+    inv_box.wrap.mode = WrapMode::BoundingBox;
+    inv_box.wrap.offsets = [-60.0, 0.0, -60.0, 0.0];
+    assert!(wrap_outline(&d2, &inv_box, Affine::IDENTITY).is_empty());
+    assert_eq!(exclusion(&d2, &inv_box, inv_box.xf, Affine::IDENTITY, false).mode, WrapMode::None);
+    d2.insert_item(SpreadRef::Doc(0), inv_box, None).unwrap();
+    let cs2 = compose_story(&d2, sid2, &ComposeOptions::default());
+    let lines2 = all_lines(&cs2);
+    let mid_band: Vec<_> = lines2.iter().filter(|l| l.baseline > 60.0 && l.baseline < 140.0).collect();
+    assert!(!mid_band.is_empty());
+    for l in mid_band {
+        assert!(l.x0 < 1.0 && l.x1 > 200.0, "inverted wrap box must leave full line unblocked: {}..{}", l.x0, l.x1);
+    }
+
+    // 3) Custom wrap.path uses shared resolution across open loops, fallback boxes, and empty paths.
+    let mut item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(10.0, 10.0, 100.0, 100.0)));
+    item.wrap.mode = WrapMode::Contour;
+    item.wrap.offsets = [40.0; 4];
+
+    let tri_loop = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(0.0, 100.0), Point::new(0.0, 0.0)];
+    item.wrap.path = Some(PathData::single(SubPath::polyline(&tri_loop, false)));
+    let open_rings = wrap_outline(&d, &item, Affine::IDENTITY);
+    assert_eq!(open_rings.len(), 1);
+    assert_eq!(open_rings[0].len(), 4);
+    let open_ex = exclusion(&d, &item, item.xf, Affine::IDENTITY, false);
+    let open_spans = open_ex.contour.as_ref().expect("open custom contour").band_spans(49.9, 50.1);
+    assert!(!open_spans.iter().any(|&(lo, hi)| lo < 25.0 && hi > 25.0), "open custom wrap.path must stay unfilled: {open_spans:?}");
+
+    item.wrap.path = Some(PathData::new(vec![SubPath::polyline(&tri_loop[..3], true); 1002]));
+    let heavy_rings = wrap_outline(&d, &item, Affine::IDENTITY);
+    assert_eq!(heavy_rings.len(), 1);
+    let heavy_b = heavy_rings.iter().flatten().fold(Rect::from_points(heavy_rings[0][0], heavy_rings[0][0]), |r, &p| r.union_pt(p));
+    assert_eq!(heavy_b, Rect::new(0.0, 0.0, 100.0, 100.0));
+    let heavy_ex = exclusion(&d, &item, item.xf, Affine::IDENTITY, false);
+    assert!(heavy_ex.contour.is_none());
+    assert_eq!(heavy_ex.rect, Rect::new(0.0, 0.0, 100.0, 100.0));
+
+    item.wrap.path = Some(PathData::default());
+    assert!(wrap_outline(&d, &item, Affine::IDENTITY).is_empty());
+    assert_eq!(exclusion(&d, &item, item.xf, Affine::IDENTITY, false).mode, WrapMode::None);
 }

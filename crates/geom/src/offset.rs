@@ -158,7 +158,7 @@ pub fn outline_parts(path: &BezPath, clips: &[(&BezPath, bool)], offset: f64) ->
         }
     }
 
-    let stroke = Stroke::new(2.0 * d).with_join(kurbo::Join::Miter).with_miter_limit(2.0).with_caps(kurbo::Cap::Round);
+    let stroke = Stroke::new(2.0 * d).with_join(kurbo::Join::Round).with_caps(kurbo::Cap::Round);
     let ribbon_bp = kurbo::stroke(flat_bp.iter(), &stroke, &StrokeOpts::default(), tol);
     let ribbon_subs: Vec<Vec<Point>> =
         flatten_subpaths(&ribbon_bp, tol)?.into_iter().filter_map(|(pts, _)| (pts.len() >= 3).then_some(pts)).collect();
@@ -466,7 +466,7 @@ fn extract_boundary(edges: &[(Point, Point)], inside: impl Fn(Point) -> bool, sc
         }
     }
 
-    let rings = chain_segments(&directed, cell);
+    let rings = chain_segments(&directed, cell)?;
     if rings.is_empty() && (!directed.is_empty() || saw_inside_short || saw_unresolved) {
         return None;
     }
@@ -678,9 +678,9 @@ fn has_nearby_segment(directed: &[(Point, Point)], grid: &HashMap<(i64, i64), Ve
     false
 }
 
-fn chain_segments(directed: &[(Point, Point)], cell: f64) -> Vec<Vec<Point>> {
+fn chain_segments(directed: &[(Point, Point)], cell: f64) -> Option<Vec<Vec<Point>>> {
     if directed.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let mut buckets: HashMap<(i64, i64), Vec<usize>> = HashMap::with_capacity(directed.len());
     for (idx, &(start, _)) in directed.iter().enumerate() {
@@ -741,12 +741,14 @@ fn chain_segments(directed: &[(Point, Point)], cell: f64) -> Vec<Vec<Point>> {
             } else {
                 ring.push(first_pt);
             }
-        }
-        if ring.len() >= 4 {
-            rings.push(ring);
+            if ring.len() >= 4 {
+                rings.push(ring);
+            }
+        } else if ring.len() >= 4 {
+            return None;
         }
     }
-    rings
+    Some(rings)
 }
 
 #[cfg(test)]
@@ -772,7 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn rectangle_offset_expands_all_sides_with_miter_corners() {
+    fn rectangle_offset_expands_all_sides_with_round_corners() {
         let rect = Rect::new(100.0, 100.0, 200.0, 160.0).to_path(0.1);
         let rings = outline(&rect, &[], 10.0).unwrap();
         assert_eq!(rings.len(), 1);
@@ -780,22 +782,30 @@ mod tests {
         assert_eq!(r.first(), r.last(), "closed ring");
         let b = bounds_of(&rings).unwrap();
         assert!((b.x0 - 90.0).abs() < 0.05 && (b.y0 - 90.0).abs() < 0.05 && (b.x1 - 210.0).abs() < 0.05 && (b.y1 - 170.0).abs() < 0.05, "{b:?}");
-        // Sharp miter corners reach all four corners of the expanded box.
-        assert!(r.iter().any(|p| (*p - Point::new(90.0, 90.0)).hypot() < 0.1));
-        assert!(r.iter().any(|p| (*p - Point::new(210.0, 170.0)).hypot() < 0.1));
+        // Straight sides expand by the full 10 pt offset while corners round with radius 10 pt.
+        assert!(r.iter().any(|p| (*p - Point::new(90.0, 100.0)).hypot() < 0.25));
+        assert!(r.iter().any(|p| (*p - Point::new(100.0, 90.0)).hypot() < 0.25));
+        assert!(r.iter().any(|p| (*p - Point::new(210.0, 160.0)).hypot() < 0.25));
+        assert!(point_in_ring(r, Point::new(90.5, 130.0)) && point_in_ring(r, Point::new(150.0, 90.5)));
+        assert!(r.iter().any(|p| ((*p - Point::new(100.0, 100.0)).hypot() - 10.0).abs() < 0.25 && p.x < 98.0 && p.y < 98.0));
+        assert!(!point_in_ring(r, Point::new(90.0, 90.0)), "sharp square corner stays outside round offset");
     }
 
     #[test]
     fn rotated_rectangle_stays_rotated_when_offset() {
         let center = Point::new(150.0, 150.0);
-        let rect = Affine::rotate_about(std::f64::consts::FRAC_PI_4, center) * Rect::new(100.0, 100.0, 200.0, 200.0).to_path(0.1);
+        let rot = Affine::rotate_about(std::f64::consts::FRAC_PI_4, center);
+        let rect = rot * Rect::new(100.0, 100.0, 200.0, 200.0).to_path(0.1);
         let rings = outline(&rect, &[], 10.0).unwrap();
         assert_eq!(rings.len(), 1);
         let b = bounds_of(&rings).unwrap();
         let orig_b = rect.bounding_box();
-        let expand = 10.0 * std::f64::consts::SQRT_2;
-        assert!(((orig_b.x0 - b.x0) - expand).abs() < 0.25, "rotated expansion: {b:?} vs {orig_b:?}");
-        assert!(((b.x1 - orig_b.x1) - expand).abs() < 0.25, "rotated expansion: {b:?} vs {orig_b:?}");
+        assert!(((orig_b.x0 - b.x0) - 10.0).abs() < 0.25, "rotated round expansion: {b:?} vs {orig_b:?}");
+        assert!(((b.x1 - orig_b.x1) - 10.0).abs() < 0.25, "rotated round expansion: {b:?} vs {orig_b:?}");
+        let mid = (rot * Point::new(100.0, 100.0)).lerp(rot * Point::new(200.0, 100.0), 0.5);
+        let outward = (mid - center).normalize();
+        assert!(point_in_ring(&rings[0], center + outward * 59.5));
+        assert!(!point_in_ring(&rings[0], center + outward * 60.5));
     }
 
     #[test]
@@ -1086,5 +1096,46 @@ mod tests {
         let closed_parts = outline_parts(&closed_poly, &[], 0.0).expect("closed polygon resolves");
         assert_eq!(closed_parts.len(), 1);
         assert!(closed_parts[0].closed);
+    }
+
+    #[test]
+    fn acute_corners_keep_full_offset_clearance_without_bevel_clipping() {
+        let mut tri = BezPath::new();
+        let apex = Point::new(150.0, 100.0);
+        tri.move_to(apex);
+        tri.line_to((165.0, 220.0));
+        tri.line_to((135.0, 220.0));
+        tri.close_path();
+
+        let d = 12.0;
+        let rings = outline(&tri, &[], d).expect("acute triangle offset resolves");
+        assert_eq!(rings.len(), 1);
+        assert_eq!(rings[0].first(), rings[0].last());
+        let b = bounds_of(&rings).unwrap();
+        assert!(b.y0 <= apex.y - d + 0.25, "round corner at acute apex must reach full offset {d}: y0={}", b.y0);
+        for &p in &rings[0] {
+            if p.y <= apex.y {
+                assert!((p - apex).hypot() >= d - 0.5, "vertex near apex must keep full offset clearance: {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn chain_segments_rejects_unclosed_chain() {
+        let open = vec![
+            (Point::new(0.0, 0.0), Point::new(10.0, 0.0)),
+            (Point::new(10.0, 0.0), Point::new(10.0, 10.0)),
+            (Point::new(10.0, 10.0), Point::new(20.0, 10.0)),
+        ];
+        assert!(chain_segments(&open, 0.01).is_none());
+
+        let closed = vec![
+            (Point::new(0.0, 0.0), Point::new(10.0, 0.0)),
+            (Point::new(10.0, 0.0), Point::new(10.0, 10.0)),
+            (Point::new(10.0, 10.0), Point::new(0.0, 0.0)),
+        ];
+        let rings = chain_segments(&closed, 0.01).expect("closed triangle chains");
+        assert_eq!(rings.len(), 1);
+        assert_eq!(rings[0].first(), rings[0].last());
     }
 }
