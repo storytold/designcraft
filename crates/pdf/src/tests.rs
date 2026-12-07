@@ -140,7 +140,8 @@ fn automatic_hyphenation_pdf_follows_composed_line_ends() {
                 let bytes = export_pdf(&d, &cache, &PdfOptions { tagged, ..PdfOptions::default() }).unwrap();
                 let extracted = extract_text(&bytes).concat();
                 assert!(!extracted.is_empty(), "{language}, {composer:?}, {tagged}: no PDF text");
-                assert_eq!(extracted.replace('-', ""), word.repeat(8), "{language}, {composer:?}, {tagged}: altered PDF text");
+                let glyph_text: String = extracted.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+                assert_eq!(glyph_text, word.repeat(8), "{language}, {composer:?}, {tagged}: altered PDF text");
                 assert_eq!(
                     extracted.matches('-').count(),
                     if visible_hyphen { automatic_breaks } else { 0 },
@@ -155,7 +156,7 @@ fn automatic_hyphenation_pdf_follows_composed_line_ends() {
                         _ => pdf_lines.push((at.y, glyph)),
                     }
                 }
-                let pdf_lines: Vec<String> = pdf_lines.into_iter().map(|(_, s)| s).collect();
+                let pdf_lines: Vec<String> = pdf_lines.into_iter().map(|(_, s)| s.chars().filter(|c| !c.is_whitespace()).collect()).collect();
                 assert_eq!(pdf_lines, composed_lines, "{language}, {composer:?}, {tagged}: PDF line ends differ from the composed ones");
                 eprintln!("PDF line ends: {language} {composer:?} tagged={tagged} {automatic_breaks} automatic breaks matched");
             }

@@ -13,7 +13,7 @@ jobs:
       packages: pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev zstd
       command: |
         set -euo pipefail
-        test "$(git cat-file -p HEAD | sed -n 's/^parent //p')" = 13c60d065a537904229b3c823df3035cc5ea48f0
+        test "$(git cat-file -p HEAD | sed -n 's/^parent //p')" = 41ff3cca641b63dbf453cdcb7b5359d85ff7d6e6
         root="$RUNNER_TEMP/rfc0093-release-packs"
         archives="$RUNNER_TEMP/rfc0093-archives"
         mkdir -p "$root"/fr "$root"/it "$archives"
