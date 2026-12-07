@@ -221,7 +221,8 @@ fn box_nesting(file: &craft_pdf::syntax::Pdf) -> Vec<String> {
             |inner: &Rect, outer: &Rect| inner.x0 >= outer.x0 - e && inner.y0 >= outer.y0 - e && inner.x1 <= outer.x1 + e && inner.y1 <= outer.y1 + e;
         let (media, crop) = (page.media_box(), page.crop_box());
         let raw = page.raw();
-        let bleed = raw.get::<Rect>(b"BleedBox");
+        // A box counts only as the trim check counts it, an array of exactly four numbers.
+        let bleed = raw.get::<Rect>(b"BleedBox").filter(|_| is_rect(raw, b"BleedBox"));
         if let Some(b) = &bleed
             && !inside(b, &media)
         {
@@ -231,7 +232,7 @@ fn box_nesting(file: &craft_pdf::syntax::Pdf) -> Vec<String> {
             add("the crop box extends past the media box".into());
         }
         for (name, key) in [("trim", &b"TrimBox"[..]), ("art", &b"ArtBox"[..])] {
-            let Some(r) = raw.get::<Rect>(key) else { continue };
+            let Some(r) = raw.get::<Rect>(key).filter(|_| is_rect(raw, key)) else { continue };
             if !inside(&r, &media) {
                 add(format!("the {name} box extends past the media box"));
             }

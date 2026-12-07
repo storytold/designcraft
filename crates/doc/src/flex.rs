@@ -252,6 +252,18 @@ pub fn layout_all(items: &mut [std::sync::Arc<Item>]) {
     }
 }
 
+/// Lay out every container in a spread's [`crate::ItemList`], skipping subtrees with no flex
+/// containers.
+pub fn layout_spread_items(items: &mut crate::ItemList) {
+    items.for_each_mut_with_flag(crate::ItemFlags::FLEX, |a| {
+        let it = std::sync::Arc::make_mut(a);
+        if let Content::Group { items } = &mut it.content {
+            layout_all(items);
+        }
+        layout(it);
+    });
+}
+
 /// Is `it` a container, or does it hold one?
 pub fn contains_flex(it: &Item) -> bool {
     it.flex.is_some() || matches!(&it.content, Content::Group { items } if items.iter().any(|c| contains_flex(c)))

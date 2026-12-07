@@ -16,6 +16,8 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
 };
 
 pub mod about;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agents;
 pub mod canvas;
 pub mod channel;
 pub mod chrome;
@@ -150,6 +152,8 @@ struct PendingDrop {
 /// One admitted `ui.screenshot` request. The token, path, deadline and epoch are app-owned; the
 /// shared capture slot only correlates one completion with this record.
 struct ShotRequest {
+    /// Without a `path`, the PNG goes in the reply (`ui.screenshot {inline: true}`).
+    inline: bool,
     token: u64,
     path: Option<String>,
     reply: Sender<ControlResponse>,
@@ -164,6 +168,8 @@ struct ShotRequest {
 /// A save that waits for the checks of document `uid`'s linked files ([`DesignApp::waiting_save`]).
 pub(crate) struct WaitingSave {
     pub(crate) uid: u64,
+    /// The folders in force when the save was asked for (an agent's): it runs inside them later.
+    pub(crate) roots: Option<std::sync::Arc<designcraft_engine::file_access::AutomationRoots>>,
     pub(crate) save: Box<dyn FnOnce(&mut DesignApp) -> Result<Value, String>>,
 }
 
@@ -227,6 +233,12 @@ pub struct DesignApp {
     /// Story open in the Story Editor.
     pub story_editor: Option<story_editor::Target>,
     control_rx: Option<Receiver<ControlRequest>>,
+    /// Agents in the open window through the ArtCraft Launcher's switch ([`agents::Agents`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    agents: Option<agents::Agents>,
+    /// The folders of the agent whose queued input is still being applied: what that input runs is
+    /// the agent's, and stays inside them ([`DesignApp::logic`], [`DesignApp::ui`]).
+    agent_input_roots: Option<std::sync::Arc<designcraft_engine::file_access::AutomationRoots>>,
     pending_shots: Vec<ShotRequest>,
     queued_shots: Vec<(u64, f64, u32)>,
     shot_token: u64,

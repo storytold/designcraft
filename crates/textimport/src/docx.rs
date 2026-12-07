@@ -23,7 +23,12 @@ fn capped_name(name: &str) -> String {
 }
 
 fn style_names(styles: &StyleSheet) -> HashMap<String, String> {
-    styles.styles.iter().map(|s| (s.id.clone(), capped_name(&s.name))).collect()
+    let name = |s: &craft_wordmodel::styles::Style| match (s.kind, s.name.as_str()) {
+        // Word's default paragraph font is "no character style": our [None].
+        (StyleKind::Character, "Default Paragraph Font") => NO_CHAR_STYLE.to_string(),
+        _ => capped_name(&s.name),
+    };
+    styles.styles.iter().map(|s| (s.id.clone(), name(s))).collect()
 }
 
 fn char_attrs(p: &WordCharProps) -> CharAttrs {
@@ -291,7 +296,8 @@ fn style_records(styles: &StyleSheet) -> (Vec<ImportedStyle>, Vec<ImportedStyle>
         let based_on = style.based_on.as_ref().and_then(|id| names.get(id)).cloned();
         let mut para = para_attrs(&style.para);
         let mut char_values = char_attrs(&style.chr);
-        if based_on.is_none() {
+        // The document defaults sit under the paragraph style; a character style carries only its own run properties (#3272).
+        if based_on.is_none() && style.kind == StyleKind::Paragraph {
             let mut defaults = para_attrs(&styles.default_para);
             defaults.merge(&para);
             para = defaults;
