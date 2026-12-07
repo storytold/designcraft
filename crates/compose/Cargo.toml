@@ -25,5 +25,6 @@ miniz_oxide = "0.8"
 hypher = { version = "0.1.8", default-features = false, features = ["alloc", "croatian", "dutch", "estonian", "french", "german", "greek", "italian", "portuguese", "spanish", "norwegian", "danish", "hindi", "marathi", "bengali", "assamese", "gujarati", "panjabi", "oriya", "tamil", "telugu", "kannada", "malayalam"] }
 
 [dev-dependencies]
+craft-proof = { git = "https://github.com/storytold/craft-libs", rev = "0be123b5f29cd203a2beba10277c8c539ce528b4" }
 designcraft-fonts = { workspace = true, features = ["testing"] }
 proptest = { workspace = true }
