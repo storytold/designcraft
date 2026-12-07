@@ -1313,13 +1313,17 @@ fn shape_segment(
     let k_v = k * p.v_scale;
     let n = shaped.len();
     let fref = FaceRef::of(face);
+    let track_delta = tracking + manual;
+    let check_joins = track_delta != 0.0 && replacement.is_none() && p.positional_form != "Isolated";
     // Cluster starts (story bytes) in logical order: a cluster ends where the next one starts.
-    let mut starts: Vec<usize> = shaped.iter().map(|g| range.start + g.cluster).collect();
-    starts.sort_unstable();
-    starts.dedup();
-    let joined_on = replacement.is_none() && p.positional_form != "Isolated";
-    // No tracking between two Arabic letters that join: InDesign keeps a joined word together.
-    let tracked_at = |sg: &ShapedGlyph| !(joined_on && joins_after_cluster(text, &starts, range.start + sg.cluster, range.end));
+    let starts: Vec<usize> = if check_joins {
+        let mut starts: Vec<usize> = shaped.iter().map(|g| range.start + g.cluster).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        starts
+    } else {
+        Vec::new()
+    };
     for (gi, sg) in shaped.iter().enumerate() {
         let up = upright.get(gi).copied().unwrap_or(false);
         let (byte, len, ch) = if replacement.is_some() {
@@ -1354,12 +1358,15 @@ fn shape_segment(
         };
         let (ascent, descent) = if up { (em_top * k_v, -em_bottom * k_v) } else { (ascent, descent) };
         let body = adv;
-        let tracked = last_in_cluster && ch != SOFT_HYPHEN && tracked_at(sg);
         let mut track = 0.0;
         if ch == SOFT_HYPHEN {
             adv = 0.0;
-        } else if tracked {
-            track = tracking + manual;
+        } else if track_delta != 0.0
+            && last_in_cluster
+            // No tracking between two Arabic letters that join: InDesign keeps a joined word together.
+            && !(check_joins && joins_after_cluster(text, &starts, range.start + sg.cluster, range.end))
+        {
+            track = track_delta;
             adv += track;
         }
         let mark = face.glyph_is_mark(sg.gid);
@@ -1422,13 +1429,31 @@ fn shape_segment(
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static JOIN_LOOKUP_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_join_lookup_steps() -> usize {
+    JOIN_LOOKUP_STEPS.with(|n| n.replace(0))
+}
+
 /// Whether the cluster starting at byte `cl` of `text` (ending at the next of `starts`, or at
-/// `end`) ends in an Arabic letter that joins the letter after it (marks skipped).
+/// `end`) ends in an Arabic letter that joins the letter after it (marks skipped). `starts` must
+/// be sorted ascending.
 fn joins_after_cluster(text: &str, starts: &[usize], cl: usize, end: usize) -> bool {
-    let to = starts.iter().copied().find(|&s| s > cl).unwrap_or(end);
+    let i = starts.partition_point(|&s| {
+        #[cfg(test)]
+        JOIN_LOOKUP_STEPS.with(|n| n.set(n.get() + 1));
+        s <= cl
+    });
+    let to = starts.get(i).copied().unwrap_or(end);
     let Some(last) = text.get(..to).and_then(|t| t.chars().rev().find(|c| !is_mark(*c))) else { return false };
-    let next = text.get(to..).and_then(|t| t.chars().find(|c| !is_mark(*c)));
-    (last == '\u{0640}' || crate::joins_next(last)) && next.is_some_and(|c| c == '\u{0640}' || crate::joins_prev(c))
+    if !(last == '\u{0640}' || crate::joins_next(last)) {
+        return false;
+    }
+    text.get(to..).and_then(|t| t.chars().find(|c| !is_mark(*c))).is_some_and(|c| c == '\u{0640}' || crate::joins_prev(c))
 }
 
 /// `src` cut into runs set upright in vertical text (CJK, and with `rotate_roman` half-width
@@ -1608,7 +1633,7 @@ fn overlay_bands(overlays: &[(std::ops::Range<usize>, String)]) -> Vec<(usize, V
 
 #[cfg(test)]
 mod tests {
-    use super::overlay_bands;
+    use super::{joins_after_cluster, overlay_bands};
 
     /// The band sweep finds the same overlays, in the same order, as checking every overlay at
     /// each boundary.
@@ -1636,6 +1661,32 @@ mod tests {
         assert_eq!(bands.len(), n + 1);
         assert_eq!(bands[n / 2], (n / 2, vec![n / 2]));
         assert!(t.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn joins_after_cluster_finds_the_cluster_end_across_marks_and_boundaries() {
+        // beh + fatha, beh, dal, space, beh
+        let text = "ب\u{064E}بد ب";
+        let starts = [0, 4, 6, 8, 9];
+        assert!(joins_after_cluster(text, &starts, 0, text.len()));
+        assert!(joins_after_cluster(text, &starts, 4, text.len()));
+        assert!(!joins_after_cluster(text, &starts, 6, text.len()));
+        assert!(!joins_after_cluster(text, &starts, 8, text.len()));
+        assert!(!joins_after_cluster(text, &starts, 9, text.len()));
+
+        // Sub-segment ending before the next cluster still joins across the segment boundary.
+        let sub = "ب\u{064E}ب";
+        assert!(joins_after_cluster(sub, &[0], 0, 4));
+
+        // Tatweel joins on both sides.
+        let tatweel = "ب\u{0640}د";
+        let tatweel_starts = [0, 2, 4];
+        assert!(joins_after_cluster(tatweel, &tatweel_starts, 0, tatweel.len()));
+        assert!(joins_after_cluster(tatweel, &tatweel_starts, 2, tatweel.len()));
+        assert!(!joins_after_cluster(tatweel, &tatweel_starts, 4, tatweel.len()));
+
+        // Latin text does not join.
+        assert!(!joins_after_cluster("abc", &[0, 1, 2], 0, 3));
     }
 }
 
