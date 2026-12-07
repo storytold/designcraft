@@ -201,7 +201,13 @@ fn walk_mut(it: &mut Item, f: &mut dyn FnMut(&mut Item)) {
 }
 
 /// Does `st` (or a footnote or cell in it) hold anchored objects?
-fn has_items(st: &Story) -> bool {
+pub(crate) fn has_items(st: &Story) -> bool {
+    if !st.objects.is_empty() {
+        return true;
+    }
+    if st.notes.is_empty() && st.endnotes.is_empty() && st.tables.is_empty() {
+        return false;
+    }
     let mut todo = vec![st];
     while let Some(s) = todo.pop() {
         if !s.objects.is_empty() {
@@ -216,7 +222,7 @@ fn has_items(st: &Story) -> bool {
 impl Document {
     /// Does any story (its footnotes and table cells included) hold anchored objects?
     pub fn has_anchored_items(&self) -> bool {
-        self.stories.values().any(|s| has_items(s))
+        self.stories.has_anchored_items()
     }
 
     /// The stories the anchored text frames in `st` show, and the stories shown by the frames
@@ -241,14 +247,21 @@ impl Document {
     /// empty story when `src` hasn't it) threaded to the copied frames that show it, copying the
     /// frames anchored in those stories the same way.
     pub fn adopt_anchored(&mut self, st: &mut Story, src: &dyn Fn(StoryId) -> Option<Arc<Story>>) {
-        self.adopt(&mut |f| items_mut(st, 0, f), src, None, &mut Vec::new(), &mut HashMap::new());
+        self.adopt(&mut |f| items_mut(st, 0, f), src, None, &mut Vec::new(), &mut HashMap::new(), &mut HashMap::new());
     }
 
     /// [`Document::adopt_anchored`] for text copied from document `src`: the copies of the
     /// stories its anchored text frames show also take the assets they place along from `src`
     /// (or reuse the same file here), since `src`'s asset ids may name other files here.
     pub fn adopt_anchored_from(&mut self, st: &mut Story, src: &Document) {
-        self.adopt(&mut |f| items_mut(st, 0, f), &|id| src.stories.get(&id).cloned(), Some(src), &mut Vec::new(), &mut HashMap::new());
+        self.adopt(
+            &mut |f| items_mut(st, 0, f),
+            &|id| src.stories.get(&id).cloned(),
+            Some(src),
+            &mut Vec::new(),
+            &mut HashMap::new(),
+            &mut HashMap::new(),
+        );
     }
 
     /// `visit` runs a function on every copied item. `path`: the stories being copied (a frame
@@ -264,12 +277,15 @@ impl Document {
         assets: Option<&Document>,
         path: &mut Vec<StoryId>,
         copies: &mut HashMap<StoryId, StoryId>,
+        ids: &mut HashMap<ItemId, ItemId>,
     ) {
         let mut next = self.next_id;
         let mut frames = Vec::new();
         visit(&mut |i| {
             next = next.saturating_add(1);
+            let old = i.id;
             i.id = ItemId(next);
+            ids.insert(old, i.id);
             frames.extend(i.text_frame().map(|t| (i.id, t.story)));
         });
         self.next_id = next;
@@ -303,7 +319,7 @@ impl Document {
                         crate::remap_story_assets(&mut copy, &map);
                     }
                     path.push(old);
-                    self.adopt(&mut |f| items_mut(&mut copy, 0, f), src, assets, path, copies);
+                    self.adopt(&mut |f| items_mut(&mut copy, 0, f), src, assets, path, copies, ids);
                     path.pop();
                     copy
                 }
@@ -330,6 +346,13 @@ impl Document {
                 Arc::make_mut(st).frames.push(fid);
             }
         }
+        for (old, new) in copies.iter() {
+            if let (Some(source), Some(copy)) = (src(*old), self.stories.get_mut(new)) {
+                let copy = Arc::make_mut(copy);
+                let order: HashMap<_, _> = source.frames.iter().enumerate().filter_map(|(i, id)| ids.get(id).map(|new| (*new, i))).collect();
+                copy.frames.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
+            }
+        }
     }
 
     /// Could the edit from `old` to this document have left anchored items for
@@ -345,24 +368,13 @@ impl Document {
             items(st, 0, &mut |i| out.push((i.id, i.text_frame().map(|t| t.story))));
             out
         };
-        for (id, st) in &self.stories {
-            match old.stories.get(id) {
-                Some(before) if Arc::ptr_eq(before, st) => {}
-                Some(before) => {
-                    if before.frames != st.frames || anchored(before) != anchored(st) {
-                        return true;
-                    }
-                }
-                None => {
-                    if has_items(st) {
-                        return true;
-                    }
-                }
-            }
-        }
-        // A removed story: its anchored items went with it, or an anchored frame may show it.
-        let removed = old.stories.iter().filter(|(id, _)| !self.stories.contains_key(id));
-        removed.into_iter().any(|(_, st)| has_items(st) || self.has_anchored_items())
+        let self_has_anchored = self.has_anchored_items();
+        self.stories.any_diff(&old.stories, |_, cur, prev| match (cur, prev) {
+            (Some(st), Some(before)) => before.frames != st.frames || anchored(before) != anchored(st),
+            (Some(st), None) => has_items(st),
+            (None, Some(st)) => has_items(st) || self_has_anchored,
+            (None, None) => false,
+        })
     }
 
     /// Ids of the items on spreads and parents, and of the items anchored in stories.
@@ -476,7 +488,14 @@ impl Document {
                     // Only the stories the copy reaches, as they are now (copies made for earlier
                     // frames included).
                     let reachable = self.anchored_stories(&copy);
-                    self.adopt(&mut |f| items_mut(&mut copy, 0, f), &|s| reachable.get(&s).cloned(), None, &mut vec![sid], &mut HashMap::new());
+                    self.adopt(
+                        &mut |f| items_mut(&mut copy, 0, f),
+                        &|s| reachable.get(&s).cloned(),
+                        None,
+                        &mut vec![sid],
+                        &mut HashMap::new(),
+                        &mut HashMap::new(),
+                    );
                     copy.frames = vec![fid];
                     self.stories.insert(id, Arc::new(copy));
                     id

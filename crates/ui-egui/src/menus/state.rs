@@ -116,10 +116,12 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         "view.baselineGrid" => app.ui.baseline_grid,
         "view.documentGrid" => app.ui.document_grid,
         "view.textThreads" => app.ui.text_threads,
+        "view.linkBadge" => app.ui.link_badge,
         "view.hiddenCharacters" => app.ui.hidden_characters,
         "view.taggedFrames" => app.ui.tagged_frames,
         "view.storyEditorStyleColumn" => app.ui.story_editor_style_column,
         "view.storyEditorDepthRuler" => app.ui.story_editor_depth_ruler,
+        "view.storyEditorParagraphMarks" => app.ui.story_editor_paragraph_marks,
         "changes.track" => app.session.active().is_some_and(|d| d.doc.settings.track_changes),
         // Pressed, as the Bulleted and Numbered List buttons: every paragraph the command applies
         // to (selected text, cells or text frames) has it.
@@ -154,7 +156,7 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
         },
         "edit.dynamicSpelling" => app.ui.dynamic_spelling,
         "app.language" => app.ui.language == params.get("lang").and_then(Value::as_str).unwrap_or(""),
-        "app.flattener" => app.ui.flattener == params.get("preset").and_then(Value::as_str).unwrap_or(""),
+        "app.flattener" => app.ui.pdf_export.resolved_flatten(&app.ui.flattener) == params.get("preset").and_then(Value::as_str).unwrap_or(""),
         "window.taskBar" => app.ui.task_bar,
         "window.taskBarPin" => app.ui.task_bar_pin.is_some(),
         "window.toolsDoubleColumn" => app.ui.tools_double_column,
@@ -191,8 +193,24 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     if id == "app.graphicCell" {
         return enabled(app, "table.placeGraphic");
     }
-    if id.starts_with("fit.") {
-        return enabled(app, "object.fit");
+    if id == "app.fittingOptions" {
+        // The dialog reads the first selected item. The other graphic commands look at the whole selection.
+        return app.session.active().is_some_and(|st| {
+            let first = st.selection.items.first().and_then(|id| st.doc.item(*id));
+            first.is_some_and(|it| it.graphic().is_some() && !it.locked && st.doc.layer(it.layer).is_none_or(|layer| !layer.locked))
+        });
+    }
+    if id.starts_with("fit.") || id == "object.clearFittingOptions" {
+        let command = if id == "object.clearFittingOptions" { id } else { "object.fit" };
+        return enabled(app, command)
+            && (id == "fit.frameToContent"
+                || app.session.active().is_some_and(|st| {
+                    st.selection
+                        .items
+                        .iter()
+                        .filter_map(|id| st.doc.item(*id))
+                        .any(|it| it.graphic().is_some() && !it.locked && st.doc.layer(it.layer).is_none_or(|layer| !layer.locked))
+                }));
     }
     // Em Space and En Space go in at an insertion point only; they do not replace selected text.
     if matches!(id, "app.insertEmSpace" | "app.insertEnSpace") {
