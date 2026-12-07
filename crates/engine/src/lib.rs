@@ -196,6 +196,8 @@ impl DocState {
             selection: self.selection.clone(),
             history: History { limit: self.history.limit, ..Default::default() },
             path: self.path.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            disk_version: self.disk_version.clone(),
             revision: self.revision,
             saved_revision: self.saved_revision,
             saved_doc: self.saved_doc.clone(),
