@@ -1,4 +1,4 @@
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 use super::{
     CellAddr, Content, ItemId, Point, Result, Selection, Session, StoryId, TextSel, Value, bad, bool_or, compose, floor_char_boundary, id_param,
@@ -299,10 +299,17 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
 /// The end of the character at `i`: a whole grapheme cluster, so a Thai letter with its vowel
 /// and tone mark (กี่), a letter with a combining accent or an emoji sequence is passed over and
 /// deleted as one. The clusters are those of the whole text, so a caret that Backspace left inside
-/// one (between two regional indicators of a flag) deletes through the end of it.
+/// one (between two regional indicators of a flag) deletes through the end of it. Only the text
+/// around `i` is looked at, so a long story costs no more than a short one.
 pub fn next_char(s: &str, i: usize) -> usize {
-    let i = i.min(s.len());
-    s.grapheme_indices(true).map(|(at, g)| at + g.len()).find(|&end| end > i).unwrap_or(s.len())
+    let i = floor_char_boundary(s, i.min(s.len()));
+    GraphemeCursor::new(i, s.len(), true).next_boundary(s, 0).ok().flatten().unwrap_or(s.len())
+}
+
+/// The start of the cluster that holds `i`: `i` itself when it is a boundary, else the one before.
+fn cluster_start(s: &str, i: usize) -> usize {
+    let mut cursor = GraphemeCursor::new(i, s.len(), true);
+    if cursor.is_boundary(s, 0).unwrap_or(true) { i } else { cursor.prev_boundary(s, 0).ok().flatten().unwrap_or(0) }
 }
 
 /// The start of the character (grapheme cluster) before `i`.
@@ -321,27 +328,29 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '\'' || c == '’'
 }
 
-/// A cluster that is part of a word: one whose first character is (its marks, such as a Thai
-/// tone mark, go with it).
+/// A cluster that is part of a word: one with a word character (its marks, such as a Thai tone
+/// mark, go with it; a leading prepend character does not hide it).
 fn is_word_cluster(g: &str) -> bool {
-    g.chars().next().is_some_and(is_word)
+    g.chars().any(is_word)
 }
 
 /// The end of the word at or after `i`. The clusters are those of the whole text, so a caret that
-/// Backspace left between a letter and its mark counts as inside that letter's word.
+/// Backspace left between a letter and its mark counts as inside that letter's word. Clusters are
+/// read one at a time from the one holding `i`, so the text before it is not segmented.
 pub fn next_word(s: &str, i: usize) -> usize {
-    let i = i.min(s.len());
-    let mut j = i;
+    let i = floor_char_boundary(s, i.min(s.len()));
+    let mut k = cluster_start(s, i);
+    let mut cursor = GraphemeCursor::new(k, s.len(), true);
     let mut seen = false;
-    for (k, g) in s.grapheme_indices(true).skip_while(|&(k, g)| k + g.len() <= i) {
-        if is_word_cluster(g) {
+    while let Ok(Some(end)) = cursor.next_boundary(s, 0) {
+        if is_word_cluster(&s[k..end]) {
             seen = true;
         } else if seen {
             return k.max(i);
         }
-        j = k + g.len();
+        k = end;
     }
-    j
+    s.len()
 }
 
 pub fn prev_word(s: &str, i: usize) -> usize {
@@ -863,13 +872,31 @@ mod thai_caret_tests {
     #[test]
     fn next_char_ends_the_cluster_of_the_whole_text() {
         // Backspace removed the second flag letter, leaving a caret between `A` and `C`, which now
-        // pair up: Delete takes the pair, not the `C` alone.
+        // pair up: Delete takes the `C` alone, the rest of that pair, not the `C` and the `D` after it.
         let text = "\u{1F1E6}\u{1F1E8}\u{1F1E9}";
         let i = "\u{1F1E6}".len();
         assert_eq!(next_char(text, i), "\u{1F1E6}\u{1F1E8}".len());
         assert_eq!(next_char(text, 0), "\u{1F1E6}\u{1F1E8}".len());
         assert_eq!(next_char("กี่ป", 0), "กี่".len());
         assert_eq!(next_char("กี่", "กี่".len()), "กี่".len());
+    }
+
+    #[test]
+    fn a_long_story_is_not_segmented_from_its_start() {
+        // 200 000 Thai clusters before the caret: the helpers read only around it.
+        let head = "กี่".repeat(200_000);
+        let text = format!("{head}กี่ปี น้ำ");
+        let at = head.len();
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            assert_eq!(next_char(&text, at), at + "กี่".len());
+            assert_eq!(next_word(&text, at + "ก".len()), at + "กี่ปี".len());
+        }
+        assert!(start.elapsed().as_millis() < 2000, "caret helpers scale with the text before the caret");
+        // A caret inside a flag run: the pair is found without reading the text before it.
+        let flags = format!("{head}\u{1F1E6}\u{1F1E8}\u{1F1E9}");
+        let i = head.len() + "\u{1F1E6}".len();
+        assert_eq!(next_char(&flags, i), head.len() + "\u{1F1E6}\u{1F1E8}".len());
     }
 
     #[test]
