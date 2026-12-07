@@ -329,6 +329,8 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
     // Nested note and cell text uses paragraph rules too.
     super::fonts::for_each_story(d, &mut |story| {
         let ranges = story.para_ranges();
+        let runs: Vec<_> = story.runs().collect();
+        let story_text = hyphenation::StoryText::new(d, story);
         // The byte ranges its frames show, asked for at the first warning that names a frame.
         let mut shown = None;
         for (pi, pf) in story.paras.iter().enumerate() {
@@ -364,21 +366,13 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
                 unsupported_typography
                     .insert(format!("Kinsoku priority `{}` is preserved, but push-in/push-out priority is not applied", para.kinsoku_type));
             }
-            let mut hyphenated = para.hyphenate.then(|| {
-                let mut hidden = Vec::new();
-                if d.conditions.iter().any(|c| !c.visible) {
-                    for (run, f) in story.runs().filter(|(run, _)| run.start < range.end && run.end > range.start) {
-                        if hyphenation::is_hidden(d, &d.styles.resolve_char(&base, f)) {
-                            hidden.push(run.start.max(range.start)..run.end.min(range.end));
-                        }
-                    }
-                }
-                hyphenation::Paragraph::new(range, &para, hidden)
-            });
-            for (run, f) in story.runs().filter(|(run, _)| run.start < range.end && run.end > range.start) {
+            let mut hyphenated = para.hyphenate.then(|| hyphenation::Paragraph::new(range, &para));
+            // The runs this paragraph touches, found from the story's run list rather than by walking it again.
+            let first_run = runs.partition_point(|(run, _)| run.end <= range.start);
+            for (run, f) in runs.get(first_run..).unwrap_or_default().iter().take_while(|(run, _)| run.start < range.end) {
                 let props = d.styles.resolve_char(&base, f);
                 if let Some(p) = &mut hyphenated {
-                    p.check(&mut unhyphenated, story, &props, run.start.max(range.start)..run.end.min(range.end), &mut |at| {
+                    p.check(&mut unhyphenated, &story_text, &props, run.start.max(range.start)..run.end.min(range.end), &mut |at| {
                         let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
                         white_overprint::frames_showing(story, shown, at)
                     });

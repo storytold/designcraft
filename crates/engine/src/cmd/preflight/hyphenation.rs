@@ -1,5 +1,6 @@
 //! Paragraphs with Hyphenate on whose text is in a language with no bundled hyphenation.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -12,29 +13,44 @@ use super::Issue;
 /// (`None`: a note's, a cell's or an unplaced story, which has no frame of its own).
 pub(super) type Found = BTreeMap<String, (Option<ItemId>, String)>;
 
+/// A story with the byte ranges of it that composition shows (conditional text that is switched
+/// off is not set). Taken once per story, and only when a run asks for them.
+pub(super) struct StoryText<'a> {
+    d: &'a Document,
+    story: &'a Story,
+    shown: OnceCell<Vec<Range<usize>>>,
+}
+
+impl<'a> StoryText<'a> {
+    pub(super) fn new(d: &'a Document, story: &'a Story) -> Self {
+        Self { d, story, shown: OnceCell::new() }
+    }
+
+    fn shown(&self) -> &[Range<usize>] {
+        self.shown.get_or_init(|| self.d.visible_spans(self.story))
+    }
+}
+
 /// A paragraph with Hyphenate on, whose runs are checked one by one.
 pub(super) struct Paragraph<'a> {
     range: &'a Range<usize>,
     props: &'a ParaProps,
-    /// Asked at the first run without patterns.
-    korean: Option<bool>,
-    /// The parts of the paragraph that conditional text hides: not set, so not a word to report
-    /// and not a vote in the Korean test.
-    hidden: Vec<Range<usize>>,
+    /// Built at the first run without patterns, so a document in languages with patterns pays nothing.
+    scan: Option<Scan>,
 }
 
 impl<'a> Paragraph<'a> {
-    pub(super) fn new(range: &'a Range<usize>, props: &'a ParaProps, hidden: Vec<Range<usize>>) -> Self {
-        Self { range, props, korean: None, hidden }
+    pub(super) fn new(range: &'a Range<usize>, props: &'a ParaProps) -> Self {
+        Self { range, props, scan: None }
     }
 
     /// Records the language of `run` (the part of a run inside this paragraph) if it has no
     /// patterns and a word that would otherwise be hyphenated. `frames` names the frames that
-    /// show some bytes of `story`.
+    /// show some bytes of the story.
     pub(super) fn check(
         &mut self,
         found: &mut Found,
-        story: &Story,
+        text: &StoryText,
         props: &CharProps,
         run: Range<usize>,
         frames: &mut dyn FnMut(Range<usize>) -> Vec<Option<ItemId>>,
@@ -42,28 +58,129 @@ impl<'a> Paragraph<'a> {
         let language = props.language.trim();
         let language = language.strip_prefix("$ID/").unwrap_or(language);
         // One occurrence per language is enough; one with no frame to go to is replaced by one with.
-        let done = found.get(language).is_some_and(|(frame, _)| frame.is_some() || story.frames.is_empty());
+        let done = found.get(language).is_some_and(|(frame, _)| frame.is_some() || text.story.frames.is_empty());
         if done || props.no_break || is_no_language(language) || hyphen::Lang::for_language(&props.language).is_some() {
             return;
         }
-        if self.hidden.iter().any(|h| h.start < run.end && run.start < h.end) {
-            return;
-        }
-        let range = self.range;
-        let Some(text) = story.text.get(range.clone()) else { return };
-        // Korean is set word by word, whatever its language says. Hidden text takes no part.
-        let hidden = &self.hidden;
-        if *self.korean.get_or_insert_with(|| {
-            hyphen::korean_paragraph(text.char_indices().map(|(i, c)| (range.start + i, c, hidden.iter().any(|h| h.contains(&(range.start + i))))))
-        }) {
-            return;
-        }
-        let Some((at, word)) = first_word(&story.text, range, &run, self.props) else { return };
+        let (range, para) = (self.range, self.props);
+        let scan = self.scan.get_or_insert_with(|| Scan::new(text, range, para));
+        let Some(word) = scan.first_starting_in(&run) else { return };
+        let Some(shown) = scan.text.get(word.text.clone()) else { return };
         // Overset text is in no frame.
-        if let Some(&frame) = frames(at..at + word.len()).first() {
-            found.insert(language.to_string(), (frame, word.to_string()));
+        if let Some(&frame) = frames(word.source.clone()).first() {
+            found.insert(language.to_string(), (frame, shown.to_string()));
         }
     }
+}
+
+/// A word hyphenation could break: where it is in the shown text and in the story.
+struct Word {
+    text: Range<usize>,
+    source: Range<usize>,
+}
+
+/// Part of the shown text: its offset there, its offset in the story and its length.
+type Piece = (usize, usize, usize);
+
+/// What composition shows of one paragraph, and the words in it, in order.
+struct Scan {
+    text: String,
+    /// Empty when the paragraph is set word by word (Korean): nothing to hyphenate.
+    words: Vec<Word>,
+}
+
+impl Scan {
+    fn new(text: &StoryText, range: &Range<usize>, pp: &ParaProps) -> Self {
+        let (shown, pieces) = shown_text(text.story, text.shown(), range);
+        // Korean is set word by word, whatever its language says. Hidden text takes no part.
+        let korean = hyphen::korean_paragraph(shown.char_indices().map(|(i, c)| (i, c, false)));
+        let words = if korean { Vec::new() } else { breakable_words(&shown, &pieces, pp) };
+        Self { text: shown, words }
+    }
+
+    /// The first word that starts inside `run` (a byte range of the story).
+    fn first_starting_in(&self, run: &Range<usize>) -> Option<&Word> {
+        let at = self.words.partition_point(|w| w.source.start < run.start);
+        self.words.get(at).filter(|w| w.source.start < run.end)
+    }
+}
+
+/// The part of the story inside `range` that `shown` leaves, joined as composition sets it, with
+/// the pieces it came from.
+fn shown_text(story: &Story, shown: &[Range<usize>], range: &Range<usize>) -> (String, Vec<Piece>) {
+    let mut text = String::new();
+    let mut pieces = Vec::new();
+    let first = shown.partition_point(|s| s.end <= range.start);
+    for s in shown.get(first..).unwrap_or_default().iter().take_while(|s| s.start < range.end) {
+        let piece = story.text.get(s.start.max(range.start)..s.end.min(range.end)).filter(|t| !t.is_empty());
+        if let Some(piece) = piece {
+            pieces.push((text.len(), s.start.max(range.start), piece.len()));
+            text.push_str(piece);
+        }
+    }
+    (text, pieces)
+}
+
+/// Where byte `at` of the shown text is in the story.
+fn source_of(pieces: &[Piece], at: usize) -> Option<usize> {
+    let &(from, source, len) = pieces.get(pieces.partition_point(|p| p.0 <= at).checked_sub(1)?)?;
+    let inside = at.checked_sub(from).filter(|inside| *inside < len)?;
+    source.checked_add(inside)
+}
+
+/// The words of `shown` that the paragraph's settings would let hyphenation break, by position.
+fn breakable_words(shown: &str, pieces: &[Piece], pp: &ParaProps) -> Vec<Word> {
+    let min = (pp.hyph_min_word as usize).max(2).max(pp.hyph_after_first.saturating_add(pp.hyph_before_last) as usize);
+    // Where the last letter of the paragraph is.
+    let last_letter = shown.char_indices().rev().find(|(_, c)| c.is_alphabetic()).map(|(i, _)| i);
+    words(shown)
+        .filter(|(at, w)| {
+            !w.contains('\u{00AD}')
+                && (pp.hyph_capitalized || !w.starts_with(char::is_uppercase))
+                && w.chars().filter(|&c| hyphenates(c)).count() >= min
+                // The paragraph's last word is left whole unless the paragraph allows it.
+                && (pp.hyph_last_word || last_letter.is_some_and(|l| l >= at.saturating_add(w.len())))
+        })
+        .filter_map(|(at, w)| {
+            let end = at.checked_add(w.len())?;
+            let last = w.chars().next_back()?;
+            let source_end = source_of(pieces, end.checked_sub(last.len_utf8())?)?.checked_add(last.len_utf8())?;
+            Some(Word { text: at..end, source: source_of(pieces, at)?..source_end })
+        })
+        .collect()
+}
+
+/// The words of `text` with their offsets: whitespace-separated tokens that are not kept whole,
+/// split at punctuation, digits and dashes, and trimmed to their letters.
+fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let not_letter = |c: char| !c.is_alphabetic();
+    let breaks = |c: char| c.is_ascii_punctuation() || c.is_ascii_digit() || matches!(c, '–' | '—');
+    split_offsets(text, char::is_whitespace).filter(|(_, token)| !hyphen::keep_whole(token)).flat_map(move |(token_at, token)| {
+        split_offsets(token, breaks).filter_map(move |(at, part)| {
+            let trimmed = part.trim_start_matches(not_letter);
+            let at = token_at.checked_add(at)?.checked_add(part.len().saturating_sub(trimmed.len()))?;
+            Some((at, trimmed.trim_end_matches(not_letter)))
+        })
+    })
+}
+
+/// [`str::split`] by `is_break`, with the offset of each part.
+fn split_offsets(text: &str, is_break: impl Fn(char) -> bool) -> impl Iterator<Item = (usize, &str)> {
+    let (mut start, mut chars, mut done) = (0, text.char_indices(), false);
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        for (i, c) in chars.by_ref() {
+            if is_break(c) {
+                let part = (start, text.get(start..i).unwrap_or_default());
+                start = i.saturating_add(c.len_utf8());
+                return Some(part);
+            }
+        }
+        done = true;
+        Some((start, text.get(start..).unwrap_or_default()))
+    })
 }
 
 /// "[No Language]" and its like ask for no hyphenation.
@@ -79,36 +196,6 @@ fn hyphenates(c: char) -> bool {
         && matches!(c,
             'A'..='\u{024F}' | '\u{0370}'..='\u{058F}' | '\u{0900}'..='\u{0DFF}' | '\u{10A0}'..='\u{10FF}'
             | '\u{1C90}'..='\u{1CBF}' | '\u{1E00}'..='\u{1FFF}' | '\u{2D00}'..='\u{2D2F}')
-}
-
-/// Whether conditional text hides `props`' text: every condition on it is switched off.
-pub(super) fn is_hidden(d: &Document, props: &CharProps) -> bool {
-    !props.conditions.is_empty() && props.conditions.iter().all(|c| d.conditions.iter().any(|x| x.name == *c && !x.visible))
-}
-
-/// The first word starting in `part` that the paragraph's settings would let hyphenation break.
-fn first_word<'a>(story: &'a str, para: &Range<usize>, part: &Range<usize>, pp: &ParaProps) -> Option<(usize, &'a str)> {
-    let text = story.get(para.clone())?;
-    // Only the tokens `part` touches, so a paragraph of many runs is read once, not once per run.
-    let (from, to) = (part.start.checked_sub(para.start)?, part.end.checked_sub(para.start)?);
-    let start = text.get(..from)?.rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
-    let end = text.get(to..)?.find(char::is_whitespace).map_or(text.len(), |i| to + i);
-    let window = text.get(start..end)?;
-    let min = (pp.hyph_min_word as usize).max(2).max((pp.hyph_after_first + pp.hyph_before_last) as usize);
-    window
-        .split(char::is_whitespace)
-        .filter(|token| !hyphen::keep_whole(token))
-        .flat_map(|token| token.split(|c: char| c.is_ascii_punctuation() || c.is_ascii_digit() || matches!(c, '–' | '—')))
-        .map(|w| w.trim_matches(|c: char| !c.is_alphabetic()))
-        .map(|w| (para.start + start + (w.as_ptr() as usize - window.as_ptr() as usize), w))
-        .filter(|(at, _)| part.contains(at))
-        .find(|&(at, w)| {
-            !w.contains('\u{00AD}')
-                && (pp.hyph_capitalized || !w.starts_with(char::is_uppercase))
-                && w.chars().filter(|&c| hyphenates(c)).count() >= min
-                // The paragraph's last word is left whole unless the paragraph allows it.
-                && (pp.hyph_last_word || text.get(at - para.start + w.len()..).is_some_and(|rest| rest.chars().any(char::is_alphabetic)))
-        })
 }
 
 pub(super) fn issue(language: &str, word: &str, item: Option<u64>, page: Option<usize>) -> Issue {
@@ -238,6 +325,98 @@ mod tests {
         assert_eq!(count(&mut s), 0);
         s.execute("condition.options", &json!({"name": "Hidden", "visible": false})).unwrap();
         assert_eq!(count(&mut s), 1);
+    }
+
+    /// The hyphenation warnings (their messages) for German `text`, when the bytes `hidden` are
+    /// switched off by a condition and `para` is the paragraph setting.
+    fn messages_hiding(text: &str, hidden: std::ops::Range<usize>, para: &Value) -> Vec<String> {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 300], "content": "text", "text": text})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": text.len()})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"language": "German"}})).unwrap();
+        s.execute("type.para", para).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": hidden.start, "focus": hidden.end})).unwrap();
+        s.execute("condition.new", &json!({"name": "Hidden"})).unwrap();
+        s.execute("condition.apply", &json!({"name": "Hidden"})).unwrap();
+        s.execute("condition.options", &json!({"name": "Hidden", "visible": false})).unwrap();
+        let report = s.execute("preflight.run", &json!({})).unwrap();
+        let issues = report["issues"].as_array().unwrap().iter();
+        issues.filter(|i| i["kind"] == "hyphenationUnavailable").map(|i| i["message"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn hidden_text_inside_a_word_is_not_in_the_example() {
+        // Composition sets "donaudampfschiff"; the hidden "XXXX" between its halves is not there.
+        let messages = messages_hiding("donauXXXXdampfschiff und ein", 5..9, &json!({"hyphenate": true}));
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(messages[0].contains("donaudampfschiff") && !messages[0].contains("XXXX"), "{messages:?}");
+    }
+
+    #[test]
+    fn a_hidden_word_is_not_a_word_boundary() {
+        // Shown, the text is "ein wortlang und ein": the hidden word does not split or join anything.
+        let messages = messages_hiding("ein verborgenwortlang und ein", 4..13, &json!({"hyphenate": true}));
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(messages[0].contains("wortlang") && !messages[0].contains("verborgen"), "{messages:?}");
+    }
+
+    #[test]
+    fn a_hidden_word_after_the_last_shown_word_does_not_free_it() {
+        let text = "ein donaudampfschiff verstecktwort";
+        let hidden = text.find(" verstecktwort").unwrap()..text.len();
+        // The last word shown is left whole, as it would be with nothing hidden after it.
+        assert!(messages_hiding(text, hidden.clone(), &json!({"hyphenate": true})).is_empty());
+        let allowed = messages_hiding(text, hidden, &json!({"hyphenate": true, "hyphLastWord": true}));
+        assert!(allowed.len() == 1 && allowed[0].contains("donaudampfschiff") && !allowed[0].contains("versteckt"), "{allowed:?}");
+    }
+
+    #[test]
+    fn ranges_that_do_not_fit_the_text_are_survived() {
+        let text = "ünd donaudampfschiff und ein\n\ndonaudampfschiff und ein";
+        for (first, second) in [(4, 3), (text.len(), 1000), (0, text.len())] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 300], "content": "text", "text": text})).unwrap();
+            s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": text.len()})).unwrap();
+            s.execute("type.char", &json!({"attrs": {"language": "German"}})).unwrap();
+            s.execute("type.para", &json!({"hyphenate": true})).unwrap();
+            let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            for story in d.stories.values_mut() {
+                let story = std::sync::Arc::make_mut(story);
+                // Runs that stop short of the text, or reach past its end.
+                let run = story.chars[0].clone();
+                story.chars = vec![designcraft_doc::CharRun { len: first, ..run.clone() }, designcraft_doc::CharRun { len: second, ..run }];
+            }
+            s.execute("preflight.run", &json!({})).unwrap();
+        }
+    }
+
+    #[test]
+    fn paragraph_and_run_ranges_outside_the_story_name_no_word() {
+        use designcraft_doc::{CharProps, ParaProps, Story, StoryId};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        let text = "donaudampfschiff und ein donaudampfschiff und ein";
+        let mut story = Story::new(StoryId(1));
+        story.text = text.into();
+        story.chars[0].len = text.len();
+        let (props, para) = (CharProps { language: "Klingon".into(), ..Default::default() }, ParaProps { hyphenate: true, ..Default::default() });
+        let (end, past, (high, low)) = (text.len(), usize::MAX, (3, 1));
+        // Paragraphs and runs that are empty, upside down, past the text or at the edge of `usize`.
+        let spans = [0..0, high..low, end..end, end..past, past..past, past - 4..past, 0..past, 5..end];
+        for paragraph in &spans {
+            for run in &spans {
+                let mut found = super::Found::new();
+                let words = super::StoryText::new(&d, &story);
+                super::Paragraph::new(paragraph, &para).check(&mut found, &words, &props, run.clone(), &mut |_| vec![None]);
+                // Only a run that starts in the text can have a word.
+                if run.start >= end || paragraph.start >= end {
+                    assert!(found.is_empty(), "{paragraph:?} {run:?} {found:?}");
+                }
+            }
+        }
     }
 
     #[test]
