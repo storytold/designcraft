@@ -101,10 +101,10 @@ impl Exporter<'_> {
         self.tags.push(TagEntry::Figure(g));
     }
 
-    /// The structure tree: stories (one paragraph each, its frames in thread order of appearance)
-    /// and figures, in the order they first appear. The story of an anchored text frame is read
-    /// where it is anchored, inside the paragraph that holds its anchor. `links` are the link
-    /// annotations of each paragraph.
+    /// The structure tree: stories (paragraphs and grouped lists, its frames in thread order of
+    /// appearance) and figures, in the order they first appear. The story of an anchored text frame
+    /// is read where it is anchored, inside the paragraph that holds its anchor. `links` are the
+    /// link annotations of each paragraph.
     pub(super) fn tag_tree(&mut self, mut links: HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>>) -> TagTree {
         let mut tree = TagTree::new();
         for e in std::mem::take(&mut self.tags) {
@@ -161,26 +161,22 @@ impl Exporter<'_> {
         let mut lists: Vec<OpenList> = Vec::new();
         let mut prev_pi: Option<usize> = None;
         let mut para_ranges: Option<Vec<std::ops::Range<usize>>> = None;
+        let mut deleted_paras: Option<Vec<bool>> = None;
         for pi in paras {
             if !lists.is_empty()
                 && let (Some(prev), Some(st)) = (prev_pi, story)
                 && pi > prev + 1
             {
                 let ranges = para_ranges.get_or_insert_with(|| st.para_ranges());
+                let deleted = deleted_paras.get_or_insert_with(|| designcraft_compose::deleted_paras(st, ranges));
                 let split = (prev + 1..pi).any(|k| {
-                    let Some(pf) = st.paras.get(k) else { return false };
-                    let text = ranges.get(k).and_then(|r| st.text.get(r.clone())).unwrap_or("");
-                    let visible_table = st.para_table(k).is_some()
-                        && ranges.get(k).and_then(|r| text.find(designcraft_doc::TABLE_ANCHOR).map(|at| r.start + at)).is_some_and(|at| {
-                            let (_, base) = doc.styles.resolve_para(pf);
-                            !doc.hides_run(&base, st.char_format_of(at))
-                        });
-                    if visible_table {
-                        return true;
+                    if deleted.get(k).copied().unwrap_or(false) {
+                        return false;
                     }
-                    let blank = text.trim().is_empty();
-                    let tag = doc.styles.export_tag(&pf.style, false).map(|e| e.tag.as_str()).unwrap_or("");
-                    blank && para_list_spec(doc, pf, tag).is_none()
+                    st.paras.get(k).is_some_and(|pf| {
+                        let tag = doc.styles.export_tag(&pf.style, false).map(|e| e.tag.as_str()).unwrap_or("");
+                        para_list_spec(doc, pf, tag).is_none()
+                    })
                 });
                 if split {
                     flush_lists(&mut lists, &mut out);
@@ -627,11 +623,11 @@ fn list_numbering(pp: &designcraft_doc::ParaProps) -> krilla::tagging::ListNumbe
     use krilla::tagging::ListNumbering as L;
     match pp.list_type {
         ListType::None => L::None,
-        ListType::Bullets => match pp.bullet_char.trim().chars().next() {
-            None => L::None,
-            Some('\u{25E6}' | '\u{25CB}' | '\u{25EF}') => L::Circle,
-            Some('\u{25A0}' | '\u{25AA}' | '\u{25FC}' | '\u{25FE}') => L::Square,
-            Some(_) => L::Disc,
+        ListType::Bullets => match pp.bullet_char.trim() {
+            "\u{2022}" | "\u{25CF}" | "\u{2219}" => L::Disc,
+            "\u{25E6}" | "\u{25CB}" | "\u{25EF}" => L::Circle,
+            "\u{25A0}" | "\u{25AA}" | "\u{25FC}" | "\u{25FE}" => L::Square,
+            _ => L::None,
         },
         ListType::Numbers => match pp.number_style {
             NumberStyle::Arabic | NumberStyle::ArabicLeadingZero | NumberStyle::ArabicThreeDigits | NumberStyle::ArabicFourDigits => L::Decimal,
