@@ -230,14 +230,20 @@ fn save_prefs(app: &DesignApp) {
         return;
     }
     if let Some(p) = prefs_path() {
-        let _ = std::fs::create_dir_all(p.parent().unwrap_or(std::path::Path::new(".")));
+        if let Err(e) = std::fs::create_dir_all(p.parent().unwrap_or(std::path::Path::new("."))) {
+            log::warn!("prefs: cannot create the folder for {}: {e}", p.display());
+        }
         if !KEEP_UI_PREFS.load(std::sync::atomic::Ordering::Relaxed)
             && let Ok(bytes) = serde_json::to_vec_pretty(&app.ui)
+            && let Err(e) = std::fs::write(&p, bytes)
         {
-            let _ = std::fs::write(&p, bytes);
+            log::warn!("prefs: cannot write {}: {e}", p.display());
         }
-        if let Ok(bytes) = serde_json::to_vec_pretty(&app.session.prefs) {
-            let _ = std::fs::write(p.with_file_name("prefs.json"), bytes);
+        let prefs = p.with_file_name("prefs.json");
+        if let Ok(bytes) = serde_json::to_vec_pretty(&app.session.prefs)
+            && let Err(e) = std::fs::write(&prefs, bytes)
+        {
+            log::warn!("prefs: cannot write {}: {e}", prefs.display());
         }
     }
 }
