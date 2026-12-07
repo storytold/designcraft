@@ -899,14 +899,14 @@ mod framework {
             .accepts(|drag: &ListDrag<LayerKey>, _over: Option<&LayerKey>, insert: usize| {
                 let before = lines.rows[..insert.min(lines.rows.len())].iter().filter(|r| drag.keys.contains(&r.key)).count();
                 let mv = Reorder { grabbed: drag.grabbed, keys: &drag.keys, to: insert.saturating_sub(before), parent: None };
-                landing(panel, lines, &mv, craft_ui_widgets::runtime::pointer::mods(&ctx).cmd).is_some()
+                landing(panel, lines, &mv, craft_ui_widgets::runtime::drag::drop_modifiers(&ctx).cmd).is_some()
             })
             .drag_payload(|drag: &ListDrag<LayerKey>| match drag.grabbed {
                 LayerKey::Layer(id) => Some(DragLayer(id)),
                 LayerKey::Object(_) => None,
             })
             .takes_drop(DropKind::new(DropPlace::Onto, |_: &DragSelection, at: &PlaceAt<LayerKey>| {
-                selection_target(panel, lines, at, craft_ui_widgets::runtime::pointer::mods(&ctx).cmd).is_some()
+                selection_target(panel, lines, at, craft_ui_widgets::runtime::drag::drop_modifiers(&ctx).cmd).is_some()
             }));
         if let Some(key) = reveal {
             widget = widget.reveal(key);
@@ -1030,8 +1030,9 @@ mod framework {
             ui.scroll_to_rect(rect, Some(egui::Align::Center));
         }
         let mods = craft_ui_widgets::runtime::pointer::mods(ui.ctx());
+        let drop_mods = craft_ui_widgets::runtime::drag::drop_modifiers(ui.ctx());
         let mut commands: Vec<Command> = listed.squares.iter().map(|key| square_command(&panel, *key, mods.shift || mods.cmd)).collect();
-        let reported = apply(&panel, &lines, &mut memory, listed.events, mods.cmd);
+        let reported = apply(&panel, &lines, &mut memory, listed.events, drop_mods.cmd);
         commands.extend(reported.commands);
         if let Some(menu) = reported.menu {
             memory.menu = menu;
