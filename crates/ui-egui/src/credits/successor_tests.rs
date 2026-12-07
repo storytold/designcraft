@@ -35,9 +35,8 @@ fn drag_edge(h: &mut egui_kittest::Harness<'static, crate::DesignApp>, cell: egu
 }
 
 /// Successor of `every_column_can_be_dragged_at_its_right_edge_and_stays_there`: dragging a column's right edge 30 points makes that
-/// column 30 wider and the width stays after more frames. The framework table keeps the other fixed columns as they were and lets
-/// its one fill column (Contributor, the first) take what is left, so it is 30 narrower when another column grows. (The drag is
-/// outward: the table's number columns open at or near the least width the framework lets a column be dragged to, two control
+/// column 30 wider and the width stays after more frames. Every column is sized to its content, so the other columns keep their
+/// widths when one grows. (The drag is outward: the table's number columns open at or near the least width the framework lets a column be dragged to, two control
 /// heights, so a drag 30 points inward stops there.)
 #[test]
 fn every_framework_column_can_be_dragged_at_its_right_edge_and_stays_there() {
@@ -57,17 +56,14 @@ fn every_framework_column_can_be_dragged_at_its_right_edge_and_stays_there() {
             after[dragged],
             opened[dragged]
         );
-        // The fixed columns stay; the fill column (the first) takes the room the drag made.
-        for column in (1..columns).filter(|c| *c != dragged) {
+        // The other columns stay as they were.
+        for column in (0..columns).filter(|c| *c != dragged) {
             assert!(
                 (width(&after, column) - width(&opened, column)).abs() < 2.0,
                 "dragging column {dragged}: column {column} is {:?}, was {:?}",
                 after[column],
                 opened[column]
             );
-        }
-        if dragged != 0 {
-            assert!((width(&after, 0) - (width(&opened, 0) - 30.0)).abs() < 2.0, "the fill column gives way: {:?} was {:?}", after[0], opened[0]);
         }
     }
 }
