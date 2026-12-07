@@ -366,7 +366,10 @@ pub(super) fn draw_hidden_characters(app: &DesignApp, painter: &egui::Painter, x
             let a = slot.xf * doc.parent_xf(&loc);
             let m = a * doc.text_xf(it);
             let col = layer_color(doc, it);
+            // Type on a path: each mark sits where its place on the line falls on the path.
+            let path = compose::PathTextMap::new(it, ft);
             for (p, mark, centered, ascent) in frame_hidden_marks(&story.text, ft) {
+                let p = path.as_ref().map_or(p, |map| map.to_path(p));
                 let size = (ascent * 0.75 * xf.zoom).clamp(6.0, 40.0) as f32;
                 let align = if centered { egui::Align2::CENTER_BOTTOM } else { egui::Align2::LEFT_BOTTOM };
                 painter.text(xf.to_screen(m * p), align, mark, egui::FontId::proportional(size), col);
