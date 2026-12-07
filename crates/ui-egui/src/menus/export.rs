@@ -195,9 +195,14 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
 pub(crate) fn export_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
-        let name = format!("{}.pdf", st.doc.title);
+        // The name the document was last exported under names the file again (#2712); without
+        // one, the document's own name does.
+        let stem = app.pdf_export_stem().unwrap_or(&st.doc.title);
+        let name = format!("{}.pdf", stem);
         return ask_then_export(app, &name, p.clone(), export_pdf);
     };
+    // The name this export saves under is the one the document's next export proposes (#2712).
+    app.remember_pdf_export_stem(&path);
     let mut params = if p.is_object() { p.clone() } else { json!({}) };
     if let Some(o) = params.as_object_mut() {
         o.remove("path");
