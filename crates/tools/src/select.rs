@@ -1277,17 +1277,22 @@ impl SelectionTool {
             }
             Drag::AnchoredContent { sel, start, canvas_to_frame, scale_frame } => {
                 let params = if let Some(frame) = scale_frame {
-                    let center = frame.center();
-                    let original = start - center;
-                    let denominator = original.hypot2();
-                    let scale = if denominator > 1e-12 {
-                        (p - center).dot(original) / denominator
+                    let original = start - frame.center();
+                    let delta = p - start;
+                    let radius = (frame.width().max(frame.height()) * 0.5).max(1e-6);
+                    let blend_radius = radius * 0.5;
+                    let distance = original.hypot();
+                    let scale_change = if distance >= blend_radius {
+                        delta.dot(original) / original.hypot2()
                     } else {
-                        // A drag starting at the centre has no initial radial direction.
-                        let radius = (frame.width().max(frame.height()) * 0.5).max(1e-6);
-                        1.0 + (p - start).hypot() / radius
+                        // Near the centre, drag up to grow and down to shrink. Blend
+                        // into radial scaling without dividing by the tiny start distance.
+                        let t = distance / blend_radius;
+                        let radial_weight = 3.0 - 2.0 * t;
+                        let vertical_weight = 1.0 - t * t * radial_weight;
+                        vertical_weight * (-delta.y / radius) + radial_weight * delta.dot(original) / (blend_radius * blend_radius)
                     };
-                    let scale = scale.clamp(0.01, 100.0);
+                    let scale = (1.0 + scale_change).clamp(0.01, 100.0);
                     json!({"story":sel.story.0,"index":sel.index,"scale":scale})
                 } else {
                     let delta = canvas_to_frame * p - canvas_to_frame * start;
@@ -2068,19 +2073,38 @@ mod anchored_content_tests {
         assert_eq!(cmd, "anchored.contentTransform");
         assert!(params["scale"].as_f64().is_some_and(|scale| scale > 1.0));
         assert_eq!(tool.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Cancel]);
-        let start = placed.canvas_rect.center();
-        let to = start + Vec2::new(8.0, -3.0);
-        let press = PointerEvent::new(PointerKind::Down, start.x, start.y).with_mods(mods);
-        assert!(matches!(tool.pointer(&cx, &press).as_slice(), [Action::Begin(_)]));
-        let drag = PointerEvent::new(PointerKind::Drag, to.x, to.y).with_mods(mods);
-        let actions = tool.pointer(&cx, &drag);
-        assert!(matches!(actions.as_slice(), [Action::Preview(cmd, params)]
-            if cmd == "anchored.contentTransform" && params["scale"].as_f64().is_some_and(|scale| scale > 1.0)));
-        assert_eq!(tool.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Cancel]);
         let actions = tool.key(&cx, ToolKey::Right, mods);
         assert!(
             matches!(actions.as_slice(),[Action::Exec(cmd,params)] if cmd=="anchored.contentTransform" && params["dx"].as_f64().is_some_and(|dx|dx>0.0))
         );
         assert!(selection.items.is_empty());
+    }
+    #[test]
+    fn cmd_alt_drag_near_anchored_centre_scales_smoothly_in_both_directions() {
+        let (d, host, _, centre) = anchored_fixture();
+        let sid = d.item(host).unwrap().text_frame().unwrap().story;
+        let selection = Selection { anchored: Some(AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+        let cache = Cache::new();
+        let layout = CanvasLayout::new(&d, false);
+        let cx = context(&d, &selection, &cache, &layout, 1.0);
+        let mods = Mods { cmd: true, alt: true, ..Default::default() };
+        let scale = |offset: f64, dy: f64| {
+            let start = centre + Vec2::new(0.0, offset);
+            let mut tool = SelectionTool::new(false);
+            let press = PointerEvent::new(PointerKind::Down, start.x, start.y).with_mods(mods);
+            assert!(matches!(tool.pointer(&cx, &press).as_slice(), [Action::Begin(_)]));
+            let drag = PointerEvent::new(PointerKind::Drag, start.x, start.y + dy).with_mods(mods);
+            let actions = tool.pointer(&cx, &drag);
+            let [Action::Preview(cmd, params)] = actions.as_slice() else { panic!("{actions:?}") };
+            assert_eq!(cmd, "anchored.contentTransform");
+            params["scale"].as_f64().unwrap()
+        };
+        let grow = scale(0.0, -3.0);
+        let shrink = scale(0.0, 3.0);
+        assert!(grow > 1.0 && shrink < 1.0);
+        for offset in [-0.01, 0.01] {
+            assert!((scale(offset, -3.0) - grow).abs() < 0.01);
+            assert!((scale(offset, 3.0) - shrink).abs() < 0.01);
+        }
     }
 }
