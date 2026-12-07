@@ -574,6 +574,7 @@ fn anchored_handle_at(cx: &ToolContext, p: Point) -> Option<(crate::anchored::Pl
 
 fn anchored_content_is_frontmost(cx: &ToolContext, placed: &crate::anchored::Placed, p: Point) -> bool {
     cx.hit(p).is_none_or(|(_, id)| cx.doc.top_level_of(id).unwrap_or(id) == cx.doc.top_level_of(placed.frame).unwrap_or(placed.frame))
+        && crate::anchored::at(cx.doc, cx.cache, cx.layout, p).is_some_and(|front| front.sel == placed.sel && front.frame == placed.frame)
 }
 
 fn anchored_select(pl: &crate::anchored::Placed) -> Action {
@@ -1279,18 +1280,13 @@ impl SelectionTool {
                 let params = if let Some(frame) = scale_frame {
                     let original = start - frame.center();
                     let delta = p - start;
-                    let radius = (frame.width().max(frame.height()) * 0.5).max(1e-6);
-                    let blend_radius = radius * 0.5;
-                    let distance = original.hypot();
-                    let scale_change = if distance >= blend_radius {
-                        delta.dot(original) / original.hypot2()
+                    let centre_zone = (frame.width().max(frame.height()) * 0.25).max(1e-6);
+                    let scale_change = if original.hypot2() < centre_zone * centre_zone {
+                        // Pick the axis from the press point and keep it for the whole drag.
+                        // Near the centre, up grows and down shrinks.
+                        -delta.y / centre_zone
                     } else {
-                        // Near the centre, drag up to grow and down to shrink. Blend
-                        // into radial scaling without dividing by the tiny start distance.
-                        let t = distance / blend_radius;
-                        let radial_weight = 3.0 - 2.0 * t;
-                        let vertical_weight = 1.0 - t * t * radial_weight;
-                        vertical_weight * (-delta.y / radius) + radial_weight * delta.dot(original) / (blend_radius * blend_radius)
+                        delta.dot(original) / original.hypot2()
                     };
                     let scale = (1.0 + scale_change).clamp(0.01, 100.0);
                     json!({"story":sel.story.0,"index":sel.index,"scale":scale})
@@ -1672,6 +1668,9 @@ impl Tool for SelectionTool {
                 _ => None,
             };
             if let Some((dx, dy)) = delta {
+                if matches!(self.drag, Drag::AnchoredContent { .. }) {
+                    return vec![Action::Handled];
+                }
                 return vec![Action::Exec("anchored.contentTransform".into(), json!({"story":sel.story.0,"index":sel.index,"dx":dx,"dy":dy}))];
             }
         }
@@ -2044,6 +2043,45 @@ mod anchored_content_tests {
     }
 
     #[test]
+    fn alt_press_targets_front_graphic_when_anchors_overlap() {
+        use designcraft_doc::{AnchorPosition, OBJECT_MARK, anchored::AnchorRelative};
+
+        let (mut d, host, _, _) = anchored_fixture();
+        let sid = d.item(host).unwrap().text_frame().unwrap().story;
+        let front_id = ItemId(d.alloc());
+        let story = d.story_mut(sid).unwrap();
+        let rear = std::sync::Arc::make_mut(&mut story.objects[0]);
+        rear.position = AnchorPosition::Custom {
+            x_relative: AnchorRelative::TextFrame,
+            y_relative: AnchorRelative::TextFrame,
+            x_offset: 20.0,
+            y_offset: 20.0,
+            object_point: 0,
+            ref_point: 0,
+            keep_within_column: false,
+            spine_relative: false,
+        };
+        let mut front = rear.clone();
+        front.item.id = front_id;
+        story.insert_object(OBJECT_MARK.len_utf8(), front);
+
+        let selection = Selection { anchored: Some(AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+        let cache = Cache::new();
+        let layout = CanvasLayout::new(&d, false);
+        let cx = context(&d, &selection, &cache, &layout, 1.0);
+        let rear = crate::anchored::selected(&d, &cache, &layout, selection.anchored).unwrap();
+        let point = rear.canvas_rect.center();
+        let front = crate::anchored::at(&d, &cache, &layout, point).unwrap();
+        assert_eq!(front.sel, AnchoredSel { story: sid, index: 1 });
+        assert_eq!(front.frame, rear.frame);
+        let mods = Mods { alt: true, ..Default::default() };
+        let mut tool = SelectionTool::new(false);
+        assert_ne!(tool.cursor(&cx, point, mods), Cursor::Hand);
+        let press = PointerEvent::new(PointerKind::Down, point.x, point.y).with_mods(mods);
+        assert_eq!(tool.pointer(&cx, &press), vec![anchored_select(&front)]);
+    }
+
+    #[test]
     fn alt_drag_uses_native_anchored_selection_for_content_move_and_scale() {
         let (d, host, _, _) = anchored_fixture();
         let sid = d.item(host).unwrap().text_frame().unwrap().story;
@@ -2063,9 +2101,10 @@ mod anchored_content_tests {
         assert_eq!(params["story"], json!(sid.0));
         assert!(params["dx"].as_f64().is_some_and(|dx| dx > 0.0));
         assert!(params["dy"].as_f64().is_some_and(|dy| dy < 0.0));
+        assert_eq!(tool.key(&cx, ToolKey::Right, mods), vec![Action::Handled]);
         assert_eq!(tool.pointer(&cx, &PointerEvent::new(PointerKind::Up, to.x, to.y)), vec![Action::Commit]);
         let mods = Mods { cmd: true, ..mods };
-        let start = placed.canvas_rect.center() + Vec2::new(10.0, 5.0);
+        let start = placed.canvas_rect.center() + Vec2::new(20.0, 5.0);
         let to = placed.canvas_rect.center() + (start - placed.canvas_rect.center()) * 1.25;
         assert!(matches!(tool.pointer(&cx, &PointerEvent::new(PointerKind::Down, start.x, start.y).with_mods(mods)).as_slice(), [Action::Begin(_)]));
         let actions = tool.pointer(&cx, &PointerEvent::new(PointerKind::Drag, to.x, to.y).with_mods(mods));
@@ -2080,7 +2119,7 @@ mod anchored_content_tests {
         assert!(selection.items.is_empty());
     }
     #[test]
-    fn cmd_alt_drag_near_anchored_centre_scales_smoothly_in_both_directions() {
+    fn cmd_alt_drag_near_anchored_centre_scales_in_both_directions() {
         let (d, host, _, centre) = anchored_fixture();
         let sid = d.item(host).unwrap().text_frame().unwrap().story;
         let selection = Selection { anchored: Some(AnchoredSel { story: sid, index: 0 }), ..Default::default() };
@@ -2102,7 +2141,7 @@ mod anchored_content_tests {
         let grow = scale(0.0, -3.0);
         let shrink = scale(0.0, 3.0);
         assert!(grow > 1.0 && shrink < 1.0);
-        for offset in [-0.01, 0.01] {
+        for offset in [-0.01, 0.01, 2.6] {
             assert!((scale(offset, -3.0) - grow).abs() < 0.01);
             assert!((scale(offset, 3.0) - shrink).abs() < 0.01);
         }
