@@ -6740,12 +6740,14 @@ fn croatian_text_gets_croatian_hyphenation() {
     }
 }
 
-/// Hindi and Malayalam text set in its language hyphenates between syllables, never inside a
-/// conjunct: each hyphenated line ends in a prefix the patterns allow, with no hyphen drawn
-/// after it (Indian scripts split words at a line end without one).
+/// Hindi, Malayalam and Punjabi text set in its language hyphenates between syllables, never
+/// inside a conjunct: each hyphenated line ends in a prefix the patterns allow, with no hyphen
+/// drawn after it (Indian scripts split words at a line end without one). The bundled Punjabi
+/// patterns put no break after a tippi (ਪੰ-ਜਾਬੀ), where craft-proof's akshara rules do.
 #[test]
 fn indian_language_text_hyphenates_between_syllables() {
-    for (language, word, prefixes) in [("Hindi", "विद्यार्थी", &["वि", "विद्या"][..]), ("Malayalam", "വിദ്യാർത്ഥി", &["വി", "വിദ്യാർ"][..])]
+    for (language, word, prefixes) in
+        [("Hindi", "विद्यार्थी", &["वि", "विद्या"][..]), ("Malayalam", "വിദ്യാർത്ഥി", &["വി", "വിദ്യാർ"][..]), ("Punjabi", "ਪੰਜਾਬੀ", &["ਪੰਜਾ"][..])]
     {
         let text = [word; 8].join(" ");
         let (mut d, sid, _) = doc_with(&text, Rect::new(36.0, 36.0, 76.0, 700.0), ParaAttrs::default());
