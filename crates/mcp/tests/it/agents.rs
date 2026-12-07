@@ -1,0 +1,243 @@
+//! Plain `designcraft-cli mcp` in the open window: the agents channel is signed in with the
+//! window's token through the challenge handshake (a listener without the token gets nothing), the
+//! live backend goes to the window the connection file names and to a headless session otherwise,
+//! and a headless session made with the app's agent folders stays inside them.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+
+use craft_automation::security::{self, AuthStep, ServerHandshake};
+use craft_control::agents::{AgentSettings, Connection, TOKEN_FILE, WhenAppClosed, write_connection};
+use designcraft_mcp::agents::{self, LiveConfig};
+use designcraft_mcp::{Backend, Headless, Remote, Server};
+use serde_json::{Value, json};
+
+/// A fresh, empty folder for one test.
+fn folder(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("dc-mcp-agents-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A window stand-in on a loopback port: it authenticates each connection with `token` as the
+/// app's agents channel does, answers `document.inspect` and `agent.folders`, and reports every
+/// control method it was sent after authenticating.
+fn fake_window(token: String, folders: Value) -> (u16, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let (token, folders, tx) = (token.clone(), folders.clone(), tx.clone());
+            std::thread::spawn(move || {
+                let mut out = stream.try_clone().unwrap();
+                let mut handshake = ServerHandshake::new();
+                let mut authenticated = false;
+                for line in BufReader::new(stream).lines() {
+                    let Ok(line) = line else { return };
+                    if !authenticated {
+                        let (reply, step) = handshake.reply(&line, &token);
+                        authenticated = step == AuthStep::Authenticated;
+                        if writeln!(out, "{reply}").is_err() || step == AuthStep::Rejected {
+                            return;
+                        }
+                        continue;
+                    }
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    let method = req["method"].as_str().unwrap_or("").to_string();
+                    let result = match method.as_str() {
+                        "agent.folders" => folders.clone(),
+                        _ => json!({"window": true}),
+                    };
+                    let _ = tx.send(method);
+                    if writeln!(out, "{}", json!({"id": req["id"], "ok": true, "result": result})).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (port, rx)
+}
+
+#[test]
+fn the_agents_channel_signs_in_only_with_the_windows_token() {
+    let token = security::generate_token().unwrap();
+    let (port, seen) = fake_window(token.clone(), json!({}));
+    let mut remote = Remote::agents(port, token).unwrap();
+    assert_eq!(remote.call("document.inspect", json!({})).unwrap()["window"], true);
+    assert_eq!(seen.recv().unwrap(), "document.inspect");
+
+    // A listener that holds another token can't prove it holds this one: nothing is sent to it.
+    let other = security::generate_token().unwrap();
+    let (port, seen) = fake_window(other, json!({}));
+    let refused = Remote::agents(port, security::generate_token().unwrap()).err().expect("a stranger's listener was trusted");
+    assert!(refused.to_string().contains("could not prove"), "{refused}");
+    assert!(seen.try_recv().is_err(), "a method reached a listener without the token");
+}
+
+#[test]
+fn a_file_kept_for_the_window_stays_in_its_agent_folders() {
+    let base = folder("keep");
+    let (inside, outside) = (base.join("agents"), base.join("elsewhere"));
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let token = security::generate_token().unwrap();
+    let answer = json!({"read_folder": inside, "write_folder": inside});
+    let (port, _) = fake_window(token.clone(), answer);
+    let mut remote = Remote::agents(port, token).unwrap();
+    remote.write_file(inside.join("page.png").to_str().unwrap(), b"png").unwrap();
+    let refused = remote.write_file(outside.join("page.png").to_str().unwrap(), b"png").unwrap_err();
+    assert!(refused.contains("outside the write root"), "{refused}");
+    assert!(inside.join("page.png").exists() && !outside.join("page.png").exists());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn no() -> bool {
+    false
+}
+
+/// The live backend for the settings folder `dir`, with the switch `allowed`.
+fn live(dir: &Path, allowed: fn() -> bool, default: Option<PathBuf>) -> Server {
+    let mut cfg = LiveConfig::new(dir.to_path_buf(), Box::new(|| Ok(Headless::with_document())));
+    cfg.allowed = allowed;
+    cfg.default_folder = default;
+    Server::new(Box::new(agents::live(cfg)))
+}
+
+fn tool(server: &mut Server, name: &str, arguments: Value) -> (bool, String) {
+    let reply = server.handle(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}})).unwrap();
+    (reply["result"]["isError"] == true, reply["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string())
+}
+
+#[test]
+fn plain_mcp_works_in_the_window_the_connection_file_names() {
+    let dir = folder("window");
+    let token = security::generate_token().unwrap();
+    std::fs::write(dir.join(TOKEN_FILE), &token).unwrap();
+    // On Unix a token others could read is refused, as the window's own token file is owner-only.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join(TOKEN_FILE), std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let (port, seen) = fake_window(token, json!({"read_folder": "R", "write_folder": "W"}));
+    write_connection(&dir, &Connection::new(port, dir.join(TOKEN_FILE), "DesignCraft test")).unwrap();
+    let mut server = live(&dir, yes, None);
+    let (failed, text) = tool(&mut server, "inspect_document", json!({}));
+    assert!(!failed, "{text}");
+    assert_eq!(seen.recv().unwrap(), "document.inspect");
+    let (_, folders) = tool(&mut server, "agent_folders", json!({}));
+    assert!(folders.contains("\"W\""), "the window answers agent_folders: {folders}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn without_a_window_plain_mcp_works_headless() {
+    // The switch off: a session without a window, with the command's folders (none: unconfined, as
+    // `mcp` always was), whose window tools say there is no window.
+    let dir = folder("off");
+    let mut server = live(&dir, no, None);
+    let (failed, text) = tool(&mut server, "inspect_document", json!({}));
+    assert!(!failed, "{text}");
+    let (_, folders) = tool(&mut server, "agent_folders", json!({}));
+    assert!(folders.contains("unrestricted"), "{folders}");
+    let (failed, text) = tool(&mut server, "menu_list", json!({}));
+    assert!(failed && text.contains("no DesignCraft window"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_closed_app_set_to_headless_keeps_agents_in_its_agent_folder() {
+    let dir = folder("closed");
+    let (settings_dir, agent_folder, outside) = (dir.join("settings"), dir.join("Agents"), dir.join("elsewhere"));
+    std::fs::create_dir_all(&outside).unwrap();
+    let mut settings = AgentSettings::default();
+    settings.when_app_closed = WhenAppClosed::Headless;
+    agents::write_settings(&settings_dir, &settings).unwrap();
+    let mut server = live(&settings_dir, yes, Some(agent_folder.clone()));
+    let (_, folders) = tool(&mut server, "agent_folders", json!({}));
+    assert!(folders.contains("Agents") && !folders.contains("unrestricted"), "{folders}");
+    tool(&mut server, "new_document", json!({}));
+    let (failed, text) = tool(&mut server, "save_document", json!({"path": outside.join("a.designcraft")}));
+    assert!(failed && text.contains("outside the write root"), "{text}");
+    let (failed, text) = tool(&mut server, "save_document", json!({"path": agent_folder.join("a.designcraft")}));
+    assert!(!failed, "{text}");
+    assert!(agent_folder.join("a.designcraft").exists() && !outside.join("a.designcraft").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn no_agent_folder_reaches_the_agent_settings() {
+    // The person made their home folder (here `base`) the write folder: the settings folder inside
+    // it, which holds the agent settings and token, still takes no agent write, made yet or not.
+    let base = folder("guard");
+    let settings = base.join("settings");
+    let mut folders = craft_control::agents::AgentFolders::default();
+    folders.write = Some(base.clone());
+    let roots = agents::roots_for(&folders, Some(&settings)).unwrap();
+    let write = designcraft_engine::file_access::Access::Write;
+    let refused = roots.check(settings.join("agents.json"), write).unwrap_err();
+    assert!(refused.contains("settings folder"), "{refused}");
+    assert!(roots.check(base.join("page.png"), write).is_ok());
+    std::fs::create_dir_all(&settings).unwrap();
+    assert!(roots.check(settings.join(TOKEN_FILE), write).is_err());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn a_settings_folder_that_cant_be_resolved_gives_no_roots() {
+    // Fail closed: roots that might not keep agents out of the settings folder are not handed out.
+    let base = folder("unresolved");
+    #[cfg(windows)]
+    let settings = base.join("NUL");
+    #[cfg(unix)]
+    let settings = {
+        let link = base.join("settings");
+        std::os::unix::fs::symlink(base.join("nowhere"), &link).unwrap();
+        link
+    };
+    let mut folders = craft_control::agents::AgentFolders::default();
+    folders.write = Some(base.clone());
+    assert!(agents::roots_for(&folders, Some(&settings)).is_err());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn a_file_kept_for_the_window_also_stays_in_the_commands_write_root() {
+    // The window's folders narrow what `designcraft-cli mcp --automation-write-root` allows; they
+    // don't widen it.
+    let base = folder("command-roots");
+    let (window, command) = (base.join("window"), base.join("window").join("command"));
+    std::fs::create_dir_all(&command).unwrap();
+    let token = security::generate_token().unwrap();
+    let (port, _) = fake_window(token.clone(), json!({"read_folder": window, "write_folder": window}));
+    let mut remote = Remote::agents(port, token).unwrap();
+    let roots = designcraft_engine::file_access::AutomationRoots::new(&[command.as_path()], &[command.as_path()]).unwrap();
+    designcraft_engine::file_access::confine(roots.as_ref(), || {
+        assert!(remote.write_file(command.join("in.png").to_str().unwrap(), b"png").is_ok());
+        assert!(remote.write_file(window.join("out.png").to_str().unwrap(), b"png").is_err(), "the command's write root was ignored");
+    });
+    assert!(!window.join("out.png").exists());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn a_closed_app_set_to_error_says_so() {
+    let dir = folder("error");
+    let mut settings = AgentSettings::default();
+    settings.when_app_closed = WhenAppClosed::Error;
+    agents::write_settings(&dir, &settings).unwrap();
+    let mut server = live(&dir, yes, None);
+    let (failed, text) = tool(&mut server, "inspect_document", json!({}));
+    assert!(failed && text.contains("isn't running"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}

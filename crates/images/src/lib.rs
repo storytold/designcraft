@@ -16,7 +16,7 @@ mod tiff_reduced;
 mod tone;
 pub use craft_ps::read::is_eps;
 pub use eps::{bounding_box as eps_bounding_box, eps_pixel_size, eps_png, eps_proxy, eps_size};
-pub use tone::{Tone, tone};
+pub use tone::{Tone, is_bitmap, tone};
 
 /// CSS pixels (SVG user units) → points.
 pub const PT_PER_PX: f64 = 0.75;

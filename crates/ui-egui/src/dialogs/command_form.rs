@@ -47,12 +47,16 @@ fn command_form(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool
     Stack::new().id_salt(("command_form", command.clone())).fill_width().show(ui, |ui, _| {
         FieldGroup::new(title.clone()).id_salt(("command_form_fields", command.clone())).show(ui, |ui, _| {
             for f in &fields {
+                // The user types Topic; `topics` is the alternative array accepted by the engine's API.
+                if command == super::INDEX_REFERENCE && f.key == "topics" {
+                    continue;
+                }
                 let label = format!("{}{}", crate::i18n::tr(lang, &humanize(&f.key)), if f.optional { "" } else { " *" });
                 field(ui, &label, &f.key, |ui| parameter(ui, d, &a, lang, f, &label, (&layouts, &command)));
             }
         });
         if let Some(status) = d.fields.get("status").and_then(Value::as_str).map(str::to_owned) {
-            message(ui, &status, false);
+            message(ui, crate::i18n::tr(lang, &status), false);
         }
     });
     None

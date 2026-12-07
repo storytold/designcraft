@@ -18,6 +18,7 @@ pub mod guard;
 pub mod io;
 pub mod links;
 pub mod math;
+pub mod profile;
 pub mod recovery;
 pub mod sample;
 pub mod script;
@@ -84,6 +85,8 @@ pub struct Interaction {
     pub preview: Option<(String, Value)>,
     /// The document's revision when the gesture began: a cancel puts it back.
     pub revision: u64,
+    /// A tool's gesture opened it, not a dialog's preview.
+    pub tool: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -174,6 +177,30 @@ impl DocState {
             preview_record: None,
             fonts: None,
             links: Default::default(),
+        }
+    }
+
+    /// Clone all document state except undo/redo history so [`Session::guarded`] avoids copying up
+    /// to 1,000 history entries on every command.
+    pub(crate) fn clone_without_history(&self) -> Self {
+        DocState {
+            doc: self.doc.clone(),
+            selection: self.selection.clone(),
+            history: History { limit: self.history.limit, ..Default::default() },
+            path: self.path.clone(),
+            revision: self.revision,
+            saved_revision: self.saved_revision,
+            saved_doc: self.saved_doc.clone(),
+            active_layer: self.active_layer,
+            interaction: self.interaction.clone(),
+            editing_parents: self.editing_parents,
+            uid: self.uid,
+            identity_epoch: self.identity_epoch,
+            recovery_entries: self.recovery_entries.clone(),
+            preview_stash: self.preview_stash.clone(),
+            preview_record: self.preview_record,
+            fonts: self.fonts.clone(),
+            links: self.links.clone(),
         }
     }
     /// The stories of the text selection, selected cells, and selected text frames, in target order without duplicates.
@@ -458,6 +485,9 @@ pub struct Session {
     /// The selection tool a Cmd-held press borrows for one gesture while another tool stays
     /// chosen (#919). Dropped on release.
     pub(crate) temp_tool: Option<Box<dyn designcraft_tools::Tool>>,
+    /// The tool's gesture began while another interaction (a dialog's preview) was open, so its
+    /// Begin was refused: its previews, commit and cancel are dropped until it ends.
+    pub(crate) refused_gesture: bool,
     /// The selection tool (`selection` or `directSelection`) chosen last: the one Cmd borrows.
     pub(crate) last_selection_tool: &'static str,
     pub journal: Vec<(String, Value)>,
@@ -510,6 +540,8 @@ pub struct Session {
     /// polled): a file of the recorded size and time isn't read again, and one touched but not
     /// changed is read once.
     pub(crate) link_checks: cmd::LinkListChecks,
+    /// Per-nesting-level history rollback logs while [`Session::guarded`] is active.
+    pub(crate) guard_history: Vec<guard::GuardFrame>,
 }
 
 impl Default for Session {
@@ -537,6 +569,7 @@ impl Session {
             cache: Arc::new(Cache::new()),
             tool: designcraft_tools::create("selection"),
             temp_tool: None,
+            refused_gesture: false,
             last_selection_tool: "selection",
             journal: vec![],
             #[cfg(not(target_arch = "wasm32"))]
@@ -548,6 +581,7 @@ impl Session {
             recovery_owner: recovery::Owner::new(),
             text_clipboard: None,
             link_checks: Default::default(),
+            guard_history: Vec::new(),
             ui_requests: vec![],
             loaded: None,
             loaded_queue: Default::default(),
@@ -679,7 +713,8 @@ impl Session {
                 self.unload_place_cursor();
             }
             self.reset_find_scope();
-            self.docs.remove(i);
+            let removed = self.docs.remove(i);
+            self.guard_save_removed_history(removed.uid, removed.history);
             self.active = if self.docs.is_empty() { None } else { Some(i.min(self.docs.len() - 1)) };
             if self.docs.is_empty() {
                 // Retire this document generation's cache. In-flight render jobs may still
@@ -874,7 +909,7 @@ impl Session {
     /// selection from before the command. A command run by an undoable one leaves the step to it:
     /// one command is one undo step.
     fn record_undo_step(&mut self, spec: &CommandSpec, before: Option<(u64, Arc<Document>, Selection)>, nested: bool) {
-        if let (Some((uid, old, selection)), Some(st)) = (before, self.active_mut())
+        if let (Some((uid, old, selection)), Some(st)) = (before, self.active())
             && st.uid == uid
             && !Arc::ptr_eq(&old, &st.doc)
             && st.interaction.is_none()
@@ -882,8 +917,17 @@ impl Session {
             && !nested
         {
             let entry = HistoryEntry { label: spec.label.to_string(), doc: old, selection };
-            push_undo(st, entry);
+            self.record_undo_entry(entry);
         }
+    }
+
+    /// Push one undo entry on the active document and record an O(1) rollback delta if
+    /// [`Self::guarded`] is active.
+    pub(crate) fn record_undo_entry(&mut self, entry: HistoryEntry) {
+        let Some(st) = self.active_mut() else { return };
+        let uid = st.uid;
+        let (evicted, old_redo) = push_undo(st, entry);
+        self.guard_record_push(uid, evicted, old_redo);
     }
 
     /// Smart Text Reflow for the primary story: add threaded pages while it oversets; remove
@@ -960,7 +1004,17 @@ impl Session {
         let st = self.doc_mut()?;
         let mut doc = (*st.doc).clone();
         let mut sel = st.selection.clone();
+        let anchored = sel.anchored;
+        let anchored_id = anchored.and_then(|a| doc.story(a.story)?.objects.get(a.index)).map(|o| o.item.id);
         let r = f(&mut doc, &mut sel)?;
+        // An anchored selection names its object by place in the story: an edit that inserts or
+        // removes objects before it would leave it naming another. Follow the object instead (a
+        // command that chose a new selection keeps its choice).
+        if sel.anchored == anchored
+            && let Some(a) = anchored
+        {
+            sel.anchored = anchored_id.and_then(|id| follow_anchored(&doc, a, id));
+        }
         crate::cmd::sync_placeholders(&mut doc);
         crate::cmd::flex::sync(&mut doc);
         crate::cmd::alpha_wrap::sync(&mut doc);
@@ -980,15 +1034,24 @@ impl Session {
     }
 }
 
-fn push_undo(st: &mut DocState, e: HistoryEntry) {
-    st.history.undo.push(e);
-    st.history.redo.clear();
-    if st.history.undo.len() > st.history.limit.max(1) {
-        st.history.undo.remove(0);
+/// Where the anchored object `a` named before an edit is now: the object of its story with item
+/// `id`, the one nearest its old place when copies share the id (pasted text); `None` when it is
+/// gone.
+fn follow_anchored(doc: &Document, a: designcraft_doc::AnchoredSel, id: designcraft_doc::ItemId) -> Option<designcraft_doc::AnchoredSel> {
+    let objects = &doc.story(a.story)?.objects;
+    if objects.get(a.index).is_some_and(|o| o.item.id == id) {
+        return Some(a);
     }
+    let index = objects.iter().enumerate().filter(|(_, o)| o.item.id == id).map(|(k, _)| k).min_by_key(|k| k.abs_diff(a.index))?;
+    Some(designcraft_doc::AnchoredSel { index, ..a })
 }
 
-pub(crate) use push_undo as record_undo;
+fn push_undo(st: &mut DocState, e: HistoryEntry) -> (Option<HistoryEntry>, Vec<HistoryEntry>) {
+    st.history.undo.push(e);
+    let old_redo = std::mem::take(&mut st.history.redo);
+    let evicted = (st.history.undo.len() > st.history.limit.max(1)).then(|| st.history.undo.remove(0));
+    (evicted, old_redo)
+}
 
 #[cfg(test)]
 mod tests;
