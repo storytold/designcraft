@@ -112,6 +112,10 @@ pub struct DocState {
     /// Recovery entries this state actually opened or published, for repeated-open and cleanup.
     /// Bounded, deduplicated checkpoint addresses; never inferred from uid alone.
     pub(crate) recovery_entries: Vec<(std::path::PathBuf, u64)>,
+    /// The document as each deliberate removal of a primary frame or page left it. Smart Text
+    /// Reflow holds back while the primary story's inputs match one of these (several, so that
+    /// undoing a later removal keeps an earlier one).
+    pub(crate) reflow_holds: Vec<Arc<Document>>,
     /// Unfilled document while data-merge preview is showing a record. Not saved.
     pub preview_stash: Option<Arc<Document>>,
     /// 1-based record currently previewed.
@@ -179,6 +183,7 @@ impl DocState {
             uid: identity_epoch,
             identity_epoch,
             recovery_entries: Vec::new(),
+            reflow_holds: Vec::new(),
             preview_stash: None,
             preview_record: None,
             fonts: None,
@@ -206,6 +211,7 @@ impl DocState {
             uid: self.uid,
             identity_epoch: self.identity_epoch,
             recovery_entries: self.recovery_entries.clone(),
+            reflow_holds: self.reflow_holds.clone(),
             preview_stash: self.preview_stash.clone(),
             preview_record: self.preview_record,
             fonts: self.fonts.clone(),
@@ -320,7 +326,8 @@ pub struct Prefs {
     /// interface language. It hides interface only: layout, file formats and commands work either way.
     pub rtl_features: Option<bool>,
     /// Preferences › Type › Smart Text Reflow: pages follow the primary text frame's story
-    /// (added while it oversets, empty ones at the end removed).
+    /// (added while it oversets, empty ones at the end removed). After a primary frame or a page
+    /// is removed, the story stays as it is until one of its layout inputs changes.
     pub smart_text_reflow: bool,
     /// Preferences › Autocorrect: typing a space or punctuation after a listed word replaces it.
     pub autocorrect: bool,
@@ -854,7 +861,8 @@ impl Session {
             }
             self.record_transform(id, params);
             if self.prefs.smart_text_reflow && spec.undoable {
-                self.smart_reflow();
+                let old = before.as_ref().filter(|(uid, _, _)| self.active().is_some_and(|st| st.uid == *uid)).map(|(_, doc, _)| doc.as_ref());
+                self.smart_reflow(old);
             }
             // Live captions follow their sources.
             if spec.undoable
@@ -971,14 +979,63 @@ impl Session {
     }
 
     /// Smart Text Reflow for the primary story: add threaded pages while it oversets; remove
-    /// trailing pages whose only object is an empty frame of it.
-    fn smart_reflow(&mut self) {
+    /// trailing pages whose only object is an empty frame of it. After a command removes a
+    /// primary frame or a page, do neither until one of the story's layout inputs changes.
+    fn smart_reflow(&mut self, before: Option<&Document>) {
         let Some(st) = self.active() else { return };
         if st.interaction.is_some() {
             return;
         }
         let Some(sid) = st.doc.settings.primary_story else { return };
         let Some(story) = st.doc.story(sid) else { return };
+        // Removing a page or a primary frame is deliberate, even when the remaining text
+        // becomes overset: remember this reduced document.
+        let removed = before.filter(|doc| doc.settings.primary_story == Some(sid)).is_some_and(|old| {
+            if old.page_count() > st.doc.page_count() {
+                return true;
+            }
+            old.story(sid).filter(|previous| previous.frames != story.frames).is_some_and(|previous| {
+                let remaining: std::collections::BTreeSet<_> = story.frames.iter().copied().collect();
+                previous.frames.iter().any(|frame| !remaining.contains(frame))
+            })
+        });
+        if removed {
+            let held = st.doc.clone();
+            // Drop the holds no state shows any more (the document before this command is not in
+            // the history yet): a redo branch an edit threw away, steps that fell off the history.
+            let reachable: Vec<_> = st
+                .history
+                .undo
+                .iter()
+                .chain(&st.history.redo)
+                .map(|e| &*e.doc)
+                .chain([&*st.doc])
+                .chain(before)
+                .filter_map(|d| Some((d.settings.primary_story?, Cache::inputs_of(d, d.settings.primary_story?)?)))
+                .collect();
+            let keep: Vec<bool> = st
+                .reflow_holds
+                .iter()
+                .map(|h| h.settings.primary_story.and_then(|p| Some((p, Cache::inputs_of(h, p)?))).is_some_and(|inputs| reachable.contains(&inputs)))
+                .collect();
+            if let Some(st) = self.active_mut() {
+                let mut keep = keep.into_iter();
+                st.reflow_holds.retain(|_| keep.next().unwrap_or(true));
+                st.reflow_holds.push(held);
+                if st.reflow_holds.len() > st.history.limit.max(1) {
+                    st.reflow_holds.remove(0);
+                }
+            }
+            return;
+        }
+        // Use the renderer's existing dependency policy, including when its cache is cold.
+        // No composition or independent document comparison is needed.
+        if !st.reflow_holds.is_empty()
+            && let Some(current) = Cache::inputs_of(&st.doc, sid)
+            && st.reflow_holds.iter().any(|held| held.settings.primary_story == Some(sid) && Cache::inputs_of(held, sid).as_ref() == Some(&current))
+        {
+            return;
+        }
         let cs = self.cache.get(&st.doc, sid, None);
         let overset = cs.overset_at.is_some();
         let empty_tail = story.frames.len() > 1 && story.frames.last().is_some_and(|f| cs.frame(*f).is_none_or(|ft| ft.range.is_empty()));
