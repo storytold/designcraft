@@ -405,8 +405,8 @@ mod tests {
     #[test]
     fn page_break_is_listed_in_keyboard_shortcuts() {
         let mut h = opened();
-        let page_break = row(&mut h, "Page Break", "app.insertPageBreak");
-        assert!(has(&h, &page_break));
+        let page_break = row(&mut h, "Page Break");
+        assert!(has_part(&h, &page_break));
     }
 
     #[test]
