@@ -840,12 +840,7 @@ fn pages(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &
     let scroll = if p.columns { Scroll::both() } else { Scroll::vertical() };
     Stack::new().id_salt("pages_spreads").fill_width().scroll(scroll).room_height(p.pages_h).show(ui, |ui, _| {
         ui.add_space(4.0);
-        let trailing = if p.columns {
-            layout_columns(app, ui, doc, p, drop);
-            None
-        } else {
-            spreads(app, ui, doc, p, 0..doc.spreads.len(), drop)
-        };
+        let trailing = if p.columns { layout_columns(app, ui, doc, p, drop) } else { spreads(app, ui, doc, p, 0..doc.spreads.len(), drop) };
         // Right-click on the empty part of the panel: the short menu.
         let rest = ui.available_rect_before_wrap();
         // A point short of the view, so the empty part never makes the region scroll that has nothing to scroll to.
@@ -875,10 +870,18 @@ fn pages(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &
     });
 }
 
-/// The alternate layouts side by side, as InDesign's: a column each, its header over it, and a column to add one more.
-fn layout_columns(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &Plan, drop: &mut Option<PageDrop>) {
+/// The alternate layouts side by side, as InDesign's: a column each, its header over it, and a column to add one more,
+/// returning the trailing outer edge `(x, y0, y1)` of the final layout's last spread when visible.
+fn layout_columns(
+    app: &mut DesignApp,
+    ui: &mut Ui,
+    doc: &designcraft_doc::Document,
+    p: &Plan,
+    drop: &mut Option<PageDrop>,
+) -> Option<(f32, f32, f32)> {
     let scale = p.scale(doc);
     let current = layout_index(&p.layouts, p.cur);
+    let mut trailing = None;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
         for (k, l) in p.layouts.iter().enumerate() {
@@ -888,7 +891,10 @@ fn layout_columns(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Docum
             ui.vertical(|ui| {
                 ui.set_width(col_w);
                 layout_header(app, ui, doc, p, k, k == current);
-                let _ = spreads(app, ui, doc, p, range, drop);
+                let edge = spreads(app, ui, doc, p, range, drop);
+                if k + 1 == p.layouts.len() {
+                    trailing = edge;
+                }
             });
         }
         let (_, rect) = ui.allocate_space(vec2(28.0, LAYOUT_HEADER_H));
@@ -904,6 +910,7 @@ fn layout_columns(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Docum
             open_create_alternate(app, doc, &p.layouts, current);
         }
     });
+    trailing
 }
 
 /// An alternate layout column's header: its name and page size, and a menu (the arrow, or a right-click) to create,

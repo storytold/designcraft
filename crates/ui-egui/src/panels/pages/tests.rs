@@ -1799,4 +1799,74 @@ mod framework_path {
             other => panic!("expected DropMark::Line, got {other:?}"),
         }
     }
+
+    /// Dragging a page into the empty space below alternate layout columns shows the trailing drop line after the
+    /// final document spread and moves the page to the end, unless that final column is scrolled out of view.
+    #[test]
+    fn dragging_page_to_trailing_space_with_alternate_layouts_moves_to_end() {
+        use craft_ui_widgets::contract::DropMark;
+
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let sorted_rects = |h: &Installed, label: &str| {
+            let mut rects: Vec<egui::Rect> = h.get_all_by_label(label).map(|n| n.rect()).collect();
+            rects.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+            rects
+        };
+
+        // 1. Wide panel: both Layout 1 and Tablet H are visible; trailing drop targets the final spread in Tablet H.
+        let mut app = app_with(2, false);
+        app.run("layout.createAlternate", json!({"name": "Tablet H", "width": 1024, "height": 768})).unwrap();
+        let mut h = open(app, vec2(600.0, 520.0));
+        let orig = ids(&h);
+        let p1_rects = sorted_rects(&h, "Page 1");
+        let p2_rects = sorted_rects(&h, "Page 2");
+        assert_eq!((p1_rects.len(), p2_rects.len()), (2, 2));
+        assert!(p2_rects[1].min.x > p1_rects[0].max.x, "column mode places Tablet H right of Layout 1");
+
+        let from = p1_rects[0].center();
+        let empty_below = egui::pos2(from.x, p2_rects[0].max.y.max(p2_rects[1].max.y) + 40.0);
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(
+            matches!(
+                craft_ui_widgets::runtime::drag::mark(&h.ctx),
+                Some(DropMark::Line { from, to, .. })
+                    if (from.x - to.x).abs() < 1.0 && to.y > from.y && (from.x - p2_rects[1].max.x).abs() < 6.0
+            ),
+            "trailing mark in alternate layout column mode: {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+        press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), vec![orig[1], orig[2], orig[3], orig[0]]);
+
+        // 2. Narrow panel: final Tablet H column is clipped off-screen so earlier columns must not supply a trailing edge.
+        let mut narrow_app = app_with(2, false);
+        narrow_app.run("layout.createAlternate", json!({"name": "Tablet H", "width": 1024, "height": 768})).unwrap();
+        let mut h = open(narrow_app, vec2(120.0, 520.0));
+        let orig_narrow = ids(&h);
+        let p1_rects = sorted_rects(&h, "Page 1");
+        let p2_rects = sorted_rects(&h, "Page 2");
+        assert!(p2_rects.get(1).is_none_or(|r| r.max.x > 120.0), "expected final Tablet H column clipped off-screen: {p2_rects:?}");
+
+        let from = p1_rects[0].center();
+        let empty_below = egui::pos2(from.x, p2_rects[0].max.y + 40.0);
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None);
+        press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig_narrow);
+    }
 }
