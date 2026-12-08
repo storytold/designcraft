@@ -8,9 +8,11 @@
 //! itself and the clip to its shape stay at full resolution.
 //!
 //! - Drop shadow / outer glow: the object's silhouette (everything it paints: fill, image, text,
-//!   stroke) in a `DropShadowOnly` layer under the object. `size` sets the blur (σ = size / 2),
-//!   `spread`/`choke` (percent of size) grow the silhouette instead of blurring it. The shadow's
-//!   opacity rides on the filter colour's alpha.
+//!   stroke; a group's objects together) in a `DropShadowOnly` layer under the object. `size`
+//!   sets the blur (σ = size / 2), `spread` (percent of size) grows the silhouette instead of
+//!   blurring it: what is painted grows by an exact distance transform of its coverage, so a
+//!   transparent part of an image casts nothing along its frame. The shadow's opacity rides on
+//!   the filter colour's alpha.
 //! - Inner shadow: the inverse of the offset shape, blurred, clipped to the shape, on top.
 //! - Inner glow, bevel and emboss, satin: built like the inner shadow (an offset inverse of the
 //!   shape, blurred and clipped) with screen / multiply blending; satin shows where two offset
@@ -20,7 +22,7 @@
 //!   gradient feathers fade the inner effects with the object.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use designcraft_doc::{Asset, AssetId, DocSettings, Document, InkManager, Item, ItemId, Layer, StrokeStyleDef};
 use designcraft_geom::{Affine, BezPath, Rect, Shape, Vec2};
@@ -29,7 +31,7 @@ use vello_cpu::peniko::{self, BlendMode, Compose, Mix};
 use vello_cpu::{Pixmap, RenderContext, kurbo};
 
 use crate::{Frame, RenderOptions, Renderer, color_of};
-use designcraft_compose::ShownOn;
+use designcraft_compose::{ComposedStory, FrameText, ShownOn};
 
 /// Shadow offset (spread units) for an InDesign angle (degrees, light direction) and distance.
 pub(crate) fn offset(angle: f64, distance: f64) -> Vec2 {
@@ -44,8 +46,8 @@ pub(crate) fn outset(it: &Item) -> f64 {
 }
 
 /// [`outset`] for an item whose transform stretches lengths by up to `scale`: the blur and the
-/// shadow's distance are spread lengths, but the spread's growth is stroked through the item's
-/// transform and grows with it.
+/// shadow's distance are spread lengths, but the spread's growth is a distance on the device grid
+/// (see [`Renderer::draw_below`]) and grows with the item's transform.
 pub(crate) fn outset_scaled(it: &Item, scale: f64) -> f64 {
     let e = &it.effects;
     let extra = |size: f64, pct: f64| split(size, pct).1 * (scale - 1.0).max(0.0);
@@ -135,19 +137,42 @@ pub(crate) fn gradient_feather_mask(ctx: &mut RenderContext, f: &Frame, it: &Ite
     ctx.pop_layer();
 }
 
+/// The spread-space box of what the object paints: its shape and stroke.
+fn painted_reach(it: &Item, bp: &BezPath, xf: Affine) -> Rect {
+    // The stroke is drawn through `xf`, which stretches it.
+    let sw = if it.stroke.is_none() { 0.0 } else { it.stroke.extent() * max_scale(xf).unwrap_or(1.0) };
+    xf.transform_rect_bbox(bp.bounding_box()).inflate(sw + 1.0, sw + 1.0)
+}
+
+/// What casts an effect below it: the object, its shape, its transform to the spread and the page
+/// it shows on.
+#[derive(Clone, Copy)]
+pub(crate) struct Caster<'a> {
+    pub(crate) it: &'a Item,
+    pub(crate) bp: &'a BezPath,
+    pub(crate) xf: Affine,
+    pub(crate) page: ShownOn,
+}
+
+/// The margin (spread space) round `r`, the box of a text frame, that its ink may reach beyond (italics,
+/// swashes, big initials, type on a path, anchored objects); 0 for anything else. Culling and the
+/// shadow and glow of text share it.
+pub(crate) fn text_margin(it: &Item, r: Rect) -> f64 {
+    match it.content {
+        designcraft_doc::Content::Text(_) => 36.0 + 0.25 * r.width().max(r.height()),
+        _ => 0.0,
+    }
+}
+
 impl Renderer {
-    /// Draw an item with soft effects: below-effects, the (feathered) body, inner shadow.
-    pub(crate) fn draw_item_fx(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
+    /// Drop shadow and outer glow, below the object (or below a group: cast by its objects
+    /// together). `reach` is the spread-space box of what the object paints.
+    pub(crate) fn draw_below(&mut self, ctx: &mut RenderContext, f: &Frame, who: Caster, reach: Rect) {
+        let Caster { it, xf, page, .. } = who;
         let doc = f.doc;
         let e = &it.effects;
-        // The stroke and the effects' growth are drawn through `xf`, which stretches them.
+        // The spread's growth is measured with the largest stretch of `xf`.
         let scale = max_scale(xf).unwrap_or(1.0);
-        let sw = if it.stroke.is_none() { 0.0 } else { it.stroke.extent() * scale };
-        // Spread-space reach of what the object paints.
-        let reach = xf.transform_rect_bbox(bp.bounding_box()).inflate(sw + 1.0, sw + 1.0);
-        // The silhouette is the shape when the object paints its area (fill / image); text frames
-        // without a fill cast the shadow of their text only, which can't be grown.
-        let solid = !it.fill.is_none() || matches!(it.content, designcraft_doc::Content::Graphic(_)) || it.has_nested_items();
         let mut below = vec![];
         if e.outer_glow.on {
             let g = &e.outer_glow;
@@ -181,15 +206,15 @@ impl Renderer {
             }
             let look = Look { slot, off, sigma, grow, paint: paint.components };
             self.with_kept_filters(ctx, f, it, xf, page, look, r, |me, c, fr| {
-                let moved = Frame { view: fr.view * Affine::translate(off), ..*fr };
+                let moved = moved_frame(fr, off, grow * scale + sigma.max(0.0) * 3.0);
                 c.set_transform(moved.view);
                 c.push_layer(None, None, None, None, Some(filter));
-                me.draw_body(c, &moved, it, bp, xf, page);
-                if grow > 0.0 && solid {
-                    c.set_transform(moved.view * xf);
-                    c.set_paint(peniko::Color::BLACK);
-                    c.set_stroke(kurbo::Stroke::new(grow * 2.0).with_join(kurbo::Join::Round));
-                    c.stroke_path(bp);
+                if grow > 0.0 {
+                    if let Some((mask, x0, y0, s)) = me.grown_silhouette(c, &moved, who, reach, grow * scale, sigma) {
+                        place(c, x0, y0, s, mask);
+                    }
+                } else {
+                    me.draw_silhouette(c, &moved, who);
                 }
                 c.pop_layer();
             });
@@ -197,9 +222,60 @@ impl Renderer {
                 ctx.pop_layer();
             }
         }
-        // The object, feathered or not, drawn in its own layer and faded there. A basic feather
-        // clips the body to the shape at device resolution; only its blurred mask may be drawn
-        // offscreen at a lower one.
+    }
+
+    /// What casts the object's shadow: a group's objects, without their own effects, else the
+    /// object's body.
+    fn draw_silhouette(&mut self, c: &mut RenderContext, fr: &Frame, who: Caster) {
+        let Caster { it, bp, xf, page } = who;
+        if it.is_group() || !it.children().is_empty() && !it.has_nested_items() {
+            // Child effects stay out: each nesting level would otherwise draw its whole subtree's
+            // effects again for every shadow and glow above it.
+            // A knockout group's objects clear those behind them here as they do in the group.
+            let was = std::mem::replace(&mut self.bare, true);
+            self.draw_children(c, fr, it, xf, page);
+            self.bare = was;
+        } else {
+            self.draw_body(c, fr, it, bp, xf, page);
+        }
+    }
+
+    /// The silhouette (drawn in `fr`, already moved by the effect's offset) grown by `grow`
+    /// (spread space) around what it paints, as black coverage laid out on `c`'s device pixels,
+    /// at a coarser grid (each mask pixel covering several device pixels) when `grow` is about
+    /// 1022 device pixels or more, or when the area would exceed `MAX_SIDE` a side or
+    /// [`MAX_MASK_PIXELS`] in all. `reach` is the spread-space box of what the object paints, before
+    /// the move. `sigma` is the blur the mask goes through: what lies that far (3σ) outside `c`
+    /// still blurs into it, so it is drawn. Returns the mask and where it goes on `c` (top-left
+    /// corner, device pixels per mask pixel), or `None` when none of it reaches `c`.
+    fn grown_silhouette(
+        &mut self,
+        c: &RenderContext,
+        fr: &Frame,
+        who: Caster,
+        reach: Rect,
+        grow: f64,
+        sigma: f64,
+    ) -> Option<(Arc<Pixmap>, f64, f64, f64)> {
+        let grow_px = grow / fr.px;
+        let blur_px = bound(sigma).max(0.0) * 3.0 / fr.px;
+        // Within the same pixel budget as a coverage mask: the mask and `dilate`'s buffers grow with it.
+        let area = fr.view.transform_rect_bbox(reach).inflate(grow_px + 2.0, grow_px + 2.0);
+        let window = Rect::new(0.0, 0.0, f64::from(c.width()), f64::from(c.height())).inflate(grow_px + blur_px + 2.0, grow_px + blur_px + 2.0);
+        let o = mask_area(area, window, grow_px + 2.0)?;
+        let mut pm = self.draw_offscreen(fr, &o, None, |me, c, fr| me.draw_silhouette(c, fr, who));
+        let coverage: Vec<u8> = pm.data().iter().map(|p| p.a).collect();
+        let grown = dilate(&coverage, usize::from(o.width), usize::from(o.height), grow_px / o.scale);
+        for (p, a) in pm.data_mut().iter_mut().zip(grown) {
+            *p = vello_cpu::color::PremulRgba8 { r: 0, g: 0, b: 0, a };
+        }
+        Some((Arc::new(pm), o.x0, o.y0, o.scale))
+    }
+
+    /// The object's body, faded by its feathers, if it has any. It is drawn in its own layer and
+    /// faded there. A basic feather clips the body to the shape at device resolution; only its
+    /// blurred mask may be drawn offscreen at a lower one.
+    pub(crate) fn draw_faded(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
         let fading = fades(it);
         let basic = basic_feather(it);
         if fading {
@@ -215,9 +291,22 @@ impl Renderer {
             ctx.pop_layer();
         }
         if fading {
-            self.fade(ctx, f, it, bp, xf, reach);
+            self.fade(ctx, f, it, bp, xf, painted_reach(it, bp, xf));
             ctx.pop_layer();
         }
+    }
+
+    /// Draw an item with soft effects: below-effects, the (feathered) body, inner shadow.
+    pub(crate) fn draw_item_fx(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
+        let doc = f.doc;
+        let e = &it.effects;
+        let reach = painted_reach(it, bp, xf);
+        // Glyphs overhang their frame (italics, swashes, big initials): the same margin as culling
+        // gives text frames, so the shadow and glow keep that ink.
+        let margin = text_margin(it, reach);
+        self.draw_below(ctx, f, Caster { it, bp, xf, page }, reach.inflate(margin, margin));
+        let fading = fades(it);
+        self.draw_faded(ctx, f, it, bp, xf, page);
         if !it.path.is_closed() {
             return;
         }
@@ -640,7 +729,9 @@ impl Renderer {
     /// options and the document's colors, styles, layers and images stay the same, a move of the object
     /// or of the view by whole device pixels places the kept image again instead of drawing and
     /// blurring it. Only multithreaded contexts (the canvas) keep images, and only of objects
-    /// without text or nested items.
+    /// without nested items. A text frame's image is kept only with Spread (it costs a silhouette
+    /// and a distance transform), while the composition cache hands out the same composed story,
+    /// and not when that places anchored objects: their own text changes without it.
     #[allow(clippy::too_many_arguments)]
     fn with_kept_filters(
         &mut self,
@@ -653,7 +744,12 @@ impl Renderer {
         reach: Rect,
         draw: impl FnOnce(&mut Self, &mut RenderContext, &Frame),
     ) {
-        let keepable = f.mt && it.text_frame().is_none() && it.children().is_empty() && it.media.is_none();
+        let story = match it.text_frame() {
+            Some(tf) if f.mt && look.grow > 0.0 => Some(self.story(f, tf.story, page)),
+            _ => None,
+        };
+        let text_keepable = it.text_frame().is_none() || story.as_ref().is_some_and(|cs| !cs.frame(it.id).is_some_and(places_objects));
+        let keepable = f.mt && text_keepable && it.children().is_empty() && it.media.is_none();
         if !keepable {
             self.with_filters(ctx, f, reach, look.sigma, None, draw);
             return;
@@ -671,6 +767,7 @@ impl Renderer {
             && k.px == f.px
             && k.rich_black == rich_black
             && k.opts == *f.opts
+            && k.story.as_ref().map(Weak::as_ptr) == story.as_ref().map(Arc::as_ptr)
             && (Item { xf: k.item.xf, ..it.clone() }) == k.item
         {
             let shift = anchor - k.anchor;
@@ -690,7 +787,9 @@ impl Renderer {
             self.with_filters(ctx, f, reach, look.sigma, None, draw);
             return;
         };
-        let (image, deferred) = crate::images::deferring(|| self.draw_offscreen(f, &o, None, draw));
+        // Text draws only the lines in view: here every line the effect takes in is.
+        let visible = if story.is_some() { f.visible.union(reach) } else { f.visible };
+        let (image, deferred) = crate::images::deferring(|| self.draw_offscreen(&Frame { visible, ..*f }, &o, None, draw));
         let image = Arc::new(image);
         #[cfg(test)]
         {
@@ -703,6 +802,7 @@ impl Renderer {
         }
         let kept = Kept {
             item: it.clone(),
+            story: story.as_ref().map(Arc::downgrade),
             linear,
             anchor,
             look,
@@ -717,6 +817,13 @@ impl Renderer {
         };
         self.kept.insert(f.doc, key, kept);
     }
+}
+
+/// Whether `ft` places an anchored object: in its lines, its table cells or its footnotes.
+fn places_objects(ft: &FrameText) -> bool {
+    !ft.objects.is_empty()
+        || ft.tables.iter().flat_map(|t| &t.cells).any(|c| c.text.frames.first().is_some_and(places_objects))
+        || ft.notes.iter().any(|n| n.text.frames.first().is_some_and(places_objects))
 }
 
 /// Paint `image` with its top-left corner at device pixel (`x0`, `y0`), each of its pixels
@@ -758,6 +865,8 @@ struct Look {
 struct Kept {
     /// The object, with the transform it had.
     item: Item,
+    /// A text frame's composed story. A Weak keeps its address from being reused by another.
+    story: Option<Weak<ComposedStory>>,
     /// The linear parts of the object's spread → device transform and of the view (the effect offset turns with the view).
     linear: [f64; 8],
     /// The device position of the object's origin.
@@ -911,6 +1020,171 @@ fn fit(r: Rect, spread: f64) -> Option<Offscreen> {
     (w >= 1.0 && h >= 1.0).then_some(Offscreen { x0, y0, scale, width: w as u16, height: h as u16 })
 }
 
+/// `fr` with its view moved by `off` (spread space), and its visible area widened by `pad` to take
+/// in what grows or blurs into view from outside it.
+fn moved_frame<'a>(fr: &Frame<'a>, off: Vec2, pad: f64) -> Frame<'a> {
+    let pad = bound(pad).max(0.0);
+    Frame { view: fr.view * Affine::translate(off), visible: (fr.visible - off).inflate(pad, pad), ..*fr }
+}
+
+/// Spread-space box of what a group's objects paint (`xf`: the group's spread transform): each
+/// shown object's path through its own transform, widened by its stroke as that transform
+/// stretches it, and by the margin text ink may hang outside its frame. Walks iteratively, as [`Item::feather_bounds`] does.
+pub(crate) fn group_reach(it: &Item, xf: Affine) -> Rect {
+    let mut stack: Vec<_> = it.shown_children().map(|c| (c.as_ref(), xf * c.xf)).collect();
+    let mut bounds: Option<Rect> = None;
+    while let Some((c, cxf)) = stack.pop() {
+        if c.hidden {
+            continue;
+        }
+        if c.is_group() {
+            stack.extend(c.shown_children().map(|g| (g.as_ref(), cxf * g.xf)));
+            continue;
+        }
+        let sw = if c.stroke.is_none() { 0.0 } else { c.stroke.extent() * max_scale(cxf).unwrap_or(1.0) };
+        let b = cxf.transform_rect_bbox(c.inner_bounds()).inflate(sw + 1.0, sw + 1.0);
+        // Text ink may hang outside its frame, as it may in a text frame's own shadow.
+        let margin = text_margin(c, b);
+        let b = b.inflate(margin, margin);
+        bounds = Some(bounds.map_or(b, |have| have.union(b)));
+    }
+    bounds.unwrap_or(Rect::ZERO)
+}
+
+/// `coverage` (`w` × `h` alpha, row-major) grown by `radius` pixels: each pixel covers as much as
+/// its distance to the nearest painted pixel allows (antialiased over one pixel), and never less
+/// than it did. Exact Euclidean distances (Felzenszwalb and Huttenlocher's transform), seeded
+/// with sub-pixel distances from the antialiased edge.
+///
+/// Partial opacity is kept apart from edge coverage: a pixel's level is the most alpha within a
+/// square around it, of half-width one pixel more than the radius (rounded up), its edge coverage is its alpha against that level, and what the
+/// growth adds reaches at most the level of the nearest painted pixel. A uniformly half-transparent
+/// shape grows as a half-transparent shape; an opaque one grows opaque.
+fn dilate(coverage: &[u8], w: usize, h: usize, radius: f64) -> Vec<u8> {
+    const FAR: f64 = 1e20;
+    // The level: the most alpha within the radius (a square around the pixel, one pixel wider).
+    let k = (radius.max(0.0).ceil() as usize + 1).min(w.max(h));
+    let mut level = coverage.to_vec();
+    let mut buf = Vec::with_capacity(w.max(h));
+    for y in 0..h {
+        sliding_max(&mut level[y * w..(y + 1) * w], k, &mut buf);
+    }
+    let mut col = vec![0u8; h];
+    for x in 0..w {
+        for y in 0..h {
+            col[y] = level[y * w + x];
+        }
+        sliding_max(&mut col, k, &mut buf);
+        for y in 0..h {
+            level[y * w + x] = col[y];
+        }
+    }
+    // A pixel's centre lies (0.5 − coverage) outside the edge when less than half covered.
+    let seed = |a: u8, l: u8| {
+        if a == 0 {
+            return FAR;
+        }
+        let c = f64::from(a) / f64::from(l);
+        if c < 0.5 { (0.5 - c).powi(2) } else { 0.0 }
+    };
+    let mut d: Vec<f64> = coverage.iter().zip(&level).map(|(&a, &l)| seed(a, l)).collect();
+    // The level of each pixel's nearest painted pixel, carried along with the distances.
+    let mut near: Vec<u8> = level.clone();
+    let n = w.max(h);
+    let (mut line, mut out) = (vec![0.0; n], vec![0.0; n]);
+    let (mut v, mut z, mut from) = (vec![0usize; n], vec![0.0; n + 1], vec![0usize; n]);
+    let mut lv = vec![0u8; n];
+    for x in 0..w {
+        for y in 0..h {
+            line[y] = d[y * w + x];
+            lv[y] = near[y * w + x];
+        }
+        distance_1d(&line[..h], &mut out[..h], &mut v, &mut z, &mut from[..h]);
+        for y in 0..h {
+            d[y * w + x] = out[y];
+            near[y * w + x] = lv[from[y]];
+        }
+    }
+    for y in 0..h {
+        line[..w].copy_from_slice(&d[y * w..(y + 1) * w]);
+        lv[..w].copy_from_slice(&near[y * w..(y + 1) * w]);
+        distance_1d(&line[..w], &mut out[..w], &mut v, &mut z, &mut from[..w]);
+        d[y * w..(y + 1) * w].copy_from_slice(&out[..w]);
+        for x in 0..w {
+            near[y * w + x] = lv[from[x]];
+        }
+    }
+    coverage
+        .iter()
+        .zip(d)
+        .zip(near)
+        .map(|((&a, d2), l)| {
+            let grown = (radius + 0.5 - d2.sqrt()).clamp(0.0, 1.0);
+            a.max((grown * f64::from(l)).round() as u8)
+        })
+        .collect()
+}
+
+/// Each of `line`'s values replaced by the most within `k` of it on either side (`buf` is scratch).
+fn sliding_max(line: &mut [u8], k: usize, buf: &mut Vec<usize>) {
+    let n = line.len();
+    let src = line.to_vec();
+    // `buf` holds indices of falling values: its front is the window's maximum.
+    buf.clear();
+    let mut head = 0;
+    let mut next = 0;
+    for (i, out) in line.iter_mut().enumerate() {
+        while next < n && next <= i + k {
+            while buf.len() > head && buf.last().is_some_and(|&j| src[j] <= src[next]) {
+                buf.pop();
+            }
+            buf.push(next);
+            next += 1;
+        }
+        while buf[head] + k < i {
+            head += 1;
+        }
+        *out = src[buf[head]];
+    }
+}
+
+/// Squared distance transform of one line (`f`: 0 at sources, huge elsewhere) into `out`, with
+/// the index of each point's nearest source in `from`.
+fn distance_1d(f: &[f64], out: &mut [f64], v: &mut [usize], z: &mut [f64], from: &mut [usize]) {
+    let n = f.len();
+    if n == 0 {
+        return;
+    }
+    let sq = |q: usize| (q * q) as f64;
+    let meet = |q: usize, p: usize| ((f[q] + sq(q)) - (f[p] + sq(p))) / (2.0 * (q as f64 - p as f64));
+    let mut k = 0usize;
+    v[0] = 0;
+    z[0] = f64::NEG_INFINITY;
+    z[1] = f64::INFINITY;
+    for q in 1..n {
+        // z[0] is -∞, so this stops at k = 0 at the latest.
+        let mut s = meet(q, v[k]);
+        while k > 0 && s <= z[k] {
+            k -= 1;
+            s = meet(q, v[k]);
+        }
+        k += 1;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = f64::INFINITY;
+    }
+    k = 0;
+    for (q, (o, fr)) in out.iter_mut().zip(from.iter_mut()).enumerate() {
+        while z[k + 1] < q as f64 {
+            k += 1;
+        }
+        let p = v[k];
+        let dq = q as f64 - p as f64;
+        *o = dq * dq + f[p];
+        *fr = p;
+    }
+}
+
 /// The most pixels a coverage mask drawn offscreen ([`mask_offscreen`]) holds: 4096 × 4096.
 const MAX_MASK_PIXELS: f64 = 4096.0 * 4096.0;
 
@@ -920,7 +1194,13 @@ const MAX_MASK_PIXELS: f64 = 4096.0 * 4096.0;
 /// [`MAX_MASK_PIXELS`] in all. `None` when none of it shows.
 fn mask_offscreen(reach: Rect, spread: f64, width: u16, height: u16) -> Option<Offscreen> {
     let screen = Rect::new(0.0, 0.0, f64::from(width), f64::from(height)).inflate(spread, spread);
-    let r = reach.inflate(spread, spread).intersect(screen);
+    mask_area(reach.inflate(spread, spread), screen, spread)
+}
+
+/// [`mask_offscreen`] for the area `area` (device pixels) within `window`, at a resolution that
+/// keeps the blur's `spread` within [`MAX_BLUR_SPREAD`].
+fn mask_area(area: Rect, window: Rect, spread: f64) -> Option<Offscreen> {
+    let r = area.intersect(window);
     let (x0, y0) = (r.x0.floor(), r.y0.floor());
     let (w, h) = (r.x1.ceil() - x0, r.y1.ceil() - y0);
     if !(w >= 1.0 && h >= 1.0) {
@@ -1045,6 +1325,37 @@ mod tests {
     }
 
     use super::*;
+
+    /// Spread grows a half-transparent shape as a half-transparent shape and an opaque one opaque;
+    /// the antialiased edge of an opaque shape still counts as its edge.
+    #[test]
+    fn spread_keeps_partial_opacity_apart_from_edge_coverage() {
+        let (w, h) = (30, 30);
+        let square = |a: u8, edge: u8| -> Vec<u8> {
+            (0..w * h)
+                .map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    if (10..20).contains(&x) && (10..20).contains(&y) {
+                        a
+                    } else if x == 20 && (10..20).contains(&y) {
+                        edge
+                    } else {
+                        0
+                    }
+                })
+                .collect()
+        };
+        let half = dilate(&square(128, 0), w, h, 3.0);
+        assert_eq!(half[15 * w + 15], 128, "the inside keeps its opacity");
+        assert_eq!(half[15 * w + 21], 128, "the grown part has the shape's opacity, not full");
+        assert!(half.iter().all(|&a| a <= 128), "nothing turns opaque");
+        assert_eq!(half[15 * w + 25], 0, "and it grows by the radius only");
+        let opaque = dilate(&square(255, 128), w, h, 3.0);
+        assert_eq!(opaque[15 * w + 22], 255, "an opaque shape grows opaque");
+        assert_eq!(opaque[15 * w + 25], 0);
+        // The half-covered column is the opaque shape's edge: growth counts from its middle.
+        assert!((100..160).contains(&opaque[15 * w + 23]), "{}", opaque[15 * w + 23]);
+    }
 
     #[test]
     fn a_wide_blur_is_drawn_offscreen_at_a_lower_resolution() {
@@ -1370,6 +1681,51 @@ mod tests {
         assert_eq!(single.kept.drawn, 0);
     }
 
+    /// A text frame's Spread shadow is drawn once and placed again, whole even when it was first
+    /// drawn with only part of the frame in view, until its text changes.
+    #[test]
+    fn a_text_frames_spread_shadow_is_kept_until_its_text_changes() {
+        use designcraft_doc::build::NewDocument;
+        use designcraft_doc::{Document, ParaFormat, SpreadRef};
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let text = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight";
+        let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(20.0, 20.0, 200.0, 400.0), lid, text, ParaFormat::default()).unwrap();
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(36.0));
+        let s = &mut d.item_mut(fid).unwrap().effects.drop_shadow;
+        (s.on, s.color, s.opacity, s.size, s.spread, s.distance) = (true, "[Black]".into(), 1.0, 4.0, 50.0, 9.0);
+        let cache = crate::Cache::new();
+        let placed = [crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
+        let opts = crate::RenderOptions { background: Some([255, 255, 255, 255]), ..Default::default() };
+        let check = |r: &mut Renderer, d: &Document, size: (u32, u32), view: Affine| {
+            let a = r.render(d, &cache, &placed, size, view, &opts);
+            let mut fresh = Renderer::new();
+            fresh.threads = 2;
+            let b = fresh.render(d, &cache, &placed, size, view, &opts);
+            let worst = a.pixels.iter().zip(&b.pixels).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+            assert!(worst <= 1, "{size:?} {view:?}: off by {worst}");
+        };
+        // Another test's system font scan finishing composes the story again. It finishes once, so
+        // start over when it did.
+        let scanned = || designcraft_fonts::FontDb::global().system_fonts_cataloged();
+        let mut kept = loop {
+            let before = scanned();
+            let mut kept = Renderer::new();
+            kept.threads = 2;
+            // Only the first lines in view, then the whole frame.
+            check(&mut kept, &d, (250, 80), Affine::IDENTITY);
+            check(&mut kept, &d, (250, 450), Affine::IDENTITY);
+            check(&mut kept, &d, (250, 200), Affine::translate((0.0, -200.0)));
+            if before == scanned() {
+                break kept;
+            }
+        };
+        assert_eq!(kept.kept.drawn, 1);
+        d.story_mut(sid).unwrap().insert(0, "more ");
+        check(&mut kept, &d, (250, 450), Affine::IDENTITY);
+        assert_eq!(kept.kept.drawn, 2, "new text draws the shadow again");
+    }
+
     /// A shadow drawn while its image decodes in the background has the placeholder's shape: it
     /// isn't kept, and the render once the image is decoded draws it again.
     #[test]
@@ -1569,7 +1925,7 @@ mod tests {
         }
     }
 
-    /// A hardened outer glow is stroked through the item's transform, so a scaled item's glow
+    /// A hardened outer glow grows by the item's transform's largest stretch, so a scaled item's glow
     /// grows with it. The multithreaded renderer draws the glow offscreen, cropped to its reach,
     /// and that reach scales too.
     #[test]

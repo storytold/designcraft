@@ -418,6 +418,7 @@ list) · [roadmap.md](docs/roadmap.md) (milestones, plan) · [parity-checklist.m
 
 ## Progress log
 
+- **2026-12-08** · Drop shadow and outer glow: Spread grows the silhouette of what the object paints (an image's opaque pixels, a frame's glyphs), not its frame's outline, so a transparent image casts no band along its frame (#1617); a group's objects cast its drop shadow and outer glow together (#1618). No readiness percentage change.
 - **2026-12-07** · Tagged PDF exports bulleted, numbered and Export Tag `li` paragraphs as `L`/`LI`/`Lbl`/`LBody` with `/ListNumbering` and nested list levels inside the parent `LBody` (#2492). No readiness percentage change.
 - **2026-12-06** · Hidden characters follow type on a path (#3779): the space, tab and end-of-story marks are mapped onto the path, as the glyphs, caret and selection already were, instead of sitting where the text would be set straight. No readiness percentage change.
 - **2026-12-03** · `preflight.run {inkLimit}` reports the areas whose total ink is over the limit, such as a 400% rich black or a [Registration] fill (#2950): each spread is separated at 72 dpi as `ink.separations` separates it, and each area is a warning with its highest total, its size and its page. It runs only when the limit is given, not in the live Preflight panel. No readiness percentage change.
