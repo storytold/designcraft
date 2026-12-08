@@ -1,6 +1,6 @@
 # Typography and composition parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-17 · **Change:** minor (Estonian hyphenation; German 2006 hyphenation; Optical Margin Alignment per story with a size in the Story panel, and Ignore Optical Margin in the Paragraph panel menu and paragraph styles, kept through IDML (#947); Type › Reload Fonts reads fonts installed, edited or removed since start-up (#328, #547); Optical kerning from outlines (#181); macOS lists fonts that font services and managers activate; Justification dialog for the selected paragraphs; anchored objects wrap text; Tabs panel listed as present (#343); character stroke behind fill) · **Target:** Adobe InDesign 2026 (21.6)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-08 · **Change:** minor (Optical kerning fitted to InDesign's values, claims qualified, effort total re-added (#2517); Estonian hyphenation; German 2006 hyphenation; Optical Margin Alignment per story with a size in the Story panel, and Ignore Optical Margin in the Paragraph panel menu and paragraph styles, kept through IDML (#947); Type › Reload Fonts reads fonts installed, edited or removed since start-up (#328, #547); Optical kerning from outlines (#181); macOS lists fonts that font services and managers activate; Justification dialog for the selected paragraphs; anchored objects wrap text; Tabs panel listed as present (#343); character stroke behind fill) · **Target:** Adobe InDesign 2026 (21.6)
 
 Typesetting is what InDesign is bought for. A feature can exist and still set text differently
 from InDesign: different line breaks, different page count, overset where InDesign fits. This
@@ -8,7 +8,7 @@ document tracks both: does the attribute exist, and does it compose like InDesig
 detail lives in [cjk-typography.md](cjk-typography.md), [cjk.md](cjk.md) and
 [arabic-typography.md](arabic-typography.md). Overall numbers: [target-app-parity.md](target-app-parity.md).
 
-**Dimension score: ~45% ready (estimated), 120–200 h to parity.** Presence is high (76% scored below, nothing absent); fidelity
+**Dimension score: ~45% ready (estimated), 105–185 h to parity.** Presence is high (76% scored below, nothing absent); fidelity
 against InDesign is **unmeasured**, which is the main gap.
 
 ## Fidelity: how we'd know
@@ -38,7 +38,7 @@ Fidelity: **unmeasured** unless stated.
 | Justification | word/letter spacing, glyph scaling min/desired/max, single-word, last line | all of these | ✓ | a justified line with a tab justifies after the tab (#284); set per paragraph in Type › Justification… and the Paragraph panel menu (#531); Auto Leading (0% to 500%) and Single Word Justification are set there and in Paragraph Style Options › Justification |
 | Hyphenation | per-language dictionaries (~40), zone, limits, capitalized, last word, across columns | Liang patterns: English (trained from the public-domain Moby list), Spanish (Bezos), Portuguese (hyph-pt), Norwegian (hyph-no), Danish (hyph-da), Estonian (hyph-et), Greek (hyph-el-monoton), German 2006 (hyph-de-1996), French (hyph-fr), Italian (hyph-it), Dutch (Tutelaers), Croatian (hyph-hr, Marinović) and 11 Indic languages (Thottingal); zone, limits, exceptions in the user dictionary; Hyphenate Across Column off keeps automatic hyphens off the last line of a column or frame; discretionary U+00AD breaks with both composers regardless of automatic hyphenation and replaces pattern points within its word (#1955) | ~ | other languages don't hyphenate (#87 reported "doesn't work") |
 | Spelling | per-language dictionaries | English (Moby) + document/user dictionary | ~ | |
-| Kerning | Metrics, Optical, manual, none | Metrics, Optical (outline-based: pairs pulled towards the font's stem gap, `crates/compose/src/optical.rs`), manual, none | ~ | Optical is an approximation of Adobe's algorithm (#181), not a match: imported display text can still break differently |
+| Kerning | Metrics, Optical, manual, none | Metrics, Optical (outline-based: the white between each pair, about 0.87 em above the baseline down to the baseline, pulled towards one target per em, fitted to InDesign's Optical values on ten text faces, `crates/compose/src/optical.rs`), manual, none | ~ | Optical approximates Adobe's algorithm (#181): on the ten fitted faces pairs come within about 9/1000 em RMS and 2.5/1000 em on average (faces left out of a refit: 3.4/1000 em on average). The adjustment does not follow the type size, which InDesign's does (small text opens, display text tightens): 9.5 pt text still sets about 1.5% narrower than InDesign's (#1429). Line breaks are not verified: the kerning tests check pair spacing, not how a frame breaks, and the 15 pt Myriad caption from #181 still sets wider than its frame (332.4 pt in 331.65 pt; InDesign 331.5 pt). Display faces and unusual shapes can still differ |
 | Tracking, scale, skew, baseline shift | ✓ | ✓ | ✓ | |
 | Character fill and stroke | fill, stroke, tint, weight, stroke aligned to centre or outside | fill, stroke, tints, weight, stroke behind fill (screen, PNG, PDF, IDML `StrokeAlignment`) | ~ | text strokes have no join or miter limit settings (#619 for stroke behind fill) |
 | OpenType features | ligatures, discretionary, swash, fractions, ordinals, figures, small caps, stylistic sets, positional forms | through harfrust | ✓ | |
@@ -78,13 +78,13 @@ Measured from the table above (2026-10-10): 34 rows, 18 ✓, 16 ~, 0 ✗, scorin
 | Work | Opus 5.5 h |
 |---|---|
 | Oracle harness (synthetic stories, IDML exchange, comparison metric) | 20–30 |
-| Optical kerning tuning against InDesign (measured pairs per class, once the oracle harness exists) | 5–10 |
+| Optical kerning: more faces (display, script, CJK-adjacent Latin) in the fit | 2–5 |
 | Overset rule (baseline fits) and frame-fit parity | 5–10 |
 | Fixing composer differences the harness finds (weights, penalties, glyph-scaling order) | 40–70 |
 | Hyphenation patterns for the top 15 InDesign languages (permissive sources) | 20–35 |
 | Spelling dictionaries beyond English (licence review per language) | 10–20 (+ owner review) |
 | Tabs panel, list conversion commands | 8–15 |
-| **Total** | **120–200** |
+| **Total** | **105–185** |
 
 ## Revision history
 
@@ -92,3 +92,4 @@ Measured from the table above (2026-10-10): 34 rows, 18 ✓, 16 ~, 0 ✗, scorin
 |---|---|---|
 | 2026-10-10 | major | Created: typography checklist (34 rows), fidelity gap and oracle plan |
 | 2026-10-10 | minor | Text wrap: wrap sides and contour types |
+| 2026-12-08 | minor | Kerning row: Optical fitted to InDesign's values on ten faces (#2517); line breaks and size dependence stated as not matching; optical effort lowered to 2–5 h and the Total re-added (105–185 h) |
