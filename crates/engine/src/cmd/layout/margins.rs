@@ -98,6 +98,24 @@ pub(super) fn assign_items(
     assigned
 }
 
+/// Shifts each page box's `margin` by the translation `Document::repaginate` already applied
+/// to its items (from `before` page origins to the current page origins in `d`).
+pub(super) fn shift_page_boxes_for_repagination(d: &designcraft_doc::Document, before: &[PageBox]) -> Vec<PageBox> {
+    let cur_x: std::collections::HashMap<designcraft_doc::PageId, f64> =
+        d.spread_refs().filter_map(|r| d.spread(r)).flat_map(|sp| sp.pages.iter().map(|pg| (pg.id, pg.x))).collect();
+    before
+        .iter()
+        .map(|&pb| {
+            let mut shifted = pb;
+            if let Some(&cx) = cur_x.get(&pb.id) {
+                let dx = cx - pb.bounds.x0;
+                shifted.margin = designcraft_geom::Rect::new(pb.margin.x0 + dx, pb.margin.y0, pb.margin.x1 + dx, pb.margin.y1);
+            }
+            shifted
+        })
+        .collect()
+}
+
 /// Layout Adjustment with explicit options, deriving page assignments from `before`.
 pub(super) fn adjust_layout_with(d: &mut designcraft_doc::Document, before: &[PageBox], opts: AdjustOptions) {
     let assigned = assign_items(d, before, opts.adjust_locked_content);
@@ -112,6 +130,28 @@ pub(super) fn adjust_layout_assigned(
     assigned: &[(designcraft_doc::PageId, designcraft_doc::ItemId)],
     opts: AdjustOptions,
 ) {
+    adjust_layout_impl(d, before, before, assigned, opts);
+}
+
+/// Layout Adjustment after `Document::repaginate()`, using repagination-shifted boxes for items
+/// (already translated to their new page origins) and unshifted boxes for guides (still in old
+/// spread coordinates).
+pub(super) fn adjust_layout_repaginated(
+    d: &mut designcraft_doc::Document,
+    item_before: &[PageBox],
+    guide_before: &[PageBox],
+    assigned: &[(designcraft_doc::PageId, designcraft_doc::ItemId)],
+) {
+    adjust_layout_impl(d, item_before, guide_before, assigned, AdjustOptions::default());
+}
+
+fn adjust_layout_impl(
+    d: &mut designcraft_doc::Document,
+    item_before: &[PageBox],
+    guide_before: &[PageBox],
+    assigned: &[(designcraft_doc::PageId, designcraft_doc::ItemId)],
+    opts: AdjustOptions,
+) {
     use designcraft_geom::Affine;
     let after = margin_boxes(d);
     let after_by_id: std::collections::HashMap<designcraft_doc::PageId, &PageBox> = after.iter().map(|pb| (pb.id, pb)).collect();
@@ -121,11 +161,11 @@ pub(super) fn adjust_layout_assigned(
     }
     let locked_layers: Vec<designcraft_doc::LayerId> =
         if opts.adjust_locked_content { Vec::new() } else { d.layers.iter().filter(|l| l.locked).map(|l| l.id).collect() };
-    adjust_guides(d, before, &after_by_id, opts.adjust_locked_content);
+    adjust_guides(d, guide_before, &after_by_id, opts.adjust_locked_content);
     let mut story_frame_scales: std::collections::BTreeMap<designcraft_doc::StoryId, Vec<(designcraft_doc::ItemId, f64)>> =
         std::collections::BTreeMap::new();
     let story_filter = if opts.adjust_locked_content { StoryFilter::All } else { StoryFilter::UnlockedOnly };
-    for old in before {
+    for old in item_before {
         let Some(&new) = after_by_id.get(&old.id) else { continue };
         let (om, nm) = (old.margin, new.margin);
         let margin_changed = om != nm && om.width() >= 1e-6 && om.height() >= 1e-6 && nm.width() >= 1e-6 && nm.height() >= 1e-6;
@@ -200,7 +240,7 @@ fn adjust_guides(
     let locked_guide_layers: Vec<designcraft_doc::LayerId> =
         if locked_ok { Vec::new() } else { d.layers.iter().filter(|l| l.locked || l.lock_guides).map(|l| l.id).collect() };
     let before_by_id: std::collections::HashMap<designcraft_doc::PageId, &PageBox> = before.iter().map(|pb| (pb.id, pb)).collect();
-    let (spread_order, by_spread) = group_pages_by_spread(before);
+    let (_, by_spread) = group_pages_by_spread(before);
     let valid_pair = |pid: designcraft_doc::PageId| -> Option<(designcraft_geom::Rect, designcraft_geom::Rect)> {
         let old = before_by_id.get(&pid)?;
         let new = after_by_id.get(&pid)?;
@@ -210,11 +250,12 @@ fn adjust_guides(
         }
         Some((om, nm))
     };
-    for r in spread_order {
-        let Some(pages) = by_spread.get(&r) else { continue };
+    let spread_refs: Vec<designcraft_doc::SpreadRef> = d.spread_refs().collect();
+    for r in spread_refs {
         let Some(sp) = d.spread_mut(r) else { continue };
         for pg in &mut sp.pages {
             let pg_pair = valid_pair(pg.id);
+            let old_pages = before_by_id.get(&pg.id).and_then(|old| by_spread.get(&old.spread));
             for g in &mut pg.guides {
                 if !g.position.is_finite() {
                     continue;
@@ -223,7 +264,7 @@ fn adjust_guides(
                     continue;
                 }
                 let pair = if g.spread && g.orientation == designcraft_doc::Orientation::Vertical {
-                    page_for_x(pages, g.position).and_then(|target| valid_pair(target.id))
+                    old_pages.and_then(|pages| page_for_x(pages, g.position)).and_then(|target| valid_pair(target.id))
                 } else {
                     pg_pair
                 };
@@ -1358,5 +1399,69 @@ mod adjust_tests {
 
         s.execute("layout.adjust", &json!({"bleed": 9.0})).unwrap();
         assert_eq!(s.doc().unwrap().doc.settings.bleed, [9.0; 4]);
+    }
+
+    #[test]
+    fn document_setup_adjust_layout_turning_facing_pages_off_keeps_page3_aligned() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 4, "facingPages": true, "width": 612, "height": 792})).unwrap();
+        s.execute("layout.documentSetup", &json!({"margins": {"top": 36, "bottom": 36, "inside": 72, "outside": 36}})).unwrap();
+
+        let item2 =
+            designcraft_doc::ItemId(s.execute("frame.create", &json!({"spread": 1, "rect": [36, 100, 236, 200]})).unwrap()["id"].as_u64().unwrap());
+        let item3 =
+            designcraft_doc::ItemId(s.execute("frame.create", &json!({"spread": 1, "rect": [684, 100, 884, 200]})).unwrap()["id"].as_u64().unwrap());
+        let item4 =
+            designcraft_doc::ItemId(s.execute("frame.create", &json!({"spread": 2, "rect": [36, 100, 236, 200]})).unwrap()["id"].as_u64().unwrap());
+        s.execute("guide.add", &json!({"spread": 1, "page": 1, "orientation": "vertical", "position": 750})).unwrap();
+
+        s.execute("layout.documentSetup", &json!({"facingPages": false, "adjustLayout": true})).unwrap();
+
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.spreads.len(), 4);
+        d.check().unwrap();
+        assert_eq!(d.page_of_item(item3), Some(2));
+        let b3 = d.item(item3).unwrap().bounds();
+        assert!((b3.x0 - 72.0).abs() < 1e-6 && (b3.x1 - 272.0).abs() < 1e-6, "page 3 item stays aligned to its margin: {b3:?}");
+        let b2 = d.item(item2).unwrap().bounds();
+        assert!((b2.x0 - 72.0).abs() < 1e-6 && (b2.x1 - 272.0).abs() < 1e-6, "page 2 item shifts to Single left margin: {b2:?}");
+        let b4 = d.item(item4).unwrap().bounds();
+        assert!((b4.x0 - 72.0).abs() < 1e-6 && (b4.x1 - 272.0).abs() < 1e-6, "page 4 item shifts to Single left margin: {b4:?}");
+        let g3 = d.spreads[2].pages[0].guides[0].position;
+        assert!((g3 - 138.0).abs() < 1e-6, "page 3 guide tracks its new margin box (138.0), got {g3}");
+
+        // Simultaneous repagination + width resize scales page 3's item relative to page 3's margins.
+        let mut s2 = Session::new();
+        s2.execute("file.new", &json!({"pages": 4, "facingPages": true, "width": 612, "height": 792})).unwrap();
+        s2.execute("layout.documentSetup", &json!({"margins": {"top": 36, "bottom": 36, "inside": 72, "outside": 36}})).unwrap();
+        let item3_w =
+            designcraft_doc::ItemId(s2.execute("frame.create", &json!({"spread": 1, "rect": [684, 100, 884, 200]})).unwrap()["id"].as_u64().unwrap());
+
+        s2.execute("layout.documentSetup", &json!({"facingPages": false, "width": 800, "adjustLayout": true})).unwrap();
+
+        let d2 = &s2.doc().unwrap().doc;
+        d2.check().unwrap();
+        assert_eq!(d2.page_of_item(item3_w), Some(2));
+        let b3_w = d2.item(item3_w).unwrap().bounds();
+        let expected_x1 = 72.0 + 200.0 * (692.0 / 504.0);
+        assert!((b3_w.x0 - 72.0).abs() < 1e-6 && (b3_w.x1 - expected_x1).abs() < 1e-6, "page 3 item scales to 72..{expected_x1}, got {b3_w:?}");
+    }
+
+    #[test]
+    fn adjust_layout_margins_only_keeps_page_size_offset_guides_aligned() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 612, "height": 792, "margins": 36})).unwrap();
+        s.execute("layout.pageSize", &json!({"pages": [2], "width": 800})).unwrap();
+        s.execute("guide.add", &json!({"spread": 1, "page": 0, "orientation": "vertical", "position": -152.0})).unwrap();
+
+        s.execute("layout.adjust", &json!({"margins": 72})).unwrap();
+
+        let d = &s.doc().unwrap().doc;
+        let pg = &d.spreads[1].pages[0];
+        let g = pg.guides[0].position;
+        let mb = pg.margin_rect();
+        let pb = pg.bounds();
+        assert!((g - mb.x0).abs() < 1e-6, "page 2 guide stays aligned to its margin ({}), got {g}", mb.x0);
+        assert!(g >= pb.x0 && g <= pb.x1, "page 2 guide {g} lies inside page bounds {pb:?}");
     }
 }

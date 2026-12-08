@@ -4,8 +4,8 @@ use designcraft_doc::{Item, Story};
 
 use super::layers::{duplicate_layer, set_layer};
 use super::margins::{
-    AdjustOptions, adjust_layout, adjust_layout_assigned, assign_items, column_guides_unlocked, margin_boxes, move_column_guide, scale_columns,
-    set_margins_columns, set_page_width,
+    AdjustOptions, adjust_layout, adjust_layout_assigned, adjust_layout_repaginated, assign_items, column_guides_unlocked, margin_boxes,
+    move_column_guide, scale_columns, set_margins_columns, set_page_width, shift_page_boxes_for_repagination,
 };
 use super::pages::{document_setup, page_options, page_size};
 use super::parents::{
@@ -472,7 +472,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 let pages = p.get("pages").and_then(Value::as_u64).map(|n| n.clamp(1, 9999) as usize);
                 let adjust = p.get("adjustLayout").and_then(Value::as_bool).unwrap_or(false);
                 s.edit(|d, _| {
-                    let before = adjust.then(|| margin_boxes(d));
+                    let before_state = adjust.then(|| {
+                        let before = margin_boxes(d);
+                        let assigned = assign_items(d, &before, false);
+                        (before, assigned)
+                    });
                     if let Some(f) = p.get("facingPages").and_then(Value::as_bool) {
                         d.settings.facing_pages = f;
                     }
@@ -518,6 +522,8 @@ pub fn specs() -> Vec<CommandSpec> {
                             d.delete_pages(&(n..have).collect::<Vec<_>>())?;
                         }
                     }
+                    d.repaginate();
+                    let item_before = before_state.as_ref().map(|(before, _)| shift_page_boxes_for_repagination(d, before));
                     // Pages with a liquid rule re-flow their objects (Adjust Layout aside).
                     let liquid_before: Vec<(usize, usize, designcraft_geom::Rect)> = if adjust {
                         vec![]
@@ -557,9 +563,8 @@ pub fn specs() -> Vec<CommandSpec> {
                         d.unmark_matching_local_margins();
                         d.sync_parent_margins();
                     }
-                    d.repaginate();
-                    if let Some(b) = before {
-                        adjust_layout(d, &b);
+                    if let (Some((guide_before, assigned)), Some(item_before)) = (before_state, item_before) {
+                        adjust_layout_repaginated(d, &item_before, &guide_before, &assigned);
                     }
                     for (si, pi, old) in liquid_before {
                         crate::cmd::liquid::apply(d, designcraft_doc::SpreadRef::Doc(si), pi, old);
@@ -689,7 +694,6 @@ pub fn specs() -> Vec<CommandSpec> {
                         &assigned,
                         AdjustOptions { adjust_font_size, font_limits: font_limits.then_some((min_font, max_font)), adjust_locked_content },
                     );
-                    d.repaginate();
                     Ok(document_setup(d))
                 })
             }
