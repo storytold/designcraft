@@ -165,14 +165,13 @@ impl<'r> Importer<'r> {
         if let Some(x) = self.with_style(e, "ObjectExportOption") {
             self.object_export_option(&x, &mut it, model_item.self_id().unwrap_or("an item"));
         }
-                // Type on a path: a TextPath child holds the story. It may sit on a plain
+        // Type on a path: a TextPath child holds the story. It may sit on a plain
         // path (Polygon/GraphicLine) or on an item the converter wrote as a TextFrame, whose
         // own ParentStory is then an empty story (#3522). We read the TextPath here but don't
         // commit it yet; read_content will decide whether to use it based on whether the
         // frame's own ParentStory has text.
         // Capture the TextPath's story ID for later comparison in read_content.
-        let _textpath_story_self = model_item.text_path()
-            .map(|tp| tp.parent_story().unwrap_or("n").to_string());
+        let _textpath_story_self = model_item.text_path().map(|tp| tp.parent_story().unwrap_or("n").to_string());
         if let Some(tp) = model_item.text_path() {
             let story_self = tp.parent_story().unwrap_or("n").to_string();
             if let Some(story) = self.story_ids.get(&story_self).copied() {
@@ -304,8 +303,7 @@ impl<'r> Importer<'r> {
                 // The TextPath's story ID was captured earlier when we read the TextPath child.
                 // If it matches the frame's ParentStory, it's the same story (text on path, not
                 // "both body and path text"). Only warn if they're DIFFERENT stories.
-                let textpath_story_self = model_item.text_path()
-                    .map(|tp| tp.parent_story().unwrap_or("n").to_string());
+                let textpath_story_self = model_item.text_path().map(|tp| tp.parent_story().unwrap_or("n").to_string());
                 if let Content::Text(tf) = &mut item.content
                     && tf.options.path.is_some()
                 {
@@ -362,12 +360,10 @@ impl<'r> Importer<'r> {
                         sid
                     }
                 };
-                // When body text wins, path options should NOT be kept
-                let final_options = if path_from_textpath.is_some() {
-                    TextFrameOptions { path: None, ..options }
-                } else {
-                    options
-                };
+                // When body text wins over a DIFFERENT path story, path options should NOT be kept.
+                // If it's the SAME story (text on path), keep the path options.
+                let same_story = textpath_story_self.as_ref().map(|tps| tps == &story_self).unwrap_or(false);
+                let final_options = if path_from_textpath.is_some() && !same_story { TextFrameOptions { path: None, ..options } } else { options };
                 item.content = Content::Text(TextFrame { story, options: final_options });
                 self.ctx.threads.push((
                     id,
