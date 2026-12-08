@@ -890,33 +890,6 @@ fn a_narrow_window_scrolls_the_control_bar() {
     assert!(item.min.y > fill.max.y && (item.min.x - chip.x).abs() < 120.0, "popup item at {item:?}, control at {chip:?}");
 }
 
-/// A window frame to run the application bar in: the runtime's own idea of the frame, so the shell's title bar draws what
-/// the platform's would (the caption buttons of an integrated frame, the room for the traffic lights of an inset one).
-fn framed_context(frame: Frame) -> egui::Context {
-    use craft_host::target::{ShellInfo, WindowChrome, WindowInfo, WindowKind};
-    use craft_window_sdk::policy::{Decision, Desktop, DesktopKind};
-    let chrome = match &frame {
-        Frame::Native => WindowChrome::Native,
-        Frame::Inset(_) => WindowChrome::Inset,
-        Frame::Integrated(_) => WindowChrome::Integrated,
-    };
-    let ctx = egui::Context::default();
-    ctx.set_embed_viewports(true);
-    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
-    let spec = craft_ui_widgets::InstallSpec::new(
-        ShellInfo::default().window(WindowInfo::new(WindowKind::Main).chrome(chrome)),
-        std::sync::Arc::new(craft_window_sdk::system::SystemWindows),
-    )
-    .frame(Decision { frame, overridden: None, desktop });
-    craft_ui_widgets::install(&ctx, spec).expect("the runtime installs on a new context");
-    crate::panel_docking::note_runtime(&ctx);
-    // The app's own root values, as `DesignApp::root_env` gives the shipping window.
-    let mut root = craft_ui_widgets::runtime::env::RootEnv::new();
-    root.values.set(craft_ui_widgets::tabs::DocumentTabLook::Shrinking);
-    craft_ui_widgets::runtime::frame::set_input(&ctx, craft_ui_widgets::runtime::frame::FrameInput::new(root));
-    ctx
-}
-
 /// The Windows frame the app draws itself: Minimize, Maximize and Close at the right end.
 fn integrated() -> Frame {
     Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft_window_sdk::Layout::default() })
@@ -943,19 +916,22 @@ fn framed_window(mut app: DesignApp, frame: Frame, size: egui::Vec2) -> egui_kit
     if app.session.active().is_none() {
         app.run("file.new", serde_json::json!({})).unwrap();
     }
-    let mut h =
-        egui_kittest::Harness::builder().with_context(framed_context(frame)).with_size(size).with_max_steps(1000).with_step_dt(0.05).build_ui_state(
-            |ui, w: &mut Framed| {
-                // The builder runs a frame before the texture size can be raised: skip it.
-                if !w.ready {
-                    return;
-                }
-                let ctx = ui.ctx().clone();
-                w.app.logic(&ctx);
-                w.app.ui(ui);
-            },
-            Framed { app, ready: false },
-        );
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(true);
+    app.install_framework(&ctx);
+    craft_ui_widgets::runtime::frame::set_input(&ctx, app.frame_input());
+    let mut h = egui_kittest::Harness::builder().with_context(ctx).with_size(size).with_max_steps(1000).with_step_dt(0.05).build_ui_state(
+        |ui, w: &mut Framed| {
+            // The builder runs a frame before the texture size can be raised: skip it.
+            if !w.ready {
+                return;
+            }
+            let ctx = ui.ctx().clone();
+            w.app.logic(&ctx);
+            w.app.ui(ui);
+        },
+        Framed { app, ready: false },
+    );
     h.input_mut().max_texture_side = Some(8192);
     h.state_mut().ready = true;
     h.run_steps(6);
