@@ -6,7 +6,7 @@ three ways — pick whichever fits the agent:
 | Surface | Use it when | Entry point |
 |---|---|---|
 | **CLI** | One-shot jobs, shell pipelines, CI: build or edit a document and export it | `designcraft-cli run`, `script`, `app`, `describe`, `commands` |
-| **MCP** | Claude and other MCP clients; images of pages and the window come back as content | `designcraft-cli mcp` ([mcp.md](mcp.md)) |
+| **MCP** | Claude and other MCP clients; images of pages and the window come back as content. Works in the open window while the ArtCraft Launcher's AI agents switch lets agents in (with DesignCraft closed, as *When DesignCraft Is Closed* says), headless while the switch is off | `designcraft-cli mcp` ([mcp.md](mcp.md)) |
 | **Control channel** | Your own client driving the running app (JSON lines over TCP) | `designcraft --control 7979` ([control-protocol.md](control-protocol.md)) |
 
 ## Discover commands
@@ -16,7 +16,7 @@ designcraft-cli commands footnote        # every command whose id/label/menu men
 designcraft-cli describe xref.insert     # label, menu path, shortcut and parameters of one command
 ```
 
-Parameters are documented on each command (`params`), e.g. `{anchor? | paragraph?: text to find | story? + para?, format?}`.
+Parameters are documented on each command (`params`), e.g. `{anchor? | paragraph?: text to find | story? + para?, format?}`. All numeric lengths and coordinates are in points (72 pt = 1 in, 72 / 25.4 pt = 1 mm); `units` on `file.new` sets the document's ruler units only.
 
 ## Scripts: several commands, later ones using earlier results
 
