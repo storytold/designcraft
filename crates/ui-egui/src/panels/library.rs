@@ -298,8 +298,8 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 report(app, "Book", asked);
             }
             BookAction::Add => {
-                let asked =
-                    app.ask_open("open", Bound::App, |app, path| app.run("book.add", json!({"path": path})).or_else(|e| report_err(app, "Book", e)));
+                let asked = app
+                    .ask_open("document", Bound::App, |app, path| app.run("book.add", json!({"path": path})).or_else(|e| report_err(app, "Book", e)));
                 report(app, "Book", asked);
             }
             BookAction::Paginate => {

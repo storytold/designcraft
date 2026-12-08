@@ -27,6 +27,7 @@ mod save_readability;
 mod save_state_atomicity;
 mod stroke_tint_range;
 mod text_decorations;
+mod text_frame_options_enabled;
 mod text_insert_memory;
 mod text_thread_regressions;
 mod thread_color_safety;
