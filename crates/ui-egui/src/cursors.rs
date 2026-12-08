@@ -327,6 +327,16 @@ fn shown_id() -> egui::Id {
     egui::Id::unique("designcraft-tool-cursor-shown")
 }
 
+fn immediate_pass_id() -> egui::Id {
+    egui::Id::unique("designcraft-tool-cursor-immediate-pass")
+}
+
+/// Tells [`CursorImagePlugin`] that the pass now running is an immediate viewport's own (a second OS window), whose end
+/// comes before the main window's: call it first in the viewport's callback, where `class` is not an embedded window.
+pub(crate) fn note_immediate_pass(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(immediate_pass_id(), true));
+}
+
 /// Hands the window the canvas's tool cursor image ([`Mode::Os`]) once the frame's passes are done. The craft UI
 /// runtime settles the window's cursor at the end of each pass from the requests its components made, and clears the
 /// image the window had, so an image the canvas set during the pass would never reach the window. The image goes out
@@ -339,6 +349,11 @@ impl egui::Plugin for CursorImagePlugin {
     }
 
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        // An immediate viewport's pass ends inside the main window's pass, after the canvas stored its image: the
+        // image is the main window's, and the hook of the window's own pass comes later.
+        if ctx.data_mut(|data| data.remove_temp::<bool>(immediate_pass_id())).is_some() {
+            return;
+        }
         let Some(shown) = ctx.data_mut(|data| data.remove_temp::<Shown>(shown_id())) else { return };
         if craft_ui_widgets::runtime::cursor::current(ctx).is_some() {
             return;
@@ -544,6 +559,37 @@ mod tests {
         assert_eq!(icon_in(crate::second_window_viewport()), Some(egui::CursorIcon::None), "painted: its output can't carry a bitmap");
         let root = icon_in(egui::ViewportId::ROOT);
         assert_eq!(root, Some(if mode() == Mode::Os { egui::CursorIcon::Crosshair } else { egui::CursorIcon::None }));
+    }
+
+    #[test]
+    fn a_second_windows_pass_end_leaves_the_main_windows_cursor_image() {
+        if mode() != Mode::Os {
+            return;
+        }
+        let ctx = egui::Context::default();
+        install(&ctx);
+        ctx.set_embed_viewports(false);
+        egui::Context::set_immediate_viewport_renderer(|ctx, viewport| {
+            let mut raw = egui::RawInput { viewport_id: viewport.ids.this, ..Default::default() };
+            raw.viewports.entry(viewport.ids.this).or_default();
+            let mut cb = viewport.viewport_ui_cb;
+            let mut out = ctx.run_ui(raw, |ui| cb(ui));
+            out.textures_delta.clear();
+        });
+        let mut raw = egui::RawInput::default();
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+        let mut out = ctx.run_ui(raw, |ui| {
+            show(ui.ctx(), &mut Images::default(), Cursor::Pen, pos2(10.0, 10.0));
+            let second = egui::ViewportId::from_hash_of("second");
+            ui.ctx().show_viewport_immediate(second, egui::ViewportBuilder::default(), |ui, class| {
+                assert!(class == egui::ViewportClass::Immediate);
+                note_immediate_pass(ui.ctx());
+            });
+        });
+        out.textures_delta.clear();
+        // The hook's hand-over, not the canvas's own `set_cursor_image` (the runtime's cursor stage clears that one).
+        assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::Crosshair, "the main window keeps its tool cursor");
+        assert!(out.platform_output.cursor_image.is_some());
     }
 
     #[test]
