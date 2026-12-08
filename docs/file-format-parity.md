@@ -1,6 +1,6 @@
 # File format parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-18 · **Change:** minor (IDML reads and writes alt text and decorative images from Object Export Options, #2974; native format 5 stores linked placed images as records with proxies; package PDF soft effects, hyperlinks and export warnings; PDF/X-4 visible unembedded font detection, #909; IDML liquid guide types, #872; .indd and .indt open through indd-utils; XLSX cached values preserve numeric precision and text; shared print spooler; Windows CI passes; content-indexed asset deduplication, #727) · **Target:** Adobe InDesign 2026 (21.6)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-08 · **Change:** minor (IDML import shows the bitmap inside an embedded WMF and warns about what it cannot show, #2829; IDML reads and writes alt text and decorative images from Object Export Options, #2974; native format 5 stores linked placed images as records with proxies; package PDF soft effects, hyperlinks and export warnings; PDF/X-4 visible unembedded font detection, #909; IDML liquid guide types, #872; .indd and .indt open through indd-utils; XLSX cached values preserve numeric precision and text; shared print spooler; Windows CI passes; content-indexed asset deduplication, #727) · **Target:** Adobe InDesign 2026 (21.6)
 
 Every format InDesign 2026 reads or writes, with DesignCraft's support, fidelity and tests. The
 InDesign list comes from its bundle's `Info.plist` (`CFBundleDocumentTypes`,
@@ -72,6 +72,7 @@ external PDF/X certification.
 | TIFF | `.tif` | ✓ incl. CMYK, alpha, indexed colour, paths | ✓ incl. CMYK, embedded ICC profiles on screen | clipping paths from 8BIM resources unverified | 1% |
 | PSD | `.psd` | ✓ layers, comps, alpha, paths | ~ composite + Object Layer Options; embedded ICC profile and managed CMYK on screen; placed at its own resolution | layer comps partial | 1% |
 | EPS | `.eps` | ✓ (PostScript) | ~ preview only (no interpreter) | | <1% |
+| WMF | `.wmf` | ✓ | ~ only when embedded in IDML: the largest readable bitmap a plain-copy `META_STRETCHDIB`, `META_DIBSTRETCHBLT` or `META_DIBBITBLT` record draws | vectors and text are not drawn; import warns when part of the drawing is dropped or no bitmap can be shown; linked and placed `.wmf` files are not read (#2829) | <1% |
 | SVG | `.svg` | ✓ | ✓ (usvg) | | <1% |
 | HEIC | `.heic` | ✓ | ✗ | | <1% |
 | Word | `.docx` | ✓ styles, footnotes, tables, track changes, options | ✓ styles by name, footnotes, tables, tabs, breaks, moved text (#257), bullets and numbering from `numbering.xml` (#626; levels become list levels, parent numbers in a label level references), style mapping and conflicts | `.doc` not supported (InDesign reads it) | 2% |
@@ -122,6 +123,7 @@ up to 30 points.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-08 | minor | IDML import shows the bitmap inside an embedded WMF and warns about what it cannot show (#2829). Scores unchanged. |
 | 2026-11-18 | minor | IDML reads and writes alt text: custom alt text and decorative images (tagged-PDF artifacts) from `ObjectExportOption`, on frames, groups, anchored objects and through object styles; metadata-sourced alt text imports as none with a warning; export writes the element only where set (#2974). Score unchanged |
 | 2026-11-14 | minor | Native format 5: linked assets saved as records plus proxies; pre-5 documents migrate to links on open and save; packages copy linked originals hash-checked |
 | 2026-10-19 | minor | PDF/X-4 export and `validate-pdf` report visible unembedded fonts by name and page, including placed forms; invisible text is exempt, operation- or depth-limited checks report incompleteness, and automatic font repair remains missing (#909) |
