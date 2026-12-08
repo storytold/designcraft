@@ -666,12 +666,20 @@ impl Document {
         if from == to {
             return Ok(());
         }
+        // A page that lands between two pages of a spread that doesn't shuffle joins it.
+        let next = to.saturating_add(usize::from(from < to));
+        if let (Some((fs, _)), Some((ts, tp))) = (self.page_loc(from), self.page_loc(next))
+            && fs != ts
+            && tp > 0
+            && self.spreads.get(ts).is_some_and(|s| s.pages.len() >= 10)
+        {
+            return Err(DocError::Invalid("a spread holds at most 10 pages".into()));
+        }
         // Flatten to single-page spreads, reorder, repaginate.
         let facing = self.settings.facing_pages;
         self.settings.facing_pages = false;
         self.repaginate();
-        let sp = self.spreads.remove(from);
-        self.spreads.insert(to, sp);
+        self.reorder_page(from, to)?;
         // Sections (and the layouts they start) keep their first page wherever it moved; one whose
         // first page moves away starts at its next page, as when that page is deleted.
         let moved = |i: usize| {
@@ -793,6 +801,69 @@ impl Document {
         self.sections = settle_sections(sections, n);
         self.settings.facing_pages = facing;
         self.repaginate();
+        Ok(())
+    }
+
+    /// Move page `from` and its objects to index `to` once only the spreads that don't shuffle
+    /// hold more than one page, so a spread index need not be a page index.
+    fn reorder_page(&mut self, from: usize, to: usize) -> Result<()> {
+        let (si, pi) = self.page_loc(from).ok_or(DocError::NoPage(from))?;
+        let first = from.saturating_sub(pi);
+        let src = Arc::make_mut(self.spreads.get_mut(si).ok_or(DocError::NoPage(from))?);
+        let stays = to >= first && to < first.saturating_add(src.pages.len());
+        let x = src.pages.get(pi).ok_or(DocError::NoPage(from))?.x;
+        let on_page: Vec<bool> = src.items.iter().map(|it| src.page_at_x(it.bounds().center().x).unwrap_or(0) == pi).collect();
+        let page = src.pages.remove(pi);
+        let mut moving = Vec::new();
+        let mut staying = Vec::new();
+        for (mut it, on_page) in std::mem::take(&mut src.items).into_iter().zip(on_page) {
+            if on_page {
+                moving.push(it);
+                continue;
+            }
+            if it.bounds().center().x >= x + page.width {
+                let it = Arc::make_mut(&mut it);
+                it.xf = Affine::translate((-page.width, 0.0)) * it.xf;
+            }
+            staying.push(it);
+        }
+        src.items = staying.into();
+        src.relayout();
+        let (di, dp) = if stays {
+            (si, to.saturating_sub(first))
+        } else {
+            if src.pages.is_empty() {
+                self.spreads.remove(si);
+            }
+            match self.page_loc(to) {
+                Some((di, dp)) if dp > 0 => (di, dp),
+                loc => {
+                    let di = loc.map_or(self.spreads.len(), |(di, _)| di);
+                    let id = SpreadId(self.alloc());
+                    let sp = Spread { id, pages: vec![], items: crate::ItemList::new(), parent: None, allow_shuffle: true };
+                    self.spreads.insert(di, Arc::new(sp));
+                    (di, 0)
+                }
+            }
+        };
+        let dst = Arc::make_mut(self.spreads.get_mut(di).ok_or(DocError::NoPage(to))?);
+        if let Some(right) = dst.pages.get(dp).map(|p| p.x) {
+            for it in &mut dst.items {
+                if it.bounds().center().x >= right {
+                    let it = Arc::make_mut(it);
+                    it.xf = Affine::translate((page.width, 0.0)) * it.xf;
+                }
+            }
+        }
+        let dp = dp.min(dst.pages.len());
+        dst.pages.insert(dp, page);
+        dst.relayout();
+        let dx = dst.pages.get(dp).map_or(0.0, |p| p.x) - x;
+        for mut it in moving {
+            let m = Arc::make_mut(&mut it);
+            m.xf = Affine::translate((dx, 0.0)) * m.xf;
+            dst.items.push(it);
+        }
         Ok(())
     }
 
@@ -1292,6 +1363,42 @@ mod tests {
         let back = d.page(0).unwrap();
         assert_eq!(back.side, PageSide::Right);
         assert!((from_spine(back) - 100.0).abs() < 1e-9, "{:?}", back.column_rects());
+    }
+
+    /// Spreads that don't shuffle hold several pages, so page and spread indices differ.
+    #[test]
+    fn moving_pages_among_multi_page_spreads_moves_that_page_and_its_items() {
+        let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, ..Default::default() });
+        d.page_to_spread(2, 1).unwrap();
+        d.page_to_spread(4, 1).unwrap();
+        d.page_to_spread(5, 2).unwrap();
+        let lid = d.default_layer();
+        let mut frames = Vec::new();
+        for abs in 0..d.page_count() {
+            let (si, pi) = d.page_loc(abs).unwrap();
+            let x = d.spreads[si].pages[pi].x;
+            let r = designcraft_geom::Rect::new(x + 100.0, 100.0, x + 200.0, 200.0);
+            let (id, _) = d.add_text_frame(crate::SpreadRef::Doc(si), r, lid, "t", Default::default()).unwrap();
+            frames.push((id, d.page(abs).unwrap().id));
+        }
+        let ids = |d: &Document| (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>();
+        for from in 0..6 {
+            for to in 0..6 {
+                let mut m = d.clone();
+                m.move_page(from, to).unwrap();
+                let mut want = ids(&d);
+                let page = want.remove(from);
+                want.insert(to, page);
+                assert_eq!(ids(&m), want, "{from} -> {to}");
+                for &(item, page) in &frames {
+                    let crate::SpreadRef::Doc(si) = m.find(item).unwrap().spread else { panic!("parent spread") };
+                    let sp = &m.spreads[si];
+                    let pi = sp.page_at_x(m.item(item).unwrap().bounds().center().x).unwrap();
+                    assert_eq!(sp.pages[pi].id, page, "{from} -> {to}");
+                }
+                m.check().unwrap();
+            }
+        }
     }
 
     #[test]
