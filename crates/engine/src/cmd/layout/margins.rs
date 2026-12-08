@@ -1482,4 +1482,109 @@ mod adjust_tests {
         let b = d.item(id).unwrap().bounds();
         assert!((b.x0 - (-621.0)).abs() < 1e-6 && (b.x1 - 621.0).abs() < 1e-6, "spine-centered item uses page 3 transform (-621..621), got {b:?}");
     }
+
+    #[test]
+    fn adjust_layout_auto_margins_keeps_unchanged_mixed_size_inherited_page_and_items() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 612, "height": 792, "margins": 36})).unwrap();
+        s.execute("layout.pageSize", &json!({"pages": [1], "width": 1224})).unwrap();
+        assert!(!s.doc().unwrap().doc.page(0).unwrap().local_margins);
+
+        let item0 =
+            designcraft_doc::ItemId(s.execute("frame.create", &json!({"spread": 0, "rect": [36, 100, 236, 200]})).unwrap()["id"].as_u64().unwrap());
+        let item1 =
+            designcraft_doc::ItemId(s.execute("frame.create", &json!({"spread": 1, "rect": [36, 100, 236, 200]})).unwrap()["id"].as_u64().unwrap());
+
+        s.execute("layout.adjust", &json!({"width": 1224, "autoAdjustMargins": true})).unwrap();
+
+        let d = &s.doc().unwrap().doc;
+        let p0 = d.page(0).unwrap();
+        let p1 = d.page(1).unwrap();
+        assert_eq!((p0.margins.top, p0.margins.bottom, p0.margins.inside, p0.margins.outside), (36.0, 36.0, 36.0, 36.0));
+        assert!(p0.local_margins, "unchanged custom-size page keeps its own margins locally");
+        let b0 = d.item(item0).unwrap().bounds();
+        assert!((b0.x0 - 36.0).abs() < 1e-6 && (b0.x1 - 236.0).abs() < 1e-6, "item on unchanged page stays untouched: {b0:?}");
+
+        assert_eq!((p1.margins.top, p1.margins.bottom, p1.margins.inside, p1.margins.outside), (36.0, 36.0, 72.0, 72.0));
+        assert!(!p1.local_margins, "page matching scaled parent still follows parent");
+        let b1 = d.item(item1).unwrap().bounds();
+        let sx = (1224.0 - 144.0) / (612.0 - 72.0);
+        let expected_x1 = 72.0 + 200.0 * sx;
+        assert!((b1.x0 - 72.0).abs() < 1e-6 && (b1.x1 - expected_x1).abs() < 1e-6, "item on resized page scales to 72..{expected_x1}: {b1:?}");
+
+        s.execute("layout.marginsAndColumns", &json!({"parent": "A", "margins": 50})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.page(1).unwrap().margins, designcraft_doc::Margins::uniform(50.0));
+        assert_eq!(
+            (
+                d.page(0).unwrap().margins.top,
+                d.page(0).unwrap().margins.bottom,
+                d.page(0).unwrap().margins.inside,
+                d.page(0).unwrap().margins.outside
+            ),
+            (36.0, 36.0, 36.0, 36.0)
+        );
+    }
+
+    #[test]
+    fn adjust_layout_rejects_unfitting_final_margins_on_mixed_size_inherited_page_without_mutation() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 612, "height": 792, "margins": 36})).unwrap();
+        s.execute("layout.pageSize", &json!({"pages": [2], "height": 200})).unwrap();
+        assert!(!s.doc().unwrap().doc.page(1).unwrap().local_margins);
+
+        let item0 =
+            designcraft_doc::ItemId(s.execute("frame.create", &json!({"spread": 0, "rect": [36, 100, 236, 200]})).unwrap()["id"].as_u64().unwrap());
+        let item1 =
+            designcraft_doc::ItemId(s.execute("frame.create", &json!({"spread": 1, "rect": [36, 50, 236, 150]})).unwrap()["id"].as_u64().unwrap());
+
+        let snapshot = |s: &Session| {
+            let st = s.doc().unwrap();
+            let d = &st.doc;
+            let p0 = d.page(0).unwrap();
+            let p1 = d.page(1).unwrap();
+            (
+                st.history.undo.len(),
+                (d.settings.page_width, d.settings.page_height, d.settings.bleed),
+                (p0.width, p0.height, p0.margins),
+                (p1.width, p1.height, p1.margins),
+                d.parents[0].pages[0].margins,
+                (d.item(item0).unwrap().bounds(), d.item(item1).unwrap().bounds()),
+            )
+        };
+
+        // Subcase (a): explicit margins fit 792 pt page 1 & parent, but exceed 200 pt inherited page 2.
+        let before_a = snapshot(&s);
+        assert!(
+            s.execute("layout.adjust", &json!({"width": 800, "margins": {"top": 120, "bottom": 120, "inside": 36, "outside": 36}, "bleed": 9}))
+                .is_err()
+        );
+        assert_eq!(snapshot(&s), before_a, "rejected explicit margins leave document and undo history untouched");
+
+        // Subcase (b): shrinking document height below inherited page's vertical margins is rejected atomically.
+        s.execute("layout.marginsAndColumns", &json!({"parent": "A", "margins": {"top": 80, "bottom": 80, "inside": 36, "outside": 36}})).unwrap();
+        let before_b = snapshot(&s);
+        assert!(s.execute("layout.adjust", &json!({"height": 150, "bleed": 9})).is_err());
+        assert_eq!(snapshot(&s), before_b, "rejected height shrink leaves document and undo history untouched");
+
+        // Subcase (c): shorter inherited page keeps its own scaled margins instead of taking unfitting parent margins.
+        let mut s2 = Session::new();
+        s2.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 612, "height": 792, "margins": 36})).unwrap();
+        s2.execute("layout.pageSize", &json!({"pages": [2], "height": 200})).unwrap();
+        assert!(!s2.doc().unwrap().doc.page(1).unwrap().local_margins);
+        s2.edit(|d, _| {
+            let pg = &mut std::sync::Arc::make_mut(&mut d.parents[0]).pages[0];
+            pg.margins.top = 150.0;
+            pg.margins.bottom = 150.0;
+            Ok(())
+        })
+        .unwrap();
+
+        s2.execute("layout.adjust", &json!({"width": 1224, "autoAdjustMargins": true})).unwrap();
+
+        let p1 = s2.doc().unwrap().doc.page(1).unwrap();
+        assert_eq!((p1.margins.top, p1.margins.bottom, p1.margins.inside, p1.margins.outside), (36.0, 36.0, 72.0, 72.0));
+        assert!((p1.margin_rect().height() - 128.0).abs() < 1e-6, "margin box keeps valid positive height: {:?}", p1.margin_rect());
+        assert!(p1.local_margins, "divergent scaled page is marked local instead of overwritten by parent");
+    }
 }

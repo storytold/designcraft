@@ -684,9 +684,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                     if margins.is_some() {
                         d.unmark_matching_local_margins();
-                        d.sync_parent_margins();
-                    } else if scale_margins {
-                        d.sync_parent_margins();
+                    }
+                    if size_changed || margins.is_some() {
+                        d.mark_differing_margins_local();
                     }
                     adjust_layout_assigned(
                         d,
