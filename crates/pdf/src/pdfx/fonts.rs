@@ -13,7 +13,7 @@ mod tests;
 // dictionaries or grow memory; the others only need parsing, so a long book may have far more of them.
 const MAX_COSTLY_OPERATIONS: usize = 100_000;
 const MAX_OPERATIONS: usize = 2_000_000;
-// Past `MAX_COSTLY_OPERATIONS` of any kind, the scan goes on only up to this much content.
+// Past `MAX_COSTLY_OPERATIONS` of any kind, the scan reads only this much more content.
 const MAX_LONG_SCAN_BYTES: usize = 64 << 20;
 const LIMIT_WARNING: &str = "font scan operation limit reached: PDF/X-4 font embedding checks are incomplete";
 const DEPTH_WARNING: &str = "font scan nesting depth limit reached: PDF/X-4 font embedding checks are incomplete";
@@ -74,7 +74,8 @@ struct FontScan<'a> {
     mode: i32,
     operations: usize,
     costly_operations: usize,
-    bytes: usize,
+    // Content read since passing `MAX_COSTLY_OPERATIONS` operators.
+    long_scan_bytes: usize,
     limited: bool,
     // A form nested too deeply to follow. The scan goes on (unlike `limited`), and the flag is
     // never cleared, so a memoized subtree that was cut short can't hide it.
@@ -94,16 +95,16 @@ struct FormContext<'a> {
 
 impl<'a> FontScan<'a> {
     fn over_budget(&self) -> bool {
-        self.costly_operations > MAX_COSTLY_OPERATIONS
-            || self.operations > MAX_OPERATIONS
-            || (self.operations > MAX_COSTLY_OPERATIONS && self.bytes > MAX_LONG_SCAN_BYTES)
+        self.costly_operations > MAX_COSTLY_OPERATIONS || self.operations > MAX_OPERATIONS || self.long_scan_bytes > MAX_LONG_SCAN_BYTES
     }
 
     fn content(&mut self, data: &[u8], res: &Resources<'a>, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
-        self.bytes = self.bytes.saturating_add(data.len());
+        if self.operations > MAX_COSTLY_OPERATIONS {
+            self.long_scan_bytes = self.long_scan_bytes.saturating_add(data.len());
+        }
         if self.over_budget() {
             self.limited = true;
             return;
