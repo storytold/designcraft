@@ -100,7 +100,7 @@ impl Glyph {
         self.is_space() || self.ch == NBSP
     }
     pub fn is_letter(&self) -> bool {
-        self.ch.is_alphabetic() || matches!(self.ch, '\'' | '’')
+        crate::hyphen::is_letter(self.ch)
     }
 }
 

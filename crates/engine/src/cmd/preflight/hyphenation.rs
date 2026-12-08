@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use designcraft_compose::hyphen;
 use designcraft_doc::{CharProps, Document, ItemId, ParaProps, Story};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::Issue;
 
@@ -105,20 +106,33 @@ impl Scan {
     }
 }
 
-/// The part of the story inside `range` that `shown` leaves, joined as composition sets it, with
-/// the pieces it came from.
+/// The part of the story inside `range` that `shown` leaves, with the pieces it came from. Where
+/// hidden text held more than letters, one of those other characters stays, so the words on
+/// either side of it stay apart, as they do in composition.
 fn shown_text(story: &Story, shown: &[Range<usize>], range: &Range<usize>) -> (String, Vec<Piece>) {
     let mut text = String::new();
     let mut pieces = Vec::new();
     let first = shown.partition_point(|s| s.end <= range.start);
+    let mut end = None;
     for s in shown.get(first..).unwrap_or_default().iter().take_while(|s| s.start < range.end) {
         let piece = story.text.get(s.start.max(range.start)..s.end.min(range.end)).filter(|t| !t.is_empty());
         if let Some(piece) = piece {
-            pieces.push((text.len(), s.start.max(range.start), piece.len()));
+            let from = s.start.max(range.start);
+            if let Some(hidden) = end.and_then(|end| story.text.get(end..from)) {
+                text.extend(boundary_in(hidden));
+            }
+            end = from.checked_add(piece.len());
+            pieces.push((text.len(), from, piece.len()));
             text.push_str(piece);
         }
     }
     (text, pieces)
+}
+
+/// The character of `hidden` text that separates words, if any: a space before anything else.
+fn boundary_in(hidden: &str) -> Option<char> {
+    let separates = |c: &char| !hyphen::is_letter(*c) && *c != '\u{00AD}';
+    hidden.chars().find(|c| c.is_whitespace()).or_else(|| hidden.chars().find(separates))
 }
 
 /// Where byte `at` of the shown text is in the story.
@@ -130,38 +144,59 @@ fn source_of(pieces: &[Piece], at: usize) -> Option<usize> {
 
 /// The words of `shown` that the paragraph's settings would let hyphenation break, by position.
 fn breakable_words(shown: &str, pieces: &[Piece], pp: &ParaProps) -> Vec<Word> {
-    let min = (pp.hyph_min_word as usize).max(2).max(pp.hyph_after_first.saturating_add(pp.hyph_before_last) as usize);
+    // As composition counts: at least one letter stays on each side of a break.
+    let ends = (pp.hyph_after_first.max(1) as usize).saturating_add(pp.hyph_before_last.max(1) as usize);
+    let min = (pp.hyph_min_word as usize).max(2).max(ends);
     // Where the last letter of the paragraph is.
-    let last_letter = shown.char_indices().rev().find(|(_, c)| c.is_alphabetic()).map(|(i, _)| i);
+    let last_letter = shown.char_indices().rev().find(|&(_, c)| hyphen::is_letter(c)).map(|(i, _)| i);
     words(shown)
-        .filter(|(at, w)| {
-            !w.contains('\u{00AD}')
-                && (pp.hyph_capitalized || !w.starts_with(char::is_uppercase))
-                && w.chars().filter(|&c| hyphenates(c)).count() >= min
-                // The paragraph's last word is left whole unless the paragraph allows it.
-                && (pp.hyph_last_word || last_letter.is_some_and(|l| l >= at.saturating_add(w.len())))
-        })
+        // The paragraph's last word is left whole unless the paragraph allows it.
+        .filter(|(at, w)| pp.hyph_last_word || last_letter.is_some_and(|l| l >= at.saturating_add(w.len())))
         .filter_map(|(at, w)| {
+            // Capitals and length are judged without the apostrophes around a word.
+            let apostrophe = |c: char| matches!(c, '\'' | '’');
+            let trimmed = w.trim_start_matches(apostrophe);
+            let at = at.checked_add(w.len().saturating_sub(trimmed.len()))?;
+            let w = trimmed.trim_end_matches(apostrophe);
+            let breakable = (pp.hyph_capitalized || !w.starts_with(char::is_uppercase)) && w.chars().filter(|&c| hyphenates(c)).count() >= min;
             let end = at.checked_add(w.len())?;
-            let last = w.chars().next_back()?;
+            let last = w.chars().next_back().filter(|_| breakable)?;
             let source_end = source_of(pieces, end.checked_sub(last.len_utf8())?)?.checked_add(last.len_utf8())?;
             Some(Word { text: at..end, source: source_of(pieces, at)?..source_end })
         })
         .collect()
 }
 
-/// The words of `text` with their offsets: whitespace-separated tokens that are not kept whole,
-/// split at punctuation, digits and dashes, and trimmed to their letters.
+/// The words of `text` that composition would hyphenate by its language, with their offsets: those
+/// of [`hyphen::word_end`], outside tokens kept whole and without a discretionary hyphen.
 fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    let not_letter = |c: char| !c.is_alphabetic();
-    let breaks = |c: char| c.is_ascii_punctuation() || c.is_ascii_digit() || matches!(c, '–' | '—');
-    split_offsets(text, char::is_whitespace).filter(|(_, token)| !hyphen::keep_whole(token)).flat_map(move |(token_at, token)| {
-        split_offsets(token, breaks).filter_map(move |(at, part)| {
-            let trimmed = part.trim_start_matches(not_letter);
-            let at = token_at.checked_add(at)?.checked_add(part.len().saturating_sub(trimmed.len()))?;
-            Some((at, trimmed.trim_end_matches(not_letter)))
-        })
-    })
+    split_offsets(text, char::is_whitespace)
+        .filter(|(_, token)| !hyphen::keep_whole(token))
+        .flat_map(|(token_at, token)| words_in(token).into_iter().filter_map(move |(at, w)| Some((token_at.checked_add(at)?, w))))
+}
+
+/// [`words`] of one token.
+fn words_in(token: &str) -> Vec<(usize, &str)> {
+    // Each character with its offset and whether it continues the cluster before it.
+    let chars: Vec<(usize, char, bool)> =
+        token.grapheme_indices(true).flat_map(|(at, cluster)| cluster.char_indices().map(move |(i, c)| (at.saturating_add(i), c, i > 0))).collect();
+    let item = |k: usize| chars.get(k).map(|&(_, c, continues)| (c, continues, false));
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let Some(j) = hyphen::word_end(i, item) else {
+            i = i.saturating_add(1);
+            continue;
+        };
+        let end = chars.get(j).map_or(token.len(), |c| c.0);
+        if !hyphen::discretionary(i, j, item)
+            && let Some((&(at, ..), word)) = chars.get(i).and_then(|c| Some((c, token.get(c.0..end)?)))
+        {
+            out.push((at, word));
+        }
+        i = j;
+    }
+    out
 }
 
 /// [`str::split`] by `is_break`, with the offset of each part.
@@ -369,6 +404,42 @@ mod tests {
         assert!(messages_hiding(text, hidden.clone(), &json!({"hyphenate": true})).is_empty());
         let allowed = messages_hiding(text, hidden, &json!({"hyphenate": true, "hyphLastWord": true}));
         assert!(allowed.len() == 1 && allowed[0].contains("donaudampfschiff") && !allowed[0].contains("versteckt"), "{allowed:?}");
+    }
+
+    #[test]
+    fn an_apostrophe_is_part_of_its_word() {
+        let found = warnings(&[("Ukrainian", "комп'ютер і все")], true);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0]["message"].as_str().unwrap().contains("комп'ютер"), "{found:?}");
+    }
+
+    #[test]
+    fn what_is_not_a_letter_ends_a_word() {
+        // An ellipsis, an index marker and non-breaking hyphens: no part is long enough.
+        for text in ["abc…def und", "abc\u{E00D}def und", "ab\u{2011}cd\u{2011}ef und"] {
+            assert!(warnings(&[("German", text)], true).is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_discretionary_hyphen_at_either_end_of_a_word_leaves_it_alone() {
+        for text in ["\u{AD}donaudampfschiff und ein", "donaudampfschiff\u{AD} und ein"] {
+            assert!(warnings(&[("German", text)], true).is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn each_break_limit_keeps_at_least_one_letter() {
+        // Five letters kept after the break and at least one before it: "abcde" has no break.
+        let para = json!({"hyphenate": true, "hyphMinWord": 5, "hyphAfterFirst": 0, "hyphBeforeLast": 5});
+        assert!(warnings_with(&[("German", "abcde und")], &para).is_empty());
+    }
+
+    #[test]
+    fn hidden_spaces_still_separate_words() {
+        // Hides " XXXX ".
+        let messages = messages_hiding("abc XXXX def und", 3..9, &json!({"hyphenate": true}));
+        assert!(messages.is_empty(), "{messages:?}");
     }
 
     #[test]
