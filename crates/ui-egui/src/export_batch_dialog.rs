@@ -523,7 +523,7 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let key = serde_json::to_string(&job).unwrap_or_default();
     if d.s("previewFor") != key {
         let preview = if job.layouts.iter().any(String::is_empty) {
-            Err(tr("Choose at least one layout."))
+            Err("Choose at least one layout.".to_string())
         } else {
             app.session.execute("file.exportBatch", &json!({"job": job, "dryRun": true})).map_err(|e| e.to_string())
         };
@@ -539,14 +539,14 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
     }
     let files: Vec<String> = d.fields.get("preview").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
     match d.fields.get("previewError").and_then(Value::as_str) {
-        Some(e) => controls.note(ui, e, Note::Error),
+        Some(e) => controls.note(ui, &tr(e), Note::Error),
         None => {
             controls.note(ui, &tr("Files to export: {n}").replace("{n}", &files.len().to_string()), Note::Strong);
             controls.files(ui, &files);
         }
     }
     if let Some(status) = d.fields.get("status").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        controls.note(ui, status, Note::Muted);
+        controls.note(ui, &tr(status), Note::Muted);
     }
     d.fields.insert("job".into(), json!(job));
     d.fields.insert("preset".into(), json!(preset));
@@ -565,7 +565,7 @@ fn reopen(app: &mut DesignApp, d: &Dialog, e: &str) {
 pub fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
     let job = job_of(d);
     if job.layouts.iter().any(String::is_empty) {
-        let e = crate::i18n::tr(&app.ui.language, "Choose at least one layout.").to_string();
+        let e = "Choose at least one layout.".to_string();
         reopen(app, d, &e);
         return Err(e);
     }
@@ -1045,6 +1045,22 @@ mod ui223_export_batch_workflow_tests {
         assert_eq!(job(&h), builtin_presets().into_iter().last().unwrap().job);
         assert_eq!(dialog(&h).s("preset"), "All Layouts in One PDF");
         no_idle_replay(&mut h);
+    }
+
+    /// With no layout chosen, the preview keeps its warning in English and shows it in the interface language.
+    #[test]
+    fn no_layout_warning_is_shown_in_the_interface_language() {
+        let mut app = app();
+        app.ui.language = "de".into();
+        let mut h = harness(app, false);
+        sdk_click(&mut h, "Checkbox", "Tablet H", 0);
+        sdk_click(&mut h, "Checkbox", "Print", 0);
+        assert_eq!(job(&h).layouts, [""]);
+        let english = "Choose at least one layout.";
+        let german = crate::i18n::tr("de", english);
+        assert_ne!(german, english, "the catalog has a German row");
+        assert_eq!(dialog(&h).s("previewError"), english, "the warning stays English");
+        assert!(h.query_by_label(german).is_some(), "the warning is German");
     }
 
     #[test]

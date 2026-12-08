@@ -700,7 +700,18 @@ fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<cr
             st.paragraph.extend(missing_p);
             st.character.extend(missing_c);
         }
-        let new = crate::cmd::object::duplicate_from(d, &src, &ids, to, off)?;
+        let (new, story_map) = crate::cmd::object::duplicate_from_with_story_map(d, &src, &ids, to, off)?;
+        if format == Some(craft_file_formats::Format::DesignCraft) {
+            // Reconnect stories imported together without changing their copied revisions.
+            for new_story in story_map.values() {
+                if let Some(story) = d.story_mut(*new_story)
+                    && let Some((parent, copied_rev)) = story.link
+                    && let Some(new_parent) = story_map.get(&parent)
+                {
+                    story.link = Some((*new_parent, copied_rev));
+                }
+            }
+        }
         *sel = Selection::items(new.clone());
         Ok(new)
     })?;
