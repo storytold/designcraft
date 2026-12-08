@@ -2299,7 +2299,7 @@ mod relink_layer_options_tests {
             let g = item.graphic().unwrap();
             let story = d.story_mut(sid).unwrap();
             Arc::make_mut(story.tables.values_mut().next().unwrap()).cells[0].graphic = Some(g.clone());
-            story.insert_object(0, designcraft_doc::AnchoredObject { item, position: Default::default() });
+            story.insert_object(0, designcraft_doc::AnchoredObject { item, position: Default::default(), caption_id: None });
             Ok(json!({}))
         })
         .unwrap();
