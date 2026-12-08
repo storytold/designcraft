@@ -7,6 +7,9 @@ use super::{Deserialize, Point, Serialize, SnapView, Unit, canvas, dialogs, page
 pub struct ImportRequest {
     pub purpose: String,
     pub target: Option<u64>,
+    /// File names wanted, lower case (Relink to Folder: the missing graphics' names), so the host
+    /// reads only those from a chosen folder. Empty: any.
+    pub wanted: Vec<String>,
 }
 
 pub struct ImportedFile {
@@ -15,20 +18,20 @@ pub struct ImportedFile {
     pub bytes: Vec<u8>,
 }
 
-/// Closed panels, each with where it goes back, in craft-ui's `Workspace::hidden` shape
+/// Closed panels, each with where it goes back, in the dock model's `Workspace::hidden` shape
 /// (`[[panel, location], …]`). A floating panel's entry is where Dock Panel returns it.
 /// Files from before this shape hold an object keyed by panel; it still loads.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(transparent)]
-pub struct HiddenPanels(pub Vec<(String, craft_ui::docking::Location<String>)>);
+pub struct HiddenPanels(pub Vec<(String, craft_behavior::dock::Location<String>)>);
 
 impl<'de> Deserialize<'de> for HiddenPanels {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Shape {
-            List(Vec<(String, craft_ui::docking::Location<String>)>),
-            Keyed(std::collections::BTreeMap<String, craft_ui::docking::Location<String>>),
+            List(Vec<(String, craft_behavior::dock::Location<String>)>),
+            Keyed(std::collections::BTreeMap<String, craft_behavior::dock::Location<String>>),
         }
         let entries = match Shape::deserialize(deserializer)? {
             Shape::List(entries) => entries,
@@ -49,11 +52,11 @@ impl HiddenPanels {
     pub fn contains_key(&self, panel: &str) -> bool {
         self.0.iter().any(|(p, _)| p == panel)
     }
-    pub fn get(&self, panel: &str) -> Option<&craft_ui::docking::Location<String>> {
+    pub fn get(&self, panel: &str) -> Option<&craft_behavior::dock::Location<String>> {
         self.0.iter().find(|(p, _)| p == panel).map(|(_, location)| location)
     }
     /// Record where `panel` goes back, replacing an earlier entry.
-    pub fn insert(&mut self, panel: String, location: craft_ui::docking::Location<String>) {
+    pub fn insert(&mut self, panel: String, location: craft_behavior::dock::Location<String>) {
         self.remove(&panel);
         self.0.push((panel, location));
     }
@@ -79,6 +82,18 @@ pub enum ScreenMode {
     Presentation,
 }
 
+/// Pages selected in the Pages panel for one document (session-only; never carries over to
+/// another document).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PagesSelection {
+    pub uid: u64,
+    pub identity_epoch: u64,
+    pub removal_seq: u64,
+    pub checked_revision: u64,
+    pub pages: Vec<designcraft_doc::PageId>,
+    pub anchor: Option<designcraft_doc::PageId>,
+}
+
 /// A saved workspace: which bars show and where the panels are.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -94,7 +109,7 @@ pub struct SavedWorkspace {
     pub floating: Vec<(String, [f32; 2])>,
     /// Custom panel membership and placement; absent in older workspace files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub docking: Option<craft_ui::docking::Layout<String>>,
+    pub docking: Option<craft_behavior::dock::Layout<String>>,
     #[serde(default, skip_serializing_if = "HiddenPanels::is_empty")]
     pub docking_hidden: HiddenPanels,
     /// The workspace's own iconic column (see [`UiState::icon_groups`]).
@@ -132,6 +147,10 @@ pub struct PdfExportSettings {
     pub compress_images: bool,
     /// Transparency flattener preset (`""` = none, `high`, `medium`, `low`).
     pub flatten: String,
+    /// Whether `flatten` was explicitly chosen (so `""` keeps live transparency rather than
+    /// falling back to `UiState.flattener`, while older builds still read `flatten = ""` cleanly).
+    #[serde(default)]
+    pub flatten_chosen: bool,
     pub spreads: bool,
     pub bleed: bool,
     pub marks_crop: bool,
@@ -150,6 +169,7 @@ impl Default for PdfExportSettings {
             standard: "none".into(),
             compress_images: false,
             flatten: "".into(),
+            flatten_chosen: false,
             spreads: false,
             bleed: true,
             marks_crop: false,
@@ -159,6 +179,23 @@ impl Default for PdfExportSettings {
             marks_offset: "6".into(),
             tagged: true,
         }
+    }
+}
+
+impl PdfExportSettings {
+    /// Whether the Export PDF dialog has not overridden the global flattener preset
+    /// (`UiState.flattener`).
+    pub fn uses_global_flatten(&self) -> bool {
+        !self.flatten_chosen && self.flatten.is_empty()
+    }
+
+    /// The flattener preset to seed the Export PDF dialog, Separations Preview, and the
+    /// `Edit › Transparency Flattener Presets` menu checkmark with (`""` = live transparency,
+    /// `"high"`, `"medium"`, or `"low"`). An unchosen empty value (`""` with
+    /// `flatten_chosen == false`) falls back to `global` (`UiState.flattener`); once explicitly
+    /// chosen (or non-empty), the saved `flatten` value is kept.
+    pub fn resolved_flatten<'a>(&'a self, global: &'a str) -> &'a str {
+        if self.uses_global_flatten() { global } else { &self.flatten }
     }
 }
 
@@ -190,6 +227,8 @@ pub struct UiState {
     pub baseline_grid: bool,
     pub document_grid: bool,
     pub text_threads: bool,
+    /// View › Extras › Show Link Badge: the chain on frames showing a linked file.
+    pub link_badge: bool,
     pub hidden_characters: bool,
     /// View › Structure › Show Tagged Frames.
     pub tagged_frames: bool,
@@ -217,6 +256,10 @@ pub struct UiState {
     /// document it belongs to (a selection never carries over to another document or session).
     #[serde(skip)]
     pub pages_selected_parent: Option<(u64, designcraft_doc::SpreadId)>,
+    /// Pages selected in the Pages panel for one document (session-only; never carries over to
+    /// another document or session).
+    #[serde(skip)]
+    pub pages_selection: Option<PagesSelection>,
     /// The Pages panel's Panel Options.
     pub pages_panel: panels::pages::PanelOptions,
     /// Edit › Color Settings (re-applied at start).
@@ -238,6 +281,8 @@ pub struct UiState {
     /// Width of the Story Editor's style name column, in screen points (set by dragging its bar or by
     /// `view.storyEditorStyleColumn` `width`).
     pub story_editor_style_width: f32,
+    /// View › Story Editor › Show/Hide Paragraph Break Marks.
+    pub story_editor_paragraph_marks: bool,
     /// The Color Picker's component (its radio button, as `PickComp::key`: `h`, `s`, `b`, `l`,
     /// `la`, `lb`, `r`, `g`, `bl`), kept between openings and sessions, as Photoshop's picker is.
     pub color_picker_component: String,
@@ -285,7 +330,7 @@ pub struct UiState {
     /// The panel layout once the user customizes it; `None` is the workspace's default layout
     /// (`panel_docking::default_layout`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub docking: Option<craft_ui::docking::Layout<String>>,
+    pub docking: Option<craft_behavior::dock::Layout<String>>,
     #[serde(default, skip_serializing_if = "HiddenPanels::is_empty")]
     pub docking_hidden: HiddenPanels,
     /// The panel (or the canvas) last clicked or selected in the docking layout, while the panel
@@ -410,6 +455,7 @@ impl Default for UiState {
             baseline_grid: false,
             document_grid: false,
             text_threads: false,
+            link_badge: true,
             hidden_characters: false,
             tagged_frames: false,
             hidden_menu_items: Vec::new(),
@@ -418,6 +464,7 @@ impl Default for UiState {
             story_editor_depth_ruler: true,
             story_editor_style_column: true,
             story_editor_style_width: story_editor::STYLE_COLUMN_WIDTH,
+            story_editor_paragraph_marks: false,
             color_picker_component: "r".into(),
             scripts: vec![
                 ("Number the pages".into(), "# A page-number frame at the bottom of the current page.\nframe.create {\"rect\": [288, 740, 324, 760], \"content\": \"text\", \"text\": \"\"}\ntext.select {\"story\": \"$0.story\", \"anchor\": 0, \"focus\": 0}\ntext.insert {\"text\": \"\\ue000\", \"raw\": true}".into()),
@@ -429,6 +476,7 @@ impl Default for UiState {
             skip_delete_pages_warning: false,
             pages_parents_height: None,
             pages_selected_parent: None,
+            pages_selection: None,
             pages_panel: Default::default(),
             color_settings: None,
             color_profiles: Vec::new(),
@@ -573,6 +621,8 @@ impl CanvasCache {
             patches: 0,
             separations: separations::Preview::default(),
             images: (0, f64::NEG_INFINITY),
+            pixels: None,
+            pixels_generation: 0,
         }
     }
 }
@@ -609,6 +659,10 @@ pub struct CanvasCache {
     /// The [`designcraft_render::images::generation`] the canvas renders with, and when it took
     /// it (ms): finished background decodes are taken up in batches, one render for many.
     pub images: (u64, f64),
+    /// The pixels the canvas texture shows (full resolution, as uploaded), and a counter that
+    /// changes with them: a text highlight inverts what it covers from these, without rendering.
+    pub pixels: Option<std::sync::Arc<designcraft_render::Rendered>>,
+    pub pixels_generation: u64,
 }
 
 #[derive(Default, Clone, Copy, Debug, Serialize)]

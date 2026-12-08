@@ -148,7 +148,13 @@ impl IccProfile {
 }
 
 fn builtin(name: &str, b: Builtin) -> Option<IccProfile> {
-    IccProfile::from_profile(Some(name.to_string()), Arc::new(b.profile().clone())).ok()
+    match IccProfile::from_profile(Some(name.to_string()), Arc::new(b.profile().clone())) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            log::error!("built-in profile {name} unusable: {e}");
+            None
+        }
+    }
 }
 
 /// Built-in RGB working spaces from craft-cms's built-in profiles.

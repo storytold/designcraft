@@ -85,6 +85,13 @@ use crate::{EngineError, Result, Session};
 pub type Run = fn(&mut Session, &Value) -> Result<Value>;
 pub type Enabled = fn(&Session) -> std::result::Result<(), String>;
 
+/// Internal success-postpass policy; no command-info/serialized API change.
+#[derive(Clone, Copy)]
+pub(crate) enum SuccessPasses {
+    Always,
+    IfDocumentChanged(fn(&Session, &Value) -> Option<Value>),
+}
+
 pub struct CommandSpec {
     pub id: &'static str,
     pub label: &'static str,
@@ -97,6 +104,8 @@ pub struct CommandSpec {
     pub journal: bool,
     /// Record an undo step when the document changes.
     pub undoable: bool,
+    /// Opt-in only: an unchanged handler must not trigger unrelated pending layout work.
+    pub(crate) success_passes: SuccessPasses,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -147,6 +156,12 @@ pub fn has_selection(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     if s.active().is_some_and(|d| !d.selection.items.is_empty()) { Ok(()) } else { Err(NOTHING_SELECTED.into()) }
 }
+/// Objects or ruler guides: Step and Repeat copies either, so a page with only a guide selected
+/// keeps the command awake.
+pub fn has_selection_or_guides(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    if s.active().is_some_and(|d| !d.selection.items.is_empty() || !d.selection.guides.is_empty()) { Ok(()) } else { Err(NOTHING_SELECTED.into()) }
+}
 pub fn has_text(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
     if s.active().is_some_and(|d| d.selection.text.is_some()) { Ok(()) } else { Err("no text insertion point".into()) }
@@ -161,14 +176,20 @@ pub fn has_text_or_frames(s: &Session) -> std::result::Result<(), String> {
 }
 
 macro_rules! cmd {
+    (on_document_change($noop:expr) $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
+        $crate::cmd::CommandSpec {
+            success_passes: $crate::cmd::SuccessPasses::IfDocumentChanged($noop),
+            ..$crate::cmd::cmd!($id, $label, [$($m),*], $sc, $params, $en, $run)
+        }
+    };
     ($id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: true }
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: true, success_passes: $crate::cmd::SuccessPasses::Always }
     };
     (query $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: false, undoable: false }
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: false, undoable: false, success_passes: $crate::cmd::SuccessPasses::Always }
     };
     (noundo $id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
-        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: false }
+        $crate::cmd::CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, undoable: false, success_passes: $crate::cmd::SuccessPasses::Always }
     };
 }
 pub(crate) use cmd;
@@ -243,6 +264,8 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(datamerge::specs());
         v.extend(interactive::specs());
         v.extend(preflight::specs());
+        #[cfg(test)]
+        v.extend(test_support::specs());
         v
     })
 }
@@ -396,3 +419,29 @@ pub use layout::chapter_numbering;
 pub use paste_image::{IMAGE_EXTENSIONS, MAX_PASTED_PIXELS, PASTED_IMAGE_NAME, check_pasted_base64, check_pasted_size, pasted_pixels, pasted_png};
 pub use paste_svg::is_svg_markup;
 pub(crate) use place_text::autoflow as place_text_autoflow;
+
+/// Test-only commands: scaffolding the engine's own tests need, never in a shipped build or in another
+/// crate's tests (this module is `#[cfg(test)]`, and `cfg(test)` is not set for a dependency build).
+#[cfg(test)]
+mod test_support {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A command that changes the document and then fails, which no shipping command does any more:
+    /// the engine checks what a failed command leaves behind (one undo step with its own label).
+    pub(super) fn specs() -> Vec<CommandSpec> {
+        vec![cmd!(
+            "test.nestedFailure",
+            "Nested Failure",
+            [],
+            None,
+            "{ids} — turns the frames into text frames, then fails",
+            has_selection,
+            |s, p| {
+                s.execute("object.content", &with_param(p, "type", json!("text")))?;
+                Err(bad("test.nestedFailure", "it fails after the command it ran"))
+            }
+        )]
+    }
+}

@@ -367,7 +367,8 @@ fn ui_only_tools_explain_how_to_connect() {
     ] {
         let r = call(&mut s, name, args);
         assert_eq!(r["isError"], true, "{name}");
-        assert!(text_of(&r).contains("--connect"), "{name}: {}", text_of(&r));
+        // How to reach the window: the launcher's switch, then plain `mcp`.
+        assert!(text_of(&r).contains("AI agents switch") && text_of(&r).contains("designcraft-cli mcp"), "{name}: {}", text_of(&r));
     }
     let r = call(&mut s, "execute", json!({"command": "view.zoomIn"}));
     assert_eq!(r["isError"], true);
@@ -867,4 +868,21 @@ fn stdio_cancel_and_batch_transcript() {
     assert_eq!(replies[1]["error"]["code"], -32600);
     assert_eq!(replies[2], json!([{"jsonrpc": "2.0", "id": 2, "result": {}}]));
     assert_eq!(replies[3], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
+}
+
+#[test]
+fn new_document_refuses_invalid_units_and_lists_ruler_units() {
+    let defs = tool_definitions();
+    let new_doc = defs.iter().find(|t| t["name"] == "new_document").unwrap();
+    assert_eq!(new_doc["inputSchema"]["properties"]["units"]["enum"], json!(designcraft_geom::Unit::ALL));
+
+    let mut s = server();
+    let before = ok(&mut s, "inspect_document", json!({}));
+    let r = call(&mut s, "new_document", json!({"units": "mm", "width": 210, "height": 210}));
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(text_of(&r).contains("`units` must be one of"), "{r}");
+    let r = call(&mut s, "execute", json!({"command": "file.new", "params": {"units": "mm", "width": 210, "height": 210}}));
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(text_of(&r).contains("units must be a ruler unit"), "{r}");
+    assert_eq!(ok(&mut s, "inspect_document", json!({})), before);
 }
