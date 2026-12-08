@@ -58,7 +58,7 @@ pub fn visible(app: &DesignApp) -> bool {
 pub fn title(app: &DesignApp) -> Option<String> {
     let target = app.story_editor?;
     let story = app.session.active().filter(|st| st.uid == target.doc)?.doc.story(target.story)?;
-    let words = story.text.split_whitespace().count().to_string();
+    let words = designcraft_compose::word_count(&story.text).to_string();
     Some(crate::i18n::tr(&app.ui.language, "Story Editor — {count} words").replace("{count}", &words))
 }
 

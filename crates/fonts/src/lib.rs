@@ -208,9 +208,19 @@ pub fn shape_with_context(
 /// Arabic joins (connecting strokes, tatweel and letter variants): InDesign keeps them in Arabic
 /// text with Contextual Alternates off, so `calt` off is dropped there, except over a letter with
 /// a kasra and a small meem: there the alternates fuse the letter and both marks into one glyph,
-/// so the marks can't take a colour of their own.
+/// so the marks can't take a colour of their own. Khmer needs `clig` for correct conjunct forms;
+/// legacy AAT fonts also put essential subscript substitutions behind `liga`. A document's
+/// optional-ligature/tracking settings must not disable these.
 fn script_features<'f>(features: &'f [Feature], script: unicode_script::Script, text: &str) -> std::borrow::Cow<'f, [Feature]> {
     use unicode_script::Script;
+    if script == Script::Khmer {
+        let required = |f: &Feature| f.value == 0 && (f.tag == Tag::new(b"liga") || f.tag == Tag::new(b"clig"));
+        return if features.iter().any(required) {
+            features.iter().filter(|f| !required(f)).copied().collect::<Vec<_>>().into()
+        } else {
+            features.into()
+        };
+    }
     let calt = Tag::new(b"calt");
     let off = |f: &Feature| f.tag == calt && f.value == 0;
     if script != Script::Arabic || !features.iter().any(off) {
@@ -384,13 +394,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn arabic_keeps_contextual_alternates() {
+    fn complex_scripts_keep_required_shaping_features() {
         use unicode_script::Script;
         let off = feature("-calt").unwrap();
         let liga = feature("-liga").unwrap();
-        let tags = |s: Script| script_features(&[off, liga], s, "").iter().map(|f| (f.tag, f.value)).collect::<Vec<_>>();
-        assert_eq!(tags(Script::Arabic), vec![(liga.tag, 0)]);
-        assert_eq!(tags(Script::Latin), vec![(off.tag, 0), (liga.tag, 0)]);
+        let clig = feature("-clig").unwrap();
+        let stylistic = feature("dlig").unwrap();
+        let tags = |s: Script| script_features(&[off, liga, clig, stylistic], s, "").iter().map(|f| (f.tag, f.value)).collect::<Vec<_>>();
+        assert_eq!(tags(Script::Arabic), vec![(liga.tag, 0), (clig.tag, 0), (stylistic.tag, 1)]);
+        assert_eq!(tags(Script::Khmer), vec![(off.tag, 0), (stylistic.tag, 1)]);
+        assert_eq!(tags(Script::Latin), vec![(off.tag, 0), (liga.tag, 0), (clig.tag, 0), (stylistic.tag, 1)]);
     }
 
     #[test]
