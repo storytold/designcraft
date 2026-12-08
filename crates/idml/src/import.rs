@@ -70,6 +70,9 @@ pub struct Imported {
     /// Each story's IDML `Self` → its id in `document`, so a warning that names a story can
     /// point at it.
     pub story_ids: HashMap<String, StoryId>,
+    /// Paragraph style name → the lines of `warnings` its own definition gave (its bullet glyph
+    /// could not be read), so a caller that takes only some styles reports only theirs.
+    pub style_warnings: HashMap<String, Vec<String>>,
 }
 
 /// Import with a custom reader for linked files, reporting the problems that did not stop it.
@@ -122,6 +125,7 @@ pub fn import_idml_report_with_fonts(
     }
     warnings.append(&mut im.warnings);
     let story_ids = im.story_ids.clone();
+    let style_warnings = std::mem::take(&mut im.style_warnings);
     // `finish` resolves what needs the whole document (hyperlinks, #1446) and so reports its own
     // warnings; it is called after this append, so they come back with the document.
     let (mut document, finishing) = im.finish(&root).map_err(|e| match e {
@@ -132,7 +136,7 @@ pub fn import_idml_report_with_fonts(
     warnings.extend(finishing);
     warnings.extend(document.fix_parent_bases());
     document.check().map_err(|e| IdmlError::Invalid(e.to_string()))?;
-    Ok(Imported { document, warnings, story_ids })
+    Ok(Imported { document, warnings, story_ids, style_warnings })
 }
 
 struct ItemCtx {
@@ -162,9 +166,16 @@ struct Importer<'r> {
     previews: &'r HashMap<String, Arc<Vec<u8>>>,
     /// See [`import_idml_report_with_fonts`].
     glyph_char: GlyphChar<'r>,
-    /// (family, style, glyph id) → what `glyph_char` found, so a font's `cmap` is searched, and a
-    /// missing font warned about, once and not for every paragraph.
-    glyph_chars: HashMap<(String, String, u32), Option<char>>,
+    /// (family, style, glyph id) → the character `glyph_char` found, or the warning why there is
+    /// none, so a font's `cmap` is searched once and not for every paragraph.
+    glyph_chars: HashMap<(String, String, u32), std::result::Result<char, String>>,
+    /// The bullet glyphs warned about, with no style named taken as Regular, so one glyph is
+    /// warned about once; how many there were, for the cap on those lines.
+    bullet_warned: HashSet<(String, String, u32)>,
+    /// The warning of the last bullet glyph that could not be read, for `style_warnings`.
+    bullet_warning: Option<String>,
+    /// See [`Imported::style_warnings`].
+    style_warnings: HashMap<String, Vec<String>>,
     next_id: u64,
     /// Cells every table in this import has reserved. One table is capped, but a file chooses
     /// how many tables it has, so the cap has to be document-wide as well (noted in review).
@@ -283,6 +294,9 @@ impl<'r> Importer<'r> {
             previews,
             glyph_char,
             glyph_chars: HashMap::new(),
+            bullet_warned: HashSet::new(),
+            bullet_warning: None,
+            style_warnings: HashMap::new(),
             next_id: 0,
             table_cells: 0,
             table_warnings: 0,

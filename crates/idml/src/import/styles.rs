@@ -76,7 +76,13 @@ impl<'r> Importer<'r> {
             let name = names::style_name_in(PARA_BUILTINS, e.get("Name").unwrap_or(""));
             let based_on = if name == designcraft_doc::NO_PARA_STYLE { None } else { self.based_on(e, true) };
             let next_style = e.get("NextStyle").map(|n| self.para_style_ref(n)).filter(|n| *n != name);
+            self.bullet_warning = None;
             let para = self.para_attrs(e);
+            // A later definition of the same name replaces the style, and so its warnings.
+            match self.bullet_warning.take() {
+                Some(w) => self.style_warnings.insert(name.clone(), vec![w]),
+                None => self.style_warnings.remove(&name),
+            };
             let chars = self.char_attrs(e);
             let s = ParagraphStyle { name: name.clone(), based_on, next_style, para, chars, shortcut: String::new() };
             match self.styles.para_mut(&name) {

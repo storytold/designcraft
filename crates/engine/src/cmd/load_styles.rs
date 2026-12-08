@@ -19,7 +19,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Load Styles…",
             [],
             None,
-            "{path | base64, name?: the file's name (`.idml` reads IDML), paragraph?: [name], character?: [name], conflicts?: redefine|useExisting|autoRename} — paragraph and character styles of another document (.designcraft or .idml): all of a kind, or the named ones (`[]`: none). The styles, swatches and lists they name come along where this document has none. A style this document defines differently under the same name takes the loaded definition (redefine, the default), stays as it is (useExisting), or the loaded one gets a new name (autoRename) → {paragraph: {added, replaced, renamed: {name: new name}}, character: {…}, swatches: [name], warnings?: [what the import of an .idml file could not keep, such as a bullet glyph of a font that is not available]}",
+            "{path | base64, name?: the file's name (`.idml` reads IDML), paragraph?: [name], character?: [name], conflicts?: redefine|useExisting|autoRename} — paragraph and character styles of another document (.designcraft or .idml): all of a kind, or the named ones (`[]`: none). The styles, swatches and lists they name come along where this document has none. A style this document defines differently under the same name takes the loaded definition (redefine, the default), stays as it is (useExisting), or the loaded one gets a new name (autoRename) → {paragraph: {added, replaced, renamed: {name: new name}}, character: {…}, swatches: [name], warnings?: [what the import of an .idml file could not keep of the paragraph styles loaded, such as a bullet glyph of a font that is not available]}",
             has_doc,
             load
         ),
@@ -78,8 +78,9 @@ impl Kind {
     }
 }
 
-/// The document a command reads styles from.
-fn source(p: &Value, id: &str) -> Result<(Document, Vec<String>)> {
+/// The document a command reads styles from, with what the import of an `.idml` file warned
+/// about each paragraph style (see [`designcraft_idml::Imported::style_warnings`]).
+fn source(p: &Value, id: &str) -> Result<(Document, HashMap<String, Vec<String>>)> {
     let (bytes, name) = match (str_param(p, "path"), str_param(p, "base64")) {
         (_, Some(b)) => (super::file::base64_decode(b), str_param(p, "name").unwrap_or("").to_string()),
         (Some(path), None) => (crate::io::read_file(path).map_err(|e| bad(id, e))?, path.to_string()),
@@ -87,10 +88,10 @@ fn source(p: &Value, id: &str) -> Result<(Document, Vec<String>)> {
     };
     if craft_file_formats::detect(&name, &bytes) == Some(craft_file_formats::Format::Idml) {
         designcraft_idml::import_idml_report_with_fonts(&bytes, &|_| None, &std::collections::HashMap::new(), &super::interchange::glyph_char)
-            .map(|r| (r.document, r.warnings))
+            .map(|r| (r.document, r.style_warnings))
             .map_err(|e| bad(id, e.to_string()))
     } else {
-        super::file::from_bytes(&bytes).map(|d| (d, Vec::new())).map_err(|e| bad(id, e.to_string()))
+        super::file::from_bytes(&bytes).map(|d| (d, HashMap::new())).map_err(|e| bad(id, e.to_string()))
     }
 }
 
@@ -242,7 +243,7 @@ fn check_based_on_cycles(styles: &Styles, loaded: &[(bool, String)]) -> Result<(
 }
 
 fn load(s: &mut Session, p: &Value) -> Result<Value> {
-    let (src, warnings) = source(p, ID)?;
+    let (src, style_warnings) = source(p, ID)?;
     let conflict = conflict_param(p)?;
     let (paragraph, character) = (names(p, "paragraph")?, names(p, "character")?);
     let doc = s.doc()?.doc.clone();
@@ -252,8 +253,15 @@ fn load(s: &mut Session, p: &Value) -> Result<Value> {
     let (mut swatches, mut lists): (HashSet<String>, HashSet<String>) = Default::default();
     // (kind, name here) of every style that came in, for the based-on check.
     let mut loaded: Vec<(bool, String)> = Vec::new();
+    // What the import warned about the paragraph styles that come in, and not about the others.
+    let mut warnings: Vec<String> = Vec::new();
     for theirs in &src.styles.paragraph {
         let Some(action) = para.actions.remove(&theirs.name).filter(|a| *a != Action::Skip) else { continue };
+        for w in style_warnings.get(&theirs.name).into_iter().flatten() {
+            if !warnings.contains(w) {
+                warnings.push(w.clone());
+            }
+        }
         let mut style = theirs.clone();
         para.follow(&mut style.name);
         style.based_on.iter_mut().chain(&mut style.next_style).for_each(|n| para.follow(n));

@@ -3462,6 +3462,68 @@ fn glyph_with_font_bullet_maps_to_its_character_or_falls_back_to_the_text_font()
     assert_eq!(bullet(&r.document, "Arrow3"), text_font);
 }
 
+/// A style based on a glyph bullet whose own bullet is Unicode keeps the bullet font it inherits,
+/// even when the base's glyph can't be read and the base falls back to the text font. A glyph
+/// bullet whose font is the text font (`$ID/`) becomes `•` with a warning, not the base's
+/// character in the text font. The warnings are also kept per style (#2620).
+#[test]
+fn styles_based_on_a_glyph_bullet_keep_their_own_bullet_and_font() {
+    let styles = STYLES.replace(
+        "    </ParagraphStyleGroup>",
+        r#"      <ParagraphStyle Self="ParagraphStyle/Arrow" Name="Arrow" BulletsAndNumberingListType="BulletList">
+        <Properties>
+          <BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="23"/>
+          <BulletsFont type="string">Webdings</BulletsFont>
+          <BulletsFontStyle type="string">Regular</BulletsFontStyle>
+        </Properties>
+      </ParagraphStyle>
+      <ParagraphStyle Self="ParagraphStyle/Dingbat" Name="Dingbat">
+        <Properties>
+          <BasedOn type="object">ParagraphStyle/Arrow</BasedOn>
+          <BulletChar BulletCharacterType="UnicodeOnly" BulletCharacterValue="56"/>
+        </Properties>
+      </ParagraphStyle>
+      <ParagraphStyle Self="ParagraphStyle/Plain" Name="Plain">
+        <Properties>
+          <BasedOn type="object">ParagraphStyle/Arrow</BasedOn>
+          <BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="24"/>
+          <BulletsFont type="string">$ID/</BulletsFont>
+        </Properties>
+      </ParagraphStyle>
+    </ParagraphStyleGroup>"#,
+    );
+    let bytes = zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", &styles),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ]);
+    let bullet = |d: &Document, name: &str| {
+        let (p, _) = d.styles.resolve_para_style(name);
+        (p.bullet_char, p.bullet_font, p.bullet_font_style)
+    };
+    let text_font = ("\u{2022}".to_string(), String::new(), String::new());
+    let dingbat = ("8".to_string(), "Webdings".to_string(), "Regular".to_string());
+
+    // Webdings available: the base resolves, the Unicode bullet is drawn in Webdings, and the
+    // glyph whose font is the text font is not the base's `4`.
+    let fonts = |family: &str, _: &str, gid: u32| (family == "Webdings" && gid == 23).then_some('4');
+    let r = crate::import_idml_report_with_fonts(&bytes, &|_| None, &std::collections::HashMap::new(), &fonts).unwrap();
+    assert_eq!(bullet(&r.document, "Dingbat"), dingbat);
+    assert_eq!(bullet(&r.document, "Plain"), text_font);
+    assert!(r.warnings.iter().any(|w| w.contains("bullet glyph 24")), "{:?}", r.warnings);
+    assert!(r.style_warnings.contains_key("Plain") && !r.style_warnings.contains_key("Arrow"), "{:?}", r.style_warnings);
+
+    // No fonts: the base falls back to the text font, the Unicode bullet based on it does not.
+    let r = import_idml_report(&bytes, &|_| None).unwrap();
+    assert_eq!(bullet(&r.document, "Arrow"), text_font);
+    assert_eq!(bullet(&r.document, "Dingbat"), dingbat);
+    assert!(r.style_warnings.contains_key("Arrow") && !r.style_warnings.contains_key("Dingbat"), "{:?}", r.style_warnings);
+}
+
 /// InDesign can write `AppliedFont` with its `$ID/` prefix (`$ID/Source Serif 4`). The text is
 /// set in that family instead of counting as a missing font drawn in the fallback.
 #[test]

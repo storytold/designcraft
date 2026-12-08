@@ -161,13 +161,24 @@ pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Pat
 }
 
 /// The character that draws glyph `gid` of an available font `family` `style`, for a bullet IDML
-/// stores as a glyph (#2620). None when the font isn't available: another font's glyph ids differ.
+/// stores as a glyph (#2620). None when that font isn't available: glyph ids belong to one font
+/// file, so neither another style nor a substitute font may stand in. With no style named the
+/// bullet is drawn in the paragraph's style, so every style of the family must agree.
 pub(crate) fn glyph_char(family: &str, style: &str, gid: u32) -> Option<char> {
-    let db = designcraft_fonts::FontDb::global();
-    if !db.has_family(family) {
-        return None;
+    let fonts = designcraft_fonts::FontDb::global().scoped(0);
+    let in_style = |style: &str| fonts.exact_face(family, style).and_then(|face| face.char_for_glyph(gid));
+    if !style.is_empty() {
+        return in_style(style);
     }
-    db.face(family, if style.is_empty() { "Regular" } else { style }).char_for_glyph(gid)
+    let mut found = None;
+    for style in fonts.styles(family) {
+        let c = in_style(&style)?;
+        if found.is_some_and(|f| f != c) {
+            return None;
+        }
+        found = Some(c);
+    }
+    found
 }
 
 /// Import IDML bytes; `package` is the package's file (its folder is where links are looked for).
@@ -201,7 +212,7 @@ fn import_report_with_previews(
             None
         }
     };
-    let designcraft_idml::Imported { mut document, warnings, story_ids } =
+    let designcraft_idml::Imported { mut document, warnings, story_ids, .. } =
         designcraft_idml::import_idml_report_with_fonts(bytes, &read, previews, &glyph_char).map_err(|e| EngineError::Other(e.to_string()))?;
     resolve_pdf_crops(&mut document);
     #[cfg(not(target_arch = "wasm32"))]

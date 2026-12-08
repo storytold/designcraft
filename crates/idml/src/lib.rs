@@ -30,7 +30,7 @@
 //!   cross-reference markers, text variables, conditions, XML structure (`XML/*` parts).
 //! - Page-item overrides of parent items (only the page's `OverrideList` is read),
 //!   parent-of-parent page mapping beyond `AppliedMaster`, alternate layouts, liquid object constraints.
-//! - Nested/GREP/line styles, bullets & numbering details (bullet glyph, number format), OpenType
+//! - Nested/GREP/line styles, bullets & numbering details (number format), OpenType
 //!   feature flags, paragraph borders, grid alignment, custom dashed stroke styles; column rule
 //!   stroke type and overprint.
 //! - Mixed inks, gradient stop opacity, gradient feather stops between the first and last, its

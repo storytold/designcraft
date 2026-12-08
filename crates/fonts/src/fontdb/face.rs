@@ -292,16 +292,22 @@ impl FontFace {
         crate::psname::instance_postscript_name(&self.skrifa()?, &self.coords)
     }
 
-    /// A character that draws glyph `gid` (the lowest the `cmap` maps to it), or None. A symbol
-    /// font maps U+F020–U+F0FF; the byte that also reaches the glyph is returned instead, as
-    /// typed in that font (Webdings `4` rather than U+F034).
+    /// A character that draws glyph `gid`: the lowest the `cmap` lists for it, leaving out control
+    /// characters and the soft hyphen, which text never draws. None when no such character
+    /// reaches it. A symbol font's glyph comes back as the private-use character it is listed
+    /// under (Webdings U+F034, not `4`): the byte reaches the glyph only through a lookup of one
+    /// character, so [`Self::covers`] doesn't count it and a fallback font would draw it.
     pub fn char_for_glyph(&self, gid: u32) -> Option<char> {
         if gid == 0 || self.is_placeholder() {
             return None;
         }
-        let c = self.chars().into_iter().find(|&(_, g)| g == gid)?.0;
-        let byte = (c as u32).checked_sub(0xF000).filter(|b| (0x20..=0xFF).contains(b)).and_then(char::from_u32);
-        Some(byte.filter(|b| self.glyph_for(*b) == gid).unwrap_or(c))
+        self.skrifa()?
+            .charmap()
+            .mappings()
+            .filter(|&(_, g)| g.to_u32() == gid)
+            .filter_map(|(cp, _)| char::from_u32(cp))
+            .filter(|&c| !c.is_control() && c != '\u{AD}')
+            .min()
     }
 
     /// Glyph id for `c` (0 = .notdef).
