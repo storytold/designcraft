@@ -29,8 +29,7 @@ fn save_conflict_from_the_save_menu_preserves_the_other_session() {
 }
 
 fn idml_app(path: &std::path::Path) -> DesignApp {
-    let mut services = Services::default();
-    services.write = Some(Box::new(|path, bytes| std::fs::write(path, bytes).map_err(|e| e.to_string())));
+    let services = Services { write: Some(Box::new(|path, bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()))), ..Services::default() };
     let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
     app.session.prefs.save_format = designcraft_engine::SaveFormat::Idml;
     app.run("file.new", json!({})).unwrap();
