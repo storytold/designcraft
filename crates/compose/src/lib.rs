@@ -6047,6 +6047,10 @@ fn vertical_justify(
     if spanned && f.opts.vertical_justification == VerticalJustification::Justify {
         return;
     }
+    // How far the lowest descenders already reach before any line moves: a column that Top
+    // leaves with its last line's descenders past the frame's bottom edge holds the others no
+    // higher, so the columns of a frame end on the same baseline.
+    let top_ink = ft.lines.iter().map(|l| l.baseline + l.descent.max(0.0)).fold(f64::NEG_INFINITY, f64::max);
     // Per column (or all lines together).
     let ncols = if spanned { 1 } else { ft.columns.len().max(1) as u32 };
     for c in 0..ncols {
@@ -6067,15 +6071,17 @@ fn vertical_justify(
         let ink_bottom = idx.iter().map(|&i| ft.lines[i].baseline + ft.lines[i].descent).fold(tables, f64::max);
         // The bottom of the text is the last baseline, as the top is the first baseline: the
         // descenders of the last line hang below it, into the bottom inset. With Bottom and
-        // Justify they stay inside the frame: above its bottom edge and, in a shaped frame, inside
-        // its outline, so the last baseline stays above the inset when the inset is smaller than
-        // the descent. Above footnotes, and in vertical frames, the descenders stay inside the
+        // Justify they stay inside the frame when the text has room to move: above its bottom edge
+        // (or no lower than the descenders of a line that Top already leaves past it) and, in a
+        // shaped frame, inside its outline, so the last baseline stays above the inset when the
+        // inset is smaller than the descent. A last line that cannot move keeps its descenders
+        // where Top sets them, even past the edge. Above footnotes, and in vertical frames, the descenders stay inside the
         // text area, as when the lines are fitted.
         // `space`: the room under the bottom of the text.
         let inside = f.vertical || note_top <= f.area.y1;
         let space = if inside { limit - ink_bottom } else { limit - last_baseline };
         let last_inside = !inside && f.opts.vertical_justification != VerticalJustification::Center;
-        let frame_bottom = f.area.y1 + if f.opts.inset[2].is_finite() { f.opts.inset[2] } else { 0.0 };
+        let frame_bottom = (f.area.y1 + if f.opts.inset[2].is_finite() { f.opts.inset[2] } else { 0.0 }).max(top_ink);
         let bare = f.outline.as_ref().filter(|_| last_inside).map(|o| o.without_inset());
         // Center and Bottom move the lines together: the nearest text wrap under them is the
         // bottom of the room they move down into, so the room is the least any line has before a
@@ -6100,6 +6106,14 @@ fn vertical_justify(
             })
             .collect();
         let n = rows.last().copied().unwrap_or(0);
+        // The row of each column's bottom line: when a paragraph spans the columns, every column
+        // has one, not only the last line in list order.
+        let mut column_last = vec![0usize; ft.lines.iter().map(|l| l.column as usize + 1).max().unwrap_or(1)];
+        for (&i, &k) in idx.iter().zip(&rows) {
+            let c = ft.lines[i].column as usize;
+            column_last[c] = column_last[c].max(k);
+        }
+        let bottom_line = |i: usize, k: usize| k == column_last[ft.lines[i].column as usize];
         // Paragraph Spacing Limit: with Justify the space goes between paragraphs, up to the limit
         // each; what is left spreads over every line (all of it with no limit).
         let mut starts = vec![false; n + 1];
@@ -6169,7 +6183,7 @@ fn vertical_justify(
                 let l = &ft.lines[i];
                 let ink = l.baseline + l.descent + shift[k];
                 let below = if k == n { !last_inside || ink <= frame_bottom + 1e-9 } else { ink <= limit + 1e-9 };
-                shift[k] <= 0.0 || (below && in_outline(l, shift[k], k == n))
+                shift[k] <= 0.0 || (below && in_outline(l, shift[k], bottom_line(i, k)))
             }) && clear(shift)
         };
         // The room in 0..=`top` at which a moved line's band (from its top down to its baseline, or
@@ -6193,7 +6207,7 @@ fn vertical_justify(
                 let l = &ft.lines[i];
                 let desc = if inside { l.descent.max(0.0) } else { 0.0 };
                 // The last row's descenders, tested against the outline itself.
-                let ink = (bare.is_some() && k == n).then(|| l.baseline + l.descent.max(0.0));
+                let ink = (bare.is_some() && bottom_line(i, k)).then(|| l.baseline + l.descent.max(0.0));
                 for &y in &corners {
                     for v in [y + d - (l.baseline - l.ascent), y - d - (l.baseline + desc)].into_iter().chain(ink.map(|e| y - e)) {
                         for (c, s) in knots.windows(2).zip(at.windows(2)) {

@@ -3210,9 +3210,29 @@ fn vertical_justification_keeps_lines_inside_a_shaped_frame() {
     assert!(ink <= 260.0 + 1e-6 && ink > 260.0 - 1e-3, "Bottom: last baseline at {}, descenders end at {ink}", last.baseline);
 }
 
+/// The columns of a frame end on one baseline: a column whose last line Top already sets with
+/// its descenders past the frame's bottom edge doesn't leave a shorter column higher.
+#[test]
+fn vertical_justification_ends_the_columns_on_one_baseline() {
+    use designcraft_doc::VerticalJustification::{Bottom, Justify};
+    for mode in [Bottom, Justify] {
+        let (mut d, sid, fid) = doc_with(&["gypsy"; 7].join("\n"), Rect::new(0.0, 0.0, 300.0, 56.13), ParaAttrs::default());
+        let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+        o.columns = 2;
+        o.vertical_justification = mode;
+        o.inset = [0.0; 4];
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        let last_of = |c: u32| lines.iter().filter(|l| l.column == c).map(|l| l.baseline).fold(f64::NEG_INFINITY, f64::max);
+        assert!(lines.iter().any(|l| l.column == 1), "{mode:?}: {lines:?}");
+        assert!((last_of(0) - last_of(1)).abs() < 1e-6, "{mode:?}: last baselines {} and {}", last_of(0), last_of(1));
+    }
+}
+
 /// In a shaped frame, Center and Bottom move every line until its slot reaches the outline at its
-/// baseline: an earlier line's descenders may cross the outline, as the last line's do. A frame
-/// full width down to 20 pt and half width below it holds the first line's baseline at 20 pt.
+/// baseline: an earlier line's descenders may cross the outline, as the last line's do under
+/// Center. A frame full width down to 20 pt and half width below it holds the first line's
+/// baseline at 20 pt.
 #[test]
 fn vertical_justification_lets_earlier_descenders_cross_a_shaped_frame() {
     use designcraft_doc::VerticalJustification::{Bottom, Center};
