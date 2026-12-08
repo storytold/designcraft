@@ -541,7 +541,12 @@ fn object_style_story_direction_round_trips() {
     let os = back.styles.object_style("Hung Only").unwrap();
     assert_eq!((os.optical_margin, os.story_direction), (Some(hung), None));
     for (name, dir) in [("Hebrew Frame", Some(TextDirection::RightToLeft)), ("English Frame", Some(TextDirection::LeftToRight)), ("Plain", None)] {
-        assert_eq!(back.styles.object_style(name).unwrap().story_direction, dir, "{name}");
+        let os = back.styles.object_style(name).unwrap();
+        assert_eq!(os.story_direction, dir, "{name}");
+        // A direction-only style comes back setting Optical Margin off at the default size: with
+        // Story Options on, InDesign always defines it (only Story Direction can be unset).
+        let om = dir.map(|_| designcraft_doc::OpticalMargin::default());
+        assert_eq!(os.optical_margin, om, "{name}");
     }
     // Optical Margin Alignment and its size come along in the same StoryPreference.
     let os = back.styles.object_style("Hung").unwrap();
