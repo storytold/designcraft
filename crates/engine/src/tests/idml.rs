@@ -354,6 +354,28 @@ fn named_lists_round_trip_through_idml() {
     assert_eq!(st.paras[0].para.start_at, Some(Some(5)));
 }
 
+/// A PDF compatible .ai is placed as a PDF: the page asked for, and only a page it has.
+#[test]
+fn a_pdf_compatible_illustrator_file_places_the_page_asked_for() {
+    let dir = std::env::temp_dir().join(format!("dc-ai-page-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (pdf, ai) = (dir.join("two.pdf"), dir.join("two.ai"));
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    s.execute("file.exportPdf", &json!({"path": pdf.to_string_lossy()})).unwrap();
+    let mut bytes = std::fs::read(&pdf).unwrap();
+    bytes.extend_from_slice(b"\n% /AIPrivateData1\n");
+    std::fs::write(&ai, bytes).unwrap();
+    let mut t = Session::new();
+    t.execute("file.new", &json!({})).unwrap();
+    assert!(t.execute("file.place", &json!({"path": ai.to_string_lossy(), "pdfPage": 3})).is_err());
+    let r = t.execute("file.place", &json!({"path": ai.to_string_lossy(), "pdfPage": 2, "x": 20, "y": 30})).unwrap();
+    let d = t.doc().unwrap().doc.clone();
+    let g = d.item(ItemId(r["id"].as_u64().unwrap())).unwrap().graphic().unwrap().clone();
+    assert_eq!(d.assets[&g.asset].page, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// IDML says which page of a placed PDF shows and which box its graphic spans, so InDesign opens
 /// it at the same size and position; importing it back gives the same page, crop and geometry.
 #[test]
@@ -378,7 +400,7 @@ fn placed_pdf_page_and_crop_round_trip_through_idml() {
     let mut spreads = String::new();
     for i in 0..zip.len() {
         let mut f = zip.by_index(i).unwrap();
-        if f.name().starts_with("Spreads/") {
+        if f.name().unwrap().starts_with("Spreads/") {
             std::io::Read::read_to_string(&mut f, &mut spreads).unwrap();
         }
     }
@@ -406,7 +428,7 @@ fn placed_pdf_page_and_crop_round_trip_through_idml() {
         let mut f = zip.by_index(i).unwrap();
         let mut body = String::new();
         std::io::Read::read_to_string(&mut f, &mut body).unwrap();
-        out.start_file(f.name(), zip::write::SimpleFileOptions::default()).unwrap();
+        out.start_file(f.name().unwrap(), zip::write::SimpleFileOptions::default()).unwrap();
         std::io::Write::write_all(&mut out, body.replace(r#"PageNumber="2""#, r#"PageNumber="4294967295""#).as_bytes()).unwrap();
     }
     let hostile = designcraft_idml::import_idml(&out.finish().unwrap().into_inner()).unwrap();
@@ -440,14 +462,14 @@ fn idml_placed_pdf_cropped_to_its_media_box_gets_media_box_bounds() {
         let mut f = zip.by_index(i).unwrap();
         let mut body = Vec::new();
         std::io::Read::read_to_end(&mut f, &mut body).unwrap();
-        if f.name().starts_with("Spreads/") {
+        if f.name().unwrap().starts_with("Spreads/") {
             let text = String::from_utf8(body).unwrap().replace(r#"PDFCrop="CropTrim""#, r#"PDFCrop="CropMedia""#);
             let start = text.find("<GraphicBounds ").unwrap();
             let end = start + text[start..].find("/>").unwrap() + 2;
             body = format!("{}{}", &text[..start], &text[end..]).into_bytes();
             edited = true;
         }
-        out.start_file(f.name(), zip::write::SimpleFileOptions::default()).unwrap();
+        out.start_file(f.name().unwrap(), zip::write::SimpleFileOptions::default()).unwrap();
         std::io::Write::write_all(&mut out, &body).unwrap();
     }
     assert!(edited);
@@ -622,7 +644,7 @@ fn with_attr_set(package: &[u8], name: &str, value: &str) -> (Vec<u8>, usize) {
         let mut f = zip.by_index(i).unwrap();
         let mut body = Vec::new();
         std::io::Read::read_to_end(&mut f, &mut body).unwrap();
-        if f.name().ends_with(".xml")
+        if f.name().unwrap().ends_with(".xml")
             && let Ok(text) = String::from_utf8(body.clone())
         {
             let (text, a) = replace_values(&text, &format!(" {name}=\""), '"', value);
@@ -632,7 +654,7 @@ fn with_attr_set(package: &[u8], name: &str, value: &str) -> (Vec<u8>, usize) {
             count += a + b + c + d;
             body = text.into_bytes();
         }
-        out.start_file(f.name(), zip::write::SimpleFileOptions::default()).unwrap();
+        out.start_file(f.name().unwrap(), zip::write::SimpleFileOptions::default()).unwrap();
         std::io::Write::write_all(&mut out, &body).unwrap();
     }
     (out.finish().unwrap().into_inner(), count)

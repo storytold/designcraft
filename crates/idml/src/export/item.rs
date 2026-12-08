@@ -1,4 +1,4 @@
-use super::common::{affine_s, bool_s, pct, uid, with_props};
+use super::common::{affine_s, bool_s, color_percent, tint_value, uid, with_props};
 use super::{Affine, ColumnsKind, Content, El, Ex, Item, Node, OBJECT_BUILTINS, PathData, Shape, TextFrameOptions, base64_encode, names, num, pt};
 
 impl<'a> Ex<'a> {
@@ -61,7 +61,7 @@ impl<'a> Ex<'a> {
         el.set("AppliedObjectStyle", names::style_self("ObjectStyle", OBJECT_BUILTINS, os));
         el.set("ItemTransform", affine_s(xf));
         el.set("FillColor", self.sw(&it.fill.swatch));
-        el.set("FillTint", pct(it.fill.tint as f64));
+        el.set("FillTint", tint_value(it.fill.tint));
         el.set("OverprintFill", bool_s(it.fill.overprint));
         if let Some([x0, y0, x1, y1]) = it.fill.gradient_vector {
             // Gradient Swatch tool vector: start, length and angle in the item's space.
@@ -118,6 +118,12 @@ impl<'a> Ex<'a> {
             }
         }
         el.push(text_wrap_pref(&it.wrap));
+        let export_option = object_export_option(it);
+        if !matches!(it.content, Content::Graphic(_))
+            && let Some(x) = export_option.clone()
+        {
+            el.push(x);
+        }
         match &it.content {
             Content::Group { items } => {
                 for c in items {
@@ -137,6 +143,10 @@ impl<'a> Ex<'a> {
                             .attr("FittingOnEmptyFrame", names::fitting_out(g.auto_fit))
                             .attr("FittingAlignment", names::anchor_out(g.fit_align)),
                     );
+                }
+                // InDesign writes a graphic frame's export options after its fitting, before the image.
+                if let Some(x) = export_option {
+                    el.push(x);
                 }
                 if let Some(asset) = d.assets.get(&g.asset) {
                     let e = self.image_el(asset, g);
@@ -325,7 +335,7 @@ impl<'a> Ex<'a> {
             && let Some(id) = self.swatch_ids.get(&g.fill.swatch)
         {
             el.set("FillColor", id.clone());
-            el.set("FillTint", pct(g.fill.tint as f64));
+            el.set("FillTint", tint_value(g.fill.tint));
         }
         let wanted = !data.is_empty() && embedding;
         // An image with no link of its own has nowhere else to live, so it is always embedded
@@ -394,6 +404,19 @@ impl<'a> Ex<'a> {
 }
 
 /// `rule_color` is the IDML reference of the column rule's swatch.
+/// An item's Object Export Options as InDesign writes them: typed-in alt text (`SourceCustom`,
+/// tagged from structure), or decorative (`SourceDecorativeImage`, an artifact). None for an item
+/// with neither, so its IDML is as before; InDesign takes its defaults for the other options.
+fn object_export_option(it: &Item) -> Option<El> {
+    let decorative = it.export_options.artifact;
+    if it.alt_text.is_empty() && !decorative {
+        return None;
+    }
+    let tag = if decorative { "TagArtifact" } else { "TagFromStructure" };
+    let (source, text) = if it.alt_text.is_empty() { ("SourceDecorativeImage", "$ID/") } else { ("SourceCustom", it.alt_text.as_str()) };
+    Some(El::new("ObjectExportOption").attr("AltTextSourceType", source).attr("CustomAltText", text).attr("ApplyTagType", tag))
+}
+
 /// `TextWrapPreference` of a page item or a placed graphic.
 fn text_wrap_pref(w: &designcraft_doc::TextWrap) -> El {
     let paths: Vec<_> = w.path.iter().filter(|p| !p.is_empty()).map(path_geometry_value).collect();
@@ -435,7 +458,7 @@ pub(super) fn text_frame_pref(o: &TextFrameOptions, rule_color: &str) -> El {
             no_line_breaks: o.auto_size_no_line_breaks,
             column_rule_override: o.column_rule,
             column_rule_width: Some(o.column_rule_weight),
-            column_rule_tint: Some(f64::from(o.column_rule_tint) * 100.0),
+            column_rule_tint: Some(color_percent(o.column_rule_tint)),
             column_rule_offset: Some(o.column_rule_offset),
             column_rule_top_inset: Some(o.column_rule_top_inset),
             column_rule_bottom_inset: Some(o.column_rule_bottom_inset),
