@@ -25,10 +25,10 @@ fn close_blocks(list: &mut Option<&str>, pre: &mut Option<(String, String)>, out
 
 /// Nesting limit for stories inside stories (table cells, footnotes, tables in cells), so a deeply
 /// nested or cyclic document can't recurse without bound.
-const MAX_DEPTH: usize = 8;
+pub(crate) const MAX_DEPTH: usize = 8;
 
 /// The table anchored in `pf` if its anchor run is visible (neither hidden nor deleted).
-fn visible_table<'a>(
+pub(crate) fn visible_table<'a>(
     doc: &Document,
     st: &'a Story,
     pf: &story::ParaFormat,

@@ -5,7 +5,9 @@ use super::css::stylesheet_with;
 use super::fonts::font_file;
 use super::html::{Body, body_html};
 use super::markup::{EpubError, language_tag, story_markup, xml_attr, xml_text};
+use super::story_writer::{MAX_DEPTH, visible_table};
 use super::{BTreeMap, Block, Document, EpubOptions, reading_order};
+use designcraft_doc::{ENDNOTE_REF, FOOTNOTE_REF, Story};
 
 /// The table of contents' title in `language` (a BCP 47 tag or a language name's code), English
 /// for languages without one here.
@@ -13,25 +15,50 @@ pub fn contents_title(language: &str) -> &'static str {
     craft_epub::contents_title(language)
 }
 
-/// The language most of the exported text is in, else English.
-fn text_language(doc: &Document) -> &'static str {
-    let mut chars = BTreeMap::<&'static str, usize>::new();
-    for block in reading_order(doc) {
-        let Block::Story(id) = block else { continue };
-        let Some(story) = doc.story(id) else { continue };
-        let runs: Vec<_> = story.runs().collect();
-        for (para, format) in story.para_ranges().into_iter().zip(&story.paras) {
-            let base = doc.styles.resolve_para(format).1;
-            let first = runs.partition_point(|(r, _)| r.end <= para.start);
-            for (r, f) in runs.iter().skip(first).take_while(|(r, _)| r.start < para.end) {
-                if let Some(tag) = designcraft_doc::language_tag(&doc.styles.resolve_char(&base, f).language) {
-                    let text = story.text.get(r.start.max(para.start)..r.end.min(para.end)).unwrap_or_default();
-                    *chars.entry(tag).or_default() += text.chars().count();
+/// The language most of the text of `stories` (their tables and notes included) is in, else
+/// English.
+fn text_language<'a>(doc: &Document, stories: impl Iterator<Item = &'a Story>) -> &'static str {
+    let mut chars = BTreeMap::new();
+    for story in stories {
+        count_languages(doc, story, 0, &mut chars);
+    }
+    chars.into_iter().max_by_key(|(_, n)| *n).map_or("en", |(tag, _)| tag)
+}
+
+/// Add the characters of `story` per language, leaving out what [`StoryWriter`] leaves out.
+fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTreeMap<&'static str, usize>) {
+    let runs: Vec<_> = story.runs().collect();
+    for (para, format) in story.para_ranges().into_iter().zip(&story.paras) {
+        let base = doc.styles.resolve_para(format).1;
+        let first = runs.partition_point(|(r, _)| r.end <= para.start);
+        for (r, f) in runs.iter().skip(first).take_while(|(r, _)| r.start < para.end) {
+            if doc.hides_run(&base, f) {
+                continue;
+            }
+            if let Some(tag) = designcraft_doc::language_tag(&doc.styles.resolve_char(&base, f).language) {
+                let text = story.text.get(r.start.max(para.start)..r.end.min(para.end)).unwrap_or_default();
+                *chars.entry(tag).or_default() += text.chars().count();
+            }
+        }
+        let text = story.text.get(para.clone()).unwrap_or_default();
+        if depth < MAX_DEPTH
+            && let Some(table) = visible_table(doc, story, format, &base, &para, text)
+        {
+            for cell in &table.cells {
+                count_languages(doc, &cell.text, depth + 1, chars);
+            }
+        }
+    }
+    if depth < MAX_DEPTH {
+        let shown = doc.visible_spans(story);
+        for (mark, notes) in [(FOOTNOTE_REF, &story.notes), (ENDNOTE_REF, &story.endnotes)] {
+            for ((at, _), note) in story.text.match_indices(mark).zip(notes) {
+                if shown.get(shown.partition_point(|s| s.end <= at)).is_some_and(|s| s.contains(&at)) {
+                    count_languages(doc, &note.text, depth + 1, chars);
                 }
             }
         }
     }
-    chars.into_iter().max_by_key(|(_, n)| *n).map_or("en", |(tag, _)| tag)
 }
 
 /// A page of a fixed-layout EPUB: its image (PNG), size in points and text (kept for search,
@@ -81,7 +108,9 @@ fn metadata(doc: &Document, opts: &EpubOptions, title: &str, language: &str) -> 
 /// A pre-paginated (fixed-layout) EPUB: one XHTML page per document page.
 pub fn export_fixed_epub(doc: &Document, pages: &[FixedPage], opts: &EpubOptions) -> Result<Vec<u8>, EpubError> {
     let title = capped_title(opts.title.clone().unwrap_or_else(|| doc.metadata_title().to_string()));
-    let text_lang = text_language(doc);
+    // Every page is exported, Articles or not, so count the stories that print on one.
+    let printed = doc.stories.values().filter(|s| s.frames.iter().any(|f| doc.printed_page_of_item(*f).is_some()));
+    let text_lang = text_language(doc, printed.map(|s| &**s));
     let language = if opts.language.trim().is_empty() { text_lang.to_owned() } else { opts.language.clone() };
     let lang = language_tag(&language);
     let mut resources = Vec::with_capacity(pages.len().saturating_mul(2));
@@ -123,7 +152,11 @@ pub fn export_fixed_epub(doc: &Document, pages: &[FixedPage], opts: &EpubOptions
 /// Export the document as a reflowable EPUB 3.
 pub fn export_epub(doc: &Document, opts: &EpubOptions) -> Result<Vec<u8>, EpubError> {
     let title = capped_title(opts.title.clone().unwrap_or_else(|| doc.metadata_title().to_string()));
-    let text_lang = text_language(doc);
+    let exported = reading_order(doc).into_iter().filter_map(|block| match block {
+        Block::Story(id) => doc.story(id),
+        Block::Image(_) => None,
+    });
+    let text_lang = text_language(doc, exported);
     let language = if opts.language.trim().is_empty() { text_lang.to_owned() } else { opts.language.clone() };
     let lang = language_tag(&language);
     let Body { html: body, images, toc, .. } = body_html(doc, true, opts.split.as_ref(), Some(text_lang), &|name, _, _| name.to_string());

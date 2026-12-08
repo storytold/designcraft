@@ -2,8 +2,8 @@ use std::io::{Cursor, Read};
 
 use designcraft_doc::build::NewDocument;
 use designcraft_doc::geom::Rect;
-use designcraft_doc::{Document, ParaFormat, SpreadRef};
-use designcraft_epub::{EpubOptions, export_epub};
+use designcraft_doc::{Article, ChangeMark, Document, ItemId, ParaFormat, SpreadRef, Story, StoryId, Table};
+use designcraft_epub::{EpubOptions, FixedPage, export_epub, export_fixed_epub};
 
 #[test]
 fn text_languages_set_the_root_and_mark_what_differs() {
@@ -35,4 +35,63 @@ fn text_languages_set_the_root_and_mark_what_differs() {
         assert!(open.contains(&format!(" lang=\"{tag}")) && open.contains(&format!("xml:lang=\"{tag}")), "{open}");
     }
     assert!(!body.contains("lang=\"de"), "text in the root language needs no mark: {body}");
+}
+
+const ENGLISH: &str = "A short English introduction.";
+const GERMAN: &str = "Ein viel längerer deutscher Text, der die englische Einleitung deutlich übertrifft.";
+
+fn add(doc: &mut Document, y: f64, text: &str, language: &str) -> (ItemId, StoryId) {
+    let layer = doc.default_layer();
+    let (item, story) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, y, 300.0, y + 60.0), layer, text, ParaFormat::default()).unwrap();
+    doc.story_mut(story).unwrap().format_chars(0..text.len(), |f| f.over.language = Some(language.into()));
+    (item, story)
+}
+
+fn package(epub: Vec<u8>) -> String {
+    let mut zip = zip::ZipArchive::new(Cursor::new(epub)).unwrap();
+    let mut text = String::new();
+    zip.by_name("OEBPS/content.opf").unwrap().read_to_string(&mut text).unwrap();
+    text
+}
+
+#[test]
+fn table_and_note_text_count_towards_the_book_language() {
+    for note in [false, true] {
+        let mut doc = Document::new(&NewDocument::default());
+        let (_, id) = add(&mut doc, 36.0, ENGLISH, "English: USA");
+        doc.styles_mut().paragraph.iter_mut().for_each(|p| p.chars.language = Some("German: 2006 Reform".into()));
+        let story = doc.story_mut(id).unwrap();
+        if note {
+            story.insert_endnote(ENGLISH.len(), GERMAN, ParaFormat::default()).unwrap();
+        } else {
+            let mut table = Table::new(1, 1, 1, 0, 0, 200.0);
+            table.cells[0].text = Story::with_text(StoryId(0), GERMAN, ParaFormat::default());
+            story.insert_table(ENGLISH.len(), table);
+        }
+        let opf = package(export_epub(&doc, &EpubOptions::default()).unwrap());
+        assert!(opf.contains(">de"), "note={note}: {opf}");
+    }
+}
+
+#[test]
+fn deleted_text_does_not_count_towards_the_book_language() {
+    let mut doc = Document::new(&NewDocument::default());
+    add(&mut doc, 36.0, ENGLISH, "English: USA");
+    let (_, id) = add(&mut doc, 120.0, GERMAN, "German: 2006 Reform");
+    doc.story_mut(id).unwrap().format_chars(0..GERMAN.len(), |f| f.over.change = Some(ChangeMark::Deleted));
+    let opf = package(export_epub(&doc, &EpubOptions::default()).unwrap());
+    assert!(opf.contains(">en"), "{opf}");
+}
+
+#[test]
+fn fixed_layout_takes_the_language_from_the_printed_pages_not_the_articles() {
+    let mut doc = Document::new(&NewDocument::default());
+    let (caption, _) = add(&mut doc, 36.0, "Court texte", "French");
+    add(&mut doc, 120.0, ENGLISH, "English: USA");
+    let (unprinted, _) = add(&mut doc, 200.0, GERMAN, "German: 2006 Reform");
+    doc.item_mut(unprinted).unwrap().nonprinting = true;
+    doc.articles.push(Article { name: "A".into(), items: vec![caption], export: true });
+    let page = FixedPage { png: Vec::new(), width: 612.0, height: 792.0, text: String::new() };
+    let opf = package(export_fixed_epub(&doc, &[page], &EpubOptions::default()).unwrap());
+    assert!(opf.contains(">en"), "{opf}");
 }
