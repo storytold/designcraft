@@ -1,7 +1,7 @@
 //! The bitmap inside a Windows Metafile (WMF), from the public [MS-WMF] specification.
 //!
 //! A screenshot pasted from the Windows clipboard is often a WMF that only draws one bitmap.
-//! Only the bitmap records are read; vector records are skipped.
+//! Only the bitmap records are read; other drawing records are only noticed, not drawn.
 
 /// The key at the start of a placeable WMF (its 22-byte header comes before the metafile header).
 const PLACEABLE_KEY: [u8; 4] = [0xD7, 0xCD, 0xC6, 0x9A];
@@ -11,6 +11,41 @@ const META_EOF: u16 = 0x0000;
 const META_DIBBITBLT: u16 = 0x0940;
 const META_DIBSTRETCHBLT: u16 = 0x0B41;
 const META_STRETCHDIB: u16 = 0x0F43;
+/// The records that put marks on the page: shapes, lines, text, regions, fills and bitmaps.
+const DRAWING_RECORDS: [u16; 26] = [
+    0x012A, // META_INVERTREGION
+    0x012B, // META_PAINTREGION
+    0x0213, // META_LINETO
+    0x0228, // META_FILLREGION
+    0x0324, // META_POLYGON
+    0x0325, // META_POLYLINE
+    0x0418, // META_ELLIPSE
+    0x0419, // META_FLOODFILL
+    0x041B, // META_RECTANGLE
+    0x041F, // META_SETPIXEL
+    0x0429, // META_FRAMEREGION
+    0x0521, // META_TEXTOUT
+    0x0538, // META_POLYPOLYGON
+    0x0548, // META_EXTFLOODFILL
+    0x061C, // META_ROUNDRECT
+    0x061D, // META_PATBLT
+    0x0817, // META_ARC
+    0x081A, // META_PIE
+    0x0830, // META_CHORD
+    0x0922, // META_BITBLT
+    0x0A32, // META_EXTTEXTOUT
+    0x0B23, // META_STRETCHBLT
+    0x0D33, // META_SETDIBTODEV
+    META_DIBBITBLT,
+    META_DIBSTRETCHBLT,
+    META_STRETCHDIB,
+];
+/// The raster operation that draws the source bitmap as it is. The others ignore it or mix it
+/// with what is under it.
+const SRCCOPY: u32 = 0x00CC_0020;
+/// The most candidates decoded in search of a readable one, so a file full of broken bitmaps
+/// can't keep the import busy.
+const MAX_DECODES: usize = 8;
 /// `ColorUsage` value: the colour table holds palette indices, not RGB colours.
 const DIB_PAL_COLORS: u16 = 1;
 
@@ -54,11 +89,20 @@ pub fn is_wmf(b: &[u8]) -> bool {
     records_start(b).is_some()
 }
 
-/// The largest bitmap a WMF draws, as a file the image decoders read: a BMP, or the JPEG or PNG
-/// a DIB can hold. `None` when `b` is not a WMF or draws no bitmap that can be read.
-pub fn wmf_bitmap(b: &[u8]) -> Option<Vec<u8>> {
+/// The bitmap chosen from a metafile.
+pub struct WmfBitmap {
+    /// A BMP file, or the JPEG or PNG a DIB can hold.
+    pub file: Vec<u8>,
+    /// Whether the metafile draws more than this bitmap, which `file` leaves out.
+    pub partial: bool,
+}
+
+/// The largest readable bitmap a WMF copies to the page, as a file the image decoders read.
+/// `None` when `b` is not a WMF or draws no bitmap that can be read.
+pub fn wmf_bitmap(b: &[u8]) -> Option<WmfBitmap> {
     let mut at = records_start(b)?;
-    let mut best: Option<(u64, Vec<u8>)> = None;
+    let mut candidates: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut drawing = 0usize;
     // Every record is at least 3 words long, so this ends after at most `b.len() / 6` records.
     while let (Some(words), Some(function)) = (u32_at(b, at), u16_at(b, at.saturating_add(4))) {
         if function == META_EOF || words < 3 {
@@ -67,6 +111,9 @@ pub fn wmf_bitmap(b: &[u8]) -> Option<Vec<u8>> {
         let len = usize::try_from(words).ok().and_then(|w| w.checked_mul(2)).unwrap_or(usize::MAX);
         let end = at.saturating_add(len).min(b.len());
         let record = b.get(at..end).unwrap_or_default();
+        if DRAWING_RECORDS.contains(&function) {
+            drawing += 1;
+        }
         // Parameter bytes before the DIB, after the 6-byte record header (RecordSize, RecordFunction).
         let dib_at = match function {
             META_DIBBITBLT => Some(6 + 16),
@@ -74,21 +121,24 @@ pub fn wmf_bitmap(b: &[u8]) -> Option<Vec<u8>> {
             META_STRETCHDIB if u16_at(record, 10) != Some(DIB_PAL_COLORS) => Some(6 + 22),
             _ => None,
         };
-        if let Some(found) = dib_at.and_then(|d| record.get(d..)).and_then(dib_file)
-            && best.as_ref().is_none_or(|(area, _)| found.0 > *area)
-        {
-            best = Some(found);
+        // All three records start their parameters with the raster operation.
+        let dib_at = dib_at.filter(|_| u32_at(record, 6) == Some(SRCCOPY));
+        if let Some(found) = dib_at.and_then(|d| record.get(d..)).and_then(dib_file) {
+            candidates.push(found);
         }
         at = at.saturating_add(len);
     }
-    best.map(|(_, file)| file)
+    // Largest first (the first drawn wins a tie); only a bitmap that decodes can be shown.
+    candidates.sort_by_key(|(area, _)| std::cmp::Reverse(*area));
+    let file = candidates.into_iter().take(MAX_DECODES).map(|(_, file)| file).find(|file| crate::decode_rgba(file).is_some())?;
+    Some(WmfBitmap { file, partial: drawing > 1 })
 }
 
 /// A device-independent bitmap (`BITMAPINFOHEADER` or `BITMAPCOREHEADER`, colours, pixels) as a
-/// file, with its pixel count: for a compressed payload, the size of the image it decodes to, not
-/// the size its header claims. `None` when the header doesn't describe a bitmap, when the bytes it
-/// describes are not all there, or when it is too large to decode: a bitmap that can't be drawn
-/// must not beat a smaller one that can.
+/// file, with its pixel count: for a compressed payload, the size in the image's own header, not
+/// the size the DIB header claims. `None` when the header doesn't describe a bitmap, when the
+/// bytes it describes are not all there, or when it is too large to decode. Whether the file
+/// really decodes is left to the caller.
 fn dib_file(dib: &[u8]) -> Option<(u64, Vec<u8>)> {
     let header = u32_at(dib, 0)?;
     let (width, height, bits, compression, used, entry) = if header == 12 {
@@ -102,25 +152,28 @@ fn dib_file(dib: &[u8]) -> Option<(u64, Vec<u8>)> {
     if width <= 0 || height == 0 || height == i32::MIN {
         return None;
     }
-    let (wide, tall) = (width.unsigned_abs(), height.unsigned_abs());
-    // A bitmap too big to decode cannot be drawn, so it must not beat a smaller one that can.
-    if crate::over_rgba_budget(wide, tall) {
-        return None;
-    }
-    let area = u64::from(wide) * u64::from(tall);
     let header_len = usize::try_from(header).ok()?;
     if matches!(compression, BI_JPEG | BI_PNG) {
-        // The pixels are the whole image file: it must be there, be the kind it claims, and decode.
+        // The pixels are the whole image file: it must be there and be the kind it claims.
         let payload = dib.get(header_len..)?;
         let magic: &[u8] = if compression == BI_JPEG { &[0xFF, 0xD8, 0xFF] } else { b"\x89PNG" };
         if !payload.starts_with(magic) {
             return None;
         }
         // The header's width and height are only a recommendation for a compressed payload, so
-        // rank by the image that actually decoded: a small picture in a large header is small.
-        let (wide, tall) = crate::decode_rgba(payload)?.dimensions();
+        // rank by the image's own size: a small picture in a large header is small.
+        let (wide, tall) = crate::pixel_size(payload)?;
+        if crate::over_rgba_budget(wide, tall) {
+            return None;
+        }
         return Some((u64::from(wide) * u64::from(tall), payload.to_vec()));
     }
+    let (wide, tall) = (width.unsigned_abs(), height.unsigned_abs());
+    // A bitmap too big to decode cannot be drawn.
+    if crate::over_rgba_budget(wide, tall) {
+        return None;
+    }
+    let area = u64::from(wide) * u64::from(tall);
     if !matches!(compression, BI_RGB | BI_RLE8 | BI_RLE4 | BI_BITFIELDS) {
         return None;
     }
@@ -218,7 +271,7 @@ mod tests {
 
     #[test]
     fn the_bitmap_of_a_stretchdib_record_decodes() {
-        let file = wmf_bitmap(&wmf(&dib())).unwrap();
+        let file = wmf_bitmap(&wmf(&dib())).unwrap().file;
         let rgba = crate::decode_rgba(&file).unwrap();
         assert_eq!((rgba.width(), rgba.height()), (2, 1));
         assert_eq!(rgba.get_pixel(0, 0).0, [255, 0, 0, 255]);
@@ -230,7 +283,7 @@ mod tests {
         let big = truncated_dib();
         assert!(wmf_bitmap(&wmf(&big)).is_none(), "a bitmap missing its pixel buffer is not readable");
         // The complete 2×1 bitmap is drawn after the truncated one, and still wins.
-        let file = wmf_bitmap(&wmf_records(&[&big, &dib()])).unwrap();
+        let file = wmf_bitmap(&wmf_records(&[&big, &dib()])).unwrap().file;
         let rgba = crate::decode_rgba(&file).unwrap();
         assert_eq!((rgba.width(), rgba.height()), (2, 1));
     }
@@ -273,7 +326,7 @@ mod tests {
         fake[16..20].copy_from_slice(&BI_PNG.to_le_bytes());
         fake.extend_from_slice(b"\x89PNG");
         assert!(wmf_bitmap(&wmf(&fake)).is_none());
-        let file = wmf_bitmap(&wmf_records(&[&fake, &dib()])).unwrap();
+        let file = wmf_bitmap(&wmf_records(&[&fake, &dib()])).unwrap().file;
         let rgba = crate::decode_rgba(&file).unwrap();
         assert_eq!((rgba.width(), rgba.height()), (2, 1));
     }
@@ -300,14 +353,13 @@ mod tests {
         fake[8..12].copy_from_slice(&100i32.to_le_bytes());
         fake[16..20].copy_from_slice(&BI_PNG.to_le_bytes());
         fake.extend_from_slice(&png_file());
-        let file = wmf_bitmap(&wmf_records(&[&fake, &dib_row(3)])).unwrap();
+        let file = wmf_bitmap(&wmf_records(&[&fake, &dib_row(3)])).unwrap().file;
         let rgba = crate::decode_rgba(&file).unwrap();
         assert_eq!((rgba.width(), rgba.height()), (3, 1));
     }
 
     /// A 20,000 × 20,000 run-length DIB: a few bytes whose RGBA is 1.6 GB, over the decode budget.
-    /// Run-length keeps the fixture small; the budget is checked from the header, before the
-    /// compression branch.
+    /// Run-length keeps the fixture small; the budget is checked from the header.
     fn over_budget_dib() -> Vec<u8> {
         let mut d = Vec::new();
         for v in [40u32, 20_000, 20_000] {
@@ -326,9 +378,73 @@ mod tests {
     #[test]
     fn a_bitmap_too_large_to_decode_does_not_beat_a_readable_one() {
         assert!(wmf_bitmap(&wmf(&over_budget_dib())).is_none(), "a bitmap that cannot be decoded is not readable");
-        let file = wmf_bitmap(&wmf_records(&[&over_budget_dib(), &dib()])).unwrap();
+        let file = wmf_bitmap(&wmf_records(&[&over_budget_dib(), &dib()])).unwrap().file;
         let rgba = crate::decode_rgba(&file).unwrap();
         assert_eq!((rgba.width(), rgba.height()), (2, 1));
+    }
+
+    /// An 8-bit run-length DIB of `width`×`height` that declares `bits` and holds `runs`.
+    fn rle_dib(header: u32, width: u32, height: u32, bits: u16, runs: &[u8]) -> Vec<u8> {
+        let mut d = Vec::new();
+        for v in [header, width, height] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d.extend_from_slice(&1u16.to_le_bytes());
+        d.extend_from_slice(&bits.to_le_bytes());
+        d.extend_from_slice(&BI_RLE8.to_le_bytes());
+        d.extend_from_slice(&[0; 20]);
+        d.resize(header as usize, 0);
+        d.extend_from_slice(&[0; 256 * 4]);
+        d.extend_from_slice(runs);
+        d
+    }
+
+    #[test]
+    fn a_bitmap_the_decoder_refuses_does_not_beat_a_readable_one() {
+        // Wrong depth for its compression, runs cut short, a huge canvas with no data, and a
+        // header size no DIB defines.
+        for bad in [
+            rle_dib(40, 10, 10, 24, &[10, 0, 0, 1]),
+            rle_dib(40, 100, 100, 8, &[100, 0]),
+            rle_dib(40, 10_000, 10_000, 8, &[2, 0]),
+            rle_dib(41, 10, 10, 8, &[10, 0, 0, 1]),
+        ] {
+            assert!(wmf_bitmap(&wmf(&bad)).is_none());
+            let file = wmf_bitmap(&wmf_records(&[&bad, &dib()])).unwrap().file;
+            let rgba = crate::decode_rgba(&file).unwrap();
+            assert_eq!((rgba.width(), rgba.height()), (2, 1));
+        }
+    }
+
+    #[test]
+    fn only_a_plain_copy_shows_its_bitmap() {
+        // BLACKNESS ignores the bitmap, NOTSRCCOPY inverts it.
+        for operation in [0x0000_0042u32, 0x0033_0008] {
+            let mut w = wmf(&dib());
+            // The first record follows the 22 + 18 header bytes; its operation is 6 bytes in.
+            w[46..50].copy_from_slice(&operation.to_le_bytes());
+            assert!(wmf_bitmap(&w).is_none());
+        }
+    }
+
+    #[test]
+    fn a_compressed_bitmap_is_not_limited_by_the_size_its_header_claims() {
+        let mut png = dib()[..40].to_vec();
+        png[4..8].copy_from_slice(&20_000i32.to_le_bytes());
+        png[8..12].copy_from_slice(&20_000i32.to_le_bytes());
+        png[16..20].copy_from_slice(&BI_PNG.to_le_bytes());
+        png.extend_from_slice(&png_file());
+        assert!(wmf_bitmap(&wmf(&png)).is_some());
+    }
+
+    #[test]
+    fn a_metafile_that_draws_more_than_the_bitmap_is_partial() {
+        assert!(!wmf_bitmap(&wmf(&dib())).unwrap().partial);
+        assert!(wmf_bitmap(&wmf_records(&[&dib(), &dib()])).unwrap().partial);
+        // A META_LINETO before the bitmap.
+        let mut mixed = wmf(&dib());
+        mixed.splice(40..40, [5, 0, 0, 0, 0x13, 0x02, 1, 0, 1, 0]);
+        assert!(wmf_bitmap(&mixed).unwrap().partial);
     }
 
     #[test]
@@ -338,11 +454,11 @@ mod tests {
         let mut huge = dib();
         huge[32..36].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(wmf_bitmap(&wmf(&huge)).is_none());
-        let mut truncated = wmf(&dib());
-        truncated.truncate(truncated.len() - 20);
-        let _ = wmf_bitmap(&truncated);
-        for cut in 0..wmf(&dib()).len() {
-            let _ = wmf_bitmap(&wmf(&dib())[..cut]);
+        // A cut inside the bitmap record loses the bitmap; one that only loses META_EOF doesn't.
+        let whole = wmf(&dib());
+        let record_end = whole.len() - 6;
+        for cut in 0..whole.len() {
+            assert_eq!(wmf_bitmap(&whole[..cut]).is_some(), cut >= record_end, "cut at {cut}");
         }
     }
 }

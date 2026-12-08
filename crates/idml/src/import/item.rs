@@ -328,11 +328,15 @@ impl<'r> Importer<'r> {
         // An embedded WMF (a screenshot pasted from the Windows clipboard) is drawn as the bitmap
         // it holds: nothing else reads WMF.
         if designcraft_images::is_wmf(&data) {
+            let id = model.self_id().unwrap_or("(unnamed)");
             match designcraft_images::wmf_bitmap(&data) {
-                Some(bitmap) => data = bitmap,
-                None => {
-                    self.warnings.push(format!("graphic {}: embedded WMF draws no bitmap that can be shown", model.self_id().unwrap_or("(unnamed)")))
+                Some(bitmap) => {
+                    if bitmap.partial {
+                        self.warnings.push(format!("graphic {id}: only one bitmap of the embedded WMF is shown; the rest of its drawing is dropped"));
+                    }
+                    data = bitmap.file;
                 }
+                None => self.warnings.push(format!("graphic {id}: embedded WMF draws no bitmap that can be shown")),
             }
         }
         let pdf_attribute = model.pdf_attribute();

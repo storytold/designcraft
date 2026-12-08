@@ -467,7 +467,8 @@ fn wmf_with_bitmap() -> Vec<u8> {
     let words = (6 + 22 + dib.len()) / 2;
     w.extend_from_slice(&u32::try_from(words).unwrap().to_le_bytes());
     w.extend_from_slice(&0x0F43u16.to_le_bytes());
-    w.extend_from_slice(&[0; 22]);
+    w.extend_from_slice(&0x00CC_0020u32.to_le_bytes()); // SRCCOPY
+    w.extend_from_slice(&[0; 18]);
     w.extend_from_slice(&dib);
     w.extend_from_slice(&[3, 0, 0, 0, 0, 0]);
     w
