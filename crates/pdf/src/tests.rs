@@ -1115,6 +1115,26 @@ fn link_annotation_export_refuses_non_web_schemes() {
     assert!(!s.contains("javascript:"), "a javascript URL is not exported: {s}");
 }
 
+/// A non-breaking hyphen the font lacks is drawn as its hyphen-minus, but the PDF's text keeps the
+/// original character, in body text and in a list label (a bullet) alike.
+#[test]
+fn a_substituted_non_breaking_hyphen_keeps_its_text() {
+    use designcraft_doc::ListType;
+    const FAMILY: &str = "DC Test PDF No NB Hyphen";
+    let font = designcraft_fonts::testing::font_mapping(FAMILY, &[('1', '1'), ('K', 'K'), ('-', '-'), (' ', ' ')]).unwrap();
+    designcraft_fonts::FontDb::global().add_font(font);
+    let text = "1\u{2011}K";
+    let mut d = doc_with_text(text);
+    let sid = *d.stories.keys().next().unwrap();
+    d.story_mut(sid).unwrap().format_paras(0..text.len(), |f| {
+        f.chars.font_family = Some(FAMILY.into());
+        f.para.list_type = Some(ListType::Bullets);
+        f.para.bullet_char = Some("\u{2011}".into());
+    });
+    let got = extract_text(&export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap()).concat();
+    assert_eq!(got.split_whitespace().collect::<String>(), "\u{2011}1\u{2011}K", "{got:?}");
+}
+
 /// Each page's annotations: the URI of the link (empty for none) and the rectangle (empty for
 /// none), so an annotation with neither still counts.
 fn page_links(bytes: Vec<u8>) -> Vec<Vec<(String, Vec<f32>)>> {
