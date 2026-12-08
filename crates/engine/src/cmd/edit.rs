@@ -112,9 +112,9 @@ pub fn copied_objects_text(s: &Session) -> String {
 }
 
 /// Pixels a point [`copied_objects_png`]'s picture renders at: 300 ppi, sharp enough for a
-/// raster app's Paste (as InDesign itself rasterizes a copy for another app), scaled down only
-/// when that would be too large to render (`MAX_SIDE`/`MAX_PAGE_PIXELS`, below) — never cropped,
-/// so a huge selection still renders, just at a lower resolution.
+/// raster app's Paste, scaled down only when that would exceed the renderer's limits
+/// (`MAX_SIDE`/`MAX_PAGE_PIXELS`, below), never cropped, so a huge selection still renders, just
+/// at a lower resolution.
 const COPY_PNG_SCALE: f64 = 300.0 / 72.0;
 
 /// The visible bounds of the copied items (spread 0's), or `None` with nothing copied or no
@@ -154,71 +154,6 @@ pub fn copied_objects_png(s: &Session) -> Option<Vec<u8>> {
     let placed = [designcraft_render::Placed { spread: SpreadRef::Doc(0), xf: designcraft_geom::Affine::translate(designcraft_geom::Vec2::ZERO) }];
     let img = designcraft_render::Renderer::new().render(clip, &s.cache, &placed, (w, h), view, &opts);
     Some(img.to_png()).filter(|png| !png.is_empty())
-}
-
-/// A one-page PDF of the copied objects, cropped to their own visible bounds like
-/// [`copied_objects_png`]: a vector picture for another app's Paste, so pasting into PhotoCraft
-/// (say) can offer Smart Object, not only a flattened picture (#2204 follow-up). `None` for the
-/// same reasons as `copied_objects_png`, or if the PDF itself can't be built.
-pub fn copied_objects_pdf(s: &Session) -> Option<Vec<u8>> {
-    let clip = s.clipboard.as_ref()?;
-    let bounds = copied_bounds(clip)?;
-    let mut doc = (**clip).clone();
-    let shift = designcraft_geom::Affine::translate(-bounds.origin().to_vec2());
-    let sp = Arc::make_mut(doc.spreads.first_mut()?);
-    for it in &mut sp.items {
-        let it = Arc::make_mut(it);
-        it.xf = shift * it.xf;
-    }
-    let page = sp.pages.first_mut()?;
-    page.x = 0.0;
-    page.width = bounds.width();
-    page.height = bounds.height();
-    // Not a parent page's own content, which `clip_doc` leaves untouched on this one.
-    page.parent = None;
-    let opts = designcraft_pdf::PdfOptions { pages: Some(vec![0]), ..Default::default() };
-    let r = super::export::print_pdf(&doc, &s.cache, &opts, None).ok()?;
-    (!r.bytes.is_empty()).then_some(r.bytes)
-}
-
-#[cfg(test)]
-mod copied_objects_pdf_tests {
-    use super::*;
-
-    #[test]
-    fn crops_the_pdf_page_to_the_copied_item_s_own_bounds() {
-        let mut s = Session::new();
-        assert!(copied_objects_pdf(&s).is_none(), "nothing copied yet");
-        s.execute("file.new", &json!({})).unwrap();
-        let a = s.execute("frame.create", &json!({"rect": [10, 10, 60, 90]})).unwrap()["id"].as_u64().unwrap();
-        s.execute("object.fill", &json!({"ids": [a], "swatch": "[Black]"})).unwrap();
-        s.execute("selection.set", &json!({"ids": [a]})).unwrap();
-        s.execute("edit.copy", &json!({})).unwrap();
-        let pdf = copied_objects_pdf(&s).expect("a copied object makes a PDF");
-        assert!(pdf.starts_with(b"%PDF-"), "a real PDF, not something else");
-        let file = hayro_syntax::Pdf::new(pdf).expect("a valid PDF");
-        assert_eq!(file.pages().len(), 1);
-        let (w, h) = file.pages()[0].base_dimensions();
-        assert!((w - 50.0).abs() < 0.5 && (h - 80.0).abs() < 0.5, "the page is the item's own 50x80 bounds, not the whole document page: {w}x{h}");
-    }
-
-    /// On a facing-pages spread, the same bug class [`copied_objects_png`]'s own test above
-    /// guards against: the copied item sits outside the page `clip_doc` leaves at spread 0's
-    /// first page's own geometry.
-    #[test]
-    fn crops_the_pdf_page_even_when_the_item_sits_on_the_facing_page() {
-        let mut s = Session::new();
-        s.execute("file.new", &json!({"pages": 4, "facingPages": true})).unwrap();
-        let w = s.doc().unwrap().doc.settings.page_width;
-        let a = s.execute("frame.create", &json!({"spread": 1, "rect": [w + 36.0, 36.0, w + 76.0, 76.0]})).unwrap()["id"].as_u64().unwrap();
-        s.execute("object.fill", &json!({"ids": [a], "swatch": "[Black]"})).unwrap();
-        s.execute("selection.set", &json!({"ids": [a]})).unwrap();
-        s.execute("edit.copy", &json!({})).unwrap();
-        let pdf = copied_objects_pdf(&s).expect("a selection on the facing page still makes a PDF");
-        let file = hayro_syntax::Pdf::new(pdf).expect("a valid PDF");
-        let (pw, ph) = file.pages()[0].base_dimensions();
-        assert!((pw - 40.0).abs() < 0.5 && (ph - 40.0).abs() < 0.5, "cropped to the item's own 40x40 bounds: {pw}x{ph}");
-    }
 }
 
 #[cfg(test)]

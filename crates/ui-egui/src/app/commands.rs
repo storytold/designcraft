@@ -65,9 +65,17 @@ impl DesignApp {
                         (Some(set), Some(png)) => set(&self.object_clip_text.clone().unwrap_or_default(), &png).is_ok(),
                         _ => false,
                     };
-                // Nothing written natively: the clipboard's current text stands for this copy, as before.
-                if !wrote && self.native_menu && v.get("text").is_none() {
-                    self.object_clip_text = self.services.clipboard_text.as_mut().and_then(|f| f());
+                // The native picture write didn't happen (no render, or the write failed): fall
+                // back to writing this copy's own placeholder as plain text, the same text
+                // `object_clip_text` already holds, instead of leaving whatever was on the
+                // system clipboard before this copy (eliets2's #2604 follow-up).
+                if !wrote
+                    && self.native_menu
+                    && v.get("text").is_none()
+                    && let (Some(t), Some(ctx)) = (self.object_clip_text.clone(), &self.egui_ctx)
+                {
+                    ctx.copy_text(t);
+                    ctx.request_repaint();
                 }
             }
             Ok(_) => {}

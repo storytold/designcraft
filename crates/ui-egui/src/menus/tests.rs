@@ -1947,6 +1947,36 @@ fn paste_with_no_insertion_point_makes_a_text_frame_from_other_apps_text() {
 }
 
 #[test]
+fn a_failed_native_picture_write_falls_back_to_its_own_placeholder_not_stale_clipboard_text() {
+    // #2604 follow-up (eliets2): when the native picture write doesn't happen (here, the
+    // service errors; a failed render is the same path), the system clipboard must end up with
+    // this copy's own placeholder, not whatever another app had left there before the copy.
+    let ctx = egui::Context::default();
+    let clip = std::rc::Rc::new(std::cell::RefCell::new(Some("Stale text from another app".to_string())));
+    let read = clip.clone();
+    let services = crate::Services {
+        clipboard_text: Some(Box::new(move || read.borrow().clone())),
+        clipboard_set_object_copy: Some(Box::new(|_text: &str, _png: &[u8]| Err("native write failed".to_string()))),
+        ..Default::default()
+    };
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), services);
+    app.native_menu = true;
+    app.session.execute("file.new", &json!({})).unwrap();
+    let id = app.session.execute("frame.create", &json!({"rect": [72, 72, 200, 160]})).unwrap()["id"].clone();
+    app.session.execute("selection.set", &json!({"ids": [id]})).unwrap();
+    let placeholder = designcraft_engine::cmd::copied_objects_text(&app.session);
+    native_frame(&mut app, &ctx, vec![], None);
+    native_frame(&mut app, &ctx, vec![], None);
+    let out = native_frame(&mut app, &ctx, vec![], Some("edit.copy"));
+    assert_eq!(app.object_clip_text.as_deref(), Some(placeholder.as_str()), "keeps its own placeholder, not the stale foreign text");
+    let copied = out.platform_output.commands.into_iter().find_map(|c| match c {
+        egui::OutputCommand::CopyText(t) => Some(t),
+        _ => None,
+    });
+    assert_eq!(copied.as_deref(), Some(placeholder.as_str()), "writes its own placeholder as a fallback when the native write fails");
+}
+
+#[test]
 fn sample_scripts_run() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", &json!({})).unwrap();
