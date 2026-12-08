@@ -209,7 +209,11 @@ impl<'r> Importer<'r> {
         // A text frame drawn as a slightly slanted rectangle carries the slant in its transform:
         // its text is set in the rectangle and slants with the frame, instead of being cut by
         // the sloped edges as in a shaped frame (#2615).
+        // Skip unslanting for path-text frames (TextPath): their glyphs follow the path, not a
+        // sheared rectangle.
         if tag == "TextFrame"
+            && let Some(tf) = it.text_frame_mut()
+            && tf.options.path.is_none()
             && let Some((rect, slant)) = unslant_text_frame_path(&it.path)
         {
             let back = slant.inverse();
@@ -298,11 +302,16 @@ impl<'r> Importer<'r> {
                     && tf.options.path.is_some()
                 {
                     // Check if the frame's own ParentStory has any text content.
+                    // A story ID might be known (in story_ids) but not yet parsed (not in stories)
+                    // if it's a forward reference in the IDML. In that case we treat it as "has text"
+                    // because the text will appear when that story is parsed.
                     let frame_story_has_text = self
                         .story_ids
                         .get(&story_self)
                         .map(|&sid| {
-                            self.stories.get(&sid).map(|s| !s.text.is_empty()).unwrap_or(false)
+                            // If story is already parsed, check if it has text.
+                            // If not yet parsed (forward ref), assume it will have text.
+                            self.stories.get(&sid).map(|s| !s.text.is_empty()).unwrap_or(true)
                         })
                         .unwrap_or(false);
                     if !frame_story_has_text {
