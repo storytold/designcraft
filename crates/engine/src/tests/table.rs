@@ -1708,8 +1708,74 @@ fn assert_document_switch_cancels_edge_drag(v: crate::ViewInfo) {
 
     assert_edge_escape_and_empty_frame(v);
     assert_edge_edit_settles_gesture(v);
+    assert_stale_edge_press_settled_on_next_press(v);
     assert_doc_switch_clears_text_drag(v);
     assert_doc_switch_preserves_interactions_and_ime(v);
+}
+
+fn assert_stale_edge_press_settled_on_next_press(v: crate::ViewInfo) {
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let f1 = s.execute("frame.create", &json!({"rect": [72, 72, 432, 260], "content": "text", "text": ""})).unwrap();
+    let fid1 = doc::ItemId(f1["id"].as_u64().unwrap());
+    let sid1 = doc::StoryId(f1["story"].as_u64().unwrap());
+    s.execute("table.insert", &json!({"rows": 3, "cols": 3})).unwrap();
+
+    let f2 = s.execute("frame.create", &json!({"rect": [72, 300, 432, 420], "content": "text", "text": "hello world"})).unwrap();
+    let fid2 = doc::ItemId(f2["id"].as_u64().unwrap());
+    let sid2 = doc::StoryId(f2["story"].as_u64().unwrap());
+    s.set_tool("type");
+
+    let (col0, p0, p5) = {
+        let st = s.doc().unwrap();
+        let layout = s.layout();
+        let loc1 = st.doc.find(fid1).unwrap();
+        let xf1 = layout.xf(loc1.spread) * st.doc.parent_xf(&loc1) * st.doc.text_xf(st.doc.item_at(&loc1).unwrap());
+        let frag = &s.cache.get(&st.doc, sid1, None).frames[0].tables[0];
+        let col0 = xf1 * designcraft_geom::Point::new(frag.cell(0, 0).unwrap().rect.center().x, frag.rect.y0 - 2.0);
+
+        let loc2 = st.doc.find(fid2).unwrap();
+        let xf2 = layout.xf(loc2.spread) * st.doc.parent_xf(&loc2) * st.doc.text_xf(st.doc.item_at(&loc2).unwrap());
+        let cs2 = s.cache.get(&st.doc, sid2, None);
+        let line = &cs2.frames[0].lines[0];
+        let g0 = &line.glyphs[0];
+        let g5 = &line.glyphs[5];
+        (
+            col0,
+            xf2 * designcraft_geom::Point::new(g0.x + g0.adv * 0.5, line.baseline - 2.0),
+            xf2 * designcraft_geom::Point::new(g5.x + g5.adv * 0.5, line.baseline - 2.0),
+        )
+    };
+
+    // Lost edge release followed by pressing, dragging, and typing in ordinary text keeps undo intact.
+    s.pointer(&PointerEvent::new(PointerKind::Down, col0.x, col0.y), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some());
+    s.pointer(&PointerEvent::new(PointerKind::Down, p0.x, p0.y), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_none());
+    s.pointer(&PointerEvent::new(PointerKind::Drag, p5.x, p5.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, p5.x, p5.y), v).unwrap();
+    assert!(!s.doc().unwrap().selection.text.unwrap().range().is_empty());
+    let undo_before = s.doc().unwrap().history.undo.len();
+    s.execute("text.insert", &json!({"text": "Z"})).unwrap();
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo_before + 1);
+    assert_ne!(s.doc().unwrap().doc.story(sid2).unwrap().text, "hello world");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(sid2).unwrap().text, "hello world");
+
+    // Lost edge release followed by clicking empty page also closes the stale interaction.
+    s.pointer(&PointerEvent::new(PointerKind::Down, col0.x, col0.y), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some());
+    s.pointer(&PointerEvent::new(PointerKind::Down, 500.0, 500.0), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_none());
+    s.pointer(&PointerEvent::new(PointerKind::Up, 500.0, 500.0), v).unwrap();
+
+    // Lost edge release followed by switching tools also closes the stale interaction.
+    s.pointer(&PointerEvent::new(PointerKind::Down, col0.x, col0.y), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some());
+    s.set_tool("selection");
+    assert!(s.doc().unwrap().interaction.is_none());
 }
 
 fn assert_edge_edit_settles_gesture(v: crate::ViewInfo) {
