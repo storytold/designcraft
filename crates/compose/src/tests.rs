@@ -1601,6 +1601,25 @@ fn a_cell_number_indented_past_its_decimal_stop_stays_at_the_indent() {
     assert!(first.is_some_and(|x| (x - 40.0).abs() < 0.01), "the number starts at the first-line indent: {first:?}");
 }
 
+/// A table cell's number lines up on a decimal stop only when it fits on the first line there
+/// (#3733): past a 100 pt cell's edge, the tab would take the first line on its own and push the
+/// number onto the next, so it stays flush left on the first line. A stop inside the cell still
+/// lines it up.
+#[test]
+fn a_cell_number_that_would_not_fit_on_its_stop_stays_on_the_first_line() {
+    let at = |position| {
+        let stop = designcraft_doc::TabStop { position, align: TabAlign::Char, leader: String::new(), align_on: ".".into() };
+        let cs = cell_text("12.34", ParaAttrs { tabs: Some(vec![stop]), ..Default::default() });
+        let lines = all_lines(&cs);
+        let dot = lines.first().and_then(|l| l.glyphs.iter().find(|g| g.len > 0 && g.byte == 2)).map(|g| g.x);
+        (lines.len(), dot)
+    };
+    let (lines, dot) = at(120.0);
+    assert!(lines == 1 && dot.is_some_and(|x| x < 100.0), "the number is set on the first line, inside the cell: {lines} lines, {dot:?}");
+    let (lines, dot) = at(34.0);
+    assert!(lines == 1 && dot.is_some_and(|x| (x - 34.0).abs() < 0.01), "a stop inside the cell lines it up: {lines} lines, {dot:?}");
+}
+
 /// A cell paragraph whose first line is set flush left on its page lines its number up on a
 /// decimal stop (#3733): left justified (a line with a character tab isn't justified), and towards
 /// the spine on a right-hand page.

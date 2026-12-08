@@ -1860,12 +1860,12 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
         shaped: sp,
         cell_tab,
     } = input;
-    if !pp.nested_line_styles.is_empty() && cur.fi < frames.len() {
+    if !pp.nested_line_styles.is_empty()
+        && cur.fi < frames.len()
+        && let Some(col) = paragraph_column(cols, cur, pp)
+    {
         // Nested line styles: find where the first lines end in this column, restyle them, and
         // look again (the style changes the widths) until the lines settle.
-        let cols_here = &cols[cur.fi];
-        let col = span_rect(cols_here, cols_here[cur.col.min(cols_here.len() - 1)], pp.span_columns);
-        let col = SplitCfg::of(pp).map_or(col, |c| c.sub_rect(col, 0));
         let spacing = spacing_for(pp, base_chars.size, story, cjk);
         let mut lines: Vec<(std::ops::Range<usize>, String)> = Vec::new();
         for _ in 0..3 {
@@ -3149,7 +3149,8 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     let cell_tab = opts.cell
         && pp.list_type == designcraft_doc::ListType::None
         && drop_end == prange.start
-        && aligns_on_cell_tab(pp, &story.text[prange.clone()], cur_frame.is_some_and(|f| f.left_page));
+        && aligns_on_cell_tab(pp, &story.text[prange.clone()], cur_frame.is_some_and(|f| f.left_page))
+        && paragraph_column(columns, cursor, pp).is_some_and(|col| cell_tab_fits(pp, &sp.glyphs, col.width()));
     apply_nested_line_styles(NestedLineStyleInput {
         db,
         doc,
@@ -4161,6 +4162,14 @@ fn finish_composition(input: FinishInput<'_>) -> ComposedStory {
     out.styles = styles_tab;
     mark_keep_violations(doc, story, out);
     std::mem::take(out)
+}
+
+/// The column a paragraph that starts at `cur` is first set in, across the columns it spans or in
+/// its first split column.
+fn paragraph_column(cols: &[Vec<Rect>], cur: &Cursor, pp: &ParaProps) -> Option<Rect> {
+    let here = cols.get(cur.fi)?;
+    let col = span_rect(here, *here.get(cur.col.min(here.len().checked_sub(1)?))?, pp.span_columns);
+    Some(SplitCfg::of(pp).map_or(col, |c| c.sub_rect(col, 0)))
 }
 
 /// The columns a spanning paragraph is set across, from `col`'s top to its bottom.
@@ -5585,6 +5594,19 @@ fn aligns_on_cell_tab(pp: &ParaProps, text: &str, left_page: bool) -> bool {
         && unjustified_alignment(page_alignment(pp.align, left_page)) == Align::Left
         && pp.direction != designcraft_doc::TextDirection::RightToLeft
         && tab_stop(&pp.tabs, pp.left_indent, pp.left_indent + pp.first_line_indent).is_some_and(|t| t.align == TabAlign::Char)
+}
+
+/// Does the first word of a table cell's paragraph (its `glyphs` up to the first space or break
+/// the breaker may take) fit on its first line, in a column `width` wide, once a tab at its start
+/// has lined it up on its stop ([`aligns_on_cell_tab`])? One that doesn't would leave the tab on a
+/// line of its own and push the number to the next.
+fn cell_tab_fits(pp: &ParaProps, glyphs: &[Glyph], width: f64) -> bool {
+    let start = pp.left_indent + pp.first_line_indent;
+    let measure = (width - start - pp.right_indent).max(1.0);
+    let tab = tab_advance(&pp.tabs, pp.left_indent, start, glyphs).0;
+    let breaks = |g: &&Glyph| (g.is_space() && !g.no_break && g.break_after != Some(false)) || breaker::is_forced(g.ch);
+    let word: f64 = glyphs.iter().take_while(|g| !breaks(g)).map(|g| g.adv).sum();
+    tab + word <= measure + 0.01
 }
 
 /// Put the tab that lines a table cell's paragraph up on its stop ([`aligns_on_cell_tab`]) before
