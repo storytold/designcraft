@@ -303,6 +303,10 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
 /// around `i` is looked at, so a long story costs no more than a short one.
 pub fn next_char(s: &str, i: usize) -> usize {
     let i = floor_char_boundary(s, i.min(s.len()));
+    // A story marker (page break, anchor, ...) is one character of its own, whatever mark follows.
+    if let Some(c) = s[i..].chars().next().filter(|&c| is_story_marker(c)) {
+        return i + c.len_utf8();
+    }
     GraphemeCursor::new(i, s.len(), true).next_boundary(s, 0).ok().flatten().unwrap_or(s.len())
 }
 
@@ -328,10 +332,21 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '\'' || c == '’'
 }
 
-/// A cluster that is part of a word: one with a word character (its marks, such as a Thai tone
-/// mark, go with it; a leading prepend character does not hide it).
+/// The private-use characters a story keeps its page breaks, anchors and other markers in.
+fn is_story_marker(c: char) -> bool {
+    ('\u{E000}'..='\u{E1FF}').contains(&c)
+}
+
+/// A leading prepend character (Arabic number signs and the like), which joins the cluster after it.
+fn is_prepend(c: char) -> bool {
+    matches!(c, '\u{600}'..='\u{605}' | '\u{6DD}' | '\u{70F}' | '\u{890}' | '\u{891}' | '\u{8E2}')
+}
+
+/// A cluster that is part of a word: one that starts with a word character (the marks after it,
+/// such as a Thai tone mark, go with it; a leading prepend character does not hide it). A comma or
+/// a story marker with a mark after it is not a word.
 fn is_word_cluster(g: &str) -> bool {
-    g.chars().any(is_word)
+    g.chars().find(|&c| !is_prepend(c)).is_some_and(is_word)
 }
 
 /// The end of the word at or after `i`. The clusters are those of the whole text, so a caret that
@@ -895,6 +910,26 @@ mod thai_caret_tests {
         let flags = format!("{head}\u{1F1E6}\u{1F1E8}\u{1F1E9}");
         let i = head.len() + "\u{1F1E6}".len();
         assert_eq!(next_char(&flags, i), head.len() + "\u{1F1E6}\u{1F1E8}".len());
+    }
+
+    #[test]
+    fn a_story_marker_is_one_character_even_before_a_mark() {
+        // A page break followed by a Thai vowel mark would otherwise form one cluster: Delete
+        // takes the marker alone, and the mark does not make a word of it.
+        let marker = designcraft_doc::PAGE_BREAK;
+        let text = format!("ก{marker}\u{E33}ข");
+        let at = "ก".len();
+        assert_eq!(next_char(&text, at), at + marker.len_utf8());
+        assert_eq!(next_word(&text, 0), "ก".len());
+    }
+
+    #[test]
+    fn punctuation_with_a_mark_does_not_join_the_words_around_it() {
+        let text = "foo,\u{E33}bar";
+        assert_eq!(next_word(text, 0), "foo".len());
+        assert_eq!(next_word(text, "foo".len()), text.len());
+        // A leading prepend character (U+0600) still belongs to the word it starts.
+        assert_eq!(next_word("\u{600}1 x", 0), "\u{600}1".len());
     }
 
     #[test]
