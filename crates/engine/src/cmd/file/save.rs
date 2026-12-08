@@ -2,12 +2,19 @@
 use super::DocState;
 #[cfg(not(target_arch = "wasm32"))]
 use super::bytes::from_bytes;
-use super::bytes::{bytes_for_path, with_save_extension};
+use super::bytes::{bytes_for_path, title_from_path, with_save_extension};
 #[cfg(not(target_arch = "wasm32"))]
 use super::open::load_document_fonts;
 #[cfg(test)]
 use super::place::image_place_tests;
-use super::{Arc, EngineError, Result, Session, Value, bad, json, str_param};
+use super::{Arc, Document, EngineError, Result, Session, Value, bad, json, str_param};
+
+/// Undo and redo swap whole documents; the saved file's title stays as it is now.
+pub(crate) fn keep_title(now: &Document, to: &mut Arc<Document>) {
+    if to.title != now.title {
+        Arc::make_mut(to).title.clone_from(&now.title);
+    }
+}
 
 pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc_mut()?;
@@ -24,13 +31,21 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     let linked = crate::cmd::native_links::for_destination(&st.doc, from, destination);
     let links_changed = linked.is_some();
     let mut saved = linked.unwrap_or_else(|| (*st.doc).clone());
+    let title_changed = title_from_path(destination).is_some_and(|title| {
+        if saved.title != title {
+            saved.title = title;
+            true
+        } else {
+            false
+        }
+    });
     crate::cmd::datamerge::refresh_relative_paths(&mut saved, destination);
     // Proxies the background job hasn't made yet are made here, on this thread: the save is
     // synchronous. The document keeps them.
     let proxied = crate::cmd::native_links::with_proxies(&saved, || false);
     let proxies_made = proxied.is_some();
     let saved = proxied.unwrap_or(saved);
-    let changed = links_changed || proxies_made || saved.data_merge != st.doc.data_merge;
+    let changed = links_changed || proxies_made || title_changed || saved.data_merge != st.doc.data_merge;
     let saved = if changed { Arc::new(saved) } else { st.doc.clone() };
     let mut warnings = crate::cmd::native_links::web_save_warnings(&saved);
     let allow_loss = p.get("allowLoss").and_then(Value::as_bool).unwrap_or(false);
@@ -72,6 +87,9 @@ pub(super) fn file_save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let destination = std::path::Path::new(&path);
     let from = st.path.as_deref().map(std::path::Path::new);
     let mut copy = crate::cmd::native_links::for_destination(&st.doc, from, destination).unwrap_or_else(|| (*st.doc).clone());
+    if let Some(title) = title_from_path(destination) {
+        copy.title = title;
+    }
     crate::cmd::datamerge::refresh_relative_paths(&mut copy, destination);
     if embed {
         crate::cmd::native_links::embed_linked(&mut copy, "file.saveACopy")?;
@@ -139,6 +157,9 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
         } else {
             from_bytes(&bytes)?
         };
+        if let Some(title) = title_from_path(std::path::Path::new(&path)) {
+            d.title = title;
+        }
         // As opened again: the fonts beside it now (unchanged files are shared, not read again),
         // its linked files found again.
         let (fonts, _, _) = load_document_fonts(&mut d, &path);

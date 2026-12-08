@@ -280,6 +280,13 @@ impl<'r> Importer<'r> {
                     let fill = self.image_fill(graphic);
                     if let Content::Graphic(gr) = &mut item.content {
                         gr.fill = fill;
+                        // The frame owns the export options, independent of how the graphic is stored.
+                        if let Some(options) = e.find("ObjectExportOption")
+                            && options.get("AltTextSourceType") == Some("SourceCustom")
+                            && let Some(text) = options.get("CustomAltText").filter(|text| *text != "$ID/")
+                        {
+                            item.alt_text = text.to_owned();
+                        }
                     }
                     if let (Some(ff), Content::Graphic(gr)) = (self.with_style(e, "FrameFittingOption"), &mut item.content) {
                         let fitting = craft_idml::model::FrameFittingOption::from_el(&crate::xml::to_craft(&ff));

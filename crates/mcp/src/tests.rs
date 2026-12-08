@@ -868,3 +868,20 @@ fn stdio_cancel_and_batch_transcript() {
     assert_eq!(replies[2], json!([{"jsonrpc": "2.0", "id": 2, "result": {}}]));
     assert_eq!(replies[3], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
 }
+
+#[test]
+fn new_document_refuses_invalid_units_and_lists_ruler_units() {
+    let defs = tool_definitions();
+    let new_doc = defs.iter().find(|t| t["name"] == "new_document").unwrap();
+    assert_eq!(new_doc["inputSchema"]["properties"]["units"]["enum"], json!(designcraft_geom::Unit::ALL));
+
+    let mut s = server();
+    let before = ok(&mut s, "inspect_document", json!({}));
+    let r = call(&mut s, "new_document", json!({"units": "mm", "width": 210, "height": 210}));
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(text_of(&r).contains("`units` must be one of"), "{r}");
+    let r = call(&mut s, "execute", json!({"command": "file.new", "params": {"units": "mm", "width": 210, "height": 210}}));
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(text_of(&r).contains("units must be a ruler unit"), "{r}");
+    assert_eq!(ok(&mut s, "inspect_document", json!({})), before);
+}
