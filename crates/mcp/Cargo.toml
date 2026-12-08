@@ -17,6 +17,10 @@ craft-file-formats = { workspace = true }
 designcraft-geom = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
+# `designcraft-cli mcp` in the open window: the shared live client and agent settings
+# (`craft-control`), and the challenge handshake of the window's control server (`craft-automation`).
+craft-control = { workspace = true, features = ["agents"] }
+craft-automation = { workspace = true, features = ["agents"] }
 
 [dev-dependencies]
 image = { workspace = true, features = ["png"] }

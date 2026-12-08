@@ -95,7 +95,8 @@ fn tool(name: &str, title: &str, desc: &str, schema: Value, read_only: bool) -> 
     })
 }
 
-const APP_ONLY: &str = " Desktop app only (`designcraft-cli mcp --connect PORT`).";
+const APP_ONLY: &str =
+    " Needs the open DesignCraft window (plain `designcraft-cli mcp` while the ArtCraft Launcher's AI agents switch lets agents in).";
 
 /// All tools, in `tools/list` order.
 pub fn tool_definitions() -> Vec<Value> {
@@ -277,6 +278,7 @@ pub fn tool_definitions() -> Vec<Value> {
             obj(json!({"path": string("Also write the PNG here")}), &[]),
             false,
         ),
+        tool(craft_control::agents::FOLDERS_TOOL, "Agent folders", craft_control::agents::FOLDERS_TOOL_DESCRIPTION, empty(), true),
         // ----- input -----
         tool(
             "select_tool",
@@ -539,8 +541,15 @@ fn render_page(b: &mut dyn Backend, a: &Args) -> Result<ToolResult, String> {
 
 fn screenshot(b: &mut dyn Backend, a: &Args) -> Result<ToolResult, String> {
     need_ui(b, "screenshot")?;
-    // The app writes the capture to disk (loopback: same machine), then we read it back.
     let keep = a.get("path").and_then(Value::as_str);
+    // The window's agents channel answers in the reply: a file it wrote outside the agent folders
+    // would be refused, and inside them it would be the agent's to clean up.
+    if keep.is_none() && b.screenshot_inline()? {
+        let r = b.call("ui.screenshot", json!({"inline": true}))?;
+        let png = r.get("pngBase64").and_then(Value::as_str).ok_or("the window returned no image")?.to_string();
+        return Ok(ToolResult::image(png, &json!({"width": r.get("width"), "height": r.get("height"), "path": Value::Null})));
+    }
+    // The app writes the capture to disk (loopback: same machine), then we read it back.
     // Without a path of the caller's, the capture goes through a folder of our own that nobody
     // else can read (the temporary folder may be shared with other users).
     let private = match keep {
@@ -642,6 +651,7 @@ fn dispatch(b: &mut dyn Backend, name: &str, a: &Args) -> Result<ToolResult, Str
             j(b.call("app.export", page_params(a, &["path", "page", "scale"]))?)
         }
         "screenshot" => screenshot(b, a),
+        craft_control::agents::FOLDERS_TOOL => j(b.call(crate::agents::FOLDERS_METHOD, json!({}))?),
         "select_tool" => j(b.call("ui.tool.select", json!({"tool": req_str(a, "tool")?}))?),
         "pointer" => j(pointer(b, a)?),
         "key" => {
