@@ -12858,3 +12858,54 @@ fn coloured_marks_only_paint() {
         .collect();
     assert!(!marks.is_empty() && marks.iter().all(|f| f == "Cyan"), "vertical: {marks:?}");
 }
+
+/// A colour on a combining mark stays the mark's own, with the bundled Source Sans 3: a mark the
+/// font draws as a glyph of its own is painted in place, shaped with its base as in one style,
+/// and a mark the shaper composes with its base into one glyph (e and an acute into é) is not
+/// painted in its base's colour.
+#[test]
+fn a_coloured_mark_keeps_its_colour_with_or_without_a_glyph_of_its_own() {
+    let compose = |text: &str, coloured: Option<std::ops::Range<usize>>| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("Source Sans 3".into()));
+        if let Some(r) = coloured {
+            d.story_mut(sid).unwrap().format_chars(r, |f| f.over.fill = Some("Cyan".into()));
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs)
+            .iter()
+            .flat_map(|l| l.glyphs.iter())
+            .map(|g| (g.face.family.clone(), g.gid, g.byte, g.len, g.x, g.y, g.face.glyph_is_mark(g.gid), cs.styles[g.style as usize].fill.clone()))
+            .collect::<Vec<PaintedGlyph>>()
+    };
+    let acute = |text: &str| text.find('\u{0301}').map(|at| at..at + 2).unwrap();
+    let marks = |glyphs: &[PaintedGlyph]| glyphs.iter().filter(|g| g.6).count();
+
+    // A mark with a glyph of its own: the coloured text keeps every glyph of the one-style text
+    // in place, and only the mark takes the colour.
+    let text = "x\u{0301}z";
+    let plain = compose(text, None);
+    assert!(plain.iter().all(|g| g.0 == "Source Sans 3"), "the fixture is set in Source Sans 3: {plain:?}");
+    assert_eq!(marks(&plain), 1, "Source Sans 3 draws the acute over x as a glyph of its own: {plain:?}");
+    let coloured = compose(text, Some(acute(text)));
+    assert_eq!(coloured.len(), plain.len(), "{coloured:?}");
+    for (a, b) in plain.iter().zip(&coloured) {
+        assert_eq!((a.1, a.2, a.3), (b.1, b.2, b.3), "the mark stays shaped with its base");
+        assert!((a.4 - b.4).abs() < 1e-6 && (a.5 - b.5).abs() < 1e-6, "{a:?} moved to {b:?}");
+        assert_eq!(b.7, if b.6 { "Cyan" } else { "[Black]" }, "only the mark takes the colour: {coloured:?}");
+    }
+
+    // A mark the shaper composes with its base into one glyph: the acute still takes its colour
+    // and the base keeps its own.
+    let text = "e\u{0301}z";
+    let plain = compose(text, None);
+    assert!(plain.iter().all(|g| g.0 == "Source Sans 3"), "the fixture is set in Source Sans 3: {plain:?}");
+    assert!(marks(&plain) == 0 && plain.len() == 2, "Source Sans 3 composes e and the acute into one glyph: {plain:?}");
+    let coloured = compose(text, Some(acute(text)));
+    let cyan: Vec<_> = coloured.iter().filter(|g| g.7 == "Cyan").collect();
+    assert!(cyan.len() == 1 && cyan[0].6, "the acute alone takes the colour: {coloured:?}");
+    assert!(coloured.iter().any(|g| g.2 == 0 && g.3 > 0 && g.7 == "[Black]"), "the e keeps its colour: {coloured:?}");
+}
+
+/// Font family, glyph id, byte, length, x, y, whether the glyph is a mark, and fill.
+type PaintedGlyph = (String, u32, usize, usize, f64, f64, bool, String);

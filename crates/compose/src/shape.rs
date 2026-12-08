@@ -613,11 +613,23 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
         shape_run(db, &story.text, range, &first.props, first.env, &StyleRuns(&runs), sub, &mut glyphs);
         // A cluster (a ligature, a letter with its marks) that spans two styles would paint one
         // of them in the other's colour: shape those pieces apart instead.
-        // A base with its marks merged into one glyph (a mark ligature, as some Naskh faces draw
-        // shadda with fatha) keeps its shaping: the glyph takes its first character's style.
-        let marks_only_after_first = |g: &Glyph| story.text.get(g.byte..g.byte + g.len).is_some_and(|s| s.chars().skip(1).all(is_mark));
-        let spans_cut = |g: &Glyph| runs[1..].iter().any(|&(cut, _)| g.byte < cut && cut < g.byte + g.len) && !marks_only_after_first(g);
-        if group.len() > 1 && glyphs[start..].iter().any(spans_cut) {
+        // A base with its marks keeps its shaping when every style that starts inside it is
+        // painted by a glyph of the cluster, as a mark drawn by a glyph of its own is. A mark the
+        // shaper composed into its base's glyph (e and an acute into é) has no glyph to paint, so
+        // the pieces are shaped apart and the mark keeps its own style.
+        let run = &glyphs[start..];
+        let spans_cut = |k: usize| {
+            let g = &run[k];
+            let mut cuts = runs[1..].iter().filter(|&&(cut, _)| g.byte < cut && cut < g.byte + g.len).peekable();
+            if cuts.peek().is_none() {
+                return false;
+            }
+            let marks_only_after_first = story.text.get(g.byte..g.byte + g.len).is_some_and(|s| s.chars().skip(1).all(is_mark));
+            // The cluster's glyphs follow its first one, which owns its bytes.
+            let cluster = &run[k..k + run[k..].iter().take_while(|o| o.byte == g.byte).count()];
+            !(marks_only_after_first && cuts.all(|&(_, style)| cluster.iter().any(|o| o.style == style)))
+        };
+        if group.len() > 1 && (0..run.len()).any(spans_cut) {
             glyphs.truncate(start);
             for p in group {
                 shape_run(db, &story.text, p.range.clone(), &p.props, p.env, &StyleRuns(&[(p.range.start, p.style)]), sub, &mut glyphs);
@@ -1356,9 +1368,13 @@ fn shape_segment(
     // Tate-chu-yoko is set across the line, so it stays horizontal.
     let mut shaped: Vec<ShapedGlyph> = Vec::new();
     let mut upright: Vec<bool> = Vec::new();
-    // A style that changes inside the segment may change on a mark (a coloured haraka): the
-    // segment is laid out as in one style, and each glyph takes the style of its own character.
-    let split_marks = styles.0.len() > 1 && replacement.is_none();
+    // A style that changes on a mark inside the segment (a coloured haraka): the segment is laid
+    // out as in one style, and each glyph takes the style of its own character. Other style
+    // changes fall between clusters, and each glyph takes its cluster's style.
+    let split_marks = replacement.is_none()
+        && styles.0.iter().any(|&(cut, style)| {
+            range.start < cut && cut < range.end && text.get(cut..).and_then(|t| t.chars().next()).is_some_and(is_mark) && styles.at(cut - 1) != style
+        });
     let mut paint: Vec<usize> = Vec::new();
     for (r, up) in upright_runs(src, vertical && !p.tate_chu_yoko, mode.rotate_roman) {
         let around = match replacement {
