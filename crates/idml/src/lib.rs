@@ -50,6 +50,7 @@
 //! - Unknown elements are ignored; nothing is preserved opaquely for round-trip yet.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 mod arabic;
 mod cjk;
 mod export;
@@ -75,8 +76,6 @@ pub struct Unwritten {
     /// Endnotes: their text stays in the endnote frame as plain text, numbers included, but the
     /// references and the notes themselves are gone.
     pub endnotes: usize,
-    /// Opaque native project data, including saved conversations.
-    pub project_extensions: usize,
     /// User hyphenation exceptions: not written at all, so the words they cover can break
     /// differently when the package is opened again.
     pub hyphenation_exceptions: usize,
@@ -93,7 +92,7 @@ impl Unwritten {
 /// stories (not in table cells or footnotes), so the stories are all there is to count;
 /// hyphenation exceptions belong to the document.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
-    let all = Unwritten { project_extensions: d.extensions.len(), hyphenation_exceptions: d.hyphenation_exceptions.len(), ..Unwritten::default() };
+    let all = Unwritten { hyphenation_exceptions: d.hyphenation_exceptions.len(), ..Unwritten::default() };
     d.stories.values().fold(all, |u, st| Unwritten {
         editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
         endnotes: u.endnotes.saturating_add(st.endnotes.len()),
@@ -133,3 +132,4 @@ pub(crate) fn sniff_image(b: &[u8]) -> (Option<&'static str>, Option<(u32, u32)>
     };
     (mime, pixels)
 }
+}} // wingman:host

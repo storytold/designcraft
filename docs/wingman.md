@@ -11,3 +11,5 @@ Adding or removing the sibling checkout changes Cargo's dependency graph. Run th
 Enable **Preferences → Interface → Show Wingman pane**, then select **Wingman** beside the window controls. Open a layout to use its document tools.
 
 [DesignCraft tool guide](https://github.com/CommanderTurtle/craft-ai-integrations/blob/feat/wingman/integrations/wingman/editors/designcraft/docs/wingman.md)
+
+`cargo build --release --features wingman` explicitly selects the default-enabled integration; `--all-features` includes it too. The adjacent checkout is still required: no Wingman code is downloaded or bundled when it is absent, and Cargo reports that the feature was skipped. Plain `cargo build --release` continues to include it automatically when present.

@@ -106,8 +106,8 @@ pub fn bytes_for_path(d: &Document, path: &str, cache: &crate::Cache, allow_loss
             let lost = designcraft_idml::unwritten(d);
             if !allow_loss && !lost.is_empty() {
                 return Err(EngineError::Other(format!(
-                    "{LOSSY_IDML_SAVE}: IDML does not keep {} editorial note(s), {} hyphenation exception(s) or {} project extension(s), and {} endnote(s) become plain text; pass allowLoss to save anyway",
-                    lost.editorial_notes, lost.hyphenation_exceptions, lost.project_extensions, lost.endnotes
+                    "{LOSSY_IDML_SAVE}: IDML does not keep {} editorial note(s) or {} hyphenation exception(s), and {} endnote(s) become plain text; pass allowLoss to save anyway",
+                    lost.editorial_notes, lost.hyphenation_exceptions, lost.endnotes
                 )));
             }
             crate::cmd::interchange::idml_bytes(d, &designcraft_idml::ExportOptions::default())

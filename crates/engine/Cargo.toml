@@ -9,6 +9,8 @@ description = "DesignCraft engine: session, documents, history, selection, comma
 workspace = true
 
 [features]
+default = ["wingman"]
+wingman = []
 # Recovery-writer handshakes for other crates' tests (`designcraft_engine::recovery::testing`).
 testing = []
 

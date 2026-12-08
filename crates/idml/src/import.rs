@@ -782,7 +782,6 @@ impl<'r> Importer<'r> {
         self.clear_inherited_drop_cap_styles();
         // Make sure built-in paragraph styles exist and are first.
         let mut d = Document {
-            extensions: Default::default(),
             title,
             file_info: Default::default(),
             settings: self.settings.clone(),

@@ -9,6 +9,7 @@ description = "DesignCraft renderer: vello_cpu software rasterizer for canvas an
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 designcraft-geom = { workspace = true }
 designcraft-color = { workspace = true }
 designcraft-doc = { workspace = true }
@@ -30,3 +31,7 @@ image = { workspace = true, features = ["png", "gif", "tiff"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 vello_cpu = { workspace = true, features = ["multithreading"] }
+
+[features]
+default = ["wingman"]
+wingman = []

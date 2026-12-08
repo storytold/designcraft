@@ -148,7 +148,6 @@ impl Document {
             ..Default::default()
         };
         let mut d = Document {
-            extensions: BTreeMap::new(),
             title: nd.title.clone(),
             file_info: Default::default(),
             settings,

@@ -76,3 +76,7 @@ raw-window-handle = { workspace = true }
 # connection file) and the Agents page of Preferences.
 craft-automation = { workspace = true, features = ["agents", "ui"] }
 craft-control = { workspace = true, features = ["agents"] }
+
+[features]
+default = ["wingman"]
+wingman = []

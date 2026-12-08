@@ -72,3 +72,7 @@ fmv-macos-events = "=0.1.0"
 # Native GNOME/Wayland controls without a bundled title font.
 winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita-notitle"] }
 
+
+[features]
+default = ["wingman"]
+wingman = []
