@@ -1565,22 +1565,23 @@ fn set_with_kerning(text: &str, kerning: designcraft_doc::Kerning) -> (f64, Vec<
 }
 
 #[test]
-fn optical_kerning_closes_open_pairs_and_leaves_stems() {
+fn optical_kerning_closes_open_pairs_and_stems_a_little() {
     use designcraft_doc::Kerning;
-    // `AV` and `To` set tighter than unkerned; `nn`, the reference pair, stays as the font set it.
+    // `AV` and `To` set tighter than unkerned, as in InDesign.
     for pair in ["AV", "To", "r."] {
         let (none, _) = set_with_kerning(pair, Kerning::None);
         let (optical, _) = set_with_kerning(pair, Kerning::Optical);
         assert!(optical < none - 0.5, "{pair}: optical {optical:.2} vs none {none:.2}");
     }
+    // Straight stems close up a little (InDesign: about 1/100 em for `nn`), never much.
     let (none, _) = set_with_kerning("nn", Kerning::None);
     let (optical, _) = set_with_kerning("nn", Kerning::Optical);
-    assert!((none - optical).abs() < 48.0 * 0.02, "nn: optical {optical:.2} vs none {none:.2}");
-    // Optical is measured, not the font's pairs: `HH` has no kern pair but its gap is wider
-    // than `nn`'s, so it closes up under Optical and not under Metrics.
+    assert!(optical < none && none - optical < 48.0 * 0.03, "nn: optical {optical:.2} vs none {none:.2}");
+    // Optical is measured, not the font's pairs: `HH` has no kern pair, so Metrics leaves it,
+    // while Optical closes it up a little.
     let (metrics, _) = set_with_kerning("HH", Kerning::Metrics);
     let (optical, _) = set_with_kerning("HH", Kerning::Optical);
-    assert!(optical < metrics - 0.5, "HH: optical {optical:.2} vs metrics {metrics:.2}");
+    assert!(optical < metrics - 0.1, "HH: optical {optical:.2} vs metrics {metrics:.2}");
 }
 
 #[test]
@@ -1592,7 +1593,7 @@ fn optical_kerning_is_bounded_and_skips_spaces() {
     assert_eq!(none.len(), optical.len());
     for ((c, a), (_, b)) in none.iter().zip(&optical) {
         let em = (b - a) / 48.0;
-        assert!((-0.12 - 1e-6..=0.06 + 1e-6).contains(&em), "{c:?}: {em:.3} em");
+        assert!((-0.145 - 1e-6..=0.024 + 1e-6).contains(&em), "{c:?}: {em:.3} em");
         if c.is_whitespace() {
             assert!((a - b).abs() < 1e-9, "space before a word keeps its width");
         }
@@ -4229,6 +4230,111 @@ fn digits_option_draws_figures_in_another_script() {
     assert_eq!(plain[0].gid, hindi[0].gid);
     let gid = |gs: &[PlacedGlyph], b: usize| gs.iter().find(|g| g.byte == b).map(|g| g.gid);
     assert_ne!(gid(&plain, 4), gid(&hindi, 4));
+}
+
+/// A font without a non-breaking hyphen of its own draws it as its hyphen-minus (not .notdef), and
+/// the line still doesn't break there.
+#[test]
+fn a_non_breaking_hyphen_the_font_lacks_is_drawn_as_its_hyphen() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('1', '1'), ('K', 'K'), ('a', 'a'), ('n', 'n'), ('l', 'l'), ('-', '-'), (' ', ' ')];
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test No NB Hyphen", &glyphs).unwrap());
+    let compose = |text: &str, width: f64| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(100.0, 100.0, 100.0 + width, 300.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test No NB Hyphen".into()));
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let gid = |cs: &ComposedStory, b: usize| cs.frames[0].lines[0].glyphs.iter().find(|g| g.byte == b).map(|g| g.gid);
+    let nb = compose("1\u{2011}Kanal", 300.0);
+    let plain = compose("1-Kanal", 300.0);
+    assert_ne!(gid(&nb, 1), Some(0), "not the .notdef box");
+    assert_eq!(gid(&nb, 1), gid(&plain, 1), "the font's own hyphen");
+    // "Kanal 1‑Kanal" in a frame too narrow for it: the hyphen (byte 7) and the "K" after it (byte
+    // 10) stay on one line, where a hyphen-minus would allow a break between them.
+    let narrow = compose("Kanal 1\u{2011}Kanal", 40.0);
+    let line_of = |b: usize| narrow.frames.iter().flat_map(|f| &f.lines).position(|l| l.glyphs.iter().any(|g| g.byte == b));
+    assert!(narrow.frames.iter().map(|f| f.lines.len()).sum::<usize>() > 1, "the frame is narrow enough to break the line");
+    assert_eq!(line_of(7), line_of(10));
+}
+
+/// Generated text (here a section marker) with a non-breaking hyphen the font lacks: drawn as its
+/// hyphen-minus too, the glyph's generated text keeping the original character.
+#[test]
+fn a_generated_non_breaking_hyphen_the_font_lacks_is_drawn_as_its_hyphen() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('1', '1'), ('K', 'K'), ('-', '-'), (' ', ' ')];
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test No NB Hyphen Marker", &glyphs).unwrap());
+    let text = format!("K {}", story::SECTION_MARKER);
+    let (mut d, sid, _) = doc_with(&text, Rect::new(100.0, 100.0, 400.0, 200.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test No NB Hyphen Marker".into()));
+    let opts = ComposeOptions { section_marker: Some("1\u{2011}K".into()), ..Default::default() };
+    let glyphs = compose_story(&d, sid, &opts).frames[0].lines[0].glyphs.clone();
+    let marker: Vec<_> = glyphs.iter().filter(|g| g.byte == 2).collect();
+    assert_eq!(marker.len(), 3, "{marker:?}");
+    assert!(marker.iter().all(|g| g.gid != 0), "no .notdef box: {marker:?}");
+    let texts: Vec<_> = marker.iter().map(|g| g.generated_text.as_deref().unwrap_or("")).collect();
+    assert_eq!(texts.concat(), "1\u{2011}K");
+    let plain = ComposeOptions { section_marker: Some("1-K".into()), ..Default::default() };
+    let hyphen = compose_story(&d, sid, &plain).frames[0].lines[0].glyphs.iter().filter(|g| g.byte == 2).nth(1).map(|g| g.gid);
+    assert_eq!(Some(marker[1].gid), hyphen, "the font's own hyphen");
+}
+
+/// The stand-in hyphen is shaped in its run, in story and generated text alike: kerning against its
+/// neighbours and spaces come out exactly as for a typed hyphen-minus.
+#[test]
+fn a_stand_in_hyphen_composes_like_a_typed_hyphen() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('T', 'T'), ('A', 'A'), ('V', 'V'), ('o', 'o'), ('-', '-'), (' ', ' ')];
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test No NB Hyphen Run", &glyphs).unwrap());
+    let compose = |story: &str, marker: &str| {
+        let text = format!("{story} {}", story::SECTION_MARKER);
+        let (mut d, sid, _) = doc_with(&text, Rect::new(100.0, 100.0, 500.0, 200.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test No NB Hyphen Run".into()));
+        let opts = ComposeOptions { section_marker: Some(marker.into()), ..Default::default() };
+        let line = compose_story(&d, sid, &opts).frames[0].lines[0].clone();
+        line.glyphs.iter().map(|g| (g.gid, (g.x * 1000.0).round(), (g.adv * 1000.0).round(), g.upright)).collect::<Vec<_>>()
+    };
+    let typed = compose("T-A Vo-V", "T-A V-o");
+    let nb = compose("T\u{2011}A Vo\u{2011}V", "T\u{2011}A V\u{2010}o");
+    assert_eq!(nb, typed);
+}
+
+/// Offsets map between the original text and the stand-in text in both directions, for every character
+/// start and the end; an offset inside a character stays as it is.
+#[test]
+fn stand_in_offsets_map_both_ways() {
+    use crate::shape::stand_in_offset;
+    // "a‑b": a at 0, ‑ at 1..4, b at 4, end 5; in "a-b": 0, 1, 2, end 3.
+    let starts = [(0, 0), (1, 1), (4, 2), (5, 3)];
+    for (s, d) in starts {
+        assert_eq!(stand_in_offset(Some(&starts), s, true), d);
+        assert_eq!(stand_in_offset(Some(&starts), d, false), s);
+    }
+    assert_eq!(stand_in_offset(Some(&starts), 2, true), 2, "inside a character");
+    assert_eq!(stand_in_offset(None, 7, true), 7, "no stand-in");
+}
+
+/// In a vertical frame with Rotate Roman, a stand-in hyphen keeps its own orientation: U+2011 isn't a
+/// half-width roman character, so it is set sideways like it, not upright like `-`.
+#[test]
+fn a_stand_in_hyphen_keeps_its_orientation_in_vertical_text() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('1', '1'), ('K', 'K'), ('-', '-')];
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test No NB Hyphen Vertical", &glyphs).unwrap());
+    let upright = |text: &str| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(100.0, 100.0, 200.0, 400.0), ParaAttrs::default());
+        let st = d.story_mut(sid).unwrap();
+        st.vertical = true;
+        st.paras[0].para.rotate_roman = Some(true);
+        st.format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test No NB Hyphen Vertical".into()));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        cs.frames[0].lines[0].glyphs.iter().find(|g| g.byte == 1).map(|g| (g.upright, g.gid))
+    };
+    let (typed_up, typed_gid) = upright("1-K").unwrap();
+    let (nb_up, nb_gid) = upright("1\u{2011}K").unwrap();
+    assert!(typed_up, "Rotate Roman stands `-` upright");
+    assert!(!nb_up, "U+2011 keeps its own (sideways) orientation");
+    assert_eq!(nb_gid, typed_gid, "drawn with the font's hyphen");
 }
 
 #[test]
@@ -7189,6 +7295,45 @@ fn tracking_keeps_joined_arabic_letters_together() {
     assert!((at(&tracked, beh1).1 - at(&plain, beh1).1).abs() < 1e-6 && (at(&tracked, beh2).1 - at(&plain, beh2).1).abs() < 1e-6);
     // The tracking after the dal and after the space falls between the two words.
     assert!((apart(&tracked, dal, beh3) - apart(&plain, dal, beh3) - 2.0 * extra).abs() < 1e-6, "tracking between the words");
+}
+
+#[test]
+fn untracked_paragraph_skips_arabic_join_lookups() {
+    use designcraft_doc::Kerning;
+
+    let text = "word ".repeat(30);
+    let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+    let _ = crate::shape::take_join_lookup_steps();
+    let _ = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(crate::shape::take_join_lookup_steps(), 0);
+
+    // Tracking and manual kerning that cancel to 0 also need no join check.
+    let (mut d_cancel, sid_cancel, _) = doc_with(&text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+    d_cancel.story_mut(sid_cancel).unwrap().format_chars(0..text.len(), |f| {
+        f.over.tracking = Some(100.0);
+        f.over.kerning = Some(Kerning::Manual(-100.0));
+    });
+    let _ = crate::shape::take_join_lookup_steps();
+    let _ = compose_story(&d_cancel, sid_cancel, &ComposeOptions::default());
+    assert_eq!(crate::shape::take_join_lookup_steps(), 0);
+}
+
+#[test]
+fn tracked_paragraph_join_lookups_scale_subquadratically() {
+    let steps_for = |words: usize| -> usize {
+        let text = "word ".repeat(words);
+        let (mut d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.tracking = Some(50.0);
+        });
+        let _ = crate::shape::take_join_lookup_steps();
+        let _ = compose_story(&d, sid, &ComposeOptions::default());
+        crate::shape::take_join_lookup_steps()
+    };
+    let steps_n = steps_for(16);
+    let steps_8n = steps_for(128);
+    assert!(steps_n > 0, "tracked paragraph should perform join lookups");
+    assert!(steps_8n < steps_n * 20, "join lookups grew too fast from n to 8n: {steps_n} -> {steps_8n}");
 }
 
 #[test]
@@ -10565,6 +10710,39 @@ fn anchored_object_wraps_its_own_storys_later_lines() {
     assert!((o.origin.y - top).abs() < 1e-6);
 }
 
+/// An inline object lowered below its baseline (a negative Y offset) wraps the lines after its
+/// anchor, as an object in the other positions does (#3729): with Jump Object they start below
+/// it. They were set over it, as an inline object wrapped none of its own story.
+#[test]
+fn a_lowered_inline_object_wraps_its_own_storys_later_lines() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject};
+    let text = format!("Intro\n{}", [LOREM; 2].join(" "));
+    let compose = |wrap: WrapMode| {
+        let (mut d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, 800.0), ParaAttrs::default());
+        let lid = d.default_layer();
+        let shape = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 200.0, 120.0));
+        let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, shape);
+        it.wrap.mode = wrap;
+        // At the end of "Intro", hanging 100 pt below that line's baseline.
+        d.story_mut(sid).unwrap().insert_object(5, AnchoredObject::new(it, AnchorPosition::Inline { y_offset: -100.0 }));
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let (plain, wrapped) = (compose(WrapMode::None), compose(WrapMode::JumpObject));
+    assert!(!wrapped.is_overset());
+    let bottom = |cs: &ComposedStory| {
+        let o = &cs.frames[0].objects[0];
+        (o.origin.y, o.origin.y + o.size.1)
+    };
+    let (top, end) = bottom(&wrapped);
+    assert_eq!(bottom(&plain), (top, end), "the object stays where its line puts it");
+    let (pl, wl) = (all_lines(&plain), all_lines(&wrapped));
+    assert!((pl[0].baseline - wl[0].baseline).abs() < 1e-6, "the anchor's line doesn't move");
+    assert!(pl[1].baseline - pl[1].ascent < end, "without a wrap the next line is set over the object");
+    for l in &wl[1..] {
+        assert!(l.baseline - l.ascent >= end - 1e-6, "a line at {} starts above the object's bottom {end}", l.baseline);
+    }
+}
+
 /// Vertical Justification › Justify with a Paragraph Spacing Limit: the space goes between the
 /// paragraphs (up to the limit each), the lines of a paragraph keep their leading; past the limit
 /// the rest spreads over every line. Without a limit it spreads over every line.
@@ -12693,6 +12871,47 @@ fn small_caps_come_from_the_font_or_are_drawn_when_it_has_none() {
     let (_, a_named, _, _, _) = at(&named, 0);
     assert_ne!(a_named, cap_plain, "the a takes the font's small capital, not an uppercased A");
     assert_ne!(a_named, a_plain, "and it is not the plain a either");
+}
+
+/// In right-to-left text a cluster can start with a mark that has no advance: the highlight must
+/// still cover its base, or the selected letters are drawn inverted on the bare page.
+#[test]
+fn the_highlight_covers_every_glyph_of_a_right_to_left_cluster() {
+    use designcraft_fonts::testing::font_mapping;
+    const FAMILY: &str = "DC Test Selected Arabic";
+    static ADDED: std::sync::Once = std::sync::Once::new();
+    ADDED.call_once(|| {
+        let glyphs = [('\u{0628}', 'a'), ('\u{064e}', 'b'), ('\u{0644}', 'c'), (' ', ' '), ('x', 'x'), ('y', 'y')];
+        designcraft_fonts::FontDb::global().add_font(font_mapping(FAMILY, &glyphs).unwrap());
+    });
+    let text = "\u{0628}\u{064e}\u{0644}\u{064e} \u{0628}\u{064e}\u{0644}\u{064e}";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = all_lines(&cs)[0];
+    assert!(line.glyphs.iter().any(|g| g.rtl), "exercise right-to-left text");
+    assert!(line.glyphs.iter().any(|g| g.len == 0 && g.byte < text.len() && g.adv > 0.0), "a cluster's later glyph has its own width");
+    let quads = highlight_quads(line, 0, text.len(), false);
+    assert_eq!(quads.len(), 1, "one line of one direction is one band: {quads:?}");
+    for g in line.glyphs.iter().filter(|g| g.byte < text.len() && g.adv > 0.0) {
+        let covered = quads.iter().any(|q| {
+            let (x0, x1) = (q[0].x.min(q[1].x), q[0].x.max(q[1].x));
+            x0 <= g.x + 1e-6 && g.x + g.adv <= x1 + 1e-6
+        });
+        assert!(covered, "glyph at byte {} ({:.2}+{:.2}) outside {quads:?}", g.byte, g.x, g.adv);
+    }
+    // A selection across a change of direction lands in two places, and not on what lies between.
+    let text = "xy \u{0628}\u{0644}\u{0628} yx";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = all_lines(&cs)[0];
+    let first_arabic_end = "xy \u{0628}".len();
+    let quads = highlight_quads(line, 1, first_arabic_end, false);
+    assert_eq!(quads.len(), 2, "{quads:?}");
+    let last = line.glyphs.iter().find(|g| g.byte == "xy \u{0628}\u{0644}".len()).unwrap();
+    let middle = last.x + last.adv / 2.0;
+    assert!(quads.iter().all(|q| middle < q[0].x.min(q[1].x) || middle > q[0].x.max(q[1].x)), "an unselected letter stays out");
 }
 
 /// A story numbering list `list` (continuing across stories; Upper Roman, no tab after the
