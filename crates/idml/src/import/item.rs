@@ -165,11 +165,14 @@ impl<'r> Importer<'r> {
         if let Some(x) = self.with_style(e, "ObjectExportOption") {
             self.object_export_option(&x, &mut it, model_item.self_id().unwrap_or("an item"));
         }
-        // Type on a path: a TextPath child holds the story. It may sit on a plain
+                // Type on a path: a TextPath child holds the story. It may sit on a plain
         // path (Polygon/GraphicLine) or on an item the converter wrote as a TextFrame, whose
         // own ParentStory is then an empty story (#3522). We read the TextPath here but don't
         // commit it yet; read_content will decide whether to use it based on whether the
         // frame's own ParentStory has text.
+        // Capture the TextPath's story ID for later comparison in read_content.
+        let _textpath_story_self = model_item.text_path()
+            .map(|tp| tp.parent_story().unwrap_or("n").to_string());
         if let Some(tp) = model_item.text_path() {
             let story_self = tp.parent_story().unwrap_or("n").to_string();
             if let Some(story) = self.story_ids.get(&story_self).copied() {
@@ -298,6 +301,11 @@ impl<'r> Importer<'r> {
                 let mut path_from_textpath = None;
                 // story_self is needed for thread registration in both branches
                 let mut story_self = model_item.parent_story().unwrap_or("n").to_string();
+                // The TextPath's story ID was captured earlier when we read the TextPath child.
+                // If it matches the frame's ParentStory, it's the same story (text on path, not
+                // "both body and path text"). Only warn if they're DIFFERENT stories.
+                let textpath_story_self = model_item.text_path()
+                    .map(|tp| tp.parent_story().unwrap_or("n").to_string());
                 if let Content::Text(tf) = &mut item.content
                     && tf.options.path.is_some()
                 {
@@ -314,9 +322,12 @@ impl<'r> Importer<'r> {
                             self.stories.get(&sid).map(|s| !s.text.is_empty()).unwrap_or(true)
                         })
                         .unwrap_or(false);
+                    // Are the TextPath story and the frame's ParentStory different stories?
+                    let different_stories = textpath_story_self.as_ref().map(|tps| tps != &story_self).unwrap_or(false);
                     if !frame_story_has_text {
                         use_path_story = true;
-                    } else {
+                    } else if different_stories {
+                        // Only warn if they're actually different stories both containing text.
                         self.warnings.push(format!(
                             "IDML: TextFrame {} has both body text and type on path; keeping body text and dropping path text",
                             model_item.self_id().unwrap_or("an item")
@@ -327,9 +338,7 @@ impl<'r> Importer<'r> {
                 }
                 if use_path_story {
                     // For path story, we need the TextPath's story_self for the thread
-                    let path_story_self = model_item.text_path()
-                        .map(|tp| tp.parent_story().unwrap_or("n").to_string())
-                        .unwrap_or(story_self.clone());
+                    let path_story_self = textpath_story_self.clone().unwrap_or(story_self.clone());
                     if let Some(tf) = item.text_frame_mut() {
                         tf.options = TextFrameOptions { path: path_from_textpath, ..options };
                     }
