@@ -184,19 +184,25 @@ impl Renderer {
         }
         // Drop shadow and outer glow: cast by the group's objects together.
         let e = &it.effects;
-        if f.opts.quality != DisplayQuality::Fast && !self.bare && (e.drop_shadow.on || e.outer_glow.on) {
+        let below = f.opts.quality != DisplayQuality::Fast && !self.bare && (e.drop_shadow.on || e.outer_glow.on);
+        if below {
             let reach = fx::group_reach(it, xf);
             self.draw_below(ctx, f, it, &it.path.to_bezpath(), xf, page, reach);
         }
         // Gradient feather: the group's objects drawn together, then faded as one.
         let feather = it.effects.gradient_feather.on && f.opts.quality != DisplayQuality::Fast && !self.bare;
-        if feather {
+        // A knockout group's objects clear what is behind them; in a layer of their own above the
+        // group's shadow and glow, that clears only their siblings, not the effect.
+        let own_layer = feather || it.knockout && below;
+        if own_layer {
             ctx.set_transform(Affine::IDENTITY);
             ctx.push_layer(None, None, None, None, None);
         }
         self.draw_children(ctx, f, it, xf, page);
         if feather {
             fx::gradient_feather_mask(ctx, f, it, xf);
+        }
+        if own_layer {
             ctx.pop_layer();
         }
         if layered {

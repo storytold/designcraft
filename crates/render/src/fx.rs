@@ -213,7 +213,8 @@ impl Renderer {
     }
 
     /// The silhouette (drawn in `fr`, already moved by the effect's offset) grown by `grow`
-    /// (spread space) around what it paints, as black coverage on `c`'s device grid. `reach` is
+    /// (spread space) around what it paints, as black coverage on `c`'s device grid (coarser when
+    /// that would exceed `MAX_SIDE` a side or [`MAX_MASK_PIXELS`] in all). `reach` is
     /// the spread-space box of what the object paints, before the move. Returns the mask and where it goes on `c`
     /// (top-left corner, device pixels per mask pixel), or `None` when none of it reaches `c`.
     #[allow(clippy::too_many_arguments)]
@@ -229,7 +230,8 @@ impl Renderer {
         grow: f64,
     ) -> Option<(Arc<Pixmap>, f64, f64, f64)> {
         let grow_px = grow / fr.px;
-        let o = offscreen(fr.view.transform_rect_bbox(reach), grow_px + 2.0, c.width(), c.height())?;
+        // Within the same pixel budget as a coverage mask: the mask and `dilate`'s buffers grow with it.
+        let o = mask_offscreen(fr.view.transform_rect_bbox(reach), grow_px + 2.0, c.width(), c.height())?;
         let mut pm = self.draw_offscreen(fr, &o, None, |me, c, fr| me.draw_silhouette(c, fr, it, bp, xf, page));
         let coverage: Vec<u8> = pm.data().iter().map(|p| p.a).collect();
         let grown = dilate(&coverage, usize::from(o.width), usize::from(o.height), grow_px / o.scale);
@@ -248,7 +250,16 @@ impl Renderer {
         let sw = if it.stroke.is_none() { 0.0 } else { it.stroke.extent() * scale };
         // Spread-space reach of what the object paints.
         let reach = xf.transform_rect_bbox(bp.bounding_box()).inflate(sw + 1.0, sw + 1.0);
-        self.draw_below(ctx, f, it, bp, xf, page, reach);
+        // Glyphs overhang their frame (italics, swashes, big initials): the same margin as culling
+        // gives text frames, so the shadow and glow keep that ink.
+        let below = match it.content {
+            designcraft_doc::Content::Text(_) => {
+                let margin = 36.0 + 0.25 * reach.width().max(reach.height());
+                reach.inflate(margin, margin)
+            }
+            _ => reach,
+        };
+        self.draw_below(ctx, f, it, bp, xf, page, below);
         // The object, feathered or not, drawn in its own layer and faded there. A basic feather
         // clips the body to the shape at device resolution; only its blurred mask may be drawn
         // offscreen at a lower one.

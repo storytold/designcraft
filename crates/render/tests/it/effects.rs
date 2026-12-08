@@ -559,3 +559,82 @@ fn a_knockout_groups_shadow_follows_what_it_paints() {
         }
     }
 }
+
+/// Knockout acts between a group's objects only: an object knocking out what is behind it leaves
+/// the group's own shadow there.
+#[test]
+fn a_knockout_groups_objects_leave_its_shadow_alone() {
+    let mut d = doc();
+    let lid = d.default_layer();
+    let kid = |d: &mut Document, r: Rect, opacity: f32| {
+        std::sync::Arc::new(Item {
+            fill: Fill::swatch("C=100 M=0 Y=0 K=0"),
+            opacity,
+            ..Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(r))
+        })
+    };
+    // The opaque object's shadow falls 40 pt down, on 20..60 × 60..100; the transparent one covers
+    // its right half from 70 down.
+    let items = vec![kid(&mut d, Rect::new(20.0, 20.0, 60.0, 60.0), 1.0), kid(&mut d, Rect::new(40.0, 70.0, 80.0, 110.0), 0.0)];
+    let gid = ItemId(d.alloc());
+    let mut g = Item::new(gid, lid, Shape::Group, shapes::rectangle(Rect::new(20.0, 20.0, 80.0, 110.0)));
+    g.content = designcraft_doc::Content::Group { items };
+    g.knockout = true;
+    d.insert_item(SpreadRef::Doc(0), g, None).unwrap();
+    for (size, spread) in [(0.0, 0.0), (4.0, 100.0)] {
+        let ds = &mut d.item_mut(gid).unwrap().effects.drop_shadow;
+        ds.on = true;
+        ds.color = "[Black]".into();
+        ds.angle = 90.0;
+        ds.distance = 40.0;
+        ds.size = size;
+        ds.spread = spread;
+        ds.opacity = 1.0;
+        for threads in [0, 3] {
+            let img = render_with(&d, threads);
+            let at = |x, y| lum(img.pixel(x, y));
+            assert!(at(30, 80) < 120, "size {size}, {threads} threads: the shadow beside the transparent object: {:?}", img.pixel(30, 80));
+            assert!(at(50, 80) < 120, "size {size}, {threads} threads: the shadow under the transparent object stays: {:?}", img.pixel(50, 80));
+            assert_eq!(at(75, 105), WHITE, "size {size}, {threads} threads: the transparent object paints nothing");
+            assert_ne!(at(40, 40), WHITE, "the opaque object is drawn");
+        }
+    }
+}
+
+/// With Spread, the shadow keeps the ink a text frame's glyphs paint outside the frame: here
+/// descenders below a frame whose first baseline sits on its bottom edge.
+#[test]
+fn spread_keeps_the_shadow_of_glyphs_overhanging_their_frame() {
+    let text = |shadow: bool| {
+        let mut d = doc();
+        let lid = d.default_layer();
+        let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(20.0, 20.0, 140.0, 40.0), lid, "gyp", ParaFormat::default()).unwrap();
+        let it = d.item_mut(fid).unwrap();
+        let tf = it.text_frame_mut().unwrap();
+        tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+        tf.options.first_baseline_min = 20.0;
+        if shadow {
+            let ds = &mut it.effects.drop_shadow;
+            ds.on = true;
+            ds.color = "[Black]".into();
+            ds.distance = 0.0;
+            ds.size = 6.0;
+            ds.spread = 100.0;
+            ds.opacity = 1.0;
+        }
+        d.story_mut(sid).unwrap().format_chars(0..3, |f| {
+            f.over.font_family = Some("Source Serif 4".into());
+            f.over.size = Some(40.0);
+        });
+        d
+    };
+    let ink = |img: &Rendered, y: u32| (0..SIZE).any(|x| lum(img.pixel(x, y)) < 384);
+    let plain = render(&text(false));
+    let bottom = (0..SIZE).rev().find(|&y| ink(&plain, y)).expect("the glyphs are drawn");
+    assert!(bottom > 45, "the descenders reach below the frame (40 pt): {bottom}");
+    let d = text(true);
+    for threads in [0, 3] {
+        let img = render_with(&d, threads);
+        assert!(ink(&img, bottom + 3), "{threads} threads: the shadow grows past the descenders");
+    }
+}
