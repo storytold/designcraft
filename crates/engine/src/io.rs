@@ -253,7 +253,26 @@ pub(crate) struct WriteTarget {
 /// On case-folding filesystems, canonical path strings can retain different case spellings.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn same_existing_write_file(original: &WriteTarget, target: &WriteTarget) -> bool {
-    original.existed && target.existed && same_file::is_same_file(&original.path, &target.path).unwrap_or(false)
+    if !original.existed || !target.existed {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(&original.path)
+            .ok()
+            .zip(std::fs::metadata(&target.path).ok())
+            .is_some_and(|(original, target)| original.dev() == target.dev() && original.ino() == target.ino())
+    }
+    #[cfg(windows)]
+    {
+        same_file::is_same_file(&original.path, &target.path).unwrap_or(false)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        // Without a supported file-identity API, do not infer aliasing from matching contents.
+        false
+    }
 }
 
 /// Resolve using write authority only. Genuine Save As need not read an existing destination
