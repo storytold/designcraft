@@ -872,7 +872,24 @@ fn stdio_cancel_and_batch_transcript() {
 
 #[test]
 fn save_conflict_from_stale_save_document_keeps_the_disk() {
-    let path = tmp("stale-save-3413.designcraft");
+    struct TestDir(std::path::PathBuf);
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    // Own this test's directory so neither destination survives an assertion failure.
+    let dir = (0_u64..)
+        .find_map(|n| {
+            let path = std::env::temp_dir().join(format!("designcraft-mcp-save-conflict-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => Some(TestDir(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(e) => panic!("create MCP save-conflict directory: {e}"),
+            }
+        })
+        .unwrap();
+    let path = dir.0.join("stale-save-3413.designcraft");
     let mut first = server();
     ok(&mut first, "save_document", json!({"path":path}));
     let mut stale = server();
@@ -895,7 +912,7 @@ fn save_conflict_from_stale_save_document_keeps_the_disk() {
     assert_eq!(std::fs::read(&path).unwrap(), disk);
     assert_eq!(ok(&mut stale, "inspect_document", json!({}))["dirty"], true);
     ok(&mut stale, "execute", json!({"command":"edit.undo"}));
-    ok(&mut stale, "save_document", json!({"path":tmp("stale-save-copy-3413.designcraft")}));
+    ok(&mut stale, "save_document", json!({"path":dir.0.join("stale-save-copy-3413.designcraft")}));
     assert_eq!(std::fs::read(&path).unwrap(), disk);
 }
 
