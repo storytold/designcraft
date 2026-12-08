@@ -40,14 +40,14 @@ fn thread_line_joins_the_port_squares() {
     }
     app.run("text.thread", json!({"from": ids[0], "to": ids[1]})).unwrap();
     app.run("selection.set", json!({"ids": ids})).unwrap();
-    app.ui.text_threads = true;
 
     let shapes = paint(&mut app);
     let mut flat = Vec::new();
     shapes.iter().for_each(|s| flatten(s, &mut flat));
 
-    // The port squares: white, 8.5 px.
-    let ports: Vec<egui::Pos2> = flat
+    // The port squares: white, 8.5 px. Sorted by x they are the first frame's in and out
+    // ports, then the second frame's in and out ports.
+    let mut ports: Vec<egui::Pos2> = flat
         .iter()
         .filter_map(|s| match s {
             Shape::Rect(r) if r.fill == egui::Color32::WHITE && (r.rect.width() - 8.5).abs() < 0.01 && (r.rect.height() - 8.5).abs() < 0.01 => {
@@ -56,12 +56,15 @@ fn thread_line_joins_the_port_squares() {
             _ => None,
         })
         .collect();
-    assert!(ports.len() >= 4, "two linked frames show four ports, found {}", ports.len());
+    assert_eq!(ports.len(), 4, "two linked frames show four ports, found {ports:?}");
+    ports.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let first_out = ports[1];
+    let second_in = ports[2];
 
-    let at_port = |p: egui::Pos2| ports.iter().any(|c| (c.x - p.x).abs() < 0.01 && (c.y - p.y).abs() < 0.01);
+    let near = |a: egui::Pos2, b: egui::Pos2| (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01;
     let joined = flat.iter().any(|s| match s {
-        Shape::LineSegment { points, .. } => at_port(points[0]) && at_port(points[1]),
+        Shape::LineSegment { points, .. } => near(points[0], first_out) && near(points[1], second_in),
         _ => false,
     });
-    assert!(joined, "the thread line starts and ends at port squares; ports {ports:?}");
+    assert!(joined, "the thread line runs from the first frame's out port to the second frame's in port; ports {ports:?}");
 }
