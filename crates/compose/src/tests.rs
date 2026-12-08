@@ -1565,22 +1565,23 @@ fn set_with_kerning(text: &str, kerning: designcraft_doc::Kerning) -> (f64, Vec<
 }
 
 #[test]
-fn optical_kerning_closes_open_pairs_and_leaves_stems() {
+fn optical_kerning_closes_open_pairs_and_stems_a_little() {
     use designcraft_doc::Kerning;
-    // `AV` and `To` set tighter than unkerned; `nn`, the reference pair, stays as the font set it.
+    // `AV` and `To` set tighter than unkerned, as in InDesign.
     for pair in ["AV", "To", "r."] {
         let (none, _) = set_with_kerning(pair, Kerning::None);
         let (optical, _) = set_with_kerning(pair, Kerning::Optical);
         assert!(optical < none - 0.5, "{pair}: optical {optical:.2} vs none {none:.2}");
     }
+    // Straight stems close up a little (InDesign: about 1/100 em for `nn`), never much.
     let (none, _) = set_with_kerning("nn", Kerning::None);
     let (optical, _) = set_with_kerning("nn", Kerning::Optical);
-    assert!((none - optical).abs() < 48.0 * 0.02, "nn: optical {optical:.2} vs none {none:.2}");
-    // Optical is measured, not the font's pairs: `HH` has no kern pair but its gap is wider
-    // than `nn`'s, so it closes up under Optical and not under Metrics.
+    assert!(optical < none && none - optical < 48.0 * 0.03, "nn: optical {optical:.2} vs none {none:.2}");
+    // Optical is measured, not the font's pairs: `HH` has no kern pair, so Metrics leaves it,
+    // while Optical closes it up a little.
     let (metrics, _) = set_with_kerning("HH", Kerning::Metrics);
     let (optical, _) = set_with_kerning("HH", Kerning::Optical);
-    assert!(optical < metrics - 0.5, "HH: optical {optical:.2} vs metrics {metrics:.2}");
+    assert!(optical < metrics - 0.1, "HH: optical {optical:.2} vs metrics {metrics:.2}");
 }
 
 #[test]
@@ -1592,7 +1593,7 @@ fn optical_kerning_is_bounded_and_skips_spaces() {
     assert_eq!(none.len(), optical.len());
     for ((c, a), (_, b)) in none.iter().zip(&optical) {
         let em = (b - a) / 48.0;
-        assert!((-0.12 - 1e-6..=0.06 + 1e-6).contains(&em), "{c:?}: {em:.3} em");
+        assert!((-0.145 - 1e-6..=0.024 + 1e-6).contains(&em), "{c:?}: {em:.3} em");
         if c.is_whitespace() {
             assert!((a - b).abs() < 1e-9, "space before a word keeps its width");
         }
@@ -3488,6 +3489,9 @@ fn a_corner_radius_keeps_a_cap_height_line_in_place() {
         let (_, area, top) = compose_tall(height, 0.0, Top);
         let (_, _, center) = compose_tall(height, 0.0, Center);
         assert!((center - (area.y1 + top) / 2.0).abs() < 1e-6, "{height} pt: Center at {center}, Top at {top}, inset at {}", area.y1);
+        // A corner radius sets the line where the rectangular frame does.
+        let (_, _, rounded_top) = compose_tall(height, 0.1 * mm, Top);
+        assert!((rounded_top - top).abs() < 1e-6, "{height} pt: Top at {rounded_top} with a radius, {top} without");
     }
 
     // A corner radius doesn't change where Bottom and Justify put the last baseline: on the
@@ -3518,6 +3522,53 @@ fn a_corner_radius_keeps_a_cap_height_line_in_place() {
             assert!((last - area.y1).abs() < 1e-6, "{mode:?} insets {insets:?}: last baseline at {last}, inset at {}", area.y1);
         }
     }
+}
+
+/// A band that ends on a bottom edge of a shaped frame's outline is inside it, as one that starts
+/// on a top edge is: down to the frame's bottom and down to a lobe's bottom.
+#[test]
+fn a_shaped_frame_holds_a_band_down_to_a_bottom_edge() {
+    use designcraft_geom::BezPath;
+    // A 100 pt square with a 50 pt wide lobe on the right down to 150 pt.
+    let mut bp = BezPath::new();
+    bp.move_to((0.0, 0.0));
+    for p in [(100.0, 0.0), (100.0, 150.0), (50.0, 150.0), (50.0, 100.0), (0.0, 100.0)] {
+        bp.line_to(p);
+    }
+    bp.close_path();
+    let o = FrameOutline::new(&bp, 0.0).unwrap();
+    assert_eq!(o.intervals(0.0, 100.0, 0.0, 20.0), vec![(0.0, 100.0)]);
+    assert_eq!(o.intervals(0.0, 100.0, 80.0, 100.0), vec![(0.0, 100.0)]);
+    assert_eq!(o.intervals(0.0, 100.0, 120.0, 150.0), vec![(50.0, 100.0)]);
+    assert!(o.intervals(0.0, 100.0, 120.0, 150.5).is_empty());
+}
+
+/// At a corner where the outline steps in or out, a band keeps only the inside on its own side of
+/// the corner: the side below it when the band starts there, the side above it when the band ends
+/// there, and both sides when the band crosses it.
+#[test]
+fn a_shaped_frame_band_keeps_the_inside_on_its_side_of_a_corner() {
+    use designcraft_geom::BezPath;
+    let outline = |pts: &[(f64, f64)]| {
+        let mut bp = BezPath::new();
+        bp.move_to((0.0, 0.0));
+        for &p in pts {
+            bp.line_to(p);
+        }
+        bp.close_path();
+        FrameOutline::new(&bp, 0.0).unwrap()
+    };
+    // A 100 pt square with a notch on the right from 50 pt down: 60 pt wide at 50 pt, widening to
+    // 100 pt at the bottom.
+    let notch = outline(&[(100.0, 0.0), (100.0, 50.0), (60.0, 50.0), (100.0, 100.0), (0.0, 100.0)]);
+    assert_eq!(notch.intervals(0.0, 100.0, 50.0, 70.0), vec![(0.0, 60.0)]);
+    assert_eq!(notch.intervals(0.0, 100.0, 40.0, 70.0), vec![(0.0, 60.0)]);
+    assert_eq!(notch.intervals(0.0, 100.0, 20.0, 50.0), vec![(0.0, 100.0)]);
+    // A 100 pt square whose right side narrows to 20 pt at 50 pt and steps back out to 100 pt there.
+    let step = outline(&[(100.0, 0.0), (20.0, 50.0), (100.0, 50.0), (100.0, 100.0), (0.0, 100.0)]);
+    assert_eq!(step.intervals(0.0, 100.0, 0.0, 100.0), vec![(0.0, 20.0)]);
+    assert_eq!(step.intervals(0.0, 100.0, 0.0, 50.0), vec![(0.0, 20.0)]);
+    assert_eq!(step.intervals(0.0, 100.0, 50.0, 100.0), vec![(0.0, 100.0)]);
 }
 
 /// In a shaped frame, Center, Bottom and Justify keep each moved line's slot inside the outline:
@@ -4181,6 +4232,111 @@ fn digits_option_draws_figures_in_another_script() {
     assert_ne!(gid(&plain, 4), gid(&hindi, 4));
 }
 
+/// A font without a non-breaking hyphen of its own draws it as its hyphen-minus (not .notdef), and
+/// the line still doesn't break there.
+#[test]
+fn a_non_breaking_hyphen_the_font_lacks_is_drawn_as_its_hyphen() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('1', '1'), ('K', 'K'), ('a', 'a'), ('n', 'n'), ('l', 'l'), ('-', '-'), (' ', ' ')];
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test No NB Hyphen", &glyphs).unwrap());
+    let compose = |text: &str, width: f64| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(100.0, 100.0, 100.0 + width, 300.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test No NB Hyphen".into()));
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let gid = |cs: &ComposedStory, b: usize| cs.frames[0].lines[0].glyphs.iter().find(|g| g.byte == b).map(|g| g.gid);
+    let nb = compose("1\u{2011}Kanal", 300.0);
+    let plain = compose("1-Kanal", 300.0);
+    assert_ne!(gid(&nb, 1), Some(0), "not the .notdef box");
+    assert_eq!(gid(&nb, 1), gid(&plain, 1), "the font's own hyphen");
+    // "Kanal 1‑Kanal" in a frame too narrow for it: the hyphen (byte 7) and the "K" after it (byte
+    // 10) stay on one line, where a hyphen-minus would allow a break between them.
+    let narrow = compose("Kanal 1\u{2011}Kanal", 40.0);
+    let line_of = |b: usize| narrow.frames.iter().flat_map(|f| &f.lines).position(|l| l.glyphs.iter().any(|g| g.byte == b));
+    assert!(narrow.frames.iter().map(|f| f.lines.len()).sum::<usize>() > 1, "the frame is narrow enough to break the line");
+    assert_eq!(line_of(7), line_of(10));
+}
+
+/// Generated text (here a section marker) with a non-breaking hyphen the font lacks: drawn as its
+/// hyphen-minus too, the glyph's generated text keeping the original character.
+#[test]
+fn a_generated_non_breaking_hyphen_the_font_lacks_is_drawn_as_its_hyphen() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('1', '1'), ('K', 'K'), ('-', '-'), (' ', ' ')];
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test No NB Hyphen Marker", &glyphs).unwrap());
+    let text = format!("K {}", story::SECTION_MARKER);
+    let (mut d, sid, _) = doc_with(&text, Rect::new(100.0, 100.0, 400.0, 200.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test No NB Hyphen Marker".into()));
+    let opts = ComposeOptions { section_marker: Some("1\u{2011}K".into()), ..Default::default() };
+    let glyphs = compose_story(&d, sid, &opts).frames[0].lines[0].glyphs.clone();
+    let marker: Vec<_> = glyphs.iter().filter(|g| g.byte == 2).collect();
+    assert_eq!(marker.len(), 3, "{marker:?}");
+    assert!(marker.iter().all(|g| g.gid != 0), "no .notdef box: {marker:?}");
+    let texts: Vec<_> = marker.iter().map(|g| g.generated_text.as_deref().unwrap_or("")).collect();
+    assert_eq!(texts.concat(), "1\u{2011}K");
+    let plain = ComposeOptions { section_marker: Some("1-K".into()), ..Default::default() };
+    let hyphen = compose_story(&d, sid, &plain).frames[0].lines[0].glyphs.iter().filter(|g| g.byte == 2).nth(1).map(|g| g.gid);
+    assert_eq!(Some(marker[1].gid), hyphen, "the font's own hyphen");
+}
+
+/// The stand-in hyphen is shaped in its run, in story and generated text alike: kerning against its
+/// neighbours and spaces come out exactly as for a typed hyphen-minus.
+#[test]
+fn a_stand_in_hyphen_composes_like_a_typed_hyphen() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('T', 'T'), ('A', 'A'), ('V', 'V'), ('o', 'o'), ('-', '-'), (' ', ' ')];
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test No NB Hyphen Run", &glyphs).unwrap());
+    let compose = |story: &str, marker: &str| {
+        let text = format!("{story} {}", story::SECTION_MARKER);
+        let (mut d, sid, _) = doc_with(&text, Rect::new(100.0, 100.0, 500.0, 200.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test No NB Hyphen Run".into()));
+        let opts = ComposeOptions { section_marker: Some(marker.into()), ..Default::default() };
+        let line = compose_story(&d, sid, &opts).frames[0].lines[0].clone();
+        line.glyphs.iter().map(|g| (g.gid, (g.x * 1000.0).round(), (g.adv * 1000.0).round(), g.upright)).collect::<Vec<_>>()
+    };
+    let typed = compose("T-A Vo-V", "T-A V-o");
+    let nb = compose("T\u{2011}A Vo\u{2011}V", "T\u{2011}A V\u{2010}o");
+    assert_eq!(nb, typed);
+}
+
+/// Offsets map between the original text and the stand-in text in both directions, for every character
+/// start and the end; an offset inside a character stays as it is.
+#[test]
+fn stand_in_offsets_map_both_ways() {
+    use crate::shape::stand_in_offset;
+    // "a‑b": a at 0, ‑ at 1..4, b at 4, end 5; in "a-b": 0, 1, 2, end 3.
+    let starts = [(0, 0), (1, 1), (4, 2), (5, 3)];
+    for (s, d) in starts {
+        assert_eq!(stand_in_offset(Some(&starts), s, true), d);
+        assert_eq!(stand_in_offset(Some(&starts), d, false), s);
+    }
+    assert_eq!(stand_in_offset(Some(&starts), 2, true), 2, "inside a character");
+    assert_eq!(stand_in_offset(None, 7, true), 7, "no stand-in");
+}
+
+/// In a vertical frame with Rotate Roman, a stand-in hyphen keeps its own orientation: U+2011 isn't a
+/// half-width roman character, so it is set sideways like it, not upright like `-`.
+#[test]
+fn a_stand_in_hyphen_keeps_its_orientation_in_vertical_text() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('1', '1'), ('K', 'K'), ('-', '-')];
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test No NB Hyphen Vertical", &glyphs).unwrap());
+    let upright = |text: &str| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(100.0, 100.0, 200.0, 400.0), ParaAttrs::default());
+        let st = d.story_mut(sid).unwrap();
+        st.vertical = true;
+        st.paras[0].para.rotate_roman = Some(true);
+        st.format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test No NB Hyphen Vertical".into()));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        cs.frames[0].lines[0].glyphs.iter().find(|g| g.byte == 1).map(|g| (g.upright, g.gid))
+    };
+    let (typed_up, typed_gid) = upright("1-K").unwrap();
+    let (nb_up, nb_gid) = upright("1\u{2011}K").unwrap();
+    assert!(typed_up, "Rotate Roman stands `-` upright");
+    assert!(!nb_up, "U+2011 keeps its own (sideways) orientation");
+    assert_eq!(nb_gid, typed_gid, "drawn with the font's hyphen");
+}
+
 #[test]
 fn page_numbers_take_the_digits_option() {
     use designcraft_fonts::testing::font_mapping;
@@ -4198,6 +4354,47 @@ fn page_numbers_take_the_digits_option() {
         cs.frames[0].lines[0].glyphs.iter().find(|g| g.byte == 4).map(|g| g.gid).unwrap()
     };
     assert_eq!(fourth(&format!("No. {}", story::PAGE_NUMBER)), fourth("No. \u{661}"));
+}
+
+/// A footnote reference is drawn in the Digits of its character style, as the number before the
+/// footnote text already was. The marker in the body text was always drawn with Western digits,
+/// so an Arabic document with Hindi digits showed 1 above and ١ below (#1510).
+#[test]
+fn footnote_references_take_the_digits_of_their_character_style() {
+    use designcraft_fonts::testing::font_mapping;
+    // Draws ١ as X, every other character as itself.
+    let glyphs = [('N', 'N'), ('o', 'o'), ('.', '.'), (' ', ' '), ('1', '1'), ('\u{661}', 'X')];
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test Note Digits", &glyphs).unwrap());
+    let font = |d: &mut Document, sid| {
+        let st = d.story_mut(sid).unwrap();
+        let n = st.text.len();
+        st.format_chars(0..n, |f| f.over.font_family = Some("DC Test Note Digits".into()));
+    };
+    // The glyph drawn at byte 4 of the first line.
+    let fourth = |cs: &ComposedStory| cs.frames[0].lines[0].glyphs.iter().find(|g| g.byte == 4).map(|g| g.gid).unwrap();
+    let rect = Rect::new(100.0, 100.0, 400.0, 300.0);
+    // A typed Arabic-Indic one, in Hindi digits so it isn't drawn as a Western 1.
+    let (mut d, sid, _) = doc_with("No. \u{661}", rect, ParaAttrs::default());
+    font(&mut d, sid);
+    d.story_mut(sid).unwrap().format_chars(0..7, |f| f.over.digits = Some(designcraft_doc::Digits::Hindi));
+    let typed = fourth(&compose_story(&d, sid, &ComposeOptions::default()));
+    let (mut d, sid, _) = doc_with("No. 1", rect, ParaAttrs::default());
+    font(&mut d, sid);
+    assert_ne!(typed, fourth(&compose_story(&d, sid, &ComposeOptions::default())), "١ and 1 are different glyphs");
+    // The first footnote's reference, whose character style alone sets Hindi digits.
+    let (mut d, sid, _) = doc_with("No. ", rect, ParaAttrs::default());
+    d.story_mut(sid).unwrap().insert_note(4, "Note.", ParaFormat::default());
+    font(&mut d, sid);
+    let chars = designcraft_doc::CharAttrs { digits: Some(designcraft_doc::Digits::Hindi), ..Default::default() };
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: "Note Reference".into(),
+        based_on: None,
+        chars,
+        shortcut: String::new(),
+    });
+    d.footnote_options.ref_char_style = "Note Reference".into();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(fourth(&cs), typed, "the reference is drawn as ١");
 }
 
 #[test]
@@ -5226,6 +5423,42 @@ fn ascent_first_baseline_uses_the_typographic_ascender() {
     // … and 1 em × 16 pt beats it.
     d.story_mut(sid).unwrap().format_chars(3..7, |f| f.over.size = Some(16.0));
     assert!(close(first(&d), top + 16.0), "{}", first(&d));
+}
+
+/// A frame whose insets fill its height has a text area with no height, and no line fits in it,
+/// with a fixed first baseline of 0 as with the other first baselines: the text is overset. A
+/// line set there had its baseline on the top inset and its descenders below the frame.
+#[test]
+fn a_text_area_with_no_height_sets_no_line() {
+    use designcraft_doc::FirstBaseline;
+    for inset in [[299.0, 0.0, 2.0, 0.0], [270.0, 0.0, 30.0, 0.0], [0.0, 0.0, 310.0, 0.0]] {
+        for kind in [FirstBaseline::Fixed, FirstBaseline::Ascent, FirstBaseline::Leading] {
+            let (mut d, sid, fid) = doc_with("One", Rect::new(0.0, 0.0, 200.0, 300.0), ParaAttrs::default());
+            let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+            o.inset = inset;
+            o.first_baseline = kind;
+            o.first_baseline_min = 0.0;
+            assert_eq!(d.item(fid).unwrap().text_area().height(), 0.0, "{inset:?}");
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            assert!(
+                all_lines(&cs).is_empty(),
+                "{inset:?} {kind:?}: {:?}",
+                all_lines(&cs).iter().map(|l| (l.baseline, l.descent)).collect::<Vec<_>>()
+            );
+            assert_eq!(cs.overset_at, Some(0), "{inset:?} {kind:?}");
+        }
+    }
+    // A text area 1 pt tall still holds the line at its top with a fixed first baseline of 0.
+    let (mut d, sid, fid) = doc_with("One", Rect::new(0.0, 0.0, 200.0, 300.0), ParaAttrs::default());
+    let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+    o.inset = [289.0, 0.0, 10.0, 0.0];
+    o.first_baseline = FirstBaseline::Fixed;
+    o.first_baseline_min = 0.0;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    assert_eq!(lines.len(), 1);
+    assert!((lines[0].baseline - 289.0).abs() < 1e-6, "baseline {}", lines[0].baseline);
+    assert_eq!(cs.overset_at, None);
 }
 
 #[test]
@@ -7062,6 +7295,45 @@ fn tracking_keeps_joined_arabic_letters_together() {
     assert!((at(&tracked, beh1).1 - at(&plain, beh1).1).abs() < 1e-6 && (at(&tracked, beh2).1 - at(&plain, beh2).1).abs() < 1e-6);
     // The tracking after the dal and after the space falls between the two words.
     assert!((apart(&tracked, dal, beh3) - apart(&plain, dal, beh3) - 2.0 * extra).abs() < 1e-6, "tracking between the words");
+}
+
+#[test]
+fn untracked_paragraph_skips_arabic_join_lookups() {
+    use designcraft_doc::Kerning;
+
+    let text = "word ".repeat(30);
+    let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+    let _ = crate::shape::take_join_lookup_steps();
+    let _ = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(crate::shape::take_join_lookup_steps(), 0);
+
+    // Tracking and manual kerning that cancel to 0 also need no join check.
+    let (mut d_cancel, sid_cancel, _) = doc_with(&text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+    d_cancel.story_mut(sid_cancel).unwrap().format_chars(0..text.len(), |f| {
+        f.over.tracking = Some(100.0);
+        f.over.kerning = Some(Kerning::Manual(-100.0));
+    });
+    let _ = crate::shape::take_join_lookup_steps();
+    let _ = compose_story(&d_cancel, sid_cancel, &ComposeOptions::default());
+    assert_eq!(crate::shape::take_join_lookup_steps(), 0);
+}
+
+#[test]
+fn tracked_paragraph_join_lookups_scale_subquadratically() {
+    let steps_for = |words: usize| -> usize {
+        let text = "word ".repeat(words);
+        let (mut d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.tracking = Some(50.0);
+        });
+        let _ = crate::shape::take_join_lookup_steps();
+        let _ = compose_story(&d, sid, &ComposeOptions::default());
+        crate::shape::take_join_lookup_steps()
+    };
+    let steps_n = steps_for(16);
+    let steps_8n = steps_for(128);
+    assert!(steps_n > 0, "tracked paragraph should perform join lookups");
+    assert!(steps_8n < steps_n * 20, "join lookups grew too fast from n to 8n: {steps_n} -> {steps_8n}");
 }
 
 #[test]
@@ -9506,6 +9778,47 @@ fn fixed_width_spaces_do_not_stretch_on_justified_lines() {
 }
 
 #[test]
+fn overlapping_grep_styles_combine_and_the_later_wins_per_attribute() {
+    // #3761: the later GREP style replaced the earlier one where they overlapped, so the ® in
+    // "Nori® LED" lost either the red or the underline depending on the rules' order.
+    let text = "Nori® LED und Nori® allein";
+    let g = |style: &str, pattern: &str| designcraft_doc::GrepStyle { style: style.into(), pattern: pattern.into() };
+    let mark = text.find('®').unwrap();
+    let led = text.find("LED").unwrap();
+    let second_mark = text.rfind('®').unwrap();
+    for (rules, want_mark_fill) in [
+        (vec![g("rot", "Nori® LED"), g("hoch", "®")], "Red"),
+        (vec![g("hoch", "®"), g("rot", "Nori® LED")], "Red"),
+        (vec![g("rot", "Nori® LED"), g("hoch", "®"), g("blau", "®")], "Blue"),
+    ] {
+        let para = ParaAttrs { grep_styles: Some(rules.clone()), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 400.0, 100.0), para);
+        for (name, chars) in [
+            ("rot", designcraft_doc::CharAttrs { fill: Some("Red".into()), ..Default::default() }),
+            ("hoch", designcraft_doc::CharAttrs { underline: Some(true), ..Default::default() }),
+            ("blau", designcraft_doc::CharAttrs { fill: Some("Blue".into()), ..Default::default() }),
+        ] {
+            std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+                name: name.into(),
+                based_on: None,
+                chars,
+                shortcut: String::new(),
+            });
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        let style = |b: usize| {
+            let g = lines.iter().flat_map(|l| &l.glyphs).find(|g| g.byte == b).unwrap();
+            &cs.styles[g.style as usize]
+        };
+        let names: Vec<&str> = rules.iter().map(|r| r.style.as_str()).collect();
+        assert_eq!((style(mark).fill.as_str(), style(mark).underline), (want_mark_fill, true), "the first ® takes both styles: {names:?}");
+        assert!(style(led).fill == "Red" && !style(led).underline, "the product name keeps only its own style: {names:?}");
+        assert!(style(second_mark).fill != "Red" && style(second_mark).underline, "a lone ® is only underlined: {names:?}");
+    }
+}
+
+#[test]
 fn grep_style_in_the_documents_dialect_keeps_short_words_with_the_next() {
     // `\l` (lowercase letter) and `\h` (horizontal space) aren't Rust regex syntax; the style used
     // to be skipped silently.
@@ -10397,6 +10710,39 @@ fn anchored_object_wraps_its_own_storys_later_lines() {
     assert!((o.origin.y - top).abs() < 1e-6);
 }
 
+/// An inline object lowered below its baseline (a negative Y offset) wraps the lines after its
+/// anchor, as an object in the other positions does (#3729): with Jump Object they start below
+/// it. They were set over it, as an inline object wrapped none of its own story.
+#[test]
+fn a_lowered_inline_object_wraps_its_own_storys_later_lines() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject};
+    let text = format!("Intro\n{}", [LOREM; 2].join(" "));
+    let compose = |wrap: WrapMode| {
+        let (mut d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, 800.0), ParaAttrs::default());
+        let lid = d.default_layer();
+        let shape = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 200.0, 120.0));
+        let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, shape);
+        it.wrap.mode = wrap;
+        // At the end of "Intro", hanging 100 pt below that line's baseline.
+        d.story_mut(sid).unwrap().insert_object(5, AnchoredObject::new(it, AnchorPosition::Inline { y_offset: -100.0 }));
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let (plain, wrapped) = (compose(WrapMode::None), compose(WrapMode::JumpObject));
+    assert!(!wrapped.is_overset());
+    let bottom = |cs: &ComposedStory| {
+        let o = &cs.frames[0].objects[0];
+        (o.origin.y, o.origin.y + o.size.1)
+    };
+    let (top, end) = bottom(&wrapped);
+    assert_eq!(bottom(&plain), (top, end), "the object stays where its line puts it");
+    let (pl, wl) = (all_lines(&plain), all_lines(&wrapped));
+    assert!((pl[0].baseline - wl[0].baseline).abs() < 1e-6, "the anchor's line doesn't move");
+    assert!(pl[1].baseline - pl[1].ascent < end, "without a wrap the next line is set over the object");
+    for l in &wl[1..] {
+        assert!(l.baseline - l.ascent >= end - 1e-6, "a line at {} starts above the object's bottom {end}", l.baseline);
+    }
+}
+
 /// Vertical Justification › Justify with a Paragraph Spacing Limit: the space goes between the
 /// paragraphs (up to the limit each), the lines of a paragraph keep their leading; past the limit
 /// the rest spreads over every line. Without a limit it spreads over every line.
@@ -10998,6 +11344,190 @@ fn baseline_grid_follows_a_grouped_frame_to_its_page() {
     assert!((first - 61.0).abs() < 1e-6, "{first}");
 }
 
+/// Rotated, flipped, or non-upright text frames cannot align baselines to the horizontal document
+/// baseline grid; skipping it keeps identical rotated frames independent of spread y position.
+#[test]
+fn rotated_frames_skip_the_document_baseline_grid() {
+    use designcraft_doc::{Content, GridRelative, Item, ItemId, Leading, Shape};
+    let _ = FontDb::global().families();
+
+    let new_doc = || {
+        let mut d = Document::new(&NewDocument { width: 595.276, height: 841.89, pages: 1, facing_pages: false, ..Default::default() });
+        d.settings.baseline_grid.start = 36.0;
+        d.settings.baseline_grid.increment = 12.0;
+        d.settings.baseline_grid.relative_to = GridRelative::TopOfPage;
+        d
+    };
+    let add_frame = |d: &mut Document, w: f64, h: f64, text: &str, leading: f64, align: GridAlign, xf: Affine| {
+        let lid = d.default_layer();
+        let para = ParaFormat { para: ParaAttrs { grid_align: Some(align), ..Default::default() }, ..Default::default() };
+        let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, w, h), lid, text, para).unwrap();
+        let it = d.item_mut(fid).unwrap();
+        it.xf = xf;
+        let opts = &mut it.text_frame_mut().unwrap().options;
+        opts.first_baseline = FirstBaseline::Leading;
+        opts.inset = [0.0; 4];
+        let st = d.story_mut(sid).unwrap();
+        for p in &mut st.paras {
+            p.chars = designcraft_doc::CharAttrs { size: Some(9.0), leading: Some(Leading::Points(leading)), ..Default::default() };
+        }
+        st.format_chars(0..text.len(), |f| {
+            f.over.size = Some(9.0);
+            f.over.leading = Some(Leading::Points(leading));
+        });
+        (fid, sid)
+    };
+
+    let five = "Lorem ipsum dolor\nsit amet, consectetur\nadipiscing elit, sed\ndo eiusmod tempor\nincididunt ut labore";
+    let one = "Lorem ipsum dolor sit";
+    let ys = [40.0, 235.0, 430.0, 625.0];
+
+    // 90° and 270° rotated frames across 0/3/6/9 pt grid phase shifts (pages 1 and 2 of #3542).
+    for (h, text, expected_lines) in [(66.0, five, 5usize), (15.0, one, 1usize)] {
+        for (name, linear) in [
+            ("90 exact", Affine::new([0.0, 1.0, -1.0, 0.0, 0.0, 0.0])),
+            ("270 exact", Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, 0.0])),
+            ("90 rad", Affine::rotate(std::f64::consts::FRAC_PI_2)),
+            ("270 rad", Affine::rotate(-std::f64::consts::FRAC_PI_2)),
+        ] {
+            for y in ys {
+                let mut d = new_doc();
+                let xf = Affine::translate((220.0, y)) * linear;
+                let (_, sid_grid) = add_frame(&mut d, 150.0, h, text, 12.0, GridAlign::AllLines, xf);
+                let (_, sid_plain) = add_frame(&mut d, 150.0, h, text, 12.0, GridAlign::None, xf);
+                assert_eq!(frame_specs(&d, sid_grid)[0].grid, None, "{name} at y={y} must skip document grid");
+                let cs_grid = compose_story(&d, sid_grid, &ComposeOptions::default());
+                let cs_plain = compose_story(&d, sid_plain, &ComposeOptions::default());
+                assert!(!cs_grid.is_overset(), "{name} h={h} at y={y} went overset");
+                let b_grid: Vec<f64> = all_lines(&cs_grid).iter().map(|l| l.baseline).collect();
+                let b_plain: Vec<f64> = all_lines(&cs_plain).iter().map(|l| l.baseline).collect();
+                assert_eq!(b_grid.len(), expected_lines, "{name} h={h} at y={y}");
+                assert_eq!(b_grid.len(), b_plain.len());
+                for (a, b) in b_grid.iter().zip(&b_plain) {
+                    assert!((a - b).abs() < 1e-6, "{name} h={h} at y={y}: {b_grid:?} != {b_plain:?}");
+                }
+            }
+        }
+    }
+
+    // 9/15 pt in 150x80 frame: leading > 12 pt grid increment (page 3 of #3542).
+    {
+        let mut d = new_doc();
+        let rot270 = Affine::new([0.0, -1.0, 1.0, 0.0, 40.0, 190.0]);
+        let (_, sid_rot_grid) = add_frame(&mut d, 150.0, 80.0, five, 15.0, GridAlign::AllLines, rot270);
+        let (_, sid_rot_plain) = add_frame(&mut d, 150.0, 80.0, five, 15.0, GridAlign::None, rot270);
+        let (_, sid_upright_grid) = add_frame(&mut d, 150.0, 80.0, five, 15.0, GridAlign::AllLines, Affine::translate((400.0, 48.0)));
+        let cs_rot_grid = compose_story(&d, sid_rot_grid, &ComposeOptions::default());
+        let cs_rot_plain = compose_story(&d, sid_rot_plain, &ComposeOptions::default());
+        let cs_upright_grid = compose_story(&d, sid_upright_grid, &ComposeOptions::default());
+        assert!(!cs_rot_grid.is_overset());
+        assert_eq!(all_lines(&cs_rot_grid).len(), 5);
+        assert_eq!(all_lines(&cs_rot_grid).len(), all_lines(&cs_rot_plain).len());
+        // Upright control still snaps 15 pt leading onto 24 pt steps of the 12 pt document grid.
+        assert!(cs_upright_grid.is_overset());
+        assert_eq!(all_lines(&cs_upright_grid).len(), 3);
+    }
+
+    // 180°, arbitrary angles, vertical flip, and degenerate/non-finite transforms skip the grid.
+    for (label, xf) in [
+        ("180", Affine::rotate(std::f64::consts::PI)),
+        ("1.75 deg", Affine::rotate(1.75_f64.to_radians())),
+        ("30 deg", Affine::rotate(30.0_f64.to_radians())),
+        ("flipped y", Affine::scale_non_uniform(1.0, -1.0)),
+        ("zero xx", Affine::scale_non_uniform(0.0, 1.0)),
+        ("zero yy", Affine::scale_non_uniform(1.0, 0.0)),
+        ("nan", Affine::new([f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0])),
+    ] {
+        let mut d = new_doc();
+        let (_, sid) = add_frame(&mut d, 150.0, 66.0, five, 12.0, GridAlign::AllLines, Affine::translate((100.0, 100.0)) * xf);
+        assert_eq!(frame_specs(&d, sid)[0].grid, None, "{label} must not use document grid");
+    }
+
+    // Rotated parent group: upright child inside 90° group skips grid; -90° child inside +90° group aligns.
+    for (child_xf, expect_grid) in [(Affine::IDENTITY, false), (Affine::rotate(-std::f64::consts::FRAC_PI_2), true)] {
+        let mut d = new_doc();
+        let (fid, sid) = add_frame(&mut d, 150.0, 66.0, five, 12.0, GridAlign::AllLines, child_xf);
+        let (gid, lid) = (ItemId(d.alloc()), d.default_layer());
+        let sp = Arc::make_mut(&mut d.spreads[0]);
+        let at = sp.items.iter().position(|it| it.id == fid).unwrap();
+        let frame = sp.items.remove(at);
+        let mut g = Item::new(gid, lid, Shape::Group, designcraft_geom::PathData::default());
+        g.content = Content::Group { items: vec![frame] };
+        g.xf = Affine::translate((150.0, 150.0)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
+        sp.items.push(Arc::new(g));
+        assert_eq!(frame_specs(&d, sid)[0].grid.is_some(), expect_grid);
+    }
+
+    // Scaled upright frame maps spread grid y = 36 + 12n into inner space (divide by yy).
+    {
+        let mut d = new_doc();
+        let xf = Affine::translate((50.0, 10.0)) * Affine::scale_non_uniform(1.0, 2.0);
+        let (_, sid) = add_frame(&mut d, 150.0, 100.0, five, 12.0, GridAlign::AllLines, xf);
+        assert!(frame_specs(&d, sid)[0].grid.is_some());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        assert!(!lines.is_empty());
+        for l in lines {
+            let spread_y = (xf * designcraft_geom::Point::new(0.0, l.baseline)).y;
+            assert!(on_grid(spread_y, (36.0, 12.0)), "scaled frame spread_y={spread_y} off grid");
+        }
+    }
+}
+
+/// In a rotated frame, frame-relative custom baseline grids (TopOfFrame, TopInset) keep aligning
+/// independently of spread y, while page-relative custom grids (TopOfPage, TopMargin) are skipped.
+#[test]
+fn custom_frame_grid_in_rotated_frame_keeps_frame_relative_and_skips_page_relative() {
+    use designcraft_doc::{FrameBaselineGrid, FrameGridRelative as R, GridRelative, Leading};
+    let _ = FontDb::global().families();
+
+    let make_rotated = |relative_to: R, y: f64| {
+        let mut d = Document::new(&NewDocument { margins: designcraft_doc::Margins::uniform(36.0), ..Default::default() });
+        d.settings.baseline_grid.start = 0.0;
+        d.settings.baseline_grid.increment = 0.0;
+        d.settings.baseline_grid.relative_to = GridRelative::TopOfPage;
+        let lid = d.default_layer();
+        let para = ParaFormat { para: ParaAttrs { grid_align: Some(GridAlign::AllLines), ..Default::default() }, ..Default::default() };
+        let text = "One\nTwo\nThree";
+        let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 150.0, 80.0), lid, text, para).unwrap();
+        {
+            let it = d.item_mut(fid).unwrap();
+            it.xf = Affine::translate((220.0, y)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
+            let tf = it.text_frame_mut().unwrap();
+            tf.options.inset = [6.0, 0.0, 0.0, 0.0];
+            tf.options.baseline_grid = Some(FrameBaselineGrid { relative_to, ..FrameBaselineGrid::new(10.0, 13.0) });
+        }
+        let st = d.story_mut(sid).unwrap();
+        for p in &mut st.paras {
+            p.chars = designcraft_doc::CharAttrs { size: Some(11.0), leading: Some(Leading::Points(13.0)), ..Default::default() };
+        }
+        st.format_chars(0..text.len(), |f| {
+            f.over.size = Some(11.0);
+            f.over.leading = Some(Leading::Points(13.0));
+        });
+        (d, sid)
+    };
+
+    for (rel, origin) in [(R::TopOfFrame, 10.0), (R::TopInset, 16.0)] {
+        let (d1, s1) = make_rotated(rel, 40.0);
+        let (d2, s2) = make_rotated(rel, 235.0);
+        let g1 = frame_specs(&d1, s1)[0].grid;
+        let g2 = frame_specs(&d2, s2)[0].grid;
+        assert_eq!(g1, Some((origin, 13.0)), "{rel:?} at y=40");
+        assert_eq!(g2, Some((origin, 13.0)), "{rel:?} at y=235");
+        let l1: Vec<f64> = all_lines(&compose_story(&d1, s1, &ComposeOptions::default())).iter().map(|l| l.baseline).collect();
+        let l2: Vec<f64> = all_lines(&compose_story(&d2, s2, &ComposeOptions::default())).iter().map(|l| l.baseline).collect();
+        assert_eq!(l1.len(), 3);
+        assert_eq!(l1, l2);
+        assert!(l1.iter().all(|&b| on_grid(b, (origin, 13.0))), "{rel:?}: {l1:?}");
+    }
+
+    for rel in [R::TopOfPage, R::TopMargin] {
+        let (d, s) = make_rotated(rel, 40.0);
+        assert_eq!(frame_specs(&d, s)[0].grid, None, "{rel:?} in rotated frame must skip grid");
+    }
+}
+
 #[test]
 fn cache_recomposes_when_the_grid_reference_or_a_top_margin_changes() {
     use designcraft_doc::GridRelative;
@@ -11446,6 +11976,40 @@ fn a_grouped_frame_takes_the_side_of_the_page_its_group_moves_it_to() {
     let spec = &frame_specs(&d, sid)[0];
     assert!(spec.right_page && !spec.left_page);
     assert_eq!(spec.page, Some(2));
+}
+
+/// A group's text wrap acts on other text, not on the text of a frame inside that group: a note
+/// grouped with its artwork, the group set to Jump Object, keeps its lines (InDesign sets it as if
+/// the group had no wrap). A frame outside the group still jumps the group.
+#[test]
+fn a_groups_wrap_does_not_push_the_text_of_a_frame_inside_it() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let rect = Rect::new(36.0, 100.0, 236.0, 160.0);
+    let (fid, inside) = d.add_text_frame(SpreadRef::Doc(0), rect, lid, "A note in its group", ParaFormat::default()).unwrap();
+    let (_, outside) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 90.0, 236.0, 400.0), lid, "Other text", ParaFormat::default()).unwrap();
+    let mut g = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Group, designcraft_geom::PathData::default());
+    g.wrap.mode = WrapMode::JumpObject;
+    let sp = Arc::make_mut(&mut d.spreads[0]);
+    let at = sp.items.iter().position(|it| it.id == fid).unwrap();
+    g.content = designcraft_doc::Content::Group { items: vec![sp.items.remove(at)] };
+    sp.items.push(Arc::new(g));
+    let own = compose_story(&d, inside, &ComposeOptions::default());
+    assert!(!own.is_overset() && own.frames[0].lines.len() == 1, "the note's own group pushed it out: {} lines", own.frames[0].lines.len());
+    assert!((own.frames[0].lines[0].baseline - 100.0) < 20.0, "the note starts at the top of its frame");
+    // The other frame starts above the group and overlaps it: its first line jumps below the group.
+    let other = compose_story(&d, outside, &ComposeOptions::default());
+    assert!(other.frames[0].lines[0].baseline > 160.0, "text outside the group still jumps it: {}", other.frames[0].lines[0].baseline);
+    // A frame in an inactive state of a multi-state group is still its group's: the wrap leaves it alone.
+    let (sid_, _) = d.add_text_frame(SpreadRef::Doc(0), rect, lid, "Shown state", ParaFormat::default()).unwrap();
+    let sp = Arc::make_mut(&mut d.spreads[0]);
+    let shown = sp.items.remove(sp.items.iter().position(|it| it.id == sid_).unwrap());
+    let g = Arc::make_mut(sp.items.iter_mut().find(|it| matches!(it.content, designcraft_doc::Content::Group { .. })).unwrap());
+    g.children_mut().unwrap().insert(0, shown);
+    g.states = vec!["Shown".into(), "Hidden".into()];
+    g.active_state = 0;
+    let own = compose_story(&d, inside, &ComposeOptions::default());
+    assert!(!own.is_overset() && own.frames[0].lines.len() == 1, "a frame in an inactive state was pushed out by its own group");
 }
 
 /// A right-to-left paragraph's first-line indent belongs at its start side, the right. Applied on
@@ -12307,6 +12871,47 @@ fn small_caps_come_from_the_font_or_are_drawn_when_it_has_none() {
     let (_, a_named, _, _, _) = at(&named, 0);
     assert_ne!(a_named, cap_plain, "the a takes the font's small capital, not an uppercased A");
     assert_ne!(a_named, a_plain, "and it is not the plain a either");
+}
+
+/// In right-to-left text a cluster can start with a mark that has no advance: the highlight must
+/// still cover its base, or the selected letters are drawn inverted on the bare page.
+#[test]
+fn the_highlight_covers_every_glyph_of_a_right_to_left_cluster() {
+    use designcraft_fonts::testing::font_mapping;
+    const FAMILY: &str = "DC Test Selected Arabic";
+    static ADDED: std::sync::Once = std::sync::Once::new();
+    ADDED.call_once(|| {
+        let glyphs = [('\u{0628}', 'a'), ('\u{064e}', 'b'), ('\u{0644}', 'c'), (' ', ' '), ('x', 'x'), ('y', 'y')];
+        designcraft_fonts::FontDb::global().add_font(font_mapping(FAMILY, &glyphs).unwrap());
+    });
+    let text = "\u{0628}\u{064e}\u{0644}\u{064e} \u{0628}\u{064e}\u{0644}\u{064e}";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = all_lines(&cs)[0];
+    assert!(line.glyphs.iter().any(|g| g.rtl), "exercise right-to-left text");
+    assert!(line.glyphs.iter().any(|g| g.len == 0 && g.byte < text.len() && g.adv > 0.0), "a cluster's later glyph has its own width");
+    let quads = highlight_quads(line, 0, text.len(), false);
+    assert_eq!(quads.len(), 1, "one line of one direction is one band: {quads:?}");
+    for g in line.glyphs.iter().filter(|g| g.byte < text.len() && g.adv > 0.0) {
+        let covered = quads.iter().any(|q| {
+            let (x0, x1) = (q[0].x.min(q[1].x), q[0].x.max(q[1].x));
+            x0 <= g.x + 1e-6 && g.x + g.adv <= x1 + 1e-6
+        });
+        assert!(covered, "glyph at byte {} ({:.2}+{:.2}) outside {quads:?}", g.byte, g.x, g.adv);
+    }
+    // A selection across a change of direction lands in two places, and not on what lies between.
+    let text = "xy \u{0628}\u{0644}\u{0628} yx";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = all_lines(&cs)[0];
+    let first_arabic_end = "xy \u{0628}".len();
+    let quads = highlight_quads(line, 1, first_arabic_end, false);
+    assert_eq!(quads.len(), 2, "{quads:?}");
+    let last = line.glyphs.iter().find(|g| g.byte == "xy \u{0628}\u{0644}".len()).unwrap();
+    let middle = last.x + last.adv / 2.0;
+    assert!(quads.iter().all(|q| middle < q[0].x.min(q[1].x) || middle > q[0].x.max(q[1].x)), "an unselected letter stays out");
 }
 
 /// A story numbering list `list` (continuing across stories; Upper Roman, no tab after the

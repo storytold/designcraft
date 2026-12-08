@@ -354,6 +354,28 @@ fn named_lists_round_trip_through_idml() {
     assert_eq!(st.paras[0].para.start_at, Some(Some(5)));
 }
 
+/// A PDF compatible .ai is placed as a PDF: the page asked for, and only a page it has.
+#[test]
+fn a_pdf_compatible_illustrator_file_places_the_page_asked_for() {
+    let dir = std::env::temp_dir().join(format!("dc-ai-page-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (pdf, ai) = (dir.join("two.pdf"), dir.join("two.ai"));
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    s.execute("file.exportPdf", &json!({"path": pdf.to_string_lossy()})).unwrap();
+    let mut bytes = std::fs::read(&pdf).unwrap();
+    bytes.extend_from_slice(b"\n% /AIPrivateData1\n");
+    std::fs::write(&ai, bytes).unwrap();
+    let mut t = Session::new();
+    t.execute("file.new", &json!({})).unwrap();
+    assert!(t.execute("file.place", &json!({"path": ai.to_string_lossy(), "pdfPage": 3})).is_err());
+    let r = t.execute("file.place", &json!({"path": ai.to_string_lossy(), "pdfPage": 2, "x": 20, "y": 30})).unwrap();
+    let d = t.doc().unwrap().doc.clone();
+    let g = d.item(ItemId(r["id"].as_u64().unwrap())).unwrap().graphic().unwrap().clone();
+    assert_eq!(d.assets[&g.asset].page, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// IDML says which page of a placed PDF shows and which box its graphic spans, so InDesign opens
 /// it at the same size and position; importing it back gives the same page, crop and geometry.
 #[test]

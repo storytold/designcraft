@@ -144,16 +144,32 @@ fn renumber_in(dst: &mut designcraft_doc::Document, src: &designcraft_doc::Docum
 /// the cells and notes inside those at any depth (#1522). The texts are walked with a stack, so a deeply
 /// nested file can't exhaust the call stack.
 fn renumber_anchored(dst: &mut designcraft_doc::Document, src: &designcraft_doc::Document, st: &mut Story, maps: &mut Maps) {
-    let mut texts = vec![st];
+    let mut ids = HashMap::new();
+    let mut texts = vec![&mut *st];
     while let Some(t) = texts.pop() {
         let Story { objects, tables, notes, endnotes, .. } = t;
         for o in objects.iter_mut() {
-            renumber_in(dst, src, &mut Arc::make_mut(o).item, maps, false);
+            let obj = Arc::make_mut(o);
+            let old = obj.item.id;
+            renumber_in(dst, src, &mut obj.item, maps, false);
+            ids.insert(old, obj.item.id);
         }
         for table in tables.values_mut() {
             texts.extend(Arc::make_mut(table).cells.iter_mut().map(|c| &mut c.text));
         }
         texts.extend(notes.iter_mut().chain(endnotes.iter_mut()).map(|n| &mut Arc::make_mut(n).text));
+    }
+    let mut texts = vec![st];
+    while let Some(text) = texts.pop() {
+        let Story { objects, tables, notes, endnotes, .. } = text;
+        for object in objects {
+            let object = Arc::make_mut(object);
+            object.caption_id = object.caption_id.and_then(|id| ids.get(&id).copied());
+        }
+        for table in tables.values_mut() {
+            texts.extend(Arc::make_mut(table).cells.iter_mut().map(|cell| &mut cell.text));
+        }
+        texts.extend(notes.iter_mut().chain(endnotes.iter_mut()).map(|note| &mut Arc::make_mut(note).text));
     }
 }
 

@@ -765,8 +765,8 @@ pub fn nested_until_out(u: &designcraft_doc::NestedUntil) -> (&'static str, Stri
         N::Digits => e("Digits"),
         N::Tab => e("Tabs"),
         N::ForcedLineBreak => e("ForcedLineBreak"),
-        N::EmSpace => e("EmSpaces"),
-        N::EnSpace => e("EnSpaces"),
+        N::EmSpace => e("EmSpace"),
+        N::EnSpace => e("EnSpace"),
         N::Dropcap => e("Dropcap"),
         N::Chars(c) => ("string", c.clone()),
     }
@@ -784,8 +784,9 @@ pub fn nested_until_in(ty: &str, v: &str) -> designcraft_doc::NestedUntil {
         "Digits" => N::Digits,
         "Tabs" => N::Tab,
         "ForcedLineBreak" => N::ForcedLineBreak,
-        "EmSpaces" => N::EmSpace,
-        "EnSpaces" => N::EnSpace,
+        // InDesign writes the singular; the plural is what DesignCraft wrote before.
+        "EmSpace" | "EmSpaces" => N::EmSpace,
+        "EnSpace" | "EnSpaces" => N::EnSpace,
         "Dropcap" => N::Dropcap,
         _ => N::Words,
     }

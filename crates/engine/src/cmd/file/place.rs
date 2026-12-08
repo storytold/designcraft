@@ -65,13 +65,21 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
                 .ok_or_else(|| bad("file.place", "`width` must be a finite number greater than zero"))
         })
         .transpose()?;
-    // Image Import Options: which page of a PDF (1-based).
-    if format == Some(craft_file_formats::Format::Pdf) {
+    // Image Import Options: which page of a PDF (1-based). A PDF compatible .ai is a PDF too.
+    let is_pdf =
+        format == Some(craft_file_formats::Format::Pdf) || (format == Some(craft_file_formats::Format::Illustrator) && bytes.starts_with(b"%PDF"));
+    if is_pdf {
         designcraft_render::check_pdf_input_size(bytes.len()).map_err(|e| bad("file.place", e.to_string()))?;
     }
     let pdf_page = match p.get("pdfPage").and_then(Value::as_u64) {
-        Some(n) if format == Some(craft_file_formats::Format::Pdf) => {
-            let count = designcraft_render::pdf_page_count(&bytes).unwrap_or(1);
+        Some(n) if is_pdf => {
+            // A PDF compatible .ai the reader can't open has no page count to report: say it is
+            // unreadable, as before pdfPage applied to .ai files, not "1 page(s)". Real PDFs keep their count of 1.
+            let count = match designcraft_render::pdf_page_count(&bytes) {
+                Some(count) => count,
+                None if format == Some(craft_file_formats::Format::Illustrator) => return Err(bad("file.place", "unsupported or corrupt image")),
+                None => 1,
+            };
             let invalid_page = || bad("file.place", format!("the PDF has {count} page(s)"));
             let one_based = usize::try_from(n).map_err(|_| invalid_page())?;
             if one_based == 0 || one_based > count {
@@ -92,7 +100,6 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     // and SVGs keep their exact size: rounding it to whole points would stretch them unevenly.
     let (nw, nh) = eps_size.or_else(|| designcraft_render::natural_size(&bytes, pdf_page as usize)).unwrap_or((pw as f64, ph as f64));
     // Image Import Options › Crop to: the graphic spans that box of the PDF page.
-    let is_pdf = format == Some(craft_file_formats::Format::Pdf);
     let pdf_crop = match str_param(p, "pdfCrop") {
         Some(k) if is_pdf => PdfCrop::from_name(k)
             .ok_or_else(|| bad("file.place", format!("unknown pdfCrop `{k}` (crop, art, trim, bleed, media, contentVisible, contentAll)")))?,

@@ -984,6 +984,103 @@ fn small_caps_and_small_cap_figures_extract_as_typed() {
     assert!(uncompressed(&d, PdfOptions::default()).contains("/ActualText"));
 }
 
+#[test]
+fn ordinary_lowercase_keeps_its_source_when_case_forms_share_a_glyph() {
+    const FAMILY: &str = "DC Test PDF Shared Case Glyph";
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_mapping(FAMILY, &[('a', 'A'), ('A', 'A')]).unwrap());
+    let mut d = doc_with_text("a");
+    let sid = *d.stories.keys().next().unwrap();
+    d.story_mut(sid).unwrap().format_chars(0..1, |f| f.over.font_family = Some(FAMILY.into()));
+    for tagged in [false, true] {
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged, ..Default::default() }).unwrap();
+        assert_eq!(extract_text(&bytes)[0], "a", "ordinary text is not All Caps, tagged={tagged}");
+    }
+}
+
+#[test]
+fn all_caps_extracts_complete_display_text_when_glyphs_are_reused() {
+    // The second paragraph reuses the first paragraph's uppercase glyphs for lowercase source
+    // letters. Per-letter ActualText inside the structure span made poppler truncate it to `FE`.
+    let first = "THE SPRING ISSUE · NO. 01";
+    let second = "Feature · Design";
+    let mut d = doc_with_text(first);
+    let lid = d.default_layer();
+    let (_, second_story) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 120.0, 576.0, 180.0), lid, second, ParaFormat::default()).unwrap();
+    let first_story = *d.stories.keys().next().unwrap();
+    for (sid, len) in [(first_story, first.len()), (second_story, second.len())] {
+        d.story_mut(sid).unwrap().format_paras(0..len, |f| {
+            f.chars.font_family = Some("Source Sans 3".into());
+            f.chars.font_style = Some("Semibold".into());
+            f.chars.size = Some(9.0);
+            f.chars.capitalization = Some(designcraft_doc::Capitalization::AllCaps);
+            f.chars.tracking = Some(160.0);
+        });
+    }
+    for tagged in [false, true] {
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, tagged, ..Default::default() }).unwrap();
+        let text = extract_text(&bytes)[0].clone();
+        assert!(text.contains("THE SPRING ISSUE · NO. 01"), "tagged={tagged}: {text}");
+        assert!(text.contains("FEATURE · DESIGN"), "tagged={tagged}: {text}");
+        let raw = String::from_utf8_lossy(&bytes);
+        assert!(!raw.contains("/ActualText"), "display capitalization needs no alternate spelling, tagged={tagged}");
+    }
+}
+
+#[test]
+fn all_caps_and_ordinary_text_keep_complete_structure_with_a_shared_glyph() {
+    const FAMILY: &str = "DC Test PDF Shared Case Tagged";
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_mapping(FAMILY, &[('a', 'A'), ('A', 'A')]).unwrap());
+    for ordinary_first in [true, false] {
+        let mut d = doc_with_text("a");
+        let first_story = *d.stories.keys().next().unwrap();
+        let (_, second_story) =
+            d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 120.0, 576.0, 180.0), d.default_layer(), "a", ParaFormat::default()).unwrap();
+        for (sid, all_caps) in [(first_story, !ordinary_first), (second_story, ordinary_first)] {
+            d.story_mut(sid).unwrap().format_chars(0..1, |f| {
+                f.over.font_family = Some(FAMILY.into());
+                f.over.capitalization = all_caps.then_some(designcraft_doc::Capitalization::AllCaps);
+            });
+        }
+        let first = designcraft_compose::compose_story(&d, first_story, &Default::default());
+        let second = designcraft_compose::compose_story(&d, second_story, &Default::default());
+        assert_eq!(first.frames[0].lines[0].glyphs[0].gid, second.frames[0].lines[0].glyphs[0].gid);
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, tagged: true, ..Default::default() }).unwrap();
+        let expected = if ordinary_first { "aA" } else { "Aa" };
+        assert_eq!(extract_text(&bytes)[0].split_whitespace().collect::<String>(), expected, "ordinary_first={ordinary_first}");
+        let raw = String::from_utf8_lossy(&bytes);
+        assert!(!raw.contains("/ActualText"), "each spelling has its own ToUnicode map, ordinary_first={ordinary_first}: {raw}");
+    }
+}
+
+#[test]
+fn all_caps_uses_display_text_when_opentype_substitutes_an_alternate_glyph() {
+    // `c2sc` maps the capital to a small-cap alternate, not the cmap-default capital glyph.
+    // The ordinary capital establishes that alternate's Unicode mapping before All Caps reuses it.
+    let mut d = doc_with_text("A");
+    let first_story = *d.stories.keys().next().unwrap();
+    let (_, second_story) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 120.0, 576.0, 180.0), d.default_layer(), "a", ParaFormat::default()).unwrap();
+    d.story_mut(first_story).unwrap().format_chars(0..1, |f| {
+        f.over.font_family = Some("Source Sans 3".into());
+        f.over.otf_features = Some(vec!["c2sc".into()]);
+    });
+    d.story_mut(second_story).unwrap().format_chars(0..1, |f| {
+        f.over.font_family = Some("Source Sans 3".into());
+        f.over.otf_features = Some(vec!["c2sc".into()]);
+        f.over.capitalization = Some(designcraft_doc::Capitalization::AllCaps);
+    });
+    let first = designcraft_compose::compose_story(&d, first_story, &Default::default());
+    let second = designcraft_compose::compose_story(&d, second_story, &Default::default());
+    let first_gid = first.frames[0].lines[0].glyphs[0].gid;
+    let second_gid = second.frames[0].lines[0].glyphs[0].gid;
+    assert_eq!(first_gid, second_gid, "the fixture must share the small-cap alternate");
+
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(extract_text(&bytes)[0].split_whitespace().collect::<String>(), "AA");
+    let raw = String::from_utf8_lossy(&bytes);
+    assert!(!raw.contains("/ActualText"), "All Caps and the ordinary capital share one displayed spelling: {raw}");
+}
+
 /// Links and buttons from an imported document still go through the export allowlist.
 #[test]
 fn link_annotation_export_refuses_non_web_schemes() {
@@ -1016,6 +1113,26 @@ fn link_annotation_export_refuses_non_web_schemes() {
     assert!(s.contains("https://example.com/button") && s.contains("https://example.com/link"), "safe links export: {s}");
     assert!(!s.contains("file:///etc/passwd"), "a file URL is not exported: {s}");
     assert!(!s.contains("javascript:"), "a javascript URL is not exported: {s}");
+}
+
+/// A non-breaking hyphen the font lacks is drawn as its hyphen-minus, but the PDF's text keeps the
+/// original character, in body text and in a list label (a bullet) alike.
+#[test]
+fn a_substituted_non_breaking_hyphen_keeps_its_text() {
+    use designcraft_doc::ListType;
+    const FAMILY: &str = "DC Test PDF No NB Hyphen";
+    let font = designcraft_fonts::testing::font_mapping(FAMILY, &[('1', '1'), ('K', 'K'), ('-', '-'), (' ', ' ')]).unwrap();
+    designcraft_fonts::FontDb::global().add_font(font);
+    let text = "1\u{2011}K";
+    let mut d = doc_with_text(text);
+    let sid = *d.stories.keys().next().unwrap();
+    d.story_mut(sid).unwrap().format_paras(0..text.len(), |f| {
+        f.chars.font_family = Some(FAMILY.into());
+        f.para.list_type = Some(ListType::Bullets);
+        f.para.bullet_char = Some("\u{2011}".into());
+    });
+    let got = extract_text(&export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap()).concat();
+    assert_eq!(got.split_whitespace().collect::<String>(), "\u{2011}1\u{2011}K", "{got:?}");
 }
 
 /// Each page's annotations: the URI of the link (empty for none) and the rectangle (empty for
@@ -1340,6 +1457,107 @@ fn empty_and_populated_export_metadata_preserve_key_presence() {
         assert!(s.contains(key), "missing populated metadata {key}");
     }
     assert!(s.contains("Synthetic title") && s.contains("Test author"));
+}
+
+#[test]
+fn viewer_title_follows_the_effective_nonblank_metadata_title() {
+    use craft_pdf::syntax::{
+        Pdf,
+        object::{Dict, Stream},
+    };
+
+    for (document, file_info, override_title, expected) in [
+        ("Document title", "", None, Some("Document title")),
+        ("File name", "File Info title", None, Some("File Info title")),
+        ("File name", "File Info title", Some("Export title"), Some("Export title")),
+        ("", "", Some("Export title"), Some("Export title")),
+        ("", "", None, None),
+        (" \t\n", "\u{2003}", None, None),
+        ("File name", "File Info title", Some(""), None),
+        ("File name", "File Info title", Some(" \t\u{2003}"), None),
+    ] {
+        for tagged in [false, true] {
+            let mut d = doc_with_text("A tagged paragraph");
+            d.title = document.into();
+            d.file_info.document_title = file_info.into();
+            let opts = PdfOptions { tagged, title: override_title.map(str::to_owned), created: Some(1_700_000_000), ..Default::default() };
+            let bytes = export_pdf(&d, &Cache::new(), &opts).unwrap();
+            let pdf = Pdf::new(bytes.clone()).unwrap();
+            let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
+            let display = catalog.get::<Dict<'_>>(b"ViewerPreferences").and_then(|p| p.get::<bool>(b"DisplayDocTitle"));
+            assert_eq!(display == Some(true), expected.is_some(), "{document:?}, {file_info:?}, {override_title:?}, tagged={tagged}");
+            if let Some(title) = expected {
+                assert_eq!(crate::pdfx::info_text(&bytes, &pdf, b"Title").as_deref(), Some(title));
+                let xmp = catalog.get::<Stream<'_>>(b"Metadata").unwrap().decoded().unwrap().into_owned();
+                let xmp = String::from_utf8(xmp).unwrap();
+                assert!(xmp.contains("<dc:title>") && xmp.contains(title));
+            }
+            assert_eq!(catalog.contains_key(b"StructTreeRoot"), tagged);
+            if tagged {
+                assert_eq!(catalog.get::<Dict<'_>>(b"MarkInfo").unwrap().get::<bool>(b"Marked"), Some(true));
+            }
+            assert_eq!(pdf.pages().len(), 2);
+        }
+    }
+}
+
+#[test]
+fn displaying_the_title_preserves_existing_viewer_and_catalog_entries() {
+    use craft_pdf::syntax::{
+        Pdf,
+        object::{Dict, Name},
+    };
+
+    let mut d = doc_with_text("Keep the structure tree");
+    d.title.clear();
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    let parsed = Pdf::new(bytes.clone()).unwrap();
+    let root = parsed.xref().root_id();
+    let catalog = parsed.xref().get::<Dict<'_>>(root).unwrap();
+    let catalog = crate::optional_content::edited(
+        &catalog,
+        &[(b"ViewerPreferences", b"<</HideToolbar true/Direction/R2L/DisplayDocTitle false>>"), (b"PageMode", b"/FullScreen")],
+    )
+    .unwrap();
+    let bytes = crate::optional_content::append(&bytes, &[(root, catalog)], root).unwrap();
+    let bytes = crate::transitions::display_document_title(&bytes).unwrap();
+    let pdf = Pdf::new(bytes.clone()).unwrap();
+    let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
+    let preferences = catalog.get::<Dict<'_>>(b"ViewerPreferences").unwrap();
+    assert_eq!(preferences.get::<bool>(b"DisplayDocTitle"), Some(true));
+    assert_eq!(preferences.get::<bool>(b"HideToolbar"), Some(true));
+    assert_eq!(preferences.get::<Name<'_>>(b"Direction").unwrap().as_ref(), b"R2L");
+    assert_eq!(catalog.get::<Name<'_>>(b"PageMode").unwrap().as_ref(), b"FullScreen");
+    assert!(catalog.get::<Dict<'_>>(b"StructTreeRoot").is_some());
+    assert!(catalog.get::<Dict<'_>>(b"Pages").is_some());
+    assert_eq!(pdf.pages().len(), 2);
+    assert_eq!(crate::transitions::display_document_title(&bytes).unwrap(), bytes, "already enabled: no update needed");
+}
+
+#[test]
+fn titled_standard_exports_keep_metadata_and_output_intents() {
+    use craft_pdf::syntax::{
+        Pdf,
+        object::{Array, Dict, Stream},
+    };
+
+    let mut d = Document::new(&NewDocument::default());
+    d.file_info.document_title = "Standard export title".into();
+    for standard in [Standard::PdfX4, Standard::PdfX1a, Standard::PdfA2b] {
+        let opts = PdfOptions { standard, created: Some(1_700_000_000), ..Default::default() };
+        let bytes = export_pdf(&d, &Cache::new(), &opts).unwrap();
+        let pdf = Pdf::new(bytes.clone()).unwrap();
+        let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
+        assert_eq!(catalog.get::<Dict<'_>>(b"ViewerPreferences").unwrap().get::<bool>(b"DisplayDocTitle"), Some(true), "{standard:?}");
+        assert_eq!(crate::pdfx::info_text(&bytes, &pdf, b"Title").as_deref(), Some("Standard export title"), "{standard:?}");
+        assert!(catalog.get::<Stream<'_>>(b"Metadata").is_some());
+        assert_eq!(pdf.pages().len(), 1);
+        if standard.is_pdfx() {
+            assert!(catalog.get::<Array<'_>>(b"OutputIntents").is_some());
+            let issues = if standard == Standard::PdfX4 { check_pdfx4(&bytes) } else { check_pdfx1a(&bytes) };
+            assert!(issues.is_empty(), "{standard:?}: {issues:?}");
+        }
+    }
 }
 
 /// File › File Info goes into the PDF's document information and XMP; the export options' title

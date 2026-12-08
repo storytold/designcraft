@@ -1,6 +1,7 @@
 //! Successors, on the framework Contributors table, of the three native credits table tests the wave 4 cleanup removed: every
 //! column can be dragged at its right edge and stays there, a changed fit replaces the dragged widths, and scrolling sideways keeps
 //! them. They draw `credits::contributors_framework` in the Table layout over an installed framework (`table_layout_kit`).
+//! The last tests cover the column widths and the resizing in the About dialog itself.
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -36,9 +37,9 @@ fn drag_edge(h: &mut egui_kittest::Harness<'static, crate::DesignApp>, cell: egu
 
 /// Successor of `every_column_can_be_dragged_at_its_right_edge_and_stays_there`: dragging a column's right edge 30 points makes that
 /// column 30 wider and the width stays after more frames. The framework table keeps the other fixed columns as they were and lets
-/// its one fill column (Contributor, the first) take what is left, so it is 30 narrower when another column grows. (The drag is
-/// outward: the table's number columns open at or near the least width the framework lets a column be dragged to, two control
-/// heights, so a drag 30 points inward stops there.)
+/// its one fill column (Contributor, the first, in a window this wide) take what is left, so it is 30 narrower when another column
+/// grows. (The drag is outward: the table's number columns open at or near the least width the framework lets a column be dragged
+/// to, two control heights, so a drag 30 points inward stops there.)
 #[test]
 fn every_framework_column_can_be_dragged_at_its_right_edge_and_stays_there() {
     let columns = headers(&table(1100.0)).len();
@@ -119,4 +120,51 @@ fn scrolling_the_framework_table_sideways_keeps_dragged_widths() {
         let scrolled = headers(&h);
         assert!((scrolled[0].width() - dragged[0].width()).abs() < 2.0, "scrolled {delta}: {scrolled:?}");
     }
+}
+
+/// The About dialog open on `tab` in a window with room to widen it.
+fn about(tab: u8) -> egui_kittest::Harness<'static, crate::DesignApp> {
+    let mut app = kit::app(1, false);
+    app.ui.about = true;
+    app.ui.about_tab = tab;
+    kit::panel_harness(app, vec2(1500.0, 900.0), |app, ui| crate::about::show(app, ui.ctx()))
+}
+
+fn dialog(h: &egui_kittest::Harness<'static, crate::DesignApp>) -> egui::Rect {
+    h.get_by_role(Role::Dialog).rect()
+}
+
+/// Drags the dialog's right edge 150 points outward.
+fn widen(h: &mut egui_kittest::Harness<'static, crate::DesignApp>) {
+    let opened = dialog(h);
+    let start = egui::pos2(opened.right() - 1.0, opened.center().y);
+    kit::drag(h, start, start + vec2(150.0, 0.0));
+    kit::steps(h, 4);
+}
+
+#[test]
+fn a_wider_about_dialog_widens_the_name_column() {
+    let mut h = about(1);
+    kit::click(&mut h, &[Role::Button], "Table", 0);
+    kit::steps(&mut h, 4);
+    let (opened, name) = (dialog(&h), headers(&h)[0].width());
+    widen(&mut h);
+    assert!(dialog(&h).width() > opened.width(), "the drag widened the dialog: {:?} was {opened:?}", dialog(&h));
+    assert!(headers(&h)[0].width() > name, "the name column takes the new room: {} was {name}", headers(&h)[0].width());
+}
+
+#[test]
+fn the_name_column_is_not_squeezed_in_a_narrow_window() {
+    let cells = headers(&table(500.0));
+    assert!(cells[0].width() > cells[1].width(), "the names keep their own width: {cells:?}");
+}
+
+#[test]
+fn dragging_the_about_tab_leaves_the_credit_tabs_their_width() {
+    let usual = dialog(&about(1)).width();
+    let mut h = about(0);
+    widen(&mut h);
+    h.state_mut().ui.about_tab = 1;
+    kit::steps(&mut h, 4);
+    assert!(dialog(&h).width() >= usual, "Contributors opens at its own width: {:?}, usual {usual}", dialog(&h));
 }
