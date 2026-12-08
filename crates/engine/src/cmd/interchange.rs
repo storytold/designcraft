@@ -36,7 +36,7 @@ fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let (disk_version, own) = crate::disk_version::DiskVersion::save(st, path, &bytes)?;
+                let (disk_version, own) = s.write_document_disk_version(path, &bytes)?;
                 if own {
                     // The export changes our disk baseline, not the document's saved/dirty state.
                     s.doc_mut()?.disk_version = Some(disk_version);

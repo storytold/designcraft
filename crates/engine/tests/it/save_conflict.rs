@@ -316,13 +316,100 @@ fn recovered_documents_keep_recovery_and_offer_a_working_save_as() {
     other.execute("file.save", &json!({})).unwrap();
     let disk = std::fs::read(&path).unwrap();
     let error = recovered.execute("file.save", &json!({})).unwrap_err().to_string();
-    assert!(error.contains("Save As"), "{error}");
+    assert!(error.contains("onDiskChanged") && error.contains("Save As"), "{error}");
     assert_eq!(std::fs::read(&checkpoint).unwrap(), checkpoint_bytes);
     assert_eq!(std::fs::read(&path).unwrap(), disk);
     assert!(recovered.doc().unwrap().is_dirty());
     recovered.execute("file.saveAs", &json!({"path":dir.path().join("recovered.designcraft")})).unwrap();
     assert!(!recovered.doc().unwrap().is_dirty());
     assert_eq!(std::fs::read(&path).unwrap(), disk);
+}
+
+#[test]
+fn a_recovered_document_can_save_over_its_unchanged_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.designcraft");
+    seed(&path);
+    let backup = dir.path().join("recovery");
+    let mut crashed = open(&path);
+    edit(&mut crashed, "Recovered edit");
+    crashed.execute("file.recovery.save", &json!({"dir":backup})).unwrap();
+    let mut recovered = Session::new();
+    let listing = recovered.execute("file.recovery.list", &json!({"dir":backup})).unwrap();
+    assert_eq!(listing.as_array().unwrap().len(), 1);
+    assert!(listing[0].get("diskVersion").is_none(), "the on-disk fingerprint stays internal");
+    recovered.execute("file.recovery.open", &json!({"dir":backup})).unwrap();
+    assert!(recovered.doc().unwrap().is_dirty());
+    recovered.execute("file.save", &json!({})).unwrap();
+    assert!(!recovered.doc().unwrap().is_dirty());
+    assert_eq!(open(&path).doc().unwrap().doc, recovered.doc().unwrap().doc);
+}
+
+#[test]
+fn a_recovered_document_requires_the_baseline_for_its_exact_checkpoint() {
+    for legacy in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.designcraft");
+        seed(&path);
+        let disk = std::fs::read(&path).unwrap();
+        let backup = dir.path().join("recovery");
+        let mut crashed = open(&path);
+        edit(&mut crashed, "Recovered edit");
+        crashed.execute("file.recovery.save", &json!({"dir":backup})).unwrap();
+        let uid = crashed.doc().unwrap().uid;
+        if legacy {
+            let sidecar = backup.join(format!("{uid}.json"));
+            let mut metadata: serde_json::Value = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+            metadata.as_object_mut().unwrap().remove("diskVersion");
+            std::fs::write(sidecar, serde_json::to_vec(&metadata).unwrap()).unwrap();
+        } else {
+            edit(&mut crashed, "Replacement recovery bytes with stale metadata");
+            let bytes = designcraft_format::save(crashed.doc().unwrap().doc.as_ref()).unwrap();
+            std::fs::write(backup.join(format!("{uid}.designcraft")), bytes).unwrap();
+        }
+        let mut recovered = Session::new();
+        recovered.execute("file.recovery.open", &json!({"dir":backup})).unwrap();
+        let error = recovered.execute("file.save", &json!({})).unwrap_err().to_string();
+        assert!(error.contains("diskVersionUnavailable"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), disk);
+        assert!(recovered.doc().unwrap().is_dirty());
+    }
+}
+
+#[test]
+fn an_existing_alias_cannot_copy_over_a_stale_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.designcraft");
+    let alias = dir.path().join("alias.designcraft");
+    seed(&path);
+    let mut stale = open(&path);
+    let mut other = open(&path);
+    edit(&mut other, "New external revision");
+    other.execute("file.save", &json!({})).unwrap();
+    std::fs::hard_link(&path, &alias).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    edit(&mut stale, "Stale change");
+    let error = stale.execute("file.saveACopy", &json!({"path":alias})).unwrap_err().to_string();
+    assert!(error.contains("onDiskChanged"), "{error}");
+    assert_eq!(std::fs::read(&alias).unwrap(), bytes);
+    assert!(stale.doc().unwrap().is_dirty());
+}
+
+#[test]
+fn a_copy_that_replaces_a_hard_link_keeps_the_original_baseline() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.designcraft");
+    let alias = dir.path().join("alias.designcraft");
+    seed(&path);
+    std::fs::hard_link(&path, &alias).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let mut s = open(&path);
+    edit(&mut s, "Copied edit");
+    s.execute("file.saveACopy", &json!({"path":alias})).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_ne!(std::fs::read(&alias).unwrap(), original);
+    assert!(s.doc().unwrap().is_dirty());
+    s.execute("file.save", &json!({})).unwrap();
 }
 
 #[test]

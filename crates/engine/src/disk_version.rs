@@ -5,7 +5,7 @@ use crate::{DocState, EngineError, Result};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub(crate) struct DiskVersion {
     path: PathBuf,
     hash: [u8; 32],
@@ -20,7 +20,7 @@ impl DiskVersion {
 
     /// An explicitly different Save As/Copy destination keeps the existing replacement policy.
     /// An own-file alias must pass the same check as an ordinary Save.
-    pub(crate) fn save(source: &DocState, path: &str, bytes: &[u8]) -> Result<(Self, bool)> {
+    fn save(source: &DocState, path: &str, bytes: &[u8]) -> Result<(Self, bool)> {
         let target = crate::io::write_target(path).map_err(EngineError::Other)?;
         let own = source.path.as_deref() == Some(path)
             || source.disk_version.as_ref().is_some_and(|v| {
@@ -37,13 +37,41 @@ impl DiskVersion {
             None => Ok(()),
         })
         .map_err(EngineError::Other)?;
-        Ok((Self { path: target.path, hash: Sha256::digest(bytes).into() }, own))
+        let written = Self { path: target.path, hash: Sha256::digest(bytes).into() };
+        // Replacing a hard link can separate the alias from the original. A copy or export
+        // then leaves the original's baseline in place, even though the alias needed checking.
+        let refresh = expected.is_some_and(|previous| previous.same_file_as(&written));
+        Ok((written, refresh))
+    }
+
+    pub(crate) fn refresh_after_write(&mut self, written: &Self) {
+        if self.same_file_as(written) {
+            self.hash = written.hash;
+        }
+    }
+
+    fn same_file_as(&self, written: &Self) -> bool {
+        self.path == written.path
+            || crate::io::write_target(&self.path)
+                .ok()
+                .zip(crate::io::write_target(&written.path).ok())
+                .is_some_and(|(original, target)| crate::io::same_existing_write_file(&original, &target))
     }
 
     fn verify(&self, path: &str) -> std::result::Result<(), String> {
         let matches =
             crate::io::file_matches_for_write(path, &self.hash).map_err(|e| unverifiable(path, &format!("cannot verify the file on disk: {e}")))?;
         if matches { Ok(()) } else { Err(conflict(path, "the file contents no longer match the recorded disk version")) }
+    }
+}
+
+impl crate::Session {
+    pub(crate) fn write_document_disk_version(&mut self, path: &str, bytes: &[u8]) -> Result<(DiskVersion, bool)> {
+        let document = self.doc()?;
+        let uid = document.uid;
+        let (written, refresh) = DiskVersion::save(document, path, bytes)?;
+        self.guard_record_disk_write(uid, &written);
+        Ok((written, refresh))
     }
 }
 
@@ -60,8 +88,7 @@ fn same_destination(original: &crate::io::WriteTarget, target: &crate::io::Write
         return true;
     }
     if original.existed || target.existed {
-        // Canonical names distinguish existing files even in a case-sensitive directory.
-        return false;
+        return crate::io::same_existing_write_file(original, target);
     }
     #[cfg(any(windows, target_os = "macos"))]
     {

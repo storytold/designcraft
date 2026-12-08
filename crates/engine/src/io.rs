@@ -249,6 +249,13 @@ pub(crate) struct WriteTarget {
     pub existed: bool,
 }
 
+/// Check file identity after both paths have passed destination resolution under write authority.
+/// On case-folding filesystems, canonical path strings can retain different case spellings.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn same_existing_write_file(original: &WriteTarget, target: &WriteTarget) -> bool {
+    original.existed && target.existed && same_file::is_same_file(&original.path, &target.path).unwrap_or(false)
+}
+
 /// Resolve using write authority only. Genuine Save As need not read an existing destination
 /// outside the read roots; own-file verification separately requires write authority.
 #[cfg(not(target_arch = "wasm32"))]
@@ -305,8 +312,6 @@ fn follow_write_links(path: &Path) -> std::io::Result<PathBuf> {
 /// Metadata alone cannot detect another writer preserving the size and modification time.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn file_matches_for_write(path: impl AsRef<Path>, expected: &[u8; 32]) -> std::io::Result<bool> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
     let target = write_target(path).map_err(std::io::Error::other)?;
     let path = target.path.as_path();
     if !std::fs::metadata(path)?.is_file() {
@@ -317,7 +322,15 @@ pub(crate) fn file_matches_for_write(path: impl AsRef<Path>, expected: &[u8; 32]
     if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a bounded regular file"));
     }
-    let mut input = file.take(MAX_FILE_BYTES + 1);
+    digest_stream(file).map(|actual| actual == *expected)
+}
+
+/// Hash a bounded stream already opened by its caller.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn digest_stream(input: impl std::io::Read) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut input = input.take(MAX_FILE_BYTES + 1);
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     let mut total = 0u64;
@@ -335,7 +348,7 @@ pub(crate) fn file_matches_for_write(path: impl AsRef<Path>, expected: &[u8; 32]
         }
         hash.update(&buffer[..n]);
     }
-    Ok(<[u8; 32]>::from(hash.finalize()) == *expected)
+    Ok(hash.finalize().into())
 }
 
 /// Stage a document, then verify its known disk version before the atomic writer flushes and

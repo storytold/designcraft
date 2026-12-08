@@ -52,7 +52,7 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     let (bytes, written) = bytes_for_path(&saved, &path, &s.cache, allow_loss)?;
     warnings.extend(written);
     #[cfg(not(target_arch = "wasm32"))]
-    let (disk_version, _) = crate::disk_version::DiskVersion::save(s.doc()?, &path, &bytes)?;
+    let (disk_version, _) = s.write_document_disk_version(&path, &bytes)?;
     let st = s.doc_mut()?;
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -107,7 +107,7 @@ pub(super) fn file_save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     warnings.extend(written);
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let (disk_version, own) = crate::disk_version::DiskVersion::save(s.doc()?, &path, &bytes)?;
+        let (disk_version, own) = s.write_document_disk_version(&path, &bytes)?;
         if own {
             s.doc_mut()?.disk_version = Some(disk_version);
         }
