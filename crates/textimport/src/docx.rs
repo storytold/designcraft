@@ -117,7 +117,7 @@ fn style_numbering(style_id: &str, doc: &craft_wordmodel::Document) -> Option<Nu
     None
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct NumberingState {
     counters: HashMap<String, [Option<u32>; 9]>,
     model_counter: ListCounter,
@@ -369,7 +369,8 @@ struct ImportContext<'a> {
     /// List numbering in footnote text, kept apart from the body's so a list in a footnote
     /// doesn't move the body's numbers.
     note_numbering: NumberingState,
-    /// Character styles of the footnotes' own number marks: kept, for the footnote options.
+    /// Character styles of the footnotes' own number marks: imported, though the marks
+    /// themselves aren't (the footnote options draw the number).
     note_mark_styles: HashSet<String>,
 }
 
@@ -459,16 +460,22 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
                     }
                     InlineObject::NoteRef { kind: NoteKind::Footnote, id, .. } => {
                         let mut text = None;
-                        if ctx.notes_done.contains(id) {
+                        if ctx.note.is_some() {
+                            // A reference inside a footnote is left out, as before: Word doesn't
+                            // make them, and our footnotes don't nest.
+                        } else if ctx.notes_done.contains(id) {
                             add_warning(
                                 &mut ctx.warnings,
                                 format!("Footnote {id} is referenced more than once in the Word file: the text is kept at its first reference."),
                             );
-                        } else if ctx.note.is_none() {
-                            // A reference inside a footnote is left out, as before: Word doesn't
-                            // make them, and our footnotes don't nest.
+                        } else {
+                            // Importing the footnote moves its lists on and notes its number
+                            // mark's style; a footnote past the budget is left empty, so it
+                            // must leave none of that behind.
+                            let before = (ctx.note_numbering.clone(), ctx.note_mark_styles.clone(), ctx.warned_objects, ctx.warnings.clone());
                             let note = note_story(ctx, *id);
                             if ctx.note_bytes.saturating_add(note.text.len()) > MAX_NOTE_BYTES {
+                                (ctx.note_numbering, ctx.note_mark_styles, ctx.warned_objects, ctx.warnings) = before;
                                 add_warning(
                                     &mut ctx.warnings,
                                     format!(
@@ -560,6 +567,10 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
 
 pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     let doc = craft_docx::read(bytes).map_err(|e| ImportError::Corrupt(e.to_string()))?;
+    Ok(import_document(&doc))
+}
+
+fn import_document(doc: &craft_wordmodel::Document) -> Imported {
     let (mut para_styles, mut char_styles, names) = style_records(&doc.styles);
     let builtin_styles = craft_wordmodel::styles::StyleSheet::builtin();
     let is_default_stylesheet = doc.styles.as_ref() == &builtin_styles;
@@ -584,7 +595,7 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
         .unwrap_or_else(|| BASIC_PARAGRAPH.into());
     let mut story = Story::new(StoryId(0));
     let mut ctx = ImportContext {
-        doc: &doc,
+        doc,
         names: &names,
         default_para,
         warned_objects: false,
@@ -620,7 +631,7 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     };
     keep(&mut para_styles, &used_p);
     keep(&mut char_styles, &used_c);
-    Ok(Imported { story, para_styles, char_styles, warnings: ctx.warnings })
+    Imported { story, para_styles, char_styles, warnings: ctx.warnings }
 }
 
 fn add_warning(warnings: &mut Vec<String>, message: String) {

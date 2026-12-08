@@ -778,3 +778,74 @@ fn footnote_breaks_empty_paragraphs_and_lists() {
     assert_eq!(label(one, 0), "1.\t");
     assert_eq!(label(two, 0), "2.\t", "the list goes on in the second footnote");
 }
+
+/// A footnote past the size budget is imported to measure it and then left empty: that
+/// import must leave no trace, so the next footnote's list number and the imported styles
+/// are as if the big one had no text, however many times it is referenced (#3753 review).
+#[test]
+fn a_footnote_past_the_budget_changes_nothing_else() {
+    let numbering = format!(
+        r#"<w:numbering {W}>
+              <w:abstractNum w:abstractNumId="991"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+              <w:num w:numId="1001"><w:abstractNumId w:val="991"/></w:num>
+            </w:numbering>"#
+    );
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+              <w:style w:type="character" w:styleId="BigMark"><w:name w:val="big mark"/><w:rPr><w:b/></w:rPr></w:style></w:styles>"#
+    );
+    let numbered = r#"<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1001"/></w:numPr></w:pPr>"#;
+    let big = "x".repeat(9 << 20);
+    let footnotes = format!(
+        r#"<w:footnotes {W}>
+              <w:footnote w:id="1"><w:p>{numbered}<w:r><w:t>small</w:t></w:r></w:p></w:footnote>
+              <w:footnote w:id="2"><w:p>{numbered}<w:r><w:rPr><w:rStyle w:val="BigMark"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t>{big}</w:t></w:r></w:p></w:footnote>
+              <w:footnote w:id="3"><w:p>{numbered}<w:r><w:t>after</w:t></w:r></w:p></w:footnote>
+            </w:footnotes>"#
+    );
+    let refs: String = [1, 2, 2, 3].iter().map(|id| format!(r#"<w:r><w:footnoteReference w:id="{id}"/></w:r>"#)).collect();
+    let document = format!(r#"<w:document {W}><w:body><w:p>{refs}</w:p></w:body></w:document>"#);
+    let i = import(&docx_parts(&[
+        ("word/document.xml", &document),
+        ("word/styles.xml", &styles),
+        ("word/numbering.xml", &numbering),
+        ("word/footnotes.xml", &footnotes),
+    ]))
+    .unwrap();
+    let notes = &i.story.notes;
+    assert_eq!(notes.len(), 4, "every reference is kept");
+    assert!(notes[1].text.text.is_empty() && notes[2].text.text.is_empty(), "the big footnote is left empty");
+    assert!(i.warnings.iter().any(|w| w.contains("longer than 8 MB")), "{:?}", i.warnings);
+    assert_eq!(label(&notes[0].text, 0), "1.\t");
+    assert_eq!(label(&notes[3].text, 0), "2.\t", "the left-out footnote's item doesn't count");
+    assert!(i.char_styles.iter().all(|s| s.name != "big mark"), "nor is its number mark's style imported");
+}
+
+/// The Word reader leaves out a footnote reference inside a footnote today, so the document
+/// is given one directly: it is left out whether or not the footnote it names was already
+/// imported, and isn't reported as a second reference (#3753 review).
+#[test]
+fn a_reference_inside_a_footnote_is_left_out_quietly() {
+    use craft_wordmodel::para::{InlineObject, NoteKind};
+    let footnotes = format!(
+        r#"<w:footnotes {W}>
+              <w:footnote w:id="1"><w:p><w:r><w:t>outer</w:t></w:r></w:p></w:footnote>
+              <w:footnote w:id="2"><w:p><w:r><w:t>inner</w:t></w:r></w:p></w:footnote>
+            </w:footnotes>"#
+    );
+    for order in [[1, 2], [2, 1]] {
+        let refs: String = order.iter().map(|id| format!(r#"<w:r><w:footnoteReference w:id="{id}"/></w:r>"#)).collect();
+        let document = format!(r#"<w:document {W}><w:body><w:p>{refs}</w:p></w:body></w:document>"#);
+        let mut doc = craft_docx::read(&docx(&document, "", &footnotes)).unwrap();
+        let Some(Block::Para(p)) = doc.parts.get_mut(&1).and_then(|part| part.blocks.first_mut()).map(std::sync::Arc::make_mut) else {
+            panic!("footnote 1 has a paragraph")
+        };
+        let end = p.text.len();
+        let props = Default::default();
+        p.insert_object(end, InlineObject::NoteRef { kind: NoteKind::Footnote, id: 2, custom: String::new() }, &props).unwrap();
+        let i = import_document(&doc);
+        assert_eq!(i.story.notes.len(), 2, "{order:?}");
+        assert!(i.story.notes.iter().all(|n| n.text.notes.is_empty()), "footnotes don't nest: {order:?}");
+        assert!(!i.warnings.iter().any(|w| w.contains("referenced more than once")), "{order:?}: {:?}", i.warnings);
+    }
+}
