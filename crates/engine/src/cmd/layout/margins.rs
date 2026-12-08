@@ -60,14 +60,14 @@ fn group_pages_by_spread(
     (order, by_spread)
 }
 
-/// Picks the page on a spread that owns horizontal coordinate `x`: the page whose bounds contain
-/// `x`, falling back to the nearest margin box only when `x` lies outside every page.
+/// Picks the page on a spread that owns horizontal coordinate `x`, matching `Spread::page_at_x`:
+/// half-open page bounds `[x0, x1)`, falling back to the nearest page bounds on the pasteboard.
 fn page_for_x<'a>(pages: &[&'a PageBox], x: f64) -> Option<&'a PageBox> {
     pages
         .iter()
         .copied()
-        .find(|p| x >= p.bounds.x0 && x <= p.bounds.x1)
-        .or_else(|| pages.iter().copied().min_by(|a, b| dist(a.margin, x).total_cmp(&dist(b.margin, x))))
+        .find(|p| x >= p.bounds.x0 && x < p.bounds.x1)
+        .or_else(|| pages.iter().copied().min_by(|a, b| dist(a.bounds, x).total_cmp(&dist(b.bounds, x))))
 }
 
 /// Captures each eligible top-level item's page assignment from `before` page bounds/margin boxes
@@ -496,7 +496,7 @@ fn scale_story_fonts(story: &mut designcraft_doc::Story, styles: &designcraft_do
     }
 }
 
-/// Horizontal distance from `x` to a margin box (0 inside).
+/// Horizontal distance from `x` to a rect (0 inside).
 fn dist(r: designcraft_geom::Rect, x: f64) -> f64 {
     if x < r.x0 {
         r.x0 - x
@@ -1463,5 +1463,23 @@ mod adjust_tests {
         let pb = pg.bounds();
         assert!((g - mb.x0).abs() < 1e-6, "page 2 guide stays aligned to its margin ({}), got {g}", mb.x0);
         assert!(g >= pb.x0 && g <= pb.x1, "page 2 guide {g} lies inside page bounds {pb:?}");
+    }
+
+    #[test]
+    fn document_setup_adjust_layout_spine_centered_item_matches_repaginate_page() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 4, "facingPages": true, "width": 612, "height": 792})).unwrap();
+        s.execute("layout.documentSetup", &json!({"margins": {"top": 36, "bottom": 36, "inside": 72, "outside": 36}})).unwrap();
+
+        let id =
+            designcraft_doc::ItemId(s.execute("frame.create", &json!({"spread": 1, "rect": [-9, 100, 1233, 200]})).unwrap()["id"].as_u64().unwrap());
+
+        s.execute("layout.documentSetup", &json!({"facingPages": false, "adjustLayout": true})).unwrap();
+
+        let d = &s.doc().unwrap().doc;
+        d.check().unwrap();
+        assert_eq!(d.page_of_item(id), Some(2));
+        let b = d.item(id).unwrap().bounds();
+        assert!((b.x0 - (-621.0)).abs() < 1e-6 && (b.x1 - 621.0).abs() < 1e-6, "spine-centered item uses page 3 transform (-621..621), got {b:?}");
     }
 }
