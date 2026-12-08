@@ -44,7 +44,8 @@ pub fn palette(app: &mut DesignApp, ctx: &egui::Context) {
     if let Some(command) = shown.inner.picked {
         app.ui.palette = None;
         let (id, params) = picked_run(&command);
-        let _ = app.run(&id, params);
+        let id = if id == "spelling.check" { "app.checkSpelling" } else { &id };
+        let _ = app.run(id, params);
     } else if !open {
         app.ui.palette = None;
     }
@@ -282,6 +283,9 @@ pub fn quick_apply_items(session: &designcraft_engine::Session, query: &str, cjk
 /// dialog to ask for it, or without one they reset a setting. Each stays in the menu, panel or
 /// dialog that gives it the value (the workspace menus, Keyboard Shortcuts, Preferences…).
 const NOT_SEARCHED: &[&str] = &[
+    // The existing Check Spelling entry invokes this UI alias (the query stays read-only).
+    "app.checkSpelling",
+    "app.spelling",
     // The agent settings, which Preferences › AI Agents shows.
     "app.agentSettings",
     // The workspace to switch to or delete.

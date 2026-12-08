@@ -32,6 +32,7 @@ pub const ICON_PANELS: &[(&str, &str, &str)] = &[
     ("preflight", "Preflight", "panel-preflight"),
     ("separations", "Separations Preview", "panel-separations"),
     ("attributes", "Attributes", "panel-attributes"),
+    ("spelling", "Spelling", "panel-preflight"),
     ("conditions", "Conditional Text", "panel-conditions"),
     ("notes", "Notes", "panel-notes"),
     ("library", "Library", "panel-library"),
@@ -80,9 +81,9 @@ pub fn panel_titles(app: &DesignApp) -> Vec<(String, String)> {
 }
 
 /// Panels that lay out their own scrolling parts (the Pages panel: parents, pages, footer; the Story Editor, whose text
-/// scrolls inside it).
+/// scrolls inside it; the Spelling panel: the review, then its actions in view).
 pub fn scrolls_itself(id: &str) -> bool {
-    matches!(id, "pages" | crate::story_editor::PANEL)
+    matches!(id, "pages" | "spelling" | crate::story_editor::PANEL)
 }
 
 /// The contents of an icon-column panel.
@@ -115,6 +116,7 @@ pub fn panel_body(app: &mut DesignApp, ui: &mut egui::Ui, id: &str) {
         "conditions" => panels::conditions::show(app, ui),
         "notes" => panels::notes::show(app, ui),
         "separations" => panels::separations::show(app, ui),
+        "spelling" => panels::spelling::show(app, ui),
         "library" => panels::library::show(app, ui),
         "hyperlinks" => panels::interactive::hyperlinks(app, ui),
         "bookmarks" => panels::interactive::bookmarks(app, ui),
