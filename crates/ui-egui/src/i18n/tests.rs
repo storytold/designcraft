@@ -649,8 +649,13 @@ fn interface_strings() -> HashSet<&'static str> {
         "Adjust font size",
         "Adjust locked content",
         "Auto-adjust margins to page size changes",
+        "Bleed out of range",
+        "Font size limits must satisfy {lowest} <= min <= max <= {highest} pt",
+        "Margins out of range",
         "Max:",
+        "Page size out of range (1 pt to 216 in)",
         "Set font size limits",
+        "The document the dialog opened on is no longer the active one",
         // Status-bar messages.
         "Alternate layout",
         "Couldn't write recovery data: {error}",

@@ -28,6 +28,9 @@ pub(super) fn margin_boxes(d: &designcraft_doc::Document) -> Vec<PageBox> {
         .collect()
 }
 
+/// Deepest group nesting the adjust walkers visit; the same limit the document model allows.
+const MAX_ADJUST_DEPTH: usize = 64;
+
 /// Options controlling Layout Adjustment (`layout.adjust`).
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct AdjustOptions {
@@ -332,7 +335,7 @@ fn adjust_item(
     locked_layers: &[designcraft_doc::LayerId],
     depth: usize,
 ) {
-    if depth >= 32 {
+    if depth >= MAX_ADJUST_DEPTH {
         return;
     }
     let inner = it.xf.inverse() * m * it.xf;
@@ -379,7 +382,7 @@ fn collect_story_frames(
     depth: usize,
     out: &mut Vec<(designcraft_doc::StoryId, designcraft_doc::ItemId)>,
 ) {
-    if depth >= 32 {
+    if depth >= MAX_ADJUST_DEPTH {
         return;
     }
     let is_locked = parent_locked || it.locked || locked_layers.contains(&it.layer);
@@ -429,7 +432,7 @@ fn collect_story_anchored_stories(
     depth: usize,
     out: &mut Vec<designcraft_doc::StoryId>,
 ) {
-    if depth >= 32 {
+    if depth >= MAX_ADJUST_DEPTH {
         return;
     }
     for obj in &st.objects {
@@ -459,7 +462,9 @@ fn scale_story_fonts(story: &mut designcraft_doc::Story, styles: &designcraft_do
         }
         let mut next = cur * scale;
         if let Some((min, max)) = limits {
-            next = next.clamp(min, max);
+            // A size already outside the limits is held, not pulled across them, so the text
+            // never moves against the direction of the scale.
+            next = next.clamp(min.min(cur), max.max(cur));
         }
         next = next.clamp(designcraft_doc::MIN_TYPE_SIZE, designcraft_doc::MAX_TYPE_SIZE);
         fmt.over.size = Some(next);
@@ -477,12 +482,47 @@ fn scale_story_fonts(story: &mut designcraft_doc::Story, styles: &designcraft_do
             story.rev = story.rev.wrapping_add(1);
         }
     } else {
-        let ranges = story.para_ranges();
-        for (pi, r) in ranges.into_iter().enumerate() {
-            let (_, para_chars) = styles.resolve_para(story.paras.get(pi).unwrap_or(&designcraft_doc::ParaFormat::default()));
-            let end = (r.end + 1).min(story.text.len());
-            story.format_chars(r.start..end, |fmt| scale_char(&para_chars, fmt));
+        // One pass over the runs: each run is cut at paragraph ends and its pieces are scaled with
+        // their paragraph's resolved character defaults, so the cost stays linear in the story.
+        let no_para = designcraft_doc::ParaFormat::default();
+        let paras: Vec<(usize, usize, designcraft_doc::CharProps)> = story
+            .para_ranges()
+            .into_iter()
+            .enumerate()
+            .map(|(pi, r)| {
+                let (_, para_chars) = styles.resolve_para(story.paras.get(pi).unwrap_or(&no_para));
+                (r.start, (r.end + 1).min(story.text.len()), para_chars)
+            })
+            .collect();
+        let mut out: Vec<designcraft_doc::CharRun> = Vec::with_capacity(story.chars.len());
+        let (mut start, mut pi) = (0, 0);
+        for run in std::mem::take(&mut story.chars) {
+            let end = start + run.len;
+            if run.len == 0 {
+                push_run(&mut out, 0, run.format);
+                continue;
+            }
+            let mut pos = start;
+            while pos < end {
+                while pi < paras.len() && paras[pi].1 <= pos {
+                    pi += 1;
+                }
+                let mut format = run.format.clone();
+                let seg_end = match paras.get(pi) {
+                    Some((p_start, p_end, para_chars)) if *p_start <= pos => {
+                        scale_char(para_chars, &mut format);
+                        end.min(*p_end)
+                    }
+                    Some((p_start, _, _)) => end.min(*p_start),
+                    None => end,
+                };
+                push_run(&mut out, seg_end - pos, format);
+                pos = seg_end;
+            }
+            start = end;
         }
+        story.chars = out;
+        story.rev = story.rev.wrapping_add(1);
     }
     for t in story.tables.values_mut() {
         let table = std::sync::Arc::make_mut(t);
@@ -493,6 +533,14 @@ fn scale_story_fonts(story: &mut designcraft_doc::Story, styles: &designcraft_do
     for n in story.notes.iter_mut().chain(story.endnotes.iter_mut()) {
         let note = std::sync::Arc::make_mut(n);
         scale_story_fonts(&mut note.text, styles, scale, limits, depth + 1);
+    }
+}
+
+/// Appends a run, merging it into the previous one when their formats are equal.
+fn push_run(out: &mut Vec<designcraft_doc::CharRun>, len: usize, format: designcraft_doc::CharFormat) {
+    match out.last_mut() {
+        Some(last) if last.format == format => last.len += len,
+        _ => out.push(designcraft_doc::CharRun { len, format }),
     }
 }
 
@@ -1178,6 +1226,67 @@ mod adjust_tests {
         let d = &s.doc().unwrap().doc;
         assert_eq!(d.story(styled_sid).unwrap().char_format_of(0).over.size, Some(24.0));
         assert_eq!(d.story(explicit_sid).unwrap().char_format_of(0).over.size, Some(24.0));
+    }
+
+    #[test]
+    fn adjust_layout_font_limits_never_reverse_the_direction_of_the_scale() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 612, "height": 792, "margins": 36})).unwrap();
+        let small = s.execute("frame.create", &json!({"rect": [36, 36, 576, 200], "content": "text", "text": "Small"})).unwrap();
+        let small_sid = designcraft_doc::StoryId(small["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": small_sid.0, "anchor": 0, "focus": 5})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"size": 5.0}})).unwrap();
+        let big = s.execute("frame.create", &json!({"rect": [36, 300, 576, 500], "content": "text", "text": "Big"})).unwrap();
+        let big_sid = designcraft_doc::StoryId(big["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": big_sid.0, "anchor": 0, "focus": 3})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"size": 48.0}})).unwrap();
+
+        // Halving the page: 5 pt text below the default minimum must not grow to 6 pt.
+        s.execute("layout.adjust", &json!({"width": 306, "height": 396, "adjustFontSize": true, "maxFontSize": 36})).unwrap();
+        let size = |s: &Session, sid| s.doc().unwrap().doc.story(sid).unwrap().char_format_of(0).over.size.unwrap();
+        assert!(size(&s, small_sid) <= 5.0, "shrinking the page never enlarges text: {}", size(&s, small_sid));
+        assert!(size(&s, big_sid) < 48.0, "48 pt text above the maximum still shrinks");
+
+        // Doubling it back: 48 pt text above the maximum must not shrink.
+        let before = size(&s, big_sid);
+        s.execute("layout.adjust", &json!({"width": 612, "height": 792, "adjustFontSize": true, "maxFontSize": before - 1.0})).unwrap();
+        assert!(size(&s, big_sid) >= before, "enlarging the page never shrinks text");
+    }
+
+    #[test]
+    fn adjust_layout_scales_every_paragraph_of_a_long_story() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 612, "height": 792, "margins": 36})).unwrap();
+        let text = (0..300).map(|i| format!("Paragraph {i}")).collect::<Vec<_>>().join("\n");
+        let f = s.execute("frame.create", &json!({"rect": [36, 36, 576, 756], "content": "text", "text": text})).unwrap();
+        let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": text.len()})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"size": 10.0}})).unwrap();
+
+        s.execute("layout.adjust", &json!({"width": 1224, "height": 1584, "adjustFontSize": true})).unwrap();
+        let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
+        st.check().unwrap();
+        assert_eq!(st.chars.len(), 1, "equal formats merge back into one run");
+        assert_eq!(st.char_format_of(0).over.size, Some(20.0));
+        assert_eq!(st.char_format_of(st.text.len() - 1).over.size, Some(20.0));
+    }
+
+    #[test]
+    fn adjust_layout_refuses_flags_and_bleed_it_cannot_read() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 612, "height": 792, "margins": 36})).unwrap();
+        for key in ["autoAdjustMargins", "adjustFontSize", "adjustLockedContent", "fontSizeLimits"] {
+            assert!(s.execute("layout.adjust", &json!({"width": 612, "height": 792, key: "true"})).is_err(), "{key} takes true or false");
+        }
+        for bleed in [json!(-1), json!(721), json!([0, 0, 0, -3]), json!([0, 0, 0, 900])] {
+            let before = s.doc().unwrap().doc.settings.bleed;
+            assert!(s.execute("layout.adjust", &json!({"bleed": bleed})).is_err(), "{bleed} is out of range");
+            assert_eq!(s.doc().unwrap().doc.settings.bleed, before);
+        }
+        s.execute("layout.adjust", &json!({"bleed": 720})).unwrap();
+        // A lone limit that conflicts with the other's default says which one it was set against.
+        let err = s.execute("layout.adjust", &json!({"width": 612, "maxFontSize": 5})).unwrap_err().to_string();
+        assert!(err.contains("default minFontSize"), "{err}");
     }
 
     #[test]

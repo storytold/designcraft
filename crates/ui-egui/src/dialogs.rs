@@ -1518,12 +1518,37 @@ pub fn open_adjust_layout(app: &mut DesignApp) {
         f[format!("{k}Linked")] = json!(values.iter().all(|v| (v - first).abs() < 1e-6));
     }
     f["marginsShown"] = json!(SETUP_EDGES.map(|e| f[format!("margin{e}")].clone()));
+    // The exact points behind the texts shown, so OK sends them rather than the rounded text.
+    f["widthExact"] = json!([f["width"].clone(), w]);
+    f["heightExact"] = json!([f["height"].clone(), h]);
+    for (e, v) in SETUP_EDGES.iter().zip([0, 1, 2, 3].map(|i| cur["bleed"][i].as_f64().unwrap_or(0.0))) {
+        f[format!("bleed{e}Exact")] = json!([f[format!("bleed{e}")].clone(), v]);
+    }
     f["widthShown"] = f["width"].clone();
     f["heightShown"] = f["height"].clone();
     f["bleedShown"] = json!(SETUP_EDGES.map(|e| f[format!("bleed{e}")].clone()));
     let mut d = Dialog::new("adjustLayout", f);
     d.unit = units;
     app.ui.dialog = Some(d);
+}
+
+/// A measure in points for Adjust Layout: the exact value recorded for the text the field still
+/// shows (an opened value, a preset or a swapped orientation), else the text as read.
+fn exact_measure(d: &Dialog, key: &str) -> Option<f64> {
+    if let Some([text, pts]) = d.fields.get(&format!("{key}Exact")).and_then(Value::as_array).map(Vec::as_slice)
+        && d.fields.get(key) == Some(text)
+        && let Some(v) = pts.as_f64().filter(|v| v.is_finite())
+    {
+        return Some(v);
+    }
+    setup_measure(d, key)
+}
+
+/// Shows `pts` in `key`'s field (in the dialog's units) and records the exact value behind the text.
+pub(super) fn set_exact_measure(d: &mut Dialog, key: &str, pts: f64) {
+    let text = json!(format_measure(pts, setup_units(d)));
+    d.fields.insert(format!("{key}Exact"), json!([text.clone(), pts]));
+    d.fields.insert(key.into(), text);
 }
 
 /// Update displayed margin fields proportionally to page size changes when auto-adjust is enabled.
@@ -1540,6 +1565,7 @@ pub(super) fn sync_adjust_margins(d: &mut Dialog) {
     let sx = if width_changed { nw / page_ow } else { 1.0 };
     let sy = if height_changed { nh / page_oh } else { 1.0 };
     let units = setup_units(d);
+    let mut next_margins = Vec::with_capacity(SETUP_EDGES.len());
     for (orig_key, key, scale) in [
         ("origMarginTop", "marginTop", sy),
         ("origMarginBottom", "marginBottom", sy),
@@ -1548,20 +1574,28 @@ pub(super) fn sync_adjust_margins(d: &mut Dialog) {
     ] {
         if let Some(orig) = d.n(orig_key).filter(|v| v.is_finite()) {
             let next = (orig * scale).max(0.0);
+            next_margins.push(next);
             d.fields.insert(key.into(), json!(format_measure(next, units)));
         }
+    }
+    // Top and bottom scale by one ratio and inside and outside by another: edges that no longer
+    // match are not "the same", so the link comes off.
+    if next_margins.iter().any(|m| (m - next_margins[0]).abs() > 1e-6) {
+        d.fields.insert("marginLinked".into(), Value::Bool(false));
     }
 }
 
 /// Confirm Adjust Layout: validate dimensions, margins, bleed, and optional font-size limits, then
 /// run `layout.adjust`.
 fn confirm_adjust_layout(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
     if let Some(uid) = d.fields.get("uid").and_then(Value::as_u64)
         && Some(uid) != app.session.active().map(|doc| doc.identity_epoch)
     {
-        return Err("the document the dialog opened on is no longer the active one".into());
+        return Err(tr("The document the dialog opened on is no longer the active one"));
     }
-    let measure = |key: &str| setup_measure(d, key).ok_or_else(|| format!("{key}: not a measure"));
+    let measure = |key: &str| exact_measure(d, key).ok_or_else(|| format!("{key}: not a measure"));
     let width_edited = d.fields.get("widthShown") != d.fields.get("width");
     let height_edited = d.fields.get("heightShown") != d.fields.get("height");
     let auto_margins = d.b("autoAdjustMargins");
@@ -1581,14 +1615,14 @@ fn confirm_adjust_layout(app: &mut DesignApp, d: &Dialog) -> Result<Value, Strin
     if width_edited {
         let w = measure("width")?;
         if !(1.0..=15552.0).contains(&w) {
-            return Err("page size out of range (1 pt to 216 in)".into());
+            return Err(tr("Page size out of range (1 pt to 216 in)"));
         }
         p["width"] = json!(w);
     }
     if height_edited {
         let h = measure("height")?;
         if !(1.0..=15552.0).contains(&h) {
-            return Err("page size out of range (1 pt to 216 in)".into());
+            return Err(tr("Page size out of range (1 pt to 216 in)"));
         }
         p["height"] = json!(h);
     }
@@ -1598,14 +1632,14 @@ fn confirm_adjust_layout(app: &mut DesignApp, d: &Dialog) -> Result<Value, Strin
         let inside = measure("marginInside")?;
         let outside = measure("marginOutside")?;
         if [top, bottom, inside, outside].iter().any(|v| !(0.0..=15552.0).contains(v)) {
-            return Err("margins out of range".into());
+            return Err(tr("Margins out of range"));
         }
         p["margins"] = json!({"top": top, "bottom": bottom, "inside": inside, "outside": outside});
     }
     if bleed_edited {
         let bleed = [measure("bleedTop")?, measure("bleedBottom")?, measure("bleedInside")?, measure("bleedOutside")?];
         if bleed.iter().any(|v| !(0.0..=720.0).contains(v)) {
-            return Err("bleed out of range".into());
+            return Err(tr("Bleed out of range"));
         }
         p["bleed"] = json!(bleed);
     }
@@ -1617,14 +1651,17 @@ fn confirm_adjust_layout(app: &mut DesignApp, d: &Dialog) -> Result<Value, Strin
         let min_fs = font("minFontSize", 6.0)?;
         let max_fs = font("maxFontSize", 324.0)?;
         if min_fs < designcraft_doc::MIN_TYPE_SIZE || max_fs > designcraft_doc::MAX_TYPE_SIZE || min_fs > max_fs {
-            return Err(format!(
-                "font size limits must satisfy {} <= min <= max <= {} pt",
-                designcraft_doc::MIN_TYPE_SIZE,
-                designcraft_doc::MAX_TYPE_SIZE
-            ));
+            return Err(tr("Font size limits must satisfy {lowest} <= min <= max <= {highest} pt")
+                .replace("{lowest}", &designcraft_doc::MIN_TYPE_SIZE.to_string())
+                .replace("{highest}", &designcraft_doc::MAX_TYPE_SIZE.to_string()));
         }
         p["minFontSize"] = json!(min_fs);
         p["maxFontSize"] = json!(max_fs);
+    }
+    // Nothing that sets a size, margin or bleed was edited: the options alone change nothing, so
+    // OK reads the setup (a query) instead of running an edit that dirties the document.
+    if ["width", "height", "margins", "bleed"].iter().all(|k| p.get(*k).is_none()) {
+        return app.run("layout.adjust", json!({}));
     }
     app.run("layout.adjust", p)
 }
@@ -2273,6 +2310,11 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let r = confirm_adjust_layout(app, &d);
             if let Err(e) = &r {
                 app.status(e.clone());
+                // The dialog's error line is not where focus is: say it aloud.
+                if let Some(ctx) = &app.egui_ctx {
+                    use craft_ui::runtime::access::{Politeness, announce};
+                    announce(ctx, e.clone(), Politeness::Assertive);
+                }
                 d.fields.insert("error".into(), json!(e));
                 app.ui.dialog = Some(d);
             }

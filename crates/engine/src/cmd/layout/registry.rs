@@ -455,7 +455,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Document Setup…",
             ["File"],
             Some("Cmd+Alt+P"),
-            "{width?, height?, pages?: count, startPage?: n, facingPages?, binding?: leftToRight|rightToLeft, intent?: print|web|mobile, margins?: n | {top, bottom, inside, outside} (every page and parent page), bleed?, slug?: n | [top, bottom, inside, outside], adjustLayout?: bool (objects follow the new page size and margins)} → the document setup (margins: the first page's)",
+            "{width?, height?, pages?: count, startPage?: n, facingPages?, binding?: leftToRight|rightToLeft, intent?: print|web|mobile, margins?: n | {top, bottom, inside, outside} (every page and parent page), bleed?, slug?: n | [top, bottom, inside, outside], adjustLayout?: bool (unlocked objects and ruler guides follow the new page size and margins; locked items, items on locked layers and locked guides stay where they are)} → the document setup (margins: the first page's)",
             has_doc,
             |s, p| {
                 const ID: &str = "layout.documentSetup";
@@ -578,7 +578,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Adjust Layout…",
             ["File"],
             Some("Alt+Shift+P"),
-            "{width?: pt, height?: pt, autoAdjustMargins?: bool, margins?: n | {top, bottom, inside, outside}, bleed?: n | [top, bottom, inside, outside], adjustFontSize?: bool, fontSizeLimits?: bool, minFontSize?: pt, maxFontSize?: pt, adjustLockedContent?: bool} → the document setup",
+            "{width?: pt, height?: pt, autoAdjustMargins?: bool, margins?: n | {top, bottom, inside, outside}, bleed?: n | [top, bottom, inside, outside] (each edge 0–720 pt), adjustFontSize?: bool, fontSizeLimits?: bool (default: on when minFontSize or maxFontSize is sent), minFontSize?: pt (default 6 when limits are on), maxFontSize?: pt (default 324 when limits are on), adjustLockedContent?: bool} — the flags take true or false → the document setup",
             has_doc,
             |s, p| {
                 const ID: &str = "layout.adjust";
@@ -588,19 +588,23 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 let w = parse_page_dim(ID, &p, "width")?;
                 let h = parse_page_dim(ID, &p, "height")?;
-                let bleed = parse_edges_param(ID, &p, "bleed")?;
+                let bleed = parse_bleed_param(ID, &p)?;
                 let margins = parse_margins_param(ID, &p)?;
-                let auto_margins = p.get("autoAdjustMargins").and_then(Value::as_bool).unwrap_or(false);
-                let adjust_font_size = p.get("adjustFontSize").and_then(Value::as_bool).unwrap_or(false);
-                let adjust_locked_content = p.get("adjustLockedContent").and_then(Value::as_bool).unwrap_or(false);
+                let auto_margins = parse_bool_param(ID, &p, "autoAdjustMargins")?.unwrap_or(false);
+                let adjust_font_size = parse_bool_param(ID, &p, "adjustFontSize")?.unwrap_or(false);
+                let adjust_locked_content = parse_bool_param(ID, &p, "adjustLockedContent")?.unwrap_or(false);
                 let min_font = parse_font_limit(ID, &p, "minFontSize", 6.0)?;
                 let max_font = parse_font_limit(ID, &p, "maxFontSize", 324.0)?;
-                let font_limits = p
-                    .get("fontSizeLimits")
-                    .and_then(Value::as_bool)
-                    .unwrap_or_else(|| p.get("minFontSize").is_some() || p.get("maxFontSize").is_some());
+                let font_limits =
+                    parse_bool_param(ID, &p, "fontSizeLimits")?.unwrap_or_else(|| p.get("minFontSize").is_some() || p.get("maxFontSize").is_some());
                 if font_limits && min_font > max_font {
-                    return Err(bad(ID, "minFontSize must not exceed maxFontSize"));
+                    let sent = |key: &str| p.get(key).is_some();
+                    let msg = match (sent("minFontSize"), sent("maxFontSize")) {
+                        (false, true) => format!("maxFontSize {max_font} is below the default minFontSize {min_font}; send minFontSize as well"),
+                        (true, false) => format!("minFontSize {min_font} is above the default maxFontSize {max_font}; send maxFontSize as well"),
+                        _ => "minFontSize must not exceed maxFontSize".to_string(),
+                    };
+                    return Err(bad(ID, msg));
                 }
                 s.edit(|d, _| {
                     let before = margin_boxes(d);
@@ -1096,6 +1100,31 @@ fn parse_edges_param(id: &str, p: &Value, key: &str) -> Result<Option<[f64; 4]>>
             .filter(|b| b.is_finite())
             .map(|b| Some([b.max(0.0); 4]))
             .ok_or_else(|| bad(id, format!("{key}: a number or [top, bottom, inside, outside]"))),
+    }
+}
+
+/// Largest bleed edge `layout.adjust` accepts, in points (the Adjust Layout dialog's limit).
+const MAX_ADJUST_BLEED: f64 = 720.0;
+
+/// Parses the `bleed` parameter of `layout.adjust`: each edge must lie within `0..=720` pt rather
+/// than being clamped.
+fn parse_bleed_param(id: &str, p: &Value) -> Result<Option<[f64; 4]>> {
+    let edges = parse_edges_param(id, p, "bleed")?;
+    let in_range = |v: &Value| v.as_f64().is_some_and(|x| (0.0..=MAX_ADJUST_BLEED).contains(&x));
+    let ok = match p.get("bleed") {
+        Some(Value::Array(a)) => a.iter().all(in_range),
+        Some(Value::Null) | None => true,
+        Some(v) => in_range(v),
+    };
+    if ok { Ok(edges) } else { Err(bad(id, format!("bleed: each edge 0 to {MAX_ADJUST_BLEED} pt"))) }
+}
+
+/// Parses an optional boolean parameter, refusing any other JSON type.
+fn parse_bool_param(id: &str, p: &Value, key: &str) -> Result<Option<bool>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(bad(id, format!("{key}: true or false"))),
     }
 }
 

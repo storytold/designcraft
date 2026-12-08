@@ -290,7 +290,6 @@ fn font_limit_field(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, enabled
 fn adjust_layout(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
-    let units = super::setup_units(d);
     let (width, height) = (super::setup_measure(d, "width").unwrap_or(612.0), super::setup_measure(d, "height").unwrap_or(792.0));
     let presets: Vec<(String, String)> = designcraft_doc::build::PRESETS.iter().map(|p| (p.name.to_owned(), tr(p.name))).collect();
     let current_preset = designcraft_doc::build::PRESETS
@@ -309,6 +308,7 @@ fn adjust_layout(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
     let (inside, outside) = if facing { ("Inside:", "Outside:") } else { ("Left:", "Right:") };
     let bleed_headers = if facing { ["Top", "Bottom", "Inside", "Outside"] } else { ["Top", "Bottom", "Left", "Right"] };
     let mut size_changed = false;
+    let before = d.fields.clone();
     Stack::new().id_salt("adjust_layout").fill_width().show(ui, |ui, _| {
         Stack::new().id_salt("adjust_layout_size_box").fill_width().surface(SurfaceKind::Frame).pad(Pad::Regular).show(ui, |ui, _| {
             FieldGroup::new(tr("Page Size:")).id_salt("adjust_layout_size").show(ui, |ui, _| {
@@ -317,8 +317,8 @@ fn adjust_layout(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
                         && let Some(p) = designcraft_doc::build::PRESETS.iter().find(|p| p.name == next)
                     {
                         let (pw, ph) = if width > height { (p.width.max(p.height), p.width.min(p.height)) } else { (p.width, p.height) };
-                        d.fields.insert("width".into(), json!(format_measure(pw, units)));
-                        d.fields.insert("height".into(), json!(format_measure(ph, units)));
+                        super::set_exact_measure(d, "width", pw);
+                        super::set_exact_measure(d, "height", ph);
                         size_changed = true;
                     }
                 });
@@ -337,9 +337,14 @@ fn adjust_layout(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
                     let out =
                         Segmented::new(tr("Orientation:"), Bind::given(now.to_owned()), &orientations).id_salt("adjust_layout_orientation").show(ui);
                     if out.events.committed().is_some_and(|next| next != now) {
-                        let (w, h) = (d.s("width"), d.s("height"));
-                        d.fields.insert("width".into(), json!(h));
-                        d.fields.insert("height".into(), json!(w));
+                        if let (Some(w), Some(h)) = (super::exact_measure(d, "width"), super::exact_measure(d, "height")) {
+                            super::set_exact_measure(d, "width", h);
+                            super::set_exact_measure(d, "height", w);
+                        } else {
+                            let (w, h) = (d.s("width"), d.s("height"));
+                            d.fields.insert("width".into(), json!(h));
+                            d.fields.insert("height".into(), json!(w));
+                        }
                         size_changed = true;
                     }
                 });
@@ -421,6 +426,10 @@ fn adjust_layout(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
             });
             check(ui, d, "adjustLockedContent", &tr("Adjust locked content"), true);
         });
+        // An error belongs to the input it was raised for: editing anything withdraws it.
+        if d.fields.iter().any(|(k, v)| k != "error" && before.get(k) != Some(v)) {
+            d.fields.remove("error");
+        }
         let err = d.s("error");
         if !err.is_empty() {
             message(ui, &err);
@@ -742,6 +751,8 @@ mod tests {
 
         crate::dialogs::open_adjust_layout(&mut app);
         let mut h = kit::harness(app);
+        assert_eq!(kit::draft(&h).m("marginInside"), Some(400.0), "the dialog shows page 0's own margins");
+        assert_eq!(kit::draft(&h).m("marginOutside"), Some(300.0));
         kit::type_and_commit(&mut h, "Bleed: Top", 0, "9 pt");
         kit::click(&mut h, BUTTON, "OK", 0);
         assert!(h.state().ui.dialog.is_none());
@@ -814,5 +825,69 @@ mod tests {
                 let _ = h.get_by_role_and_label(Role::TextInput, limit);
             }
         }
+    }
+    #[test]
+    fn adjust_layout_dialog_ok_without_changes_runs_no_edit() {
+        let mut app = kit::app(1, false);
+        crate::dialogs::open_adjust_layout(&mut app);
+        let mut h = kit::harness(app);
+        let (undo, revision) = {
+            let st = h.state().session.active().unwrap();
+            (st.history.undo.len(), st.revision)
+        };
+        kit::click(&mut h, BUTTON, "OK", 0);
+        assert!(h.state().ui.dialog.is_none());
+        let st = h.state().session.active().unwrap();
+        assert_eq!((st.history.undo.len(), st.revision), (undo, revision), "no edit and no undo step");
+    }
+
+    #[test]
+    fn adjust_layout_dialog_sends_exact_sizes_for_orientation_swap_and_unedited_bleed_edges() {
+        let a4_w = 595.2755905511812_f64;
+        let a4_h = 841.8897637795276_f64;
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run(
+            "file.new",
+            json!({"pages": 1, "facingPages": false, "width": a4_w, "height": a4_h, "margins": 36.0, "bleed": [0.0, 0.0, 0.0, 4.2519685]}),
+        )
+        .unwrap();
+        app.run("document.preferences", json!({"horizontalUnits": "picas", "verticalUnits": "picas"})).unwrap();
+        crate::dialogs::open_adjust_layout(&mut app);
+        let mut h = kit::harness(app);
+        kit::click(&mut h, RADIO, "Landscape", 0);
+        kit::type_and_commit(&mut h, "Bleed: Top", 0, "9 pt");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        assert!(h.state().ui.dialog.is_none());
+        let doc = &h.state().session.active().unwrap().doc;
+        assert!((doc.settings.page_width - a4_h).abs() < 1e-9, "the swapped width is the exact height");
+        assert!((doc.settings.page_height - a4_w).abs() < 1e-9, "the swapped height is the exact width");
+        assert!((doc.settings.bleed[0] - 9.0).abs() < 1e-6);
+        assert!((doc.settings.bleed[3] - 4.2519685).abs() < 1e-9, "an unedited bleed edge keeps its exact value");
+    }
+
+    #[test]
+    fn adjust_layout_dialog_auto_adjust_unlinks_margins_that_scale_unequally() {
+        let mut app = kit::app(1, false);
+        app.run("document.preferences", json!({"horizontalUnits": "points", "verticalUnits": "points"})).unwrap();
+        crate::dialogs::open_adjust_layout(&mut app);
+        let mut h = kit::harness(app);
+        assert!(kit::draft(&h).b("marginLinked"), "equal margins start linked");
+        kit::type_and_commit(&mut h, "Width:", 0, "1224 pt");
+        kit::click(&mut h, CHECK, "Auto-adjust margins to page size changes", 0);
+        assert_ne!(kit::draft(&h).s("marginTop"), kit::draft(&h).s("marginInside"), "the widths scaled, the heights did not");
+        assert!(!kit::draft(&h).b("marginLinked"), "unequal margins are not linked");
+    }
+
+    #[test]
+    fn adjust_layout_dialog_error_goes_when_the_input_changes() {
+        let mut app = kit::app(1, false);
+        app.run("document.preferences", json!({"horizontalUnits": "points", "verticalUnits": "points"})).unwrap();
+        crate::dialogs::open_adjust_layout(&mut app);
+        let mut h = kit::harness(app);
+        kit::type_and_commit(&mut h, "Bleed: Top", 0, "9000 pt");
+        kit::click(&mut h, BUTTON, "OK", 0);
+        assert!(!kit::draft(&h).s("error").is_empty(), "the refused value is explained");
+        kit::type_and_commit(&mut h, "Bleed: Top", 0, "9 pt");
+        assert!(kit::draft(&h).s("error").is_empty(), "the explanation goes with the value it was about");
     }
 }
