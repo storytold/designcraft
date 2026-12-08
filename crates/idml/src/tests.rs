@@ -2833,6 +2833,44 @@ fn drop_cap_fixture(styles: &str, paras: &str) -> Vec<u8> {
     ])
 }
 
+/// Nested styles through an em or en space keep their delimiter (#3735). InDesign names them
+/// `EmSpace` and `EnSpace`; the reader knew only `EmSpaces` and `EnSpaces`, so a running header
+/// styled through the em space after its title was styled word by word instead.
+#[test]
+fn nested_styles_through_an_em_or_en_space_keep_their_delimiter() {
+    use designcraft_doc::{NestedStyle, NestedUntil};
+    let entry = |delim: &str| {
+        format!(
+            r#"<ListItem type="record"><AppliedCharacterStyle type="object">CharacterStyle/Strong</AppliedCharacterStyle><Delimiter type="enumeration">{delim}</Delimiter><Repetition type="long">1</Repetition><Inclusive type="boolean">true</Inclusive></ListItem>"#
+        )
+    };
+    let list = |delims: &[&str]| format!(r#"<AllNestedStyles type="list">{}</AllNestedStyles>"#, delims.iter().map(|d| entry(d)).collect::<String>());
+    // The singular is InDesign's; the plural is what DesignCraft wrote before.
+    let styles = format!(
+        r#"<ParagraphStyle Self="ParagraphStyle/Folio" Name="Folio"><Properties>{}</Properties></ParagraphStyle>
+    <ParagraphStyle Self="ParagraphStyle/Older" Name="Older"><Properties>{}</Properties></ParagraphStyle>"#,
+        list(&["EmSpace", "EnSpace"]),
+        list(&["EmSpaces", "EnSpaces"])
+    );
+    let paras = r#"<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Folio">
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Title</Content></CharacterStyleRange>
+    </ParagraphStyleRange>"#;
+    let through = |until: NestedUntil| NestedStyle { style: "Strong".into(), through: true, count: 1, until };
+    let expected = Some(vec![through(NestedUntil::EmSpace), through(NestedUntil::EnSpace)]);
+    let d = import_idml_with(&drop_cap_fixture(&styles, paras), &|_| None).unwrap();
+    let nested = |d: &Document, name: &str| d.styles.para(name).unwrap().para.nested_styles.clone();
+    assert_eq!(nested(&d, "Folio"), expected, "not one word each");
+    assert_eq!(nested(&d, "Older"), expected);
+    // Written back under InDesign's names.
+    let bytes = export_idml(&d);
+    let xml = zip_text(&bytes, "Resources/Styles.xml");
+    for delim in ["EmSpace", "EnSpace"] {
+        assert!(xml.contains(&format!(r#"<Delimiter type="enumeration">{delim}</Delimiter>"#)), "{delim}");
+    }
+    assert!(!xml.contains("EmSpaces") && !xml.contains("EnSpaces"));
+    assert_eq!(nested(&import_idml(&bytes).unwrap(), "Folio"), expected);
+}
+
 /// A nested style list replaces the inherited one, drop cap style entry included: a style or
 /// paragraph with a list of its own and no Dropcap entry has no drop cap style.
 #[test]

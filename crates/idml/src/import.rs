@@ -203,9 +203,9 @@ struct Importer<'r> {
     assets: BTreeMap<AssetId, Arc<Asset>>,
     /// Content lookup for `assets`, so each placed graphic doesn't compare against every earlier one.
     asset_index: designcraft_doc::AssetIndex,
-    /// Assets read from a link path at a page and crop, so later placements of that path, page
-    /// and crop reuse them unread.
-    linked_assets: HashMap<(String, u32, designcraft_doc::PdfCrop), AssetId>,
+    /// Assets read from a link path at a page and crop (with a Bounding Box crop's recorded box,
+    /// as bits), so later placements of that path, page and crop reuse them unread.
+    linked_assets: HashMap<(String, u32, designcraft_doc::PdfCrop, Option<[u64; 4]>), AssetId>,
     ctx: ItemCtx,
     sections: Vec<Section>,
     footnote_options: designcraft_doc::FootnoteOptions,

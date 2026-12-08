@@ -1,5 +1,7 @@
 # DesignCraft roadmap
 
+- **2026-12-06:** Anchored graphics use the native anchored selection for content-only Alt-drag movement, Cmd/Ctrl+Alt body-drag scaling and Alt-arrow movement; Alt-drag on native handles retains centred frame resizing. Explicit graphic/caption links survive copied text, adoption and repair; deleting a caption clears its link. Ordinary anchored frame selection, resizing and deletion remain the upstream implementation.
+
 - 2026-11-19: Arabic UI glyphs use installed Arabic fonts when the optional craft-fonts input is absent; Arabic-specific families keep letters and spaces in the same fallback face (#3018).
 - **2026-11-18 · UI1994:** Hidden-character marks follow frame, layer and containing-group
   visibility. Locked, visible layers still show marks; showing a hidden layer restores them.
@@ -199,7 +201,7 @@ DesignCraft aims at full Adobe InDesign parity — and to be better: faster, ope
 - Live captions (`object.caption {live: true}`, Object ▸ Captions ▸ Generate Live Caption): the caption text is re-filled from the source object's metadata after every edit (same undo step).
 - Style Export Tagging (`style.exportTag`, Paragraph Style Options ▸ Export Tagging): paragraph and character styles choose their HTML element and class in EPUB/HTML.
 - Tagged Text: export (`file.exportText {format: "tagged"}`) and place (detected by its header; ASCII, UTF-8 or UTF-16) with paragraph and character styles, font, typeface and size, and `<0x…>` characters.
-- Tagged PDF: one structure element per paragraph (H1–H6 and BlockQuote from Export Tagging, else P) in reading order, frame fills, strokes, rules and tables as artifacts, figures with alt text.
+- Tagged PDF: paragraphs (H1–H6 and BlockQuote from Export Tagging, else P) and consecutive bulleted, numbered or Export Tag `li` lists (`L`/`LI`/`Lbl`/`LBody` with `/ListNumbering` and nested levels inside the parent `LBody`) in reading order, frame fills, strokes, rules and tables as artifacts, figures with alt text.
 - EPUB: cover image from the first page (`file.exportEpub {cover}`), and Fixed Layout export (`file.exportFixedEpub`, File ▸ Export EPUB (Fixed Layout)…): pre-paginated pages as 144 ppi images with their text kept for search and read-aloud.
 - Interactive PDF options (`file.exportPdf {fullScreen, bookmarksPanel, pageLayout, view, advanceSeconds}`, File ▸ Export PDF (Interactive)…): page mode, layout, opening view and page timing in the catalog and pages.
 - Object Export Options (`object.exportOptions`): tagged-PDF artifact, EPUB/HTML rasterize (the object as an image), alignment and page break before, alt text.
@@ -415,8 +417,10 @@ list) · [roadmap.md](docs/roadmap.md) (milestones, plan) · [parity-checklist.m
 
 ## Progress log
 
+- **2026-12-07** · Tagged PDF exports bulleted, numbered and Export Tag `li` paragraphs as `L`/`LI`/`Lbl`/`LBody` with `/ListNumbering` and nested list levels inside the parent `LBody` (#2492). No readiness percentage change.
 - **2026-12-06** · Hidden characters follow type on a path (#3779): the space, tab and end-of-story marks are mapped onto the path, as the glyphs, caret and selection already were, instead of sitting where the text would be set straight. No readiness percentage change.
 - **2026-12-03** · `preflight.run {inkLimit}` reports the areas whose total ink is over the limit, such as a 400% rich black or a [Registration] fill (#2950): each spread is separated at 72 dpi as `ink.separations` separates it, and each area is a warning with its highest total, its size and its page. It runs only when the limit is given, not in the live Preflight panel. No readiness percentage change.
+- **2026-12-01** · The tool cursor no longer trails the pointer on a Wayland desktop: when an X display is there the window runs through XWayland, so the X11 server owns the pointer, and the canvas keeps the OS cursor faces there instead of painting the glyph itself, which could only move when a frame was presented. `DESIGNCRAFT_WAYLAND=1` keeps the painted glyph on a native Wayland window. No readiness percentage change.
 - **2026-11-30** · The view follows the caret (#3405): when typing, the arrow keys, undo or a command such as Insert Footnote takes the caret to where its line isn't in view, the view scrolls just enough to show the whole line, keeping zoom, as in InDesign. Scrolling away by hand, or showing another document, doesn't pull the view back. No readiness percentage change.
 - **2026-11-29** · With the Type tool, a click (Shift or not) on empty page or on the pasteboard deselects, dropping the caret and the frame holding it, as in InDesign; before, the frame stayed selected until another frame was clicked or the tool changed. Deselecting is not an undo step, and a drag from empty canvas still draws a new text frame. No readiness percentage change.
 - **2026-11-29** · Text frames show their column guides (#2398): each gutter's two edges and, for a frame with an inset, the box its text is set in, paler than the frame's edge, on every frame whether selected or not, as in InDesign. They sit where the composed text places its columns, and hide with frame edges and in Preview. Not for text on a path, or the inset box of a frame that isn't a rectangle. No readiness percentage change.

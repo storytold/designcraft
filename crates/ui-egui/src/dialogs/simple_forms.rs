@@ -169,10 +169,11 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         tr(app, "Saved as DesignCraft, the document keeps everything."),
         tr(app, "Don't ask again for this document"),
     );
-    let (notes, endnotes, projects) = (count("editorialNotes"), count("endnotes"), count("projectExtensions"));
+    let (notes, endnotes, projects, exceptions) = (count("editorialNotes"), count("endnotes"), count("projectExtensions"), count("hyphenationExceptions"));
     let note_line = tr(app, "{} editorial note(s)").replace("{}", &notes.to_string());
     let endnote_line = tr(app, "{} endnote(s): their text stays as plain text in the endnote frame").replace("{}", &endnotes.to_string());
     let project_line = tr(app, "{} project extension(s), including saved conversations").replace("{}", &projects.to_string());
+    let exception_line = tr(app, "{} hyphenation exception(s)").replace("{}", &exceptions.to_string());
     Stack::new().id_salt("simple_idml_loss").fill_width().show(ui, |ui, _| {
         Text::new(lead.clone()).show(ui);
         if notes > 0 {
@@ -183,6 +184,9 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         }
         if projects > 0 {
             Text::new(format!("•  {project_line}")).shade(Shade::Muted).show(ui);
+        }
+        if exceptions > 0 {
+            Text::new(format!("•  {exception_line}")).shade(Shade::Muted).show(ui);
         }
         Text::new(keeps.clone()).show(ui);
         check(ui, d, "dontAskAgain", again.clone(), true);
