@@ -754,16 +754,18 @@ fn apply_drop(app: &mut DesignApp, doc: &designcraft_doc::Document, drop: Option
                     .then(|| doc.page_loc(from).and_then(|(si, _)| (doc.spreads.get(si).is_some_and(|s| s.pages.len() == 1)).then_some(si)))
                     .flatten();
                 if let Some(si) = copy_si {
-                    let params =
-                        if insert_at == doc.page_count() { json!({"spread": si, "atEnd": true}) } else { json!({"spread": si, "to": insert_at}) };
-                    let _ = app.run("layout.pages.duplicateSpread", params);
-                } else if !copy && !is_noop_move(&pages, insert_at) {
+                    if insert_at == doc.page_count() {
+                        let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "atEnd": true}));
+                    } else if doc.supports_multi_page_move() {
+                        let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "to": insert_at}));
+                    }
+                } else if !copy && doc.supports_multi_page_move() && !is_noop_move(&pages, insert_at) {
                     let to = insert_at.saturating_sub(usize::from(from < insert_at));
                     let _ = app.run("layout.pages.move", json!({"from": from, "to": to}));
                 }
             }
             [] => {}
-            _ if !copy && !is_noop_move(&pages, insert_at) => {
+            _ if !copy && doc.supports_multi_page_move() && !is_noop_move(&pages, insert_at) => {
                 let _ = app.run("layout.pages.move", json!({"pages": pages, "before": insert_at}));
             }
             _ => {}

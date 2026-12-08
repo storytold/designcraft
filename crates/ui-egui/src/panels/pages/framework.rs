@@ -380,7 +380,8 @@ pub(super) struct SpreadDropTarget {
     pub(super) row: Rect,
     pub(super) clip: Rect,
     pub(super) copyable: bool,
-    pub(super) can_move_multi: bool,
+    pub(super) page_count: usize,
+    pub(super) can_reorder: bool,
 }
 
 impl SpreadDropTarget {
@@ -408,7 +409,7 @@ impl DropTarget<PageDrag> for SpreadDropTarget {
         let PageDrag::Pages(pages) = payload else {
             return None;
         };
-        if pages.is_empty() || self.slots.is_empty() || (pages.len() > 1 && !self.can_move_multi) {
+        if pages.is_empty() || self.slots.is_empty() {
             return None;
         }
         if op == DropOperation::Copy && !self.copyable {
@@ -417,6 +418,12 @@ impl DropTarget<PageDrag> for SpreadDropTarget {
         let k = self.slots.iter().position(|(_, r)| at.x < r.center().x).unwrap_or(self.slots.len());
         let insert_at = if self.rtl_spread { self.first.saturating_add(self.slots.len().saturating_sub(k)) } else { self.first.saturating_add(k) };
         let copy = op == DropOperation::Copy;
+        // `Document::move_page` and `Document::move_pages` both flatten spreads while keeping locked
+        // multi-page spreads intact, so only end-of-document Alt-copy (`atEnd`) is safe when any
+        // multi-page spread has `allow_shuffle == false`.
+        if !self.can_reorder && !(copy && insert_at == self.page_count) {
+            return None;
+        }
         if !copy && is_noop_move(pages, insert_at) {
             return None;
         }
@@ -434,7 +441,7 @@ struct TrailingDropTarget {
     insert_at: usize,
     line: (f32, f32, f32),
     copyable: bool,
-    can_move_multi: bool,
+    can_reorder: bool,
 }
 
 impl DropTarget<PageDrag> for TrailingDropTarget {
@@ -444,13 +451,16 @@ impl DropTarget<PageDrag> for TrailingDropTarget {
         let PageDrag::Pages(pages) = payload else {
             return None;
         };
-        if pages.is_empty() || (pages.len() > 1 && !self.can_move_multi) {
+        if pages.is_empty() {
             return None;
         }
         if op == DropOperation::Copy && !self.copyable {
             return None;
         }
         let copy = op == DropOperation::Copy;
+        if !self.can_reorder && !copy {
+            return None;
+        }
         if !copy && is_noop_move(pages, self.insert_at) {
             return None;
         }
@@ -848,7 +858,7 @@ fn pages(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &
                     insert_at: doc.page_count(),
                     line,
                     copyable: single_spread_copyable(ui.ctx(), doc),
-                    can_move_multi: doc.supports_multi_page_move(),
+                    can_reorder: doc.supports_multi_page_move(),
                 };
                 if let Some(resolved) =
                     drag::zone_target::<PageDrag, _>(ui, ui.scope_id().with("pages_empty_drop"), DropZone::new(ui.layer_id(), visible_empty), &target)
@@ -969,7 +979,8 @@ fn spreads(
     // One scale for the whole document: each row is as tall as its spread's tallest page.
     let scale = p.scale(doc);
     let copyable = single_spread_copyable(ui.ctx(), doc);
-    let can_move_multi = doc.supports_multi_page_move();
+    let page_count = doc.page_count();
+    let can_reorder = doc.supports_multi_page_move();
     let mut last_edge = None;
     for (si, sp) in doc.spreads.iter().enumerate().take(range.end).skip(range.start) {
         let first = doc.first_page_of_spread(si);
@@ -1029,7 +1040,7 @@ fn spreads(
                 }
             }
             if visible_row.is_positive() {
-                let target = SpreadDropTarget { first, slots, rtl_spread, row, clip, copyable, can_move_multi };
+                let target = SpreadDropTarget { first, slots, rtl_spread, row, clip, copyable, page_count, can_reorder };
                 if let Some((resolved, _)) = drag::zone_target::<PageDrag, _>(
                     ui,
                     ui.scope_id().with(("pages_spread_drop", si)),

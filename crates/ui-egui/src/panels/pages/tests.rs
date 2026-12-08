@@ -1586,6 +1586,18 @@ mod framework_path {
 
         let from = p1.center();
         let empty_below = egui::pos2(p3.center().x, p3.max.y + 40.0);
+        // Non-copy trailing move must be suppressed cleanly rather than showing a line and panicking.
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None);
+        press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+
         event(&mut h, Event::PointerMoved(from), Modifiers::ALT);
         press(&mut h, from, PointerButton::Primary, true, Modifiers::ALT);
         event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::ALT);
@@ -1609,8 +1621,9 @@ mod framework_path {
         assert!(!orig.contains(&after[3]));
     }
 
-    /// Dragging a multi-page selection hides insertion lines and ignores the drop when a locked multi-page spread
-    /// disables `Document::supports_multi_page_move`, while single-page drags still show their drop line.
+    /// Dragging pages hides insertion lines and ignores non-copy (and non-end Alt-copy) drops when a locked
+    /// multi-page spread disables `Document::supports_multi_page_move`; once unlocked, single-page drag shows its
+    /// line and reorders to the exact indicated slot.
     #[test]
     fn multi_page_drag_shows_no_drop_line_when_document_has_locked_multi_page_spread() {
         use craft_ui_widgets::contract::DropMark;
@@ -1647,18 +1660,48 @@ mod framework_path {
         steps(&mut h, 4);
         assert_eq!(ids(&h), orig);
 
-        // Single-page drag still shows an insertion line on valid slots.
+        // Single-page non-copy drags and non-end Alt-copy also stay suppressed while the multi-page spread is locked.
         click(&mut h, "Page 1");
         let p1_single = h.get_by_label("Page 1").rect().center();
         event(&mut h, Event::PointerMoved(p1_single), Modifiers::NONE);
         press(&mut h, p1_single, PointerButton::Primary, true, Modifiers::NONE);
         event(&mut h, Event::PointerMoved(p1_single + vec2(12.0, 0.0)), Modifiers::NONE);
         steps(&mut h, 2);
+        for target in [spine_23, empty_below] {
+            event(&mut h, Event::PointerMoved(target), Modifiers::NONE);
+            steps(&mut h, 2);
+            assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None, "expected no singleton line at {target:?}");
+        }
+        press(&mut h, spine_23, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+
+        let p1_alt = h.get_by_label("Page 1").rect().center();
+        event(&mut h, Event::PointerMoved(p1_alt), Modifiers::ALT);
+        press(&mut h, p1_alt, PointerButton::Primary, true, Modifiers::ALT);
+        event(&mut h, Event::PointerMoved(p1_alt + vec2(12.0, 0.0)), Modifiers::ALT);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(spine_23), Modifiers::ALT);
+        steps(&mut h, 2);
+        assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None);
+        press(&mut h, spine_23, PointerButton::Primary, false, Modifiers::ALT);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+
+        // Once unlocked, dragging Page 1 to the spread spine shows its insertion line and produces [2, 1, 3, 4].
+        h.state_mut().run("layout.spreadShuffle", json!({"spread": 1, "allow": true})).unwrap();
+        steps(&mut h, 2);
+        let p1_unlocked = h.get_by_label("Page 1").rect().center();
+        event(&mut h, Event::PointerMoved(p1_unlocked), Modifiers::NONE);
+        press(&mut h, p1_unlocked, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(p1_unlocked + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
         event(&mut h, Event::PointerMoved(spine_23), Modifiers::NONE);
         steps(&mut h, 2);
         assert!(matches!(craft_ui_widgets::runtime::drag::mark(&h.ctx), Some(DropMark::Line { .. })));
         press(&mut h, spine_23, PointerButton::Primary, false, Modifiers::NONE);
         steps(&mut h, 4);
+        assert_eq!(ids(&h), vec![orig[1], orig[0], orig[2], orig[3]]);
     }
 
     /// Alt-dragging either a multi-page selection or a page from a 2-page spread rejects copy drops instead of
@@ -1729,7 +1772,8 @@ mod framework_path {
             row,
             clip,
             copyable: false,
-            can_move_multi: true,
+            page_count: 3,
+            can_reorder: true,
         };
 
         let top_padding_only = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(200.0, 3.0));
