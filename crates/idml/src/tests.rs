@@ -4925,6 +4925,59 @@ fn text_on_a_path_written_as_a_text_frame_keeps_its_text() {
     assert_eq!(d.stories[&tf.story].text, "Along the curve", "the TextPath's story is kept, not the empty ParentStory");
 }
 
+/// A TextFrame that has body text in its ParentStory AND a TextPath child: the body
+/// text is kept and the path text is dropped with a warning, rather than losing either
+/// silently.
+#[test]
+fn text_frame_with_both_body_and_path_text_keeps_body() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_body.xml"/>
+  <idPkg:Story src="Stories/Story_path.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <TextFrame Self="f" ParentStory="body">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="300 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="path" PathAlignment="CenterPathAlignment" StartBracket="12" EndBracket="200"/>
+    </TextFrame>
+  </Spread>
+</idPkg:Spread>"#;
+    let body = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="body"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Body text here</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let path_text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="path"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along the curve</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let (d, warnings) = import_idml_report(&zip_files(&[
+        ("designmap.xml", designmap),
+        ("Spreads/Spread_s.xml", spread),
+        ("Stories/Story_body.xml", body),
+        ("Stories/Story_path.xml", path_text),
+    ]))
+    .unwrap();
+    // Body text should be kept
+    let item = &d.spreads[0].items[0];
+    let tf = item.text_frame().expect("the path is a text frame");
+    assert_eq!(d.stories[&tf.story].text, "Body text here", "body text is kept");
+    // Path options should still be present from the TextPath
+    let pt = tf.options.path.as_ref().expect("path options from TextPath are kept");
+    assert!((pt.start - 12.0).abs() < 1e-6, "{pt:?}");
+    // Warning should be logged
+    assert!(warnings.iter().any(|w| w.contains("type on path") && w.contains("dropping path text")), "warns about dropped path text: {:?}", warnings);
+}
+
 /// Based on Parent travels as the parent pages' `AppliedMaster`; a cycle in a file is broken on
 /// import with a warning.
 #[test]

@@ -187,12 +187,16 @@ impl<'r> Importer<'r> {
                     ..Default::default()
                 };
                 // Stash the path story and options for read_content to use if the frame's own
+<<<<<<< HEAD
                 // story is empty. We do NOT push a thread here because:
                 // - For plain paths (Polygon/GraphicLine), the thread IS needed and will be pushed
                 //   by read_content when use_path_story is true.
                 // - For TextFrame with TextPath, read_content decides: if body text exists, the
                 //   path story is dropped and no thread should exist; if no body text, the thread
                 //   is pushed in the use_path_story branch.
+=======
+                // story is empty. We also push a thread entry so the path story is tracked.
+>>>>>>> 6140b9427 (IDML import: fix text-on-path when frame has both body and path text)
                 it.content = Content::Text(TextFrame { story, options });
             }
         }
