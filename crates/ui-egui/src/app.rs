@@ -323,9 +323,6 @@ impl DesignApp {
                 second_window_viewport(),
                 egui::ViewportBuilder::default().with_title(title).with_inner_size([960.0, 720.0]),
                 |ui, class| {
-                    if class != egui::ViewportClass::EmbeddedWindow {
-                        crate::cursors::note_immediate_pass(ui.ctx());
-                    }
                     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill)).show(ui, |ui| {
                         self.switch_pane(1);
                         if self.view().is_none() {
