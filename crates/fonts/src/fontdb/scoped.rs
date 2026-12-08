@@ -2,7 +2,7 @@
 use super::face::{BUNDLED, FontSource, enumerate_faces};
 use super::face::{FALLBACK_FAMILY, FontFace, last_resort_face, make_face};
 use super::fallback::{cjk_chain, script_chain};
-use super::names::{alternate_names, base_style, has_wws_family, indesign_optical_size, known_as, norm, same_style, style_italic, style_weight};
+use super::names::{alternate_names, base_style, has_wws_family, indesign_optical_size, known_as, norm, style_italic, style_weight};
 use super::{Arc, BezPath, FamilyInfo, FontDb, MetadataProvider, PoisonError};
 
 /// One document's view of the [`FontDb`] ([`FontDb::scoped`]): the fonts of its `Document Fonts`
@@ -319,7 +319,9 @@ impl ScopedFonts<'_> {
     }
 
     /// InDesign's optical size style (`spec` as [`indesign_optical_size`] gives it) when the font
-    /// can show it: it has an `opsz` axis and the named style it starts from is the one asked for. Otherwise `None`, so the face is found, and reported, as a substitute.
+    /// can show it: it has an `opsz` axis and the named style it starts from is the one asked for,
+    /// or that style qualified by an optical size (`Text ExtraBold` for `ExtraBold`) with the same
+    /// weight and slant. Otherwise `None`, so the face is found, and reported, as a substitute.
     fn optical_size_instance(&self, family: &str, spec: &str, label: &str) -> Option<Arc<FontFace>> {
         let wanted = base_style(spec);
         if indesign_optical_size(wanted).is_some() {
@@ -327,20 +329,31 @@ impl ScopedFonts<'_> {
         }
         let base = self.find(family, wanted)?;
         let has_opsz = base.skrifa().is_some_and(|f| f.axes().iter().any(|a| a.tag().to_be_bytes() == *b"opsz"));
+        // A family named by its WWS name finds its faces by their WWS style (`Light`, not the
+        // typographic `Light Display`), so that is the style to compare.
+        let by_wws = !base.family.eq_ignore_ascii_case(family) && has_wws_family(&base, family);
+        let base_name = base.wws.as_ref().filter(|_| by_wws).map_or(&base.style, |w| &w.1);
         // The named style itself, or one qualified by its optical size (`Text ExtraBold`), never a
         // fallback to another weight, slant or width.
-        let (b, w) = (norm(&base.style), norm(wanted));
-        // What the face adds in front of the style asked for: an optical size (`Text`, `Display`),
-        // not a width (`Condensed`, `SemiCondensed`, `Extra-Expanded`).
-        let qualifier = b.strip_suffix(w.as_str());
-        const WIDTHS: [&str; 7] = ["condensed", "compressed", "narrow", "expanded", "extended", "wide", "cond"];
-        // A degree left over (`Semi` of `SemiCondensed` when `Condensed Light` was asked for) is
-        // a width too.
-        const DEGREES: [&str; 4] = ["semi", "demi", "extra", "ultra"];
-        let qualified = qualifier.is_some_and(|q| !WIDTHS.iter().any(|x| q.contains(x)) && !DEGREES.iter().any(|x| q.ends_with(x)))
-            && style_weight(&base.style) == style_weight(wanted)
-            && style_italic(&base.style) == style_italic(wanted);
-        if !has_opsz || !(same_style(&base.style, wanted) || qualified) {
+        let (b, w) = (norm(base_name), norm(wanted));
+        if w.is_empty() {
+            return None;
+        }
+        // What the face adds in front of the style asked for must be an optical size (`Text`,
+        // `Display`), not a width (`Cn`, `Condensed`) or anything else.
+        const OPTICAL_SIZES: [&str; 12] =
+            ["text", "display", "caption", "subheading", "subhead", "headline", "deck", "poster", "small", "micro", "title", "body"];
+        let is_optical_size = |mut q: &str| {
+            while !q.is_empty() {
+                let Some(rest) = OPTICAL_SIZES.iter().find_map(|x| q.strip_prefix(x)) else { return false };
+                q = rest;
+            }
+            true
+        };
+        let qualified = b.strip_suffix(w.as_str()).is_some_and(|q| !q.is_empty() && is_optical_size(q))
+            && style_weight(base_name) == style_weight(wanted)
+            && style_italic(base_name) == style_italic(wanted);
+        if !has_opsz || !(b == w || qualified) {
             return None;
         }
         Self::instance_of(self.db, base, spec, label)
