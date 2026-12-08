@@ -13,8 +13,10 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 pub use craft_designcraft_format::{
-    EXTENSION, Error as FormatError, MAX_PREVIEW_BYTES, MIME, PREVIEW, VERSION, is_designcraft, read_preview, starts_designcraft,
+    EXTENSION, Error as FormatError, MAX_PREVIEW_BYTES, MIME, PREVIEW, is_designcraft, read_preview, starts_designcraft,
 };
+mod native;
+pub const VERSION: u32 = craft_designcraft_format::VERSION + 1;
 
 #[cfg(test)]
 mod tests;
@@ -57,7 +59,7 @@ pub fn write<W: std::io::Write + std::io::Seek>(out: &mut W, doc: &Document, pre
     }
     let assets = owned_assets.iter().map(|(id, mime, data)| craft_designcraft_format::Asset { id, mime, data }).collect::<Vec<_>>();
     let proxies = owned_proxies.iter().map(|(id, mime, data)| craft_designcraft_format::Asset { id, mime, data }).collect::<Vec<_>>();
-    craft_designcraft_format::write_to(out, &compact, concat!("DesignCraft ", env!("CARGO_PKG_VERSION")), preview, &assets, &proxies)
+    native::write(out, &compact, preview, &assets, &proxies)
 }
 
 /// The shared writer accepts deeper JSON than its bounded reader. Check the actual encoding,
@@ -82,12 +84,12 @@ fn required_version(doc: &Document) -> u32 {
     let owned_assets =
         doc.assets.values().map(|asset| (asset.id.0.to_string(), asset.mime.clone(), asset.data.load().unwrap_or_default())).collect::<Vec<_>>();
     let assets = owned_assets.iter().map(|(id, mime, data)| craft_designcraft_format::Asset { id, mime, data }).collect::<Vec<_>>();
-    craft_designcraft_format::required_version(&value, &assets)
+    if doc.extensions.is_empty() { craft_designcraft_format::required_version(&value, &assets) } else { VERSION }
 }
 
 /// Read `.designcraft` bytes (ZIP, or legacy single JSON).
 pub fn load(bytes: &[u8]) -> Result<Document, FormatError> {
-    let loaded = craft_designcraft_format::load::<Document>(bytes)?;
+    let loaded = native::load(bytes)?;
     let mut doc = loaded.document;
     let fingerprint = std::collections::hash_map::RandomState::new();
     let mut dedup: HashMap<u64, Vec<AssetData>> = HashMap::new();

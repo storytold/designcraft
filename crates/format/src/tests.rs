@@ -932,7 +932,7 @@ fn embedded_documents_keep_their_older_version_and_version_5_loads() {
     let aid = png_asset(&mut d, &[1, 2, 3]);
     place(&mut d, aid, 0.0);
     assert_eq!(zip_version(&save(&d).unwrap()), 2);
-    assert_eq!(VERSION, 5);
+    assert_eq!(VERSION, 6);
     let loaded = load(&save(&d).unwrap()).unwrap();
     assert_eq!(loaded.assets.len(), d.assets.len());
 }

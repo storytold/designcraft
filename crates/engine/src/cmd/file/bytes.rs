@@ -105,8 +105,8 @@ pub fn bytes_for_path(d: &Document, path: &str, cache: &crate::Cache, allow_loss
             let lost = designcraft_idml::unwritten(d);
             if !allow_loss && !lost.is_empty() {
                 return Err(EngineError::Other(format!(
-                    "{LOSSY_IDML_SAVE}: IDML can't keep {} editorial note(s) and {} endnote(s); pass allowLoss to save anyway",
-                    lost.editorial_notes, lost.endnotes
+                    "{LOSSY_IDML_SAVE}: IDML can't keep {} editorial note(s), {} endnote(s) and {} project extension(s); pass allowLoss to save anyway",
+                    lost.editorial_notes, lost.endnotes, lost.project_extensions
                 )));
             }
             crate::cmd::interchange::idml_bytes(d, &designcraft_idml::ExportOptions::default())

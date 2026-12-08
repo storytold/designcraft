@@ -71,6 +71,8 @@ pub struct Unwritten {
     /// Endnotes: their text stays in the endnote frame as plain text, numbers included, but the
     /// references and the notes themselves are gone.
     pub endnotes: usize,
+    /// Opaque native project data, including saved conversations.
+    pub project_extensions: usize,
 }
 
 impl Unwritten {
@@ -83,9 +85,10 @@ impl Unwritten {
 /// What [`export_idml`] leaves out of `d`. Editorial notes and endnotes are anchored only in
 /// stories (not in table cells or footnotes), so the stories are all there is to count.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
-    d.stories.values().fold(Unwritten::default(), |u, st| Unwritten {
+    d.stories.values().fold(Unwritten { project_extensions: d.extensions.len(), ..Default::default() }, |u, st| Unwritten {
         editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
         endnotes: u.endnotes.saturating_add(st.endnotes.len()),
+        project_extensions: u.project_extensions,
     })
 }
 
