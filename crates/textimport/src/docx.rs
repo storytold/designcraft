@@ -373,6 +373,7 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
     };
     let model = ctx.numbering.model_counter.clone();
     let list_attrs = num_ref.and_then(|nr| ctx.numbering.next_para(nr, ctx.doc));
+    let listed = list_attrs.is_some();
     // A paragraph outside a list leaves the model's count, as composition carries a list on past it.
     if let Some(la) = list_attrs {
         let direct = attrs;
@@ -461,6 +462,23 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
         }
     }
     flush(st, &mut last_format, &mut chunk);
+    if listed {
+        // Word gives a list item one number past the breaks inside it. The story ends the paragraph
+        // at each break, so the parts after one carry on the item's text without a label.
+        let ends: Vec<usize> = st.text[para_at..]
+            .char_indices()
+            .map(|(i, c)| (para_at + i + c.len_utf8(), c))
+            .filter(|&(end, c)| designcraft_doc::is_break_char(c) && end < st.len())
+            .map(|(end, _)| end)
+            .collect();
+        for &end in ends.iter().rev() {
+            st.insert(end, "\n");
+            st.format_paras(end + 1..end + 1, |fmt| {
+                fmt.para.list_type = Some(ListType::None);
+                fmt.para.first_line_indent = Some(0.0);
+            });
+        }
+    }
     if st.len() == para_at {
         // Composition never numbers an empty paragraph, whether it stays empty or the next
         // paragraph or a table takes its place: the model takes its number back.

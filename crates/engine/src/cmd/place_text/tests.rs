@@ -446,12 +446,12 @@ fn word_item(num: &str, text: &str) -> String {
     format!(r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{num}"/></w:numPr></w:pPr>{run}</w:p>"#)
 }
 
-/// The labels of the lines a placed Word file composes to: the generated glyphs at each line's start.
+/// The labels of the lines a Word file autoflowed from the first page composes to: the generated
+/// glyphs at each line's start.
 fn placed_word_labels(bytes: &[u8]) -> Vec<String> {
     let mut s = crate::Session::new();
     s.execute("file.new", &json!({})).unwrap();
-    let r =
-        s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(bytes), "name": "lists.docx", "x": 72, "y": 72, "width": 300})).unwrap();
+    let r = s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(bytes), "name": "lists.docx", "page": 1, "autoflow": true})).unwrap();
     let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
     let d = s.doc().unwrap().doc.clone();
     let cs = designcraft_compose::compose_story(&d, sid, &Default::default());
@@ -494,4 +494,14 @@ fn word_items_after_an_empty_item_before_a_table_or_at_the_start_keep_their_numb
     let body = [word_item("1", ""), word_item("1", "a"), word_item("1", "b")].concat();
     // The empty first paragraph stays, with no number.
     assert_eq!(placed_word_labels(&numbered_word_file(&body)), ["", "2.", "3."]);
+}
+
+/// Word gives an item with a page break inside it one number; the story ends the paragraph at the
+/// break, and the part after it carries no number of its own, so the next item keeps Word's (#3732).
+#[test]
+fn word_item_with_a_page_break_inside_keeps_one_number() {
+    let broken = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>A</w:t><w:br w:type="page"/><w:t>continued</w:t></w:r></w:p>"#;
+    let body = [broken.to_string(), "<w:p><w:r><w:t>Between</w:t></w:r></w:p>".to_string(), word_item("1", "b")].concat();
+    // The continued part and the plain paragraph have no label.
+    assert_eq!(placed_word_labels(&numbered_word_file(&body)), ["1.", "", "", "2."]);
 }
