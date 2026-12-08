@@ -213,6 +213,7 @@ fn a_priority_without_a_rule_loses_even_at_a_higher_priority() {
     spacer.strokes[0] = CellStroke::default();
     spacer.stroke_priorities[0] = 82;
     spacer.border_overrides[0] = true;
+    let width: f64 = table.columns.iter().map(|column| column.width).sum();
     let composed = compose_table(table);
     let fragment = &composed.frames[0].tables[0];
     let y = fragment.cell(2, 0).unwrap().rect.y0;
@@ -220,7 +221,9 @@ fn a_priority_without_a_rule_loses_even_at_a_higher_priority() {
     assert_eq!(fragment.strokes.len(), 1, "{:?}", fragment.strokes);
     let rule = &fragment.strokes[0];
     assert!(rule.a.y == y && rule.b.y == y && rule.stroke.weight == 0.5, "{rule:?}");
-    assert_eq!(rule.b.x - rule.a.x, 100.0);
+    let merged = fragment.cell(0, 0).unwrap().rect;
+    assert_eq!(merged.width(), width, "the merged cell is as wide as the table's columns");
+    assert_eq!((rule.a.x, rule.b.x), (merged.x0, merged.x1), "the rule spans the merged cell");
 }
 
 #[test]
