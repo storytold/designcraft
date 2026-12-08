@@ -98,6 +98,10 @@ pub struct DocState {
     /// Recovery entries this state actually opened or published, for repeated-open and cleanup.
     /// Bounded, deduplicated checkpoint addresses; never inferred from uid alone.
     pub(crate) recovery_entries: Vec<(std::path::PathBuf, u64)>,
+    /// The document as each deliberate removal of a primary frame or page left it. Smart Text
+    /// Reflow holds back while the primary story's inputs match one of these (several, so that
+    /// undoing a later removal keeps an earlier one).
+    pub(crate) reflow_holds: Vec<Arc<Document>>,
     /// Unfilled document while data-merge preview is showing a record. Not saved.
     pub preview_stash: Option<Arc<Document>>,
     /// 1-based record currently previewed.
@@ -147,6 +151,7 @@ impl DocState {
             editing_parents: false,
             uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             recovery_entries: Vec::new(),
+            reflow_holds: Vec::new(),
             preview_stash: None,
             preview_record: None,
             fonts: None,
@@ -201,7 +206,8 @@ pub struct Prefs {
     /// English names instead of their native ones. Documents store the English name either way.
     pub show_font_names_in_english: bool,
     /// Preferences › Type › Smart Text Reflow: pages follow the primary text frame's story
-    /// (added while it oversets, empty ones at the end removed).
+    /// (added while it oversets, empty ones at the end removed). After a primary frame or a page
+    /// is removed, the story stays as it is until one of its layout inputs changes.
     pub smart_text_reflow: bool,
     /// Preferences › Autocorrect: typing a space or punctuation after a listed word replaces it.
     pub autocorrect: bool,
@@ -510,7 +516,8 @@ impl Session {
     }
 
     /// Smart Text Reflow for the primary story: add threaded pages while it oversets; remove
-    /// trailing pages whose only object is an empty frame of it.
+    /// trailing pages whose only object is an empty frame of it. After a command removes a
+    /// primary frame or a page, do neither until one of the story's layout inputs changes.
     fn smart_reflow(&mut self, before: Option<&Document>) {
         let Some(st) = self.active() else { return };
         if st.interaction.is_some() {
@@ -518,25 +525,31 @@ impl Session {
         }
         let Some(sid) = st.doc.settings.primary_story else { return };
         let Some(story) = st.doc.story(sid) else { return };
-        if let Some(old) = before.filter(|doc| doc.settings.primary_story == Some(sid)) {
-            // Removing a page or a primary frame is deliberate, even when the remaining
-            // text becomes overset. Compare the next command with this reduced document.
+        // Removing a page or a primary frame is deliberate, even when the remaining text
+        // becomes overset: remember this reduced document.
+        let removed = before.filter(|doc| doc.settings.primary_story == Some(sid)).is_some_and(|old| {
             if old.page_count() > st.doc.page_count() {
-                return;
+                return true;
             }
-            if let Some(previous) = old.story(sid)
-                && previous.frames != story.frames
-            {
+            old.story(sid).filter(|previous| previous.frames != story.frames).is_some_and(|previous| {
                 let remaining: std::collections::BTreeSet<_> = story.frames.iter().copied().collect();
-                if previous.frames.iter().any(|frame| !remaining.contains(frame)) {
-                    return;
+                previous.frames.iter().any(|frame| !remaining.contains(frame))
+            })
+        });
+        if removed {
+            let held = st.doc.clone();
+            if let Some(st) = self.active_mut() {
+                st.reflow_holds.push(held);
+                if st.reflow_holds.len() > st.history.limit.max(1) {
+                    st.reflow_holds.remove(0);
                 }
             }
-            // Use the renderer's existing dependency policy, including when its cache is
-            // cold. No pre-command composition or independent document comparison is needed.
-            if Cache::same_inputs(old, &st.doc, sid) {
-                return;
-            }
+            return;
+        }
+        // Use the renderer's existing dependency policy, including when its cache is cold.
+        // No composition or independent document comparison is needed.
+        if st.reflow_holds.iter().any(|held| held.settings.primary_story == Some(sid) && Cache::same_inputs(held, &st.doc, sid)) {
+            return;
         }
         let cs = self.cache.get(&st.doc, sid, None);
         let overset = cs.overset_at.is_some();

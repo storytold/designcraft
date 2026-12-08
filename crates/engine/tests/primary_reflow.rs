@@ -20,8 +20,6 @@ fn primary_chain() -> (Session, StoryId, ItemId) {
     // Autoflow estimates a batch of pages; it need not fill the last one. Remove only proven
     // empty tail pages before choosing the occupied frame whose removal must leave overset text.
     let initial = s.doc().unwrap().doc.clone();
-    let initial_layout = compose::compose_story(&initial, sid, &Default::default());
-    eprintln!("primary fixture initial ranges: {:?}", initial_layout.frames.iter().map(|f| (f.frame, f.range.clone())).collect::<Vec<_>>());
     for _ in 0..initial.story(sid).unwrap().frames.len() {
         let d = &s.doc().unwrap().doc;
         let last = *d.story(sid).unwrap().frames.last().unwrap();
@@ -44,7 +42,6 @@ fn primary_chain() -> (Session, StoryId, ItemId) {
     let last = *d.story(sid).unwrap().frames.last().unwrap();
     assert!(d.page_count() >= 3);
     let cs = compose::compose_story(d, sid, &Default::default());
-    eprintln!("primary fixture final ranges: {:?}", cs.frames.iter().map(|f| (f.frame, f.range.clone())).collect::<Vec<_>>());
     assert!(!cs.is_overset());
     assert!(!cs.frame(last).unwrap().range.is_empty(), "the removal witness contains text");
     let mut probe = (**d).clone();
@@ -135,6 +132,52 @@ fn primary_content_and_frame_changes_resume_reflow_in_one_undo_step() {
         s.execute("edit.redo", &json!({})).unwrap();
         assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &flowed));
     }
+}
+
+#[test]
+fn undoing_a_later_removal_keeps_the_earlier_one() {
+    let (mut s, sid, last) = primary_chain();
+    let before = s.doc().unwrap().doc.clone();
+    remove(&mut s, last, Removal::Frame);
+    let first = before.story(sid).unwrap().frames[0];
+    remove(&mut s, first, Removal::Frame);
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("frame.create", &json!({"rect": [10, 10, 20, 20], "content": "unassigned"})).unwrap();
+    assert_removed(&s, &before, sid, last, before.page_count());
+}
+
+#[test]
+fn overset_left_by_an_interaction_reflows_on_the_next_edit() {
+    let (mut s, sid, _) = primary_chain();
+    let before = s.doc().unwrap().doc.clone();
+    let first = before.story(sid).unwrap().frames[0];
+    let inset = before.item(first).unwrap().text_frame().unwrap().options.inset.map(|v| v + 36.0);
+    s.begin_interaction("Inset").unwrap();
+    s.preview("object.textFrameOptions", json!({"ids": [first.0], "inset": inset})).unwrap();
+    s.commit_interaction().unwrap();
+    assert!(compose::compose_story(&s.doc().unwrap().doc, sid, &Default::default()).is_overset());
+    s.execute("frame.create", &json!({"rect": [10, 10, 20, 20], "content": "unassigned"})).unwrap();
+    let d = &s.doc().unwrap().doc;
+    assert!(d.page_count() > before.page_count());
+    assert!(!compose::compose_story(d, sid, &Default::default()).is_overset());
+}
+
+#[test]
+fn removing_the_neighbour_of_an_empty_tail_frame_prunes_its_page() {
+    let (mut s, sid, last) = primary_chain();
+    let d = s.doc().unwrap().doc.clone();
+    let page = d.page_of_item(last).unwrap();
+    let (spread, _) = d.page_loc(page).unwrap();
+    let b = d.item(last).unwrap().bounds();
+    let rect = [b.x0 + 10.0, b.y0 + 10.0, b.x0 + 20.0, b.y0 + 20.0];
+    let id = s.execute("frame.create", &json!({"spread": spread, "rect": rect, "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+    assert_eq!(s.doc().unwrap().doc.page_of_item(ItemId(id)), Some(page));
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": d.story(sid).unwrap().len()})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    let kept = s.doc().unwrap().doc.page_count();
+    assert_eq!(kept, d.page_count(), "the other object keeps the empty frame's page");
+    s.execute("edit.clear", &json!({"ids": [id]})).unwrap();
+    assert!(s.doc().unwrap().doc.page_count() < kept);
 }
 
 #[test]
