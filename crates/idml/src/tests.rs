@@ -4973,10 +4973,9 @@ fn text_frame_with_both_body_and_path_text_keeps_body() {
     let item = &d.spreads[0].items[0];
     let tf = item.text_frame().expect("the path is a text frame");
     assert_eq!(d.stories[&tf.story].text, "Body text here", "body text is kept");
-    // Path options should still be present from the TextPath
-    let pt = tf.options.path.as_ref().expect("path options from TextPath are kept");
-    assert!((pt.start - 12.0).abs() < 1e-6, "{pt:?}");
-    // Warning should be logged
+    // When body text is kept, the path options should NOT be present (path text was dropped)
+    assert!(tf.options.path.is_none(), "path options should not be kept when body text is kept");
+    // Warning should be in import report
     assert!(warnings.iter().any(|w| w.contains("type on path") && w.contains("dropping path text")), "warns about dropped path text: {:?}", warnings);
 }
 

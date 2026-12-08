@@ -187,17 +187,22 @@ impl<'r> Importer<'r> {
                     ..Default::default()
                 };
                 // Stash the path story and options for read_content to use if the frame's own
-<<<<<<< HEAD
-                // story is empty. We do NOT push a thread here because:
-                // - For plain paths (Polygon/GraphicLine), the thread IS needed and will be pushed
-                //   by read_content when use_path_story is true.
+                // story is empty. We do NOT push a thread here for TextFrame because:
                 // - For TextFrame with TextPath, read_content decides: if body text exists, the
                 //   path story is dropped and no thread should exist; if no body text, the thread
                 //   is pushed in the use_path_story branch.
-=======
-                // story is empty. We also push a thread entry so the path story is tracked.
->>>>>>> 6140b9427 (IDML import: fix text-on-path when frame has both body and path text)
+                // For plain paths (Polygon/GraphicLine), the thread IS needed and is pushed here.
                 it.content = Content::Text(TextFrame { story, options });
+                // For plain paths (Polygon/GraphicLine), push the thread now since they don't go
+                // through the TextFrame branch in read_content.
+                if tag != "TextFrame" {
+                    self.ctx.threads.push((
+                        id,
+                        story_self,
+                        model_item.previous_text_frame().unwrap_or("n").to_string(),
+                        model_item.next_text_frame().unwrap_or("n").to_string(),
+                    ));
+                }
             }
         }
         self.read_content(e, &model_item, tag, id, &mut it);
@@ -287,14 +292,15 @@ impl<'r> Importer<'r> {
                 // text, keep the body story (and its thread) and warn about the path text.
                 let mut use_path_story = false;
                 let mut path_from_textpath = None;
+                // story_self is needed for thread registration in both branches
+                let mut story_self = model_item.parent_story().unwrap_or("n").to_string();
                 if let Content::Text(tf) = &mut item.content
                     && tf.options.path.is_some()
                 {
                     // Check if the frame's own ParentStory has any text content.
-                    let frame_story_self = model_item.parent_story().unwrap_or("n").to_string();
                     let frame_story_has_text = self
                         .story_ids
-                        .get(&frame_story_self)
+                        .get(&story_self)
                         .map(|&sid| {
                             self.stories.get(&sid).map(|s| !s.text.is_empty()).unwrap_or(false)
                         })
@@ -311,14 +317,22 @@ impl<'r> Importer<'r> {
                     path_from_textpath = tf.options.path.take();
                 }
                 if use_path_story {
-                    item.text_frame_mut().unwrap().options = TextFrameOptions { path: path_from_textpath, ..options };
-<<<<<<< HEAD
-                    // Thread for the path story was already pushed when TextPath was read.
-=======
->>>>>>> abba6bfda (Fix text_frame_mut usage and test arguments for IDML import)
+                    // For path story, we need the TextPath's story_self for the thread
+                    let path_story_self = model_item.text_path()
+                        .map(|tp| tp.parent_story().unwrap_or("n").to_string())
+                        .unwrap_or(story_self.clone());
+                    if let Some(tf) = item.text_frame_mut() {
+                        tf.options = TextFrameOptions { path: path_from_textpath, ..options };
+                    }
+                    // Register the path story thread before returning
+                    self.ctx.threads.push((
+                        id,
+                        path_story_self,
+                        model_item.previous_text_frame().unwrap_or("n").to_string(),
+                        model_item.next_text_frame().unwrap_or("n").to_string(),
+                    ));
                     return;
                 }
-                let mut story_self = model_item.parent_story().unwrap_or("n").to_string();
                 let story = match self.story_ids.get(&story_self) {
                     Some(s) => *s,
                     None => {
@@ -330,7 +344,13 @@ impl<'r> Importer<'r> {
                         sid
                     }
                 };
-                item.content = Content::Text(TextFrame { story, options: TextFrameOptions { path: path_from_textpath, ..options } });
+                // When body text wins, path options should NOT be kept
+                let final_options = if path_from_textpath.is_some() {
+                    TextFrameOptions { path: None, ..options }
+                } else {
+                    options
+                };
+                item.content = Content::Text(TextFrame { story, options: final_options });
                 self.ctx.threads.push((
                     id,
                     story_self,
