@@ -9,6 +9,7 @@
 use super::Dialog;
 use crate::DesignApp;
 use craft_ui_panels::dialog::ButtonPlace;
+use craft_ui_widgets::runtime::focus::Initial;
 use egui::Ui;
 
 #[path = "simple_forms.rs"]
@@ -38,11 +39,23 @@ pub(crate) struct Form {
     /// Buttons after the extra ones that act and keep the dialog open: their labels (i18n keys) and the field each sets
     /// to `true` for the form to act on in its next pass (the Color Picker's Add CMYK Swatch).
     pub(crate) actions: &'static [(&'static str, &'static str)],
+    /// What takes the keyboard focus when the dialog opens: the framework's default (the first text or number field)
+    /// when `None`. `Initial::Keep` leaves it to the form's own widgets (the Color Picker focuses its hex digits).
+    pub(crate) initial_focus: Option<Initial>,
 }
 
 impl Form {
     pub(crate) const fn new(show: fn(&mut DesignApp, &mut Ui, &mut Dialog) -> Option<bool>) -> Self {
-        Form { show, width: 640.0, extra: &[], footer: None, opens_at_width: false, button_place: ButtonPlace::Foot, actions: &[] }
+        Form {
+            show,
+            width: 640.0,
+            extra: &[],
+            footer: None,
+            opens_at_width: false,
+            button_place: ButtonPlace::Foot,
+            actions: &[],
+            initial_focus: None,
+        }
     }
 
     pub(crate) const fn width(mut self, width: f32) -> Self {
@@ -62,6 +75,11 @@ impl Form {
 
     pub(crate) const fn opens_at_width(mut self) -> Self {
         self.opens_at_width = true;
+        self
+    }
+
+    pub(crate) const fn initial_focus(mut self, initial: Initial) -> Self {
+        self.initial_focus = Some(initial);
         self
     }
 }
@@ -279,6 +297,10 @@ pub(crate) fn show(app: &mut DesignApp, ctx: &egui::Context, form: Form, enabled
             .buttons(buttons);
         let dialog = match least {
             Some(least) => dialog.least_width(least),
+            None => dialog,
+        };
+        let dialog = match form.initial_focus {
+            Some(initial) => dialog.initial_focus(initial),
             None => dialog,
         };
         let dialog = if form.opens_at_width {

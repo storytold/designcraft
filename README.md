@@ -312,6 +312,8 @@ emerge --ask media-gfx/designcraft-bin
 
 ### FreeBSD
 
+Current prebuilt FreeBSD downloads require FreeBSD 15.1 or later; they are not compatible with FreeBSD 14.x.
+
 | Build | File |
 |---|---|
 | x86_64 | `designcraft-<ver>-freebsd-x86_64.tar.gz` |

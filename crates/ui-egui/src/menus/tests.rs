@@ -1,3 +1,4 @@
+use super::context::context_entries;
 use super::*;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -1297,6 +1298,10 @@ fn middle_drag_pans_with_any_tool() {
     assert_eq!(items(&app), items0, "the tool saw nothing");
 }
 
+fn command_modifier() -> egui::Modifiers {
+    if cfg!(target_os = "macos") { egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND } else { egui::Modifiers::CTRL | egui::Modifiers::COMMAND }
+}
+
 #[test]
 fn layout_menu_goes_through_pages_and_spreads_with_their_shortcuts() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
@@ -1337,7 +1342,7 @@ fn layout_menu_goes_through_pages_and_spreads_with_their_shortcuts() {
     assert!(at("view.nextSpread") < at("view.previousSpread"));
     assert!(at("view.previousSpread") < at("view.goToPage"));
     let shift = egui::Modifiers::SHIFT;
-    let cmd_shift = egui::Modifiers { shift: true, command: true, ctrl: true, ..Default::default() };
+    let cmd_shift = command_modifier() | egui::Modifiers::SHIFT;
     let alt = egui::Modifiers::ALT;
     // Pages 1 | 2-3 | 4-5 | 6-7.
     frame(&mut app, key(egui::Key::PageDown, shift));
@@ -1406,7 +1411,7 @@ fn go_back_and_go_forward_retrace_the_pages_viewed() {
     assert_eq!(at("view.goBack"), at("view.goToPage") + 1);
     assert_eq!(at("view.goForward"), at("view.goBack") + 1);
     assert_eq!(can(&app), (false, false), "one page viewed: nowhere to go");
-    let cmd = egui::Modifiers { command: true, ctrl: true, ..Default::default() };
+    let cmd = command_modifier();
     let cmd_shift = egui::Modifiers { shift: true, ..cmd };
     let shift = egui::Modifiers::SHIFT;
     // Pages viewed: 1, 5, 7.
@@ -1492,7 +1497,7 @@ fn next_spread_at_the_last_spread_is_no_jump() {
         ]
     };
     let page = |app: &crate::DesignApp| crate::canvas::current_page(app).unwrap();
-    let cmd = egui::Modifiers { command: true, ctrl: true, ..Default::default() };
+    let cmd = command_modifier();
     let alt = egui::Modifiers::ALT;
     frame(&mut app, vec![]);
     frame(&mut app, vec![]);
@@ -1536,7 +1541,7 @@ fn go_back_returns_to_the_view_a_jump_left_and_scrolling_adds_no_entry() {
         let st = app.session.active().unwrap();
         crate::canvas::current_slot(app, &designcraft_tools::layout::CanvasLayout::new(&st.doc, false)).unwrap()
     };
-    let cmd = egui::Modifiers { command: true, ctrl: true, ..Default::default() };
+    let cmd = command_modifier();
     let alt = egui::Modifiers::ALT;
     frame(&mut app, vec![]);
     frame(&mut app, vec![]);
@@ -1608,7 +1613,7 @@ fn go_back_after_presentation_returns_to_the_last_spread_presented() {
         let st = app.session.active().unwrap();
         crate::canvas::current_slot(app, &designcraft_tools::layout::CanvasLayout::new(&st.doc, false)).unwrap()
     };
-    let cmd = egui::Modifiers { command: true, ctrl: true, ..Default::default() };
+    let cmd = command_modifier();
     frame(&mut app, vec![]);
     frame(&mut app, vec![]);
     // Scrolled off the page's centre, so the place Go Back returns to is not just the page.
@@ -2721,7 +2726,7 @@ fn every_menu_entry_is_a_command() {
 #[test]
 fn context_menus_hold_commands_and_menu_bar_submenus() {
     let tree = menu_tree();
-    for entries in [CONTEXT_OBJECT, CONTEXT_GRAPHIC_FRAME, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT_FRAME, CONTEXT_TEXT, CONTEXT_CANVAS] {
+    for entries in [CONTEXT_OBJECT, CONTEXT_FITTING, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT_FRAME, CONTEXT_TEXT, CONTEXT_CANVAS] {
         for path in entries.iter().filter_map(|e| e.strip_prefix("menu:")) {
             assert!(menu_bar_submenu(&tree, path).is_some(), "no menu bar submenu {path}");
         }
@@ -2774,6 +2779,90 @@ fn a_right_click_on_the_page_opens_the_canvas_menu_and_its_rows_run() {
     assert_eq!(doc.selection.items.len(), 2, "Select All ran");
     assert!(shown_rect(&h, Role::Menu, "View").is_none(), "running a row closed the menu");
     assert!(!crate::canvas::context_menu_open(&h.ctx), "the canvas takes the keys again");
+}
+
+#[test]
+fn frame_context_menus_share_the_existing_fitting_submenu() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let text = app.run("frame.create", json!({"rect": [36, 36, 200, 100], "content": "text", "caret": false})).unwrap()["id"].as_u64().unwrap();
+    let graphic = app.run("frame.create", json!({"rect": [236, 36, 400, 100]})).unwrap()["id"].as_u64().unwrap();
+    let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+    app.run("file.place", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png", "frame": graphic})).unwrap();
+    let mut expected = Vec::new();
+    walk(&[menu_bar_submenu(&menu_tree(), "Object/Fitting").unwrap()], &mut expected);
+    let graphic_only =
+        ["fit.fillFrameProportionally", "fit.contentProportionally", "fit.contentToFrame", "fit.centerContent", "object.clearFittingOptions"];
+    for (ids, has_text, has_graphic, first_is_graphic) in [
+        (json!([text]), true, false, false),
+        (json!([graphic]), false, true, true),
+        (json!([text, graphic]), true, true, false),
+        (json!([graphic, text]), true, true, true),
+    ] {
+        app.run("selection.set", json!({"ids": ids})).unwrap();
+        let entries = context_entries(&app, ContextMenu::Object);
+        assert_eq!(entries.iter().filter(|e| **e == "menu:Object/Fitting").count(), 1);
+        assert_eq!(entries.contains(&"cmd:type.fillWithPlaceholder"), has_text);
+        assert_eq!(entries.contains(&"cmd:object.textFrameOptions"), has_text);
+        let runs = context_parse(&entries);
+        let fitting: Vec<_> = runs
+            .iter()
+            .flat_map(|(_, items)| items)
+            .filter_map(|item| if let Item::Sub(name, children) = item { (name == "Fitting").then_some(children) } else { None })
+            .collect();
+        assert_eq!(fitting.len(), 1);
+        let fitting = fitting.first().unwrap();
+        let mut commands = Vec::new();
+        walk(fitting, &mut commands);
+        assert_eq!(commands, expected);
+        assert_eq!(commands.iter().filter(|(_, id, _)| id == "fit.frameToContent").count(), 1);
+        let fit = fitting.iter().find_map(|item| match item {
+            Item::Cmd { label, id, params, shortcut } if id == "fit.frameToContent" => Some((label.as_str(), params, *shortcut)),
+            _ => None,
+        });
+        assert_eq!(fit, Some(("Fit Frame to Content", &Value::Null, Some("Cmd+Alt+C"))));
+        assert_eq!(ui_label("fit.frameToContent"), Some(("Fit Frame to Content", Some("Cmd+Alt+C"))));
+        assert_eq!(shortcut_of(&app, "fit.frameToContent").as_deref(), Some("Cmd+Alt+C"));
+        assert!(menu_enabled(&app, "fit.frameToContent"));
+        assert_eq!(menu_enabled(&app, "app.fittingOptions"), first_is_graphic);
+        for id in graphic_only {
+            assert_eq!(menu_enabled(&app, id), has_graphic, "{id}");
+        }
+    }
+
+    app.run("selection.set", json!({"ids": [graphic, text]})).unwrap();
+    let doc = std::sync::Arc::make_mut(&mut app.session.doc_mut().unwrap().doc);
+    doc.item_mut(designcraft_doc::ItemId(graphic)).unwrap().locked = true;
+    assert!(menu_enabled(&app, "fit.frameToContent"));
+    assert!(!menu_enabled(&app, "app.fittingOptions"));
+    for id in graphic_only {
+        assert!(!menu_enabled(&app, id), "{id}");
+    }
+}
+
+#[test]
+fn context_menus_without_selected_frames_have_no_frame_actions() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let check = |app: &DesignApp| {
+        for kind in [ContextMenu::Object, ContextMenu::Canvas] {
+            let entries = context_entries(app, kind);
+            assert!(!entries.contains(&"menu:Object/Fitting"));
+            assert!(!entries.contains(&"cmd:type.fillWithPlaceholder"));
+            assert!(!entries.contains(&"cmd:object.textFrameOptions"));
+            let mut commands = Vec::new();
+            for (_, items) in context_parse(&entries) {
+                walk(&items, &mut commands);
+            }
+            assert!(!commands.iter().any(|(_, id, _)| id == "fit.frameToContent"));
+        }
+    };
+    check(&app); // No document.
+    app.run("file.new", json!({})).unwrap();
+    check(&app); // Empty selection.
+    app.run("frame.create", json!({"rect": [36, 36, 200, 100], "content": "unassigned"})).unwrap();
+    check(&app); // A selected shape without text or graphic content.
+    app.session.doc_mut().unwrap().selection.items = vec![designcraft_doc::ItemId(u64::MAX)];
+    check(&app); // A stale selection must not expose frame actions.
 }
 
 #[test]
@@ -3852,6 +3941,72 @@ fn forwarded_keys_run_shortcuts() {
     app.session.execute("selection.set", &json!({"ids": [frame["id"]]})).unwrap();
     forwarded_shortcuts(&mut app, &ctx, press(Key::Delete), Modifiers::NONE);
     assert!(app.session.active().unwrap().doc.item(designcraft_doc::ItemId(frame["id"].as_u64().unwrap())).is_none(), "Delete clears the selection");
+}
+
+#[test]
+fn powerpoint_export_embeds_fonts_only_when_asked() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.newSample", json!({})).unwrap();
+    let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = written.clone();
+    app.services.write = Some(Box::new(move |_, bytes: &[u8]| {
+        sink.lock().unwrap().extend_from_slice(bytes);
+        Ok(())
+    }));
+    // The menu's own call has no params: no embedding, as in PowerPoint's save, and the engine's
+    // "fonts are not embedded" warning reaches the caller.
+    let r = run_ui(&mut app, "app.exportPptx", &json!({"path": "/tmp/default.pptx"})).unwrap().unwrap();
+    let warned =
+        |r: &Value| r["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w.as_str().is_some_and(|w| w.contains("fonts are not embedded"))));
+    assert!(warned(&r), "the default export says the fonts are not embedded: {r}");
+    let presentation = |bytes: &[u8]| {
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut z.by_name("ppt/presentation.xml").unwrap(), &mut xml).unwrap();
+        xml
+    };
+    let default_pres = presentation(written.lock().unwrap().as_slice());
+    assert!(!default_pres.contains("<p:embeddedFontLst>") && !default_pres.contains("embedTrueTypeFonts=\"1\""), "{default_pres}");
+    written.lock().unwrap().clear();
+    // Asking for embedding writes the faces as parts of the presentation.
+    let r = run_ui(&mut app, "app.exportPptx", &json!({"path": "/tmp/asked.pptx", "embedFonts": true})).unwrap().unwrap();
+    assert!(!warned(&r), "nothing is left to say about the fonts: {r}");
+    let asked_pres = presentation(written.lock().unwrap().as_slice());
+    assert!(asked_pres.contains("embedTrueTypeFonts=\"1\"") && asked_pres.contains("<p:embeddedFontLst>"), "{asked_pres}");
+    assert!(!written.lock().unwrap().is_empty(), "the file is still written");
+}
+
+#[test]
+fn export_results_carry_an_empty_warnings_list_when_nothing_is_reported() {
+    // The engine's export contract keeps `warnings` present and empty; a caller can then tell
+    // "nothing to report" from "this command has no such field" without a second lookup.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    let r = run_ui(&mut app, "app.exportXml", &json!({"path": "/tmp/no-warnings.xml"})).unwrap().unwrap();
+    assert_eq!(r["warnings"], json!([]), "an empty list, not a missing key: {r}");
+}
+
+#[test]
+fn powerpoint_export_keeps_the_warnings_for_the_caller() {
+    // `file.exportPptx` reports warnings (objects drawn without their blend mode, effects
+    // PowerPoint has no objects for); the UI command writes the file itself, so it must pass
+    // them on rather than drop them.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let frame = app.run("frame.create", json!({"rect": [36, 36, 300, 200]})).unwrap();
+    app.run("selection.set", json!({"ids": [frame["id"]]})).unwrap();
+    app.run("object.opacity", json!({"opacity": 1.0, "blend": "multiply"})).unwrap();
+    let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = written.clone();
+    app.services.write = Some(Box::new(move |_, bytes: &[u8]| {
+        sink.lock().unwrap().extend_from_slice(bytes);
+        Ok(())
+    }));
+    let r = run_ui(&mut app, "app.exportPptx", &json!({"path": "/tmp/warnings.pptx"})).unwrap().unwrap();
+    let warnings = r["warnings"].as_array().expect("the engine's warnings reach the caller");
+    assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("blend modes"))), "the blend-mode warning is kept: {r}");
+    assert!(!written.lock().unwrap().is_empty(), "the file is still written");
 }
 
 #[test]
