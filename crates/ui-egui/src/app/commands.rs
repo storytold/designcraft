@@ -71,7 +71,11 @@ impl DesignApp {
                 self.ui.dialog = None;
             }
             match self.session.execute("font.list", &json!({})) {
-                Ok(fonts) if fonts.as_array().is_some_and(|fonts| fonts.iter().any(|f| f["missing"] == true || f["styleMissing"] == true)) => {
+                Ok(fonts)
+                    if fonts.as_array().is_some_and(|fonts| {
+                        fonts.iter().any(|f| f["inStylesOnly"] != true && (f["missing"] == true || f["styleMissing"] == true))
+                    }) =>
+                {
                     self.ui.dialog = Some(dialogs::Dialog::new("findFont", json!({"_fonts": fonts, "onOpen": true})));
                 }
                 Err(e) => self.status(e.to_string()),
@@ -112,6 +116,7 @@ impl DesignApp {
             let uid = st.uid;
             self.views.entry(uid).or_default();
         }
+        crate::panels::pages::reconcile_selection(self);
     }
 
     pub fn select_tool(&mut self, id: &str) {

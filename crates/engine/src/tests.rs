@@ -160,6 +160,95 @@ fn tool_gesture_creates_one_undo_step() {
     assert!((it.visible_bounds().x0 - 36.0).abs() < 1e-6, "visible {:?} path {:?}", it.visible_bounds(), it.bounds());
 }
 
+/// A tool's drag while a dialog's preview is open is refused: the preview stays for the dialog to
+/// keep or cancel, and the drag leaves no change without an undo step.
+#[test]
+fn a_tool_drag_leaves_a_dialogs_preview_alone() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    let before = s.doc().unwrap().doc.clone();
+    s.begin_interaction("Create Guides").unwrap();
+    s.preview("layout.createGuides", json!({"rows": 2, "columns": 2})).unwrap();
+    let previewed = s.doc().unwrap().doc.clone();
+    assert_ne!(previewed, before, "previewed");
+    s.set_tool("rectangle");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 100.0), v).unwrap();
+    let err = s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap_err().to_string();
+    assert!(err.contains("Create Guides is in progress"), "{err}");
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 250.0, 200.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 250.0, 200.0), v).unwrap();
+    let st = s.doc().unwrap();
+    assert_eq!(st.interaction.as_ref().map(|it| it.label.as_str()), Some("Create Guides"));
+    assert_eq!(st.doc, previewed, "the drag drew nothing");
+    assert!(st.history.undo.is_empty());
+    s.cancel_interaction();
+    assert_eq!(s.doc().unwrap().doc, before, "Cancel takes the guides away");
+    // With the preview gone, the next drag draws as before.
+    s.pointer(&PointerEvent::new(PointerKind::Down, 100.0, 100.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 200.0, 150.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 200.0, 150.0), v).unwrap();
+    let st = s.doc().unwrap();
+    assert_eq!(st.doc.spreads[0].items.len(), 1);
+    assert_eq!(st.history.undo.len(), 1);
+}
+
+/// A dialog's preview does not start while a tool's drag is open, and a drag whose release never
+/// came is kept as its own undo step when the tool's next one begins.
+#[test]
+fn an_open_tool_drag_is_not_replaced() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    s.set_tool("rectangle");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 10.0, 10.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 100.0, 55.0), v).unwrap();
+    let label = s.doc().unwrap().interaction.as_ref().map(|it| it.label.clone()).expect("the drag is open");
+    let err = s.begin_interaction("Create Guides").unwrap_err().to_string();
+    assert_eq!(err, format!("{label} is in progress"));
+    assert_eq!(s.doc().unwrap().interaction.as_ref().map(|it| it.label.clone()), Some(label));
+    // No release: the next press starts another drag.
+    s.pointer(&PointerEvent::new(PointerKind::Down, 200.0, 200.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 300.0, 300.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 300.0, 300.0), v).unwrap();
+    let st = s.doc().unwrap();
+    assert!(st.interaction.is_none());
+    assert_eq!(st.doc.spreads[0].items.len(), 2);
+    assert_eq!(st.history.undo.len(), 2, "one undo step for each drag");
+}
+
+/// A drag left open in one document stays that document's: a finished drag in another document
+/// does not take it over, and the next drag back in the first one keeps it as its own undo step.
+#[test]
+fn an_open_tool_drag_stays_with_its_document() {
+    use designcraft_tools::{PointerEvent, PointerKind};
+    let mut s = session();
+    let v = ViewInfo::at_zoom(1.0);
+    s.execute("file.new", &json!({})).unwrap();
+    s.set_active(0);
+    s.set_tool("rectangle");
+    s.pointer(&PointerEvent::new(PointerKind::Down, 10.0, 10.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 100.0, 55.0), v).unwrap();
+    // No release: the other document's drag begins and ends.
+    s.set_active(1);
+    s.pointer(&PointerEvent::new(PointerKind::Down, 10.0, 10.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 100.0, 55.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 100.0, 55.0), v).unwrap();
+    s.set_active(0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, 200.0, 200.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, 300.0, 300.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, 300.0, 300.0), v).unwrap();
+    let st = s.doc().unwrap();
+    assert!(st.interaction.is_none());
+    assert_eq!(st.doc.spreads[0].items.len(), 2);
+    assert_eq!(st.history.undo.len(), 2, "one undo step for each drag");
+    s.set_active(1);
+    let st = s.doc().unwrap();
+    assert!(st.interaction.is_none());
+    assert_eq!(st.doc.spreads[0].items.len(), 1);
+    assert_eq!(st.history.undo.len(), 1);
+}
+
 /// A command that runs another one (Cut runs Clear) recorded an undo step for each, so the
 /// second Undo did nothing. One command is one step, whatever it runs inside.
 #[test]
@@ -754,7 +843,9 @@ fn object_style_effects_follow_the_style_until_overridden() {
 
 /// `style.object.create` and `edit` refuse an unknown swatch, a misspelled setting (a stroke type's
 /// included), a word or null for a switch, a rename that isn't a name, a corner size outside
-/// 0–10000 pt and a stroke gap tint outside 0–1.
+/// 0–10000 pt, a stroke gap tint outside 0–1, and a stroke type `object.stroke` refuses (a dash
+/// pattern of zeros or of 65 lengths, stripes that are empty, too many or past the weight, an
+/// unknown stroke style).
 #[test]
 fn object_style_parameters_are_checked() {
     let mut s = session();
@@ -774,6 +865,12 @@ fn object_style_parameters_are_checked() {
         json!({"stroke": {"type": {"kind": "dashed", "pattern": [2, 2], "patern": [4, 4]}}}),
         json!({"stroke": {"type": {"kind": "solid", "pattern": [2, 2]}}}),
         json!({"stroke": {"type": {"bands": [[0, 0.5]]}}}),
+        json!({"stroke": {"type": {"kind": "dashed", "pattern": [0, 0]}}}),
+        json!({"stroke": {"type": {"kind": "dashed", "pattern": vec![4; 65]}}}),
+        json!({"stroke": {"type": {"kind": "stripes", "bands": []}}}),
+        json!({"stroke": {"type": {"kind": "stripes", "bands": [[0.5, 0.7]]}}}),
+        json!({"stroke": {"type": {"kind": "stripes", "bands": vec![[0.0, 0.01]; 65]}}}),
+        json!({"stroke": {"type": {"kind": "style", "name": "Nope"}}}),
     ] {
         let mut p = bad.clone();
         p["name"] = json!("Framed");
@@ -791,6 +888,12 @@ fn object_style_parameters_are_checked() {
     }
     let names: Vec<_> = s.doc().unwrap().doc.styles.object.iter().map(|o| o.name.clone()).collect();
     assert!(!names.iter().any(|n| n == "Other" || n == "Odd"), "{names:?}");
+    // A stroke type the style already has is kept, even when its stroke style was deleted since.
+    s.execute("strokeStyle.new", &json!({"name": "Rails", "type": "stripes", "bands": [[0, 0.3], [0.7, 0.3]]})).unwrap();
+    let rails = json!({"kind": "style", "name": "Rails"});
+    s.execute("style.object.edit", &json!({"name": "Framed", "stroke": {"type": rails}})).unwrap();
+    s.execute("strokeStyle.delete", &json!({"name": "Rails"})).unwrap();
+    s.execute("style.object.edit", &json!({"name": "Framed", "stroke": {"type": rails, "weight": 3}})).unwrap();
 }
 
 /// An edit that leaves the style as it is answers with the same fields as one that changes it.
@@ -1281,7 +1384,7 @@ fn gridify_while_drawing_frames() {
     }
     s.pointer(&PointerEvent::new(PointerKind::Up, 312.0, 212.0), v).unwrap();
     let d = &s.doc().unwrap().doc;
-    let new: Vec<_> = d.spreads[0].items[n0..].iter().map(|i| i.bounds()).collect();
+    let new: Vec<_> = d.spreads[0].items.iter().skip(n0).map(|i| i.bounds()).collect();
     assert_eq!(new.len(), 4, "2 columns × 2 rows");
     assert!((new[0].width() - 100.0).abs() < 1e-6 && (new[1].x0 - 212.0).abs() < 1e-6, "12 pt gutters: {new:?}");
     s.execute("edit.undo", &json!({})).unwrap();
@@ -2317,6 +2420,39 @@ fn direct_selection_pulls_one_corner_of_an_unselected_frame() {
     assert!(corners(&s).iter().zip(&before).all(|(p, q)| (p.y - q.y - 50.0).abs() < 1e-6), "{:?}", corners(&s));
 }
 
+/// Issue #2564: with Direct Selection, pressing a point of a path that isn't selected selects
+/// that point (drawn solid), whether the press is a click or a drag.
+#[test]
+fn direct_selection_press_on_an_unselected_path_selects_the_point() {
+    use designcraft_tools::{PointerEvent, PointerKind, SnapView};
+    let mut s = session();
+    let id = s.execute("path.create", &json!({"anchors": [{"p": [100, 300]}, {"p": [300, 400]}]})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool("directSelection");
+    let v = ViewInfo { snap: SnapView::OFF, ..ViewInfo::at_zoom(1.0) };
+    let layout = s.layout();
+    let at = |x: f64, y: f64| layout.to_canvas(designcraft_doc::SpreadRef::Doc(0), designcraft_geom::Point::new(x, y));
+    let item = designcraft_doc::ItemId(id);
+    // A click on the end point.
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    let p = at(300.0, 400.0);
+    s.pointer(&PointerEvent::new(PointerKind::Down, p.x, p.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, p.x, p.y), v).unwrap();
+    let sel = s.doc().unwrap().selection.clone();
+    assert_eq!(sel.items, [item]);
+    assert_eq!(sel.anchors, [(item, 0, 1)], "the clicked point is selected");
+    // A drag from the start point: it moves and stays selected.
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+    let (a, b) = (at(100.0, 300.0), at(100.0, 250.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, a.x, a.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, a.x, a.y - 20.0), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, b.x, b.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, b.x, b.y), v).unwrap();
+    let st = s.doc().unwrap();
+    let it = st.doc.item(item).unwrap();
+    assert!((it.xf * it.path.subpaths[0].anchors[0].p - designcraft_geom::Point::new(100.0, 250.0)).hypot() < 1e-6);
+    assert_eq!(st.selection.anchors, [(item, 0, 0)], "the dragged point is selected");
+}
+
 #[test]
 fn direct_selection_on_a_selected_frame_deletes_only_its_image() {
     use designcraft_tools::{Mods, PointerEvent, PointerKind, ToolKey};
@@ -2848,4 +2984,86 @@ fn selection_tool_drag_and_double_click_at_top_keeps_bottom_aligned_text_in_plac
     assert_eq!(s.doc().unwrap().history.undo.len(), undo_before + 1);
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(s.doc().unwrap().doc.item(id).unwrap().bounds(), original);
+}
+
+/// Choosing the Eyedropper while text is selected keeps the text selection active so clicking
+/// another text frame copies its formatting onto the selected text (#3264).
+#[test]
+fn switching_to_eyedropper_keeps_text_selection_and_copies_formatting() {
+    use designcraft_doc::{ItemId, SpreadRef};
+    use designcraft_geom::Point;
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = session();
+    let head = s.execute("frame.create", &json!({"rect": [36, 36, 400, 100], "content": "text", "text": "Heading"})).unwrap();
+    s.execute("text.select", &json!({"story": head["story"], "anchor": 0, "focus": 7})).unwrap();
+    s.execute("type.char", &json!({"attrs": {"fontStyle": "Bold", "size": 18}})).unwrap();
+    s.execute("type.para", &json!({"attrs": {"align": "center"}})).unwrap();
+
+    let body = s.execute("frame.create", &json!({"rect": [36, 200, 400, 300], "content": "text", "text": "Body copy"})).unwrap();
+    let body_id = ItemId(body["id"].as_u64().unwrap());
+    s.set_tool("type");
+    s.execute("text.select", &json!({"story": body["story"], "anchor": 0, "focus": 4})).unwrap();
+    assert!(s.wants_text());
+
+    // Switching to the Eyedropper keeps the text selection active without capturing typing keys.
+    s.execute("tool.select", &json!({"tool": "eyedropper"})).unwrap();
+    let sel = s.doc().unwrap().selection.text;
+    assert_eq!(sel.map(|t| (t.story.0, t.anchor, t.focus)), Some((body["story"].as_u64().unwrap(), 0, 4)));
+    assert!(!s.wants_text());
+
+    // Clicking the header frame copies its character and paragraph formatting to the selected text.
+    let pt = s.layout().to_canvas(SpreadRef::Doc(0), Point::new(80.0, 50.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, pt.x, pt.y), ViewInfo::at_zoom(1.0)).unwrap();
+    let a = s.execute("type.selectionAttrs", &json!({})).unwrap();
+    assert_eq!((&a["chars"]["fontStyle"], &a["chars"]["size"], &a["para"]["align"]), (&json!("Bold"), &json!(18.0), &json!("center")), "{a}");
+    assert_eq!(s.doc().unwrap().selection.text, sel);
+
+    // Unselected characters in the body frame keep their original size.
+    s.execute("text.select", &json!({"story": body["story"], "anchor": 5, "focus": 9})).unwrap();
+    assert_eq!(s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["size"], json!(12.0));
+
+    // Switching between Type, Vertical Type and Eyedropper keeps the text selection; leaving for
+    // Selection exits text selection and selects the text frame.
+    s.set_tool("type");
+    assert!(s.doc().unwrap().selection.text.is_some());
+    s.set_tool("verticalType");
+    assert!(s.doc().unwrap().selection.text.is_some());
+    s.set_tool("eyedropper");
+    assert!(s.doc().unwrap().selection.text.is_some());
+    s.set_tool("selection");
+    assert!(s.doc().unwrap().selection.text.is_none());
+    assert_eq!(s.doc().unwrap().selection.items, vec![body_id]);
+}
+
+/// Post-edit passes pruned by `ItemFlags` (auto-size, live captions, flex layout) still run when
+/// enabled on frames sitting in later chunks of a large spread (#3342).
+#[test]
+fn multi_chunk_spread_runs_autosize_and_live_caption_passes() {
+    let mut s = session();
+    for i in 0..140u32 {
+        let x = 20 + (i % 20) * 12;
+        let y = 20 + (i / 20) * 12;
+        s.execute("frame.create", &json!({"rect": [x, y, x + 10, y + 10], "shape": "rectangle", "content": "unassigned"})).unwrap();
+    }
+    assert_eq!(s.doc().unwrap().doc.spreads[0].items.len(), 140);
+
+    // Auto-size text frame created past the second 64-item leaf still grows when text is added.
+    let tf = s.execute("frame.create", &json!({"rect": [20, 200, 120, 220], "content": "text", "text": "Hi"})).unwrap();
+    let tf_id = designcraft_doc::ItemId(tf["id"].as_u64().unwrap());
+    s.execute("object.textFrameOptions", &json!({"ids": [tf_id.0], "autoSize": "heightOnly"})).unwrap();
+    let h_before = s.doc().unwrap().doc.item(tf_id).unwrap().bounds().height();
+    s.execute("text.insert", &json!({"text": "\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6"})).unwrap();
+    let h_after = s.doc().unwrap().doc.item(tf_id).unwrap().bounds().height();
+    assert!(h_after > h_before, "auto-size frame in a later chunk must grow ({h_before} -> {h_after})");
+
+    // Live caption created on a multi-chunk spread still updates when its source label changes.
+    let src = s.execute("frame.create", &json!({"rect": [200, 200, 260, 260], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("object.label", &json!({"ids": [src], "label": "First"})).unwrap();
+    let cap = s.execute("object.caption", &json!({"ids": [src], "text": "{label}", "live": true})).unwrap();
+    let cap_id = designcraft_doc::ItemId(cap["ids"][0].as_u64().unwrap());
+    let cap_story = s.doc().unwrap().doc.item(cap_id).unwrap().text_frame().unwrap().story;
+    assert_eq!(s.doc().unwrap().doc.story(cap_story).unwrap().text, "First");
+    s.execute("object.label", &json!({"ids": [src], "label": "Updated"})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.story(cap_story).unwrap().text, "Updated");
 }

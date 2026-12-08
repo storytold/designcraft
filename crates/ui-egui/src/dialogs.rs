@@ -43,6 +43,47 @@ pub(crate) mod table_layout_kit;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
 
+#[derive(Clone, Debug)]
+pub(crate) struct MovePagesSource {
+    uid: u64,
+    identity_epoch: u64,
+    removal_seq: u64,
+    page_order: Vec<designcraft_doc::PageId>,
+}
+
+impl MovePagesSource {
+    fn capture(st: &designcraft_engine::DocState) -> Self {
+        Self {
+            uid: st.uid,
+            identity_epoch: st.identity_epoch,
+            removal_seq: st.page_removal_seq,
+            page_order: st.doc.pages().map(|(_, _, p)| p.id).collect(),
+        }
+    }
+
+    fn matches(&self, st: &designcraft_engine::DocState) -> bool {
+        if st.uid != self.uid || st.identity_epoch != self.identity_epoch {
+            return false;
+        }
+        if st.page_removal_seq != self.removal_seq {
+            let survives = |id: &designcraft_doc::PageId| {
+                self.removal_seq >= st.page_removed_floor && st.page_removed_at.get(id).is_none_or(|&seq| seq <= self.removal_seq)
+            };
+            if !self.page_order.iter().all(survives) {
+                return false;
+            }
+        }
+        let mut cur = st.doc.pages();
+        for &id in &self.page_order {
+            let Some((_, _, pg)) = cur.next() else { return false };
+            if pg.id != id {
+                return false;
+            }
+        }
+        cur.next().is_none()
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Dialog {
     pub id: String,
@@ -59,6 +100,10 @@ pub struct Dialog {
     /// edit replaces them, so a dialog whose document holds other contents knows it was edited.
     #[serde(skip)]
     pub contents: Option<std::sync::Arc<designcraft_doc::Document>>,
+    /// The document identity and page order when Move Pages… opened, so confirming after switching
+    /// documents or reordering pages rejects cleanly without touching another target.
+    #[serde(skip)]
+    pub(crate) move_pages_source: Option<MovePagesSource>,
 }
 
 impl Dialog {
@@ -119,7 +164,7 @@ impl Dialog {
         if id == "ruby" {
             fields.entry("section".to_string()).or_insert(json!("cjk.rubyPlacement"));
         }
-        Dialog { id: id.into(), fields, unit: Unit::Picas, vertical_unit: None, contents: None }
+        Dialog { id: id.into(), fields, unit: Unit::Picas, vertical_unit: None, contents: None, move_pages_source: None }
     }
     /// Set a field and report a genuine Find domain/mode transition to the caller.
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
@@ -182,12 +227,47 @@ impl Dialog {
     }
 }
 
+pub(crate) const INDEX_REFERENCE: &str = "index.addReference";
+const INDEX_SOURCE: &str = "_indexSource";
+
+fn index_reference_source(app: &DesignApp) -> Option<Value> {
+    let st = app.session.active()?;
+    let selection = st.selection.text.filter(|t| t.cell.is_none())?;
+    let story = st.doc.story(selection.story)?;
+    let topic = designcraft_doc::xref::clean(story.slice(selection.range()));
+    // Revert preserves the open document's UID but replaces the state this draft was opened from.
+    Some(json!({"document": st.uid, "epoch": st.identity_epoch, "selection": selection, "topic": topic}))
+}
+
+/// Start Topic with the selected story text without replacing the document's selection.
+pub(crate) fn open_index_reference(app: &mut DesignApp) {
+    let mut d = Dialog::new("cmd:index.addReference", json!({}));
+    if let Some(source) = index_reference_source(app) {
+        d.fields.insert("topic".into(), source["topic"].clone());
+        d.fields.insert(INDEX_SOURCE.into(), source);
+    }
+    app.ui.dialog = Some(d);
+}
+
 /// Insert Pages…, after page `abs` and with that page's parent, as InDesign's.
 pub(crate) fn open_insert_pages(app: &mut DesignApp, abs: usize) {
     let Some(st) = app.session.active() else { return };
     let abs = abs.min(st.doc.page_count().saturating_sub(1));
     let parent = st.doc.page(abs).and_then(|p| p.parent).map_or_else(String::new, |id| id.0.to_string());
     app.ui.dialog = Some(Dialog::new("insertPages", json!({"count": 1, "insert": "after", "page": abs, "parent": parent})));
+}
+
+/// Move Pages…, bound to the active document identity and page order when the dialog opened.
+pub(crate) fn open_move_pages(app: &mut DesignApp, pages: Vec<usize>) {
+    let params = if pages.len() > 1 {
+        json!({"pages": pages})
+    } else {
+        let page = pages.first().copied().unwrap_or(0);
+        json!({"from": page, "to": page})
+    };
+    let mut dialog = Dialog::new("cmd:layout.pages.move", params);
+    dialog.move_pages_source = app.session.active().map(MovePagesSource::capture);
+    app.ui.dialog = Some(dialog);
 }
 
 /// Separators the Convert dialogs offer by name; anything else typed in the field is the
@@ -1331,6 +1411,9 @@ pub fn open_document_setup(app: &mut DesignApp) {
     }
     // The margins as shown: OK applies them to every page only when they were edited.
     f["marginsShown"] = json!(SETUP_EDGES.map(|e| f[format!("margin{e}")].clone()));
+    // The size as shown: OK sends it only when edited, so resized pages and parents keep theirs.
+    f["widthShown"] = f["width"].clone();
+    f["heightShown"] = f["height"].clone();
     let mut d = Dialog::new("documentSetup", f);
     d.unit = units;
     app.ui.dialog = Some(d);
@@ -1426,17 +1509,26 @@ fn setup_measure(d: &Dialog, key: &str) -> Option<f64> {
 
 /// Document Setup's OK: `layout.documentSetup` with what was typed; a value that can't be read is
 /// refused before anything changes. The margins (the first page's, shown) go to every page only
-/// when they were edited, so pages keep their own margins otherwise.
+/// when they were edited, and so does the size, so pages keep their own margins and sizes otherwise.
 fn confirm_document_setup(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
     let measure = |key: &str| setup_measure(d, key).ok_or_else(|| format!("{key}: not a measure"));
     let edges = |group: &str| -> Result<Vec<f64>, String> { SETUP_EDGES.iter().map(|e| measure(&format!("{group}{e}"))).collect() };
     let count = |key: &str| d.n(key).filter(|n| n.is_finite() && *n >= 1.0).map(|n| n as u64).ok_or_else(|| format!("{key}: a whole number from 1"));
+    let size = |key: &str| -> Result<Option<f64>, String> {
+        let v = measure(key)?;
+        Ok((d.fields.get(key) != d.fields.get(&format!("{key}Shown"))).then_some(v))
+    };
     let margins = edges("margin")?;
     let shown = d.fields.get("marginsShown").and_then(Value::as_array);
     let edited = SETUP_EDGES.iter().enumerate().any(|(i, e)| shown.and_then(|s| s.get(i)) != d.fields.get(&format!("margin{e}")));
     let mut p = json!({"intent": d.s("intent"), "pages": count("pages")?, "startPage": count("startPage")?, "facingPages": d.b("facingPages"),
-        "binding": d.s("binding"), "width": measure("width")?, "height": measure("height")?,
-        "bleed": edges("bleed")?, "slug": edges("slug")?, "adjustLayout": d.b("adjustLayout")});
+        "binding": d.s("binding"), "bleed": edges("bleed")?, "slug": edges("slug")?, "adjustLayout": d.b("adjustLayout")});
+    if let Some(w) = size("width")? {
+        p["width"] = json!(w);
+    }
+    if let Some(h) = size("height")? {
+        p["height"] = json!(h);
+    }
     if edited {
         p["margins"] = json!({"top": margins[0], "bottom": margins[1], "inside": margins[2], "outside": margins[3]});
     }
@@ -2335,7 +2427,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 let chosen = d.fields.get("layouts").cloned().unwrap_or_else(|| json!([]));
                 if chosen.as_array().is_some_and(Vec::is_empty) {
                     // Keep the dialog open, saying why.
-                    let e = crate::i18n::tr(&app.ui.language, "Choose at least one layout.").to_string();
+                    let e = "Choose at least one layout.".to_string();
                     let mut d = d.clone();
                     d.fields.insert("status".into(), json!(e));
                     app.ui.dialog = Some(d);
@@ -2825,8 +2917,17 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let layout_names: Vec<String> =
                 app.session.active().map(|st| st.doc.layouts().iter().map(|l| l.name.clone()).collect()).unwrap_or_default();
             let mut p = Map::new();
-            for f in command_fields(doc) {
+            let index_source = d.fields.get(INDEX_SOURCE).filter(|_| cid == INDEX_REFERENCE);
+            for f in dialog_command_fields(cid, &d, doc) {
                 match d.fields.get(&f.key) {
+                    Some(Value::String(v)) if cid == INDEX_REFERENCE && f.key == "topic" => {
+                        // Let the engine take an unchanged prefill from the selection (a literal `>` is not a level separator).
+                        // Keep a deliberate clear distinct from that fallback: the engine refuses an explicit empty topic.
+                        let initial = index_source.and_then(|source| source["topic"].as_str()).unwrap_or_default();
+                        if v.as_str() != initial && (!initial.is_empty() || !v.trim().is_empty()) {
+                            p.insert(f.key, json!(v));
+                        }
+                    }
                     Some(Value::String(v)) if f.key == "layout" && layout_names.iter().any(|name| name == v) => {
                         p.insert(f.key, json!(v));
                     }
@@ -2847,7 +2948,20 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             if cid == "layout.alternate.options" {
                 drop_unchanged_size(&d, &mut p);
             }
-            let r = app.run(cid, Value::Object(p));
+            let move_pages_stale =
+                cid == "layout.pages.move" && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
+            let r = if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
+                Err(crate::i18n::tr(&app.ui.language, "The text selection changed. Reopen New Page Reference to use the current selection.").into())
+            } else if index_source.is_some()
+                && !p.get("topics").is_some_and(Value::is_array)
+                && d.fields.get("topic").and_then(Value::as_str).is_some_and(|topic| topic.trim().is_empty())
+            {
+                Err(crate::i18n::tr(&app.ui.language, "Enter a topic for this page reference.").into())
+            } else if move_pages_stale {
+                Err(crate::i18n::tr(&app.ui.language, "The document or its pages changed. Reopen Move Pages to move the current pages.").into())
+            } else {
+                app.run(cid, Value::Object(p))
+            };
             if let Err(e) = &r {
                 // Keep the dialog open with the error.
                 let mut d = d.clone();
@@ -3452,25 +3566,30 @@ pub struct CommandField {
     pub hint: String,
 }
 
-/// Parameters of a command from its documentation string: the top-level keys of the first `{…}`.
-pub fn command_fields(doc: &str) -> Vec<CommandField> {
-    let Some(start) = doc.find('{') else { return vec![] };
+fn brace_span(doc: &str) -> Option<(usize, usize)> {
+    let start = doc.find('{')?;
     let mut depth = 0i32;
     let mut end = doc.len();
-    for (i, c) in doc[start..].char_indices() {
+    for (i, c) in doc.get(start..)?.char_indices() {
         match c {
             '{' | '[' | '(' => depth += 1,
             '}' | ']' | ')' => {
                 depth -= 1;
                 if depth == 0 {
-                    end = start + i;
+                    end = start.saturating_add(i);
                     break;
                 }
             }
             _ => {}
         }
     }
-    let body = &doc[start + 1..end];
+    Some((start, end))
+}
+
+/// Parameters of a command from its documentation string: the top-level keys of the first `{…}`.
+pub fn command_fields(doc: &str) -> Vec<CommandField> {
+    let Some((start, end)) = brace_span(doc) else { return vec![] };
+    let Some(body) = doc.get(start.saturating_add(1)..end) else { return vec![] };
     let mut parts = Vec::new();
     let (mut depth, mut from) = (0i32, 0usize);
     for (i, c) in body.char_indices() {
@@ -3520,6 +3639,21 @@ pub fn command_fields(doc: &str) -> Vec<CommandField> {
         });
     }
     out
+}
+
+/// Parameters of a `cmd:` dialog: uses the second `{…}` form when `layout.pages.move` is opened for a page group.
+pub(crate) fn dialog_command_fields(command: &str, d: &Dialog, doc: &str) -> Vec<CommandField> {
+    if command == "layout.pages.move"
+        && d.fields.contains_key("pages")
+        && let Some((_, first_end)) = brace_span(doc)
+        && let Some(rest) = doc.get(first_end.saturating_add(1)..)
+    {
+        let alt = command_fields(rest);
+        if !alt.is_empty() {
+            return alt;
+        }
+    }
+    command_fields(doc)
 }
 
 fn humanize(key: &str) -> String {

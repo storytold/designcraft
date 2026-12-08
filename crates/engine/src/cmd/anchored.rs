@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use designcraft_doc::{AnchorPosition, AnchoredObject, Document, Item, ItemId, OBJECT_MARK, SpreadRef, StoryId, TextSel, anchored::AnchorAlign};
+use designcraft_doc::{
+    AnchorPosition, AnchoredObject, AnchoredSel, Content, Document, Item, ItemId, OBJECT_MARK, SpreadRef, StoryId, TextSel, anchored::AnchorAlign,
+};
 use designcraft_geom::Affine;
 use serde_json::{Value, json};
 
@@ -11,6 +13,24 @@ use crate::{Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(
+            "anchored.linkCaption",
+            "Link Anchored Caption",
+            [],
+            None,
+            "{image: item id, caption?: item id|null} — explicitly link or unlink a graphic and a text-frame caption in the same text scope",
+            has_doc,
+            link_caption
+        ),
+        cmd!(
+            "anchored.contentTransform",
+            "Transform Anchored Image Content",
+            [],
+            None,
+            "{story?, index? (default: selected anchored object), dx?, dy?, scale?} — move or scale graphic content while keeping its anchored frame unchanged",
+            has_doc,
+            transform_content
+        ),
         cmd!(
             "anchored.insert",
             "Insert Anchored Object…",
@@ -25,7 +45,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Anchored Object Options…",
             ["Object", "Anchored Object"],
             None,
-            "{story?, index? (default: the object at the insertion point), position?: inline|aboveLine|custom, yOffset?, align?: left|center|right, spaceBefore?, spaceAfter?, xRelative? | yRelative?: anchor|textFrame|columnEdge|pageMargin|pageEdge, xOffset?, objectPoint? | refPoint?: 0..8, keepWithinColumn?, spineRelative? (custom: the settings describe a left-hand page and mirror on a right-hand page)}",
+            "{story?, index? (default: the selected anchored object, else the one at the insertion point), position?: inline|aboveLine|custom, yOffset?, align?: left|center|right, spaceBefore?, spaceAfter?, xRelative? | yRelative?: anchor|textFrame|columnEdge|pageMargin|pageEdge, xOffset?, objectPoint? | refPoint?: 0..8, keepWithinColumn?, spineRelative? (custom: the settings describe a left-hand page and mirror on a right-hand page)}",
             has_doc,
             options
         ),
@@ -34,9 +54,27 @@ pub fn specs() -> Vec<CommandSpec> {
             "Release",
             ["Object", "Anchored Object"],
             None,
-            "{story?, index? (default: the object at the insertion point)} — puts the object back on the page where it is now and removes it from the text",
+            "{story?, index? (default: the selected anchored object, else the one at the insertion point)} — puts the object back on the page where it is now and removes it from the text",
             has_doc,
             release
+        ),
+        cmd!(
+            noundo "anchored.select",
+            "Select Anchored Object",
+            [],
+            None,
+            "{story, index} — selects the anchored object as an object (the Selection tool clicking it); Delete removes it from the text, anchored.resize / options / release act on it",
+            has_doc,
+            select
+        ),
+        cmd!(
+            "anchored.resize",
+            "Resize Anchored Object",
+            [],
+            None,
+            "{story?, index? (default: the selected anchored object), from: rect, to: rect (the object's bounds before and after, in its own space: [x0, y0, x1, y1]), content?: bool (scale its content with it; default: the frame alone resizes and crops it from the sides that moved)} — the text then places it again and reflows around it",
+            has_doc,
+            resize
         ),
         cmd!(query "anchored.list", "Anchored Objects", [], None, "{story?} → [{story, index, pos, position, size}]", has_doc, |s, p| {
             let d = &s.doc()?.doc;
@@ -50,6 +88,102 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(Value::Array(out))
         }),
     ]
+}
+
+fn valid_graphic_transform(xf: Affine) -> bool {
+    xf.as_coeffs().iter().all(|v| v.is_finite() && v.abs() <= 1.0e12) && xf.determinant().is_finite() && xf.determinant().abs() >= 1.0e-12
+}
+
+/// Associate only explicitly identified objects; adjacent paragraphs are never guessed as captions.
+fn link_caption(s: &mut Session, p: &Value) -> Result<Value> {
+    let image = ItemId(p.get("image").and_then(Value::as_u64).ok_or_else(|| bad("anchored.linkCaption", "missing image"))?);
+    let caption = match p.get("caption") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(ItemId(v.as_u64().ok_or_else(|| bad("anchored.linkCaption", "caption must be an unsigned integer; omit to unlink"))?)),
+    };
+    if caption == Some(image) {
+        return Err(bad("anchored.linkCaption", "caption cannot be image"));
+    }
+    s.edit(|d, _| {
+        let story = d.anchored_scope_mut(image).ok_or_else(|| bad("anchored.linkCaption", "image not found"))?;
+        let idx = story.objects.iter().position(|obj| obj.item.id == image).ok_or_else(|| bad("anchored.linkCaption", "image not found"))?;
+        if !matches!(story.objects[idx].item.content, Content::Graphic(_)) {
+            return Err(bad("anchored.linkCaption", "source is not a graphic"));
+        }
+        if let Some(cid) = caption {
+            let other = story
+                .objects
+                .iter()
+                .find(|o| o.item.id == cid)
+                .ok_or_else(|| bad("anchored.linkCaption", "caption must be anchored in the same story"))?;
+            if !matches!(other.item.content, Content::Text(_)) {
+                return Err(bad("anchored.linkCaption", "caption must be an anchored text frame"));
+            }
+            if story.objects.iter().any(|o| o.item.id != image && o.caption_id == Some(cid)) {
+                return Err(bad("anchored.linkCaption", "caption already linked to another image"));
+            }
+        }
+        let mut obj = (*story.objects[idx]).clone();
+        obj.caption_id = caption;
+        story.objects[idx] = Arc::new(obj);
+        Ok(json!({"image": image.0, "caption": caption.map(|c| c.0)}))
+    })
+}
+
+/// Edit only the graphic-to-frame transform; the frame geometry, anchor and story stay intact.
+fn transform_content(s: &mut Session, p: &Value) -> Result<Value> {
+    let (sid, index) = object_ref(s, p, "anchored.contentTransform")?;
+    check_unlocked(s, sid, index, "anchored.contentTransform")?;
+    let id = s
+        .doc()?
+        .doc
+        .story(sid)
+        .and_then(|story| story.objects.get(index))
+        .map(|object| object.item.id)
+        .ok_or_else(|| bad("anchored.contentTransform", "no such anchored object"))?;
+    let read = |key: &str, default: f64| -> Result<f64> {
+        let v = match p.get(key) {
+            None => default,
+            Some(value) => value.as_f64().ok_or_else(|| bad("anchored.contentTransform", format!("{key} must be numeric")))?,
+        };
+        if !v.is_finite() {
+            return Err(bad("anchored.contentTransform", "non-finite transform"));
+        }
+        Ok(v)
+    };
+    if !["dx", "dy", "scale"].iter().any(|key| p.get(*key).is_some()) {
+        return Err(bad("anchored.contentTransform", "provide dx, dy, or scale"));
+    }
+    let (dx, dy, scale) = (read("dx", 0.0)?, read("dy", 0.0)?, read("scale", 1.0)?);
+    if dx.abs() > 1_000_000.0 || dy.abs() > 1_000_000.0 {
+        return Err(bad("anchored.contentTransform", "movement exceeds 1000000 points"));
+    }
+    if !(0.01..=100.0).contains(&scale) {
+        return Err(bad("anchored.contentTransform", "invalid scale"));
+    }
+    s.edit(|d, _| {
+        let obj = d
+            .anchored_scope_mut(id)
+            .and_then(|story| story.objects.iter_mut().find(|obj| obj.item.id == id))
+            .ok_or_else(|| bad("anchored.contentTransform", "anchored item not found"))?;
+        let mut edited = obj.item.clone();
+        let Content::Graphic(ref mut graphic) = edited.content else {
+            return Err(bad("anchored.contentTransform", "not a graphic"));
+        };
+        // Scaling around the graphic's natural centre preserves its proportions.
+        let cx = graphic.size.0 / 2.0;
+        let cy = graphic.size.1 / 2.0;
+        if edited.xf.determinant().abs() < 1e-12 {
+            return Err(bad("anchored.contentTransform", "singular frame transform"));
+        }
+        let inner_delta = edited.xf.inverse() * designcraft_geom::Point::new(dx, dy) - edited.xf.inverse() * designcraft_geom::Point::ORIGIN;
+        graphic.xf = Affine::translate(inner_delta) * graphic.xf * Affine::translate((cx, cy)) * Affine::scale(scale) * Affine::translate((-cx, -cy));
+        if !valid_graphic_transform(graphic.xf) {
+            return Err(bad("anchored.contentTransform", "invalid resulting graphic transform"));
+        }
+        *obj = Arc::new(AnchoredObject { item: edited, position: obj.position.clone(), caption_id: obj.caption_id });
+        Ok(json!({"id": id.0}))
+    })
 }
 
 fn position_param(p: &Value, base: &AnchorPosition) -> Result<AnchorPosition> {
@@ -174,12 +308,52 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// `{story, index}`, or the anchored object at (or just before) the text insertion point.
+/// Whether the `k`-th anchored object of story `sid` can't be selected or changed: it, or the text
+/// frame holding it, is locked or on a locked layer (as for other page items).
+fn is_locked(s: &Session, sid: StoryId, k: usize) -> Result<bool> {
+    let d = &s.doc()?.doc;
+    let locked = |it: &designcraft_doc::Item| it.hidden || it.locked || d.layer(it.layer).is_some_and(|l| !l.visible || l.locked);
+    let o = d.story(sid).and_then(|st| st.objects.get(k)).ok_or_else(|| bad("anchored", "no such anchored object"))?;
+    if locked(&o.item) {
+        return Ok(true);
+    }
+    // The frame composition placed it in; before it is placed, any of the story's frames.
+    let cs = s.cache.get(d, sid, None);
+    let host = cs.frames.iter().find(|ft| ft.objects.iter().any(|x| x.index == k)).map(|ft| ft.frame);
+    let frames: Vec<designcraft_doc::ItemId> = match host {
+        Some(f) => vec![f],
+        None => d.story(sid).map(|st| st.frames.clone()).unwrap_or_default(),
+    };
+    Ok(frames.iter().any(|frame| {
+        let Some(mut loc) = d.find(*frame) else { return false };
+        while !loc.path.is_empty() {
+            if d.item_at(&loc).is_none_or(locked) {
+                return true;
+            }
+            loc.path.pop();
+        }
+        false
+    }))
+}
+
+/// [`is_locked`] as the error a command returns.
+fn check_unlocked(s: &Session, sid: StoryId, k: usize, cmd: &str) -> Result<()> {
+    if is_locked(s, sid, k)? {
+        return Err(bad(cmd, "the anchored object or its frame is hidden, locked, or on an unavailable layer"));
+    }
+    Ok(())
+}
+
+/// `{story, index}`, else the selected anchored object, else the one at (or just before) the text
+/// insertion point.
 fn object_ref(s: &Session, p: &Value, cmd: &str) -> Result<(StoryId, usize)> {
     if let (Some(sid), Some(k)) = (p.get("story").and_then(Value::as_u64), p.get("index").and_then(Value::as_u64)) {
-        return Ok((StoryId(sid), k as usize));
+        return Ok((StoryId(sid), usize::try_from(k).map_err(|_| bad(cmd, "index out of range"))?));
     }
     let st = s.doc()?;
+    if let Some(a) = st.selection.anchored {
+        return Ok((a.story, a.index));
+    }
     let t = st
         .selection
         .text
@@ -195,8 +369,90 @@ fn object_ref(s: &Session, p: &Value, cmd: &str) -> Result<(StoryId, usize)> {
     Ok((t.story, story.text[..at].matches(OBJECT_MARK).count()))
 }
 
+fn select(s: &mut Session, p: &Value) -> Result<Value> {
+    let sid = p.get("story").and_then(Value::as_u64).map(StoryId).ok_or_else(|| bad("anchored.select", "missing story"))?;
+    let k = p.get("index").and_then(Value::as_u64).and_then(|k| usize::try_from(k).ok()).ok_or_else(|| bad("anchored.select", "missing index"))?;
+    if s.doc()?.doc.story(sid).and_then(|x| x.objects.get(k)).is_none() {
+        return Err(bad("anchored.select", "no such anchored object"));
+    }
+    check_unlocked(s, sid, k, "anchored.select")?;
+    let st = s.doc_mut()?;
+    st.selection = designcraft_doc::Selection { anchored: Some(AnchoredSel { story: sid, index: k }), ..Default::default() };
+    st.bump_revision();
+    Ok(Value::Null)
+}
+
+/// Resize an anchored object's frame from its bounds `from` to `to` (its own space): the content
+/// keeps its place while the edges move, so a frame made narrower from the left crops the
+/// picture's left side. Its top-left then returns to the origin, where composition places it,
+/// and the text reflows around the new size.
+fn resize(s: &mut Session, p: &Value) -> Result<Value> {
+    let (sid, k) = object_ref(s, p, "anchored.resize")?;
+    check_unlocked(s, sid, k, "anchored.resize")?;
+    let from = super::rect_param(p, "from").ok_or_else(|| bad("anchored.resize", "missing from"))?;
+    let to = super::rect_param(p, "to").ok_or_else(|| bad("anchored.resize", "missing to"))?;
+    let finite = |r: designcraft_geom::Rect| [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite());
+    if !finite(from) || !finite(to) || from.width().abs() < 1e-9 || from.height().abs() < 1e-9 {
+        return Err(bad("anchored.resize", "degenerate or non-finite rect"));
+    }
+    // At least a point each way, at most the largest page InDesign allows.
+    const MIN: f64 = 1.0;
+    const MAX: f64 = 15552.0;
+    let sx = to.width().abs().clamp(MIN, MAX) / from.width().abs();
+    let sy = to.height().abs().clamp(MIN, MAX) / from.height().abs();
+    // The dragged edges move and the content stays where it was on the page (InDesign crops a
+    // picture from the side whose handle moved). Then the text places the object again by its
+    // top-left, so after a left or top handle the frame and picture shift together.
+    let m = Affine::translate((to.x0.min(to.x1), to.y0.min(to.y1))) * Affine::scale_non_uniform(sx, sy) * Affine::translate((-from.x0, -from.y0));
+    let content = p.get("content").and_then(Value::as_bool).unwrap_or(false);
+    let strokes = s.prefs.scale_strokes;
+    s.edit(|d, _| {
+        let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+        let o = st.objects.get_mut(k).ok_or_else(|| bad("anchored.resize", "no such anchored object"))?;
+        let o = Arc::make_mut(o);
+        let it = &mut o.item;
+        if content {
+            super::object::scale_item(it, m, (sx * sy).sqrt(), strokes);
+        } else if matches!(it.content, Content::Group { .. }) {
+            it.xf = m * it.xf;
+        } else {
+            let inner = it.xf.inverse() * m * it.xf;
+            super::object::bake(it, inner);
+            let r = it.inner_bounds();
+            if let Content::Graphic(g) = &mut it.content
+                && let Some(xf) = g.fitted(r, g.auto_fit)
+            {
+                g.xf = xf;
+            }
+        }
+        // Composition places the object by its top-left: keep that at the origin.
+        let b = it.bounds();
+        it.xf = Affine::translate((-b.x0, -b.y0)) * it.xf;
+        let size = o.size();
+        st.rev = st.rev.wrapping_add(1);
+        Ok(json!({"size": [size.0, size.1]}))
+    })
+}
+
+/// Delete a selected anchored object: its mark leaves the text, and the object with it.
+pub(crate) fn delete(s: &mut Session, a: AnchoredSel) -> Result<Value> {
+    // A locked object keeps its place in the text (Delete does nothing to it, as to a locked item).
+    check_unlocked(s, a.story, a.index, "edit.clear")?;
+    let pos = {
+        let st = s.doc()?.doc.story(a.story).ok_or_else(|| bad("edit.clear", "no such story"))?;
+        st.text.match_indices(OBJECT_MARK).nth(a.index).map(|(i, _)| i).ok_or_else(|| bad("edit.clear", "no such anchored object"))?
+    };
+    s.edit(|d, sel| {
+        let st = d.story_mut(a.story).ok_or(designcraft_doc::DocError::NoStory(a.story))?;
+        st.delete(pos..pos + OBJECT_MARK.len_utf8());
+        *sel = designcraft_doc::Selection::default();
+        Ok(json!({"deleted": 1}))
+    })
+}
+
 fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let (sid, k) = object_ref(s, p, "anchored.options")?;
+    check_unlocked(s, sid, k, "anchored.options")?;
     let cur = s.doc()?.doc.story(sid).and_then(|st| st.objects.get(k).cloned()).ok_or_else(|| bad("anchored.options", "no such anchored object"))?;
     let position = position_param(p, &cur.position)?;
     s.edit(|d, _| {
@@ -210,6 +466,7 @@ fn options(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn release(s: &mut Session, p: &Value) -> Result<Value> {
     let (sid, k) = object_ref(s, p, "anchored.release")?;
+    check_unlocked(s, sid, k, "anchored.release")?;
     let d0 = s.doc()?.doc.clone();
     let st = d0.story(sid).ok_or_else(|| bad("anchored.release", "no such story"))?;
     let obj = st.objects.get(k).cloned().ok_or_else(|| bad("anchored.release", "no such anchored object"))?;
@@ -258,6 +515,476 @@ fn release(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A text frame whose story holds a 24 × 40 inline box: (session, story).
+    fn inline_box() -> (Session, StoryId) {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 400], "content": "text", "text": "Before after and more words."})).unwrap();
+        let sid = s.doc().unwrap().doc.item(ItemId(r["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+        let r = s.execute("frame.create", &json!({"rect": [450, 450, 474, 490]})).unwrap();
+        s.execute("anchored.insert", &json!({"ids": [r["id"]], "story": sid.0, "pos": 7})).unwrap();
+        (s, sid)
+    }
+
+    #[test]
+    fn native_resize_keeps_rotated_non_origin_graphic_content_and_stroke_scale() {
+        use designcraft_geom::{Point, Rect, shapes};
+        let (mut s, sid) = inline_box();
+        s.edit(|d, _| {
+            let object = Arc::make_mut(&mut d.story_mut(sid).unwrap().objects[0]);
+            object.item.path = shapes::rectangle(Rect::new(17.0, 23.0, 117.0, 83.0));
+            object.item.xf = Affine::rotate(0.4);
+            object.item.stroke.weight = 3.0;
+            object.item.content = Content::Graphic(designcraft_doc::Graphic {
+                asset: designcraft_doc::AssetId(1),
+                size: (100.0, 60.0),
+                xf: Affine::translate((17.0, 23.0)),
+                clip: None,
+                auto_fit: Default::default(),
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+                layer_options: None,
+            });
+            *object = AnchoredObject::new(object.item.clone(), object.position.clone());
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let before = s.doc().unwrap().doc.story(sid).unwrap().objects[0].item.clone();
+        let Content::Graphic(g) = &before.content else { panic!("graphic") };
+        let picture = before.xf * g.xf;
+        let bounds = before.bounds();
+        s.execute("anchored.resize",&json!({"story":sid.0,"index":0,"from":[bounds.x0,bounds.y0,bounds.x1,bounds.y1],"to":[bounds.x0+10.0,bounds.y0+5.0,bounds.x1,bounds.y1]})).unwrap();
+        let after = &s.doc().unwrap().doc.story(sid).unwrap().objects[0].item;
+        let Content::Graphic(g) = &after.content else { panic!("graphic") };
+        assert_eq!(after.stroke.weight, before.stroke.weight);
+        for (old, new) in before.xf.as_coeffs().into_iter().zip(after.xf.as_coeffs()).take(4) {
+            assert!((old - new).abs() < 1e-8, "frame resize must not stretch/shear the outer stroke transform");
+        }
+        for point in [Point::ORIGIN, Point::new(50.0, 30.0)] {
+            let expected = Affine::translate((-10.0, -5.0)) * picture * point;
+            assert!((after.xf * g.xf * point - expected).hypot() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn content_transform_preserves_native_anchored_selection_frame_and_undo() {
+        let (mut s, sid) = inline_box();
+        s.edit(|d, _| {
+            let item = &mut Arc::make_mut(&mut d.story_mut(sid).unwrap().objects[0]).item;
+            let bounds = item.inner_bounds();
+            item.content = Content::Graphic(designcraft_doc::Graphic {
+                asset: designcraft_doc::AssetId(1),
+                size: (24.0, 40.0),
+                xf: Affine::translate((bounds.x0, bounds.y0)),
+                clip: None,
+                auto_fit: Default::default(),
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+                layer_options: None,
+            });
+            Ok(Value::Null)
+        })
+        .unwrap();
+        s.execute("anchored.select", &json!({"story":sid.0,"index":0})).unwrap();
+        let selection = s.doc().unwrap().selection.clone();
+        let original = s.doc().unwrap().doc.story(sid).unwrap().objects[0].clone();
+        let before = serde_json::to_value(&*s.doc().unwrap().doc).unwrap();
+        s.begin_interaction("Image content").unwrap();
+        s.preview("anchored.contentTransform", json!({"dx":8.0,"dy":-3.0,"scale":1.2})).unwrap();
+        s.commit_interaction().unwrap();
+        let current = s.doc().unwrap().doc.story(sid).unwrap().objects[0].clone();
+        assert_eq!(current.item.path, original.item.path);
+        assert_eq!(current.item.xf, original.item.xf);
+        assert_eq!(current.position, original.position);
+        assert_ne!(current.item.content, original.item.content);
+        assert_eq!(s.doc().unwrap().selection, selection);
+        assert!(s.doc().unwrap().selection.items.is_empty());
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(serde_json::to_value(&*s.doc().unwrap().doc).unwrap(), before);
+        let error = s.execute("anchored.contentTransform", &json!({"scale":0})).unwrap_err();
+        assert!(error.to_string().contains("invalid scale"));
+        assert_eq!(serde_json::to_value(&*s.doc().unwrap().doc).unwrap(), before);
+    }
+
+    #[test]
+    fn explicit_caption_links_survive_text_copy_and_native_resize_and_clear_on_delete() {
+        let (mut s, sid) = inline_box();
+        s.edit(|d, _| {
+            let obj = Arc::make_mut(&mut d.story_mut(sid).unwrap().objects[0]);
+            obj.item.content = Content::Graphic(designcraft_doc::Graphic {
+                asset: designcraft_doc::AssetId(1),
+                size: (24.0, 40.0),
+                xf: Affine::IDENTITY,
+                clip: None,
+                auto_fit: Default::default(),
+                fit_align: 4,
+                crop: [0.0; 4],
+                wrap: Default::default(),
+                fill: Default::default(),
+                layer_options: None,
+            });
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let caption = s.execute("frame.create", &json!({"rect":[450,300,480,320],"content":"text","text":"Caption"})).unwrap();
+        s.execute("anchored.insert", &json!({"ids":[caption["id"]],"story":sid.0,"pos":10})).unwrap();
+        let image = s.doc().unwrap().doc.story(sid).unwrap().objects[0].item.id;
+        let caption = ItemId(caption["id"].as_u64().unwrap());
+        s.execute("anchored.linkCaption", &json!({"image":image.0,"caption":caption.0})).unwrap();
+        s.execute("anchored.select", &json!({"story":sid.0,"index":0})).unwrap();
+        s.execute("anchored.resize", &json!({"from":[0,0,24,40],"to":[0,0,20,30]})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().objects[0].caption_id, Some(caption));
+        let source = s.doc().unwrap().doc.story(sid).unwrap().clone();
+        s.edit(|d, _| {
+            let mut copy = source.extract(0..source.len());
+            d.adopt_anchored_from(&mut copy, &d.clone());
+            let graphic = copy.objects.iter().find(|o| matches!(o.item.content, Content::Graphic(_))).unwrap();
+            let text = copy.objects.iter().find(|o| o.item.text_frame().is_some()).unwrap();
+            assert_eq!(graphic.caption_id, Some(text.item.id));
+            Ok(Value::Null)
+        })
+        .unwrap();
+        s.execute("anchored.select", &json!({"story":sid.0,"index":1})).unwrap();
+        s.execute("edit.clear", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().objects[0].caption_id, None);
+    }
+
+    /// A real graphic and a valid text-frame caption for command rejection and edit tests.
+    fn review_fixture() -> (Session, StoryId, ItemId, ItemId) {
+        use designcraft_doc::{AssetId, Graphic, Shape};
+        use designcraft_geom::{Rect, shapes};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let host = s.execute("frame.create", &json!({"rect": [72,72,400,500], "content":"text", "text":"Body"})).unwrap();
+        let sid = StoryId(host["story"].as_u64().unwrap());
+        let caption = s.execute("frame.create", &json!({"rect": [0,0,100,30], "content":"text", "text":"Caption"})).unwrap();
+        let caption = ItemId(caption["id"].as_u64().unwrap());
+        s.edit(|d, _| {
+            let item = d.item(caption).unwrap().clone();
+            for spread in &mut d.spreads {
+                Arc::make_mut(spread).items.retain(|i| i.id != caption);
+            }
+            d.story_mut(sid).unwrap().insert_object(0, AnchoredObject::new(item, Default::default()));
+            Ok(json!({}))
+        })
+        .unwrap();
+        let id = ItemId(s.doc().unwrap().doc.next_id);
+        let layer = s.doc().unwrap().doc.default_layer();
+        let mut item = Item::new(id, layer, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 60.0)));
+        item.content = Content::Graphic(Graphic {
+            layer_options: None,
+            asset: AssetId(1),
+            size: (100.0, 60.0),
+            xf: Affine::IDENTITY,
+            clip: None,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill: Default::default(),
+        });
+        s.edit(|d, _| {
+            d.alloc();
+            d.story_mut(sid).unwrap().insert_object(0, AnchoredObject::new(item, Default::default()));
+            Ok(json!({}))
+        })
+        .unwrap();
+        s.execute("anchored.linkCaption", &json!({"image":id.0, "caption":caption.0})).unwrap();
+        s.doc().unwrap().doc.check().unwrap();
+        (s, sid, id, caption)
+    }
+
+    #[test]
+    fn review_formatted_paste_remaps_caption_links() {
+        for nested in [false, true] {
+            let (mut s, mut sid, image, caption) = review_fixture();
+            if nested {
+                let host = s.doc().unwrap().doc.story(sid).unwrap().frames[0];
+                let outer = s.execute("frame.create", &json!({"rect":[72,72,500,650],"content":"text","text":"Outer"})).unwrap();
+                sid = StoryId(outer["story"].as_u64().unwrap());
+                s.edit(|d, _| {
+                    let item = d.item(host).unwrap().clone();
+                    for spread in &mut d.spreads {
+                        Arc::make_mut(spread).items.retain(|i| i.id != host);
+                    }
+                    d.story_mut(sid).unwrap().insert_object(0, AnchoredObject::new(item, Default::default()));
+                    Ok(json!({}))
+                })
+                .unwrap();
+            }
+            let len = s.doc().unwrap().doc.story(sid).unwrap().len();
+            s.doc_mut().unwrap().selection.text = Some(designcraft_doc::TextSel { story: sid, anchor: 0, focus: len, frame: None, cell: None });
+            s.execute("edit.copy", &json!({})).unwrap();
+            let target = s.execute("frame.create", &json!({"rect":[420,72,700,500],"content":"text"})).unwrap()["story"].as_u64().unwrap();
+            let target = StoryId(target);
+            s.doc_mut().unwrap().selection.text = Some(designcraft_doc::TextSel { story: target, anchor: 0, focus: 0, frame: None, cell: None });
+            s.execute("edit.paste", &json!({})).unwrap();
+            let d = &s.doc().unwrap().doc;
+            let mut copied = d.story(target).unwrap();
+            if nested {
+                copied = d.story(copied.objects[0].item.text_frame().unwrap().story).unwrap();
+            }
+            let objects = &copied.objects;
+            assert_ne!(objects[0].item.id, image);
+            assert_ne!(objects[1].item.id, caption);
+            assert_eq!(objects[0].caption_id, Some(objects[1].item.id));
+            d.check().unwrap();
+            designcraft_format::load(&designcraft_format::save(d).unwrap()).unwrap();
+        }
+    }
+
+    /// A partial text copy must not retain a caption reference into the source document.
+    #[test]
+    fn review_adoption_clears_uncopied_caption_link() {
+        let (s, sid, _, _) = review_fixture();
+        let source = s.doc().unwrap().doc.clone();
+        let mut slice = source.story(sid).unwrap().extract(0..OBJECT_MARK.len_utf8());
+        let mut target = (*source).clone();
+        target.adopt_anchored_from(&mut slice, &source);
+        assert_eq!(slice.objects[0].caption_id, None);
+        assert_ne!(slice.objects[0].item.id, source.story(sid).unwrap().objects[0].item.id);
+        let mut slice = source.story(sid).unwrap().extract(0..source.story(sid).unwrap().len());
+        target.adopt_anchored(&mut slice, &|id| source.stories.get(&id).cloned());
+        assert_eq!(slice.objects[0].caption_id, Some(slice.objects[1].item.id));
+    }
+
+    #[test]
+    fn linking_caption_never_guesses_body_text_or_accepts_non_graphics() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let host = s.execute("frame.create", &json!({"rect": [72, 72, 400, 500], "content": "text", "text": "Caption\nBody text."})).unwrap();
+        let sid = host["story"].as_u64().unwrap();
+        let shape = s.execute("frame.create", &json!({"rect": [420, 72, 510, 150]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("anchored.insert", &json!({"ids": [shape], "story": sid, "pos": 0})).unwrap();
+        assert!(s.execute("anchored.linkCaption", &json!({"image": shape, "caption": shape})).is_err());
+        assert!(s.execute("anchored.linkCaption", &json!({"image": shape, "caption": 999999})).is_err());
+        let story = s.doc().unwrap().doc.story(StoryId(sid)).unwrap();
+        assert!(story.text.contains("Caption\nBody text."));
+        assert_eq!(story.objects.len(), 1);
+        assert_eq!(story.objects[0].caption_id, None);
+        s.doc().unwrap().doc.check().unwrap();
+    }
+
+    /// Review of #1195: an anchored selection follows its object through edits of the story. An
+    /// object inserted before it moves it along; resizing it keeps it selected; deleting its
+    /// text deletes it from the selection too, so Delete never takes another object.
+    #[test]
+    fn an_anchored_selection_follows_its_object() {
+        let (mut s, sid) = inline_box();
+        let id = |s: &Session, k: usize| s.doc().unwrap().doc.story(sid).unwrap().objects[k].item.id;
+        s.execute("anchored.select", &json!({"story": sid.0, "index": 0})).unwrap();
+        let selected = id(&s, 0);
+        // Another object anchored at the start of the story, before the selected one.
+        let r = s.execute("frame.create", &json!({"rect": [450, 300, 470, 320]})).unwrap();
+        s.execute("anchored.insert", &json!({"ids": [r["id"]], "story": sid.0, "pos": 0})).unwrap();
+        // The selected object is now the second.
+        let st = s.doc_mut().unwrap();
+        st.selection = designcraft_doc::Selection { anchored: Some(AnchoredSel { story: sid, index: 1 }), ..Default::default() };
+        assert_eq!(id(&s, 1), selected);
+        // An edit that inserts an object before it: the selection moves with it.
+        s.edit(|d, _| {
+            let st = d.story_mut(sid).unwrap();
+            let first = (*st.objects[0]).clone();
+            let mut copy = first;
+            copy.item.id = ItemId(9_999);
+            st.insert_object(0, copy);
+            Ok(())
+        })
+        .unwrap();
+        let a = s.doc().unwrap().selection.anchored.unwrap();
+        assert_eq!((a.index, id(&s, a.index)), (2, selected), "follows its object");
+        // Resizing keeps it selected.
+        s.execute("anchored.resize", &json!({"from": [0, 0, 24, 40], "to": [0, 0, 30, 40]})).unwrap();
+        assert_eq!(s.doc().unwrap().selection.anchored.map(|a| a.index), Some(2));
+        // Its text deleted with the object: nothing stays selected, rather than another object.
+        let pos = s.doc().unwrap().doc.story(sid).unwrap().text.match_indices(designcraft_doc::OBJECT_MARK).nth(2).unwrap().0;
+        s.edit(|d, _| {
+            d.story_mut(sid).unwrap().delete(pos..pos + designcraft_doc::OBJECT_MARK.len_utf8());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(s.doc().unwrap().selection.anchored, None);
+        let _ = s.execute("edit.clear", &json!({}));
+        assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().objects.len(), 2, "Delete took nothing");
+    }
+
+    /// A locked anchored object, one on a locked layer, or one in a locked frame or a frame on a
+    /// locked layer can't be selected, resized, deleted, changed in Anchored Object Options or
+    /// released: it stays in the text with its marker.
+    #[test]
+    fn locked_anchored_objects_are_left_alone() {
+        type Lock = fn(&mut designcraft_doc::Document, StoryId);
+        let lock_object: Lock = |d, sid| Arc::make_mut(&mut d.story_mut(sid).unwrap().objects[0]).item.locked = true;
+        let lock_object_layer: Lock = |d, sid| {
+            let layer = d.story(sid).unwrap().objects[0].item.layer;
+            d.layers.iter_mut().find(|l| l.id == layer).unwrap().locked = true;
+        };
+        let lock_frame: Lock = |d, sid| {
+            let f = d.story(sid).unwrap().frames[0];
+            d.item_mut(f).unwrap().locked = true;
+        };
+        let lock_frame_layer: Lock = |d, sid| {
+            let f = d.story(sid).unwrap().frames[0];
+            let layer = d.item(f).unwrap().layer;
+            d.layers.iter_mut().find(|l| l.id == layer).unwrap().locked = true;
+        };
+        for (what, lock) in
+            [("object", lock_object), ("its layer", lock_object_layer), ("its frame", lock_frame), ("its frame's layer", lock_frame_layer)]
+        {
+            let (mut s, sid) = inline_box();
+            // Selected before it is locked, so Delete and Resize meet the lock themselves.
+            s.execute("anchored.select", &json!({"story": sid.0, "index": 0})).unwrap();
+            s.edit(|d, _| {
+                lock(d, sid);
+                Ok(Value::Null)
+            })
+            .unwrap();
+            assert!(s.execute("anchored.select", &json!({"story": sid.0, "index": 0})).is_err(), "{what}: select");
+            assert!(s.execute("anchored.resize", &json!({"from": [0, 0, 24, 40], "to": [0, 0, 24, 60]})).is_err(), "{what}: resize");
+            assert!(s.execute("edit.clear", &json!({})).is_err(), "{what}: delete");
+            // Anchored Object Options and Release (on the selected object, as from the menu).
+            assert!(s.execute("anchored.options", &json!({"position": "aboveLine"})).is_err(), "{what}: options");
+            assert!(s.execute("anchored.release", &json!({})).is_err(), "{what}: release");
+            let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
+            assert_eq!(st.objects.len(), 1, "{what}: the object stays");
+            assert_eq!(st.text.matches(OBJECT_MARK).count(), 1, "{what}: and its marker");
+            assert_eq!(st.objects[0].size(), (24.0, 40.0), "{what}: at its size");
+            assert!(matches!(st.objects[0].position, AnchorPosition::Inline { .. }), "{what}: inline still");
+        }
+    }
+
+    /// Placing a graphic selects the new frame alone: a selected anchored object is deselected.
+    #[test]
+    fn placing_a_graphic_deselects_an_anchored_object() {
+        let (mut s, sid) = inline_box();
+        s.execute("anchored.select", &json!({"story": sid.0, "index": 0})).unwrap();
+        // A video (any bytes: media is placed by its name) gets a media frame of its own.
+        let b64 = crate::cmd::base64_encode(b"not really a video");
+        let r = s.execute("file.place", &json!({"name": "clip.mp4", "base64": b64, "x": 500, "y": 500})).unwrap();
+        let sel = s.doc().unwrap().selection.clone();
+        assert_eq!(sel.items, [ItemId(r["id"].as_u64().unwrap())]);
+        assert_eq!(sel.anchored, None, "not both the new frame and the anchored object");
+    }
+
+    #[test]
+    fn a_selected_inline_object_resizes_and_the_line_follows() {
+        let (mut s, sid) = inline_box();
+        s.execute("anchored.select", &json!({"story": sid.0, "index": 0})).unwrap();
+        let sel = s.doc().unwrap().selection.clone();
+        assert_eq!(sel.anchored, Some(AnchoredSel { story: sid, index: 0 }));
+        assert!(sel.items.is_empty() && sel.text.is_none() && !sel.is_empty());
+        // Taller by its bottom handle: the line grows to fit it; its top-left stays at the origin.
+        let r = s.execute("anchored.resize", &json!({"from": [0, 0, 24, 40], "to": [0, 0, 24, 60]})).unwrap();
+        assert_eq!(r["size"], json!([24.0, 60.0]));
+        let d = s.doc().unwrap().doc.clone();
+        let b = d.story(sid).unwrap().objects[0].item.bounds();
+        assert!(b.x0.abs() < 1e-9 && b.y0.abs() < 1e-9, "{b:?}");
+        let cs = s.cache.get(&d, sid, None);
+        let o = &cs.frames[0].objects[0];
+        assert!(cs.frames[0].lines[o.line].ascent >= 60.0);
+        // Narrower from its left handle: still at the origin, 10 pt wide.
+        s.execute("anchored.resize", &json!({"from": [0, 0, 24, 60], "to": [14, 0, 24, 60]})).unwrap();
+        let o = s.doc().unwrap().doc.story(sid).unwrap().objects[0].clone();
+        assert_eq!(o.size(), (10.0, 60.0));
+        assert!(o.item.bounds().x0.abs() < 1e-9);
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().objects[0].size(), (24.0, 40.0));
+    }
+
+    #[test]
+    fn a_left_or_top_handle_crops_that_side_of_the_picture() {
+        let (mut s, sid) = inline_box();
+        let graphic = designcraft_doc::Graphic {
+            asset: designcraft_doc::AssetId(1),
+            size: (24.0, 40.0),
+            xf: Affine::IDENTITY,
+            clip: None,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill: Default::default(),
+            layer_options: Default::default(),
+        };
+        s.edit(|d, _| {
+            let it = &mut Arc::make_mut(&mut d.story_mut(sid).unwrap().objects[0]).item;
+            // At the frame's top-left, in its inner space.
+            let inner = it.inner_bounds();
+            it.content = Content::Graphic(designcraft_doc::Graphic { xf: Affine::translate((inner.x0, inner.y0)), ..graphic.clone() });
+            Ok(Value::Null)
+        })
+        .unwrap();
+        // The picture's top-left relative to the frame's.
+        let offset = |s: &Session| {
+            let it = s.doc().unwrap().doc.story(sid).unwrap().objects[0].item.clone();
+            let Content::Graphic(g) = &it.content else { panic!() };
+            let b = it.bounds();
+            ((it.xf * g.xf) * designcraft_geom::Point::ORIGIN - designcraft_geom::Point::new(b.x0, b.y0), b)
+        };
+        s.execute("anchored.select", &json!({"story": sid.0, "index": 0})).unwrap();
+        // The left handle 10 pt right and the top handle 20 pt down: the picture stayed put while
+        // those edges moved, so its left 10 and top 20 points are cropped.
+        s.execute("anchored.resize", &json!({"from": [0, 0, 24, 40], "to": [10, 20, 24, 40]})).unwrap();
+        let (d, b) = offset(&s);
+        assert!((b.width() - 14.0).abs() < 1e-9 && (b.height() - 20.0).abs() < 1e-9 && b.x0.abs() < 1e-9 && b.y0.abs() < 1e-9, "{b:?}");
+        assert!((d.x + 10.0).abs() < 1e-9 && (d.y + 20.0).abs() < 1e-9, "{d:?}");
+        // The right and bottom handles leave the picture at the frame's top-left.
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("anchored.resize", &json!({"from": [0, 0, 24, 40], "to": [0, 0, 30, 50]})).unwrap();
+        let (d, _) = offset(&s);
+        assert!(d.x.abs() < 1e-9 && d.y.abs() < 1e-9, "{d:?}");
+    }
+
+    #[test]
+    fn delete_removes_a_selected_anchored_object_from_the_text() {
+        let (mut s, sid) = inline_box();
+        let before = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
+        s.execute("anchored.select", &json!({"story": sid.0, "index": 0})).unwrap();
+        assert_eq!(s.execute("edit.clear", &json!({})).unwrap()["deleted"], 1);
+        let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
+        assert!(st.objects.is_empty() && !st.text.contains(OBJECT_MARK));
+        assert!(s.doc().unwrap().selection.is_empty());
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, before);
+        s.doc().unwrap().doc.check().unwrap();
+    }
+
+    #[test]
+    fn options_and_release_act_on_the_selected_anchored_object() {
+        let (mut s, sid) = inline_box();
+        s.execute("anchored.select", &json!({"story": sid.0, "index": 0})).unwrap();
+        s.execute("anchored.options", &json!({"position": "aboveLine"})).unwrap();
+        assert!(matches!(s.doc().unwrap().doc.story(sid).unwrap().objects[0].position, AnchorPosition::AboveLine { .. }));
+        s.execute("anchored.release", &json!({})).unwrap();
+        assert!(s.doc().unwrap().doc.story(sid).unwrap().objects.is_empty());
+        assert_eq!(s.doc().unwrap().selection.items.len(), 1, "the released item is selected");
+    }
+
+    #[test]
+    fn selecting_items_drops_an_anchored_selection_and_bad_input_is_refused() {
+        let (mut s, sid) = inline_box();
+        assert!(s.execute("anchored.select", &json!({"story": sid.0, "index": 5})).is_err());
+        assert!(s.execute("anchored.select", &json!({"story": 999_999, "index": 0})).is_err());
+        s.execute("anchored.select", &json!({"story": sid.0, "index": 0})).unwrap();
+        for bad in [
+            json!({"from": [0, 0, 0, 40], "to": [0, 0, 24, 40]}),
+            json!({"from": [0, 0, 24, 40], "to": [0, 0, "wide", 40]}),
+            json!({"to": [0, 0, 1, 1]}),
+        ] {
+            assert!(s.execute("anchored.resize", &bad).is_err(), "{bad}");
+        }
+        // Dragged inside out or to nothing: at least a point each way.
+        s.execute("anchored.resize", &json!({"from": [0, 0, 24, 40], "to": [24, 40, 24, 40]})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().objects[0].size(), (1.0, 1.0));
+        s.execute("selection.set", &json!({"ids": []})).unwrap();
+        assert!(s.doc().unwrap().selection.anchored.is_none());
+    }
 
     #[test]
     fn inline_object_flows_with_text_and_releases() {

@@ -207,30 +207,17 @@ impl<'a> Exporter<'a> {
         let b = doc.settings.bleed;
         self.clip = Rect::new(bounds.x0 - b[2].max(b[3]), bounds.y0 - b[0], bounds.x1 + b[2].max(b[3]), bounds.y1 + b[1]);
         let page_name = doc.page_name(abs);
-        // What the canvas hides: this page's overrides and those of the parent pages behind it.
-        let overridden = doc.page_loc(abs).map(|(si, pi)| doc.overridden_parent_items(designcraft_doc::SpreadRef::Doc(si), pi)).unwrap_or_default();
+        // Parent items through the whole based-on chain, as drawing and PDF export show them.
+        let shown = doc.shown_parent_items(designcraft_doc::SpreadRef::Doc(si), pi);
         for layer in doc.layers.iter().rev() {
             if !layer.visible || !layer.printable {
                 continue;
             }
-            if page.show_parent_items
-                && let Some((ppi, ppage)) = doc.parent_page_for(abs)
-                && let Some(parent) = doc.parents.get(ppi)
-                && let Some(pp) = parent.pages.get(ppage)
-            {
-                let dx = page.x - pp.x;
-                for it in &parent.items {
-                    if it.layer != layer.id || overridden.contains(&it.id) {
-                        continue;
-                    }
-                    if parent.pages.len() > 1 && parent.page_at_x(it.bounds().center().x) != Some(ppage) {
-                        continue;
-                    }
-                    // Parent items compose per page (page numbers, running heads).
-                    self.page = Some(abs);
-                    self.item(it, Affine::translate((dx, 0.0)), 1.0);
-                    self.page = None;
-                }
+            for s in shown.iter().filter(|s| s.item.layer == layer.id) {
+                // Parent items compose per page (page numbers, running heads).
+                self.page = Some(abs);
+                self.item(s.item, Affine::translate((s.dx, 0.0)), 1.0);
+                self.page = None;
             }
             for it in &sp.items {
                 if it.layer == layer.id {
@@ -416,8 +403,9 @@ impl<'a> Exporter<'a> {
         if stroke.is_none() || stroke.weight <= 0.0 {
             return craft_pptx::Line::none();
         }
-        if matches!(stroke.kind, StrokeType::Wavy | StrokeType::Hashed | StrokeType::Stripes { .. } | StrokeType::Style { .. }) {
-            self.warn("wavy, hashed, striped and custom stroke styles are exported as solid lines");
+        let kind = self.doc.stroke_kind(&stroke.kind);
+        if matches!(kind, StrokeType::Wavy | StrokeType::Hashed | StrokeType::Stripes { .. }) {
+            self.warn("wavy, hashed and striped stroke styles are exported as solid lines");
         }
         if stroke.align == StrokeAlign::Outside {
             self.warn("strokes aligned outside are centred on the path (PowerPoint has centre and inside only)");
@@ -443,7 +431,7 @@ impl<'a> Exporter<'a> {
                 StrokeAlign::Inside => craft_pptx::style::LineAlign::Inside,
                 StrokeAlign::Center | StrokeAlign::Outside => craft_pptx::style::LineAlign::Center,
             }),
-            compound: Some(match stroke.kind {
+            compound: Some(match kind {
                 StrokeType::ThickThin => craft_pptx::style::Compound::ThickThin,
                 StrokeType::ThinThick => craft_pptx::style::Compound::ThinThick,
                 StrokeType::ThinThin | StrokeType::ThickThick => craft_pptx::style::Compound::Double,
@@ -452,21 +440,20 @@ impl<'a> Exporter<'a> {
             }),
             ..Default::default()
         };
-        match &stroke.kind {
-            StrokeType::Dashed { pattern } if pattern.iter().any(|length| *length > 0.0) => {
-                let mut pattern = pattern.iter().map(|length| length.max(0.0)).collect::<Vec<_>>();
-                if pattern.len() % 2 == 1 {
-                    pattern.extend(pattern.clone());
-                }
-                let pairs = pattern
-                    .chunks(2)
-                    .filter_map(|pair| pair.first().zip(pair.get(1)))
-                    .map(|(dash, gap)| (*dash / stroke.weight, *gap / stroke.weight))
-                    .collect();
-                line.dash = Some(craft_pptx::style::Dash::Custom { pattern: pairs });
+        // Resolve empty Dashed patterns through StrokeType::dashes so the built-in
+        // dashed style with no array of its own still exports dashed (#1467).
+        if let Some(mut pattern) = kind.dashes(stroke.weight).filter(|p| stroke.weight > 0.0 && p.len() <= designcraft_doc::MAX_DASH_ENTRIES) {
+            if pattern.len() % 2 == 1 {
+                pattern.extend(pattern.clone());
             }
-            StrokeType::Dotted => line.dash = Some(craft_pptx::style::Dash::Preset { name: "sysDot".into() }),
-            _ => {}
+            let pairs = pattern
+                .chunks(2)
+                .filter_map(|pair| pair.first().zip(pair.get(1)))
+                .map(|(dash, gap)| (*dash / stroke.weight, *gap / stroke.weight))
+                .collect();
+            line.dash = Some(craft_pptx::style::Dash::Custom { pattern: pairs });
+        } else if matches!(kind, StrokeType::Dotted) {
+            line.dash = Some(craft_pptx::style::Dash::Preset { name: "sysDot".into() });
         }
         let end = |arrow: Arrowhead| {
             match arrow {

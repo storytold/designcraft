@@ -86,9 +86,9 @@ fn choice(ui: &mut Ui, d: &mut Dialog, key: &str, label: String, entries: &[(Str
     }
 }
 
-/// The text a dialog shows for its status line, if it has one.
-fn status(d: &Dialog) -> Option<String> {
-    d.fields.get("status").and_then(Value::as_str).map(str::to_owned)
+/// The text a dialog shows for its status line, if it has one, in the interface language.
+fn status(app: &DesignApp, d: &Dialog) -> Option<String> {
+    d.fields.get("status").and_then(Value::as_str).map(|s| crate::i18n::tr(&app.ui.language, s).to_owned())
 }
 
 /// The import warnings of an alert: each line's text and the frame it names, if any.
@@ -169,9 +169,10 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         tr(app, "Saved as DesignCraft, the document keeps everything."),
         tr(app, "Don't ask again for this document"),
     );
-    let (notes, endnotes) = (count("editorialNotes"), count("endnotes"));
+    let (notes, endnotes, exceptions) = (count("editorialNotes"), count("endnotes"), count("hyphenationExceptions"));
     let note_line = tr(app, "{} editorial note(s)").replace("{}", &notes.to_string());
     let endnote_line = tr(app, "{} endnote(s): their text stays as plain text in the endnote frame").replace("{}", &endnotes.to_string());
+    let exception_line = tr(app, "{} hyphenation exception(s)").replace("{}", &exceptions.to_string());
     Stack::new().id_salt("simple_idml_loss").fill_width().show(ui, |ui, _| {
         Text::new(lead.clone()).show(ui);
         if notes > 0 {
@@ -179,6 +180,9 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         }
         if endnotes > 0 {
             Text::new(format!("•  {endnote_line}")).shade(Shade::Muted).show(ui);
+        }
+        if exceptions > 0 {
+            Text::new(format!("•  {exception_line}")).shade(Shade::Muted).show(ui);
         }
         Text::new(keeps.clone()).show(ui);
         check(ui, d, "dontAskAgain", again.clone(), true);
@@ -238,7 +242,7 @@ fn go_to_row(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
             }
             Field::new(row.clone()).id_salt("simple_row_number").show(ui, |ui, _| text_field(ui, d, "row", row.clone()));
         });
-        if let Some(message) = status(d) {
+        if let Some(message) = status(app, d) {
             Text::new(message).shade(Shade::Muted).show(ui);
         }
     });
@@ -367,7 +371,7 @@ fn parent_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
             Field::new(name.clone()).id_salt("simple_parent_name").show(ui, |ui, _| text_field(ui, d, "name", name.clone()));
             Field::new(based.clone()).id_salt("simple_parent_based").show(ui, |ui, _| choice(ui, d, "basedOn", based.clone(), &bases, true));
         });
-        if let Some(message) = status(d) {
+        if let Some(message) = status(app, d) {
             Text::new(message).show(ui);
         }
     });
