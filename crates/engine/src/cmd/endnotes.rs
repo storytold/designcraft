@@ -281,6 +281,44 @@ mod tests {
         assert_eq!(shown(&s), "Endnotes\n1\tEarlier!\n2\tOne Two");
     }
 
+    /// Where the endnote frame's text repeats, comparing it before and after an edit can't tell where the edit was; the
+    /// caret can. Deleting the generated "1\t" before an endnote that starts with "1\t" leaves the endnote alone, and
+    /// deleting the endnote's own "1\t" takes it out of the endnote. With Track Changes on, typing over endnote text in
+    /// the frame marks the old text deleted in the endnote too, so Accept All leaves only the new text.
+    #[test]
+    fn endnote_frame_edits_go_where_they_were_made() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "1\tText"})).unwrap();
+        let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let note = |s: &Session| s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text.clone();
+        let shown = |s: &Session| s.doc().unwrap().doc.stories[&esid].text.clone();
+        let delete = |s: &mut Session, at: usize, len: usize| {
+            s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at + len})).unwrap();
+            s.execute("text.delete", &json!({})).unwrap();
+        };
+        let numbered = shown(&s);
+        let own = numbered.rfind("1\tText").unwrap();
+        assert!(numbered[..own].ends_with("1\t"), "the generated number comes right before: {numbered:?}");
+        // The generated number: dropped by the rebuild, the endnote unchanged.
+        delete(&mut s, own - 2, 2);
+        assert_eq!((note(&s).as_str(), shown(&s)), ("1\tText", numbered.clone()));
+        // The endnote's own "1\t": out of the endnote.
+        delete(&mut s, own, 2);
+        assert_eq!(note(&s), "Text");
+        // Typed over with Track Changes on: the replaced text is marked deleted in the endnote, not kept.
+        s.execute("changes.track", &json!({"on": true})).unwrap();
+        let at = shown(&s).rfind("Text").unwrap();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at + "Text".len()})).unwrap();
+        s.execute("text.insert", &json!({"text": "Note"})).unwrap();
+        s.execute("changes.acceptAll", &json!({})).unwrap();
+        assert_eq!(note(&s), "Note");
+        assert!(shown(&s).ends_with("\tNote"), "{:?}", shown(&s));
+    }
+
     #[test]
     fn deleting_an_endnote_keeps_the_caret_on_its_character() {
         let mut s = Session::new();

@@ -191,7 +191,13 @@ impl crate::Document {
     /// generated, so an edit to them is dropped by the rebuild, as is text holding notes, anchored objects or other
     /// marks an endnote can't hold. An endnote's paragraphs show as one line in the frame (each return as a space of the
     /// same length), so positions in the frame are positions in the endnote.
-    pub fn keep_endnote_frame_text(&mut self, before: &crate::Document) {
+    ///
+    /// Comparing the texts can leave the edit's place open when text repeats: deleting a generated "1\t" just before an
+    /// endnote that starts with "1\t" reads the same as deleting the endnote's own. `caret`, the caret in the endnote
+    /// frame after the edit (it ends the new text), says which; without it the edit is kept only when every place it
+    /// could have been is inside one endnote. Formats changed on the endnote's text around the edit (a deletion marked
+    /// by Track Changes, while the typing replacing it is inserted) go into the endnote with the edit.
+    pub fn keep_endnote_frame_text(&mut self, before: &crate::Document, caret: Option<usize>) {
         const MARKS: [char; 8] = [
             crate::notes::FOOTNOTE_REF,
             ENDNOTE_REF,
@@ -222,11 +228,54 @@ impl crate::Document {
         while !old.text.is_char_boundary(a.len() - s) || !cur.text.is_char_boundary(b.len() - s) {
             s = s.saturating_sub(1);
         }
-        let (old_end, new_end) = (a.len() - s, b.len() - s);
-        let Some((owner, id, r)) = spans.into_iter().find(|(_, _, r)| r.start <= p && old_end <= r.end) else { return };
+        let (dl, nl) = (a.len() - s - p, b.len() - s - p);
+        // Every place the same change could have been: it can move one byte left while the byte it gives up at its end
+        // is the one it takes in at its start, in the old text and the new alike.
+        let mut first = p;
+        while first > 0 && a[first - 1 + dl] == b[first - 1 + nl] {
+            first -= 1;
+        }
+        let whole = |q: usize| {
+            old.text.is_char_boundary(q) && old.text.is_char_boundary(q + dl) && cur.text.is_char_boundary(q) && cur.text.is_char_boundary(q + nl)
+        };
+        let places: Vec<usize> = (first..=p).filter(|&q| whole(q)).collect();
+        let note_of = |q: usize| spans.iter().position(|(_, _, r)| r.start <= q && q + dl <= r.end);
+        let p = match caret.and_then(|c| c.checked_sub(nl)).filter(|q| places.contains(q)) {
+            Some(q) => q,
+            None => {
+                // No caret to tell: keep the edit only if it is in the same endnote wherever it was.
+                let Some(&q) = places.last() else { return };
+                let n = note_of(q);
+                if n.is_none() || places.iter().any(|&o| note_of(o) != n) {
+                    return;
+                }
+                q
+            }
+        };
+        let (old_end, new_end) = (p + dl, p + nl);
+        let Some((owner, id, r)) = note_of(p).map(|i| spans[i].clone()) else { return };
         if cur.text[p..new_end].contains(MARKS) {
             return;
         }
+        // The endnote's text around the edit, before and after it: where its formats changed (Track Changes marking
+        // replaced text deleted), the endnote takes the new ones.
+        let runs_in = |st: &Story, x: std::ops::Range<usize>| -> Vec<(std::ops::Range<usize>, CharFormat)> {
+            st.runs()
+                .filter_map(|(y, f)| {
+                    let (u, v) = (y.start.max(x.start), y.end.min(x.end));
+                    (u < v).then(|| (u - x.start..v - x.start, f.clone()))
+                })
+                .collect()
+        };
+        let tail = r.end - old_end;
+        let restyled: Vec<(usize, Vec<(std::ops::Range<usize>, CharFormat)>)> =
+            [(r.start..p, r.start..p, 0), (old_end..r.end, new_end..new_end + tail, p - r.start + nl)]
+                .into_iter()
+                .filter_map(|(was, now, at)| {
+                    let runs = runs_in(cur, now);
+                    (runs != runs_in(old, was)).then_some((at, runs))
+                })
+                .collect();
         // The new text with its formats, as typed.
         let pieces: Vec<(String, CharFormat)> = cur
             .runs()
@@ -245,6 +294,11 @@ impl crate::Document {
         for (t, f) in pieces {
             note.text.insert_with(at, &t, f);
             at += t.len();
+        }
+        for (at, runs) in restyled {
+            for (x, f) in runs {
+                note.text.format_chars(at + x.start..at + x.end, |c| *c = f.clone());
+            }
         }
     }
 
