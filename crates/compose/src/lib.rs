@@ -6590,8 +6590,7 @@ fn hyphenation_points(
             let keep = match token {
                 Some((start, end, keep)) if start <= a && b <= end => keep,
                 _ => {
-                    let start = text[..a].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
-                    let end = text[b..].find(char::is_whitespace).map_or(text.len(), |i| b + i);
+                    let std::ops::Range { start, end } = hyphen::token_around(text, a..b);
                     let keep = hyphen::keep_whole(&text[start..end]);
                     token = Some((start, end, keep));
                     keep

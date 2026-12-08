@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use designcraft_compose::hyphen;
 use designcraft_compose::shape::HIDDEN;
-use designcraft_doc::{CharProps, Document, ItemId, ParaProps, Story};
+use designcraft_doc::{CharFormat, CharProps, Document, ItemId, ParaProps, Story};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::Issue;
@@ -16,20 +16,29 @@ use super::Issue;
 pub(super) type Found = BTreeMap<String, (Option<ItemId>, String)>;
 
 /// A story with the byte ranges of it that composition shows (conditional text that is switched
-/// off is not set). Taken once per story, and only when a run asks for them.
+/// off is not set) and its runs. Each is taken once per story, and only when a run asks for it.
 pub(super) struct StoryText<'a> {
     d: &'a Document,
     story: &'a Story,
     shown: OnceCell<Vec<Range<usize>>>,
+    runs: OnceCell<Vec<(Range<usize>, &'a CharFormat)>>,
 }
 
 impl<'a> StoryText<'a> {
     pub(super) fn new(d: &'a Document, story: &'a Story) -> Self {
-        Self { d, story, shown: OnceCell::new() }
+        Self { d, story, shown: OnceCell::new(), runs: OnceCell::new() }
     }
 
     fn shown(&self) -> &[Range<usize>] {
         self.shown.get_or_init(|| self.d.visible_spans(self.story))
+    }
+
+    /// The parts of the runs touching `range` that have No Break on, in order.
+    fn no_break(&self, range: &Range<usize>, base: &CharProps) -> Vec<Range<usize>> {
+        let runs = self.runs.get_or_init(|| self.story.runs().collect());
+        let first = runs.partition_point(|(r, _)| r.end <= range.start);
+        let touching = runs.get(first..).unwrap_or_default().iter().take_while(|(r, _)| r.start < range.end);
+        touching.filter(|(_, f)| self.d.styles.resolve_char(base, f).no_break).map(|(r, _)| r.clone()).collect()
     }
 }
 
@@ -37,13 +46,15 @@ impl<'a> StoryText<'a> {
 pub(super) struct Paragraph<'a> {
     range: &'a Range<usize>,
     props: &'a ParaProps,
+    /// The paragraph's character settings, which its runs build on.
+    base: &'a CharProps,
     /// Built at the first run without patterns, so a document in languages with patterns pays nothing.
     scan: Option<Scan>,
 }
 
 impl<'a> Paragraph<'a> {
-    pub(super) fn new(range: &'a Range<usize>, props: &'a ParaProps) -> Self {
-        Self { range, props, scan: None }
+    pub(super) fn new(range: &'a Range<usize>, props: &'a ParaProps, base: &'a CharProps) -> Self {
+        Self { range, props, base, scan: None }
     }
 
     /// Records the language of `run` (the part of a run inside this paragraph) if it has no
@@ -64,8 +75,8 @@ impl<'a> Paragraph<'a> {
         if done || props.no_break || is_no_language(language) || hyphen::Lang::for_language(&props.language).is_some() {
             return;
         }
-        let (range, para) = (self.range, self.props);
-        let scan = self.scan.get_or_insert_with(|| Scan::new(text, range, para));
+        let (range, para, base) = (self.range, self.props, self.base);
+        let scan = self.scan.get_or_insert_with(|| Scan::new(text, range, para, base));
         let Some(word) = scan.first_starting_in(&run) else { return };
         let Some(shown) = scan.text.get(word.text.clone()) else { return };
         // Overset text is in no frame.
@@ -75,7 +86,8 @@ impl<'a> Paragraph<'a> {
     }
 }
 
-/// A word hyphenation could break: where it is in the shown text and in the story.
+/// A word hyphenation could break: the example in the shown text (without apostrophes around it)
+/// and the word as composition sets it in the story, which gives it its language.
 struct Word {
     text: Range<usize>,
     source: Range<usize>,
@@ -92,11 +104,11 @@ struct Scan {
 }
 
 impl Scan {
-    fn new(text: &StoryText, range: &Range<usize>, pp: &ParaProps) -> Self {
+    fn new(text: &StoryText, range: &Range<usize>, pp: &ParaProps, base: &CharProps) -> Self {
         let (shown, pieces) = shown_text(text.story, text.shown(), range);
         // Korean is set word by word, whatever its language says. Hidden text takes no part.
         let korean = hyphen::korean_paragraph(shown.char_indices().map(|(i, c)| (i, c, false)));
-        let words = if korean { Vec::new() } else { breakable_words(&shown, &pieces, pp) };
+        let words = if korean { Vec::new() } else { breakable_words(&text.story.text, &shown, &pieces, &text.no_break(range, base), pp) };
         Self { text: shown, words }
     }
 
@@ -138,44 +150,56 @@ fn source_of(pieces: &[Piece], at: usize) -> Option<usize> {
 }
 
 /// The words of `shown` that the paragraph's settings would let hyphenation break, by position.
-fn breakable_words(shown: &str, pieces: &[Piece], pp: &ParaProps) -> Vec<Word> {
+/// `source` is the story's text and `no_break` the parts of it with No Break on.
+fn breakable_words(source: &str, shown: &str, pieces: &[Piece], no_break: &[Range<usize>], pp: &ParaProps) -> Vec<Word> {
     // As composition counts: at least one letter stays on each side of a break.
     let ends = (pp.hyph_after_first.max(1) as usize).saturating_add(pp.hyph_before_last.max(1) as usize);
     let min = (pp.hyph_min_word as usize).max(2).max(ends);
     // Where the last letter of the paragraph is.
     let last_letter = shown.char_indices().rev().find(|&(_, c)| hyphen::is_letter(c)).map(|(i, _)| i);
-    words(shown)
+    let no_break_at =
+        |at: usize| source_of(pieces, at).is_some_and(|at| no_break.get(no_break.partition_point(|r| r.end <= at)).is_some_and(|r| r.contains(&at)));
+    // The token the last word sat in and whether it is kept whole: unspaced text is one token
+    // however many words it holds.
+    let mut token: Option<(Range<usize>, bool)> = None;
+    words(shown, no_break_at)
+        .into_iter()
         // The paragraph's last word is left whole unless the paragraph allows it.
         .filter(|(at, w)| pp.hyph_last_word || last_letter.is_some_and(|l| l >= at.saturating_add(w.len())))
         .filter_map(|(at, w)| {
+            let start = source_of(pieces, at)?;
+            let last = w.chars().next_back()?.len_utf8();
+            let end = source_of(pieces, at.checked_add(w.len())?.checked_sub(last)?)?.checked_add(last)?;
             // Capitals and length are judged without the apostrophes around a word.
             let apostrophe = |c: char| matches!(c, '\'' | '’');
             let trimmed = w.trim_start_matches(apostrophe);
             let at = at.checked_add(w.len().saturating_sub(trimmed.len()))?;
             let w = trimmed.trim_end_matches(apostrophe);
-            let breakable = (pp.hyph_capitalized || !w.starts_with(char::is_uppercase)) && w.chars().filter(|&c| hyphenates(c)).count() >= min;
-            let end = at.checked_add(w.len())?;
-            let last = w.chars().next_back().filter(|_| breakable)?;
-            let source_end = source_of(pieces, end.checked_sub(last.len_utf8())?)?.checked_add(last.len_utf8())?;
-            Some(Word { text: at..end, source: source_of(pieces, at)?..source_end })
+            if (!pp.hyph_capitalized && w.starts_with(char::is_uppercase)) || w.chars().filter(|&c| hyphenates(c)).count() < min {
+                return None;
+            }
+            // Addresses and the like are told by the story's text, hidden parts included.
+            let keep = match &token {
+                Some((t, keep)) if t.start <= start && end <= t.end => *keep,
+                _ => {
+                    let t = hyphen::token_around(source, start..end);
+                    let keep = source.get(t.clone()).is_some_and(hyphen::keep_whole);
+                    token = Some((t, keep));
+                    keep
+                }
+            };
+            (!keep).then(|| Word { text: at..at.saturating_add(w.len()), source: start..end })
         })
         .collect()
 }
 
-/// The words of `text` that composition would hyphenate by its language, with their offsets: those
-/// of [`hyphen::word_end`], outside tokens kept whole and without a discretionary hyphen.
-fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    split_offsets(text, char::is_whitespace)
-        .filter(|(_, token)| !hyphen::keep_whole(token))
-        .flat_map(|(token_at, token)| words_in(token).into_iter().filter_map(move |(at, w)| Some((token_at.checked_add(at)?, w))))
-}
-
-/// [`words`] of one token.
-fn words_in(token: &str) -> Vec<(usize, &str)> {
+/// The words of `text` as [`hyphen::word_end`] splits them, with their offsets, leaving out those
+/// with a discretionary hyphen. `no_break` tells whether the character at an offset has No Break on.
+fn words(text: &str, no_break: impl Fn(usize) -> bool) -> Vec<(usize, &str)> {
     // Each character with its offset and whether it continues the cluster before it.
     let chars: Vec<(usize, char, bool)> =
-        token.grapheme_indices(true).flat_map(|(at, cluster)| cluster.char_indices().map(move |(i, c)| (at.saturating_add(i), c, i > 0))).collect();
-    let item = |k: usize| chars.get(k).map(|&(_, c, continues)| (c, continues, false));
+        text.grapheme_indices(true).flat_map(|(at, cluster)| cluster.char_indices().map(move |(i, c)| (at.saturating_add(i), c, i > 0))).collect();
+    let item = |k: usize| chars.get(k).map(|&(at, c, continues)| (c, continues, no_break(at)));
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
@@ -183,34 +207,15 @@ fn words_in(token: &str) -> Vec<(usize, &str)> {
             i = i.saturating_add(1);
             continue;
         };
-        let end = chars.get(j).map_or(token.len(), |c| c.0);
+        let end = chars.get(j).map_or(text.len(), |c| c.0);
         if !hyphen::discretionary(i, j, item)
-            && let Some((&(at, ..), word)) = chars.get(i).and_then(|c| Some((c, token.get(c.0..end)?)))
+            && let Some((&(at, ..), word)) = chars.get(i).and_then(|c| Some((c, text.get(c.0..end)?)))
         {
             out.push((at, word));
         }
         i = j;
     }
     out
-}
-
-/// [`str::split`] by `is_break`, with the offset of each part.
-fn split_offsets(text: &str, is_break: impl Fn(char) -> bool) -> impl Iterator<Item = (usize, &str)> {
-    let (mut start, mut chars, mut done) = (0, text.char_indices(), false);
-    std::iter::from_fn(move || {
-        if done {
-            return None;
-        }
-        for (i, c) in chars.by_ref() {
-            if is_break(c) {
-                let part = (start, text.get(start..i).unwrap_or_default());
-                start = i.saturating_add(c.len_utf8());
-                return Some(part);
-            }
-        }
-        done = true;
-        Some((start, text.get(start..).unwrap_or_default()))
-    })
 }
 
 /// "[No Language]" and its like ask for no hyphenation.
@@ -442,6 +447,45 @@ mod tests {
         assert!(messages.is_empty(), "{messages:?}");
     }
 
+    /// The number of hyphenation warnings for German `text` with `attrs` on the bytes `part`.
+    fn count_with(text: &str, part: std::ops::Range<usize>, attrs: &Value) -> usize {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 300], "content": "text", "text": text})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": text.len()})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"language": "German"}})).unwrap();
+        s.execute("type.para", &json!({"hyphenate": true})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": part.start, "focus": part.end})).unwrap();
+        s.execute("type.char", &json!({"attrs": attrs})).unwrap();
+        let report = s.execute("preflight.run", &json!({})).unwrap();
+        report["issues"].as_array().unwrap().iter().filter(|i| i["kind"] == "hyphenationUnavailable").count()
+    }
+
+    #[test]
+    fn a_leading_apostrophe_gives_the_word_its_language() {
+        let text = "'donaudampfschiff und ein";
+        let english = json!({"language": "English: USA"});
+        assert_eq!(count_with(text, 0..1, &english), 0);
+        assert_eq!(count_with(text, 1..text.len(), &english), 1);
+    }
+
+    #[test]
+    fn hidden_text_does_not_change_what_is_an_address() {
+        // The story reads "donaudampfschiffX.de", which stays whole.
+        let messages = messages_hiding("donaudampfschiffX.de und ein", 16..18, &json!({"hyphenate": true}));
+        assert!(messages.is_empty(), "{messages:?}");
+    }
+
+    #[test]
+    fn no_break_ends_a_word_where_it_starts_and_stops() {
+        let text = "donaudampfschiff und ein";
+        let no_break = json!({"noBreak": true});
+        // Only "don" is left to hyphenate.
+        assert_eq!(count_with(text, 3..16, &no_break), 0);
+        // "dampfschiff" is left to hyphenate.
+        assert_eq!(count_with(text, 0..5, &no_break), 1);
+    }
+
     #[test]
     fn ranges_that_do_not_fit_the_text_are_survived() {
         let text = "ünd donaudampfschiff und ein\n\ndonaudampfschiff und ein";
@@ -481,7 +525,7 @@ mod tests {
             for run in &spans {
                 let mut found = super::Found::new();
                 let words = super::StoryText::new(&d, &story);
-                super::Paragraph::new(paragraph, &para).check(&mut found, &words, &props, run.clone(), &mut |_| vec![None]);
+                super::Paragraph::new(paragraph, &para, &props).check(&mut found, &words, &props, run.clone(), &mut |_| vec![None]);
                 // Only a run that starts in the text can have a word.
                 if run.start >= end || paragraph.start >= end {
                     assert!(found.is_empty(), "{paragraph:?} {run:?} {found:?}");

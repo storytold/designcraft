@@ -160,6 +160,14 @@ fn is_indic_joiner(c: char) -> bool {
     )
 }
 
+/// The whitespace-delimited token of `text` around the bytes `word`: what [`keep_whole`] judges.
+pub fn token_around(text: &str, word: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let before = text.get(..word.start).and_then(|t| t.char_indices().rev().find(|(_, c)| c.is_whitespace()));
+    let start = before.map_or(0, |(i, c)| i.saturating_add(c.len_utf8()));
+    let end = text.get(word.end..).and_then(|t| t.find(char::is_whitespace)).map_or(text.len(), |i| word.end.saturating_add(i));
+    start..end
+}
+
 /// A character of the words hyphenation looks at.
 pub fn is_letter(c: char) -> bool {
     c.is_alphabetic() || matches!(c, '\'' | '’')

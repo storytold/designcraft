@@ -366,7 +366,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
                 unsupported_typography
                     .insert(format!("Kinsoku priority `{}` is preserved, but push-in/push-out priority is not applied", para.kinsoku_type));
             }
-            let mut hyphenated = para.hyphenate.then(|| hyphenation::Paragraph::new(range, &para));
+            let mut hyphenated = para.hyphenate.then(|| hyphenation::Paragraph::new(range, &para, &base));
             // The runs this paragraph touches, found from the story's run list rather than by walking it again.
             let first_run = runs.partition_point(|(run, _)| run.end <= range.start);
             for (run, f) in runs.get(first_run..).unwrap_or_default().iter().take_while(|(run, _)| run.start < range.end) {
