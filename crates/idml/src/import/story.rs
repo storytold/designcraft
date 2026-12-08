@@ -1,7 +1,5 @@
 use super::text_attrs::{ace_char, clear_story_drop_cap_styles, inherits_drop_cap_style};
-use super::{
-    Arc, BTreeMap, CharAttrs, CharFormat, CharRun, El, HashMap, HashSet, Importer, Item, ItemId, ParaFormat, Story, StoryId, Table, names, st,
-};
+use super::{Arc, BTreeMap, CharAttrs, CharFormat, CharRun, El, HashMap, HashSet, Importer, ItemId, ParaFormat, Story, StoryId, Table, names, st};
 impl<'r> Importer<'r> {
     // ---------- stories ----------
 
@@ -408,7 +406,7 @@ impl<'r> Importer<'r> {
     }
 
     fn frame_story(&self, id: ItemId) -> Option<StoryId> {
-        fn find(items: &[Arc<Item>], id: ItemId) -> Option<StoryId> {
+        fn find(items: &designcraft_doc::ItemList, id: ItemId) -> Option<StoryId> {
             for it in items {
                 let mut r = None;
                 it.walk(&mut |i| {
