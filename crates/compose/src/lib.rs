@@ -1115,8 +1115,8 @@ pub struct ComposeOptions {
     pub placed: Vec<(ItemId, Placement)>,
     /// Where document-wide numbering starts in each story (built from the document when absent).
     pub starts: Option<Arc<designcraft_doc::numbering::NumberStarts>>,
-    /// The story is a table cell's text: a paragraph without a tab of its own lines up on a first
-    /// tab stop that aligns on a character ([`aligns_on_cell_tab`]).
+    /// The story is a table cell's text: a paragraph without a tab of its own lines up on the tab
+    /// stop its first line reaches when that stop aligns on a character ([`aligns_on_cell_tab`]).
     pub cell: bool,
 }
 
@@ -3144,12 +3144,12 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     // Tab stops for the drop cap, with the start-side indent (the right one, right to left).
     let drop_tab_indent = if pp.direction == designcraft_doc::TextDirection::RightToLeft { pp.right_indent } else { pp.left_indent };
     // In a table cell the Tab key moves to the next cell, so a decimal tab is rarely typed: a
-    // paragraph without one, a list label or a drop cap lines up on its character-aligned first
-    // stop as if it began with it.
+    // paragraph without one, a list label or a drop cap lines up on the character-aligned stop its
+    // first line reaches as if it began with a tab.
     let cell_tab = opts.cell
         && pp.list_type == designcraft_doc::ListType::None
         && drop_end == prange.start
-        && aligns_on_cell_tab(pp, &story.text[prange.clone()]);
+        && aligns_on_cell_tab(pp, &story.text[prange.clone()], cur_frame.is_some_and(|f| f.left_page));
     apply_nested_line_styles(NestedLineStyleInput {
         db,
         doc,
@@ -5525,15 +5525,22 @@ pub fn hj_severity(ratio: f64, min: f64, max: f64) -> u8 {
     }
 }
 
-/// Advance of a tab that starts `abs` from the tab origin and is followed by `after`, and the
-/// explicit tab stop it reaches (none: the left indent or the next default stop, left aligned).
-/// Right, centre and character alignment look at the text up to the next tab or forced break.
+/// The explicit tab stop a tab that starts `abs` from the tab origin reaches: the first past it
+/// (none: the left indent or the next default stop, left aligned).
 ///
 /// The left indent is a left stop of its own: in a hanging indent, the tab after a bullet or
 /// number reaches it unless an explicit stop comes first.
+fn tab_stop(tabs: &[designcraft_doc::TabStop], left_indent: f64, abs: f64) -> Option<&designcraft_doc::TabStop> {
+    let indent_ahead = left_indent > abs + 0.01;
+    tabs.iter().find(|t| t.position > abs + 0.01).filter(|t| !indent_ahead || t.position <= left_indent)
+}
+
+/// Advance of a tab that starts `abs` from the tab origin and is followed by `after`, and the
+/// explicit tab stop it reaches ([`tab_stop`]). Right, centre and character alignment look at the
+/// text up to the next tab or forced break.
 fn tab_advance<'a>(tabs: &'a [designcraft_doc::TabStop], left_indent: f64, abs: f64, after: &[Glyph]) -> (f64, Option<&'a designcraft_doc::TabStop>) {
     let indent_ahead = left_indent > abs + 0.01;
-    let stop = tabs.iter().find(|t| t.position > abs + 0.01).filter(|t| !indent_ahead || t.position <= left_indent);
+    let stop = tab_stop(tabs, left_indent, abs);
     let (pos, align) = match stop {
         Some(t) => (t.position, t.align),
         None if indent_ahead => (left_indent, TabAlign::Left),
@@ -5564,15 +5571,20 @@ struct TabMeasure {
     regular_hang: bool,
 }
 
-/// Does paragraph `pp` with text `text`, in a table cell, line up on its first tab stop without a
-/// tab of its own? It has text and no tab (nor a right indent tab), is left aligned (another
-/// alignment overrides the stop), and its first stop aligns on a character.
-fn aligns_on_cell_tab(pp: &ParaProps, text: &str) -> bool {
+/// Does paragraph `pp` with text `text`, in a table cell on a left page or not (`left_page`), line
+/// up on a tab stop without a tab of its own? It has text and no tab (nor a right indent tab), and
+/// it is left to right. Its first line is set flush left on this page (another alignment, such as
+/// centred, overrides the stop): it is left aligned, spine-relative alignment that resolves to
+/// left, or left justified or justified with a last line flush left, which a line with a character
+/// tab is set like. The stop a tab at the start of its first line reaches ([`tab_stop`], from its
+/// left and first-line indents) aligns on a character. The caller also leaves out a paragraph with
+/// a list label or a drop cap.
+fn aligns_on_cell_tab(pp: &ParaProps, text: &str, left_page: bool) -> bool {
     !text.is_empty()
         && !text.contains(['\t', story::RIGHT_INDENT_TAB])
-        && pp.align == Align::Left
+        && unjustified_alignment(page_alignment(pp.align, left_page)) == Align::Left
         && pp.direction != designcraft_doc::TextDirection::RightToLeft
-        && pp.tabs.iter().min_by(|a, b| a.position.total_cmp(&b.position)).is_some_and(|t| t.align == TabAlign::Char)
+        && tab_stop(&pp.tabs, pp.left_indent, pp.left_indent + pp.first_line_indent).is_some_and(|t| t.align == TabAlign::Char)
 }
 
 /// Put the tab that lines a table cell's paragraph up on its stop ([`aligns_on_cell_tab`]) before
@@ -5643,6 +5655,18 @@ fn layout_tabs(line: &mut [Glyph], pp: &ParaProps, geometry: TabMeasure) -> (Vec
         i += 1;
     }
     (leaders, last_tab)
+}
+
+/// How a line of a paragraph aligned `align` (resolved for its page) is set when it isn't
+/// justified: a justified paragraph's line by its last-line alignment. Justify All Lines has no
+/// last-line alignment of its own, so a line it leaves unjustified starts at the left edge.
+fn unjustified_alignment(align: Align) -> Align {
+    match align {
+        Align::LeftJustified | Align::FullyJustified => Align::Left,
+        Align::CenterJustified => Align::Center,
+        Align::RightJustified => Align::Right,
+        a => a,
+    }
 }
 
 /// Resolve spine-relative alignment to a physical edge for this page.
@@ -5797,16 +5821,8 @@ fn layout_line(
     let spaces: Vec<usize> = line.iter().enumerate().skip(seg).filter(|(_, g)| g.is_justify_space() && !g.locked_advance).map(|(i, _)| i).collect();
     let align = page_alignment(pp.align, left_page);
     let justify_this = align.is_justified() && (!last || align == Align::FullyJustified || forced_mid) && seg_justifies;
-    // How a line that isn't justified aligns: a justified paragraph's last line by its last-line
-    // alignment. Justify All Lines has no last-line alignment of its own (its last line is
-    // justified too), so a line it leaves unjustified starts at the left edge.
-    let last_align = match align {
-        Align::LeftJustified => Align::Left,
-        Align::CenterJustified => Align::Center,
-        Align::RightJustified => Align::Right,
-        Align::FullyJustified => Align::Left,
-        a => a,
-    };
+    // How a line that isn't justified aligns.
+    let last_align = unjustified_alignment(align);
     // A justified paragraph's last line may have been composed with shrunk spaces: shrink it too.
     let squeeze_last = !justify_this
         && seg_justifies

@@ -1577,6 +1577,43 @@ fn a_right_indent_tab_in_a_cell_leaves_its_number_at_the_left() {
     assert!(first.is_some_and(|x| x.abs() < 0.01), "the number starts at the cell's edge: {first:?}");
 }
 
+/// The text of a one-cell table 100 pt wide, with no insets, holding `text` in a paragraph with
+/// attributes `para`.
+fn cell_text(text: &str, para: ParaAttrs) -> std::sync::Arc<ComposedStory> {
+    let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    table.cells[0] = designcraft_doc::Cell::with_text(text, ParaFormat { para, ..Default::default() });
+    table.cells[0].insets = [0.0; 4];
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed").text.clone()
+}
+
+/// A table cell's paragraph lines up only on a character-aligned stop its first line reaches
+/// (#3733): indented past its decimal stop, a tab would go on to the next stop, a left one, so the
+/// number stays at the indent.
+#[test]
+fn a_cell_number_indented_past_its_decimal_stop_stays_at_the_indent() {
+    let stop = |position, align| designcraft_doc::TabStop { position, align, leader: String::new(), align_on: ".".into() };
+    let tabs = vec![stop(20.0, TabAlign::Char), stop(60.0, TabAlign::Left)];
+    let cs = cell_text("12.34", ParaAttrs { tabs: Some(tabs), first_line_indent: Some(40.0), ..Default::default() });
+    let first = all_lines(&cs).iter().flat_map(|l| &l.glyphs).find(|g| g.len > 0 && g.visible).map(|g| g.x);
+    assert!(first.is_some_and(|x| (x - 40.0).abs() < 0.01), "the number starts at the first-line indent: {first:?}");
+}
+
+/// A cell paragraph whose first line is set flush left on its page lines its number up on a
+/// decimal stop (#3733): left justified (a line with a character tab isn't justified), and towards
+/// the spine on a right-hand page.
+#[test]
+fn a_cell_number_set_flush_left_on_its_page_lines_up_on_its_stop() {
+    let stop = designcraft_doc::TabStop { position: 34.0, align: TabAlign::Char, leader: String::new(), align_on: ".".into() };
+    for align in [Align::LeftJustified, Align::TowardsSpine] {
+        let cs = cell_text("773.975", ParaAttrs { tabs: Some(vec![stop.clone()]), align: Some(align), ..Default::default() });
+        let dot = all_lines(&cs).iter().flat_map(|l| &l.glyphs).find(|g| g.len > 0 && g.byte == 3).map(|g| g.x);
+        assert!(dot.is_some_and(|x| (x - 34.0).abs() < 0.01), "{align:?}: the decimal point sits on the stop: {dot:?}");
+    }
+}
+
 /// A one-cell table holding `number`, with `local` applied to the cell's story. Its paragraph is
 /// in style "Cell", whose character attributes are `chars` and whose one stop, at 30 pt, aligns
 /// with `align` on ".". The cell's first baseline is `first`. Condition "Hidden" is hidden.
