@@ -69,7 +69,7 @@ impl FrameOutline {
         let eps = RECT_TOLERANCE.max(RECT_RELATIVE_TOLERANCE * (x1 - x0).abs().max((y1 - y0).abs()));
         // Both ends of an edge must lie on the same side of the box: an edge with one end on the
         // left side and one on the right is not on the box when it runs through the middle, as the
-        // edges of a compound path's inner sub-rectangles do.
+        // edges of a compound path's inner sub-rectangles do (except shared ones, below).
         let on_side = |a: Point, b: Point| {
             let near = |v: f64, side: f64| (v - side).abs() < eps;
             (near(a.x, x0) && near(b.x, x0))
@@ -84,7 +84,17 @@ impl FrameOutline {
         // slant is therefore measured over the whole run of edges that lean the same way, so
         // anchors on a side cannot each take the absolute allowance on their own.
         let slant_limit = |length: f64| eps.min(RECT_TOLERANCE.max(RECT_EDGE_SLOPE * length));
-        let rect = edges.iter().all(|&(a, b)| on_side(a, b)) && runs_are_straight(&edges, slant_limit);
+        // Rectangles of a compound path that touch share an edge across the box, which cuts nothing
+        // out of it: a straight edge from side to side that a second edge retraces.
+        let on_box = |p: Point| (p.x - x0).abs() < eps || (p.x - x1).abs() < eps || (p.y - y0).abs() < eps || (p.y - y1).abs() < eps;
+        let meet = |p: Point, q: Point| (p.x - q.x).abs() < RECT_TOLERANCE && (p.y - q.y).abs() < RECT_TOLERANCE;
+        let shared = |i: usize, a: Point, b: Point| {
+            (a.x - b.x).abs().min((a.y - b.y).abs()) < RECT_TOLERANCE
+                && on_box(a)
+                && on_box(b)
+                && edges.iter().enumerate().any(|(j, &(c, d))| j != i && ((meet(a, d) && meet(b, c)) || (meet(a, c) && meet(b, d))))
+        };
+        let rect = edges.iter().enumerate().all(|(i, &(a, b))| on_side(a, b) || shared(i, a, b)) && runs_are_straight(&edges, slant_limit);
         if rect {
             return None;
         }
@@ -357,9 +367,9 @@ mod tests {
         assert!(FrameOutline::new(&bp, 0.0).is_some());
     }
 
-    /// Two stacked rectangles in one path (a compound path) are not one rectangle, whatever the
-    /// slack: the edges between them run through the middle of the bounding box, with each end on
-    /// a different side of it.
+    /// Two stacked rectangles in one path (a compound path) with a gap or a slanted edge between
+    /// them are not one rectangle: the edges between them run through the middle of the bounding
+    /// box, with each end on a different side of it.
     #[test]
     fn two_stacked_rectangles_in_one_path_are_a_shape() {
         let stack = |gap_top: f64| {
@@ -387,6 +397,23 @@ mod tests {
         bp.line_to((100.0, 0.0));
         bp.close_path();
         assert!(FrameOutline::new(&bp, 0.0).is_some(), "an edge through the middle of the box");
+    }
+
+    /// Rectangles of one path that touch along an edge make one rectangle, side by side or stacked:
+    /// as a shape, each line would be set in two slots, one on each side of the shared edge.
+    #[test]
+    fn two_touching_rectangles_in_one_path_are_their_rectangle() {
+        for parts in [[(0.0, 0.0, 50.0, 100.0), (50.0, 0.0, 100.0, 100.0)], [(0.0, 0.0, 100.0, 50.0), (0.0, 50.0, 100.0, 100.0)]] {
+            let mut bp = BezPath::new();
+            for (x0, y0, x1, y1) in parts {
+                bp.move_to((x0, y0));
+                bp.line_to((x0, y1));
+                bp.line_to((x1, y1));
+                bp.line_to((x1, y0));
+                bp.close_path();
+            }
+            assert!(FrameOutline::new(&bp, 0.0).is_none(), "{parts:?}");
+        }
     }
 
     /// A slant a person can see still makes a shape.
