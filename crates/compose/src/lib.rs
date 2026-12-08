@@ -2032,6 +2032,8 @@ struct PositionLineInput<'a, 'font> {
     mark_chars: &'a designcraft_doc::CharProps,
     mark_em: &'a MarkEm,
     last_line_mark: Option<f64>,
+    /// The line is set beside the drop cap, whose indent the breaker adds ([`line_indents`]).
+    beside_cap: bool,
 }
 
 struct LinePosition {
@@ -2079,6 +2081,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         mark_chars,
         mark_em,
         last_line_mark,
+        beside_cap,
     } = input;
     let (mut x0, mut x1) = (col.x0, col.x1);
     let ind = pp.left_indent + pp.right_indent + if line_no == 0 { pp.first_line_indent } else { 0.0 };
@@ -2176,7 +2179,6 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
             // How wide a segment of a shaped frame must be to hold the rest of the paragraph (see
             // `free_slots`). A drop cap's indent is the breaker's to add, so its lines keep the
             // minimum.
-            let beside_cap = pp.drop_cap_lines > 0 && pp.drop_cap_chars > 0 && line_no < pp.drop_cap_lines as usize;
             let rest = if f.outline.is_none() || beside_cap {
                 base_size * 1.5
             } else {
@@ -2649,7 +2651,8 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
         let est_first = estimate_first_baseline(&carry, carry_baseline, base_leading, cur.next_baseline(f, col, base_leading, est_asc, est_tops, pp));
         let est_jump = cur.jump(f, base_leading, est_asc, est_tops);
         let floor = base_chars.size * 1.5;
-        let est_rest = if f.outline.is_none() || beside_cap.is_some() {
+        // The pass's lines keep the minimum from its first beside the drop cap (see `position_line`).
+        let est_rest = if f.outline.is_none() || beside_cap.is_some_and(|dc| line_no < dc.lines && col_first_line == 0) {
             floor
         } else {
             let ind = pp.left_indent + pp.right_indent + if line_no == 0 { pp.first_line_indent } else { 0.0 };
@@ -2737,6 +2740,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 mark_chars,
                 mark_em,
                 last_line_mark,
+                beside_cap: beside_cap.is_some_and(|dc| line_no < dc.lines && col_first_line == 0),
             });
             let LinePosition { x0, x1, baseline, grid_end, continues } = position;
             // The breaker set this line for another segment width: re-break the rest of the
