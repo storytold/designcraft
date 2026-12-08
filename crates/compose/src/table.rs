@@ -118,7 +118,12 @@ impl TableFrag {
 
 struct CellLayout {
     text: Arc<ComposedStory>,
+    /// The height the cell needs: its lines' ink, objects, decorations and notes. Grows the row.
     content_h: f64,
+    /// The height vertical justification measures from. It leaves out which letters the cell
+    /// holds (the font's descent stands in for the ink), so cells of one font, size and insets
+    /// share a baseline whatever their glyphs, unless the ink reaches deeper still.
+    align_h: f64,
     line_heights: Vec<f64>,
 }
 
@@ -130,11 +135,17 @@ struct CellLayout {
 struct CellLineExtent {
     baseline: f64,
     bottom: f64,
+    /// The same extent with the font's descent in place of the ink, for vertical justification.
+    align_bottom: f64,
 }
 
 impl CellLineExtent {
     fn fit_height(&self, bottom_inset: f64) -> f64 {
         self.baseline.max(self.bottom - bottom_inset)
+    }
+
+    fn align_height(&self, bottom_inset: f64) -> f64 {
+        self.baseline.max(self.align_bottom - bottom_inset)
     }
 }
 
@@ -146,9 +157,10 @@ impl CellLineExtent {
 /// a glyph's `y` is its offset from the line's baseline (y-down, as the renderer places it at
 /// `baseline + y`), its outline is in font units y-down ([`designcraft_fonts::FontDb::outline`]),
 /// scaled to the frame by `sy`; a bar's rect is in frame space, so the baseline is subtracted.
-/// A glyph with no outline (a space, an empty glyph) has no ink and adds nothing; a tab draws
-/// nothing but carries its run's bars across its width ([`crate::PlacedGlyph::spans_rules`]).
-fn ink_depth(l: &crate::Line, styles: &[crate::RunStyle]) -> f64 {
+/// A glyph with no outline (a space, an empty glyph) has no ink of its own, but an underlined or
+/// struck space still adds its bar, and so does a tab, which draws nothing but carries its run's
+/// bars across its width ([`crate::PlacedGlyph::spans_rules`] is true for any visible glyph).
+pub(crate) fn ink_depth(l: &crate::Line, styles: &[crate::RunStyle]) -> f64 {
     l.glyphs
         .iter()
         .filter(|g| g.spans_rules())
@@ -167,14 +179,20 @@ fn ink_depth(l: &crate::Line, styles: &[crate::RunStyle]) -> f64 {
 
 /// How far glyph `g`'s outline reaches below the baseline as the renderer draws it: scaled by
 /// `sx`/`sy`, turned by its run's shatai, and with the visible part of its stroke outside it
-/// (half the weight, all of it when the stroke goes behind the fill at double width). Skew
-/// slants the glyph sideways and moves no ink down. `NEG_INFINITY` when it has no outline.
+/// (half the weight, all of it when the stroke goes behind the fill at double width; both export
+/// and screen join strokes round). Skew is part of the transform: alone it moves no ink down, but
+/// shatai's turn is applied after it and carries the skewed x into y. `NEG_INFINITY` when it has
+/// no outline.
 fn letter_depth(l: &crate::Line, g: &crate::PlacedGlyph, style: Option<&crate::RunStyle>) -> f64 {
     let outline = designcraft_fonts::FontDb::global().outline(g.face.get(), g.gid);
     if outline.elements().is_empty() {
         return f64::NEG_INFINITY;
     }
-    let place = designcraft_geom::Affine::translate((g.x, l.baseline + g.y)) * designcraft_geom::Affine::scale_non_uniform(g.sx, g.sy);
+    let skew = match style {
+        Some(st) if st.skew != 0.0 => designcraft_geom::Affine::new([1.0, 0.0, -st.skew.to_radians().tan(), 1.0, 0.0, 0.0]),
+        _ => designcraft_geom::Affine::IDENTITY,
+    };
+    let place = designcraft_geom::Affine::translate((g.x, l.baseline + g.y)) * skew * designcraft_geom::Affine::scale_non_uniform(g.sx, g.sy);
     let bottom = match style.and_then(|st| st.shatai_xf(g, l.baseline)) {
         Some(shatai) => designcraft_geom::Shape::bounding_box(&(shatai * place * (*outline).clone())).y1,
         // The lower edge whichever way `sy` scales the outline.
@@ -208,56 +226,82 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, (lef
     // The measuring frame is deliberately tall. Recompose at the actual content height so
     // cell-local footnotes sit inside the row rather than at the measuring frame's bottom.
     if let Some(frame) = cs.frames.first().filter(|f| !f.notes.is_empty()) {
-        let body = frame.lines.iter().map(|l| l.baseline + l.descent).fold(0.0, f64::max);
+        let body = frame.lines.iter().map(|l| l.baseline + ink_depth(l, &cs.styles)).fold(0.0, f64::max);
         let note_top = frame.notes.first().map_or(spec.area.y1, |n| n.rect.y0);
         spec.area.y1 = body + doc.footnote_options.space_before + (spec.area.y1 - note_top);
         cs = crate::compose(doc, &cell.text, std::slice::from_ref(&spec), opts);
     }
-    let line_heights: Vec<f64> = cs
+    let (line_heights, align_h): (Vec<f64>, f64) = cs
         .frames
         .first()
         .map(|f| {
-            let mut extents: Vec<_> =
-                f.lines.iter().map(|l| CellLineExtent { baseline: l.baseline, bottom: l.baseline + ink_depth(l, &cs.styles) }).collect();
-            // Line metrics include baseline shifts and super/subscript. Include the final
-            // geometry of in-flow objects too, but leave custom anchors out of text flow.
+            // Each line's extent comes from the ink of its glyphs and bars (`ink_depth`), with the
+            // font's descent alongside for vertical justification.
+            let mut extents: Vec<_> = f
+                .lines
+                .iter()
+                .map(|l| CellLineExtent { baseline: l.baseline, bottom: l.baseline + ink_depth(l, &cs.styles), align_bottom: l.baseline + l.descent })
+                .collect();
+            // Include the final geometry of in-flow objects too, but leave custom anchors out of
+            // text flow.
             for object in &f.objects {
                 if cell.text.objects.get(object.index).is_some_and(|o| !matches!(o.position, designcraft_doc::AnchorPosition::Custom { .. }))
                     && let Some(extent) = extents.get_mut(object.line)
                 {
-                    extent.bottom = extent.bottom.max(object.origin.y + object.size.1);
+                    let bottom = object.origin.y + object.size.1;
+                    extent.bottom = extent.bottom.max(bottom);
+                    extent.align_bottom = extent.align_bottom.max(bottom);
                 }
             }
             // Paragraph shading, borders and rules are drawn too (shading and borders reach the
             // font's descent): each counts with the deepest line of its own paragraphs above its
             // bottom edge, or their first line (a rule above them). A rule above a later
             // paragraph is never charged to the line before it, so cutting the text where that
-            // paragraph doesn't fit keeps the line.
+            // paragraph doesn't fit keeps the line. Frame-level decorations (the footnote
+            // separator) belong to no line: the notes' height covers them below.
+            let mut by_para: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+            for (i, l) in f.lines.iter().enumerate() {
+                by_para.entry(l.para).or_default().push(i);
+            }
             for deco in &f.decos {
                 let y = deco.rect.y1;
-                if !y.is_finite() {
+                // Shading that has no colour is never drawn (the renderer skips it).
+                if !y.is_finite() || doc.resolve_color(&deco.color, deco.tint).is_none() {
                     continue;
                 }
-                let at = match &deco.paras {
-                    Some(paras) => f
-                        .lines
-                        .iter()
-                        .rposition(|l| paras.contains(&l.para) && l.baseline <= y)
-                        .or_else(|| f.lines.iter().position(|l| paras.contains(&l.para))),
-                    None => f.lines.iter().rposition(|l| l.baseline <= y),
-                };
-                if let Some(extent) = at.and_then(|i| extents.get_mut(i)) {
+                let Some(paras) = deco.paras.as_ref().filter(|p| p.start < p.end) else { continue };
+                let mut deepest = None;
+                let mut first = None;
+                for lines in by_para.range(paras.clone()).map(|(_, v)| v) {
+                    if let Some(&i) = lines.first() {
+                        first = Some(first.map_or(i, |f: usize| f.min(i)));
+                    }
+                    if let Some(&i) = lines.iter().rev().find(|&&i| f.lines[i].baseline <= y) {
+                        deepest = Some(deepest.map_or(i, |d: usize| d.max(i)));
+                    }
+                }
+                if let Some(extent) = deepest.or(first).and_then(|i| extents.get_mut(i)) {
                     extent.bottom = extent.bottom.max(y);
+                    extent.align_bottom = extent.align_bottom.max(y);
                 }
             }
-            extents.iter().map(|e| e.fit_height(cell.insets[2])).collect()
+            let align = extents.iter().map(|e| e.align_height(cell.insets[2])).fold(0.0, f64::max);
+            (extents.iter().map(|e| e.fit_height(cell.insets[2])).collect(), align)
         })
         .unwrap_or_default();
     // Check all lines: a large descender or lowered inline object on an earlier line can
-    // extend below the final baseline when leading is fixed.
-    let note_bottom = cs.frames.first().map_or(0.0, |f| f.notes.iter().map(|n| n.rect.y1).fold(0.0, f64::max));
+    // extend below the final baseline when leading is fixed. The notes' height covers the
+    // footnote separator, which sits above the first note.
+    let note_bottom = cs.frames.first().map_or(0.0, |f| {
+        let separator = if f.notes.is_empty() {
+            None
+        } else {
+            f.decos.iter().filter(|d| d.paras.is_none() && doc.resolve_color(&d.color, d.tint).is_some()).map(|d| d.rect.y1).reduce(f64::max)
+        };
+        f.notes.iter().map(|n| n.rect.y1).chain(separator.filter(|y| y.is_finite())).fold(0.0, f64::max)
+    });
     let content_h = line_heights.iter().copied().fold(note_bottom, f64::max);
-    CellLayout { text: Arc::new(cs), content_h, line_heights }
+    CellLayout { text: Arc::new(cs), content_h, align_h: align_h.max(note_bottom), line_heights }
 }
 
 /// Lay out `table` (anchored at byte `anchor` of paragraph `pi`) from the cursor. Returns false
@@ -469,8 +513,8 @@ fn clip_overset(lay: &CellLayout, clip_height: f64) -> Arc<ComposedStory> {
         frame.objects.retain(|o| o.line < keep);
         frame.tables.retain(|table| table.line < keep);
         // The rules, shading and borders of paragraphs that are all overset go with them.
-        let shown: Vec<usize> = frame.lines.iter().map(|l| l.para).collect();
-        frame.decos.retain(|d| d.paras.as_ref().is_none_or(|paras| shown.iter().any(|p| paras.contains(p))));
+        let shown: std::collections::BTreeSet<usize> = frame.lines.iter().map(|l| l.para).collect();
+        frame.decos.retain(|d| d.paras.as_ref().is_none_or(|paras| paras.start < paras.end && shown.range(paras.clone()).next().is_some()));
         frame.notes.retain(|note| keep > 0 && note.rect.y1 <= clip_height + 0.01);
         frame.range.end = frame.lines.last().map_or(frame.range.start, |l| l.range.end);
     }
@@ -544,9 +588,12 @@ fn emit(
             let Some(lay) = layouts.get(r * nc + c).and_then(Option::as_ref) else { continue };
             let clip = Rect::new(rect.x0 + cell.insets[1], rect.y0 + cell.insets[0], rect.x1 - cell.insets[3], rect.y1 - cell.insets[2]);
             let space = clip.height() - lay.content_h;
+            // Justify by the font-based height, not the ink: cells of one font share a baseline.
+            // The ink counts when it reaches deeper, so it never hangs out of the cell.
+            let space_align = clip.height() - lay.align_h.max(lay.content_h);
             let dy = match cell.vj {
-                VerticalJustification::Center if space > 0.0 => space / 2.0,
-                VerticalJustification::Bottom if space > 0.0 => space,
+                VerticalJustification::Center if space_align > 0.0 => space_align / 2.0,
+                VerticalJustification::Bottom if space_align > 0.0 => space_align,
                 _ => 0.0,
             };
             let overset = space < -0.01 || lay.text.is_overset();
@@ -1136,31 +1183,45 @@ mod height_tests {
     }
 
     /// Shatai compresses the letters about their em box centre, which can take the corner of a
-    /// flat-bottomed letter below the baseline: the depth is that of the outline as drawn.
+    /// flat-bottomed letter below the baseline, and turns the skewed letter, so a skewed
+    /// descender's x reaches its y: the depth is that of the outline as the renderer draws it.
     #[test]
     fn shatai_ink_counts_as_drawn() {
-        let mut cell = text_cell("WW", 0.0);
-        cell.text.format_chars(0..2, |f| {
-            f.over.size = Some(72.0);
-            f.over.shatai_magnification = Some(40.0);
-            f.over.shatai_angle = Some(60.0);
-        });
-        let layout = measure(&cell, 92.0);
-        let line = &layout.text.frames[0].lines[0];
-        let styles = &layout.text.styles;
-        let drawn = line
-            .glyphs
-            .iter()
-            .filter(|g| g.visible)
-            .map(|g| {
-                let st = &styles[g.style as usize];
-                let outline = designcraft_fonts::FontDb::global().outline(g.face.get(), g.gid);
-                let place = designcraft_geom::Affine::translate((g.x, line.baseline + g.y)) * designcraft_geom::Affine::scale_non_uniform(g.sx, g.sy);
-                designcraft_geom::Shape::bounding_box(&(st.shatai_xf(g, line.baseline).unwrap() * place * (*outline).clone())).y1 - line.baseline
-            })
-            .fold(f64::NEG_INFINITY, f64::max);
-        assert!(drawn > ink_depth(line, &[]) + 0.1, "the shatai takes the ink lower: {drawn} {}", ink_depth(line, &[]));
-        assert!((ink_depth(line, styles) - drawn).abs() < 1e-6);
+        let depth = |text: &str, skew: f64| {
+            let mut cell = text_cell(text, 0.0);
+            cell.text.format_chars(0..text.len(), |f| {
+                f.over.size = Some(72.0);
+                f.over.shatai_magnification = Some(40.0);
+                f.over.shatai_angle = Some(60.0);
+                f.over.skew = Some(skew);
+            });
+            let layout = measure(&cell, 92.0);
+            let line = &layout.text.frames[0].lines[0];
+            let styles = &layout.text.styles;
+            // As drawn: the glyph is skewed and scaled at its place, then shatai turns it.
+            let drawn = line
+                .glyphs
+                .iter()
+                .filter(|g| g.visible)
+                .map(|g| {
+                    let st = &styles[g.style as usize];
+                    let outline = designcraft_fonts::FontDb::global().outline(g.face.get(), g.gid);
+                    let tan = st.skew.to_radians().tan();
+                    let a = designcraft_geom::Affine::translate((g.x, line.baseline + g.y))
+                        * designcraft_geom::Affine::new([1.0, 0.0, -tan, 1.0, 0.0, 0.0])
+                        * designcraft_geom::Affine::scale_non_uniform(g.sx, g.sy);
+                    designcraft_geom::Shape::bounding_box(&(st.shatai_xf(g, line.baseline).unwrap() * a * (*outline).clone())).y1 - line.baseline
+                })
+                .fold(f64::NEG_INFINITY, f64::max);
+            (drawn, ink_depth(line, &[]), ink_depth(line, styles))
+        };
+        let (drawn, unturned, measured) = depth("WW", 0.0);
+        assert!(drawn > unturned + 0.1, "the shatai takes the ink lower: {drawn} {unturned}");
+        assert!((measured - drawn).abs() < 1e-6, "{measured} {drawn}");
+        let (straight, _, _) = depth("gy", 0.0);
+        let (drawn, _, measured) = depth("gy", 15.0);
+        assert!((drawn - straight).abs() > 0.1, "the skewed x reaches y through the shatai: {straight} {drawn}");
+        assert!((measured - drawn).abs() < 1e-6, "skewed: {measured} {drawn}");
     }
 
     /// A rule above a later paragraph is drawn between the lines but belongs to that paragraph:
@@ -1231,6 +1292,61 @@ mod height_tests {
         assert!((lowered - plain - 3.0).abs() < 1e-6, "{plain} {lowered}");
         let layout = measure(&text_cell("x x", 0.0), 92.0);
         assert!(ink_depth(&layout.text.frames[0].lines[0], &layout.text.styles) < 0.5, "a space adds no ink");
+    }
+
+    /// A footnote separator belongs to the notes, not to the last body line: with room for the
+    /// text but not the note, an exact-height cell keeps the line.
+    #[test]
+    fn the_footnote_separator_does_not_overset_the_last_line() {
+        let mut doc = Document::new(&NewDocument::default());
+        doc.footnote_options.space_before = 6.0;
+        let mut cell = text_cell("Reference.", 0.0);
+        cell.text.insert_note(10, "A note that needs room.", ParaFormat::default());
+        let layout = compose_cell(&doc, &cell, 92.0, &ComposeOptions::default(), (false, false));
+        let ft = &layout.text.frames[0];
+        assert!(!ft.notes.is_empty() && ft.decos.iter().any(|d| d.paras.is_none()), "the cell has a note and its separator");
+        let line = &ft.lines[0];
+        assert!(layout.line_heights[0] < line.baseline + 1.0, "the separator is not charged to the line: {}", layout.line_heights[0]);
+        let clipped = clip_overset(&layout, layout.line_heights[0] + 0.5);
+        assert_eq!(clipped.frames[0].lines.len(), 1, "the line that fits is kept");
+    }
+
+    /// Cells of one font and size share a baseline under bottom and centre alignment, whatever
+    /// letters they hold.
+    #[test]
+    fn aligned_cells_share_a_baseline_whatever_their_letters() {
+        for vj in [VerticalJustification::Bottom, VerticalJustification::Center] {
+            let baseline = |text: &str| {
+                let mut cell = text_cell(text, 4.0);
+                cell.text.format_chars(0..text.len(), |f| f.over.size = Some(24.0));
+                cell.vj = vj;
+                let mut table = single_table(cell);
+                table.rows[0].mode = RowHeightMode::Exactly;
+                table.rows[0].height = 60.0;
+                let composed = compose_table(table, 200.0);
+                let placed = composed.frames[0].tables[0].cell(0, 0).unwrap().clone();
+                placed.origin.y + placed.text.frames[0].lines[0].baseline
+            };
+            let (plain, descending) = (baseline("xxx"), baseline("gyp"));
+            assert!((plain - descending).abs() < 1e-6, "{vj:?}: {plain} {descending}");
+        }
+    }
+
+    /// Shading with no colour is never drawn, so it grows no row.
+    #[test]
+    fn shading_without_a_colour_grows_nothing() {
+        let height = |colour: Option<&str>| {
+            let mut cell = text_cell("xxx", 0.0);
+            cell.text.format_paras(0..cell.text.len(), |p| {
+                p.para.shading_on = Some(true);
+                if let Some(c) = colour {
+                    p.para.shading_color = Some(c.into());
+                }
+            });
+            measure(&cell, 92.0).content_h
+        };
+        let (none, black) = (height(Some("[None]")), height(Some("[Black]")));
+        assert!(none < black, "{none} {black}");
     }
 
     #[test]
@@ -1340,7 +1456,7 @@ mod height_tests {
                 let mut cell = text_cell("gyp", bottom);
                 cell.vj = vj;
                 let layout = measure(&cell, 92.0);
-                let required = cell.insets[0] + layout.content_h + bottom;
+                let required = cell.insets[0] + layout.align_h + bottom;
                 let mut table = single_table(cell);
                 table.rows[0].mode = RowHeightMode::Exactly;
                 table.rows[0].height = required + 20.0;

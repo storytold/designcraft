@@ -622,7 +622,12 @@ impl Exporter<'_> {
         let start = order.first().and_then(|&i| glyphs.get(i)).map_or(0.0, |g| (g.x - g0.x) / hs);
         s.push_transform(&tf(origin));
         s.set_fill(fill.map(paint_fill));
-        s.set_stroke(stroke.map(|paint| Stroke { paint, width: stroke_weight as f32, ..Default::default() }));
+        s.set_stroke(stroke.map(|paint| Stroke {
+            paint,
+            width: stroke_weight as f32,
+            line_join: krilla::paint::LineJoin::Round,
+            ..Default::default()
+        }));
         s.draw_glyphs(Point::from_xy(start as f32, 0.0), &kg, font, &text, size as f32, false);
         s.set_fill(None);
         s.set_stroke(None);
@@ -642,7 +647,12 @@ impl Exporter<'_> {
         let Some(p) = to_path(outlines) else { return };
         s.push_transform(&tf(origin));
         s.set_fill(fill.map(paint_fill));
-        s.set_stroke(stroke.map(|paint| Stroke { paint, width: stroke_weight as f32, ..Default::default() }));
+        s.set_stroke(stroke.map(|paint| Stroke {
+            paint,
+            width: stroke_weight as f32,
+            line_join: krilla::paint::LineJoin::Round,
+            ..Default::default()
+        }));
         s.draw_path(&p);
         s.set_fill(None);
         s.set_stroke(None);
