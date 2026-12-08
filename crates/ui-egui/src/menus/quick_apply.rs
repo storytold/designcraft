@@ -286,6 +286,8 @@ const NOT_SEARCHED: &[&str] = &[
     // The existing Check Spelling entry invokes this UI alias (the query stays read-only).
     "app.checkSpelling",
     "app.spelling",
+    // The agent settings, which Preferences › AI Agents shows.
+    "app.agentSettings",
     // The workspace to switch to or delete.
     "window.workspace",
     "window.deleteWorkspace",

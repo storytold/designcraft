@@ -58,11 +58,14 @@ fn cached_lookup_preserves_every_translation_across_language_switches() {
     for (lang, table) in LANGUAGE_TABLES {
         for (key, expected) in *table {
             if !expected.trim().is_empty() {
-                assert_eq!(tr(lang, key), *expected, "{lang}: {key}");
+                let want = if *lang == "sv" { swedish_catalog().app_override("", key).unwrap_or(*expected) } else { *expected };
+                assert_eq!(tr(lang, key), want, "{lang}: {key}");
             }
             assert_eq!(tr("", key), *key);
         }
     }
+    // The Japanese table's ruby caption, which the ruby leading work added.
+    assert_eq!(tr("ja", "Ruby Adjusts Leading"), "ルビが行送りを調整");
     // Strings no catalog has stay as they are, in every language.
     let unknown = String::from("A user-defined untranslated label");
     for lang in LANGUAGES.iter().map(|(code, _)| *code).chain(["en", "unknown"]) {
@@ -333,7 +336,8 @@ fn context_captions_come_from_their_context_or_the_plain_translation() {
     for (lang, table) in CONTEXT_TABLES {
         for (key, scope, text) in *table {
             if !text.trim().is_empty() {
-                assert_eq!(tr_context(lang, key, scope), *text, "{lang}: {key} ({scope})");
+                let want = if *lang == "sv" { swedish_catalog().app_override(scope, key).unwrap_or(*text) } else { *text };
+                assert_eq!(tr_context(lang, key, scope), want, "{lang}: {key} ({scope})");
             }
         }
     }
@@ -537,6 +541,9 @@ fn interface_strings() -> HashSet<&'static str> {
     keys.extend(crate::menus::UI_COMMANDS.iter().map(|(_, label, _, _)| *label));
     // Tool names reach `tr` from the Tools panel.
     keys.extend(designcraft_tools::TOOL_GROUPS.iter().flat_map(|group| group.iter()).map(|tool| tool.label));
+    // Unit names reach `tr` from Preferences' Ruler Units list, which holds every unit (Q and H
+    // among them; the rulers' menus leave 級 (Q) out, as InDesign's Japanese list does).
+    keys.extend(designcraft_geom::Unit::ALL.iter().map(|unit| unit.label()));
     // So do the About window's tab names, app descriptions and the credits' column and sort labels.
     keys.extend(crate::about::ABOUT_TABS);
     keys.extend(crate::about::SIBLINGS.iter().map(|(_, _, what)| *what));
@@ -550,6 +557,7 @@ fn interface_strings() -> HashSet<&'static str> {
     keys.extend([
         "Auto-Sizing",
         "Color Theme",
+        "Enter a topic for this page reference.",
         "Imported {count} shortcuts from “{set}”; {unmatched} items not matched, {unreadable} unreadable.",
         "Minimum Height",
         "Minimum Width",
@@ -630,6 +638,7 @@ fn interface_strings() -> HashSet<&'static str> {
         "Redefine Document Style",
         "Report an issue",
         "Reverse the order",
+        "Ruby Adjusts Leading",
         "Sort Entries in Alphabetical Order",
         "Story {story} ← story {parent}",
         "Story Editor — {count} words",
