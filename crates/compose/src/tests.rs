@@ -10805,6 +10805,28 @@ fn a_number_with_a_trailing_break_in_a_small_round_frame_is_set() {
     }
 }
 
+/// A space the line may not break at takes room before a trailing frame break (#3734): the
+/// Single-line Composer measures it as a box, so a band that holds only the digit split the
+/// digit from the break. Each composer sets "9 " and the break on one line.
+#[test]
+fn a_no_break_space_before_a_trailing_break_in_a_round_frame_takes_room() {
+    use designcraft_doc::story::FRAME_BREAK;
+    let r = Rect::new(0.0, 0.0, 37.0, 37.0);
+    let text = format!("9 {FRAME_BREAK}");
+    for composer in [Composer::Paragraph, Composer::SingleLine] {
+        let (mut d, sid, fid) = doc_with(&text, r, ParaAttrs { align: Some(Align::Center), composer: Some(composer), ..Default::default() });
+        let it = d.item_mut(fid).unwrap();
+        it.path = designcraft_geom::shapes::ellipse(r);
+        it.text_frame_mut().unwrap().options.inset = [0.0; 4];
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(18.0));
+        d.story_mut(sid).unwrap().format_chars(1..2, |f| f.over.no_break = Some(true));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset(), "{composer:?}: the break isn't left over");
+        let lines = all_lines(&cs);
+        assert_eq!(lines.len(), 1, "{composer:?}: the digit and the break on one line");
+    }
+}
+
 /// A short paragraph in a round frame takes a band narrower than 1.5 em only when that band holds
 /// it with its indents, and not when a tab is in it (#3734): a digit with a left indent is set in
 /// a small circle with room for the indent, "1 2" with a left indent stays on one line, and a tab,

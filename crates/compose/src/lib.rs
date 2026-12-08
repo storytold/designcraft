@@ -5469,9 +5469,10 @@ fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, 
 /// that wide. The width is the widest the line gets as the breaker sets it: each cut it weighs,
 /// after a glyph, with the mojikumi spacing the line's start takes and the spacing its end takes
 /// there ([`mojikumi::edges`]). So a negative advance doesn't give back width the breaker has
-/// already met, and a line end that takes space back is measured with it. Spaces count only once
-/// a glyph follows them: before the paragraph's end or a forced break they hang, taking no room on
-/// the line (`hangs` in the breaker's items). After a column, frame or page break the text goes
+/// already met, and a line end that takes space back is measured with it. Spaces the line may
+/// break at ([`breaker::is_break_space`]) count only once a glyph follows them: before the
+/// paragraph's end or a forced break they hang, taking no room on the line (`hangs` in the
+/// breaker's items). After a column, frame or page break the text goes
 /// on in the next column or frame, so no line follows in this one.
 ///
 /// `floor` stays for a line with nothing to set (an empty paragraph, the line a trailing forced
@@ -5490,7 +5491,7 @@ fn rest_width(glyphs: &[Glyph], ind: f64, floor: f64) -> f64 {
         if story::is_break_char(g.ch) {
             break;
         }
-        if g.is_space() {
+        if breaker::is_break_space(g) {
             spaces += g.adv;
             continue;
         }
