@@ -120,7 +120,8 @@ fn save_dialogs_start_beside_the_document_or_in_the_last_folder() {
 }
 
 /// The name a PDF export was saved under is proposed again for the document's next export
-/// (#2712); another document proposes its own name.
+/// (#2712): a supplied title names the file ahead of it, a failed export does not change it, and
+/// another document proposes its own name.
 #[test]
 fn pdf_export_proposes_the_name_it_was_last_saved_under() {
     use std::{cell::RefCell, rc::Rc};
@@ -147,6 +148,18 @@ fn pdf_export_proposes_the_name_it_was_last_saved_under() {
     assert_eq!(last(), "flyer.pdf", "the first export proposes the document's name");
     export(&mut app);
     assert_eq!(last(), "Proof.pdf", "the next export proposes the name the last one saved under");
+
+    // The scripted route takes its name from the same precedence the dialog does.
+    app.run("app.exportPdf", json!({"title": "Requested"})).unwrap();
+    app.settle_dialogs();
+    assert_eq!(last(), "Requested.pdf", "a supplied title names the file ahead of the remembered name");
+
+    // Only a write that succeeded names the next export.
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Err("read-only".into())));
+    assert!(menus::export_pdf(&mut app, &json!({"path": "/tmp/Failed.pdf"})).is_err(), "the writer fails");
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    export(&mut app);
+    assert_eq!(last(), "Proof.pdf", "a failed export leaves the name the last success used");
 
     app.run("file.new", json!({"title": "catalog"})).unwrap();
     export(&mut app);

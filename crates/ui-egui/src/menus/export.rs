@@ -195,14 +195,13 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
 pub(crate) fn export_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
-        // The name the document was last exported under names the file again (#2712); without
-        // one, the document's own name does.
-        let stem = app.pdf_export_stem().unwrap_or(&st.doc.title);
+        // A supplied title names the file, as it does in the dialog; else the name the document was
+        // last exported under (#2712); else the document's own name.
+        let title = p.get("title").and_then(Value::as_str).filter(|t| !t.is_empty());
+        let stem = title.or_else(|| app.pdf_export_stem()).unwrap_or(&st.doc.title);
         let name = format!("{}.pdf", stem);
         return ask_then_export(app, &name, p.clone(), export_pdf);
     };
-    // The name this export saves under is the one the document's next export proposes (#2712).
-    app.remember_pdf_export_stem(&path);
     let mut params = if p.is_object() { p.clone() } else { json!({}) };
     if let Some(o) = params.as_object_mut() {
         o.remove("path");
@@ -214,8 +213,10 @@ pub(crate) fn export_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String
     }
     let r = app.run("file.exportPdf", params)?;
     let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
-    match app.services.write.as_mut() {
-        Some(w) => w(&path, &bytes).map(|_| json!({"path": path, "bytes": bytes.len(), "pages": r["pages"], "warnings": r["warnings"]})),
-        None => Err("no writer".into()),
-    }
+    let Some(w) = app.services.write.as_mut() else { return Err("no writer".into()) };
+    w(&path, &bytes)?;
+    // The name this export wrote under is the one the document's next export proposes (#2712); a
+    // write that failed leaves the previous name in place.
+    app.remember_pdf_export_stem(&path);
+    Ok(json!({"path": path, "bytes": bytes.len(), "pages": r["pages"], "warnings": r["warnings"]}))
 }
