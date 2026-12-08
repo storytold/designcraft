@@ -73,7 +73,13 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let pdf_page = match p.get("pdfPage").and_then(Value::as_u64) {
         Some(n) if is_pdf => {
-            let count = designcraft_render::pdf_page_count(&bytes).unwrap_or(1);
+            // A PDF compatible .ai the reader can't open has no page count to report: say it is
+            // unreadable, as before pdfPage applied to .ai files, not "1 page(s)". Real PDFs keep their count of 1.
+            let count = match designcraft_render::pdf_page_count(&bytes) {
+                Some(count) => count,
+                None if format == Some(craft_file_formats::Format::Illustrator) => return Err(bad("file.place", "unsupported or corrupt image")),
+                None => 1,
+            };
             let invalid_page = || bad("file.place", format!("the PDF has {count} page(s)"));
             let one_based = usize::try_from(n).map_err(|_| invalid_page())?;
             if one_based == 0 || one_based > count {
