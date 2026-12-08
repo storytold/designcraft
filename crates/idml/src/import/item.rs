@@ -312,7 +312,10 @@ impl<'r> Importer<'r> {
                 }
                 if use_path_story {
                     item.text_frame_mut().unwrap().options = TextFrameOptions { path: path_from_textpath, ..options };
+<<<<<<< HEAD
                     // Thread for the path story was already pushed when TextPath was read.
+=======
+>>>>>>> abba6bfda (Fix text_frame_mut usage and test arguments for IDML import)
                     return;
                 }
                 let mut story_self = model_item.parent_story().unwrap_or("n").to_string();

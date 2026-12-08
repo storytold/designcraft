@@ -4960,13 +4960,15 @@ fn text_frame_with_both_body_and_path_text_keeps_body() {
     <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along the curve</Content></CharacterStyleRange>
   </ParagraphStyleRange></Story>
 </idPkg:Story>"#;
-    let (d, warnings) = import_idml_report(&zip_files(&[
+    let imported = import_idml_report(&zip_files(&[
         ("designmap.xml", designmap),
         ("Spreads/Spread_s.xml", spread),
         ("Stories/Story_body.xml", body),
         ("Stories/Story_path.xml", path_text),
-    ]))
+    ]), &|_| None)
     .unwrap();
+    let d = imported.document;
+    let warnings = imported.warnings;
     // Body text should be kept
     let item = &d.spreads[0].items[0];
     let tf = item.text_frame().expect("the path is a text frame");
