@@ -2619,13 +2619,27 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         ),
         "bookOutsideFolder" => match d.s("command").as_str() {
             command @ ("book.paginate" | "book.syncStyles") => {
-                let current = app.run("book.outsideFolder", json!({"command": command}))?;
-                if current.get("chapters") != d.fields.get("chapters") {
-                    return Err(crate::i18n::tr(&app.ui.language, "The chapters outside the book's folder changed. Start the update again."));
+                // The list was shown for one book: consent is not carried to another one opened
+                // meanwhile, even if it names the same paths.
+                let book = app.session.book.as_ref().map(|b| b.path.clone());
+                let mut changed = book.as_deref() != d.fields.get("book").and_then(Value::as_str);
+                if !changed {
+                    let current = app.run("book.outsideFolder", json!({"command": command}))?;
+                    changed = current.get("chapters") != d.fields.get("chapters");
+                }
+                if changed {
+                    // The dialog is already closed and the caller drops this result, so say it here.
+                    let why = crate::i18n::tr(&app.ui.language, "The chapters outside the book's folder changed. Start the update again.").to_string();
+                    app.status_error("Book", &why);
+                    return Err(why);
                 }
                 app.run(command, json!({"allowOutside": true}))
             }
-            other => Err(format!("not a book update: {other}")),
+            other => {
+                let why = format!("not a book update: {other}");
+                app.status_error("Book", &why);
+                Err(why)
+            }
         },
         "deletePages" => {
             if d.b("dontShowAgain") {

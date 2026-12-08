@@ -149,7 +149,7 @@ fn close_document(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
 fn book_outside_folder(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     Text::new(tr(app, "These chapters are not in the book's folder. Updating the book will rewrite them:")).show(ui);
     for chapter in d.fields.get("chapters").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-        Text::new(chapter).show(ui);
+        Text::new(chapter.to_owned()).show(ui);
     }
     None
 }

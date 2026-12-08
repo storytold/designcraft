@@ -46,16 +46,17 @@ fn chapter(b: &Book, path: &str) -> Result<String> {
         .map_err(|why| EngineError::Other(format!("{path}: {why}")))
 }
 
-/// Chapters whose file is not under the book's own folder, by the path the book names.
+/// Indices of the chapters whose file is not under the book's own folder.
 ///
 /// A book names its chapters by path, and `book.paginate` and `book.syncStyles` write numbering
 /// and styles into each of them. A book that arrived from somewhere else can therefore name
 /// `~/Documents/x.designcraft` and have the user's own file rewritten by opening it and running
-/// an update. Which files those are is reported, so the UI can ask before writing (#1597);
-/// refusing them outright would break books whose chapters legitimately live in sibling folders,
-/// which is how InDesign books are usually arranged.
+/// an update. Both updates refuse such chapters unless the caller passes `allowOutside`
+/// ([`allowed_outside`]), which is why the check runs before anything is written (#1597); books
+/// whose chapters legitimately live in sibling folders, which is how InDesign books are usually
+/// arranged, still update once the caller consents.
 #[cfg(not(target_arch = "wasm32"))]
-fn outside_book_folder(b: &Book) -> Vec<String> {
+fn outside_indices(b: &Book) -> Vec<usize> {
     // The folder comes from the chapters' own resolution, so the two cannot disagree about what
     // a path means. `book.new` stores the path it was given, so a relative book path left the
     // folder relative while every chapter resolves absolute: `dir/Guide.dcbook` reported the
@@ -65,40 +66,63 @@ fn outside_book_folder(b: &Book) -> Vec<String> {
     // `sub/../Guide.dcbook` had a folder no chapter beside it could start with (both noted in
     // review). Resolving a name inside the folder and taking its parent uses one rule for both.
     let Some(folder) = chapter(b, "-").ok().and_then(|p| std::path::Path::new(&p).parent().map(std::path::Path::to_path_buf)) else {
-        return b.documents.clone();
+        return (0..b.documents.len()).collect();
     };
     let folder = real_location(&folder);
-    b.documents
-        .iter()
-        .filter(|named| chapter(b, named).map(|resolved| !real_location(std::path::Path::new(&resolved)).starts_with(&folder)).unwrap_or(true))
-        .cloned()
+    (0..b.documents.len())
+        .filter(|&i| chapter(b, &b.documents[i]).map(|resolved| !real_location(std::path::Path::new(&resolved)).starts_with(&folder)).unwrap_or(true))
         .collect()
 }
 
-/// Where a write to `path` lands, with links resolved: the file's own if it exists, else its
-/// folder's with the name joined, else `path` as written.
+/// The names (as the book stores them) of the chapters outside the book's folder.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn outside_book_folder(b: &Book) -> Vec<String> {
+    outside_indices(b).into_iter().map(|i| b.documents[i].clone()).collect()
+}
+
+/// Where a write to `path` lands, with links resolved: the file's own if it exists, else the
+/// nearest existing folder above it, resolved, with the rest of the path joined on, else `path`
+/// as written.
 ///
 /// Names alone are not where an update writes. A chapter named `chapters/x.designcraft` inside the
 /// book's folder, where `chapters` is a link to `~/Documents`, is the user's own file, and so is
 /// a chapter file that is itself a link out; both read as inside by name (noted in review). The
 /// book's folder is resolved the same way, since it can sit behind a link too (`/tmp` is one on
-/// macOS).
+/// macOS). A chapter whose folder does not exist yet is resolved from the nearest folder that
+/// does, so it is compared in the same form as the book's folder (on Windows a resolved path
+/// carries a `\\?\` prefix that a path as written does not).
 #[cfg(not(target_arch = "wasm32"))]
 fn real_location(path: &std::path::Path) -> std::path::PathBuf {
-    crate::io::canonicalize(path)
-        .or_else(|_| match (path.parent(), path.file_name()) {
-            (Some(dir), Some(name)) => crate::io::canonicalize(dir).map(|d| d.join(name)),
-            _ => Err(std::io::Error::other("no folder to resolve")),
-        })
-        .unwrap_or_else(|_| path.to_path_buf())
+    let mut rest = std::path::PathBuf::new();
+    let mut at = Some(path);
+    while let Some(p) = at {
+        if let Ok(real) = crate::io::canonicalize(p) {
+            return if rest.as_os_str().is_empty() { real } else { real.join(rest) };
+        }
+        match p.file_name() {
+            Some(name) => rest = std::path::Path::new(name).join(&rest),
+            None => break,
+        }
+        at = p.parent().filter(|d| !d.as_os_str().is_empty());
+    }
+    path.to_path_buf()
 }
 
-/// The chapters outside the book's folder that `command` writes: every one for Update Numbering,
-/// all but the style source for Synchronize, which only reads that one.
+/// The files the chapters outside the book's folder that `command` writes would land in (links
+/// resolved): every one for Update Numbering, all but the style source for Synchronize, which
+/// only reads that one. A chapter that is a link out is listed by its target, not by the name in
+/// the book's folder.
 #[cfg(not(target_arch = "wasm32"))]
 fn written_outside(b: &Book, command: &str) -> Vec<String> {
-    let source = (command == "book.syncStyles").then(|| b.documents.get(b.style_source)).flatten();
-    outside_book_folder(b).into_iter().filter(|named| Some(named) != source).collect()
+    let source = (command == "book.syncStyles").then_some(b.style_source);
+    outside_indices(b)
+        .into_iter()
+        .filter(|i| Some(*i) != source)
+        .map(|i| match chapter(b, &b.documents[i]) {
+            Ok(resolved) => real_location(std::path::Path::new(&resolved)).to_string_lossy().into_owned(),
+            Err(_) => b.documents[i].clone(),
+        })
+        .collect()
 }
 
 /// Refuse an update that would rewrite chapters outside the book's folder unless the caller said
@@ -158,7 +182,9 @@ const MAX_BOOK_PDF_BYTES: usize = 512 << 20;
 /// things are live at the end of the export -- the chapters held to be merged, the merged output,
 /// and the copy `merge_pdfs` makes of the chapter it is reading. The first check counted only the
 /// chapters, so the export could reach three times the figure the refusal named (noted in
-/// review).
+/// review). With no `path`, the merged output is also base64-encoded for the answer, a string
+/// about 1.33 times its size, while the chapters and the merged output are still alive; that copy
+/// is not in the budget.
 ///
 /// A third assumes the merged output is no larger than its input. That holds where chapters share
 /// fonts and images, and one measurement put it at 0.97 of the input -- but that was one document,
@@ -177,7 +203,7 @@ const MAX_BOOK_CHAPTER_BYTES: usize = MAX_BOOK_PDF_BYTES / 3;
 const _: () = {
     assert!(MAX_BOOK_CHAPTER_BYTES * 3 <= MAX_BOOK_PDF_BYTES, "three times the chapter budget is within the peak");
     assert!((MAX_BOOK_CHAPTER_BYTES + 1) * 3 > MAX_BOOK_PDF_BYTES, "and it is as much as a third allows, not less");
-    assert!(MAX_BOOK_CHAPTER_BYTES / (1 << 20) == 170, "and the refusal names 170 MB");
+    assert!(MAX_BOOK_CHAPTER_BYTES / (1 << 20) == 170, "and the refusal names 170 MiB");
 };
 
 /// A batch keeps only bounded path records in memory. Chapter snapshots live in a private
@@ -483,12 +509,14 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "book.syncStyles", "Synchronize Book", [], None, "{allowOutside?: bool} — paragraph and character styles and swatches of the style source go into every document (by name) (chapters outside the book's folder only with allowOutside, see book.outsideFolder) → {synced, outsideFolder}", has_book, |s, p| {
             sync_styles(s, p)
         }),
-        cmd!(noundo "book.outsideFolder", "Chapters Outside the Book's Folder", [], None, "{command?: \"book.paginate\"|\"book.syncStyles\"} — the chapters that update would rewrite outside the book's own folder, links resolved, to ask about first (default book.paginate, which writes them all) → {chapters}", has_book, |s, p| {
+        cmd!(query "book.outsideFolder", "Chapters Outside the Book's Folder", [], None, "{command?: \"book.paginate\"|\"book.syncStyles\"} — the chapters that update would rewrite outside the book's own folder, links resolved, to ask about first (default book.paginate, which writes them all) → {chapters}", has_book, |s, p| {
             let b = s.book.as_ref().ok_or_else(no_book)?;
-            let command = p.get("command").and_then(Value::as_str).unwrap_or("book.paginate");
-            if !matches!(command, "book.paginate" | "book.syncStyles") {
-                return Err(bad("book.outsideFolder", format!("`command` is book.paginate or book.syncStyles, not {command}")));
-            }
+            // Only a missing `command` takes the default; one of another type is an error.
+            let command = match p.get("command") {
+                None => "book.paginate",
+                Some(Value::String(c)) if matches!(c.as_str(), "book.paginate" | "book.syncStyles") => c.as_str(),
+                Some(other) => return Err(bad("book.outsideFolder", format!("`command` is book.paginate or book.syncStyles, not {other}"))),
+            };
             #[cfg(not(target_arch = "wasm32"))]
             let chapters = written_outside(b, command);
             #[cfg(target_arch = "wasm32")]
@@ -522,7 +550,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 if held > MAX_BOOK_CHAPTER_BYTES {
                     return Err(bad(
                         "book.exportPdf",
-                        format!("the book's chapters are more than {} MB of PDF: export them in parts", MAX_BOOK_CHAPTER_BYTES / (1 << 20)),
+                        format!("the book's chapters are more than {} MiB of PDF: export them in parts", MAX_BOOK_CHAPTER_BYTES / (1 << 20)),
                     ));
                 }
                 parts.push((r.bytes, sizes));
@@ -568,6 +596,9 @@ mod tests {
         }
 
         // What the UI asks about: the one chapter elsewhere.
+        for bad_command in [json!(5), json!(null), json!(["book.paginate"])] {
+            assert!(s.execute("book.outsideFolder", &json!({"command": bad_command})).is_err(), "{bad_command}: not a command name");
+        }
         let asked = s.execute("book.outsideFolder", &json!({})).unwrap();
         let outside = asked["chapters"].as_array().expect("the chapters are listed").clone();
         assert_eq!(outside.len(), 1, "one chapter is outside the book's folder: {outside:?}");

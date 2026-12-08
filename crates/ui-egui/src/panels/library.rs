@@ -198,7 +198,8 @@ pub(crate) fn update_book(app: &mut DesignApp, command: &str) {
         .and_then(|r| r.get("chapters").and_then(serde_json::Value::as_array).cloned())
         .unwrap_or_default();
     if !outside.is_empty() {
-        app.ui.dialog = Some(crate::dialogs::Dialog::new("bookOutsideFolder", json!({"command": command, "chapters": outside})));
+        let book = app.session.book.as_ref().map(|b| b.path.clone());
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("bookOutsideFolder", json!({"command": command, "chapters": outside, "book": book})));
         return;
     }
     // Without consent: should a chapter be outside after all, the engine refuses and says so.
@@ -1049,13 +1050,7 @@ mod book_workflow_tests {
         assert_eq!(designcraft_render::pdf_page_count(&bytes), Some(3));
         assert_eq!(
             &h.state().app.session.journal[start..],
-            &[
-                ("book.outsideFolder".to_owned(), json!({"command":"book.paginate"})),
-                ("book.paginate".to_owned(), json!({})),
-                ("book.outsideFolder".to_owned(), json!({"command":"book.syncStyles"})),
-                ("book.syncStyles".to_owned(), json!({})),
-                ("book.exportPdf".to_owned(), json!({"path":pdf})),
-            ]
+            &[("book.paginate".to_owned(), json!({})), ("book.syncStyles".to_owned(), json!({})), ("book.exportPdf".to_owned(), json!({"path":pdf})),]
         );
         unchanged(&h, &before);
     }
@@ -1996,6 +1991,16 @@ mod book_update_tests {
         app.ui.dialog.as_mut().unwrap().fields.insert("chapters".into(), json!([]));
         assert!(crate::dialogs::confirm(&mut app).is_err());
         assert!(files(&beside, &mine) == before, "the old consent cannot authorize changed targets");
+        assert!(app.ui.status.contains("changed"), "the refusal is shown, not dropped: {}", app.ui.status);
+
+        // Consent was given for this book: another one opened meanwhile does not inherit it.
+        update_book(&mut app, "book.paginate");
+        let other = root.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        app.run("book.new", json!({"path": other.join("Other.dcbook").to_string_lossy()})).unwrap();
+        assert!(crate::dialogs::confirm(&mut app).is_err());
+        assert!(files(&beside, &mine) == before, "the dialog's consent belongs to the book it was shown for");
+        app.run("book.open", json!({"path": root.path().join("book").join("Guide.dcbook").to_string_lossy()})).unwrap();
 
         // OK: the update runs, the chapter elsewhere included.
         update_book(&mut app, "book.paginate");

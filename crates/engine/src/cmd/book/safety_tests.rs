@@ -1,4 +1,4 @@
-use super::{Book, ChapterBatch, MAX_BATCH_CHAPTERS, outside_book_folder};
+use super::{Book, ChapterBatch, MAX_BATCH_CHAPTERS, outside_book_folder, written_outside};
 use crate::Session;
 use serde_json::json;
 
@@ -121,5 +121,22 @@ fn a_chapter_reached_through_a_link_is_judged_by_where_the_link_goes() {
         ],
         style_source: 0,
     };
-    assert_eq!(outside_book_folder(&b), vec![linked, alias], "the two links out, and nothing that stays inside");
+    assert_eq!(outside_book_folder(&b), vec![linked, alias.clone()], "the two links out, and nothing that stays inside");
+    // What is listed to ask about is the file that would be written: the link's target, not the
+    // name in the book's folder.
+    let target = std::fs::canonicalize(outside.join("mine.designcraft")).unwrap().to_string_lossy().into_owned();
+    assert_eq!(written_outside(&b, "book.paginate").iter().filter(|w| **w == target).count(), 2, "both links name the file they write");
+    assert!(!written_outside(&b, "book.paginate").contains(&alias), "not the name of the link");
+}
+
+/// The style source is skipped by its place in the book, not by its name: a second entry with the
+/// same path is still written, so it is still asked about.
+#[test]
+fn a_second_entry_with_the_source_path_is_still_written_and_listed() {
+    let here = std::env::current_dir().unwrap();
+    let away = here.parent().expect("the working directory has a parent").join("dc-book-away").join("mine.designcraft");
+    let away = away.to_string_lossy().into_owned();
+    let b = Book { path: "Guide.dcbook".into(), documents: vec![away.clone(), away.clone()], style_source: 0 };
+    assert_eq!(written_outside(&b, "book.syncStyles").len(), 1, "only the entry that is not the source");
+    assert_eq!(written_outside(&b, "book.paginate").len(), 2);
 }
