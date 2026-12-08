@@ -18,20 +18,20 @@ pub struct ImportedFile {
     pub bytes: Vec<u8>,
 }
 
-/// Closed panels, each with where it goes back, in craft-ui's `Workspace::hidden` shape
+/// Closed panels, each with where it goes back, in the dock model's `Workspace::hidden` shape
 /// (`[[panel, location], …]`). A floating panel's entry is where Dock Panel returns it.
 /// Files from before this shape hold an object keyed by panel; it still loads.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(transparent)]
-pub struct HiddenPanels(pub Vec<(String, craft_ui::docking::Location<String>)>);
+pub struct HiddenPanels(pub Vec<(String, craft_behavior::dock::Location<String>)>);
 
 impl<'de> Deserialize<'de> for HiddenPanels {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Shape {
-            List(Vec<(String, craft_ui::docking::Location<String>)>),
-            Keyed(std::collections::BTreeMap<String, craft_ui::docking::Location<String>>),
+            List(Vec<(String, craft_behavior::dock::Location<String>)>),
+            Keyed(std::collections::BTreeMap<String, craft_behavior::dock::Location<String>>),
         }
         let entries = match Shape::deserialize(deserializer)? {
             Shape::List(entries) => entries,
@@ -52,11 +52,11 @@ impl HiddenPanels {
     pub fn contains_key(&self, panel: &str) -> bool {
         self.0.iter().any(|(p, _)| p == panel)
     }
-    pub fn get(&self, panel: &str) -> Option<&craft_ui::docking::Location<String>> {
+    pub fn get(&self, panel: &str) -> Option<&craft_behavior::dock::Location<String>> {
         self.0.iter().find(|(p, _)| p == panel).map(|(_, location)| location)
     }
     /// Record where `panel` goes back, replacing an earlier entry.
-    pub fn insert(&mut self, panel: String, location: craft_ui::docking::Location<String>) {
+    pub fn insert(&mut self, panel: String, location: craft_behavior::dock::Location<String>) {
         self.remove(&panel);
         self.0.push((panel, location));
     }
@@ -82,6 +82,18 @@ pub enum ScreenMode {
     Presentation,
 }
 
+/// Pages selected in the Pages panel for one document (session-only; never carries over to
+/// another document).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PagesSelection {
+    pub uid: u64,
+    pub identity_epoch: u64,
+    pub removal_seq: u64,
+    pub checked_revision: u64,
+    pub pages: Vec<designcraft_doc::PageId>,
+    pub anchor: Option<designcraft_doc::PageId>,
+}
+
 /// A saved workspace: which bars show and where the panels are.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -97,7 +109,7 @@ pub struct SavedWorkspace {
     pub floating: Vec<(String, [f32; 2])>,
     /// Custom panel membership and placement; absent in older workspace files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub docking: Option<craft_ui::docking::Layout<String>>,
+    pub docking: Option<craft_behavior::dock::Layout<String>>,
     #[serde(default, skip_serializing_if = "HiddenPanels::is_empty")]
     pub docking_hidden: HiddenPanels,
     /// The workspace's own iconic column (see [`UiState::icon_groups`]).
@@ -244,6 +256,10 @@ pub struct UiState {
     /// document it belongs to (a selection never carries over to another document or session).
     #[serde(skip)]
     pub pages_selected_parent: Option<(u64, designcraft_doc::SpreadId)>,
+    /// Pages selected in the Pages panel for one document (session-only; never carries over to
+    /// another document or session).
+    #[serde(skip)]
+    pub pages_selection: Option<PagesSelection>,
     /// The Pages panel's Panel Options.
     pub pages_panel: panels::pages::PanelOptions,
     /// Edit › Color Settings (re-applied at start).
@@ -314,7 +330,7 @@ pub struct UiState {
     /// The panel layout once the user customizes it; `None` is the workspace's default layout
     /// (`panel_docking::default_layout`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub docking: Option<craft_ui::docking::Layout<String>>,
+    pub docking: Option<craft_behavior::dock::Layout<String>>,
     #[serde(default, skip_serializing_if = "HiddenPanels::is_empty")]
     pub docking_hidden: HiddenPanels,
     /// The panel (or the canvas) last clicked or selected in the docking layout, while the panel
@@ -460,6 +476,7 @@ impl Default for UiState {
             skip_delete_pages_warning: false,
             pages_parents_height: None,
             pages_selected_parent: None,
+            pages_selection: None,
             pages_panel: Default::default(),
             color_settings: None,
             color_profiles: Vec::new(),

@@ -646,3 +646,36 @@ fn off_valued_toggles_stay_off() {
     let on = st.format_after(st.text.find("bold").unwrap()).clone().over;
     assert_eq!(on.font_style.as_deref(), Some("Bold"), "`on` is still on");
 }
+
+/// pandoc's styles: the theme font sits in the document defaults, Hyperlink is based on Body Text
+/// Char, which is based on Default Paragraph Font. Runs in those styles take the font and size of
+/// their paragraph; only the paragraph style takes the defaults (#3272).
+#[test]
+fn character_styles_do_not_take_the_document_defaults() {
+    let styles = format!(
+        r#"<w:styles {W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos"/><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>
+              <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+              <w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/></w:style>
+              <w:style w:type="character" w:styleId="BodyTextChar"><w:name w:val="Body Text Char"/><w:basedOn w:val="DefaultParagraphFont"/></w:style>
+              <w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="BodyTextChar"/><w:rPr><w:color w:val="4F81BD"/></w:rPr></w:style>
+              <w:style w:type="character" w:styleId="Mono"><w:name w:val="Mono"/><w:rPr><w:rFonts w:ascii="Courier"/></w:rPr></w:style>
+            </w:styles>"#
+    );
+    let document = format!(
+        r#"<w:document {W}><w:body><w:p><w:r><w:t xml:space="preserve">See </w:t></w:r>
+              <w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>link</w:t></w:r>
+              <w:r><w:rPr><w:rStyle w:val="Mono"/></w:rPr><w:t>code</w:t></w:r></w:p></w:body></w:document>"#
+    );
+    let i = import(&docx(&document, &styles, "")).unwrap();
+    let normal = i.para_styles.iter().find(|s| s.name == "Normal").unwrap();
+    assert!(normal.chars.font_family.is_some() && normal.chars.size.is_some(), "the paragraph style keeps the defaults");
+    for s in &i.char_styles {
+        assert_ne!(s.chars.font_family, normal.chars.font_family, "{} takes no default font", s.name);
+        assert_eq!(s.chars.size, None, "{} takes no default size", s.name);
+    }
+    assert_eq!(i.story.format_after(i.story.text.find("link").unwrap()).style, "Hyperlink");
+    assert!(i.char_styles.iter().all(|s| s.name != "Default Paragraph Font"), "Word's default paragraph font is our [None]");
+    assert!(i.char_styles.iter().any(|s| s.name == "Body Text Char"), "the styles between keep their chain");
+    let mono = i.char_styles.iter().find(|s| s.name == "Mono").unwrap();
+    assert!(mono.chars.font_family.is_some(), "a character style keeps its own font");
+}
