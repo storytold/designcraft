@@ -5682,19 +5682,20 @@ fn word_space_ratio(line: &[Glyph], add: &[f64], spaces: &[usize]) -> f64 {
     if ratio_n > 0 { ratio_sum / ratio_n as f64 } else { 1.0 }
 }
 
-/// Position glyphs `s..e` within `[x0, x1]`; returns (glyphs, end x, word-space ratio).
-///
-fn last_line_align(align: Align, seg_justifies: bool, direction: designcraft_doc::TextDirection) -> Align {
+/// Alignment for an unjustified line in `align`, preserving tab stops when `has_tab` is set.
+fn last_line_align(align: Align, has_tab: bool, direction: designcraft_doc::TextDirection) -> Align {
     match align {
         Align::LeftJustified => Align::Left,
         Align::CenterJustified => Align::Center,
         Align::RightJustified => Align::Right,
-        Align::FullyJustified if seg_justifies && direction == designcraft_doc::TextDirection::RightToLeft => Align::Right,
+        Align::FullyJustified if !has_tab && direction == designcraft_doc::TextDirection::RightToLeft => Align::Right,
         Align::FullyJustified => Align::Left,
         a => a,
     }
 }
 
+/// Position glyphs `s..e` within `[x0, x1]`; returns (glyphs, end x, word-space ratio).
+///
 /// Justified lines distribute the difference to the measure in priority order: word spaces up to
 /// their limit, then letter spacing, then glyph scaling, and anything left over to the word spaces
 /// (an H&J violation). With optical margin alignment, edge punctuation hangs outside `[x0, x1]`.
@@ -5766,7 +5767,7 @@ fn layout_line(
     // How a line that isn't justified aligns: a justified paragraph's last line by its last-line
     // alignment. Justify All Lines has no last-line alignment of its own (its last line is
     // justified too), so a line it leaves unjustified starts at the paragraph edge.
-    let last_align = last_line_align(align, seg_justifies, pp.direction);
+    let last_align = last_line_align(align, last_tab.is_some(), pp.direction);
     // A justified paragraph's last line may have been composed with shrunk spaces: shrink it too.
     let squeeze_last = !justify_this
         && seg_justifies

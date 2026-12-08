@@ -1221,8 +1221,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Fonts in Document: {count}    Missing: {missing}", "Typsnitt i dokumentet: {count}    Saknas: {missing}"),
     ("Story Direction", "Artikelriktning"),
     ("Paragraph Direction", "Styckeriktning"),
-    ("Left-to-Right Paragraph Direction", "Styckeriktning vänster till höger"),
-    ("Right-to-Left Paragraph Direction", "Styckeriktning höger till vänster"),
     ("Tate-Chu-Yoko", "Tate-chu-yoko"),
     ("Ruby…", "Ruby…"),
     ("Kenten", "Kenten"),

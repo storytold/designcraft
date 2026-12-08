@@ -22,11 +22,13 @@ pub(crate) fn direction_attrs(p: &Value, dir: &str) -> Value {
     json!({"direction": dir, "align": align})
 }
 
-/// Left alignment for right, right for left; other alignments stay.
+/// Left alignment for right, right for left (including justified last lines); other alignments stay.
 pub(crate) fn mirrored_align(a: Align) -> Align {
     match a {
         Align::Left => Align::Right,
         Align::Right => Align::Left,
+        Align::LeftJustified => Align::RightJustified,
+        Align::RightJustified => Align::LeftJustified,
         a => a,
     }
 }

@@ -205,6 +205,10 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
     if id == "table.goToRow" {
         return enabled(app, "table.selectColumn");
     }
+    // Story Direction runs on a named story/frame from anywhere; the menu items need selected text or a text frame.
+    if id == "story.setDirection" {
+        return enabled(app, "type.storyDirection");
+    }
     if id == "guide.selectAll" && (!app.ui.guides || app.ui.guides_locked) {
         return false;
     }
@@ -230,4 +234,23 @@ pub fn menu_enabled(app: &DesignApp, id: &str) -> bool {
 /// commands a focused text field takes are always available to it.
 pub fn native_menu_enabled(app: &DesignApp, ctx: &egui::Context, id: &str) -> bool {
     (ctx.text_edit_focused() && TEXT_FIELD_COMMANDS.contains(&id)) || menu_enabled(app, id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn story_set_direction_menu_requires_text_or_frame_selection() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        assert!(!menu_enabled(&app, "story.setDirection"));
+        let frame = app.run("frame.create", json!({"rect": [0, 0, 100, 100], "content": "text", "text": "a"})).unwrap();
+        let fid = frame["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": [fid]})).unwrap();
+        assert!(menu_enabled(&app, "story.setDirection"));
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        assert!(!menu_enabled(&app, "story.setDirection"));
+    }
 }
