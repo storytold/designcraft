@@ -47,10 +47,18 @@ pub(crate) fn install(ctx: &egui::Context) {
 /// [`install`] for a main window whose frame is `chrome`: the app's own title bar (`Integrated`, decorations off) or the bar
 /// under the macOS traffic lights (`Inset`). The shell's title bar draws and moves the window by it.
 pub(crate) fn install_with(ctx: &egui::Context, chrome: craft_host::target::WindowChrome) {
-    use craft_host::target::{ShellInfo, WindowInfo, WindowKind};
+    use craft_host::target::{ShellInfo, WindowChrome, WindowInfo, WindowKind};
+    use craft_window_sdk::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
     // The running platform's window services, so floating dock panels open OS windows of their own where it allows.
     let shell = ShellInfo::default().window(WindowInfo::new(WindowKind::Main).chrome(chrome));
-    let spec = craft_ui_widgets::InstallSpec::new(shell, std::sync::Arc::new(craft_window_sdk::system::SystemWindows));
+    let mut spec = craft_ui_widgets::InstallSpec::new(shell, std::sync::Arc::new(craft_window_sdk::system::SystemWindows));
+    if chrome == WindowChrome::Integrated {
+        // Without an installed frame decision, `WindowHost::frame()` gives an integrated frame an empty caption
+        // layout, hiding Minimize, Maximize/Restore and Close on Windows (#3826).
+        let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+        let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft_window_sdk::Layout::default() });
+        spec = spec.frame(Decision { frame, overridden: None, desktop });
+    }
     match craft_ui_widgets::install(ctx, spec) {
         Ok(()) | Err(craft_ui_widgets::InstallError::AlreadyInstalled) => crate::panel_docking::note_runtime(ctx),
         Err(error) => log::warn!("the craft UI runtime was not installed; the interface takes no input: {error}"),
