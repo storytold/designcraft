@@ -296,13 +296,28 @@ pub fn with_table_u16(mut font: Vec<u8>, tag: &[u8; 4], at: usize, value: u16) -
 
 /// `font` (a TrueType font) with an empty `.notdef`: glyph 0's `loca` entry starts where it ends,
 /// so the glyph has no outline. `None` if the font has no `head`/`loca` tables.
-pub fn with_empty_notdef(mut font: Vec<u8>) -> Option<Vec<u8>> {
+pub fn with_empty_notdef(font: Vec<u8>) -> Option<Vec<u8>> {
+    empty_outline(font, 0)
+}
+
+/// `font` with the glyph mapped from `c` left blank, preserving its ID and horizontal metrics.
+/// This makes two faces set identical glyph positions while painting different pixels.
+pub fn with_empty_glyph(font: Vec<u8>, c: char) -> Option<Vec<u8>> {
+    let gid = skrifa::FontRef::new(&font).ok()?.charmap().map(c)?.to_u32() as usize;
+    empty_outline(font, gid)
+}
+
+fn empty_outline(mut font: Vec<u8>, gid: usize) -> Option<Vec<u8>> {
     let (_, head, _) = table(&font, b"head")?;
     let long = font.get(head + 50..head + 52)? != [0, 0];
-    let (_, loca, _) = table(&font, b"loca")?;
+    let (_, loca, len) = table(&font, b"loca")?;
     let width = if long { 4 } else { 2 };
-    let end = font.get(loca + width..loca + 2 * width)?.to_vec();
-    font.get_mut(loca..loca + width)?.copy_from_slice(&end);
+    let at = gid.checked_mul(width)?;
+    if at.checked_add(2 * width)? > len {
+        return None;
+    }
+    let end = font.get(loca + at + width..loca + at + 2 * width)?.to_vec();
+    font.get_mut(loca + at..loca + at + width)?.copy_from_slice(&end);
     Some(font)
 }
 

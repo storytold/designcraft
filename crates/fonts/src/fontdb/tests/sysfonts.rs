@@ -460,3 +460,72 @@ fn reloading_lets_go_of_removed_fonts_and_finds_new_ones() {
     assert!(db.has_family("DC Test Added Later"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A loaded family's closest style must remain usable while the initial catalog is busy.
+/// The catalog here is produced by the real scanner from our existing synthetic-font helper.
+#[test]
+fn a_missing_style_does_not_wait_for_the_initial_scan_and_retries_afterward() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let dir = font_dir("initial-style-wait");
+    let installed = dir.join("Later");
+    std::fs::create_dir_all(&installed).unwrap();
+    let bytes =
+        crate::testing::font_with_names(&[(1, FALLBACK_FAMILY), (2, "Catalog Only"), (16, FALLBACK_FAMILY), (17, "Catalog Only")], &['X']).unwrap();
+    std::fs::write(installed.join("Catalog Only.ttf"), &bytes).unwrap();
+    let scanned = FontDb::with_font_dirs(vec![installed]);
+    assert_eq!(scanned.load_system_fonts(), 1);
+    let catalog = scanned.catalog.read().unwrap().clone();
+    let db = Arc::new(FontDb::with_font_dirs(Vec::new()));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let scan_db = db.clone();
+    let scan = std::thread::spawn(move || {
+        scan_db.cataloged.get_or_init(|| {
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            *scan_db.catalog.write().unwrap() = catalog;
+        });
+    });
+    started_rx.recv().unwrap();
+    let (done_tx, done_rx) = mpsc::channel();
+    let lookup_db = db.clone();
+    let lookup = std::thread::spawn(move || done_tx.send(lookup_db.face(FALLBACK_FAMILY, "Catalog Only")).unwrap());
+    // A timeout detects the forbidden dependency on scan completion, rather than benchmarking.
+    let before_scan = done_rx.recv_timeout(Duration::from_secs(5));
+    release_tx.send(()).unwrap();
+    scan.join().unwrap();
+    lookup.join().unwrap();
+    let closest = before_scan.expect("an already-loaded family must not wait for the initial system scan");
+    assert_eq!(closest.family, FALLBACK_FAMILY);
+    assert_ne!(closest.style, "Catalog Only");
+    let exact = db.face(FALLBACK_FAMILY, "Catalog Only");
+    assert_eq!(exact.style, "Catalog Only", "the early fallback must not become a stale negative cache entry");
+    assert_eq!(exact.data(), bytes);
+    assert!(matches!(exact.source, FontSource::Installed(_)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn repeated_missing_styles_do_not_queue_behind_another_cache_reader() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let db = FontDb::with_font_dirs(Vec::new());
+    db.load_system_fonts();
+    let closest = db.face(FALLBACK_FAMILY, "Light");
+    let held = db.styles_tried.read().unwrap();
+    let (done_tx, done_rx) = mpsc::channel();
+    let finished = std::thread::scope(|scope| {
+        let lookup = scope.spawn(|| {
+            for style in ["Light", "LIGHT", "L i-ghT"] {
+                assert_eq!(db.face("SOURCE SANS 3", style).id(), closest.id());
+            }
+            done_tx.send(()).unwrap();
+        });
+        let finished = done_rx.recv_timeout(Duration::from_secs(5));
+        drop(held);
+        lookup.join().unwrap();
+        finished
+    });
+    assert!(finished.is_ok(), "cached misses must share read access instead of serializing lookup threads");
+}

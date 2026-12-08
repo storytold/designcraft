@@ -121,8 +121,14 @@ fn direction_runs(text: &str) -> Vec<(std::ops::Range<usize>, bool, unicode_scri
     use unicode_script::{Script, UnicodeScript};
     let info = unicode_bidi::BidiInfo::new(text, None);
     let mut runs = Vec::new();
-    let mut script =
-        text.chars().map(|c| c.script()).find(|s| !matches!(s, Script::Common | Script::Inherited | Script::Unknown)).unwrap_or(Script::Common);
+    // Text with no letters of its own script (a tatweel with a vowel mark, as in "( ـُـ )") takes
+    // the script of the block it comes from, so the font's Arabic mark positioning applies.
+    let arabic_block = |c: char| matches!(c, '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{08A0}'..='\u{08FF}' | '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}');
+    let mut script = text
+        .chars()
+        .map(|c| c.script())
+        .find(|s| !matches!(s, Script::Common | Script::Inherited | Script::Unknown))
+        .unwrap_or(if text.chars().any(arabic_block) { Script::Arabic } else { Script::Common });
     let mut start = 0;
     let mut rtl = info.levels.first().is_some_and(|l| l.is_rtl());
     for (i, c) in text.char_indices() {
@@ -198,18 +204,44 @@ pub fn shape_with_context(
     out
 }
 
-/// `features` as a run in `script` takes them. Contextual alternates are part of how Arabic joins
-/// (connecting strokes, tatweel and letter variants): InDesign keeps them in Arabic text with
-/// Contextual Alternates off, so `calt` off is dropped there.
-fn script_features(features: &[Feature], script: unicode_script::Script) -> std::borrow::Cow<'_, [Feature]> {
+/// `features` as a run of `text` in `script` takes them. Contextual alternates are part of how
+/// Arabic joins (connecting strokes, tatweel and letter variants): InDesign keeps them in Arabic
+/// text with Contextual Alternates off, so `calt` off is dropped there, except over a letter with
+/// a kasra and a small meem: there the alternates fuse the letter and both marks into one glyph,
+/// so the marks can't take a colour of their own.
+fn script_features<'f>(features: &'f [Feature], script: unicode_script::Script, text: &str) -> std::borrow::Cow<'f, [Feature]> {
     use unicode_script::Script;
     let calt = Tag::new(b"calt");
     let off = |f: &Feature| f.tag == calt && f.value == 0;
-    if script == Script::Arabic && features.iter().any(off) {
-        features.iter().filter(|f| !off(f)).copied().collect::<Vec<_>>().into()
-    } else {
-        features.into()
+    if script != Script::Arabic || !features.iter().any(off) {
+        return features.into();
     }
+    let mut kept: Vec<Feature> = features.iter().filter(|f| !off(f)).copied().collect();
+    let clusters = kasra_meem_clusters(text);
+    for f in features.iter().filter(|f| off(f)) {
+        let over = clusters.iter().filter(|c| (f.start as usize) < c.end && c.start < f.end as usize);
+        kept.extend(over.map(|c| Feature { start: c.start as u32, end: c.end as u32, ..*f }));
+    }
+    kept.into()
+}
+
+/// The bytes of `text` from each letter that has a kasra and then a small low or high meem to the
+/// end of that meem. The shaper numbers a letter and its marks as one cluster, at the letter.
+fn kasra_meem_clusters(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mark = |c: char| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM;
+    let mut letter = 0;
+    let mut kasra = false;
+    let mut clusters = Vec::new();
+    for (i, c) in text.char_indices() {
+        if kasra && matches!(c, '\u{06ED}' | '\u{06E2}') {
+            clusters.push(letter..i + c.len_utf8());
+        }
+        kasra = c == '\u{0650}';
+        if !mark(c) {
+            letter = i;
+        }
+    }
+    clusters
 }
 
 fn shape_dir(
@@ -222,7 +254,7 @@ fn shape_dir(
     context: ShapeContext<'_>,
 ) -> Vec<ShapedGlyph> {
     let mut out = Vec::with_capacity(text.len());
-    let features = script_features(features, script);
+    let features = script_features(features, script, text);
     let features = &features[..];
     let shaped = face.hb().map(|hb| {
         let shaper = face.shaper.shaper(&hb).instance(face.instance.as_ref()).build();
@@ -356,9 +388,40 @@ mod tests {
         use unicode_script::Script;
         let off = feature("-calt").unwrap();
         let liga = feature("-liga").unwrap();
-        let tags = |s: Script| script_features(&[off, liga], s).iter().map(|f| (f.tag, f.value)).collect::<Vec<_>>();
+        let tags = |s: Script| script_features(&[off, liga], s, "").iter().map(|f| (f.tag, f.value)).collect::<Vec<_>>();
         assert_eq!(tags(Script::Arabic), vec![(liga.tag, 0)]);
         assert_eq!(tags(Script::Latin), vec![(off.tag, 0), (liga.tag, 0)]);
+    }
+
+    #[test]
+    fn calt_stays_off_over_a_kasra_with_a_small_low_meem() {
+        use unicode_script::Script;
+        let off = feature("-calt").unwrap();
+        let kept = |text: &str, f: Feature| script_features(&[f], Script::Arabic, text).iter().any(|f| f.tag == off.tag && f.value == 0);
+        // Noon, kasra, small low meem (U+06ED) or small high meem (U+06E2).
+        assert!(kept("\u{0646}\u{0650}\u{06ED}", off));
+        assert!(kept("\u{0646}\u{0650}\u{06E2}", off));
+        assert!(!kept("\u{0646}\u{0650}", off));
+        // Off over that letter and its marks only (here with a shadda too): its neighbours keep
+        // their alternates.
+        let text = "\u{0628}\u{0646}\u{0651}\u{0650}\u{06ED}\u{0628}";
+        let ranges: Vec<_> = script_features(&[off], Script::Arabic, text).iter().map(|f| f.start as usize..f.end as usize).collect();
+        let (noon, next) = (text.find('\u{0646}').unwrap(), text.rfind('\u{0628}').unwrap());
+        assert!(!ranges.is_empty() && ranges.iter().all(|r| r.contains(&noon) && !r.contains(&0) && !r.contains(&next)), "{ranges:?}");
+        // Switched off over the kasra alone: the meem after it is styled apart.
+        assert!(kept("\u{0646}\u{0650}\u{06ED}", Feature { start: 2, end: 4, ..off }));
+        assert!(!kept("\u{0646}\u{0650}\u{0646}\u{06ED}", Feature { start: 2, end: 4, ..off }));
+    }
+
+    #[test]
+    fn a_tatweel_with_a_mark_is_an_arabic_run() {
+        use unicode_script::Script;
+        // Tatweel is Common and the damma Inherited: no letter gives the run a script.
+        for text in ["\u{0640}\u{064F}", "( \u{0640}\u{064F}\u{0640} )"] {
+            let runs = direction_runs(text);
+            assert!(runs.iter().any(|r| r.2 == Script::Arabic), "{text:?}: {runs:?}");
+        }
+        assert!(direction_runs("( - )").iter().all(|r| r.2 == Script::Common));
     }
 
     #[test]
@@ -674,6 +737,84 @@ mod resolution_tests {
         let scope = db.scoped(0);
         assert_eq!(scope.face("Legacy Sans", "Regular").style, "Regular");
         assert_eq!(scope.face("Legacy Sans", "Black").style, "Black");
+    }
+
+    #[test]
+    fn another_face_s_legacy_regular_does_not_stand_for_a_missing_regular() {
+        // Only the Black face is installed: a document's "Regular" is a missing style, drawn in
+        // the nearest weight, not satisfied by Black's RIBBI subfamily name.
+        let bytes = testing::with_names(
+            &testing::font_with("Legacy Sans", &['A']).unwrap(),
+            &[(3, 1, 0x409, 1, "Legacy Sans Black"), (3, 1, 0x409, 2, "Regular"), (3, 1, 0x409, 16, "Legacy Sans"), (3, 1, 0x409, 17, "Black")],
+        )
+        .unwrap();
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.add_font(bytes);
+        let scope = db.scoped(0);
+        assert!(scope.has_family("Legacy Sans"));
+        assert!(!scope.has_style("Legacy Sans", "Regular"));
+        assert!(scope.has_style("Legacy Sans", "Black"));
+    }
+
+    #[test]
+    fn matching_localized_families_keep_legacy_style_aliases() {
+        let bytes = testing::with_names(
+            &testing::font_with("Legacy Sans", &['A']).unwrap(),
+            &[
+                (3, 1, 0x409, 1, "Legacy Sans"),
+                (3, 1, 0x804, 1, "Localized Sans"),
+                (3, 1, 0x804, 2, "Localized Medium"),
+                (3, 1, 0x804, 16, "Localized Sans"),
+                (3, 1, 0x409, 17, "Medium"),
+            ],
+        )
+        .unwrap();
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.add_font(bytes);
+        let scope = db.scoped(0);
+        assert!(scope.has_style("Localized Sans", "Localized Medium"));
+    }
+
+    #[test]
+    fn matching_translation_does_not_hide_a_legacy_family_split() {
+        let bytes = testing::with_names(
+            &testing::font_with("Legacy Sans", &['A']).unwrap(),
+            &[
+                (3, 1, 0x409, 1, "Legacy Sans Black"),
+                (3, 1, 0x804, 1, "Localized Sans"),
+                (3, 1, 0x409, 2, "Regular"),
+                (3, 1, 0x409, 16, "Legacy Sans"),
+                (3, 1, 0x804, 16, "Localized Sans"),
+                (3, 1, 0x409, 17, "Black"),
+            ],
+        )
+        .unwrap();
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.add_font(bytes);
+        let scope = db.scoped(0);
+        assert!(scope.has_style("Legacy Sans", "Black"));
+        assert!(!scope.has_style("Legacy Sans", "Regular"));
+    }
+
+    #[test]
+    fn adobe_faces_fall_back_to_their_open_source_counterparts() {
+        let db = FontDb::with_font_dirs(Vec::new());
+        for family in ["Noto Serif JP", "Noto Sans JP", "Source Serif 4", "Source Sans 3"] {
+            db.add_font(testing::font_with(family, &['A']).unwrap());
+        }
+        let scope = db.scoped(0);
+        for (missing, expected) in [
+            ("小塚明朝 Pr6N", "Noto Serif JP"),
+            ("KozMinPr6N-Regular", "Noto Serif JP"),
+            ("小塚ゴシック Pr6N", "Noto Sans JP"),
+            ("Koz Go Pr6N", "Noto Sans JP"),
+            ("游明朝 Demo", "Noto Serif JP"),
+            ("Minion Pro", "Source Serif 4"),
+            ("Myriad Pro", "Source Sans 3"),
+        ] {
+            assert_eq!(scope.substitute_family(missing), expected, "{missing}");
+            assert!(scope.canonical_family(missing).is_none(), "{missing} stays a missing original");
+        }
     }
 
     #[test]

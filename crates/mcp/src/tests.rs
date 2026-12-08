@@ -367,7 +367,8 @@ fn ui_only_tools_explain_how_to_connect() {
     ] {
         let r = call(&mut s, name, args);
         assert_eq!(r["isError"], true, "{name}");
-        assert!(text_of(&r).contains("--connect"), "{name}: {}", text_of(&r));
+        // How to reach the window: the launcher's switch, then plain `mcp`.
+        assert!(text_of(&r).contains("AI agents switch") && text_of(&r).contains("designcraft-cli mcp"), "{name}: {}", text_of(&r));
     }
     let r = call(&mut s, "execute", json!({"command": "view.zoomIn"}));
     assert_eq!(r["isError"], true);
