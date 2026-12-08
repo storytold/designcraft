@@ -160,7 +160,7 @@ impl CellLineExtent {
 /// A glyph with no outline (a space, an empty glyph) has no ink of its own, but an underlined or
 /// struck space still adds its bar, and so does a tab, which draws nothing but carries its run's
 /// bars across its width ([`crate::PlacedGlyph::spans_rules`] is true for any visible glyph).
-pub(crate) fn ink_depth(l: &crate::Line, styles: &[crate::RunStyle]) -> f64 {
+fn ink_depth(l: &crate::Line, styles: &[crate::RunStyle]) -> f64 {
     l.glyphs
         .iter()
         .filter(|g| g.spans_rules())
@@ -226,7 +226,10 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, (lef
     // The measuring frame is deliberately tall. Recompose at the actual content height so
     // cell-local footnotes sit inside the row rather than at the measuring frame's bottom.
     if let Some(frame) = cs.frames.first().filter(|f| !f.notes.is_empty()) {
-        let body = frame.lines.iter().map(|l| l.baseline + ink_depth(l, &cs.styles)).fold(0.0, f64::max);
+        // The body is measured by the font's descent, not the ink: the composer's own fit test
+        // keeps a line with a footnote above the notes by its full descent, so a frame cut to
+        // the ink would drop a later line and its note.
+        let body = frame.lines.iter().map(|l| l.baseline + l.descent).fold(0.0, f64::max);
         let note_top = frame.notes.first().map_or(spec.area.y1, |n| n.rect.y0);
         spec.area.y1 = body + doc.footnote_options.space_before + (spec.area.y1 - note_top);
         cs = crate::compose(doc, &cell.text, std::slice::from_ref(&spec), opts);
@@ -1347,6 +1350,19 @@ mod height_tests {
         };
         let (none, black) = (height(Some("[None]")), height(Some("[Black]")));
         assert!(none < black, "{none} {black}");
+    }
+
+    /// A later line that carries a footnote stays in an auto-height cell: the recompose frame
+    /// leaves the composer's own fit test room for the line's descent above the notes.
+    #[test]
+    fn a_later_line_with_a_footnote_stays_in_the_cell() {
+        let mut cell = text_cell("First line\nReference.", 4.0);
+        let end = cell.text.len();
+        cell.text.insert_note(end, "Cell footnote.", ParaFormat::default());
+        let layout = measure(&cell, 92.0);
+        let ft = &layout.text.frames[0];
+        assert_eq!((ft.lines.len(), ft.notes.len()), (2, 1));
+        assert!(!layout.text.is_overset());
     }
 
     #[test]

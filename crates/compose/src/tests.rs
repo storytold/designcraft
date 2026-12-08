@@ -3544,12 +3544,7 @@ fn table_cell_footnotes_fit_inside_the_row() {
     assert_eq!(frame.notes.len(), 1);
     let note = &frame.notes[0];
     assert!(cell.origin.y + note.rect.y1 <= cell.clip.y1 + 0.01, "cell footnote must remain within the row");
-    assert!(
-        frame
-            .lines
-            .iter()
-            .all(|l| l.baseline + crate::table::ink_depth(l, &cell.text.styles) <= note.rect.y0 - d.footnote_options.space_before + 0.01)
-    );
+    assert!(frame.lines.iter().all(|l| l.baseline + l.descent <= note.rect.y0 - d.footnote_options.space_before + 0.01));
 }
 
 #[test]
