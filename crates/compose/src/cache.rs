@@ -114,12 +114,14 @@ impl Cache {
         out
     }
 
-    /// Whether a story has the same inputs under the composition cache's conservative
-    /// invalidation policy. This neither composes nor changes cache state; both documents
-    /// retain the allocations whose identities appear in their signatures.
-    pub fn same_inputs(before: &Document, after: &Document, sid: StoryId) -> bool {
-        let (Some(old), Some(new)) = (before.stories.get(&sid), after.stories.get(&sid)) else { return false };
-        composition_signature(before, sid, old, None).0 == composition_signature(after, sid, new, None).0
+    /// What a story's composition is made from under the composition cache's conservative
+    /// invalidation policy: two documents give equal values exactly when the cache would treat
+    /// the story's inputs as the same. This neither composes nor changes cache state; a document
+    /// retains the allocations whose identities appear in the value, so keep it only along with
+    /// the document.
+    pub fn inputs_of(doc: &Document, sid: StoryId) -> Option<Vec<usize>> {
+        let story = doc.stories.get(&sid)?;
+        Some(composition_signature(doc, sid, story, None).0)
     }
 
     /// The cached composition of `sid` made from exactly this version of `doc` (the current

@@ -538,7 +538,26 @@ impl Session {
         });
         if removed {
             let held = st.doc.clone();
+            // Drop the holds no state shows any more (the document before this command is not in
+            // the history yet): a redo branch an edit threw away, steps that fell off the history.
+            let reachable: Vec<_> = st
+                .history
+                .undo
+                .iter()
+                .chain(&st.history.redo)
+                .map(|e| &*e.doc)
+                .chain([&*st.doc])
+                .chain(before)
+                .filter_map(|d| Some((d.settings.primary_story?, Cache::inputs_of(d, d.settings.primary_story?)?)))
+                .collect();
+            let keep: Vec<bool> = st
+                .reflow_holds
+                .iter()
+                .map(|h| h.settings.primary_story.and_then(|p| Some((p, Cache::inputs_of(h, p)?))).is_some_and(|inputs| reachable.contains(&inputs)))
+                .collect();
             if let Some(st) = self.active_mut() {
+                let mut keep = keep.into_iter();
+                st.reflow_holds.retain(|_| keep.next().unwrap_or(true));
                 st.reflow_holds.push(held);
                 if st.reflow_holds.len() > st.history.limit.max(1) {
                     st.reflow_holds.remove(0);
@@ -548,7 +567,10 @@ impl Session {
         }
         // Use the renderer's existing dependency policy, including when its cache is cold.
         // No composition or independent document comparison is needed.
-        if st.reflow_holds.iter().any(|held| held.settings.primary_story == Some(sid) && Cache::same_inputs(held, &st.doc, sid)) {
+        if !st.reflow_holds.is_empty()
+            && let Some(current) = Cache::inputs_of(&st.doc, sid)
+            && st.reflow_holds.iter().any(|held| held.settings.primary_story == Some(sid) && Cache::inputs_of(held, sid).as_ref() == Some(&current))
+        {
             return;
         }
         let cs = self.cache.get(&st.doc, sid, None);
