@@ -429,15 +429,18 @@ impl Document {
         }
     }
 
-    /// Drop the layer options (InDesign's Object Layer Options) of every graphic of `aid`, on
-    /// spreads, in anchored objects, table cells and notes: for a file with no layers to choose.
-    /// False, changing nothing, when the document nests deeper than the traversal limit (some
-    /// graphics couldn't be reached).
-    pub fn drop_layer_options(&mut self, aid: AssetId) -> bool {
-        if !self.asset_refs(&mut |_| {}) {
+    /// Drop the layer options (InDesign's Object Layer Options) of every graphic of `aids`, on
+    /// spreads, in anchored objects, table cells and notes: for files with no layers to choose.
+    /// False, changing nothing, when a graphic of `aids` nests deeper than the traversal limit
+    /// and couldn't be reached. Nesting that holds none of them doesn't matter.
+    pub fn drop_layer_options(&mut self, aids: &BTreeSet<AssetId>) -> bool {
+        if aids.is_empty() {
+            return true;
+        }
+        if !self.asset_refs(&mut |_| {}) && self.uses_past_depth_limit(aids) {
             return false;
         }
-        let map = HashMap::from([(aid, aid)]);
+        let map: HashMap<AssetId, AssetId> = aids.iter().map(|&a| (a, a)).collect();
         for sp in self.spreads.iter_mut().chain(self.parents.iter_mut()) {
             if sp.items.iter().any(|it| item_uses(it, &map)) {
                 for it in &mut Arc::make_mut(sp).items {
@@ -451,6 +454,45 @@ impl Document {
             }
         }
         true
+    }
+
+    /// Whether a graphic or poster of `aids` sits where the depth-limited traversal doesn't
+    /// reach. Walks with a stack of its own, so a hostile nesting can't overflow the call stack.
+    fn uses_past_depth_limit(&self, aids: &BTreeSet<AssetId>) -> bool {
+        enum Node<'a> {
+            Item(&'a Item),
+            Story(&'a Story),
+        }
+        let mut stack: Vec<(Node, usize)> = Vec::new();
+        for sp in self.spreads.iter().chain(&self.parents) {
+            stack.extend(sp.items.iter().map(|it| (Node::Item(it), 0)));
+        }
+        stack.extend(self.stories.values().map(|st| (Node::Story(st), 0)));
+        while let Some((node, depth)) = stack.pop() {
+            let past = depth > MAX_DEPTH;
+            match node {
+                Node::Item(it) => {
+                    if past
+                        && (it.graphic().is_some_and(|g| aids.contains(&g.asset))
+                            || it.media.as_ref().and_then(|m| m.poster).is_some_and(|p| aids.contains(&p)))
+                    {
+                        return true;
+                    }
+                    stack.extend(it.children().iter().map(|c| (Node::Item(c), depth + 1)));
+                }
+                Node::Story(st) => {
+                    stack.extend(st.objects.iter().map(|o| (Node::Item(&o.item), depth + 1)));
+                    for c in st.tables.values().flat_map(|t| &t.cells) {
+                        if past && c.graphic.as_ref().is_some_and(|g| aids.contains(&g.asset)) {
+                            return true;
+                        }
+                        stack.push((Node::Story(&c.text), depth + 1));
+                    }
+                    stack.extend(st.notes.iter().chain(&st.endnotes).map(|n| (Node::Story(&n.text), depth + 1)));
+                }
+            }
+        }
+        false
     }
 
     /// Merge assets holding the same file into the first of them (lowest id), rewriting the
@@ -745,7 +787,15 @@ mod tests {
     #[test]
     fn dropping_layer_options_past_the_depth_limit_reports_it() {
         let mut d = deep_then_shallow(1);
-        assert!(!d.drop_layer_options(AssetId(1)));
+        assert!(!d.drop_layer_options(&BTreeSet::from([AssetId(1)])));
         assert!(shallow(&d).layer_options.is_some(), "nothing changes when some can't be reached");
+    }
+
+    /// A branch too deep to visit that holds another asset doesn't stop the drop.
+    #[test]
+    fn a_too_deep_branch_of_another_asset_doesnt_stop_dropping() {
+        let mut d = deep_then_shallow(2);
+        assert!(d.drop_layer_options(&BTreeSet::from([AssetId(1)])));
+        assert!(shallow(&d).layer_options.is_none());
     }
 }

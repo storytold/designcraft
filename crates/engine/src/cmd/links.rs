@@ -16,6 +16,7 @@
 //! A link is followed only where [`crate::io::document_path`] allows it, resolved against the
 //! document's own file; a refused link is missing, with the reason in `links.list`.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +33,7 @@ use crate::{EngineError, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), uses: [{id, page, ppi}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page}]}]", has_doc, |s, _| {
+        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), uses: [{id, page, ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page}]}]", has_doc, |s, _| {
             // Taken out for the call so the document needn't be cloned on every poll.
             let mut checks = std::mem::take(&mut s.link_checks);
             let links = s.doc().map(|d| list(&d.doc, &s.cache, d.path.as_deref().map(Path::new), Some(&mut checks), None, Some(&d.links)).unwrap_or_default());
@@ -44,7 +45,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Relink…",
             ["Window", "Links"],
             None,
-            "{asset | story, path} — use another file for every placement of the graphic (keeps the selected PDF page; error if missing), or import another text file into the linked story",
+            "{asset | story, path} — use another file for every placement of the graphic (keeps the selected PDF page; error if missing). A relink to a flat raster (TIFF, JPEG, PNG, GIF, WebP, BMP, by the file's bytes) clears the placements' layer options, and fails, changing nothing, when a placement of the graphic nests too deeply in the document to be reached. Or import another text file into the linked story",
             has_doc,
             relink
         ),
@@ -53,7 +54,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Relink to Folder…",
             ["Window", "Links"],
             None,
-            "{dir?: folder to look in (default: each link's own folder), extension?: e.g. \"tif\" (Relink File Extension), assets?: [ids], missingOnly?: bool (default true with `dir`)} → {relinked, notFound: [names]}",
+            "{dir?: folder to look in (default: each link's own folder), extension?: e.g. \"tif\" (Relink File Extension), assets?: [ids], missingOnly?: bool (default true with `dir`)} → {relinked, notFound: [names]}; like links.relink, layer options of graphics relinked to a flat raster are cleared, and the whole relink fails when a placement can't be reached",
             has_doc,
             relink_folder
         ),
@@ -62,7 +63,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Relink to Files",
             [],
             None,
-            "{files: [{name, base64, path?: the file's path within a chosen folder}], asset?: id} — relink from files handed over by name (the web build's file and folder pickers, which give no path on disk): with `asset`, that graphic from the first file; otherwise each missing graphic from the file whose path ends most like its link (the same name at least, any case), all in one undo step — a graphic those can't tell apart (two equally likely files, or one file named only like graphics linking to different files) stays missing. A file named like the link keeps the link's path → {relinked, notFound: [names no file matched], ambiguous: [names left missing], failed: [{name, error}: matching files that couldn't be read, their graphics left missing], unused: [files that matched nothing]}",
+            "{files: [{name, base64, path?: the file's path within a chosen folder}], asset?: id} — relink from files handed over by name (the web build's file and folder pickers, which give no path on disk): with `asset`, that graphic from the first file; otherwise each missing graphic from the file whose path ends most like its link (the same name at least, any case), all in one undo step; graphics relinked to a flat raster lose their placements' layer options (as in links.relink), and the relink fails, changing nothing, when a placement can't be reached — a graphic those can't tell apart (two equally likely files, or one file named only like graphics linking to different files) stays missing. A file named like the link keeps the link's path → {relinked, notFound: [names no file matched], ambiguous: [names left missing], failed: [{name, error}: matching files that couldn't be read, their graphics left missing], unused: [files that matched nothing]}",
             has_doc,
             relink_files
         ),
@@ -1008,7 +1009,7 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let r = s.edit(|d, _| {
         let name = fresh.name.clone();
         d.assets.insert(aid, fresh);
-        if flat && !d.drop_layer_options(aid) {
+        if flat && !d.drop_layer_options(&BTreeSet::from([aid])) {
             return Err(too_deep("links.relink"));
         }
         Ok(json!({"name": name}))
@@ -1102,12 +1103,16 @@ fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> R
     let n = fresh.len();
     if n > 0 {
         let r = s.edit(|d, _| {
+            let mut flat = BTreeSet::new();
             for (aid, a) in fresh {
-                let flat = flat_raster(&a.mime);
-                d.assets.insert(aid, a);
-                if flat && !d.drop_layer_options(aid) {
-                    return Err(too_deep("links.relinkFolder"));
+                if flat_raster(&a.mime) {
+                    flat.insert(aid);
                 }
+                d.assets.insert(aid, a);
+            }
+            // One reachability check and one walk for the whole batch.
+            if !d.drop_layer_options(&flat) {
+                return Err(too_deep("links.relinkFolder"));
             }
             Ok(())
         });
@@ -1240,12 +1245,16 @@ fn relink_files(s: &mut Session, p: &Value) -> Result<Value> {
     let n = fresh.len();
     if n > 0 {
         s.edit(|d, _| {
+            let mut flat = BTreeSet::new();
             for (aid, a) in fresh {
-                let flat = flat_raster(&a.mime);
-                d.assets.insert(aid, a);
-                if flat && !d.drop_layer_options(aid) {
-                    return Err(too_deep(ID));
+                if flat_raster(&a.mime) {
+                    flat.insert(aid);
                 }
+                d.assets.insert(aid, a);
+            }
+            // One reachability check and one walk for the whole batch.
+            if !d.drop_layer_options(&flat) {
+                return Err(too_deep(ID));
             }
             Ok(())
         })?;
