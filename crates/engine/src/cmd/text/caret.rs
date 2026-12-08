@@ -382,7 +382,7 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "up" | "down" => vertical(&cs, pos, dir == "up").unwrap_or(pos),
         "lineStart" => line_of(&cs, pos).map(|l| l.0).unwrap_or(0),
-        "lineEnd" => line_of(&cs, pos).map(|l| l.1).unwrap_or(text.len()),
+        "lineEnd" => line_end(&cs, &text, pos).unwrap_or(text.len()),
         "storyStart" => 0,
         "storyEnd" => text.len(),
         other => return Err(bad("text.move", format!("unknown dir `{other}`"))),
@@ -398,12 +398,29 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The line the caret at `pos` is on. At a soft wrap, where one line ends and the next starts at
 /// `pos`, the caret is on the next line (only a paragraph's last line owns its end).
-fn line_of(cs: &compose::ComposedStory, pos: usize) -> Option<(usize, usize)> {
+fn caret_line_of(cs: &compose::ComposedStory, pos: usize) -> Option<&compose::Line> {
     let lines = || cs.frames.iter().flat_map(|f| f.lines.iter());
     lines()
         .find(|l| pos >= l.range.start && (pos < l.range.end || (pos == l.range.end && l.last_in_para)))
         .or_else(|| lines().find(|l| pos >= l.range.start && pos <= l.range.end))
-        .map(|l| (l.range.start, l.range.end))
+}
+
+fn line_of(cs: &compose::ComposedStory, pos: usize) -> Option<(usize, usize)> {
+    caret_line_of(cs, pos).map(|l| (l.range.start, l.range.end))
+}
+
+/// Where End puts the caret: the end of the line's text. A line that wraps ends before the spaces
+/// the break trimmed (its range runs on to the next line's first byte, where the caret is drawn on
+/// the next line), so a second End stays on the line.
+fn line_end(cs: &compose::ComposedStory, text: &str, pos: usize) -> Option<usize> {
+    let l = caret_line_of(cs, pos)?;
+    let end = l.range.end;
+    if l.last_in_para {
+        return Some(end);
+    }
+    let line = text.get(l.range.start..end)?;
+    let trimmed = l.range.start + line.trim_end_matches(char::is_whitespace).len();
+    Some(if trimmed > l.range.start { trimmed } else { end })
 }
 
 fn vertical(cs: &compose::ComposedStory, pos: usize, up: bool) -> Option<usize> {

@@ -14,10 +14,14 @@ fn line_end_from_the_start_of_a_wrapped_line_reaches_its_end() {
     s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
     let first_end = mv(&mut s, "lineEnd");
     assert!(first_end > 0 && first_end < text.len(), "the text wraps: {first_end}");
+    assert_eq!(mv(&mut s, "lineEnd"), first_end, "a second End stays at the end of the line");
 
     // The caret at the first letter of the second line.
-    s.execute("text.select", &json!({"story": sid, "anchor": first_end, "focus": first_end})).unwrap();
-    assert_eq!(mv(&mut s, "lineStart"), first_end, "Home stays at the start of its line");
+    let second_start = mv(&mut s, "right");
+    assert!(second_start > first_end);
+    assert_eq!(mv(&mut s, "lineStart"), second_start, "Home stays at the start of its line");
+    s.execute("text.select", &json!({"story": sid, "anchor": second_start, "focus": second_start})).unwrap();
     let second_end = mv(&mut s, "lineEnd");
-    assert!(second_end > first_end, "End moves to the end of the second line: {first_end} -> {second_end}");
+    assert!(second_end > second_start, "End moves to the end of the second line: {second_start} -> {second_end}");
+    assert_eq!(mv(&mut s, "lineEnd"), second_end, "a second End stays put");
 }
