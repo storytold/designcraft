@@ -149,7 +149,7 @@ fn show(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
                     _ => general(app, ui, d),
                 }
                 if let Some(status) = d.fields.get("status").and_then(Value::as_str) {
-                    Text::new(status.to_owned()).shade(Shade::Muted).show(ui);
+                    Text::new(tr(status)).shade(Shade::Muted).show(ui);
                 }
             });
     });
