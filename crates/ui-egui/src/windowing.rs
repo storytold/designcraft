@@ -1,7 +1,7 @@
 //! Which windowing system owns the window, decided from the environment before the window exists.
 //!
-//! A Wayland session runs the window through XWayland unless the user asked for native Wayland, so
-//! `XDG_SESSION_TYPE` and `WAYLAND_DISPLAY` describe the session, not the window: the event loop and
+//! A Wayland session runs the window through XWayland when an X display is there, unless the user asked
+//! for native Wayland, so `XDG_SESSION_TYPE` and `WAYLAND_DISPLAY` describe the session, not the window: the event loop and
 //! the cursor faces both need the toolkit that really drew it, and they must answer the same way.
 
 /// Whether the window is an X11 one: an X display is there and native Wayland was not asked for

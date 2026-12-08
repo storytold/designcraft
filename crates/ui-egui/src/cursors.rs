@@ -358,7 +358,14 @@ pub(crate) fn install(ctx: &egui::Context) {
 /// Show cursor `c` with the pointer at `hover` (screen points): set the OS cursor bitmap or paint
 /// the glyph per [`mode`], and return the cursor icon to set.
 pub fn show(ctx: &egui::Context, images: &mut Images, c: Cursor, hover: Pos2) -> egui::CursorIcon {
-    match mode() {
+    // A second window is drawn as an immediate viewport, whose output the integration hands to the window
+    // without an event loop: the window can't register a cursor bitmap from it and would show the system
+    // cursor. There the canvas paints the glyph instead.
+    let mode = match mode() {
+        Mode::Os if ctx.viewport_id() != egui::ViewportId::ROOT => Mode::Painted,
+        m => m,
+    };
+    match mode {
         Mode::Os => {
             // The glyphs keep the system cursors' size whatever the interface scale.
             let ppp = ctx.pixels_per_point() / ctx.zoom_factor().max(0.01);
@@ -513,11 +520,30 @@ mod tests {
 
     #[test]
     fn a_wayland_session_whose_window_is_x11_keeps_the_os_cursor() {
-        // The default on a Wayland desktop: the window runs through XWayland, so the X11 server owns
+        // A Wayland desktop with an X display (XWayland) and no request for native Wayland: the X11 server owns
         // the pointer and a painted glyph would trail it.
         assert_eq!(mode_for(false, false, true, true), Mode::Os);
         // Native Wayland (`DESIGNCRAFT_WAYLAND=1`) still paints.
         assert_eq!(mode_for(false, false, true, false), Mode::Painted);
+    }
+
+    #[test]
+    fn a_second_window_paints_the_glyph_where_the_main_window_sets_a_bitmap() {
+        if mode() == Mode::System {
+            return;
+        }
+        let icon_in = |viewport: egui::ViewportId| {
+            let ctx = egui::Context::default();
+            let mut icon = None;
+            let mut raw = egui::RawInput { viewport_id: viewport, ..Default::default() };
+            raw.viewports.entry(viewport).or_default();
+            let mut out = ctx.run_ui(raw, |ui| icon = Some(show(ui.ctx(), &mut Images::default(), Cursor::Pen, pos2(10.0, 10.0))));
+            out.textures_delta.clear();
+            icon
+        };
+        assert_eq!(icon_in(crate::second_window_viewport()), Some(egui::CursorIcon::None), "painted: its output can't carry a bitmap");
+        let root = icon_in(egui::ViewportId::ROOT);
+        assert_eq!(root, Some(if mode() == Mode::Os { egui::CursorIcon::Crosshair } else { egui::CursorIcon::None }));
     }
 
     #[test]
