@@ -683,29 +683,55 @@ fn pdf_export_params(d: &Dialog) -> Value {
     params
 }
 
+/// Whether the Print dialog's draft asks for printer's marks: an individual mark, or the legacy boolean `marks: true`.
+fn print_marks_on(d: &Dialog) -> bool {
+    d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo") || d.b("marks")
+}
+
+/// Why the Print dialog's mark weight or offset cannot be used, when marks are on and the text is not a measure.
+fn print_marks_error(d: &Dialog) -> Option<String> {
+    if !print_marks_on(d) {
+        return None;
+    }
+    [("marksWeight", "Enter the mark weight as a measure."), ("marksOffset", "Enter the mark offset as a measure.")]
+        .into_iter()
+        .find(|(k, _)| d.fields.contains_key(*k) && d.pt(k).is_none())
+        .map(|(_, e)| e.to_string())
+}
+
+/// A choice field as `file.print` takes it: a text as typed, a boolean or number as given, and `fallback` when it is
+/// missing, null or empty.
+fn print_choice(d: &Dialog, k: &str, fallback: Value) -> Value {
+    match d.fields.get(k) {
+        None | Some(Value::Null) => fallback,
+        Some(Value::String(s)) if s.is_empty() => fallback,
+        Some(v) => v.clone(),
+    }
+}
+
 /// The `file.print` options the Print dialog's fields stand for (alternate-layout choices aside).
 pub(crate) fn print_params(d: &Dialog) -> Value {
     let pages = if d.s("range") == "range" { json!(d.s("pages")) } else { Value::Null };
     let printer = d.s("printer");
-    let sequence = d.s("sequence");
-    let scaling = d.s("scaling");
-    let standard = d.s("standard");
-    let flatten = d.s("flatten");
-    // Keep backwards compatibility if a draft sets the legacy boolean `marks: true` directly.
-    let any_mark = d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo");
-    let marks = if !any_mark && d.b("marks") { json!(true) } else { marks_params(d) };
+    // A draft that sets the legacy boolean `marks: true` directly, with no individual mark, has all three marks on.
+    let mut marks = marks_params(d);
+    if !(d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo")) && d.b("marks") {
+        for key in ["crop", "bleed", "pageInfo"] {
+            marks[key] = json!(true);
+        }
+    }
     json!({
         "printer": if printer.is_empty() { Value::Null } else { json!(printer) },
         "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
         "pages": pages,
-        "sequence": if sequence.is_empty() { "all".to_string() } else { sequence },
+        "sequence": print_choice(d, "sequence", json!("all")),
         "reverseOrder": d.b("reverseOrder"),
         "spreads": d.b("spreads"),
-        "scaling": if scaling.is_empty() { "shrinkToFit".to_string() } else { scaling },
+        "scaling": print_choice(d, "scaling", json!("shrinkToFit")),
         "bleed": d.b("bleed"),
         "marks": marks,
-        "standard": if standard.is_empty() { "none".to_string() } else { standard },
-        "flatten": if flatten.is_empty() { json!(false) } else { json!(flatten) },
+        "standard": print_choice(d, "standard", json!("none")),
+        "flatten": print_choice(d, "flatten", json!(false)),
         "compressImages": d.b("compressImages"),
     })
 }
@@ -2411,6 +2437,13 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             Ok(placed)
         }
         "print" => {
+            if let Some(e) = print_marks_error(&d) {
+                // Keep the dialog open, saying why, rather than print with the default weight or offset.
+                let mut d = d.clone();
+                d.fields.insert("status".into(), json!(e));
+                app.ui.dialog = Some(d);
+                return Err(e);
+            }
             let mut params = print_params(&d);
             if d.s("range") == "layouts" {
                 let chosen = d.fields.get("layouts").cloned().unwrap_or_else(|| json!([]));

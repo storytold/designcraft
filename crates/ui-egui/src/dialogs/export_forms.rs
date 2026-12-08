@@ -254,7 +254,7 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
             d.fields.insert("layouts".into(), json!(layouts.iter().filter(|n| next_chosen.contains(n)).collect::<Vec<_>>()));
             check(ui, d, "separateJobs", &tr("Print each layout separately"), on);
         }
-        FieldGroup::new(tr("Pages:")).id_salt("print_page_order").show(ui, |ui, _| {
+        FieldGroup::new(tr("Page Order")).id_salt("print_page_order").show(ui, |ui, _| {
             field(ui, &tr("Sequence:"), "sequence", |ui| select(ui, d, "sequence", &tr("Sequence:"), &sequences, true));
         });
         check(ui, d, "reverseOrder", &tr("Reverse Order"), true);
@@ -435,7 +435,10 @@ mod tests {
         let mut app = kit::app(1, false);
         crate::dialogs::open_print(&mut app);
         app.ui.dialog.as_mut().unwrap().fields.insert("marks".into(), json!(true));
-        assert_eq!(crate::dialogs::print_params(app.ui.dialog.as_ref().unwrap())["marks"], json!(true));
+        assert_eq!(
+            crate::dialogs::print_params(app.ui.dialog.as_ref().unwrap())["marks"],
+            json!({"crop": true, "bleed": true, "pageInfo": true, "weight": 0.25, "offset": 6.0})
+        );
 
         let mut h = kit::harness(app);
         let _ = h.get_by_role_and_label(Role::Dialog, "Print");
@@ -449,5 +452,33 @@ mod tests {
         assert_eq!(marks["crop"], false);
         assert_eq!(marks["bleed"], false);
         assert_eq!(marks["pageInfo"], false);
+    }
+
+    /// A draft's boolean or number reaches `file.print` as it is, and null or empty choices take the defaults.
+    #[test]
+    fn print_params_pass_non_string_choices_through() {
+        let mut app = kit::app(1, false);
+        crate::dialogs::open_print(&mut app);
+        let d = app.ui.dialog.as_mut().unwrap();
+        d.fields.insert("flatten".into(), json!(150));
+        d.fields.insert("standard".into(), Value::Null);
+        d.fields.insert("sequence".into(), json!(""));
+        let params = crate::dialogs::print_params(app.ui.dialog.as_ref().unwrap());
+        assert_eq!((&params["flatten"], &params["standard"], &params["sequence"]), (&json!(150), &json!("none"), &json!("all")));
+        app.ui.dialog.as_mut().unwrap().fields.insert("flatten".into(), json!(false));
+        assert_eq!(crate::dialogs::print_params(app.ui.dialog.as_ref().unwrap())["flatten"], json!(false));
+    }
+
+    /// Mark weight or offset text that is no measure keeps the Print dialog open with the reason.
+    #[test]
+    fn print_refuses_a_mark_weight_that_is_not_a_measure() {
+        let mut app = kit::app(1, false);
+        crate::dialogs::open_print(&mut app);
+        let d = app.ui.dialog.as_mut().unwrap();
+        d.fields.insert("marksCrop".into(), json!(true));
+        d.fields.insert("marksWeight".into(), json!("abc"));
+        assert!(crate::dialogs::confirm(&mut app).is_err());
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert!(!d.s("status").is_empty());
     }
 }
