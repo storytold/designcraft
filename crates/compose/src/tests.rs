@@ -946,7 +946,7 @@ fn optical_kerning_closes_open_pairs_and_stems_a_little() {
     // Straight stems close up a little (InDesign: about 1/100 em for `nn`), never much.
     let (none, _) = set_with_kerning("nn", Kerning::None);
     let (optical, _) = set_with_kerning("nn", Kerning::Optical);
-    assert!(optical <= none && none - optical < 48.0 * 0.03, "nn: optical {optical:.2} vs none {none:.2}");
+    assert!(optical < none && none - optical < 48.0 * 0.03, "nn: optical {optical:.2} vs none {none:.2}");
     // Optical is measured, not the font's pairs: `HH` has no kern pair, so Metrics leaves it,
     // while Optical closes it up a little.
     let (metrics, _) = set_with_kerning("HH", Kerning::Metrics);

@@ -3,14 +3,17 @@
 //!
 //! The font's own kern pairs are not used (Optical replaces Metrics, as in InDesign). Instead,
 //! each glyph's ink is sampled into horizontal bands across the em, and for each pair the white
-//! between the two glyphs is read band by band from about the cap height to the baseline: the gap
-//! between the inks where both glyphs have some, a glyph's own side bearing plus some depth where
-//! only one has (the open side of `T`, `r`, `.`); a glyph with no usable outline is not measured,
-//! so its pairs keep their spacing. Each band counts up to a limited depth, so a
-//! deep hollow counts little more than a moderately open one. The pair then moves towards one
-//! target, the same fraction of the em in every font, a little wider for wide fonts (measured by
-//! the advance of `n`). Open pairs close up harder than tight ones open; a pair never comes closer
-//! than a small gap between the inks, and never moves by more than part of the em.
+//! between the two glyphs is read band by band from about 0.87 em above the baseline (so
+//! ascenders and accents above the cap height count) down to the baseline: the gap between the
+//! inks where both glyphs have some, a glyph's own side bearing plus some depth where only one
+//! has (the open side of `T`, `r`, `.`); a glyph with no usable outline is not measured, so its
+//! pairs keep their spacing. Each band counts up to a limited depth, so a deep hollow counts
+//! little more than a moderately open one. The pair then moves towards one target, the same
+//! fraction of the em in every font, a little wider for wide fonts (measured by the advance of
+//! `n`). Per unit of excess or shortfall a tight pair opens further than an open one closes, but
+//! very open pairs get an extra close-up and a wider cap, so they close up harder overall; a pair
+//! never comes closer than a small gap between the inks, and never moves by more than part of
+//! the em.
 //!
 //! The constants are fitted to how InDesign sets ten text faces (sans and serif, regular and
 //! bold) under Optical, read from its kerning values: most text pairs, `nn` included, close up a
@@ -32,7 +35,8 @@ use crate::shape::Glyph;
 const BANDS: usize = 28;
 const TOP: f64 = -1.0;
 const BOTTOM: f64 = 0.3;
-/// The bands whose centre lies in this zone are measured (em, y-down): cap height to baseline.
+/// The bands whose centre lies in this zone are measured (em, y-down): about 0.87 em above the
+/// baseline (above the cap height) to the baseline.
 const ZONE: (f64, f64) = (-0.868, 0.027);
 /// The white a band counts at most, in em, and the deeper limit of the open-pair term.
 const DEPTH: f64 = 0.218;
@@ -167,6 +171,8 @@ impl Profile {
     }
 }
 
+static TARGETS: LazyLock<RwLock<HashMap<u32, f64>>> = LazyLock::new(Default::default);
+
 static PROFILES: LazyLock<RwLock<HashMap<(u32, u32), Arc<Profile>>>> = LazyLock::new(Default::default);
 
 fn profile_of(db: &ScopedFonts<'_>, face: &FontFace, gid: u32) -> Arc<Profile> {
@@ -185,9 +191,18 @@ fn profile_of(db: &ScopedFonts<'_>, face: &FontFace, gid: u32) -> Arc<Profile> {
 /// The white a pair moves towards, in font units: `TARGET` em, wider for a font whose `n` is
 /// wider than `TARGET_N` em.
 fn target(face: &FontFace) -> f64 {
+    let id = face.id();
+    if let Some(t) = TARGETS.read().unwrap_or_else(PoisonError::into_inner).get(&id) {
+        return *t;
+    }
     let n = face.glyph_for('n');
     let width = if n == 0 { TARGET_N } else { face.advance(n) / face.upem };
-    (TARGET + TARGET_WIDTH * (width - TARGET_N)) * face.upem
+    let t = (TARGET + TARGET_WIDTH * (width - TARGET_N)) * face.upem;
+    let mut w = TARGETS.write().unwrap_or_else(PoisonError::into_inner);
+    if w.len() >= PROFILE_CACHE_MAX {
+        w.clear();
+    }
+    *w.entry(id).or_insert(t)
 }
 
 /// Whether `c` takes part in optical kerning: letters of the Latin, Greek and Cyrillic scripts,
