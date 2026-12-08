@@ -17,7 +17,7 @@ use crate::{DocState, EngineError, Result, Session};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "file.exportIdml", "Export IDML…", [], None,
-            "{path?, embedImages?: true} — writes an IDML package to `path`, or returns {base64} without a path; `warnings` names each image written as a link because the embedded-image limit was reached, and says when hyphenation exceptions are not written",
+            "{path?, embedImages?: true} — writes an IDML package to `path`, or returns {base64} without a path; `warnings` names each image written as a link because the embedded-image limit was reached, and each Bounding Box crop of a PDF that can't be read, written with only its size, and says when hyphenation exceptions are not written",
             has_doc, export_idml),
         cmd!(noundo "file.openIdml", "Open IDML", [], None,
             "{path | base64, name?} — opens an IDML package, or an InDesign document or template (.indd, .indt: converted to IDML first; its conversion warnings join `warnings`), as a new document (linked images are read next to the file or from its Links/ folder; the fonts in a `Document Fonts` folder beside it load first) → {index, documentFonts, warnings: conversion warnings, package parts missing, font files skipped, GREP styles whose pattern can't compile}",
@@ -66,8 +66,53 @@ pub(crate) fn has_applicable_pdf_layer_overrides(doc: &Document) -> bool {
 /// `doc` as an IDML package, with its placed PDFs' layer choices (as Export IDML and an IDML save
 /// write it).
 pub(crate) fn idml_bytes(doc: &Document, opts: &designcraft_idml::ExportOptions) -> Result<(Vec<u8>, Vec<String>)> {
+    let (doc, unread) = with_recorded_boxes(doc);
+    let doc = doc.as_ref();
     let layer_doc = with_pdf_layer_variants(doc, opts.embed_images)?;
-    Ok(designcraft_idml::export_idml_report(layer_doc.as_ref().unwrap_or(doc), opts))
+    let (bytes, mut warnings) = designcraft_idml::export_idml_report(layer_doc.as_ref().unwrap_or(doc), opts);
+    warnings.extend(unread);
+    Ok((bytes, warnings))
+}
+
+/// `d` with each Bounding Box crop without a recorded box given the box it is drawn with, in the
+/// PDF page's user space ([`designcraft_doc::Asset::pdf_recorded_box`]). Placing a file records
+/// it, so these are crops placed before it did. IDML export writes that box as the graphic's
+/// `GraphicBounds`, as InDesign does, so the package read back crops to it instead of measuring
+/// again or taking bounds that only give a size. Also → a warning for each placed crop whose box
+/// can't be found because its PDF can't be read: it is written with only its size.
+pub(crate) fn with_recorded_boxes(d: &Document) -> (std::borrow::Cow<'_, Document>, Vec<String>) {
+    use designcraft_doc::PdfCrop;
+    let placed: std::collections::HashSet<_> = d.placed_items().into_iter().filter_map(|i| i.graphic().map(|g| g.asset)).collect();
+    let mut unread = Vec::new();
+    let boxes: Vec<_> = d
+        .assets
+        .values()
+        .filter(|a| {
+            a.pdf_recorded_box.is_none() && matches!(a.pdf_crop, PdfCrop::ContentVisible | PdfCrop::ContentAll) && a.mime == "application/pdf"
+        })
+        .filter_map(|a| {
+            let found = designcraft_render::shown_box(a)
+                .zip(a.data.load().ok())
+                .and_then(|(shown, bytes)| designcraft_render::pdf_user_box(&bytes, a.page as usize, shown));
+            if found.is_none() && placed.contains(&a.id) {
+                unread.push(format!(
+                    "image {} is written with only the size of its Bounding Box crop: its PDF can't be read to find where the crop sits on the page, so the package may crop it elsewhere when opened (relink it and export again)",
+                    a.name
+                ));
+            }
+            Some((a.id, found?))
+        })
+        .collect();
+    if boxes.is_empty() {
+        return (std::borrow::Cow::Borrowed(d), unread);
+    }
+    let mut out = d.clone();
+    for (id, b) in boxes {
+        if let Some(a) = out.assets.get_mut(&id) {
+            std::sync::Arc::make_mut(a).pdf_recorded_box = Some(b);
+        }
+    }
+    (std::borrow::Cow::Owned(out), unread)
 }
 
 fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Document>> {

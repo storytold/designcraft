@@ -329,7 +329,17 @@ impl<'a> Ex<'a> {
         {
             el.set("ActualPpi", pt(pw as f64 * 72.0 / g.size.0, ph as f64 * 72.0 / g.size.1));
         }
-        el.set("ItemTransform", affine_s(g.xf));
+        // A Bounding Box crop is written as InDesign records it: `GraphicBounds` are its box in
+        // the PDF page's user space (`Asset::pdf_recorded_box`), and the transform, clip and wrap
+        // map the graphic's rectangle onto that box, so reading the package back crops and places
+        // it the same. Other graphics are written from 0,0.
+        let content_crop = is_pdf && matches!(asset.pdf_crop, designcraft_doc::PdfCrop::ContentVisible | designcraft_doc::PdfCrop::ContentAll);
+        let recorded = asset.pdf_recorded_box.filter(|b| content_crop && b[2] > b[0] && b[3] > b[1] && g.size.0 > 0.0 && g.size.1 > 0.0);
+        let (bounds, inner) = match recorded {
+            Some(b) => (b, Affine::translate((b[0], b[1])) * Affine::scale_non_uniform((b[2] - b[0]) / g.size.0, (b[3] - b[1]) / g.size.1)),
+            None => ([0.0, 0.0, g.size.0, g.size.1], Affine::IDENTITY),
+        };
+        el.set("ItemTransform", affine_s(g.xf * inner.inverse()));
         // The swatch that colours a greyscale or bitmap image; written only when it exists.
         if !g.fill.is_none()
             && let Some(id) = self.swatch_ids.get(&g.fill.swatch)
@@ -354,13 +364,20 @@ impl<'a> Ex<'a> {
             c.children.push(Node::CData(base64_encode(&data)));
             props.push(c);
         }
-        props.push(El::new("GraphicBounds").attr("Left", "0").attr("Top", "0").attr("Right", num(g.size.0)).attr("Bottom", num(g.size.1)));
+        let [left, top, right, bottom] = bounds;
+        props.push(El::new("GraphicBounds").attr("Left", num(left)).attr("Top", num(top)).attr("Right", num(right)).attr("Bottom", num(bottom)));
         let mut el = with_props(el, props);
         if !g.wrap.is_default() {
-            el.push(text_wrap_pref(&g.wrap));
+            let mut wrap = g.wrap.clone();
+            if let Some(path) = &mut wrap.path {
+                path.transform(inner);
+            }
+            el.push(text_wrap_pref(&wrap));
         }
         if let Some(c) = &g.clip {
-            el.push(clipping_settings(c));
+            let mut c = (**c).clone();
+            c.path.transform(inner);
+            el.push(clipping_settings(&c));
         }
         if let Some(options) = &g.layer_options {
             el.push(self.layer_option_el(options));
@@ -467,8 +484,9 @@ pub(super) fn text_frame_pref(o: &TextFrameOptions, rule_color: &str) -> El {
     )
 }
 
-/// `<ClippingPathSettings>` with the outline (graphic space is the image's inner space, whose
-/// `GraphicBounds` start at 0,0).
+/// `<ClippingPathSettings>` with the outline, in the image's inner space, where its
+/// `GraphicBounds` are: from 0,0, or a Bounding Box crop's box in the PDF page's user space, onto
+/// which the caller has mapped the outline.
 fn clipping_settings(c: &designcraft_doc::ClippingPath) -> El {
     let mut geometry = path_geometry(&c.path);
     geometry.name = "ClippingPathGeometry".into();
