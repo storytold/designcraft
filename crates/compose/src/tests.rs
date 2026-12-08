@@ -8697,6 +8697,35 @@ fn a_table_in_a_spanning_paragraph_spans_the_columns() {
 }
 
 #[test]
+fn a_spanning_table_balances_the_columns_above_it_as_spanning_text_does() {
+    // Two paragraphs of text, then a spanning paragraph: a table or a line of text.
+    let deepest = |table: bool| {
+        let text = format!("{LOREM}\n{LOREM}\n");
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 400.0, 450.0), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+        let st = d.story_mut(sid).unwrap();
+        let at = st.len();
+        if table {
+            st.insert_table(at, filled(1, 1, 0, 380.0));
+        } else {
+            st.insert(at, "Heading");
+        }
+        let tp = if table { (0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap() } else { st.paras.len() - 1 };
+        st.paras[tp].para.span_columns = Some(SpanColumns::Span(0));
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        let counts: Vec<usize> = (0..2).map(|c| ft.lines.iter().filter(|l| l.para < tp && l.column == c).count()).collect();
+        (counts, ft.tables.first().map(|t| t.rect.y0))
+    };
+    let (text, _) = deepest(false);
+    let (table, y0) = deepest(true);
+    assert!(text.iter().all(|&n| n > 0), "{text:?}");
+    assert_eq!(table, text, "the columns above a spanning table are balanced");
+    assert!(y0.is_some());
+}
+
+#[test]
 fn a_spanning_table_spaces_and_column_starts_as_spanning_text() {
     // Intro text, then a table across two columns with space before/after, then text.
     let body = [LOREM; 4].join(
@@ -8734,13 +8763,13 @@ fn a_spanning_table_spaces_and_column_starts_as_spanning_text() {
     let ft = &cs.frames[0];
     let intro = ft.lines.iter().find(|l| l.para == 0).unwrap();
     let tf = &ft.tables[0];
-    // Space before the span adds to the intro's space after (below its descenders).
-    assert!((tf.rect.y0 - (intro.baseline + intro.descent + 3.0 + 6.0)).abs() < 1e-6, "{} after {}", tf.rect.y0, intro.baseline);
+    // Space before the span adds to the intro's space after (from its baseline, as for any table).
+    assert!((tf.rect.y0 - (intro.baseline + 3.0 + 6.0)).abs() < 1e-6, "{} after {}", tf.rect.y0, intro.baseline);
     // The larger of the space before and the span space before, as for spanning text.
     let below = |d: &Document| {
         let cs = compose_story(d, sid, &ComposeOptions::default());
         let ft = &cs.frames[0];
-        ft.tables[0].rect.y0 - ft.lines.iter().find(|l| l.para == 0).map(|l| l.baseline + l.descent).unwrap()
+        ft.tables[0].rect.y0 - ft.lines.iter().find(|l| l.para == 0).map(|l| l.baseline).unwrap()
     };
     d.story_mut(sid).unwrap().paras[tp].para.space_before = Some(8.0);
     assert!((below(&d) - (3.0 + 8.0)).abs() < 1e-6, "{}", below(&d));

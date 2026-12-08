@@ -1129,6 +1129,32 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
     } else {
         cursor.start_at_top(start, frames, doc);
     }
+    // Before a spanning table, the columns above it are balanced as before a spanning paragraph of
+    // text: the band is closed and re-laid at trial bottoms until they end at about the same depth.
+    if spans_columns(props) && cursor.fi < frames.len() && columns.get(cursor.fi).is_some_and(|c| c.len() > 1) {
+        let key = cursor.band_key();
+        let bottom = out.frames[cursor.fi].lines.get(cursor.band.line0..).unwrap_or_default().iter().map(|l| l.baseline + l.descent).reduce(f64::max);
+        if let Some(bottom) = bottom {
+            let active = trial.as_ref().is_some_and(|t| t.key == key && t.span == paragraph);
+            if !active && let Some(t) = trial.take() {
+                set_limit(limits, t.key, None);
+            }
+            if active || limit_of(limits, key).is_none() && *balance_runs < balance_budget {
+                let top = cursor.clip(columns[cursor.fi][0]).y0;
+                let mut t = trial.take().unwrap_or(Trial { key, span: paragraph, lo: top, hi: bottom, tries: 0, done: false });
+                // This layout fits: its bottom is the best so far.
+                t.hi = t.hi.min(bottom);
+                let next = if t.done { t.hi } else { t.next() };
+                set_limit(limits, key, Some(next));
+                if !t.done {
+                    *trial = Some(t);
+                    *balance_runs += 1;
+                    rewind(key.1, snaps, note_snaps, notes, out, cursor, list_counter, force_col, line_cap, no_hyph);
+                    return TableParagraphResult::Restart(key.1);
+                }
+            }
+        }
+    }
     let at_top = cursor.last_baseline.is_none();
     let start_at = (cursor.fi, cursor.col);
     if !table::place_table(doc, table, anchor, paragraph, props, frames, columns, cursor, out, notes, opts) {

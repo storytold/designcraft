@@ -205,8 +205,10 @@ pub(crate) fn place_table(
     let spanning = crate::spans_columns(pp);
     let spans_in = |cur: &Cursor| spanning && cols[cur.fi].len() > 1;
     let col_rect = |cur: &Cursor| {
-        let col = cur.clip(cols[cur.fi][cur.col.min(cols[cur.fi].len() - 1)]);
-        if spans_in(cur) { crate::span_rect(&cols[cur.fi], col, pp.span_columns) } else { col }
+        let base = cols[cur.fi][cur.col.min(cols[cur.fi].len() - 1)];
+        let col = cur.clip(base);
+        // A spanning table isn't held to the balanced bottom of the columns above it.
+        if spans_in(cur) { crate::span_rect(&cols[cur.fi], Rect::new(col.x0, col.y0, col.x1, base.y1), pp.span_columns) } else { col }
     };
     if spans_in(cur) {
         go_below_band(cur, out, pp);
@@ -394,11 +396,19 @@ pub(crate) fn place_table(
 
 /// A spanning table goes below the deepest of the columns above it, in the first column.
 fn go_below_band(cur: &mut Cursor, out: &ComposedStory, pp: &ParaProps) {
-    let deepest = out.frames[cur.fi].lines.get(cur.band.line0..).unwrap_or_default().iter().map(|l| l.baseline + l.descent).reduce(f64::max);
+    // The deepest line is the one reaching lowest with its descenders; the table starts at its
+    // baseline, as any table after text does.
+    let deepest = out.frames[cur.fi]
+        .lines
+        .get(cur.band.line0..)
+        .unwrap_or_default()
+        .iter()
+        .map(|l| (l.baseline, l.descent))
+        .max_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
     match deepest {
-        Some(bottom) => {
+        Some((baseline, _)) => {
             cur.col = 0;
-            cur.last_baseline = Some(bottom);
+            cur.last_baseline = Some(baseline);
             cur.last_descent = 0.0;
             // As for spanning text: the space before a span adds to the space after the text above.
             cur.pending += pp.space_before.max(pp.span_space_before);
