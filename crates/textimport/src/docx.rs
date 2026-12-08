@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 
-use designcraft_doc::story::{BASIC_PARAGRAPH, NO_CHAR_STYLE};
+use designcraft_doc::story::{BASIC_PARAGRAPH, CharRun, NO_CHAR_STYLE};
 use designcraft_doc::{CharAttrs, CharFormat, ListCounter, ListType, ParaAttrs, ParaFormat, ParaProps, Story, StoryId, Table};
 use quick_xml::events::Event;
 
@@ -286,21 +286,27 @@ fn note_bytes(s: &Story, depth: usize) -> usize {
 /// A table cell's paragraph: its text in pieces, each with the character format of its run.
 type CellPara = Vec<(String, CharFormat)>;
 
-/// Put the runs' character formats back on a cell whose text was built from plain strings
-/// (the paragraphs of `paras` joined by `\n`).
+/// Put the runs' character formats on a cell whose text was built from plain strings (the
+/// paragraphs of `paras` joined by `\n`). The runs are laid out in one pass over the pieces, so
+/// a long cell costs no more than its text. A paragraph's mark takes the format of its last piece.
 fn format_cell(text: &mut Story, paras: &[CellPara]) {
-    let mut at = 0;
+    let mut runs: Vec<CharRun> = Vec::new();
+    let mut push = |len: usize, format: &CharFormat| match runs.last_mut() {
+        Some(last) if last.format == *format => last.len += len,
+        _ => runs.push(CharRun { len, format: format.clone() }),
+    };
     for (i, para) in paras.iter().enumerate() {
         if i > 0 {
-            at += 1;
+            let mark = paras[i - 1].last().map_or_else(CharFormat::default, |(_, f)| f.clone());
+            push(1, &mark);
         }
         for (s, fmt) in para {
-            let end = at + s.len();
-            if *fmt != CharFormat::default() {
-                text.format_chars(at..end, |f| *f = fmt.clone());
-            }
-            at = end;
+            push(s.len(), fmt);
         }
+    }
+    // Only a layout that covers the text exactly.
+    if runs.iter().map(|r| r.len).sum::<usize>() == text.text.len() && !runs.is_empty() {
+        text.chars = runs;
     }
 }
 
@@ -686,7 +692,10 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     // Only styles that are used, plus what they are based on.
     let stories = || std::iter::once(&st).chain(st.notes.iter().map(|n| &n.text));
     let used_p: std::collections::HashSet<String> = stories().flat_map(|s| s.paras.iter().map(|p| p.style.clone())).collect();
-    let used_c: std::collections::HashSet<String> = stories().flat_map(|s| s.runs().map(|(_, f)| f.style.clone())).collect();
+    let mut used_c: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // Every story's runs, the cells of its tables (and of tables in notes) too.
+    let mut story_chars = |s: &mut Story| used_c.extend(s.runs().map(|(_, f)| f.style.clone()));
+    st.for_each_text_mut(&mut story_chars);
     let keep = |list: Vec<ImportedStyle>, used: &std::collections::HashSet<String>| {
         let mut want: std::collections::HashSet<String> = used.clone();
         {
