@@ -250,7 +250,7 @@ pub(crate) struct WriteTarget {
 }
 
 /// Resolve using write authority only. Genuine Save As need not read an existing destination
-/// outside the read roots; content verification still uses the read gateway.
+/// outside the read roots; own-file verification separately requires write authority.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_target(path: impl AsRef<Path>) -> Result<WriteTarget, String> {
     let path = path.as_ref();
@@ -264,7 +264,14 @@ pub(crate) fn write_target(path: impl AsRef<Path>) -> Result<WriteTarget, String
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
                 let name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing file name"))?;
-                Ok(WriteTarget { path: std::fs::canonicalize(parent)?.join(name), existed: false })
+                let parent = std::fs::canonicalize(parent).map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        std::io::Error::new(error.kind(), format!("cannot save: the folder {} does not exist", parent.display()))
+                    } else {
+                        error
+                    }
+                })?;
+                Ok(WriteTarget { path: parent.join(name), existed: false })
             }
             Err(e) => Err(e),
         }
@@ -293,15 +300,15 @@ fn follow_write_links(path: &Path) -> std::io::Result<PathBuf> {
     Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "too many levels of symbolic links"))
 }
 
-/// A bounded streaming content fingerprint through the normal read-root checks. Metadata alone
-/// cannot detect another writer preserving the size and modification time.
+/// Compare a known document version before replacing a writable destination. This internal
+/// check reveals neither file bytes nor its digest and grants no ordinary read authority.
+/// Metadata alone cannot detect another writer preserving the size and modification time.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn file_digest(path: impl AsRef<Path>) -> std::io::Result<[u8; 32]> {
+pub(crate) fn file_matches_for_write(path: impl AsRef<Path>, expected: &[u8; 32]) -> std::io::Result<bool> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
-    let path = path.as_ref();
-    touch(path);
-    crate::file_access::check_read(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+    let target = write_target(path).map_err(std::io::Error::other)?;
+    let path = target.path.as_path();
     if !std::fs::metadata(path)?.is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
     }
@@ -315,7 +322,10 @@ pub(crate) fn file_digest(path: impl AsRef<Path>) -> std::io::Result<[u8; 32]> {
     let mut buffer = [0u8; 64 * 1024];
     let mut total = 0u64;
     loop {
-        let n = input.read(&mut buffer)?;
+        let n = match input.read(&mut buffer) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
         if n == 0 {
             break;
         }
@@ -325,7 +335,7 @@ pub(crate) fn file_digest(path: impl AsRef<Path>) -> std::io::Result<[u8; 32]> {
         }
         hash.update(&buffer[..n]);
     }
-    Ok(hash.finalize().into())
+    Ok(<[u8; 32]>::from(hash.finalize()) == *expected)
 }
 
 /// Stage a document, then verify its known disk version before the atomic writer flushes and

@@ -132,14 +132,26 @@ fn genuine_save_as_respects_separate_read_and_write_roots() {
     let path = output.path().join("new.designcraft");
     let roots = AutomationRoots::new(&[source.path()], &[output.path()]).unwrap().unwrap();
     confine(Some(&roots), || s.execute("file.saveAs", &json!({"path":path}))).unwrap();
-    let disk = std::fs::read(&path).unwrap();
-    edit(&mut s, "Still unsaved");
-    let roots = AutomationRoots::new(&[source.path()], &[output.path()]).unwrap().unwrap();
-    assert!(confine(Some(&roots), || s.execute("file.save", &json!({}))).is_err(), "verification cannot read outside the read roots");
-    assert_eq!(std::fs::read(&path).unwrap(), disk);
-    assert!(s.doc().unwrap().is_dirty());
-    let roots = AutomationRoots::new(&[output.path()], &[output.path()]).unwrap().unwrap();
+    edit(&mut s, "Repeat save in write-only root");
     confine(Some(&roots), || s.execute("file.save", &json!({}))).unwrap();
+    let disk = std::fs::read(&path).unwrap();
+    assert!(!s.doc().unwrap().is_dirty());
+    // Internal verification must not grant ordinary read access, even to the same file.
+    let unrelated = output.path().join("unrelated.designcraft");
+    std::fs::write(&unrelated, &disk).unwrap();
+    for denied in [&path, &unrelated] {
+        assert!(confine(Some(&roots), || s.execute("file.open", &json!({"path":denied}))).is_err());
+    }
+    edit(&mut s, "Keep this unsaved edit");
+    let mut other = open(&path);
+    edit(&mut other, "Other writer");
+    other.execute("file.save", &json!({})).unwrap();
+    let newer = std::fs::read(&path).unwrap();
+    let error = confine(Some(&roots), || s.execute("file.save", &json!({}))).unwrap_err();
+    assert!(error.to_string().contains("onDiskChanged"));
+    assert_eq!(std::fs::read(&path).unwrap(), newer);
+    assert!(s.doc().unwrap().is_dirty());
+    assert!(confine(Some(&roots), || s.execute("file.saveAs", &json!({"path":original}))).is_err(), "write authority remains required");
 }
 
 #[test]
@@ -476,4 +488,29 @@ fn a_deleted_case_equivalent_file_is_not_recreated_by_save_as() {
         assert!(!original.exists() && !alias.exists());
         assert!(stale.doc().unwrap().is_dirty());
     }
+}
+
+#[test]
+fn a_missing_save_parent_reports_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let error = s.execute("file.saveAs", &json!({"path":dir.path().join("missing").join("new.designcraft")})).unwrap_err();
+    assert!(error.to_string().contains("folder"), "{error}");
+    assert!(!dir.path().join("missing").exists());
+}
+
+#[test]
+fn unavailable_verification_does_not_claim_changed_contents_or_offer_revert() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("removed.designcraft");
+    seed(&path);
+    let mut s = open(&path);
+    edit(&mut s, "Keep the edit");
+    std::fs::remove_file(&path).unwrap();
+    let error = s.execute("file.save", &json!({})).unwrap_err().to_string();
+    assert!(error.contains("diskVersionUnavailable"), "{error}");
+    assert!(!error.contains("onDiskChanged") && !error.contains("Revert"), "{error}");
+    assert!(s.doc().unwrap().is_dirty());
+    assert!(!path.exists());
 }

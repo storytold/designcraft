@@ -75,19 +75,26 @@ pub(super) fn export_png(app: &mut DesignApp, p: &Value) -> Result<Value, String
     }
 }
 
-/// File › Export IDML…: ask for a path, export through `file.exportIdml` and write the bytes with
-/// the platform writer (a download on the web).
+/// Export IDML: native paths go through the engine's checked writer; the web
+/// exports bytes through the platform download writer.
 pub(super) fn export_idml(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
         let name = format!("{}.idml", st.doc.title);
         return ask_then_export(app, &name, p.clone(), export_idml);
     };
-    let r = app.run("file.exportIdml", json!({}))?;
-    let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
-    match app.services.write.as_mut() {
-        Some(w) => w(&path, &bytes).map(|_| json!({"path": path, "bytes": bytes.len()})),
-        None => Err("no writer".into()),
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.run("file.exportIdml", json!({"path": path}))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let r = app.run("file.exportIdml", json!({}))?;
+        let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
+        match app.services.write.as_mut() {
+            Some(w) => w(&path, &bytes).map(|_| json!({"path": path, "bytes": bytes.len()})),
+            None => Err("no writer".into()),
+        }
     }
 }
 

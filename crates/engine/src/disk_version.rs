@@ -28,7 +28,7 @@ impl DiskVersion {
             })
             || source.path.as_deref().and_then(|p| crate::io::write_target(p).ok()).is_some_and(|original| same_destination(&original, &target));
         let expected = if own {
-            Some(source.disk_version.as_ref().ok_or_else(|| EngineError::Other(conflict(path, "this document has no verified disk version")))?)
+            Some(source.disk_version.as_ref().ok_or_else(|| EngineError::Other(unverifiable(path, "this document has no verified disk version")))?)
         } else {
             None
         };
@@ -41,9 +41,14 @@ impl DiskVersion {
     }
 
     fn verify(&self, path: &str) -> std::result::Result<(), String> {
-        let found = crate::io::file_digest(path).map_err(|e| conflict(path, &format!("cannot verify the file on disk: {e}")))?;
-        if found == self.hash { Ok(()) } else { Err(conflict(path, "the file contents no longer match the recorded disk version")) }
+        let matches =
+            crate::io::file_matches_for_write(path, &self.hash).map_err(|e| unverifiable(path, &format!("cannot verify the file on disk: {e}")))?;
+        if matches { Ok(()) } else { Err(conflict(path, "the file contents no longer match the recorded disk version")) }
     }
+}
+
+fn unverifiable(path: &str, reason: &str) -> String {
+    format!("diskVersionUnavailable: {path}: {reason}. Save As with a different path to keep this document without replacing an unverified file.")
 }
 
 fn conflict(path: &str, reason: &str) -> String {
