@@ -272,6 +272,12 @@ impl Session {
         self.with_ctx(view, |s, cx| s.tool.ime_caret(cx)).flatten()
     }
 
+    /// The caret line (canvas space) at the moving end of the text selection, whatever the tool: what
+    /// the view keeps in sight as the caret moves. `None` with no text selection or an overset caret.
+    pub fn text_caret(&mut self, view: ViewInfo) -> Option<(designcraft_geom::Point, designcraft_geom::Point)> {
+        self.with_ctx(view, |_, cx| designcraft_tools::text_caret(cx)).flatten()
+    }
+
     pub fn run_actions(&mut self, actions: Vec<Action>) -> Result<()> {
         for a in actions {
             match a {

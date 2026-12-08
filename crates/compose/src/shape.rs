@@ -824,9 +824,9 @@ fn upright_features(feats: &[Feature], horizontal_kana: bool) -> Vec<Feature> {
 
 /// Whether the style change at story byte `cut` falls between two Arabic characters (letters or
 /// marks), which a ligature such as lam-alif may join across it.
-fn between_arabic_characters(text: &str, cut: usize) -> bool {
+pub(crate) fn between_arabic_characters(text: &str, cut: usize) -> bool {
     let arabic = |c: Option<char>| {
-        c.is_some_and(|c| matches!(c, '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{08A0}'..='\u{08FF}' | '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}'))
+        c.is_some_and(|c| matches!(c, '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{0870}'..='\u{08FF}' | '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}'))
     };
     arabic(text.get(..cut).and_then(|s| s.chars().next_back())) && arabic(text.get(cut..).and_then(|s| s.chars().next()))
 }
@@ -1385,6 +1385,13 @@ fn shape_segment(
     let k_v = k * p.v_scale;
     let n = shaped.len();
     let fref = FaceRef::of(face);
+    // Cluster starts (story bytes) in logical order: a cluster ends where the next one starts.
+    let mut starts: Vec<usize> = shaped.iter().map(|g| range.start + g.cluster).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let joined_on = replacement.is_none() && p.positional_form != "Isolated";
+    // No tracking between two Arabic letters that join: InDesign keeps a joined word together.
+    let tracked_at = |sg: &ShapedGlyph| !(joined_on && joins_after_cluster(text, &starts, range.start + sg.cluster, range.end));
     for (gi, sg) in shaped.iter().enumerate() {
         let up = upright.get(gi).copied().unwrap_or(false);
         let (byte, len, ch) = if replacement.is_some() {
@@ -1428,6 +1435,8 @@ fn shape_segment(
         // face of its own): the source text after this one says so. A generated label never
         // looks past itself.
         let tracked = last_in_cluster
+            && ch != SOFT_HYPHEN
+            && tracked_at(sg)
             && if sg.rtl {
                 !is_mark(ch)
             } else {
@@ -1507,6 +1516,15 @@ fn shape_segment(
 /// Whether `text` starts with a combining mark.
 fn starts_with_mark(text: Option<&str>) -> bool {
     text.and_then(|t| t.chars().next()).is_some_and(is_mark)
+}
+
+/// Whether the cluster starting at byte `cl` of `text` (ending at the next of `starts`, or at
+/// `end`) ends in an Arabic letter that joins the letter after it (marks skipped).
+fn joins_after_cluster(text: &str, starts: &[usize], cl: usize, end: usize) -> bool {
+    let to = starts.iter().copied().find(|&s| s > cl).unwrap_or(end);
+    let Some(last) = text.get(..to).and_then(|t| t.chars().rev().find(|c| !is_mark(*c))) else { return false };
+    let next = text.get(to..).and_then(|t| t.chars().find(|c| !is_mark(*c)));
+    (last == '\u{0640}' || crate::joins_next(last)) && next.is_some_and(|c| c == '\u{0640}' || crate::joins_prev(c))
 }
 
 /// `src` cut into runs set upright in vertical text (CJK, and with `rotate_roman` half-width

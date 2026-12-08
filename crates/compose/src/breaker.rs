@@ -9,6 +9,8 @@
 //! ([`TIER_COST`]), so the composer prefers word-space changes, then hyphenation, then letter
 //! spacing, then glyph scaling.
 
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
 use crate::shape::{Glyph, SOFT_HYPHEN};
 
 /// One line chosen by a breaker: glyphs `start..end` are visible; `next` is where the next line starts.
@@ -133,7 +135,19 @@ impl Spacing {
         }
         g.space * (self.word_max - self.word_desired).max(OVERFLOW_STRETCH)
     }
+    /// The unit in which a justified line without word spaces rates stretch past every tier, for
+    /// its CJK character `g`. Such a line is set by opening its characters evenly (追い出し), so a
+    /// line a little short of its measure is far better than one a few characters long; without a
+    /// unit both rated [`INF`], and the paragraph broke wherever its last line happened to fit.
+    fn cjk_overflow(&self, g: &Glyph) -> f64 {
+        if self.justify && !g.locked_advance && is_cjk(g.ch) { g.adv.max(0.0) * CJK_OVERFLOW } else { 0.0 }
+    }
 }
+
+/// Room a CJK character gives a justified line that has stretched past every tier and has no
+/// word space to take the rest, as a fraction of its width: the line's characters open evenly, and
+/// a quarter em each rates like word spaces at their maximum.
+const CJK_OVERFLOW: f64 = 0.25;
 
 /// Minimum stretch of a word space, as a fraction of its width, for rating lines that stretch
 /// past the maximum word spacing (the default range's 133% − 100%).
@@ -200,6 +214,11 @@ struct Item {
     emergency: bool,
     /// Glue: stretch past the maximum word spacing ([`Spacing::space_overflow`]).
     over: f64,
+    /// Boxes: a CJK character's room to open on a line with no word space
+    /// ([`Spacing::cjk_overflow`]).
+    cjk: f64,
+    /// A word space set as a box (a no-break space): its line has a word space.
+    space_box: bool,
 }
 
 const NONE: usize = usize::MAX;
@@ -220,6 +239,8 @@ impl Item {
             zone_from: NONE,
             emergency: false,
             over: 0.0,
+            cjk: 0.0,
+            space_box: false,
         }
     }
     fn glue(w: f64, st: f64, sh: f64) -> Item {
@@ -237,6 +258,8 @@ impl Item {
             zone_from: NONE,
             emergency: false,
             over: 0.0,
+            cjk: 0.0,
+            space_box: false,
         }
     }
     fn penalty(w: f64, p: f64, flagged: bool) -> Item {
@@ -254,6 +277,8 @@ impl Item {
             zone_from: NONE,
             emergency: false,
             over: 0.0,
+            cjk: 0.0,
+            space_box: false,
         }
     }
 }
@@ -384,10 +409,8 @@ pub(super) fn dot_break(text: &str, glyphs: &[Glyph], i: usize) -> bool {
 
 fn has_dot_letters(chars: impl Iterator<Item = char>, minimum: usize) -> bool {
     // Some combining marks have the Unicode Alphabetic property as well.
-    static MARK: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| regex::Regex::new(r"\A\p{M}\z").ok());
-    let Some(mark) = MARK.as_ref() else { return false };
     chars
-        .filter(|&c| c.is_ascii() || !mark.is_match(c.encode_utf8(&mut [0; 4])))
+        .filter(|&c| c.is_ascii() || c.general_category_group() != GeneralCategoryGroup::Mark)
         .take_while(|&c| c.is_alphabetic() && !is_cjk(c))
         .take(minimum)
         .count()
@@ -488,7 +511,16 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
                 ig.push(i);
             } else {
                 // Ragged right (Knuth): glue(0, s, 0) penalty(0) glue(w, -s, 0).
-                it.push(Item::glue(0.0, sp.ragged_stretch, 0.0));
+                // The fill glue is a break point too, so it measures the line with the last
+                // glyph's hang, like the penalty after it does (#3036). It carries the penalty's
+                // end elasticity as well: a line-end gap that can shrink is available at the fill
+                // too, so a line that fits only by shrinking keeps its node alive past the fill.
+                let mut fill = Item::glue(0.0, sp.ragged_stretch, 0.0);
+                fill.hang = prev_hang;
+                if let Some(prev) = i.checked_sub(1).and_then(|j| glyphs.get(j)) {
+                    fill.edge_elastic = crate::mojikumi::end_elastic(prev, sp.justify, !sp.push_out_only());
+                }
+                it.push(fill);
                 ig.push(i);
                 let mut p = Item::penalty(0.0, 0.0, false);
                 p.hang = prev_hang;
@@ -516,6 +548,8 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
         let mut bx = Item::boxed(g.adv, st, sh);
         bx.hang = hang_left(g, sp) - g.moji.start;
         bx.start_elastic = crate::mojikumi::start_elastic(g, sp.justify, !sp.push_out_only());
+        bx.cjk = sp.cjk_overflow(g);
+        bx.space_box = g.is_justify_space();
         it.push(bx);
         ig.push(i);
         let next_is_space = glyphs.get(i + 1).is_none_or(|n| n.is_space());
@@ -547,14 +581,22 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
             }
         }
     }
-    // Paragraph end: fill glue + forced break.
-    it.push(Item::glue(0.0, INF, 0.0));
+    // Paragraph end: fill glue + forced break. The fill glue is a break point, so it measures
+    // the line with the final glyph's hang, like the forced break after it (#3036), and carries
+    // the forced break's end elasticity, so a line that fits only by shrinking a line-end gap
+    // keeps its node alive past the fill. Both end items come from the last glyph the line
+    // shows: spaces hanging at the paragraph end are skipped and hang no glyph.
+    let last = (0..n).rev().find(|&i| !hangs[i]);
+    let end_hang = last.map_or(0.0, |i| right_hang(&glyphs[i], sp));
+    let end_elastic = last.map_or([0.0; 2], |i| crate::mojikumi::end_elastic(&glyphs[i], sp.justify, !sp.push_out_only()));
+    let mut fill = Item::glue(0.0, INF, 0.0);
+    fill.hang = end_hang;
+    fill.edge_elastic = end_elastic;
+    it.push(fill);
     ig.push(n);
     let mut p = Item::penalty(0.0, -INF, false);
-    p.hang = if n > 0 { right_hang(&glyphs[n - 1], sp) } else { 0.0 };
-    if let Some(g) = glyphs.last() {
-        p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
-    }
+    p.hang = end_hang;
+    p.edge_elastic = end_elastic;
     it.push(p);
     ig.push(n);
     (it, ig)
@@ -741,6 +783,9 @@ struct PrefixSums {
     sy: Vec<[f64; 3]>,
     sz: Vec<[f64; 3]>,
     so: Vec<f64>,
+    sc: Vec<f64>,
+    /// Word spaces set as boxes before each item.
+    sb: Vec<u32>,
 }
 
 fn prefix_sums(items: &[Item]) -> PrefixSums {
@@ -748,6 +793,8 @@ fn prefix_sums(items: &[Item]) -> PrefixSums {
     let mut sy = vec![[0.0; 3]; items.len() + 1];
     let mut sz = vec![[0.0; 3]; items.len() + 1];
     let mut so = vec![0.0; items.len() + 1];
+    let mut sc = vec![0.0; items.len() + 1];
+    let mut sb = vec![0; items.len() + 1];
     for (i, it) in items.iter().enumerate() {
         let (w, y, z) = match it.kind {
             Kind::Box | Kind::Glue => (it.w, it.st, it.sh),
@@ -755,18 +802,20 @@ fn prefix_sums(items: &[Item]) -> PrefixSums {
         };
         sw[i + 1] = sw[i] + w;
         so[i + 1] = so[i] + it.over;
+        sc[i + 1] = sc[i] + it.cjk;
+        sb[i + 1] = sb[i] + u32::from(it.space_box);
         for t in 0..3 {
             sy[i + 1][t] = sy[i][t] + y[t];
             sz[i + 1][t] = sz[i][t] + z[t];
         }
     }
-    PrefixSums { sw, sy, sz, so }
+    PrefixSums { sw, sy, sz, so, sc, sb }
 }
 
 fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let PassInput { items, item_glyphs, glyphs, spacing: sp, width, tolerance: tol, emergency } = input;
     let m = items.len();
-    let PrefixSums { sw, sy, sz, so } = prefix_sums(items);
+    let PrefixSums { sw, sy, sz, so, sc, sb } = prefix_sums(items);
     let first_box = items.iter().find(|i| i.kind == Kind::Box);
     let first_hang = first_box.map_or(0.0, |b| b.hang);
     let first_elastic = first_box.map_or([0.0; 2], |b| b.start_elastic);
@@ -817,7 +866,12 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             // A line that overruns its measure by a rounding error fits exactly.
             let d = target - l;
             let d = if d < 0.0 && d > -FIT_EPS { 0.0 } else { d };
-            let (mut r, feasible) = tiered_ratio(d, y, z, so[b] - n.to);
+            // Word spaces take the stretch past every tier; a line without one opens its CJK
+            // characters (every box after the break at `n.pos` is on this line). A no-break
+            // space is a word space set as a box: its line rates as it did.
+            let over = so[b] - n.to;
+            let over = if over > 1e-9 || sb[b] > sb[n.pos] { over } else { sc[b] - sc[n.pos] };
+            let (mut r, feasible) = tiered_ratio(d, y, z, over);
             if it.emergency && sp.justify && r > 0.0 {
                 // A piece of an overlong word usually has no elastic material: rate it by the
                 // space it leaves, so the fullest piece wins (the break at the last glyph that fits).
@@ -1149,6 +1203,17 @@ pub fn balanced(text: &str, glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alphabetic_and_extended_marks_do_not_add_dot_break_letters() {
+        assert!('\u{0345}'.is_alphabetic());
+        assert!('\u{093E}'.is_alphabetic());
+        // Nonspacing, spacing, enclosing, and extended combining marks.
+        for mark in ['\u{0345}', '\u{093E}', '\u{20DD}', '\u{1AB0}'] {
+            assert!(!has_dot_letters(['P', 'e', mark].into_iter(), 3), "{mark:?}");
+            assert!(has_dot_letters(['P', 'e', mark, 'r'].into_iter(), 3), "{mark:?}");
+        }
+    }
 
     #[test]
     fn tiers_are_used_in_order() {
