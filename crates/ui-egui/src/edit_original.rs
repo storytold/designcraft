@@ -66,8 +66,9 @@ pub(crate) struct State {
     edited: Vec<Edited>,
     /// Whether the window had focus on the last frame (`None` before the host said).
     focused: Option<bool>,
-    /// The applications for the file last asked about (Launch Services is asked once per file).
-    apps: Option<(PathBuf, Vec<AppChoice>)>,
+    /// The applications for the file last asked about (Launch Services is asked once per file). Behind a lock so the
+    /// menu bar, which reads the app, can fill it.
+    apps: std::sync::Mutex<Option<(PathBuf, Vec<AppChoice>)>>,
 }
 
 /// Run `links.editOriginal` or `links.editWith`; `None` if `id` is neither.
@@ -174,25 +175,26 @@ pub(crate) fn check_not_executable(file: &Path) -> Result<(), String> {
 }
 
 /// The applications that can open `file`, asked of the host once per file.
-fn applications_for(app: &mut DesignApp, file: &Path) -> Vec<AppChoice> {
-    if let Some((at, apps)) = &app.edit_original.apps
+fn applications_for(app: &DesignApp, file: &Path) -> Vec<AppChoice> {
+    let mut cached = app.edit_original.apps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, apps)) = &*cached
         && at == file
     {
         return apps.clone();
     }
     let apps = app.services.applications.as_ref().map(|f| f(file)).unwrap_or_default();
-    app.edit_original.apps = Some((file.to_path_buf(), apps.clone()));
+    *cached = Some((file.to_path_buf(), apps.clone()));
     apps
 }
 
 /// Edit › Edit With's applications for the selection (`links.editWith {app}`), then a separator;
 /// nothing when there are none.
-pub fn edit_with_items(app: &mut DesignApp) -> Vec<Item> {
+pub fn edit_with_items(app: &DesignApp) -> Vec<Item> {
     edit_with_items_for(app, &Value::Null)
 }
 
 /// [`edit_with_items`] for the graphics `target` names (the Links panel's `{asset}`).
-pub(crate) fn edit_with_items_for(app: &mut DesignApp, target_params: &Value) -> Vec<Item> {
+pub(crate) fn edit_with_items_for(app: &DesignApp, target_params: &Value) -> Vec<Item> {
     if app.services.launch.is_none() {
         return Vec::new();
     }
@@ -211,25 +213,28 @@ pub(crate) fn edit_with_items_for(app: &mut DesignApp, target_params: &Value) ->
     out
 }
 
-/// Draws [`edit_with_items_for`] (application names are not translated).
-pub(crate) fn edit_with_menu_items(app: &mut DesignApp, ui: &mut egui::Ui, target_params: &Value) {
+/// Draws [`edit_with_items_for`] as menu rows (application names are not translated); the row picked, as the
+/// command and params to run.
+pub(crate) fn edit_with_rows(app: &DesignApp, ui: &mut egui::Ui, target_params: &Value) -> Option<(String, Value)> {
+    use craft_ui::contract::{Props as _, Show as _};
+    use craft_ui::display::Divider;
+    use craft_ui::menu::MenuItem;
+    let mut picked = None;
     for it in edit_with_items_for(app, target_params) {
         match it {
             Item::Cmd { label, id, params, .. } => {
                 let tip = params["app"].as_str().unwrap_or_default().to_string();
-                if ui.button(crate::rtl::widget(ui, label)).on_hover_text(tip).clicked() {
-                    if let Err(e) = app.run(&id, params) {
-                        app.status(e);
-                    }
-                    ui.close();
+                if MenuItem::new(crate::menus::row_label(&label)).tooltip(tip).show(ui).ran {
+                    picked = Some((id, params));
                 }
             }
             Item::Sep => {
-                ui.separator();
+                Divider::horizontal().show(ui);
             }
             Item::Sub(..) => {}
         }
     }
+    picked
 }
 
 /// A file's size and time, without reading it.

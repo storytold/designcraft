@@ -120,7 +120,7 @@ fn without_a_launcher_the_commands_are_disabled_and_refuse() {
     assert!(!menu_enabled(&app, EDIT_WITH));
     assert_eq!(app.run(EDIT_ORIGINAL, json!({})).unwrap_err(), UNAVAILABLE);
     assert_eq!(app.run(EDIT_WITH, json!({"app": "/bin/sh"})).unwrap_err(), UNAVAILABLE);
-    assert!(edit_with_items(&mut app).is_empty());
+    assert!(edit_with_items(&app).is_empty());
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn edit_with_lists_the_hosts_applications_and_opens_the_file_in_the_one_chosen()
     select(&mut app, &[linked]);
 
     // The submenu's applications, then a separator before Other….
-    let items = edit_with_items(&mut app);
+    let items = edit_with_items(&app);
     let labels: Vec<String> = items.iter().filter_map(|i| if let Item::Cmd { label, .. } = i { Some(label.clone()) } else { None }).collect();
     assert_eq!(labels, ["Painter", "Viewer"]);
     assert!(matches!(items.last(), Some(Item::Sep)));
