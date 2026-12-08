@@ -2797,6 +2797,38 @@ fn drop_caps_import_and_round_trip() {
     assert_eq!(st.para.nested_styles, Some(vec![designcraft_doc::NestedStyle::drop_cap("Strong")]));
 }
 
+/// InDesign stores a paragraph style's line styles as `AllLineStyles` (each item with a `RepeatLast`,
+/// -1 for a style and the number of styles for a Repeat entry), not the `AllNestedLineStyles` the
+/// model reads: they are read from there, a Repeat entry is left out, and the export writes them back
+/// under InDesign's name.
+#[test]
+fn line_styles_are_read_and_written_under_indesigns_name() {
+    let lines = r#"<ParagraphStyle Self="ParagraphStyle/Lines" Name="Lines">
+        <Properties><AllLineStyles type="list">
+          <ListItem type="record"><AppliedCharacterStyle type="object">CharacterStyle/Strong</AppliedCharacterStyle><LineCount type="long">2</LineCount><RepeatLast type="long">-1</RepeatLast></ListItem>
+          <ListItem type="record"><AppliedCharacterStyle type="object">CharacterStyle/$ID/[No character style]</AppliedCharacterStyle><LineCount type="long">1</LineCount><RepeatLast type="long">1</RepeatLast></ListItem>
+        </AllLineStyles></Properties>
+      </ParagraphStyle>
+    </RootParagraphStyleGroup>"#;
+    let styles = STYLES.replace("</RootParagraphStyleGroup>", lines);
+    let bytes = zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", &styles),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+    ]);
+    let d = import_idml_with(&bytes, &|_| None).unwrap();
+    let want = Some(vec![designcraft_doc::NestedLineStyle { style: "Strong".into(), lines: 2 }]);
+    assert_eq!(d.styles.para("Lines").unwrap().para.nested_line_styles, want);
+    let out = export_idml(&d);
+    let xml = zip_text(&out, "Resources/Styles.xml");
+    assert!(xml.contains("<AllLineStyles") && xml.contains("RepeatLast"), "{xml}");
+    assert!(!xml.contains("AllNestedLineStyles"), "{xml}");
+    assert_eq!(import_idml(&out).unwrap().styles.para("Lines").unwrap().para.nested_line_styles, want);
+}
+
 /// IDML styles and stories with an `Opener` style whose drop cap style is `Strong`, plus `styles`
 /// (more paragraph styles) and `paras` (the story's paragraph ranges). `WORDS` in them stands for
 /// a nested style list of `Strong` through 1 word.
