@@ -19,6 +19,12 @@ pub struct Book {
     pub style_source: usize,
 }
 
+/// A book file (.dcbook, any case), saved from the Book panel: the app's File › Open and the
+/// headless `app.open` both open it as a book, so the check lives here for both to share.
+pub fn is_book_file(name: &str) -> bool {
+    std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("dcbook"))
+}
+
 fn has_book(s: &Session) -> std::result::Result<(), String> {
     if s.book.is_some() { Ok(()) } else { Err("no book open".into()) }
 }
@@ -399,6 +405,18 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    #[test]
+    fn a_book_file_is_a_dcbook_in_any_case() {
+        for name in ["Field Guide.dcbook", "BOOK.DCBOOK", "/tmp/plan/DcBook.dcbook"] {
+            assert!(super::is_book_file(name), "{name} is a book file");
+        }
+        // Anything else opens as a document: another extension, no extension at all, or a folder
+        // that merely ends in the book extension.
+        for name in ["a.designcraft", "book.dcbook.txt", "dcbook", "/tmp/x.dcbook/a.designcraft", ""] {
+            assert!(!super::is_book_file(name), "{name} is not a book file");
+        }
+    }
 
     #[test]
     fn book_numbering_resolves_chapter_numbers_in_order() {

@@ -269,14 +269,22 @@ fn placed_svg_with_only_a_viewbox_keeps_its_viewbox_size() {
     let reader = |p: &str| match p {
         "/art/overhang.svg" => Some(OVERHANG.as_bytes().to_vec()),
         "/art/sized.svg" => Some(SIZED.as_bytes().to_vec()),
+        "/art/bom.svg" => Some(format!("\u{feff}{OVERHANG}").into_bytes()),
+        "/art/junk.svg" => Some(OVERHANG.replace("0 0 200 100", "0 0 junk 200 100").into_bytes()),
+        "/art/nested.svg" => Some(format!("<html>{OVERHANG}</html>").into_bytes()),
         _ => None,
     };
     // GraphicBounds are the art's bounds: 211 wide for the overhanging one, placed twice (the second
-    // reuses the first's asset); a sized SVG is still stretched onto its bounds.
+    // reuses the first's asset); a sized SVG is still stretched onto its bounds. A file that starts
+    // with a UTF-8 byte order mark keeps its viewBox size too. A viewBox with a value that is not a
+    // number gives no size, so its bounds size it, as they do when the root is not an `svg` element.
     let frames = vec![
         frame(1, 0.0, 0.0, &svg(1, "file:/art/overhang.svg", [-11.0, 0.0, 200.0, 100.0])),
         frame(2, 100.0, 0.0, &svg(2, "file:/art/overhang.svg", [-11.0, 0.0, 200.0, 100.0])),
         frame(3, 200.0, 0.0, &svg(3, "file:/art/sized.svg", [-10.0, 0.0, 200.0, 100.0])),
+        frame(4, 300.0, 0.0, &svg(4, "file:/art/bom.svg", [-11.0, 0.0, 200.0, 100.0])),
+        frame(5, 400.0, 0.0, &svg(5, "file:/art/junk.svg", [-10.0, 0.0, 200.0, 100.0])),
+        frame(6, 500.0, 0.0, &svg(6, "file:/art/nested.svg", [-10.0, 0.0, 200.0, 100.0])),
     ];
     let d = import_idml_with(&package(&frames), &reader).unwrap();
     let mut gs: Vec<_> = d.spreads[0]
@@ -289,7 +297,17 @@ fn placed_svg_with_only_a_viewbox_keeps_its_viewbox_size() {
         .collect();
     gs.sort_by(|a, b| a.0.total_cmp(&b.0));
     let got: Vec<_> = gs.into_iter().map(|(_, size, x)| (size, x)).collect();
-    assert_eq!(got, vec![((200.0, 100.0), -11.0), ((200.0, 100.0), -11.0), ((210.0, 100.0), -10.0)]);
+    assert_eq!(
+        got,
+        vec![
+            ((200.0, 100.0), -11.0),
+            ((200.0, 100.0), -11.0),
+            ((210.0, 100.0), -10.0),
+            ((200.0, 100.0), -11.0),
+            ((210.0, 100.0), -10.0),
+            ((210.0, 100.0), -10.0)
+        ]
+    );
 }
 
 /// `PDFAttribute/@PageNumber` (1-based) is read into `Asset.page` (0-based), and the same file at
@@ -431,4 +449,46 @@ fn an_unlinked_image_is_embedded_past_the_embed_limit() {
     assert!(warnings.is_empty(), "{warnings:?}");
     let back = import_idml_with(&out, &|_: &str| None).unwrap();
     assert!(!back.assets.is_empty() && back.assets.values().all(|a| a.data.load().unwrap().as_slice() == bytes.as_slice()));
+}
+
+/// A placeable WMF holding one META_STRETCHDIB record of a 2×1 24-bit DIB (red, then blue).
+fn wmf_with_bitmap() -> Vec<u8> {
+    let mut dib = Vec::new();
+    for v in [40u32, 2, 1] {
+        dib.extend_from_slice(&v.to_le_bytes());
+    }
+    dib.extend_from_slice(&[1, 0, 24, 0]);
+    dib.extend_from_slice(&[0; 24]);
+    dib.extend_from_slice(&[0, 0, 255, 255, 0, 0, 0, 0]);
+    let mut w = vec![0xD7, 0xCD, 0xC6, 0x9A];
+    w.extend_from_slice(&[0; 18]);
+    w.extend_from_slice(&[1, 0, 9, 0, 0, 3]);
+    w.extend_from_slice(&[0; 12]);
+    let words = (6 + 22 + dib.len()) / 2;
+    w.extend_from_slice(&u32::try_from(words).unwrap().to_le_bytes());
+    w.extend_from_slice(&0x0F43u16.to_le_bytes());
+    w.extend_from_slice(&0x00CC_0020u32.to_le_bytes()); // SRCCOPY
+    w.extend_from_slice(&[0; 18]);
+    w.extend_from_slice(&dib);
+    w.extend_from_slice(&[3, 0, 0, 0, 0, 0]);
+    w
+}
+
+/// A screenshot pasted into InDesign from the Windows clipboard is an embedded `<WMF>`: it draws
+/// the bitmap it holds (#2829), where it used to import as bytes nothing could decode.
+#[test]
+fn an_embedded_wmf_draws_its_bitmap() {
+    let contents = format!("<Contents><![CDATA[{}]]></Contents>", base64_encode(&wmf_with_bitmap()));
+    let wmf = format!(
+        r#"<WMF Self="wm1" ItemTransform="0.62 0 0 0.6 0 0">
+        <Properties>{contents}<GraphicBounds Left="0" Top="0" Right="40" Bottom="30"/></Properties>
+      </WMF>"#
+    );
+    let d = import_idml_with(&package(&[frame(1, 0.0, 0.0, &wmf)]), &|_: &str| None).unwrap();
+    let Some(Content::Graphic(g)) = d.spreads[0].items.first().map(|i| &i.content) else { panic!("no graphic") };
+    let asset = &d.assets[&g.asset];
+    assert_eq!((asset.mime.as_str(), asset.pixels), ("image/bmp", Some((2, 1))));
+    let rgba = designcraft_images::decode_rgba(asset.data.embedded_bytes().unwrap()).expect("the WMF's bitmap decodes");
+    assert_eq!((rgba.get_pixel(0, 0).0, rgba.get_pixel(1, 0).0), ([255, 0, 0, 255], [0, 0, 255, 255]));
+    assert_eq!(g.size, (40.0, 30.0));
 }
