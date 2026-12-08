@@ -221,25 +221,45 @@ impl<'r> Importer<'r> {
             pg.overridden = resolved.iter().flatten().copied().filter(|id| parent_items.contains(id)).collect();
             // Old DesignCraft files listed parents only, even in lists of even length. Keep
             // those without warnings; otherwise require (parent, local copy or n) pairs.
+            // Items of a kind that is not imported have no ItemId, but they are on the page.
+            let unread: Vec<bool> = ov.iter().map(|s| self.unread_item_ids.contains(*s)).collect();
             if resolved.iter().all(|id| id.is_some_and(|id| parent_items.contains(&id)))
                 || !ov.len().is_multiple_of(2)
-                || !resolved.iter().step_by(2).all(|id| id.is_some_and(|id| parent_items.contains(&id)))
+                || !resolved.iter().zip(&unread).step_by(2).all(|(id, unread)| *unread || id.is_some_and(|id| parent_items.contains(&id)))
             {
                 continue;
             }
-            let unresolved =
-                ov.iter().zip(&resolved).skip(1).step_by(2).filter(|(s, id)| **s != "n" && !id.is_some_and(|id| copies.contains_key(&id))).count();
+            // A copy that is not imported has nothing to link, and neither has a deleted (n)
+            // one. `lost` counts the links that skipping the page would drop.
+            let (mut unresolved, mut lost) = (0, 0);
+            for i in (0..ov.len()).step_by(2) {
+                if ov[i + 1] == "n" || unread[i + 1] {
+                    continue;
+                }
+                match resolved[i + 1].and_then(|id| copies.get(&id)) {
+                    None => unresolved += 1,
+                    Some(slot) => lost += usize::from(!unread[i] && **slot != resolved[i]),
+                }
+            }
             if unresolved > 0 {
-                self.warnings.push(format!(
-                    "page {}: OverrideList has {unresolved} copy ids not found on this spread; keeping the parent list only",
-                    page_name
-                ));
+                // A file written by DesignCraft since #2940 has an unused id for a deleted
+                // override; when the page's copies are all linked already, nothing is lost.
+                if lost > 0 {
+                    self.warnings.push(format!(
+                        "page {page_name}: OverrideList has {unresolved} copy ids not found on this spread; its copies are not linked from the list"
+                    ));
+                }
                 continue;
             }
-            for pair in ov.chunks_exact(2) {
-                let [parent, copy] = pair else { continue };
+            let mut unread_parents = 0;
+            for i in (0..ov.len()).step_by(2) {
+                let (parent, copy) = (&ov[i], &ov[i + 1]);
                 // InDesign uses n for a deleted override, even if a malformed file has Self=n.
-                if *copy == "n" {
+                if *copy == "n" || unread[i + 1] {
+                    continue;
+                }
+                if unread[i] {
+                    unread_parents += 1;
                     continue;
                 }
                 let (Some(parent), Some(copy_id)) = (self.item_ids.get(*parent), self.item_ids.get(*copy)) else { continue };
@@ -252,6 +272,11 @@ impl<'r> Importer<'r> {
                     paired.insert(*copy_id, *parent);
                     **slot = Some(*parent);
                 }
+            }
+            if unread_parents > 0 {
+                self.warnings.push(format!(
+                    "page {page_name}: OverrideList has {unread_parents} parent items of a kind that is not imported; their copies are not linked"
+                ));
             }
         }
     }

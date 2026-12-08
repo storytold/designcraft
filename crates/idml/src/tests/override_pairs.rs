@@ -22,6 +22,10 @@ fn rectangle(id: &str, x: i32, attribute: &str) -> String {
 /// Synthetic IDML with no item-level override attributes unless a test explicitly adds one.
 /// Three pages share two parent items; the last copy is nested 70 groups deep.
 fn fixture(lists: [&str; 3], attribute: &str, extra: &str) -> Vec<u8> {
+    fixture_with(lists, attribute, extra, "")
+}
+
+fn fixture_with(lists: [&str; 3], attribute: &str, extra: &str, parent_extra: &str) -> Vec<u8> {
     let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="doc">
       <Layer Self="layer" Name="Art"/>
       <DocumentPreference PageWidth="200" PageHeight="200" FacingPages="true"/>
@@ -31,7 +35,7 @@ fn fixture(lists: [&str; 3], attribute: &str, extra: &str) -> Vec<u8> {
     let parent = format!(
         r#"<idPkg:MasterSpread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
           <MasterSpread Self="master" Name="A-Parent" NamePrefix="A" BaseName="Parent">
-            <Page Self="parent-page" GeometricBounds="0 0 200 200"/>{}{}
+            <Page Self="parent-page" GeometricBounds="0 0 200 200"/>{}{}{parent_extra}
           </MasterSpread></idPkg:MasterSpread>"#,
         rectangle("parent-a", 10, ""),
         rectangle("parent-b", 60, "")
@@ -354,7 +358,6 @@ fn override_pairs_with_unresolved_copies_keep_the_whole_page_legacy_and_warn() {
     for (list, count) in [
         ("parent-a copy-1 parent-b missing", 1),
         ("parent-a copy-1 parent-b copy-2", 1), // copy-2 exists on a different spread.
-        ("parent-a absent parent-b missing", 2),
     ] {
         let report = import_idml_report(&fixture([list, "parent-a copy-2", ""], "", ""), &|_| None).unwrap();
         let items = items(&report.document);
@@ -365,6 +368,39 @@ fn override_pairs_with_unresolved_copies_keep_the_whole_page_legacy_and_warn() {
         let warning = &report.warnings[0];
         assert!(warning.contains("page 1") && warning.contains(&format!("{count} copy ids")), "{warning}");
     }
+}
+
+#[test]
+fn unused_copy_ids_warn_only_when_the_page_loses_links() {
+    // A deleted override written by DesignCraft since #2940: an unused id in the copy slot, while
+    // the item attribute already links the live copy.
+    let report = import_idml_report(&fixture(["parent-a copy-1 parent-b u999", "", ""], r#"OverriddenPageItem="parent-a""#, ""), &|_| None).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let linked = items(&report.document);
+    assert_eq!(linked["copy-1"].overrides, Some(linked["parent-a"].id));
+    assert_eq!(report.document.spreads[0].pages[0].overridden, [linked["parent-a"].id, linked["parent-b"].id]);
+    // Without the attribute the page's live pair would be dropped, which is reported.
+    let report = import_idml_report(&fixture(["parent-a copy-1 parent-b u999", "", ""], "", ""), &|_| None).unwrap();
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert_eq!(items(&report.document)["copy-1"].overrides, None);
+    // Only unused ids: nothing could have been linked.
+    let report = import_idml_report(&fixture(["parent-a absent parent-b missing", "", ""], "", ""), &|_| None).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn override_pairs_with_unread_item_kinds_link_the_other_pairs() {
+    let button = r#"<Button Self="btn" Name="btn"/>"#;
+    // A copy slot naming an item that is not imported leaves the page's other pairs linked.
+    let report = import_idml_report(&fixture(["parent-a copy-1 parent-b btn", "", ""], "", button), &|_| None).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let linked = items(&report.document);
+    assert_eq!(linked["copy-1"].overrides, Some(linked["parent-a"].id));
+    // A parent that is not imported is reported, and its copy stays unlinked.
+    let report = import_idml_report(&fixture_with(["btn copy-1 parent-b n", "", ""], "", "", button), &|_| None).unwrap();
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(report.warnings[0].contains("page 1") && report.warnings[0].contains("not imported"), "{:?}", report.warnings);
+    assert_eq!(items(&report.document)["copy-1"].overrides, None);
 }
 
 #[test]
