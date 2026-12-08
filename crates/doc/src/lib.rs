@@ -977,6 +977,8 @@ fn is_zero(v: &u32) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Document {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extensions: BTreeMap<String, Arc<serde_json::Value>>,
     pub title: String,
     /// File › File Info.
     #[serde(default, skip_serializing_if = "FileInfo::is_empty")]

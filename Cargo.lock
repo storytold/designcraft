@@ -2435,6 +2435,7 @@ name = "designcraft-engine"
 version = "0.22.0"
 dependencies = [
  "caseless",
+ "craft-ai-agents",
  "craft-atomic",
  "craft-csv",
  "craft-docpath",
