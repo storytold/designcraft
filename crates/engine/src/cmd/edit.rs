@@ -271,46 +271,32 @@ fn strip_objects(st: &designcraft_doc::Story) -> designcraft_doc::Story {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, |s, _| {
-            let (uid, label, undo_entry) = {
-                let st = s.doc_mut()?;
-                let last = st.history.undo.last().ok_or_else(|| super::bad("edit.undo", "nothing to undo"))?;
-                let mut doc = last.doc.clone();
-                super::rulers::keep_zero_point(&st.doc, &mut doc);
-                super::file::keep_title(&st.doc, &mut doc);
-                let Some(e) = st.history.undo.pop() else {
-                    return Err(super::bad("edit.undo", "nothing to undo"));
-                };
-                let label = e.label.clone();
-                st.history.redo.push(HistoryEntry { label: label.clone(), doc: st.doc.clone(), selection: st.selection.clone() });
-                st.doc = doc;
-                st.selection = e.selection.clone();
-                st.bump_revision();
-                (st.uid, label, e)
-            };
-            s.guard_record_undo(uid, undo_entry);
+        cmd!(noundo_mut "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, |s, _| {
+            let st = s.doc_mut()?;
+            let e = st.history.undo.pop().ok_or_else(|| super::bad("edit.undo", "nothing to undo"))?;
+            let label = e.label.clone();
+            st.history.redo.push(HistoryEntry { label: e.label.clone(), doc: st.doc.clone(), selection: st.selection.clone() });
+            let mut doc = e.doc;
+            super::rulers::keep_zero_point(&st.doc, &mut doc);
+            super::file::keep_title(&st.doc, &mut doc);
+            st.doc = doc;
+            st.selection = e.selection;
+            st.bump_revision();
             // Pending typing overrides belong to the current edit state, not a restored snapshot.
             s.typing_format = None;
             Ok(json!({"undone": label}))
         }),
-        cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Shift+Z"), "{}", can_redo, |s, _| {
-            let (uid, label, redo_entry) = {
-                let st = s.doc_mut()?;
-                let last = st.history.redo.last().ok_or_else(|| super::bad("edit.redo", "nothing to redo"))?;
-                let mut doc = last.doc.clone();
-                super::rulers::keep_zero_point(&st.doc, &mut doc);
-                super::file::keep_title(&st.doc, &mut doc);
-                let Some(e) = st.history.redo.pop() else {
-                    return Err(super::bad("edit.redo", "nothing to redo"));
-                };
-                let label = e.label.clone();
-                st.history.undo.push(HistoryEntry { label: label.clone(), doc: st.doc.clone(), selection: st.selection.clone() });
-                st.doc = doc;
-                st.selection = e.selection.clone();
-                st.bump_revision();
-                (st.uid, label, e)
-            };
-            s.guard_record_redo(uid, redo_entry);
+        cmd!(noundo_mut "edit.redo", "Redo", ["Edit"], Some("Cmd+Shift+Z"), "{}", can_redo, |s, _| {
+            let st = s.doc_mut()?;
+            let e = st.history.redo.pop().ok_or_else(|| super::bad("edit.redo", "nothing to redo"))?;
+            let label = e.label.clone();
+            st.history.undo.push(HistoryEntry { label: e.label.clone(), doc: st.doc.clone(), selection: st.selection.clone() });
+            let mut doc = e.doc;
+            super::rulers::keep_zero_point(&st.doc, &mut doc);
+            super::file::keep_title(&st.doc, &mut doc);
+            st.doc = doc;
+            st.selection = e.selection;
+            st.bump_revision();
             s.typing_format = None;
             Ok(json!({"redone": label}))
         }),

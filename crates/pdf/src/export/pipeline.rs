@@ -2,6 +2,7 @@ use super::common::{tf, to_path};
 use super::images::ImageContentCache;
 use super::metadata::{date_time, export_time, file_info_metadata};
 use super::*;
+use crate::ExportProgress;
 
 /// Export `doc` as PDF bytes.
 pub fn export_pdf(doc: &Document, cache: &Cache, opts: &PdfOptions) -> Result<Vec<u8>> {
@@ -153,14 +154,45 @@ pub fn print_color(doc: &Document, opts: &PdfOptions) -> bool {
 
 /// Like [`export_pdf`], also returning warnings about approximated or dropped features.
 pub fn export_pdf_with_report(doc: &Document, cache: &Cache, opts: &PdfOptions) -> Result<ExportReport> {
-    write::guard(|| export_pdf_with_report_inner(doc, cache, opts, &designcraft_color::cms::active()))
+    export_pdf_with_report_progress(doc, cache, opts, &mut |_| {})
+}
+
+/// Like [`export_pdf_with_report`], reporting progress as it writes each sheet.
+///
+/// The callback runs on the exporting thread; it must not block for long and must be cheap to
+/// call (it is called once per page, and a few times around them).
+pub fn export_pdf_with_report_progress(
+    doc: &Document,
+    cache: &Cache,
+    opts: &PdfOptions,
+    progress: &mut dyn FnMut(ExportProgress),
+) -> Result<ExportReport> {
+    export_pdf_with_report_progress_cancel(doc, cache, opts, progress, &|| false)
+}
+
+/// [`export_pdf_with_report_progress`], stopping between sheets when `should_cancel` is true.
+///
+/// Cancellation is cooperative: it is checked before each sheet, so a single heavy page (or the
+/// final PDF/X-1a flattening) still runs to its end. A cancelled export writes no file.
+pub fn export_pdf_with_report_progress_cancel(
+    doc: &Document,
+    cache: &Cache,
+    opts: &PdfOptions,
+    progress: &mut dyn FnMut(ExportProgress),
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<ExportReport> {
+    write::guard(|| {
+        let cms = &designcraft_color::cms::active();
+        progress(ExportProgress::phase("preparing"));
+        export_pdf_with_report_inner(doc, cache, opts, cms, progress, should_cancel)
+    })
 }
 
 /// [`export_pdf_with_report`] with the colour settings of `cms` for the print output, rather than
 /// the process-wide ones other tests share.
 #[cfg(test)]
 pub(crate) fn export_pdf_with_cms(doc: &Document, cache: &Cache, opts: &PdfOptions, cms: &designcraft_color::cms::Cms) -> Result<ExportReport> {
-    write::guard(|| export_pdf_with_report_inner(doc, cache, opts, cms))
+    export_pdf_with_report_progress_cancel(doc, cache, opts, &mut |_| {}, &|| false)
 }
 
 /// Whether a PDF of this standard gets its form fields (`add_form_fields` leaves them out of
@@ -198,8 +230,15 @@ fn add_form_fields(bytes: &mut Vec<u8>, warnings: &mut Vec<String>, doc: &Docume
     }
 }
 
-fn export_pdf_with_report_inner(doc: &Document, cache: &Cache, opts: &PdfOptions, cms: &designcraft_color::cms::Cms) -> Result<ExportReport> {
-    export_with_form_fields(doc, cache, opts, cms, true)
+fn export_pdf_with_report_inner(
+    doc: &Document,
+    cache: &Cache,
+    opts: &PdfOptions,
+    cms: &designcraft_color::cms::Cms,
+    progress: &mut dyn FnMut(ExportProgress),
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<ExportReport> {
+    export_with_form_fields(doc, cache, opts, cms, true, progress, should_cancel)
 }
 
 /// `hide_field_text`: leave a form-field frame's text out of the page for its widget, and draw it
@@ -210,6 +249,8 @@ fn export_with_form_fields(
     opts: &PdfOptions,
     cms: &designcraft_color::cms::Cms,
     hide_field_text: bool,
+    progress: &mut dyn FnMut(ExportProgress),
+    should_cancel: &dyn Fn() -> bool,
 ) -> Result<ExportReport> {
     let sheets = sheets(doc, opts)?;
     let (version, archival) = match opts.standard {
@@ -292,6 +333,10 @@ fn export_with_form_fields(
     // Link annotations on tagged text by (story, paragraph), for the structure tree.
     let mut link_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>> = HashMap::new();
     for (sheet_idx, sh) in sheets.iter().enumerate() {
+        if should_cancel() {
+            return Err(PdfError::Cancelled);
+        }
+        progress(ExportProgress::page_labeled(sheet_idx, sheets.len(), &sh.label));
         let size = Size::from_wh(sh.media.width().max(1.0) as f32, sh.media.height().max(1.0) as f32).ok_or(PdfError::NoPages)?;
         let local = |r: Rect| {
             krilla::geom::Rect::from_ltrb(
@@ -338,10 +383,18 @@ fn export_with_form_fields(
     if opts.tagged {
         pdf.set_tag_tree(ex.tag_tree(link_tags));
     }
+    if should_cancel() {
+        return Err(PdfError::Cancelled);
+    }
+    progress(ExportProgress::page(sheets.len(), sheets.len()));
     ex.check_placed_versions()?;
     if let Some(error) = ex.layer_error {
         return Err(error);
     }
+    if should_cancel() {
+        return Err(PdfError::Cancelled);
+    }
+    progress(ExportProgress::phase("finishing"));
     let mut bytes = writer.finish().map_err(PdfError::from)?;
     let mut warnings = ex.warnings;
     if ex.has_optional_content {
@@ -351,7 +404,7 @@ fn export_with_form_fields(
     if !added && hide_field_text {
         // The field frames' text was left out for widgets that never arrived: export again with it
         // drawn, so the page shows the text rather than nothing (#2810).
-        return export_with_form_fields(doc, cache, opts, cms, false);
+        return export_with_form_fields(doc, cache, opts, cms, false, progress, should_cancel);
     }
     if opts.standard == Standard::PdfX4 {
         // The XMP dates krilla doesn't write, then check the result after DefaultCMYK is attached.
