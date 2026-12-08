@@ -290,6 +290,15 @@ mod framework_path {
         click_at(h, at, PointerButton::Primary);
     }
 
+    fn click_mods(h: &mut Installed, label: &str, modifiers: Modifiers) {
+        let at = pos_of(h, label);
+        event(h, Event::PointerMoved(at), modifiers);
+        for pressed in [true, false] {
+            press(h, at, PointerButton::Primary, pressed, modifiers);
+        }
+        steps(h, 4);
+    }
+
     fn right_click(h: &mut Installed, label: &str) {
         let at = pos_of(h, label);
         click_at(h, at, PointerButton::Secondary);
@@ -317,11 +326,15 @@ mod framework_path {
         steps(h, 4);
     }
 
-    fn key(h: &mut Installed, key: Key) {
+    fn key_mods(h: &mut Installed, k: Key, modifiers: Modifiers) {
         for pressed in [true, false] {
-            event(h, Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }, Modifiers::NONE);
+            event(h, Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers }, modifiers);
         }
         steps(h, 3);
+    }
+
+    fn key(h: &mut Installed, k: Key) {
+        key_mods(h, k, Modifiers::NONE);
     }
 
     fn document(h: &Installed) -> Arc<designcraft_doc::Document> {
@@ -634,7 +647,7 @@ mod framework_path {
         drag(&mut h, from, to, Modifiers::NONE);
         assert_eq!(journal_from(&h, start), [("layout.pages.move".to_owned(), json!({"from": 0, "to": 2}))]);
         let start = h.state().session.journal.len();
-        let (from, to) = (pos_of(&h, "Page 2"), pos_of(&h, "Page 4"));
+        let (from, to) = (pos_of(&h, "Page 2"), pos_of(&h, "Page 4") - vec2(4.0, 0.0));
         drag(&mut h, from, to, Modifiers::ALT);
         assert_eq!(journal_from(&h, start), [("layout.pages.duplicateSpread".to_owned(), json!({"spread": 1, "to": 3}))]);
         assert_eq!(document(&h).page_count(), 5);
@@ -801,5 +814,1059 @@ mod framework_path {
         let dialog = h.state().ui.dialog.as_ref().expect("the section options opened");
         assert_eq!((dialog.id.as_str(), dialog.fields.get("page")), ("numberingSection", Some(&json!(3))));
         assert_eq!(crate::canvas::current_page(h.state()), Some(2), "the clicked page came into view");
+    }
+
+    /// A single click selects a page without moving the viewport; a double click navigates to it (also leaving Edit
+    /// Parents).
+    #[test]
+    fn single_click_selects_page_without_navigating_and_double_click_navigates() {
+        let mut h = open(app_with(5, false), vec2(300.0, 760.0));
+        assert_eq!(crate::canvas::current_page(h.state()), Some(0));
+        assert!(selected(&h, "Page 1"));
+        assert!(!selected(&h, "Page 4"));
+
+        click(&mut h, "Page 4");
+        assert_eq!(crate::canvas::current_page(h.state()), Some(0), "single click keeps the viewport on Page 1");
+        assert!(selected(&h, "Page 4"));
+        assert!(!selected(&h, "Page 1"));
+
+        double_click(&mut h, "Page 4");
+        assert_eq!(crate::canvas::current_page(h.state()), Some(3), "double click navigates to Page 4");
+        assert!(selected(&h, "Page 4"));
+
+        h.state_mut().run("layout.parents.edit", json!({"on": true})).unwrap();
+        steps(&mut h, 3);
+        click(&mut h, "Page 2");
+        assert!(h.state().session.active().unwrap().editing_parents, "single click stays in Edit Parents");
+        assert!(selected(&h, "Page 2"));
+
+        double_click(&mut h, "Page 2");
+        assert!(!h.state().session.active().unwrap().editing_parents, "double click leaves Edit Parents");
+        assert_eq!(crate::canvas::current_page(h.state()), Some(1));
+    }
+
+    /// Shift+click selects a range, Cmd/Ctrl+click toggles pages, and both the page context menu and footer trash act
+    /// on the selected pages in one undo step.
+    #[test]
+    fn shift_click_and_cmd_click_select_multiple_pages_and_delete_them() {
+        let mut h = open(app_with(8, false), vec2(300.0, 900.0));
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 5", Modifiers::SHIFT);
+        assert_eq!(crate::canvas::current_page(h.state()), Some(0));
+        for n in 1..=8 {
+            assert_eq!(selected(&h, &format!("Page {n}")), (2..=5).contains(&n), "range Page {n}");
+        }
+
+        click_mods(&mut h, "Page 7", Modifiers::COMMAND);
+        click_mods(&mut h, "Page 3", Modifiers::COMMAND);
+        for n in 1..=8 {
+            assert_eq!(selected(&h, &format!("Page {n}")), [2, 4, 5, 7].contains(&n), "toggled Page {n}");
+        }
+
+        // Right-clicking an unselected page offers single-page Delete Page; right-clicking a selected page offers
+        // multi-page Delete Pages and deletes all four in one undo step.
+        right_click(&mut h, "Page 6");
+        assert!(h.query_by_label("Delete Page").is_some());
+        assert!(h.query_by_label("Delete Pages").is_none());
+        key(&mut h, Key::Escape);
+
+        right_click(&mut h, "Page 5");
+        assert!(h.query_by_label("Delete Pages").is_some());
+        click(&mut h, "Delete Pages");
+        assert_eq!(document(&h).page_count(), 4);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page_count(), 8);
+
+        // Footer trash deletes the multi-selection, and becomes disabled and inactive when the last selected page is Cmd/Ctrl-toggled off.
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+        click(&mut h, "Delete selected pages");
+        assert_eq!(document(&h).page_count(), 6);
+
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 1", Modifiers::COMMAND);
+        assert!(!selected(&h, "Page 1"));
+        assert!(h.get_by_label("Delete selected pages").accesskit_node().is_disabled());
+        click(&mut h, "Delete selected pages");
+        assert_eq!(document(&h).page_count(), 6);
+        click(&mut h, "Page 1");
+        assert!(!h.get_by_label("Delete selected pages").accesskit_node().is_disabled());
+    }
+
+    /// Dragging a selected page moves the whole multi-selection together in one undo step (keeping their relative order
+    /// and selection); dragging an unselected page moves only that page.
+    #[test]
+    fn dragging_multiple_selected_pages_moves_them_together_in_one_undo_step() {
+        let mut h = open(app_with(6, false), vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 3", Modifiers::COMMAND);
+        assert!(selected(&h, "Page 1") && selected(&h, "Page 3"));
+
+        let start = h.state().session.journal.len();
+        let (from, to) = (pos_of(&h, "Page 3"), pos_of(&h, "Page 5"));
+        drag(&mut h, from, to, Modifiers::NONE);
+        assert_eq!(journal_from(&h, start), [("layout.pages.move".to_owned(), json!({"pages": [0, 2], "before": 5}))]);
+        assert_eq!(ids(&h), [orig[1], orig[3], orig[4], orig[0], orig[2], orig[5]]);
+        // Selection follows the moved pages by id.
+        assert!(selected(&h, "Page 4") && selected(&h, "Page 5") && !selected(&h, "Page 1"));
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(ids(&h), orig);
+
+        // Dragging an unselected page moves only that page.
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 3", Modifiers::COMMAND);
+        let start = h.state().session.journal.len();
+        let (from, to) = (pos_of(&h, "Page 6"), pos_of(&h, "Page 2") - vec2(4.0, 0.0));
+        drag(&mut h, from, to, Modifiers::NONE);
+        assert_eq!(journal_from(&h, start), [("layout.pages.move".to_owned(), json!({"from": 5, "to": 1}))]);
+        assert_eq!(ids(&h), [orig[0], orig[5], orig[1], orig[2], orig[3], orig[4]]);
+    }
+
+    /// Shift+Enter on a focused page extends the range selection without navigating; plain Enter navigates to it.
+    #[test]
+    fn keyboard_shift_enter_extends_page_selection_without_navigating() {
+        let mut h = open(app_with(5, false), vec2(300.0, 760.0));
+        let mut tries = 0;
+        while !h.get_by_label("Page 4").accesskit_node().is_focused() {
+            key(&mut h, Key::Tab);
+            tries += 1;
+            assert!(tries < 40, "Tab reaches Page 4");
+        }
+        key_mods(&mut h, Key::Enter, Modifiers::SHIFT);
+        assert_eq!(crate::canvas::current_page(h.state()), Some(0), "Shift+Enter does not navigate");
+        for n in 1..=5 {
+            assert_eq!(selected(&h, &format!("Page {n}")), (1..=4).contains(&n), "Page {n}");
+        }
+        key(&mut h, Key::Enter);
+        assert_eq!(crate::canvas::current_page(h.state()), Some(3), "Enter navigates to Page 4");
+        assert!(selected(&h, "Page 4") && !selected(&h, "Page 1"));
+    }
+
+    /// Dragging a parent from the parents list onto a selected page applies it to every selected page in one undo
+    /// step (preserving the page selection during and after the drag), dragging onto an unselected page applies only to
+    /// that page, and plain clicking clears page selection.
+    #[test]
+    fn dragging_parent_from_parents_list_applies_to_selected_pages_while_clicking_clears_selection() {
+        let mut app = app_with(5, false);
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let (a_id, b_id) = {
+            let doc = &app.session.active().unwrap().doc;
+            (doc.parents[0].id, doc.parents[1].id)
+        };
+        let mut h = open(app, vec2(300.0, 760.0));
+        // Confirm we are testing the default parents list view (not tiles).
+        assert!(h.state().ui.pages_panel.parents_vertical);
+
+        // Select Pages 2..=4 and drag B-Parent from the parents list onto Page 3.
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 4", Modifiers::SHIFT);
+        let (from, to) = (pos_of(&h, "B-Parent"), pos_of(&h, "Page 3"));
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        // Pressing and dragging a parent must keep the target page selection alive rather than clearing it early.
+        assert!(selected(&h, "Page 2") && selected(&h, "Page 3") && selected(&h, "Page 4"));
+        assert!(!selected(&h, "B-Parent"));
+        for n in 1..=5 {
+            event(&mut h, Event::PointerMoved(from + (to - from) * (n as f32 / 5.0)), Modifiers::NONE);
+        }
+        press(&mut h, to, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        let parents = |h: &Installed| {
+            let d = document(h);
+            (0..5).map(|i| d.page(i).unwrap().parent).collect::<Vec<_>>()
+        };
+        assert_eq!(parents(&h), [Some(a_id), Some(b_id), Some(b_id), Some(b_id), Some(a_id)]);
+        assert!(selected(&h, "Page 2") && selected(&h, "Page 3") && selected(&h, "Page 4"));
+        assert!(!selected(&h, "B-Parent"));
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(parents(&h), [Some(a_id); 5]);
+
+        // Dragging onto an unselected page applies only to that page.
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 4", Modifiers::SHIFT);
+        let (from, to) = (pos_of(&h, "B-Parent"), pos_of(&h, "Page 5"));
+        drag(&mut h, from, to, Modifiers::NONE);
+        assert_eq!(parents(&h), [Some(a_id), Some(a_id), Some(a_id), Some(a_id), Some(b_id)]);
+
+        // Plain click on B-Parent without dragging clears the page selection, selects B-Parent, and disables Trash.
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 4", Modifiers::SHIFT);
+        assert!(selected(&h, "Page 2") && selected(&h, "Page 3") && selected(&h, "Page 4"));
+        click(&mut h, "B-Parent");
+        assert!(!selected(&h, "Page 2") && !selected(&h, "Page 3") && !selected(&h, "Page 4"));
+        assert!(selected(&h, "B-Parent"));
+        assert!(h.get_by_label("Delete selected pages").accesskit_node().is_disabled());
+    }
+
+    /// Dropping non-adjacent selected spreads onto Create duplicates their original pages once (10 pages, not 11) in
+    /// one undo step.
+    #[test]
+    fn dropping_multiple_selected_pages_on_create_duplicates_original_spreads_once() {
+        let mut h = open(app_with(8, true), vec2(300.0, 900.0));
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 8", Modifiers::COMMAND);
+        assert!(selected(&h, "Page 1") && selected(&h, "Page 8"));
+
+        let (from, to) = (pos_of(&h, "Page 8"), pos_of(&h, "Create new page"));
+        drag(&mut h, from, to, Modifiers::NONE);
+        assert_eq!(document(&h).page_count(), 10);
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page_count(), 8);
+    }
+
+    /// Selecting any parent (`A-Parent` or `[None]`) clears all page selections, including the current page (Page 1),
+    /// rather than falling back to `[cur]`.
+    #[test]
+    fn clicking_a_parent_clears_all_page_selections_including_current_page() {
+        for vertical in [true, false] {
+            let mut app = app_with(4, false);
+            app.ui.pages_panel.parents_vertical = vertical;
+            let mut h = open(app, vec2(300.0, 760.0));
+            click(&mut h, "Page 1");
+            click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+            assert!(selected(&h, "Page 1") && selected(&h, "Page 2") && selected(&h, "Page 3"));
+
+            click(&mut h, "A-Parent");
+            assert!(!selected(&h, "Page 1") && !selected(&h, "Page 2") && !selected(&h, "Page 3"));
+            assert!(selected(&h, "A-Parent"));
+            assert_eq!(explicit_selection(h.state(), &document(&h)), Some(Vec::new()));
+            assert_eq!(selected_pages(h.state(), &document(&h), 0, false), Vec::<usize>::new());
+            assert!(h.get_by_label("Delete selected pages").accesskit_node().is_disabled());
+
+            click(&mut h, "Page 1");
+            click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+            assert!(!h.get_by_label("Delete selected pages").accesskit_node().is_disabled());
+
+            click(&mut h, "[None]");
+            assert!(!selected(&h, "Page 1") && !selected(&h, "Page 2") && !selected(&h, "Page 3"));
+            assert_eq!(explicit_selection(h.state(), &document(&h)), Some(Vec::new()));
+            assert_eq!(selected_pages(h.state(), &document(&h), 0, false), Vec::<usize>::new());
+            assert!(h.get_by_label("Delete selected pages").accesskit_node().is_disabled());
+        }
+    }
+
+    /// Right-clicking a page in a multi-selection duplicates all selected spreads in one undo step, while
+    /// right-clicking an unselected page duplicates only that page's spread.
+    #[test]
+    fn context_menu_duplicate_spreads_duplicates_all_selected_spreads_in_one_undo_step() {
+        let mut h = open(app_with(8, true), vec2(300.0, 900.0));
+        // Spread 1 = [Page 2, Page 3], Spread 4 = [Page 8] -> 2 + 1 = 3 pages added.
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 8", Modifiers::COMMAND);
+        assert!(selected(&h, "Page 2") && selected(&h, "Page 8"));
+
+        // Unselected Page 6 (Spread 3 = [Page 6, Page 7]) keeps singular Duplicate Spread.
+        right_click(&mut h, "Page 6");
+        assert!(h.query_by_label("Duplicate Spread").is_some());
+        assert!(h.query_by_label("Duplicate Spreads").is_none());
+        key(&mut h, Key::Escape);
+
+        // Selected Page 8 offers plural Duplicate Spreads and duplicates Spreads 1 and 4 in one undo step.
+        right_click(&mut h, "Page 8");
+        assert!(h.query_by_label("Duplicate Spreads").is_some());
+        assert!(h.query_by_label("Duplicate Spreads at End of Document").is_some());
+        click(&mut h, "Duplicate Spreads");
+        assert_eq!(document(&h).page_count(), 11);
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page_count(), 8);
+    }
+
+    /// Alt-dragging either a multi-page selection or a page from a 2-page spread rejects copy instead of falling back
+    /// to moving pages.
+    #[test]
+    fn alt_dragging_non_copyable_selection_rejects_copy_instead_of_moving() {
+        let mut h = open(app_with(4, true), vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+        let p2 = pos_of(&h, "Page 2");
+        let p4 = pos_of(&h, "Page 4");
+
+        // 1. Multi-page Alt-drag ([Page 1, Page 4] onto Page 2): no drop mark and no move/copy on release.
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        let from_p1 = pos_of(&h, "Page 1");
+        let start = h.state().session.journal.len();
+        event(&mut h, Event::PointerMoved(from_p1), Modifiers::ALT);
+        press(&mut h, from_p1, PointerButton::Primary, true, Modifiers::ALT);
+        event(&mut h, Event::PointerMoved(from_p1 + vec2(12.0, 0.0)), Modifiers::ALT);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(p2), Modifiers::ALT);
+        steps(&mut h, 2);
+        assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None);
+        press(&mut h, p2, PointerButton::Primary, false, Modifiers::ALT);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+        assert_eq!(h.state().session.journal.len(), start);
+
+        // 2. Single Page 2 Alt-drag (source lies on 2-page spread [Page 2, Page 3] onto Page 4): no drop mark and no move/copy.
+        click(&mut h, "Page 2");
+        let start = h.state().session.journal.len();
+        event(&mut h, Event::PointerMoved(p2), Modifiers::ALT);
+        press(&mut h, p2, PointerButton::Primary, true, Modifiers::ALT);
+        event(&mut h, Event::PointerMoved(p2 + vec2(12.0, 0.0)), Modifiers::ALT);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(p4), Modifiers::ALT);
+        steps(&mut h, 2);
+        assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None);
+        press(&mut h, p4, PointerButton::Primary, false, Modifiers::ALT);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+        assert_eq!(h.state().session.journal.len(), start);
+    }
+
+    /// Explicitly clearing the page selection keeps Delete Page / Delete Spread disabled in the dock's Pages panel menu.
+    #[test]
+    fn panel_menu_disables_delete_after_explicit_clear_instead_of_deleting_current_page() {
+        let mut app = app_with(4, true);
+        app.ui.dock_tab = "pages".into();
+        let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
+
+        // Double-click Page 2 so the current page lies on 2-page spread 1, then Cmd+click Page 2 to explicitly clear.
+        let at = h.get_by_label("Page 2").rect().center();
+        h.input_mut().events.push(Event::PointerMoved(at));
+        for pressed in [true, false, true, false] {
+            h.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        }
+        h.run_steps(4);
+        assert_eq!(crate::canvas::current_page(&h.state().app), Some(1));
+        h.input_mut().events.push(Event::ModifiersChanged(Modifiers::COMMAND));
+        for pressed in [true, false] {
+            h.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::COMMAND });
+        }
+        h.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(4);
+        assert_eq!(explicit_selection(&h.state().app, &h.state().app.session.doc().unwrap().doc), Some(Vec::new()));
+
+        let opener = h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some("Pages Panel Menu")).rect().center();
+        h.input_mut().events.push(Event::PointerMoved(opener));
+        for pressed in [true, false] {
+            h.input_mut().events.push(Event::PointerButton { pos: opener, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        }
+        h.run_steps(4);
+
+        let delete_page = h.get_by_label("Delete Page");
+        let delete_spread = h.get_by_label("Delete Spread");
+        assert!(delete_page.accesskit_node().is_disabled(), "Delete Page must be disabled after explicit clear");
+        assert!(delete_spread.accesskit_node().is_disabled(), "Delete Spread must be disabled after explicit clear");
+        delete_page.click();
+        h.run_steps(3);
+        assert_eq!(h.state().app.session.doc().unwrap().doc.page_count(), 4);
+    }
+
+    /// Move Pages… from the page menu keeps `{from, to}` for a single/unselected page and opens `{pages}` for a multi-selection.
+    #[test]
+    fn move_pages_from_menu_opens_group_dialog_for_multi_selection_and_moves_together() {
+        let mut h = open(app_with(4, false), vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+
+        // Right-clicking an unselected page opens the single-page Move dialog.
+        right_click(&mut h, "Page 3");
+        click(&mut h, "Move Pages…");
+        let d = h.state().ui.dialog.as_ref().expect("single Move Pages dialog");
+        assert_eq!(d.id, "cmd:layout.pages.move");
+        assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(2)), Some(&json!(2)), None));
+        h.state_mut().ui.dialog = None;
+        steps(&mut h, 2);
+
+        // Right-clicking a selected page opens the group Move dialog and confirming moves both pages in one undo step.
+        right_click(&mut h, "Page 2");
+        click(&mut h, "Move Pages…");
+        let d = h.state_mut().ui.dialog.as_mut().expect("group Move Pages dialog");
+        assert_eq!(d.id, "cmd:layout.pages.move");
+        assert_eq!((d.fields.get("pages"), d.fields.get("from")), (Some(&json!([1, 3])), None));
+        d.fields.insert("before".into(), json!("0"));
+        crate::dialogs::confirm(h.state_mut()).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(ids(&h), [orig[1], orig[3], orig[0], orig[2]]);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(ids(&h), orig);
+
+        // Single-clicking Page 4 (while viewport stays on cur = 0) and opening empty-area Move Pages… targets Page 4.
+        let p4 = h.get_by_label("Page 4").rect();
+        let empty_below = egui::pos2(p4.center().x, p4.max.y + 40.0);
+        click(&mut h, "Page 4");
+        click_at(&mut h, empty_below, PointerButton::Secondary);
+        click(&mut h, "Move Pages…");
+        let d = h.state().ui.dialog.as_ref().expect("single selected Move Pages dialog from empty menu");
+        assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(3)), Some(&json!(3)), None));
+        h.state_mut().ui.dialog = None;
+        steps(&mut h, 2);
+
+        // After explicitly clearing selection, empty-area Move Pages… falls back to current page (cur = 0).
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(Vec::new()));
+        click_at(&mut h, empty_below, PointerButton::Secondary);
+        click(&mut h, "Move Pages…");
+        let d = h.state().ui.dialog.as_ref().expect("fallback cur Move Pages dialog from empty menu");
+        assert_eq!((d.fields.get("from"), d.fields.get("to"), d.fields.get("pages")), (Some(&json!(0)), Some(&json!(0)), None));
+    }
+
+    /// Grouped Move Pages… rejects confirmation without mutating any document or Undo/Redo history when another
+    /// document becomes active or the originating document reorders pages while the dialog is open.
+    #[test]
+    fn move_pages_group_dialog_rejects_stale_confirm_after_doc_switch_or_reorder() {
+        let doc_snaps = |h: &Installed| {
+            h.state()
+                .session
+                .documents()
+                .iter()
+                .map(|st| (st.uid, st.doc.pages().map(|(_, _, p)| p.id).collect::<Vec<_>>(), st.history.undo.len(), st.history.redo.len()))
+                .collect::<Vec<_>>()
+        };
+
+        // 1. Document switch while the grouped Move Pages… dialog is open.
+        let mut h = open(app_with(4, false), vec2(300.0, 760.0));
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        right_click(&mut h, "Page 2");
+        click(&mut h, "Move Pages…");
+        let d = h.state_mut().ui.dialog.as_mut().expect("group Move Pages dialog");
+        d.fields.insert("before".into(), json!("0"));
+
+        h.state_mut().run("file.new", json!({"pages": 4, "facingPages": false})).unwrap();
+        assert_eq!(h.state().session.documents().len(), 2);
+        let before = doc_snaps(&h);
+        let err = crate::dialogs::confirm(h.state_mut()).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(doc_snaps(&h), before);
+        assert!(h.state().ui.dialog.as_ref().is_some_and(|d| d.id == "cmd:layout.pages.move" && !d.s("status").is_empty()));
+
+        // 2. Reordering pages in the same document while the grouped Move Pages… dialog is open.
+        let mut h = open(app_with(4, false), vec2(300.0, 760.0));
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        right_click(&mut h, "Page 2");
+        click(&mut h, "Move Pages…");
+        let d = h.state_mut().ui.dialog.as_mut().expect("group Move Pages dialog");
+        d.fields.insert("before".into(), json!("0"));
+
+        h.state_mut().run("layout.pages.move", json!({"from": 0, "to": 3})).unwrap();
+        let before = doc_snaps(&h);
+        let err = crate::dialogs::confirm(h.state_mut()).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(doc_snaps(&h), before);
+        assert!(h.state().ui.dialog.as_ref().is_some_and(|d| d.id == "cmd:layout.pages.move" && !d.s("status").is_empty()));
+    }
+
+    /// Shift+clicking a page or spread badge after explicitly clearing selection selects only the clicked target rather than
+    /// ranging from the current page.
+    #[test]
+    fn shift_click_after_explicit_clear_selects_only_clicked_page_or_spread() {
+        let mut h = open(app_with(4, true), vec2(300.0, 760.0));
+        assert_eq!(crate::canvas::current_page(h.state()), Some(0));
+
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 1", Modifiers::COMMAND);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(Vec::new()));
+
+        click_mods(&mut h, "Page 4", Modifiers::SHIFT);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![3]));
+
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(Vec::new()));
+
+        click_mods(&mut h, "2\u{2013}3", Modifiers::SHIFT);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1, 2]));
+    }
+
+    /// Undoing an inserted page invalidates removed selection entries and anchors immediately so a subsequent insert that
+    /// reuses the same PageId does not inherit selection, while multi-page reorders keep selection by PageId.
+    #[test]
+    fn undo_removing_inserted_page_invalidates_selection_and_anchor_before_page_id_reuse() {
+        let mut h = open(app_with(3, false), vec2(300.0, 760.0));
+
+        // 1. Insert Page A, select it, undo, and insert Page B reusing Page A's PageId.
+        h.state_mut().run("layout.pages.insert", json!({"after": 2, "count": 1})).unwrap();
+        steps(&mut h, 3);
+        let id_a = document(&h).page(3).unwrap().id;
+        click(&mut h, "Page 4");
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![3]));
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(explicit_selection(h.state(), &document(&h)), None);
+        h.state_mut().run("layout.pages.insert", json!({"after": 2, "count": 1})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page(3).unwrap().id, id_a, "restored allocator reuses PageId");
+        assert_eq!(explicit_selection(h.state(), &document(&h)), None);
+        assert!(!selected(&h, "Page 4"));
+
+        click_mods(&mut h, "Page 2", Modifiers::COMMAND);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![0, 1]));
+        click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1, 2]));
+
+        // 2. Partial survival: select Page 2 + inserted Page C (anchor on Page C), undo Page C, and insert Page D.
+        click(&mut h, "Page 2");
+        h.state_mut().run("layout.pages.insert", json!({"after": 3, "count": 1})).unwrap();
+        steps(&mut h, 3);
+        let id_c = document(&h).page(4).unwrap().id;
+        click_mods(&mut h, "Page 5", Modifiers::COMMAND);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1, 4]));
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.state_mut().run("layout.pages.insert", json!({"after": 3, "count": 1})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page(4).unwrap().id, id_c, "restored allocator reuses PageId");
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1]));
+        assert!(!selected(&h, "Page 5"));
+
+        // Invalidated anchor on a surviving selection must not fall back to Page D or cur (Page 1).
+        click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![2]));
+
+        // 3. Reorder preserves selected pages by PageId at their new indices.
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 3", Modifiers::COMMAND);
+        let moved_ids = [document(&h).page(0).unwrap().id, document(&h).page(2).unwrap().id];
+        h.state_mut().run("layout.pages.move", json!({"pages": [0, 2], "before": 5})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page(3).unwrap().id, moved_ids[0]);
+        assert_eq!(document(&h).page(4).unwrap().id, moved_ids[1]);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![3, 4]));
+
+        // 4. Nested `script.run` executing undo + insert reuses the allocator PageId inside Session::execute
+        // before `after_engine` runs: replacement Page 6 must not inherit selection.
+        h.state_mut().run("layout.pages.insert", json!({"after": 4, "count": 1})).unwrap();
+        steps(&mut h, 3);
+        let id_e = document(&h).page(5).unwrap().id;
+        click(&mut h, "Page 6");
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![5]));
+
+        h.state_mut().run("script.run", json!({"text": "edit.undo {}\nlayout.pages.insert {\"after\":4,\"count\":1}"})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page(5).unwrap().id, id_e, "nested script reuses PageId");
+        assert_eq!(explicit_selection(h.state(), &document(&h)), None);
+        assert!(!selected(&h, "Page 6"));
+
+        // Selecting replacement Page 6 works cleanly, and a failed script rollback preserves selection.
+        click(&mut h, "Page 6");
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![5]));
+        assert!(h.state_mut().run("script.run", json!({"text": "edit.undo {}\nnope.command"})).is_err());
+        steps(&mut h, 3);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![5]));
+
+        // 5. Nested `script.run` invalidates partial [Page 2, inserted] selection and its anchor.
+        h.state_mut().run("layout.pages.insert", json!({"after": 5, "count": 1})).unwrap();
+        steps(&mut h, 3);
+        let id_f = document(&h).page(6).unwrap().id;
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 7", Modifiers::COMMAND);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1, 6]));
+
+        h.state_mut().run("script.run", json!({"text": "edit.undo {}\nlayout.pages.insert {\"after\":5,\"count\":1}"})).unwrap();
+        steps(&mut h, 3);
+        assert_eq!(document(&h).page(6).unwrap().id, id_f, "partial nested script reuses PageId");
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![1]));
+        assert!(!selected(&h, "Page 7"));
+
+        click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+        assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![2]));
+    }
+
+    /// Dragging pages shows a vertical drop-indicator line before, between, and after pages (and below the last
+    /// spread), hides the line on no-op slots, and lands pages at the indicated slot.
+    #[test]
+    fn dragging_pages_shows_vertical_drop_line_before_between_and_after_pages() {
+        use craft_ui_widgets::contract::DropMark;
+
+        let mut h = open(app_with(4, true), vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+        let p1 = h.get_by_label("Page 1").rect();
+        let p2 = h.get_by_label("Page 2").rect();
+        let p3 = h.get_by_label("Page 3").rect();
+        let p4 = h.get_by_label("Page 4").rect();
+
+        let from = p1.center();
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+
+        // No-op slots for Page 1 (before Page 1, after Page 1, and before Page 2) show no drop line.
+        let before_p2 = egui::pos2(p2.center().x - 4.0, p2.center().y);
+        for noop_pt in [egui::pos2(p1.center().x - 4.0, p1.center().y), egui::pos2(p1.center().x + 4.0, p1.center().y), before_p2] {
+            event(&mut h, Event::PointerMoved(noop_pt), Modifiers::NONE);
+            steps(&mut h, 2);
+            assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None, "no-op at {noop_pt:?}");
+        }
+
+        // Spine between Page 2 and Page 3 -> vertical line between Page 2 and Page 3 centers.
+        let spine_23 = egui::pos2((p2.max.x + p3.min.x) * 0.5, p2.center().y);
+        event(&mut h, Event::PointerMoved(spine_23), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(
+            matches!(
+                craft_ui_widgets::runtime::drag::mark(&h.ctx),
+                Some(DropMark::Line { from, to, .. })
+                    if (from.x - to.x).abs() < 1.0 && to.y > from.y && from.x > p2.center().x && from.x < p3.center().x
+            ),
+            "spine mark: {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+
+        // After Page 3 -> vertical line right of Page 3 center.
+        let after_p3 = egui::pos2(p3.center().x + 4.0, p3.center().y);
+        event(&mut h, Event::PointerMoved(after_p3), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(
+            matches!(
+                craft_ui_widgets::runtime::drag::mark(&h.ctx),
+                Some(DropMark::Line { from, to, .. }) if (from.x - to.x).abs() < 1.0 && to.y > from.y && from.x > p3.center().x
+            ),
+            "after Page 3 mark: {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+
+        // Release at spine between Page 2 and Page 3 -> Page 1 moves to index 1.
+        event(&mut h, Event::PointerMoved(spine_23), Modifiers::NONE);
+        steps(&mut h, 2);
+        press(&mut h, spine_23, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), [orig[1], orig[0], orig[2], orig[3]]);
+
+        // Dragging Page 4 to before Page 2 shows a vertical line left of Page 2 center and moves Page 4 there.
+        let p4_cur = h.get_by_label("Page 4").rect().center();
+        let p2_cur = h.get_by_label("Page 2").rect();
+        let before_p2_cur = egui::pos2(p2_cur.center().x - 4.0, p2_cur.center().y);
+        event(&mut h, Event::PointerMoved(p4_cur), Modifiers::NONE);
+        press(&mut h, p4_cur, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(p4_cur + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(before_p2_cur), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(
+            matches!(
+                craft_ui_widgets::runtime::drag::mark(&h.ctx),
+                Some(DropMark::Line { from, to, .. }) if (from.x - to.x).abs() < 1.0 && to.y > from.y && from.x < p2_cur.center().x
+            ),
+            "before Page 2 mark: {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+        press(&mut h, before_p2_cur, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), [orig[1], orig[3], orig[0], orig[2]]);
+
+        // Dragging Page 1 into trailing empty space below Page 4 shows a vertical line after Page 4 and moves to end.
+        let p1_new = h.get_by_label("Page 1").rect().center();
+        let p4_end = h.get_by_label("Page 4").rect();
+        let empty_below = egui::pos2(p4.center().x, p4_end.max.y + 40.0);
+        event(&mut h, Event::PointerMoved(p1_new), Modifiers::NONE);
+        press(&mut h, p1_new, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(p1_new + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(
+            matches!(
+                craft_ui_widgets::runtime::drag::mark(&h.ctx),
+                Some(DropMark::Line { from, to, .. }) if (from.x - to.x).abs() < 1.0 && to.y > from.y && (from.x - p4_end.max.x).abs() < 6.0
+            ),
+            "trailing mark: {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+        press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), [orig[3], orig[0], orig[2], orig[1]]);
+    }
+
+    /// In a right-to-left bound document, page drop indicators and drop order follow right-to-left spread order.
+    #[test]
+    fn dragging_page_in_rtl_facing_document_maps_line_and_drop_to_rtl_order() {
+        use craft_ui_widgets::contract::DropMark;
+
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"pages": 4, "facingPages": true, "binding": "rightToLeft"})).unwrap();
+        let mut h = open(app, vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+        let p2 = h.get_by_label("Page 2").rect();
+        let p3 = h.get_by_label("Page 3").rect();
+        assert!(p3.center().x < p2.center().x, "RTL spread places Page 3 left of Page 2");
+
+        let from = pos_of(&h, "Page 4");
+        let before_p2_rtl = egui::pos2(p2.center().x + 4.0, p2.center().y);
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(before_p2_rtl), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(
+            matches!(
+                craft_ui_widgets::runtime::drag::mark(&h.ctx),
+                Some(DropMark::Line { from, to, .. }) if (from.x - to.x).abs() < 1.0 && to.y > from.y && from.x > p2.center().x
+            ),
+            "RTL mark: {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+        press(&mut h, before_p2_rtl, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), [orig[0], orig[3], orig[1], orig[2]]);
+    }
+
+    /// Dragging a parent onto a page thumbnail still shows `DropMark::Into` (not a drop line) and applies the parent.
+    #[test]
+    fn dragging_a_parent_highlights_target_page_not_a_drop_line() {
+        use craft_ui_widgets::contract::DropMark;
+
+        let mut app = app_with(4, false);
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let b_id = app.session.active().unwrap().doc.parents[1].id;
+        let mut h = open(app, vec2(300.0, 760.0));
+
+        let from = pos_of(&h, "B-Parent");
+        let to = pos_of(&h, "Page 2");
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(0.0, 12.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(to), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(
+            matches!(craft_ui_widgets::runtime::drag::mark(&h.ctx), Some(DropMark::Into(_))),
+            "parent mark: {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+        press(&mut h, to, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(document(&h).page(1).unwrap().parent, Some(b_id));
+    }
+
+    /// Alt-dragging a singleton page to the trailing drop space below a locked multi-page spread appends a duplicate via
+    /// `atEnd: true` instead of routing through `move_page` and panicking.
+    #[test]
+    fn alt_dragging_singleton_page_to_end_with_locked_spread_duplicates_without_panic() {
+        use craft_ui_widgets::contract::DropMark;
+
+        let mut app = app_with(3, true);
+        app.run("layout.spreadShuffle", json!({"spread": 1, "allow": false})).unwrap();
+        let mut h = open(app, vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+        let p1 = h.get_by_label("Page 1").rect();
+        let p3 = h.get_by_label("Page 3").rect();
+
+        let from = p1.center();
+        let empty_below = egui::pos2(p3.center().x, p3.max.y + 40.0);
+        // Non-copy trailing move must be suppressed cleanly rather than showing a line and panicking.
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None);
+        press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+
+        event(&mut h, Event::PointerMoved(from), Modifiers::ALT);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::ALT);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::ALT);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(empty_below), Modifiers::ALT);
+        steps(&mut h, 2);
+        assert!(
+            matches!(
+                craft_ui_widgets::runtime::drag::mark(&h.ctx),
+                Some(DropMark::Line { from, to, .. }) if (from.x - to.x).abs() < 1.0 && to.y > from.y
+            ),
+            "expected trailing copy drop line, got {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+        press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::ALT);
+        steps(&mut h, 4);
+
+        let after = ids(&h);
+        assert_eq!(after.len(), 4);
+        assert_eq!(&after[..3], orig.as_slice());
+        assert!(!orig.contains(&after[3]));
+    }
+
+    /// Dragging pages hides insertion lines and ignores non-copy (and non-end Alt-copy) drops when a locked
+    /// multi-page spread disables `Document::supports_multi_page_move`; once unlocked, single-page drag shows its
+    /// line and reorders to the exact indicated slot.
+    #[test]
+    fn multi_page_drag_shows_no_drop_line_when_document_has_locked_multi_page_spread() {
+        use craft_ui_widgets::contract::DropMark;
+
+        let mut app = app_with(4, true);
+        app.run("layout.spreadShuffle", json!({"spread": 1, "allow": false})).unwrap();
+        let mut h = open(app, vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        let p1 = h.get_by_label("Page 1").rect();
+        let p2 = h.get_by_label("Page 2").rect();
+        let p3 = h.get_by_label("Page 3").rect();
+        let p4 = h.get_by_label("Page 4").rect();
+        let spine_23 = egui::pos2((p2.max.x + p3.min.x) * 0.5, p2.center().y);
+        let empty_below = egui::pos2(p4.center().x, p4.max.y + 40.0);
+
+        let from = p1.center();
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        for target in [spine_23, empty_below] {
+            event(&mut h, Event::PointerMoved(target), Modifiers::NONE);
+            steps(&mut h, 2);
+            assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None, "expected no line at {target:?}");
+        }
+        press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+
+        // Single-page non-copy drags and non-end Alt-copy also stay suppressed while the multi-page spread is locked.
+        click(&mut h, "Page 1");
+        let p1_single = h.get_by_label("Page 1").rect().center();
+        event(&mut h, Event::PointerMoved(p1_single), Modifiers::NONE);
+        press(&mut h, p1_single, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(p1_single + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        for target in [spine_23, empty_below] {
+            event(&mut h, Event::PointerMoved(target), Modifiers::NONE);
+            steps(&mut h, 2);
+            assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None, "expected no singleton line at {target:?}");
+        }
+        press(&mut h, spine_23, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+
+        let p1_alt = h.get_by_label("Page 1").rect().center();
+        event(&mut h, Event::PointerMoved(p1_alt), Modifiers::ALT);
+        press(&mut h, p1_alt, PointerButton::Primary, true, Modifiers::ALT);
+        event(&mut h, Event::PointerMoved(p1_alt + vec2(12.0, 0.0)), Modifiers::ALT);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(spine_23), Modifiers::ALT);
+        steps(&mut h, 2);
+        assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None);
+        press(&mut h, spine_23, PointerButton::Primary, false, Modifiers::ALT);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+
+        // Once unlocked, dragging Page 1 to the spread spine shows its insertion line and produces [2, 1, 3, 4].
+        h.state_mut().run("layout.spreadShuffle", json!({"spread": 1, "allow": true})).unwrap();
+        steps(&mut h, 2);
+        let p1_unlocked = h.get_by_label("Page 1").rect().center();
+        event(&mut h, Event::PointerMoved(p1_unlocked), Modifiers::NONE);
+        press(&mut h, p1_unlocked, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(p1_unlocked + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(spine_23), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(matches!(craft_ui_widgets::runtime::drag::mark(&h.ctx), Some(DropMark::Line { .. })));
+        press(&mut h, spine_23, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), vec![orig[1], orig[0], orig[2], orig[3]]);
+    }
+
+    /// Alt-dragging either a multi-page selection or a page from a 2-page spread rejects copy drops instead of
+    /// silently falling back to a move.
+    #[test]
+    fn alt_drag_rejects_copy_when_source_is_multi_page_or_two_page_spread() {
+        let mut h = open(app_with(4, true), vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+        let p2 = h.get_by_label("Page 2").rect();
+        let p3 = h.get_by_label("Page 3").rect();
+        let p4 = h.get_by_label("Page 4").rect();
+        let spine_23 = egui::pos2((p2.max.x + p3.min.x) * 0.5, p2.center().y);
+        let before_p4 = egui::pos2(p4.center().x - 4.0, p4.center().y);
+        let empty_below = egui::pos2(p4.center().x, p4.max.y + 40.0);
+
+        // 1. Multi-page Alt-drag ([Page 1, Page 4]).
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        let from_p1 = pos_of(&h, "Page 1");
+        event(&mut h, Event::PointerMoved(from_p1), Modifiers::ALT);
+        press(&mut h, from_p1, PointerButton::Primary, true, Modifiers::ALT);
+        event(&mut h, Event::PointerMoved(from_p1 + vec2(12.0, 0.0)), Modifiers::ALT);
+        steps(&mut h, 2);
+        for target in [spine_23, empty_below] {
+            event(&mut h, Event::PointerMoved(target), Modifiers::ALT);
+            steps(&mut h, 2);
+            assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None, "multi-page Alt at {target:?}");
+        }
+        press(&mut h, spine_23, PointerButton::Primary, false, Modifiers::ALT);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+
+        // 2. Single Page 2 Alt-drag (source lies on 2-page spread [Page 2, Page 3]).
+        click(&mut h, "Page 2");
+        let from_p2 = pos_of(&h, "Page 2");
+        event(&mut h, Event::PointerMoved(from_p2), Modifiers::ALT);
+        press(&mut h, from_p2, PointerButton::Primary, true, Modifiers::ALT);
+        event(&mut h, Event::PointerMoved(from_p2 + vec2(12.0, 0.0)), Modifiers::ALT);
+        steps(&mut h, 2);
+        for target in [before_p4, empty_below] {
+            event(&mut h, Event::PointerMoved(target), Modifiers::ALT);
+            steps(&mut h, 2);
+            assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None, "two-page spread Alt at {target:?}");
+        }
+        press(&mut h, before_p4, PointerButton::Primary, false, Modifiers::ALT);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+    }
+
+    /// A partially scrolled spread row whose visible strip overlaps only top or bottom padding rejects drops so no
+    /// invisible or inverted insertion line can be produced.
+    #[test]
+    fn partially_scrolled_row_with_only_padding_visible_rejects_drop() {
+        use craft_ui_widgets::contract::{DropMark, DropOperation, DropTarget};
+
+        let row = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(200.0, 67.0));
+        let slot = egui::Rect::from_min_max(egui::pos2(80.0, 8.0), egui::pos2(120.0, 45.0));
+        let payload = super::PageDrag::Pages(vec![2]);
+
+        let target = |clip| super::framework::SpreadDropTarget {
+            first: 0,
+            slots: vec![(0, slot)],
+            rtl_spread: false,
+            row,
+            clip,
+            copyable: false,
+            page_count: 3,
+            can_reorder: true,
+        };
+
+        let top_padding_only = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(200.0, 3.0));
+        assert!(target(top_padding_only).accept(&payload, egui::pos2(130.0, 2.0), DropOperation::Move).is_none());
+
+        let bottom_padding_only = egui::Rect::from_min_max(egui::pos2(0.0, 50.0), egui::pos2(200.0, 67.0));
+        assert!(target(bottom_padding_only).accept(&payload, egui::pos2(130.0, 55.0), DropOperation::Move).is_none());
+
+        let left_clipped_slot = egui::Rect::from_min_max(egui::pos2(85.0, 0.0), egui::pos2(200.0, 67.0));
+        assert!(target(left_clipped_slot).accept(&payload, egui::pos2(90.0, 20.0), DropOperation::Move).is_none());
+
+        let right_clipped_slot = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(115.0, 67.0));
+        assert!(target(right_clipped_slot).accept(&payload, egui::pos2(110.0, 20.0), DropOperation::Move).is_none());
+
+        let overlapping_thumb = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(200.0, 20.0));
+        let t = target(overlapping_thumb);
+        let drop = t.accept(&payload, egui::pos2(130.0, 14.0), DropOperation::Move).expect("visible line accepts drop");
+        match t.mark(&drop) {
+            DropMark::Line { from, to, .. } => {
+                assert!(to.y > from.y, "expected non-inverted line: {from:?} -> {to:?}");
+                assert!(from.y >= overlapping_thumb.min.y && to.y <= overlapping_thumb.max.y);
+            }
+            other => panic!("expected DropMark::Line, got {other:?}"),
+        }
+    }
+
+    /// Dragging a page into the empty space below alternate layout columns shows the trailing drop line after the
+    /// final document spread and moves the page to the end, unless that final column is scrolled out of view.
+    #[test]
+    fn dragging_page_to_trailing_space_with_alternate_layouts_moves_to_end() {
+        use craft_ui_widgets::contract::DropMark;
+
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let sorted_rects = |h: &Installed, label: &str| {
+            let mut rects: Vec<egui::Rect> = h.get_all_by_label(label).map(|n| n.rect()).collect();
+            rects.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+            rects
+        };
+
+        // 1. Wide panel: both Layout 1 and Tablet H are visible; trailing drop targets the final spread in Tablet H.
+        let mut app = app_with(2, false);
+        app.run("layout.createAlternate", json!({"name": "Tablet H", "width": 1024, "height": 768})).unwrap();
+        let mut h = open(app, vec2(600.0, 520.0));
+        let orig = ids(&h);
+        let p1_rects = sorted_rects(&h, "Page 1");
+        let p2_rects = sorted_rects(&h, "Page 2");
+        assert_eq!((p1_rects.len(), p2_rects.len()), (2, 2));
+        assert!(p2_rects[1].min.x > p1_rects[0].max.x, "column mode places Tablet H right of Layout 1");
+
+        let from = p1_rects[0].center();
+        let empty_below = egui::pos2(from.x, p2_rects[0].max.y.max(p2_rects[1].max.y) + 40.0);
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(
+            matches!(
+                craft_ui_widgets::runtime::drag::mark(&h.ctx),
+                Some(DropMark::Line { from, to, .. })
+                    if (from.x - to.x).abs() < 1.0 && to.y > from.y && (from.x - p2_rects[1].max.x).abs() < 6.0
+            ),
+            "trailing mark in alternate layout column mode: {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+        press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), vec![orig[1], orig[2], orig[3], orig[0]]);
+
+        // 2. Narrow panel: final Tablet H column is clipped off-screen so earlier columns must not supply a trailing edge.
+        let mut narrow_app = app_with(2, false);
+        narrow_app.run("layout.createAlternate", json!({"name": "Tablet H", "width": 1024, "height": 768})).unwrap();
+        let mut h = open(narrow_app, vec2(120.0, 520.0));
+        let orig_narrow = ids(&h);
+        let p1_rects = sorted_rects(&h, "Page 1");
+        let p2_rects = sorted_rects(&h, "Page 2");
+        assert!(p2_rects.get(1).is_none_or(|r| r.max.x > 120.0), "expected final Tablet H column clipped off-screen: {p2_rects:?}");
+
+        let from = p1_rects[0].center();
+        let empty_below = egui::pos2(from.x, p2_rects[0].max.y + 40.0);
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None);
+        press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig_narrow);
     }
 }

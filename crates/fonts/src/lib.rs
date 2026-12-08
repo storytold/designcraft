@@ -518,6 +518,94 @@ mod tests {
     }
 
     #[test]
+    fn an_indesign_optical_size_style_is_the_variable_font_at_that_size() {
+        let base = crate::testing::font_with_names(
+            &[
+                (1, "Opsz Synth"),
+                (2, "Regular"),
+                (6, "OpszSynth-Regular"),
+                (256, "Optical size"),
+                (257, "Weight"),
+                (258, "Text ExtraBold"),
+                (259, "Display ExtraBold"),
+                (260, "Condensed Bold"),
+                (261, "SemiCondensed Light"),
+            ],
+            &['X'],
+        )
+        .unwrap();
+        let data = crate::testing::with_fvar(
+            &base,
+            &[(*b"opsz", 8.0, 12.0, 72.0, 256), (*b"wght", 100.0, 400.0, 900.0, 257)],
+            &[(258, None, vec![12.0, 800.0]), (259, None, vec![72.0, 800.0]), (260, None, vec![12.0, 700.0]), (261, None, vec![12.0, 300.0])],
+        )
+        .unwrap();
+        let db = FontDb::global();
+        db.add_font(data);
+        let style = "Optical Size-37.860 ExtraBold";
+        let face = db.face("Opsz Synth", style);
+        let at = |tag: &[u8; 4]| face.coords.iter().find(|(t, _)| t == tag).map(|(_, v)| *v);
+        assert_eq!((at(b"opsz"), at(b"wght")), (Some(37.86), Some(800.0)), "{:?}", face.coords);
+        assert_eq!(face.style, style);
+        assert!(db.scoped(0).has_style("Opsz Synth", style));
+        // A weight the font has no named style for is a substitute, not the style asked for.
+        assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 Thin"));
+        assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 ExtraBold Condensed"), "a width it has no style for");
+        // Nested prefixes are not a style, so they are never resolved level by level.
+        let nested = format!("{}ExtraBold", "Optical Size-37.860 ".repeat(40));
+        assert!(!db.scoped(0).has_style("Opsz Synth", &nested), "nested prefixes are not a style");
+        assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 Bold"), "neither Text ExtraBold nor Condensed Bold is Bold");
+        assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 Light"), "SemiCondensed Light is another width");
+        assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 Condensed Light"), "nor Condensed Light");
+        // A face asked for by a requested style needs a qualifier that is an optical size: an
+        // abbreviated width or a style with no letters is not one.
+        let base = crate::testing::font_with_names(
+            &[(1, "Opsz Abbr"), (2, "Regular"), (6, "OpszAbbr-Regular"), (256, "Optical size"), (257, "Weight"), (258, "Text Bold")],
+            &['X'],
+        )
+        .unwrap();
+        let data = crate::testing::with_fvar(
+            &base,
+            &[(*b"opsz", 8.0, 12.0, 72.0, 256), (*b"wght", 100.0, 400.0, 900.0, 257)],
+            &[(258, None, vec![12.0, 700.0])],
+        )
+        .unwrap();
+        db.add_font(data);
+        assert!(db.scoped(0).has_style("Opsz Abbr", "Optical Size-37.860 Bold"), "Text Bold is Bold at an optical size");
+        assert!(!db.scoped(0).has_style("Opsz Abbr", "Optical Size-37.860 !!!"), "a style with no letters is no style");
+        let base = crate::testing::font_with_names(
+            &[(1, "Opsz Cn"), (2, "Regular"), (6, "OpszCn-Regular"), (256, "Optical size"), (257, "Weight"), (258, "Cn Bold")],
+            &['X'],
+        )
+        .unwrap();
+        let data = crate::testing::with_fvar(
+            &base,
+            &[(*b"opsz", 8.0, 12.0, 72.0, 256), (*b"wght", 100.0, 400.0, 900.0, 257)],
+            &[(258, None, vec![12.0, 700.0])],
+        )
+        .unwrap();
+        db.add_font(data);
+        assert!(!db.scoped(0).has_style("Opsz Cn", "Optical Size-37.860 Bold"), "Cn Bold is another width");
+        // A family named by its WWS name finds its faces by their WWS style.
+        let base = crate::testing::font_with_wws("Opsz Wws", "Light Display", "Opsz Wws Display", "Light", &['X']).unwrap();
+        let data = crate::testing::with_fvar(&base, &[(*b"opsz", 8.0, 12.0, 72.0, 256), (*b"wght", 100.0, 400.0, 900.0, 257)], &[]).unwrap();
+        db.add_font(data);
+        let wws_style = "Optical Size-37.860 Light";
+        assert!(db.scoped(0).has_style("Opsz Wws Display", wws_style));
+        let face = db.face("Opsz Wws Display", wws_style);
+        assert_eq!(face.coords.iter().find(|(t, _)| t == b"opsz").map(|(_, v)| *v), Some(37.86), "{:?}", face.coords);
+        // A font with no optical size axis can't show one.
+        let base = crate::testing::font_with_names(
+            &[(1, "Wght Synth"), (2, "Regular"), (6, "WghtSynth-Regular"), (256, "Weight"), (257, "ExtraBold")],
+            &['X'],
+        )
+        .unwrap();
+        let data = crate::testing::with_fvar(&base, &[(*b"wght", 100.0, 400.0, 900.0, 256)], &[(257, None, vec![800.0])]).unwrap();
+        db.add_font(data);
+        assert!(!db.scoped(0).has_style("Wght Synth", "Optical Size-37.860 ExtraBold"));
+    }
+
+    #[test]
     fn variable_font_named_instances_are_styles() {
         // Uses a variable system font when one is installed (macOS ships several).
         let Some(data) =
@@ -748,6 +836,84 @@ mod resolution_tests {
         let scope = db.scoped(0);
         assert_eq!(scope.face("Legacy Sans", "Regular").style, "Regular");
         assert_eq!(scope.face("Legacy Sans", "Black").style, "Black");
+    }
+
+    #[test]
+    fn another_face_s_legacy_regular_does_not_stand_for_a_missing_regular() {
+        // Only the Black face is installed: a document's "Regular" is a missing style, drawn in
+        // the nearest weight, not satisfied by Black's RIBBI subfamily name.
+        let bytes = testing::with_names(
+            &testing::font_with("Legacy Sans", &['A']).unwrap(),
+            &[(3, 1, 0x409, 1, "Legacy Sans Black"), (3, 1, 0x409, 2, "Regular"), (3, 1, 0x409, 16, "Legacy Sans"), (3, 1, 0x409, 17, "Black")],
+        )
+        .unwrap();
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.add_font(bytes);
+        let scope = db.scoped(0);
+        assert!(scope.has_family("Legacy Sans"));
+        assert!(!scope.has_style("Legacy Sans", "Regular"));
+        assert!(scope.has_style("Legacy Sans", "Black"));
+    }
+
+    #[test]
+    fn matching_localized_families_keep_legacy_style_aliases() {
+        let bytes = testing::with_names(
+            &testing::font_with("Legacy Sans", &['A']).unwrap(),
+            &[
+                (3, 1, 0x409, 1, "Legacy Sans"),
+                (3, 1, 0x804, 1, "Localized Sans"),
+                (3, 1, 0x804, 2, "Localized Medium"),
+                (3, 1, 0x804, 16, "Localized Sans"),
+                (3, 1, 0x409, 17, "Medium"),
+            ],
+        )
+        .unwrap();
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.add_font(bytes);
+        let scope = db.scoped(0);
+        assert!(scope.has_style("Localized Sans", "Localized Medium"));
+    }
+
+    #[test]
+    fn matching_translation_does_not_hide_a_legacy_family_split() {
+        let bytes = testing::with_names(
+            &testing::font_with("Legacy Sans", &['A']).unwrap(),
+            &[
+                (3, 1, 0x409, 1, "Legacy Sans Black"),
+                (3, 1, 0x804, 1, "Localized Sans"),
+                (3, 1, 0x409, 2, "Regular"),
+                (3, 1, 0x409, 16, "Legacy Sans"),
+                (3, 1, 0x804, 16, "Localized Sans"),
+                (3, 1, 0x409, 17, "Black"),
+            ],
+        )
+        .unwrap();
+        let db = FontDb::with_font_dirs(Vec::new());
+        db.add_font(bytes);
+        let scope = db.scoped(0);
+        assert!(scope.has_style("Legacy Sans", "Black"));
+        assert!(!scope.has_style("Legacy Sans", "Regular"));
+    }
+
+    #[test]
+    fn adobe_faces_fall_back_to_their_open_source_counterparts() {
+        let db = FontDb::with_font_dirs(Vec::new());
+        for family in ["Noto Serif JP", "Noto Sans JP", "Source Serif 4", "Source Sans 3"] {
+            db.add_font(testing::font_with(family, &['A']).unwrap());
+        }
+        let scope = db.scoped(0);
+        for (missing, expected) in [
+            ("小塚明朝 Pr6N", "Noto Serif JP"),
+            ("KozMinPr6N-Regular", "Noto Serif JP"),
+            ("小塚ゴシック Pr6N", "Noto Sans JP"),
+            ("Koz Go Pr6N", "Noto Sans JP"),
+            ("游明朝 Demo", "Noto Serif JP"),
+            ("Minion Pro", "Source Serif 4"),
+            ("Myriad Pro", "Source Sans 3"),
+        ] {
+            assert_eq!(scope.substitute_family(missing), expected, "{missing}");
+            assert!(scope.canonical_family(missing).is_none(), "{missing} stays a missing original");
+        }
     }
 
     #[test]
