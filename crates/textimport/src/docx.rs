@@ -121,9 +121,6 @@ fn style_numbering(style_id: &str, doc: &craft_wordmodel::Document) -> Option<Nu
 struct NumberingState {
     counters: HashMap<String, [Option<u32>; 9]>,
     model_counter: ListCounter,
-    /// The model before the last paragraph's number, while that paragraph is still empty: the next
-    /// paragraph writes into an empty one and replaces it, so its number is taken back.
-    before_last: Option<ListCounter>,
 }
 
 impl NumberingState {
@@ -251,7 +248,7 @@ impl NumberingState {
             }
             let level_text = |k: u32| ParaProps { number_expression: format!("^{k}"), ..ParaProps::default() }.number_label_in(&model);
             let expression = parents.iter().any(|(k, text)| level_text(*k) != *text).then(|| fixed_expression.clone()).flatten();
-            self.before_last = Some(std::mem::replace(&mut self.model_counter, model));
+            self.model_counter = model;
             if let Some(s) = start {
                 a.start_at = Some(Some(s));
             }
@@ -374,7 +371,7 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
         Some(n) => Some(n),
         None => p.props.style.as_deref().and_then(|id| style_numbering(id, ctx.doc)),
     };
-    ctx.numbering.before_last = None;
+    let model = ctx.numbering.model_counter.clone();
     let list_attrs = num_ref.and_then(|nr| ctx.numbering.next_para(nr, ctx.doc));
     // A paragraph outside a list leaves the model's count, as composition carries a list on past it.
     if let Some(la) = list_attrs {
@@ -464,6 +461,11 @@ fn append_paragraph(ctx: &mut ImportContext<'_>, p: &Paragraph, st: &mut Story) 
         }
     }
     flush(st, &mut last_format, &mut chunk);
+    if st.len() == para_at {
+        // Composition never numbers an empty paragraph, whether it stays empty or the next
+        // paragraph or a table takes its place: the model takes its number back.
+        ctx.numbering.model_counter = model;
+    }
 }
 
 fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], st: &mut Story) {
@@ -473,20 +475,11 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
             Block::Para(p) => {
                 if !first && !st.text.ends_with('\n') {
                     st.insert(st.len(), "\n");
-                } else if let Some(model) = ctx.numbering.before_last.take() {
-                    // This paragraph takes over the empty numbered one before it, which composition
-                    // then never numbers: the model takes its number back.
-                    ctx.numbering.model_counter = model;
                 }
                 first = false;
-                let at = st.len();
                 append_paragraph(ctx, p, st);
-                if st.len() > at {
-                    ctx.numbering.before_last = None;
-                }
             }
             Block::Table(table) => {
-                ctx.numbering.before_last = None;
                 let rows: Vec<Vec<String>> = table.rows.iter().map(|r| r.cells.iter().map(|c| plain_blocks(&c.blocks)).collect()).collect();
                 if !rows.is_empty() {
                     let id = st.tables.keys().next_back().copied().unwrap_or(0).saturating_add(1);

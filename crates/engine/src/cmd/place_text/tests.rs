@@ -413,11 +413,8 @@ fn autoflow_counts_a_break_and_the_start_option_it_meets_once() {
     assert!(d.next_id - ids < 2000, "{} ids", d.next_id - ids);
 }
 
-/// A Word file whose numbered lists are separated by a plain paragraph is numbered as Word numbers
-/// it once composed (#3732): a new list starts at 1, and the first list carries on after it,
-/// counting the empty items Word numbers.
-#[test]
-fn word_lists_after_a_plain_paragraph_compose_with_their_own_numbers() {
+/// A Word file with two numbered lists (numIds 1 and 2) and `body` in its document.
+fn numbered_word_file(body: &str) -> Vec<u8> {
     use std::io::Write;
     const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
     let numbering = format!(
@@ -428,22 +425,6 @@ fn word_lists_after_a_plain_paragraph_compose_with_their_own_numbers() {
           <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>
         </w:numbering>"#
     );
-    let item = |num: &str, text: &str| {
-        format!(r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{num}"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#)
-    };
-    let empty = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr></w:p>"#.to_string();
-    // Word numbers the empty item (3.), which the paragraph after it replaces in the story.
-    let body = [
-        item("1", "a"),
-        item("1", "b"),
-        empty.clone(),
-        "<w:p><w:r><w:t>Between</w:t></w:r></w:p>".to_string(),
-        item("2", "c"),
-        item("1", "d"),
-        empty,
-        item("1", "e"),
-    ]
-    .concat();
     let document = format!(r#"<w:document {W}><w:body>{body}</w:body></w:document>"#);
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let o = zip::write::SimpleFileOptions::default();
@@ -456,20 +437,61 @@ fn word_lists_after_a_plain_paragraph_compose_with_their_own_numbers() {
         w.start_file(n, o).unwrap();
         w.write_all(c.as_bytes()).unwrap();
     }
-    let bytes = w.finish().unwrap().into_inner();
+    w.finish().unwrap().into_inner()
+}
+
+/// A Word paragraph in list `num`, empty when `text` is.
+fn word_item(num: &str, text: &str) -> String {
+    let run = if text.is_empty() { String::new() } else { format!("<w:r><w:t>{text}</w:t></w:r>") };
+    format!(r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{num}"/></w:numPr></w:pPr>{run}</w:p>"#)
+}
+
+/// The labels of the lines a placed Word file composes to: the generated glyphs at each line's start.
+fn placed_word_labels(bytes: &[u8]) -> Vec<String> {
     let mut s = crate::Session::new();
     s.execute("file.new", &json!({})).unwrap();
     let r =
-        s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&bytes), "name": "lists.docx", "x": 72, "y": 72, "width": 300})).unwrap();
+        s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(bytes), "name": "lists.docx", "x": 72, "y": 72, "width": 300})).unwrap();
     let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
     let d = s.doc().unwrap().doc.clone();
     let cs = designcraft_compose::compose_story(&d, sid, &Default::default());
-    // The generated glyphs at each line's start: its label.
-    let labels: Vec<String> = cs
-        .frames
+    cs.frames
         .iter()
         .flat_map(|f| &f.lines)
         .map(|l| l.glyphs.iter().take_while(|g| g.len == 0).filter(|g| g.visible).map(|g| g.rendered_char).collect())
-        .collect();
-    assert_eq!(labels, ["1.", "2.", "", "1.", "4.", "6."]);
+        .collect()
+}
+
+/// A Word file whose numbered lists are separated by a plain paragraph is numbered as Word numbers
+/// it once composed (#3732): a new list starts at 1, and the first list carries on after it,
+/// counting the empty items Word numbers.
+#[test]
+fn word_lists_after_a_plain_paragraph_compose_with_their_own_numbers() {
+    // Word numbers the empty item (3.), which the paragraph after it replaces in the story.
+    let body = [
+        word_item("1", "a"),
+        word_item("1", "b"),
+        word_item("1", ""),
+        "<w:p><w:r><w:t>Between</w:t></w:r></w:p>".to_string(),
+        word_item("2", "c"),
+        word_item("1", "d"),
+        word_item("1", ""),
+        word_item("1", "e"),
+    ]
+    .concat();
+    assert_eq!(placed_word_labels(&numbered_word_file(&body)), ["1.", "2.", "", "1.", "4.", "6."]);
+}
+
+/// Word numbers an empty item that a table follows or that starts the story, which composition
+/// doesn't number: the item after it still composes with the number after the empty one (#3732).
+#[test]
+fn word_items_after_an_empty_item_before_a_table_or_at_the_start_keep_their_numbers() {
+    let table = "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
+    let body = [word_item("1", "a"), word_item("1", "b"), word_item("1", ""), table.to_string(), word_item("1", "c")].concat();
+    // The table's line has no label.
+    assert_eq!(placed_word_labels(&numbered_word_file(&body)), ["1.", "2.", "", "4."]);
+
+    let body = [word_item("1", ""), word_item("1", "a"), word_item("1", "b")].concat();
+    // The empty first paragraph stays, with no number.
+    assert_eq!(placed_word_labels(&numbered_word_file(&body)), ["", "2.", "3."]);
 }
