@@ -1833,3 +1833,122 @@ fn compressed_images_include_greyscale_tiffs_coloured_by_a_swatch() {
         assert_eq!(s.contains("/DCTDecode"), compress_images, "the coverage is a JPEG only when images are compressed");
     }
 }
+
+/// `image` with an EXIF block whose only tag is Orientation `o`: an APP1 segment for a JPEG, an
+/// eXIf chunk for a PNG.
+fn with_orientation(image: &[u8], o: u16) -> Vec<u8> {
+    let mut tiff = b"II*\0\x08\0\0\0\x01\0".to_vec();
+    tiff.extend([0x12, 0x01, 3, 0, 1, 0, 0, 0]);
+    tiff.extend(o.to_le_bytes());
+    tiff.extend([0; 6]);
+    if image.starts_with(b"\xFF\xD8") {
+        let mut seg = vec![0xFF, 0xE1];
+        seg.extend(((tiff.len() + 8) as u16).to_be_bytes());
+        seg.extend(b"Exif\0\0");
+        seg.extend(&tiff);
+        return [&image[..2], &seg, &image[2..]].concat();
+    }
+    let mut crc = flate2::Crc::new();
+    crc.update(b"eXIf");
+    crc.update(&tiff);
+    let mut chunk = (tiff.len() as u32).to_be_bytes().to_vec();
+    chunk.extend(b"eXIf");
+    chunk.extend(&tiff);
+    chunk.extend(crc.sum().to_be_bytes());
+    // After the signature and IHDR.
+    [&image[..33], &chunk, &image[33..]].concat()
+}
+
+/// Each raster image the page draws: its RGB pixels and the transform from its pixel space (x
+/// right, y down from the top left) to the page.
+fn drawn_images(bytes: &[u8]) -> Vec<(image::RgbImage, kurbo::Affine)> {
+    use hayro_interpret::font::Glyph;
+    use hayro_interpret::{
+        BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, ImageData, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
+        interpret_page,
+    };
+    #[derive(Default)]
+    struct Rec(Vec<(image::RgbImage, kurbo::Affine)>);
+    impl Device<'_> for Rec {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+        fn set_blend_mode(&mut self, _: BlendMode) {}
+        fn draw_path(&mut self, _: &kurbo::BezPath, _: kurbo::Affine, _: &Paint<'_>, _: &PathDrawMode) {}
+        fn push_clip_path(&mut self, _: &ClipPath) {}
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, _: &Glyph<'_>, _: kurbo::Affine, _: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {}
+        fn draw_image(&mut self, image: Image<'_, '_>, transform: kurbo::Affine) {
+            let Image::Raster(raster) = image else { return };
+            raster.with_rgba(
+                |data, _| {
+                    let (w, h, rgb) = match data {
+                        ImageData::Rgb(d) => (d.width, d.height, d.data),
+                        ImageData::Luma(d) => (d.width, d.height, d.data.iter().flat_map(|v| [*v; 3]).collect()),
+                    };
+                    self.0.push((image::RgbImage::from_raw(w, h, rgb).expect("w × h × 3"), transform));
+                },
+                None,
+            );
+        }
+        fn pop_clip_path(&mut self) {}
+        fn pop_transparency_group(&mut self) {}
+    }
+    let pdf = craft_pdf::syntax::Pdf::new(bytes.to_vec()).expect("parse");
+    let cache = InterpreterCache::new();
+    let mut ctx = Context::new(kurbo::Affine::IDENTITY, kurbo::Rect::new(0.0, 0.0, 1.0, 1.0), &cache, pdf.xref(), InterpreterSettings::default());
+    let mut rec = Rec::default();
+    interpret_page(&pdf.pages()[0], &mut ctx, &mut rec);
+    rec.0
+}
+
+/// A photo whose EXIF orientation turns it (a phone photo, or one rotated in Windows Explorer)
+/// shows upright in its frame on the canvas, but went into PDFs as its stored pixels, stretched
+/// into the upright frame (#3212): a JPEG, PNG or WebP passed through as it is must be drawn
+/// upright too.
+#[test]
+fn photos_with_an_exif_orientation_export_upright() {
+    // Four quadrants of distinct colours tell all eight orientations apart.
+    const COLOURS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [0, 0, 0]];
+    let nearest = |p: [u8; 3]| (0..4).min_by_key(|&i| COLOURS[i].iter().zip(p).map(|(a, b)| u32::from(a.abs_diff(b))).sum::<u32>()).unwrap();
+    let (w, h) = (32, 16);
+    let stored = image::RgbImage::from_fn(w, h, |x, y| image::Rgb(COLOURS[usize::from(x >= w / 2) + 2 * usize::from(y >= h / 2)]));
+    for fmt in [image::ImageFormat::Jpeg, image::ImageFormat::Png] {
+        let mut plain = std::io::Cursor::new(Vec::new());
+        stored.write_to(&mut plain, fmt).unwrap();
+        for o in 2..=8u16 {
+            let file = with_orientation(plain.get_ref(), o);
+            assert_eq!(designcraft_images::orientation(&file), o, "{fmt:?} {o}");
+            // What the canvas shows, and the same pixels stored upright, which export as they are.
+            let upright = designcraft_images::decode_rgba(&file).unwrap();
+            let size = upright.dimensions();
+            assert_eq!(size, if o >= 5 { (h, w) } else { (w, h) }, "{fmt:?} {o}");
+            let reference = designcraft_images::png_from_rgba(size.0, size.1, upright.clone().into_raw()).unwrap();
+            let mut d = doc_with_text("x");
+            place(&mut d, file, size);
+            place(&mut d, reference, size);
+            for compress_images in [false, true] {
+                let at = format!("{fmt:?}, orientation {o}, compress images {compress_images}");
+                let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { compress_images, ..Default::default() }).unwrap();
+                assert!(r.warnings.is_empty(), "{at}: {:?}", r.warnings);
+                let [(photo, photo_xf), (_, reference_xf)] = &drawn_images(&r.bytes)[..] else { panic!("{at}: two images") };
+                // From the reference's pixels to the photo's, through the page.
+                let to_photo = photo_xf.inverse() * *reference_xf;
+                let (pw, ph) = (f64::from(photo.width()), f64::from(photo.height()));
+                // The photo fills the reference's box: neither stretched nor skewed out of it.
+                for (x, y) in [(0, 0), (size.0, 0), (0, size.1), (size.0, size.1)] {
+                    let p = to_photo * kurbo::Point::new(f64::from(x), f64::from(y));
+                    let on = |v: f64, end: f64| v.abs() < 1e-3 || (v - end).abs() < 1e-3;
+                    assert!(on(p.x, pw) && on(p.y, ph), "{at}: corner ({x}, {y}) lands at {p:?} of a {pw} × {ph} image");
+                }
+                // Each quadrant of the frame shows what the canvas shows there.
+                for (fx, fy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                    let (ux, uy) = (f64::from(size.0) * fx, f64::from(size.1) * fy);
+                    let p = to_photo * kurbo::Point::new(ux, uy);
+                    let got = nearest(photo.get_pixel(p.x as u32, p.y as u32).0);
+                    let px = upright.get_pixel(ux as u32, uy as u32).0;
+                    let want = nearest([px[0], px[1], px[2]]);
+                    assert_eq!(COLOURS[got], COLOURS[want], "{at}: at ({fx}, {fy}) of the frame");
+                }
+            }
+        }
+    }
+}
