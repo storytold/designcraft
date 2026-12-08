@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use designcraft_compose::hyphen;
+use designcraft_compose::shape::HIDDEN;
 use designcraft_doc::{CharProps, Document, ItemId, ParaProps, Story};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -106,9 +107,9 @@ impl Scan {
     }
 }
 
-/// The part of the story inside `range` that `shown` leaves, with the pieces it came from. Where
-/// hidden text held more than letters, one of those other characters stays, so the words on
-/// either side of it stay apart, as they do in composition.
+/// The part of the story inside `range` that `shown` leaves, with the pieces it came from. Each
+/// gap of hidden text keeps one separator: composition sets hidden characters as [`HIDDEN`], which
+/// ends a word. A gap with a space in it keeps a space, so the tokens stay apart too.
 fn shown_text(story: &Story, shown: &[Range<usize>], range: &Range<usize>) -> (String, Vec<Piece>) {
     let mut text = String::new();
     let mut pieces = Vec::new();
@@ -118,8 +119,8 @@ fn shown_text(story: &Story, shown: &[Range<usize>], range: &Range<usize>) -> (S
         let piece = story.text.get(s.start.max(range.start)..s.end.min(range.end)).filter(|t| !t.is_empty());
         if let Some(piece) = piece {
             let from = s.start.max(range.start);
-            if let Some(hidden) = end.and_then(|end| story.text.get(end..from)) {
-                text.extend(boundary_in(hidden));
+            if let Some(hidden) = end.and_then(|end| story.text.get(end..from)).filter(|hidden| !hidden.is_empty()) {
+                text.push(hidden.chars().find(|c| c.is_whitespace()).unwrap_or(HIDDEN));
             }
             end = from.checked_add(piece.len());
             pieces.push((text.len(), from, piece.len()));
@@ -127,12 +128,6 @@ fn shown_text(story: &Story, shown: &[Range<usize>], range: &Range<usize>) -> (S
         }
     }
     (text, pieces)
-}
-
-/// The character of `hidden` text that separates words, if any: a space before anything else.
-fn boundary_in(hidden: &str) -> Option<char> {
-    let separates = |c: &char| !hyphen::is_letter(*c) && *c != '\u{00AD}';
-    hidden.chars().find(|c| c.is_whitespace()).or_else(|| hidden.chars().find(separates))
 }
 
 /// Where byte `at` of the shown text is in the story.
@@ -381,16 +376,21 @@ mod tests {
     }
 
     #[test]
-    fn hidden_text_inside_a_word_is_not_in_the_example() {
-        // Composition sets "donaudampfschiff"; the hidden "XXXX" between its halves is not there.
-        let messages = messages_hiding("donauXXXXdampfschiff und ein", 5..9, &json!({"hyphenate": true}));
+    fn hidden_text_ends_a_word() {
+        // Composition hyphenates "dona" and "dampfschiff" apart, not "donadampfschiff".
+        let messages = messages_hiding("donaXXXXdampfschiff und ein", 4..8, &json!({"hyphenate": true}));
         assert_eq!(messages.len(), 1, "{messages:?}");
-        assert!(messages[0].contains("donaudampfschiff") && !messages[0].contains("XXXX"), "{messages:?}");
+        assert!(messages[0].contains("“dampfschiff”"), "{messages:?}");
+        // Neither half is long enough, whether letters or a soft hyphen are hidden between them.
+        for (text, hidden) in [("abcXXXXdef und", 3..7), ("abc\u{AD}def und", 3..5)] {
+            let messages = messages_hiding(text, hidden, &json!({"hyphenate": true}));
+            assert!(messages.is_empty(), "{text:?}: {messages:?}");
+        }
     }
 
     #[test]
     fn a_hidden_word_is_not_a_word_boundary() {
-        // Shown, the text is "ein wortlang und ein": the hidden word does not split or join anything.
+        // Shown, the text is "ein wortlang und ein": the hidden word is no part of the one after it.
         let messages = messages_hiding("ein verborgenwortlang und ein", 4..13, &json!({"hyphenate": true}));
         assert_eq!(messages.len(), 1, "{messages:?}");
         assert!(messages[0].contains("wortlang") && !messages[0].contains("verborgen"), "{messages:?}");
