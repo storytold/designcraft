@@ -410,17 +410,21 @@ fn line_of(cs: &compose::ComposedStory, pos: usize) -> Option<(usize, usize)> {
 }
 
 /// Where End puts the caret: the end of the line's text. A line that wraps ends before the spaces
-/// the break trimmed (its range runs on to the next line's first byte, where the caret is drawn on
-/// the next line), so a second End stays on the line.
+/// the break trimmed. Its range runs on to the next line's first byte, where the caret is drawn on
+/// the next line, so a line with no such spaces (a long word, a break after a hyphen) puts the caret
+/// before its last character: a position on the line, so a second End stays on it.
 fn line_end(cs: &compose::ComposedStory, text: &str, pos: usize) -> Option<usize> {
     let l = caret_line_of(cs, pos)?;
-    let end = l.range.end;
+    let (start, end) = (l.range.start, l.range.end);
     if l.last_in_para {
         return Some(end);
     }
-    let line = text.get(l.range.start..end)?;
-    let trimmed = l.range.start + line.trim_end_matches(char::is_whitespace).len();
-    Some(if trimmed > l.range.start { trimmed } else { end })
+    let line = text.get(start..end)?;
+    let trimmed = start + line.trim_end_matches(char::is_whitespace).len();
+    if trimmed > start && trimmed < end {
+        return Some(trimmed);
+    }
+    Some(line.char_indices().next_back().map_or(end, |(i, _)| start + i))
 }
 
 fn vertical(cs: &compose::ComposedStory, pos: usize, up: bool) -> Option<usize> {
