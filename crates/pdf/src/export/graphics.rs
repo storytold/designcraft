@@ -169,10 +169,12 @@ impl Exporter<'_> {
     pub(crate) fn graphic(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, hidden: Option<&[String]>) {
         // No layer choice of our own: apply the one the placement kept from InDesign, when the
         // placed PDF has those layers; otherwise keep the file's defaults and say so.
-        let opts = g.layer_options.as_ref().filter(|_| hidden.is_none());
+        // A choice of our own takes precedence, so the kept options aren't honoured: warn too.
+        let imported = g.layer_options.as_ref();
+        let opts = imported.filter(|_| hidden.is_none());
         let kept = opts.and_then(designcraft_doc::GraphicLayerOptions::kept_layer_choice);
         let kept = kept.and_then(|(hide, named)| self.takes_kept_layers(g.asset, &hide, &named).then_some(hide));
-        if opts.is_some_and(|o| o.has_visibility_overrides() && (kept.is_none() || o.has_state_overrides())) {
+        if imported.is_some_and(|o| o.has_visibility_overrides() && (hidden.is_some() || kept.is_none() || o.has_state_overrides())) {
             self.warn(designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING);
         }
         let hidden = hidden.or(kept.as_deref());
@@ -195,12 +197,10 @@ impl Exporter<'_> {
     /// Whether the placed PDF takes the layer choice a placement kept from InDesign: every layer
     /// it names is in the PDF, and every layer the PDF hides by default is named (a choice shows
     /// every layer it doesn't hide). The prepared choice is cached under the key
-    /// `graphic_placed_pdf` looks up, so drawing it doesn't parse the PDF again.
+    /// `graphic_placed_pdf` looks up, so drawing it doesn't parse the PDF again. The cache is
+    /// keyed by the hidden layers only, so each placement's named layers are checked even when
+    /// another placement already prepared the same choice.
     fn takes_kept_layers(&mut self, asset: AssetId, hide: &[String], named: &[String]) -> bool {
-        let request = (asset, Some(hide.to_vec()));
-        if self.variants.contains_key(&request) {
-            return true;
-        }
         let Some((bytes, _, proxied)) = self.asset_output(asset) else { return false };
         if proxied || !bytes.starts_with(b"%PDF") {
             return false;
@@ -209,6 +209,10 @@ impl Exporter<'_> {
         let (Ok(all), Ok(defaults)) = (prepare(Some(named)), prepare(None)) else { return false };
         if !defaults.hidden.iter().all(|id| all.hidden.contains(id)) {
             return false;
+        }
+        let request = (asset, Some(hide.to_vec()));
+        if self.variants.contains_key(&request) {
+            return true;
         }
         match prepare(Some(hide)) {
             Ok(variant) => {

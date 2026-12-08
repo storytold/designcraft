@@ -339,3 +339,30 @@ fn indesign_choices_that_dont_cover_the_pdfs_hidden_layers_keep_the_defaults() {
         painted(&report.bytes, &[true, false]);
     }
 }
+
+/// Each placement's choice is checked on its own: an incomplete one hiding the same layers as
+/// an eligible placement before it keeps the file's defaults and warns, instead of drawing the
+/// variant prepared for the first.
+#[test]
+fn an_incomplete_choice_after_an_eligible_one_keeps_the_defaults() {
+    let mut doc = document(fixture(DEFAULT, "Hidden"), &[&[], &[]]);
+    let choices: [&[(&str, &str, &str)]; 2] = [&[("$ID/Shown", "true", "false"), ("$ID/Hidden", "false", "true")], &[("$ID/Shown", "true", "false")]];
+    let spread = std::sync::Arc::make_mut(&mut doc.spreads[0]);
+    let graphics = spread.items.iter_mut().filter_map(|item| match &mut std::sync::Arc::make_mut(item).content {
+        designcraft_doc::Content::Graphic(g) => Some(g),
+        _ => None,
+    });
+    for (g, layers) in graphics.zip(choices) {
+        let layers = layers.iter().map(|(name, original, current)| {
+            [("Name", *name), ("OriginalVisibility", *original), ("CurrentVisibility", *current)]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        });
+        g.layer_options = Some(designcraft_doc::GraphicLayerOptions { layers: layers.collect(), ..Default::default() });
+    }
+    let report =
+        export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
+    assert!(report.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING), "{:?}", report.warnings);
+    painted(&report.bytes, &[false, true, true, false]);
+}
