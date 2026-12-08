@@ -170,6 +170,16 @@ fn load(path: &str) -> Result<designcraft_doc::Document> {
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_BATCH_CHAPTERS: usize = 4096;
 
+/// Refuse an update of more chapters than a batch takes. The commands ask this before
+/// [`written_outside`], which looks up every chapter on disk.
+#[cfg(not(target_arch = "wasm32"))]
+fn within_batch_limit(chapters: usize, command: &str) -> Result<()> {
+    if chapters > MAX_BATCH_CHAPTERS {
+        return Err(bad(command, format!("a book update supports at most {MAX_BATCH_CHAPTERS} chapters")));
+    }
+    Ok(())
+}
+
 /// The figure [`MAX_BOOK_CHAPTER_BYTES`] is derived from, not a limit the export is held to.
 ///
 /// Nothing enforces this number. What is enforced is the retained-chapter budget below; this is
@@ -218,9 +228,7 @@ struct ChapterBatch {
 #[cfg(not(target_arch = "wasm32"))]
 impl ChapterBatch {
     fn new(chapters: usize, command: &'static str) -> Result<Self> {
-        if chapters > MAX_BATCH_CHAPTERS {
-            return Err(bad(command, format!("a book update supports at most {MAX_BATCH_CHAPTERS} chapters")));
-        }
+        within_batch_limit(chapters, command)?;
         let directory = tempfile::Builder::new()
             .prefix(".designcraft-book-")
             .tempdir()
@@ -294,6 +302,7 @@ fn writable_chapter(s: &Session, path: &str, command: &'static str) -> Result<()
 #[cfg(not(target_arch = "wasm32"))]
 fn paginate(s: &Session, p: &Value) -> Result<Value> {
     let b = s.book.as_ref().ok_or_else(no_book)?;
+    within_batch_limit(b.documents.len(), "book.paginate")?;
     let outside = written_outside(b, "book.paginate");
     allowed_outside("book.paginate", &outside, p)?;
     if b.documents.is_empty() {
@@ -336,6 +345,7 @@ fn keep_last<T>(list: &[T], name: impl Fn(&T) -> &str) -> Vec<&T> {
 #[cfg(not(target_arch = "wasm32"))]
 fn sync_styles(s: &Session, p: &Value) -> Result<Value> {
     let b = s.book.as_ref().ok_or_else(no_book)?;
+    within_batch_limit(b.documents.len(), "book.syncStyles")?;
     let outside = written_outside(b, "book.syncStyles");
     allowed_outside("book.syncStyles", &outside, p)?;
     let mut batch = ChapterBatch::new(b.documents.len(), "book.syncStyles")?;
@@ -517,6 +527,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 Some(Value::String(c)) if matches!(c.as_str(), "book.paginate" | "book.syncStyles") => c.as_str(),
                 Some(other) => return Err(bad("book.outsideFolder", format!("`command` is book.paginate or book.syncStyles, not {other}"))),
             };
+            #[cfg(not(target_arch = "wasm32"))]
+            within_batch_limit(b.documents.len(), "book.outsideFolder")?;
             #[cfg(not(target_arch = "wasm32"))]
             let chapters = written_outside(b, command);
             #[cfg(target_arch = "wasm32")]

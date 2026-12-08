@@ -51,6 +51,21 @@ fn chapter_record_limit_is_checked_before_staging_allocation() {
     assert!(error.to_string().contains("4096"));
 }
 
+/// A book over the chapter limit is refused for that, before its chapters are looked up on disk
+/// or listed as outside the book's folder.
+#[test]
+fn an_oversized_book_is_refused_before_its_chapters_are_checked() {
+    let here = std::env::current_dir().unwrap();
+    let away = here.parent().expect("the working directory has a parent").join("dc-book-away").join("mine.designcraft");
+    let mut s = Session::new();
+    s.book =
+        Some(Book { path: "Guide.dcbook".into(), documents: vec![away.to_string_lossy().into_owned(); MAX_BATCH_CHAPTERS + 1], style_source: 0 });
+    for command in ["book.paginate", "book.syncStyles", "book.outsideFolder"] {
+        let error = s.execute(command, &json!({})).unwrap_err().to_string();
+        assert!(error.contains("at most") && !error.contains("mine.designcraft"), "{command}: {error}");
+    }
+}
+
 /// A book's folder is taken from the path it was stored with, which `book.new` does not resolve.
 /// A relative book path left the folder relative while every chapter resolves absolute, so the
 /// comparison mixed the two forms (noted in review of #1597).
