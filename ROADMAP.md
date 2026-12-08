@@ -201,7 +201,7 @@ DesignCraft aims at full Adobe InDesign parity — and to be better: faster, ope
 - Live captions (`object.caption {live: true}`, Object ▸ Captions ▸ Generate Live Caption): the caption text is re-filled from the source object's metadata after every edit (same undo step).
 - Style Export Tagging (`style.exportTag`, Paragraph Style Options ▸ Export Tagging): paragraph and character styles choose their HTML element and class in EPUB/HTML.
 - Tagged Text: export (`file.exportText {format: "tagged"}`) and place (detected by its header; ASCII, UTF-8 or UTF-16) with paragraph and character styles, font, typeface and size, and `<0x…>` characters.
-- Tagged PDF: one structure element per paragraph (H1–H6 and BlockQuote from Export Tagging, else P) in reading order, frame fills, strokes, rules and tables as artifacts, figures with alt text.
+- Tagged PDF: paragraphs (H1–H6 and BlockQuote from Export Tagging, else P) and consecutive bulleted, numbered or Export Tag `li` lists (`L`/`LI`/`Lbl`/`LBody` with `/ListNumbering` and nested levels inside the parent `LBody`) in reading order, frame fills, strokes, rules and tables as artifacts, figures with alt text.
 - EPUB: cover image from the first page (`file.exportEpub {cover}`), and Fixed Layout export (`file.exportFixedEpub`, File ▸ Export EPUB (Fixed Layout)…): pre-paginated pages as 144 ppi images with their text kept for search and read-aloud.
 - Interactive PDF options (`file.exportPdf {fullScreen, bookmarksPanel, pageLayout, view, advanceSeconds}`, File ▸ Export PDF (Interactive)…): page mode, layout, opening view and page timing in the catalog and pages.
 - Object Export Options (`object.exportOptions`): tagged-PDF artifact, EPUB/HTML rasterize (the object as an image), alignment and page break before, alt text.
@@ -417,6 +417,7 @@ list) · [roadmap.md](docs/roadmap.md) (milestones, plan) · [parity-checklist.m
 
 ## Progress log
 
+- **2026-12-07** · Tagged PDF exports bulleted, numbered and Export Tag `li` paragraphs as `L`/`LI`/`Lbl`/`LBody` with `/ListNumbering` and nested list levels inside the parent `LBody` (#2492). No readiness percentage change.
 - **2026-12-06** · Hidden characters follow type on a path (#3779): the space, tab and end-of-story marks are mapped onto the path, as the glyphs, caret and selection already were, instead of sitting where the text would be set straight. No readiness percentage change.
 - **2026-12-03** · `preflight.run {inkLimit}` reports the areas whose total ink is over the limit, such as a 400% rich black or a [Registration] fill (#2950): each spread is separated at 72 dpi as `ink.separations` separates it, and each area is a warning with its highest total, its size and its page. It runs only when the limit is given, not in the live Preflight panel. No readiness percentage change.
 - **2026-12-01** · The tool cursor no longer trails the pointer on a Wayland desktop: when an X display is there the window runs through XWayland, so the X11 server owns the pointer, and the canvas keeps the OS cursor faces there instead of painting the glyph itself, which could only move when a frame was presented. `DESIGNCRAFT_WAYLAND=1` keeps the painted glyph on a native Wayland window. No readiness percentage change.

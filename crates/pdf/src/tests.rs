@@ -922,6 +922,300 @@ fn anchored_text_frames_are_read_at_their_anchors() {
     assert_eq!(tree, "Document(P(Before P(Inner P(Deeper words)words)after)P(Next paragraph))");
 }
 
+/// `/ListNumbering` values of every `/L` structure element in reading order.
+fn list_numberings(bytes: &[u8]) -> Vec<String> {
+    use hayro_interpret::hayro_syntax::Pdf;
+    use hayro_interpret::hayro_syntax::object::{Dict, Name, Object};
+
+    fn attr_numbering(d: &Dict<'_>) -> Option<String> {
+        let extract = |attr: &Dict<'_>| attr.get::<Name<'_>>(b"ListNumbering").map(|n| n.as_str().to_string());
+        match d.get::<Object<'_>>(b"A")? {
+            Object::Dict(attr) => extract(&attr),
+            Object::Array(arr) => arr.iter::<Dict<'_>>().find_map(|attr| extract(&attr)),
+            _ => None,
+        }
+    }
+
+    fn walk(o: Object<'_>, out: &mut Vec<String>) {
+        match o {
+            Object::Array(a) => a.iter::<Object<'_>>().for_each(|k| walk(k, out)),
+            Object::Dict(d) => {
+                if d.get::<Name<'_>>(b"S").is_some_and(|s| s.as_str() == "L") {
+                    out.push(attr_numbering(&d).unwrap_or_default());
+                }
+                if let Some(k) = d.get::<Object<'_>>(b"K") {
+                    walk(k, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let pdf = Pdf::new(bytes.to_vec()).expect("parse");
+    let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).expect("catalog");
+    let root = catalog.get::<Dict<'_>>(b"StructTreeRoot").expect("structure tree");
+    let mut out = Vec::new();
+    walk(root.get::<Object<'_>>(b"K").expect("elements"), &mut out);
+    out
+}
+
+#[test]
+fn tagged_bulleted_and_two_level_numbered_lists() {
+    use designcraft_doc::{ListType, NumberStyle, ParaAttrs};
+
+    // Bulleted list with default tab separator, then non-tab space separator (label & body stay split).
+    for (sep, want) in [
+        (None, "Document(L(LI(Lbl(•)LBody(Alpha))LI(Lbl(•)LBody(Beta))))"),
+        (Some(" "), "Document(L(LI(Lbl(• )LBody(Alpha))LI(Lbl(• )LBody(Beta))))"),
+    ] {
+        let mut d = doc_with_text("Alpha\nBeta");
+        let sid = *d.stories.keys().next().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_paras(0..st.len(), |f| {
+            f.para.list_type = Some(ListType::Bullets);
+            f.para.list_separator = sep.map(str::to_string);
+        });
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+        assert_eq!(structure(&bytes), want, "sep={sep:?}");
+        assert_eq!(list_numberings(&bytes), ["Disc"], "sep={sep:?}");
+    }
+
+    for (bullet, want_num) in [("◦", "Circle"), ("▪", "Square"), ("–", "None")] {
+        let mut d = doc_with_text("One");
+        let sid = *d.stories.keys().next().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_paras(0..st.len(), |f| {
+            f.para.list_type = Some(ListType::Bullets);
+            f.para.bullet_char = Some(bullet.into());
+        });
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+        assert_eq!(list_numberings(&bytes), [want_num], "bullet={bullet}");
+    }
+
+    // Two-level numbered list: nested level sits as an L inside the parent item's LBody.
+    let mut d = doc_with_text("First\nSub one\nSub two\nSecond");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    for (p, (level, style)) in
+        st.paras.iter_mut().zip([(1, NumberStyle::Arabic), (2, NumberStyle::LowerLetters), (2, NumberStyle::LowerLetters), (1, NumberStyle::Arabic)])
+    {
+        p.para = ParaAttrs {
+            list_type: Some(ListType::Numbers),
+            list_level: Some(level),
+            number_style: Some(style),
+            number_expression: Some("^#.^t".into()),
+            ..Default::default()
+        };
+    }
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(
+        structure(&bytes),
+        "Document(L(LI(Lbl(1.)LBody(FirstL(LI(Lbl(a.)LBody(Sub one))LI(Lbl(b.)LBody(Sub two)))))LI(Lbl(2.)LBody(Second))))"
+    );
+    assert_eq!(list_numberings(&bytes), ["Decimal", "LowerAlpha"]);
+
+    for (style, want_num) in
+        [(NumberStyle::UpperRoman, "UpperRoman"), (NumberStyle::LowerRoman, "LowerRoman"), (NumberStyle::UpperLetters, "UpperAlpha")]
+    {
+        let mut d = doc_with_text("One");
+        let sid = *d.stories.keys().next().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_paras(0..st.len(), |f| {
+            f.para.list_type = Some(ListType::Numbers);
+            f.para.number_style = Some(style);
+        });
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+        assert_eq!(list_numberings(&bytes), [want_num], "style={style:?}");
+    }
+}
+
+#[test]
+fn tagged_export_tag_li_and_numbered_headings() {
+    use designcraft_doc::{ExportTag, ListType, ParagraphStyle};
+
+    // Export Tag `li` on plain paragraphs produces L/LI/LBody with /ListNumbering /None and no empty Lbl.
+    let mut d = doc_with_text("One\nTwo");
+    d.styles_mut().paragraph.push(ParagraphStyle {
+        name: "ListItem".into(),
+        based_on: None,
+        next_style: None,
+        para: Default::default(),
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    d.styles_mut().export_tags.insert("p:ListItem".into(), ExportTag { tag: "li".into(), ..Default::default() });
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    for p in &mut st.paras {
+        p.style = "ListItem".into();
+    }
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(L(LI(LBody(One))LI(LBody(Two))))");
+    assert_eq!(list_numberings(&bytes), ["None"]);
+
+    // Numbered heading keeps its heading tag and keeps its number inside H1.
+    let mut d = doc_with_text("Chapter");
+    d.styles_mut().paragraph.push(ParagraphStyle {
+        name: "NumHeading".into(),
+        based_on: None,
+        next_style: None,
+        para: designcraft_doc::ParaAttrs { list_type: Some(ListType::Numbers), ..Default::default() },
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    d.styles_mut().export_tags.insert("p:NumHeading".into(), ExportTag { tag: "h1".into(), ..Default::default() });
+    let sid = *d.stories.keys().next().unwrap();
+    d.story_mut(sid).unwrap().paras[0].style = "NumHeading".into();
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(H1(1.Chapter))");
+    assert!(list_numberings(&bytes).is_empty());
+}
+
+#[test]
+fn tagged_list_boundaries_nesting_and_embedded_content() {
+    use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource, ListType, ParaAttrs};
+
+    // Bullet list followed by numbered list produces two separate L elements.
+    let mut d = doc_with_text("Bullet\nNumber");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.list_type = Some(ListType::Bullets);
+    st.paras[1].para.list_type = Some(ListType::Numbers);
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(L(LI(Lbl(•)LBody(Bullet)))L(LI(Lbl(1.)LBody(Number))))");
+    assert_eq!(list_numberings(&bytes), ["Disc", "Decimal"]);
+
+    // Named lists A then B, and a restarted list (`start_at = 1`), open distinct L elements.
+    let mut d = doc_with_text("A1\nB1\nR1\nR2");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("A".into()), ..Default::default() };
+    st.paras[1].para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("B".into()), ..Default::default() };
+    st.paras[2].para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("B".into()), start_at: Some(Some(1)), ..Default::default() };
+    st.paras[3].para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("B".into()), ..Default::default() };
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(L(LI(Lbl(1.)LBody(A1)))L(LI(Lbl(1.)LBody(B1)))L(LI(Lbl(1.)LBody(R1))LI(Lbl(2.)LBody(R2))))");
+
+    // Non-1 explicit restart (`start_at = 10`) splits into a new L, while ordinary continuation (`start_at = None`) stays in the same L.
+    let mut d = doc_with_text("First\nSecond\nTenth\nEleventh");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.format_paras(0..st.len(), |f| f.para.list_type = Some(ListType::Numbers));
+    st.paras[2].para.start_at = Some(Some(10));
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(
+        structure(&bytes),
+        "Document(L(LI(Lbl(1.)LBody(First))LI(Lbl(2.)LBody(Second)))L(LI(Lbl(10.)LBody(Tenth))LI(Lbl(11.)LBody(Eleventh))))"
+    );
+    assert_eq!(list_numberings(&bytes), ["Decimal", "Decimal"]);
+
+    // A blank non-list paragraph splits a list, whereas a blank list paragraph keeps one L.
+    let mut d = doc_with_text("One\n\nTwo");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.list_type = Some(ListType::Numbers);
+    st.paras[2].para.list_type = Some(ListType::Numbers);
+    let split = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&split), "Document(L(LI(Lbl(1.)LBody(One)))L(LI(Lbl(1.)LBody(Two))))");
+    d.story_mut(sid).unwrap().paras[1].para.list_type = Some(ListType::Numbers);
+    let kept = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&kept), "Document(L(LI(Lbl(1.)LBody(One))LI(Lbl(2.)LBody(Two))))");
+
+    // An intervening visible table splits a list (whether its anchor paragraph has list_type None or inherits one),
+    // while a deleted table paragraph does not.
+    let mut d = doc_with_text("One\nTwo");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.format_paras(0..st.len(), |f| f.para.list_type = Some(ListType::Bullets));
+    let t = designcraft_doc::Table::new(1, 1, 1, 0, 0, 200.0);
+    let anchor = st.insert_table("One".len(), t);
+    let inherited = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&inherited), "Document(L(LI(Lbl(•)LBody(One)))L(LI(Lbl(•)LBody(Two))))");
+    assert_eq!(list_numberings(&inherited), ["Disc", "Disc"]);
+    d.story_mut(sid).unwrap().paras[1].para.list_type = Some(ListType::None);
+    let non_list = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&non_list), "Document(L(LI(Lbl(•)LBody(One)))L(LI(Lbl(•)LBody(Two))))");
+    assert_eq!(list_numberings(&non_list), ["Disc", "Disc"]);
+    d.story_mut(sid).unwrap().format_chars(anchor..anchor + designcraft_doc::TABLE_ANCHOR.len_utf8() + 1, |f| {
+        f.over.change = Some(designcraft_doc::ChangeMark::Deleted);
+    });
+    let deleted = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&deleted), "Document(L(LI(Lbl(•)LBody(One))LI(Lbl(•)LBody(Two))))");
+    assert_eq!(list_numberings(&deleted), ["Disc"]);
+
+    // An intervening non-list column-break paragraph splits a numbered list into two L elements.
+    let mut d = doc_with_text(&format!("One\n{}\nTwo", designcraft_doc::story::COLUMN_BREAK));
+    let fid = d.spreads[0].items[0].id;
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.list_type = Some(ListType::Numbers);
+    st.paras[2].para.list_type = Some(ListType::Numbers);
+    let col_break = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&col_break), "Document(L(LI(Lbl(1.)LBody(One)))L(LI(Lbl(1.)LBody(Two))))");
+    assert_eq!(list_numberings(&col_break), ["Decimal", "Decimal"]);
+
+    // A tracked-deleted blank paragraph keeps numbering continuous (1., 2.) and stays in one L.
+    let mut d = doc_with_text("One\n\nTwo");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.list_type = Some(ListType::Numbers);
+    st.paras[2].para.list_type = Some(ListType::Numbers);
+    st.format_chars(4..5, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    let deleted_blank = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&deleted_blank), "Document(L(LI(Lbl(1.)LBody(One))LI(Lbl(2.)LBody(Two))))");
+    assert_eq!(list_numberings(&deleted_blank), ["Decimal"]);
+
+    // A non-list paragraph whose text is tracked-deleted without deleting its return restarts numbering and splits into two Ls.
+    let mut d = doc_with_text("One\nGone\nTwo");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.list_type = Some(ListType::Numbers);
+    st.paras[2].para.list_type = Some(ListType::Numbers);
+    st.format_chars(4..8, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    let deleted_text = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&deleted_text), "Document(L(LI(Lbl(1.)LBody(One)))L(LI(Lbl(1.)LBody(Two))))");
+    assert_eq!(list_numberings(&deleted_text), ["Decimal", "Decimal"]);
+
+    // Level jump 1 -> 3 -> 2 -> 1 keeps every nested L inside the previous LI's LBody.
+    let mut d = doc_with_text("Top\nDeep\nMid\nBack");
+    let sid = *d.stories.keys().next().unwrap();
+    for (p, lvl) in d.story_mut(sid).unwrap().paras.iter_mut().zip([1, 3, 2, 1]) {
+        p.para = ParaAttrs { list_type: Some(ListType::Numbers), list_level: Some(lvl), ..Default::default() };
+    }
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(L(LI(Lbl(1.)LBody(TopL(LI(Lbl(1.)LBody(Deep)))L(LI(Lbl(1.)LBody(Mid)))))LI(Lbl(2.)LBody(Back))))");
+
+    // Starting at level 2 then dropping to level 1 closes the level 2 list at the document root.
+    let mut d = doc_with_text("Sub\nMain");
+    let sid = *d.stories.keys().next().unwrap();
+    for (p, lvl) in d.story_mut(sid).unwrap().paras.iter_mut().zip([2, 1]) {
+        p.para = ParaAttrs { list_type: Some(ListType::Bullets), list_level: Some(lvl), ..Default::default() };
+    }
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(L(LI(Lbl(•)LBody(Sub)))L(LI(Lbl(•)LBody(Main))))");
+
+    // Anchored text frame at byte 0 and link annotation go inside LBody, leaving only the bullet in Lbl.
+    let mut d = doc_with_text("Before visit after");
+    let host = *d.stories.keys().next().unwrap();
+    d.story_mut(host).unwrap().format_paras(0.."Before visit after".len(), |f| {
+        f.para.list_type = Some(ListType::Bullets);
+        f.para.list_separator = Some(" ".into());
+    });
+    anchor_text_frame(&mut d, host, 0, "Anchored", 40.0);
+    // `anchor_text_frame` shifted text by the anchor mark.
+    let visit_at = d.story(host).unwrap().text.find("visit").unwrap();
+    d.hyperlinks.push(Hyperlink {
+        id: 1,
+        name: "visit".into(),
+        source: HyperlinkSource::Text { story: host, start: visit_at, end: visit_at + "visit".len() },
+        dest: HyperlinkDest::Url("https://example.com".into()),
+    });
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    // `OBJECT_MARK` at byte 0 emits a carrier space glyph before the anchored frame.
+    assert_eq!(structure(&bytes), "Document(L(LI(Lbl(• )LBody( P(Anchored)Before visit afterLink()))))");
+}
+
 #[test]
 fn column_rules_are_drawn() {
     let rules = |on: bool| {
