@@ -22,7 +22,7 @@
 //!   gradient feathers fade the inner effects with the object.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use designcraft_doc::{Asset, AssetId, DocSettings, Document, InkManager, Item, ItemId, Layer, StrokeStyleDef};
 use designcraft_geom::{Affine, BezPath, Rect, Shape, Vec2};
@@ -31,7 +31,7 @@ use vello_cpu::peniko::{self, BlendMode, Compose, Mix};
 use vello_cpu::{Pixmap, RenderContext, kurbo};
 
 use crate::{Frame, RenderOptions, Renderer, color_of};
-use designcraft_compose::ShownOn;
+use designcraft_compose::{ComposedStory, FrameText, ShownOn};
 
 /// Shadow offset (spread units) for an InDesign angle (degrees, light direction) and distance.
 pub(crate) fn offset(angle: f64, distance: f64) -> Vec2 {
@@ -729,7 +729,9 @@ impl Renderer {
     /// options and the document's colors, styles, layers and images stay the same, a move of the object
     /// or of the view by whole device pixels places the kept image again instead of drawing and
     /// blurring it. Only multithreaded contexts (the canvas) keep images, and only of objects
-    /// without text or nested items.
+    /// without nested items. A text frame's image is kept only with Spread (it costs a silhouette
+    /// and a distance transform), while the composition cache hands out the same composed story,
+    /// and not when that places anchored objects: their own text changes without it.
     #[allow(clippy::too_many_arguments)]
     fn with_kept_filters(
         &mut self,
@@ -742,7 +744,12 @@ impl Renderer {
         reach: Rect,
         draw: impl FnOnce(&mut Self, &mut RenderContext, &Frame),
     ) {
-        let keepable = f.mt && it.text_frame().is_none() && it.children().is_empty() && it.media.is_none();
+        let story = match it.text_frame() {
+            Some(tf) if f.mt && look.grow > 0.0 => Some(self.story(f, tf.story, page)),
+            _ => None,
+        };
+        let text_keepable = it.text_frame().is_none() || story.as_ref().is_some_and(|cs| !cs.frame(it.id).is_some_and(places_objects));
+        let keepable = f.mt && text_keepable && it.children().is_empty() && it.media.is_none();
         if !keepable {
             self.with_filters(ctx, f, reach, look.sigma, None, draw);
             return;
@@ -760,6 +767,7 @@ impl Renderer {
             && k.px == f.px
             && k.rich_black == rich_black
             && k.opts == *f.opts
+            && k.story.as_ref().map(Weak::as_ptr) == story.as_ref().map(Arc::as_ptr)
             && (Item { xf: k.item.xf, ..it.clone() }) == k.item
         {
             let shift = anchor - k.anchor;
@@ -779,7 +787,9 @@ impl Renderer {
             self.with_filters(ctx, f, reach, look.sigma, None, draw);
             return;
         };
-        let (image, deferred) = crate::images::deferring(|| self.draw_offscreen(f, &o, None, draw));
+        // Text draws only the lines in view: here every line the effect takes in is.
+        let visible = if story.is_some() { f.visible.union(reach) } else { f.visible };
+        let (image, deferred) = crate::images::deferring(|| self.draw_offscreen(&Frame { visible, ..*f }, &o, None, draw));
         let image = Arc::new(image);
         #[cfg(test)]
         {
@@ -792,6 +802,7 @@ impl Renderer {
         }
         let kept = Kept {
             item: it.clone(),
+            story: story.as_ref().map(Arc::downgrade),
             linear,
             anchor,
             look,
@@ -806,6 +817,13 @@ impl Renderer {
         };
         self.kept.insert(f.doc, key, kept);
     }
+}
+
+/// Whether `ft` places an anchored object: in its lines, its table cells or its footnotes.
+fn places_objects(ft: &FrameText) -> bool {
+    !ft.objects.is_empty()
+        || ft.tables.iter().flat_map(|t| &t.cells).any(|c| c.text.frames.first().is_some_and(places_objects))
+        || ft.notes.iter().any(|n| n.text.frames.first().is_some_and(places_objects))
 }
 
 /// Paint `image` with its top-left corner at device pixel (`x0`, `y0`), each of its pixels
@@ -847,6 +865,8 @@ struct Look {
 struct Kept {
     /// The object, with the transform it had.
     item: Item,
+    /// A text frame's composed story. A Weak keeps its address from being reused by another.
+    story: Option<Weak<ComposedStory>>,
     /// The linear parts of the object's spread → device transform and of the view (the effect offset turns with the view).
     linear: [f64; 8],
     /// The device position of the object's origin.
@@ -1659,6 +1679,51 @@ mod tests {
         single.threads = 0;
         render(&mut single, &d, (500, 450), view);
         assert_eq!(single.kept.drawn, 0);
+    }
+
+    /// A text frame's Spread shadow is drawn once and placed again, whole even when it was first
+    /// drawn with only part of the frame in view, until its text changes.
+    #[test]
+    fn a_text_frames_spread_shadow_is_kept_until_its_text_changes() {
+        use designcraft_doc::build::NewDocument;
+        use designcraft_doc::{Document, ParaFormat, SpreadRef};
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let text = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight";
+        let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(20.0, 20.0, 200.0, 400.0), lid, text, ParaFormat::default()).unwrap();
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(36.0));
+        let s = &mut d.item_mut(fid).unwrap().effects.drop_shadow;
+        (s.on, s.color, s.opacity, s.size, s.spread, s.distance) = (true, "[Black]".into(), 1.0, 4.0, 50.0, 9.0);
+        let cache = crate::Cache::new();
+        let placed = [crate::Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
+        let opts = crate::RenderOptions { background: Some([255, 255, 255, 255]), ..Default::default() };
+        let check = |r: &mut Renderer, d: &Document, size: (u32, u32), view: Affine| {
+            let a = r.render(d, &cache, &placed, size, view, &opts);
+            let mut fresh = Renderer::new();
+            fresh.threads = 2;
+            let b = fresh.render(d, &cache, &placed, size, view, &opts);
+            let worst = a.pixels.iter().zip(&b.pixels).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+            assert!(worst <= 1, "{size:?} {view:?}: off by {worst}");
+        };
+        // Another test's system font scan finishing composes the story again. It finishes once, so
+        // start over when it did.
+        let scanned = || designcraft_fonts::FontDb::global().system_fonts_cataloged();
+        let mut kept = loop {
+            let before = scanned();
+            let mut kept = Renderer::new();
+            kept.threads = 2;
+            // Only the first lines in view, then the whole frame.
+            check(&mut kept, &d, (250, 80), Affine::IDENTITY);
+            check(&mut kept, &d, (250, 450), Affine::IDENTITY);
+            check(&mut kept, &d, (250, 200), Affine::translate((0.0, -200.0)));
+            if before == scanned() {
+                break kept;
+            }
+        };
+        assert_eq!(kept.kept.drawn, 1);
+        d.story_mut(sid).unwrap().insert(0, "more ");
+        check(&mut kept, &d, (250, 450), Affine::IDENTITY);
+        assert_eq!(kept.kept.drawn, 2, "new text draws the shadow again");
     }
 
     /// A shadow drawn while its image decodes in the background has the placeholder's shape: it
