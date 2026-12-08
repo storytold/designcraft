@@ -34,8 +34,9 @@ use serde_json::json;
 
 use super::{
     Act, BADGE, DIVIDER_H, FOOTER_H, LAYOUT_HEADER_H, MenuEntry, NEW_PARENT_H, PageDrag, PageDrop, ParentRow, Plan, SELECTED_TINT, ThumbOf,
-    apply_drop, empty_entries, layout_entries, layout_index, layout_size, open_create_alternate, open_layout_options, page_entries, parent_entries,
-    select_parent, spread_label, spread_range, thumb, tile_width, truncate,
+    apply_drop, clear_page_selection, empty_entries, explicit_selection, layout_entries, layout_index, layout_size, open_create_alternate,
+    open_layout_options, page_entries, parent_entries, select_page_range, select_parent, select_single_page, select_spread_pages, spread_label,
+    spread_range, thumb, tile_width, toggle_page_selection, truncate,
 };
 use crate::DesignApp;
 use crate::icons;
@@ -68,6 +69,7 @@ pub(super) struct Look {
 pub(super) struct Click {
     pub double: bool,
     pub by_key: bool,
+    pub mods: craft_keymap::Mods,
 }
 
 /// What a cell paints: the painter clipped to its rect, the rect and how the cell shows.
@@ -114,13 +116,20 @@ impl Outcome for PageCellOutput {
 struct OnCell {
     rect: Rect,
     accepts: fn(&PageDrag) -> bool,
+    allow_copy: bool,
+    over: std::cell::Cell<bool>,
 }
 
 impl DropTarget<PageDrag> for OnCell {
     type Drop = (PageDrag, DropOperation);
 
-    fn accept(&self, payload: &PageDrag, _: Pos2, op: DropOperation) -> Option<Self::Drop> {
-        (self.accepts)(payload).then(|| (payload.clone(), op))
+    fn accept(&self, payload: &PageDrag, at: Pos2, op: DropOperation) -> Option<Self::Drop> {
+        if matches!(payload, PageDrag::Pages(_)) && op == DropOperation::Copy && !self.allow_copy {
+            return None;
+        }
+        let ok = (self.accepts)(payload);
+        self.over.set(ok && self.rect.contains(at));
+        ok.then(|| (payload.clone(), op))
     }
 
     fn mark(&self, _: &Self::Drop) -> DropMark {
@@ -139,7 +148,7 @@ pub(super) struct PageCell<'a> {
     selected: bool,
     size: Vec2,
     drag: Option<(PageDrag, Label)>,
-    takes: Option<fn(&PageDrag) -> bool>,
+    takes: Option<(fn(&PageDrag) -> bool, bool)>,
     paint: Option<Paint<'a>>,
     look: Look,
     click: Option<Click>,
@@ -203,9 +212,9 @@ impl<'a> PageCell<'a> {
         self
     }
 
-    /// The cell takes the drops `accepts` takes.
-    pub(super) fn takes(mut self, accepts: fn(&PageDrag) -> bool) -> Self {
-        self.takes = Some(accepts);
+    /// The cell takes the drops `accepts` takes. `allow_copy` enables Alt-drop spread duplication.
+    pub(super) fn takes(mut self, accepts: fn(&PageDrag) -> bool, allow_copy: bool) -> Self {
+        self.takes = Some((accepts, allow_copy));
         self
     }
 
@@ -286,12 +295,12 @@ impl Component for PageCell<'_> {
         }
         if let Some(activation) = cx.activation() {
             let double = !activation.by_key && matches!(phase, PressPhase::Release { start, .. } if start.clicks == 2);
-            self.click = Some(Click { double, by_key: activation.by_key });
+            self.click = Some(Click { double, by_key: activation.by_key, mods: activation.mods });
         }
-        if let Some(accepts) = self.takes {
-            let rect = cx.rect;
-            self.look.over = cx.dragging::<PageDrag>().is_some_and(|(payload, at)| rect.contains(at) && accepts(&payload));
-            self.dropped = cx.drop_target::<PageDrag, _>(&OnCell { rect, accepts });
+        if let Some((accepts, allow_copy)) = self.takes {
+            let target = OnCell { rect: cx.rect, accepts, allow_copy, over: std::cell::Cell::new(false) };
+            self.dropped = cx.drop_target::<PageDrag, _>(&target);
+            self.look.over = target.over.get();
         }
     }
 
@@ -342,6 +351,22 @@ fn full_uv() -> Rect {
 /// A cell is happy with any page or parent dropped on it.
 fn takes_any(_: &PageDrag) -> bool {
     true
+}
+
+/// Whether the active drag is a single-page spread that Alt-drop can duplicate.
+fn single_spread_copyable(ctx: &egui::Context, doc: &designcraft_doc::Document) -> bool {
+    drag::active::<PageDrag>(ctx).is_some_and(|d| {
+        matches!(
+            &*d,
+            PageDrag::Pages(ps)
+                if ps.len() == 1
+                    && ps
+                        .first()
+                        .copied()
+                        .and_then(|p| doc.page_loc(p))
+                        .is_some_and(|(si, _)| doc.spreads.get(si).is_some_and(|s| s.pages.len() == 1))
+        )
+    })
 }
 
 /// A parent's icon in `rect`, `h` high: its rendered spread, or blank pages when it has none, and the outline of each of
@@ -400,12 +425,12 @@ fn menu_rows(ui: &mut Ui, entries: &[MenuEntry], picked: &mut Option<Act>) {
 pub(super) fn panel_menu(
     app: &mut DesignApp,
     ui: &mut Ui,
-    doc: &designcraft_doc::Document,
-    layouts: &[designcraft_doc::LayoutRange],
-    abs: usize,
-    si: usize,
+    (doc, layouts): (&designcraft_doc::Document, &[designcraft_doc::LayoutRange]),
+    selected: &[usize],
+    (abs, si): (usize, usize),
+    allow_delete: bool,
 ) {
-    let entries = page_entries(app, doc, layouts, abs, si);
+    let entries = page_entries(app, (doc, layouts), selected, (abs, si), allow_delete);
     let mut picked = None;
     menu_rows(ui, &entries, &mut picked);
     if let Some(act) = picked {
@@ -528,6 +553,7 @@ fn parents_list(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
     let mut selected = active.map_or_else(Selection::default, Selection::single);
     let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), p.parents_h));
     let new_label = tr("New Parent");
+    let drag_pages = p.selected_pages.clone();
     let out = ui
         .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             ui.set_min_size(rect.size());
@@ -537,9 +563,9 @@ fn parents_list(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
                 .arrows_select(true)
                 .sizing(Sizing::Fill)
                 .selection(Bind::bound(&mut selected))
-                .drag_payload(|drag: &ListDrag<ParentKey>| match drag.grabbed {
-                    ParentKey::None => Some(PageDrag::Parent(None)),
-                    ParentKey::Parent(id) => Some(PageDrag::Parent(Some(id))),
+                .drag_payload(move |drag: &ListDrag<ParentKey>| match drag.grabbed {
+                    ParentKey::None => Some(PageDrag::Parent { parent: None, pages: drag_pages.clone() }),
+                    ParentKey::Parent(id) => Some(PageDrag::Parent { parent: Some(id), pages: drag_pages.clone() }),
                     ParentKey::New => None,
                 })
                 .show_items(ui, &source, &mut |key, _| {
@@ -573,9 +599,6 @@ fn parents_list(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
                     picked = Some(key);
                 }
             }
-            // The lead moves on the press, the pick comes on the release: New Parent is an action, so only the pick runs it
-            // (the press and the release would make two parents).
-            CollectionEvent::LeadMoved { key, by: LeadSource::Pointer } if key != ParentKey::New => picked = Some(key),
             CollectionEvent::Activate(key) => {
                 picked = Some(key);
                 edit = Some(key);
@@ -585,7 +608,10 @@ fn parents_list(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
         }
     }
     match picked {
-        Some(ParentKey::None) => select_parent(app, None),
+        Some(ParentKey::None) => {
+            select_parent(app, None);
+            clear_page_selection(app);
+        }
         Some(ParentKey::Parent(id)) => select_parent(app, Some(id)),
         // New Parent in one click: the next free prefix (B, C…), named Parent.
         Some(ParentKey::New) => {
@@ -671,7 +697,7 @@ fn parent_tile(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document
         .id_salt(("pages_parent", id.map(|id| id.0)))
         .chosen(active)
         .fills_selection(Vec2::ZERO, 0)
-        .drags(PageDrag::Parent(id), row.label.clone())
+        .drags(PageDrag::Parent { parent: id, pages: p.selected_pages.clone() }, row.label.clone())
         .tooltip(row.label.clone())
         .painted(move |painter, rect, look| {
             // The selection's fill is the cell's (`fills_selection`); the pointer's tint shows on the others.
@@ -685,6 +711,9 @@ fn parent_tile(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document
         .show_at(ui, tile);
     if let Some(click) = out.click {
         select_parent(app, id);
+        if id.is_none() {
+            clear_page_selection(app);
+        }
         if click.double
             && let Some(id) = id
         {
@@ -720,7 +749,7 @@ fn pages(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &
         let out = PageCell::plain().id_salt("pages_empty").show_at(ui, empty);
         let lang = app.ui.language.clone();
         let label = crate::i18n::tr(&lang, "Pages").to_owned();
-        if let Some(act) = context_menu(ui, label, &out.response, || empty_entries(&lang, p.cur)) {
+        if let Some(act) = context_menu(ui, label, &out.response, || empty_entries(&lang, &p.selected_pages, p.cur)) {
             act.run(app, doc, &p.layouts);
         }
     });
@@ -866,19 +895,22 @@ struct Thumbnail {
     prefix: Option<(String, bool)>,
 }
 
-/// One page's thumbnail: a click goes to it, a drag moves or copies it, a page or a parent dropped on it reorders or
-/// applies, and its menu is the page's.
+/// One page's thumbnail: a single click selects it (with Shift/Cmd range and toggle selection),
+/// a double click (or Enter/Space) navigates to it, a drag moves or copies the dragged pages,
+/// a page or parent dropped on it reorders or applies, and its menu acts on the selection.
 fn page(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &Plan, shown: Thumbnail, drop: &mut Option<PageDrop>) {
     let Thumbnail { abs, si, at, prefix } = shown;
     let ctx = ui.ctx().clone();
-    let selected = abs == p.cur && !p.editing_parents;
+    let selected = p.selected_pages.contains(&abs);
     let name = app.session.page_label(abs);
+    let drag_pages = if selected && p.selected_pages.len() > 1 { p.selected_pages.clone() } else { vec![abs] };
+    let badge = if drag_pages.len() > 1 { crate::i18n::count_label(&app.ui.language, "pages", drag_pages.len()) } else { name.clone() };
     let tex = (p.thumbnails && ui.is_rect_visible(at)).then(|| thumb(app, &ctx, ThumbOf::Page(abs), p.th)).flatten();
     let out = PageCell::button(format!("Page {name}"))
         .id_salt(("pages_page", abs))
         .chosen(selected)
-        .drags(PageDrag::Page(abs), name)
-        .takes(takes_any)
+        .drags(PageDrag::Pages(drag_pages), badge)
+        .takes(takes_any, single_spread_copyable(&ctx, doc))
         .painted(move |painter, rect, look| {
             let tint = if selected { SELECTED_TINT } else { Color32::WHITE };
             match &tex {
@@ -906,18 +938,27 @@ fn page(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &P
             }
         })
         .show_at(ui, at);
-    if out.click.is_some() {
+    if let Some(click) = out.click {
         select_parent(app, None);
-        if p.editing_parents {
-            leave_parent_edit(app);
+        if click.mods.shift {
+            select_page_range(app, doc, p.cur, abs, click.mods.cmd, p.editing_parents);
+        } else if click.mods.cmd {
+            toggle_page_selection(app, doc, p.cur, abs, p.editing_parents);
+        } else {
+            select_single_page(app, doc, abs);
+            if click.double || click.by_key {
+                if p.editing_parents {
+                    leave_parent_edit(app);
+                }
+                crate::canvas::go_to_page(app, abs);
+            }
         }
-        crate::canvas::go_to_page(app, abs);
     }
     if let Some((payload, op)) = out.dropped {
         *drop = Some((payload, abs, op == DropOperation::Copy));
     }
     let label = crate::i18n::tr(&app.ui.language, "Pages").to_owned();
-    if let Some(act) = context_menu(ui, label, &out.response, || page_entries(app, doc, &p.layouts, abs, si)) {
+    if let Some(act) = context_menu(ui, label, &out.response, || page_entries(app, (doc, &p.layouts), &p.selected_pages, (abs, si), true)) {
         act.run(app, doc, &p.layouts);
     }
 }
@@ -944,7 +985,8 @@ fn section_marker(app: &mut DesignApp, ui: &mut Ui, p: &Plan, abs: usize, center
     }
 }
 
-/// A spread's label under its thumbnails, with the badge on the spread of the current page; a click goes to the spread.
+/// A spread's label under its thumbnails, with the badge on the spread of the current page; a click selects its pages
+/// and goes to the spread (Shift/Cmd adjusts selection without navigating).
 fn spread_badge(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &Plan, (si, first): (usize, usize), center: Pos2) {
     let label = spread_label(app, doc, first, doc.spreads[si].pages.len());
     // White on the badge; the theme's text colour elsewhere, so it reads on a light panel.
@@ -961,11 +1003,18 @@ fn spread_badge(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Documen
             painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
         })
         .show_at(ui, at);
-    if out.click.is_some() {
-        if p.editing_parents {
-            leave_parent_edit(app);
+    if let Some(click) = out.click {
+        let len = doc.spreads.get(si).map_or(1, |sp| sp.pages.len());
+        select_parent(app, None);
+        if click.mods.shift || click.mods.cmd {
+            select_spread_pages(app, doc, (first, len), (click.mods.shift, click.mods.cmd), (p.cur, p.editing_parents));
+        } else {
+            select_spread_pages(app, doc, (first, len), (false, false), (p.cur, p.editing_parents));
+            if p.editing_parents {
+                leave_parent_edit(app);
+            }
+            crate::canvas::go_to_page(app, first);
         }
-        crate::canvas::go_to_page(app, first);
     }
 }
 
@@ -981,13 +1030,14 @@ enum SizePick {
 }
 
 /// An action of the footer.
-fn footer_button(ui: &mut Ui, icon: &'static str, selected: bool, label: &str, id: egui::Id, popup: bool) -> egui::Response {
+fn footer_button(ui: &mut Ui, icon: &'static str, selected: bool, enabled: bool, label: &str, id: egui::Id, popup: bool) -> egui::Response {
     let glyph = PanelIcon(icon);
     let mut button = IconButton::new(IconSpec::glyph(&glyph))
         .label(label.to_owned())
         .id(id)
         .size(craft_theme::ControlSize::Sm)
         .variant(Variant::GHOST)
+        .enabled(enabled)
         .selected(selected)
         .tooltip(label.to_owned());
     if popup {
@@ -1024,6 +1074,10 @@ pub(super) fn footer(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Do
 }
 
 fn footer_contents(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, cur: usize) {
+    let explicit = explicit_selection(app, doc);
+    let delete_targets: Vec<usize> = explicit.clone().unwrap_or_else(|| vec![cur]);
+    let can_delete = !delete_targets.is_empty();
+    let fallback_targets: Vec<usize> = explicit.filter(|v| !v.is_empty()).unwrap_or_else(|| vec![cur]);
     // A page has an absolute index: retire held input when its document, revision or current-page target changes.
     let target = app.session.active().map(|st| (st.uid, st.identity_epoch, st.revision, st.editing_parents));
     let footer_id = ui.scope_id().with(("pages-footer", target, cur));
@@ -1037,43 +1091,55 @@ fn footer_contents(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Docu
             .replace("{spreads}", &doc.spreads.len().to_string());
         Text::new(counts).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if footer_button(ui, "trash", false, &tr("Delete selected pages"), footer_id.with("trash"), false).clicked() {
-                let _ = crate::dialogs::delete_pages(app, vec![cur]);
+            if footer_button(ui, "trash", false, can_delete, &tr("Delete selected pages"), footer_id.with("trash"), false).clicked() && can_delete {
+                let _ = crate::dialogs::delete_pages(app, delete_targets.clone());
             }
-            // Create new page; a page dropped on it is duplicated at the end of the document.
+            // Create new page; pages dropped on it are duplicated at the end of the document.
             let create = tr("Create new page");
-            let shown = DropAction::new(|payload: &PageDrag| matches!(payload, PageDrag::Page(_)))
+            let shown = DropAction::new(|payload: &PageDrag| matches!(payload, PageDrag::Pages(_)))
                 .id(footer_id.with("plus-drop"))
-                .show(ui, |ui, _| footer_button(ui, "plus", dragging, &create, footer_id.with("plus"), false));
+                .show(ui, |ui, _| footer_button(ui, "plus", dragging, true, &create, footer_id.with("plus"), false));
             let plus = shown.inner.unwrap_or_else(|| shown.output.response.clone());
             match shown.output.dropped {
-                Some(PageDrag::Page(from)) => {
-                    if let Some((si, _)) = doc.page_loc(from) {
-                        let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "atEnd": true}));
+                Some(PageDrag::Pages(pages)) => {
+                    let mut spreads: Vec<usize> = pages.iter().filter_map(|&p| doc.page_loc(p).map(|(si, _)| si)).collect();
+                    spreads.sort_unstable();
+                    spreads.dedup();
+                    match spreads.as_slice() {
+                        [si] => {
+                            let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "atEnd": true}));
+                        }
+                        [] => {}
+                        _ => {
+                            let _ = app.run("layout.pages.duplicateSpread", json!({"spreads": spreads, "atEnd": true}));
+                        }
                     }
                 }
-                Some(PageDrag::Parent(_)) => {}
+                Some(PageDrag::Parent { .. }) => {}
                 None => {
                     if plus.clicked() {
-                        let _ = app.run("layout.pages.insert", json!({"after": cur, "count": 1}));
+                        let after = fallback_targets.last().copied().unwrap_or(cur);
+                        let _ = app.run("layout.pages.insert", json!({"after": after, "count": 1}));
                     }
                 }
             }
-            // Edit page size: InDesign's presets for the current page, or Custom Page Size….
-            let size = footer_button(ui, "panel-pages", false, &tr("Edit page size"), footer_id.with("panel-pages"), true);
+            // Edit page size: InDesign's presets for the selected page(s), or Custom Page Size….
+            let lead = fallback_targets.first().copied().unwrap_or(cur);
+            let one_based: Vec<usize> = fallback_targets.iter().map(|&p| p + 1).collect();
+            let size = footer_button(ui, "panel-pages", false, true, &tr("Edit page size"), footer_id.with("panel-pages"), true);
             let picked = Menu::new(tr("Edit page size"))
                 .id(footer_id.with("size-menu"))
                 .opened_by(&size, Trigger::Click)
-                .show(ui, |ui, _| size_rows(ui, &lang, doc, cur))
+                .show(ui, |ui, _| size_rows(ui, &lang, doc, lead))
                 .inner
                 .flatten();
             match picked {
                 Some(SizePick::Preset(w, h)) => {
-                    let _ = app.run("layout.pageSize", json!({"pages": [cur + 1], "width": w, "height": h}));
+                    let _ = app.run("layout.pageSize", json!({"pages": one_based, "width": w, "height": h}));
                 }
                 Some(SizePick::Custom(width, height)) => {
                     app.ui.dialog =
-                        Some(crate::dialogs::Dialog::new("cmd:layout.pageSize", json!({"pages": [cur + 1], "width": width, "height": height})));
+                        Some(crate::dialogs::Dialog::new("cmd:layout.pageSize", json!({"pages": one_based, "width": width, "height": height})));
                 }
                 None => {}
             }

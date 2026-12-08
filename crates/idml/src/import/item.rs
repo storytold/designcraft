@@ -388,6 +388,20 @@ impl<'r> Importer<'r> {
             })
         };
         let mut data = model.contents().unwrap_or_default();
+        // An embedded WMF (a screenshot pasted from the Windows clipboard) is drawn as the bitmap
+        // it holds: nothing else reads WMF.
+        if designcraft_images::is_wmf(&data) {
+            let id = model.self_id().unwrap_or("(unnamed)");
+            match designcraft_images::wmf_bitmap(&data) {
+                Some(bitmap) => {
+                    if bitmap.partial {
+                        self.warnings.push(format!("graphic {id}: only one bitmap of the embedded WMF is shown; the rest of its drawing is dropped"));
+                    }
+                    data = bitmap.file;
+                }
+                None => self.warnings.push(format!("graphic {id}: embedded WMF draws no bitmap that can be shown")),
+            }
+        }
         let pdf_attribute = model.pdf_attribute();
         let page = pdf_attribute.as_ref().map(craft_idml::model::PdfAttribute::page_index).unwrap_or(0);
         // Where the box sits on the page needs the PDF parsed: the engine finds it after import.

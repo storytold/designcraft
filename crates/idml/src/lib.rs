@@ -71,6 +71,9 @@ pub struct Unwritten {
     /// Endnotes: their text stays in the endnote frame as plain text, numbers included, but the
     /// references and the notes themselves are gone.
     pub endnotes: usize,
+    /// User hyphenation exceptions: not written at all, so the words they cover can break
+    /// differently when the package is opened again.
+    pub hyphenation_exceptions: usize,
 }
 
 impl Unwritten {
@@ -81,11 +84,14 @@ impl Unwritten {
 }
 
 /// What [`export_idml`] leaves out of `d`. Editorial notes and endnotes are anchored only in
-/// stories (not in table cells or footnotes), so the stories are all there is to count.
+/// stories (not in table cells or footnotes), so the stories are all there is to count;
+/// hyphenation exceptions belong to the document.
 pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
-    d.stories.values().fold(Unwritten::default(), |u, st| Unwritten {
+    let all = Unwritten { hyphenation_exceptions: d.hyphenation_exceptions.len(), ..Unwritten::default() };
+    d.stories.values().fold(all, |u, st| Unwritten {
         editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
         endnotes: u.endnotes.saturating_add(st.endnotes.len()),
+        ..u
     })
 }
 
@@ -107,10 +113,11 @@ pub enum IdmlError {
 pub type Result<T> = std::result::Result<T, IdmlError>;
 
 /// MIME and size metadata for a placed image, delegated to the shared format registry and image
-/// boundary. The application keeps only its EPS proxy pixel-size policy.
+/// boundary. The application keeps its EPS proxy pixel-size policy and types a PDF-compatible
+/// Illustrator file (one starting with `%PDF`) as `application/pdf`, overriding the registry's MIME.
 pub(crate) fn sniff_image(b: &[u8]) -> (Option<&'static str>, Option<(u32, u32)>) {
     let Some(format) = craft_file_formats::detect("", b) else { return (None, None) };
-    let mime = format.mime_type();
+    let mime = if format == craft_file_formats::Format::Illustrator && b.starts_with(b"%PDF") { Some("application/pdf") } else { format.mime_type() };
     let pixels = if format == craft_file_formats::Format::Eps {
         designcraft_images::eps_pixel_size(b)
     } else if mime.is_some_and(|mime| mime.starts_with("image/")) {
