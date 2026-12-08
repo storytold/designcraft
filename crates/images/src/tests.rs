@@ -1860,6 +1860,12 @@ fn png_phys_exif_fallback_orientation_swap_and_shared_chunk_limit() {
     assert_eq!(raster_resolution(&png_with_chunks(1, 1, &past_limit)), None);
 }
 
+#[test]
+fn a_pdf_compatible_illustrator_file_is_a_pdf_and_a_postscript_one_is_not() {
+    assert_eq!(mime(b"%PDF-1.6\n<< /AIPrivateData1 2 0 R >>\n"), "application/pdf");
+    assert_eq!(mime(b"%!PS-Adobe-3.0\n%%Creator: Adobe Illustrator(R) 8.0\n%%EndComments\n"), "application/postscript");
+}
+
 /// A striped RGBA TIFF carrying Photoshop payloads in the first directory: a 34377 image
 /// resources tag and a 37724 `ImageSourceData` (layer) payload of `layers_len` bytes.
 fn layered_tiff(w: u32, h: u32, resources_len: usize, layers_len: usize) -> Vec<u8> {

@@ -5,8 +5,9 @@
 //!
 //! Linux (X11) and Windows show the glyphs as OS cursors ([`Images`]): the system moves them itself,
 //! so they never trail the pointer. macOS sizes a cursor bitmap in points (a Retina one would show
-//! twice as big, or blurred) and a Wayland session (native or through XWayland) scales it by its own
-//! rules, so there the canvas paints the glyph at the pointer. The web build keeps the system cursors.
+//! twice as big, or blurred) and a native Wayland window has the compositor scale it by its own
+//! rules, so on those two the canvas paints the glyph at the pointer. The web build keeps the system
+//! cursors.
 //!
 //! A painted glyph needs a live pointer position. macOS sends a window no pointer-left event when
 //! the pointer moves onto another of the app's windows lying over it (a panel floating in its own
@@ -32,11 +33,12 @@ pub enum Mode {
     System,
 }
 
-/// The mode for a platform: `wayland` is true on a Linux Wayland session.
-fn mode_for(wasm: bool, macos: bool, wayland: bool) -> Mode {
+/// The mode for a platform: `wayland` is true on a Linux Wayland session, `x11` when the window is
+/// an X11 one (on a Wayland session, through XWayland).
+fn mode_for(wasm: bool, macos: bool, wayland: bool, x11: bool) -> Mode {
     if wasm {
         Mode::System
-    } else if macos || wayland {
+    } else if macos || (wayland && !x11) {
         Mode::Painted
     } else {
         Mode::Os
@@ -48,14 +50,16 @@ fn is_wayland(wayland_display: Option<&str>, session_type: Option<&str>) -> bool
     wayland_display.is_some_and(|d| !d.is_empty()) && !session_type.is_some_and(|t| t.eq_ignore_ascii_case("x11"))
 }
 
-/// How cursor glyphs are shown on this system. On Wayland the compositor sizes a cursor bitmap by
-/// its own scale, so the OS glyph came out far too big; there the canvas paints it, as on macOS.
+/// How cursor glyphs are shown on this system. A native Wayland window lets the compositor size a
+/// cursor bitmap by its own scale, so the OS glyph came out far too big; there the canvas paints it,
+/// as on macOS. An X11 window keeps the OS cursors even in a Wayland session, where it runs through
+/// XWayland: a painted glyph moves only when a frame is presented, so it trails the pointer.
 pub fn mode() -> Mode {
     static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
         let wayland = cfg!(target_os = "linux")
             && is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref(), std::env::var("XDG_SESSION_TYPE").ok().as_deref());
-        mode_for(cfg!(target_arch = "wasm32"), cfg!(target_os = "macos"), wayland)
+        mode_for(cfg!(target_arch = "wasm32"), cfg!(target_os = "macos"), wayland, crate::windowing::x11())
     })
 }
 
@@ -327,7 +331,10 @@ fn shown_id() -> egui::Id {
 /// runtime settles the window's cursor at the end of each pass from the requests its components made, and clears the
 /// image the window had, so an image the canvas set during the pass would never reach the window. The image goes out
 /// only where no framework component asked for a cursor of its own in that pass.
-struct CursorImagePlugin;
+struct CursorImagePlugin {
+    /// The main window's pass count at the last hook that belonged to it.
+    root_passes: u64,
+}
 
 impl egui::Plugin for CursorImagePlugin {
     fn debug_name(&self) -> &'static str {
@@ -335,6 +342,14 @@ impl egui::Plugin for CursorImagePlugin {
     }
 
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        // The hook runs after the viewport's pass is popped, so `ctx.viewport_id()` can't say whose pass ended. An
+        // immediate viewport's pass (a second window, a floating panel's window) ends inside the main window's, after the
+        // canvas stored its image, and leaves the main window's pass count as it was: the image is the main window's, and
+        // the hook of its own pass comes later.
+        let passes = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+        if std::mem::replace(&mut self.root_passes, passes) == passes {
+            return;
+        }
         let Some(shown) = ctx.data_mut(|data| data.remove_temp::<Shown>(shown_id())) else { return };
         if craft_ui_widgets::runtime::cursor::current(ctx).is_some() {
             return;
@@ -347,14 +362,21 @@ impl egui::Plugin for CursorImagePlugin {
 /// Puts the tool cursor's hand-over on `ctx`, once: with the craft UI runtime, after it is installed.
 pub(crate) fn install(ctx: &egui::Context) {
     if ctx.plugin_opt::<CursorImagePlugin>().is_none() {
-        ctx.add_plugin(CursorImagePlugin);
+        ctx.add_plugin(CursorImagePlugin { root_passes: 0 });
     }
 }
 
 /// Show cursor `c` with the pointer at `hover` (screen points): set the OS cursor bitmap or paint
 /// the glyph per [`mode`], and return the cursor icon to set.
 pub fn show(ctx: &egui::Context, images: &mut Images, c: Cursor, hover: Pos2) -> egui::CursorIcon {
-    match mode() {
+    // A second window is drawn as an immediate viewport, whose output the integration hands to the window
+    // without an event loop: the window can't register a cursor bitmap from it and would show the system
+    // cursor. There the canvas paints the glyph instead.
+    let mode = match mode() {
+        Mode::Os if ctx.viewport_id() != egui::ViewportId::ROOT => Mode::Painted,
+        m => m,
+    };
+    match mode {
         Mode::Os => {
             // The glyphs keep the system cursors' size whatever the interface scale.
             let ppp = ctx.pixels_per_point() / ctx.zoom_factor().max(0.01);
@@ -496,15 +518,76 @@ mod tests {
 
     #[test]
     fn wayland_paints_the_glyphs_and_x11_keeps_os_cursors() {
-        assert_eq!(mode_for(false, false, true), Mode::Painted);
-        assert_eq!(mode_for(false, false, false), Mode::Os);
-        assert_eq!(mode_for(false, true, false), Mode::Painted);
-        assert_eq!(mode_for(true, false, true), Mode::System);
+        assert_eq!(mode_for(false, false, true, false), Mode::Painted);
+        assert_eq!(mode_for(false, false, false, true), Mode::Os);
+        assert_eq!(mode_for(false, true, false, false), Mode::Painted);
+        assert_eq!(mode_for(true, false, true, false), Mode::System);
         assert!(is_wayland(Some("wayland-0"), Some("wayland")));
         assert!(is_wayland(Some("wayland-0"), None));
         assert!(!is_wayland(Some("wayland-0"), Some("x11")));
         assert!(!is_wayland(Some(""), Some("wayland")));
         assert!(!is_wayland(None, Some("wayland")));
+    }
+
+    #[test]
+    fn a_wayland_session_whose_window_is_x11_keeps_the_os_cursor() {
+        // A Wayland desktop with an X display (XWayland) and no request for native Wayland: the X11 server owns
+        // the pointer and a painted glyph would trail it.
+        assert_eq!(mode_for(false, false, true, true), Mode::Os);
+        // Native Wayland (`DESIGNCRAFT_WAYLAND=1`) still paints.
+        assert_eq!(mode_for(false, false, true, false), Mode::Painted);
+    }
+
+    #[test]
+    fn a_second_window_paints_the_glyph_where_the_main_window_sets_a_bitmap() {
+        if mode() == Mode::System {
+            return;
+        }
+        let icon_in = |viewport: egui::ViewportId| {
+            let ctx = egui::Context::default();
+            let mut icon = None;
+            let mut raw = egui::RawInput { viewport_id: viewport, ..Default::default() };
+            raw.viewports.entry(viewport).or_default();
+            let mut out = ctx.run_ui(raw, |ui| icon = Some(show(ui.ctx(), &mut Images::default(), Cursor::Pen, pos2(10.0, 10.0))));
+            out.textures_delta.clear();
+            icon
+        };
+        assert_eq!(icon_in(crate::second_window_viewport()), Some(egui::CursorIcon::None), "painted: its output can't carry a bitmap");
+        let root = icon_in(egui::ViewportId::ROOT);
+        assert_eq!(root, Some(if mode() == Mode::Os { egui::CursorIcon::Crosshair } else { egui::CursorIcon::None }));
+    }
+
+    #[test]
+    fn a_second_windows_pass_end_leaves_the_main_windows_cursor_image() {
+        if mode() != Mode::Os {
+            return;
+        }
+        let ctx = egui::Context::default();
+        install(&ctx);
+        ctx.set_embed_viewports(false);
+        egui::Context::set_immediate_viewport_renderer(|ctx, viewport| {
+            let mut raw = egui::RawInput { viewport_id: viewport.ids.this, ..Default::default() };
+            raw.viewports.entry(viewport.ids.this).or_default();
+            let mut cb = viewport.viewport_ui_cb;
+            let mut out = ctx.run_ui(raw, |ui| cb(ui));
+            out.textures_delta.clear();
+        });
+        // Two frames: the hand-over holds on every one, the second window's pass ending inside each.
+        for _ in 0..2 {
+            let mut raw = egui::RawInput::default();
+            raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+            let mut out = ctx.run_ui(raw, |ui| {
+                show(ui.ctx(), &mut Images::default(), Cursor::Pen, pos2(10.0, 10.0));
+                let second = egui::ViewportId::from_hash_of("second");
+                ui.ctx().show_viewport_immediate(second, egui::ViewportBuilder::default(), |_, class| {
+                    assert!(class == egui::ViewportClass::Immediate);
+                });
+            });
+            out.textures_delta.clear();
+            // The hook's hand-over, not the canvas's own `set_cursor_image` (the runtime's cursor stage clears that one).
+            assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::Crosshair, "the main window keeps its tool cursor");
+            assert!(out.platform_output.cursor_image.is_some());
+        }
     }
 
     #[test]
