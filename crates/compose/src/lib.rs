@@ -1376,6 +1376,8 @@ struct LinePosition {
     x0: f64,
     x1: f64,
     baseline: f64,
+    /// The baseline before a text wrap pushed the line down.
+    natural: f64,
     grid_end: Option<f64>,
     continues: bool,
 }
@@ -1425,6 +1427,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
     let holds = |&(a, b): &(f64, f64)| b - a - ind + 0.01 >= need;
     let mut continues = false;
     let mut baseline = *carry_baseline;
+    let mut natural = baseline;
     let mut grid_end = None;
     if let Some(i) = carry.iter().position(holds) {
         continues = i == 0;
@@ -1481,6 +1484,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
             }
         }
         let on_grid = baseline;
+        natural = baseline;
         let snap = |y: f64| grid.map_or(y, |(_, inc)| on_grid + ((y - on_grid) / inc - 1e-6).ceil().max(0.0) * inc);
         if !f.exclusions.is_empty() || f.outline.is_some() {
             let jump = cur.jump(f, advance, asc, tops);
@@ -1509,7 +1513,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         *carry_baseline = baseline;
         *carry_grid = grid_end;
     }
-    LinePosition { x0, x1, baseline, grid_end, continues }
+    LinePosition { x0, x1, baseline, natural, grid_end, continues }
 }
 
 struct BreakInput<'a> {
@@ -1600,6 +1604,7 @@ struct LineFitInput<'a> {
     column: Rect,
     line_glyphs: &'a [Glyph],
     baseline: f64,
+    natural: f64,
     descent: f64,
     hyphen_at: Option<usize>,
     sub_objects: &'a HashMap<usize, shape::ObjectSpec>,
@@ -1649,6 +1654,7 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
         column: col,
         line_glyphs,
         baseline,
+        natural,
         descent: desc,
         hyph_relays,
         hyphen_at,
@@ -1714,11 +1720,16 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
         };
         let action =
             if *restores < (4 * paragraph_count + 64) * (*balance_runs + 1) { keep_violation(&ctx, pp, info, force_col, line_cap) } else { None };
-        // Columns a balancing trial shortened break keep options the band would keep with more
-        // room: the trial fails and the band is laid out again lower, before keep options move
-        // paragraphs on.
+        // A balancing trial of this band (after a column break, of its tail) fails, and the band is
+        // laid out again lower, when its bottom is what breaks keep options: a text wrap pushed the
+        // line below the shortened column, though unpushed it fits there and pushed it fits the
+        // whole column. A line that doesn't fit for want of room moves on with its keep chain, as
+        // without balancing.
+        let full_y1 = cols.get(cur.fi).and_then(|c| c.get(cur.col)).map_or(f64::NEG_INFINITY, |r| r.y1);
+        let trial_bottom_pushes = natural + fit_descent <= col.y1 - reserve + 0.01 && baseline + fit_descent <= full_y1 - reserve + 0.01;
         if action.is_some()
-            && trial.as_ref().is_some_and(|t| t.key == cur.band_key())
+            && trial_bottom_pushes
+            && trial.as_ref().is_some_and(|t| cur.in_band_trial(t.key))
             && let Some(j) = trial_failed(trial, limits, *balance_runs < balance_budget)
         {
             *balance_runs += 1;
@@ -2031,7 +2042,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 mark_chars,
                 last_line_mark,
             });
-            let LinePosition { x0, x1, baseline, grid_end, continues } = position;
+            let LinePosition { x0, x1, baseline, natural, grid_end, continues } = position;
             // The breaker set this line for another segment width: re-break the rest of the
             // paragraph from here, starting with this line's segments as they are. A pass
             // re-breaks at its first line only for a new line, whose segments it carries, so
@@ -2082,6 +2093,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 column: col,
                 line_glyphs,
                 baseline,
+                natural,
                 descent: desc,
                 hyphen_at,
                 sub_objects,
@@ -4080,13 +4092,20 @@ impl Cursor {
     fn band_key(&self) -> BandKey {
         (self.fi, self.band.para)
     }
+    /// The band's tail (the columns from its last column break on), keyed by its paragraph.
+    fn tail_key(&self) -> Option<BandKey> {
+        self.band.tail.filter(|&(_, c)| self.col >= c).map(|(p, _)| (self.fi, p))
+    }
+    /// Whether a balancing trial with this key limits the column the cursor is in.
+    fn in_band_trial(&self, key: BandKey) -> bool {
+        key == self.band_key() || self.tail_key() == Some(key)
+    }
     /// The current column of the frame (`col`) limited to the band: below the spanning paragraph
     /// above it and, while balancing, above the trial bottom (Balance Columns limits only the
     /// columns after the band's last column break).
     fn clip(&self, col: Rect) -> Rect {
         let y0 = self.band.above.map_or(col.y0, |a| a.top.max(col.y0).min(col.y1.max(col.y0)));
-        let tail = self.band.tail.filter(|&(_, c)| self.col >= c).map(|(p, _)| (self.fi, p));
-        let limit = limit_of(&self.limits, self.band_key()).or_else(|| tail.and_then(|k| limit_of(&self.limits, k)));
+        let limit = limit_of(&self.limits, self.band_key()).or_else(|| self.tail_key().and_then(|k| limit_of(&self.limits, k)));
         let y1 = limit.filter(|b| !b.is_nan()).map_or(col.y1, |b| b.min(col.y1).max(y0));
         Rect::new(col.x0, y0, col.x1, y1)
     }
