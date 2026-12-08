@@ -134,7 +134,12 @@ pub(super) fn create_object(s: &mut Session, p: &Value) -> Result<Value> {
     const CREATE: &str = "style.object.create";
     check_swatches(CREATE, s, p)?;
     let from_sel = bool_param(CREATE, p, "fromSelection")?.unwrap_or(true);
-    let src = if from_sel { s.doc()?.selection.items.first().and_then(|i| s.doc().ok()?.doc.item(*i).cloned()) } else { None };
+    let src = if from_sel {
+        let d = s.doc()?;
+        d.selection.items.first().and_then(|i| d.doc.item(*i).cloned())
+    } else {
+        None
+    };
     let mut os = ObjectStyle::default();
     if let Some(it) = &src {
         os.fill = Some(it.fill.clone());
@@ -146,7 +151,7 @@ pub(super) fn create_object(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(f) = fill_param(CREATE, p, os.fill.as_ref())? {
         os.fill = f;
     }
-    if let Some(st) = stroke_param(CREATE, p, os.stroke.as_ref())? {
+    if let Some(st) = stroke_param(CREATE, s, p, os.stroke.as_ref(), false)? {
         os.stroke = st;
     }
     if let Some(c) = corners_param(CREATE, p, os.corners.unwrap_or_default())? {
@@ -243,17 +248,40 @@ fn bool_param(cmd: &str, p: &Value, key: &str) -> Result<Option<bool>> {
     }
 }
 
-/// `p.stroke` merged over `base` (as [`group_param`]), refused when the weight isn't a number ≥ 0
-/// or the tint isn't 0–1.
-fn stroke_param(cmd: &str, p: &Value, base: Option<&designcraft_doc::Stroke>) -> Result<Option<Option<designcraft_doc::Stroke>>> {
+/// `p.stroke` merged over `base` (as [`group_param`]), refused when the weight isn't a number ≥ 0,
+/// the tint or gap tint isn't 0–1, the type has a field its kind doesn't take, or a type isn't one
+/// `object.stroke` accepts. With `keep_kind` (`base` is the style's own stroke), a type equal to
+/// the base's passes unchecked.
+fn stroke_param(
+    cmd: &str,
+    s: &Session,
+    p: &Value,
+    base: Option<&designcraft_doc::Stroke>,
+    keep_kind: bool,
+) -> Result<Option<Option<designcraft_doc::Stroke>>> {
     let optional = ["gapOverprint", "gradientAngle", "gradientVector"];
-    let st = group_param(cmd, p, "stroke", base.unwrap_or(&designcraft_doc::Stroke::default()), &optional)?;
+    let base = base.cloned().unwrap_or_default();
+    // A type without `kind` keeps the style's kind, so it takes that kind's fields.
+    if let Some(t) = p.get("stroke").and_then(|s| s.get("type")) {
+        let base_kind = serde_json::to_value(&base.kind).ok().and_then(|k| k.get("kind").and_then(Value::as_str).map(str::to_string));
+        crate::cmd::object::check_stroke_type_fields(t, base_kind.as_deref(), cmd)?;
+    }
+    let st = group_param(cmd, p, "stroke", &base, &optional)?;
     if let Some(Some(st)) = &st {
         if !(st.weight.is_finite() && st.weight >= 0.0) {
             return Err(bad(cmd, "stroke weight must be a number ≥ 0"));
         }
         if !(0.0..=1.0).contains(&st.tint) {
             return Err(bad(cmd, "stroke tint must be 0..1"));
+        }
+        if !(0.0..=1.0).contains(&st.gap_tint) {
+            return Err(bad(cmd, "stroke gap tint must be 0..1"));
+        }
+        // A type the style already has passes, even one naming a stroke style deleted since. A type
+        // given when creating a style is checked, even when the selected object already has it.
+        let type_given = p.get("stroke").and_then(|s| s.get("type")).is_some();
+        if st.kind != base.kind || (type_given && !keep_kind) {
+            crate::cmd::object::check_stroke_kind(&s.doc()?.doc, &st.kind, cmd)?;
         }
     }
     Ok(st)
@@ -352,7 +380,7 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(f) = fill_param(CMD, p, old.fill.as_ref())? {
         new.fill = f;
     }
-    if let Some(st) = stroke_param(CMD, p, old.stroke.as_ref())? {
+    if let Some(st) = stroke_param(CMD, s, p, old.stroke.as_ref(), true)? {
         new.stroke = st;
     }
     if let Some(c) = corners_param(CMD, p, old.corners.unwrap_or_default())? {
@@ -382,7 +410,7 @@ pub(super) fn edit_object(s: &mut Session, p: &Value) -> Result<Value> {
         new.name = r.clone();
     }
     if new == old {
-        return Ok(json!({"name": name, "updated": 0}));
+        return Ok(json!({"name": name, "updated": 0, "restyled": 0}));
     }
     s.edit(|d, _| {
         let Some(os) = d.styles_mut().object.iter_mut().find(|o| o.name == name) else {

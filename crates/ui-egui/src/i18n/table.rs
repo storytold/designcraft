@@ -175,6 +175,45 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Save a Copy…", ["Kopie speichern …", "Enregistrer une copie…", "Guardar una copia…", "コピーを保存…", "保存副本…"]),
     ("Revert", ["Zurück zur letzten Version", "Version précédente", "Volver a la versión guardada", "復帰", "恢复到上次保存"]),
     ("Place…", ["Platzieren …", "Importer…", "Colocar…", "配置…", "置入…"]),
+    (
+        "Place Contact Sheet…",
+        ["Kontaktbogen platzieren…", "Importer une planche-contact…", "Colocar hoja de contactos…", "コンタクトシートを配置…", "置入联系表…"],
+    ),
+    (
+        "Place Contact Sheet",
+        ["Kontaktbogen platzieren", "Importer une planche-contact", "Colocar hoja de contactos", "コンタクトシートを配置", "置入联系表"],
+    ),
+    (
+        "Place loaded images on new pages, in file order.",
+        [
+            "Geladene Bilder in Dateireihenfolge auf neuen Seiten platzieren.",
+            "Importer les images chargées sur de nouvelles pages, dans l’ordre des fichiers.",
+            "Colocar las imágenes cargadas en páginas nuevas, en el orden de los archivos.",
+            "読み込んだ画像をファイル順に新しいページに配置します。",
+            "按文件顺序将载入的图像置入新页面。",
+        ],
+    ),
+    ("Page margin", ["Seitenrand", "Marge de page", "Margen de página", "ページマージン", "页边距"]),
+    (
+        "Image import cancelled while a dialog is open",
+        [
+            "Bildimport bei geöffnetem Dialog abgebrochen",
+            "Importation des images annulée car une boîte de dialogue est ouverte",
+            "Importación de imágenes cancelada mientras hay un diálogo abierto",
+            "ダイアログが開いているため画像の読み込みをキャンセルしました",
+            "对话框打开时已取消图像导入",
+        ],
+    ),
+    (
+        "Place cancelled while a dialog is open",
+        [
+            "Platzieren bei geöffnetem Dialog abgebrochen",
+            "Importation annulée car une boîte de dialogue est ouverte",
+            "Colocación cancelada mientras hay un diálogo abierto",
+            "ダイアログが開いているため配置をキャンセルしました",
+            "对话框打开时已取消置入",
+        ],
+    ),
     ("Export PDF…", ["PDF exportieren …", "Exporter en PDF…", "Exportar PDF…", "PDF を書き出し…", "导出PDF…"]),
     ("Print…", ["Drucken …", "Imprimer…", "Imprimir…", "プリント…", "打印…"]),
     ("Document Setup…", ["Dokument einrichten …", "Format de document…", "Ajustar documento…", "ドキュメント設定…", "文档设置…"]),
@@ -242,7 +281,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Join", ["Join", "Joindre", "Unir", "Join", "连接"]),
     ("Convert Point", ["Convert Point", "Convertir le point", "Convertir punto", "Convert Point", "转换点"]),
     ("Hide Rulers", ["Lineale ausblenden", "Masquer les règles", "Ocultar reglas", "定規を隠す", "隐藏标尺"]),
-    ("Inches Decimal", ["Zoll dezimal", "Pouces décimaux", "Pulgadas decimales", "インチ（10 進）", "十进制英寸"]),
+    ("Inches Decimal", ["Zoll dezimal", "Pouces décimaux", "Pulgadas decimales", "デシマルインチ", "十进制英寸"]),
     (
         "Paste Vector Art",
         ["Vektorgrafik einfügen", "Coller l’illustration vectorielle", "Pegar ilustración vectorial", "ベクトルアートをペースト", "粘贴矢量图稿"],
@@ -1186,7 +1225,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ),
     ("Color Settings", ["Color Settings", "Réglages des couleurs", "Color Settings", "Color Settings", "颜色设置"]),
     ("Color:", ["Color:", "Couleur :", "Color:", "Color:", "颜色："]),
-    ("Columns", ["Columns", "Colonnes", "Columns", "Columns", "栏"]),
+    ("Columns", ["Columns", "Colonnes", "Columnas", "Columns", "栏"]),
     ("Composer:", ["Composer:", "Compositeur :", "Composer:", "Composer:", "排版器："]),
     ("Copies:", ["Copies:", "Copies :", "Copies:", "Copies:", "份数："]),
     ("Count", ["Count", "Compter", "Count", "Count", "数量"]),
@@ -1254,6 +1293,61 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ),
     ("Find All", ["Find All", "Tout rechercher", "Find All", "Find All", "查找全部"]),
     ("Find Next", ["Find Next", "Rechercher suivant", "Find Next", "Find Next", "查找下一个"]),
+    ("{count} found", ["{count} gefunden", "{count} trouvé(s)", "{count} encontrado(s)", "{count} 件見つかりました", "找到 {count} 个"]),
+    ("{count} changed", ["{count} geändert", "{count} modifié(s)", "{count} cambiado(s)", "{count} 件変更しました", "已更改 {count} 个"]),
+    ("{count} match(es)", ["{count} Treffer", "{count} correspondance(s)", "{count} coincidencia(s)", "{count} 件一致しました", "{count} 个匹配项"]),
+    (
+        "{count} replacement(s) made",
+        [
+            "{count} Ersetzung(en) vorgenommen",
+            "{count} remplacement(s) effectué(s)",
+            "{count} sustitución(es) realizada(s)",
+            "{count} 件置換しました",
+            "已替换 {count} 处",
+        ],
+    ),
+    ("Found", ["Gefunden", "Trouvé", "Encontrado", "見つかりました", "已找到"]),
+    ("No matches", ["Keine Treffer", "Aucune correspondance", "Sin coincidencias", "一致するものはありません", "无匹配项"]),
+    (
+        "Choose a text anchor.",
+        [
+            "Wählen Sie einen Textanker.",
+            "Choisissez une ancre de texte.",
+            "Elija un ancla de texto.",
+            "テキストアンカーを選択してください。",
+            "请选择文本锚点。",
+        ],
+    ),
+    (
+        "Choose a destination paragraph.",
+        [
+            "Wählen Sie einen Zielabsatz.",
+            "Choisissez un paragraphe de destination.",
+            "Elija un párrafo de destino.",
+            "参照先の段落を選択してください。",
+            "请选择目标段落。",
+        ],
+    ),
+    (
+        "Choose at least one layout.",
+        [
+            "Wählen Sie mindestens ein Layout.",
+            "Choisissez au moins une mise en page.",
+            "Elija al menos un diseño.",
+            "レイアウトを 1 つ以上選択してください。",
+            "请至少选择一个版面。",
+        ],
+    ),
+    (
+        "Enter a single page number; one page is placed at a time",
+        [
+            "Geben Sie eine einzelne Seitenzahl ein; es wird jeweils eine Seite platziert",
+            "Saisissez un seul numéro de page ; une seule page est importée à la fois",
+            "Introduzca un solo número de página; se coloca una página cada vez",
+            "ページ番号を 1 つ入力してください。一度に配置できるのは 1 ページです",
+            "请输入单个页码；每次只置入一页",
+        ],
+    ),
     ("Find what:", ["Find what:", "Rechercher :", "Find what:", "Find what:", "查找内容："]),
     ("Find/Change", ["Find/Change", "Rechercher/Remplacer", "Find/Change", "Find/Change", "查找/更改"]),
     ("Find/Replace Font", ["Find/Replace Font", "Rechercher/Remplacer une police", "Find/Replace Font", "Find/Replace Font", "查找/替换字体"]),
@@ -1289,7 +1383,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Go To", ["Go To", "Atteindre", "Go To", "Go To", "转到"]),
     ("Go to Page", ["Go to Page", "Atteindre la page", "Go to Page", "Go to Page", "转到页面"]),
     ("Go to Row", ["Go to Row", "Atteindre la ligne", "Go to Row", "Go to Row", "转到行"]),
-    ("Gutter", ["Gutter", "Gouttière", "Gutter", "Gutter", "栏间距"]),
+    ("Gutter", ["Gutter", "Gouttière", "Medianil", "Gutter", "栏间距"]),
     ("Header Rows", ["Header Rows", "Lignes d'en-tête", "Header Rows", "Header Rows", "表头行"]),
     ("Height", ["Height", "Hauteur", "Height", "Height", "高度"]),
     ("Height:", ["Height:", "Hauteur :", "Height:", "Height:", "高度："]),
@@ -2615,7 +2709,27 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
             "显示/隐藏面板(工具除外)",
         ],
     ),
+    (
+        "Show/Hide Paragraph Break Marks",
+        [
+            "Show/Hide Paragraph Break Marks",
+            "Afficher/Masquer les marques de fin de paragraphe",
+            "Mostrar/ocultar marcas de fin de párrafo",
+            "Show/Hide Paragraph Break Marks",
+            "显示/隐藏段落结束标记",
+        ],
+    ),
     ("Show/Hide Rulers", ["Show/Hide Rulers", "Afficher/Masquer les règles", "Show/Hide Rulers", "Show/Hide Rulers", "显示/隐藏标尺"]),
+    (
+        "Show/Hide Style Name Column",
+        [
+            "Show/Hide Style Name Column",
+            "Afficher/Masquer la colonne des noms de style",
+            "Mostrar/ocultar columna de nombres de estilo",
+            "Show/Hide Style Name Column",
+            "显示/隐藏样式名称栏",
+        ],
+    ),
     (
         "Show/Hide Tagged Frames",
         [
@@ -2629,6 +2743,16 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     (
         "Show/Hide Text Threads",
         ["Show/Hide Text Threads", "Afficher/Masquer le chaînage du texte", "Show/Hide Text Threads", "Show/Hide Text Threads", "显示/隐藏文本串接"],
+    ),
+    (
+        "Show/Hide Link Badge",
+        [
+            "Show/Hide Link Badge",
+            "Afficher/Masquer le badge de lien",
+            "Mostrar/ocultar distintivo de vínculo",
+            "Show/Hide Link Badge",
+            "显示/隐藏链接标记",
+        ],
     ),
     ("Smooth", ["Smooth", "Lisse", "Smooth", "Smooth", "平滑"]),
     ("Sort", ["Sort", "Trier", "Sort", "Sort", "排序"]),
@@ -3740,7 +3864,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ),
     ("Rotate 180°", ["180° drehen", "Rotation à 180°", "Girar 180°", "180°回転", "旋转 180°"]),
     ("Rotation Angle", ["Rotation Angle", "Angle de rotation", "Rotation Angle", "Rotation Angle", "旋转角度"]),
-    ("Rows", ["Rows", "Lignes", "Rows", "Rows", "行数"]),
+    ("Rows", ["Rows", "Lignes", "Filas", "Rows", "行数"]),
     ("Run", ["Run", "Exécuter", "Run", "Run", "运行"]),
     ("Scale X Percentage", ["Scale X Percentage", "Échelle X en pourcentage", "Scale X Percentage", "Scale X Percentage", "水平缩放百分比"]),
     ("Scale Y Percentage", ["Scale Y Percentage", "Échelle Y en pourcentage", "Scale Y Percentage", "Scale Y Percentage", "垂直缩放百分比"]),
@@ -3958,6 +4082,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         ],
     ),
     ("Corner", ["Corner", "Angles", "Corner", "Corner", "角"]),
+    ("Croatian", ["Kroatisch", "Croate", "Croata", "クロアチア語", "克罗地亚语"]),
     ("Custom", ["Custom", "Personnalisé", "Custom", "Custom", "自定义"]),
     ("Czech", ["Czech", "Tchèque", "Czech", "Czech", "捷克语"]),
     ("Danish", ["Danish", "Danois", "Danish", "Danish", "丹麦语"]),
@@ -4393,6 +4518,25 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
         ],
     ),
     ("Show CJK Features", ["CJK-Funktionen anzeigen", "Afficher les fonctions CJK", "Mostrar funciones CJK", "CJK 機能を表示", "显示中日韩功能"]),
+    (
+        "Show Right-to-Left Features",
+        [
+            "Rechts-nach-links-Funktionen anzeigen",
+            "Afficher les fonctions de droite à gauche",
+            "Mostrar funciones de derecha a izquierda",
+            "右から左の機能を表示",
+            "显示从右到左功能",
+        ],
+    ),
+    ("Paragraph Direction:", ["Absatzrichtung:", "Sens du paragraphe :", "Dirección del párrafo:", "段落の方向：", "段落方向："]),
+    (
+        "Left-to-Right Paragraph Direction",
+        ["Absatzrichtung links nach rechts", "Paragraphe de gauche à droite", "Párrafo de izquierda a derecha", "左から右の段落", "从左到右段落"],
+    ),
+    (
+        "Right-to-Left Paragraph Direction",
+        ["Absatzrichtung rechts nach links", "Paragraphe de droite à gauche", "Párrafo de derecha a izquierda", "右から左の段落", "从右到左段落"],
+    ),
     ("Missing Glyphs", ["Fehlende Glyphen", "Glyphes manquants", "Glifos que faltan", "欠落グリフ", "缺失字形"]),
     (
         "Draw Missing Glyphs from Fallback Fonts",
@@ -4661,6 +4805,7 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Keep Options", ["Umbruchoptionen", "Options d'enchaînement", "Opciones de separación", "段落分離禁止オプション", "保持选项"]),
     ("Span Columns", ["Spalten überspannen", "Étendre sur les colonnes", "Abarcar columnas", "段抜きと段分割", "跨栏"]),
     ("Keep with Next:", ["Nicht trennen von nächsten:", "Lier aux suivantes:", "Conservar con siguientes:", "次の段落と分離禁止:", "与下一段保持："]),
+    ("Keep with Previous", ["Nicht trennen von vorherigem", "Lier au précédent", "Conservar con anterior", "前の段落と分離禁止", "与上一段保持"]),
     ("Keep Lines Together", ["Zeilen nicht trennen", "Lignes solidaires", "Conservar líneas juntas", "行を分離しない", "保持各行同页"]),
     (
         "All Lines in Paragraph",
@@ -4804,6 +4949,36 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
     ("Start At", ["Beginnen bei", "Commencer à", "Empezar en", "開始番号", "起始编号"]),
     // Cell strokes.
     ("Strokes and Fills…", ["Konturen und Flächen …", "Contours et fonds…", "Trazos y rellenos…", "線と塗り…", "描边和填色…"]),
+    ("Diagonal Lines…", ["Diagonale Linien …", "Lignes diagonales…", "Líneas diagonales…", "斜線…", "对角线…"]),
+    ("No Diagonal Lines", ["Keine diagonalen Linien", "Aucune ligne diagonale", "Sin líneas diagonales", "斜線なし", "无对角线"]),
+    (
+        "Diagonal Line from Top Left to Bottom Right",
+        [
+            "Diagonale Linie von links oben nach rechts unten",
+            "Ligne diagonale du coin supérieur gauche au coin inférieur droit",
+            "Línea diagonal de la esquina superior izquierda a la inferior derecha",
+            "左上から右下への斜線",
+            "从左上到右下的对角线",
+        ],
+    ),
+    (
+        "Diagonal Line from Top Right to Bottom Left",
+        [
+            "Diagonale Linie von rechts oben nach links unten",
+            "Ligne diagonale du coin supérieur droit au coin inférieur gauche",
+            "Línea diagonal de la esquina superior derecha a la inferior izquierda",
+            "右上から左下への斜線",
+            "从右上到左下的对角线",
+        ],
+    ),
+    (
+        "Crossed Diagonal Lines",
+        ["Gekreuzte diagonale Linien", "Lignes diagonales croisées", "Líneas diagonales cruzadas", "交差する斜線", "交叉对角线"],
+    ),
+    ("Line Stroke", ["Linienkontur", "Contour de ligne", "Trazo de línea", "斜線の線", "线条描边"]),
+    ("Draw:", ["Zeichnen:", "Dessin :", "Dibujar:", "描画:", "绘制："]),
+    ("Diagonal In Front", ["Diagonale im Vordergrund", "Diagonale au premier plan", "Diagonal delante", "斜線を前面へ", "对角线置前"]),
+    ("Content In Front", ["Inhalt im Vordergrund", "Contenu au premier plan", "Contenido delante", "内容を前面へ", "内容置前"]),
     ("Cell Stroke", ["Zellkontur", "Contour de cellule", "Trazo de celda", "セルの線", "单元格描边"]),
     ("Cell Fill", ["Zellfläche", "Fond de cellule", "Relleno de celda", "セルの塗り", "单元格填色"]),
     ("Cell edges", ["Zellkanten", "Bords de cellule", "Bordes de celda", "セルの境界線", "单元格边缘"]),
@@ -4833,6 +5008,10 @@ pub(super) const TABLE: &[(&str, [&str; 5])] = &[
             "「{name}」のレイヤーオプション…",
             "“{name}”的图层选项…",
         ],
+    ),
+    (
+        "Duplicate Layer \"{name}\"",
+        ["Ebene „{name}“ duplizieren", "Dupliquer le calque « {name} »", "Duplicar capa «{name}»", "レイヤー「{name}」を複製", "复制图层“{name}”"],
     ),
     ("Swatch Name:", ["Farbfeldname:", "Nom de la nuance :", "Nombre de muestra:", "スウォッチ名:", "色板名称:"]),
     (

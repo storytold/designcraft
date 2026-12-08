@@ -1,3 +1,7 @@
+use std::collections::BTreeSet;
+
+use designcraft_doc::AssetId;
+
 use super::chapters::{CHAPTER_MARK, heading_level, starts_chapter};
 use super::css::{char_classes, export_mapping, override_css, para_classes};
 use super::html::asset_path;
@@ -23,6 +27,20 @@ fn close_blocks(list: &mut Option<&str>, pre: &mut Option<(String, bool)>, out: 
 /// nested or cyclic document can't recurse without bound.
 const MAX_DEPTH: usize = 8;
 
+/// The table anchored in `pf` if its anchor run is visible (neither hidden nor deleted).
+fn visible_table<'a>(
+    doc: &Document,
+    st: &'a Story,
+    pf: &story::ParaFormat,
+    base: &CharProps,
+    r: &std::ops::Range<usize>,
+    text: &str,
+) -> Option<&'a Table> {
+    pf.table
+        .and_then(|id| st.tables.get(&id).map(std::sync::Arc::as_ref))
+        .filter(|_| text.find(story::TABLE_ANCHOR).is_some_and(|at| !doc.hides_run(base, st.char_format_of(r.start + at))))
+}
+
 /// Writes stories with their tables and notes, numbering notes across the stories of one export.
 pub(crate) struct StoryWriter<'a, 'f> {
     doc: &'a Document,
@@ -36,6 +54,8 @@ pub(crate) struct StoryWriter<'a, 'f> {
     /// Number shown on the next footnote and endnote of the current story.
     next_footnote: u32,
     next_endnote: u32,
+    /// Where footnote and endnote numbering starts in each story, built once per export.
+    starts: designcraft_doc::numbering::NumberStarts,
     /// Endnotes met so far: (number, list item markup).
     endnotes: Vec<(u32, String)>,
     /// Names each packaged file (a package path, or a data URI for single-file HTML). Without
@@ -72,6 +92,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             endnote_ids: 0,
             next_footnote: 1,
             next_endnote: 1,
+            starts: doc.number_starts(),
             endnotes: Vec::new(),
             img_src,
             images: BTreeMap::new(),
@@ -103,8 +124,8 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
     pub(crate) fn story(&mut self, sid: StoryId, heading_ids: Option<&str>) -> String {
         let Some(st) = self.doc.story(sid) else { return String::new() };
         self.heading_ids = heading_ids.map(str::to_string);
-        self.next_footnote = self.doc.footnote_start(sid);
-        self.next_endnote = self.doc.endnote_start(sid);
+        self.next_footnote = self.starts.footnote(sid);
+        self.next_endnote = self.starts.endnote(sid);
         let mut out = String::new();
         self.paragraphs(st, 0, "", &mut out);
         out
@@ -125,10 +146,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             let Some(text) = st.text.get(r.clone()) else { continue };
             let base = doc.styles.resolve_para(pf).1;
             // A table whose anchor is hidden or deleted is off the page, so it stays out.
-            let table = pf
-                .table
-                .and_then(|id| st.tables.get(&id))
-                .filter(|_| text.find(story::TABLE_ANCHOR).is_some_and(|at| !doc.hides_run(&base, st.char_format_of(r.start + at))));
+            let table = visible_table(doc, st, pf, &base, &r, text);
             let only_table = table.is_some() && text.chars().all(|c| c == story::TABLE_ANCHOR || c.is_whitespace());
             if !only_table || !lead.is_empty() {
                 // Export Tagging: the style's element and class.
@@ -303,14 +321,16 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         let doc = self.doc;
         let Content::Graphic(g) = &it.content else { return None };
         let a = doc.assets.get(&g.asset)?;
-        if a.data.is_empty() {
+        // Linked bytes aren't read here: the graphic is left out like one without data.
+        let data = a.data.embedded_bytes()?.as_slice();
+        if data.is_empty() {
             return None;
         }
         let mime = safe_mime(&a.mime);
         // Video and sound: an HTML5 player (with the poster, when there is one).
         if let Some(kind) = designcraft_doc::media_kind(mime) {
             let name = asset_path("media", a, mime);
-            self.images.insert(name.clone(), (mime, a.data.as_slice()));
+            self.images.insert(name.clone(), (mime, data));
             let m = it.media.clone().unwrap_or_default();
             let mut attrs = String::new();
             for (on, attr) in [(m.controls, " controls=\"controls\""), (m.play_on_page_load, " autoplay=\"autoplay\""), (m.looping, " loop=\"loop\"")]
@@ -319,25 +339,27 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                     attrs.push_str(attr);
                 }
             }
-            if let Some(pa) = m.poster.and_then(|p| doc.assets.get(&p)) {
+            if let Some(pa) = m.poster.and_then(|p| doc.assets.get(&p))
+                && let Some(poster) = pa.data.embedded_bytes()
+            {
                 let poster_mime = safe_mime(&pa.mime);
                 let pn = asset_path("images", pa, poster_mime);
-                self.images.insert(pn.clone(), (poster_mime, pa.data.as_slice()));
+                self.images.insert(pn.clone(), (poster_mime, poster.as_slice()));
                 if kind == "video" {
-                    attrs.push_str(&format!(" poster=\"{}\"", xml_attr(&img_src(&pn, poster_mime, &pa.data))));
+                    attrs.push_str(&format!(" poster=\"{}\"", xml_attr(&img_src(&pn, poster_mime, poster))));
                 }
             }
-            let markup = format!("<{kind} src=\"{}\"{attrs}>{}</{kind}>", xml_attr(&img_src(&name, mime, &a.data)), xml_text(&a.name));
+            let markup = format!("<{kind} src=\"{}\"{attrs}>{}</{kind}>", xml_attr(&img_src(&name, mime, data)), xml_text(&a.name));
             return Some((markup, true));
         }
         let name = asset_path("images", a, mime);
-        self.images.insert(name.clone(), (mime, a.data.as_slice()));
+        self.images.insert(name.clone(), (mime, data));
         // Alt text from Object Export Options; without one the image counts as decorative
         // (`alt=""`): a file name read aloud helps nobody.
         if it.alt_text.trim().is_empty() {
             self.no_alt.push(a.name.clone());
         }
-        Some((format!("<img src=\"{}\" alt=\"{}\"/>", xml_attr(&img_src(&name, mime, &a.data)), xml_attr(&it.alt_text)), false))
+        Some((format!("<img src=\"{}\" alt=\"{}\"/>", xml_attr(&img_src(&name, mime, data)), xml_attr(&it.alt_text)), false))
     }
 
     /// The footnote whose reference is at byte `pos` of `st`: a note reference in `out`, the note
@@ -486,4 +508,102 @@ fn run_text(doc: &Document, raw: &str, left: &mut usize) -> String {
 /// it. Endnote references link to the endnotes section that the full export ends with.
 pub fn story_html(doc: &Document, sid: StoryId) -> String {
     StoryWriter::new(doc, true, None).story(sid, None)
+}
+
+/// Assets [`StoryWriter::graphic`] reads for `it`: its graphic asset and a media frame's poster.
+pub(crate) fn collect_graphic_assets(doc: &Document, it: &Item, out: &mut BTreeSet<AssetId>) {
+    let Content::Graphic(g) = &it.content else { return };
+    let Some(a) = doc.assets.get(&g.asset) else { return };
+    out.insert(g.asset);
+    if designcraft_doc::media_kind(safe_mime(&a.mime)).is_some()
+        && let Some(poster) = it.media.as_ref().and_then(|m| m.poster)
+        && doc.assets.contains_key(&poster)
+    {
+        out.insert(poster);
+    }
+}
+
+/// Assets a story's exported content reads: visible anchored objects, and recursively its visible
+/// tables, footnotes and endnotes up to [`MAX_DEPTH`].
+pub(crate) fn collect_story_assets(doc: &Document, st: &Story, depth: usize, out: &mut BTreeSet<AssetId>) {
+    if st.objects.is_empty() && st.tables.is_empty() && st.notes.is_empty() && st.endnotes.is_empty() {
+        return;
+    }
+    let marks = |c: char| -> Vec<usize> { st.text.match_indices(c).map(|(i, _)| i).collect() };
+    let obj_marks = if st.objects.is_empty() { Vec::new() } else { marks(OBJECT_MARK) };
+    let foot_refs = if depth < MAX_DEPTH && !st.notes.is_empty() { marks(FOOTNOTE_REF) } else { Vec::new() };
+    let end_refs = if depth < MAX_DEPTH && !st.endnotes.is_empty() { marks(ENDNOTE_REF) } else { Vec::new() };
+    let runs: Vec<(std::ops::Range<usize>, &story::CharFormat)> =
+        if !obj_marks.is_empty() || !foot_refs.is_empty() || !end_refs.is_empty() { st.runs().collect() } else { Vec::new() };
+    for (r, pf) in st.para_ranges().into_iter().zip(&st.paras) {
+        let Some(text) = st.text.get(r.clone()) else { continue };
+        let base = doc.styles.resolve_para(pf).1;
+        let table = visible_table(doc, st, pf, &base, &r, text);
+        let only_table = table.is_some() && text.chars().all(|c| c == story::TABLE_ANCHOR || c.is_whitespace());
+        if !only_table && !runs.is_empty() {
+            let first = runs.partition_point(|(rr, _)| rr.end <= r.start);
+            for (rr, f) in runs.iter().skip(first).take_while(|(rr, _)| rr.start < r.end) {
+                let a = rr.start.max(r.start);
+                let b = rr.end.min(r.end);
+                if a >= b || doc.hides_run(&base, f) {
+                    continue;
+                }
+                let Some(raw) = st.text.get(a..b) else { continue };
+                for (i, c) in raw.char_indices() {
+                    if c == OBJECT_MARK {
+                        let k = obj_marks.partition_point(|&p| p < a + i);
+                        if let Some(o) = st.objects.get(k) {
+                            o.item.walk(&mut |it| collect_graphic_assets(doc, it, out));
+                        }
+                    } else if depth < MAX_DEPTH && c == FOOTNOTE_REF {
+                        let k = foot_refs.partition_point(|&p| p < a + i);
+                        if let Some(note) = st.notes.get(k) {
+                            collect_story_assets(doc, &note.text, depth + 1, out);
+                        }
+                    } else if depth < MAX_DEPTH && c == ENDNOTE_REF {
+                        let k = end_refs.partition_point(|&p| p < a + i);
+                        if let Some(note) = st.endnotes.get(k) {
+                            collect_story_assets(doc, &note.text, depth + 1, out);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(t) = table
+            && depth < MAX_DEPTH
+        {
+            collect_table_assets(doc, t, depth + 1, out);
+        }
+    }
+}
+
+fn collect_table_assets(doc: &Document, t: &Table, depth: usize, out: &mut BTreeSet<AssetId>) {
+    let (nr, nc) = (t.nrows(), t.ncols());
+    if nr.checked_mul(nc) != Some(t.cells.len()) {
+        return;
+    }
+    let (h, f) = (t.header_rows(), t.footer_rows());
+    let body_end = nr.saturating_sub(f).max(h);
+    let mut covered = vec![false; t.cells.len()];
+    for rows in [0..h, h..body_end, body_end..nr] {
+        for r in rows.clone() {
+            for c in 0..nc {
+                let i = r * nc + c;
+                if covered.get(i).copied().unwrap_or(true) {
+                    continue;
+                }
+                let Some(cell) = t.cells.get(i) else { continue };
+                let rs = (cell.row_span.max(1) as usize).min(rows.end.saturating_sub(r));
+                let cs = (cell.col_span.max(1) as usize).min(nc.saturating_sub(c));
+                for rr in r..r.saturating_add(rs) {
+                    for cc in c..c.saturating_add(cs) {
+                        if let Some(slot) = covered.get_mut(rr * nc + cc) {
+                            *slot = true;
+                        }
+                    }
+                }
+                collect_story_assets(doc, &cell.text, depth, out);
+            }
+        }
+    }
 }
