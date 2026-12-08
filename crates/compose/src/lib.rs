@@ -5465,20 +5465,37 @@ fn free_slots(f: &FrameSpec, col: Rect, y0: f64, y1: f64, desc: f64, size: f64, 
 /// that wide. The width is the widest the line gets as the breaker sets it: each cut it weighs,
 /// after a glyph, with the mojikumi spacing the line's start takes and the spacing its end takes
 /// there ([`mojikumi::edges`]). So a negative advance doesn't give back width the breaker has
-/// already met, and a line end that takes space back is measured with it. A tab, whose width only
-/// the line's layout finds, or a forced break, after which more lines follow, keeps `floor`. The
-/// glyphs are read only until one of those decides it.
+/// already met, and a line end that takes space back is measured with it. Spaces count only once
+/// a glyph follows them: before the paragraph's end or a forced break they hang, taking no room on
+/// the line (`hangs` in the breaker's items). After a column, frame or page break the text goes
+/// on in the next column or frame, so no line follows in this one.
+///
+/// `floor` stays for a line with nothing to set (an empty paragraph, the line a trailing forced
+/// line break leaves): it has no text that a narrower segment would hold. It stays too for a tab,
+/// whose width only the line's layout finds, or a forced line break, after which more lines
+/// follow. The glyphs are read only until one of those decides it.
 fn rest_width(glyphs: &[Glyph], ind: f64, floor: f64) -> f64 {
     let mut rest = ind + glyphs.first().map_or(0.0, |g| g.moji.start);
-    let mut widest = rest;
+    // None until a glyph that doesn't hang is measured.
+    let mut widest: Option<f64> = None;
+    let mut spaces = 0.0;
     for g in glyphs {
-        if widest >= floor || g.ch == '\t' || g.ch == story::RIGHT_INDENT_TAB || breaker::is_forced(g.ch) {
+        if widest.is_some_and(|w| w >= floor) || g.ch == '\t' || g.ch == story::RIGHT_INDENT_TAB || g.ch == story::FORCED_LINE_BREAK {
             return floor;
         }
-        rest += g.adv;
-        widest = widest.max(rest + g.moji.end);
+        if story::is_break_char(g.ch) {
+            break;
+        }
+        if g.is_space() {
+            spaces += g.adv;
+            continue;
+        }
+        let before = widest.unwrap_or(rest);
+        rest += spaces + g.adv;
+        spaces = 0.0;
+        widest = Some(before.max(rest + g.moji.end));
     }
-    widest.min(floor)
+    widest.map_or(floor, |w| w.min(floor))
 }
 
 /// Line slots for the breaker: the free segments of each line from baseline `first` down, `lead`

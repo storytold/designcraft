@@ -10724,32 +10724,91 @@ fn oval_frame_keeps_lines_an_inset_inside_the_outline() {
 
 /// A short paragraph in a small round frame is set where it fits (#3734): a band narrower than
 /// 1.5 em isn't a sliver when it holds the rest of the paragraph. A one-digit number at 24 pt in a
-/// 37 pt circle was overset, as no band of the circle is 1.5 em wide from the line's top to its
-/// descent. Longer text still leaves such bands empty (`oval_frame_sets_lines_inside_the_ellipse`).
+/// 37 pt circle was overset, as no band of the circle from the line's top to its descent is 1.5 em
+/// of the paragraph's 12 pt base size wide. A trailing space hangs outside the line, as the breaker
+/// sets it, so the number with one is set the same. Longer text still leaves such bands empty
+/// (`oval_frame_sets_lines_inside_the_ellipse`).
 #[test]
 fn a_number_in_a_small_round_frame_is_set() {
     let r = Rect::new(0.0, 0.0, 37.0, 37.0);
-    let (mut d, sid, fid) = doc_with("9", r, ParaAttrs { align: Some(Align::Center), ..Default::default() });
-    let it = d.item_mut(fid).unwrap();
-    it.path = designcraft_geom::shapes::ellipse(r);
-    it.text_frame_mut().unwrap().options.inset = [0.0; 4];
-    d.story_mut(sid).unwrap().format_chars(0..1, |f| f.over.size = Some(24.0));
-    let cs = compose_story(&d, sid, &ComposeOptions::default());
-    assert!(!cs.is_overset(), "the digit is set");
-    let lines = all_lines(&cs);
-    assert_eq!(lines.len(), 1);
-    let l = lines[0];
-    assert!(l.x1 - l.x0 < 36.0, "in a band narrower than 1.5 em: {}..{}", l.x0, l.x1);
-    for p in line_corners(l) {
-        assert!(in_ellipse(r, p), "line corner {p:?} outside the circle");
+    let set = |text: &str| {
+        let (mut d, sid, fid) = doc_with(text, r, ParaAttrs { align: Some(Align::Center), ..Default::default() });
+        let it = d.item_mut(fid).unwrap();
+        it.path = designcraft_geom::shapes::ellipse(r);
+        it.text_frame_mut().unwrap().options.inset = [0.0; 4];
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(24.0));
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let mut slots = Vec::new();
+    for text in ["9", "9 "] {
+        let cs = set(text);
+        assert!(!cs.is_overset(), "{text:?} is set");
+        let lines = all_lines(&cs);
+        assert_eq!(lines.len(), 1, "{text:?}");
+        let l = lines[0];
+        assert!(l.x1 - l.x0 < 18.0, "{text:?} in a band narrower than 1.5 em: {}..{}", l.x0, l.x1);
+        for p in line_corners(l) {
+            assert!(in_ellipse(r, p), "{text:?}: line corner {p:?} outside the circle");
+        }
+        let digit = l.glyphs.iter().find(|g| g.visible && g.rendered_char == '9').unwrap();
+        assert!(digit.x >= l.x0 - 1e-6 && digit.x + digit.adv <= l.x1 + 1e-6, "{text:?}: the digit stays in its slot");
+        slots.push((l.baseline, l.x0, l.x1));
     }
-    let digit = l.glyphs.iter().find(|g| g.visible).unwrap();
-    assert!(digit.x >= l.x0 - 1e-6 && digit.x + digit.adv <= l.x1 + 1e-6, "the digit stays in its slot");
+    assert_eq!(slots[0], slots[1], "the trailing space takes no room");
+}
+
+/// An empty line in a shaped frame keeps the 1.5 em minimum (#3734): it has no text that a
+/// narrower band would hold, so it moves down to a band 1.5 em wide as before, and the text after
+/// it with it. Here an empty paragraph, a paragraph of spaces and the empty line a trailing forced
+/// line break leaves, near a triangle's apex.
+#[test]
+fn an_empty_line_in_a_shaped_frame_keeps_the_minimum_band() {
+    use designcraft_doc::story::FORCED_LINE_BREAK;
+    use designcraft_geom::{Anchor, PathData, Point, SubPath};
+    let r = Rect::new(0.0, 0.0, 120.0, 120.0);
+    let triangle = |pts: [(f64, f64); 3]| {
+        PathData::single(SubPath { anchors: pts.iter().map(|&(x, y)| Anchor::corner(Point::new(x, y))).collect(), closed: true })
+    };
+    let up = triangle([(60.0, 0.0), (120.0, 120.0), (0.0, 120.0)]);
+    let down = triangle([(0.0, 0.0), (120.0, 0.0), (60.0, 120.0)]);
+    let cases = [(up.clone(), "\nWord".to_string()), (up, "   \nWord".to_string()), (down, format!("Word{FORCED_LINE_BREAK}").repeat(6))];
+    for (path, text) in cases {
+        let (mut d, sid, fid) = doc_with(&text, r, ParaAttrs { align: Some(Align::Center), ..Default::default() });
+        let it = d.item_mut(fid).unwrap();
+        it.path = path;
+        it.text_frame_mut().unwrap().options.inset = [0.0; 4];
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        assert!(lines.len() >= 2, "{text:?}: {}", lines.len());
+        for l in &lines {
+            assert!(l.x1 - l.x0 >= 18.0 - 1e-6, "{text:?}: a line in a band narrower than 1.5 em: {}..{}", l.x0, l.x1);
+        }
+    }
+}
+
+/// A column or frame break at a paragraph's end leaves no line after it in the frame (#3734):
+/// a number followed by one is set in a small round frame like the number alone.
+#[test]
+fn a_number_with_a_trailing_break_in_a_small_round_frame_is_set() {
+    use designcraft_doc::story::{COLUMN_BREAK, FRAME_BREAK};
+    let r = Rect::new(0.0, 0.0, 37.0, 37.0);
+    for brk in [COLUMN_BREAK, FRAME_BREAK] {
+        let text = format!("9{brk}");
+        let (mut d, sid, fid) = doc_with(&text, r, ParaAttrs { align: Some(Align::Center), ..Default::default() });
+        let it = d.item_mut(fid).unwrap();
+        it.path = designcraft_geom::shapes::ellipse(r);
+        it.text_frame_mut().unwrap().options.inset = [0.0; 4];
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(24.0));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let digit = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).any(|g| g.visible && g.rendered_char == '9');
+        assert!(digit, "{brk:?}: the digit is set");
+    }
 }
 
 /// A short paragraph in a round frame takes a band narrower than 1.5 em only when that band holds
-/// it with its indents, and not when a tab is in it (#3734): "1 2" with a left indent stays on one
-/// line, and a tab, whose width only the line's layout finds, keeps the 1.5 em minimum.
+/// it with its indents, and not when a tab is in it (#3734): a digit with a left indent is set in
+/// a small circle with room for the indent, "1 2" with a left indent stays on one line, and a tab,
+/// whose width only the line's layout finds, keeps the 1.5 em minimum.
 #[test]
 fn a_short_paragraph_in_a_round_frame_takes_a_band_that_holds_its_indents_and_tabs() {
     let set = |d: f64, text: &str, para: ParaAttrs, size: f64| {
@@ -10761,6 +10820,12 @@ fn a_short_paragraph_in_a_round_frame_takes_a_band_that_holds_its_indents_and_ta
         doc.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(size));
         compose_story(&doc, sid, &ComposeOptions::default())
     };
+    let cs = set(37.0, "9", ParaAttrs { left_indent: Some(2.0), ..Default::default() }, 24.0);
+    assert!(!cs.is_overset(), "the indented digit is set");
+    let l = all_lines(&cs)[0];
+    let digit = l.glyphs.iter().find(|g| g.visible && g.rendered_char == '9').unwrap();
+    assert!(digit.x >= l.x0 + 2.0 - 1e-6 && digit.x + digit.adv <= l.x1 + 1e-6, "the digit and its indent stay in the slot");
+
     let cs = set(62.0, "1 2", ParaAttrs { left_indent: Some(2.0), ..Default::default() }, 12.0);
     let lines = all_lines(&cs);
     assert_eq!(lines.len(), 1, "both digits on one line");
@@ -10774,8 +10839,9 @@ fn a_short_paragraph_in_a_round_frame_takes_a_band_that_holds_its_indents_and_ta
 
 /// How wide a segment of a shaped frame must be for the rest of a paragraph (#3734): the text
 /// with the line's indents and the mojikumi spacing at its edges, at its widest, up to the 1.5 em
-/// minimum. A tab, whose width only the line's layout finds, and a forced break, after which more
-/// lines follow, keep the minimum.
+/// minimum. Trailing spaces hang and take no room, and a trailing frame break leaves no line to
+/// follow. A tab, whose width only the line's layout finds, a forced line break, after which more
+/// lines follow, and a line with nothing to set keep the minimum.
 #[test]
 fn a_shaped_frame_segment_holds_the_rest_of_the_paragraph_with_its_indents() {
     let floor = 18.0;
@@ -10791,6 +10857,16 @@ fn a_shaped_frame_segment_holds_the_rest_of_the_paragraph_with_its_indents() {
     let broken = shape_for_script_test("9\u{2028}9");
     assert!(broken.iter().any(|g| g.ch == story::FORCED_LINE_BREAK));
     assert_eq!(rest_width(&broken, 0.0, floor), floor, "a forced break keeps the minimum");
+    assert_eq!(rest_width(&[], 0.0, floor), floor, "an empty line keeps the minimum");
+    assert_eq!(rest_width(&shape_for_script_test("   "), 0.0, floor), floor, "so does a line of spaces");
+    assert_eq!(rest_width(&shape_for_script_test("9  "), 0.0, floor), w, "trailing spaces hang");
+    let framed = shape_for_script_test(&format!("9 {}", story::FRAME_BREAK));
+    assert!(framed.iter().any(|g| g.ch == story::FRAME_BREAK));
+    assert_eq!(rest_width(&framed, 0.0, floor), w, "a frame break ends the rest");
+    let gap = shape_for_script_test("9 9");
+    let inner: f64 = gap.iter().map(|g| g.adv).sum();
+    assert!(inner > 2.0 * w && inner < floor, "{inner}");
+    assert_eq!(rest_width(&gap, 0.0, floor), inner, "a space before a glyph takes room");
     // The spacing mojikumi gives the line's first and last glyphs is in the segment.
     let mut spaced = digit.clone();
     spaced[0].moji.start = 3.0;
