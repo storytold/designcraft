@@ -2506,7 +2506,8 @@ fn table_rows_keep_with_next_row_and_start_in_the_next_frame() {
     let (a, b) = rows_per_frame(|_| {});
     let split = *b.first().unwrap();
     assert!(split > 3, "the first frame holds more than three body rows: {a:?} {b:?}");
-    // Keep with Next Row on rows 2 and 3: rows 2–4 move on together.
+    // Keep with Next Row on rows 2 up to the one before `split` (the second frame's first row
+    // unkept): the run is rows 2 to `split`, and it moves on together.
     let (a2, b2) = rows_per_frame(|t| {
         for row in &mut t.rows[2..split] {
             row.keep_with_next = true;
@@ -2518,8 +2519,12 @@ fn table_rows_keep_with_next_row_and_start_in_the_next_frame() {
     let (a3, b3) = rows_per_frame(|t| t.rows[2].start = designcraft_doc::StartParagraph::NextFrame);
     assert_eq!(a3, vec![1]);
     assert_eq!(b3.first(), Some(&2));
-    // A kept run taller than an empty frame breaks as if not kept, all of it (as InDesign does): it
-    // fills the first frame rather than moving its later rows on.
+    // A kept run that doesn't fit the rest of the first frame, but fits the second, moves there whole.
+    let (a6, b6) = rows_per_frame(|t| t.rows[2..].iter_mut().for_each(|r| r.keep_with_next = true));
+    assert_eq!(a6, vec![1], "{b6:?}");
+    assert_eq!(b6, (2..10).collect::<Vec<_>>());
+    // A kept run taller than the empty frame it starts in breaks as if not kept, all of it (as
+    // InDesign does): it fills that frame rather than moving its later rows on.
     let (a4, b4) = rows_per_frame(|t| t.rows.iter_mut().for_each(|r| r.keep_with_next = true));
     assert_eq!((a4, b4), (a, b));
     // A row that starts in the next frame ends the kept run before it.

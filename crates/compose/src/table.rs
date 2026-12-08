@@ -342,7 +342,10 @@ pub(crate) fn place_table(
         // A row its start option has just moved needs no further move.
         forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| started != Some(r)));
         let room = bottom - (col.y0 + if first_frag || o.repeat_header { sum(0, header) } else { 0.0 });
-        let ge = next_group(&heights, r, (keep_end[r].min(body_end), group_end[r].min(body_end)), room - footer_h, &mut loose);
+        // A run is only judged against an empty column once it is at the top of one that its row
+        // start doesn't still move on from.
+        let at_top = body_placed == 0 && at_col_top && forced.is_none();
+        let ge = next_group(&heights, r, (keep_end[r].min(body_end), group_end[r].min(body_end)), room - footer_h, at_top, &mut loose);
         let gh = sum(r, ge);
         if forced.is_none() && (y + gh + footer_h <= bottom + 0.01 || (body_placed == 0 && at_col_top && reserve == 0.0)) {
             if y + gh + footer_h > bottom + 0.01 && body_placed == 0 && at_col_top && y + gh > bottom + 0.01 {
@@ -413,15 +416,20 @@ fn row_start(start: StartParagraph, at_top: bool, cur: &Cursor, frames: &[FrameS
 }
 
 /// The end of the rows placed together from row `r`: the rows kept with it (`kept`) when they
-/// fit `room` (an empty column's), else those its merged cells hold together (`held`). Rows of a
-/// kept run that can't fit then all break as if not kept (up to `loose`), as in InDesign: the
-/// run fills the column rather than moving its later rows on.
-fn next_group(heights: &[f64], r: usize, (kept, held): (usize, usize), room: f64, loose: &mut usize) -> usize {
+/// fit `room` (an empty column's), else those its merged cells hold together (`held`). A kept run
+/// that can't fit an empty column breaks as if not kept (up to `loose`), as in InDesign: the run
+/// fills the column rather than moving its later rows on. That is judged only at the top of a
+/// column (`at_top`); elsewhere a run that doesn't fit moves on whole and is judged against the
+/// column it lands in.
+fn next_group(heights: &[f64], r: usize, (kept, held): (usize, usize), room: f64, at_top: bool, loose: &mut usize) -> usize {
     let (kept, held) = (kept.max(r + 1), held.max(r + 1));
-    if r >= *loose && heights[r..kept].iter().sum::<f64>() <= room + 0.01 {
+    if r < *loose {
+        return held;
+    }
+    if !at_top || heights[r..kept].iter().sum::<f64>() <= room + 0.01 {
         return kept;
     }
-    *loose = (*loose).max(kept);
+    *loose = kept;
     held
 }
 
