@@ -62,6 +62,8 @@ impl Renderer {
         RICH_BLACK.with(|r| r.set(opts.rich_black));
         PLATE.with(|p| p.set(opts.plate));
         self.kept.begin(doc);
+        // A render that panicked inside a group's silhouette pass left this set.
+        self.bare = false;
         // A kept view had every image drawn.
         self.images_pending = false;
         if let Some(hit) = self.cmyk_view.as_ref().filter(|entry| entry.matches(doc, spreads, width, height, view, opts, inputs)) {

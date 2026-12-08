@@ -46,8 +46,8 @@ pub(crate) fn outset(it: &Item) -> f64 {
 }
 
 /// [`outset`] for an item whose transform stretches lengths by up to `scale`: the blur and the
-/// shadow's distance are spread lengths, but the spread's growth is stroked through the item's
-/// transform and grows with it.
+/// shadow's distance are spread lengths, but the spread's growth is a distance on the device grid
+/// (see [`Renderer::draw_below`]) and grows with the item's transform.
 pub(crate) fn outset_scaled(it: &Item, scale: f64) -> f64 {
     let e = &it.effects;
     let extra = |size: f64, pct: f64| split(size, pct).1 * (scale - 1.0).max(0.0);
@@ -137,14 +137,41 @@ pub(crate) fn gradient_feather_mask(ctx: &mut RenderContext, f: &Frame, it: &Ite
     ctx.pop_layer();
 }
 
+/// The spread-space box of what the object paints: its shape and stroke.
+fn painted_reach(it: &Item, bp: &BezPath, xf: Affine) -> Rect {
+    // The stroke is drawn through `xf`, which stretches it.
+    let sw = if it.stroke.is_none() { 0.0 } else { it.stroke.extent() * max_scale(xf).unwrap_or(1.0) };
+    xf.transform_rect_bbox(bp.bounding_box()).inflate(sw + 1.0, sw + 1.0)
+}
+
+/// What casts an effect below it: the object, its shape, its transform to the spread and the page
+/// it shows on.
+#[derive(Clone, Copy)]
+pub(crate) struct Caster<'a> {
+    pub(crate) it: &'a Item,
+    pub(crate) bp: &'a BezPath,
+    pub(crate) xf: Affine,
+    pub(crate) page: ShownOn,
+}
+
+/// The margin (spread space) round `r`, the box of a text frame, that its ink may reach beyond (italics,
+/// swashes, big initials, type on a path, anchored objects); 0 for anything else. Culling and the
+/// shadow and glow of text share it.
+pub(crate) fn text_margin(it: &Item, r: Rect) -> f64 {
+    match it.content {
+        designcraft_doc::Content::Text(_) => 36.0 + 0.25 * r.width().max(r.height()),
+        _ => 0.0,
+    }
+}
+
 impl Renderer {
     /// Drop shadow and outer glow, below the object (or below a group: cast by its objects
     /// together). `reach` is the spread-space box of what the object paints.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn draw_below(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn, reach: Rect) {
+    pub(crate) fn draw_below(&mut self, ctx: &mut RenderContext, f: &Frame, who: Caster, reach: Rect) {
+        let Caster { it, xf, page, .. } = who;
         let doc = f.doc;
         let e = &it.effects;
-        // The spread's growth stretches with `xf`, as a stroke would.
+        // The spread's growth is measured with the largest stretch of `xf`.
         let scale = max_scale(xf).unwrap_or(1.0);
         let mut below = vec![];
         if e.outer_glow.on {
@@ -183,11 +210,11 @@ impl Renderer {
                 c.set_transform(moved.view);
                 c.push_layer(None, None, None, None, Some(filter));
                 if grow > 0.0 {
-                    if let Some((mask, x0, y0, s)) = me.grown_silhouette(c, &moved, it, bp, xf, page, reach, grow * scale) {
+                    if let Some((mask, x0, y0, s)) = me.grown_silhouette(c, &moved, who, reach, grow * scale, sigma) {
                         place(c, x0, y0, s, mask);
                     }
                 } else {
-                    me.draw_silhouette(c, &moved, it, bp, xf, page);
+                    me.draw_silhouette(c, &moved, who);
                 }
                 c.pop_layer();
             });
@@ -199,7 +226,8 @@ impl Renderer {
 
     /// What casts the object's shadow: a group's objects, without their own effects, else the
     /// object's body.
-    fn draw_silhouette(&mut self, c: &mut RenderContext, fr: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
+    fn draw_silhouette(&mut self, c: &mut RenderContext, fr: &Frame, who: Caster) {
+        let Caster { it, bp, xf, page } = who;
         if it.is_group() || !it.children().is_empty() && !it.has_nested_items() {
             // Child effects stay out: each nesting level would otherwise draw its whole subtree's
             // effects again for every shadow and glow above it.
@@ -213,26 +241,29 @@ impl Renderer {
     }
 
     /// The silhouette (drawn in `fr`, already moved by the effect's offset) grown by `grow`
-    /// (spread space) around what it paints, as black coverage on `c`'s device grid (coarser when
-    /// that would exceed `MAX_SIDE` a side or [`MAX_MASK_PIXELS`] in all). `reach` is
-    /// the spread-space box of what the object paints, before the move. Returns the mask and where it goes on `c`
-    /// (top-left corner, device pixels per mask pixel), or `None` when none of it reaches `c`.
-    #[allow(clippy::too_many_arguments)]
+    /// (spread space) around what it paints, as black coverage laid out on `c`'s device pixels,
+    /// at a coarser grid (each mask pixel covering several device pixels) when `grow` is about
+    /// 1022 device pixels or more, or when the area would exceed `MAX_SIDE` a side or
+    /// [`MAX_MASK_PIXELS`] in all. `reach` is the spread-space box of what the object paints, before
+    /// the move. `sigma` is the blur the mask goes through: what lies that far (3σ) outside `c`
+    /// still blurs into it, so it is drawn. Returns the mask and where it goes on `c` (top-left
+    /// corner, device pixels per mask pixel), or `None` when none of it reaches `c`.
     fn grown_silhouette(
         &mut self,
         c: &RenderContext,
         fr: &Frame,
-        it: &Item,
-        bp: &BezPath,
-        xf: Affine,
-        page: ShownOn,
+        who: Caster,
         reach: Rect,
         grow: f64,
+        sigma: f64,
     ) -> Option<(Arc<Pixmap>, f64, f64, f64)> {
         let grow_px = grow / fr.px;
+        let blur_px = bound(sigma).max(0.0) * 3.0 / fr.px;
         // Within the same pixel budget as a coverage mask: the mask and `dilate`'s buffers grow with it.
-        let o = mask_offscreen(fr.view.transform_rect_bbox(reach), grow_px + 2.0, c.width(), c.height())?;
-        let mut pm = self.draw_offscreen(fr, &o, None, |me, c, fr| me.draw_silhouette(c, fr, it, bp, xf, page));
+        let area = fr.view.transform_rect_bbox(reach).inflate(grow_px + 2.0, grow_px + 2.0);
+        let window = Rect::new(0.0, 0.0, f64::from(c.width()), f64::from(c.height())).inflate(grow_px + blur_px + 2.0, grow_px + blur_px + 2.0);
+        let o = mask_area(area, window, grow_px + 2.0)?;
+        let mut pm = self.draw_offscreen(fr, &o, None, |me, c, fr| me.draw_silhouette(c, fr, who));
         let coverage: Vec<u8> = pm.data().iter().map(|p| p.a).collect();
         let grown = dilate(&coverage, usize::from(o.width), usize::from(o.height), grow_px / o.scale);
         for (p, a) in pm.data_mut().iter_mut().zip(grown) {
@@ -241,28 +272,10 @@ impl Renderer {
         Some((Arc::new(pm), o.x0, o.y0, o.scale))
     }
 
-    /// Draw an item with soft effects: below-effects, the (feathered) body, inner shadow.
-    pub(crate) fn draw_item_fx(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
-        let doc = f.doc;
-        let e = &it.effects;
-        // The stroke and the effects' growth are drawn through `xf`, which stretches them.
-        let scale = max_scale(xf).unwrap_or(1.0);
-        let sw = if it.stroke.is_none() { 0.0 } else { it.stroke.extent() * scale };
-        // Spread-space reach of what the object paints.
-        let reach = xf.transform_rect_bbox(bp.bounding_box()).inflate(sw + 1.0, sw + 1.0);
-        // Glyphs overhang their frame (italics, swashes, big initials): the same margin as culling
-        // gives text frames, so the shadow and glow keep that ink.
-        let below = match it.content {
-            designcraft_doc::Content::Text(_) => {
-                let margin = 36.0 + 0.25 * reach.width().max(reach.height());
-                reach.inflate(margin, margin)
-            }
-            _ => reach,
-        };
-        self.draw_below(ctx, f, it, bp, xf, page, below);
-        // The object, feathered or not, drawn in its own layer and faded there. A basic feather
-        // clips the body to the shape at device resolution; only its blurred mask may be drawn
-        // offscreen at a lower one.
+    /// The object's body, faded by its feathers, if it has any. It is drawn in its own layer and
+    /// faded there. A basic feather clips the body to the shape at device resolution; only its
+    /// blurred mask may be drawn offscreen at a lower one.
+    pub(crate) fn draw_faded(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
         let fading = fades(it);
         let basic = basic_feather(it);
         if fading {
@@ -278,9 +291,22 @@ impl Renderer {
             ctx.pop_layer();
         }
         if fading {
-            self.fade(ctx, f, it, bp, xf, reach);
+            self.fade(ctx, f, it, bp, xf, painted_reach(it, bp, xf));
             ctx.pop_layer();
         }
+    }
+
+    /// Draw an item with soft effects: below-effects, the (feathered) body, inner shadow.
+    pub(crate) fn draw_item_fx(&mut self, ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, xf: Affine, page: ShownOn) {
+        let doc = f.doc;
+        let e = &it.effects;
+        let reach = painted_reach(it, bp, xf);
+        // Glyphs overhang their frame (italics, swashes, big initials): the same margin as culling
+        // gives text frames, so the shadow and glow keep that ink.
+        let margin = text_margin(it, reach);
+        self.draw_below(ctx, f, Caster { it, bp, xf, page }, reach.inflate(margin, margin));
+        let fading = fades(it);
+        self.draw_faded(ctx, f, it, bp, xf, page);
         if !it.path.is_closed() {
             return;
         }
@@ -983,7 +1009,7 @@ fn moved_frame<'a>(fr: &Frame<'a>, off: Vec2, pad: f64) -> Frame<'a> {
 
 /// Spread-space box of what a group's objects paint (`xf`: the group's spread transform): each
 /// shown object's path through its own transform, widened by its stroke as that transform
-/// stretches it. Walks iteratively, as [`Item::feather_bounds`] does.
+/// stretches it, and by the margin text ink may hang outside its frame. Walks iteratively, as [`Item::feather_bounds`] does.
 pub(crate) fn group_reach(it: &Item, xf: Affine) -> Rect {
     let mut stack: Vec<_> = it.shown_children().map(|c| (c.as_ref(), xf * c.xf)).collect();
     let mut bounds: Option<Rect> = None;
@@ -997,6 +1023,9 @@ pub(crate) fn group_reach(it: &Item, xf: Affine) -> Rect {
         }
         let sw = if c.stroke.is_none() { 0.0 } else { c.stroke.extent() * max_scale(cxf).unwrap_or(1.0) };
         let b = cxf.transform_rect_bbox(c.inner_bounds()).inflate(sw + 1.0, sw + 1.0);
+        // Text ink may hang outside its frame, as it may in a text frame's own shadow.
+        let margin = text_margin(c, b);
+        let b = b.inflate(margin, margin);
         bounds = Some(bounds.map_or(b, |have| have.union(b)));
     }
     bounds.unwrap_or(Rect::ZERO)
@@ -1007,8 +1036,8 @@ pub(crate) fn group_reach(it: &Item, xf: Affine) -> Rect {
 /// than it did. Exact Euclidean distances (Felzenszwalb and Huttenlocher's transform), seeded
 /// with sub-pixel distances from the antialiased edge.
 ///
-/// Partial opacity is kept apart from edge coverage: a pixel's level is the most alpha within the
-/// radius around it, its edge coverage is its alpha against that level, and what the
+/// Partial opacity is kept apart from edge coverage: a pixel's level is the most alpha within a
+/// square around it, of half-width one pixel more than the radius (rounded up), its edge coverage is its alpha against that level, and what the
 /// growth adds reaches at most the level of the nearest painted pixel. A uniformly half-transparent
 /// shape grows as a half-transparent shape; an opaque one grows opaque.
 fn dilate(coverage: &[u8], w: usize, h: usize, radius: f64) -> Vec<u8> {
@@ -1145,7 +1174,13 @@ const MAX_MASK_PIXELS: f64 = 4096.0 * 4096.0;
 /// [`MAX_MASK_PIXELS`] in all. `None` when none of it shows.
 fn mask_offscreen(reach: Rect, spread: f64, width: u16, height: u16) -> Option<Offscreen> {
     let screen = Rect::new(0.0, 0.0, f64::from(width), f64::from(height)).inflate(spread, spread);
-    let r = reach.inflate(spread, spread).intersect(screen);
+    mask_area(reach.inflate(spread, spread), screen, spread)
+}
+
+/// [`mask_offscreen`] for the area `area` (device pixels) within `window`, at a resolution that
+/// keeps the blur's `spread` within [`MAX_BLUR_SPREAD`].
+fn mask_area(area: Rect, window: Rect, spread: f64) -> Option<Offscreen> {
+    let r = area.intersect(window);
     let (x0, y0) = (r.x0.floor(), r.y0.floor());
     let (w, h) = (r.x1.ceil() - x0, r.y1.ceil() - y0);
     if !(w >= 1.0 && h >= 1.0) {
@@ -1825,7 +1860,7 @@ mod tests {
         }
     }
 
-    /// A hardened outer glow is stroked through the item's transform, so a scaled item's glow
+    /// A hardened outer glow grows by the item's transform's largest stretch, so a scaled item's glow
     /// grows with it. The multithreaded renderer draws the glow offscreen, cropped to its reach,
     /// and that reach scales too.
     #[test]

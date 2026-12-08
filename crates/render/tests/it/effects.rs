@@ -545,7 +545,8 @@ fn a_knockout_groups_shadow_follows_what_it_paints() {
     ds.color = "[Black]".into();
     ds.angle = 90.0;
     ds.distance = 40.0;
-    ds.size = 0.0;
+    // A size above 0 with a Spread above 0 is a growth, which takes the grown silhouette.
+    ds.size = 4.0;
     ds.opacity = 1.0;
     let img = render(&d);
     assert!(lum(img.pixel(40, 80)) < 120, "a plain group casts its first object's shadow: {:?}", img.pixel(40, 80));
@@ -637,4 +638,144 @@ fn spread_keeps_the_shadow_of_glyphs_overhanging_their_frame() {
         let img = render_with(&d, threads);
         assert!(ink(&img, bottom + 3), "{threads} threads: the shadow grows past the descenders");
     }
+}
+
+/// A group of rectangles (spread space, cyan) on the first spread.
+fn group_of(d: &mut Document, rects: &[Rect]) -> ItemId {
+    let lid = d.default_layer();
+    let items = rects
+        .iter()
+        .map(|r| {
+            std::sync::Arc::new(Item {
+                fill: Fill::swatch("C=100 M=0 Y=0 K=0"),
+                ..Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(*r))
+            })
+        })
+        .collect();
+    let gid = ItemId(d.alloc());
+    let bounds = rects.iter().fold(rects[0], |a, r| a.union(*r));
+    let mut g = Item::new(gid, lid, Shape::Group, shapes::rectangle(bounds));
+    g.content = designcraft_doc::Content::Group { items };
+    d.insert_item(SpreadRef::Doc(0), g, None).unwrap();
+    gid
+}
+
+/// With Spread, the blur of an object just outside the view reaches into it as it does without
+/// Spread, in single- and multithreaded rendering alike.
+#[test]
+fn spread_shadow_of_an_object_outside_the_view_blurs_in() {
+    let mut d = doc();
+    let id = rect_item(&mut d, Rect::new(-60.0, 60.0, -20.0, 100.0), "[Black]");
+    let ds = &mut d.item_mut(id).unwrap().effects.drop_shadow;
+    ds.on = true;
+    ds.color = "[Black]".into();
+    ds.distance = 0.0;
+    ds.size = 60.0;
+    ds.opacity = 1.0;
+    for threads in [0, 3] {
+        d.item_mut(id).unwrap().effects.drop_shadow.spread = 0.0;
+        let without = lum(render_with(&d, threads).pixel(0, 80));
+        d.item_mut(id).unwrap().effects.drop_shadow.spread = 10.0;
+        let with = lum(render_with(&d, threads).pixel(0, 80));
+        assert!(without < WHITE - 50, "{threads} threads: the blur reaches in: {without}");
+        assert!(with < WHITE - 50 && with <= without + 5, "{threads} threads: with Spread too, and no lighter: {with} against {without}");
+    }
+}
+
+/// An isolated group's objects stay apart from each other, not its effect from the page: a Screen
+/// glow blends with what is behind the group whether the group isolates its objects or not.
+#[test]
+fn an_isolated_groups_glow_blends_with_the_page() {
+    let mut d = doc();
+    rect_item(&mut d, Rect::new(0.0, 0.0, 160.0, 160.0), "C=100 M=0 Y=0 K=0");
+    let gid = group_of(&mut d, &[Rect::new(60.0, 60.0, 100.0, 100.0)]);
+    d.item_mut(gid).unwrap().effects.outer_glow =
+        designcraft_doc::OuterGlow { on: true, color: "C=0 M=0 Y=100 K=0".into(), opacity: 1.0, size: 20.0, spread: 100.0, ..Default::default() };
+    let open = render(&d).pixel(50, 80);
+    let behind = render(&{
+        let mut e = d.clone();
+        e.item_mut(gid).unwrap().effects.outer_glow.on = false;
+        e
+    })
+    .pixel(50, 80);
+    assert_ne!(open, behind, "the glow shows");
+    for (isolate, knockout) in [(true, false), (false, true)] {
+        let g = d.item_mut(gid).unwrap();
+        g.isolate = isolate;
+        g.knockout = knockout;
+        let img = render(&d);
+        for c in 0..4 {
+            assert!(img.pixel(50, 80)[c].abs_diff(open[c]) <= 2, "isolate {isolate}, knockout {knockout}: {:?} against {open:?}", img.pixel(50, 80));
+        }
+    }
+}
+
+/// An object faded out by its feather paints nothing, so it casts no part of its group's shadow.
+#[test]
+fn a_group_member_faded_out_casts_no_shadow() {
+    let mut d = doc();
+    let gid = group_of(&mut d, &[Rect::new(20.0, 20.0, 60.0, 60.0), Rect::new(90.0, 20.0, 130.0, 60.0)]);
+    let g = d.item_mut(gid).unwrap();
+    let designcraft_doc::Content::Group { items } = &mut g.content else { unreachable!() };
+    let faded = std::sync::Arc::make_mut(&mut items[1]);
+    faded.effects.gradient_feather = designcraft_doc::GradientFeather { on: true, start: 0.0, end: 0.0, ..Default::default() };
+    let ds = &mut g.effects.drop_shadow;
+    ds.on = true;
+    ds.color = "[Black]".into();
+    ds.angle = 90.0;
+    ds.distance = 40.0;
+    ds.size = 0.0;
+    ds.opacity = 1.0;
+    for threads in [0, 3] {
+        let img = render_with(&d, threads);
+        assert_eq!(lum(img.pixel(110, 40)), WHITE, "{threads} threads: the faded object paints nothing");
+        assert!(lum(img.pixel(40, 80)) < 120, "{threads} threads: the other object casts its shadow: {:?}", img.pixel(40, 80));
+        assert_eq!(lum(img.pixel(110, 80)), WHITE, "{threads} threads: the faded one casts none");
+    }
+}
+
+/// A knockout group's object the render skips clears nothing, in the group or in its shadow.
+#[test]
+fn a_knockout_group_object_the_render_skips_clears_nothing() {
+    let mut d = doc();
+    let gid = group_of(&mut d, &[Rect::new(20.0, 20.0, 60.0, 60.0), Rect::new(20.0, 20.0, 60.0, 60.0)]);
+    let g = d.item_mut(gid).unwrap();
+    g.knockout = true;
+    let ds = &mut g.effects.drop_shadow;
+    ds.on = true;
+    ds.color = "[Black]".into();
+    ds.angle = 90.0;
+    ds.distance = 40.0;
+    ds.size = 0.0;
+    ds.opacity = 1.0;
+    let designcraft_doc::Content::Group { items } = &g.content else { unreachable!() };
+    let skipped = items[1].id;
+    let mut r = Renderer::new();
+    let opts = RenderOptions { background: Some([255, 255, 255, 255]), hidden: vec![skipped], ..Default::default() };
+    let placed = [Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
+    let img = r.render(&d, &Cache::new(), &placed, (SIZE, SIZE), Affine::IDENTITY, &opts);
+    assert_ne!(lum(img.pixel(40, 40)), WHITE, "the first object is drawn");
+    assert!(lum(img.pixel(40, 80)) < 120, "and casts its shadow: {:?}", img.pixel(40, 80));
+}
+
+/// A group's shadow and glow draw its objects again; the frame counts each once.
+#[test]
+fn a_groups_shadow_does_not_count_its_objects_again() {
+    let mut d = doc();
+    let gid = group_of(&mut d, &[Rect::new(20.0, 20.0, 60.0, 60.0), Rect::new(90.0, 20.0, 130.0, 60.0)]);
+    let count = |d: &Document| {
+        let mut r = Renderer::new();
+        let opts = RenderOptions { background: Some([255, 255, 255, 255]), ..Default::default() };
+        r.render(d, &Cache::new(), &[Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }], (SIZE, SIZE), Affine::IDENTITY, &opts);
+        r.stats.items
+    };
+    let plain = count(&d);
+    let ds = &mut d.item_mut(gid).unwrap().effects.drop_shadow;
+    ds.on = true;
+    ds.color = "[Black]".into();
+    ds.distance = 10.0;
+    ds.size = 4.0;
+    ds.spread = 50.0;
+    ds.opacity = 1.0;
+    assert_eq!(count(&d), plain);
 }
