@@ -120,6 +120,12 @@ pub struct DocState {
     pub fonts: Option<Arc<FontScope>>,
     /// What the open found for its linked files, and their background check.
     pub links: cmd::native_links::OpenLinks,
+    /// Monotonic counter incremented when `edit.undo`/`edit.redo` removes page IDs from `doc`.
+    pub page_removal_seq: u64,
+    /// Minimum `page_removal_seq` still tracked exactly in [`Self::page_removed_at`] after pruning.
+    pub page_removed_floor: u64,
+    /// Latest `page_removal_seq` at which each `PageId` was removed by undo/redo.
+    pub page_removed_at: Arc<std::collections::HashMap<designcraft_doc::PageId, u64>>,
 }
 
 /// A document's font scope ([`designcraft_fonts::FontDb::load_document_fonts`]): its fonts are
@@ -177,6 +183,9 @@ impl DocState {
             preview_record: None,
             fonts: None,
             links: Default::default(),
+            page_removal_seq: 0,
+            page_removed_floor: 0,
+            page_removed_at: Arc::new(std::collections::HashMap::new()),
         }
     }
 
@@ -201,6 +210,9 @@ impl DocState {
             preview_record: self.preview_record,
             fonts: self.fonts.clone(),
             links: self.links.clone(),
+            page_removal_seq: self.page_removal_seq,
+            page_removed_floor: self.page_removed_floor,
+            page_removed_at: Arc::clone(&self.page_removed_at),
         }
     }
     /// The stories of the text selection, selected cells, and selected text frames, in target order without duplicates.
@@ -215,6 +227,34 @@ impl DocState {
             }
         }
         stories
+    }
+
+    /// Records any `PageId`s present in `old_doc` that were dropped from `self.doc` by undo/redo so
+    /// cached UI selections do not carry over if a subsequent command reuses those IDs before UI
+    /// reconciliation runs.
+    pub fn record_removed_pages(&mut self, old_doc: &Document) {
+        const MAX_PAGE_REMOVED_ENTRIES: usize = 1024;
+        let live: std::collections::HashSet<designcraft_doc::PageId> = self.doc.pages().map(|(_, _, p)| p.id).collect();
+        let removed: Vec<_> = old_doc.pages().filter_map(|(_, _, p)| (!live.contains(&p.id)).then_some(p.id)).collect();
+        if !removed.is_empty() {
+            self.page_removal_seq = self.page_removal_seq.saturating_add(1);
+            let seq = self.page_removal_seq;
+            let map = Arc::make_mut(&mut self.page_removed_at);
+            for id in removed {
+                map.insert(id, seq);
+            }
+            if map.len() > MAX_PAGE_REMOVED_ENTRIES {
+                map.retain(|_, &mut s| s == seq);
+                self.page_removed_floor = self.page_removed_floor.max(seq.saturating_sub(1));
+                if map.len() > MAX_PAGE_REMOVED_ENTRIES {
+                    map.clear();
+                    self.page_removed_floor = seq;
+                }
+                if map.capacity() > MAX_PAGE_REMOVED_ENTRIES * 2 {
+                    map.shrink_to(MAX_PAGE_REMOVED_ENTRIES);
+                }
+            }
+        }
     }
 
     /// The document changed: it gets a revision no document state had before. A cancelled
