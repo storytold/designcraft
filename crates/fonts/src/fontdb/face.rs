@@ -1,5 +1,5 @@
 use super::db::NEXT_ID;
-use super::names::{aliases, face_names, name, norm, style_italic, style_weight, wws_names};
+use super::names::{aliases, face_names, legacy_family_differs, name, norm, style_italic, style_weight, wws_names};
 use super::outline::has_serifs;
 use super::{Arc, DrawSettings, FileRef, FontGroup, GlyphId, Location, LocationRef, MetadataProvider, Ordering, OutlinePen, Size, StringId};
 
@@ -108,7 +108,7 @@ pub struct FontFace {
     /// Basic Multilingual Plane coverage bitset, built on first use.
     bmp: std::sync::OnceLock<Box<[u64]>>,
     /// The ideographic em box, read on first use.
-    em: std::sync::OnceLock<((f64, f64), bool)>,
+    em: std::sync::OnceLock<((f64, f64), crate::vertical::EmBoxSource)>,
     /// The ideographic character face box, read on first use.
     icf: std::sync::OnceLock<(f64, f64)>,
     /// The font menu group and native family name, read on first use.
@@ -254,8 +254,16 @@ impl FontFace {
 
     /// [`Self::em_box`] when the font's tables give it, `None` for the 0.88 em fallback.
     pub fn declared_em_box(&self) -> Option<(f64, f64)> {
-        let (b, declared) = *self.em.get_or_init(|| crate::vertical::em_box(self));
-        declared.then_some(b)
+        let (b, source) = *self.em.get_or_init(|| crate::vertical::em_box(self));
+        (source != crate::vertical::EmBoxSource::Assumed).then_some(b)
+    }
+
+    /// [`Self::em_box`] when it is the font's own ideographic em box (`BASE`, or a CJK font's
+    /// one-em typo ascender and descender); `None` for a font that has none, whose em box is
+    /// placed by its cap height or assumed.
+    pub fn ideographic_em_box(&self) -> Option<(f64, f64)> {
+        let (b, source) = *self.em.get_or_init(|| crate::vertical::em_box(self));
+        (source == crate::vertical::EmBoxSource::Ideographic).then_some(b)
     }
 
     /// The ideographic character face (ICF) box (top, bottom) in font units, y up: `BASE`
@@ -277,6 +285,19 @@ impl FontFace {
         self.postscript
             .get_or_init(|| if self.is_variable() { None } else { self.skrifa().and_then(|f| name(&f, &[StringId::POSTSCRIPT_NAME])) })
             .as_deref()
+    }
+    /// The PostScript name of this face as an instance of its variable font (Adobe TN #5902): a
+    /// named instance's name, or one built from the axis values for a point between them. `None`
+    /// for a static face; the default point gets the file's `name` ID 6.
+    ///
+    /// [`Self::postscript_name`] is the file's own `name` ID 6, which names the font's default
+    /// instance: embedding by it put every weight of a variable font into a PDF under one name
+    /// (#1690).
+    pub fn instance_postscript_name(&self) -> Option<String> {
+        if !self.is_variable() {
+            return None;
+        }
+        crate::psname::instance_postscript_name(&self.skrifa()?, &self.coords)
     }
 
     /// Glyph id for `c` (0 = .notdef).
@@ -409,7 +430,17 @@ pub(super) fn make_face(
         .or(axis(b"slnt").map(|v| v.abs() > 0.1))
         .unwrap_or(!matches!(a.style, skrifa::attribute::Style::Normal) || style_italic(&style));
     let family_aliases = aliases(&f, &[StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME]);
-    let style_aliases = aliases(&f, &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME, StringId::SUBFAMILY_NAME]);
+    // A legacy subfamily (name ID 2) names the face within its RIBBI family (ID 1). When that
+    // family isn't the typographic one ("Legacy Sans Black" in "Legacy Sans"), its "Regular" is
+    // no style of this family: a document asking for a Regular the family lacks must see it missing.
+    let ribbi_family_differs = legacy_family_differs(&f);
+    let has_typographic_subfamily = name(&f, &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME]).is_some();
+    let style_ids: &[StringId] = if ribbi_family_differs && has_typographic_subfamily {
+        &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME]
+    } else {
+        &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME, StringId::SUBFAMILY_NAME]
+    };
+    let style_aliases = aliases(&f, style_ids);
     Some(FontFace {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         family,

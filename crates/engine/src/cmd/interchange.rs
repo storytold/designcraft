@@ -17,7 +17,7 @@ use crate::{DocState, EngineError, Result, Session};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "file.exportIdml", "Export IDML…", [], None,
-            "{path?, embedImages?: true} — writes an IDML package to `path`, or returns {base64} without a path; `warnings` names each image written as a link because the embedded-image limit was reached",
+            "{path?, embedImages?: true} — writes an IDML package to `path`, or returns {base64} without a path; `warnings` names each image written as a link because the embedded-image limit was reached, and each Bounding Box crop of a PDF that can't be read, written with only its size, and says when hyphenation exceptions are not written",
             has_doc, export_idml),
         cmd!(noundo "file.openIdml", "Open IDML", [], None,
             "{path | base64, name?} — opens an IDML package, or an InDesign document or template (.indd, .indt: converted to IDML first; its conversion warnings join `warnings`), as a new document (linked images are read next to the file or from its Links/ folder; the fonts in a `Document Fonts` folder beside it load first) → {index, documentFonts, warnings: conversion warnings, package parts missing, font files skipped, GREP styles whose pattern can't compile}",
@@ -28,8 +28,10 @@ pub fn specs() -> Vec<CommandSpec> {
 fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let opts = designcraft_idml::ExportOptions { embed_images: p.get("embedImages").and_then(Value::as_bool).unwrap_or(true) };
-    let layer_doc = with_pdf_layer_variants(&st.doc, opts.embed_images)?;
-    let (bytes, warnings) = designcraft_idml::export_idml_report(layer_doc.as_ref().unwrap_or(&st.doc), &opts);
+    // A data-merge preview's fill is session state: the unfilled template is exported (as
+    // `file.serialize` and the saves write it).
+    let doc = st.preview_stash.as_deref().unwrap_or(st.doc.as_ref());
+    let (bytes, warnings) = idml_bytes(doc, &opts)?;
     let mut out = match str_param(p, "path") {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]
@@ -61,6 +63,58 @@ pub(crate) fn has_applicable_pdf_layer_overrides(doc: &Document) -> bool {
 /// quietly fall back to the file's defaults. Read and write walks also reach table-cell and
 /// note text. Endnote variants are prepared too, but IDML endnote structures/artwork are not
 /// serialized yet (see `docs/pdf-layer-visibility.md`).
+/// `doc` as an IDML package, with its placed PDFs' layer choices (as Export IDML and an IDML save
+/// write it).
+pub(crate) fn idml_bytes(doc: &Document, opts: &designcraft_idml::ExportOptions) -> Result<(Vec<u8>, Vec<String>)> {
+    let (doc, unread) = with_recorded_boxes(doc);
+    let doc = doc.as_ref();
+    let layer_doc = with_pdf_layer_variants(doc, opts.embed_images)?;
+    let (bytes, mut warnings) = designcraft_idml::export_idml_report(layer_doc.as_ref().unwrap_or(doc), opts);
+    warnings.extend(unread);
+    Ok((bytes, warnings))
+}
+
+/// `d` with each Bounding Box crop without a recorded box given the box it is drawn with, in the
+/// PDF page's user space ([`designcraft_doc::Asset::pdf_recorded_box`]). Placing a file records
+/// it, so these are crops placed before it did. IDML export writes that box as the graphic's
+/// `GraphicBounds`, as InDesign does, so the package read back crops to it instead of measuring
+/// again or taking bounds that only give a size. Also → a warning for each placed crop whose box
+/// can't be found because its PDF can't be read: it is written with only its size.
+pub(crate) fn with_recorded_boxes(d: &Document) -> (std::borrow::Cow<'_, Document>, Vec<String>) {
+    use designcraft_doc::PdfCrop;
+    let placed: std::collections::HashSet<_> = d.placed_items().into_iter().filter_map(|i| i.graphic().map(|g| g.asset)).collect();
+    let mut unread = Vec::new();
+    let boxes: Vec<_> = d
+        .assets
+        .values()
+        .filter(|a| {
+            a.pdf_recorded_box.is_none() && matches!(a.pdf_crop, PdfCrop::ContentVisible | PdfCrop::ContentAll) && a.mime == "application/pdf"
+        })
+        .filter_map(|a| {
+            let found = designcraft_render::shown_box(a)
+                .zip(a.data.load().ok())
+                .and_then(|(shown, bytes)| designcraft_render::pdf_user_box(&bytes, a.page as usize, shown));
+            if found.is_none() && placed.contains(&a.id) {
+                unread.push(format!(
+                    "image {} is written with only the size of its Bounding Box crop: its PDF can't be read to find where the crop sits on the page, so the package may crop it elsewhere when opened (relink it and export again)",
+                    a.name
+                ));
+            }
+            Some((a.id, found?))
+        })
+        .collect();
+    if boxes.is_empty() {
+        return (std::borrow::Cow::Borrowed(d), unread);
+    }
+    let mut out = d.clone();
+    for (id, b) in boxes {
+        if let Some(a) = out.assets.get_mut(&id) {
+            std::sync::Arc::make_mut(a).pdf_recorded_box = Some(b);
+        }
+    }
+    (std::borrow::Cow::Owned(out), unread)
+}
+
 fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Document>> {
     let choices: Vec<_> = doc
         .placed_items()
@@ -474,26 +528,37 @@ fn read_packaged_link(link: &str, package: Option<&std::path::Path>) -> Option<(
 }
 
 pub(crate) fn open_idml(s: &mut Session, p: &Value) -> Result<Value> {
-    let (bytes, package, file, title) = if let Some(b) = str_param(p, "base64") {
+    if let Some(b) = str_param(p, "base64") {
         let name = str_param(p, "name").unwrap_or_default();
-        (base64_decode(b), None, name.to_string(), without_document_extension(name).to_string())
-    } else if let Some(path) = str_param(p, "path") {
-        #[cfg(not(target_arch = "wasm32"))]
-        let b = crate::io::read_file(path).map_err(EngineError::Other)?;
-        #[cfg(target_arch = "wasm32")]
-        let b: Vec<u8> = Vec::new();
-        let pp = std::path::Path::new(path);
-        let file = pp.file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string());
-        (b, Some(pp.to_path_buf()), file, pp.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
-    } else {
-        return Err(bad("file.openIdml", "missing `path` or `base64`"));
-    };
+        return import_interchange(s, base64_decode(b), None, name.to_string(), without_document_extension(name).to_string());
+    }
+    let Some(path) = str_param(p, "path") else { return Err(bad("file.openIdml", "missing `path` or `base64`")) };
+    #[cfg(not(target_arch = "wasm32"))]
+    let b = crate::io::read_file(path).map_err(EngineError::Other)?;
+    #[cfg(target_arch = "wasm32")]
+    let b: Vec<u8> = Vec::new();
+    open_idml_file(s, b, path)
+}
+
+/// Open the IDML or InDesign file at `path`, whose content is `bytes`: titled by its file name,
+/// with the fonts in the `Document Fonts` folder beside it.
+pub(crate) fn open_idml_file(s: &mut Session, bytes: Vec<u8>, path: &str) -> Result<Value> {
+    let pp = std::path::Path::new(path);
+    let file = pp.file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string());
+    let title = pp.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    import_interchange(s, bytes, Some(pp), file, title)
+}
+
+/// Import IDML or InDesign `bytes` named `file` as a new document titled `title`. `package` is
+/// the file they were read from, which links resolve against and whose folder's fonts load.
+fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::path::Path>, file: String, title: String) -> Result<Value> {
     let mut warnings = Vec::new();
     // InDesign's previews of linked graphics show while their files are missing (graphic `Self` →
     // preview), as InDesign shows them. One preview can stand for any number of graphics: they
     // share its buffer.
     let mut previews = std::collections::HashMap::new();
-    let bytes = if is_indd(&file, &bytes) {
+    let from_indd = is_indd(&file, &bytes);
+    let bytes = if from_indd {
         // What the converter can't read still comes over as IDML (#21).
         let conversion = craft_indd::convert(&bytes, &file).map_err(|e| {
             EngineError::Other(format!(
@@ -511,20 +576,28 @@ pub(crate) fn open_idml(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         bytes
     };
-    let (mut d, import_warnings, story_ids) = import_report_with_previews(&bytes, package.as_deref(), &previews)?;
+    let (mut d, import_warnings, story_ids) = import_report_with_previews(&bytes, package, &previews)?;
     warnings.extend(import_warnings);
     if !title.is_empty() {
         d.title = title;
     }
-    let (fonts, faces, font_warnings) = match str_param(p, "path").filter(|_| str_param(p, "base64").is_none()) {
+    let (fonts, faces, font_warnings) = match package.and_then(std::path::Path::to_str) {
         Some(path) => super::file::load_document_fonts(&mut d, path),
         None => (None, 0, Vec::new()),
     };
     warnings.extend(font_warnings);
     warnings.extend(super::style::grep_style_warnings(&d));
     let warning_items: Vec<Value> = warnings.iter().map(|w| warning_item(&d, &story_ids, w).map_or(Value::Null, |i| json!(i.0))).collect();
-    // Never save over the .idml or .indd with the native format: the document starts unsaved.
-    let mut st = DocState::new(d, None);
+    // Saving IDML (Preferences › File Handling): an opened .idml file is the document's file, and
+    // Save writes IDML back to it. Anything else starts unsaved, so neither a converted .indd nor a
+    // file that isn't named .idml is ever overwritten (nor is any .idml with the native format).
+    let path = match s.prefs.save_format {
+        crate::SaveFormat::Idml if !from_indd => {
+            package.and_then(std::path::Path::to_str).filter(|path| crate::SaveFormat::of_path(path) == crate::SaveFormat::Idml).map(str::to_string)
+        }
+        _ => None,
+    };
+    let mut st = DocState::new(d, path);
     st.fonts = fonts;
     let i = s.add_document(st);
     Ok(json!({"index": i, "documentFonts": faces, "warnings": warnings, "warningItems": warning_items}))
@@ -568,6 +641,24 @@ mod tests {
 
     use super::*;
 
+    /// During a data-merge preview, Export IDML (which the web build's Save uses with IDML chosen)
+    /// writes the unfilled template, as Save does: the preview's fill is session state.
+    #[test]
+    fn idml_export_during_a_data_merge_preview_writes_the_template() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": ""})).unwrap();
+        let sid = s.doc().unwrap().doc.item(designcraft_doc::ItemId(r["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+        s.execute("data.source.select", &json!({"bytes": crate::cmd::base64_encode(b"x\nfilled-record\n"), "name": "d.csv"})).unwrap();
+        s.execute("data.placeholder.add", &json!({"field": "x", "story": sid.0, "at": 0})).unwrap();
+        s.execute("data.preview", &json!({"record": 1})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "filled-record");
+        let b64 = s.execute("file.exportIdml", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
+        let back = designcraft_idml::import_idml(&crate::cmd::base64_decode(&b64)).unwrap();
+        assert!(back.stories.values().all(|st| !st.text.contains("filled-record")), "the preview's fill isn't exported");
+        assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "filled-record", "the preview stays on screen");
+    }
+
     fn linked_idml(link: &str, embed_images: bool) -> Result<(Vec<u8>, Vec<u8>)> {
         let png = designcraft_render::Rendered { width: 2, height: 2, pixels: vec![255; 16] }.to_png();
         let mut session = Session::new();
@@ -589,7 +680,7 @@ mod tests {
         session.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "text"})).unwrap();
         let idml = designcraft_idml::export_idml_with(&session.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: true });
         let (d, _, story_ids) = import_report_with_previews(&idml, None, &std::collections::HashMap::new()).unwrap();
-        let (self_id, sid) = story_ids.iter().find(|(_, sid)| d.stories.get(*sid).is_some_and(|s| !s.frames.is_empty())).unwrap();
+        let (self_id, sid) = story_ids.iter().find(|(_, sid)| d.stories.get(sid).is_some_and(|s| !s.frames.is_empty())).unwrap();
         let frame = d.stories[sid].frames[0];
         assert_eq!(warning_item(&d, &story_ids, &format!("story {self_id}: something")), Some(frame));
         // The INDD converter names stories by their number, which it writes as `u` + hex.
@@ -875,6 +966,7 @@ mod nested_layer_tests {
 
     // One default placement and two nested placements share bytes. The latter use a legacy
     // nonempty hidden list and explicit all-on, so each needs a different embedded variant.
+    /// Build a document with shared PDF assets in the requested text location.
     fn fixture(location: &str) -> (Session, ItemId, [ItemId; 2]) {
         let pdf = designcraft_render::pdf_hide_layers(&super::super::pdflayers::tests::two_layer_pdf(), &["Red".into()]).unwrap();
         let mut session = Session::new();
@@ -895,7 +987,7 @@ mod nested_layer_tests {
             let ids = [hidden.id, all_on.id];
             let mut nested = Story::new(StoryId(0));
             for item in [hidden, all_on] {
-                nested.insert_object(nested.len(), AnchoredObject { item, position: Default::default() });
+                nested.insert_object(nested.len(), AnchoredObject { item, position: Default::default(), caption_id: None });
             }
             let layer = doc.default_layer();
             let (_, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 200.0), layer, "Body", Default::default()).unwrap();
@@ -964,7 +1056,7 @@ mod nested_layer_tests {
         let mut actual = Vec::new();
         for index in 0..package.len() {
             let mut entry = package.by_index(index).unwrap();
-            if !entry.name().ends_with(".xml") {
+            if !entry.name().unwrap().ends_with(".xml") {
                 continue;
             }
             let mut xml = String::new();
@@ -1013,6 +1105,7 @@ mod nested_layer_tests {
 
     // Duplicating a text frame that holds an anchored placed PDF copies the placement under a
     // fresh id (#1522). Export must apply the choice to both.
+    /// Verify an anchored PDF copy preserves its layer choice through IDML export.
     #[test]
     fn duplicated_frame_keeps_its_anchored_pdf_choice_in_idml() {
         let pdf = designcraft_render::pdf_hide_layers(&super::super::pdflayers::tests::two_layer_pdf(), &["Red".into()]).unwrap();
@@ -1028,7 +1121,7 @@ mod nested_layer_tests {
             let chosen = item.id;
             let layer = doc.default_layer();
             let (frame, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 200.0), layer, "Body", Default::default()).unwrap();
-            doc.story_mut(sid).unwrap().insert_object(0, AnchoredObject { item, position: Default::default() });
+            doc.story_mut(sid).unwrap().insert_object(0, AnchoredObject { item, position: Default::default(), caption_id: None });
             (frame, chosen)
         };
         s.execute("transform.move", &json!({"ids": [frame.0], "dx": 10, "dy": 10, "copy": true})).unwrap();
@@ -1051,6 +1144,7 @@ mod nested_layer_tests {
 
     // Duplication no longer shares anchored ids (#1522), so this fixture forces the shared id.
     // Conflicting choices must not silently select one variant; only the copy's choice changes.
+    /// Verify incompatible PDF layer choices cannot share a placement identifier.
     #[test]
     fn shared_id_with_divergent_pdf_choices_is_rejected() {
         let mut s = Session::new();
@@ -1066,7 +1160,7 @@ mod nested_layer_tests {
             let anchored = item.id;
             let layer = doc.default_layer();
             let (frame, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 200.0), layer, "Body", Default::default()).unwrap();
-            doc.story_mut(sid).unwrap().insert_object(0, AnchoredObject { item, position: Default::default() });
+            doc.story_mut(sid).unwrap().insert_object(0, AnchoredObject { item, position: Default::default(), caption_id: None });
             (frame, anchored)
         };
         s.execute("transform.move", &json!({"ids": [frame.0], "dx": 10, "dy": 10, "copy": true})).unwrap();
