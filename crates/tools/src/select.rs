@@ -48,6 +48,15 @@ enum Drag {
         from: Rect,
         spread: SpreadRef,
     },
+    /// Resizing one turned object along its own axes (see [`turned_box`]): `from` is its box in
+    /// its own space, `to_inner` maps spread points there.
+    ResizeTurned {
+        id: ItemId,
+        handle: usize,
+        from: Rect,
+        to_inner: Affine,
+        spread: SpreadRef,
+    },
     /// Resizing a selected placed graphic by its own bounding-box handles (`from`: its bounds on
     /// the spread at pointer down).
     ContentResize {
@@ -545,9 +554,8 @@ fn selected_graphic(cx: &ToolContext) -> Option<(ItemId, Rect)> {
 /// Screen-pixel half-size of a bounding-box handle's hit square (the drawn square is 6.5 px).
 const HANDLE_HIT_PX: f64 = 6.5;
 
-fn closest_handle(b: Rect, p: Point, tol: f64) -> Option<usize> {
-    handles(b)
-        .iter()
+fn closest_handle(at: [Point; 8], p: Point, tol: f64) -> Option<usize> {
+    at.iter()
         .enumerate()
         .filter(|(_, h)| (h.x - p.x).abs() <= tol && (h.y - p.y).abs() <= tol)
         .min_by(|(_, a), (_, b)| {
@@ -561,7 +569,7 @@ fn closest_handle(b: Rect, p: Point, tol: f64) -> Option<usize> {
 /// A handle of the selected placed graphic's bounding box under `p` (0 TL … 7 L).
 fn content_handle_at(cx: &ToolContext, p: Point) -> Option<(ItemId, usize)> {
     let (id, b) = selected_graphic(cx)?;
-    closest_handle(b, p, cx.tol(HANDLE_HIT_PX)).map(|h| (id, h))
+    closest_handle(handles(b), p, cx.tol(HANDLE_HIT_PX)).map(|h| (id, h))
 }
 
 /// The selected anchored object (not turned by its frame) and the handle of it under `p`.
@@ -581,13 +589,47 @@ fn anchored_select(pl: &crate::anchored::Placed) -> Action {
     Action::Exec("anchored.select".into(), json!({"story": pl.sel.story.0, "index": pl.sel.index}))
 }
 
+/// The box of `it` in its own space when `m` (its own space to the canvas) turns it off the
+/// canvas axes (rotated other than by quarter turns, or skewed), so its bounding box on the canvas
+/// is not its own box. Groups keep the canvas box.
+pub fn turned_box(it: &Item, m: Affine) -> Option<Rect> {
+    let [a, b, c, d, _, _] = m.as_coeffs();
+    let scale = (a.abs() + b.abs() + c.abs() + d.abs()).max(1e-12);
+    // Both the diagonal and the off-diagonal take part: neither upright nor a quarter turn.
+    let off_axes = (a.abs() + d.abs()).min(b.abs() + c.abs()) / scale > 1e-9;
+    if it.is_group() || !off_axes || m.determinant().abs() < 1e-12 {
+        return None;
+    }
+    let r = it.inner_bounds();
+    (r.width() > 0.0 && r.height() > 0.0 && [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite())).then_some(r)
+}
+
+/// The one selected object when it is turned: its id, its box in its own space and the map from
+/// there to the canvas. Not with its content selected: the canvas then shows the upright box.
+fn selected_turned(cx: &ToolContext) -> Option<(ItemId, Rect, Affine)> {
+    if cx.selection.content {
+        return None;
+    }
+    let [id] = cx.selection.items.as_slice() else { return None };
+    let it = cx.doc.item(*id)?;
+    let m = cx.item_canvas_xf(*id)? * it.xf;
+    Some((*id, turned_box(it, m)?, m))
+}
+
+/// The selection's handles on the canvas: on a turned object's own box, else on the bounding box.
+fn selection_handles(cx: &ToolContext) -> Option<[Point; 8]> {
+    if let Some((_, r, m)) = selected_turned(cx) {
+        return Some(handles(r).map(|h| m * h));
+    }
+    Some(handles(cx.selection_bounds()?))
+}
+
 fn handle_at(cx: &ToolContext, p: Point) -> Option<usize> {
     // With a placed graphic selected, the handles are the graphic's, not the frame's.
     if selected_graphic(cx).is_some() {
         return None;
     }
-    let b = cx.selection_bounds()?;
-    closest_handle(b, p, cx.tol(HANDLE_HIT_PX))
+    closest_handle(selection_handles(cx)?, p, cx.tol(HANDLE_HIT_PX))
 }
 
 /// Whether a press at `p` (canvas) lands on a resize or reshape handle of the selection:
@@ -601,11 +643,12 @@ pub fn handle_under(cx: &ToolContext, p: Point, direct: bool) -> bool {
     }
 }
 
-/// Side handles are drawn on the canvas bounding box; fitting uses the frame's local axes and
-/// keeps the opposite local edge/corner (`ref` 0..=8) fixed. Returns `None` when a multi-selection
-/// needs different local axes for the same side handle (e.g. an unrotated frame selected alongside
-/// a 90°-rotated frame). When all selected items share the same local axis but have differing
-/// opposite references, `ref` is omitted so each frame keeps its own default.
+/// Side handles are drawn on the canvas bounding box (a turned object's on its own box); fitting
+/// uses the frame's local axes and keeps the opposite local edge/corner (`ref` 0..=8) fixed.
+/// Returns `None` when a multi-selection needs different local axes for the same side handle (e.g.
+/// an unrotated frame selected alongside a 90°-rotated frame). When all selected items share the
+/// same local axis but have differing opposite references, `ref` is omitted so each frame keeps its
+/// own default.
 fn fitting_params(cx: &ToolContext, handle: usize) -> Option<(&'static str, Option<usize>)> {
     let dir = match handle {
         0 => Point::new(-1.0, -1.0),
@@ -617,6 +660,10 @@ fn fitting_params(cx: &ToolContext, handle: usize) -> Option<(&'static str, Opti
         6 => Point::new(-1.0, 1.0),
         _ => Point::new(-1.0, 0.0),
     };
+    // A turned object's handles sit on its own box: their sides are its own already.
+    if selected_turned(cx).is_some() {
+        return fitting_item_params(Affine::IDENTITY, handle, dir).map(|(axis, rf)| (axis, Some(rf)));
+    }
     let corner = handle.is_multiple_of(2);
     let fallback_axis = if corner {
         "both"
@@ -699,9 +746,19 @@ fn fitting_item_params(xf: designcraft_geom::Affine, handle: usize, dir: Point) 
 
 /// Just outside a corner handle of the selection → rotate.
 fn rotate_zone(cx: &ToolContext, p: Point) -> Option<Point> {
-    let b = cx.selection_bounds()?;
     let inner = cx.tol(HANDLE_HIT_PX);
     let outer = cx.tol(18.0);
+    // A turned object: just outside a corner of its own box.
+    if let Some((_, r, m)) = selected_turned(cx) {
+        let local = m.inverse() * p;
+        let outside = local.x < r.x0 || local.x > r.x1 || local.y < r.y0 || local.y > r.y1;
+        let near = [Point::new(r.x0, r.y0), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)].iter().any(|c| {
+            let d = (m * *c - p).hypot();
+            d > inner && d <= outer
+        });
+        return (outside && near).then(|| m * r.center());
+    }
+    let b = cx.selection_bounds()?;
     for c in [Point::new(b.x0, b.y0), Point::new(b.x1, b.y0), Point::new(b.x1, b.y1), Point::new(b.x0, b.y1)] {
         let d = (c - p).hypot();
         let outside = p.x < b.x0 || p.x > b.x1 || p.y < b.y0 || p.y > b.y1;
@@ -1001,6 +1058,15 @@ impl SelectionTool {
             self.drag = Drag::ContentResize { id, handle, from, spread: loc.spread };
             return vec![Action::Begin("Resize Content".into())];
         }
+        // A turned object resizes along its own axes.
+        if let Some(h) = handle_at(cx, p).filter(|_| !self.direct)
+            && let Some((id, from, _)) = selected_turned(cx)
+            && let (Some(loc), Some(it)) = (cx.doc.find(id), cx.doc.item(id))
+        {
+            let to_inner = (cx.doc.parent_xf(&loc) * it.xf).inverse();
+            self.drag = Drag::ResizeTurned { id, handle: h, from, to_inner, spread: loc.spread };
+            return vec![Action::Begin("Resize".into())];
+        }
         if let Some(h) = handle_at(cx, p).filter(|_| !self.direct)
             && let (Some(b), Some(first)) = (cx.selection_bounds(), cx.selection.items.first())
             && let Some(loc) = cx.doc.find(*first)
@@ -1274,6 +1340,14 @@ impl SelectionTool {
                 vec![Action::Preview(
                     "transform.resize".into(),
                     json!({"from": rect_json(from), "to": rect_json(to), "content": ev.mods.cmd, "distribute": distribute}),
+                )]
+            }
+            Drag::ResizeTurned { id, handle, from, to_inner, spread } => {
+                let to = resize_rect(from, handle, to_inner * cx.layout.to_spread(spread, p), ev.mods);
+                self.guides.clear();
+                vec![Action::Preview(
+                    "transform.resize".into(),
+                    json!({"ids": [id.0], "from": rect_json(from), "to": rect_json(to), "own": true, "content": ev.mods.cmd}),
                 )]
             }
             Drag::AnchoredContent { sel, start, canvas_to_frame, scale_frame } => {
@@ -1552,6 +1626,7 @@ impl Tool for SelectionTool {
                     Drag::Move { .. }
                     | Drag::AnchoredContent { .. }
                     | Drag::Resize { .. }
+                    | Drag::ResizeTurned { .. }
                     | Drag::ContentResize { .. }
                     | Drag::Anchor { .. }
                     | Drag::Rotate { .. }
@@ -1723,7 +1798,7 @@ impl Tool for SelectionTool {
                 v.extend(self.guides.iter().cloned());
                 v
             }
-            Drag::Move { .. } | Drag::Resize { .. } | Drag::Rotate { .. } | Drag::Anchor { .. } => self.guides.clone(),
+            Drag::Move { .. } | Drag::Resize { .. } | Drag::ResizeTurned { .. } | Drag::Rotate { .. } | Drag::Anchor { .. } => self.guides.clone(),
             // The whole graphic shows while it's resized, outside the frame too.
             Drag::ContentResize { id, .. } => vec![Overlay::ContentGhost(*id)],
             // The outline the anchored object will take, and its size at the pointer.
@@ -1811,12 +1886,13 @@ impl Tool for SelectionTool {
         match self.drag {
             Drag::Move { .. } => return Cursor::Move,
             Drag::Resize { handle, .. } => return handle_cursor(handle),
+            Drag::ResizeTurned { handle, .. } => return turned_handle_cursor(cx, handle),
             Drag::Rotate { .. } => return Cursor::Rotate,
             Drag::Corner { .. } => return Cursor::Arrow,
             _ => {}
         }
         if let Some(h) = handle_at(cx, p) {
-            return handle_cursor(h);
+            return turned_handle_cursor(cx, h);
         }
         if self.diamond_at(cx, p).is_some() || self.widget_at(cx, p).is_some() {
             return Cursor::Arrow;
@@ -1862,6 +1938,22 @@ fn handle_cursor(h: usize) -> Cursor {
         2 | 6 => Cursor::ResizeNeSw,
         1 | 5 => Cursor::ResizeV,
         _ => Cursor::ResizeH,
+    }
+}
+
+/// The resize cursor for handle `h`; on a turned object, the one of the four that lies closest
+/// to the direction the handle points on the canvas.
+fn turned_handle_cursor(cx: &ToolContext, h: usize) -> Cursor {
+    let Some((_, r, m)) = selected_turned(cx) else { return handle_cursor(h) };
+    let Some(&at) = handles(r).get(h) else { return handle_cursor(h) };
+    let d = m * at - m * r.center();
+    // Canvas y runs down: 0° is across, 45° down-right, 90° down, 135° down-left.
+    let deg = d.y.atan2(d.x).to_degrees().rem_euclid(180.0);
+    match ((deg + 22.5) / 45.0).floor() as u8 % 4 {
+        0 => Cursor::ResizeH,
+        1 => Cursor::ResizeNwSe,
+        2 => Cursor::ResizeV,
+        _ => Cursor::ResizeNeSw,
     }
 }
 

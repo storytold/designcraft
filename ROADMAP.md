@@ -26,6 +26,10 @@ DesignCraft aims at full Adobe InDesign parity — and to be better: faster, ope
 
 - **2026-12-03** · Agents work in the open window: while the ArtCraft Launcher's *Settings › AI agents* switch names DesignCraft, plain `designcraft-cli mcp` finds the window (token, challenge sign-in), keeps the agent to its agent folders (*Preferences › AI Agents*, `agent_folders`), follows *When DesignCraft Is Closed* when the app is closed and works headless while the switch is off; `mcp --connect` is deprecated (#3551). No readiness percentage change.
 - **2026-11-30** · Hindi, Marathi, Bengali, Assamese, Gujarati, Punjabi, Odia, Tamil, Telugu, Kannada and Malayalam text hyphenates with Santhosh Thottingal's MIT-licensed hyph-utf8 patterns through `hypher`, between syllables and never inside a conjunct. A word of these scripts split at a line end takes no hyphen and keeps no room for one; Sinhala and other scripts keep theirs. Hyphenate Across Column off now also holds when a syllable ends in a glyph drawn out of order (the vowel sign of वि). Original work by dileep2in (#3048). No readiness percentage change.
+- **2026-11-21** · A turned object's selection turns with it: one box on the object's own
+  outline with its handles on the turned corners, instead of a second, upright box around it; a
+  handle drag resizes it along its own axes (`transform.resize` with `own`), and the rotate zone
+  sits outside the turned corners. No readiness percentage change.
 - **2026-11-17** · Estonian is available in the text Language menus and hyphenates through `hypher`'s `hyph-et` patterns (Enn Saar, MIT), including `et` and `et-EE` locale codes. No Estonian spelling dictionary or interface translation. No readiness percentage change.
 - **2026-11-15** · Story targets are checked before they are used: `story.setDirection`, `story.get`,
   `type.fillWithPlaceholder` and `file.exportText` refuse a `story` or `frame` the document doesn't have instead
