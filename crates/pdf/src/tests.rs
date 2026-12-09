@@ -922,6 +922,300 @@ fn anchored_text_frames_are_read_at_their_anchors() {
     assert_eq!(tree, "Document(P(Before P(Inner P(Deeper words)words)after)P(Next paragraph))");
 }
 
+/// `/ListNumbering` values of every `/L` structure element in reading order.
+fn list_numberings(bytes: &[u8]) -> Vec<String> {
+    use hayro_interpret::hayro_syntax::Pdf;
+    use hayro_interpret::hayro_syntax::object::{Dict, Name, Object};
+
+    fn attr_numbering(d: &Dict<'_>) -> Option<String> {
+        let extract = |attr: &Dict<'_>| attr.get::<Name<'_>>(b"ListNumbering").map(|n| n.as_str().to_string());
+        match d.get::<Object<'_>>(b"A")? {
+            Object::Dict(attr) => extract(&attr),
+            Object::Array(arr) => arr.iter::<Dict<'_>>().find_map(|attr| extract(&attr)),
+            _ => None,
+        }
+    }
+
+    fn walk(o: Object<'_>, out: &mut Vec<String>) {
+        match o {
+            Object::Array(a) => a.iter::<Object<'_>>().for_each(|k| walk(k, out)),
+            Object::Dict(d) => {
+                if d.get::<Name<'_>>(b"S").is_some_and(|s| s.as_str() == "L") {
+                    out.push(attr_numbering(&d).unwrap_or_default());
+                }
+                if let Some(k) = d.get::<Object<'_>>(b"K") {
+                    walk(k, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let pdf = Pdf::new(bytes.to_vec()).expect("parse");
+    let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).expect("catalog");
+    let root = catalog.get::<Dict<'_>>(b"StructTreeRoot").expect("structure tree");
+    let mut out = Vec::new();
+    walk(root.get::<Object<'_>>(b"K").expect("elements"), &mut out);
+    out
+}
+
+#[test]
+fn tagged_bulleted_and_two_level_numbered_lists() {
+    use designcraft_doc::{ListType, NumberStyle, ParaAttrs};
+
+    // Bulleted list with default tab separator, then non-tab space separator (label & body stay split).
+    for (sep, want) in [
+        (None, "Document(L(LI(Lbl(•)LBody(Alpha))LI(Lbl(•)LBody(Beta))))"),
+        (Some(" "), "Document(L(LI(Lbl(• )LBody(Alpha))LI(Lbl(• )LBody(Beta))))"),
+    ] {
+        let mut d = doc_with_text("Alpha\nBeta");
+        let sid = *d.stories.keys().next().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_paras(0..st.len(), |f| {
+            f.para.list_type = Some(ListType::Bullets);
+            f.para.list_separator = sep.map(str::to_string);
+        });
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+        assert_eq!(structure(&bytes), want, "sep={sep:?}");
+        assert_eq!(list_numberings(&bytes), ["Disc"], "sep={sep:?}");
+    }
+
+    for (bullet, want_num) in [("◦", "Circle"), ("▪", "Square"), ("–", "None")] {
+        let mut d = doc_with_text("One");
+        let sid = *d.stories.keys().next().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_paras(0..st.len(), |f| {
+            f.para.list_type = Some(ListType::Bullets);
+            f.para.bullet_char = Some(bullet.into());
+        });
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+        assert_eq!(list_numberings(&bytes), [want_num], "bullet={bullet}");
+    }
+
+    // Two-level numbered list: nested level sits as an L inside the parent item's LBody.
+    let mut d = doc_with_text("First\nSub one\nSub two\nSecond");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    for (p, (level, style)) in
+        st.paras.iter_mut().zip([(1, NumberStyle::Arabic), (2, NumberStyle::LowerLetters), (2, NumberStyle::LowerLetters), (1, NumberStyle::Arabic)])
+    {
+        p.para = ParaAttrs {
+            list_type: Some(ListType::Numbers),
+            list_level: Some(level),
+            number_style: Some(style),
+            number_expression: Some("^#.^t".into()),
+            ..Default::default()
+        };
+    }
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(
+        structure(&bytes),
+        "Document(L(LI(Lbl(1.)LBody(FirstL(LI(Lbl(a.)LBody(Sub one))LI(Lbl(b.)LBody(Sub two)))))LI(Lbl(2.)LBody(Second))))"
+    );
+    assert_eq!(list_numberings(&bytes), ["Decimal", "LowerAlpha"]);
+
+    for (style, want_num) in
+        [(NumberStyle::UpperRoman, "UpperRoman"), (NumberStyle::LowerRoman, "LowerRoman"), (NumberStyle::UpperLetters, "UpperAlpha")]
+    {
+        let mut d = doc_with_text("One");
+        let sid = *d.stories.keys().next().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_paras(0..st.len(), |f| {
+            f.para.list_type = Some(ListType::Numbers);
+            f.para.number_style = Some(style);
+        });
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+        assert_eq!(list_numberings(&bytes), [want_num], "style={style:?}");
+    }
+}
+
+#[test]
+fn tagged_export_tag_li_and_numbered_headings() {
+    use designcraft_doc::{ExportTag, ListType, ParagraphStyle};
+
+    // Export Tag `li` on plain paragraphs produces L/LI/LBody with /ListNumbering /None and no empty Lbl.
+    let mut d = doc_with_text("One\nTwo");
+    d.styles_mut().paragraph.push(ParagraphStyle {
+        name: "ListItem".into(),
+        based_on: None,
+        next_style: None,
+        para: Default::default(),
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    d.styles_mut().export_tags.insert("p:ListItem".into(), ExportTag { tag: "li".into(), ..Default::default() });
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    for p in &mut st.paras {
+        p.style = "ListItem".into();
+    }
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(L(LI(LBody(One))LI(LBody(Two))))");
+    assert_eq!(list_numberings(&bytes), ["None"]);
+
+    // Numbered heading keeps its heading tag and keeps its number inside H1.
+    let mut d = doc_with_text("Chapter");
+    d.styles_mut().paragraph.push(ParagraphStyle {
+        name: "NumHeading".into(),
+        based_on: None,
+        next_style: None,
+        para: designcraft_doc::ParaAttrs { list_type: Some(ListType::Numbers), ..Default::default() },
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    d.styles_mut().export_tags.insert("p:NumHeading".into(), ExportTag { tag: "h1".into(), ..Default::default() });
+    let sid = *d.stories.keys().next().unwrap();
+    d.story_mut(sid).unwrap().paras[0].style = "NumHeading".into();
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(H1(1.Chapter))");
+    assert!(list_numberings(&bytes).is_empty());
+}
+
+#[test]
+fn tagged_list_boundaries_nesting_and_embedded_content() {
+    use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource, ListType, ParaAttrs};
+
+    // Bullet list followed by numbered list produces two separate L elements.
+    let mut d = doc_with_text("Bullet\nNumber");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.list_type = Some(ListType::Bullets);
+    st.paras[1].para.list_type = Some(ListType::Numbers);
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(L(LI(Lbl(•)LBody(Bullet)))L(LI(Lbl(1.)LBody(Number))))");
+    assert_eq!(list_numberings(&bytes), ["Disc", "Decimal"]);
+
+    // Named lists A then B, and a restarted list (`start_at = 1`), open distinct L elements.
+    let mut d = doc_with_text("A1\nB1\nR1\nR2");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("A".into()), ..Default::default() };
+    st.paras[1].para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("B".into()), ..Default::default() };
+    st.paras[2].para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("B".into()), start_at: Some(Some(1)), ..Default::default() };
+    st.paras[3].para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("B".into()), ..Default::default() };
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(L(LI(Lbl(1.)LBody(A1)))L(LI(Lbl(1.)LBody(B1)))L(LI(Lbl(1.)LBody(R1))LI(Lbl(2.)LBody(R2))))");
+
+    // Non-1 explicit restart (`start_at = 10`) splits into a new L, while ordinary continuation (`start_at = None`) stays in the same L.
+    let mut d = doc_with_text("First\nSecond\nTenth\nEleventh");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.format_paras(0..st.len(), |f| f.para.list_type = Some(ListType::Numbers));
+    st.paras[2].para.start_at = Some(Some(10));
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(
+        structure(&bytes),
+        "Document(L(LI(Lbl(1.)LBody(First))LI(Lbl(2.)LBody(Second)))L(LI(Lbl(10.)LBody(Tenth))LI(Lbl(11.)LBody(Eleventh))))"
+    );
+    assert_eq!(list_numberings(&bytes), ["Decimal", "Decimal"]);
+
+    // A blank non-list paragraph splits a list, whereas a blank list paragraph keeps one L.
+    let mut d = doc_with_text("One\n\nTwo");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.list_type = Some(ListType::Numbers);
+    st.paras[2].para.list_type = Some(ListType::Numbers);
+    let split = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&split), "Document(L(LI(Lbl(1.)LBody(One)))L(LI(Lbl(1.)LBody(Two))))");
+    d.story_mut(sid).unwrap().paras[1].para.list_type = Some(ListType::Numbers);
+    let kept = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&kept), "Document(L(LI(Lbl(1.)LBody(One))LI(Lbl(2.)LBody(Two))))");
+
+    // An intervening visible table splits a list (whether its anchor paragraph has list_type None or inherits one),
+    // while a deleted table paragraph does not.
+    let mut d = doc_with_text("One\nTwo");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.format_paras(0..st.len(), |f| f.para.list_type = Some(ListType::Bullets));
+    let t = designcraft_doc::Table::new(1, 1, 1, 0, 0, 200.0);
+    let anchor = st.insert_table("One".len(), t);
+    let inherited = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&inherited), "Document(L(LI(Lbl(•)LBody(One)))L(LI(Lbl(•)LBody(Two))))");
+    assert_eq!(list_numberings(&inherited), ["Disc", "Disc"]);
+    d.story_mut(sid).unwrap().paras[1].para.list_type = Some(ListType::None);
+    let non_list = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&non_list), "Document(L(LI(Lbl(•)LBody(One)))L(LI(Lbl(•)LBody(Two))))");
+    assert_eq!(list_numberings(&non_list), ["Disc", "Disc"]);
+    d.story_mut(sid).unwrap().format_chars(anchor..anchor + designcraft_doc::TABLE_ANCHOR.len_utf8() + 1, |f| {
+        f.over.change = Some(designcraft_doc::ChangeMark::Deleted);
+    });
+    let deleted = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&deleted), "Document(L(LI(Lbl(•)LBody(One))LI(Lbl(•)LBody(Two))))");
+    assert_eq!(list_numberings(&deleted), ["Disc"]);
+
+    // An intervening non-list column-break paragraph splits a numbered list into two L elements.
+    let mut d = doc_with_text(&format!("One\n{}\nTwo", designcraft_doc::story::COLUMN_BREAK));
+    let fid = d.spreads[0].items[0].id;
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.list_type = Some(ListType::Numbers);
+    st.paras[2].para.list_type = Some(ListType::Numbers);
+    let col_break = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&col_break), "Document(L(LI(Lbl(1.)LBody(One)))L(LI(Lbl(1.)LBody(Two))))");
+    assert_eq!(list_numberings(&col_break), ["Decimal", "Decimal"]);
+
+    // A tracked-deleted blank paragraph keeps numbering continuous (1., 2.) and stays in one L.
+    let mut d = doc_with_text("One\n\nTwo");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.list_type = Some(ListType::Numbers);
+    st.paras[2].para.list_type = Some(ListType::Numbers);
+    st.format_chars(4..5, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    let deleted_blank = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&deleted_blank), "Document(L(LI(Lbl(1.)LBody(One))LI(Lbl(2.)LBody(Two))))");
+    assert_eq!(list_numberings(&deleted_blank), ["Decimal"]);
+
+    // A non-list paragraph whose text is tracked-deleted without deleting its return restarts numbering and splits into two Ls.
+    let mut d = doc_with_text("One\nGone\nTwo");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.list_type = Some(ListType::Numbers);
+    st.paras[2].para.list_type = Some(ListType::Numbers);
+    st.format_chars(4..8, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    let deleted_text = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&deleted_text), "Document(L(LI(Lbl(1.)LBody(One)))L(LI(Lbl(1.)LBody(Two))))");
+    assert_eq!(list_numberings(&deleted_text), ["Decimal", "Decimal"]);
+
+    // Level jump 1 -> 3 -> 2 -> 1 keeps every nested L inside the previous LI's LBody.
+    let mut d = doc_with_text("Top\nDeep\nMid\nBack");
+    let sid = *d.stories.keys().next().unwrap();
+    for (p, lvl) in d.story_mut(sid).unwrap().paras.iter_mut().zip([1, 3, 2, 1]) {
+        p.para = ParaAttrs { list_type: Some(ListType::Numbers), list_level: Some(lvl), ..Default::default() };
+    }
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(L(LI(Lbl(1.)LBody(TopL(LI(Lbl(1.)LBody(Deep)))L(LI(Lbl(1.)LBody(Mid)))))LI(Lbl(2.)LBody(Back))))");
+
+    // Starting at level 2 then dropping to level 1 closes the level 2 list at the document root.
+    let mut d = doc_with_text("Sub\nMain");
+    let sid = *d.stories.keys().next().unwrap();
+    for (p, lvl) in d.story_mut(sid).unwrap().paras.iter_mut().zip([2, 1]) {
+        p.para = ParaAttrs { list_type: Some(ListType::Bullets), list_level: Some(lvl), ..Default::default() };
+    }
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(L(LI(Lbl(•)LBody(Sub)))L(LI(Lbl(•)LBody(Main))))");
+
+    // Anchored text frame at byte 0 and link annotation go inside LBody, leaving only the bullet in Lbl.
+    let mut d = doc_with_text("Before visit after");
+    let host = *d.stories.keys().next().unwrap();
+    d.story_mut(host).unwrap().format_paras(0.."Before visit after".len(), |f| {
+        f.para.list_type = Some(ListType::Bullets);
+        f.para.list_separator = Some(" ".into());
+    });
+    anchor_text_frame(&mut d, host, 0, "Anchored", 40.0);
+    // `anchor_text_frame` shifted text by the anchor mark.
+    let visit_at = d.story(host).unwrap().text.find("visit").unwrap();
+    d.hyperlinks.push(Hyperlink {
+        id: 1,
+        name: "visit".into(),
+        source: HyperlinkSource::Text { story: host, start: visit_at, end: visit_at + "visit".len() },
+        dest: HyperlinkDest::Url("https://example.com".into()),
+    });
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    // `OBJECT_MARK` at byte 0 emits a carrier space glyph before the anchored frame.
+    assert_eq!(structure(&bytes), "Document(L(LI(Lbl(• )LBody( P(Anchored)Before visit afterLink()))))");
+}
+
 #[test]
 fn column_rules_are_drawn() {
     let rules = |on: bool| {
@@ -1113,6 +1407,26 @@ fn link_annotation_export_refuses_non_web_schemes() {
     assert!(s.contains("https://example.com/button") && s.contains("https://example.com/link"), "safe links export: {s}");
     assert!(!s.contains("file:///etc/passwd"), "a file URL is not exported: {s}");
     assert!(!s.contains("javascript:"), "a javascript URL is not exported: {s}");
+}
+
+/// A non-breaking hyphen the font lacks is drawn as its hyphen-minus, but the PDF's text keeps the
+/// original character, in body text and in a list label (a bullet) alike.
+#[test]
+fn a_substituted_non_breaking_hyphen_keeps_its_text() {
+    use designcraft_doc::ListType;
+    const FAMILY: &str = "DC Test PDF No NB Hyphen";
+    let font = designcraft_fonts::testing::font_mapping(FAMILY, &[('1', '1'), ('K', 'K'), ('-', '-'), (' ', ' ')]).unwrap();
+    designcraft_fonts::FontDb::global().add_font(font);
+    let text = "1\u{2011}K";
+    let mut d = doc_with_text(text);
+    let sid = *d.stories.keys().next().unwrap();
+    d.story_mut(sid).unwrap().format_paras(0..text.len(), |f| {
+        f.chars.font_family = Some(FAMILY.into());
+        f.para.list_type = Some(ListType::Bullets);
+        f.para.bullet_char = Some("\u{2011}".into());
+    });
+    let got = extract_text(&export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap()).concat();
+    assert_eq!(got.split_whitespace().collect::<String>(), "\u{2011}1\u{2011}K", "{got:?}");
 }
 
 /// Each page's annotations: the URI of the link (empty for none) and the rectangle (empty for
@@ -1811,5 +2125,124 @@ fn compressed_images_include_greyscale_tiffs_coloured_by_a_swatch() {
         let s = String::from_utf8_lossy(&r.bytes);
         assert!(s.contains("/PANTONE#20Test"), "still on the spot plate");
         assert_eq!(s.contains("/DCTDecode"), compress_images, "the coverage is a JPEG only when images are compressed");
+    }
+}
+
+/// `image` with an EXIF block whose only tag is Orientation `o`: an APP1 segment for a JPEG, an
+/// eXIf chunk for a PNG.
+fn with_orientation(image: &[u8], o: u16) -> Vec<u8> {
+    let mut tiff = b"II*\0\x08\0\0\0\x01\0".to_vec();
+    tiff.extend([0x12, 0x01, 3, 0, 1, 0, 0, 0]);
+    tiff.extend(o.to_le_bytes());
+    tiff.extend([0; 6]);
+    if image.starts_with(b"\xFF\xD8") {
+        let mut seg = vec![0xFF, 0xE1];
+        seg.extend(((tiff.len() + 8) as u16).to_be_bytes());
+        seg.extend(b"Exif\0\0");
+        seg.extend(&tiff);
+        return [&image[..2], &seg, &image[2..]].concat();
+    }
+    let mut crc = flate2::Crc::new();
+    crc.update(b"eXIf");
+    crc.update(&tiff);
+    let mut chunk = (tiff.len() as u32).to_be_bytes().to_vec();
+    chunk.extend(b"eXIf");
+    chunk.extend(&tiff);
+    chunk.extend(crc.sum().to_be_bytes());
+    // After the signature and IHDR.
+    [&image[..33], &chunk, &image[33..]].concat()
+}
+
+/// Each raster image the page draws: its RGB pixels and the transform from its pixel space (x
+/// right, y down from the top left) to the page.
+fn drawn_images(bytes: &[u8]) -> Vec<(image::RgbImage, kurbo::Affine)> {
+    use hayro_interpret::font::Glyph;
+    use hayro_interpret::{
+        BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, ImageData, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
+        interpret_page,
+    };
+    #[derive(Default)]
+    struct Rec(Vec<(image::RgbImage, kurbo::Affine)>);
+    impl Device<'_> for Rec {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+        fn set_blend_mode(&mut self, _: BlendMode) {}
+        fn draw_path(&mut self, _: &kurbo::BezPath, _: kurbo::Affine, _: &Paint<'_>, _: &PathDrawMode) {}
+        fn push_clip_path(&mut self, _: &ClipPath) {}
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, _: &Glyph<'_>, _: kurbo::Affine, _: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {}
+        fn draw_image(&mut self, image: Image<'_, '_>, transform: kurbo::Affine) {
+            let Image::Raster(raster) = image else { return };
+            raster.with_rgba(
+                |data, _| {
+                    let (w, h, rgb) = match data {
+                        ImageData::Rgb(d) => (d.width, d.height, d.data),
+                        ImageData::Luma(d) => (d.width, d.height, d.data.iter().flat_map(|v| [*v; 3]).collect()),
+                    };
+                    self.0.push((image::RgbImage::from_raw(w, h, rgb).expect("w × h × 3"), transform));
+                },
+                None,
+            );
+        }
+        fn pop_clip_path(&mut self) {}
+        fn pop_transparency_group(&mut self) {}
+    }
+    let pdf = craft_pdf::syntax::Pdf::new(bytes.to_vec()).expect("parse");
+    let cache = InterpreterCache::new();
+    let mut ctx = Context::new(kurbo::Affine::IDENTITY, kurbo::Rect::new(0.0, 0.0, 1.0, 1.0), &cache, pdf.xref(), InterpreterSettings::default());
+    let mut rec = Rec::default();
+    interpret_page(&pdf.pages()[0], &mut ctx, &mut rec);
+    rec.0
+}
+
+/// A photo whose EXIF orientation turns it (a phone photo, or one rotated in Windows Explorer)
+/// shows upright in its frame on the canvas, but went into PDFs as its stored pixels, stretched
+/// into the upright frame (#3212): a JPEG, PNG or WebP passed through as it is must be drawn
+/// upright too.
+#[test]
+fn photos_with_an_exif_orientation_export_upright() {
+    // Four quadrants of distinct colours tell all eight orientations apart.
+    const COLOURS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [0, 0, 0]];
+    let nearest = |p: [u8; 3]| (0..4).min_by_key(|&i| COLOURS[i].iter().zip(p).map(|(a, b)| u32::from(a.abs_diff(b))).sum::<u32>()).unwrap();
+    let (w, h) = (32, 16);
+    let stored = image::RgbImage::from_fn(w, h, |x, y| image::Rgb(COLOURS[usize::from(x >= w / 2) + 2 * usize::from(y >= h / 2)]));
+    for fmt in [image::ImageFormat::Jpeg, image::ImageFormat::Png] {
+        let mut plain = std::io::Cursor::new(Vec::new());
+        stored.write_to(&mut plain, fmt).unwrap();
+        for o in 2..=8u16 {
+            let file = with_orientation(plain.get_ref(), o);
+            assert_eq!(designcraft_images::orientation(&file), o, "{fmt:?} {o}");
+            // What the canvas shows, and the same pixels stored upright, which export as they are.
+            let upright = designcraft_images::decode_rgba(&file).unwrap();
+            let size = upright.dimensions();
+            assert_eq!(size, if o >= 5 { (h, w) } else { (w, h) }, "{fmt:?} {o}");
+            let reference = designcraft_images::png_from_rgba(size.0, size.1, upright.clone().into_raw()).unwrap();
+            let mut d = doc_with_text("x");
+            place(&mut d, file, size);
+            place(&mut d, reference, size);
+            for compress_images in [false, true] {
+                let at = format!("{fmt:?}, orientation {o}, compress images {compress_images}");
+                let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { compress_images, ..Default::default() }).unwrap();
+                assert!(r.warnings.is_empty(), "{at}: {:?}", r.warnings);
+                let [(photo, photo_xf), (_, reference_xf)] = &drawn_images(&r.bytes)[..] else { panic!("{at}: two images") };
+                // From the reference's pixels to the photo's, through the page.
+                let to_photo = photo_xf.inverse() * *reference_xf;
+                let (pw, ph) = (f64::from(photo.width()), f64::from(photo.height()));
+                // The photo fills the reference's box: neither stretched nor skewed out of it.
+                for (x, y) in [(0, 0), (size.0, 0), (0, size.1), (size.0, size.1)] {
+                    let p = to_photo * kurbo::Point::new(f64::from(x), f64::from(y));
+                    let on = |v: f64, end: f64| v.abs() < 1e-3 || (v - end).abs() < 1e-3;
+                    assert!(on(p.x, pw) && on(p.y, ph), "{at}: corner ({x}, {y}) lands at {p:?} of a {pw} × {ph} image");
+                }
+                // Each quadrant of the frame shows what the canvas shows there.
+                for (fx, fy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                    let (ux, uy) = (f64::from(size.0) * fx, f64::from(size.1) * fy);
+                    let p = to_photo * kurbo::Point::new(ux, uy);
+                    let got = nearest(photo.get_pixel(p.x as u32, p.y as u32).0);
+                    let px = upright.get_pixel(ux as u32, uy as u32).0;
+                    let want = nearest([px[0], px[1], px[2]]);
+                    assert_eq!(COLOURS[got], COLOURS[want], "{at}: at ({fx}, {fy}) of the frame");
+                }
+            }
+        }
     }
 }

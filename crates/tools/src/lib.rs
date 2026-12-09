@@ -505,6 +505,15 @@ pub enum Cursor {
     Unthread,
     LoadedGraphic,
     NotAllowed,
+    /// Table row/column/table selection arrow pointing in the given direction (canvas space).
+    TableSelectE,
+    TableSelectSe,
+    TableSelectS,
+    TableSelectSw,
+    TableSelectW,
+    TableSelectNw,
+    TableSelectN,
+    TableSelectNe,
 }
 
 pub trait Tool: Send {
@@ -520,6 +529,13 @@ pub trait Tool: Send {
         Cursor::Arrow
     }
     fn busy(&self) -> bool {
+        false
+    }
+    /// Active document changed: drop tool-local transient gesture state (such as `TypeTool`
+    /// press/selection drags) without discarding an open document-mutating interaction or IME
+    /// composition. Returns `true` if the tool cleared a selection-only interaction that the
+    /// session should settle on the outgoing document.
+    fn clear_document_gesture(&mut self) -> bool {
         false
     }
     /// The tool takes typed text (Type tool with a caret): single-key shortcuts are suppressed.
