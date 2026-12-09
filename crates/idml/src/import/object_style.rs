@@ -38,16 +38,18 @@ impl<'r> Importer<'r> {
     /// An item's object style chain: its applied style, the styles that one is based on, then
     /// `[None]` (cycle-safe).
     pub(super) fn object_style_chain(&mut self, e: &El) -> Vec<El> {
-        self.object_stack(e).styles().iter().cloned().map(crate::xml::from_craft).collect()
+        self.object_chain(e).into_iter().map(crate::xml::from_craft).collect()
     }
 
-    /// The resolved object style chain of item `e`, ending with `[None]`.
-    fn object_stack(&mut self, e: &El) -> &craft_idml::model::ObjectStyleStack {
+    /// The styles of item `e`'s object style chain, ending with `[None]`.
+    fn object_chain(&mut self, e: &El) -> Vec<craft_xml::El> {
         let reference = e.get("AppliedObjectStyle");
         let styles = &self.object_styles;
-        self.object_stacks
-            .entry(reference.map(str::to_owned))
-            .or_insert_with(|| craft_idml::model::ObjectStyleStack::from_styles(styles, reference, true))
+        let chain = self.object_chains.entry(reference.map(str::to_owned)).or_insert_with(|| {
+            let stack = craft_idml::model::ObjectStyleStack::from_styles(styles, reference, true);
+            stack.styles().iter().filter_map(|link| styles.iter().position(|style| style.attr("Self") == link.attr("Self"))).collect()
+        });
+        chain.iter().filter_map(|at| styles.get(*at)).cloned().collect()
     }
 
     /// Object style `id` and the styles it is based on, nearest first (cycle-safe, at most 16).
@@ -57,7 +59,11 @@ impl<'r> Importer<'r> {
     /// off (`ObjectStyle*EffectsCategorySettings`) come from the item alone.
     pub(super) fn with_style(&mut self, e: &El, name: &str) -> Option<El> {
         let model = crate::xml::to_craft(e);
-        self.object_stack(e).merged_child(&model, name).map(crate::xml::from_craft)
+        // The chain alone resolves as it did among all the styles.
+        let chain = self.object_chain(e);
+        craft_idml::model::ObjectStyleStack::from_styles(&chain, e.get("AppliedObjectStyle"), true)
+            .merged_child(&model, name)
+            .map(crate::xml::from_craft)
     }
 
     /// Reads the drop shadow, feather, gradient feather and directional feather of a
