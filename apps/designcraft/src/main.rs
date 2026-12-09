@@ -660,7 +660,7 @@ fn main() -> std::process::ExitCode {
                 app.custom_titlebar = cfg!(target_os = "windows");
                 // The craft UI framework's runtime, before the context's first pass (it refuses to install
                 // inside one): the whole interface is the framework's.
-                app.install_framework(&cc.egui_ctx);
+                app.install_native_framework(&cc.egui_ctx, cc);
                 if nightly {
                     // Installed and updated by the Launcher: never check the stable feed from here.
                     app.set_updates_managed(Some("ArtCraft Launcher"));
