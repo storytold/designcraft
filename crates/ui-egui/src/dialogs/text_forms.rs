@@ -740,8 +740,6 @@ pub(crate) fn justification_form(lang: &str, ui: &mut Ui, d: &mut Dialog, prefix
     let a = Attrs::new(prefix, current);
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let single_words: Vec<(Value, String)> = super::SINGLE_WORD_CHOICES.iter().map(|(value, caption)| (json!(value), tr(caption))).collect();
-    let (single, [paragraph, single_line]) = crate::panels::properties::composer_choice(a.get(d, "composer").as_str());
-    let composers = [(paragraph, tr("Paragraph Composer")), (single_line, tr("Single-line Composer"))];
     Stack::new().id_salt(("justification_form", prefix.to_owned())).fill_width().show(ui, |ui, _| {
         // The spacing table, as the native dialog's: Minimum, Desired and Maximum across, one row each for Word
         // Spacing, Letter Spacing and Glyph Scaling, so the three values of a row compare side by side. Each field is
@@ -781,14 +779,16 @@ pub(crate) fn justification_form(lang: &str, ui: &mut Ui, d: &mut Dialog, prefix
                 }
             });
             field(ui, &tr("Composer:"), "composer", |ui| {
-                // Mixed (null) selects neither; a Japanese composer keeps its kind.
-                let known = !a.get(d, "composer").is_null();
-                let entries: Vec<Entry<String>> = composers.iter().map(|(id, caption)| Entry::new((*id).to_owned(), caption.clone())).collect();
-                let value = if known { Mixed::Same(composers[usize::from(single)].0.to_owned()) } else { Mixed::Mixed };
-                let out =
-                    Segmented::new(tr("Composer:"), Bind::given(value), &entries).id_salt(("justification_composer", prefix.to_owned())).show(ui);
-                if let Some(next) = out.events.committed().cloned() {
-                    a.set(d, "composer", json!(next));
+                // InDesign's Composer list: the Paragraph and Single-line Composers and their World-Ready forms, each
+                // setting `composer` and `worldReady`. Mixed (null) selects none; a Japanese composer keeps its kind.
+                let entries = crate::panels::properties::composer_entries(&a.get(d, "composer"), &a.get(d, "worldReady"));
+                let captions: Vec<String> = entries.iter().map(|entry| tr(entry.0)).collect();
+                let at = entries.iter().position(|entry| entry.1);
+                let picked = select_at(ui, &a.field("composer"), &tr("Composer:"), &captions, at, None, true);
+                if let Some(Value::Object(set)) = picked.and_then(|at| entries.get(at)).map(|entry| entry.2.clone()) {
+                    for (key, value) in set {
+                        a.set(d, &key, value);
+                    }
                 }
             });
         });
