@@ -41,6 +41,30 @@ pub(super) fn name(font: &skrifa::FontRef<'_>, ids: &[StringId]) -> Option<Strin
     ids.iter().find_map(|id| font.localized_strings(*id).english_or_first().map(capped).filter(|s| !s.is_empty()))
 }
 
+/// Only discard legacy style aliases when comparable family names disagree.
+/// Missing translations cannot establish that the name IDs describe different families.
+pub(super) fn legacy_family_differs(font: &skrifa::FontRef<'_>) -> bool {
+    let legacy: Vec<_> = font
+        .localized_strings(StringId::FAMILY_NAME)
+        .take(256)
+        .map(|entry| (entry.language().map(str::to_owned), capped(entry)))
+        .filter(|(_, value)| !value.trim().is_empty())
+        .collect();
+    for entry in font.localized_strings(StringId::TYPOGRAPHIC_FAMILY_NAME).take(256) {
+        let value = capped(&entry);
+        if value.trim().is_empty() {
+            continue;
+        }
+        let mut comparable = legacy.iter().filter(|(language, _)| language.as_deref() == entry.language()).peekable();
+        // Alternate records for this language may match, but a translation for a
+        // different language cannot override a demonstrated family split here.
+        if comparable.peek().is_some() && !comparable.any(|(_, legacy_value)| value.eq_ignore_ascii_case(legacy_value)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// A face's family and style names (the default instance's style for a variable font).
 /// Is a face of `family` and `style` among `faces`?
 pub(super) fn has_face(faces: &[Arc<FontFace>], family: &str, style: &str) -> bool {
@@ -105,6 +129,16 @@ pub(super) fn alternate_names(family: &str) -> impl Iterator<Item = &str> {
 /// The named style part of a style with axis settings (`Bold {wght:650}` → `Bold`).
 pub fn base_style(style: &str) -> &str {
     style.split('{').next().unwrap_or(style).trim()
+}
+
+/// InDesign's name for a variable font at an optical size it set (`Optical Size-37.860 ExtraBold`)
+/// as a named style with that axis value (`ExtraBold {opsz:37.86}`); `None` for any other style.
+pub fn indesign_optical_size(style: &str) -> Option<String> {
+    let rest = style.trim().strip_prefix("Optical Size-")?;
+    let (size, base) = rest.split_once(' ').unwrap_or((rest, ""));
+    let size: f32 = size.parse().ok().filter(|v: &f32| v.is_finite() && *v > 0.0)?;
+    let base = if base.trim().is_empty() { "Regular" } else { base.trim() };
+    Some(format!("{base} {{opsz:{size}}}"))
 }
 
 /// Do two style names name the same face? Spacing, punctuation and case don't count, as when a face
