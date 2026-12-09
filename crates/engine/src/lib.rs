@@ -529,6 +529,8 @@ pub struct Session {
     pub prefs: Prefs,
     pub cache: Arc<Cache>,
     pub(crate) tool: Box<dyn designcraft_tools::Tool>,
+    /// UID of the active document when the current tool gesture/state was established.
+    pub(crate) tool_doc: Option<u64>,
     /// The selection tool a Cmd-held press borrows for one gesture while another tool stays
     /// chosen (#919). Dropped on release.
     pub(crate) temp_tool: Option<Box<dyn designcraft_tools::Tool>>,
@@ -615,6 +617,7 @@ impl Session {
             prefs: Prefs::default(),
             cache: Arc::new(Cache::new()),
             tool: designcraft_tools::create("selection"),
+            tool_doc: None,
             temp_tool: None,
             refused_gesture: false,
             last_selection_tool: "selection",
@@ -717,6 +720,7 @@ impl Session {
             self.stop_data_preview();
             self.unload_place_cursor();
             self.active = Some(i);
+            self.sync_tool_doc();
         }
     }
     pub fn add_document(&mut self, mut d: DocState) -> usize {
@@ -735,6 +739,7 @@ impl Session {
         self.unload_place_cursor();
         self.docs.push(d);
         self.active = Some(self.docs.len() - 1);
+        self.sync_tool_doc();
         self.docs.len() - 1
     }
     /// Put the unfilled template back. Preview is session state and must not be saved.
@@ -763,6 +768,7 @@ impl Session {
             let removed = self.docs.remove(i);
             self.guard_save_removed_history(removed.uid, removed.history);
             self.active = if self.docs.is_empty() { None } else { Some(i.min(self.docs.len() - 1)) };
+            self.sync_tool_doc();
             if self.docs.is_empty() {
                 // Retire this document generation's cache. In-flight render jobs may still
                 // own it, but must not repopulate the idle session's cache after closing.
@@ -808,6 +814,17 @@ impl Session {
         // composition would drop. Queries and recovery saves leave it alone.
         if self.tool.composing() && id != "file.recovery.save" && spec.is_some_and(|c| c.journal || c.undoable) {
             self.end_composition()?;
+        }
+        // A command that changes the document or selection settles an active selection-only tool
+        // gesture first so its open interaction neither suppresses undo nor lets a later Drag or
+        // Escape restore the press-time document over the edit.
+        if id != "file.recovery.save"
+            && let Some(c) = spec
+            && (c.journal || c.undoable)
+            && self.has_selection_interaction()
+            && self.check_enabled(c, id, params).is_ok()
+        {
+            self.settle_selection_gesture();
         }
         self.guarded(id, |s| s.execute_unguarded(id, params, spec))
     }

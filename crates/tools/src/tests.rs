@@ -1779,6 +1779,248 @@ fn type_tool_drags_a_table_column_border() {
 }
 
 #[test]
+fn type_tool_selects_table_columns_rows_and_table_from_edges() {
+    for degrees in [0.0, 90.0] {
+        let (mut d, id) = table_frame(degrees);
+        let sid = d.item(id).unwrap().text_frame().unwrap().story;
+        let tid = *d.story(sid).unwrap().tables.keys().next().unwrap();
+        let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+        let cx = ctx(&d, &s, &c, &l);
+        let it = d.item(id).unwrap();
+        let cs = c.get(&d, sid, None);
+        let frag = &cs.frames[0].tables[0];
+        let xf = cx.item_canvas_xf(id).unwrap() * d.text_xf(it);
+        let col_pt = |col: usize| {
+            let cell = frag.cell(0, col).unwrap();
+            xf * Point::new((cell.rect.x0 + cell.rect.x1) / 2.0, frag.rect.y0 - 2.0)
+        };
+        let row_pt = |row: usize| {
+            let cell = frag.cell(row, 0).unwrap();
+            xf * Point::new(frag.rect.x0 - 2.0, (cell.rect.y0 + cell.rect.y1) / 2.0)
+        };
+        let corner_pt = xf * Point::new(frag.rect.x0 - 3.0, frag.rect.y0 - 3.0);
+
+        let mut t = create("type");
+        assert_eq!(t.cursor(&cx, col_pt(1), Mods::default()), if degrees == 0.0 { Cursor::TableSelectS } else { Cursor::TableSelectW });
+        assert_eq!(t.cursor(&cx, row_pt(1), Mods::default()), if degrees == 0.0 { Cursor::TableSelectE } else { Cursor::TableSelectS });
+        assert_eq!(t.cursor(&cx, corner_pt, Mods::default()), if degrees == 0.0 { Cursor::TableSelectSe } else { Cursor::TableSelectSw });
+
+        // Click col 1, drag to col 2, then back past anchor to col 0; release commits.
+        let c1 = col_pt(1);
+        let c2 = col_pt(2);
+        let c0 = col_pt(0);
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::Down, c1.x, c1.y)),
+            vec![
+                Action::Begin("Select Table".into()),
+                Action::Preview(
+                    "table.select".into(),
+                    serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "cols": [1, 1], "what": "column"})
+                )
+            ]
+        );
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, c2.x, c2.y)),
+            vec![Action::Preview(
+                "table.select".into(),
+                serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "cols": [1, 2], "what": "column"})
+            )]
+        );
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, c0.x, c0.y)),
+            vec![Action::Preview(
+                "table.select".into(),
+                serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "cols": [0, 1], "what": "column"})
+            )]
+        );
+        assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, c0.x, c0.y)), vec![Action::Commit]);
+
+        // Row click + drag selects rows.
+        let r0 = row_pt(0);
+        let r2 = row_pt(2);
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::Down, r0.x, r0.y)),
+            vec![
+                Action::Begin("Select Table".into()),
+                Action::Preview(
+                    "table.select".into(),
+                    serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "rows": [0, 0], "what": "row"})
+                )
+            ]
+        );
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, r2.x, r2.y)),
+            vec![Action::Preview(
+                "table.select".into(),
+                serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "rows": [0, 2], "what": "row"})
+            )]
+        );
+        assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, r2.x, r2.y)), vec![Action::Commit]);
+
+        // Top-start corner click selects the whole table (even on rapid DoubleClick).
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, corner_pt.x, corner_pt.y)),
+            vec![
+                Action::Begin("Select Table".into()),
+                Action::Preview("table.select".into(), serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "what": "table"}))
+            ]
+        );
+        assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, corner_pt.x, corner_pt.y)), vec![Action::Commit]);
+
+        // With a whole column selected, clicking another column's top edge selects it instead of starting cell_drag;
+        // Shift+click extends from the selected column.
+        let col0_sel = Selection {
+            cells: Some(designcraft_doc::TableSel { story: sid, table: tid, range: designcraft_doc::CellRange::new(0, 0, 2, 0) }),
+            text: Some(designcraft_doc::TextSel::caret(sid, 0)),
+            ..Default::default()
+        };
+        let cx_sel = ctx(&d, &col0_sel, &c, &l);
+        assert_eq!(
+            t.pointer(&cx_sel, &PointerEvent::new(PointerKind::Down, c2.x, c2.y)),
+            vec![
+                Action::Begin("Select Table".into()),
+                Action::Preview(
+                    "table.select".into(),
+                    serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "cols": [2, 2], "what": "column"})
+                )
+            ]
+        );
+        assert_eq!(t.pointer(&cx_sel, &PointerEvent::new(PointerKind::Up, c2.x, c2.y)), vec![Action::Commit]);
+        let shift = Mods { shift: true, ..Mods::default() };
+        assert_eq!(
+            t.pointer(&cx_sel, &PointerEvent::new(PointerKind::Down, c2.x, c2.y).with_mods(shift)),
+            vec![
+                Action::Begin("Select Table".into()),
+                Action::Preview(
+                    "table.select".into(),
+                    serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "cols": [0, 2], "what": "column"})
+                )
+            ]
+        );
+        assert_eq!(t.pointer(&cx_sel, &PointerEvent::new(PointerKind::Up, c2.x, c2.y)), vec![Action::Commit]);
+
+        // Locked text frame still allows selecting columns/rows/table from edges, while inner borders stay inactive.
+        d.item_mut(id).unwrap().locked = true;
+        let cx_locked = ctx(&d, &s, &c, &l);
+        assert_eq!(t.cursor(&cx_locked, col_pt(0), Mods::default()), if degrees == 0.0 { Cursor::TableSelectS } else { Cursor::TableSelectW });
+        let border_pt =
+            xf * Point::new(frag.cell(1, 0).unwrap().rect.x1, (frag.cell(1, 0).unwrap().rect.y0 + frag.cell(1, 0).unwrap().rect.y1) / 2.0);
+        assert_eq!(t.cursor(&cx_locked, border_pt, Mods::default()), Cursor::Text);
+    }
+
+    // RTL table: start edge is physical right, top-right corner points south-west.
+    let (mut d, id) = table_frame(0.0);
+    let sid = d.item(id).unwrap().text_frame().unwrap().story;
+    let tid = *d.story(sid).unwrap().tables.keys().next().unwrap();
+    std::sync::Arc::make_mut(d.story_mut(sid).unwrap().tables.get_mut(&tid).unwrap()).options.direction = designcraft_doc::TextDirection::RightToLeft;
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let it = d.item(id).unwrap();
+    let cs = c.get(&d, sid, None);
+    let frag = &cs.frames[0].tables[0];
+    let xf = cx.item_canvas_xf(id).unwrap() * d.text_xf(it);
+    let mut t = create("type");
+    let rtl_row = xf * Point::new(frag.rect.x1 + 2.0, (frag.cell(1, 0).unwrap().rect.y0 + frag.cell(1, 0).unwrap().rect.y1) / 2.0);
+    let rtl_corner = xf * Point::new(frag.rect.x1 + 3.0, frag.rect.y0 - 3.0);
+    assert_eq!(t.cursor(&cx, rtl_row, Mods::default()), Cursor::TableSelectW);
+    assert_eq!(t.cursor(&cx, rtl_corner, Mods::default()), Cursor::TableSelectSw);
+    assert_eq!(
+        t.pointer(&cx, &PointerEvent::new(PointerKind::Down, rtl_row.x, rtl_row.y)),
+        vec![
+            Action::Begin("Select Table".into()),
+            Action::Preview("table.select".into(), serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "rows": [1, 1], "what": "row"}))
+        ]
+    );
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, rtl_row.x, rtl_row.y)), vec![Action::Commit]);
+
+    assert_overflow_table_edge_selection();
+    assert_edge_escape_and_doubleclick_border();
+}
+
+fn assert_overflow_table_edge_selection() {
+    // Table wider than its text frame: columns extending past the frame still hit while front items occlude them.
+    let mut od = Document::new(&NewDocument::default());
+    let olid = od.default_layer();
+    let (oid, osid) = od.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 200.0, 400.0), olid, "", ParaFormat::default()).unwrap();
+    let otid = od.alloc();
+    od.story_mut(osid).unwrap().insert_table(0, designcraft_doc::Table::new(otid, 3, 3, 0, 0, 240.0));
+    let behind = ItemId(od.alloc());
+    od.insert_item(SpreadRef::Doc(0), Item::new(behind, olid, Shape::Rectangle, shapes::rectangle(Rect::new(220.0, 60.0, 380.0, 140.0))), Some(0))
+        .unwrap();
+    let (os, oc, ol) = (Selection::default(), Cache::new(), CanvasLayout::new(&od, false));
+    let ocx = ctx(&od, &os, &oc, &ol);
+    let oit = od.item(oid).unwrap();
+    let ocs = oc.get(&od, osid, None);
+    let ofrag = &ocs.frames[0].tables[0];
+    let oxf = ocx.item_canvas_xf(oid).unwrap() * od.text_xf(oit);
+    let over_col2 = oxf * Point::new(ofrag.cell(0, 2).unwrap().rect.center().x, ofrag.rect.y0 - 2.0);
+    assert!(over_col2.x > 250.0, "column 2 extends beyond the 100 pt frame: {over_col2:?}");
+    let mut t = create("type");
+    assert_eq!(t.cursor(&ocx, over_col2, Mods::default()), Cursor::TableSelectS);
+    assert_eq!(
+        t.pointer(&ocx, &PointerEvent::new(PointerKind::Down, over_col2.x, over_col2.y)),
+        vec![
+            Action::Begin("Select Table".into()),
+            Action::Preview(
+                "table.select".into(),
+                serde_json::json!({"story": osid.0, "table": otid, "frame": oid.0, "cols": [2, 2], "what": "column"})
+            )
+        ]
+    );
+    assert_eq!(t.pointer(&ocx, &PointerEvent::new(PointerKind::Up, over_col2.x, over_col2.y)), vec![Action::Commit]);
+
+    let front = ItemId(od.alloc());
+    od.insert_item(SpreadRef::Doc(0), Item::new(front, olid, Shape::Rectangle, shapes::rectangle(Rect::new(220.0, 60.0, 380.0, 140.0))), None)
+        .unwrap();
+    let ocx_front = ctx(&od, &os, &oc, &ol);
+    assert_eq!(t.cursor(&ocx_front, over_col2, Mods::default()), Cursor::Text);
+    let occluded = t.pointer(&ocx_front, &PointerEvent::new(PointerKind::Down, over_col2.x, over_col2.y));
+    assert!(
+        !occluded.iter().any(|a| matches!(a, Action::Begin(l) if l == "Select Table")
+            || matches!(a, Action::Preview(cmd, _) | Action::Exec(cmd, _) if cmd == "table.select")),
+        "occluded edge must not trigger table.select: {occluded:?}"
+    );
+    let _ = t.pointer(&ocx_front, &PointerEvent::new(PointerKind::Up, over_col2.x, over_col2.y));
+}
+
+fn assert_edge_escape_and_doubleclick_border() {
+    for degrees in [0.0, 90.0] {
+        let (d, id) = table_frame(degrees);
+        let sid = d.item(id).unwrap().text_frame().unwrap().story;
+        let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+        let cx = ctx(&d, &s, &c, &l);
+        let it = d.item(id).unwrap();
+        let cs = c.get(&d, sid, None);
+        let frag = &cs.frames[0].tables[0];
+        let xf = cx.item_canvas_xf(id).unwrap() * d.text_xf(it);
+
+        let mut t = create("type");
+        if degrees == 0.0 {
+            let c0 = xf * Point::new(frag.cell(0, 0).unwrap().rect.center().x, frag.rect.y0 - 2.0);
+            let c2 = xf * Point::new(frag.cell(0, 2).unwrap().rect.center().x, frag.rect.y0 - 2.0);
+            let start = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, c0.x, c0.y));
+            assert!(matches!(start.as_slice(), [Action::Begin(_), Action::Preview(cmd, _)] if cmd == "table.select"));
+            let dragged = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, c2.x, c2.y));
+            assert!(matches!(dragged.as_slice(), [Action::Preview(cmd, _)] if cmd == "table.select"));
+            assert_eq!(t.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Cancel]);
+            assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, c2.x, c2.y)).is_empty());
+        }
+
+        // DoubleClick where hover shows a column border resize cursor must not start edge selection.
+        let border_top = xf * Point::new(frag.cell(0, 0).unwrap().rect.x1, frag.rect.y0 + 1.0);
+        let expected_cursor = if degrees == 0.0 { Cursor::ResizeH } else { Cursor::ResizeV };
+        assert_eq!(t.cursor(&cx, border_top, Mods::default()), expected_cursor);
+        let dbl = t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, border_top.x, border_top.y));
+        assert!(
+            !dbl.iter().any(|a| matches!(a, Action::Begin(l) if l == "Select Table")
+                || matches!(a, Action::Preview(cmd, _) | Action::Exec(cmd, _) if cmd == "table.select")),
+            "DoubleClick on border must not emit table.select: {dbl:?}"
+        );
+        let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, border_top.x, border_top.y));
+    }
+}
+
+#[test]
 fn eyedropper_samples_a_placed_image_and_matches_other_objects() {
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
