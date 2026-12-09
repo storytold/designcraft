@@ -85,6 +85,7 @@ impl DesignApp {
             services,
             views: HashMap::new(),
             page_history: HashMap::new(),
+            pdf_export_names: HashMap::new(),
             canvas: CanvasCache::new(),
             #[cfg(not(target_arch = "wasm32"))]
             links_worker: crate::links_worker::State::default(),

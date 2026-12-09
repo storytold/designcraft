@@ -201,7 +201,11 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
 pub(crate) fn export_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
-        let name = format!("{}.pdf", st.doc.title);
+        // A supplied title names the file, as it does in the dialog; else the name the document was
+        // last exported under (#2712); else the document's own name.
+        let title = p.get("title").and_then(Value::as_str).filter(|t| !t.is_empty());
+        let stem = title.or_else(|| app.pdf_export_stem()).unwrap_or(&st.doc.title);
+        let name = format!("{}.pdf", stem);
         return ask_then_export(app, &name, p.clone(), export_pdf);
     };
     let mut params = if p.is_object() { p.clone() } else { json!({}) };
@@ -217,6 +221,9 @@ pub(crate) fn export_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String
     let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
     let w = app.services.write.as_mut().ok_or("no writer")?;
     w(&path, &bytes)?;
+    // The name this export wrote under is the one the document's next export proposes (#2712); a
+    // write that failed leaves the previous name in place.
+    app.remember_pdf_export_stem(&path);
     let out = json!({"path": path, "bytes": bytes.len(), "pages": r["pages"], "warnings": r["warnings"]});
     show_export_warnings(app, &path, &out);
     Ok(out)
