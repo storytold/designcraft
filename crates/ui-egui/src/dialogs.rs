@@ -702,9 +702,11 @@ pub fn open_interactive_pdf_export(app: &mut DesignApp, p: &Value) -> Result<Val
             o => o.to_string(),
         });
     }
-    if let Some(secs) = p.get("advanceSeconds").and_then(Value::as_f64).filter(|s| s.is_finite() && *s > 0.0) {
+    if let Some(secs) = p.get("advanceSeconds").filter(|v| !v.is_null()) {
+        // Seeded as given, even when it is not a positive number: OK then refuses it, saying why,
+        // rather than exporting without the flip that was asked for.
         fields["flip"] = json!(true);
-        fields["seconds"] = json!(secs.to_string());
+        fields["seconds"] = json!(secs.as_str().map_or_else(|| secs.to_string(), str::to_string));
     }
     app.ui.dialog = Some(Dialog::new(INTERACTIVE_PDF_EXPORT, fields));
     Ok(Value::Null)
@@ -735,7 +737,12 @@ fn confirm_interactive_pdf_export(app: &mut DesignApp, d: Dialog) -> Result<Valu
     let mut params = json!({"spreads": d.b("spreads"), "fullScreen": d.b("fullScreen"), "bookmarksPanel": d.b("bookmarksPanel"),
         "media": d.b("media"), "flatten": false});
     let pages = d.s("pages");
-    if d.s("range") == "range" && !pages.trim().is_empty() {
+    if d.s("range") == "range" {
+        // Range with nothing typed selects no page: without a `pages` option the export would
+        // write every page, so it is refused as a range of no pages is.
+        if pages.trim().is_empty() {
+            return refused(app, d, crate::i18n::tr(&app.ui.language, "nothing to export (no pages selected)").to_string());
+        }
         // The export's own range rules: a browser runs the export before the dialog returns, so a
         // range it would refuse must show here instead of closing the dialog with nothing written.
         let count = app.session.active().map(|st| st.doc.page_count()).unwrap_or(0);

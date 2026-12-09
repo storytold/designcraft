@@ -3344,6 +3344,42 @@ fn interactive_pdf_export_asks_for_options_and_exports_spreads() {
     assert!((width(1) - 2.0 * width(0)).abs() < 0.5, "the middle spread is two pages wide: {} and {}", width(0), width(1));
 }
 
+/// Range with nothing typed selects no page: OK refuses it, saying why, rather than exporting
+/// every page, and so does a range seeded empty by the command.
+#[test]
+fn interactive_pdf_export_refuses_range_with_no_pages_typed() {
+    let mut app = test_app();
+    for seeded in [json!(""), json!([""]), json!("  ")] {
+        app.run("app.exportInteractivePdf", json!({"pages": seeded})).unwrap();
+        assert!(confirm(&mut app).is_err(), "{seeded}");
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!(d.id, INTERACTIVE_PDF_EXPORT, "{seeded}: still open");
+        assert_eq!(d.s("status"), "nothing to export (no pages selected)", "{seeded}");
+        cancel(&mut app);
+    }
+    app.run("app.exportInteractivePdf", json!({})).unwrap();
+    app.ui.dialog.as_mut().unwrap().fields.insert("range".into(), json!("range"));
+    assert!(confirm(&mut app).is_err());
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), "nothing to export (no pages selected)");
+    cancel(&mut app);
+}
+
+/// An `advanceSeconds` that is not a positive number is not dropped: the dialog opens with Flip
+/// Pages Every on and the value as given, and OK refuses it, saying why.
+#[test]
+fn interactive_pdf_export_refuses_a_bad_seeded_flip_time() {
+    let mut app = test_app();
+    for (bad, shown) in [(json!(0), "0"), (json!(-2), "-2"), (json!("soon"), "soon")] {
+        app.run("app.exportInteractivePdf", json!({"advanceSeconds": bad})).unwrap();
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!((d.b("flip"), d.s("seconds")), (true, shown.to_string()), "{bad}");
+        assert!(confirm(&mut app).is_err(), "{bad}");
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert!(d.s("status").contains("Flip Pages Every"), "{bad}: says why");
+        cancel(&mut app);
+    }
+}
+
 /// Export to Interactive PDF starts from the options the command was given, and a flip time
 /// that is not a positive number keeps the dialog open, saying why, without asking for a file.
 #[test]
