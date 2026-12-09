@@ -16,6 +16,7 @@
 //! A link is followed only where [`crate::io::document_path`] allows it, resolved against the
 //! document's own file; a refused link is missing, with the reason in `links.list`.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +33,7 @@ use crate::{EngineError, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), uses: [{id, page, ppi}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page}]}]", has_doc, |s, _| {
+        cmd!(query "links.list", "Links", [], None, "{} → [{asset, name, path, storage: linked|embedded (where a save keeps the bytes), status: ok|modified|missing|embedded|checking (a linked file still being hashed), refused?: why a missing link isn't followed (a path on another computer, a device), pixels, pdfCrop (placed PDFs: the box shown), uses: [{id, page, ppi, layers?: [{name, visible}] when the placement overrides the file's layer visibility (Object Layer Options)}]}], then linked text files: [{story, name, path, status (also tooLarge: unchanged size, too big to check), edited (the story was changed in the layout), uses: [{id, page}]}]", has_doc, |s, _| {
             // Taken out for the call so the document needn't be cloned on every poll.
             let mut checks = std::mem::take(&mut s.link_checks);
             let links = s.doc().map(|d| list(&d.doc, &s.cache, d.path.as_deref().map(Path::new), Some(&mut checks), None, Some(&d.links)).unwrap_or_default());
@@ -44,7 +45,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Relink…",
             ["Window", "Links"],
             None,
-            "{asset | story, path} — use another file for every placement of the graphic (keeps the selected PDF page; error if missing), or import another text file into the linked story",
+            "{asset | story, path} — use another file for every placement of the graphic (keeps the selected PDF page; error if missing). A relink to a flat raster (TIFF, JPEG, PNG, GIF, WebP, BMP, by the file's bytes) clears the placements' layer options, and fails, changing nothing, when a placement of the graphic nests too deeply in the document to be reached. Or import another text file into the linked story",
             has_doc,
             relink
         ),
@@ -53,9 +54,18 @@ pub fn specs() -> Vec<CommandSpec> {
             "Relink to Folder…",
             ["Window", "Links"],
             None,
-            "{dir?: folder to look in (default: each link's own folder), extension?: e.g. \"tif\" (Relink File Extension), assets?: [ids], missingOnly?: bool (default true with `dir`)} → {relinked, notFound: [names]}",
+            "{dir?: folder to look in (default: each link's own folder), extension?: e.g. \"tif\" (Relink File Extension), assets?: [ids], missingOnly?: bool (default true with `dir`)} → {relinked, notFound: [names]}; like links.relink, layer options of graphics relinked to a flat raster are cleared, and the whole relink fails when a placement can't be reached",
             has_doc,
             relink_folder
+        ),
+        cmd!(
+            "links.relinkFiles",
+            "Relink to Files",
+            [],
+            None,
+            "{files: [{name, base64, path?: the file's path within a chosen folder}], asset?: id} — relink from files handed over by name (the web build's file and folder pickers, which give no path on disk): with `asset`, that graphic from the first file; otherwise each missing graphic from the file whose path ends most like its link (the same name at least, any case), all in one undo step; graphics relinked to a flat raster lose their placements' layer options (as in links.relink), and the relink fails, changing nothing, when a placement can't be reached — a graphic those can't tell apart (two equally likely files, or one file named only like graphics linking to different files) stays missing. A file named like the link keeps the link's path → {relinked, notFound: [names no file matched], ambiguous: [names left missing], failed: [{name, error}: matching files that couldn't be read, their graphics left missing], unused: [files that matched nothing]}",
+            has_doc,
+            relink_files
         ),
         cmd!(
             "links.update",
@@ -236,13 +246,12 @@ pub(crate) fn give_bytes(a: &mut Asset, bytes: impl Into<Arc<Vec<u8>>>, file: Op
 }
 
 /// [`give_bytes`] for a graphic being placed, leaving out the work that grows with the file: the
-/// graphic links to its file at once, with the file's size and time as its fingerprint and the
-/// bytes just read kept in memory for drawing, and its content hash and proxy are made in the
-/// background ([`super::native_links::prepare`] the returned work once the asset is in the
-/// document; [`add_prepared`] adds them). A link without a hash is complete: its status goes by
-/// size and time until the hash is in. Placing many press-size images would otherwise decode and
-/// hash each one before the app responds again. Embedded placements, bytes without a file and
-/// the web (no threads) are [`give_bytes`].
+/// graphic links to its file at once, with the bytes just read kept in memory for drawing.
+/// A reliable size and time can identify those bytes until the worker makes the hash. If
+/// there is no reliable time, record a hash of the bytes already read before the link can
+/// be saved. The worker still makes any deferred hash and the proxy ([`super::native_links::prepare`];
+/// [`add_prepared`] adds the results). Embedded placements, bytes without a file and the web
+/// (no threads) are [`give_bytes`].
 #[must_use = "the hash and proxy are made only once the returned work is queued"]
 pub(crate) fn give_placed(
     a: &mut Asset,
@@ -260,7 +269,7 @@ pub(crate) fn give_placed(
         }
     };
     record_file(a, &bytes, file, document);
-    a.link_hash = None;
+    a.link_hash = a.link_fingerprint.is_none().then(|| crate::asset_io::content_hash(&bytes));
     link_recorded(a, Arc::clone(&bytes), designcraft_doc::SourceKey::fresh(), document, |_, _| None);
     Some(super::native_links::Pending::of(a, bytes))
 }
@@ -792,7 +801,23 @@ fn list(
                         (shown_w > 0.0).then(|| (pw as f64 / (shown_w / 72.0)).round())
                     })();
                     let page = u.page.map(|p| d.page_name(p));
-                    json!({"id": it.id.0, "page": page, "ppi": ppi})
+                    let mut out = json!({"id": it.id.0, "page": page, "ppi": ppi});
+                    // InDesign's Object Layer Options when this placement overrides the file's
+                    // layer visibility: each layer, as listed, and whether the placement shows it.
+                    if let Content::Graphic(g) = &it.content
+                        && let Some(o) = g.layer_options.as_ref().filter(|o| o.has_visibility_overrides())
+                    {
+                        let layers: Vec<Value> = o
+                            .layers
+                            .iter()
+                            .map(|l| {
+                                let name = l.get("Name").map(|n| n.strip_prefix("$ID/").unwrap_or(n)).unwrap_or("");
+                                json!({"name": name, "visible": l.get("CurrentVisibility").or_else(|| l.get("OriginalVisibility")).is_none_or(|v| v == "true")})
+                            })
+                            .collect();
+                        out["layers"] = Value::Array(layers);
+                    }
+                    out
                 })
                 .collect();
             let pdf_crop = (a.mime == "application/pdf").then(|| a.pdf_crop.name());
@@ -890,28 +915,75 @@ fn reload(path: impl AsRef<Path>) -> Result<(Vec<u8>, (u32, u32))> {
 
 /// The replacement for `a`: bytes read from the file at `read`, linked to it (its absolute path,
 /// and its path relative to the `document` file) with a new hash and proxy.
-fn relinked_asset(a: &designcraft_doc::Asset, read: &Path, document: Option<&Path>) -> Result<Arc<designcraft_doc::Asset>> {
+fn relinked_asset(a: &designcraft_doc::Asset, read: &Path, document: Option<&Path>, update: bool) -> Result<Arc<designcraft_doc::Asset>> {
     // The size and time from before the read: a change during it is seen by the next check.
     let before = super::datamerge::fingerprint_of(read);
     let (bytes, px) = reload(read)?;
-    let page = if designcraft_render::is_pdf(&bytes) { a.page } else { 0 };
+    let mut a = relinked_from(a, &bytes, px, &read.display().to_string(), update)?;
+    a.name = file_name(&read.to_string_lossy());
+    let file = FileLink::of(read, before);
+    give_bytes(&mut a, bytes, Some(file), false, document);
+    Ok(Arc::new(a))
+}
+
+/// [`relinked_asset`] from a file handed over as bytes with its name (the browser's file and
+/// folder pickers give no path). The bytes become the document's own copy. A file of the same
+/// name as the link keeps the link's record, so the document still knows the file on the computer
+/// the link came from; another name becomes the link.
+fn relinked_bytes(a: &designcraft_doc::Asset, name: &str, bytes: Vec<u8>) -> Result<Arc<designcraft_doc::Asset>> {
+    if designcraft_render::is_pdf(&bytes) {
+        designcraft_render::check_pdf_input_size(bytes.len()).map_err(|e| bad("links", format!("{name}: {e}")))?;
+    }
+    let px = designcraft_render::image_size(&bytes).ok_or_else(|| bad("links", format!("{name}: unsupported or corrupt image")))?;
+    let mut a = relinked_from(a, &bytes, px, name, false)?;
+    let same = a.link.as_deref().is_some_and(|old| link_file_name(old).eq_ignore_ascii_case(name));
+    if !same {
+        a.set_link(Some(name.to_string()), None);
+        a.link_relative = None;
+    } else {
+        // The file's size and time on that computer aren't these bytes'.
+        let link = a.link.clone();
+        a.set_link(link, None);
+    }
+    // The link kept may come from another platform: named after its last part, either separator.
+    a.name = a.link.as_deref().map_or_else(|| name.to_string(), |l| link_file_name(l).to_string());
+    a.proxy = None;
+    a.link_hash = Some(crate::asset_io::content_hash(&bytes));
+    a.storage = Storage::Embedded;
+    a.data = AssetData::embedded(Arc::new(bytes));
+    Ok(Arc::new(a))
+}
+
+/// The file name at the end of a link (either kind of separator).
+fn link_file_name(link: &str) -> &str {
+    link.rsplit(['/', '\\']).next().unwrap_or(link)
+}
+
+/// `a` with a new file's type, page and pixel size (`px`), its PDF crop found on the new bytes
+/// (`label` names the file in errors). The caller gives it the bytes and its name. `update`: the
+/// bytes are a new version of `a`'s own file (Update), not another file (Relink).
+fn relinked_from(a: &designcraft_doc::Asset, bytes: &[u8], px: (u32, u32), label: &str, update: bool) -> Result<designcraft_doc::Asset> {
+    let page = if designcraft_render::is_pdf(bytes) { a.page } else { 0 };
     let px = if page > 0 {
-        designcraft_render::pdf_page_size(&bytes, page as usize)
+        designcraft_render::pdf_page_size(bytes, page as usize)
             .map(|(w, h)| (w.round().max(1.0) as u32, h.round().max(1.0) as u32))
-            .ok_or_else(|| bad("links", format!("{}: can't read PDF page {}", read.display(), u64::from(page) + 1)))?
+            .ok_or_else(|| bad("links", format!("{label}: can't read PDF page {}", u64::from(page) + 1)))?
     } else {
         px
     };
     let mut a = a.clone();
-    a.mime = designcraft_render::image_mime(&bytes).to_string();
+    a.mime = designcraft_render::image_mime(bytes).to_string();
     a.pixels = Some(px);
     a.page = page;
-    a.name = file_name(&read.to_string_lossy());
-    // A placed PDF keeps its crop choice; its box is found on the new file.
-    super::file::crop_pdf_from(&mut a, &bytes);
-    let file = FileLink::of(read, before);
-    give_bytes(&mut a, bytes, Some(file), false, document);
-    Ok(Arc::new(a))
+    // A placed PDF keeps its crop choice. A new version of its file keeps the Bounding Box recorded
+    // for it while its drawing still fits there, so the art keeps its scale in the graphic's size
+    // (#3737); another file's box is found on it, not taken from the document that placed the old
+    // one.
+    if !update {
+        a.pdf_recorded_box = None;
+    }
+    super::file::crop_pdf_from(&mut a, bytes);
+    Ok(a)
 }
 
 /// The file Update reads `a`'s bytes from: the first of a linked graphic's paths that holds a
@@ -939,20 +1011,43 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
     let a = st.doc.assets.get(&aid).ok_or_else(|| bad("links.relink", "no such graphic"))?;
     // Build the replacement before the edit: a file that cannot be read leaves the document as it was.
-    let fresh = relinked_asset(a, Path::new(&path), st.path.as_deref().map(Path::new))?;
+    let fresh = relinked_asset(a, Path::new(&path), st.path.as_deref().map(Path::new), false)?;
+    let flat = flat_raster(&fresh.mime);
     let r = s.edit(|d, _| {
         let name = fresh.name.clone();
         d.assets.insert(aid, fresh);
+        if flat && !d.drop_layer_options(&BTreeSet::from([aid])) {
+            return Err(too_deep("links.relink"));
+        }
         Ok(json!({"name": name}))
-    });
+    })?;
     s.link_checks.images.clear();
     designcraft_doc::asset_data::links_changed();
-    r
+    Ok(r)
+}
+
+/// A relink to a flat file that can't reach every graphic to drop its layer options.
+fn too_deep(cmd: &str) -> EngineError {
+    bad(cmd, "the document nests too deeply to update the layer options of every placement")
+}
+
+/// A file format with no layers to show or hide, by the type read from its bytes: the Object
+/// Layer Options kept for the old file name layers the new one doesn't have, so a relink drops them.
+fn flat_raster(mime: &str) -> bool {
+    matches!(mime, "image/tiff" | "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/bmp")
 }
 
 /// `links.relinkFolder`: relink graphics to same-named files in a folder and/or with another
 /// extension (the missing ones by default).
 fn relink_folder(s: &mut Session, p: &Value) -> Result<Value> {
+    // The checks are lent to the relink and always put back, whichever way it returns.
+    let mut images = std::mem::take(&mut s.link_checks.images);
+    let r = relink_folder_with(s, p, &mut images);
+    s.link_checks.images = images;
+    r
+}
+
+fn relink_folder_with(s: &mut Session, p: &Value, images: &mut ImageChecks) -> Result<Value> {
     let dir = str_param(p, "dir").map(std::path::PathBuf::from);
     if let Some(dir) = &dir {
         // Refused outright: candidates outside the automation read root would only look missing.
@@ -967,14 +1062,12 @@ fn relink_folder(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let missing_only = p.get("missingOnly").and_then(Value::as_bool).unwrap_or(dir.is_some() && ext.is_none());
     let only: Option<Vec<u64>> = p.get("assets").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect());
-    let mut images = std::mem::take(&mut s.link_checks.images);
     let st = s.doc()?;
     let (d, document) = (&st.doc, st.path.as_deref().map(Path::new));
     let mut todo: Vec<(AssetId, std::path::PathBuf)> = Vec::new();
     let mut not_found = Vec::new();
     for a in d.assets.values() {
-        if only.as_ref().is_some_and(|o| !o.contains(&a.id.0))
-            || (missing_only && image_status(a, document, &mut images, Some(&st.links)).0 != "missing")
+        if only.as_ref().is_some_and(|o| !o.contains(&a.id.0)) || (missing_only && image_status(a, document, images, Some(&st.links)).0 != "missing")
         {
             continue;
         }
@@ -1012,21 +1105,170 @@ fn relink_folder(s: &mut Session, p: &Value) -> Result<Value> {
     let mut fresh = Vec::new();
     for (aid, path) in todo {
         let a = d.assets.get(&aid).ok_or_else(|| bad("links.relinkFolder", "no such graphic"))?;
-        fresh.push((aid, relinked_asset(a, &path, document)?));
+        fresh.push((aid, relinked_asset(a, &path, document, false)?));
     }
     let n = fresh.len();
     if n > 0 {
-        s.edit(|d, _| {
+        let r = s.edit(|d, _| {
+            let mut flat = BTreeSet::new();
             for (aid, a) in fresh {
+                if flat_raster(&a.mime) {
+                    flat.insert(aid);
+                }
                 d.assets.insert(aid, a);
             }
+            // One reachability check and one walk for the whole batch.
+            if !d.drop_layer_options(&flat) {
+                return Err(too_deep("links.relinkFolder"));
+            }
             Ok(())
-        })?;
+        });
+        r?;
         images.clear();
         designcraft_doc::asset_data::links_changed();
     }
-    s.link_checks.images = images;
     Ok(json!({"relinked": n, "notFound": not_found}))
+}
+
+/// The most files one `links.relinkFiles` takes (a Links folder is rarely more than a few hundred).
+const MAX_RELINK_FILES: usize = 2000;
+
+/// The path components of a link or a file's path in a chosen folder, either separator.
+fn path_parts(path: &str) -> Vec<&str> {
+    path.split(['/', '\\']).filter(|c| !c.is_empty()).collect()
+}
+
+/// How many trailing path components `file` shares with `link` (any case): 1 for the file name
+/// alone, more when its folders match the link's too.
+fn shared_tail(file: &str, link: &str) -> usize {
+    path_parts(file).iter().rev().zip(path_parts(link).iter().rev()).take_while(|(a, b)| a.eq_ignore_ascii_case(b)).count()
+}
+
+/// Which handed-over file each missing graphic takes (`links.relinkFiles` without `asset`).
+/// A graphic takes the file whose path ends most like its link: the same name at least. Where
+/// that can't tell files apart — two files of the graphic's name equally like its link, or one
+/// file named only like two graphics whose links name different files — the graphic is left
+/// missing and reported, rather than given another file's picture. Graphics linking to the same
+/// file share it.
+/// Also returns which files are named like some missing graphic (matched or not), so a file left
+/// ambiguous isn't reported as matching nothing.
+fn match_files(missing: &[(AssetId, String)], files: &[(String, String)]) -> (Vec<(AssetId, usize)>, Vec<String>, Vec<String>, Vec<bool>) {
+    let mut named = vec![false; files.len()];
+    let mut chosen = Vec::new();
+    let mut not_found = Vec::new();
+    let mut ambiguous = Vec::new();
+    let mut picks: Vec<(AssetId, usize, usize, &str)> = Vec::new();
+    for (aid, link) in missing {
+        let scores: Vec<(usize, usize)> =
+            files.iter().enumerate().map(|(k, (_, path))| (k, shared_tail(path, link))).filter(|(_, n)| *n > 0).collect();
+        for (k, _) in &scores {
+            if let Some(n) = named.get_mut(*k) {
+                *n = true;
+            }
+        }
+        let best = scores.iter().map(|(_, n)| *n).max().unwrap_or(0);
+        let top: Vec<usize> = scores.iter().filter(|(_, n)| *n == best).map(|(k, _)| *k).collect();
+        match top.as_slice() {
+            [] => not_found.push(link_file_name(link).to_string()),
+            [k] => picks.push((*aid, *k, best, link.as_str())),
+            _ => ambiguous.push(link_file_name(link).to_string()),
+        }
+    }
+    let same = |x: &str, y: &str| path_parts(x).iter().map(|c| c.to_ascii_lowercase()).eq(path_parts(y).iter().map(|c| c.to_ascii_lowercase()));
+    for (aid, k, score, link) in &picks {
+        let rivals = picks.iter().filter(|(other, k2, _, _)| other != aid && k2 == k);
+        let top = rivals.clone().map(|(_, _, n, _)| *n).max().unwrap_or(0);
+        if top > *score {
+            // The file ends more like another graphic's link: it is that graphic's.
+            not_found.push(link_file_name(link).to_string());
+        } else if rivals.filter(|(_, _, n, _)| *n == *score).any(|(_, _, _, link2)| !same(link2, link)) {
+            // Equally like graphics linking to different files: which it is can't be told.
+            ambiguous.push(link_file_name(link).to_string());
+        } else {
+            chosen.push((*aid, *k));
+        }
+    }
+    (chosen, not_found, ambiguous, named)
+}
+
+fn relink_files(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "links.relinkFiles";
+    let list = p.get("files").and_then(Value::as_array).ok_or_else(|| bad(ID, "missing files"))?;
+    if list.len() > MAX_RELINK_FILES {
+        return Err(bad(ID, format!("at most {MAX_RELINK_FILES} files")));
+    }
+    // (file name, path within the chosen folder: the name when there is none, base64)
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut data: Vec<&str> = Vec::new();
+    for f in list {
+        let name = f.get("name").and_then(Value::as_str).ok_or_else(|| bad(ID, "each file needs a name"))?;
+        let b64 = f.get("base64").and_then(Value::as_str).ok_or_else(|| bad(ID, "each file needs base64"))?;
+        let path = f.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).unwrap_or(name);
+        files.push((link_file_name(name).to_string(), path.to_string()));
+        data.push(b64);
+    }
+    let st = s.doc()?;
+    let (d, document) = (&st.doc, st.path.as_deref().map(Path::new));
+    // Every replacement is built before the edit: a bad file leaves the document as it was.
+    let mut fresh = Vec::new();
+    let mut used = vec![false; files.len()];
+    let (mut not_found, mut ambiguous, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    if let Some(aid) = p.get("asset").and_then(Value::as_u64).map(AssetId) {
+        let a = d.assets.get(&aid).ok_or_else(|| bad(ID, "no such graphic"))?;
+        let ((name, _), b64) = files.first().zip(data.first()).ok_or_else(|| bad(ID, "no file"))?;
+        fresh.push((aid, relinked_bytes(a, name, super::base64_decode(b64))?));
+        if let Some(u) = used.first_mut() {
+            *u = true;
+        }
+    } else {
+        let placed = d.used_assets();
+        let mut checks = ImageChecks::new();
+        // Graphics still placed: a replaced graphic kept for undo isn't relinked behind the page.
+        let missing: Vec<(AssetId, String)> = d
+            .assets
+            .values()
+            .filter(|a| placed.contains(&a.id) && image_status(a, document, &mut checks, None).0 == "missing")
+            .map(|a| (a.id, a.link.clone().unwrap_or_else(|| a.name.clone())))
+            .collect();
+        let (chosen, named);
+        (chosen, not_found, ambiguous, named) = match_files(&missing, &files);
+        // A file named like a missing graphic was meant for it, even when left ambiguous.
+        for (u, n) in used.iter_mut().zip(&named) {
+            *u |= *n;
+        }
+        for (aid, k) in chosen {
+            let (Some(a), Some((name, _)), Some(b64)) = (d.assets.get(&aid), files.get(k), data.get(k)) else { continue };
+            if let Some(u) = used.get_mut(k) {
+                *u = true;
+            }
+            // A file that can't be read leaves its graphic missing and the others relinking.
+            match relinked_bytes(a, name, super::base64_decode(b64)) {
+                Ok(fresh_asset) => fresh.push((aid, fresh_asset)),
+                Err(e) => failed.push(json!({"name": name, "error": e.to_string()})),
+            }
+        }
+    }
+    let unused: Vec<String> = files.iter().zip(&used).filter(|(_, u)| !**u).map(|((n, _), _)| n.clone()).collect();
+    let n = fresh.len();
+    if n > 0 {
+        s.edit(|d, _| {
+            let mut flat = BTreeSet::new();
+            for (aid, a) in fresh {
+                if flat_raster(&a.mime) {
+                    flat.insert(aid);
+                }
+                d.assets.insert(aid, a);
+            }
+            // One reachability check and one walk for the whole batch.
+            if !d.drop_layer_options(&flat) {
+                return Err(too_deep(ID));
+            }
+            Ok(())
+        })?;
+        s.link_checks.images.clear();
+        designcraft_doc::asset_data::links_changed();
+    }
+    Ok(json!({"relinked": n, "notFound": not_found, "ambiguous": ambiguous, "failed": failed, "unused": unused}))
 }
 
 /// Unembed reads and writes files: not on the web.
@@ -1216,7 +1458,7 @@ fn update(s: &mut Session, p: &Value) -> Result<Value> {
         d.assets.values().filter(|a| all || only_asset == Some(a.id.0)).filter(|a| image_status(a, document, images, Some(&open)).0 == "modified")
     {
         if let Some(at) = update_source(a, document) {
-            fresh.push((a.id, relinked_asset(a, &at, document)?));
+            fresh.push((a.id, relinked_asset(a, &at, document, true)?));
         }
     }
     drop(open);
@@ -1355,6 +1597,180 @@ mod shared_asset_tests {
 
     fn png(w: u32, h: u32) -> Vec<u8> {
         designcraft_render::Rendered { width: w, height: h, pixels: vec![200u8; (w * h * 4) as usize] }.to_png()
+    }
+
+    /// Two placed graphics whose linked files were never read (an IDML opened in the browser
+    /// without its Links folder): missing, with no picture.
+    fn two_missing() -> (Session, AssetId, AssetId) {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        for (name, x) in [("a.png", 72), ("b.png", 200)] {
+            let b = super::super::file::base64_encode(&png(4, 4 + x as u32 / 100));
+            s.execute("file.place", &json!({"base64": b, "name": name, "x": x, "y": 72})).unwrap();
+            s.execute("edit.deselectAll", &json!({})).unwrap();
+        }
+        let ids: Vec<AssetId> = s.doc().unwrap().doc.assets.keys().copied().collect();
+        s.edit(|d, _| {
+            for (k, id) in ids.iter().enumerate() {
+                let a = Arc::make_mut(d.assets.get_mut(id).unwrap());
+                a.link = Some(format!("/Users/someone/Links/Pic{k}.PNG"));
+                a.name = format!("Pic{k}.PNG");
+                a.data = AssetData::embedded(Vec::new());
+            }
+            Ok(())
+        })
+        .unwrap();
+        (s, ids[0], ids[1])
+    }
+
+    /// Two missing graphics linked to `links`, as [`two_missing`] but with the given links.
+    fn missing_with(links: [&str; 2]) -> (Session, AssetId, AssetId) {
+        let (mut s, a, b) = two_missing();
+        s.edit(|d, _| {
+            for (id, link) in [(a, links[0]), (b, links[1])] {
+                let x = Arc::make_mut(d.assets.get_mut(&id).unwrap());
+                x.link = Some(link.into());
+                x.name = link_file_name(link).into();
+            }
+            Ok(())
+        })
+        .unwrap();
+        (s, a, b)
+    }
+
+    /// Only graphics still placed are relinked: a replaced graphic kept for undo is missing too,
+    /// but relinking it would change nothing on the page. The journal keeps the files' names,
+    /// not their contents.
+    #[test]
+    fn relinks_only_placed_graphics_and_replays_from_the_journal() {
+        let (mut s, a, b) = two_missing();
+        // b's frame is deleted: its asset stays (for undo) but nothing shows it.
+        s.edit(|d, _| {
+            for sp in &mut d.spreads {
+                std::sync::Arc::make_mut(sp).items.retain(|it| !matches!(&it.content, Content::Graphic(g) if g.asset == b));
+            }
+            Ok(())
+        })
+        .unwrap();
+        let file = |name: &str| json!({"name": name, "base64": super::super::file::base64_encode(&png(6, 6))});
+        let r = s.execute("links.relinkFiles", &json!({"files": [file("pic0.png"), file("pic1.png")]})).unwrap();
+        assert_eq!(r["relinked"], 1);
+        assert_eq!(r["unused"], json!(["pic1.png"]), "nothing placed is named pic1");
+        let d = &s.doc().unwrap().doc;
+        assert!(!d.assets[&a].data.is_empty() && d.assets[&b].data.is_empty());
+        // The journal keeps the files whole, as it does for `file.place {base64}`: replayed, the
+        // entry relinks again.
+        let (id, params) = s.journal.last().unwrap().clone();
+        assert_eq!(id, "links.relinkFiles");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().doc.assets[&a].data.is_empty());
+        assert_eq!(s.execute(&id, &params).unwrap()["relinked"], 1);
+        assert!(!s.doc().unwrap().doc.assets[&a].data.is_empty());
+    }
+
+    /// A matching file that can't be read (here not an image at all) is reported and leaves its
+    /// graphic missing; the other files still relink theirs.
+    #[test]
+    fn an_unreadable_file_leaves_the_others_relinking() {
+        let (mut s, a, b) = two_missing();
+        let good = json!({"name": "pic0.png", "base64": super::super::file::base64_encode(&png(6, 6))});
+        let bad_file = json!({"name": "pic1.png", "base64": super::super::file::base64_encode(b"not an image")});
+        let r = s.execute("links.relinkFiles", &json!({"files": [good, bad_file]})).unwrap();
+        assert_eq!(r["relinked"], 1, "{r}");
+        assert_eq!(r["failed"].as_array().map(|f| f.iter().map(|f| f["name"].clone()).collect::<Vec<_>>()), Some(vec![json!("pic1.png")]), "{r}");
+        let d = &s.doc().unwrap().doc;
+        assert!(!d.assets[&a].data.is_empty() && d.assets[&b].data.is_empty());
+    }
+
+    /// Relinking to a file on disk names the graphic after that file as the platform reads
+    /// paths: a backslash is part of a file name on Linux and macOS.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_relink_names_the_graphic_by_the_platform_s_file_name() {
+        let (mut s, a, _) = two_missing();
+        let dir = std::env::temp_dir().join(format!("dc-relink-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cover\\v2.png");
+        std::fs::write(&path, png(4, 4)).unwrap();
+        s.execute("links.relink", &json!({"asset": a.0, "path": path.to_string_lossy()})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.assets[&a].name, "cover\\v2.png");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Files of the same name in different folders of a chosen folder: each missing graphic takes
+    /// the one whose path ends like its link; where nothing tells them apart, the graphics stay
+    /// missing and are reported rather than given another graphic's picture. Graphics linking to
+    /// the same file share it.
+    #[test]
+    fn same_named_files_relink_by_folder_or_not_at_all() {
+        let file = |name: &str, path: &str, w: u32| json!({"name": name, "path": path, "base64": super::super::file::base64_encode(&png(w, w))});
+        let px = |s: &Session, id: AssetId| s.doc().unwrap().doc.assets[&id].pixels;
+        let links = ["/Users/x/Vol38/Links/brand-a/logo.png", "/Users/x/Vol38/Links/brand-b/logo.png"];
+        // Their folders tell them apart.
+        let (mut s, a, b) = missing_with(links);
+        let r = s
+            .execute(
+                "links.relinkFiles",
+                &json!({"files": [file("logo.png", "Links/brand-b/logo.png", 5), file("logo.png", "Links/brand-a/logo.png", 6)]}),
+            )
+            .unwrap();
+        assert_eq!(r["relinked"], 2);
+        assert_eq!((px(&s, a), px(&s, b)), (Some((6, 6)), Some((5, 5))));
+        // Two files named alike with no folders: neither graphic can tell which is its own.
+        let (mut s, a, b) = missing_with(links);
+        let r = s.execute("links.relinkFiles", &json!({"files": [file("logo.png", "logo.png", 5), file("logo.png", "logo.png", 6)]})).unwrap();
+        assert_eq!(r["relinked"], 0);
+        assert_eq!(r["ambiguous"], json!(["logo.png", "logo.png"]));
+        assert_eq!(r["unused"], json!([]), "files named like the graphics were meant for them");
+        assert!(s.doc().unwrap().doc.assets[&a].data.is_empty() && s.doc().unwrap().doc.assets[&b].data.is_empty());
+        // One file named like both, which link to different files: it can't be both.
+        let (mut s, a, _) = missing_with(links);
+        let r = s.execute("links.relinkFiles", &json!({"files": [file("logo.png", "logo.png", 5)]})).unwrap();
+        assert_eq!((r["relinked"].as_u64(), r["ambiguous"].as_array().map(Vec::len)), (Some(0), Some(2)));
+        assert!(s.doc().unwrap().doc.assets[&a].data.is_empty());
+        // ...but with its folder it is brand-b's, and brand-a's stays missing.
+        let r = s.execute("links.relinkFiles", &json!({"files": [file("logo.png", "brand-b/logo.png", 5)]})).unwrap();
+        assert_eq!(r["relinked"], 1);
+        assert_eq!((r["notFound"].clone(), r["ambiguous"].clone()), (json!(["logo.png"]), json!([])), "brand-b's file isn't brand-a's");
+        // Two graphics linking to the same file (another page of it, say) share it.
+        let (mut s, a, b) = missing_with(["/Users/x/Links/logo.png", "/Users/x/Links/logo.png"]);
+        let r = s.execute("links.relinkFiles", &json!({"files": [file("logo.png", "logo.png", 5)]})).unwrap();
+        assert_eq!(r["relinked"], 2);
+        assert_eq!((px(&s, a), px(&s, b)), (Some((5, 5)), Some((5, 5))));
+    }
+
+    /// Relinking from files handed over by name (the web build): each missing graphic takes the
+    /// file of its name in any case, keeping its link's path, in one undo step; a file that
+    /// matches nothing and a graphic no file matched are reported.
+    #[test]
+    fn relinks_missing_graphics_from_files_by_name() {
+        let (mut s, a, b) = two_missing();
+        let st = s.doc().unwrap();
+        assert!(st.doc.assets.values().all(|x| status_cached(x, None, &mut ImageChecks::new()) == "missing"));
+        let file = |name: &str, w: u32| json!({"name": name, "base64": super::super::file::base64_encode(&png(w, w))});
+        let r = s.execute("links.relinkFiles", &json!({"files": [file("pic0.png", 6), file("other.png", 3)]})).unwrap();
+        assert_eq!(r["relinked"], 1);
+        assert_eq!(r["notFound"], json!(["Pic1.PNG"]));
+        assert_eq!(r["unused"], json!(["other.png"]));
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.assets[&a].pixels, Some((6, 6)));
+        assert_eq!(d.assets[&a].link.as_deref(), Some("/Users/someone/Links/Pic0.PNG"), "the same file keeps its path");
+        assert!(d.assets[&b].data.is_empty());
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().doc.assets[&a].data.is_empty(), "one undo step");
+        // One graphic from a chosen file of another name: that name becomes the link.
+        s.execute("links.relinkFiles", &json!({"asset": b.0, "files": [file("new.png", 5)]})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!((d.assets[&b].pixels, d.assets[&b].link.as_deref(), d.assets[&b].name.as_str()), (Some((5, 5)), Some("new.png"), "new.png"));
+        // A file that isn't an image changes nothing: reported for a folder, an error for one
+        // chosen file.
+        let before = s.doc().unwrap().doc.assets.clone();
+        let bad = json!({"name": "pic0.png", "base64": super::super::file::base64_encode(b"not an image")});
+        let r = s.execute("links.relinkFiles", &json!({"files": [bad.clone()]})).unwrap();
+        assert_eq!((r["relinked"].clone(), r["failed"][0]["name"].clone()), (json!(0), json!("pic0.png")), "{r}");
+        assert!(s.execute("links.relinkFiles", &json!({"asset": a.0, "files": [bad]})).is_err());
+        assert_eq!(s.doc().unwrap().doc.assets, before);
+        assert!(s.execute("links.relinkFiles", &json!({"files": "x"})).is_err());
     }
 
     #[test]
@@ -1847,6 +2263,164 @@ mod text_link_read_tests {
         assert_eq!(status_of(&big, 10), "modified");
         assert!(read(&big).unwrap_err().contains("larger than"));
         assert!(!super::checkable_size(MAX_TEXT_LINK_BYTES as usize + 1), "placing it doesn't link it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod relink_layer_options_tests {
+    use super::*;
+
+    fn hidden_layer() -> designcraft_doc::GraphicLayerOptions {
+        let layer = |kv: &[(&str, &str)]| kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        designcraft_doc::GraphicLayerOptions {
+            layers: vec![
+                layer(&[("Name", "Background"), ("OriginalVisibility", "true"), ("CurrentVisibility", "false")]),
+                layer(&[("Name", "Notes"), ("OriginalVisibility", "false")]),
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn with_hidden_layer(s: &mut Session) {
+        let ids: Vec<ItemId> = s.doc().unwrap().doc.spreads[0].items.iter().map(|it| it.id).collect();
+        s.edit(|d, _| {
+            for id in &ids {
+                if let Some(Content::Graphic(g)) = d.item_mut(*id).map(|it| &mut it.content) {
+                    g.layer_options = Some(hidden_layer());
+                }
+            }
+            Ok(json!({}))
+        })
+        .unwrap();
+    }
+
+    /// The same graphic anchored in a story and in a table cell too.
+    fn anchor_a_copy(s: &mut Session) {
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 400, 400], "content": "text", "text": "Host"})).unwrap();
+        let sid = StoryId(r["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 4, "focus": 4})).unwrap();
+        s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        s.edit(|d, _| {
+            let item = d.spreads[0].items.iter().find(|it| matches!(&it.content, Content::Graphic(_))).unwrap().as_ref().clone();
+            let g = item.graphic().unwrap();
+            let story = d.story_mut(sid).unwrap();
+            Arc::make_mut(story.tables.values_mut().next().unwrap()).cells[0].graphic = Some(g.clone());
+            story.insert_object(0, designcraft_doc::AnchoredObject { item, position: Default::default(), caption_id: None });
+            Ok(json!({}))
+        })
+        .unwrap();
+    }
+
+    fn anchored_has_layer_options(s: &Session) -> bool {
+        let stories = || s.doc().unwrap().doc.stories.values();
+        stories().flat_map(|st| st.objects.iter()).any(|o| matches!(&o.item.content, Content::Graphic(g) if g.layer_options.is_some()))
+            && stories()
+                .flat_map(|st| st.tables.values())
+                .flat_map(|t| t.cells.iter())
+                .any(|c| c.graphic.as_ref().is_some_and(|g| g.layer_options.is_some()))
+    }
+
+    fn any_anchored_layer_options(s: &Session) -> bool {
+        let stories = || s.doc().unwrap().doc.stories.values();
+        stories().flat_map(|st| st.objects.iter()).any(|o| matches!(&o.item.content, Content::Graphic(g) if g.layer_options.is_some()))
+            || stories()
+                .flat_map(|st| st.tables.values())
+                .flat_map(|t| t.cells.iter())
+                .any(|c| c.graphic.as_ref().is_some_and(|g| g.layer_options.is_some()))
+    }
+
+    fn has_layer_options(s: &Session) -> bool {
+        s.doc().unwrap().doc.spreads[0].items.iter().any(|it| matches!(&it.content, Content::Graphic(g) if g.layer_options.is_some()))
+    }
+
+    #[test]
+    fn relinking_to_a_file_with_no_layers_drops_the_old_layer_options() {
+        let dir = std::env::temp_dir().join(format!("dc-relink-layers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200u8; 64] }.to_png();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"##;
+        // Named for the other format: the bytes, not the name, say whether it has layers.
+        let (a, b, c) = (dir.join("a.svg"), dir.join("b.png"), dir.join("flat.svg"));
+        std::fs::write(&a, svg).unwrap();
+        std::fs::write(&b, svg).unwrap();
+        std::fs::write(&c, &png).unwrap();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.place", &json!({"path": a.to_string_lossy()})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        let asset = s.doc().unwrap().doc.assets.keys().next().copied().unwrap();
+        with_hidden_layer(&mut s);
+        let listed = s.execute("links.list", &json!({})).unwrap();
+        assert_eq!(
+            listed[0]["uses"][0]["layers"],
+            json!([{"name": "Background", "visible": false}, {"name": "Notes", "visible": false}]),
+            "{listed}"
+        );
+        anchor_a_copy(&mut s);
+        s.execute("links.relink", &json!({"asset": asset.0, "path": b.to_string_lossy()})).unwrap();
+        assert!(has_layer_options(&s) && anchored_has_layer_options(&s), "a file that can have layers keeps them");
+        s.execute("links.relink", &json!({"asset": asset.0, "path": c.to_string_lossy()})).unwrap();
+        assert!(!has_layer_options(&s), "a flat raster has no layers to hide");
+        assert!(!any_anchored_layer_options(&s), "anchored and table cell copies drop them too");
+        // Relinking by folder and extension drops them the same way.
+        let d2 = dir.join("png");
+        std::fs::create_dir_all(&d2).unwrap();
+        std::fs::write(d2.join("flat.png"), &png).unwrap();
+        with_hidden_layer(&mut s);
+        assert!(has_layer_options(&s));
+        s.execute("links.relinkFolder", &json!({"dir": d2.to_string_lossy(), "extension": "png", "missingOnly": false})).unwrap();
+        assert!(!has_layer_options(&s), "a folder relink to a flat raster drops them");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A graphic nested past the traversal limit can't lose its layer options, so the relink is
+    /// refused and the document is left as it was.
+    #[test]
+    fn a_relink_that_cant_reach_every_placement_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("dc-relink-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![200u8; 64] }.to_png();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"##;
+        let (a, c) = (dir.join("a.svg"), dir.join("flat.png"));
+        std::fs::write(&a, svg).unwrap();
+        std::fs::write(&c, &png).unwrap();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.place", &json!({"path": a.to_string_lossy()})).unwrap();
+        crate::cmd::native_links::wait(&mut s);
+        let asset = s.doc().unwrap().doc.assets.keys().next().copied().unwrap();
+        with_hidden_layer(&mut s);
+        s.edit(|d, _| {
+            let sp = Arc::make_mut(&mut d.spreads[0]);
+            let mut it = sp.items[0].as_ref().clone();
+            for k in 0..70 {
+                let mut g = it.clone();
+                g.id = ItemId(10_000 + k);
+                g.content = Content::Group { items: vec![Arc::new(it)] };
+                it = g;
+            }
+            sp.items[0] = Arc::new(it);
+            Ok(json!({}))
+        })
+        .unwrap();
+        // A check remembered from an earlier list.
+        s.link_checks
+            .images
+            .insert((asset, designcraft_doc::SourceKey(1), dir.join("a.svg")), (designcraft_doc::datamerge::Fingerprint { size: 1, mtime: 1 }, true));
+        let checks = s.link_checks.len();
+        let before = s.doc().unwrap().doc.clone();
+        let err = s.execute("links.relink", &json!({"asset": asset.0, "path": c.to_string_lossy()})).unwrap_err();
+        assert!(err.to_string().contains("nests too deeply"), "{err}");
+        let after = &s.doc().unwrap().doc;
+        assert!(Arc::ptr_eq(&before.assets[&asset], &after.assets[&asset]), "the old file stays linked");
+        assert_eq!(s.link_checks.len(), checks, "a refused relink keeps the link checks");
+        std::fs::write(dir.join("a.png"), &png).unwrap();
+        let err = s.execute("links.relinkFolder", &json!({"dir": dir.to_string_lossy(), "extension": "png", "missingOnly": false})).unwrap_err();
+        assert!(err.to_string().contains("nests too deeply"), "{err}");
+        assert_eq!(s.link_checks.len(), checks, "a refused folder relink keeps them too");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,5 +1,7 @@
 use super::common::{device, tf, to_path};
-use super::images::{CMYK_FALLBACK_WARNING, ConvertedImage, RasterMode, cmyk_tiff, embedded_icc, jpeg, lossless, recompress};
+use super::images::{
+    CMYK_FALLBACK_WARNING, ConvertedImage, OrientedImage, RasterMode, cmyk_tiff, embedded_icc, jpeg, lossless, recompress, upright_placement,
+};
 use super::pipeline::{relabel_catalog_version, relabel_pdf_header};
 use super::*;
 
@@ -95,7 +97,7 @@ impl Exporter<'_> {
         self.asset_output(id).map(|(b, n, _)| (b, n))
     }
 
-    pub(super) fn load_image(&mut self, id: AssetId) -> Option<Image> {
+    pub(super) fn load_image(&mut self, id: AssetId) -> Option<OrientedImage> {
         if let Some(i) = self.images.get(&id) {
             return i.clone();
         }
@@ -131,7 +133,9 @@ impl Exporter<'_> {
         let mut warning = None;
         let mode = RasterMode::for_standard(self.opts.standard);
         let img = match fmt {
-            Some(craft_image_codecs::Format::Jpeg) => jpeg(data.clone().into(), || embedded_icc(&data), mode),
+            // Passed through, so it keeps its orientation.
+            Some(craft_image_codecs::Format::Jpeg) => jpeg(data.clone().into(), || embedded_icc(&data), mode)
+                .map(|image| OrientedImage { image, orientation: designcraft_images::orientation(&data) }),
             // A CMYK TIFF keeps its ink values (`image` decodes it to RGB, and 100% K would print
             // as four-colour black). PDF/A exports are RGB only.
             Some(craft_image_codecs::Format::Tiff) if !self.rgb_only && designcraft_images::is_cmyk_tiff(&data) => match cmyk_tiff(&data, mode) {
@@ -142,7 +146,7 @@ impl Exporter<'_> {
                     lossless(&data, fmt, mode)
                 }
             },
-            _ if self.opts.compress_images => recompress(&data, mode).or_else(|| lossless(&data, fmt, mode)),
+            _ if self.opts.compress_images => recompress(&data, mode).map(OrientedImage::upright).or_else(|| lossless(&data, fmt, mode)),
             _ => lossless(&data, fmt, mode),
         };
         if img.is_none() {
@@ -194,9 +198,11 @@ impl Exporter<'_> {
             return;
         }
         let Some(img) = self.load_image(g.asset) else { return };
-        let Some(size) = Size::from_wh(g.size.0.max(1e-3) as f32, g.size.1.max(1e-3) as f32) else { return };
-        s.push_transform(&tf(g.xf));
-        s.draw_image(img, size);
+        // The frame holds the upright image, as the canvas shows it (#3212).
+        let ((w, h), upright) = upright_placement(img.orientation, (g.size.0.max(1e-3), g.size.1.max(1e-3)));
+        let Some(size) = Size::from_wh(w as f32, h as f32) else { return };
+        s.push_transform(&tf(g.xf * upright));
+        s.draw_image(img.image, size);
         s.pop();
     }
 
@@ -341,20 +347,35 @@ impl Exporter<'_> {
         true
     }
 
-    /// A greyscale or bitmap image coloured by the swatch applied to it (#1094): the swatch is
-    /// painted through the image's ink coverage (its darkness), over 0% ink for a greyscale
-    /// image, whose white is opaque. `false`, drawing nothing, when the image keeps its own
-    /// colours: no swatch, one that no longer exists, a colour image.
+    /// A greyscale or bitmap image coloured by the swatch applied to it (#1094), or a 1-bit
+    /// (bitmap mode) image with no swatch applied (default `[Black]`): the swatch is painted
+    /// through the image's ink coverage (its darkness), over 0% ink for a greyscale image, whose
+    /// white is opaque, and with transparent white for a bitmap image. `false`, drawing nothing,
+    /// when the image keeps its own colours: a colour image, an uncoloured greyscale image, or
+    /// one with a missing swatch. With `compress_images` the coverage is a grey JPEG for
+    /// greyscale images, as the image itself would be.
     fn colorized(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic) -> bool {
-        if g.fill.is_none() {
-            return false;
-        }
         let Some((bytes, _)) = self.asset_bytes(g.asset) else { return false };
-        let Some(tone) = designcraft_images::tone(&bytes) else { return false };
-        let Some(paint) = self.swatch_color(&g.fill.swatch, g.fill.tint) else { return false };
+        let default_black =
+            || self.swatch_color(designcraft_color::swatch::BLACK, 1.0).unwrap_or_else(|| device(&Color::cmyk(0.0, 0.0, 0.0, 1.0), self.rgb_only));
+        let (tone, paint) = if g.fill.is_none() {
+            if !designcraft_images::is_bitmap(&bytes) {
+                return false;
+            }
+            (designcraft_images::Tone::Bitmap, default_black())
+        } else {
+            let Some(tone) = designcraft_images::tone(&bytes) else { return false };
+            let paint = match self.swatch_color(&g.fill.swatch, g.fill.tint) {
+                Some(paint) => paint,
+                None if tone == designcraft_images::Tone::Bitmap && designcraft_images::is_bitmap(&bytes) => default_black(),
+                None => return false,
+            };
+            (tone, paint)
+        };
         let Some(coverage) = designcraft_images::decode_rgba(&bytes).and_then(|img| CoverageImage::new(&img)) else { return false };
         let interpolate = RasterMode::for_standard(self.opts.standard).interpolate;
-        let Ok(mask) = Image::from_custom(coverage, interpolate) else { return false };
+        let mask = if self.opts.compress_images && tone == designcraft_images::Tone::Gray { coverage.jpeg(interpolate) } else { None };
+        let Some(mask) = mask.or_else(|| Image::from_custom(coverage, interpolate).ok()) else { return false };
         let size = Size::from_wh(g.size.0.max(1e-3) as f32, g.size.1.max(1e-3) as f32);
         let (Some(size), Some(rect)) = (size, to_path(&Rect::new(0.0, 0.0, g.size.0, g.size.1).to_path(0.1))) else { return false };
         s.push_transform(&tf(g.xf));
