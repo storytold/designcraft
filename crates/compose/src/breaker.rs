@@ -96,8 +96,10 @@ impl Spacing {
     pub(crate) fn push_out_only(&self) -> bool {
         self.kinsoku_cjk && self.kinsoku_priority == 3
     }
-    /// Per-tier (word, letter, glyph) stretch and shrink of glyph `g` as a box.
-    fn box_elastic(&self, g: &Glyph) -> ([f64; 3], [f64; 3]) {
+    /// Per-tier (word, letter, glyph) stretch and shrink of glyph `g` as a box, `next` being the
+    /// glyph after it. As the line is set (`distribute`): a tate-chu-yoko glyph isn't scaled, and
+    /// the gap after it takes letter spacing only at the end of its group.
+    fn box_elastic(&self, g: &Glyph, next: Option<&Glyph>) -> ([f64; 3], [f64; 3]) {
         if g.locked_advance {
             return ([0.0; 3], [0.0; 3]);
         }
@@ -111,10 +113,11 @@ impl Spacing {
             let (st, sh) = self.space_elastic(g);
             return ([moji_stretch + st, 0.0, 0.0], [moji_shrink + sh, 0.0, 0.0]);
         }
-        let natural = g.adv / self.glyph_desired.max(0.01);
+        let natural = if g.tcy.is_some() { 0.0 } else { g.adv / self.glyph_desired.max(0.01) };
+        let gap = if g.tcy.is_some() && next.is_some_and(|n| n.tcy.is_some()) { 0.0 } else { g.space };
         (
-            [moji_stretch, g.space * (self.letter_max - self.letter_desired).max(0.0), natural * (self.glyph_max - self.glyph_desired).max(0.0)],
-            [moji_shrink, g.space * (self.letter_desired - self.letter_min).max(0.0), natural * (self.glyph_desired - self.glyph_min).max(0.0)],
+            [moji_stretch, gap * (self.letter_max - self.letter_desired).max(0.0), natural * (self.glyph_max - self.glyph_desired).max(0.0)],
+            [moji_shrink, gap * (self.letter_desired - self.letter_min).max(0.0), natural * (self.glyph_desired - self.glyph_min).max(0.0)],
         )
     }
     /// Word-space stretch and shrink of space glyph `g` (see [`Glyph::is_word_space`]); none
@@ -558,7 +561,7 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
             push_inword(&mut it, &mut ig, p, i + 1, sp);
             continue;
         }
-        let (st, sh) = sp.box_elastic(g);
+        let (st, sh) = sp.box_elastic(g, glyphs.get(i + 1));
         let mut bx = Item::boxed(g.adv, st, sh);
         bx.hang = hang_left(g, sp) - g.moji.start;
         bx.start_elastic = crate::mojikumi::start_elastic(g, sp.justify, !sp.push_out_only());
@@ -968,6 +971,13 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             if !feasible || (r > tol && !forced) {
                 continue;
             }
+            // Push out first: a line that would have to be closed up is not taken while the
+            // paragraph can be set without one (InDesign, observed: the line is ended before the
+            // character, however much of its punctuation could close up). The last pass still
+            // takes it, rated as [`break_demerits`] rates it.
+            if sp.kinsoku_cjk && sp.kinsoku_priority == 2 && r < 0.0 && !forced && !emergency {
+                continue;
+            }
             if flagged && !hyphen_allowed(it, n, sp, &sw, items, target) {
                 continue;
             }
@@ -1185,7 +1195,7 @@ pub fn greedy(
             let hang_r = right_hang(g, sp);
             let adv = if g.ch == '\t' { tab(line, x, i) } else { g.adv };
             let end_shrink = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only())[1];
-            let available = shrink + sp.box_elastic(g).1.iter().sum::<f64>() + end_shrink;
+            let available = shrink + sp.box_elastic(g, glyphs.get(i + 1)).1.iter().sum::<f64>() + end_shrink;
             // InDesign tolerates a ragged line overrunning its measure by 1% of the word being
             // completed together with the space before it. A CJK character is a word of its own,
             // so a CJK run after the space counts from its last character, not as one long word.
@@ -1219,7 +1229,7 @@ pub fn greedy(
                 break;
             }
             x += adv;
-            shrink += sp.box_elastic(g).1.iter().sum::<f64>();
+            shrink += sp.box_elastic(g, glyphs.get(i + 1)).1.iter().sum::<f64>();
             if i + 1 < n && !glyphs[i + 1].is_space() && !g.no_break && g.break_after != Some(false) {
                 if g.ch == SOFT_HYPHEN {
                     if may_hyphenate(hyphens) {

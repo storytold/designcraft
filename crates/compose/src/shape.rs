@@ -1016,7 +1016,7 @@ fn shape_run_raw(
             }
             continue;
         }
-        let covered = c.is_whitespace() || c.is_control() || c == SOFT_HYPHEN || primary.covers(c);
+        let covered = c.is_whitespace() || c.is_control() || c == SOFT_HYPHEN || primary.covers(c) || hyphen_stand_in(&primary, c);
         let face = if covered || is_mark(c) { if is_mark(c) { seg_face.clone() } else { primary.clone() } } else { fallback(c) };
         if face.id() != seg_face.id() {
             flush(seg_start, i, &seg_face, out);
@@ -1231,6 +1231,39 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
     }
 }
 
+/// A hyphen the face has no glyph of its own for (the non-breaking U+2011, U+2010) that it can draw
+/// as its hyphen-minus, as InDesign does.
+fn hyphen_stand_in(face: &FontFace, c: char) -> bool {
+    matches!(c, '\u{2010}' | '\u{2011}') && !face.covers(c) && face.covers('-')
+}
+
+/// `src` with the hyphens [`hyphen_stand_in`] draws as hyphen-minus replaced by it (one character for
+/// one, so a run keeps its kerning and spaces), and each character's start in `src` and in the result.
+fn with_stand_in_hyphens(face: &FontFace, src: &str) -> Option<(String, Vec<(usize, usize)>)> {
+    if !src.chars().any(|c| hyphen_stand_in(face, c)) {
+        return None;
+    }
+    let mut out = String::with_capacity(src.len());
+    let mut starts = Vec::with_capacity(src.len() + 1);
+    for (at, c) in src.char_indices() {
+        starts.push((at, out.len()));
+        out.push(if hyphen_stand_in(face, c) { '-' } else { c });
+    }
+    starts.push((src.len(), out.len()));
+    Some((out, starts))
+}
+
+/// A character start in `src` as its start in the stand-in text (`to_shaped`), or back.
+pub(crate) fn stand_in_offset(starts: Option<&[(usize, usize)]>, at: usize, to_shaped: bool) -> usize {
+    let Some(starts) = starts else { return at };
+    // Both columns rise strictly (one entry per character), so either can be searched.
+    let found = if to_shaped { starts.binary_search_by_key(&at, |(s, _)| *s) } else { starts.binary_search_by_key(&at, |(_, d)| *d) };
+    found.ok().map_or(at, |i| if to_shaped { starts[i].1 } else { starts[i].0 })
+}
+
+/// Shapes `range` of `text` in `face` into `out`: the story text, or `replacement` drawn in its place
+/// (generated text: a page number, a variable's value, a cross-reference). Hyphens the face lacks are
+/// shaped as its hyphen-minus ([`with_stand_in_hyphens`]); glyphs keep the original text and bytes.
 #[allow(clippy::too_many_arguments)]
 fn shape_segment(
     db: &ScopedFonts<'_>,
@@ -1252,8 +1285,11 @@ fn shape_segment(
         // The same for every character of the label: worked out once, not per character.
         let prefer_sans = designcraft_fonts::sans_by_name(&p.font_family).or_else(|| style_of_substitute(&face.family));
         for (at, c) in label.char_indices() {
-            let selected =
-                if face.covers(c) { face.clone() } else { db.fallback_for_styled(c, face.id(), lang, prefer_sans).unwrap_or_else(|| face.clone()) };
+            let selected = if face.covers(c) || hyphen_stand_in(face, c) {
+                face.clone()
+            } else {
+                db.fallback_for_styled(c, face.id(), lang, prefer_sans).unwrap_or_else(|| face.clone())
+            };
             if let Some((_, end, previous)) = segments.last_mut().filter(|(_, _, previous)| previous.id() == selected.id()) {
                 *end = at + c.len_utf8();
                 let _ = previous;
@@ -1299,27 +1335,37 @@ fn shape_segment(
     // Tate-chu-yoko is set across the line, so it stays horizontal.
     let mut shaped: Vec<ShapedGlyph> = Vec::new();
     let mut upright: Vec<bool> = Vec::new();
+    // Hyphens the face lacks are shaped as its hyphen-minus, in the run (kerning, spaces); orientation,
+    // clusters and so the glyphs' text stay the original characters'.
+    let stand_in = with_stand_in_hyphens(face, src);
+    let starts = stand_in.as_ref().map(|(_, s)| s.as_slice());
+    let shaping = stand_in.as_ref().map_or(src, |(s, _)| s.as_str());
     for (r, up) in upright_runs(src, vertical && !p.tate_chu_yoko, mode.rotate_roman) {
         let around = match replacement {
             None => (text.get(..range.start + r.start).unwrap_or(""), text.get(range.start + r.end..).unwrap_or("")),
             Some(_) => ("", ""),
         };
-        let g = shape_cached(face, &src[r.clone()], if up { &upright_feats } else { &feats }, lang, caps, up, around);
+        let sr = stand_in_offset(starts, r.start, true)..stand_in_offset(starts, r.end, true);
+        let g = shape_cached(face, &shaping[sr.clone()], if up { &upright_feats } else { &feats }, lang, caps, up, around);
         upright.extend(std::iter::repeat_n(up, g.len()));
-        shaped.extend(g.into_iter().map(|g| ShapedGlyph { cluster: g.cluster + r.start, ..g }));
+        shaped.extend(g.into_iter().map(|g| ShapedGlyph { cluster: stand_in_offset(starts, g.cluster + sr.start, false), ..g }));
     }
     // Upright glyphs fill the ideographic em box across the line.
     let (em_top, em_bottom) = face.em_box();
     let k_v = k * p.v_scale;
     let n = shaped.len();
     let fref = FaceRef::of(face);
+    let track_delta = tracking + manual;
+    let check_joins = track_delta != 0.0 && replacement.is_none() && p.positional_form != "Isolated";
     // Cluster starts (story bytes) in logical order: a cluster ends where the next one starts.
-    let mut starts: Vec<usize> = shaped.iter().map(|g| range.start + g.cluster).collect();
-    starts.sort_unstable();
-    starts.dedup();
-    let joined_on = replacement.is_none() && p.positional_form != "Isolated";
-    // No tracking between two Arabic letters that join: InDesign keeps a joined word together.
-    let tracked_at = |sg: &ShapedGlyph| !(joined_on && joins_after_cluster(text, &starts, range.start + sg.cluster, range.end));
+    let starts: Vec<usize> = if check_joins {
+        let mut starts: Vec<usize> = shaped.iter().map(|g| range.start + g.cluster).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        starts
+    } else {
+        Vec::new()
+    };
     for (gi, sg) in shaped.iter().enumerate() {
         let up = upright.get(gi).copied().unwrap_or(false);
         let (byte, len, ch) = if replacement.is_some() {
@@ -1354,12 +1400,15 @@ fn shape_segment(
         };
         let (ascent, descent) = if up { (em_top * k_v, -em_bottom * k_v) } else { (ascent, descent) };
         let body = adv;
-        let tracked = last_in_cluster && ch != SOFT_HYPHEN && tracked_at(sg);
         let mut track = 0.0;
         if ch == SOFT_HYPHEN {
             adv = 0.0;
-        } else if tracked {
-            track = tracking + manual;
+        } else if track_delta != 0.0
+            && last_in_cluster
+            // No tracking between two Arabic letters that join: InDesign keeps a joined word together.
+            && !(check_joins && joins_after_cluster(text, &starts, range.start + sg.cluster, range.end))
+        {
+            track = track_delta;
             adv += track;
         }
         let mark = face.glyph_is_mark(sg.gid);
@@ -1422,13 +1471,31 @@ fn shape_segment(
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static JOIN_LOOKUP_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_join_lookup_steps() -> usize {
+    JOIN_LOOKUP_STEPS.with(|n| n.replace(0))
+}
+
 /// Whether the cluster starting at byte `cl` of `text` (ending at the next of `starts`, or at
-/// `end`) ends in an Arabic letter that joins the letter after it (marks skipped).
+/// `end`) ends in an Arabic letter that joins the letter after it (marks skipped). `starts` must
+/// be sorted ascending.
 fn joins_after_cluster(text: &str, starts: &[usize], cl: usize, end: usize) -> bool {
-    let to = starts.iter().copied().find(|&s| s > cl).unwrap_or(end);
+    let i = starts.partition_point(|&s| {
+        #[cfg(test)]
+        JOIN_LOOKUP_STEPS.with(|n| n.set(n.get() + 1));
+        s <= cl
+    });
+    let to = starts.get(i).copied().unwrap_or(end);
     let Some(last) = text.get(..to).and_then(|t| t.chars().rev().find(|c| !is_mark(*c))) else { return false };
-    let next = text.get(to..).and_then(|t| t.chars().find(|c| !is_mark(*c)));
-    (last == '\u{0640}' || crate::joins_next(last)) && next.is_some_and(|c| c == '\u{0640}' || crate::joins_prev(c))
+    if !(last == '\u{0640}' || crate::joins_next(last)) {
+        return false;
+    }
+    text.get(to..).and_then(|t| t.chars().find(|c| !is_mark(*c))).is_some_and(|c| c == '\u{0640}' || crate::joins_prev(c))
 }
 
 /// `src` cut into runs set upright in vertical text (CJK, and with `rotate_roman` half-width
@@ -1608,7 +1675,7 @@ fn overlay_bands(overlays: &[(std::ops::Range<usize>, String)]) -> Vec<(usize, V
 
 #[cfg(test)]
 mod tests {
-    use super::overlay_bands;
+    use super::{joins_after_cluster, overlay_bands};
 
     /// The band sweep finds the same overlays, in the same order, as checking every overlay at
     /// each boundary.
@@ -1636,6 +1703,32 @@ mod tests {
         assert_eq!(bands.len(), n + 1);
         assert_eq!(bands[n / 2], (n / 2, vec![n / 2]));
         assert!(t.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn joins_after_cluster_finds_the_cluster_end_across_marks_and_boundaries() {
+        // beh + fatha, beh, dal, space, beh
+        let text = "ب\u{064E}بد ب";
+        let starts = [0, 4, 6, 8, 9];
+        assert!(joins_after_cluster(text, &starts, 0, text.len()));
+        assert!(joins_after_cluster(text, &starts, 4, text.len()));
+        assert!(!joins_after_cluster(text, &starts, 6, text.len()));
+        assert!(!joins_after_cluster(text, &starts, 8, text.len()));
+        assert!(!joins_after_cluster(text, &starts, 9, text.len()));
+
+        // Sub-segment ending before the next cluster still joins across the segment boundary.
+        let sub = "ب\u{064E}ب";
+        assert!(joins_after_cluster(sub, &[0], 0, 4));
+
+        // Tatweel joins on both sides.
+        let tatweel = "ب\u{0640}د";
+        let tatweel_starts = [0, 2, 4];
+        assert!(joins_after_cluster(tatweel, &tatweel_starts, 0, tatweel.len()));
+        assert!(joins_after_cluster(tatweel, &tatweel_starts, 2, tatweel.len()));
+        assert!(!joins_after_cluster(tatweel, &tatweel_starts, 4, tatweel.len()));
+
+        // Latin text does not join.
+        assert!(!joins_after_cluster("abc", &[0, 1, 2], 0, 3));
     }
 }
 
