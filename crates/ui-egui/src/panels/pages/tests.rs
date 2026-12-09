@@ -647,7 +647,7 @@ mod framework_path {
         drag(&mut h, from, to, Modifiers::NONE);
         assert_eq!(journal_from(&h, start), [("layout.pages.move".to_owned(), json!({"from": 0, "to": 2}))]);
         let start = h.state().session.journal.len();
-        let (from, to) = (pos_of(&h, "Page 2"), pos_of(&h, "Page 4"));
+        let (from, to) = (pos_of(&h, "Page 2"), pos_of(&h, "Page 4") - vec2(4.0, 0.0));
         drag(&mut h, from, to, Modifiers::ALT);
         assert_eq!(journal_from(&h, start), [("layout.pages.duplicateSpread".to_owned(), json!({"spread": 1, "to": 3}))]);
         assert_eq!(document(&h).page_count(), 5);
@@ -816,6 +816,102 @@ mod framework_path {
         assert_eq!(crate::canvas::current_page(h.state()), Some(2), "the clicked page came into view");
     }
 
+    /// Apply Parent to Pages… opens from a page's context menu, the Pages panel menu, and the Layout menu prefilled
+    /// with the page and applies the chosen parent to a 1-based range.
+    #[test]
+    fn apply_parent_to_pages_opens_from_page_panel_and_layout_menus() {
+        let mut app = app_with(5, false);
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let a = app.session.doc().unwrap().doc.parents[0].id;
+        let b = app.session.doc().unwrap().doc.parents[1].id;
+        let mut h = open(app, vec2(320.0, 700.0));
+
+        right_click(&mut h, "Page 3");
+        click(&mut h, "Apply Parent to Pages…");
+        let d = h.state().ui.dialog.as_ref().expect("applyParent opened from page context menu");
+        assert_eq!((d.id.as_str(), d.s("pages").as_str(), d.s("parent").as_str()), ("applyParent", "3", a.0.to_string().as_str()));
+        crate::dialogs::cancel(h.state_mut());
+
+        select_parent(h.state_mut(), Some(b));
+        crate::menus::activate(h.state_mut(), "layout.pages.applyParent", &serde_json::Value::Null);
+        let d = h.state().ui.dialog.as_ref().expect("applyParent opened from Layout menu");
+        assert_eq!((d.id.as_str(), d.s("pages").as_str(), d.s("parent").as_str()), ("applyParent", "1", b.0.to_string().as_str()));
+        crate::dialogs::cancel(h.state_mut());
+
+        h.state_mut().run("layout.selectPage", json!({"page": 4})).unwrap();
+        crate::menus::activate(h.state_mut(), "layout.pages.applyParent", &serde_json::Value::Null);
+        let d = h.state().ui.dialog.as_ref().expect("applyParent uses selected page");
+        assert_eq!(d.s("pages"), "4");
+        crate::dialogs::cancel(h.state_mut());
+
+        // Right-clicking a page keeps the clicked page rather than selection.page.
+        right_click(&mut h, "Page 3");
+        click(&mut h, "Apply Parent to Pages…");
+        let d = h.state().ui.dialog.as_ref().expect("page context menu keeps clicked page");
+        assert_eq!(d.s("pages"), "3");
+        crate::dialogs::cancel(h.state_mut());
+
+        // Pages panel menu (`panels::pages::panel_menu`): Apply Parent uses `selection.page` when in range and falls
+        // back to the viewport page, while other panel menu entries keep the viewport page.
+        let mut panel_menu_app = app_with(5, false);
+        panel_menu_app.canvas_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 800.0)));
+        crate::canvas::go_to_page(&mut panel_menu_app, 1);
+        panel_menu_app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let b_id = panel_menu_app.session.doc().unwrap().doc.parents[1].id;
+        let ctx = egui::Context::default();
+        panel_menu_app.install_framework(&ctx);
+        panel_menu_app.raw_input_hook(&ctx, &mut egui::RawInput::default());
+        let mut ready = false;
+        let mut menu_h = Harness::builder().with_context(ctx).with_size(vec2(320.0, 400.0)).build_ui_state(
+            move |ui, app: &mut DesignApp| {
+                if !ready {
+                    crate::theme::install_fonts(ui.ctx(), &app.ui.language);
+                    ready = true;
+                    return;
+                }
+                if app.ui.dialog.is_none() {
+                    super::super::panel_menu(app, ui);
+                }
+            },
+            panel_menu_app,
+        );
+        steps(&mut menu_h, 3);
+        click(&mut menu_h, "Apply Parent to Pages…");
+        let d = menu_h.state().ui.dialog.as_ref().expect("applyParent opened from Pages panel menu");
+        assert_eq!((d.id.as_str(), d.s("pages").as_str()), ("applyParent", "2"));
+        crate::dialogs::cancel(menu_h.state_mut());
+
+        menu_h.state_mut().run("layout.selectPage", json!({"page": 4})).unwrap();
+        steps(&mut menu_h, 2);
+        click(&mut menu_h, "Insert Pages…");
+        let insert_dialog = menu_h.state().ui.dialog.as_ref().expect("insertPages opened from Pages panel menu");
+        assert_eq!((insert_dialog.id.as_str(), insert_dialog.fields.get("page")), ("insertPages", Some(&json!(1))));
+        crate::dialogs::cancel(menu_h.state_mut());
+
+        steps(&mut menu_h, 2);
+        click(&mut menu_h, "Apply Parent to Pages…");
+        let d = menu_h.state_mut().ui.dialog.as_mut().expect("applyParent opened from Pages panel menu with selected page");
+        assert_eq!((d.id.as_str(), d.s("pages").as_str()), ("applyParent", "4"));
+        d.fields.insert("parent".into(), json!(b_id.0.to_string()));
+        d.fields.insert("pages".into(), json!("2-4"));
+        crate::dialogs::confirm(menu_h.state_mut()).unwrap();
+        let parents: Vec<_> = (0..5).map(|i| document(&menu_h).page(i).unwrap().parent).collect();
+        assert_eq!(parents[1..4], [Some(b_id), Some(b_id), Some(b_id)]);
+    }
+
+    /// With several pages selected, the menu of one of them opens Apply Parent to Pages… on all of them.
+    #[test]
+    fn apply_parent_to_pages_opens_on_the_selected_pages() {
+        let mut h = open(app_with(6, false), vec2(300.0, 900.0));
+        click(&mut h, "Page 2");
+        click_mods(&mut h, "Page 3", Modifiers::SHIFT);
+        click_mods(&mut h, "Page 5", Modifiers::COMMAND);
+        right_click(&mut h, "Page 3");
+        click(&mut h, "Apply Parent to Pages…");
+        let d = h.state().ui.dialog.as_ref().expect("applyParent opened from a selected page's menu");
+        assert_eq!(d.s("pages"), "2-3, 5");
+    }
+
     /// A single click selects a page without moving the viewport; a double click navigates to it (also leaving Edit
     /// Parents).
     #[test]
@@ -925,7 +1021,7 @@ mod framework_path {
         click(&mut h, "Page 1");
         click_mods(&mut h, "Page 3", Modifiers::COMMAND);
         let start = h.state().session.journal.len();
-        let (from, to) = (pos_of(&h, "Page 6"), pos_of(&h, "Page 2"));
+        let (from, to) = (pos_of(&h, "Page 6"), pos_of(&h, "Page 2") - vec2(4.0, 0.0));
         drag(&mut h, from, to, Modifiers::NONE);
         assert_eq!(journal_from(&h, start), [("layout.pages.move".to_owned(), json!({"from": 5, "to": 1}))]);
         assert_eq!(ids(&h), [orig[0], orig[5], orig[1], orig[2], orig[3], orig[4]]);
@@ -1389,5 +1485,484 @@ mod framework_path {
 
         click_mods(&mut h, "Page 3", Modifiers::SHIFT);
         assert_eq!(explicit_selection(h.state(), &document(&h)), Some(vec![2]));
+    }
+
+    /// Dragging pages shows a vertical drop-indicator line before, between, and after pages (and below the last
+    /// spread), hides the line on no-op slots, and lands pages at the indicated slot.
+    #[test]
+    fn dragging_pages_shows_vertical_drop_line_before_between_and_after_pages() {
+        use craft_ui_widgets::contract::DropMark;
+
+        let mut h = open(app_with(4, true), vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+        let p1 = h.get_by_label("Page 1").rect();
+        let p2 = h.get_by_label("Page 2").rect();
+        let p3 = h.get_by_label("Page 3").rect();
+        let p4 = h.get_by_label("Page 4").rect();
+
+        let from = p1.center();
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+
+        // No-op slots for Page 1 (before Page 1, after Page 1, and before Page 2) show no drop line.
+        let before_p2 = egui::pos2(p2.center().x - 4.0, p2.center().y);
+        for noop_pt in [egui::pos2(p1.center().x - 4.0, p1.center().y), egui::pos2(p1.center().x + 4.0, p1.center().y), before_p2] {
+            event(&mut h, Event::PointerMoved(noop_pt), Modifiers::NONE);
+            steps(&mut h, 2);
+            assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None, "no-op at {noop_pt:?}");
+        }
+
+        // Spine between Page 2 and Page 3 -> vertical line between Page 2 and Page 3 centers.
+        let spine_23 = egui::pos2((p2.max.x + p3.min.x) * 0.5, p2.center().y);
+        event(&mut h, Event::PointerMoved(spine_23), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(
+            matches!(
+                craft_ui_widgets::runtime::drag::mark(&h.ctx),
+                Some(DropMark::Line { from, to, .. })
+                    if (from.x - to.x).abs() < 1.0 && to.y > from.y && from.x > p2.center().x && from.x < p3.center().x
+            ),
+            "spine mark: {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+
+        // After Page 3 -> vertical line right of Page 3 center.
+        let after_p3 = egui::pos2(p3.center().x + 4.0, p3.center().y);
+        event(&mut h, Event::PointerMoved(after_p3), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(
+            matches!(
+                craft_ui_widgets::runtime::drag::mark(&h.ctx),
+                Some(DropMark::Line { from, to, .. }) if (from.x - to.x).abs() < 1.0 && to.y > from.y && from.x > p3.center().x
+            ),
+            "after Page 3 mark: {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+
+        // Release at spine between Page 2 and Page 3 -> Page 1 moves to index 1.
+        event(&mut h, Event::PointerMoved(spine_23), Modifiers::NONE);
+        steps(&mut h, 2);
+        press(&mut h, spine_23, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), [orig[1], orig[0], orig[2], orig[3]]);
+
+        // Dragging Page 4 to before Page 2 shows a vertical line left of Page 2 center and moves Page 4 there.
+        let p4_cur = h.get_by_label("Page 4").rect().center();
+        let p2_cur = h.get_by_label("Page 2").rect();
+        let before_p2_cur = egui::pos2(p2_cur.center().x - 4.0, p2_cur.center().y);
+        event(&mut h, Event::PointerMoved(p4_cur), Modifiers::NONE);
+        press(&mut h, p4_cur, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(p4_cur + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(before_p2_cur), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(
+            matches!(
+                craft_ui_widgets::runtime::drag::mark(&h.ctx),
+                Some(DropMark::Line { from, to, .. }) if (from.x - to.x).abs() < 1.0 && to.y > from.y && from.x < p2_cur.center().x
+            ),
+            "before Page 2 mark: {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+        press(&mut h, before_p2_cur, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), [orig[1], orig[3], orig[0], orig[2]]);
+
+        // Dragging Page 1 into trailing empty space below Page 4 shows a vertical line after Page 4 and moves to end.
+        let p1_new = h.get_by_label("Page 1").rect().center();
+        let p4_end = h.get_by_label("Page 4").rect();
+        let empty_below = egui::pos2(p4.center().x, p4_end.max.y + 40.0);
+        event(&mut h, Event::PointerMoved(p1_new), Modifiers::NONE);
+        press(&mut h, p1_new, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(p1_new + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(
+            matches!(
+                craft_ui_widgets::runtime::drag::mark(&h.ctx),
+                Some(DropMark::Line { from, to, .. }) if (from.x - to.x).abs() < 1.0 && to.y > from.y && (from.x - p4_end.max.x).abs() < 6.0
+            ),
+            "trailing mark: {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+        press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), [orig[3], orig[0], orig[2], orig[1]]);
+    }
+
+    /// In a right-to-left bound document, page drop indicators and drop order follow right-to-left spread order.
+    #[test]
+    fn dragging_page_in_rtl_facing_document_maps_line_and_drop_to_rtl_order() {
+        use craft_ui_widgets::contract::DropMark;
+
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"pages": 4, "facingPages": true, "binding": "rightToLeft"})).unwrap();
+        let mut h = open(app, vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+        let p2 = h.get_by_label("Page 2").rect();
+        let p3 = h.get_by_label("Page 3").rect();
+        assert!(p3.center().x < p2.center().x, "RTL spread places Page 3 left of Page 2");
+
+        let from = pos_of(&h, "Page 4");
+        let before_p2_rtl = egui::pos2(p2.center().x + 4.0, p2.center().y);
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(before_p2_rtl), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(
+            matches!(
+                craft_ui_widgets::runtime::drag::mark(&h.ctx),
+                Some(DropMark::Line { from, to, .. }) if (from.x - to.x).abs() < 1.0 && to.y > from.y && from.x > p2.center().x
+            ),
+            "RTL mark: {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+        press(&mut h, before_p2_rtl, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), [orig[0], orig[3], orig[1], orig[2]]);
+    }
+
+    /// Dragging a parent onto a page thumbnail still shows `DropMark::Into` (not a drop line) and applies the parent.
+    #[test]
+    fn dragging_a_parent_highlights_target_page_not_a_drop_line() {
+        use craft_ui_widgets::contract::DropMark;
+
+        let mut app = app_with(4, false);
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let b_id = app.session.active().unwrap().doc.parents[1].id;
+        let mut h = open(app, vec2(300.0, 760.0));
+
+        let from = pos_of(&h, "B-Parent");
+        let to = pos_of(&h, "Page 2");
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(0.0, 12.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(to), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(
+            matches!(craft_ui_widgets::runtime::drag::mark(&h.ctx), Some(DropMark::Into(_))),
+            "parent mark: {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+        press(&mut h, to, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(document(&h).page(1).unwrap().parent, Some(b_id));
+    }
+
+    /// Alt-dragging a singleton page to the trailing drop space below a locked multi-page spread appends a duplicate via
+    /// `atEnd: true` instead of routing through `move_page` and panicking.
+    #[test]
+    fn alt_dragging_singleton_page_to_end_with_locked_spread_duplicates_without_panic() {
+        use craft_ui_widgets::contract::DropMark;
+
+        let mut app = app_with(3, true);
+        app.run("layout.spreadShuffle", json!({"spread": 1, "allow": false})).unwrap();
+        let mut h = open(app, vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+        let p1 = h.get_by_label("Page 1").rect();
+        let p3 = h.get_by_label("Page 3").rect();
+
+        let from = p1.center();
+        let empty_below = egui::pos2(p3.center().x, p3.max.y + 40.0);
+        // Non-copy trailing move must be suppressed cleanly rather than showing a line and panicking.
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None);
+        press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+
+        event(&mut h, Event::PointerMoved(from), Modifiers::ALT);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::ALT);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::ALT);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(empty_below), Modifiers::ALT);
+        steps(&mut h, 2);
+        assert!(
+            matches!(
+                craft_ui_widgets::runtime::drag::mark(&h.ctx),
+                Some(DropMark::Line { from, to, .. }) if (from.x - to.x).abs() < 1.0 && to.y > from.y
+            ),
+            "expected trailing copy drop line, got {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+        press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::ALT);
+        steps(&mut h, 4);
+
+        let after = ids(&h);
+        assert_eq!(after.len(), 4);
+        assert_eq!(&after[..3], orig.as_slice());
+        assert!(!orig.contains(&after[3]));
+    }
+
+    /// Dragging pages hides insertion lines and ignores non-copy (and non-end Alt-copy) drops when a locked
+    /// multi-page spread disables `Document::supports_multi_page_move`; once unlocked, single-page drag shows its
+    /// line and reorders to the exact indicated slot.
+    #[test]
+    fn multi_page_drag_shows_no_drop_line_when_document_has_locked_multi_page_spread() {
+        use craft_ui_widgets::contract::DropMark;
+
+        let mut app = app_with(4, true);
+        app.run("layout.spreadShuffle", json!({"spread": 1, "allow": false})).unwrap();
+        let mut h = open(app, vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        let p1 = h.get_by_label("Page 1").rect();
+        let p2 = h.get_by_label("Page 2").rect();
+        let p3 = h.get_by_label("Page 3").rect();
+        let p4 = h.get_by_label("Page 4").rect();
+        let spine_23 = egui::pos2((p2.max.x + p3.min.x) * 0.5, p2.center().y);
+        let empty_below = egui::pos2(p4.center().x, p4.max.y + 40.0);
+
+        let from = p1.center();
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        for target in [spine_23, empty_below] {
+            event(&mut h, Event::PointerMoved(target), Modifiers::NONE);
+            steps(&mut h, 2);
+            assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None, "expected no line at {target:?}");
+        }
+        press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+
+        // Single-page non-copy drags and non-end Alt-copy also stay suppressed while the multi-page spread is locked.
+        click(&mut h, "Page 1");
+        let p1_single = h.get_by_label("Page 1").rect().center();
+        event(&mut h, Event::PointerMoved(p1_single), Modifiers::NONE);
+        press(&mut h, p1_single, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(p1_single + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        for target in [spine_23, empty_below] {
+            event(&mut h, Event::PointerMoved(target), Modifiers::NONE);
+            steps(&mut h, 2);
+            assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None, "expected no singleton line at {target:?}");
+        }
+        press(&mut h, spine_23, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+
+        let p1_alt = h.get_by_label("Page 1").rect().center();
+        event(&mut h, Event::PointerMoved(p1_alt), Modifiers::ALT);
+        press(&mut h, p1_alt, PointerButton::Primary, true, Modifiers::ALT);
+        event(&mut h, Event::PointerMoved(p1_alt + vec2(12.0, 0.0)), Modifiers::ALT);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(spine_23), Modifiers::ALT);
+        steps(&mut h, 2);
+        assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None);
+        press(&mut h, spine_23, PointerButton::Primary, false, Modifiers::ALT);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+
+        // Once unlocked, dragging Page 1 to the spread spine shows its insertion line and produces [2, 1, 3, 4].
+        h.state_mut().run("layout.spreadShuffle", json!({"spread": 1, "allow": true})).unwrap();
+        steps(&mut h, 2);
+        let p1_unlocked = h.get_by_label("Page 1").rect().center();
+        event(&mut h, Event::PointerMoved(p1_unlocked), Modifiers::NONE);
+        press(&mut h, p1_unlocked, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(p1_unlocked + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(spine_23), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(matches!(craft_ui_widgets::runtime::drag::mark(&h.ctx), Some(DropMark::Line { .. })));
+        press(&mut h, spine_23, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), vec![orig[1], orig[0], orig[2], orig[3]]);
+    }
+
+    /// Alt-dragging either a multi-page selection or a page from a 2-page spread rejects copy drops instead of
+    /// silently falling back to a move.
+    #[test]
+    fn alt_drag_rejects_copy_when_source_is_multi_page_or_two_page_spread() {
+        let mut h = open(app_with(4, true), vec2(300.0, 760.0));
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let orig = ids(&h);
+        let p2 = h.get_by_label("Page 2").rect();
+        let p3 = h.get_by_label("Page 3").rect();
+        let p4 = h.get_by_label("Page 4").rect();
+        let spine_23 = egui::pos2((p2.max.x + p3.min.x) * 0.5, p2.center().y);
+        let before_p4 = egui::pos2(p4.center().x - 4.0, p4.center().y);
+        let empty_below = egui::pos2(p4.center().x, p4.max.y + 40.0);
+
+        // 1. Multi-page Alt-drag ([Page 1, Page 4]).
+        click(&mut h, "Page 1");
+        click_mods(&mut h, "Page 4", Modifiers::COMMAND);
+        let from_p1 = pos_of(&h, "Page 1");
+        event(&mut h, Event::PointerMoved(from_p1), Modifiers::ALT);
+        press(&mut h, from_p1, PointerButton::Primary, true, Modifiers::ALT);
+        event(&mut h, Event::PointerMoved(from_p1 + vec2(12.0, 0.0)), Modifiers::ALT);
+        steps(&mut h, 2);
+        for target in [spine_23, empty_below] {
+            event(&mut h, Event::PointerMoved(target), Modifiers::ALT);
+            steps(&mut h, 2);
+            assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None, "multi-page Alt at {target:?}");
+        }
+        press(&mut h, spine_23, PointerButton::Primary, false, Modifiers::ALT);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+
+        // 2. Single Page 2 Alt-drag (source lies on 2-page spread [Page 2, Page 3]).
+        click(&mut h, "Page 2");
+        let from_p2 = pos_of(&h, "Page 2");
+        event(&mut h, Event::PointerMoved(from_p2), Modifiers::ALT);
+        press(&mut h, from_p2, PointerButton::Primary, true, Modifiers::ALT);
+        event(&mut h, Event::PointerMoved(from_p2 + vec2(12.0, 0.0)), Modifiers::ALT);
+        steps(&mut h, 2);
+        for target in [before_p4, empty_below] {
+            event(&mut h, Event::PointerMoved(target), Modifiers::ALT);
+            steps(&mut h, 2);
+            assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None, "two-page spread Alt at {target:?}");
+        }
+        press(&mut h, before_p4, PointerButton::Primary, false, Modifiers::ALT);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig);
+    }
+
+    /// A partially scrolled spread row whose visible strip overlaps only top or bottom padding rejects drops so no
+    /// invisible or inverted insertion line can be produced.
+    #[test]
+    fn partially_scrolled_row_with_only_padding_visible_rejects_drop() {
+        use craft_ui_widgets::contract::{DropMark, DropOperation, DropTarget};
+
+        let row = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(200.0, 67.0));
+        let slot = egui::Rect::from_min_max(egui::pos2(80.0, 8.0), egui::pos2(120.0, 45.0));
+        let payload = super::PageDrag::Pages(vec![2]);
+
+        let target = |clip| super::framework::SpreadDropTarget {
+            first: 0,
+            slots: vec![(0, slot)],
+            rtl_spread: false,
+            row,
+            clip,
+            copyable: false,
+            page_count: 3,
+            can_reorder: true,
+        };
+
+        let top_padding_only = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(200.0, 3.0));
+        assert!(target(top_padding_only).accept(&payload, egui::pos2(130.0, 2.0), DropOperation::Move).is_none());
+
+        let bottom_padding_only = egui::Rect::from_min_max(egui::pos2(0.0, 50.0), egui::pos2(200.0, 67.0));
+        assert!(target(bottom_padding_only).accept(&payload, egui::pos2(130.0, 55.0), DropOperation::Move).is_none());
+
+        let left_clipped_slot = egui::Rect::from_min_max(egui::pos2(85.0, 0.0), egui::pos2(200.0, 67.0));
+        assert!(target(left_clipped_slot).accept(&payload, egui::pos2(90.0, 20.0), DropOperation::Move).is_none());
+
+        let right_clipped_slot = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(115.0, 67.0));
+        assert!(target(right_clipped_slot).accept(&payload, egui::pos2(110.0, 20.0), DropOperation::Move).is_none());
+
+        let overlapping_thumb = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(200.0, 20.0));
+        let t = target(overlapping_thumb);
+        let drop = t.accept(&payload, egui::pos2(130.0, 14.0), DropOperation::Move).expect("visible line accepts drop");
+        match t.mark(&drop) {
+            DropMark::Line { from, to, .. } => {
+                assert!(to.y > from.y, "expected non-inverted line: {from:?} -> {to:?}");
+                assert!(from.y >= overlapping_thumb.min.y && to.y <= overlapping_thumb.max.y);
+            }
+            other => panic!("expected DropMark::Line, got {other:?}"),
+        }
+    }
+
+    /// Dragging a page into the empty space below alternate layout columns shows the trailing drop line after the
+    /// final document spread and moves the page to the end, unless that final column is scrolled out of view.
+    #[test]
+    fn dragging_page_to_trailing_space_with_alternate_layouts_moves_to_end() {
+        use craft_ui_widgets::contract::DropMark;
+
+        let ids = |h: &Installed| {
+            let d = document(h);
+            (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>()
+        };
+        let sorted_rects = |h: &Installed, label: &str| {
+            let mut rects: Vec<egui::Rect> = h.get_all_by_label(label).map(|n| n.rect()).collect();
+            rects.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+            rects
+        };
+
+        // 1. Wide panel: both Layout 1 and Tablet H are visible; trailing drop targets the final spread in Tablet H.
+        let mut app = app_with(2, false);
+        app.run("layout.createAlternate", json!({"name": "Tablet H", "width": 1024, "height": 768})).unwrap();
+        let mut h = open(app, vec2(600.0, 520.0));
+        let orig = ids(&h);
+        let p1_rects = sorted_rects(&h, "Page 1");
+        let p2_rects = sorted_rects(&h, "Page 2");
+        assert_eq!((p1_rects.len(), p2_rects.len()), (2, 2));
+        assert!(p2_rects[1].min.x > p1_rects[0].max.x, "column mode places Tablet H right of Layout 1");
+
+        let from = p1_rects[0].center();
+        let empty_below = egui::pos2(from.x, p2_rects[0].max.y.max(p2_rects[1].max.y) + 40.0);
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert!(
+            matches!(
+                craft_ui_widgets::runtime::drag::mark(&h.ctx),
+                Some(DropMark::Line { from, to, .. })
+                    if (from.x - to.x).abs() < 1.0 && to.y > from.y && (from.x - p2_rects[1].max.x).abs() < 6.0
+            ),
+            "trailing mark in alternate layout column mode: {:?}",
+            craft_ui_widgets::runtime::drag::mark(&h.ctx)
+        );
+        press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), vec![orig[1], orig[2], orig[3], orig[0]]);
+
+        // 2. Narrow panel: final Tablet H column is clipped off-screen so earlier columns must not supply a trailing edge.
+        let mut narrow_app = app_with(2, false);
+        narrow_app.run("layout.createAlternate", json!({"name": "Tablet H", "width": 1024, "height": 768})).unwrap();
+        let mut h = open(narrow_app, vec2(120.0, 520.0));
+        let orig_narrow = ids(&h);
+        let p1_rects = sorted_rects(&h, "Page 1");
+        let p2_rects = sorted_rects(&h, "Page 2");
+        assert!(p2_rects.get(1).is_none_or(|r| r.max.x > 120.0), "expected final Tablet H column clipped off-screen: {p2_rects:?}");
+
+        let from = p1_rects[0].center();
+        let empty_below = egui::pos2(from.x, p2_rects[0].max.y + 40.0);
+        event(&mut h, Event::PointerMoved(from), Modifiers::NONE);
+        press(&mut h, from, PointerButton::Primary, true, Modifiers::NONE);
+        event(&mut h, Event::PointerMoved(from + vec2(12.0, 0.0)), Modifiers::NONE);
+        steps(&mut h, 2);
+        event(&mut h, Event::PointerMoved(empty_below), Modifiers::NONE);
+        steps(&mut h, 2);
+        assert_eq!(craft_ui_widgets::runtime::drag::mark(&h.ctx), None);
+        press(&mut h, empty_below, PointerButton::Primary, false, Modifiers::NONE);
+        steps(&mut h, 4);
+        assert_eq!(ids(&h), orig_narrow);
     }
 }

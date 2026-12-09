@@ -40,9 +40,13 @@
 //! - Placed PDFs: the page (`PageNumber`) and crop choice (`PDFCrop`) round-trip, and
 //!   `GraphicBounds` span the chosen box. Where that box sits on the page needs the PDF parsed,
 //!   which this crate doesn't do: the engine finds it after import (`file.openIdml`), and when the
-//!   PDF's data isn't available the page's crop box fills `GraphicBounds`. The content crops
-//!   (`CropContentVisibleLayers`, `CropContentAllLayers`) are the bounds of what the page draws:
-//!   its paths, text and images, each cut to the clip in force.
+//!   PDF's data isn't available the page's crop box fills `GraphicBounds`. For the content crops
+//!   (`CropContentVisibleLayers`, `CropContentAllLayers`), `GraphicBounds` are the box in the PDF
+//!   page's user space (x0, y0, x1, y1, y up), which can be larger than what the page draws:
+//!   import keeps it on the asset (`Asset::pdf_recorded_box`), and export writes it back with the
+//!   graphic's transform onto it. A content crop with no box recorded, or one that doesn't hold
+//!   the page's drawing, is the bounds of what the page draws: its paths, text and images, each
+//!   cut to the clip in force.
 //! - Unknown elements are ignored; nothing is preserved opaquely for round-trip yet.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 

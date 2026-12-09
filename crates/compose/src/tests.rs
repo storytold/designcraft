@@ -8353,6 +8353,46 @@ fn mojikumi_kinsoku_push_in_and_push_out_select_different_legal_breaks() {
     }
 }
 
+/// Push Out First with the paragraph composer (InDesign 20.4.1, observed with its default
+/// mojikumi set in a measure of 10 ems): a line whose punctuation could close up to take the
+/// full stop in is ended before it all the same, where Push In First takes the full stop in.
+#[test]
+fn push_out_first_pushes_out_where_the_line_could_be_squeezed() {
+    use designcraft_fonts::testing::font_mapping;
+    // Every character an em wide (the em dash's glyph), so the punctuation has its half-em blanks.
+    let glyphs: Vec<(char, char)> = "国、。「」".chars().map(|c| (c, '\u{2014}')).collect();
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test Kinsoku Em", &glyphs).unwrap());
+    let face = designcraft_fonts::FontDb::global().face("DC Test Kinsoku Em", "Regular");
+    let em = face.advance(designcraft_fonts::first_glyph(&face, &['国'])) / face.upem * 20.0;
+    let first_line = |text: &str, kind: &str, align: Align| {
+        let (mut d, sid, _) = doc_with(
+            text,
+            Rect::new(0.0, 0.0, 10.0 * em, 300.0),
+            ParaAttrs { mojikumi: Some("LineEndAllOneHalfEmEnum".into()), kinsoku_type: Some(kind.into()), align: Some(align), ..Default::default() },
+        );
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.font_family = Some("DC Test Kinsoku Em".into());
+            f.over.size = Some(20.0);
+        });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let l = all_lines(&cs)[0];
+        (l.glyphs.len(), l.end_x)
+    };
+    // Brackets, and two commas: either line holds a full em of blanks to close up.
+    for text in ["国国「国国」国国国国。国国国国", "国国国、国国、国国国。国国国国"] {
+        for align in [Align::Left, Align::LeftJustified] {
+            let (pushed_in, end) = first_line(text, "KinsokuPushInFirst", align);
+            assert_eq!(pushed_in, 11, "{text} {align:?}");
+            assert!((end - 10.0 * em).abs() < 0.01, "{text} {align:?}: {end}");
+            let (pushed_out, end) = first_line(text, "KinsokuPushOutFirst", align);
+            assert_eq!(pushed_out, 9, "{text} {align:?}");
+            // The line pushed out is short in ragged text and stretched to the measure when justified.
+            let expected = if align == Align::Left { 9.0 * em } else { 10.0 * em };
+            assert!((end - expected).abs() < 0.01, "{text} {align:?}: {end}");
+        }
+    }
+}
+
 /// A paragraph that can compress: the Mojikumi table gives its ideographs shrinkable space, so
 /// a line ending before a 禁則 boundary can be pulled in (追い込み) or pushed out (追い出し).
 fn kinsoku_push_pull_doc(kind: Option<&str>) -> (Document, StoryId) {
@@ -10186,6 +10226,131 @@ fn shatai_slants_glyphs_about_their_em_centre_and_fits_the_advance() {
     assert!(glyph(&d).0.shatai.is_none());
 }
 
+/// Justification adds nothing between the glyphs of a tate-chu-yoko group and does not scale them:
+/// they turn about one centre, so room between them set one digit lower than the other.
+#[test]
+fn justification_keeps_a_tate_chu_yoko_group_together() {
+    // The centre each digit of the group turns about, along the line; the digits' positions; and
+    // the first two glyphs' positions.
+    let line = |text: &str, edit: &dyn Fn(&mut designcraft_doc::ParaAttrs)| {
+        let mut d = Document::new(&designcraft_doc::build::NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 200.0, 200.0), lid, text, ParaFormat::default()).unwrap();
+        let at = text.find("20").unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_chars(at..at + 2, |f| f.over.tate_chu_yoko = Some(true));
+        st.vertical = true;
+        st.paras[0].para.align = Some(designcraft_doc::Align::LeftJustified);
+        edit(&mut st.paras[0].para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let l = &cs.frames[0].lines[0];
+        let turned: Vec<f64> = l.glyphs.iter().filter_map(|g| g.tcy.map(|t| g.x + t[0])).collect();
+        let digits: Vec<f64> = l.glyphs.iter().filter(|g| g.tcy.is_some()).map(|g| g.x).collect();
+        (turned, digits, l.glyphs[0].x, l.glyphs[1].x)
+    };
+    // Word spacing that cannot stretch, so the room goes to the letter gaps or the glyphs.
+    let fixed_words = |p: &mut designcraft_doc::ParaAttrs| {
+        p.word_space_min = Some(1.0);
+        p.word_space_max = Some(1.0);
+    };
+    type Case<'a> = (&'a str, &'a str, Box<dyn Fn(&mut designcraft_doc::ParaAttrs)>);
+    let cases: [Case; 3] = [
+        // No word space: the single-word spread over every gap.
+        ("the spread over every gap", "昭和の日本20年以降の政府は経済", Box::new(|_| {})),
+        // A word space on the line: letter spacing within its maximum.
+        (
+            "letter spacing",
+            "昭和 の日本20年以降の政府は経済",
+            Box::new(move |p| {
+                fixed_words(p);
+                p.letter_space_max = Some(0.5);
+            }),
+        ),
+        // Glyph scaling takes the room.
+        (
+            "glyph scaling",
+            "昭和 の日本20年以降の政府は経済",
+            Box::new(move |p| {
+                fixed_words(p);
+                p.glyph_scale_max = Some(1.5);
+            }),
+        ),
+    ];
+    for (name, text, edit) in &cases {
+        let (turned, digits, first, second) = line(text, edit);
+        assert_eq!(turned.len(), 2, "{name}");
+        assert!((turned[0] - turned[1]).abs() < 1e-6, "{name}: the digits turn about {turned:?}");
+        // The two digits share the group's em: half of 12 pt each.
+        assert!((digits[1] - digits[0] - 6.0).abs() < 1e-6, "{name}: {digits:?}");
+        // The line is stretched: the other glyphs took the room.
+        assert!(second - first > 12.0 + 0.1, "{name}: {first} {second}");
+    }
+}
+
+/// The breaker counts no shrink the line can't take: a tate-chu-yoko glyph isn't scaled, so a line
+/// that would fit only by scaling its groups breaks earlier instead of running past the frame.
+#[test]
+fn a_line_is_not_broken_on_shrink_a_tate_chu_yoko_group_cannot_give() {
+    // 12 pt characters and groups in turn, in a frame 100 pt along the line. Nine of them are
+    // 108 pt: glyphs scaled to 90 % give 10.8 pt if the groups shrink too, and 6 pt at most if
+    // only the characters do.
+    let text = "昭20和21日22本23年24以25降26政27府28経29済30";
+    let mut d = Document::new(&designcraft_doc::build::NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 200.0, 200.0), lid, text, ParaFormat::default()).unwrap();
+    let st = d.story_mut(sid).unwrap();
+    // Each pair of digits is one group: it starts at a digit that follows a kanji.
+    for (at, _) in text.char_indices().filter(|&(at, c)| c.is_ascii_digit() && !text[..at].ends_with(|p: char| p.is_ascii_digit())) {
+        st.format_chars(at..at + 2, |f| f.over.tate_chu_yoko = Some(true));
+    }
+    st.vertical = true;
+    let p = &mut st.paras[0].para;
+    p.align = Some(designcraft_doc::Align::LeftJustified);
+    p.word_space_min = Some(1.0);
+    p.word_space_max = Some(1.0);
+    p.glyph_scale_min = Some(0.9);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = &cs.frames[0].lines;
+    assert!(lines.len() > 1, "the text takes several lines");
+    for (k, l) in lines.iter().enumerate() {
+        let (first, last) = (l.glyphs.first().unwrap(), l.glyphs.last().unwrap());
+        let extent = last.x + last.adv - first.x;
+        assert!(extent <= 100.0 + 1e-6, "line {k} is {extent} pt in a 100 pt frame");
+    }
+}
+
+/// Mojikumi spaces a tate-chu-yoko group as one ideograph (InDesign 20.4.1, observed with its
+/// default set): no aki between the group and the ideographs around it, and after the group the
+/// aki an ideograph takes before roman text.
+#[test]
+fn mojikumi_spaces_a_tate_chu_yoko_group_as_an_ideograph() {
+    // Glyph positions along the line by byte offset; `tcy` marks the two characters after the first.
+    let xs = |text: &str, tcy: bool| {
+        let mut d = Document::new(&designcraft_doc::build::NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 200.0, 400.0), lid, text, ParaFormat::default()).unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.vertical = true;
+        st.paras[0].para.mojikumi = Some("LineEndAllOneHalfEmEnum".into());
+        if tcy {
+            st.format_chars(3..5, |f| f.over.tate_chu_yoko = Some(true));
+        }
+        let gs = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].glyphs.clone();
+        move |byte: usize| gs.iter().find(|g| g.byte == byte).unwrap().x
+    };
+    let em = 12.0;
+    // Without the mark the digits are roman text: a quarter em before and after them.
+    let plain = xs("和20年", false);
+    assert!(plain(3) - plain(0) > em + 1.0 && plain(5) - plain(3) > em + 1.0, "{} {} {}", plain(0), plain(3), plain(5));
+    // The group follows the ideograph an em on, and the next ideograph follows the group an em on.
+    let group = xs("和20年", true);
+    assert!((group(3) - group(0) - em).abs() < 1e-6 && (group(5) - group(3) - em).abs() < 1e-6, "{} {} {}", group(0), group(3), group(5));
+    // Roman text after the group is spaced as after an ideograph.
+    let (after_group, after_ideograph) = (xs("和20ab", true), xs("和年ab", false));
+    assert!(((after_group(5) - after_group(3)) - (after_ideograph(6) - after_ideograph(3))).abs() < 1e-6);
+    assert!(after_group(5) - after_group(3) > em + 1.0, "{} {}", after_group(3), after_group(5));
+}
+
 #[test]
 fn auto_tate_chu_yoko_takes_short_digit_runs_in_vertical_text() {
     let text = "令和12年と1234年と123";
@@ -11807,6 +11972,151 @@ fn an_object_wraps_the_frame_its_anchor_lands_in_after_an_earlier_object_pushed_
     assert_eq!(f1.objects.len(), 1);
     // Deterministic: the same lines again.
     assert_eq!(line_layout(&compose_story(&d, sid, &ComposeOptions::default())), line_layout(&cs));
+}
+
+/// An introduction, a heading kept with the paragraph after it, that paragraph starting under a
+/// picture that wraps the left column, and a paragraph spanning the columns after them, as on
+/// page 11 of Learn Skills Daily's long-document exercise (Hansel & Petal). Balancing the columns
+/// above the spanning paragraph tries bottoms above the picture's. The body's first line can't
+/// start there, as the wrap pushes it below the shortened column: that is the trial's failure, not
+/// a reason to move the heading on to the next column. Moving it on left that trial behind, which
+/// could then rewind forward past paragraphs not laid out yet (the next keep check read their
+/// missing information out of bounds); this test asserts the layout only.
+#[test]
+fn balancing_above_a_spanning_paragraph_keeps_a_heading_with_text_under_a_wrap() {
+    let body = [LOREM; 2].join(" ");
+    let intro = "The readiest way to increase these plants is to take the young and dwarf growths from the woody crown of the roots.";
+    let text = [intro, "Campanula Speciosa", &body, "A sidebar across the columns", &body].join(
+        "
+",
+    );
+    let (mut d, sid, fid) = doc_with(&text, Rect::new(36.0, 36.0, 576.0, 756.0), ParaAttrs::default());
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    {
+        let st = d.story_mut(sid).unwrap();
+        st.format_chars(0..text.len(), |f| {
+            f.over.size = Some(10.0);
+            f.over.leading = Some(designcraft_doc::Leading::Points(12.0));
+        });
+        st.paras[0].para.span_columns = Some(SpanColumns::Span(0));
+        st.paras[1].para.keep_with_next = Some(1);
+        st.paras[3].para.span_columns = Some(SpanColumns::Span(0));
+    }
+    // A picture over the left column (x 36 to 300) that reaches 48 pt into the right column
+    // (from x 312), under the heading, with a 15 pt wrap.
+    add_wrap_objects(&mut d, &[(Rect::new(36.0, 80.0, 348.0, 330.0), [15.0; 4], WrapMode::BoundingBox)]);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = &cs.frames[0];
+    let first = |p: usize| ft.lines.iter().find(|l| l.para == p).expect("the paragraph is in the frame");
+    assert_eq!((first(1).column, first(2).column), (0, 0), "the heading and its text start in the left column");
+    assert!(first(1).baseline < 80.0, "the heading stays under the introduction: {}", first(1).baseline);
+    assert!(first(2).baseline > 330.0 + 15.0, "the text starts under the picture's wrap: {}", first(2).baseline);
+    assert!(ft.lines.iter().any(|l| l.para == 3), "the spanning paragraph follows in the frame");
+    assert!(!cs.is_overset());
+}
+
+/// Balance Columns after a column break (the band's tail, the last two of three columns), with a
+/// heading kept with the paragraph after it near the balanced bottom. A trial bottom that leaves
+/// the heading alone at the foot of a column moves it on to the next column, as without
+/// balancing; that layout fits, so balancing keeps it: the columns end within two lines of each
+/// other and the heading stays with its text. Failing the trial instead would keep the heading
+/// low in the middle column and leave the last one four lines short.
+#[test]
+fn balanced_columns_after_a_break_move_a_kept_heading_on() {
+    let pre: String = LOREM.split(' ').cycle().take(85).collect::<Vec<_>>().join(" ");
+    let text = format!(
+        "{LOREM}{}
+{pre}
+Heading
+{LOREM}
+{LOREM}",
+        designcraft_doc::story::COLUMN_BREAK
+    );
+    let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 540.0, 500.0), ParaAttrs::default());
+    let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+    o.columns = 3;
+    o.balance_columns = true;
+    d.story_mut(sid).unwrap().paras[2].para.keep_with_next = Some(2);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let ft = &cs.frames[0];
+    assert_no_overlap(ft);
+    let first = |p: usize| ft.lines.iter().find(|l| l.para == p).expect("the paragraph is in the frame");
+    assert_eq!((first(2).column, first(3).column), (2, 2), "the heading starts the last column with its text");
+    let ends = column_ends(ft);
+    assert!((ends[2] - ends[1]).abs() <= 2.0 * 14.4 + 1e-6, "the balanced columns end within two lines: {ends:?}");
+}
+
+/// Balance Columns in a two-column frame (no column break), with a heading kept with the
+/// paragraph after it landing near the balanced bottom. Balancing tries shortened columns that
+/// leave the heading alone at a column's foot; it moves on to the next column, as without
+/// balancing, and the columns still end within two lines of each other. Failing those trials
+/// instead kept the heading low in the first column and left the second short.
+#[test]
+fn balanced_columns_move_a_kept_heading_on_without_a_column_break() {
+    for n in 90..=100 {
+        let pre: String = LOREM.split(' ').cycle().take(n).collect::<Vec<_>>().join(" ");
+        let text = format!("{pre}\nHeading\n{LOREM}\n{LOREM}");
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 400.0, 500.0), ParaAttrs::default());
+        let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+        o.columns = 2;
+        o.balance_columns = true;
+        d.story_mut(sid).unwrap().paras[1].para.keep_with_next = Some(2);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        let ft = &cs.frames[0];
+        let first = |p: usize| ft.lines.iter().find(|l| l.para == p).expect("the paragraph is in the frame");
+        assert_eq!(first(1).column, first(2).column, "the heading is with its text ({n} words)");
+        let ends = column_ends(ft);
+        assert!((ends[0] - ends[1]).abs() <= 2.0 * 14.4 + 1e-6, "the balanced columns end within two lines ({n} words): {ends:?}");
+    }
+}
+
+/// A heading kept with the paragraph after it near the balanced bottom of the columns above a
+/// spanning paragraph (no Balance Columns): the trials that leave it alone at a column's foot move
+/// it on, so the band's columns end within two lines of each other.
+#[test]
+fn balancing_above_a_spanning_paragraph_moves_a_kept_heading_on() {
+    for n in [85, 90, 100] {
+        let pre: String = LOREM.split(' ').cycle().take(n).collect::<Vec<_>>().join(" ");
+        let text = format!("{pre}\nHeading\n{LOREM}\n{LOREM}\nA sidebar across the columns\nAfter");
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 400.0, 500.0), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+        {
+            let st = d.story_mut(sid).unwrap();
+            st.paras[1].para.keep_with_next = Some(2);
+            st.paras[4].para.span_columns = Some(SpanColumns::Span(0));
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        let ft = &cs.frames[0];
+        let band = |c: u32| ft.lines.iter().filter(|l| l.column == c && l.para < 4).map(|l| l.baseline).fold(f64::NEG_INFINITY, f64::max);
+        let ends = [band(0), band(1)];
+        assert!((ends[0] - ends[1]).abs() <= 2.0 * 14.4 + 1e-6, "the band's columns end within two lines ({n} words): {ends:?}");
+    }
+}
+
+/// A rewind to before a balancing trial's paragraph leaves the trial and the bottom it set
+/// behind: both go once a paragraph before the trial's is laid again, so a later failure can't
+/// rewind forward to the trial's paragraph, past paragraphs not laid out yet. A trial at or
+/// before the paragraph stays.
+#[test]
+fn a_trial_after_the_paragraph_being_laid_is_dropped_with_its_bottom() {
+    let key: BandKey = (0, 5);
+    let trial = || Some(Trial { key, span: 8, lo: 0.0, hi: 100.0, tries: 1, done: false });
+    let limits_with = || Rc::new(vec![(key, 50.0), ((0, 2), 70.0)]);
+
+    let (mut t, mut limits) = (trial(), limits_with());
+    drop_trial_after(&mut t, &mut limits, 3);
+    assert!(t.is_none(), "the trial is dropped");
+    assert_eq!(limit_of(&limits, key), None, "with the bottom it set");
+    assert_eq!(limit_of(&limits, (0, 2)), Some(70.0), "other bands keep theirs");
+
+    for pi in [5, 6] {
+        let (mut t, mut limits) = (trial(), limits_with());
+        drop_trial_after(&mut t, &mut limits, pi);
+        assert!(t.is_some() && limit_of(&limits, key) == Some(50.0), "paragraph {pi} keeps the trial");
+    }
 }
 
 #[test]

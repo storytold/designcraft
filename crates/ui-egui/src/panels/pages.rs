@@ -724,33 +724,54 @@ pub(super) fn select_spread_pages(
     app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, removal_seq, checked_revision, pages, anchor });
 }
 
-/// A page or a parent dropped on a page: what was dragged, the page it landed on and whether the drop copies (Alt).
-type PageDrop = (PageDrag, usize, bool);
+/// Whether moving `pages` to slot `insert_at` (`0..=page_count`) leaves the page order unchanged.
+pub(super) fn is_noop_move(pages: &[usize], insert_at: usize) -> bool {
+    let mut sorted = pages.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let (Some(&first), Some(&last)) = (sorted.first(), sorted.last()) else {
+        return true;
+    };
+    let contiguous = last.saturating_sub(first).saturating_add(1) == sorted.len();
+    contiguous && insert_at >= first && insert_at <= last.saturating_add(1)
+}
 
-/// Applies a drop on a page: pages reorder (Alt copies a page that is a spread of its own to where it is dropped, in one
-/// undo step; non-copyable Alt-drags are rejected instead of moving), parents apply.
+/// A resolved drop in the Pages panel: either reordering/copying page(s) to an insertion slot
+/// (`0..=page_count`), or applying a parent to a target page.
+enum PageDrop {
+    Reorder { pages: Vec<usize>, insert_at: usize, copy: bool },
+    ApplyParent { parent: Option<SpreadId>, pages: Vec<usize>, target: usize },
+}
+
+/// Applies a resolved drop: pages reorder to `insert_at` (Alt copies a page that is a spread of its own there, in one
+/// undo step; non-copyable Alt-drags are rejected by the drop targets), parents apply.
 fn apply_drop(app: &mut DesignApp, doc: &designcraft_doc::Document, drop: Option<PageDrop>) {
     match drop {
-        Some((PageDrag::Pages(from_pages), to, alt)) => match from_pages.as_slice() {
+        Some(PageDrop::Reorder { pages, insert_at, copy }) => match pages.as_slice() {
             [from] => {
                 let from = *from;
-                let copy = doc.page_loc(from).and_then(|(si, _)| (alt && doc.spreads.get(si).is_some_and(|s| s.pages.len() == 1)).then_some(si));
-                if let Some(si) = copy {
-                    let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "to": to}));
-                } else if !alt && from != to {
+                let copy_si = copy
+                    .then(|| doc.page_loc(from).and_then(|(si, _)| (doc.spreads.get(si).is_some_and(|s| s.pages.len() == 1)).then_some(si)))
+                    .flatten();
+                if let Some(si) = copy_si {
+                    if insert_at == doc.page_count() {
+                        let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "atEnd": true}));
+                    } else if doc.supports_multi_page_move() {
+                        let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "to": insert_at}));
+                    }
+                } else if !copy && doc.supports_multi_page_move() && !is_noop_move(&pages, insert_at) {
+                    let to = insert_at.saturating_sub(usize::from(from < insert_at));
                     let _ = app.run("layout.pages.move", json!({"from": from, "to": to}));
                 }
             }
             [] => {}
-            _ if !alt && !from_pages.contains(&to) => {
-                let last = from_pages.last().copied().unwrap_or(0);
-                let insert_at = if to > last { to.saturating_add(1) } else { to };
-                let _ = app.run("layout.pages.move", json!({"pages": from_pages, "before": insert_at}));
+            _ if !copy && doc.supports_multi_page_move() && !is_noop_move(&pages, insert_at) => {
+                let _ = app.run("layout.pages.move", json!({"pages": pages, "before": insert_at}));
             }
             _ => {}
         },
-        Some((PageDrag::Parent { parent, pages }, to, _)) => {
-            let target_pages = if pages.len() > 1 && pages.contains(&to) { pages } else { vec![to] };
+        Some(PageDrop::ApplyParent { parent, pages, target }) => {
+            let target_pages = if pages.len() > 1 && pages.contains(&target) { pages } else { vec![target] };
             let _ = app.run("layout.pages.applyParent", json!({"pages": target_pages, "parent": parent.map(|id| id.0)}));
         }
         None => {}
@@ -948,10 +969,7 @@ enum Act {
     DeletePages(Vec<usize>),
     NewParent,
     Parent(ParentAction, SpreadId),
-    ApplyParent {
-        pages: Vec<usize>,
-        parent: Option<SpreadId>,
-    },
+    ApplyParent(Vec<usize>),
     /// A command on a page's parent items: Override All, Remove All Local Overrides, Detach All.
     PageCommand {
         id: &'static str,
@@ -1004,8 +1022,8 @@ impl Act {
                 crate::menus::activate(app, "layout.parents.new", &serde_json::Value::Null);
             }
             Act::Parent(action, id) => action.run(app, doc, id),
-            Act::ApplyParent { pages, parent } => {
-                let _ = app.run("layout.pages.applyParent", json!({"pages": pages, "parent": parent.map(|id| id.0)}));
+            Act::ApplyParent(pages) => {
+                crate::dialogs::open_apply_parent(app, &pages);
             }
             Act::PageCommand { id, page } => {
                 let _ = app.run(id, json!({"page": page}));
@@ -1133,13 +1151,15 @@ fn parent_entries(lang: &str, doc: &designcraft_doc::Document, target: Option<Sp
 }
 
 /// The entries of the menu of page `abs` in spread `si`, in InDesign's order: pages, parents, layouts and numbering,
-/// shuffling.
+/// shuffling. `apply_parent_pages` are the 0-based pages Apply Parent to Pages… opens with when they differ from the
+/// pages the other entries act on (the panel menu without a Pages panel selection).
 fn page_entries(
     app: &DesignApp,
     (doc, layouts): (&designcraft_doc::Document, &[designcraft_doc::LayoutRange]),
     selected: &[usize],
     (abs, si): (usize, usize),
     allow_delete: bool,
+    apply_parent_pages: Option<Vec<usize>>,
 ) -> Vec<MenuEntry> {
     let lang = app.ui.language.as_str();
     let tr = |label: &str| crate::i18n::tr(lang, label).to_owned();
@@ -1175,12 +1195,8 @@ fn page_entries(
     }
     entries.push(MenuEntry::Sep);
     entries.extend(parent_entries(lang, doc, target_parent(app, doc), true));
-    let mut apply = vec![MenuEntry::item(tr("[None]"), Act::ApplyParent { pages: target_pages.clone(), parent: None })];
-    for pp in &doc.parents {
-        let label = pp.parent.as_ref().map(|i| i.label()).unwrap_or_default();
-        apply.push(MenuEntry::item(label, Act::ApplyParent { pages: target_pages.clone(), parent: Some(pp.id) }));
-    }
-    entries.push(MenuEntry::Sub { label: tr("Apply Parent to Pages"), enabled: true, items: apply });
+    let apply_parent_pages = apply_parent_pages.unwrap_or_else(|| target_pages.clone());
+    entries.push(MenuEntry::item(tr("Apply Parent to Pages…"), Act::ApplyParent(apply_parent_pages)));
     entries.push(MenuEntry::item(tr("Override All Parent Page Items"), Act::PageCommand { id: "layout.overrideParentItems", page: abs }));
     entries.push(MenuEntry::Sub {
         label: tr("Parent Pages"),

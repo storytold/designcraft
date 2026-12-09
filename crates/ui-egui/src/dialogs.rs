@@ -100,6 +100,12 @@ pub struct Dialog {
     /// edit replaces them, so a dialog whose document holds other contents knows it was edited.
     #[serde(skip)]
     pub contents: Option<std::sync::Arc<designcraft_doc::Document>>,
+    /// The document `(uid, identity_epoch)` the dialog opened on, when confirmation must stay on it.
+    #[serde(skip)]
+    pub(crate) document: Option<(u64, u64)>,
+    /// Whether `fields["status"]` holds a new refusal to announce once through the polite live region.
+    #[serde(skip)]
+    pub(crate) announce_status: bool,
     /// The document identity and page order when Move Pages… opened, so confirming after switching
     /// documents or reordering pages rejects cleanly without touching another target.
     #[serde(skip)]
@@ -116,6 +122,7 @@ impl Dialog {
             "newDocument" => crate::new_document::defaults(),
             "contactSheet" => json!({"columns": 3, "rows": 4, "gutter": "6pt", "margin": "36pt"}),
             "goToPage" => json!({"page": "1"}),
+            "applyParent" => json!({"parent": "", "pages": "1"}),
             "epubExport" => json!({"split": false, "mode": "style", "style": designcraft_doc::BASIC_PARAGRAPH, "coverImage": ""}),
             "qrCode" => json!({"type": "url", "content": "https://", "color": "[Black]"}),
             "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0}),
@@ -164,12 +171,25 @@ impl Dialog {
         if id == "ruby" {
             fields.entry("section".to_string()).or_insert(json!("cjk.rubyPlacement"));
         }
-        Dialog { id: id.into(), fields, unit: Unit::Picas, vertical_unit: None, contents: None, move_pages_source: None }
+        Dialog {
+            id: id.into(),
+            fields,
+            unit: Unit::Picas,
+            vertical_unit: None,
+            contents: None,
+            document: None,
+            announce_status: false,
+            move_pages_source: None,
+        }
     }
     /// Set a field and report a genuine Find domain/mode transition to the caller.
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
         let before =
             (self.id == "findChange" && matches!(key, "scope" | "story" | "objectMode")).then(|| (self.b("objectMode"), find_change_params(self)));
+        if self.id == "applyParent" && matches!(key, "parent" | "pages") && self.fields.get(key) != Some(&value) {
+            self.fields.remove("status");
+            self.announce_status = false;
+        }
         self.fields.insert(key.into(), value);
         before.is_some_and(|(object_mode, params)| {
             object_mode != self.b("objectMode") || !designcraft_engine::cmd::same_find_domain(&params, &find_change_params(self))
@@ -255,6 +275,89 @@ pub(crate) fn open_insert_pages(app: &mut DesignApp, abs: usize) {
     let abs = abs.min(st.doc.page_count().saturating_sub(1));
     let parent = st.doc.page(abs).and_then(|p| p.parent).map_or_else(String::new, |id| id.0.to_string());
     app.ui.dialog = Some(Dialog::new("insertPages", json!({"count": 1, "insert": "after", "page": abs, "parent": parent})));
+}
+
+/// The page Apply Parent to Pages… targets when opened from a menu without a clicked page:
+/// the selected page when in range, otherwise the page in view.
+pub(crate) fn apply_parent_target_page(app: &DesignApp) -> usize {
+    app.session
+        .active()
+        .and_then(|st| st.selection.page.filter(|&p| p < st.doc.page_count()))
+        .or_else(|| crate::canvas::current_page(app))
+        .unwrap_or(0)
+}
+
+/// The Apply Parent to Pages dialog for `ui.dialog.open`, bound to the document active when it opened.
+pub(crate) fn apply_parent_dialog(app: &DesignApp, fields: Value) -> Dialog {
+    let mut d = Dialog::new("applyParent", fields);
+    d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    d
+}
+
+/// The `"parent"` key shown in the Apply Parent selector (`""` for `[None]`, numeric id string for a parent).
+pub(crate) fn apply_parent_selected(d: &Dialog) -> String {
+    match d.fields.get("parent") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) if s.is_empty() || s == "[None]" => String::new(),
+        Some(Value::Number(n)) => n.as_u64().map_or_else(|| n.to_string(), |id| id.to_string()),
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+    }
+}
+
+/// The `"pages"` text of an Apply Parent dialog, shared by the form and confirmation so what the field displays is
+/// always what OK sends.
+pub(crate) fn apply_parent_pages_text(d: &Dialog) -> String {
+    match d.fields.get("pages") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+    }
+}
+
+fn apply_parent_confirm_parent(d: &Dialog) -> Value {
+    let key = apply_parent_selected(d);
+    if key.is_empty() {
+        Value::Null
+    } else if let Ok(id) = key.parse::<u64>() {
+        json!(id)
+    } else {
+        Value::String(key)
+    }
+}
+
+/// 0-based page indices as the 1-based range text To Pages takes: `[0, 1, 2, 4]` is `1-3, 5`.
+fn page_range_text(pages: &[usize]) -> String {
+    let mut sorted = pages.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let runs = sorted.chunk_by(|a, b| a.checked_add(1) == Some(*b));
+    let texts: Vec<String> = runs
+        .filter_map(|run| {
+            let (first, last) = (run.first()?.saturating_add(1), run.last()?.saturating_add(1));
+            Some(if first == last { first.to_string() } else { format!("{first}-{last}") })
+        })
+        .collect();
+    texts.join(", ")
+}
+
+/// Apply Parent to Pages…, prefilled with the 0-based page indices `pages` (shown 1-based in To Pages) and the selected
+/// parent, or else the first page's.
+pub(crate) fn open_apply_parent(app: &mut DesignApp, pages: &[usize]) {
+    let Some(st) = app.session.active() else { return };
+    let last = st.doc.page_count().saturating_sub(1);
+    let mut pages: Vec<usize> = pages.iter().map(|&p| p.min(last)).collect();
+    pages.sort_unstable();
+    let abs = pages.first().copied().unwrap_or(0);
+    let parent = crate::panels::pages::target_parent(app, &st.doc)
+        .or_else(|| match st.doc.page(abs) {
+            Some(page) => page.parent,
+            None => st.doc.parents.first().map(|p| p.id),
+        })
+        .map_or_else(String::new, |id| id.0.to_string());
+    let mut d = Dialog::new("applyParent", json!({"parent": parent, "pages": page_range_text(&pages)}));
+    d.document = Some((st.uid, st.identity_epoch));
+    app.ui.dialog = Some(d);
 }
 
 /// Move Pages…, bound to the active document identity and page order when the dialog opened.
@@ -1546,6 +1649,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "goToRow" => crate::i18n::tr(&app.ui.language, "Go to Row"),
         "goToPage" => crate::i18n::tr(&app.ui.language, "Go to Page"),
         "insertPages" => crate::i18n::tr(&app.ui.language, "Insert Pages"),
+        "applyParent" => crate::i18n::tr(&app.ui.language, "Apply Parent to Pages"),
         "insertTable" => crate::i18n::tr(&app.ui.language, "Insert Table…").trim_end_matches('…').trim_end(),
         // The menu items' translations (every language has them), without the ellipsis.
         "convertTextToTable" => crate::i18n::tr(&app.ui.language, "Convert Text to Table…").trim_end_matches('…').trim_end(),
@@ -1590,6 +1694,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "closeDocument" => crate::i18n::tr(&app.ui.language, "Unsaved Changes"),
         "idmlLoss" => crate::i18n::tr(&app.ui.language, "Save as IDML"),
         "deletePages" => crate::i18n::tr(&app.ui.language, "Warning"),
+        "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Chapters Outside the Book's Folder"),
         "pagesPanelOptions" => crate::i18n::tr(&app.ui.language, "Panel Options"),
         "parentOptions" => crate::i18n::tr(&app.ui.language, "Parent Options"),
         "updateLink" => crate::i18n::tr(&app.ui.language, "Update Link"),
@@ -1629,6 +1734,7 @@ pub(crate) fn footer_labels(app: &DesignApp, d: &Dialog) -> (String, &'static st
         "colorTheme" => crate::i18n::tr(&app.ui.language, "Add to Swatches").to_string(),
         "closeDocument" => crate::i18n::tr(&app.ui.language, "  Save  ").to_string(),
         "updateLink" => crate::i18n::tr(&app.ui.language, "  Update  ").to_string(),
+        "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Update Anyway").to_string(),
         "findFont" => crate::i18n::tr(&app.ui.language, "Replace All").to_string(),
         "newDocument" => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Create")),
         crate::export_batch_dialog::ID => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Export…")),
@@ -2673,6 +2779,30 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             "window.newWorkspace",
             json!({"name": d.s("name"), "panelLocations": d.b("panelLocations"), "menuCustomization": d.b("menuCustomization")}),
         ),
+        "bookOutsideFolder" => match d.s("command").as_str() {
+            command @ ("book.paginate" | "book.syncStyles") => {
+                // The list was shown for one book: consent is not carried to another one opened
+                // meanwhile, even if it names the same paths.
+                let book = app.session.book.as_ref().map(|b| b.path.clone());
+                let mut changed = book.as_deref() != d.fields.get("book").and_then(Value::as_str);
+                if !changed {
+                    let current = app.run("book.outsideFolder", json!({"command": command}))?;
+                    changed = current.get("chapters") != d.fields.get("chapters");
+                }
+                if changed {
+                    // The dialog is already closed and the caller drops this result, so say it here.
+                    let why = crate::i18n::tr(&app.ui.language, "The chapters outside the book's folder changed. Start the update again.").to_string();
+                    app.status_error("Book", &why);
+                    return Err(why);
+                }
+                app.run(command, json!({"allowOutside": true}))
+            }
+            other => {
+                let why = format!("not a book update: {other}");
+                app.status_error("Book", &why);
+                Err(why)
+            }
+        },
         "deletePages" => {
             if d.b("dontShowAgain") {
                 app.ui.skip_delete_pages_warning = true;
@@ -2688,6 +2818,26 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 // A refused prefix or name: the dialog stays, with what was typed, saying why.
                 let mut d = d;
                 d.fields.insert("status".into(), json!(e));
+                app.ui.dialog = Some(d);
+            }
+            r
+        }
+        "applyParent" => {
+            let active = app.session.active().map(|st| (st.uid, st.identity_epoch));
+            let r = if active.is_none() && d.document.is_none() {
+                Err("no document open".into())
+            } else if active != d.document {
+                Err("Apply Parent to Pages: the document the dialog opened on is no longer active".into())
+            } else {
+                let parent = apply_parent_confirm_parent(&d);
+                let pages = Value::String(apply_parent_pages_text(&d));
+                app.run("layout.pages.applyParent", json!({"pages": pages, "parent": parent}))
+            };
+            if let Err(e) = &r {
+                // An invalid range or switched/reverted document keeps the dialog open with what was typed and why.
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
             }
             r
@@ -2947,6 +3097,19 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             if cid == "layout.alternate.options" {
                 drop_unchanged_size(&d, &mut p);
+            }
+            // Opened on a selected equation (not a form field): edit that one, not a new one.
+            if cid == "math.insert"
+                && let Some(id) = d.fields.get("id").filter(|v| v.is_u64())
+            {
+                p.insert("id".into(), id.clone());
+            }
+            // The LaTeX is always text, even when it reads as a number ("123") or `true`.
+            if cid == "math.insert"
+                && let Some(Value::String(v)) = d.fields.get("latex")
+                && !v.trim().is_empty()
+            {
+                p.insert("latex".into(), json!(v.trim()));
             }
             let move_pages_stale =
                 cid == "layout.pages.move" && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
