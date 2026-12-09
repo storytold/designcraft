@@ -6,7 +6,7 @@ three ways — pick whichever fits the agent:
 | Surface | Use it when | Entry point |
 |---|---|---|
 | **CLI** | One-shot jobs, shell pipelines, CI: build or edit a document and export it | `designcraft-cli run`, `script`, `app`, `describe`, `commands` |
-| **MCP** | Claude and other MCP clients; images of pages and the window come back as content | `designcraft-cli mcp` ([mcp.md](mcp.md)) |
+| **MCP** | Claude and other MCP clients; images of pages and the window come back as content. Works in the open window while the ArtCraft Launcher's AI agents switch lets agents in (with DesignCraft closed, as *When DesignCraft Is Closed* says), headless while the switch is off | `designcraft-cli mcp` ([mcp.md](mcp.md)) |
 | **Control channel** | Your own client driving the running app (JSON lines over TCP) | `designcraft --control 7979` ([control-protocol.md](control-protocol.md)) |
 
 ## Discover commands
@@ -16,7 +16,7 @@ designcraft-cli commands footnote        # every command whose id/label/menu men
 designcraft-cli describe xref.insert     # label, menu path, shortcut and parameters of one command
 ```
 
-Parameters are documented on each command (`params`), e.g. `{anchor? | paragraph?: text to find | story? + para?, format?}`.
+Parameters are documented on each command (`params`), e.g. `{anchor? | paragraph?: text to find | story? + para?, format?}`. All numeric lengths and coordinates are in points (72 pt = 1 in, 72 / 25.4 pt = 1 mm); `units` on `file.new` sets the document's ruler units only.
 
 ## Scripts: several commands, later ones using earlier results
 
@@ -74,10 +74,15 @@ The image must contain at most 16 million pixels. PDF/SVG graphics are unsupport
 not Adobe's palette algorithm. In the UI, click an image with the Color Theme Tool (Shift+I), or choose Color Theme…
 in the Swatches panel menu with one image selected. Cancel keeps the document unchanged.
 
-## PDF/X-4 validation
+## PDF/X validation
 
-`designcraft-cli validate-pdf FILE.pdf` prints JSON with `valid` and `issues`, and exits non-zero
-when a built-in check fails. Checks cover PDF version, output intent and profile, Info and XMP
+`designcraft-cli validate-pdf FILE.pdf` uses the document's declared PDF/X standard. Use
+`--standard x4` or `--standard x1a` to select a check explicitly. The JSON report includes
+`standard`, `valid`, `issues` and `warnings`. With automatic selection, an unreadable PDF or a
+missing or unsupported declaration produces `standard: null`, `valid: false` and an issue
+explaining why no check ran. These cases and failed checks exit non-zero.
+
+PDF/X-4 checks cover PDF version, output intent and profile, Info and XMP
 identification, image interpolation, encryption, trim boxes, Type 3 fonts, device RGB under a CMYK
 output intent, and unembedded fonts drawing visible text (including placed PDF forms). Render
 mode 3 (invisible OCR text) is exempt from the font-embedding check. PDF/X-4 export reports these

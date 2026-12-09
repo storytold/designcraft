@@ -1,0 +1,1273 @@
+//! Framework forms of the small dialogs: Alert, Unsaved Changes (Close Document), Delete Pages, Update Link, New
+//! Workspace, Rectangle (frame size), Go to Row, Go to Page, Insert Pages, Apply Parent to Pages, Pages Panel Options
+//! and Parent Options.
+//!
+//! Each form edits the same `Dialog` draft its native body edits, and OK and Cancel go through the host's `confirm` and
+//! `cancel`, so the commands, the document and its undo steps are the ones the native windows produced. The native
+//! bodies stay in `dialogs.rs` for the browser build.
+
+use super::Form;
+use crate::DesignApp;
+use crate::dialogs::Dialog;
+use craft_theme::variant::Tone;
+use craft_ui_panels::sections::GroupBox;
+use craft_ui_widgets::buttons::Button;
+use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup};
+use craft_ui_widgets::contract::{Bind, Entry, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft_ui_widgets::display::{Shade, Text};
+use craft_ui_widgets::form::{Field, FieldGroup, Help};
+use craft_ui_widgets::layout_components::{Row, Stack};
+use craft_ui_widgets::pickers::Select;
+use craft_ui_widgets::style::TypeRole;
+use craft_ui_widgets::text::{NumberField, StepArrows, TextField};
+use egui::Ui;
+use serde_json::{Value, json};
+
+/// Alert: one OK; import warnings list a Show button beside each line that names a frame.
+pub(crate) const ALERT: Form = Form::new(alert).width(440.0);
+/// Unsaved Changes: Save, Cancel and Don't Save, which accepts with `discard` set.
+pub(crate) const CLOSE_DOCUMENT: Form = Form::new(close_document).width(380.0).extra(&[("Don't Save", "discard")]);
+/// Delete Pages: the warning for pages that hold objects.
+pub(crate) const DELETE_PAGES: Form = Form::new(delete_pages).width(380.0);
+/// Book chapter writes outside the book folder need explicit consent.
+pub(crate) const BOOK_OUTSIDE_FOLDER: Form = Form::new(book_outside_folder).width(480.0);
+/// Save as IDML: what IDML would lose, with Save Anyway (accepting), Save as DesignCraft (the extra
+/// button sets `asDesigncraft`) and Don't ask again for this document.
+pub(crate) const IDML_LOSS: Form = Form::new(idml_loss).width(380.0).extra(&[("Save as DesignCraft…", "asDesigncraft")]);
+/// Update Link: the warning for a link edited in the layout.
+pub(crate) const UPDATE_LINK: Form = Form::new(update_link).width(380.0);
+/// New Workspace: a name and what the workspace captures.
+pub(crate) const NEW_WORKSPACE: Form = Form::new(new_workspace).width(380.0);
+/// Rectangle: the size of the frame a frame tool click makes.
+pub(crate) const FRAME_SIZE: Form = Form::new(frame_size);
+/// Go to Row: the table section and the row.
+pub(crate) const GO_TO_ROW: Form = Form::new(go_to_row);
+/// Go to Page: a page name or number.
+pub(crate) const GO_TO_PAGE: Form = Form::new(go_to_page);
+/// Insert Pages: how many, where and with which parent.
+pub(crate) const INSERT_PAGES: Form = Form::new(insert_pages).width(440.0);
+/// Apply Parent to Pages: which parent and which 1-based page range.
+pub(crate) const APPLY_PARENT: Form = Form::new(apply_parent).width(380.0);
+/// Panel Options of the Pages panel.
+pub(crate) const PAGES_PANEL_OPTIONS: Form = Form::new(pages_panel_options).width(380.0);
+/// Parent Options: prefix, name and Based on Parent.
+pub(crate) const PARENT_OPTIONS: Form = Form::new(parent_options).width(380.0);
+
+/// `s` in the interface language.
+fn tr(app: &DesignApp, s: &str) -> String {
+    crate::i18n::tr(&app.ui.language, s).to_owned()
+}
+
+/// A check box over the bool draft field `key`.
+fn check(ui: &mut Ui, d: &mut Dialog, key: &str, label: String, enabled: bool) {
+    let mut on = d.b(key);
+    let out = Checkbox::new(Bind::given(on)).label(label).id_salt(("simple_check", key)).enabled(enabled).show(ui);
+    for event in out.events {
+        event.apply(&mut on);
+    }
+    if on != d.b(key) {
+        d.fields.insert(key.into(), json!(on));
+    }
+}
+
+/// A text field over the string draft field `key`, named `label`.
+fn text_field(ui: &mut Ui, d: &mut Dialog, key: &str, label: String) {
+    let mut text = d.s(key);
+    let out = TextField::new(label, Bind::given(text.clone())).id_salt(("simple_text", key)).limit(None::<usize>).show(ui);
+    for event in out.events {
+        event.apply(&mut text);
+    }
+    if text != d.s(key) {
+        d.fields.insert(key.into(), Value::String(text));
+    }
+}
+
+/// A menu over the string draft field `key`: `entries` are the values and their captions.
+fn choice(ui: &mut Ui, d: &mut Dialog, key: &str, label: String, entries: &[(String, String)], enabled: bool) {
+    let current = d.s(key);
+    let entries: Vec<Entry<String>> = entries.iter().map(|(value, caption)| Entry::new(value.clone(), caption.clone())).collect();
+    let out = Select::new(label, Bind::given(current.clone()), &entries).id_salt(("simple_select", key)).enabled(enabled).show(ui);
+    if let Some(next) = out.events.committed().filter(|next| **next != current) {
+        d.fields.insert(key.into(), json!(next));
+    }
+}
+
+/// The text a dialog shows for its status line, if it has one, in the interface language.
+fn status(app: &DesignApp, d: &Dialog) -> Option<String> {
+    d.fields.get("status").and_then(Value::as_str).map(|s| crate::i18n::tr(&app.ui.language, s).to_owned())
+}
+
+/// The import warnings of an alert: each line's text and the frame it names, if any.
+fn alert_lines(d: &Dialog) -> Vec<(String, Option<u64>)> {
+    d.fields
+        .get("lines")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|l| (l.get("text").and_then(Value::as_str).unwrap_or_default().to_string(), l.get("item").and_then(Value::as_u64)))
+        .collect()
+}
+
+/// An alert's message. Import warnings list one per line, scrolling when there are many, with Show beside each that
+/// names a frame: Show selects that frame in view and closes the alert.
+fn alert(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let show = tr(app, "Show");
+    let file = d.s("file");
+    let message = d.s("message");
+    let lines = alert_lines(d);
+    let mut chosen = None;
+    Stack::new().id_salt("simple_alert").fill_width().show(ui, |ui, _| {
+        if !file.is_empty() {
+            Text::new(crate::rtl::isolate(&file)).role(TypeRole::BodyStrong).show(ui);
+        }
+        if lines.iter().all(|(_, item)| item.is_none()) {
+            Text::new(message.clone()).show(ui);
+            return;
+        }
+        Stack::new().id_salt("simple_alert_lines").fill_width().scroll(Scroll::vertical()).room_height(360.0).show(ui, |ui, _| {
+            for (at, (text, item)) in lines.iter().enumerate() {
+                Row::new().id_salt(("simple_alert_line", at)).fill_width().show(ui, |ui, _| {
+                    if let Some(item) = item
+                        && Button::new(show.clone()).id_salt(("simple_alert_show", at)).size(craft_theme::ControlSize::Sm).show(ui).clicked()
+                    {
+                        chosen = Some(*item);
+                    }
+                    Text::new(text.clone()).sizing(Sizing::FillWidth).show(ui);
+                });
+            }
+        });
+    });
+    let item = chosen?;
+    if app.run("selection.set", json!({"ids": [item]})).is_ok() {
+        let _ = app.run("view.fitSelection", json!({}));
+    }
+    Some(false)
+}
+
+fn close_document(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let text = tr(app, "“{}” has changes that are not saved. Save them before closing?").replace("{}", &d.s("title"));
+    Text::new(text).show(ui);
+    None
+}
+
+fn book_outside_folder(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    Text::new(tr(app, "These chapters are not in the book's folder. Updating the book will rewrite them:")).show(ui);
+    for chapter in d.fields.get("chapters").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+        Text::new(chapter.to_owned()).show(ui);
+    }
+    None
+}
+
+fn delete_pages(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let several = d.fields.get("pages").and_then(Value::as_array).is_some_and(|p| p.len() > 1);
+    let message = tr(
+        app,
+        if several {
+            "The affected pages contain objects. Delete the pages anyway?"
+        } else {
+            "The affected page contains objects. Delete the page anyway?"
+        },
+    );
+    let again = tr(app, "Don't show again");
+    Stack::new().id_salt("simple_delete_pages").fill_width().show(ui, |ui, _| {
+        Text::new(message.clone()).show(ui);
+        check(ui, d, "dontShowAgain", again.clone(), true);
+    });
+    None
+}
+
+fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let count = |k: &str| d.fields.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let (lead, keeps, again) = (
+        tr(app, "IDML can't keep all of this document. Saving it as IDML loses:"),
+        tr(app, "Saved as DesignCraft, the document keeps everything."),
+        tr(app, "Don't ask again for this document"),
+    );
+    let (notes, endnotes, exceptions) = (count("editorialNotes"), count("endnotes"), count("hyphenationExceptions"));
+    let note_line = tr(app, "{} editorial note(s)").replace("{}", &notes.to_string());
+    let endnote_line = tr(app, "{} endnote(s): their text stays as plain text in the endnote frame").replace("{}", &endnotes.to_string());
+    let exception_line = tr(app, "{} hyphenation exception(s)").replace("{}", &exceptions.to_string());
+    Stack::new().id_salt("simple_idml_loss").fill_width().show(ui, |ui, _| {
+        Text::new(lead.clone()).show(ui);
+        if notes > 0 {
+            Text::new(format!("•  {note_line}")).shade(Shade::Muted).show(ui);
+        }
+        if endnotes > 0 {
+            Text::new(format!("•  {endnote_line}")).shade(Shade::Muted).show(ui);
+        }
+        if exceptions > 0 {
+            Text::new(format!("•  {exception_line}")).shade(Shade::Muted).show(ui);
+        }
+        Text::new(keeps.clone()).show(ui);
+        check(ui, d, "dontAskAgain", again.clone(), true);
+    });
+    None
+}
+
+fn update_link(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let text =
+        tr(app, "“{}” has been edited in this layout. Updating replaces those edits with the text from the file.").replace("{}", &d.s("files"));
+    Text::new(text).show(ui);
+    None
+}
+
+fn new_workspace(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let (title, name, capture) = (tr(app, "New Workspace"), tr(app, "Name:"), tr(app, "Capture"));
+    let (panels, menus) = (tr(app, "Panel Locations"), tr(app, "Menu Customization"));
+    Stack::new().id_salt("simple_new_workspace").fill_width().show(ui, |ui, _| {
+        FieldGroup::new(title.clone()).show(ui, |ui, _| {
+            Field::new(name.clone()).id_salt("simple_workspace_name").show(ui, |ui, _| text_field(ui, d, "name", name.clone()));
+        });
+        GroupBox::new(capture.clone(), None).id_salt("simple_workspace_capture").show(ui, |ui, _| {
+            check(ui, d, "panelLocations", panels.clone(), true);
+            check(ui, d, "menuCustomization", menus.clone(), true);
+        });
+    });
+    None
+}
+
+fn frame_size(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let (title, width, height) = (tr(app, "Rectangle"), tr(app, "Width"), tr(app, "Height"));
+    FieldGroup::new(title).show(ui, |ui, _| {
+        Field::new(width.clone()).id_salt("simple_frame_width").show(ui, |ui, _| text_field(ui, d, "width", width.clone()));
+        Field::new(height.clone()).id_salt("simple_frame_height").show(ui, |ui, _| text_field(ui, d, "height", height.clone()));
+    });
+    None
+}
+
+/// The section menu shows when the table has header or footer rows.
+fn go_to_row(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let (title, section, row) = (tr(app, "Go to Row"), tr(app, "Section"), tr(app, "Row"));
+    let mut sections = Vec::new();
+    if d.b("hasHeader") {
+        sections.push(("header".to_owned(), tr(app, "Header Rows")));
+    }
+    sections.push(("body".to_owned(), tr(app, "Body Rows")));
+    if d.b("hasFooter") {
+        sections.push(("footer".to_owned(), tr(app, "Footer Rows")));
+    }
+    let with_sections = d.b("hasHeader") || d.b("hasFooter");
+    Stack::new().id_salt("simple_go_to_row").fill_width().show(ui, |ui, _| {
+        FieldGroup::new(title.clone()).show(ui, |ui, _| {
+            if with_sections {
+                Field::new(section.clone())
+                    .id_salt("simple_row_section")
+                    .show(ui, |ui, _| choice(ui, d, "section", section.clone(), &sections, true));
+            }
+            Field::new(row.clone()).id_salt("simple_row_number").show(ui, |ui, _| text_field(ui, d, "row", row.clone()));
+        });
+        if let Some(message) = status(app, d) {
+            Text::new(message).shade(Shade::Muted).show(ui);
+        }
+    });
+    None
+}
+
+fn go_to_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let (title, page) = (tr(app, "Go to Page"), tr(app, "Page"));
+    FieldGroup::new(title).show(ui, |ui, _| {
+        Field::new(page.clone()).id_salt("simple_go_to_page").show(ui, |ui, _| text_field(ui, d, "page", page.clone()));
+    });
+    None
+}
+
+/// Insert Pages, as InDesign's: how many, where (after or before a page, at the start or the end of the document) and
+/// with which parent.
+fn insert_pages(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let st = app.session.active()?;
+    let pages: Vec<String> = (0..st.doc.page_count()).map(|i| app.session.page_label(i)).collect();
+    let mut parents = vec![(String::new(), tr(app, "[None]"))];
+    parents.extend(st.doc.parents.iter().map(|p| (p.id.0.to_string(), p.parent.as_ref().map(|i| i.label()).unwrap_or_default())));
+    let wheres: Vec<(String, String)> =
+        [("after", "After Page"), ("before", "Before Page"), ("start", "At Start of Document"), ("end", "At End of Document")]
+            .into_iter()
+            .map(|(value, caption)| (value.to_owned(), tr(app, caption)))
+            .collect();
+    let (title, count_label, insert, page_label, parent) =
+        (tr(app, "Insert Pages"), tr(app, "Pages:"), tr(app, "Insert:"), tr(app, "Page"), tr(app, "Parent:"));
+    let count = d.n("count").unwrap_or(1.0).clamp(1.0, 9999.0) as u32;
+    FieldGroup::new(title).show(ui, |ui, _| {
+        Field::new(count_label.clone()).id_salt("simple_insert_count").show(ui, |ui, _| {
+            let out = NumberField::new(count_label.clone(), Bind::given(Some(f64::from(count))))
+                .id_salt("simple_insert_count_field")
+                .range(1.0..=9999.0)
+                .step(1.0)
+                .step_arrows(StepArrows::Leading)
+                .snap_typed(true)
+                .fixed_decimals(0)
+                .commit_decimals(0)
+                .show(ui);
+            if let Some(Some(next)) = out.edit.events.landed().filter(|next| next.is_some_and(f64::is_finite)) {
+                let next = next.clamp(1.0, 9999.0) as u32;
+                if next != count {
+                    d.fields.insert("count".into(), json!(next));
+                }
+            }
+        });
+        Field::new(insert.clone()).id_salt("simple_insert_where").show(ui, |ui, _| {
+            Row::new().id_salt("simple_insert_where_row").fill_width().show(ui, |ui, _| {
+                choice(ui, d, "insert", insert.clone(), &wheres, true);
+                // The page, by name: At Start and At End need none.
+                let current = (d.n("page").unwrap_or(0.0).max(0.0) as usize).min(pages.len().saturating_sub(1));
+                let entries: Vec<Entry<usize>> = pages.iter().enumerate().map(|(at, name)| Entry::new(at, name.clone())).collect();
+                let out = Select::new(page_label.clone(), Bind::given(current), &entries)
+                    .id_salt("simple_insert_page")
+                    .enabled(matches!(d.s("insert").as_str(), "after" | "before"))
+                    .show(ui);
+                if let Some(next) = out.events.committed().filter(|next| **next != current) {
+                    d.fields.insert("page".into(), json!(next));
+                }
+            });
+        });
+        Field::new(parent.clone()).id_salt("simple_insert_parent").show(ui, |ui, _| choice(ui, d, "parent", parent.clone(), &parents, true));
+    });
+    None
+}
+
+/// As InDesign's: Pages, Parents, Panel Layout.
+fn pages_panel_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    use crate::panels::pages::{IconSize, PanelResize};
+    let sizes: Vec<(String, String)> = IconSize::ALL.iter().map(|s| (s.key().to_owned(), tr(app, s.label()))).collect();
+    let resizes: Vec<(String, String)> = PanelResize::ALL.iter().map(|r| (r.key().to_owned(), tr(app, r.label()))).collect();
+    let (pages, parents, layout) = (tr(app, "Pages"), tr(app, "Parents"), tr(app, "Panel Layout"));
+    let (size, thumbnails, vertically, resize) = (tr(app, "Size:"), tr(app, "Show Thumbnails"), tr(app, "Show Vertically"), tr(app, "Resize:"));
+    let layouts = [("pagesOnTop", tr(app, "Pages on Top")), ("parentsOnTop", tr(app, "Parents on Top"))];
+    Stack::new().id_salt("simple_pages_panel").fill_width().show(ui, |ui, _| {
+        GroupBox::new(pages.clone(), None).id_salt("simple_pages_group").show(ui, |ui, _| {
+            Field::new(size.clone()).id_salt("simple_page_size").show(ui, |ui, _| choice(ui, d, "pageSize", size.clone(), &sizes, true));
+            // Extra Small pages have no room for a thumbnail.
+            let room = d.s("pageSize") != "extraSmall";
+            check(ui, d, "pageThumbnails", thumbnails.clone(), room);
+        });
+        GroupBox::new(parents.clone(), None).id_salt("simple_parents_group").show(ui, |ui, _| {
+            Field::new(size.clone()).id_salt("simple_parent_size").show(ui, |ui, _| choice(ui, d, "parentSize", size.clone(), &sizes, true));
+            let room = d.s("parentSize") != "extraSmall";
+            check(ui, d, "parentThumbnails", thumbnails.clone(), room);
+            check(ui, d, "parentsVertical", vertically.clone(), true);
+        });
+        GroupBox::new(layout.clone(), None).id_salt("simple_layout_group").show(ui, |ui, _| {
+            let before = d.s("layout");
+            let shown = RadioGroup::new(layout.clone(), Bind::given(before.clone())).id_salt("simple_layout").show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    for (value, caption) in &layouts {
+                        Radio::new((*value).to_owned()).label(caption.clone()).show(ui);
+                    }
+                });
+            });
+            let mut next = before.clone();
+            for event in shown.output.events {
+                event.apply(&mut next);
+            }
+            if next != before {
+                d.fields.insert("layout".into(), json!(next));
+            }
+            Field::new(resize.clone()).id_salt("simple_resize").show(ui, |ui, _| choice(ui, d, "resize", resize.clone(), &resizes, true));
+        });
+    });
+    None
+}
+
+/// As InDesign's: Prefix, Name, Based on Parent (Number of Pages is the parent spread's own).
+fn parent_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let (title, prefix, name, based) = (tr(app, "Parent Options"), tr(app, "Prefix:"), tr(app, "Name:"), tr(app, "Based on Parent:"));
+    let mut bases = vec![(String::new(), tr(app, "[None]"))];
+    bases.extend(
+        d.fields
+            .get("bases")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|b| Some((b.get(0)?.as_str()?.to_string(), b.get(1)?.as_str()?.to_string()))),
+    );
+    Stack::new().id_salt("simple_parent_options").fill_width().show(ui, |ui, _| {
+        FieldGroup::new(title.clone()).show(ui, |ui, _| {
+            Field::new(prefix.clone()).id_salt("simple_parent_prefix").show(ui, |ui, _| text_field(ui, d, "prefix", prefix.clone()));
+            Field::new(name.clone()).id_salt("simple_parent_name").show(ui, |ui, _| text_field(ui, d, "name", name.clone()));
+            Field::new(based.clone()).id_salt("simple_parent_based").show(ui, |ui, _| choice(ui, d, "basedOn", based.clone(), &bases, true));
+        });
+        if let Some(message) = status(app, d) {
+            Text::new(message).show(ui);
+        }
+    });
+    None
+}
+
+/// Apply Parent to Pages: which parent (including [None]) and which 1-based absolute page range.
+fn apply_parent(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    let active_id = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    let editable = d.document.is_some() && active_id == d.document;
+    let bound = d.document.and_then(|(uid, epoch)| app.session.documents().iter().find(|st| st.uid == uid && st.identity_epoch == epoch));
+    let (title, apply_label, to_pages, placeholder, pages_help) = (
+        tr(app, "Apply Parent to Pages"),
+        tr(app, "Apply Parent:"),
+        tr(app, "To Pages:"),
+        tr(app, "1-5, 8"),
+        tr(app, "Absolute page positions (not section labels), e.g. 1-5, 8 or all"),
+    );
+    let mut parents = vec![(String::new(), tr(app, "[None]"))];
+    if let Some(st) = bound {
+        parents.extend(st.doc.parents.iter().map(|p| (p.id.0.to_string(), p.parent.as_ref().map(|i| i.label()).unwrap_or_default())));
+    }
+    let parent_before = crate::dialogs::apply_parent_selected(d);
+    let pages_before = crate::dialogs::apply_parent_pages_text(d);
+    Stack::new().id_salt("simple_apply_parent").fill_width().show(ui, |ui, _| {
+        FieldGroup::new(title.clone()).show(ui, |ui, _| {
+            Field::new(apply_label.clone()).id_salt("simple_apply_parent_pick").show(ui, |ui, _| {
+                let current = crate::dialogs::apply_parent_selected(d);
+                let entries: Vec<Entry<String>> = parents.iter().map(|(value, caption)| Entry::new(value.clone(), caption.clone())).collect();
+                let out = Select::new(apply_label.clone(), Bind::given(current.clone()), &entries)
+                    .id_salt(("simple_select", "parent"))
+                    .enabled(editable)
+                    .show(ui);
+                if editable && let Some(next) = out.events.committed().filter(|next| **next != current) {
+                    d.fields.insert("parent".into(), json!(next));
+                }
+            });
+            Field::new(to_pages.clone()).id_salt("simple_apply_parent_pages").help(Help::Text(pages_help.clone().into())).show(ui, |ui, _| {
+                let current = crate::dialogs::apply_parent_pages_text(d);
+                let mut text = current.clone();
+                let out = TextField::new(to_pages.clone(), Bind::given(text.clone()))
+                    .id_salt(("simple_text", "pages"))
+                    .limit(None::<usize>)
+                    .placeholder(placeholder.clone())
+                    .enabled(editable)
+                    .show(ui);
+                for event in out.events {
+                    event.apply(&mut text);
+                }
+                if editable && text != current {
+                    d.fields.insert("pages".into(), Value::String(text));
+                }
+            });
+        });
+        if crate::dialogs::apply_parent_selected(d) != parent_before || crate::dialogs::apply_parent_pages_text(d) != pages_before {
+            d.fields.remove("status");
+            d.announce_status = false;
+        }
+        if let Some(message) = status(app, d) {
+            Text::new(message).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
+        }
+    });
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use designcraft_geom::{Unit, format_measure};
+    use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+
+    type Window = Harness<'static, DesignApp>;
+
+    fn app_of(pages: u32) -> DesignApp {
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.language = "en".to_owned();
+        app.run("file.new", json!({"pages": pages, "facingPages": false})).unwrap();
+        app
+    }
+
+    /// The app's dialog host with the framework installed, as the desktop shell runs it: the dialog in `app.ui.dialog`
+    /// shows in the framework's modal.
+    fn open(mut app: DesignApp) -> Window {
+        let ctx = egui::Context::default();
+        app.install_framework(&ctx);
+        app.raw_input_hook(&ctx, &mut egui::RawInput::default());
+        let mut ready = false;
+        let mut h = Harness::builder().with_context(ctx).with_size(vec2(920.0, 1000.0)).build_ui_state(
+            move |ui, app: &mut DesignApp| {
+                if !ready {
+                    crate::theme::install_fonts(ui.ctx(), &app.ui.language);
+                    crate::theme::apply(ui.ctx(), &crate::theme::Tokens::for_brightness(Default::default()));
+                    ready = true;
+                    return;
+                }
+                crate::dialogs::show(app, ui.ctx());
+            },
+            app,
+        );
+        h.input_mut().max_texture_side = Some(8192);
+        steps(&mut h, 3);
+        h
+    }
+
+    fn event(h: &mut Window, event: Event) {
+        let mut raw = std::mem::take(h.input_mut());
+        raw.events.push(event);
+        let ctx = h.ctx.clone();
+        h.state_mut().raw_input_hook(&ctx, &mut raw);
+        *h.input_mut() = raw;
+        h.step();
+    }
+
+    fn steps(h: &mut Window, count: usize) {
+        for _ in 0..count {
+            let mut raw = std::mem::take(h.input_mut());
+            let ctx = h.ctx.clone();
+            h.state_mut().raw_input_hook(&ctx, &mut raw);
+            *h.input_mut() = raw;
+            h.step();
+        }
+    }
+
+    fn key(h: &mut Window, key: Key) {
+        for pressed in [true, false] {
+            event(h, Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        }
+        steps(h, 3);
+    }
+
+    fn click_at(h: &mut Window, at: egui::Pos2) {
+        event(h, Event::PointerMoved(at));
+        for pressed in [true, false] {
+            event(h, Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        }
+        steps(h, 3);
+    }
+
+    /// Clicks the first control of `role` named `label` (the Pages panel's two Size menus share a name).
+    fn click(h: &mut Window, role: Role, label: &str) {
+        let at = h.query_all_by_role_and_label(role, label).next().unwrap_or_else(|| panic!("no {role:?} named {label}")).rect().center();
+        click_at(h, at);
+    }
+
+    /// Clicks `role`/`label` and returns all live-region announcements emitted during the click and following 3 settle frames.
+    fn click_announcements(h: &mut Window, role: Role, label: &str) -> Vec<String> {
+        let _ = craft_ui::runtime::frame::take_output(&h.ctx);
+        let at = h.query_all_by_role_and_label(role, label).next().unwrap_or_else(|| panic!("no {role:?} named {label}")).rect().center();
+        let mut out = Vec::new();
+        event(h, Event::PointerMoved(at));
+        out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        for pressed in [true, false] {
+            event(h, Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        }
+        for _ in 0..3 {
+            steps(h, 1);
+            out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        }
+        out
+    }
+
+    /// Chooses `option` in the menu named `label`: opens it, then clicks the listed entry.
+    fn pick(h: &mut Window, label: &str, option: &str) {
+        click(h, Role::ComboBox, label);
+        let at = h.get_by_label(option).rect().center();
+        click_at(h, at);
+    }
+
+    /// Types `text` over what the field named `label` of `role` holds, by real pointer and key events.
+    fn type_into(h: &mut Window, role: Role, label: &str, text: &str) {
+        click(h, role, label);
+        assert!(h.get_by_role_and_label(role, label).is_focused(), "a click focuses {label}");
+        for pressed in [true, false] {
+            event(h, Event::Key { key: Key::A, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND });
+        }
+        event(h, Event::ModifiersChanged(Modifiers::NONE));
+        if text.is_empty() {
+            key(h, Key::Backspace);
+        } else {
+            event(h, Event::Text(text.into()));
+        }
+        steps(h, 3);
+    }
+
+    fn dialog(h: &Window) -> &Dialog {
+        h.state().ui.dialog.as_ref().expect("the dialog is open")
+    }
+
+    fn shows(h: &Window, label: &str) -> bool {
+        h.query_all_by_label(label).next().is_some()
+    }
+
+    fn journal(h: &Window, command: &str) -> Vec<Value> {
+        h.state().session.journal.iter().filter(|(id, _)| id == command).map(|(_, params)| params.clone()).collect()
+    }
+
+    fn pages(h: &Window) -> usize {
+        h.state().session.active().unwrap().doc.page_count()
+    }
+
+    #[test]
+    fn every_simple_dialog_has_a_framework_form() {
+        for id in [
+            "alert",
+            "closeDocument",
+            "deletePages",
+            "updateLink",
+            "newWorkspace",
+            "frameSize",
+            "goToRow",
+            "goToPage",
+            "insertPages",
+            "applyParent",
+            "pagesPanelOptions",
+            "parentOptions",
+        ] {
+            assert!(super::super::form(id).is_some(), "{id} is registered with the host");
+        }
+        assert_eq!(super::super::form("closeDocument").unwrap().extra, &[("Don't Save", "discard")]);
+    }
+
+    #[test]
+    fn an_alert_has_only_ok_and_shows_its_message() {
+        let mut app = app_of(1);
+        app.ui.dialog = Some(Dialog::new("alert", json!({"title": "Import Warnings", "file": "book.indd", "message": "One font was replaced."})));
+        let mut h = open(app);
+        assert!(shows(&h, "One font was replaced.") && shows(&h, "book.indd"));
+        assert!(h.query_by_role_and_label(Role::Button, "Cancel").is_none(), "an alert only has OK");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+    }
+
+    /// Successor, under the framework host, of `import_warning_show_selects_the_frame_it_is_about`.
+    #[test]
+    fn an_import_warning_offers_show_only_where_it_names_a_frame_and_show_selects_it() {
+        let mut app = app_of(1);
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 200], "content": "text"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let lines = json!([
+            {"text": "a table of 2 rows was read as 1", "item": null},
+            {"text": "story 30892: text orientation of its frames is not known", "item": f["id"]},
+        ]);
+        app.ui.dialog = Some(Dialog::new("alert", json!({"title": "Import Warnings", "file": "book.indd", "message": "", "lines": lines})));
+        let mut h = open(app);
+        assert_eq!(h.query_all_by_role_and_label(Role::Button, "Show").count(), 1);
+        assert!(shows(&h, "a table of 2 rows was read as 1"));
+        click(&mut h, Role::Button, "Show");
+        assert!(h.state().ui.dialog.is_none(), "Show closes the warnings");
+        assert_eq!(h.state().session.doc().unwrap().selection.items, vec![designcraft_doc::ItemId(f["id"].as_u64().unwrap())]);
+    }
+
+    fn unsaved() -> DesignApp {
+        let mut app = app_of(1);
+        app.run("frame.create", json!({"rect": [36, 36, 136, 136]})).unwrap();
+        assert!(app.session.documents()[0].is_dirty());
+        crate::menus::close_document(&mut app, None);
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("closeDocument"));
+        app
+    }
+
+    #[test]
+    fn unsaved_changes_dont_save_discards_the_document_and_cancel_keeps_it() {
+        let mut h = open(unsaved());
+        assert!(shows(&h, &format!("“{}” has changes that are not saved. Save them before closing?", dialog(&h).s("title"))));
+        click(&mut h, Role::Button, "Don't Save");
+        assert!(h.state().ui.dialog.is_none());
+        assert!(h.state().session.documents().is_empty(), "Don't Save closes the document without saving");
+
+        let mut h = open(unsaved());
+        click(&mut h, Role::Button, "Cancel");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(h.state().session.documents().len(), 1);
+        assert!(h.state().session.documents()[0].is_dirty(), "Cancel changes nothing");
+
+        // One Escape cancels, as the footer's Cancel does.
+        let mut h = open(unsaved());
+        key(&mut h, Key::Escape);
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(h.state().session.documents().len(), 1);
+    }
+
+    /// Save on a document that has no file asks for a path; with no picker answering, the save is cancelled and the
+    /// document stays open (as `a_cancelled_save_keeps_the_document_open` has it for the native window).
+    #[test]
+    fn unsaved_changes_save_that_is_cancelled_keeps_the_document_open() {
+        let mut h = open(unsaved());
+        click(&mut h, Role::Button, "Save");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(h.state().session.documents().len(), 1);
+        assert!(h.state().session.documents()[0].is_dirty());
+    }
+
+    fn with_object_on_page_two() -> DesignApp {
+        let mut app = app_of(3);
+        app.run("frame.create", json!({"spread": 1, "rect": [72, 72, 200, 200]})).unwrap();
+        crate::dialogs::delete_pages(&mut app, vec![1]).unwrap();
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("deletePages"));
+        app
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn book_outside_folder_modal_cancels_or_accepts_the_actual_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let inside = dir.path().join("book");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let chapter = outside.join("chapter.designcraft");
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.language = "en".to_owned();
+        app.run("book.new", json!({"path": inside.join("Book.dcbook").to_string_lossy()})).unwrap();
+        app.run("file.new", json!({})).unwrap();
+        app.run("file.saveAs", json!({"path": chapter.to_string_lossy()})).unwrap();
+        app.run("book.add", json!({"path": chapter.to_string_lossy()})).unwrap();
+        app.run("file.close", json!({})).unwrap();
+        let before = std::fs::read(&chapter).unwrap();
+        assert!(app.run("book.paginate", json!({})).is_err(), "without consent the engine refuses");
+        assert_eq!(std::fs::read(&chapter).unwrap(), before);
+        crate::panels::library::update_book(&mut app, "book.paginate");
+        let mut h = open(app);
+        assert!(shows(&h, &chapter.to_string_lossy()), "the actual outside path is shown");
+        click(&mut h, Role::Button, "Cancel");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(std::fs::read(&chapter).unwrap(), before, "Cancel never writes");
+        crate::panels::library::update_book(h.state_mut(), "book.paginate");
+        steps(&mut h, 3);
+        click(&mut h, Role::Button, "Update Anyway");
+        assert!(h.state().ui.dialog.is_none());
+        assert_ne!(std::fs::read(&chapter).unwrap(), before, "accepting performs the update");
+    }
+
+    #[test]
+    fn delete_pages_ok_deletes_once_and_remembers_dont_show_again() {
+        let mut h = open(with_object_on_page_two());
+        assert!(shows(&h, "The affected page contains objects. Delete the page anyway?"));
+        click(&mut h, Role::CheckBox, "Don't show again");
+        assert!(dialog(&h).b("dontShowAgain"));
+        assert_eq!(pages(&h), 3, "the check box only edits the draft");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(pages(&h), 2);
+        assert!(h.state().ui.skip_delete_pages_warning);
+        assert_eq!(journal(&h, "layout.pages.delete"), vec![json!({"pages": [1]})]);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(pages(&h), 3, "one undo step brings the page back");
+    }
+
+    #[test]
+    fn delete_pages_cancel_deletes_nothing_and_asks_again_next_time() {
+        let mut h = open(with_object_on_page_two());
+        click(&mut h, Role::CheckBox, "Don't show again");
+        click(&mut h, Role::Button, "Cancel");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(pages(&h), 3);
+        assert!(!h.state().ui.skip_delete_pages_warning, "Cancel does not keep the check");
+        assert!(journal(&h, "layout.pages.delete").is_empty());
+    }
+
+    fn linked_text(dir: &std::path::Path) -> (DesignApp, std::path::PathBuf, u64) {
+        let path = dir.join("note.txt");
+        std::fs::write(&path, "One").unwrap();
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.language = "en".to_owned();
+        app.session.execute("file.new", &json!({})).unwrap();
+        let r = app.session.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true, "rect": [72, 72, 300, 200]})).unwrap();
+        let story = r["story"].as_u64().unwrap();
+        // Edited in the layout: updating asks first.
+        app.session.execute("story.setText", &json!({"story": story, "text": "Mine"})).unwrap();
+        std::fs::write(&path, "Three").unwrap();
+        crate::panels::properties::update_links(&mut app, json!({"story": story}));
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("updateLink"));
+        (app, path, story)
+    }
+
+    #[test]
+    fn update_link_update_replaces_the_edits_and_cancel_keeps_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = |h: &Window, story: u64| h.state().session.doc().unwrap().doc.story(designcraft_doc::StoryId(story)).unwrap().text.clone();
+        let (app, _, story) = linked_text(dir.path());
+        let mut h = open(app);
+        assert!(shows(&h, "“note.txt” has been edited in this layout. Updating replaces those edits with the text from the file."));
+        click(&mut h, Role::Button, "Cancel");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(text(&h, story), "Mine");
+
+        let (app, _, story) = linked_text(dir.path());
+        let mut h = open(app);
+        click(&mut h, Role::Button, "Update");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(text(&h, story), "Three");
+    }
+
+    fn workspace_dialog() -> DesignApp {
+        let mut app = app_of(1);
+        app.run("window.newWorkspace", json!({})).unwrap();
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("newWorkspace"));
+        app
+    }
+
+    #[test]
+    fn new_workspace_saves_the_name_and_what_it_captures() {
+        let mut h = open(workspace_dialog());
+        type_into(&mut h, Role::TextInput, "Name:", "Mine");
+        assert_eq!(dialog(&h).s("name"), "Mine");
+        click(&mut h, Role::CheckBox, "Menu Customization");
+        assert!(!dialog(&h).b("menuCustomization") && dialog(&h).b("panelLocations"));
+        assert!(h.state().ui.custom_workspaces.is_empty(), "the draft saves nothing until OK");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        let saved = &h.state().ui.custom_workspaces;
+        assert_eq!(saved.len(), 1);
+        assert_eq!((saved[0].name.as_str(), saved[0].keep_panels, saved[0].hidden_menu_items.is_none()), ("Mine", false, true));
+        assert_eq!(h.state().ui.workspace, "Mine");
+    }
+
+    #[test]
+    fn new_workspace_without_a_name_asks_again_and_cancel_saves_nothing() {
+        let mut h = open(workspace_dialog());
+        click(&mut h, Role::Button, "OK");
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("newWorkspace"), "no name: the command asks again");
+        assert!(h.state().ui.custom_workspaces.is_empty());
+        type_into(&mut h, Role::TextInput, "Name:", "Never saved");
+        click(&mut h, Role::Button, "Cancel");
+        assert!(h.state().ui.dialog.is_none());
+        assert!(h.state().ui.custom_workspaces.is_empty());
+    }
+
+    #[test]
+    fn rectangle_reads_each_field_in_its_own_ruler_unit() {
+        let mut app = app_of(1);
+        app.run("document.preferences", json!({"horizontalUnits": "inches", "verticalUnits": "millimeters"})).unwrap();
+        app.session.ui_requests.push(designcraft_engine::UiRequest::Dialog {
+            id: "frameSize".into(),
+            params: json!({"spread": 0, "shape": "rectangle", "content": "graphic", "x": 36.0, "y": 36.0, "width": 72.0, "height": 72.0}),
+        });
+        app.after_engine();
+        let before = app.session.doc().unwrap().doc.clone();
+        let mut h = open(app);
+        assert_eq!(dialog(&h).s("width"), format_measure(72.0, Unit::Inches));
+        type_into(&mut h, Role::TextInput, "Width", "2");
+        type_into(&mut h, Role::TextInput, "Height", "50");
+        assert_eq!((dialog(&h).s("width"), dialog(&h).s("height")), ("2".to_string(), "50".to_string()));
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        let after = &h.state().session.doc().unwrap().doc;
+        let added: Vec<_> = after.spreads[0].items.iter().filter(|i| !before.spreads[0].items.iter().any(|b| b.id == i.id)).collect();
+        assert_eq!(added.len(), 1, "one frame");
+        let b = added[0].bounds();
+        assert!((b.width() - 144.0).abs() < 0.01 && (b.height() - 50.0 / 25.4 * 72.0).abs() < 0.01, "2 in by 50 mm: {b:?}");
+    }
+
+    fn table_app() -> DesignApp {
+        let mut app = app_of(2);
+        app.canvas_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 900.0)));
+        let a = app.run("frame.create", json!({"rect": [72, 72, 400, 200], "content": "text", "text": ""})).unwrap();
+        let b = app.run("frame.create", json!({"spread": 1, "rect": [72, 72, 400, 600], "content": "unassigned"})).unwrap();
+        app.run("text.thread", json!({"from": a["id"], "to": b["id"]})).unwrap();
+        app.run("text.select", json!({"story": a["story"], "anchor": 0, "focus": 0})).unwrap();
+        app.run("table.insert", json!({"rows": 20, "cols": 2, "headerRows": 1})).unwrap();
+        for row in 0..21 {
+            app.run("table.setRowHeight", json!({"row": row, "height": 20, "mode": "exactly"})).unwrap();
+        }
+        app.run("table.select", json!({"rows": [2, 2]})).unwrap();
+        crate::canvas::go_to_page(&mut app, 0);
+        crate::menus::activate(&mut app, "table.goToRow", &Value::Null);
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("goToRow"));
+        app
+    }
+
+    /// Successor, under the framework host, of the native Go to Row checks: the dialog opens on the selected row, a
+    /// row that is not a whole number keeps it open with the reason, and OK goes to the row and its page.
+    #[test]
+    fn go_to_row_keeps_a_refused_row_open_with_the_reason_and_then_goes_to_the_row() {
+        let mut h = open(table_app());
+        assert_eq!((dialog(&h).s("section"), dialog(&h).s("row")), ("body".to_string(), "2".to_string()));
+        assert!(h.query_by_role_and_label(Role::ComboBox, "Section").is_some(), "a table with a header row offers the section menu");
+        type_into(&mut h, Role::TextInput, "Row", "x");
+        click(&mut h, Role::Button, "OK");
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("goToRow"));
+        let reason = dialog(&h).s("status");
+        assert!(!reason.is_empty());
+        assert!(shows(&h, &reason), "the reason shows in the dialog");
+        assert_eq!(crate::canvas::current_page(h.state()), Some(0), "the view stays");
+        type_into(&mut h, Role::TextInput, "Row", "20");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        let range = h.state().session.active().unwrap().selection.cells.unwrap().range;
+        assert_eq!((range.r0, range.r1, range.c0, range.c1), (20, 20, 0, 1));
+        assert_eq!(crate::canvas::current_page(h.state()), Some(1), "the view goes to the page that shows the row");
+    }
+
+    #[test]
+    fn go_to_row_section_menu_picks_the_header_rows() {
+        let mut h = open(table_app());
+        pick(&mut h, "Section", "Header Rows");
+        assert_eq!(dialog(&h).s("section"), "header");
+        type_into(&mut h, Role::TextInput, "Row", "1");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        let range = h.state().session.active().unwrap().selection.cells.unwrap().range;
+        assert_eq!((range.r0, range.r1), (0, 0), "the first header row");
+    }
+
+    #[test]
+    fn go_to_page_goes_to_the_typed_page_and_cancel_stays() {
+        let mut app = app_of(4);
+        app.canvas_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 900.0)));
+        crate::canvas::go_to_page(&mut app, 0);
+        app.ui.dialog = Some(Dialog::new("goToPage", json!({})));
+        let mut h = open(app);
+        assert_eq!(dialog(&h).s("page"), "1");
+        type_into(&mut h, Role::TextInput, "Page", "3");
+        click(&mut h, Role::Button, "Cancel");
+        assert_eq!(crate::canvas::current_page(h.state()), Some(0), "Cancel does not go");
+        h.state_mut().ui.dialog = Some(Dialog::new("goToPage", json!({})));
+        steps(&mut h, 3);
+        type_into(&mut h, Role::TextInput, "Page", "3");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(crate::canvas::current_page(h.state()), Some(2));
+    }
+
+    #[test]
+    fn insert_pages_inserts_the_count_where_asked_in_one_undo_step() {
+        let mut app = app_of(3);
+        // The dialog opens with the parent of the page it opens on, as InDesign's (a new document's pages have the first one).
+        let parent = app.session.doc().unwrap().doc.page(0).unwrap().parent.map(|p| p.0);
+        assert!(parent.is_some(), "the new document's pages have a parent");
+        crate::dialogs::open_insert_pages(&mut app, 0);
+        let mut h = open(app);
+        assert!(!h.get_by_role_and_label(Role::ComboBox, "Page").accesskit_node().is_disabled(), "After Page takes a page");
+        type_into(&mut h, Role::SpinButton, "Pages:", "2");
+        key(&mut h, Key::Tab);
+        assert_eq!(dialog(&h).n("count"), Some(2.0));
+        pick(&mut h, "Insert:", "At End of Document");
+        assert_eq!(dialog(&h).s("insert"), "end");
+        assert!(h.get_by_role_and_label(Role::ComboBox, "Page").accesskit_node().is_disabled(), "At End needs no page");
+        assert_eq!(pages(&h), 3, "the draft changes nothing until OK");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(pages(&h), 5);
+        assert_eq!(journal(&h, "layout.pages.insert"), vec![json!({"count": 2, "after": 2, "parent": parent})]);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(pages(&h), 3);
+    }
+
+    #[test]
+    fn insert_pages_cancel_inserts_nothing() {
+        let mut app = app_of(3);
+        crate::dialogs::open_insert_pages(&mut app, 1);
+        let mut h = open(app);
+        click(&mut h, Role::Button, "Cancel");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(pages(&h), 3);
+        assert!(journal(&h, "layout.pages.insert").is_empty());
+    }
+
+    #[test]
+    fn pages_panel_options_apply_every_choice_to_the_panel() {
+        use crate::panels::pages::{IconSize, PanelResize};
+        let mut app = app_of(2);
+        crate::panels::pages::open_panel_options(&mut app);
+        let was = app.ui.pages_panel.clone();
+        let mut h = open(app);
+        assert_eq!(h.query_all_by_role_and_label(Role::ComboBox, "Size:").count(), 2, "page and parent sizes");
+        pick(&mut h, "Size:", "Jumbo");
+        assert_eq!(dialog(&h).s("pageSize"), "jumbo");
+        click(&mut h, Role::RadioButton, "Pages on Top");
+        assert_eq!(dialog(&h).s("layout"), "pagesOnTop");
+        click(&mut h, Role::CheckBox, "Show Vertically");
+        assert_eq!(dialog(&h).b("parentsVertical"), !was.parents_vertical);
+        pick(&mut h, "Resize:", "Proportional");
+        assert_eq!(h.state().ui.pages_panel, was, "the draft changes nothing until OK");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        let o = &h.state().ui.pages_panel;
+        assert_eq!(
+            (o.page_size, o.pages_on_top, o.parents_vertical, o.resize),
+            (IconSize::Jumbo, true, !was.parents_vertical, PanelResize::Proportional)
+        );
+        assert_eq!((o.parent_size, o.page_thumbnails, o.parent_thumbnails), (was.parent_size, was.page_thumbnails, was.parent_thumbnails));
+    }
+
+    #[test]
+    fn pages_panel_options_extra_small_pages_have_no_thumbnail_choice() {
+        let mut app = app_of(2);
+        crate::panels::pages::open_panel_options(&mut app);
+        let mut h = open(app);
+        let thumbnails = |h: &Window| {
+            h.query_all_by_role_and_label(Role::CheckBox, "Show Thumbnails").map(|n| n.accesskit_node().is_disabled()).collect::<Vec<_>>()
+        };
+        assert_eq!(thumbnails(&h), [false, false]);
+        pick(&mut h, "Size:", "Extra Small");
+        assert_eq!(dialog(&h).s("pageSize"), "extraSmall");
+        assert_eq!(thumbnails(&h), [true, false], "only the pages' choice is out");
+        click(&mut h, Role::Button, "Cancel");
+        assert!(h.state().ui.dialog.is_none());
+    }
+
+    fn parent_dialog() -> (DesignApp, designcraft_doc::SpreadId, designcraft_doc::SpreadId) {
+        let mut app = app_of(2);
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let doc = app.session.doc().unwrap().doc.clone();
+        let (a, b) = (doc.parents[0].id, doc.parents[1].id);
+        crate::panels::pages::open_parent_options(&mut app, &doc, b);
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("parentOptions"));
+        (app, a, b)
+    }
+
+    #[test]
+    fn parent_options_rename_and_rebase_the_parent() {
+        let (app, a, b) = parent_dialog();
+        let mut h = open(app);
+        assert_eq!((dialog(&h).s("prefix"), dialog(&h).s("name")), ("B".to_string(), "Parent".to_string()));
+        type_into(&mut h, Role::TextInput, "Prefix:", "CV");
+        type_into(&mut h, Role::TextInput, "Name:", "Cover");
+        pick(&mut h, "Based on Parent:", "A-Parent");
+        assert_eq!(dialog(&h).s("basedOn"), a.0.to_string());
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        let doc = &h.state().session.doc().unwrap().doc;
+        let info = doc.parents[1].parent.as_ref().unwrap();
+        assert_eq!((info.label(), info.based_on), ("CV-Cover".into(), Some(a)));
+        assert_eq!(journal(&h, "layout.parents.options"), vec![json!({"parent": b.0, "prefix": "CV", "name": "Cover", "basedOn": a.0})]);
+    }
+
+    #[test]
+    fn parent_options_a_refused_prefix_keeps_the_dialog_with_what_was_typed_and_why() {
+        let (app, _, _) = parent_dialog();
+        let mut h = open(app);
+        type_into(&mut h, Role::TextInput, "Prefix:", "A");
+        click(&mut h, Role::Button, "OK");
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("parentOptions"), "the dialog stays open to be fixed");
+        assert_eq!(dialog(&h).s("prefix"), "A");
+        let reason = dialog(&h).s("status");
+        assert!(!reason.is_empty() && shows(&h, &reason), "the reason shows: {reason:?}");
+        let doc = &h.state().session.doc().unwrap().doc;
+        assert_eq!(doc.parents[1].parent.as_ref().unwrap().prefix, "B", "nothing changed");
+    }
+
+    #[test]
+    fn apply_parent_applies_range_and_none_in_one_undo_step_and_cancel_leaves_document() {
+        let mut app = app_of(5);
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let a = app.session.doc().unwrap().doc.parents[0].id;
+        let b = app.session.doc().unwrap().doc.parents[1].id;
+        let parents = |h: &Window| {
+            let doc = &h.state().session.doc().unwrap().doc;
+            (0..5).map(|i| doc.page(i).unwrap().parent).collect::<Vec<_>>()
+        };
+
+        // Prefills from page 2's parent (A-Parent) and 1-based page number "2".
+        crate::dialogs::open_apply_parent(&mut app, &[1]);
+        assert_eq!(app.ui.dialog.as_ref().map(|d| (d.id.as_str(), d.s("pages"), d.s("parent"))), Some(("applyParent", "2".into(), a.0.to_string())));
+
+        // When a parent is selected in the Pages panel, it prefills that parent instead.
+        crate::panels::pages::select_parent(&mut app, Some(b));
+        crate::dialogs::open_apply_parent(&mut app, &[1]);
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.s("parent")), Some(b.0.to_string()));
+        crate::panels::pages::select_parent(&mut app, None);
+        crate::dialogs::open_apply_parent(&mut app, &[1]);
+
+        let mut h = open(app);
+        assert!(h.query_by_role_and_label(Role::Dialog, "Apply Parent to Pages").is_some());
+        assert!(h.query_by_role_and_label(Role::ComboBox, "Apply Parent:").is_some());
+        assert!(h.query_by_role_and_label(Role::TextInput, "To Pages:").is_some());
+        assert!(shows(&h, "Absolute page positions (not section labels), e.g. 1-5, 8 or all"));
+
+        pick(&mut h, "Apply Parent:", "B-Parent");
+        type_into(&mut h, Role::TextInput, "To Pages:", "1-3, 5");
+        assert_eq!(parents(&h), [Some(a); 5], "the draft changes nothing until OK");
+
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(parents(&h), [Some(b), Some(b), Some(b), Some(a), Some(b)]);
+        assert_eq!(journal(&h, "layout.pages.applyParent"), vec![json!({"pages": "1-3, 5", "parent": b.0})]);
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(parents(&h), [Some(a); 5], "one undo step restores all pages");
+
+        crate::dialogs::open_apply_parent(h.state_mut(), &[0]);
+        steps(&mut h, 3);
+        pick(&mut h, "Apply Parent:", "[None]");
+        type_into(&mut h, Role::TextInput, "To Pages:", "all");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(parents(&h), [None; 5]);
+
+        // Re-opening on a page with no parent keeps [None] instead of falling back to A-Parent.
+        crate::panels::pages::select_parent(h.state_mut(), None);
+        crate::dialogs::open_apply_parent(h.state_mut(), &[0]);
+        steps(&mut h, 3);
+        assert_eq!(dialog(&h).s("parent"), "", "page without a parent prefills [None]");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(parents(&h), [None; 5]);
+
+        crate::dialogs::open_apply_parent(h.state_mut(), &[0]);
+        steps(&mut h, 3);
+        pick(&mut h, "Apply Parent:", "B-Parent");
+        type_into(&mut h, Role::TextInput, "To Pages:", "1-2");
+        let before = h.state().session.journal.len();
+        click(&mut h, Role::Button, "Cancel");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(h.state().session.journal.len(), before);
+        assert_eq!(parents(&h), [None; 5]);
+    }
+
+    #[test]
+    fn apply_parent_refuses_invalid_or_out_of_range_range_and_keeps_draft() {
+        let mut app = app_of(4);
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let a = app.session.doc().unwrap().doc.parents[0].id;
+        crate::dialogs::open_apply_parent(&mut app, &[0]);
+        let mut h = open(app);
+        pick(&mut h, "Apply Parent:", "B-Parent");
+
+        // Out-of-range keeps the dialog open with what was typed and why, announced once.
+        type_into(&mut h, Role::TextInput, "To Pages:", "2-9");
+        let announced = click_announcements(&mut h, Role::Button, "OK");
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("applyParent"));
+        assert_eq!(dialog(&h).s("pages"), "2-9");
+        let reason = dialog(&h).s("status");
+        assert!(!reason.is_empty() && shows(&h, &reason), "the reason shows: {reason:?}");
+        assert_eq!(announced, vec![reason.clone()], "the refusal is announced once");
+        let _ = craft_ui::runtime::frame::take_output(&h.ctx);
+        steps(&mut h, 1);
+        assert!(craft_ui::runtime::frame::take_output(&h.ctx).announcements.is_empty(), "later renders do not re-announce");
+        for i in 0..4 {
+            assert_eq!(h.state().session.doc().unwrap().doc.page(i).unwrap().parent, Some(a));
+        }
+
+        // Empty range is refused rather than applying to all pages.
+        type_into(&mut h, Role::TextInput, "To Pages:", "");
+        let empty_announced = click_announcements(&mut h, Role::Button, "OK");
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("applyParent"));
+        assert_eq!(dialog(&h).s("pages"), "");
+        let empty_reason = dialog(&h).s("status");
+        assert!(!empty_reason.is_empty() && shows(&h, &empty_reason), "the reason shows: {empty_reason:?}");
+        assert_eq!(empty_announced, vec![empty_reason.clone()], "new refusal is announced once");
+        for i in 0..4 {
+            assert_eq!(h.state().session.doc().unwrap().doc.page(i).unwrap().parent, Some(a));
+        }
+
+        // Editing the range clears the stale error and allows confirming a valid range.
+        type_into(&mut h, Role::TextInput, "To Pages:", "2-3");
+        assert!(dialog(&h).fields.get("status").is_none(), "editing clears stale error");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        let doc = &h.state().session.doc().unwrap().doc;
+        let b = doc.parents[1].id;
+        assert_eq!(
+            (doc.page(0).unwrap().parent, doc.page(1).unwrap().parent, doc.page(2).unwrap().parent, doc.page(3).unwrap().parent),
+            (Some(a), Some(b), Some(b), Some(a))
+        );
+    }
+
+    #[test]
+    fn apply_parent_refuses_switched_document_and_keeps_bound_choices() {
+        let mut app = app_of(3);
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        let b = app.session.doc().unwrap().doc.parents[1].id;
+        crate::dialogs::open_apply_parent(&mut app, &[0]);
+        let mut h = open(app);
+        pick(&mut h, "Apply Parent:", "[None]");
+        type_into(&mut h, Role::TextInput, "To Pages:", "all");
+
+        h.state_mut().run("file.new", json!({"pages": 3, "facingPages": false})).unwrap();
+        h.state_mut().run("layout.parents.new", json!({"prefix": "C"})).unwrap();
+        let other_a = h.state().session.documents()[1].doc.parents[0].id;
+        steps(&mut h, 2);
+
+        assert!(h.get_by_role_and_label(Role::ComboBox, "Apply Parent:").accesskit_node().is_disabled());
+        assert!(h.get_by_role_and_label(Role::TextInput, "To Pages:").accesskit_node().is_disabled());
+        assert!(!shows(&h, "C-Parent"), "other document parents never show");
+
+        let announced = click_announcements(&mut h, Role::Button, "OK");
+        let d = h.state().ui.dialog.as_ref().expect("switched-document confirmation keeps applyParent open");
+        assert_eq!((d.id.as_str(), d.s("pages").as_str(), d.s("parent").as_str()), ("applyParent", "all", ""));
+        let reason = d.s("status");
+        assert!(!reason.is_empty() && shows(&h, &reason), "the reason shows: {reason:?}");
+        assert_eq!(announced, vec![reason]);
+        for i in 0..3 {
+            assert_eq!(h.state().session.documents()[1].doc.page(i).unwrap().parent, Some(other_a));
+        }
+
+        h.state_mut().run("file.activate", json!({"index": 0})).unwrap();
+        steps(&mut h, 2);
+        assert!(!h.get_by_role_and_label(Role::ComboBox, "Apply Parent:").accesskit_node().is_disabled());
+        assert!(!h.get_by_role_and_label(Role::TextInput, "To Pages:").accesskit_node().is_disabled());
+        pick(&mut h, "Apply Parent:", "B-Parent");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        for i in 0..3 {
+            assert_eq!(h.state().session.documents()[0].doc.page(i).unwrap().parent, Some(b));
+            assert_eq!(h.state().session.documents()[1].doc.page(i).unwrap().parent, Some(other_a));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn apply_parent_refuses_reverted_document_and_keeps_draft() {
+        let mut app = app_of(3);
+        let dir = tempfile::tempdir().unwrap();
+        app.run("file.saveAs", json!({"path": dir.path().join("revert.designcraft")})).unwrap();
+        let initial_a = app.session.doc().unwrap().doc.parents[0].id;
+        app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
+        crate::dialogs::open_apply_parent(&mut app, &[0]);
+        let mut h = open(app);
+        pick(&mut h, "Apply Parent:", "[None]");
+        type_into(&mut h, Role::TextInput, "To Pages:", "all");
+
+        h.state_mut().run("file.revert", json!({})).unwrap();
+        steps(&mut h, 2);
+        assert!(h.get_by_role_and_label(Role::ComboBox, "Apply Parent:").accesskit_node().is_disabled());
+        assert!(h.get_by_role_and_label(Role::TextInput, "To Pages:").accesskit_node().is_disabled());
+
+        let announced = click_announcements(&mut h, Role::Button, "OK");
+        let d = h.state().ui.dialog.as_ref().expect("reverted-document confirmation keeps applyParent open");
+        assert_eq!((d.id.as_str(), d.s("pages").as_str(), d.s("parent").as_str()), ("applyParent", "all", ""));
+        let reason = d.s("status");
+        assert!(!reason.is_empty() && shows(&h, &reason), "the reason shows: {reason:?}");
+        assert_eq!(announced, vec![reason]);
+        for i in 0..3 {
+            assert_eq!(h.state().session.doc().unwrap().doc.page(i).unwrap().parent, Some(initial_a));
+        }
+
+        // Non-string JSON field values opened via ui.dialog.open match what the form displays when confirmed.
+        let non_string = crate::dialogs::apply_parent_dialog(h.state(), json!({"parent": null, "pages": 3}));
+        h.state_mut().ui.dialog = Some(non_string);
+        steps(&mut h, 3);
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, "To Pages:").accesskit_node().value().as_deref(), Some("3"));
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        let doc = &h.state().session.doc().unwrap().doc;
+        assert_eq!((doc.page(0).unwrap().parent, doc.page(1).unwrap().parent, doc.page(2).unwrap().parent), (Some(initial_a), Some(initial_a), None));
+    }
+
+    /// One Escape cancels each of these dialogs with no command, as InDesign's do.
+    #[test]
+    fn escape_cancels_each_simple_dialog_without_a_command() {
+        let opened: Vec<Box<dyn Fn() -> DesignApp>> = vec![
+            Box::new(|| {
+                let mut app = app_of(1);
+                app.ui.dialog = Some(Dialog::new("alert", json!({"title": "Notice", "message": "Done."})));
+                app
+            }),
+            Box::new(unsaved),
+            Box::new(with_object_on_page_two),
+            Box::new(workspace_dialog),
+            Box::new(|| {
+                let mut app = app_of(3);
+                crate::dialogs::open_insert_pages(&mut app, 0);
+                app
+            }),
+            Box::new(|| {
+                let mut app = app_of(3);
+                crate::dialogs::open_apply_parent(&mut app, &[0]);
+                app
+            }),
+            Box::new(|| {
+                let mut app = app_of(1);
+                crate::panels::pages::open_panel_options(&mut app);
+                app
+            }),
+            Box::new(|| parent_dialog().0),
+        ];
+        for open_dialog in opened {
+            let app = open_dialog();
+            let id = app.ui.dialog.as_ref().unwrap().id.clone();
+            let (journal_before, pages_before) = (app.session.journal.len(), app.session.doc().map(|s| s.doc.page_count()));
+            let mut h = open(app);
+            key(&mut h, Key::Escape);
+            assert!(h.state().ui.dialog.is_none(), "one Escape closes {id}");
+            assert_eq!(h.state().session.journal.len(), journal_before, "{id}: Escape runs no command");
+            assert_eq!(h.state().session.doc().map(|s| s.doc.page_count()).ok(), pages_before.ok(), "{id}: the document is unchanged");
+        }
+    }
+}
