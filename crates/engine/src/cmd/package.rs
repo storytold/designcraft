@@ -230,7 +230,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Package…",
             ["File"],
             None,
-            "{dir: folder to create, idml?: true, pdf?: false|true|{…options of file.exportPdf}, instructions?: text} — the document (its placed files relinked to Links/), Links/, the font files that draw its text in Document Fonts/ (fallback fonts included; unless their licence restricts it), an IDML copy (linking the files in Links/, nothing embedded), an optional PDF and a report → {dir, files, report, warnings: link and PDF export warnings}",
+            "{dir: folder to create, idml?: true, pdf?: false|true|{…options of file.exportPdf}, instructions?: text} — the document (its placed files relinked to Links/), Links/, the font files that draw its text in Document Fonts/ (fallback fonts included; unless their licence restricts it), an IDML copy (linking the files in Links/, nothing embedded), an optional PDF and a report → {dir, files, report, warnings: link and PDF export warnings, and each Bounding Box crop of a PDF that can't be read, which the IDML copy writes with only its size}",
             has_doc,
             package
         ),
@@ -525,7 +525,10 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         let path = package_output_path(&dir, &title, "idml")?;
         // The images are in Links/ beside it: link them there, without embedded copies.
         let opts = designcraft_idml::ExportOptions { embed_images: false };
-        root.write(&path, &designcraft_idml::export_idml_with(&packed, &opts))?;
+        // Bounding Box crops get the box they are drawn with, as Export IDML writes them.
+        let (boxed, unread) = super::interchange::with_recorded_boxes(&packed);
+        root.write(&path, &designcraft_idml::export_idml_with(&boxed, &opts))?;
+        warnings.extend(unread);
         files.push(path);
         if super::interchange::has_applicable_pdf_layer_overrides(&packed) {
             idml_layer_note = "\nPlaced PDF layers\nThe IDML copy links the placed PDFs, so it shows their file defaults. The DesignCraft document keeps each placement's Object Layer Options choice.\n";

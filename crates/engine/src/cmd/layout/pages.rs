@@ -595,3 +595,244 @@ mod insert_count_tests {
         assert_eq!((r["pages"].as_u64(), r["total"].as_u64()), (Some(2), Some(6)));
     }
 }
+
+#[cfg(test)]
+mod move_pages_tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    #[test]
+    fn move_pages_supports_before_after_and_to_with_single_undo_and_rejects_invalid_params() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 6, "facingPages": true})).unwrap();
+        let initial_ids: Vec<_> = (0..6).map(|i| s.doc().unwrap().doc.page(i).unwrap().id).collect();
+        let ids = |s: &Session| (0..6).map(|i| s.doc().unwrap().doc.page(i).unwrap().id).collect::<Vec<_>>();
+
+        // `before`: move [1, 3] before 5 -> [0, 2, 4, 1, 3, 5]
+        s.execute("layout.pages.move", &json!({"pages": [1, 3], "before": 5})).unwrap();
+        assert_eq!(ids(&s), [initial_ids[0], initial_ids[2], initial_ids[4], initial_ids[1], initial_ids[3], initial_ids[5]]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(ids(&s), initial_ids);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(ids(&s), [initial_ids[0], initial_ids[2], initial_ids[4], initial_ids[1], initial_ids[3], initial_ids[5]]);
+
+        // `after`: move [4, 5] after 0 -> [0, 3, 5, 2, 4, 1]
+        s.execute("layout.pages.move", &json!({"pages": [4, 5], "after": 0})).unwrap();
+        assert_eq!(ids(&s), [initial_ids[0], initial_ids[3], initial_ids[5], initial_ids[2], initial_ids[4], initial_ids[1]]);
+
+        // `to`: move [0, 2] to final start index 3 -> [3, 2, 4, 0, 5, 1]
+        s.execute("layout.pages.move", &json!({"pages": [0, 2], "to": 3})).unwrap();
+        assert_eq!(ids(&s), [initial_ids[3], initial_ids[2], initial_ids[4], initial_ids[0], initial_ids[5], initial_ids[1]]);
+
+        // Invalid invocations must error cleanly without mutating document or history.
+        let snap = ids(&s);
+        let undo_len = s.doc().unwrap().history.undo.len();
+        for bad in [
+            json!({"pages": [0], "from": 0, "before": 1}),
+            json!({"pages": [], "before": 0}),
+            json!({"pages": [0]}),
+            json!({"pages": [0], "before": 1, "after": 1}),
+            json!({"pages": [0], "before": 7}),
+            json!({"pages": [0], "after": 6}),
+            json!({"pages": [0, 2], "to": 5}),
+            json!({"pages": [0], "before": -1}),
+            json!({"from": 0, "to": 2, "before": 1}),
+            json!({"from": 0, "to": 2, "after": 5}),
+        ] {
+            assert!(s.execute("layout.pages.move", &bad).is_err(), "{bad}");
+            assert_eq!(ids(&s), snap, "{bad}");
+            assert_eq!(s.doc().unwrap().history.undo.len(), undo_len, "{bad}");
+        }
+        assert!(crate::check_params("layout.pages.move", &json!({"pages": [0, 2], "before": 4})).is_ok());
+        assert!(crate::check_params("layout.pages.move", &json!({"from": 0, "to": 2})).is_ok());
+    }
+
+    #[test]
+    fn duplicate_spreads_snapshots_sources_before_repagination_in_one_undo_step() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 8, "facingPages": true})).unwrap();
+        s.execute("frame.create", &json!({"spread": 0, "rect": [100, 100, 200, 200]})).unwrap();
+        s.execute("frame.create", &json!({"spread": 4, "rect": [100, 100, 200, 200]})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.spreads.len(), 5);
+
+        // Duplicating spreads [0, 4] (Page 1 and Page 8) repaginates after the first spread, yet must only add
+        // 2 pages (10 total, not 11) in one undo step.
+        s.execute("layout.pages.duplicateSpread", &json!({"spreads": [0, 4], "atEnd": true})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        assert_eq!(d.page_count(), 10);
+        let (s8, _) = d.page_loc(8).unwrap();
+        let (s9, _) = d.page_loc(9).unwrap();
+        // Page 9 shares facing Spread 4 with original Page 8; Page 10 lands on Spread 5 with only Page 8's item.
+        assert_eq!(d.spreads[s8].items.len(), 2);
+        assert_eq!(d.spreads[s9].items.len(), 1);
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.page_count(), 8);
+
+        let undo_len = s.doc().unwrap().history.undo.len();
+        for bad in [
+            json!({"spread": 0, "spreads": [0]}),
+            json!({"spreads": []}),
+            json!({"spreads": [0], "to": 0}),
+            json!({"spreads": [0], "to": -1}),
+            json!({"spreads": [0], "to": 1.5}),
+            json!({"spreads": [0], "to": "2"}),
+            json!({"spreads": [99]}),
+        ] {
+            assert!(s.execute("layout.pages.duplicateSpread", &bad).is_err(), "{bad}");
+            assert_eq!(s.doc().unwrap().doc.page_count(), 8, "{bad}");
+            assert_eq!(s.doc().unwrap().history.undo.len(), undo_len, "{bad}");
+        }
+        assert!(crate::check_params("layout.pages.duplicateSpread", &json!({"spreads": [0, 4], "atEnd": true})).is_ok());
+        assert!(crate::check_params("layout.pages.duplicateSpread", &json!({"spread": 0, "atEnd": true})).is_ok());
+    }
+
+    #[test]
+    fn duplicate_spreads_places_items_on_corresponding_copied_pages_when_spread_splits() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 4, "width": 400, "height": 600, "facingPages": true})).unwrap();
+        let f0 = s.execute("frame.create", &json!({"spread": 0, "rect": [50, 50, 150, 100], "content": "text", "text": "S0"})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let f1 =
+            s.execute("frame.create", &json!({"spread": 1, "rect": [80, 100, 180, 150], "content": "text", "text": "Split thread"})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        let f2 = s.execute("frame.create", &json!({"spread": 1, "rect": [520, 100, 620, 150], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("text.thread", &json!({"from": f1, "to": f2})).unwrap();
+        let orig_story = s.doc().unwrap().doc.item(designcraft_doc::ItemId(f1)).unwrap().text_frame().unwrap().story;
+        let orig_ids = [designcraft_doc::ItemId(f0), designcraft_doc::ItemId(f1), designcraft_doc::ItemId(f2)];
+
+        // Duplicating spreads [0, 1] shifts spread 1's copy so its left and right pages land on two different spreads.
+        s.execute("layout.pages.duplicateSpread", &json!({"spreads": [0, 1]})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        assert_eq!(d.page_count(), 7);
+
+        let items_on =
+            |abs: usize| d.spreads.iter().flat_map(|sp| sp.items.iter()).filter(|it| d.page_of_item(it.id) == Some(abs)).cloned().collect::<Vec<_>>();
+        assert_eq!(items_on(0).len(), 1);
+        assert_eq!(items_on(1).len(), 1, "spread 0 copy on page 1");
+        assert_eq!(items_on(2).len(), 1, "original left page shifted to page 2");
+        assert_eq!(items_on(3).len(), 1, "original right page shifted to page 3");
+        assert_eq!(items_on(4).len(), 1, "copied left page landed on right slot of spread 2");
+        assert_eq!(items_on(5).len(), 1, "copied right page landed on left slot of spread 3");
+        assert!(items_on(6).is_empty());
+
+        let c_p1 = &items_on(4)[0];
+        let c_p2 = &items_on(5)[0];
+        assert!(!orig_ids.contains(&c_p1.id) && !orig_ids.contains(&c_p2.id));
+        let (s_p1, i_p1) = d.page_loc(4).unwrap();
+        let (s_p2, i_p2) = d.page_loc(5).unwrap();
+        assert_ne!(s_p1, s_p2, "the two copied pages split across spreads");
+        assert!((c_p1.bounds().center().x - d.spreads[s_p1].pages[i_p1].x - 130.0).abs() < 1e-6);
+        assert!((c_p2.bounds().center().x - d.spreads[s_p2].pages[i_p2].x - 170.0).abs() < 1e-6);
+        let copied_story = c_p1.text_frame().unwrap().story;
+        assert_ne!(copied_story, orig_story);
+        assert_eq!(d.next_frame(c_p1.id), Some(c_p2.id), "threaded story continues across the split spreads");
+    }
+
+    #[test]
+    fn duplicate_spreads_returns_shifted_first_copy_index_for_descending_spreads() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 8, "facingPages": true})).unwrap();
+        let orig_p7_id = s.doc().unwrap().doc.page(7).unwrap().id;
+        s.execute("frame.create", &json!({"spread": 4, "rect": [50, 50, 150, 150]})).unwrap();
+
+        let r = s.execute("layout.pages.duplicateSpread", &json!({"spreads": [4, 0], "atEnd": false})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        assert_eq!(d.page_count(), 10);
+        // Duplicating spread 4 inserts at index 8, then duplicating spread 0 inserts at index 1 and shifts spread 4's copy to 9.
+        assert_eq!(d.page(8).unwrap().id, orig_p7_id);
+        assert_eq!(r["page"], 9);
+    }
+
+    #[test]
+    fn duplicate_spreads_keeps_threaded_story_linked_across_multiple_spreads() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 8, "width": 400, "height": 600, "facingPages": true})).unwrap();
+        let f0 =
+            s.execute("frame.create", &json!({"spread": 0, "rect": [50, 50, 150, 100], "content": "text", "text": "Across spreads"})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        let f4 = s.execute("frame.create", &json!({"spread": 4, "rect": [80, 100, 180, 150], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("text.thread", &json!({"from": f0, "to": f4})).unwrap();
+        let orig_story = s.doc().unwrap().doc.item(designcraft_doc::ItemId(f0)).unwrap().text_frame().unwrap().story;
+
+        let r = s.execute("layout.pages.duplicateSpread", &json!({"spreads": [4, 0], "atEnd": false})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        assert_eq!(d.page_count(), 10);
+        assert_eq!(r["page"], 9);
+
+        let items_on =
+            |abs: usize| d.spreads.iter().flat_map(|sp| sp.items.iter()).filter(|it| d.page_of_item(it.id) == Some(abs)).cloned().collect::<Vec<_>>();
+        let copy_0_items = items_on(1);
+        let copy_4_items = items_on(9);
+        assert_eq!(copy_0_items.len(), 1);
+        assert_eq!(copy_4_items.len(), 1);
+        let copy_f0 = &copy_0_items[0];
+        let copy_f4 = &copy_4_items[0];
+        let (s0, p0) = d.page_loc(1).unwrap();
+        let (s4, p4) = d.page_loc(9).unwrap();
+        assert!((copy_f0.bounds().center().x - d.spreads[s0].pages[p0].x - 100.0).abs() < 1e-6);
+        assert!((copy_f4.bounds().center().x - d.spreads[s4].pages[p4].x - 130.0).abs() < 1e-6);
+
+        let story_0 = copy_f0.text_frame().unwrap().story;
+        let story_4 = copy_f4.text_frame().unwrap().story;
+        assert_ne!(story_0, orig_story);
+        assert_eq!(story_0, story_4, "copied frames across duplicated spreads share one threaded story");
+        assert_eq!(d.next_frame(copy_f0.id), Some(copy_f4.id), "source thread order stays linked across spreads");
+    }
+
+    #[test]
+    fn duplicate_spreads_offsets_vertical_guides_after_copied_widths_settle() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 4, "width": 400, "height": 600, "facingPages": true, "binding": "rightToLeft"})).unwrap();
+        s.execute("layout.pageSize", &json!({"pages": [4], "width": 600})).unwrap();
+        let right_pi = s.doc().unwrap().doc.spreads[1].pages.iter().position(|p| p.x > 0.0).unwrap();
+        let orig_x = s.doc().unwrap().doc.spreads[1].pages[right_pi].x;
+        s.execute("guide.add", &json!({"spread": 1, "page": right_pi, "orientation": "vertical", "position": orig_x + 50.0})).unwrap();
+
+        s.execute("layout.pages.duplicateSpread", &json!({"spreads": [0, 1], "atEnd": true})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        assert_eq!(d.page_count(), 7);
+        let copied_pg = d.page(5).unwrap();
+        assert_eq!(copied_pg.width, 400.0);
+        assert_eq!(copied_pg.guides.len(), 1);
+        assert!(
+            (copied_pg.guides[0].position - (copied_pg.x + 50.0)).abs() < 1e-6,
+            "expected guide 50pt into copied page (x={}, got {})",
+            copied_pg.x,
+            copied_pg.guides[0].position
+        );
+    }
+
+    #[test]
+    fn doc_state_shares_and_bounds_removed_page_tracking() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+        let mut doc_a = (*s.doc().unwrap().doc).clone();
+        doc_a.insert_pages(Some(0), 600, None).unwrap();
+        let mut doc_b = doc_a.clone();
+        doc_b.insert_pages(Some(600), 600, None).unwrap();
+        doc_b.delete_pages(&(1..=600).collect::<Vec<_>>()).unwrap();
+
+        let st = s.doc_mut().unwrap();
+        st.record_removed_pages(&doc_a);
+        assert_eq!(st.page_removed_at.len(), 600);
+        assert_eq!(st.page_removed_floor, 0);
+        let snap = st.clone_without_history();
+        assert!(std::sync::Arc::ptr_eq(&st.page_removed_at, &snap.page_removed_at));
+
+        st.record_removed_pages(&doc_b);
+        assert!(st.page_removed_at.len() <= 1024);
+        assert_eq!(st.page_removed_at.len(), 600);
+        assert_eq!(st.page_removed_floor, 1);
+
+        let mut huge = (*st.doc).clone();
+        huge.insert_pages(Some(0), 1100, None).unwrap();
+        st.record_removed_pages(&huge);
+        assert!(st.page_removed_at.is_empty());
+        assert_eq!(st.page_removed_floor, 3);
+    }
+}

@@ -17,7 +17,7 @@
 //! designcraft-cli perf [--pages N] [--frames N] [--chars N] [--images N] [--runs N] [--strict]  # budgets on a synthetic stress document
 //! designcraft-cli bench FILE [--runs N]  # the same measurements on one document
 //! designcraft-cli validate-pdf FILE.pdf [--standard x4|x1a]   # the built-in PDF/X-4 or PDF/X-1a checks (default: the
-//!                                      # file's own GTS_PDFXVersion)
+//!                                      # file's own GTS_PDFXVersion, which must be supported)
 //! designcraft-cli thumbnail FILE.designcraft OUT.png [SIZE]   # the file's first-page preview, fitted to SIZE
 //!                                      # (the freedesktop thumbnailer for Linux file managers)
 //! designcraft-cli links                   # Discord, website, app page and GitHub links
@@ -44,7 +44,7 @@ use designcraft_engine::Session;
 use serde_json::{Value, json};
 
 /// The usage block. Shared by `--help` (stdout, success) and an unknown command (stderr, failure).
-const USAGE: &str = "usage: designcraft-cli run [--in FILE | --sample] [--cmd ID[=JSON]]... [--page N] [--scale S] [--pdf-options JSON] [--export OUT] [--all-pages DIR]\n         (--page, --scale and --pdf-options apply to the exports that follow them)\n         stdout carries one JSON line per --cmd result and one {\"wrote\": PATH, ...} line per file written, including by a --cmd, in the order they happen;\n         the human lines stay on stderr\n       designcraft-cli commands [FILTER]\n       designcraft-cli describe COMMAND\n       designcraft-cli script [FILE|-] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]\n       designcraft-cli app [--port PORT] COMMAND [JSON] | --method METHOD [JSON]\n       designcraft-cli mcp [--headless | --when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...\n         works in the open DesignCraft window while the ArtCraft Launcher's Settings > AI agents switch lets agents\n         use it (the window keeps them to its agent folders; with it closed, its closed-app choice), headless while the\n         switch is off; --headless (or --sample) is always\n         headless; --when-closed overrides the app's choice for when it is closed (start it, headless, or an error).\n         The roots make the session headless (the window can't be kept inside them) and confine every file its\n         commands read (open, placed images, data sources, libraries) and write (save, export, package) to those\n         folders, links followed. Each may be given more than\n         once; a kind left out grants none of its access.\n         --connect PORT (an app started with `designcraft --control PORT`) still works for one release; it is\n         deprecated and takes no roots.\n       designcraft-cli perf [--pages N] [--frames N] [--chars N] [--images N] [--runs N] [--strict]\n       designcraft-cli bench FILE [--runs N]\n       designcraft-cli validate-pdf FILE.pdf [--standard x4|x1a]  # built-in PDF/X checks (including visible unembedded fonts; the standard defaults to the file's own)\n       designcraft-cli thumbnail FILE.designcraft OUT.png [SIZE]  # the saved first-page preview, at most SIZE px\n       designcraft-cli links\n       designcraft-cli --version";
+const USAGE: &str = "usage: designcraft-cli run [--in FILE | --sample] [--cmd ID[=JSON]]... [--page N] [--scale S] [--pdf-options JSON] [--export OUT] [--all-pages DIR]\n         (--page, --scale and --pdf-options apply to the exports that follow them)\n         stdout carries one JSON line per --cmd result and one {\"wrote\": PATH, ...} line per file written, including by a --cmd, in the order they happen;\n         the human lines stay on stderr\n       designcraft-cli commands [FILTER]\n       designcraft-cli describe COMMAND\n       designcraft-cli script [FILE|-] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]\n       designcraft-cli app [--port PORT] COMMAND [JSON] | --method METHOD [JSON]\n       designcraft-cli mcp [--headless | --when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...\n         works in the open DesignCraft window while the ArtCraft Launcher's Settings > AI agents switch lets agents\n         use it (the window keeps them to its agent folders; with it closed, its closed-app choice), headless while the\n         switch is off; --headless (or --sample) is always\n         headless; --when-closed overrides the app's choice for when it is closed (start it, headless, or an error).\n         The roots make the session headless (the window can't be kept inside them) and confine every file its\n         commands read (open, placed images, data sources, libraries) and write (save, export, package) to those\n         folders, links followed. Each may be given more than\n         once; a kind left out grants none of its access.\n         --connect PORT (an app started with `designcraft --control PORT`) still works for one release; it is\n         deprecated and takes no roots.\n       designcraft-cli perf [--pages N] [--frames N] [--chars N] [--images N] [--runs N] [--strict]\n       designcraft-cli bench FILE [--runs N]\n       designcraft-cli validate-pdf FILE.pdf [--standard x4|x1a]  # built-in PDF/X checks (including visible unembedded fonts; without --standard the file must declare a supported standard)\n       designcraft-cli thumbnail FILE.designcraft OUT.png [SIZE]  # the saved first-page preview, at most SIZE px\n       designcraft-cli links\n       designcraft-cli --version";
 
 /// `script --help`: the script syntax, otherwise only in `describe script.run` and docs/agents.md.
 const SCRIPT_HELP: &str = r#"usage: designcraft-cli script [FILE|-] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]
@@ -270,23 +270,35 @@ fn validate_pdf(args: &[String]) -> Result<(), String> {
     }
     let path = path.ok_or(USAGE)?;
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let standard = match standard.map(designcraft_pdf::Standard::parse) {
-        Some(Some(s)) => s,
-        Some(None) => return Err(USAGE.into()),
-        None if designcraft_pdf::pdfx_version(&bytes).is_some_and(|v| v.starts_with("PDF/X-1:")) => designcraft_pdf::Standard::PdfX1a,
-        None => designcraft_pdf::Standard::PdfX4,
+    use designcraft_pdf::Standard;
+    let standard = match standard {
+        Some(value) => Ok(Standard::parse(value).filter(|s| s.is_pdfx()).ok_or(USAGE)?),
+        None => match designcraft_pdf::pdfx_version(&bytes) {
+            Ok(Some(version)) if version == "PDF/X-1:2003" => Ok(Standard::PdfX1a),
+            Ok(Some(version)) if version == "PDF/X-4" => Ok(Standard::PdfX4),
+            Ok(Some(version)) => Err(format!("unsupported PDF/X declaration: {version:?}")),
+            Ok(None) => Err("no PDF/X standard declared; use --standard x4 or x1a to select a check".into()),
+            Err(error) => Err(error.into()),
+        },
     };
     let (name, issues) = match standard {
-        designcraft_pdf::Standard::PdfX1a => ("PDF/X-1a:2003", designcraft_pdf::check_pdfx1a(&bytes)),
-        designcraft_pdf::Standard::PdfX4 => ("PDF/X-4", designcraft_pdf::check_pdfx4(&bytes)),
-        _ => return Err(USAGE.into()),
+        Ok(Standard::PdfX1a) => (Some("PDF/X-1a:2003"), designcraft_pdf::check_pdfx1a(&bytes)),
+        Ok(Standard::PdfX4) => (Some("PDF/X-4"), designcraft_pdf::check_pdfx4(&bytes)),
+        Err(issue) => (None, vec![issue]),
+        Ok(_) => return Err(USAGE.into()),
     };
     let (warnings, issues): (Vec<String>, Vec<String>) = issues.into_iter().partition(|i| i.starts_with("warning: "));
     let warnings: Vec<&str> = warnings.iter().map(|w| w.trim_start_matches("warning: ")).collect();
     let valid = issues.is_empty();
     let report = json!({"path": path, "standard": name, "valid": valid, "issues": issues, "warnings": warnings});
     outln!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
-    if valid { Ok(()) } else { Err(format!("{path} failed {name} validation")) }
+    if valid {
+        Ok(())
+    } else if let Some(name) = name {
+        Err(format!("{path} failed {name} validation"))
+    } else {
+        Err(format!("{path}: {}", issues.join("; ")))
+    }
 }
 
 /// `thumbnail FILE OUT [SIZE]`: the first-page preview saved in a `.designcraft` file, as a PNG

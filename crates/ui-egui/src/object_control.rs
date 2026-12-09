@@ -35,7 +35,7 @@ fn auto_fit_checkbox(app: &DesignApp, ui: &mut Ui, value: &mut bool, label: &str
     false
 }
 
-/// Lay out the fixed two-row control groups for reference, geometry, transform, rotate/flip, appearance, wrap, corners, fitting, alignment and conditional columns.
+/// Lay out the fixed two-row control groups for reference, geometry, transform, rotate/flip, appearance, wrap, corners, fitting, alignment and conditional text frame columns and vertical justification.
 pub(crate) fn show(app: &mut DesignApp, ui: &mut Ui) {
     framework::show(app, ui);
 }
@@ -141,8 +141,37 @@ pub(crate) mod framework {
         picked.filter(|picked| Some(picked) != held.as_ref())
     }
 
+    /// The four text-frame vertical justification buttons of the object Control panel: Top and
+    /// Center on the first row, Bottom and Justify on the second.
+    const VERTICAL_JUSTIFICATIONS: [(designcraft_doc::VerticalJustification, &str, &str); 4] = [
+        (designcraft_doc::VerticalJustification::Top, "vjust-top", "Align Top"),
+        (designcraft_doc::VerticalJustification::Center, "vjust-center", "Align Center"),
+        (designcraft_doc::VerticalJustification::Bottom, "vjust-bottom", "Align Bottom"),
+        (designcraft_doc::VerticalJustification::Justify, "vjust-justify", "Justify Vertically"),
+    ];
+
+    /// Vertical justification of the selected non-path text frames: `None` when the selection is
+    /// empty or includes any non-text item or type on a path, `Some(Some(vj))` when every selected
+    /// frame shares `vj`, and `Some(None)` when selected text frames differ (mixed).
+    fn selected_vertical_justification(app: &DesignApp) -> Option<Option<designcraft_doc::VerticalJustification>> {
+        let st = app.session.active()?;
+        let (&first_id, rest) = st.selection.items.split_first()?;
+        let vj_of = |id: designcraft_doc::ItemId| {
+            st.doc.item(id)?.text_frame().filter(|tf| tf.options.path.is_none()).map(|tf| tf.options.vertical_justification)
+        };
+        let first = vj_of(first_id)?;
+        let mut same = true;
+        for &id in rest {
+            let vj = vj_of(id)?;
+            if vj != first {
+                same = false;
+            }
+        }
+        Some(same.then_some(first))
+    }
+
     /// The object Control panel: reference point, X/Y/W/H, scale, rotation and shear, rotate and flip, fill, stroke
-    /// and opacity, text wrap, corners, fitting, alignment and a text frame's columns.
+    /// and opacity, text wrap, corners, fitting, alignment, and a text frame's columns and vertical justification.
     pub(super) fn show(app: &mut DesignApp, ui: &mut Ui) {
         let language = app.ui.language.clone();
         let tr = |text: &str| crate::i18n::tr(&language, text).to_owned();
@@ -405,6 +434,24 @@ pub(crate) mod framework {
                     let _ = app.run("object.textFrameOptions", json!({"columns": v as u64}));
                 }
             });
+        }
+        if let Some(cur) = selected_vertical_justification(app) {
+            separator(ui);
+            let mut chosen = None;
+            group(ui, "vertical_justification", 50.0, |ui, rect| {
+                for (index, (vj, icon, tip)) in VERTICAL_JUSTIFICATIONS.into_iter().enumerate() {
+                    if cell(ui, rect, (index % 2) as f32 * 26.0, index / 2, 24.0, true, |ui, at| {
+                        kit::icon_toggle(ui, at, id(icon), icon, &tr(tip), cur == Some(vj))
+                    }) {
+                        chosen = Some(vj);
+                    }
+                }
+            });
+            if let Some(vj) = chosen
+                && cur != Some(vj)
+            {
+                let _ = app.run("object.textFrameOptions", json!({"verticalJustification": vj}));
+            }
         }
     }
 }

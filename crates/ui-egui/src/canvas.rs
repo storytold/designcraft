@@ -35,7 +35,7 @@ pub(crate) use frames::item_canvas_xf;
 #[cfg(test)]
 #[cfg(test)]
 use frames::{LinkBadge, frame_x, overset_frames, overset_marks, ported_frames, text_frames_in};
-use frames::{draw_frames, draw_link_badge, draw_selection, link_badges, link_statuses};
+use frames::{draw_frames, draw_link_badge, draw_selection, draw_text_wraps, link_badges, link_statuses};
 use guides::{GUIDE_DRAG, GUIDE_PRESS, GuideDrag, GuidePress, guide_readout, guide_spot, moving_guides, readout_at};
 #[cfg(test)]
 use guides::{guide_at, guide_drag_delta, guide_measure};
@@ -379,6 +379,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
             draw_guide_drag(app, &painter, &xf, &g, p, rect, &t);
         }
         draw_frames(app, &painter, &xf, &doc, &layout);
+        draw_text_wraps(app, &painter, &xf, &doc, &layout);
         if app.ui.hidden_characters {
             draw_hidden_characters(app, &painter, &xf, &doc, &layout);
         }
