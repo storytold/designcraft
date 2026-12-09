@@ -472,10 +472,13 @@ mod color_group_tests {
         // A name given twice moves once, and nothing lands above the special swatches.
         s.execute("swatch.move", &json!({"swatches": ["B", "B"], "group": "G"})).unwrap();
         assert_eq!(s.doc().unwrap().doc.color_groups[0].swatches, ["A", "B"]);
+        let names = |s: &Session| s.doc().unwrap().doc.swatches.iter().map(|w| w.name.clone()).collect::<Vec<_>>();
+        let special: Vec<String> = s.doc().unwrap().doc.swatches.iter().take_while(|w| w.locked).map(|w| w.name.clone()).collect();
+        assert!(!special.is_empty(), "the document starts with its special swatches");
         s.execute("swatch.move", &json!({"swatches": ["C"], "before": "[None]"})).unwrap();
-        let d = &s.doc().unwrap().doc;
-        let first = d.swatches.iter().position(|w| !w.locked).unwrap();
-        assert!(d.swatches[..first].iter().all(|w| w.locked) && d.swatches[first].name == "C", "C right after the special swatches");
+        let after = names(&s);
+        assert_eq!(&after[..special.len()], &special[..], "the special swatches keep their places");
+        assert_eq!(after[special.len()], "C", "C right after them");
     }
 }
 
