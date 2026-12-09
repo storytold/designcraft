@@ -120,8 +120,9 @@ fn save_dialogs_start_beside_the_document_or_in_the_last_folder() {
 }
 
 /// The name a PDF export was saved under is proposed again for the document's next export
-/// (#2712): a supplied title names the file ahead of it, a failed export does not change it, and
-/// another document proposes its own name.
+/// (#2712): a supplied title names the file ahead of it, a failed export does not change it, a
+/// name written without the proposed extension is proposed unchanged, the interactive export stays
+/// out of the memory, and another document proposes its own name.
 #[test]
 fn pdf_export_proposes_the_name_it_was_last_saved_under() {
     use std::{cell::RefCell, rc::Rc};
@@ -161,9 +162,64 @@ fn pdf_export_proposes_the_name_it_was_last_saved_under() {
     export(&mut app);
     assert_eq!(last(), "Proof.pdf", "a failed export leaves the name the last success used");
 
+    // A name the write took without the proposed extension is remembered exactly as written:
+    // the next proposal is that name, not a rebuilt `{stem}.pdf`.
+    *answer.borrow_mut() = Some("/tmp/Proof.v1".to_string());
+    export(&mut app);
+    export(&mut app);
+    assert_eq!(last(), "Proof.v1", "the proposal matches the name the last write used");
+
+    // The interactive PDF export keeps its own naming: it neither reads nor writes this memory.
+    app.run("app.exportInteractivePdf", json!({})).unwrap();
+    app.settle_dialogs();
+    assert_eq!(last(), "flyer.pdf", "the interactive export proposes the document's name");
+    *answer.borrow_mut() = Some("/tmp/Interactive.pdf".to_string());
+    app.run("app.exportInteractivePdf", json!({"path": "/tmp/Interactive.pdf"})).unwrap();
+    app.settle_dialogs();
+    export(&mut app);
+    assert_eq!(last(), "Proof.v1", "a successful interactive write leaves the regular proposal in place");
+
     app.run("file.new", json!({"title": "catalog"})).unwrap();
     export(&mut app);
     assert_eq!(last(), "catalog.pdf", "another document proposes its own name");
+}
+
+/// The name a PDF export saved under survives closing and reopening the file in the session
+/// (#2712): it is keyed by the file, not by the open.
+#[test]
+fn pdf_export_name_survives_closing_and_reopening_the_file() {
+    use std::{cell::RefCell, rc::Rc};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let answer: Rc<RefCell<Option<String>>> = Rc::default();
+    let (seen, reply) = (asked.clone(), answer.clone());
+    app.answer_dialogs(move |request| {
+        let craft_dialogs::Request::File(dialog) = request else { return craft_dialogs::Answer::Cancelled };
+        seen.borrow_mut().push(dialog.file_name.clone().unwrap_or_default());
+        reply.borrow().clone().map_or(craft_dialogs::Answer::Cancelled, |path| craft_dialogs::Answer::Paths(vec![path.into()]))
+    });
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    let export = |app: &mut DesignApp| {
+        dialogs::open_pdf_export(app);
+        dialogs::confirm(app).unwrap();
+        app.settle_dialogs();
+    };
+    let last = || asked.borrow().last().cloned().unwrap_or_default();
+
+    app.run("file.new", json!({"title": "flyer"})).unwrap();
+    let saved = dir.path().join("flyer.designcraft");
+    app.run("file.save", json!({"path": saved.to_string_lossy()})).unwrap();
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some(&*saved.to_string_lossy()));
+
+    *answer.borrow_mut() = Some(dir.path().join("Proof.pdf").to_string_lossy().to_string());
+    export(&mut app);
+    assert_eq!(last(), "flyer.pdf", "the first export proposes the document's name");
+    app.run("file.close", json!({})).unwrap();
+
+    app.run("file.open", json!({"path": saved.to_string_lossy()})).unwrap();
+    export(&mut app);
+    assert_eq!(last(), "Proof.pdf", "the reopened file proposes the name its last export saved under");
 }
 
 #[test]

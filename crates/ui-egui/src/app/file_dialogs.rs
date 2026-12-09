@@ -260,20 +260,32 @@ impl DesignApp {
         }
     }
 
-    /// The stem (name without extension) the active document's PDF export was last saved under
-    /// (#2712): its next export proposes that name instead of the document's. None until the
-    /// document has been exported under a name of its own.
-    pub(crate) fn pdf_export_stem(&self) -> Option<&str> {
-        let uid = self.session.active()?.uid;
-        self.pdf_export_names.get(&uid).map(String::as_str)
+    /// The key the active document's remembered PDF export name lives under (#2712): the file it
+    /// was saved under, so closing and reopening it in the session finds the name again; the
+    /// document's uid while it has no file of its own. None without an active document.
+    fn pdf_export_name_key(&self) -> Option<crate::PdfExportNameKey> {
+        let st = self.session.active()?;
+        match st.path.as_deref().filter(|p| !p.is_empty()) {
+            Some(path) => Some(crate::PdfExportNameKey::File(PathBuf::from(path))),
+            None => Some(crate::PdfExportNameKey::Open(st.uid)),
+        }
     }
 
-    /// Remembers the stem of `path`, the name a PDF export saved under, for the active document
-    /// (#2712): its next export proposes that name. A path without a usable stem is not remembered.
-    pub(crate) fn remember_pdf_export_stem(&mut self, path: &str) {
-        let Some(uid) = self.session.active().map(|st| st.uid) else { return };
-        if let Some(stem) = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty()) {
-            self.pdf_export_names.insert(uid, stem);
+    /// The file name the active document's PDF export was last saved under (#2712): its next
+    /// export proposes that name instead of the document's. None until the document has been
+    /// exported under a name of its own.
+    pub(crate) fn pdf_export_name(&self) -> Option<&str> {
+        let key = self.pdf_export_name_key()?;
+        self.pdf_export_names.get(&key).map(String::as_str)
+    }
+
+    /// Remembers the file name of `path`, the name a PDF export saved under, for the active
+    /// document (#2712): its next export proposes that name. A path without a usable file name is
+    /// not remembered.
+    pub(crate) fn remember_pdf_export_name(&mut self, path: &str) {
+        let Some(key) = self.pdf_export_name_key() else { return };
+        if let Some(name) = std::path::Path::new(path).file_name().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty()) {
+            self.pdf_export_names.insert(key, name);
         }
     }
 
