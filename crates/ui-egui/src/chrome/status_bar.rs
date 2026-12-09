@@ -35,8 +35,16 @@ mod framework {
     use craft_ui_widgets::menu::{Menu, MenuItem};
     use craft_ui_widgets::pickers::Select;
     use craft_ui_widgets::primitives::IconSpec;
+    use craft_ui_widgets::runtime::env::UnitKind;
     use craft_ui_widgets::style::{TypeRole, Variant};
     use craft_ui_widgets::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    use craft_ui_widgets::text::{NumberField, NumberPick};
+
+    /// Zoom percentage bounds, matching `canvas::view`'s `0.05..=40.0` clamp.
+    const ZOOM_MIN_PERCENT: f64 = 5.0;
+    const ZOOM_MAX_PERCENT: f64 = 4000.0;
+    /// Zoom presets listed in the status bar's dropdown (percent).
+    const ZOOM_PRESETS: &[f64] = &[5.0, 12.5, 25.0, 50.0, 75.0, 100.0, 200.0, 400.0, 800.0, 1600.0];
 
     /// The document tab strip: a tab per document with its title, the zoom of the view and the unsaved mark, the close
     /// button, and the overflow menu the strip has when the tabs run past its end.
@@ -104,6 +112,7 @@ mod framework {
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
         let has_doc = app.session.active().is_some();
+        let view_key = app.view_key();
         let zoom = app.view().map(|v| v.zoom).unwrap_or(1.0);
         let pages = app.session.active().map(|d| d.doc.page_count()).unwrap_or(1);
         let cur = crate::canvas::current_page(app).unwrap_or(0);
@@ -132,18 +141,27 @@ mod framework {
                     return;
                 }
                 let zoom_label = tr("Zoom");
-                let opener = Button::new(zoom_label.clone())
-                    .painted(format!("{:.2}% ▾", zoom * 100.0))
+                let zoom_presets: Vec<Entry<NumberPick>> = ZOOM_PRESETS.iter().map(|&p| Entry::new(NumberPick::Number(p), format!("{p}%"))).collect();
+                let mut zoom_field = NumberField::new(zoom_label, Bind::given(Some(zoom * 100.0)))
                     .id_salt("status_zoom")
-                    .variant(Variant::GHOST)
-                    .show(ui);
-                let _ = Menu::new(zoom_label).id_salt("status_zoom_menu").opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
-                    for p in [0.05, 0.125, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0] {
-                        if MenuItem::new(format!("{}%", p * 100.0)).id_salt(format!("zoom_{p}")).show(ui).ran {
-                            asks.push(Ask::Zoom(p));
-                        }
-                    }
-                });
+                    .unit_kind(UnitKind::Percent)
+                    .range(ZOOM_MIN_PERCENT..=ZOOM_MAX_PERCENT)
+                    .max_decimals(2)
+                    .presets(&zoom_presets)
+                    .select_on_focus()
+                    .sizing(Sizing::Content);
+                if let Some(key) = view_key {
+                    zoom_field = zoom_field.edit_target(key);
+                }
+                let zoom_out = zoom_field.show(ui);
+                let next_zoom = match (zoom_out.edit.events.committed().copied(), zoom_out.preset) {
+                    (Some(Some(v)), _) if v.is_finite() && v > 0.0 => Some(v),
+                    (_, Some(NumberPick::Number(v))) if v.is_finite() && v > 0.0 => Some(v),
+                    _ => None,
+                };
+                if let Some(percent) = next_zoom {
+                    asks.push(Ask::Zoom((percent / 100.0).clamp(0.05, 40.0)));
+                }
                 Divider::vertical().show(ui);
                 let nav = |ui: &mut egui::Ui, glyph: &'static str, label: &str| {
                     let face = TabGlyph(glyph);

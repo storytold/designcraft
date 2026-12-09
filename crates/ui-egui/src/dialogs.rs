@@ -43,6 +43,47 @@ pub(crate) mod table_layout_kit;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
 
+#[derive(Clone, Debug)]
+pub(crate) struct MovePagesSource {
+    uid: u64,
+    identity_epoch: u64,
+    removal_seq: u64,
+    page_order: Vec<designcraft_doc::PageId>,
+}
+
+impl MovePagesSource {
+    fn capture(st: &designcraft_engine::DocState) -> Self {
+        Self {
+            uid: st.uid,
+            identity_epoch: st.identity_epoch,
+            removal_seq: st.page_removal_seq,
+            page_order: st.doc.pages().map(|(_, _, p)| p.id).collect(),
+        }
+    }
+
+    fn matches(&self, st: &designcraft_engine::DocState) -> bool {
+        if st.uid != self.uid || st.identity_epoch != self.identity_epoch {
+            return false;
+        }
+        if st.page_removal_seq != self.removal_seq {
+            let survives = |id: &designcraft_doc::PageId| {
+                self.removal_seq >= st.page_removed_floor && st.page_removed_at.get(id).is_none_or(|&seq| seq <= self.removal_seq)
+            };
+            if !self.page_order.iter().all(survives) {
+                return false;
+            }
+        }
+        let mut cur = st.doc.pages();
+        for &id in &self.page_order {
+            let Some((_, _, pg)) = cur.next() else { return false };
+            if pg.id != id {
+                return false;
+            }
+        }
+        cur.next().is_none()
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Dialog {
     pub id: String,
@@ -65,6 +106,10 @@ pub struct Dialog {
     /// Whether `fields["status"]` holds a new refusal to announce once through the polite live region.
     #[serde(skip)]
     pub(crate) announce_status: bool,
+    /// The document identity and page order when Move Pages… opened, so confirming after switching
+    /// documents or reordering pages rejects cleanly without touching another target.
+    #[serde(skip)]
+    pub(crate) move_pages_source: Option<MovePagesSource>,
 }
 
 impl Dialog {
@@ -126,7 +171,16 @@ impl Dialog {
         if id == "ruby" {
             fields.entry("section".to_string()).or_insert(json!("cjk.rubyPlacement"));
         }
-        Dialog { id: id.into(), fields, unit: Unit::Picas, vertical_unit: None, contents: None, document: None, announce_status: false }
+        Dialog {
+            id: id.into(),
+            fields,
+            unit: Unit::Picas,
+            vertical_unit: None,
+            contents: None,
+            document: None,
+            announce_status: false,
+            move_pages_source: None,
+        }
     }
     /// Set a field and report a genuine Find domain/mode transition to the caller.
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
@@ -272,19 +326,51 @@ fn apply_parent_confirm_parent(d: &Dialog) -> Value {
     }
 }
 
-/// Apply Parent to Pages…, prefilled with 0-based page index `abs` (shown 1-based in To Pages) and the selected or page's parent.
-pub(crate) fn open_apply_parent(app: &mut DesignApp, abs: usize) {
+/// 0-based page indices as the 1-based range text To Pages takes: `[0, 1, 2, 4]` is `1-3, 5`.
+fn page_range_text(pages: &[usize]) -> String {
+    let mut sorted = pages.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let runs = sorted.chunk_by(|a, b| a.checked_add(1) == Some(*b));
+    let texts: Vec<String> = runs
+        .filter_map(|run| {
+            let (first, last) = (run.first()?.saturating_add(1), run.last()?.saturating_add(1));
+            Some(if first == last { first.to_string() } else { format!("{first}-{last}") })
+        })
+        .collect();
+    texts.join(", ")
+}
+
+/// Apply Parent to Pages…, prefilled with the 0-based page indices `pages` (shown 1-based in To Pages) and the selected
+/// parent, or else the first page's.
+pub(crate) fn open_apply_parent(app: &mut DesignApp, pages: &[usize]) {
     let Some(st) = app.session.active() else { return };
-    let abs = abs.min(st.doc.page_count().saturating_sub(1));
+    let last = st.doc.page_count().saturating_sub(1);
+    let mut pages: Vec<usize> = pages.iter().map(|&p| p.min(last)).collect();
+    pages.sort_unstable();
+    let abs = pages.first().copied().unwrap_or(0);
     let parent = crate::panels::pages::target_parent(app, &st.doc)
         .or_else(|| match st.doc.page(abs) {
             Some(page) => page.parent,
             None => st.doc.parents.first().map(|p| p.id),
         })
         .map_or_else(String::new, |id| id.0.to_string());
-    let mut d = Dialog::new("applyParent", json!({"parent": parent, "pages": abs.saturating_add(1).to_string()}));
+    let mut d = Dialog::new("applyParent", json!({"parent": parent, "pages": page_range_text(&pages)}));
     d.document = Some((st.uid, st.identity_epoch));
     app.ui.dialog = Some(d);
+}
+
+/// Move Pages…, bound to the active document identity and page order when the dialog opened.
+pub(crate) fn open_move_pages(app: &mut DesignApp, pages: Vec<usize>) {
+    let params = if pages.len() > 1 {
+        json!({"pages": pages})
+    } else {
+        let page = pages.first().copied().unwrap_or(0);
+        json!({"from": page, "to": page})
+    };
+    let mut dialog = Dialog::new("cmd:layout.pages.move", params);
+    dialog.move_pages_source = app.session.active().map(MovePagesSource::capture);
+    app.ui.dialog = Some(dialog);
 }
 
 /// Separators the Convert dialogs offer by name; anything else typed in the field is the
@@ -1608,6 +1694,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "closeDocument" => crate::i18n::tr(&app.ui.language, "Unsaved Changes"),
         "idmlLoss" => crate::i18n::tr(&app.ui.language, "Save as IDML"),
         "deletePages" => crate::i18n::tr(&app.ui.language, "Warning"),
+        "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Chapters Outside the Book's Folder"),
         "pagesPanelOptions" => crate::i18n::tr(&app.ui.language, "Panel Options"),
         "parentOptions" => crate::i18n::tr(&app.ui.language, "Parent Options"),
         "updateLink" => crate::i18n::tr(&app.ui.language, "Update Link"),
@@ -1647,6 +1734,7 @@ pub(crate) fn footer_labels(app: &DesignApp, d: &Dialog) -> (String, &'static st
         "colorTheme" => crate::i18n::tr(&app.ui.language, "Add to Swatches").to_string(),
         "closeDocument" => crate::i18n::tr(&app.ui.language, "  Save  ").to_string(),
         "updateLink" => crate::i18n::tr(&app.ui.language, "  Update  ").to_string(),
+        "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Update Anyway").to_string(),
         "findFont" => crate::i18n::tr(&app.ui.language, "Replace All").to_string(),
         "newDocument" => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Create")),
         crate::export_batch_dialog::ID => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Export…")),
@@ -2691,6 +2779,30 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             "window.newWorkspace",
             json!({"name": d.s("name"), "panelLocations": d.b("panelLocations"), "menuCustomization": d.b("menuCustomization")}),
         ),
+        "bookOutsideFolder" => match d.s("command").as_str() {
+            command @ ("book.paginate" | "book.syncStyles") => {
+                // The list was shown for one book: consent is not carried to another one opened
+                // meanwhile, even if it names the same paths.
+                let book = app.session.book.as_ref().map(|b| b.path.clone());
+                let mut changed = book.as_deref() != d.fields.get("book").and_then(Value::as_str);
+                if !changed {
+                    let current = app.run("book.outsideFolder", json!({"command": command}))?;
+                    changed = current.get("chapters") != d.fields.get("chapters");
+                }
+                if changed {
+                    // The dialog is already closed and the caller drops this result, so say it here.
+                    let why = crate::i18n::tr(&app.ui.language, "The chapters outside the book's folder changed. Start the update again.").to_string();
+                    app.status_error("Book", &why);
+                    return Err(why);
+                }
+                app.run(command, json!({"allowOutside": true}))
+            }
+            other => {
+                let why = format!("not a book update: {other}");
+                app.status_error("Book", &why);
+                Err(why)
+            }
+        },
         "deletePages" => {
             if d.b("dontShowAgain") {
                 app.ui.skip_delete_pages_warning = true;
@@ -2956,7 +3068,7 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 app.session.active().map(|st| st.doc.layouts().iter().map(|l| l.name.clone()).collect()).unwrap_or_default();
             let mut p = Map::new();
             let index_source = d.fields.get(INDEX_SOURCE).filter(|_| cid == INDEX_REFERENCE);
-            for f in command_fields(doc) {
+            for f in dialog_command_fields(cid, &d, doc) {
                 match d.fields.get(&f.key) {
                     Some(Value::String(v)) if cid == INDEX_REFERENCE && f.key == "topic" => {
                         // Let the engine take an unchanged prefill from the selection (a literal `>` is not a level separator).
@@ -2986,6 +3098,8 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             if cid == "layout.alternate.options" {
                 drop_unchanged_size(&d, &mut p);
             }
+            let move_pages_stale =
+                cid == "layout.pages.move" && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
             let r = if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
                 Err(crate::i18n::tr(&app.ui.language, "The text selection changed. Reopen New Page Reference to use the current selection.").into())
             } else if index_source.is_some()
@@ -2993,6 +3107,8 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 && d.fields.get("topic").and_then(Value::as_str).is_some_and(|topic| topic.trim().is_empty())
             {
                 Err(crate::i18n::tr(&app.ui.language, "Enter a topic for this page reference.").into())
+            } else if move_pages_stale {
+                Err(crate::i18n::tr(&app.ui.language, "The document or its pages changed. Reopen Move Pages to move the current pages.").into())
             } else {
                 app.run(cid, Value::Object(p))
             };
@@ -3600,25 +3716,30 @@ pub struct CommandField {
     pub hint: String,
 }
 
-/// Parameters of a command from its documentation string: the top-level keys of the first `{…}`.
-pub fn command_fields(doc: &str) -> Vec<CommandField> {
-    let Some(start) = doc.find('{') else { return vec![] };
+fn brace_span(doc: &str) -> Option<(usize, usize)> {
+    let start = doc.find('{')?;
     let mut depth = 0i32;
     let mut end = doc.len();
-    for (i, c) in doc[start..].char_indices() {
+    for (i, c) in doc.get(start..)?.char_indices() {
         match c {
             '{' | '[' | '(' => depth += 1,
             '}' | ']' | ')' => {
                 depth -= 1;
                 if depth == 0 {
-                    end = start + i;
+                    end = start.saturating_add(i);
                     break;
                 }
             }
             _ => {}
         }
     }
-    let body = &doc[start + 1..end];
+    Some((start, end))
+}
+
+/// Parameters of a command from its documentation string: the top-level keys of the first `{…}`.
+pub fn command_fields(doc: &str) -> Vec<CommandField> {
+    let Some((start, end)) = brace_span(doc) else { return vec![] };
+    let Some(body) = doc.get(start.saturating_add(1)..end) else { return vec![] };
     let mut parts = Vec::new();
     let (mut depth, mut from) = (0i32, 0usize);
     for (i, c) in body.char_indices() {
@@ -3668,6 +3789,21 @@ pub fn command_fields(doc: &str) -> Vec<CommandField> {
         });
     }
     out
+}
+
+/// Parameters of a `cmd:` dialog: uses the second `{…}` form when `layout.pages.move` is opened for a page group.
+pub(crate) fn dialog_command_fields(command: &str, d: &Dialog, doc: &str) -> Vec<CommandField> {
+    if command == "layout.pages.move"
+        && d.fields.contains_key("pages")
+        && let Some((_, first_end)) = brace_span(doc)
+        && let Some(rest) = doc.get(first_end.saturating_add(1)..)
+    {
+        let alt = command_fields(rest);
+        if !alt.is_empty() {
+            return alt;
+        }
+    }
+    command_fields(doc)
 }
 
 fn humanize(key: &str) -> String {

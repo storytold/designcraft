@@ -230,14 +230,20 @@ fn save_prefs(app: &DesignApp) {
         return;
     }
     if let Some(p) = prefs_path() {
-        let _ = std::fs::create_dir_all(p.parent().unwrap_or(std::path::Path::new(".")));
+        if let Err(e) = std::fs::create_dir_all(p.parent().unwrap_or(std::path::Path::new("."))) {
+            log::warn!("prefs: cannot create the folder for {}: {e}", p.display());
+        }
         if !KEEP_UI_PREFS.load(std::sync::atomic::Ordering::Relaxed)
             && let Ok(bytes) = serde_json::to_vec_pretty(&app.ui)
+            && let Err(e) = std::fs::write(&p, bytes)
         {
-            let _ = std::fs::write(&p, bytes);
+            log::warn!("prefs: cannot write {}: {e}", p.display());
         }
-        if let Ok(bytes) = serde_json::to_vec_pretty(&app.session.prefs) {
-            let _ = std::fs::write(p.with_file_name("prefs.json"), bytes);
+        let prefs = p.with_file_name("prefs.json");
+        if let Ok(bytes) = serde_json::to_vec_pretty(&app.session.prefs)
+            && let Err(e) = std::fs::write(&prefs, bytes)
+        {
+            log::warn!("prefs: cannot write {}: {e}", prefs.display());
         }
     }
 }
@@ -572,9 +578,9 @@ fn main() -> std::process::ExitCode {
     gpu::watch_first_frame(startup.clone());
     // winit has no file drag-and-drop on Wayland (only on X11), so dropping images from the file
     // manager showed a "no" cursor. Run through XWayland when it's there; DESIGNCRAFT_WAYLAND=1
-    // keeps the native Wayland backend.
+    // keeps the native Wayland backend. The cursor faces read the same answer (`windowing::x11`).
     #[cfg(all(unix, not(target_os = "macos")))]
-    if std::env::var_os("DISPLAY").is_some() && std::env::var_os("DESIGNCRAFT_WAYLAND").is_none() {
+    if designcraft_ui_egui::windowing::x11() {
         options.event_loop_builder = Some(Box::new(|b| {
             use winit::platform::x11::EventLoopBuilderExtX11;
             b.with_x11();

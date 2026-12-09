@@ -278,7 +278,9 @@ impl<'a> Ex<'a> {
                     .collect()
             }),
         };
-        props.extend(values.to_els().into_iter().map(crate::xml::from_craft));
+        for el in values.to_els().into_iter().map(crate::xml::from_craft) {
+            props.push(if el.local() == "AllNestedLineStyles" { line_styles_as_indesign_names(el) } else { el });
+        }
     }
 
     fn para_alignment_attrs(&self, el: &mut El, a: &ParaAttrs, parent: Option<&str>) {
@@ -604,4 +606,16 @@ impl Ex<'_> {
             el.set("ShataiAdjustTsume", bool_s(v));
         }
     }
+}
+
+/// InDesign's name for the nested line style list, and its per-item `RepeatLast` (-1: a style, not a
+/// Repeat entry); the model writes `AllNestedLineStyles` without it.
+fn line_styles_as_indesign_names(mut list: El) -> El {
+    list.name = "AllLineStyles".into();
+    for node in &mut list.children {
+        if let crate::xml::Node::El(item) = node {
+            item.push(El::new("RepeatLast").attr("type", "long").text("-1"));
+        }
+    }
+    list
 }

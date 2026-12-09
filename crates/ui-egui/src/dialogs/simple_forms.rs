@@ -29,6 +29,8 @@ pub(crate) const ALERT: Form = Form::new(alert).width(440.0);
 pub(crate) const CLOSE_DOCUMENT: Form = Form::new(close_document).width(380.0).extra(&[("Don't Save", "discard")]);
 /// Delete Pages: the warning for pages that hold objects.
 pub(crate) const DELETE_PAGES: Form = Form::new(delete_pages).width(380.0);
+/// Book chapter writes outside the book folder need explicit consent.
+pub(crate) const BOOK_OUTSIDE_FOLDER: Form = Form::new(book_outside_folder).width(480.0);
 /// Save as IDML: what IDML would lose, with Save Anyway (accepting), Save as DesignCraft (the extra
 /// button sets `asDesigncraft`) and Don't ask again for this document.
 pub(crate) const IDML_LOSS: Form = Form::new(idml_loss).width(380.0).extra(&[("Save as DesignCraft…", "asDesigncraft")]);
@@ -148,6 +150,14 @@ fn close_document(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
     None
 }
 
+fn book_outside_folder(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    Text::new(tr(app, "These chapters are not in the book's folder. Updating the book will rewrite them:")).show(ui);
+    for chapter in d.fields.get("chapters").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+        Text::new(chapter.to_owned()).show(ui);
+    }
+    None
+}
+
 fn delete_pages(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let several = d.fields.get("pages").and_then(Value::as_array).is_some_and(|p| p.len() > 1);
     let message = tr(
@@ -173,9 +183,10 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         tr(app, "Saved as DesignCraft, the document keeps everything."),
         tr(app, "Don't ask again for this document"),
     );
-    let (notes, endnotes) = (count("editorialNotes"), count("endnotes"));
+    let (notes, endnotes, exceptions) = (count("editorialNotes"), count("endnotes"), count("hyphenationExceptions"));
     let note_line = tr(app, "{} editorial note(s)").replace("{}", &notes.to_string());
     let endnote_line = tr(app, "{} endnote(s): their text stays as plain text in the endnote frame").replace("{}", &endnotes.to_string());
+    let exception_line = tr(app, "{} hyphenation exception(s)").replace("{}", &exceptions.to_string());
     Stack::new().id_salt("simple_idml_loss").fill_width().show(ui, |ui, _| {
         Text::new(lead.clone()).show(ui);
         if notes > 0 {
@@ -183,6 +194,9 @@ fn idml_loss(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         }
         if endnotes > 0 {
             Text::new(format!("•  {endnote_line}")).shade(Shade::Muted).show(ui);
+        }
+        if exceptions > 0 {
+            Text::new(format!("•  {exception_line}")).shade(Shade::Muted).show(ui);
         }
         Text::new(keeps.clone()).show(ui);
         check(ui, d, "dontAskAgain", again.clone(), true);
@@ -677,6 +691,38 @@ mod tests {
         app
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn book_outside_folder_modal_cancels_or_accepts_the_actual_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let inside = dir.path().join("book");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let chapter = outside.join("chapter.designcraft");
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.language = "en".to_owned();
+        app.run("book.new", json!({"path": inside.join("Book.dcbook").to_string_lossy()})).unwrap();
+        app.run("file.new", json!({})).unwrap();
+        app.run("file.saveAs", json!({"path": chapter.to_string_lossy()})).unwrap();
+        app.run("book.add", json!({"path": chapter.to_string_lossy()})).unwrap();
+        app.run("file.close", json!({})).unwrap();
+        let before = std::fs::read(&chapter).unwrap();
+        assert!(app.run("book.paginate", json!({})).is_err(), "without consent the engine refuses");
+        assert_eq!(std::fs::read(&chapter).unwrap(), before);
+        crate::panels::library::update_book(&mut app, "book.paginate");
+        let mut h = open(app);
+        assert!(shows(&h, &chapter.to_string_lossy()), "the actual outside path is shown");
+        click(&mut h, Role::Button, "Cancel");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(std::fs::read(&chapter).unwrap(), before, "Cancel never writes");
+        crate::panels::library::update_book(h.state_mut(), "book.paginate");
+        steps(&mut h, 3);
+        click(&mut h, Role::Button, "Update Anyway");
+        assert!(h.state().ui.dialog.is_none());
+        assert_ne!(std::fs::read(&chapter).unwrap(), before, "accepting performs the update");
+    }
+
     #[test]
     fn delete_pages_ok_deletes_once_and_remembers_dont_show_again() {
         let mut h = open(with_object_on_page_two());
@@ -998,15 +1044,15 @@ mod tests {
         };
 
         // Prefills from page 2's parent (A-Parent) and 1-based page number "2".
-        crate::dialogs::open_apply_parent(&mut app, 1);
+        crate::dialogs::open_apply_parent(&mut app, &[1]);
         assert_eq!(app.ui.dialog.as_ref().map(|d| (d.id.as_str(), d.s("pages"), d.s("parent"))), Some(("applyParent", "2".into(), a.0.to_string())));
 
         // When a parent is selected in the Pages panel, it prefills that parent instead.
         crate::panels::pages::select_parent(&mut app, Some(b));
-        crate::dialogs::open_apply_parent(&mut app, 1);
+        crate::dialogs::open_apply_parent(&mut app, &[1]);
         assert_eq!(app.ui.dialog.as_ref().map(|d| d.s("parent")), Some(b.0.to_string()));
         crate::panels::pages::select_parent(&mut app, None);
-        crate::dialogs::open_apply_parent(&mut app, 1);
+        crate::dialogs::open_apply_parent(&mut app, &[1]);
 
         let mut h = open(app);
         assert!(h.query_by_role_and_label(Role::Dialog, "Apply Parent to Pages").is_some());
@@ -1026,7 +1072,7 @@ mod tests {
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert_eq!(parents(&h), [Some(a); 5], "one undo step restores all pages");
 
-        crate::dialogs::open_apply_parent(h.state_mut(), 0);
+        crate::dialogs::open_apply_parent(h.state_mut(), &[0]);
         steps(&mut h, 3);
         pick(&mut h, "Apply Parent:", "[None]");
         type_into(&mut h, Role::TextInput, "To Pages:", "all");
@@ -1036,14 +1082,14 @@ mod tests {
 
         // Re-opening on a page with no parent keeps [None] instead of falling back to A-Parent.
         crate::panels::pages::select_parent(h.state_mut(), None);
-        crate::dialogs::open_apply_parent(h.state_mut(), 0);
+        crate::dialogs::open_apply_parent(h.state_mut(), &[0]);
         steps(&mut h, 3);
         assert_eq!(dialog(&h).s("parent"), "", "page without a parent prefills [None]");
         click(&mut h, Role::Button, "OK");
         assert!(h.state().ui.dialog.is_none());
         assert_eq!(parents(&h), [None; 5]);
 
-        crate::dialogs::open_apply_parent(h.state_mut(), 0);
+        crate::dialogs::open_apply_parent(h.state_mut(), &[0]);
         steps(&mut h, 3);
         pick(&mut h, "Apply Parent:", "B-Parent");
         type_into(&mut h, Role::TextInput, "To Pages:", "1-2");
@@ -1059,7 +1105,7 @@ mod tests {
         let mut app = app_of(4);
         app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
         let a = app.session.doc().unwrap().doc.parents[0].id;
-        crate::dialogs::open_apply_parent(&mut app, 0);
+        crate::dialogs::open_apply_parent(&mut app, &[0]);
         let mut h = open(app);
         pick(&mut h, "Apply Parent:", "B-Parent");
 
@@ -1108,7 +1154,7 @@ mod tests {
         let mut app = app_of(3);
         app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
         let b = app.session.doc().unwrap().doc.parents[1].id;
-        crate::dialogs::open_apply_parent(&mut app, 0);
+        crate::dialogs::open_apply_parent(&mut app, &[0]);
         let mut h = open(app);
         pick(&mut h, "Apply Parent:", "[None]");
         type_into(&mut h, Role::TextInput, "To Pages:", "all");
@@ -1153,7 +1199,7 @@ mod tests {
         app.run("file.saveAs", json!({"path": dir.path().join("revert.designcraft")})).unwrap();
         let initial_a = app.session.doc().unwrap().doc.parents[0].id;
         app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
-        crate::dialogs::open_apply_parent(&mut app, 0);
+        crate::dialogs::open_apply_parent(&mut app, &[0]);
         let mut h = open(app);
         pick(&mut h, "Apply Parent:", "[None]");
         type_into(&mut h, Role::TextInput, "To Pages:", "all");
@@ -1203,7 +1249,7 @@ mod tests {
             }),
             Box::new(|| {
                 let mut app = app_of(3);
-                crate::dialogs::open_apply_parent(&mut app, 0);
+                crate::dialogs::open_apply_parent(&mut app, &[0]);
                 app
             }),
             Box::new(|| {

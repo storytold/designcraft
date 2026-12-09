@@ -330,6 +330,7 @@ fn format_settings(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
         contents: None,
         document: None,
         announce_status: false,
+        move_pages_source: None,
     };
     if fd.s("section").is_empty() {
         fd.fields.insert("section".into(), json!("style"));
