@@ -354,6 +354,7 @@ impl Cache {
                 xrefs: with_xrefs.then(|| self.xref_index(doc)),
                 placed,
                 starts,
+                cell: false,
             },
             &others.iter().map(|o| &**o).collect::<Vec<_>>(),
             before.as_ref().map(|(story, composed, trace)| Reuse { story, composed, trace }),

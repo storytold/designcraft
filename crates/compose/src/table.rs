@@ -393,6 +393,7 @@ pub(crate) fn place_table(
     let owners = table.owners();
     let is_owner = |r: usize, c: usize| owners[r * nc + c] == (r, c);
     let host = &frames[cur.fi];
+    let cell_opts = ComposeOptions { cell: true, ..opts.clone() };
     let cell_w = |r: usize, c: usize| {
         let cell = &table.cells[r * nc + c];
         let cs = (cell.col_span.max(1) as usize).min(nc - c);
@@ -406,7 +407,7 @@ pub(crate) fn place_table(
                 layouts.push(None);
                 continue;
             }
-            layouts.push(Some(compose_cell(doc, &table.cells[r * nc + c], cell_w(r, c), opts, host)));
+            layouts.push(Some(compose_cell(doc, &table.cells[r * nc + c], cell_w(r, c), &cell_opts, host)));
         }
     }
     // A fragment set on another page than the host's (the table moved on, or broke across a page)
@@ -422,7 +423,7 @@ pub(crate) fn place_table(
         let mut out = HashMap::new();
         for &(r, _, _) in rows {
             for c in (0..nc).filter(|&c| paged[r * nc + c]) {
-                out.entry(r * nc + c).or_insert_with(|| compose_cell(doc, &table.cells[r * nc + c], cell_w(r, c), opts, frame));
+                out.entry(r * nc + c).or_insert_with(|| compose_cell(doc, &table.cells[r * nc + c], cell_w(r, c), &cell_opts, frame));
             }
         }
         out
