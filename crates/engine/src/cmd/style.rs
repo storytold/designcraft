@@ -460,11 +460,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "{swatches: [names], group: name | null (top level), before: name | null (at the end)} — reorders the Swatches panel",
             has_doc,
             |s, p| {
-                let names: Vec<String> = p
-                    .get("swatches")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-                    .unwrap_or_default();
+                // Each swatch once, in the order given.
+                let mut names: Vec<String> = Vec::new();
+                for name in p.get("swatches").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                    if !names.iter().any(|n| n == name) {
+                        names.push(name.to_string());
+                    }
+                }
                 let group = str_param(p, "group").map(str::to_string);
                 let before = str_param(p, "before").map(str::to_string);
                 s.edit(|d, _| {
@@ -496,7 +498,9 @@ pub fn specs() -> Vec<CommandSpec> {
                             let (mut moved, mut rest): (Vec<Swatch>, Vec<Swatch>) =
                                 std::mem::take(&mut d.swatches).into_iter().partition(|w| names.contains(&w.name));
                             moved.sort_by_key(|w| names.iter().position(|n| *n == w.name));
-                            let at = before.and_then(|b| rest.iter().position(|w| w.name == b)).unwrap_or(rest.len());
+                            // Never above the special swatches that lead the list.
+                            let special = rest.iter().take_while(|w| w.locked).count();
+                            let at = before.and_then(|b| rest.iter().position(|w| w.name == b)).unwrap_or(rest.len()).max(special);
                             rest.splice(at..at, moved);
                             d.swatches = rest;
                         }

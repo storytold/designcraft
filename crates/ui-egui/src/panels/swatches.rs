@@ -812,8 +812,9 @@ mod framework {
     }
 
     /// The command a drag in the list makes: the swatches it moved, the colour group they land in (`None`: the top level)
-    /// and the swatch they now stand before there (`None`: at its end).
-    fn move_action(rows: &Rows, mv: &ReorderMove<RowKey>) -> Option<Action> {
+    /// and the swatch they now stand before there (`None`: at its end). A drop onto a folder puts them first in its group,
+    /// open or folded.
+    fn move_action(rows: &Rows, doc: &designcraft_doc::Document, mv: &ReorderMove<RowKey>) -> Option<Action> {
         let names: Vec<&str> = mv.keys.iter().filter_map(RowKey::swatch).collect();
         if names.is_empty() || names.len() != mv.keys.len() {
             return None;
@@ -824,10 +825,20 @@ mod framework {
             Some(RowKey::Swatch { .. }) => return None,
         };
         // `to` counts the rows that stay once the moved ones are taken out.
-        let before = rows.0.iter().map(|row| &row.key).filter(|key| !mv.keys.contains(key)).nth(mv.to).and_then(|key| match key {
-            RowKey::Swatch { group: in_group, name } if *in_group == group => Some(name.clone()),
-            _ => None,
-        });
+        let remaining: Vec<&RowKey> = rows.0.iter().map(|row| &row.key).filter(|key| !mv.keys.contains(key)).collect();
+        let onto_folder =
+            matches!((mv.to.checked_sub(1).and_then(|at| remaining.get(at)), &group), (Some(RowKey::Group(folder)), Some(group)) if folder == group);
+        let before = if onto_folder {
+            group
+                .as_ref()
+                .and_then(|g| doc.color_groups.iter().find(|x| x.name == *g))
+                .and_then(|g| g.swatches.iter().find(|n| !names.contains(&n.as_str())).cloned())
+        } else {
+            remaining.get(mv.to).and_then(|key| match key {
+                RowKey::Swatch { group: in_group, name } if *in_group == group => Some(name.clone()),
+                _ => None,
+            })
+        };
         Some(Action::Run("swatch.move", json!({"swatches": names, "group": group, "before": before})))
     }
 
@@ -1010,7 +1021,9 @@ mod framework {
                     }
                 }
                 CollectionEvent::Rename(EditEvent::Commit { after, .. }) => renames.push(after),
-                CollectionEvent::Reorder(EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) => actions.extend(move_action(&rows, after)),
+                CollectionEvent::Reorder(EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) => {
+                    actions.extend(move_action(&rows, &doc, after))
+                }
                 CollectionEvent::ContextMenu(request) => {
                     let key = request.key.clone();
                     ui.data_mut(|d| d.insert_temp(menu_id, key));
@@ -3926,6 +3939,28 @@ mod framework_panel_tests {
         assert_eq!(calls(&h, journal, "swatch.move"), [json!({"swatches": [moved], "group": null, "before": target})]);
         let after = loose(&h);
         assert_eq!(&after[..3], &[before[1].clone(), moved, target][..], "{after:?}");
+    }
+
+    /// A swatch dropped onto a folded colour group's folder goes first in that group, as on an open one.
+    #[test]
+    fn installed_swatch_dropped_onto_a_folded_folder_goes_first_in_its_group() {
+        let mut app = app_with_frame();
+        let group = app.run("swatch.newColorGroup", json!({"swatches": ["C=100 M=0 Y=0 K=0", "C=0 M=100 Y=0 K=0"]})).unwrap()["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut h = harness(app, vec![show as Panel]);
+        let folder = rect_of(&h, Role::TreeItem, &group);
+        click_at(&mut h, folder.center());
+        assert!(row(&h, "C=100 M=0 Y=0 K=0").is_none(), "folded");
+        wait(&mut h);
+        let journal = h.state().app.session.journal.len();
+        let from = row(&h, "Port Fill").expect("the swatch's row");
+        let folder = rect_of(&h, Role::TreeItem, &group);
+        drag(&mut h, egui::pos2(from.left() + 10.0, from.center().y), folder.center());
+        assert_eq!(calls(&h, journal, "swatch.move"), [json!({"swatches": ["Port Fill"], "group": group, "before": "C=100 M=0 Y=0 K=0"})]);
+        let doc = &h.state().app.session.active().unwrap().doc;
+        assert_eq!(doc.color_groups[0].swatches[0], "Port Fill");
     }
 
     /// A swatch dragged onto the middle of a colour group's folder joins that group.
