@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
 use craft_automation::security::{self, AuthStep, ServerHandshake};
-use craft_control::agents::{AgentSettings, Connection, TOKEN_FILE, WhenAppClosed, write_connection};
+use craft_control::agents::{AgentSettings, CONNECTION_FILE, Connection, TOKEN_FILE, WhenAppClosed, write_connection};
 use designcraft_mcp::agents::{self, LiveConfig};
 use designcraft_mcp::{Backend, Headless, Remote, Server};
 use serde_json::{Value, json};
@@ -313,4 +313,55 @@ fn a_saved_control_port_is_not_consent() {
     agents::write_settings(&dir, &settings, false).unwrap();
     assert!(!agents::read_consent(&dir));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `mcp --connect PORT` works in the window that takes agents on PORT, inside the folders it keeps
+/// them to, with no roots of its own; with roots, only while those folders lie inside them. It
+/// refuses the window on another port and an app that keeps agents inside no folders.
+#[test]
+fn connect_works_in_the_windows_agent_folders_only() {
+    let base = folder("connect");
+    let (settings_dir, work, elsewhere) = (base.join("settings"), base.join("work"), base.join("elsewhere"));
+    for dir in [&settings_dir, &work, &elsewhere] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let token = security::generate_token().unwrap();
+    std::fs::write(settings_dir.join(TOKEN_FILE), &token).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(settings_dir.join(TOKEN_FILE), std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mut settings = AgentSettings::default();
+    settings.read_root = work.to_string_lossy().into_owned();
+    settings.write_root = settings.read_root.clone();
+    agents::write_settings(&settings_dir, &settings, true).unwrap();
+    let publish = |answer: Value| {
+        let (port, seen) = fake_window(token.clone(), answer);
+        write_connection(&settings_dir, &Connection::new(port, settings_dir.join(TOKEN_FILE), "DesignCraft test")).unwrap();
+        (port, seen)
+    };
+
+    let (port, seen) = publish(json!({"read_folder": work, "write_folder": work}));
+    let mut remote = agents::connect_window(&settings_dir, port, None, None).unwrap();
+    assert_eq!(seen.recv().unwrap(), "agent.folders");
+    remote.call("document.inspect", json!({})).unwrap();
+    assert_eq!(seen.recv().unwrap(), "document.inspect", "the window's agents channel wasn't used");
+
+    let roots = |dir: &Path| designcraft_engine::file_access::AutomationRoots::new(&[dir], &[dir]).unwrap().unwrap();
+    assert!(agents::connect_window(&settings_dir, port, Some(&*roots(&base)), None).is_ok());
+    let outside = agents::connect_window(&settings_dir, port, Some(&*roots(&elsewhere)), None).err().expect("used a window outside the roots");
+    assert!(outside.contains("isn't inside the automation roots"), "{outside}");
+
+    let wrong = agents::connect_window(&settings_dir, port.wrapping_add(1), None, None).err().expect("used a port the window doesn't take agents on");
+    assert!(wrong.contains("--control"), "{wrong}");
+
+    let (port, _) = publish(json!({"read_folder": null, "write_folder": null, "unrestricted": true}));
+    let unconfined = agents::connect_window(&settings_dir, port, None, None).err().expect("served an app that keeps agents inside no folders");
+    assert!(unconfined.contains("inside no folders"), "{unconfined}");
+
+    std::fs::remove_file(settings_dir.join(CONNECTION_FILE)).unwrap();
+    let none = agents::connect_window(&settings_dir, port, None, None).err().expect("served with no window taking agents");
+    assert!(none.contains("no DesignCraft window takes agents"), "{none}");
+    let _ = std::fs::remove_dir_all(base);
 }

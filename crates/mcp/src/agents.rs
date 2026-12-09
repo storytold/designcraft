@@ -276,6 +276,33 @@ pub fn live(cfg: LiveConfig) -> Live {
     Live { live: shared::Live::new(shared_cfg), roots, config_dir, default_folder, outside: Box::new(outside), kept: RefCell::new(None) }
 }
 
+/// `designcraft-cli mcp --connect PORT`: the open window that takes agents on `port`, with its
+/// settings in `dir`, signed in with its token. Every call runs inside the window's agent folders,
+/// which the window keeps them to as it does plain `mcp`'s calls; with the command's `roots`, those
+/// folders must also lie inside them. `Err` says why not when no window takes agents on `port`
+/// (an app started with `designcraft --control PORT` keeps agents inside no folders) or when the
+/// app answering there keeps them inside none.
+pub fn connect_window(dir: &Path, port: u16, roots: Option<&AutomationRoots>, default: Option<&Path>) -> Result<Remote, String> {
+    let no_folders = format!(
+        "an app started with `{APP_EXE} --control {port}` keeps agents inside no folders, so --connect takes the port {APP_NAME} serves agents on (Preferences › AI Agents › Control Port) while agents may use it"
+    );
+    let window = match shared::find_window(dir, APP_NAME)? {
+        Some(w) if w.port == port => w,
+        Some(w) => return Err(format!("the {APP_NAME} window takes agents on port {}, not {port}; {no_folders}", w.port)),
+        None => return Err(format!("no {APP_NAME} window takes agents now; {no_folders}")),
+    };
+    if let Some(why) = roots.and_then(|r| window_inside(r, dir, default)) {
+        return Err(why);
+    }
+    let mut remote = Remote::agents(window.port, window.token).map_err(|e| e.to_string())?;
+    // The window says which folders it keeps this channel to; one kept to none isn't served.
+    let answer = remote.call(FOLDERS_METHOD, json!({}))?;
+    if answer.get("unrestricted").and_then(Value::as_bool) == Some(true) {
+        return Err(format!("the {APP_NAME} app on port {port} keeps agents inside no folders; {no_folders}"));
+    }
+    Ok(remote)
+}
+
 impl Live {
     /// The backend this call goes to.
     fn route(&self) -> Result<Shared, String> {

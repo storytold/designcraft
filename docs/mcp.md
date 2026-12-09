@@ -59,12 +59,29 @@ overrides that choice for one run; a headless session works inside the roots. Wh
 **Allow Agent Control** off), `designcraft-cli mcp` works headless inside the roots. Once a session works
 headless it stays headless, so documents don't move under the agent: turning the setting on or opening the window
 later doesn't move it, so restart the MCP server (reconnect it in your client) to work in the window. A window started with `designcraft --control PORT` keeps
-that channel for the whole run instead, and a DesignCraft Nightly window doesn't take agents.
+that channel for the whole run instead and takes no agents this way, and a DesignCraft Nightly window doesn't take agents.
 
-Without both roots (as the ArtCraft Launcher registers it), `designcraft-cli mcp` starts only while agents may use the
-window, whose agent folders then keep the session in (a closed app's headless session too). While they may not, it
-refuses to start and asks for both flags; if agents are shut out during a session, its calls answer with an error
+Without both roots, `designcraft-cli mcp` refuses to start and asks for both flags, whatever *Preferences › AI Agents*
+or the ArtCraft Launcher's switch says. If agents are shut out during a session, its calls answer with an error
 instead of working in a session without folders.
+
+### In the open window, by its agent port
+
+`designcraft-cli mcp --connect PORT` works in the window that takes agents on `PORT` (*Preferences › AI Agents ›
+Control Port*, set to a fixed port), inside the agent folders that window keeps them to, so it needs no roots of its
+own. It finds the window and its token as plain `mcp` does, and the window holds every call to its agent folders the
+same way. With `--automation-read-root` and `--automation-write-root` as well, the window's agent folders must lie
+inside them.
+
+```sh
+claude mcp add designcraft -- /absolute/install/root/bin/designcraft-cli mcp --connect 7979
+```
+
+It refuses to start, and says why, when no window takes agents on that port: agents may not use the window (Let
+AI agents use this window or **Allow Agent Control** off), the window takes them on another port, or the app on
+that port was started with `designcraft --control PORT`, which keeps agents inside no folders. It doesn't fall
+back to a headless session, and it doesn't look for the window again: if the window quits, calls answer with an
+error until you restart the MCP server.
 
 ### Headless, confined to folders
 
@@ -118,15 +135,16 @@ installed binary in its registration instead of the bare name.
 
 ### Registering it by hand
 
-Register the CLI by its name with the arguments from [Set it up](#set-it-up) (`mcp` with both roots for the open window, `mcp --headless` with them for a session of its own), for example from a command line:
+Register the CLI by its name with the arguments from [Set it up](#set-it-up) (`mcp` with both roots for the open window, `mcp --connect PORT` for the window by its agent port, `mcp --headless` with both roots for a session of its own), for example from a command line:
 
 ```sh
 claude mcp add designcraft -- designcraft-cli mcp --headless --automation-read-root /work/project --automation-write-root /work/project/out
 ```
 
-`designcraft-cli mcp --connect PORT` is no longer served and stops with an error: a window started with
-`designcraft --control PORT` keeps agents inside no folders. Use one of the setups above; `designcraft-cli script --connect`
-and `designcraft-cli app` still drive such a window from a terminal.
+`designcraft-cli mcp --connect PORT` takes no roots: it works inside the agent folders of the window that takes agents
+on that port ([above](#in-the-open-window-by-its-agent-port)), and refuses to start when no window keeps agents to
+folders there. A window started with `designcraft --control PORT` keeps agents inside none, so `mcp --connect`
+refuses it; `designcraft-cli script --connect` and `designcraft-cli app` still drive such a window from a terminal.
 
 If the client cannot find the CLI on PATH, substitute the absolute installed path
 (not a path under `target/`), for example:
@@ -207,9 +225,10 @@ config works across the suite) keep the agent to the folders you give it:
   one inside any of the write roots written, so one session can read a project folder and a shared
   assets folder, or write to an output folder and a scratch folder, without widening a root to
   their common parent (which the roots don't grant). A folder given twice counts once.
-- Read and write access are separate. Give the same folder to both flags for both. A kind left out
-  grants none of its access: with only `--automation-read-root` nothing can be written to disk.
-  Without both flags `mcp` refuses to start, unless agents may use the window, which keeps them to its agent folders.
+- Read and write access are separate. Give the same folder to both flags for both. Without both
+  flags `mcp` refuses to start, whatever the window's agent settings are; only `mcp --connect PORT`
+  starts without them, inside the agent folders of the window that takes agents on that port
+  ([In the open window, by its agent port](#in-the-open-window-by-its-agent-port)).
 - A path is made absolute against the server's working directory, then its links are followed: a
   file (or folder) link that leads out of the roots is outside them. For a file that doesn't exist yet,
   its nearest existing folder's links are followed and the rest must be plain names, so `..` below a

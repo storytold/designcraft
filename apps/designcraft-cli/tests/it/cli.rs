@@ -521,13 +521,13 @@ fn without_verbatim_prefix_keeps_a_share_a_share() {
     assert_eq!(p("/private/var/dir"), std::path::PathBuf::from("/private/var/dir"));
 }
 
-/// Plain `mcp` follows the ArtCraft Launcher's switch: off, and with no automation roots, it
-/// refuses to start (rule 18: nothing to keep the session to); on (the suite's `AI-MCP` flag and the launcher's list naming
-/// `designcraft`) with DesignCraft closed and set to work headless, a session kept to the agent
-/// folders of the app's settings. Without the flag, Let AI agents use this window (`connectAgents`) lets
-/// agents in the same way.
+/// Plain `mcp` without both automation roots refuses to start whatever lets agents use the window
+/// (rule 18): the ArtCraft Launcher's switch off or on (the suite's `AI-MCP` flag and the
+/// launcher's list naming `designcraft`), or, without the flag, Let AI agents use this window
+/// (`connectAgents`). With both roots, and DesignCraft closed and set to work headless, it serves a
+/// session kept to them.
 #[test]
-fn plain_mcp_follows_the_launchers_switch() {
+fn plain_mcp_refuses_without_roots_whatever_lets_agents_in() {
     let base = std::env::temp_dir().join(format!("dc-cli-switch-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let (settings, launcher, agents, elsewhere) = (base.join("settings"), base.join("mcp"), base.join("agents"), base.join("elsewhere"));
@@ -535,11 +535,6 @@ fn plain_mcp_follows_the_launchers_switch() {
         std::fs::create_dir_all(dir).unwrap();
     }
     let agents_s = agents.to_str().unwrap();
-    std::fs::write(
-        settings.join("agents.json"),
-        serde_json::json!({"whenAppClosed": "headless", "readRoot": agents_s, "writeRoot": agents_s}).to_string(),
-    )
-    .unwrap();
     let cli_path = env!("CARGO_BIN_EXE_designcraft-cli");
     let apps = serde_json::json!({"version": 1, "apps": [{"id": "designcraft", "name": "DesignCraft", "command": cli_path, "args": ["mcp"]}]});
     std::fs::write(launcher.join("apps.json"), apps.to_string()).unwrap();
@@ -556,47 +551,42 @@ fn plain_mcp_follows_the_launchers_switch() {
         ("save_document", serde_json::json!({"path": agents.join("a.designcraft").to_str().unwrap()})),
     ];
 
-    let off = env("-AI-MCP");
+    let settings_with = |consent: bool| {
+        let saved = serde_json::json!({"whenAppClosed": "headless", "readRoot": agents_s, "writeRoot": agents_s, "connectAgents": consent});
+        std::fs::write(settings.join("agents.json"), saved.to_string()).unwrap();
+    };
+    let (off, on) = (env("-AI-MCP"), env("AI-MCP"));
     let off: Vec<(&str, &str)> = off.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let (success, stderr, replies) = mcp_session_with(&off, &[], &calls[..1]);
-    assert!(!success && replies.is_empty(), "switch off, no roots, yet served: {replies:?}");
-    assert!(stderr.contains("agents may not use") && stderr.contains("--automation-write-root"), "{stderr}");
-
-    // Without the flag, the person's Let AI agents use this window lets agents in, as the launcher's switch does.
-    std::fs::write(
-        settings.join("agents.json"),
-        serde_json::json!({"whenAppClosed": "headless", "readRoot": agents_s, "writeRoot": agents_s, "connectAgents": true}).to_string(),
-    )
-    .unwrap();
-    let (success, stderr, replies) = mcp_session_with(&off, &[], &calls[..1]);
-    assert!(success, "{stderr}");
-    let folders: serde_json::Value = serde_json::from_str(text(&replies[0])).unwrap();
-    assert!(folders["write_folder"].as_str().is_some_and(|f| f.ends_with("agents")), "Let AI agents use this window without the flag: {folders}");
-
-    let on = env("AI-MCP");
     let on: Vec<(&str, &str)> = on.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let (success, stderr, replies) = mcp_session_with(&on, &[], &calls);
+    for (consent, env) in [(false, &off), (true, &off), (false, &on)] {
+        settings_with(consent);
+        let (success, stderr, replies) = mcp_session_with(env, &[], &calls[..1]);
+        assert!(!success && replies.is_empty(), "served without roots (consent {consent}, {env:?}): {replies:?}");
+        assert!(stderr.contains("--automation-read-root") && stderr.contains("--automation-write-root"), "{stderr}");
+    }
+
+    let roots = ["--automation-read-root", agents_s, "--automation-write-root", agents_s];
+    let (success, stderr, replies) = mcp_session_with(&on, &roots, &calls);
     assert!(success, "{stderr}");
     let folders: serde_json::Value = serde_json::from_str(text(&replies[0])).unwrap();
-    assert!(folders["write_folder"].as_str().is_some_and(|f| f.ends_with("agents")), "switch on: {folders}");
-    assert_eq!(replies[1]["result"]["isError"], true, "saved outside the agent folder: {}", replies[1]);
+    assert!(folders["write_folder"].as_str().is_some_and(|f| f.ends_with("agents")), "with roots: {folders}");
+    assert_eq!(replies[1]["result"]["isError"], true, "saved outside the roots: {}", replies[1]);
     assert_eq!(replies[2]["result"]["isError"], false, "{}", replies[2]);
     assert!(agents.join("a.designcraft").exists() && !elsewhere.join("a.designcraft").exists());
     let _ = std::fs::remove_dir_all(base);
 }
 
-/// With only `--automation-read-root`, plain `mcp` grants no writes at all, even with the switch on
-/// and the app set to work headless in its agent folder: that folder doesn't fill the kind the
-/// command left out, and no window is used (none is open here).
+/// With only `--automation-read-root`, plain `mcp` refuses to start, even with the switch on and
+/// the app set to work headless in its agent folder: that folder doesn't fill the kind the command
+/// left out (rule 18).
 #[test]
-fn plain_mcp_with_one_root_stays_inside_the_command_roots() {
+fn plain_mcp_with_one_root_refuses_to_start() {
     let base = std::env::temp_dir().join(format!("dc-cli-one-root-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let (settings, launcher, agents, work) = (base.join("settings"), base.join("mcp"), base.join("agents"), base.join("work"));
     for dir in [&settings, &launcher, &agents, &work] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    make_document(&agents.join("in.designcraft"));
     let agents_s = agents.to_str().unwrap();
     std::fs::write(
         settings.join("agents.json"),
@@ -607,20 +597,11 @@ fn plain_mcp_with_one_root_stays_inside_the_command_roots() {
     let apps = serde_json::json!({"version": 1, "apps": [{"id": "designcraft", "name": "DesignCraft", "command": cli_path, "args": ["mcp"]}]});
     std::fs::write(launcher.join("apps.json"), apps.to_string()).unwrap();
     let env = [("DESIGNCRAFT_CONFIG_DIR", settings.to_str().unwrap()), ("CRAFT_FLAGS", "AI-MCP"), ("CRAFT_MCP_DIR", launcher.to_str().unwrap())];
-    let calls = [
-        ("agent_folders", serde_json::json!({})),
-        ("save_document", serde_json::json!({"path": agents.join("a.designcraft").to_str().unwrap()})),
-        ("save_document", serde_json::json!({"path": work.join("a.designcraft").to_str().unwrap()})),
-        ("open_document", serde_json::json!({"path": agents.join("in.designcraft").to_str().unwrap()})),
-    ];
+    let calls = [("save_document", serde_json::json!({"path": agents.join("a.designcraft").to_str().unwrap()}))];
     let (success, stderr, replies) = mcp_session_with(&env, &["--automation-read-root", work.to_str().unwrap()], &calls);
-    assert!(success, "{stderr}");
-    let folders: serde_json::Value = serde_json::from_str(text(&replies[0])).unwrap();
-    assert!(folders["write_folder"].is_null(), "the agent folder became a write folder: {folders}");
-    for reply in &replies[1..] {
-        assert_eq!(reply["result"]["isError"], true, "reached past the command's roots: {reply}");
-    }
-    assert!(!agents.join("a.designcraft").exists() && !work.join("a.designcraft").exists());
+    assert!(!success && replies.is_empty(), "served with one root: {replies:?}");
+    assert!(stderr.contains("--automation-write-root"), "{stderr}");
+    assert!(!agents.join("a.designcraft").exists());
     let _ = std::fs::remove_dir_all(base);
 }
 
@@ -647,30 +628,52 @@ fn headless_mcp_keeps_out_of_the_settings_folder() {
     let _ = std::fs::remove_dir_all(base);
 }
 
-/// `mcp --connect` is refused without dialling (an app started with `--control` keeps agents
-/// inside no folders); `--headless` and `--when-closed` don't mix; without both roots and without a
-/// window agents may use, `mcp` refuses to start (rule 18).
+/// `mcp --connect` needs no roots but refuses to start, without sending anything, when no window
+/// keeps agents to folders on that port: none publishes a connection (an app started with
+/// `--control` doesn't), or the window takes agents on another port. `--headless` and
+/// `--when-closed` don't mix; plain `mcp` without both roots refuses to start (rule 18).
 #[test]
 fn mcp_options_for_the_window() {
+    let base = std::env::temp_dir().join(format!("dc-cli-connect-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port().to_string();
-    let o = cli().args(["mcp", "--connect", &port]).stdin(Stdio::null()).output().unwrap();
+    let connect = |settings: &std::path::Path| {
+        cli().args(["mcp", "--connect", &port]).env("DESIGNCRAFT_CONFIG_DIR", settings).stdin(Stdio::null()).output().unwrap()
+    };
+    let o = connect(&base);
     let err = String::from_utf8_lossy(&o.stderr);
-    assert!(!o.status.success() && err.contains("no longer served") && err.contains("--automation-read-root"), "{err}");
-    assert!(listener.accept().is_err(), "`mcp --connect` dialled the app");
+    assert!(!o.status.success() && err.contains("no DesignCraft window takes agents") && err.contains("--control"), "{err}");
+    // The window publishes another port: the app on this one (started with `--control`) isn't used.
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let other_port = other.local_addr().unwrap().port();
+    std::fs::write(base.join("token"), "secret").unwrap();
+    // On Unix a token others could read is refused, as the window's own token file is owner-only.
+    #[cfg(unix)]
+    std::fs::set_permissions(base.join("token"), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let connection = craft_control::agents::Connection::new(other_port, base.join("token"), "DesignCraft test");
+    craft_control::agents::write_connection(&base, &connection).unwrap();
+    let o = connect(&base);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains(&format!("port {other_port}, not {port}")), "{err}");
+    assert!(listener.accept().is_err(), "`mcp --connect` dialled an app that keeps agents inside no folders");
+    let _ = std::fs::remove_dir_all(&base);
     for (args, needle) in [
         (&["mcp", "--headless", "--when-closed", "launch"][..], "--headless"),
         (&["mcp", "--when-closed", "sometimes"][..], "launch, headless or error"),
         (&["mcp", "--connect", "7979", "--headless"][..], "--connect"),
+        (&["mcp", "--connect", "7979", "--when-closed", "error"][..], "--connect"),
+        (&["mcp", "--connect", "a port"][..], "expected the port"),
         // Without a settings folder the window can't be found or started: an explicit choice that
         // needs it is refused rather than turned into a headless session.
-        (&["mcp", "--when-closed", "error"][..], "no settings folder"),
-        (&["mcp", "--when-closed", "launch"][..], "no settings folder"),
-        // Roots don't make that choice moot: the window inside them may still be wanted.
-        (&["mcp", "--when-closed", "error", "--automation-read-root", "."][..], "no settings folder"),
-        // Rule 18: no window to keep agents to its folders, so both roots are needed.
+        (&["mcp", "--when-closed", "error", "--automation-read-root", ".", "--automation-write-root", "."][..], "no settings folder"),
+        (&["mcp", "--when-closed", "launch", "--automation-read-root", ".", "--automation-write-root", "."][..], "no settings folder"),
+        (&["mcp", "--connect", "7979"][..], "no settings folder"),
+        // Rule 18: plain `mcp` needs both roots, whatever the window allows.
         (&["mcp"][..], "--automation-write-root"),
+        (&["mcp", "--when-closed", "error"][..], "--automation-write-root"),
         (&["mcp", "--headless"][..], "--automation-write-root"),
         (&["mcp", "--sample"][..], "--automation-write-root"),
         (&["mcp", "--headless", "--automation-read-root", "."][..], "--automation-write-root"),
