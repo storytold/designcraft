@@ -92,3 +92,143 @@ fn a_narrow_window_scrolls_the_control_bar_to_the_alignment_controls() {
     let after = align(&h).unwrap();
     assert!(after.left() < before.left() && after.right() <= window.right() + 1.0, "scrolling reaches the last group: {before:?} -> {after:?}");
 }
+
+const VJUST_LABELS: [(designcraft_doc::VerticalJustification, &str); 4] = [
+    (designcraft_doc::VerticalJustification::Top, "Align Top"),
+    (designcraft_doc::VerticalJustification::Center, "Align Center"),
+    (designcraft_doc::VerticalJustification::Bottom, "Align Bottom"),
+    (designcraft_doc::VerticalJustification::Justify, "Justify Vertically"),
+];
+
+fn vjust_button<'a>(h: &'a egui_kittest::Harness<'static, test_window::Window>, label: &'a str) -> Option<egui_kittest::Node<'a>> {
+    let bar = bar(h);
+    h.query_all_by_label(label).find(|n| n.accesskit_node().role() == Role::Button && bar.contains(n.rect().center()))
+}
+
+fn frame_vj(h: &egui_kittest::Harness<'static, test_window::Window>, id: u64) -> designcraft_doc::VerticalJustification {
+    h.state().app.session.active().unwrap().doc.item(designcraft_doc::ItemId(id)).unwrap().text_frame().unwrap().options.vertical_justification
+}
+
+fn undo_steps(h: &egui_kittest::Harness<'static, test_window::Window>) -> usize {
+    h.state().app.session.active().unwrap().history.undo.len()
+}
+
+fn assert_vjust_states(h: &egui_kittest::Harness<'static, test_window::Window>, active: Option<designcraft_doc::VerticalJustification>) {
+    use egui::accesskit::Toggled;
+    for (vj, label) in VJUST_LABELS {
+        let btn = vjust_button(h, label).unwrap_or_else(|| panic!("missing {label:?} button in Control bar"));
+        let expected = if active == Some(vj) { Toggled::True } else { Toggled::False };
+        assert_eq!(btn.accesskit_node().toggled(), Some(expected), "{label} toggled state for {active:?}");
+    }
+}
+
+/// Selecting a text frame in Essentials Classic shows the four Vertical Justification toggle buttons
+/// in the Control bar, exposes their AccessKit toggled state, applies each option via click and
+/// keyboard in one undo step without duplicating steps on re-click, and reflects undo.
+#[test]
+fn control_bar_vertical_justification_sets_frame_and_exposes_state() {
+    use designcraft_doc::VerticalJustification;
+
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.run("file.new", json!({})).unwrap();
+    app.run("window.workspace", json!({"name": "Essentials Classic"})).unwrap();
+    assert!(app.ui.control_bar);
+    let id = app.run("frame.create", json!({"rect": [72, 72, 300, 300], "content": "text", "text": "Hello", "caret": false})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+
+    let mut h = test_window::open_stepped(app, vec2(1440.0, 900.0), 1.0, 0.05);
+    let bar_rect = bar(&h);
+    let window_rect = h.ctx.content_rect();
+    let rects: Vec<_> = VJUST_LABELS
+        .iter()
+        .map(|(_, label)| {
+            let r = vjust_button(&h, label).unwrap_or_else(|| panic!("missing {label:?} in Control bar")).rect();
+            assert!(bar_rect.contains_rect(r), "{label} rect {r:?} outside Control bar {bar_rect:?}");
+            assert!(window_rect.contains_rect(r), "{label} rect {r:?} outside window {window_rect:?}");
+            r
+        })
+        .collect();
+    assert!(rects[0].right() <= rects[1].left(), "Top left of Center: {:?} vs {:?}", rects[0], rects[1]);
+    assert!(rects[2].right() <= rects[3].left(), "Bottom left of Justify: {:?} vs {:?}", rects[2], rects[3]);
+    assert!(rects[0].bottom() <= rects[2].top(), "row 0 above row 1 (left): {:?} vs {:?}", rects[0], rects[2]);
+    assert!(rects[1].bottom() <= rects[3].top(), "row 0 above row 1 (right): {:?} vs {:?}", rects[1], rects[3]);
+
+    assert_vjust_states(&h, Some(VerticalJustification::Top));
+
+    for (label, expected) in [
+        ("Align Bottom", VerticalJustification::Bottom),
+        ("Align Center", VerticalJustification::Center),
+        ("Justify Vertically", VerticalJustification::Justify),
+    ] {
+        let before = undo_steps(&h);
+        let center = vjust_button(&h, label).unwrap().rect().center();
+        test_window::click_at(&mut h, center);
+        assert_eq!(frame_vj(&h, id), expected, "{label}");
+        assert_vjust_states(&h, Some(expected));
+        assert_eq!(undo_steps(&h), before + 1, "{label} adds one undo step");
+    }
+
+    let before = undo_steps(&h);
+    vjust_button(&h, "Align Top").unwrap().focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert_eq!(frame_vj(&h, id), VerticalJustification::Top, "keyboard Space activates Align Top");
+    assert_vjust_states(&h, Some(VerticalJustification::Top));
+    assert_eq!(undo_steps(&h), before + 1, "keyboard activation adds one undo step");
+
+    let before = undo_steps(&h);
+    let top_center = vjust_button(&h, "Align Top").unwrap().rect().center();
+    test_window::click_at(&mut h, top_center);
+    assert_eq!(undo_steps(&h), before, "clicking the already-active button adds no undo step");
+
+    h.state_mut().app.run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(frame_vj(&h, id), VerticalJustification::Justify);
+    assert_vjust_states(&h, Some(VerticalJustification::Justify));
+}
+
+/// Multi-selecting text frames with differing vertical justification shows all four buttons
+/// untoggled (mixed) and applies a click to every selected frame in one undo step; plain frames,
+/// mixed object selections in any order, and type-on-a-path frames hide the group.
+#[test]
+fn control_bar_vertical_justification_handles_multi_select_and_hides_when_inapplicable() {
+    use designcraft_doc::VerticalJustification;
+
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.run("file.new", json!({})).unwrap();
+    app.run("window.workspace", json!({"name": "Essentials Classic"})).unwrap();
+    let a =
+        app.run("frame.create", json!({"rect": [72, 72, 200, 200], "content": "text", "text": "A", "caret": false})).unwrap()["id"].as_u64().unwrap();
+    let b = app.run("frame.create", json!({"rect": [220, 72, 350, 200], "content": "text", "text": "B", "caret": false})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    app.run("object.textFrameOptions", json!({"ids": [b], "verticalJustification": "bottom"})).unwrap();
+    let plain = app.run("frame.create", json!({"rect": [72, 220, 200, 320]})).unwrap()["id"].as_u64().unwrap();
+    let path_id = app.run("frame.create", json!({"rect": [220, 220, 350, 320], "shape": "ellipse"})).unwrap()["id"].as_u64().unwrap();
+    app.run("type.onPath", json!({"id": path_id, "text": "Around"})).unwrap();
+
+    app.run("selection.set", json!({"ids": [a, b]})).unwrap();
+    let mut h = test_window::open_stepped(app, vec2(1440.0, 900.0), 1.0, 0.05);
+    assert_vjust_states(&h, None);
+
+    let before = undo_steps(&h);
+    let top_center = vjust_button(&h, "Align Top").unwrap().rect().center();
+    test_window::click_at(&mut h, top_center);
+    assert_eq!(frame_vj(&h, a), VerticalJustification::Top);
+    assert_eq!(frame_vj(&h, b), VerticalJustification::Top);
+    assert_vjust_states(&h, Some(VerticalJustification::Top));
+    assert_eq!(undo_steps(&h), before + 1);
+
+    for ids in [vec![plain], vec![a, plain], vec![plain, a], vec![path_id]] {
+        h.state_mut().app.run("selection.set", json!({"ids": ids})).unwrap();
+        h.run_steps(3);
+        for (_, label) in VJUST_LABELS {
+            assert!(vjust_button(&h, label).is_none(), "{label} should be hidden for selection {ids:?}");
+        }
+    }
+}

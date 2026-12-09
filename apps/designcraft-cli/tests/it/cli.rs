@@ -8,6 +8,53 @@ fn cli() -> Command {
 }
 
 #[test]
+fn validate_pdf_selects_a_supported_standard_or_reports_why_it_cannot() {
+    use designcraft_pdf::{PdfOptions, Standard, export_pdf};
+
+    let path = std::env::temp_dir().join(format!("dc-cli-validate-pdf-{}.pdf", std::process::id()));
+    let doc = designcraft_doc::Document::new(&Default::default());
+    let export = |standard| {
+        let options = PdfOptions { standard, created: Some(1_700_000_000), ..Default::default() };
+        export_pdf(&doc, &designcraft_compose::Cache::new(), &options).unwrap()
+    };
+    let validate = |bytes: &[u8], args: &[&str], standard: Option<&str>, issue: Option<&str>| {
+        std::fs::write(&path, bytes).unwrap();
+        let out = cli().arg("validate-pdf").arg(&path).args(args).output();
+        std::fs::remove_file(&path).unwrap();
+        let out = out.unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {stderr}"));
+        assert_eq!(out.status.code(), Some(if issue.is_some() { 1 } else { 0 }), "{report}: {stderr}");
+        assert_eq!(report.get("standard"), Some(&serde_json::json!(standard)));
+        assert_eq!(report["valid"], issue.is_none());
+        let issues = report["issues"].as_array().unwrap();
+        if let Some(message) = issue {
+            assert!(issues.iter().any(|issue| issue.as_str().is_some_and(|text| text.contains(message))), "{report}");
+            assert!(stderr.contains(standard.unwrap_or(message)), "{stderr}");
+        } else {
+            assert!(issues.is_empty(), "{report}");
+        }
+    };
+
+    let plain = export(Standard::None);
+    validate(&plain, &[], None, Some("no PDF/X standard declared"));
+    let x1a = export(Standard::PdfX1a);
+    validate(&x1a, &[], Some("PDF/X-1a:2003"), None);
+    let x4 = export(Standard::PdfX4);
+    validate(&x4, &[], Some("PDF/X-4"), None);
+    validate(&x1a, &["--standard", "x4"], Some("PDF/X-4"), Some("the document information doesn't name PDF/X-4"));
+    validate(&x4, &["--standard", "x1a"], Some("PDF/X-1a:2003"), Some("the document information doesn't name PDF/X-1:2003"));
+
+    // Derive the unsupported fixture from our own export, keeping object and stream lengths.
+    let mut unsupported = x4.clone();
+    for (at, _) in x4.windows(7).enumerate().filter(|(_, bytes)| *bytes == b"PDF/X-4") {
+        unsupported[at..at + 7].copy_from_slice(b"PDF/X-3");
+    }
+    validate(&unsupported, &[], None, Some("unsupported PDF/X declaration: \"PDF/X-3\""));
+    validate(b"%PDF-1.7\n", &[], None, Some("invalid or unreadable PDF"));
+}
+
+#[test]
 fn bench_without_spreads_reports_an_error_instead_of_panicking() {
     struct Fixture(std::path::PathBuf);
     impl Drop for Fixture {
@@ -800,6 +847,236 @@ fn usage_lists_the_automation_root_flags() {
     let out = cli().arg("--help").output().unwrap();
     let usage = String::from_utf8_lossy(&out.stdout);
     assert!(usage.contains("--automation-read-root DIR") && usage.contains("--automation-write-root DIR"), "{usage}");
+}
+
+/// A fresh scratch folder for one of the "what a run wrote" tests.
+fn written_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("dc-cli-wrote-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Each line of a run's stdout, read as JSON.
+fn json_lines(stdout: &str) -> Vec<serde_json::Value> {
+    stdout.lines().map(|l| serde_json::from_str(l).expect("each line is JSON")).collect()
+}
+
+/// Every file a run writes is reported on stdout as one JSON line, where a `--cmd` result already
+/// goes, so a script can read what was written without merging in stderr (#1214). The lines meant
+/// for a person stay on stderr. A page export: one line per page, in order.
+#[test]
+fn files_written_are_reported_on_stdout_as_json() {
+    let dir = written_dir("files_written_are_reported_on_stdout_as_json");
+    let pages = dir.join("pages");
+    let out = cli().args(["run", "--sample", "--all-pages", pages.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines = json_lines(&stdout);
+    assert!(!lines.is_empty(), "a page export says what it wrote: {stdout:?}");
+    assert_eq!(lines.len(), std::fs::read_dir(&pages).unwrap().count(), "one line per file written");
+    for (n, line) in lines.iter().enumerate() {
+        let path = line["wrote"].as_str().expect("the path it wrote");
+        assert!(std::path::Path::new(path).is_file(), "{path} exists");
+        assert_eq!(path, pages.join(format!("page-{:03}.png", n + 1)).to_string_lossy(), "in page order");
+        assert!(line["width"].as_u64().is_some_and(|w| w > 0) && line["height"].as_u64().is_some_and(|h| h > 0), "{line}");
+    }
+
+    // The human lines are still on stderr, and nothing machine-readable is mixed into them.
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stderr.lines().filter(|l| l.starts_with("wrote ")).count(), lines.len());
+    assert!(!stderr.lines().any(|l| l.starts_with('{')), "stderr carries no JSON: {stderr:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A PDF export says the same, with what a PDF has to report.
+#[test]
+fn a_pdf_export_reports_its_pages_bytes_and_warnings() {
+    let dir = written_dir("a_pdf_export_reports_its_pages_bytes_and_warnings");
+    // A PDF export says the same, with what a PDF has to report.
+    let pdf = dir.join("out.pdf");
+    let out = cli().args(["run", "--sample", "--export", pdf.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let line: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).expect("JSON");
+    assert_eq!(line["wrote"].as_str(), Some(pdf.to_string_lossy().as_ref()));
+    assert!(line["pages"].as_u64().is_some_and(|p| p > 0) && line["bytes"].as_u64().is_some_and(|b| b > 0), "{line}");
+    // `warnings` is an array whether the export reported any or not, as the documented shape of
+    // the line says: the result leaves it out when there are none.
+    assert!(line["warnings"].is_array(), "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A deck and a saved document report in the same shape, with what each has to say.
+#[test]
+fn a_deck_and_a_saved_document_report_in_the_same_shape() {
+    let dir = written_dir("a_deck_and_a_saved_document_report_in_the_same_shape");
+    // A deck and a saved document report in the same shape, with what each has to say.
+    let pptx = dir.join("out.pptx");
+    let saved = dir.join("out.designcraft");
+    let out = cli().args(["run", "--sample", "--export", pptx.to_str().unwrap(), "--export", saved.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines = json_lines(&stdout);
+    assert_eq!(lines.len(), 2, "one line per file, in the order the exports were given: {stdout:?}");
+    assert_eq!(lines[0]["wrote"].as_str(), Some(pptx.to_string_lossy().as_ref()));
+    assert!(lines[0]["slides"].as_u64().is_some_and(|n| n > 0) && lines[0]["bytes"].as_u64().is_some_and(|b| b > 0), "{}", lines[0]);
+    assert!(lines[0]["warnings"].is_array(), "{}", lines[0]);
+    assert_eq!(lines[1]["wrote"].as_str(), Some(saved.to_string_lossy().as_ref()));
+    assert_eq!(lines[1]["saved"], serde_json::json!(true), "{}", lines[1]);
+    assert!(pptx.is_file() && saved.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `--cmd` that writes a file reports it as well, after its own result.
+#[test]
+fn a_cmd_that_writes_a_file_reports_it_after_its_result() {
+    let dir = written_dir("a_cmd_that_writes_a_file_reports_it_after_its_result");
+    // A --cmd that writes a file reports it as well: the command result is its own line, and the
+    // written file gets the same record an --export would have given it.
+    let cmd_pdf = dir.join("cmd.pdf");
+    let out = cli().args(["run", "--sample", "--cmd", &format!("file.exportPdf={{\"path\": {:?}}}", cmd_pdf.to_string_lossy())]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines = json_lines(&stdout);
+    assert_eq!(lines.len(), 2, "the command result, then what it wrote: {stdout:?}");
+    assert!(lines[0]["path"].is_string() && lines[0]["wrote"].is_null(), "the command's own result first: {}", lines[0]);
+    assert_eq!(lines[1]["wrote"].as_str(), Some(cmd_pdf.to_string_lossy().as_ref()), "{}", lines[1]);
+    assert!(lines[1]["bytes"].as_u64().is_some_and(|b| b > 0) && lines[1]["warnings"].is_array(), "{}", lines[1]);
+    assert!(cmd_pdf.is_file());
+    assert!(String::from_utf8_lossy(&out.stderr).lines().any(|l| l.starts_with("wrote ")), "and a human line on stderr");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A command that writes several files reports each of them.
+#[test]
+fn a_cmd_that_writes_several_files_reports_each() {
+    let dir = written_dir("a_cmd_that_writes_several_files_reports_each");
+    // A command that writes several files reports each of them. `file.package` writes a folder
+    // and answers with a list of paths, `links.copyTo` now names the files it copied as well --
+    // the run reports every file it writes, and a command the run cannot see the paths of is a
+    // command whose files go unreported.
+    for (cmd, dirname) in [("file.package", "pkg"), ("links.copyTo", "copied")] {
+        let target = dir.join(dirname);
+        let out = cli().args(["run", "--sample", "--cmd", &format!("{cmd}={{\"dir\": {:?}}}", target.to_string_lossy())]).output().unwrap();
+        assert!(out.status.success(), "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let lines = json_lines(&stdout);
+        let written: Vec<&serde_json::Value> = lines.iter().filter(|l| !l["wrote"].is_null()).collect();
+        assert!(!written.is_empty(), "{cmd} says what it wrote: {stdout:?}");
+        for line in &written {
+            let path = line["wrote"].as_str().expect("the path it wrote");
+            assert!(std::path::Path::new(path).is_file(), "{cmd}: {path} exists");
+        }
+        // One line per file the command named, and a human line for each on stderr.
+        let named = lines.iter().find(|l| l["files"].is_array()).map(|l| l["files"].as_array().unwrap().len());
+        assert_eq!(named, Some(written.len()), "{cmd}: one line per file it named: {stdout:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stderr.lines().filter(|l| l.starts_with("wrote ")).count(), written.len(), "{cmd}: {stderr:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An export that runs a command for the file type reports bytes and warnings.
+#[test]
+fn exports_through_a_command_report_bytes_and_warnings() {
+    let dir = written_dir("exports_through_a_command_report_bytes_and_warnings");
+    // The last line shape: an export that runs a command for the file type (.html, .rtf, .txt,
+    // .idml, .epub). Those report bytes and the warnings the export gives -- an EPUB or HTML
+    // export says what it left out -- and nothing else.
+    // `.rtf` and `.txt` go through `file.exportText`, which needs a text target ("edit text or
+    // select a text frame"), so they are not reachable from a bare `run --sample`.
+    for name in ["out.html", "out.idml", "out.epub"] {
+        let file = dir.join(name);
+        let out = cli().args(["run", "--sample", "--export", file.to_str().unwrap()]).output().unwrap();
+        assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let line: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("{name}: {stdout:?}: {e}"));
+        assert_eq!(line["wrote"].as_str(), Some(file.to_string_lossy().as_ref()), "{name}: {line}");
+        assert!(line["bytes"].as_u64().is_some_and(|b| b > 0), "{name}: {line}");
+        // `warnings` is an array whichever way the command answers: the HTML and EPUB exports
+        // report what they left out, the text export reports nothing at all.
+        assert!(line["warnings"].is_array(), "{name}: {line}");
+        assert!(file.is_file(), "{name} exists");
+        // And the human line is still the one on stderr.
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.lines().any(|l| l.starts_with("wrote ")), "{name}: {stderr:?}");
+        assert!(!stderr.lines().any(|l| l.starts_with('{')), "{name}: stderr carries no JSON: {stderr:?}");
+    }
+
+    // An EPUB or HTML export goes through its command, whose result can carry warnings: the line
+    // keeps them, as the PDF and deck lines do.
+    let epub = dir.join("out.epub");
+    let out = cli().args(["run", "--sample", "--export", epub.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let line: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).expect("JSON");
+    assert_eq!(line["wrote"].as_str(), Some(epub.to_string_lossy().as_ref()));
+    assert!(line["bytes"].as_u64().is_some_and(|b| b > 0) && line["warnings"].is_array(), "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A command that writes a folder reports every file in it; one that writes nothing, only its result.
+#[test]
+fn a_folder_and_a_cmd_that_writes_nothing_report_as_they_should() {
+    let dir = written_dir("a_folder_and_a_cmd_that_writes_nothing_report_as_they_should");
+    // A command that writes a whole folder answers with the files it wrote, not one path, and
+    // every one of them is reported.
+    let pkg = dir.join("pkg");
+    let out = cli().args(["run", "--sample", "--cmd", &format!("file.package={{\"dir\": {:?}}}", pkg.to_string_lossy())]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines = json_lines(&stdout);
+    let (results, written): (Vec<_>, Vec<_>) = lines.iter().partition(|l| l["wrote"].is_null());
+    assert_eq!(results.len(), 1, "the command's own result: {stdout:?}");
+    let files = results[0]["files"].as_array().expect("the files it wrote");
+    assert!(files.len() > 1, "the sample packages several files: {}", results[0]["files"]);
+    assert_eq!(written.len(), files.len(), "one record per file written: {stdout:?}");
+    for (record, file) in written.iter().zip(files) {
+        assert_eq!(record["wrote"], *file, "in the order the command reports them");
+        assert!(std::path::Path::new(file.as_str().unwrap_or("")).is_file(), "{file} exists");
+    }
+
+    // A --cmd that writes nothing still reports only its result.
+    let out = cli().args(["run", "--sample", "--cmd", "document.list"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout.lines().count(), 1, "{stdout:?}");
+    assert!(!stdout.contains("wrote"), "{stdout:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `file.exportBatch` only names files it wrote when it was given a `dir` and not a `dryRun`.
+#[test]
+fn an_export_batch_reports_only_the_files_it_wrote() {
+    let dir = written_dir("an_export_batch_reports_only_the_files_it_wrote");
+    let job = r#""job":{"versions":[{"name":"P","format":"pdf"}]}"#;
+    // A dry run plans the files, and without `dir` the bytes come back inline: nothing is written.
+    let to_dir = dir.join("out");
+    let cases = [
+        (format!("file.exportBatch={{{job},\"dryRun\":true}}"), false),
+        (format!("file.exportBatch={{{job}}}"), false),
+        (format!("file.exportBatch={{{job},\"dir\":{:?}}}", to_dir.to_string_lossy()), true),
+    ];
+    for (cmd, writes) in cases {
+        let out = cli().args(["run", "--sample", "--cmd", &cmd]).output().unwrap();
+        assert!(out.status.success(), "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let lines = json_lines(&stdout);
+        let written: Vec<&serde_json::Value> = lines.iter().filter(|l| !l["wrote"].is_null()).collect();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let human = stderr.lines().filter(|l| l.starts_with("wrote ")).count();
+        if writes {
+            assert!(!written.is_empty(), "{cmd}: {stdout:?}");
+            assert_eq!(human, written.len(), "{cmd}: {stderr:?}");
+            for line in written {
+                assert!(std::path::Path::new(line["wrote"].as_str().unwrap()).is_file(), "{cmd}: {line}");
+            }
+        } else {
+            assert!(written.is_empty(), "{cmd}: nothing was written: {stdout:?}");
+            assert_eq!(human, 0, "{cmd}: {stderr:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Width and height from a PNG's IHDR chunk.

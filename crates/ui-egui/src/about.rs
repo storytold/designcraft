@@ -143,6 +143,9 @@ mod framework {
                 .closable(false)
                 .outer_gesture(false)
                 .close_on_enter(false)
+                // Only the credit tabs resize: a dragged size stays through a tab change, and one taken from the narrow About
+                // tab would leave the credit tables too narrow.
+                .overlay(move |overlay| overlay.resizable(tab != 0))
                 .least_width(if tab == 0 { LeastWidth::Dialog } else { LeastWidth::WideDialog })
                 .buttons(vec![FooterButton::new(tr("  Close  ").trim().to_owned(), DialogRole::Cancel)])
                 .show(ui, |ui, _| {
