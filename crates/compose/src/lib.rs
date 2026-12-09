@@ -1722,11 +1722,10 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
             if *restores < (4 * paragraph_count + 64) * (*balance_runs + 1) { keep_violation(&ctx, pp, info, force_col, line_cap) } else { None };
         // A balancing trial of this band (after a column break, of its tail) fails, and the band is
         // laid out again lower, when its bottom is what breaks keep options: a text wrap pushed the
-        // line below the shortened column, though unpushed it fits there and pushed it fits the
-        // whole column. A line that doesn't fit for want of room moves on with its keep chain, as
-        // without balancing.
-        let full_y1 = cols.get(cur.fi).and_then(|c| c.get(cur.col)).map_or(f64::NEG_INFINITY, |r| r.y1);
-        let trial_bottom_pushes = natural + fit_descent <= col.y1 - reserve + 0.01 && baseline + fit_descent <= full_y1 - reserve + 0.01;
+        // line below the shortened column, though unpushed it fits there. (The pushed baseline
+        // says nothing more: past the shortened bottom it is always set 1 pt below it.) A line
+        // that doesn't fit for want of room moves on with its keep chain, as without balancing.
+        let trial_bottom_pushes = natural + fit_descent <= col.y1 - reserve + 0.01;
         if action.is_some()
             && trial_bottom_pushes
             && trial.as_ref().is_some_and(|t| cur.in_band_trial(t.key))
