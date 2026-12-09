@@ -423,6 +423,18 @@ impl FindContext {
                 *r = moved(r.start)..moved(r.end);
             }
         }
+        if self.domain == Domain::Document {
+            let first = self
+                .order
+                .iter()
+                .filter_map(|i| self.targets.get(*i))
+                .find_map(|(sid, cell, _)| st.doc.text_story(*sid, *cell).is_some().then_some((*sid, *cell)));
+            self.targets = document_targets(&st.doc);
+            self.order = (0..self.targets.len()).collect();
+            if let Some(i) = first.and_then(|first| self.targets.iter().position(|(sid, cell, _)| (*sid, *cell) == first)) {
+                self.order.rotate_left(i);
+            }
+        }
         self.offset = old.start + new_len;
         self.last_match_end = Some(self.offset);
         let at = self.offset;
@@ -491,6 +503,20 @@ fn target_text<'a>(d: &'a Document, sid: StoryId, cell: Option<CellAddr>, r: &Ra
         .ok_or_else(|| bad("find", "invalid selection bounds or UTF-8 boundary"))
 }
 
+fn document_targets(d: &Document) -> Vec<Target> {
+    d.stories
+        .values()
+        .flat_map(|x| {
+            let cells = x.tables.iter().flat_map(move |(id, t)| {
+                let cols = t.ncols().max(1);
+                t.cells.iter().enumerate().map(move |(i, c)| (x.id, Some(CellAddr { table: *id, row: i / cols, col: i % cols }), 0..c.text.len()))
+            });
+            let notes = x.notes.iter().map(move |n| (x.id, Some(CellAddr::footnote(n.id)), 0..n.text.len()));
+            std::iter::once((x.id, None, 0..x.len())).chain(cells).chain(notes)
+        })
+        .collect()
+}
+
 fn scope(s: &Session, p: &Value) -> Result<FindContext> {
     let st = s.doc()?;
     let domain = Domain::from_params(p);
@@ -520,18 +546,7 @@ fn scope(s: &Session, p: &Value) -> Result<FindContext> {
             vec![(t.story, None, r)]
         }
         // Table cells and footnotes hold their own text outside `stories`; search them right after the story that anchors them.
-        Domain::Document => d
-            .stories
-            .values()
-            .flat_map(|x| {
-                let cells = x.tables.iter().flat_map(move |(id, t)| {
-                    let cols = t.ncols().max(1);
-                    t.cells.iter().enumerate().map(move |(i, c)| (x.id, Some(CellAddr { table: *id, row: i / cols, col: i % cols }), 0..c.text.len()))
-                });
-                let notes = x.notes.iter().map(move |n| (x.id, Some(CellAddr::footnote(n.id)), 0..n.text.len()));
-                std::iter::once((x.id, None, 0..x.len())).chain(cells).chain(notes)
-            })
-            .collect(),
+        Domain::Document => document_targets(d),
     };
     let mut context = FindContext {
         document: Arc::downgrade(d),
@@ -657,7 +672,8 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         (None, None)
     };
-    let (count, changed) = s.edit(|d, sel| {
+    let character_edit = char_style.is_some() || !over.is_empty() || !cleared.is_empty();
+    let (count, changed) = s.edit_with_endnote_copyback(para_style.is_none() || character_edit, |d, sel| {
         let styles = d.styles.clone();
         let mut count = 0usize;
         let mut changed = None;

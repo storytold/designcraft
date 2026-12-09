@@ -291,6 +291,23 @@ pub(crate) fn apply_parent_target_page(app: &DesignApp) -> usize {
 pub(crate) fn apply_parent_dialog(app: &DesignApp, fields: Value) -> Dialog {
     let mut d = Dialog::new("applyParent", fields);
     d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    if let (Some(st), Some(name)) = (app.session.active(), d.fields.get("parent").and_then(Value::as_str)) {
+        let matching = |label: bool| {
+            st.doc
+                .parents
+                .iter()
+                .filter(|p| p.parent.as_ref().is_some_and(|info| if label { info.label() == name } else { info.prefix == name }))
+                .map(|p| p.id)
+                .collect::<Vec<_>>()
+        };
+        let mut parents = matching(true);
+        if parents.is_empty() {
+            parents = matching(false);
+        }
+        if let [id] = parents.as_slice() {
+            d.fields.insert("parent".into(), json!(id.0));
+        }
+    }
     d
 }
 

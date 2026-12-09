@@ -243,6 +243,29 @@ mod tests {
     }
 
     #[test]
+    fn reapplying_the_same_endnote_paragraph_style_does_not_strip_direct_italics() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let frame = s.execute("frame.create", &json!({"rect":[72,72,400,300],"content":"text","text":"Body"})).unwrap();
+        s.execute("text.select", &json!({"story":frame["story"],"anchor":0,"focus":0})).unwrap();
+        let note = s.execute("endnote.insert", &json!({"text":"Italic word"})).unwrap();
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let at = s.doc().unwrap().doc.story(esid).unwrap().text.find("Italic").unwrap();
+        s.execute("text.select", &json!({"story":esid.0,"anchor":at,"focus":at+6})).unwrap();
+        s.execute("type.char", &json!({"attrs":{"fontStyle":"Italic"}})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name":"Quote","chars":{"fontStyle":"Italic"}})).unwrap();
+        s.execute("endnote.options", &json!({"paraStyle":"Quote"})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name":"Quote"})).unwrap();
+        let sid = designcraft_doc::StoryId(note["story"].as_u64().unwrap());
+        let saved = &s.doc().unwrap().doc.story(sid).unwrap().endnote(note["id"].as_u64().unwrap()).unwrap().text;
+        assert_eq!(serde_json::to_value(&saved.char_format_of(0).over).unwrap()["fontStyle"], json!("Italic"));
+        s.execute("endnote.options", &json!({"paraStyle":designcraft_doc::story::BASIC_PARAGRAPH})).unwrap();
+        let shown = s.doc().unwrap().doc.story(esid).unwrap();
+        let at = shown.text.find("Italic").unwrap();
+        assert_eq!(serde_json::to_value(&shown.char_format_of(at).over).unwrap()["fontStyle"], json!("Italic"));
+    }
+
+    #[test]
     fn deleting_an_endnote_keeps_the_caret_on_its_character() {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 1})).unwrap();

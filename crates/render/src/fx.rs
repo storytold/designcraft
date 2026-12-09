@@ -302,6 +302,7 @@ impl Renderer {
     /// object's body.
     fn draw_silhouette(&mut self, c: &mut RenderContext, fr: &Frame, who: Caster) {
         let Caster { it, bp, xf, page } = who;
+        let (items, glyphs) = (self.stats.items, self.stats.glyphs);
         if it.is_group() || !it.children().is_empty() && !it.has_nested_items() {
             // Child effects stay out: each nesting level would otherwise draw its whole subtree's
             // effects again for every shadow and glow above it.
@@ -312,13 +313,14 @@ impl Renderer {
         } else {
             self.draw_body(c, fr, it, bp, xf, page);
         }
+        (self.stats.items, self.stats.glyphs) = (items, glyphs);
     }
 
     /// The silhouette (drawn in `fr`, already moved by the effect's offset) grown by `grow`
     /// (spread space) around what it paints, as black coverage laid out on `c`'s device pixels,
     /// at a coarser grid (each mask pixel covering several device pixels) when `grow` is about
     /// 1022 device pixels or more, or when the area would exceed `MAX_SIDE` a side or
-    /// [`MAX_MASK_PIXELS`] in all. `reach` is the spread-space box of what the object paints, before
+    /// the spread mask's working-memory budget. `reach` is the spread-space box of what the object paints, before
     /// the move. `sigma` is the blur the mask goes through: what lies that far (3σ) outside `c`
     /// still blurs into it, so it is drawn. Returns the mask and where it goes on `c` (top-left
     /// corner, device pixels per mask pixel), or `None` when none of it reaches `c`.
@@ -333,10 +335,10 @@ impl Renderer {
     ) -> Option<(Arc<Pixmap>, f64, f64, f64)> {
         let grow_px = grow / fr.px;
         let blur_px = bound(sigma).max(0.0) * 3.0 / fr.px;
-        // Within the same pixel budget as a coverage mask: the mask and `dilate`'s buffers grow with it.
+        // Include the distance transform and its line scratch, not only the RGBA mask.
         let area = fr.view.transform_rect_bbox(reach).inflate(grow_px + 2.0, grow_px + 2.0);
         let window = Rect::new(0.0, 0.0, f64::from(c.width()), f64::from(c.height())).inflate(grow_px + blur_px + 2.0, grow_px + blur_px + 2.0);
-        let o = mask_area(area, window, grow_px + 2.0)?;
+        let o = mask_area(area, window, grow_px + 2.0, MAX_GROW_MASK_PIXELS)?;
         let mut pm = self.draw_offscreen(fr, &o, None, |me, c, fr| me.draw_silhouette(c, fr, who));
         let coverage: Vec<u8> = pm.data().iter().map(|p| p.a).collect();
         let grown = dilate(&coverage, usize::from(o.width), usize::from(o.height), grow_px / o.scale);
@@ -1130,14 +1132,14 @@ pub(crate) fn group_reach(it: &Item, xf: Affine) -> Rect {
 /// than it did. Exact Euclidean distances (Felzenszwalb and Huttenlocher's transform), seeded
 /// with sub-pixel distances from the antialiased edge.
 ///
-/// Partial opacity is kept apart from edge coverage: a pixel's level is the most alpha within a
-/// square around it, of half-width one pixel more than the radius (rounded up), its edge coverage is its alpha against that level, and what the
+/// Partial opacity is kept apart from edge coverage: a pixel's level is the most alpha among its
+/// immediate neighbours, its edge coverage is its alpha against that level, and what the
 /// growth adds reaches at most the level of the nearest painted pixel. A uniformly half-transparent
 /// shape grows as a half-transparent shape; an opaque one grows opaque.
 fn dilate(coverage: &[u8], w: usize, h: usize, radius: f64) -> Vec<u8> {
     const FAR: f64 = 1e20;
-    // The level: the most alpha within the radius (a square around the pixel, one pixel wider).
-    let k = (radius.max(0.0).ceil() as usize + 1).min(w.max(h));
+    // Antialiasing is local; the growth radius must not change a source pixel's opacity estimate.
+    let k = 1.min(w.max(h));
     let mut level = coverage.to_vec();
     let mut buf = Vec::with_capacity(w.max(h));
     for y in 0..h {
@@ -1163,7 +1165,7 @@ fn dilate(coverage: &[u8], w: usize, h: usize, radius: f64) -> Vec<u8> {
     };
     let mut d: Vec<f64> = coverage.iter().zip(&level).map(|(&a, &l)| seed(a, l)).collect();
     // The level of each pixel's nearest painted pixel, carried along with the distances.
-    let mut near: Vec<u8> = level.clone();
+    let mut near = level;
     let n = w.max(h);
     let (mut line, mut out) = (vec![0.0; n], vec![0.0; n]);
     let (mut v, mut z, mut from) = (vec![0usize; n], vec![0.0; n + 1], vec![0usize; n]);
@@ -1261,6 +1263,10 @@ fn distance_1d(f: &[f64], out: &mut [f64], v: &mut [usize], z: &mut [f64], from:
 
 /// The most pixels a coverage mask drawn offscreen ([`mask_offscreen`]) holds: 4096 × 4096.
 const MAX_MASK_PIXELS: f64 = 4096.0 * 4096.0;
+const MAX_GROW_MASK_BYTES: usize = 64 << 20;
+const GROW_PIXEL_BYTES: usize = std::mem::size_of::<vello_cpu::color::PremulRgba8>() + std::mem::size_of::<f64>() + 3;
+const GROW_LINE_BYTES: usize = 3 * std::mem::size_of::<usize>() + 3 * std::mem::size_of::<f64>() + 3;
+const MAX_GROW_MASK_PIXELS: f64 = ((MAX_GROW_MASK_BYTES - GROW_LINE_BYTES * (crate::MAX_SIDE as usize + 1)) / GROW_PIXEL_BYTES) as f64;
 
 /// The offscreen image an object's coverage is drawn in to build an effect's mask: `reach` (device
 /// pixels) widened by `spread`, within the window widened the same way, as [`offscreen`] finds it,
@@ -1268,21 +1274,27 @@ const MAX_MASK_PIXELS: f64 = 4096.0 * 4096.0;
 /// [`MAX_MASK_PIXELS`] in all. `None` when none of it shows.
 fn mask_offscreen(reach: Rect, spread: f64, width: u16, height: u16) -> Option<Offscreen> {
     let screen = Rect::new(0.0, 0.0, f64::from(width), f64::from(height)).inflate(spread, spread);
-    mask_area(reach.inflate(spread, spread), screen, spread)
+    mask_area(reach.inflate(spread, spread), screen, spread, MAX_MASK_PIXELS)
 }
 
 /// [`mask_offscreen`] for the area `area` (device pixels) within `window`, at a resolution that
 /// keeps the blur's `spread` within [`MAX_BLUR_SPREAD`].
-fn mask_area(area: Rect, window: Rect, spread: f64) -> Option<Offscreen> {
+fn mask_area(area: Rect, window: Rect, spread: f64, pixel_budget: f64) -> Option<Offscreen> {
     let r = area.intersect(window);
     let (x0, y0) = (r.x0.floor(), r.y0.floor());
     let (w, h) = (r.x1.ceil() - x0, r.y1.ceil() - y0);
-    if !(w >= 1.0 && h >= 1.0) {
+    if !(w >= 1.0 && h >= 1.0 && w.is_finite() && h.is_finite()) {
         return None;
     }
-    let scale = (spread / MAX_BLUR_SPREAD).max(1.0).max(w.max(h) / crate::MAX_SIDE as f64).max((w * h / MAX_MASK_PIXELS).sqrt());
-    let side = |len: f64| (len / scale).ceil().clamp(1.0, crate::MAX_SIDE as f64);
-    Some(Offscreen { x0, y0, scale, width: side(w) as u16, height: side(h) as u16 })
+    let mut scale = (spread / MAX_BLUR_SPREAD).max(1.0).max(w.max(h) / crate::MAX_SIDE as f64).max((w * h / pixel_budget).sqrt());
+    loop {
+        let side = |len: f64| (len / scale).ceil().clamp(1.0, crate::MAX_SIDE as f64) as u16;
+        let (width, height) = (side(w), side(h));
+        if f64::from(width) * f64::from(height) <= pixel_budget {
+            return Some(Offscreen { x0, y0, scale, width, height });
+        }
+        scale *= 1.01;
+    }
 }
 
 /// `pm`'s coverage shrunk by `r` pixels: each pixel takes the smallest alpha within an octagon of
@@ -1429,6 +1441,32 @@ mod tests {
         assert_eq!(opaque[15 * w + 25], 0);
         // The half-covered column is the opaque shape's edge: growth counts from its middle.
         assert!((100..160).contains(&opaque[15 * w + 23]), "{}", opaque[15 * w + 23]);
+    }
+
+    #[test]
+    fn a_distant_opaque_region_does_not_strengthen_a_translucent_edge() {
+        let (w, h) = (30, 10);
+        let half: Vec<u8> = (0..w * h).map(|i| if (10..14).contains(&(i % w)) { 128 } else { 0 }).collect();
+        let mut mixed = half.clone();
+        for y in 0..h {
+            mixed[y * w + 14] = 255;
+        }
+        let isolated = dilate(&half, w, h, 3.0);
+        let grown = dilate(&mixed, w, h, 3.0);
+        assert_eq!(grown[5 * w + 8], isolated[5 * w + 8]);
+        assert_eq!(grown[5 * w + 8], 128);
+        assert_eq!(grown[5 * w + 14], 255);
+    }
+
+    #[test]
+    fn spread_masks_fit_the_peak_working_memory_budget_without_cropping() {
+        for area in [Rect::new(0.0, 0.0, 20_000.0, 20_000.0), Rect::new(0.0, 0.0, 65_535.0, 100.0)] {
+            let o = mask_area(area, area, 10.0, MAX_GROW_MASK_PIXELS).unwrap();
+            let (w, h) = (usize::from(o.width), usize::from(o.height));
+            let peak = w * h * GROW_PIXEL_BYTES + (w.max(h) + 1) * GROW_LINE_BYTES;
+            assert!(peak <= MAX_GROW_MASK_BYTES, "{peak}");
+            assert!(o.x0 + o.scale * w as f64 >= area.x1 && o.y0 + o.scale * h as f64 >= area.y1);
+        }
     }
 
     #[test]
@@ -1943,6 +1981,7 @@ mod tests {
             let b = fresh.render(d, &cache, &placed, size, view, &opts);
             let worst = a.pixels.iter().zip(&b.pixels).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
             assert!(worst <= 1, "{size:?} {view:?}: off by {worst}");
+            assert_eq!(r.stats.glyphs, fresh.stats.glyphs, "silhouette cache misses do not count extra glyphs");
         };
         // Another test's system font scan finishing composes the story again. It finishes once, so
         // start over when it did.

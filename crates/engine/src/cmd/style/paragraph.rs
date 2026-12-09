@@ -414,7 +414,7 @@ pub(super) fn apply_para(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("style.paragraph.apply", format!("no paragraph style `{name}`")));
     }
     let targets = crate::cmd::text::format_targets_pub(s);
-    s.edit(|d, _| {
+    s.edit_with_endnote_copyback(false, |d, _| {
         let styles = d.styles.clone();
         let (style_para, style_chars) = styles.resolve_para_style(&name);
         // Minimum ≤ Desired ≤ Maximum holds in each justification row the style changes in a

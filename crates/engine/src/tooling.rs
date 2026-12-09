@@ -377,6 +377,9 @@ impl Session {
                     st.bump_revision();
                 }
             }
+            if self.prefs.smart_text_reflow {
+                self.record_reflow_removal(Some(&it.doc));
+            }
             let entry = HistoryEntry { label: it.label, doc: it.doc, selection: it.selection };
             self.record_undo_entry(entry);
         }
