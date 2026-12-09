@@ -263,9 +263,13 @@ fn is_rect(page: &craft_pdf::syntax::object::Dict<'_>, key: &[u8]) -> bool {
 }
 
 /// The document information's `GTS_PDFXVersion` (`PDF/X-4`, `PDF/X-1:2003`, …), read as an
-/// object; `None` when the file can't be read or doesn't name one.
-pub fn pdfx_version(pdf: &[u8]) -> Option<String> {
-    info_text(pdf, &craft_pdf::syntax::Pdf::new(pdf.to_vec()).ok()?, b"GTS_PDFXVersion")
+/// object. Returns `Ok(None)` for a readable PDF with no declaration, and an error for an unreadable PDF.
+pub fn pdfx_version(pdf: &[u8]) -> Result<Option<String>, &'static str> {
+    let file = craft_pdf::syntax::Pdf::new(pdf.to_vec()).map_err(|_| "invalid or unreadable PDF")?;
+    if file.pages().is_empty() {
+        return Err("invalid PDF: no readable pages");
+    }
+    Ok(info_text(pdf, &file, b"GTS_PDFXVersion"))
 }
 
 /// The XMP namespaces the PDF/X-4 check reads, by URI, with the prefixes it names them by.
