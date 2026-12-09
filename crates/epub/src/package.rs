@@ -5,7 +5,7 @@ use super::css::stylesheet_with;
 use super::fonts::font_file;
 use super::html::{Body, body_html};
 use super::markup::{EpubError, language_tag, story_markup, xml_attr, xml_text};
-use super::story_writer::{MAX_DEPTH, visible_table};
+use super::story_writer::{MAX_DEPTH, MAX_VARIABLE_BYTES, expand_variables, visible_table};
 use super::{BTreeMap, Block, Document, EpubOptions, reading_order};
 use designcraft_doc::{ENDNOTE_REF, FOOTNOTE_REF, Story};
 
@@ -19,14 +19,16 @@ pub fn contents_title(language: &str) -> &'static str {
 /// English.
 fn text_language<'a>(doc: &Document, stories: impl Iterator<Item = &'a Story>) -> &'static str {
     let mut chars = BTreeMap::new();
+    let mut left = MAX_VARIABLE_BYTES;
     for story in stories {
-        count_languages(doc, story, 0, &mut chars);
+        count_languages(doc, story, 0, &mut chars, &mut left);
     }
     chars.into_iter().max_by_key(|(_, n)| *n).map_or("en", |(tag, _)| tag)
 }
 
-/// Add the characters of `story` per language, leaving out what [`StoryWriter`] leaves out.
-fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTreeMap<&'static str, usize>) {
+/// Add the characters of `story` per language, leaving out what [`StoryWriter`] leaves out and
+/// counting a variable as the value it exports (`left` is the budget for those, as in the writer).
+fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTreeMap<&'static str, usize>, left: &mut usize) {
     let runs: Vec<_> = story.runs().collect();
     for (para, format) in story.para_ranges().into_iter().zip(&story.paras) {
         let base = doc.styles.resolve_para(format).1;
@@ -37,7 +39,12 @@ fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTre
             }
             if let Some(tag) = designcraft_doc::language_tag(&doc.styles.resolve_char(&base, f).language) {
                 let text = story.text.get(r.start.max(para.start)..r.end.min(para.end)).unwrap_or_default();
-                *chars.entry(tag).or_default() += text.chars().count();
+                let n = if text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) {
+                    expand_variables(doc, text, left).chars().count()
+                } else {
+                    text.chars().count()
+                };
+                *chars.entry(tag).or_default() += n;
             }
         }
         let text = story.text.get(para.clone()).unwrap_or_default();
@@ -45,7 +52,7 @@ fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTre
             && let Some(table) = visible_table(doc, story, format, &base, &para, text)
         {
             for cell in &table.cells {
-                count_languages(doc, &cell.text, depth + 1, chars);
+                count_languages(doc, &cell.text, depth + 1, chars, left);
             }
         }
     }
@@ -54,7 +61,7 @@ fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTre
         for (mark, notes) in [(FOOTNOTE_REF, &story.notes), (ENDNOTE_REF, &story.endnotes)] {
             for ((at, _), note) in story.text.match_indices(mark).zip(notes) {
                 if shown.get(shown.partition_point(|s| s.end <= at)).is_some_and(|s| s.contains(&at)) {
-                    count_languages(doc, &note.text, depth + 1, chars);
+                    count_languages(doc, &note.text, depth + 1, chars, left);
                 }
             }
         }
@@ -152,8 +159,10 @@ pub fn export_fixed_epub(doc: &Document, pages: &[FixedPage], opts: &EpubOptions
 /// Export the document as a reflowable EPUB 3.
 pub fn export_epub(doc: &Document, opts: &EpubOptions) -> Result<Vec<u8>, EpubError> {
     let title = capped_title(opts.title.clone().unwrap_or_else(|| doc.metadata_title().to_string()));
+    // The endnote frame's text is generated from the endnotes, which are counted with their stories.
     let exported = reading_order(doc).into_iter().filter_map(|block| match block {
-        Block::Story(id) => doc.story(id),
+        Block::Story(id) if doc.endnote_story != Some(id) => doc.story(id),
+        Block::Story(_) => None,
         Block::Image(_) => None,
     });
     let text_lang = text_language(doc, exported);

@@ -81,7 +81,7 @@ pub(crate) struct StoryWriter<'a, 'f> {
 
 /// Bytes of variable values one export may write: one stored value referenced many times would
 /// otherwise multiply into the output.
-const MAX_VARIABLE_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_VARIABLE_BYTES: usize = 64 * 1024 * 1024;
 
 impl<'a, 'f> StoryWriter<'a, 'f> {
     pub(crate) fn new(doc: &'a Document, epub: bool, img_src: Option<&'f dyn Fn(&str, &str, &[u8]) -> String>) -> Self {
@@ -495,25 +495,28 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
     }
 }
 
-/// Run text with variables replaced by their values; `left` is what the export may still write
-/// of them (a value that doesn't fit is left out).
+/// `raw` with variables replaced by their values; `left` is what the export may still write of
+/// them (a value that doesn't fit is left out).
+pub(crate) fn expand_variables(doc: &Document, raw: &str, left: &mut usize) -> String {
+    raw.chars()
+        .map(|c| match designcraft_doc::vars::var_index(c) {
+            Some(i) => {
+                let v = doc.variable_value(i, None).unwrap_or_default();
+                if v.len() > *left {
+                    return String::new();
+                }
+                *left -= v.len();
+                v
+            }
+            None => c.to_string(),
+        })
+        .collect()
+}
+
+/// Run text with variables replaced by their values (see [`expand_variables`]).
 fn run_text(doc: &Document, raw: &str, left: &mut usize) -> String {
     if raw.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) {
-        let sub: String = raw
-            .chars()
-            .map(|c| match designcraft_doc::vars::var_index(c) {
-                Some(i) => {
-                    let v = doc.variable_value(i, None).unwrap_or_default();
-                    if v.len() > *left {
-                        return String::new();
-                    }
-                    *left -= v.len();
-                    v
-                }
-                None => c.to_string(),
-            })
-            .collect();
-        story_markup(&sub)
+        story_markup(&expand_variables(doc, raw, left))
     } else {
         story_markup(raw)
     }

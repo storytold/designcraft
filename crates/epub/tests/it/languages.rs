@@ -2,6 +2,7 @@ use std::io::{Cursor, Read};
 
 use designcraft_doc::build::NewDocument;
 use designcraft_doc::geom::Rect;
+use designcraft_doc::vars::{TextVariable, VarKind, var_char};
 use designcraft_doc::{Article, ChangeMark, Document, ItemId, ParaFormat, SpreadRef, Story, StoryId, Table};
 use designcraft_epub::{EpubOptions, FixedPage, export_epub, export_fixed_epub};
 
@@ -93,5 +94,34 @@ fn fixed_layout_takes_the_language_from_the_printed_pages_not_the_articles() {
     doc.articles.push(Article { name: "A".into(), items: vec![caption], export: true });
     let page = FixedPage { png: Vec::new(), width: 612.0, height: 792.0, text: String::new() };
     let opf = package(export_fixed_epub(&doc, &[page], &EpubOptions::default()).unwrap());
+    assert!(opf.contains(">en"), "{opf}");
+}
+
+#[test]
+fn a_variable_counts_as_the_text_it_exports() {
+    let mut doc = Document::new(&NewDocument::default());
+    add(&mut doc, 36.0, ENGLISH, "English: USA");
+    doc.text_variables.push(TextVariable {
+        name: "v".into(),
+        kind: VarKind::Custom { text: GERMAN.into() },
+        before: String::new(),
+        after: String::new(),
+    });
+    let marker = var_char(doc.variable("v").unwrap()).unwrap().to_string();
+    add(&mut doc, 120.0, &marker, "German: 2006 Reform");
+    let opf = package(export_epub(&doc, &EpubOptions::default()).unwrap());
+    assert!(opf.contains(">de"), "{opf}");
+}
+
+#[test]
+fn the_generated_endnote_story_is_not_counted_twice() {
+    let mut doc = Document::new(&NewDocument::default());
+    let (_, id) = add(&mut doc, 36.0, ENGLISH, "English: USA");
+    let note = "Eine deutsche Notiz.";
+    doc.story_mut(id).unwrap().insert_endnote(ENGLISH.len(), note, ParaFormat::default()).unwrap();
+    doc.styles_mut().paragraph.iter_mut().for_each(|p| p.chars.language = Some("German: 2006 Reform".into()));
+    let (_, generated) = add(&mut doc, 120.0, note, "German: 2006 Reform");
+    doc.endnote_story = Some(generated);
+    let opf = package(export_epub(&doc, &EpubOptions::default()).unwrap());
     assert!(opf.contains(">en"), "{opf}");
 }
