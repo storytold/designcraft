@@ -713,11 +713,11 @@ mod tests {
             let mut f = zip.by_index(i).unwrap();
             let mut part = String::new();
             f.read_to_string(&mut part).unwrap();
-            if f.name() == "Resources/Styles.xml" {
+            if f.name().unwrap() == "Resources/Styles.xml" {
                 assert!(part.contains("</RootParagraphStyleGroup>"));
                 part = part.replace("</RootParagraphStyleGroup>", &style);
             }
-            out.start_file(f.name(), zip::write::SimpleFileOptions::default()).unwrap();
+            out.start_file(f.name().unwrap(), zip::write::SimpleFileOptions::default()).unwrap();
             out.write_all(part.as_bytes()).unwrap();
         }
         let (d, warnings) = import_report(&out.finish().unwrap().into_inner(), None).unwrap();
