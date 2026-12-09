@@ -3991,6 +3991,53 @@ fn hidden_characters_follow_frame_layer_and_group_visibility() {
     assert!(marks(&app, &grouped).is_empty(), "hidden groups draw no child marks");
 }
 
+/// Type on a path: the marks follow the path with the text, not the straight line it is set on.
+#[test]
+fn hidden_characters_follow_type_on_a_path() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    // An arch: up from (100, 400) over (300, 200) and down to (500, 400).
+    let anchors =
+        json!([{"p": [100, 400], "out": [100, 250]}, {"p": [300, 200], "in": [200, 200], "out": [400, 200]}, {"p": [500, 400], "in": [500, 250]}]);
+    let id = app.run("path.create", json!({"anchors": anchors})).unwrap()["id"].as_u64().unwrap();
+    app.run("type.onPath", json!({"id": id, "text": "AAAA BBBB CCCC DDDD EEEE"})).unwrap();
+    let doc = (*app.session.active().unwrap().doc).clone();
+    let layout = CanvasLayout::new(&doc, false);
+    let ctx = egui::Context::default();
+    let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View::default());
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw_hidden_characters(&app, ui.painter(), &xf, &doc, &layout));
+    out.textures_delta.clear();
+    // Where each mark is anchored: the bottom of its text, at its centre (spaces) or its start.
+    let marks: Vec<(String, Pos2)> = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => {
+                let r = t.galley.rect.translate(t.pos.to_vec2());
+                let mark = t.galley.text().to_owned();
+                let x = if mark == "·" { r.center().x } else { r.left() };
+                Some((mark, Pos2::new(x, r.bottom())))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(marks.iter().filter(|(m, _)| m == "·").count(), 4, "{marks:?}");
+    assert!(marks.iter().any(|(m, _)| m == "#"), "{marks:?}");
+    // The arch on screen, finely sampled.
+    let it = doc.item(designcraft_doc::ItemId(id)).unwrap();
+    let a = layout.slots[0].xf * it.xf;
+    let warp = designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), false);
+    let n = 400;
+    let arch: Vec<Pos2> = (0..=n).filter_map(|k| warp.at(warp.length() * f64::from(k) / f64::from(n))).map(|(p, _)| xf.to_screen(a * p)).collect();
+    // Every mark sits on the arch (within its own height), and the spaces climb and fall with it.
+    for (mark, p) in &marks {
+        let d = arch.iter().map(|q| q.distance(*p)).fold(f32::INFINITY, f32::min);
+        assert!(d < 12.0, "{mark} at {p:?} is {d} px off the path");
+    }
+    let ys: Vec<f32> = marks.iter().filter(|(m, _)| m == "·").map(|(_, p)| p.y).collect();
+    assert!(ys.iter().fold(f32::INFINITY, |a, &b| a.min(b)) < ys.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b)) - 20.0, "{ys:?}");
+}
+
 /// Parent editing and viewport culling must not paint marks for a spread absent from the layout.
 #[test]
 fn hidden_characters_only_paint_laid_out_spreads() {
@@ -4661,4 +4708,80 @@ fn selected_frame_handle_wins_over_overlapping_ruler_and_column_guides() {
     assert!((guide2 - anchor_x).abs() < 1e-6, "guide under direct-selection anchor did not move");
     let tl_x = h.state().app.session.doc().unwrap().doc.item(id).unwrap().path.subpaths[0].anchors[0].p.x;
     assert!(tl_x > anchor_x + 5.0, "direct-selection anchor moved over the guide: {tl_x} vs {anchor_x}");
+}
+
+#[test]
+fn type_tool_table_edge_hover_and_click_selects_tracks_with_arrow_cursor() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let fid =
+        designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [72, 72, 432, 400], "content": "text"})).unwrap()["id"].as_u64().unwrap());
+    app.run("table.insert", json!({"rows": 3, "cols": 3})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+    app.session.set_tool("type");
+
+    let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
+    h.run_steps(4);
+
+    let (col_pos, row_pos, corner_pos) = {
+        let app = &h.state().app;
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        let loc = st.doc.find(fid).unwrap();
+        let it = st.doc.item_at(&loc).unwrap();
+        let sid = it.text_frame().unwrap().story;
+        let cs = app.session.cache.get(&st.doc, sid, None);
+        let frag = &cs.frames[0].tables[0];
+        let to_canvas = layout.xf(loc.spread) * st.doc.parent_xf(&loc) * st.doc.text_xf(it);
+        let col1 = frag.cell(0, 1).unwrap().rect.center().x;
+        let row2 = frag.cell(2, 0).unwrap().rect.center().y;
+        (
+            xf.to_screen(to_canvas * Point::new(col1, frag.rect.y0 - 2.0)),
+            xf.to_screen(to_canvas * Point::new(frag.rect.x0 - 2.0, row2)),
+            xf.to_screen(to_canvas * Point::new(frag.rect.x0 - 2.5, frag.rect.y0 - 2.5)),
+        )
+    };
+
+    let click_at = |h: &mut Harness<'_, crate::test_window::Window>, p: Pos2| {
+        h.hover_at(p);
+        h.run_steps(2);
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.step();
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    };
+
+    // Hovering and clicking top edge of column 1 shows downward arrow and selects column 1.
+    h.hover_at(col_pos);
+    h.run_steps(2);
+    let ppp = h.ctx.pixels_per_point();
+    let expected_col_cursor = h.state_mut().app.cursors.get(Cursor::TableSelectS, ppp);
+    match crate::cursors::mode() {
+        crate::cursors::Mode::Os => {
+            let out = &h.output().platform_output;
+            assert_eq!(out.cursor_icon, egui::CursorIcon::ResizeSouth);
+            assert_eq!(out.cursor_image, expected_col_cursor);
+        }
+        crate::cursors::Mode::Painted => assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::None),
+        crate::cursors::Mode::System => assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeSouth),
+    }
+    click_at(&mut h, col_pos);
+    assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(0, 1, 2, 1));
+
+    // Hovering and clicking left edge of row 2 shows rightward arrow and selects row 2.
+    h.hover_at(row_pos);
+    h.run_steps(2);
+    let expected_row_cursor = h.state_mut().app.cursors.get(Cursor::TableSelectE, ppp);
+    if crate::cursors::mode() == crate::cursors::Mode::Os {
+        let out = &h.output().platform_output;
+        assert_eq!(out.cursor_icon, egui::CursorIcon::ResizeEast);
+        assert_eq!(out.cursor_image, expected_row_cursor);
+    }
+    click_at(&mut h, row_pos);
+    assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(2, 0, 2, 2));
+
+    // Clicking top-left corner selects the whole table.
+    click_at(&mut h, corner_pos);
+    assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(0, 0, 2, 2));
 }

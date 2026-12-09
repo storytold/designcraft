@@ -361,6 +361,63 @@ fn a_pdf_page_placed_with_two_crops_imports_as_two_assets() {
     assert_eq!(reads.get(), 2);
 }
 
+/// A graphic frame showing page 1 of `insert.pdf` cropped to its bounding box, which InDesign
+/// recorded as `b` (`GraphicBounds`: x0, y0, x1, y1 in the page's user space). The box's corner
+/// sits at `n`, 0 in the frame.
+fn content_pdf_frame(n: usize, x: f64, b: [f64; 4]) -> String {
+    let [l, t, r, bottom] = b;
+    format!(
+        r#"<Rectangle Self="r{n}" ItemLayer="L1" ItemTransform="1 0 0 1 {x} 0" ContentType="GraphicType">
+      <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="0 30"/><PathPointType Anchor="40 30"/><PathPointType Anchor="40 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <PDF Self="im{n}" ItemTransform="1 0 0 1 {} {}">
+        <Properties><GraphicBounds Left="{l}" Top="{t}" Right="{r}" Bottom="{bottom}"/></Properties>
+        <Link Self="lk{n}" LinkResourceURI="file:/art/insert.pdf" LinkResourceFormat="$ID/PDF" StoredState="Normal"/>
+        <PDFAttribute PageNumber="1" PDFCrop="CropContentVisibleLayers" TransparentBackground="true"/>
+      </PDF>
+    </Rectangle>"#,
+        n as f64 - l,
+        -t
+    )
+}
+
+/// Each placement of a Bounding Box crop was sized against the box recorded with it. Two boxes
+/// for one linked page are two assets, also after a save's compaction; the same box shares one.
+/// Export writes each box back as its `GraphicBounds`, with the transform to match, so reading
+/// the package again keeps the boxes and where each graphic sits.
+#[test]
+fn bounding_box_crops_recorded_with_different_boxes_keep_their_own_assets() {
+    let bytes = b"%PDF-1.7\n% fixture".to_vec();
+    let reader = |p: &str| p.ends_with("insert.pdf").then(|| bytes.clone());
+    let (a, b) = ([90.0, 522.0, 130.0, 552.0], [80.0, 512.0, 120.0, 542.0]);
+    let frames = vec![content_pdf_frame(1, 0.0, a), content_pdf_frame(2, 100.0, b), content_pdf_frame(3, 200.0, a)];
+    let mut d = import_idml_with(&package(&frames), &reader).unwrap();
+    let recorded = |d: &Document, id| d.assets.get(&id).and_then(|x| x.pdf_recorded_box);
+    let p = placements(&d);
+    assert_eq!([recorded(&d, p[0].0), recorded(&d, p[1].0)], [Some(a), Some(b)]);
+    assert_ne!(p[0].0, p[1].0, "another recorded box is another asset");
+    assert_eq!(p[0].0, p[2].0, "the same box shares one asset");
+    d.compact_assets();
+    assert_eq!(d.assets.len(), 2, "compaction keeps the two boxes apart");
+
+    let out = export_idml_with(&d, &ExportOptions { embed_images: false });
+    let spread = super::zip_text(&out, "Spreads/");
+    for bounds in
+        [r#"<GraphicBounds Left="90" Top="522" Right="130" Bottom="552"/>"#, r#"<GraphicBounds Left="80" Top="512" Right="120" Bottom="542"/>"#]
+    {
+        assert!(spread.contains(bounds), "{bounds} in {spread}");
+    }
+    let back = import_idml_with(&out, &reader).unwrap();
+    assert_eq!(back.assets.len(), 2);
+    let q = placements(&back);
+    assert_eq!(q.len(), 3);
+    for ((i0, _, x0), (i1, _, x1)) in p.iter().zip(&q) {
+        assert_eq!(recorded(&d, *i0), recorded(&back, *i1));
+        assert!(x0.as_coeffs().iter().zip(x1.as_coeffs()).all(|(a, b)| (a - b).abs() < 1e-9), "{x0:?} {x1:?}");
+    }
+}
+
 /// The swatch applied to a placed image (`<Image FillColor FillTint>`) colours a greyscale or
 /// bitmap image in InDesign (#1094). Black at 100%, InDesign's own value for an image nobody
 /// coloured, and None leave the image as it is, like a missing attribute.
@@ -449,4 +506,60 @@ fn an_unlinked_image_is_embedded_past_the_embed_limit() {
     assert!(warnings.is_empty(), "{warnings:?}");
     let back = import_idml_with(&out, &|_: &str| None).unwrap();
     assert!(!back.assets.is_empty() && back.assets.values().all(|a| a.data.load().unwrap().as_slice() == bytes.as_slice()));
+}
+
+/// A PDF-compatible Illustrator file (a PDF with Illustrator private data, as `.ai` files are
+/// saved by default) is a PDF: it keeps the placed crop, so a content crop sizes it as InDesign does.
+#[test]
+fn a_pdf_compatible_illustrator_file_keeps_its_pdf_crop() {
+    let bytes = b"%PDF-1.6\n1 0 obj << /AIPrivateData1 2 0 R >> endobj\n% fixture".to_vec();
+    let reader = |p: &str| p.ends_with("insert.pdf").then(|| bytes.clone());
+    let d = import_idml_with(&package(&[pdf_frame(1, 0.0, 1, "CropContentVisibleLayers")]), &reader).unwrap();
+    let p = placements(&d);
+    let a = d.assets.get(&p[0].0).unwrap();
+    assert_eq!(a.mime, "application/pdf");
+    assert_eq!(a.pdf_crop, PdfCrop::ContentVisible);
+    assert!(a.content_box_pending(), "the content box is found from the PDF after import");
+}
+
+/// A placeable WMF holding one META_STRETCHDIB record of a 2×1 24-bit DIB (red, then blue).
+fn wmf_with_bitmap() -> Vec<u8> {
+    let mut dib = Vec::new();
+    for v in [40u32, 2, 1] {
+        dib.extend_from_slice(&v.to_le_bytes());
+    }
+    dib.extend_from_slice(&[1, 0, 24, 0]);
+    dib.extend_from_slice(&[0; 24]);
+    dib.extend_from_slice(&[0, 0, 255, 255, 0, 0, 0, 0]);
+    let mut w = vec![0xD7, 0xCD, 0xC6, 0x9A];
+    w.extend_from_slice(&[0; 18]);
+    w.extend_from_slice(&[1, 0, 9, 0, 0, 3]);
+    w.extend_from_slice(&[0; 12]);
+    let words = (6 + 22 + dib.len()) / 2;
+    w.extend_from_slice(&u32::try_from(words).unwrap().to_le_bytes());
+    w.extend_from_slice(&0x0F43u16.to_le_bytes());
+    w.extend_from_slice(&0x00CC_0020u32.to_le_bytes()); // SRCCOPY
+    w.extend_from_slice(&[0; 18]);
+    w.extend_from_slice(&dib);
+    w.extend_from_slice(&[3, 0, 0, 0, 0, 0]);
+    w
+}
+
+/// A screenshot pasted into InDesign from the Windows clipboard is an embedded `<WMF>`: it draws
+/// the bitmap it holds (#2829), where it used to import as bytes nothing could decode.
+#[test]
+fn an_embedded_wmf_draws_its_bitmap() {
+    let contents = format!("<Contents><![CDATA[{}]]></Contents>", base64_encode(&wmf_with_bitmap()));
+    let wmf = format!(
+        r#"<WMF Self="wm1" ItemTransform="0.62 0 0 0.6 0 0">
+        <Properties>{contents}<GraphicBounds Left="0" Top="0" Right="40" Bottom="30"/></Properties>
+      </WMF>"#
+    );
+    let d = import_idml_with(&package(&[frame(1, 0.0, 0.0, &wmf)]), &|_: &str| None).unwrap();
+    let Some(Content::Graphic(g)) = d.spreads[0].items.first().map(|i| &i.content) else { panic!("no graphic") };
+    let asset = &d.assets[&g.asset];
+    assert_eq!((asset.mime.as_str(), asset.pixels), ("image/bmp", Some((2, 1))));
+    let rgba = designcraft_images::decode_rgba(asset.data.embedded_bytes().unwrap()).expect("the WMF's bitmap decodes");
+    assert_eq!((rgba.get_pixel(0, 0).0, rgba.get_pixel(1, 0).0), ([255, 0, 0, 255], [0, 0, 255, 255]));
+    assert_eq!(g.size, (40.0, 30.0));
 }

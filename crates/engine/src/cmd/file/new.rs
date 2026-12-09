@@ -89,6 +89,7 @@ impl Session {
                 self.active = Some(self.docs.len() - 1);
             }
         }
+        self.sync_tool_doc();
         self.new_document_preview = Some((uid, previous));
         Ok(uid)
     }
@@ -116,6 +117,7 @@ impl Session {
             Some(a) if a > i => Some(a - 1),
             a => a,
         };
+        self.sync_tool_doc();
         Some(uid)
     }
 
@@ -132,6 +134,7 @@ impl Session {
             d.history.redo.clear();
         }
         self.active = Some(i);
+        self.sync_tool_doc();
         Some(i)
     }
 }
