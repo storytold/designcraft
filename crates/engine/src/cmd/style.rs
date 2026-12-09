@@ -452,6 +452,59 @@ pub fn specs() -> Vec<CommandSpec> {
                 ok()
             })
         }),
+        cmd!(
+            "swatch.move",
+            "Move Swatches",
+            [],
+            None,
+            "{swatches: [names], group: name | null (top level), before: name | null (at the end)} — reorders the Swatches panel",
+            has_doc,
+            |s, p| {
+                let names: Vec<String> = p
+                    .get("swatches")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+                let group = str_param(p, "group").map(str::to_string);
+                let before = str_param(p, "before").map(str::to_string);
+                s.edit(|d, _| {
+                    if names.is_empty() {
+                        return Err(bad("swatch.move", "no swatches to move"));
+                    }
+                    // The special swatches ([None], [Paper], [Black], [Registration]) keep their places, as InDesign's do.
+                    for n in &names {
+                        if d.swatch(n).is_none_or(|w| w.locked || w.hidden) {
+                            return Err(bad("swatch.move", format!("`{n}` can't move")));
+                        }
+                    }
+                    if let Some(g) = &group
+                        && !d.color_groups.iter().any(|x| x.name == *g)
+                    {
+                        return Err(bad("swatch.move", format!("no color group `{g}`")));
+                    }
+                    let before = before.filter(|b| !names.contains(b));
+                    for g in &mut d.color_groups {
+                        g.swatches.retain(|w| !names.contains(w));
+                    }
+                    match group.and_then(|g| d.color_groups.iter_mut().find(|x| x.name == g)) {
+                        Some(g) => {
+                            let at = before.and_then(|b| g.swatches.iter().position(|w| *w == b)).unwrap_or(g.swatches.len());
+                            g.swatches.splice(at..at, names.iter().cloned());
+                        }
+                        // The top level shows the swatches outside groups in the document's order.
+                        None => {
+                            let (mut moved, mut rest): (Vec<Swatch>, Vec<Swatch>) =
+                                std::mem::take(&mut d.swatches).into_iter().partition(|w| names.contains(&w.name));
+                            moved.sort_by_key(|w| names.iter().position(|n| *n == w.name));
+                            let at = before.and_then(|b| rest.iter().position(|w| w.name == b)).unwrap_or(rest.len());
+                            rest.splice(at..at, moved);
+                            d.swatches = rest;
+                        }
+                    }
+                    ok()
+                })
+            }
+        ),
         cmd!("swatch.ungroupColorGroup", "Ungroup Color Group", [], None, "{name} — its swatches go back to the top level", has_doc, |s, p| {
             let name = str_param(p, "name").unwrap_or("").to_string();
             s.edit(|d, _| {

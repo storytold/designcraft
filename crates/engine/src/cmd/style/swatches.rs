@@ -432,6 +432,44 @@ mod color_group_tests {
         assert!(groups(&s).is_empty());
         assert!(s.doc().unwrap().doc.swatch(&a).is_some(), "ungrouping keeps the swatches");
     }
+
+    /// Swatches move among the loose ones, into a colour group at a place, and back out, each in one undo step; the
+    /// special swatches stay where they are.
+    #[test]
+    fn swatches_move_in_the_list_and_into_and_out_of_groups() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        for name in ["A", "B", "C"] {
+            s.execute("swatch.create", &json!({"name": name, "color": "#108080"})).unwrap();
+        }
+        let loose = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            d.swatches
+                .iter()
+                .filter(|w| !w.hidden && !d.color_groups.iter().any(|g| g.swatches.contains(&w.name)))
+                .map(|w| w.name.clone())
+                .filter(|n| ["A", "B", "C"].contains(&n.as_str()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(loose(&s), ["A", "B", "C"]);
+        let undo = |s: &Session| s.doc().unwrap().history.undo.len();
+        let before = undo(&s);
+        s.execute("swatch.move", &json!({"swatches": ["C"], "before": "A"})).unwrap();
+        assert_eq!(loose(&s), ["C", "A", "B"]);
+        assert_eq!(undo(&s), before + 1, "one undo step");
+        s.execute("swatch.move", &json!({"swatches": ["C"]})).unwrap();
+        assert_eq!(loose(&s), ["A", "B", "C"], "no `before`: the end");
+        s.execute("swatch.newColorGroup", &json!({"name": "G", "swatches": ["A"]})).unwrap();
+        s.execute("swatch.move", &json!({"swatches": ["B"], "group": "G", "before": "A"})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.color_groups[0].swatches, ["B", "A"]);
+        s.execute("swatch.move", &json!({"swatches": ["A"], "group": null, "before": "C"})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.color_groups[0].swatches, ["B"]);
+        assert_eq!(loose(&s), ["A", "C"]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.color_groups[0].swatches, ["B", "A"], "Undo puts it back in the group");
+        assert!(s.execute("swatch.move", &json!({"swatches": ["[Black]"], "before": "A"})).is_err(), "special swatches stay");
+        assert!(s.execute("swatch.move", &json!({"swatches": ["C"], "group": "Nope"})).is_err());
+    }
 }
 
 #[cfg(test)]

@@ -479,8 +479,8 @@ mod framework {
     use craft_ui_widgets::buttons::{Button, IconButton, ToggleButton};
     use craft_ui_widgets::contract::{
         ActivateOn, Bind, CollectionEvent, Common, Component, Cx, DropKind, DropOperation, DropPlace, Entry, Input, ListDrag, MeasureCx, NoValue,
-        Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, SelectMode, Show as _, ShowCollection as _,
-        ShowContainer as _, Sizing, Trigger,
+        Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, ReorderMove, ReorderRule, Role, SelectMode, Show as _,
+        ShowCollection as _, ShowContainer as _, Sizing, Trigger,
     };
     use craft_ui_widgets::display::{Divider, Elide, Icon, Shade, Text};
     use craft_ui_widgets::layout_components::Row;
@@ -803,6 +803,32 @@ mod framework {
         fn of_swatch(&self, name: &str) -> Option<RowKey> {
             self.0.iter().find(|row| row.key.swatch() == Some(name)).map(|row| row.key.clone())
         }
+
+        /// The first place a dragged swatch may land: after the special swatches that lead the list.
+        fn first_movable(&self, doc: &designcraft_doc::Document) -> usize {
+            let special = |row: &RowData| matches!(&row.key, RowKey::Swatch { group: None, name } if doc.swatch(name).is_some_and(|sw| sw.locked));
+            self.0.iter().take_while(|row| special(row)).count()
+        }
+    }
+
+    /// The command a drag in the list makes: the swatches it moved, the colour group they land in (`None`: the top level)
+    /// and the swatch they now stand before there (`None`: at its end).
+    fn move_action(rows: &Rows, mv: &ReorderMove<RowKey>) -> Option<Action> {
+        let names: Vec<&str> = mv.keys.iter().filter_map(RowKey::swatch).collect();
+        if names.is_empty() || names.len() != mv.keys.len() {
+            return None;
+        }
+        let group = match &mv.parent {
+            None => None,
+            Some(RowKey::Group(group)) => Some(group.clone()),
+            Some(RowKey::Swatch { .. }) => return None,
+        };
+        // `to` counts the rows that stay once the moved ones are taken out.
+        let before = rows.0.iter().map(|row| &row.key).filter(|key| !mv.keys.contains(key)).nth(mv.to).and_then(|key| match key {
+            RowKey::Swatch { group: in_group, name } if *in_group == group => Some(name.clone()),
+            _ => None,
+        });
+        Some(Action::Run("swatch.move", json!({"swatches": names, "group": group, "before": before})))
     }
 
     /// The temp-data key of a colour group's open state; the native list keeps the same.
@@ -918,6 +944,15 @@ mod framework {
             .can_rename(renamable)
             .current(fill_cur.as_deref().and_then(|name| rows.of_swatch(name)))
             .drag_payload(|drag: &ListDrag<RowKey>| drag.grabbed.swatch().map(|name| SwatchDrag(name.to_owned())))
+            // Swatches reorder by dragging, among the loose ones and into and out of colour groups. A folder doesn't move
+            // among the loose swatches, so folders don't drag; the special swatches drag only onto other targets (the
+            // Gradient ramp, the canvas) and keep their places at the top of the list.
+            .reorder(ReorderRule::new().into_groups())
+            .can_drag(|key: &RowKey| key.swatch().is_some())
+            .accepts(|drag: &ListDrag<RowKey>, _: Option<&RowKey>, insert: usize| {
+                let movable = |key: &RowKey| key.swatch().and_then(|name| doc.swatch(name)).is_some_and(|sw| !sw.locked && !sw.hidden);
+                drag.keys.iter().all(movable) && insert >= rows.first_movable(&doc)
+            })
             .takes_drop(DropKind::new::<GradientDrag>(DropPlace::Onto, |_, _| true))
             .takes_drop(DropKind::new::<GradientDrag>(DropPlace::Between, |_, _| true))
             .selection(Bind::bound(&mut selection))
@@ -975,6 +1010,7 @@ mod framework {
                     }
                 }
                 CollectionEvent::Rename(EditEvent::Commit { after, .. }) => renames.push(after),
+                CollectionEvent::Reorder(EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) => actions.extend(move_action(&rows, after)),
                 CollectionEvent::ContextMenu(request) => {
                     let key = request.key.clone();
                     ui.data_mut(|d| d.insert_temp(menu_id, key));
@@ -3853,6 +3889,82 @@ mod framework_panel_tests {
         let g = gradient(&h).expect("the click gives the fill a gradient");
         assert_eq!(g.stops.len(), 3, "White, the new stop, Black");
         assert!(g.stops[0].offset < g.stops[1].offset && g.stops[1].offset < g.stops[2].offset);
+    }
+
+    /// A swatch dragged up the list onto the top edge of another moves before it, in one undo step, and stays there.
+    #[test]
+    fn installed_swatch_dragged_up_the_list_moves_before_the_row_it_lands_on() {
+        let mut h = harness(app_with_frame(), vec![show as Panel]);
+        let journal = h.state().app.session.journal.len();
+        let undo = undo_len(&h);
+        let from = row(&h, "Port Fill").expect("the swatch's row");
+        let to = row(&h, "C=100 M=0 Y=0 K=0").expect("cyan's row");
+        drag(&mut h, egui::pos2(from.left() + 10.0, from.center().y), egui::pos2(to.left() + 10.0, to.top() + to.height() * 0.2));
+        assert_eq!(calls(&h, journal, "swatch.move"), [json!({"swatches": ["Port Fill"], "group": null, "before": "C=100 M=0 Y=0 K=0"})]);
+        assert_eq!(undo_len(&h), undo + 1, "one undo step");
+        let order: Vec<String> = h.state().app.session.active().unwrap().doc.swatches.iter().map(|w| w.name.clone()).collect();
+        let at = |name: &str| order.iter().position(|n| n == name).unwrap();
+        assert_eq!(at("Port Fill") + 1, at("C=100 M=0 Y=0 K=0"), "saved in the document's order: {order:?}");
+        assert!(row(&h, "Port Fill").unwrap().top() < row(&h, "C=100 M=0 Y=0 K=0").unwrap().top(), "and shown there");
+    }
+
+    /// A swatch dragged down the list lands before the row it is dropped on, with the rows it passed moved up: the
+    /// move counts the rows that stay.
+    #[test]
+    fn installed_swatch_dragged_down_the_list_moves_before_the_row_it_lands_on() {
+        let mut h = harness(app_with_frame(), vec![show as Panel]);
+        let loose = |h: &Harness<'_, State>| {
+            let d = &h.state().app.session.active().unwrap().doc;
+            d.swatches.iter().filter(|w| !w.hidden && !w.locked).map(|w| w.name.clone()).collect::<Vec<_>>()
+        };
+        let before = loose(&h);
+        let (moved, target) = (before[0].clone(), before[2].clone());
+        let journal = h.state().app.session.journal.len();
+        let from = row(&h, &moved).expect("the first movable row");
+        let to = row(&h, &target).expect("two rows below it");
+        drag(&mut h, egui::pos2(from.left() + 10.0, from.center().y), egui::pos2(to.left() + 10.0, to.top() + to.height() * 0.2));
+        assert_eq!(calls(&h, journal, "swatch.move"), [json!({"swatches": [moved], "group": null, "before": target})]);
+        let after = loose(&h);
+        assert_eq!(&after[..3], &[before[1].clone(), moved, target][..], "{after:?}");
+    }
+
+    /// A swatch dragged onto the middle of a colour group's folder joins that group.
+    #[test]
+    fn installed_swatch_dragged_onto_a_folder_joins_its_group() {
+        let mut app = app_with_frame();
+        let group = app.run("swatch.newColorGroup", json!({"swatches": ["C=100 M=0 Y=0 K=0"]})).unwrap()["name"].as_str().unwrap().to_string();
+        let mut h = harness(app, vec![show as Panel]);
+        let journal = h.state().app.session.journal.len();
+        let undo = undo_len(&h);
+        let from = row(&h, "Port Fill").expect("the swatch's row");
+        let folder = rect_of(&h, Role::TreeItem, &group);
+        drag(&mut h, egui::pos2(from.left() + 10.0, from.center().y), folder.center());
+        let moved = calls(&h, journal, "swatch.move");
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        assert_eq!((moved[0]["swatches"].clone(), moved[0]["group"].clone()), (json!(["Port Fill"]), json!(group)));
+        assert_eq!(undo_len(&h), undo + 1, "one undo step");
+        let doc = &h.state().app.session.active().unwrap().doc;
+        assert!(doc.color_groups.iter().any(|g| g.name == group && g.swatches.iter().any(|n| n == "Port Fill")), "{:?}", doc.color_groups);
+    }
+
+    /// The special swatches keep their places at the top, and a colour group's folder doesn't move among the loose
+    /// swatches: neither drag moves anything.
+    #[test]
+    fn installed_special_swatches_and_folders_stay_where_they_are() {
+        let mut app = app_with_frame();
+        let group = app.run("swatch.newColorGroup", json!({"swatches": ["Port Fill"]})).unwrap()["name"].as_str().unwrap().to_string();
+        let mut h = harness(app, vec![show as Panel]);
+        let journal = h.state().app.session.journal.len();
+        let order = |h: &Harness<'_, State>| h.state().app.session.active().unwrap().doc.swatches.iter().map(|w| w.name.clone()).collect::<Vec<_>>();
+        let before = order(&h);
+        let black = row(&h, "[Black]").expect("[Black]'s row");
+        let none = row(&h, "[None]").expect("[None]'s row");
+        drag(&mut h, egui::pos2(black.left() + 10.0, black.center().y), egui::pos2(none.left() + 10.0, none.top() + none.height() * 0.2));
+        let folder = rect_of(&h, Role::TreeItem, &group);
+        let cyan = row(&h, "C=100 M=0 Y=0 K=0").expect("cyan's row");
+        drag(&mut h, egui::pos2(folder.left() + 10.0, folder.center().y), egui::pos2(cyan.left() + 10.0, cyan.top() + cyan.height() * 0.2));
+        assert!(calls(&h, journal, "swatch.move").is_empty(), "nothing moved");
+        assert_eq!(order(&h), before);
     }
 
     /// A swatch row dragged from the Swatches list onto the middle of the Gradient panel's ramp is a new stop there.
