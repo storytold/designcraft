@@ -1,5 +1,6 @@
 # DesignCraft roadmap
 
+- **2026-12-08** · IDML and `.indd` import reads a bullet stored as a glyph of a font (`GlyphWithFont`, a Webdings arrow) as the character that draws it, in that font, also through Load Styles; when it can't be read the bullet is `•` in the text font, with a warning (#2620). No readiness percentage change.
 - 2026-12-08: Desktop startup reports the actual window backend to the UI framework, so floating panels stay inside the app on native Wayland and remain separate windows on XWayland (#3896).
 
 - **2026-12-06:** Anchored graphics use the native anchored selection for content-only Alt-drag movement, Cmd/Ctrl+Alt body-drag scaling and Alt-arrow movement; Alt-drag on native handles retains centred frame resizing. Explicit graphic/caption links survive copied text, adoption and repair; deleting a caption clears its link. Ordinary anchored frame selection, resizing and deletion remain the upstream implementation.
