@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::DesignApp;
-use crate::app::file_dialogs::{Bound, with_path};
+use crate::app::file_dialogs::Bound;
 
 mod cell_options_form;
 pub(crate) mod char_sections;
@@ -22,6 +22,7 @@ pub(crate) mod import_forms;
 mod layout_forms;
 mod options;
 pub(crate) mod paragraph_forms;
+pub(crate) mod pdf_export;
 mod preferences;
 mod special_forms;
 mod style_cjk;
@@ -132,22 +133,7 @@ impl Dialog {
             "insertXref" => json!({"linkTo": "paragraph", "style": "", "target": "", "format": ""}),
             "findChange" => json!({"find": "", "change": "", "grep": false, "caseSensitive": false, "wholeWord": false, "scope": "document"}),
             "documentSetup" => json!({}),
-            "pdfExport" => {
-                json!({
-                    "preset": "Desktop Printing",
-                    "standard": "none",
-                    "compressImages": false,
-                    "flatten": "",
-                    "spreads": false,
-                    "bleed": true,
-                    "marksCrop": false,
-                    "marksBleed": false,
-                    "marksPageInfo": false,
-                    "marksWeight": "0.25",
-                    "marksOffset": "6",
-                    "tagged": true
-                })
-            }
+            "pdfExport" => serde_json::to_value(crate::state::PdfExportSettings::default()).unwrap_or_else(|_| json!({})),
             _ => json!({}),
         };
         if let Value::Object(d) = defaults {
@@ -811,62 +797,18 @@ fn set_epub_cover(app: &mut DesignApp, path: String) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-/// The presets offered by the Export PDF dialog, in display order. The stored value is the
-/// English name; the caption is translated.
-const PDF_EXPORT_PRESETS: &[&str] =
-    &["Desktop Printing", "Commercial Printing", "Screen and Email", "PDF/X-1a:2003", "PDF/X-4", "PDF/A-2b", "Custom"];
-
-/// The `file.exportPdf` options the Export PDF dialog's fields stand for (pages and title aside).
-fn pdf_export_params(d: &Dialog) -> Value {
-    let mut params = json!({
-        "standard": d.s("standard"),
-        "compressImages": d.b("compressImages"),
-        "spreads": d.b("spreads"),
-        "bleed": d.b("bleed"),
-        "tagged": d.b("tagged"),
-        "marks": {
-            "crop": d.b("marksCrop"),
-            "bleed": d.b("marksBleed"),
-            "pageInfo": d.b("marksPageInfo"),
-            "weight": d.pt("marksWeight").unwrap_or(0.25),
-            "offset": d.pt("marksOffset").unwrap_or(6.0),
-        },
-    });
-    let flatten = d.s("flatten");
-    params["flatten"] = if flatten.is_empty() { json!(false) } else { json!(flatten) };
-    params
+/// The PDF presets a document can be exported with, by name: the built-in ones, then the ones
+/// the user saved in Export PDF (File › Package's PDF Preset lists them).
+pub(crate) fn pdf_presets(app: &DesignApp) -> Vec<String> {
+    pdf_export::BUILTIN_PRESETS.iter().map(|p| p.to_string()).chain(app.ui.pdf_export_presets.iter().map(|p| p.name.clone())).collect()
 }
 
-/// The PDF presets a document can be exported with, by name (Custom aside).
-pub(crate) fn pdf_presets() -> impl Iterator<Item = &'static str> {
-    PDF_EXPORT_PRESETS.iter().copied().filter(|p| *p != "Custom")
-}
-
-/// The `file.exportPdf` options of PDF preset `preset`, as the Export PDF dialog sets them.
-pub(crate) fn pdf_preset_params(preset: &str) -> Value {
-    let mut d = Dialog::new("pdfExport", json!({}));
-    apply_pdf_preset(&mut d, preset);
-    pdf_export_params(&d)
-}
-
-/// Apply a preset's dependent fields. Every preset keeps live transparency (`flatten = ""`)
-/// except `"PDF/X-1a:2003"` (High Resolution); `"Custom"` (and any unknown value) changes nothing.
-fn apply_pdf_preset(d: &mut Dialog, preset: &str) {
-    let (standard, compress, crop, bleed, page_info, flatten) = match preset {
-        "Desktop Printing" => ("none", false, false, false, false, ""),
-        "Commercial Printing" => ("none", true, true, true, false, ""),
-        "Screen and Email" => ("none", true, false, false, false, ""),
-        "PDF/X-1a:2003" => ("x1a", false, true, true, false, "high"),
-        "PDF/X-4" => ("x4", false, true, true, false, ""),
-        "PDF/A-2b" => ("a2b", false, false, false, false, ""),
-        _ => return,
-    };
-    d.fields.insert("standard".into(), json!(standard));
-    d.fields.insert("compressImages".into(), json!(compress));
-    d.fields.insert("marksCrop".into(), json!(crop));
-    d.fields.insert("marksBleed".into(), json!(bleed));
-    d.fields.insert("marksPageInfo".into(), json!(page_info));
-    d.fields.insert("flatten".into(), json!(flatten));
+/// The `file.exportPdf` options of PDF preset `preset` (built-in or saved), exactly as Export PDF
+/// writes them with that preset. An unknown name, or a saved preset with a value that doesn't
+/// parse, is an error.
+pub(crate) fn pdf_preset_params(app: &DesignApp, preset: &str) -> Result<Value, String> {
+    let unit = app.session.active().map_or(Unit::Points, |st| st.doc.settings.horizontal_units);
+    pdf_export::preset_params(&app.ui.pdf_export_presets, preset, unit).unwrap_or_else(|| Err(format!("unknown PDF preset `{preset}`")))
 }
 
 /// The first frame Text Frame Options changes: the first selected item, the frame that shows the
@@ -2590,38 +2532,16 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             crate::menus::export_epub(app, &params)
         }
         "pdfExport" => {
-            // Remember the last-used options; `pages` and `title` are per-job and not persisted.
-            app.ui.pdf_export.preset = d.s("preset");
-            app.ui.pdf_export.standard = d.s("standard");
-            app.ui.pdf_export.compress_images = d.b("compressImages");
-            app.ui.pdf_export.flatten = d.s("flatten");
-            app.ui.pdf_export.flatten_chosen = true;
-            app.ui.pdf_export.spreads = d.b("spreads");
-            app.ui.pdf_export.bleed = d.b("bleed");
-            app.ui.pdf_export.marks_crop = d.b("marksCrop");
-            app.ui.pdf_export.marks_bleed = d.b("marksBleed");
-            app.ui.pdf_export.marks_page_info = d.b("marksPageInfo");
-            app.ui.pdf_export.marks_weight = d.s("marksWeight");
-            app.ui.pdf_export.marks_offset = d.s("marksOffset");
-            app.ui.pdf_export.tagged = d.b("tagged");
-
-            let mut params = pdf_export_params(&d);
-            let pages = d.s("pages");
-            if !pages.trim().is_empty() && pages != "all" {
-                params["pages"] = json!(pages);
+            let r = pdf_export::confirm(app, &d);
+            if let Err(e) = &r {
+                // A field that doesn't parse or a failed export keeps the dialog and its edits.
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                // The Summary lists every setting and what's wrong with them.
+                d.fields.insert("section".into(), json!("summary"));
+                app.ui.dialog = Some(d);
             }
-            let title = d.s("title");
-            // Without a title the file is named after the document — or, when the document has
-            // been exported under another name before (#2712), after that name — and the PDF's
-            // title comes from File Info.
-            let doc_name = app.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
-            if !title.is_empty() {
-                params["title"] = json!(title);
-            }
-            let remembered = app.pdf_export_stem().map(str::to_owned);
-            let stem = if !title.is_empty() { title } else { remembered.unwrap_or(doc_name) };
-            let name = if stem.is_empty() { "Export.pdf".to_string() } else { format!("{stem}.pdf") };
-            app.ask_save(&name, Bound::Document, move |app, path| crate::menus::export_pdf(app, &with_path(&params, "path", path)))
+            r
         }
         _ => confirm_part4(app, d),
     }

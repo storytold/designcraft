@@ -3,12 +3,12 @@
 //! settings kept are what the native windows produced.
 
 use super::find_forms::picker;
-use super::frame_forms::{captioned, check, field, select, text, text_chars};
+use super::frame_forms::{check, field, select, text, text_chars};
 use super::framework::Form;
-use super::{Bound, Dialog, PDF_EXPORT_PRESETS, apply_pdf_preset, set_epub_cover};
+use super::{Bound, Dialog, set_epub_cover};
 use crate::DesignApp;
 use craft_theme::variant::Tone;
-use craft_ui_panels::sections::{GroupBox, HeaderStrength, Section};
+use craft_ui_panels::sections::{HeaderStrength, Section};
 use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
@@ -19,14 +19,11 @@ use egui::Ui;
 use serde_json::{Value, json};
 
 /// Export PDF.
-pub(crate) const PDF_EXPORT: Form = Form::new(pdf_export);
+pub(crate) const PDF_EXPORT: Form = Form::new(pdf_export).width(super::pdf_export::WIDTH).footer(super::pdf_export::footer);
 /// EPUB Export Options.
 pub(crate) const EPUB_EXPORT: Form = Form::new(epub_export);
 /// Print.
 pub(crate) const PRINT: Form = Form::new(print);
-
-/// How many characters wide a printer's mark measure (weight, offset) asks to be.
-const MARK_CHARS: u16 = 8;
 
 fn note(ui: &mut Ui, text: &str) {
     Text::new(text.to_owned()).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
@@ -35,87 +32,10 @@ fn note(ui: &mut Ui, text: &str) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Export PDF
 
-/// Export PDF: General, Compression, Marks and Bleeds, Advanced and Transparency Flattener. Picking a preset fills the
-/// dependent fields; editing any other control flips the preset back to Custom.
+/// Export PDF: the sectioned dialog (General, Compression, Marks and Bleeds, Output, Advanced, Summary) of
+/// [`super::pdf_export`], with Save Preset… and Delete Preset in the footer.
 fn pdf_export(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
-    let lang = app.ui.language.clone();
-    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
-    let presets: Vec<(String, String)> = PDF_EXPORT_PRESETS.iter().map(|p| ((*p).to_owned(), tr(p))).collect();
-    let standards = captioned(&lang, &[("none", "None"), ("x1a", "PDF/X-1a:2003"), ("x4", "PDF/X-4"), ("a2b", "PDF/A-2b")]);
-    let flatteners = captioned(&lang, &[("", "None"), ("high", "High Resolution"), ("medium", "Medium Resolution"), ("low", "Low Resolution")]);
-    let layouts = app.session.active().map(|st| st.doc.layouts()).unwrap_or_default();
-    let layout_options: Vec<(String, String)> =
-        std::iter::once(("all".to_owned(), tr("All"))).chain(layouts.iter().map(|l| (l.name.clone(), l.name.clone()))).collect();
-    // The fields as they were, to see a manual edit after the controls ran.
-    let before = d.fields.clone();
-    let mut preset_clicked = false;
-    Stack::new().id_salt("pdf_export").fill_width().show(ui, |ui, _| {
-        GroupBox::new(tr("General"), None).id_salt("pdf_export_general").show(ui, |ui, _| {
-            FieldGroup::new(tr("General")).id_salt("pdf_export_general_fields").show(ui, |ui, _| {
-                field(ui, &tr("Preset:"), "preset", |ui| {
-                    if let Some(next) = picker(ui, "preset", &tr("Preset:"), &d.s("preset"), &presets, false) {
-                        d.fields.insert("preset".into(), json!(next));
-                        apply_pdf_preset(d, &next);
-                        preset_clicked = true;
-                    }
-                });
-                field(ui, &tr("Page Range:"), "pages", |ui| {
-                    Row::new().id_salt("pdf_export_pages_row").fill_width().show(ui, |ui, _| {
-                        text(ui, d, "pages", &tr("Page Range:"), true);
-                        // Alternate layouts: one pick puts a layout's pages in the range.
-                        if layouts.len() > 1
-                            && let Some(next) = picker(ui, "layout", &tr("Layout\u{2026}"), &tr("Layout\u{2026}"), &layout_options, false)
-                        {
-                            let pages = match layouts.iter().find(|l| l.name == next) {
-                                Some(l) => format!("{}-{}", l.start.saturating_add(1), l.end),
-                                None => "all".to_owned(),
-                            };
-                            d.fields.insert("pages".into(), json!(pages));
-                        }
-                    });
-                });
-            });
-            check(ui, d, "spreads", &tr("Spreads"), true);
-        });
-        GroupBox::new(tr("Compression"), None).id_salt("pdf_export_compression").show(ui, |ui, _| {
-            check(ui, d, "compressImages", &tr("Compress images"), true);
-        });
-        GroupBox::new(tr("Marks and Bleeds"), None).id_salt("pdf_export_marks").show(ui, |ui, _| {
-            check(ui, d, "bleed", &tr("Include document bleed"), true);
-            check(ui, d, "marksCrop", &tr("Crop Marks"), true);
-            check(ui, d, "marksBleed", &tr("Bleed Marks"), true);
-            check(ui, d, "marksPageInfo", &tr("Page Information"), true);
-            // Weight and Offset side by side, each a short measure.
-            Row::new().id_salt("pdf_export_marks_fields").show(ui, |ui, _| {
-                FieldGroup::new(tr("Marks and Bleeds")).id_salt("pdf_export_marks_weight").show(ui, |ui, _| {
-                    field(ui, &tr("Weight:"), "marks_weight", |ui| {
-                        text_chars(ui, d, "marksWeight", &tr("Weight:"), true, MARK_CHARS);
-                    });
-                });
-                FieldGroup::new(tr("Marks and Bleeds")).id_salt("pdf_export_marks_offset").show(ui, |ui, _| {
-                    field(ui, &tr("Offset:"), "marks_offset", |ui| {
-                        text_chars(ui, d, "marksOffset", &tr("Offset:"), true, MARK_CHARS);
-                    });
-                });
-            });
-        });
-        GroupBox::new(tr("Advanced"), None).id_salt("pdf_export_advanced").show(ui, |ui, _| {
-            FieldGroup::new(tr("Advanced")).id_salt("pdf_export_advanced_fields").show(ui, |ui, _| {
-                field(ui, &tr("Standard:"), "standard", |ui| select(ui, d, "standard", &tr("Standard:"), &standards, true));
-            });
-        });
-        // Spreads with transparency are rasterized at the preset's resolution.
-        GroupBox::new(tr("Transparency Flattener"), None).id_salt("pdf_export_flattener").show(ui, |ui, _| {
-            FieldGroup::new(tr("Transparency Flattener")).id_salt("pdf_export_flattener_fields").show(ui, |ui, _| {
-                field(ui, &tr("Preset:"), "flatten", |ui| select(ui, d, "flatten", &tr("Preset:"), &flatteners, true));
-            });
-            check(ui, d, "tagged", &tr("Tagged PDF"), true);
-        });
-    });
-    // Any edit other than picking a preset means the settings are no longer that preset.
-    if !preset_clicked && d.fields != before {
-        d.fields.insert("preset".into(), json!("Custom"));
-    }
+    super::pdf_export::body(app, ui, d);
     None
 }
 
@@ -290,10 +210,10 @@ mod tests {
         crate::dialogs::open_pdf_export(&mut app);
         let mut h = kit::harness(app);
         let _ = h.get_by_role_and_label(Role::Dialog, "Export PDF");
-        kit::pick(&mut h, "Preset:", "PDF/X-4");
+        kit::pick(&mut h, "Preset:", "[PDF/X-4]");
         let d = kit::draft(&h);
         assert_eq!((d.s("preset"), d.s("standard"), d.b("marksCrop")), ("PDF/X-4".to_owned(), "x4".to_owned(), true));
-        kit::click(&mut h, CHECK, "Tagged PDF", 0);
+        kit::click(&mut h, CHECK, "Create Tagged PDF", 0);
         assert_eq!(kit::draft(&h).s("preset"), "Custom", "an edit leaves the preset");
         assert_eq!(kit::draft(&h).s("standard"), "x4");
         kit::click(&mut h, BUTTON, "OK", 0);
@@ -303,7 +223,8 @@ mod tests {
         assert!(got[0].1.starts_with(b"%PDF"));
         drop(got);
         let kept = &h.state().ui.pdf_export;
-        assert_eq!((kept.standard.as_str(), kept.tagged), ("x4", false));
+        // The PDF/X-4 preset leaves tagging off, so the click turned it on.
+        assert_eq!((kept.standard.as_str(), kept.tagged), ("x4", true));
     }
 
     /// Regression: EPUB Export Options keeps Split Document and its mode in the same fields, Choose… puts the picked image

@@ -120,6 +120,14 @@ impl Exporter<'_> {
         true
     }
 
+    /// A process colour as Output › Color Conversion writes it (unchanged without one).
+    pub(crate) fn proc(&self, c: &Color) -> Color {
+        match &self.convert {
+            Some(cv) => cv.color(c),
+            None => *c,
+        }
+    }
+
     pub(crate) fn warn(&mut self, w: impl Into<String>) {
         let w = w.into();
         if !self.warnings.contains(&w) {
@@ -153,15 +161,15 @@ impl Exporter<'_> {
                         self.doc.swatch(ink).filter(|w| matches!(w.value, SwatchValue::Color { color_type: ColorType::Spot, .. })).unwrap_or(sw);
                     let SwatchValue::Color { color, .. } = &target.value else { break };
                     if process {
-                        return Some(self.process(&designcraft_color::swatch::apply_tint(*color, t)));
+                        return Some(self.process(&self.proc(&designcraft_color::swatch::apply_tint(*color, t))));
                     }
-                    let space = SeparationSpace::new(SeparationColorant::Custom(target.name.clone()), regular(color, self.rgb_only));
+                    let space = SeparationSpace::new(SeparationColorant::Custom(target.name.clone()), regular(&self.proc(color), self.rgb_only));
                     return Some(SepColor::new(q(t), space).into());
                 }
                 _ => break,
             }
         }
-        self.doc.resolve_color(name, tint).map(|c| self.process(&c))
+        self.doc.resolve_color(name, tint).map(|c| self.process(&self.proc(&c)))
     }
 
     /// A process colour in its own device space, except RGB in PDF/X-1a with a rendering intent

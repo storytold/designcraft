@@ -365,6 +365,10 @@ mod image_content_cache_tests {
             anchored_tags: std::collections::BTreeMap::new(),
             text_area: None,
             para_tags: HashMap::new(),
+            placement: None,
+            sampled: HashMap::new(),
+            image_facts: HashMap::new(),
+            convert: None,
         }
     }
     #[test]
