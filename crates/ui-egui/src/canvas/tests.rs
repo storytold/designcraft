@@ -5088,3 +5088,158 @@ fn type_tool_table_edge_hover_and_click_selects_tracks_with_arrow_cursor() {
     click_at(&mut h, corner_pos);
     assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(0, 0, 2, 2));
 }
+
+/// A swatch dragged from the Swatches panel onto the canvas, through the installed framework (#3955).
+mod swatch_drop_tests {
+    use egui::accesskit::Role;
+    use egui::{Event, Modifiers, PointerButton};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    use super::*;
+
+    const CYAN: &str = "C=100 M=0 Y=0 K=0";
+
+    /// A document with one empty rectangle frame, nothing selected.
+    fn app() -> (DesignApp, designcraft_doc::ItemId) {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let id = app.run("frame.create", json!({"rect": [72, 72, 300, 300], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        (app, designcraft_doc::ItemId(id))
+    }
+
+    /// The Swatches panel on the left and the canvas on the right, on the installed framework.
+    fn harness(mut app: DesignApp) -> Harness<'static, DesignApp> {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx, "");
+        app.install_framework(&ctx);
+        app.raw_input_hook(&ctx, &mut egui::RawInput::default());
+        let mut h = Harness::builder().with_context(ctx).with_size(vec2(1200.0, 800.0)).with_step_dt(0.05).build_ui_state(
+            |ui, app: &mut DesignApp| {
+                let full = ui.max_rect();
+                let (left, right) = full.split_left_right_at_x(full.left() + 320.0);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| crate::panels::swatches::show(app, ui));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| super::show(app, ui));
+            },
+            app,
+        );
+        h.input_mut().max_texture_side = Some(8192);
+        steps(&mut h, 4);
+        h
+    }
+
+    fn steps(h: &mut Harness<'_, DesignApp>, count: usize) {
+        for _ in 0..count {
+            let mut raw = std::mem::take(h.input_mut());
+            let ctx = h.ctx.clone();
+            h.state_mut().raw_input_hook(&ctx, &mut raw);
+            *h.input_mut() = raw;
+            h.step();
+        }
+    }
+
+    fn event(h: &mut Harness<'_, DesignApp>, event: Event) {
+        h.input_mut().events.push(event);
+        steps(h, 1);
+    }
+
+    /// A press on `name`'s row in the Swatches list, a drag in steps to `to` and the release there.
+    fn drag_swatch(h: &mut Harness<'_, DesignApp>, name: &str, to: Pos2) {
+        let row = h
+            .query_by(|n| n.role() == Role::TreeItem && n.label().is_some_and(|l| crate::panels::swatches::names_swatch(&l, name)))
+            .expect("the swatch's row")
+            .rect();
+        let from = pos2(row.left() + 10.0, row.center().y);
+        event(h, Event::PointerMoved(from));
+        event(h, Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        for i in 1..=12 {
+            event(h, Event::PointerMoved(from + (to - from) * (i as f32 / 12.0)));
+        }
+        event(h, Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        steps(h, 4);
+    }
+
+    /// Where the spread point `p` of the first spread shows.
+    fn on_screen(h: &Harness<'_, DesignApp>, p: Point) -> Pos2 {
+        let app = h.state();
+        let layout = CanvasLayout::new(&app.session.doc().unwrap().doc, false);
+        Xf::new(app.canvas_rect.unwrap(), app.view().unwrap()).to_screen(layout.slots[0].xf * p)
+    }
+
+    fn item(h: &Harness<'_, DesignApp>, id: designcraft_doc::ItemId) -> Item {
+        h.state().session.doc().unwrap().doc.item(id).unwrap().clone()
+    }
+
+    fn undo_len(h: &Harness<'_, DesignApp>) -> usize {
+        h.state().session.active().unwrap().history.undo.len()
+    }
+
+    /// Let go inside an object, the swatch is its fill: one undo step, the stroke and the selection as they were.
+    #[test]
+    fn a_swatch_dropped_inside_an_object_becomes_its_fill() {
+        let (app, id) = app();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let undo = undo_len(&h);
+        let to = on_screen(&h, before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.fill.swatch, CYAN, "the fill");
+        assert_eq!(after.stroke, before.stroke, "the stroke stays");
+        assert_eq!(undo_len(&h), undo + 1, "one undo step");
+        assert!(h.state().session.active().unwrap().selection.items.is_empty(), "the selection stays as it was");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(item(&h, id).fill, before.fill, "Undo takes the fill back");
+    }
+
+    /// Let go over an object's edge, the swatch is its stroke; the fill stays.
+    #[test]
+    fn a_swatch_dropped_on_an_objects_edge_becomes_its_stroke() {
+        let (app, id) = app();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let undo = undo_len(&h);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0, b.center().y));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+        assert_eq!(undo_len(&h), undo + 1, "one undo step");
+    }
+
+    /// Let go over a member of a group, the swatch colours that member: a group's own fill never shows.
+    #[test]
+    fn a_swatch_dropped_on_a_grouped_object_colours_that_member() {
+        let (mut app, id) = app();
+        let other = app.run("frame.create", json!({"rect": [400, 72, 500, 172], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let group = app.run("object.group", json!({"ids": [id.0, other]})).unwrap()["id"].as_u64().unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let to = on_screen(&h, before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, id).fill.swatch, CYAN, "the member under the pointer");
+        let doc = &h.state().session.doc().unwrap().doc;
+        assert_ne!(doc.item(designcraft_doc::ItemId(other)).unwrap().fill.swatch, CYAN, "not the other member");
+        assert_ne!(doc.item(designcraft_doc::ItemId(group)).unwrap().fill.swatch, CYAN, "not the group's own fill");
+    }
+
+    /// Let go over the page where there is no object, nothing changes.
+    #[test]
+    fn a_swatch_dropped_on_empty_canvas_changes_nothing() {
+        let (app, id) = app();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let undo = undo_len(&h);
+        let journal = h.state().session.journal.len();
+        let to = on_screen(&h, Point::new(before.bounds().x1 + 100.0, before.bounds().y1 + 100.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!((after.fill, after.stroke), (before.fill, before.stroke), "the object is as it was");
+        assert_eq!(undo_len(&h), undo, "no undo step");
+        let ran: Vec<&str> = h.state().session.journal[journal..].iter().map(|(c, _)| c.as_str()).collect();
+        assert!(!ran.iter().any(|c| c.starts_with("object.")), "no object command ran: {ran:?}");
+    }
+}
