@@ -165,12 +165,12 @@ fn tally_range_with_visibility(d: &Document, st: &Story, within: std::ops::Range
         let (_, base) = d.styles.resolve_para(para);
         let mark = r.is_empty() && within.start <= r.start && (r.start < within.end || to_end);
         for (rr, fmt) in st.runs() {
-            if visible_only && d.hides_run(&base, fmt) {
-                continue;
-            }
             let start = rr.start.max(r.start).max(within.start);
             let text = st.text.get(start..rr.end.min(r.end).min(within.end).max(start)).unwrap_or("");
             if text.is_empty() && !(mark && rr.contains(&r.start)) {
+                continue;
+            }
+            if visible_only && d.hides_run(&base, fmt) {
                 continue;
             }
             let p = d.styles.resolve_char(&base, fmt);
