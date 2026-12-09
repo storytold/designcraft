@@ -119,9 +119,6 @@ impl Scan<'_> {
             let Some(style) = composed.styles.get(glyph.style as usize) else { continue };
             let shown = match path_styles {
                 Some(styles) => styles.contains(&glyph.style),
-                // A PDF stroke can extend beyond the fill outline under a run's scale/skew.
-                // Retain it until an authoritative stroke envelope is available, never cut ink.
-                None if style.stroke != designcraft_color::swatch::NONE && style.stroke_weight > 0.0 => true,
                 None => glyph_ink_bounds(glyph, style, line.baseline, frame.vertical).is_some_and(|b| self.overlaps(xf.transform_rect_bbox(b))),
             };
             if !shown {

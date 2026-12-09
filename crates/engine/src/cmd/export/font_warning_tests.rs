@@ -497,3 +497,34 @@ fn pdf_font_warnings_use_sheet_selection_for_crossing_body_and_path_text() {
         assert!(!w.iter().any(|w| w.contains("Missing Sheet A")) && w.iter().any(|w| w.contains("Missing Sheet B")), "right sheet: {w:?}");
     }
 }
+
+#[test]
+fn pdf_font_warnings_clip_stroked_ink_and_keep_the_doubled_behind_fill_extent() {
+    use designcraft_geom::Affine;
+    for skew in [0.0, 20.0] {
+        let mut s = document("Missing Sheet Stroke", "Regular");
+        let (sid, item, original) = {
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let sid = *d.stories.keys().next().unwrap();
+            d.story_mut(sid).unwrap().format_chars(0..4, |f| f.over.skew = Some(skew));
+            let item = d.spreads[0].items[0].id;
+            (sid, item, d.item(item).unwrap().xf)
+        };
+        let fill = sheet_ink(&s, sid)["Missing Sheet Stroke"];
+        Arc::make_mut(&mut s.doc_mut().unwrap().doc).story_mut(sid).unwrap().format_chars(0..4, |f| {
+            f.over.stroke = Some("[Black]".into());
+            f.over.stroke_weight = Some(8.0);
+        });
+        for (edge, behind, shown) in [(-20.0, false, false), (-2.0, false, true), (-6.0, false, false), (-6.0, true, true)] {
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            d.item_mut(item).unwrap().xf = Affine::translate((edge - fill.x1, 0.0)) * original;
+            d.story_mut(sid).unwrap().format_chars(0..4, |f| f.over.stroke_behind_fill = Some(behind));
+            let w = warnings(&mut s, json!({"pages":[1],"bleed":false}));
+            assert_eq!(
+                w.iter().any(|w| w.contains("Missing Sheet Stroke")),
+                shown,
+                "fill is outside; the actual centered/doubled PDF stroke decides visibility: skew={skew}, edge={edge}, behind={behind}, {w:?}"
+            );
+        }
+    }
+}

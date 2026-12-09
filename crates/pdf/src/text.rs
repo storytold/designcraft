@@ -592,7 +592,7 @@ impl Exporter<'_> {
         // duplicated, then the fill over its inner half. With no fill, the stroke is clipped
         // to the outside of the glyphs instead.
         let behind = st.stroke_behind_fill && stroke.is_some();
-        let weight = if behind { st.stroke_weight * 2.0 } else { st.stroke_weight };
+        let weight = text_stroke_weight(st, stroke.is_some());
         let mut clipped = false;
         let stroke = if behind {
             let outlines = glyph_outlines(glyphs, size, tan);
@@ -739,9 +739,9 @@ impl Exporter<'_> {
     }
 }
 
-/// Conservative frame-space fill-ink bounds of one ordinary PDF glyph. Uses the writer's
-/// placement and outline path, including vertical/shatai transforms and PDF .notdef handling.
-/// This excludes stroke, decorations and sheet clipping; callers must retain uncertain strokes.
+/// Conservative frame-space fill/stroke bounds of one ordinary PDF glyph. Uses the writer's
+/// placement, outline path and round-joined stroke, including vertical/shatai transforms and
+/// PDF .notdef handling. Decorations and sheet clipping are not included.
 pub fn glyph_ink_bounds(g: &PlacedGlyph, style: &RunStyle, baseline: f64, vertical: bool) -> Option<Rect> {
     if !g.visible || g.sx <= 0.0 || g.sy <= 0.0 {
         return None;
@@ -752,7 +752,16 @@ pub fn glyph_ink_bounds(g: &PlacedGlyph, style: &RunStyle, baseline: f64, vertic
         return None;
     }
     let orientation = glyph_orientation(g, baseline, vertical, Some(style)).unwrap_or(Affine::IDENTITY);
-    Some((orientation * origin).transform_rect_bbox(outline.bounding_box()))
+    // Both PDF stroke paths use round joins. Inflate in run space before its scale/skew and
+    // glyph orientation, using the same doubled behind-fill weight and f32 width as the writer.
+    // Nonfinite widths produce uncertain bounds, which the diagnostic caller retains.
+    let stroked = style.stroke != designcraft_color::swatch::NONE && style.stroke_weight > 0.0;
+    let radius = if stroked { f64::from(text_stroke_weight(style, true) as f32) / 2.0 } else { 0.0 };
+    Some((orientation * origin).transform_rect_bbox(outline.bounding_box().inflate(radius, radius)))
+}
+
+fn text_stroke_weight(style: &RunStyle, stroked: bool) -> f64 {
+    if style.stroke_behind_fill && stroked { style.stroke_weight * 2.0 } else { style.stroke_weight }
 }
 
 fn glyph_orientation(g: &PlacedGlyph, baseline: f64, vertical: bool, style: Option<&RunStyle>) -> Option<Affine> {
