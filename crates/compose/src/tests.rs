@@ -11809,6 +11809,151 @@ fn an_object_wraps_the_frame_its_anchor_lands_in_after_an_earlier_object_pushed_
     assert_eq!(line_layout(&compose_story(&d, sid, &ComposeOptions::default())), line_layout(&cs));
 }
 
+/// An introduction, a heading kept with the paragraph after it, that paragraph starting under a
+/// picture that wraps the left column, and a paragraph spanning the columns after them, as on
+/// page 11 of Learn Skills Daily's long-document exercise (Hansel & Petal). Balancing the columns
+/// above the spanning paragraph tries bottoms above the picture's. The body's first line can't
+/// start there, as the wrap pushes it below the shortened column: that is the trial's failure, not
+/// a reason to move the heading on to the next column. Moving it on left that trial behind, which
+/// could then rewind forward past paragraphs not laid out yet (the next keep check read their
+/// missing information out of bounds); this test asserts the layout only.
+#[test]
+fn balancing_above_a_spanning_paragraph_keeps_a_heading_with_text_under_a_wrap() {
+    let body = [LOREM; 2].join(" ");
+    let intro = "The readiest way to increase these plants is to take the young and dwarf growths from the woody crown of the roots.";
+    let text = [intro, "Campanula Speciosa", &body, "A sidebar across the columns", &body].join(
+        "
+",
+    );
+    let (mut d, sid, fid) = doc_with(&text, Rect::new(36.0, 36.0, 576.0, 756.0), ParaAttrs::default());
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    {
+        let st = d.story_mut(sid).unwrap();
+        st.format_chars(0..text.len(), |f| {
+            f.over.size = Some(10.0);
+            f.over.leading = Some(designcraft_doc::Leading::Points(12.0));
+        });
+        st.paras[0].para.span_columns = Some(SpanColumns::Span(0));
+        st.paras[1].para.keep_with_next = Some(1);
+        st.paras[3].para.span_columns = Some(SpanColumns::Span(0));
+    }
+    // A picture over the left column (x 36 to 300) that reaches 48 pt into the right column
+    // (from x 312), under the heading, with a 15 pt wrap.
+    add_wrap_objects(&mut d, &[(Rect::new(36.0, 80.0, 348.0, 330.0), [15.0; 4], WrapMode::BoundingBox)]);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = &cs.frames[0];
+    let first = |p: usize| ft.lines.iter().find(|l| l.para == p).expect("the paragraph is in the frame");
+    assert_eq!((first(1).column, first(2).column), (0, 0), "the heading and its text start in the left column");
+    assert!(first(1).baseline < 80.0, "the heading stays under the introduction: {}", first(1).baseline);
+    assert!(first(2).baseline > 330.0 + 15.0, "the text starts under the picture's wrap: {}", first(2).baseline);
+    assert!(ft.lines.iter().any(|l| l.para == 3), "the spanning paragraph follows in the frame");
+    assert!(!cs.is_overset());
+}
+
+/// Balance Columns after a column break (the band's tail, the last two of three columns), with a
+/// heading kept with the paragraph after it near the balanced bottom. A trial bottom that leaves
+/// the heading alone at the foot of a column moves it on to the next column, as without
+/// balancing; that layout fits, so balancing keeps it: the columns end within two lines of each
+/// other and the heading stays with its text. Failing the trial instead would keep the heading
+/// low in the middle column and leave the last one four lines short.
+#[test]
+fn balanced_columns_after_a_break_move_a_kept_heading_on() {
+    let pre: String = LOREM.split(' ').cycle().take(85).collect::<Vec<_>>().join(" ");
+    let text = format!(
+        "{LOREM}{}
+{pre}
+Heading
+{LOREM}
+{LOREM}",
+        designcraft_doc::story::COLUMN_BREAK
+    );
+    let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 540.0, 500.0), ParaAttrs::default());
+    let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+    o.columns = 3;
+    o.balance_columns = true;
+    d.story_mut(sid).unwrap().paras[2].para.keep_with_next = Some(2);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let ft = &cs.frames[0];
+    assert_no_overlap(ft);
+    let first = |p: usize| ft.lines.iter().find(|l| l.para == p).expect("the paragraph is in the frame");
+    assert_eq!((first(2).column, first(3).column), (2, 2), "the heading starts the last column with its text");
+    let ends = column_ends(ft);
+    assert!((ends[2] - ends[1]).abs() <= 2.0 * 14.4 + 1e-6, "the balanced columns end within two lines: {ends:?}");
+}
+
+/// Balance Columns in a two-column frame (no column break), with a heading kept with the
+/// paragraph after it landing near the balanced bottom. Balancing tries shortened columns that
+/// leave the heading alone at a column's foot; it moves on to the next column, as without
+/// balancing, and the columns still end within two lines of each other. Failing those trials
+/// instead kept the heading low in the first column and left the second short.
+#[test]
+fn balanced_columns_move_a_kept_heading_on_without_a_column_break() {
+    for n in 90..=100 {
+        let pre: String = LOREM.split(' ').cycle().take(n).collect::<Vec<_>>().join(" ");
+        let text = format!("{pre}\nHeading\n{LOREM}\n{LOREM}");
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 400.0, 500.0), ParaAttrs::default());
+        let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+        o.columns = 2;
+        o.balance_columns = true;
+        d.story_mut(sid).unwrap().paras[1].para.keep_with_next = Some(2);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        let ft = &cs.frames[0];
+        let first = |p: usize| ft.lines.iter().find(|l| l.para == p).expect("the paragraph is in the frame");
+        assert_eq!(first(1).column, first(2).column, "the heading is with its text ({n} words)");
+        let ends = column_ends(ft);
+        assert!((ends[0] - ends[1]).abs() <= 2.0 * 14.4 + 1e-6, "the balanced columns end within two lines ({n} words): {ends:?}");
+    }
+}
+
+/// A heading kept with the paragraph after it near the balanced bottom of the columns above a
+/// spanning paragraph (no Balance Columns): the trials that leave it alone at a column's foot move
+/// it on, so the band's columns end within two lines of each other.
+#[test]
+fn balancing_above_a_spanning_paragraph_moves_a_kept_heading_on() {
+    for n in [85, 90, 100] {
+        let pre: String = LOREM.split(' ').cycle().take(n).collect::<Vec<_>>().join(" ");
+        let text = format!("{pre}\nHeading\n{LOREM}\n{LOREM}\nA sidebar across the columns\nAfter");
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 400.0, 500.0), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+        {
+            let st = d.story_mut(sid).unwrap();
+            st.paras[1].para.keep_with_next = Some(2);
+            st.paras[4].para.span_columns = Some(SpanColumns::Span(0));
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        let ft = &cs.frames[0];
+        let band = |c: u32| ft.lines.iter().filter(|l| l.column == c && l.para < 4).map(|l| l.baseline).fold(f64::NEG_INFINITY, f64::max);
+        let ends = [band(0), band(1)];
+        assert!((ends[0] - ends[1]).abs() <= 2.0 * 14.4 + 1e-6, "the band's columns end within two lines ({n} words): {ends:?}");
+    }
+}
+
+/// A rewind to before a balancing trial's paragraph leaves the trial and the bottom it set
+/// behind: both go once a paragraph before the trial's is laid again, so a later failure can't
+/// rewind forward to the trial's paragraph, past paragraphs not laid out yet. A trial at or
+/// before the paragraph stays.
+#[test]
+fn a_trial_after_the_paragraph_being_laid_is_dropped_with_its_bottom() {
+    let key: BandKey = (0, 5);
+    let trial = || Some(Trial { key, span: 8, lo: 0.0, hi: 100.0, tries: 1, done: false });
+    let limits_with = || Rc::new(vec![(key, 50.0), ((0, 2), 70.0)]);
+
+    let (mut t, mut limits) = (trial(), limits_with());
+    drop_trial_after(&mut t, &mut limits, 3);
+    assert!(t.is_none(), "the trial is dropped");
+    assert_eq!(limit_of(&limits, key), None, "with the bottom it set");
+    assert_eq!(limit_of(&limits, (0, 2)), Some(70.0), "other bands keep theirs");
+
+    for pi in [5, 6] {
+        let (mut t, mut limits) = (trial(), limits_with());
+        drop_trial_after(&mut t, &mut limits, pi);
+        assert!(t.is_some() && limit_of(&limits, key) == Some(50.0), "paragraph {pi} keeps the trial");
+    }
+}
+
 #[test]
 fn contour_intervals_preserve_the_gap_between_legs() {
     let mut path = designcraft_geom::BezPath::new();
