@@ -1,5 +1,7 @@
 # DesignCraft roadmap
 
+- 2026-12-08: Desktop startup reports the actual window backend to the UI framework, so floating panels stay inside the app on native Wayland and remain separate windows on XWayland (#3896).
+
 - **2026-12-06:** Anchored graphics use the native anchored selection for content-only Alt-drag movement, Cmd/Ctrl+Alt body-drag scaling and Alt-arrow movement; Alt-drag on native handles retains centred frame resizing. Explicit graphic/caption links survive copied text, adoption and repair; deleting a caption clears its link. Ordinary anchored frame selection, resizing and deletion remain the upstream implementation.
 
 - 2026-11-19: Arabic UI glyphs use installed Arabic fonts when the optional craft-fonts input is absent; Arabic-specific families keep letters and spaces in the same fallback face (#3018).
