@@ -511,9 +511,6 @@ fn items(text: &str, glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[b
             continue;
         }
         if is_forced(g.ch) {
-            if i + 1 == n && g.ch != designcraft_doc::story::FORCED_LINE_BREAK {
-                break;
-            }
             it.push(Item::glue(0.0, INF, 0.0));
             ig.push(i);
             let mut p = Item::penalty(0.0, -INF, false);
@@ -907,6 +904,28 @@ impl GlyphSums {
     }
 }
 
+/// Whether a line leaving `d` of its measure (negative: overrun) can be set within it, an overrun
+/// smaller than `fit_eps` fitting exactly.
+fn fits_measure(d: f64, fit_eps: f64, y: [f64; 3], z: [f64; 3], over: f64) -> bool {
+    tiered_ratio(if d < 0.0 && d > -fit_eps { 0.0 } else { d }, y, z, over).1
+}
+
+/// Where the paragraph's text ends (after its last glyph that is not a space), or `None` when it
+/// ends with a forced line break, whose empty line below is the last one.
+fn text_end(glyphs: &[Glyph]) -> Option<usize> {
+    if glyphs.last().is_some_and(|g| g.ch == designcraft_doc::story::FORCED_LINE_BREAK) {
+        return None;
+    }
+    Some(glyphs.iter().rposition(|g| !g.is_space()).map_or(0, |i| i + 1))
+}
+
+/// Whether the line ending at item `b` (of `m`) is the paragraph's last line: it ends at the end
+/// fill glue or the final break, or at a forced break with only spaces after it, as the empty line
+/// that follows is dropped.
+fn ends_text(b: usize, forced: bool, m: usize, item_glyphs: &[usize], text_end: Option<usize>) -> bool {
+    b + 2 >= m || (forced && text_end.is_some_and(|e| item_glyphs.get(b).is_some_and(|&g| g >= e)))
+}
+
 fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let PassInput { items, item_glyphs, glyphs, spacing: sp, width, tolerance: tol, emergency } = input;
     let m = items.len();
@@ -934,6 +953,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
     let mut active: Vec<usize> = vec![0];
     let mut best: Vec<Option<(f64, usize)>> = vec![None; 4 * states];
     let mut keep = Vec::new();
+    let text_end = text_end(glyphs);
     for b in 0..m {
         let it = items[b];
         let (is_break, pw, pp, flagged) = match it.kind {
@@ -948,12 +968,15 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
         best.iter_mut().for_each(|x| *x = None);
         keep.clear();
         let mut last_removed: Option<usize> = None;
+        let last_line = ends_text(b, forced, m, item_glyphs, text_end);
+        let last_inset = [0.0, sp.last_line_indent][usize::from(last_line)];
+        let widens_last = sp.last_line_indent < 0.0 && !last_line;
         for &a in &active {
             let n = arena[a];
             let fit_eps = sums.overrun_fit_eps(glyphs, sp, has_tabs, item_glyphs.get(n.pos).copied().unwrap_or(0), item_glyphs[b]);
             let l = sw[b] - n.tw + pw - it.hang;
             // The line ending at the paragraph end is the last one: its measure has the last-line indent.
-            let target = if b + 1 == m { width(n.line) - sp.last_line_indent } else { width(n.line) }.max(1.0);
+            let target = (width(n.line) - last_inset).max(1.0);
             let mut y = [0.0; 3];
             let mut z = [0.0; 3];
             for t in 0..3 {
@@ -977,7 +1000,10 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
                 // space it leaves, so the fullest piece wins (the break at the last glyph that fits).
                 r = d / target;
             }
-            if feasible && !forced {
+            // A negative last-line indent widens the last line: a node whose line overflows the
+            // normal measure here stays active while the text could still end within the wider
+            // measure of the last line.
+            if (feasible || widens_last && fits_measure(target - sp.last_line_indent - l, fit_eps, y, z, over)) && !forced {
                 keep.push(a);
             } else {
                 last_removed = Some(a);
@@ -1174,16 +1200,24 @@ pub fn greedy(
     let trailing_forced = glyphs.last().is_some_and(|g| g.ch == designcraft_doc::story::FORCED_LINE_BREAK);
     while start < n {
         let at = |start: usize, last: bool, width: f64| GreedyLine { start, line, last, width, hyphens, has_tabs };
-        let (mut line_end, _) = greedy_line(text, glyphs, hyph_after, sp, at(start, false, width(line).max(1.0)), &mut hy_cache, tab);
+        let (mut line_end, full_ok) = greedy_line(text, glyphs, hyph_after, sp, at(start, false, width(line).max(1.0)), &mut hy_cache, tab);
         // A trailing forced line break leaves an empty last line below, so no line here is last.
         if sp.last_line_indent != 0.0 && !trailing_forced {
             // The last line has its own measure: it is last when its text up to the paragraph
-            // end fits that measure; a line that would reach the end only at the full measure
-            // (a positive last-line indent) breaks as the narrower last line would.
+            // end fits that measure.
             let last_width = (width(line) - sp.last_line_indent).max(1.0);
             let (last, _) = greedy_line(text, glyphs, hyph_after, sp, at(start, true, last_width), &mut hy_cache, tab);
-            if next_after(last.0) >= n || next_after(line_end.0) >= n {
+            if next_after(last.0) >= n {
                 line_end = last;
+            } else if next_after(line_end.0) >= n
+                && let Some((p, h)) = full_ok
+                && glyphs.get(start..p).is_some_and(|s| s.iter().any(|g| !g.is_space()))
+            {
+                // The text reaches the end only at the full measure (a positive last-line
+                // indent): this line is not the last, so it ends at its last break opportunity
+                // and leaves the rest to the last line. A last line with no break opportunity
+                // overruns its indent rather than split its word.
+                line_end = (p, h, false);
             }
         }
         let (end, hyphen, forced) = line_end;

@@ -13538,6 +13538,125 @@ fn last_line_right_indent_narrows_the_last_line() {
     assert!((lines[0].end_x - w).abs() < 0.01, "the line before a forced line break keeps the full measure");
 }
 
+/// The Paragraph Composer can end a justified paragraph's text at its end fill glue, a break
+/// before the final one: that line is the last one too, so it keeps within a positive last-line
+/// indent. It was measured at the full width.
+#[test]
+fn last_line_right_indent_holds_when_justified() {
+    let single = "A short line that fits the full measure";
+    let (d, sid, _) = doc_with(single, Rect::new(0.0, 0.0, 400.0, 400.0), ParaAttrs::default());
+    let w = all_lines(&compose_story(&d, sid, &Default::default()))[0].end_x;
+    // A frame the line nearly fills: ending it at the fill glue is cheaper than rewrapping it.
+    let frame = w + 2.0;
+    for align in [Align::LeftJustified, Align::Left] {
+        let para = ParaAttrs { last_line_indent: Some(60.0), align: Some(align), ..Default::default() };
+        let (d, sid, _) = doc_with(single, Rect::new(0.0, 0.0, frame, 400.0), para);
+        let cs = compose_story(&d, sid, &Default::default());
+        let lines = all_lines(&cs);
+        let last = lines.last().unwrap();
+        assert!(
+            lines.len() > 1 && last.end_x <= frame - 60.0 + 0.01,
+            "{align:?}: {} lines, the last ends at {} past {}",
+            lines.len(),
+            last.end_x,
+            frame - 60.0
+        );
+    }
+}
+
+/// A negative last-line indent widens the last line: the Paragraph Composer keeps a line that
+/// passes the normal measure at a word space while the paragraph could still end within the
+/// wider measure. It dropped it, so a last line of several words wrapped.
+#[test]
+fn negative_last_line_indent_lets_several_words_reach_the_wider_measure() {
+    let rect = Rect::new(0.0, 0.0, 324.0, 200.0);
+    let words = |k: usize| vec!["ab"; k].join(" ");
+    let natural = |k: usize| {
+        let (d, sid, _) = doc_with(&words(k), Rect::new(0.0, 0.0, 2000.0, 200.0), ParaAttrs::default());
+        all_lines(&compose_story(&d, sid, &Default::default()))[0].end_x
+    };
+    let k = (1..200).find(|&k| natural(k) > 300.0).unwrap();
+    assert!(natural(k) < 320.0, "the setup needs a line between 300 and 320 pt: {}", natural(k));
+    let para = ParaAttrs { right_indent: Some(30.0), last_line_indent: Some(-30.0), ..Default::default() };
+    let (d, sid, _) = doc_with(&words(k), rect, para);
+    let cs = compose_story(&d, sid, &Default::default());
+    let lines = all_lines(&cs);
+    assert_eq!(lines.len(), 1, "the words fit the 324 pt last line");
+    assert!((lines[0].end_x - natural(k)).abs() < 0.01, "{} vs {}", lines[0].end_x, natural(k));
+}
+
+/// The Single-line Composer with a positive last-line indent: a line whose text reaches the end
+/// only at the full measure ends at its last break opportunity (it broke as the narrower last
+/// line would, adding a line); a leading space is no break that leaves an empty line; and a
+/// last-line indent past the measure breaks at words as the Paragraph Composer does, not glyph
+/// by glyph.
+#[test]
+fn single_line_composer_last_line_indent_keeps_full_lines() {
+    let rect = Rect::new(0.0, 0.0, 200.0, 400.0);
+    let single = "A short line that fits the full measure";
+    let line_ends = |text: &str, para: ParaAttrs| {
+        let (d, sid, _) = doc_with(text, rect, para);
+        all_lines(&compose_story(&d, sid, &Default::default())).iter().map(|l| l.end_x).collect::<Vec<_>>()
+    };
+    let w = line_ends(single, ParaAttrs::default())[0];
+    assert!(w > 150.0 && w < 199.0, "{w}");
+    let para = |composer, indent| ParaAttrs { composer: Some(composer), last_line_indent: Some(indent), ..Default::default() };
+    let ends = line_ends(single, para(designcraft_doc::Composer::SingleLine, 60.0));
+    assert_eq!(ends.len(), 2, "{ends:?}");
+    assert!(ends[0] > 140.5, "the first line keeps the full measure: {ends:?}");
+    assert!(ends[1] <= 140.5, "the last line keeps its indent: {ends:?}");
+
+    let unhyphenated = ParaAttrs { hyphenate: Some(false), ..para(designcraft_doc::Composer::SingleLine, 150.0) };
+    let ends = line_ends(" Supercalifragilistic", unhyphenated);
+    assert_eq!(ends.len(), 1, "no empty line before the word: {ends:?}");
+
+    for composer in [designcraft_doc::Composer::Paragraph, designcraft_doc::Composer::SingleLine] {
+        let ends = line_ends("Chapter One", para(composer, 200.0));
+        assert_eq!(ends.len(), 2, "{composer:?}: one line per word, not per glyph: {ends:?}");
+    }
+}
+
+/// A forced break followed only by spaces ends the paragraph's text: the empty line after it is
+/// dropped, so the line before it is the last one in both composers. The Paragraph Composer
+/// measured it at the full width.
+#[test]
+fn last_line_right_indent_before_a_break_and_trailing_spaces() {
+    let rect = Rect::new(0.0, 0.0, 200.0, 400.0);
+    let single = "A short line that fits the full measure";
+    for brk in [story::FORCED_LINE_BREAK, story::COLUMN_BREAK] {
+        for composer in [designcraft_doc::Composer::Paragraph, designcraft_doc::Composer::SingleLine] {
+            let para = ParaAttrs { composer: Some(composer), last_line_indent: Some(60.0), ..Default::default() };
+            let (d, sid, _) = doc_with(&format!("{single}{brk} "), rect, para);
+            let cs = compose_story(&d, sid, &Default::default());
+            let lines = all_lines(&cs);
+            assert_eq!(lines.len(), 2, "{brk:?} {composer:?}");
+            assert!(lines.last().unwrap().end_x <= 140.5, "{brk:?} {composer:?}: {}", lines.last().unwrap().end_x);
+        }
+    }
+}
+
+/// Right-to-left tab measure: placement puts the first-line indent on the right of a
+/// right-to-left line and measures tabs from its left edge, so the breaker does not add the
+/// first-line indent to tab positions either. With it, a left tab at 270 pt measured 30 pt short
+/// and a line running past its 294 pt measure was kept.
+#[test]
+fn rtl_first_line_indent_does_not_shift_tab_measure() {
+    let tabs = vec![designcraft_doc::TabStop { position: 270.0, align: TabAlign::Left, leader: String::new(), align_on: String::new() }];
+    for nested in [None, Some(vec![designcraft_doc::NestedLineStyle { style: String::new(), lines: 1 }])] {
+        let para = ParaAttrs {
+            direction: Some(designcraft_doc::TextDirection::RightToLeft),
+            tabs: Some(tabs.clone()),
+            first_line_indent: Some(30.0),
+            nested_line_styles: nested.clone(),
+            ..Default::default()
+        };
+        let (d, sid, _) = doc_with("Title\tab cd", Rect::new(0.0, 0.0, 324.0, 200.0), para);
+        let cs = compose_story(&d, sid, &Default::default());
+        let lines = all_lines(&cs);
+        assert_eq!(lines.len(), 2, "nested {}: the text after the tab passes 294 pt", nested.is_some());
+    }
+}
+
 #[test]
 fn rtl_last_line_indent_measures_tabs_from_the_shifted_start() {
     let tabs = vec![designcraft_doc::TabStop { position: 324.0, align: TabAlign::Right, leader: String::new(), align_on: String::new() }];
