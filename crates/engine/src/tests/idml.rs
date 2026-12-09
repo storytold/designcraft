@@ -354,6 +354,28 @@ fn named_lists_round_trip_through_idml() {
     assert_eq!(st.paras[0].para.start_at, Some(Some(5)));
 }
 
+/// A PDF compatible .ai is placed as a PDF: the page asked for, and only a page it has.
+#[test]
+fn a_pdf_compatible_illustrator_file_places_the_page_asked_for() {
+    let dir = std::env::temp_dir().join(format!("dc-ai-page-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (pdf, ai) = (dir.join("two.pdf"), dir.join("two.ai"));
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    s.execute("file.exportPdf", &json!({"path": pdf.to_string_lossy()})).unwrap();
+    let mut bytes = std::fs::read(&pdf).unwrap();
+    bytes.extend_from_slice(b"\n% /AIPrivateData1\n");
+    std::fs::write(&ai, bytes).unwrap();
+    let mut t = Session::new();
+    t.execute("file.new", &json!({})).unwrap();
+    assert!(t.execute("file.place", &json!({"path": ai.to_string_lossy(), "pdfPage": 3})).is_err());
+    let r = t.execute("file.place", &json!({"path": ai.to_string_lossy(), "pdfPage": 2, "x": 20, "y": 30})).unwrap();
+    let d = t.doc().unwrap().doc.clone();
+    let g = d.item(ItemId(r["id"].as_u64().unwrap())).unwrap().graphic().unwrap().clone();
+    assert_eq!(d.assets[&g.asset].page, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// IDML says which page of a placed PDF shows and which box its graphic spans, so InDesign opens
 /// it at the same size and position; importing it back gives the same page, crop and geometry.
 #[test]
@@ -487,6 +509,268 @@ fn idml_bounding_box_crop_is_measured_when_drawn_not_on_import() {
     let boxed = crate::cmd::interchange::with_pdf_boxes(&back);
     let exported = boxed.assets.values().next().unwrap().shown_box().expect("PDF export gets the box");
     assert!(close(exported), "{exported:?} vs {placed:?}");
+}
+
+/// InDesign records a Bounding Box crop's box in the IDML (`GraphicBounds`, in the PDF page's
+/// user space) and sets the graphic's size and position against it. That box can be larger than
+/// the one DesignCraft measures. Stretching the measured box over the recorded size scaled the art
+/// up unevenly and pushed its edges out of the frame: a chart's top and right labels were cut off
+/// (#3737). A recorded box that doesn't hold the page's drawing is for another file: measured.
+#[test]
+fn idml_bounding_box_crop_takes_the_box_the_document_recorded() {
+    // A placed PDF whose page draws one rectangle, about 100..300 x 532..592 in user space (y up).
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("frame.create", &json!({"rect": [100, 200, 300, 260], "content": "unassigned"})).unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
+    let b64 = s.execute("file.exportPdf", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
+    let mut t = Session::new();
+    t.execute("file.new", &json!({})).unwrap();
+    t.execute("file.place", &json!({"base64": b64, "name": "a.pdf", "pdfCrop": "contentVisible", "width": 200, "x": 20, "y": 30})).unwrap();
+    let bytes = designcraft_idml::export_idml(&t.doc().unwrap().doc);
+    let with_bounds = |bounds: &str| -> Document {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i).unwrap();
+            let mut body = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut body).unwrap();
+            if f.name().unwrap().starts_with("Spreads/") {
+                let text = String::from_utf8(body).unwrap();
+                let start = text.find("<GraphicBounds ").unwrap();
+                let end = start + text[start..].find("/>").unwrap() + 2;
+                body = format!("{}{bounds}{}", &text[..start], &text[end..]).into_bytes();
+            }
+            out.start_file(f.name().unwrap(), zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut out, &body).unwrap();
+        }
+        crate::cmd::interchange::import(&out.finish().unwrap().into_inner(), None).unwrap()
+    };
+    let close = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+    // DesignCraft's own export writes the box it measured when the file was placed.
+    let own = crate::cmd::interchange::import(&bytes, None).unwrap();
+    let measured = designcraft_render::shown_box(own.assets.values().next().unwrap()).expect("drawing finds the box");
+    assert!(measured[0] > 0.1 && measured[2] < 0.6, "the drawn rectangle, not the page: {measured:?}");
+
+    // Recorded about 10 pt out from the rectangle on every side (InDesign writes x0, y0, x1, y1).
+    let d = with_bounds(r#"<GraphicBounds Left="90" Top="522" Right="310" Bottom="602"/>"#);
+    let a = d.assets.values().next().unwrap();
+    let g = d.spreads.iter().flat_map(|sp| sp.items.iter()).find_map(|i| i.graphic().cloned()).unwrap();
+    assert!((g.size.0 - 220.0).abs() < 1e-9 && (g.size.1 - 80.0).abs() < 1e-9, "{:?}", g.size);
+    let drawn = designcraft_render::shown_box(a).expect("drawing finds the box");
+    let recorded = [90.0 / 612.0, 190.0 / 792.0, 310.0 / 612.0, 270.0 / 792.0];
+    assert!(close(drawn, recorded), "{drawn:?} vs {recorded:?}");
+    // So the page keeps its own size in graphic space: the art isn't scaled.
+    let page = (g.size.0 / (drawn[2] - drawn[0]), g.size.1 / (drawn[3] - drawn[1]));
+    assert!((page.0 - 612.0).abs() < 1e-6 && (page.1 - 792.0).abs() < 1e-6, "{page:?}");
+    let boxed = crate::cmd::interchange::with_pdf_boxes(&d);
+    let exported = boxed.assets.values().next().unwrap().shown_box().expect("PDF export gets the box");
+    assert!(close(exported, recorded), "{exported:?} vs {recorded:?}");
+
+    // A box that leaves out part of the drawing, or reaches off the page, isn't this file's, nor
+    // are bounds from 0,0 that only give a size: the box is measured.
+    for bounds in [
+        r#"<GraphicBounds Left="110" Top="522" Right="310" Bottom="602"/>"#,
+        r#"<GraphicBounds Left="90" Top="522" Right="310" Bottom="900"/>"#,
+        r#"<GraphicBounds Left="0" Top="0" Right="200" Bottom="60"/>"#,
+    ] {
+        let d = with_bounds(bounds);
+        let drawn = designcraft_render::shown_box(d.assets.values().next().unwrap()).expect("drawing measures the box");
+        assert!(close(drawn, measured), "{bounds}: {drawn:?} vs {measured:?}");
+    }
+}
+
+/// Export IDML writes a Bounding Box crop as InDesign does: its `GraphicBounds` are the box it is
+/// drawn with, in the PDF page's user space, and its transform maps the graphic onto that box.
+/// Read back, the package crops to the same box and draws the art where it was, also when the
+/// graphic's size is no longer its box's (a file relinked after placing) and bounds from 0,0
+/// to that size would hold the drawing.
+#[test]
+fn idml_export_writes_a_bounding_box_crop_as_the_box_it_draws() {
+    // A placed PDF whose page draws one rectangle, about 100..300 x 532..592 in user space (y up).
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("frame.create", &json!({"rect": [100, 200, 300, 260], "content": "unassigned"})).unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
+    let b64 = s.execute("file.exportPdf", &json!({})).unwrap()["base64"].as_str().unwrap().to_string();
+    let mut t = Session::new();
+    t.execute("file.new", &json!({})).unwrap();
+    t.execute("file.place", &json!({"base64": b64, "name": "a.pdf", "pdfCrop": "contentVisible", "width": 200, "x": 20, "y": 30})).unwrap();
+    let placed: Document = (*t.doc().unwrap().doc).clone();
+    let pdf = placed.assets.values().next().unwrap().data.load().unwrap();
+    let measured = designcraft_render::shown_box(placed.assets.values().next().unwrap()).expect("drawing measures the box");
+    let user = designcraft_render::pdf_user_box(&pdf, 0, measured).unwrap();
+    assert!(user[0] > 95.0 && user[1] > 525.0 && user[2] < 305.0 && user[3] < 600.0, "the rectangle: {user:?}");
+    let close = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
+    // Where the page's rendered box lands on the spread: the item's and graphic's transforms,
+    // over the graphic's size.
+    let graphic = |d: &Document| {
+        let i = d.spreads.iter().flat_map(|sp| sp.items.iter()).find(|i| i.graphic().is_some()).unwrap();
+        let g = i.graphic().unwrap();
+        (g.asset, i.xf * g.xf * designcraft_geom::Affine::scale_non_uniform(g.size.0, g.size.1))
+    };
+    for size in [None, Some((320.0, 600.0))] {
+        let mut d = placed.clone();
+        if let Some(size) = size {
+            let sp = std::sync::Arc::make_mut(&mut d.spreads[0]);
+            let i = sp.items.iter_mut().find(|i| i.graphic().is_some()).unwrap();
+            if let designcraft_doc::Content::Graphic(g) = &mut std::sync::Arc::make_mut(i).content {
+                g.size = size;
+            }
+        }
+        let (bytes, _) = crate::cmd::interchange::idml_bytes(&d, &designcraft_idml::ExportOptions { embed_images: true }).unwrap();
+        let bounds = graphic_bounds(&bytes);
+        assert!(close(&bounds, &user), "{size:?}: {bounds:?} vs {user:?}");
+
+        let back = crate::cmd::interchange::import(&bytes, None).unwrap();
+        let drawn = designcraft_render::shown_box(back.assets.values().next().unwrap()).expect("drawing finds the box");
+        assert!(close(&drawn, &measured), "{size:?}: {drawn:?} vs {measured:?}");
+        let (before, after) = (graphic(&d).1, graphic(&back).1);
+        assert!(close(&before.as_coeffs(), &after.as_coeffs()), "{size:?}: {before:?} vs {after:?}");
+    }
+}
+
+/// The first graphic's `GraphicBounds` in IDML package `bytes`: Left, Top, Right, Bottom.
+fn graphic_bounds(bytes: &[u8]) -> Vec<f64> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut spread = String::new();
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).unwrap();
+        if f.name().unwrap().starts_with("Spreads/") {
+            std::io::Read::read_to_string(&mut f, &mut spread).unwrap();
+        }
+    }
+    let start = spread.find("<GraphicBounds ").unwrap();
+    let el = &spread[start..start + spread[start..].find("/>").unwrap()];
+    ["Left", "Top", "Right", "Bottom"]
+        .iter()
+        .map(|k| {
+            let v = &el[el.find(&format!("{k}=\"")).unwrap() + k.len() + 2..];
+            v[..v.find('"').unwrap()].parse().unwrap()
+        })
+        .collect()
+}
+
+/// Placing a PDF with a Bounding Box crop records the box it measures, in the page's user space,
+/// so Export IDML writes that box even when the linked file is missing by then. Read back with the
+/// file there again, the package crops to the box and draws the art where it was. A crop placed
+/// before boxes were recorded, whose file can't be read, is written with only its size, and the
+/// export says so.
+#[test]
+fn idml_export_writes_the_bounding_box_crop_of_a_link_that_is_missing() {
+    // A placed PDF whose page draws one rectangle, about 100..300 x 532..592 in user space (y up).
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = dir.path().join("a.pdf");
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("frame.create", &json!({"rect": [100, 200, 300, 260], "content": "unassigned"})).unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
+    s.execute("file.exportPdf", &json!({"path": pdf.to_string_lossy()})).unwrap();
+    let mut t = Session::new();
+    t.execute("file.new", &json!({})).unwrap();
+    t.execute("file.place", &json!({"path": pdf.to_string_lossy(), "pdfCrop": "contentVisible", "width": 200, "x": 20, "y": 30})).unwrap();
+    let placed: Document = (*t.doc().unwrap().doc).clone();
+    let a = placed.assets.values().next().unwrap();
+    assert!(a.data.is_linked());
+    let measured = a.shown_box().expect("placing measures the box");
+    let user = designcraft_render::pdf_user_box(&std::fs::read(&pdf).unwrap(), 0, measured).unwrap();
+    let close = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
+    assert!(a.pdf_recorded_box.is_some_and(|b| close(&b, &user)), "{:?} vs {user:?}", a.pdf_recorded_box);
+
+    // The link goes missing.
+    let away = dir.path().join("away.pdf");
+    std::fs::rename(&pdf, &away).unwrap();
+    a.data.evict();
+    assert!(a.data.load().is_err());
+    let opts = designcraft_idml::ExportOptions { embed_images: false };
+    let (bytes, warnings) = crate::cmd::interchange::idml_bytes(&placed, &opts).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(close(&graphic_bounds(&bytes), &user), "{:?} vs {user:?}", graphic_bounds(&bytes));
+    // A crop placed before boxes were recorded: only its size, and a warning.
+    let mut old = placed.clone();
+    std::sync::Arc::make_mut(old.assets.values_mut().next().unwrap()).pdf_recorded_box = None;
+    let (old_bytes, warnings) = crate::cmd::interchange::idml_bytes(&old, &opts).unwrap();
+    assert!(warnings.len() == 1 && warnings[0].contains("Bounding Box crop"), "{warnings:?}");
+    assert_eq!(graphic_bounds(&old_bytes)[..2], [0.0, 0.0]);
+
+    // The file is back.
+    std::fs::rename(&away, &pdf).unwrap();
+    let back = crate::cmd::interchange::import(&bytes, Some(&dir.path().join("a.idml"))).unwrap();
+    let drawn = designcraft_render::shown_box(back.assets.values().next().unwrap()).expect("drawing finds the box");
+    assert!(close(&drawn, &measured), "{drawn:?} vs {measured:?}");
+    let graphic = |d: &Document| {
+        let i = d.spreads.iter().flat_map(|sp| sp.items.iter()).find(|i| i.graphic().is_some()).unwrap();
+        let g = i.graphic().unwrap();
+        i.xf * g.xf * designcraft_geom::Affine::scale_non_uniform(g.size.0, g.size.1)
+    };
+    let (before, after) = (graphic(&placed), graphic(&back));
+    assert!(close(&before.as_coeffs(), &after.as_coeffs()), "{before:?} vs {after:?}");
+}
+
+/// A PDF file at `path` whose page draws one black rectangle, `rect` in page coordinates (y down).
+fn write_rectangle_pdf(path: &std::path::Path, rect: [f64; 4]) {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("frame.create", &json!({"rect": rect, "content": "unassigned"})).unwrap();
+    s.execute("object.fill", &json!({"swatch": "[Black]"})).unwrap();
+    s.execute("file.exportPdf", &json!({"path": path.to_string_lossy()})).unwrap();
+}
+
+/// Updating a changed PDF keeps its Bounding Box crop's recorded box while the new drawing fits in
+/// it, so the art keeps its scale in the graphic's size (#3737). A drawing that outgrows the box is
+/// measured, and the recorded box follows what is drawn, so Export IDML writes that box.
+#[test]
+fn updating_a_bounding_box_crop_keeps_its_box_while_the_drawing_fits() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = dir.path().join("a.pdf");
+    write_rectangle_pdf(&pdf, [100.0, 200.0, 300.0, 260.0]);
+    let mut t = Session::new();
+    t.execute("file.new", &json!({})).unwrap();
+    t.execute("file.place", &json!({"path": pdf.to_string_lossy(), "pdfCrop": "contentVisible", "width": 200, "x": 20, "y": 30})).unwrap();
+    crate::cmd::native_links::wait(&mut t);
+    let asset = |t: &Session| t.doc().unwrap().doc.assets.values().next().unwrap().clone();
+    let close = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
+    let placed = asset(&t);
+    let recorded = placed.pdf_recorded_box.expect("placing records the box");
+
+    // The new version draws inside the old box: the crop stays.
+    write_rectangle_pdf(&pdf, [120.0, 210.0, 280.0, 250.0]);
+    assert_eq!(t.execute("links.update", &json!({})).unwrap()["updated"], 1);
+    let a = asset(&t);
+    assert_eq!(a.pdf_recorded_box, Some(recorded));
+    assert!(close(&a.shown_box().unwrap(), &placed.shown_box().unwrap()), "{:?} vs {:?}", a.shown_box(), placed.shown_box());
+
+    // A version that draws past it: measured, and recorded as drawn.
+    write_rectangle_pdf(&pdf, [50.0, 150.0, 350.0, 300.0]);
+    assert_eq!(t.execute("links.update", &json!({})).unwrap()["updated"], 1);
+    let a = asset(&t);
+    let shown = a.shown_box().unwrap();
+    assert!(shown[2] - shown[0] > placed.shown_box().unwrap()[2] - placed.shown_box().unwrap()[0], "{shown:?}");
+    let user = designcraft_render::pdf_user_box(&std::fs::read(&pdf).unwrap(), 0, shown).unwrap();
+    assert!(a.pdf_recorded_box.is_some_and(|b| close(&b, &user)), "{:?} vs {user:?}", a.pdf_recorded_box);
+}
+
+/// File › Package's IDML copy writes a Bounding Box crop as Export IDML does: its box in the PDF
+/// page's user space, also for a crop placed before boxes were recorded (#3737).
+#[test]
+fn package_idml_writes_a_bounding_box_crop_as_the_box_it_draws() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = dir.path().join("a.pdf");
+    write_rectangle_pdf(&pdf, [100.0, 200.0, 300.0, 260.0]);
+    let mut t = Session::new();
+    t.execute("file.new", &json!({"title": "Cropped"})).unwrap();
+    t.execute("file.place", &json!({"path": pdf.to_string_lossy(), "pdfCrop": "contentVisible", "width": 200, "x": 20, "y": 30})).unwrap();
+    crate::cmd::native_links::wait(&mut t);
+    // As a document saved before placements recorded the box.
+    let st = t.doc_mut().unwrap();
+    let a = std::sync::Arc::make_mut(std::sync::Arc::make_mut(&mut st.doc).assets.values_mut().next().unwrap());
+    a.pdf_recorded_box = None;
+    let user = designcraft_render::pdf_user_box(&std::fs::read(&pdf).unwrap(), 0, a.shown_box().unwrap()).unwrap();
+    let out = dir.path().join("package");
+    let r = t.execute("file.package", &json!({"dir": out.to_string_lossy(), "idml": true, "pdf": false})).unwrap();
+    let bounds = graphic_bounds(&std::fs::read(out.join("Cropped.idml")).unwrap());
+    assert!(bounds.iter().zip(user).all(|(x, y)| (x - y).abs() < 1e-6), "{bounds:?} vs {user:?}");
+    assert!(r["warnings"].as_array().is_none_or(|w| w.is_empty()), "{}", r["warnings"]);
 }
 
 #[test]

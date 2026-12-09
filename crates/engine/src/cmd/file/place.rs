@@ -65,13 +65,21 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
                 .ok_or_else(|| bad("file.place", "`width` must be a finite number greater than zero"))
         })
         .transpose()?;
-    // Image Import Options: which page of a PDF (1-based).
-    if format == Some(craft_file_formats::Format::Pdf) {
+    // Image Import Options: which page of a PDF (1-based). A PDF compatible .ai is a PDF too.
+    let is_pdf =
+        format == Some(craft_file_formats::Format::Pdf) || (format == Some(craft_file_formats::Format::Illustrator) && bytes.starts_with(b"%PDF"));
+    if is_pdf {
         designcraft_render::check_pdf_input_size(bytes.len()).map_err(|e| bad("file.place", e.to_string()))?;
     }
     let pdf_page = match p.get("pdfPage").and_then(Value::as_u64) {
-        Some(n) if format == Some(craft_file_formats::Format::Pdf) => {
-            let count = designcraft_render::pdf_page_count(&bytes).unwrap_or(1);
+        Some(n) if is_pdf => {
+            // A PDF compatible .ai the reader can't open has no page count to report: say it is
+            // unreadable, as before pdfPage applied to .ai files, not "1 page(s)". Real PDFs keep their count of 1.
+            let count = match designcraft_render::pdf_page_count(&bytes) {
+                Some(count) => count,
+                None if format == Some(craft_file_formats::Format::Illustrator) => return Err(bad("file.place", "unsupported or corrupt image")),
+                None => 1,
+            };
             let invalid_page = || bad("file.place", format!("the PDF has {count} page(s)"));
             let one_based = usize::try_from(n).map_err(|_| invalid_page())?;
             if one_based == 0 || one_based > count {
@@ -92,7 +100,6 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     // and SVGs keep their exact size: rounding it to whole points would stretch them unevenly.
     let (nw, nh) = eps_size.or_else(|| designcraft_render::natural_size(&bytes, pdf_page as usize)).unwrap_or((pw as f64, ph as f64));
     // Image Import Options › Crop to: the graphic spans that box of the PDF page.
-    let is_pdf = format == Some(craft_file_formats::Format::Pdf);
     let pdf_crop = match str_param(p, "pdfCrop") {
         Some(k) if is_pdf => PdfCrop::from_name(k)
             .ok_or_else(|| bad("file.place", format!("unknown pdfCrop `{k}` (crop, art, trim, bleed, media, contentVisible, contentAll)")))?,
@@ -221,8 +228,18 @@ pub(crate) fn crop_pdf_from(a: &mut Asset, bytes: &[u8]) -> Option<(f64, f64)> {
     if !crops_pdf(a) || !designcraft_render::is_pdf(bytes) {
         return None;
     }
-    let (frac, size) = designcraft_render::pdf_crop_box(bytes, a.page as usize, a.pdf_crop)?;
+    let (frac, size) = designcraft_render::pdf_crop_box_recorded(bytes, a.page as usize, a.pdf_crop, a.pdf_recorded_box)?;
     a.pdf_box = Some(frac);
+    // A Bounding Box crop records the box it is drawn with, in the page's user space, as a package
+    // records it ([`Asset::pdf_recorded_box`]): a recorded box that was taken stays as it was, and
+    // otherwise the box measured replaces it. IDML export writes that box without reading the file
+    // again, so a link that is missing by then still gets the box it is drawn with.
+    if matches!(a.pdf_crop, PdfCrop::ContentVisible | PdfCrop::ContentAll)
+        && let Some(drawn) = designcraft_render::pdf_user_box(bytes, a.page as usize, frac)
+        && !a.pdf_recorded_box.is_some_and(|r| r.iter().zip(drawn).all(|(x, y)| (x - y).abs() < 1e-6))
+    {
+        a.pdf_recorded_box = Some(drawn);
+    }
     Some(size)
 }
 
