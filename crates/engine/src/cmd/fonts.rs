@@ -149,12 +149,25 @@ fn tally_story(d: &Document, st: &Story, used: &mut FontTally) {
 /// a composite font counts each character under the font of its entry. An empty paragraph counts
 /// the font of its mark, which still sets its line.
 pub(super) fn tally_range(d: &Document, st: &Story, within: std::ops::Range<usize>, used: &mut FontTally) {
+    tally_range_with_visibility(d, st, within, used, false);
+}
+
+/// Exported text uses the same resolved conditional/deletion visibility as composition and
+/// `Document::visible_spans`; document-wide font inventory still includes hidden runs.
+pub(super) fn tally_visible_range(d: &Document, st: &Story, within: std::ops::Range<usize>, used: &mut FontTally) {
+    tally_range_with_visibility(d, st, within, used, true);
+}
+
+fn tally_range_with_visibility(d: &Document, st: &Story, within: std::ops::Range<usize>, used: &mut FontTally, visible_only: bool) {
     let to_end = within.end >= st.text.len();
     for (pi, r) in st.para_ranges().iter().enumerate() {
         let Some(para) = st.paras.get(pi) else { continue };
         let (_, base) = d.styles.resolve_para(para);
         let mark = r.is_empty() && within.start <= r.start && (r.start < within.end || to_end);
         for (rr, fmt) in st.runs() {
+            if visible_only && d.hides_run(&base, fmt) {
+                continue;
+            }
             let start = rr.start.max(r.start).max(within.start);
             let text = st.text.get(start..rr.end.min(r.end).min(within.end).max(start)).unwrap_or("");
             if text.is_empty() && !(mark && rr.contains(&r.start)) {

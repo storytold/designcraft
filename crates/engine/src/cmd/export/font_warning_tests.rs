@@ -135,3 +135,58 @@ fn pdf_font_warnings_exclude_a_font_used_only_in_overset_text() {
     assert!(w.iter().any(|w| w.contains("not in the export")), "the tail must not fit: {w:?}");
     assert!(!w.iter().any(|w| w.contains("Missing Overset Family")), "a substitution not drawn is not reported: {w:?}");
 }
+
+#[test]
+fn pdf_font_warnings_follow_composed_condition_and_deletion_visibility() {
+    for deleted in [false, true] {
+        for (family, style, prefix, marker) in [
+            ("Missing Hidden Export Family", "Regular", "Missing font:", "Missing Hidden Export Family"),
+            ("Source Sans 3", "Missing Hidden Export Style", "Missing font style:", "Missing Hidden Export Style"),
+        ] {
+            let mut s = document(family, style);
+            let sid = {
+                let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+                let sid = *d.stories.keys().next().unwrap();
+                d.story_mut(sid).unwrap().format_chars(0..2, |f| {
+                    f.over.font_family = Some("Source Sans 3".into());
+                    f.over.font_style = Some("Regular".into());
+                });
+                sid
+            };
+            let count = |warnings: &[String]| warnings.iter().filter(|w| w.starts_with(prefix) && w.contains(marker)).count();
+            assert_eq!(count(&warnings(&mut s, json!({}))), 1, "visible source reports its substitution");
+            {
+                let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+                if deleted {
+                    d.story_mut(sid).unwrap().format_chars(2..4, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+                } else {
+                    d.conditions.push(designcraft_doc::Condition { name: "Hidden".into(), color: [0, 0, 0], visible: false });
+                    d.story_mut(sid).unwrap().format_chars(2..4, |f| f.over.conditions = Some(vec!["Hidden".into()]));
+                }
+            }
+            let w = warnings(&mut s, json!({}));
+            let inventory = s.execute("font.list", &json!({})).unwrap();
+            assert!(
+                inventory.as_array().unwrap().iter().any(|f| f["family"] == family && f["style"] == style && f["characters"] == 2),
+                "document font inventory still includes the hidden source: {inventory}"
+            );
+            let cs = s.cache.get(&s.doc().unwrap().doc, sid, None);
+            let frame = &cs.frames[0];
+            assert_eq!(frame.range.end, 4, "the composed source range still holds the undrawn suffix");
+            assert!(frame.lines.iter().flat_map(|l| &l.glyphs).any(|g| g.byte < 2 && g.visible));
+            assert!(!frame.lines.iter().flat_map(|l| &l.glyphs).any(|g| g.byte >= 2 && g.visible), "composition does not draw the suffix");
+            assert_eq!(count(&w), 0, "an undrawn font must not produce an export warning: {w:?}");
+            {
+                let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+                if deleted {
+                    d.story_mut(sid).unwrap().format_chars(2..4, |f| f.over.change = Some(designcraft_doc::ChangeMark::None));
+                } else {
+                    // Any visible condition keeps the run shown, even with another condition hidden.
+                    d.conditions.push(designcraft_doc::Condition { name: "Shown".into(), color: [0, 0, 0], visible: true });
+                    d.story_mut(sid).unwrap().format_chars(2..4, |f| f.over.conditions = Some(vec!["Hidden".into(), "Shown".into()]));
+                }
+            }
+            assert_eq!(count(&warnings(&mut s, json!({}))), 1, "restored and partly visible runs still report their substitution");
+        }
+    }
+}

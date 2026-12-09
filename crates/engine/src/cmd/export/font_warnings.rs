@@ -7,7 +7,7 @@ use designcraft_doc::{Content, Document, Item, PageSide, Story};
 use designcraft_geom::{Affine, Rect};
 use designcraft_pdf::{PdfOptions, drawn_children, item_exported, layer_exported, shown_parent_items};
 
-use crate::cmd::fonts::{FontTally, describe_fonts, tally_range};
+use crate::cmd::fonts::{FontTally, describe_fonts, tally_visible_range};
 
 pub(super) fn warnings(d: &Document, cache: &Cache, opts: &PdfOptions, pages: Option<&[usize]>) -> Vec<String> {
     let mut used = FontTally::new();
@@ -88,7 +88,8 @@ impl Scan<'_> {
         if depth >= 64 {
             return;
         }
-        tally_range(self.d, story, frame.range.clone(), self.used);
+        // Source ranges also contain the composer's undrawn conditional/deleted placeholders.
+        tally_visible_range(self.d, story, frame.range.clone(), self.used);
         for note in &frame.notes {
             if let (Some(source), Some(f)) = (story.note(note.id), note.text.frames.first()) {
                 self.text(&source.text, f, xf * Affine::translate(note.origin.to_vec2()), depth + 1);
