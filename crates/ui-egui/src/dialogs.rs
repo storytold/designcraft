@@ -24,7 +24,7 @@ mod options;
 pub(crate) mod paragraph_forms;
 mod preferences;
 mod special_forms;
-mod style_cjk;
+pub(crate) mod style_cjk;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod successor_dialog_tests;
@@ -1679,6 +1679,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
                 "span" => "Span Columns",
                 "bullets" => "Bullets and Numbering",
                 "keep" => "Keep Options",
+                "autoTcy" => "Auto Tate-chu-yoko Settings",
                 "nested" => "Drop Caps and Nested Styles",
                 "grep" => "GREP Styles",
                 _ => "Paragraph Borders and Shading",
