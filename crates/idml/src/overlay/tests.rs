@@ -394,7 +394,7 @@ fn hostile_input_among_passed_through_elements_is_refused_or_patched_consistentl
     };
     for cut in 0..xml.len() {
         try_one(&xml[..cut]);
-        for byte in [b'<', b'>', b'/', b'"', b' ', b'1'] {
+        for byte in *b"<>/\" 1" {
             let mut bad = xml.clone();
             bad[cut] = byte;
             try_one(&bad);
