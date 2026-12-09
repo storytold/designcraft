@@ -5105,12 +5105,15 @@ fn text_frame_with_both_body_and_path_text_keeps_body() {
     <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along the curve</Content></CharacterStyleRange>
   </ParagraphStyleRange></Story>
 </idPkg:Story>"#;
-    let imported = import_idml_report(&zip_files(&[
-        ("designmap.xml", designmap),
-        ("Spreads/Spread_s.xml", spread),
-        ("Stories/Story_body.xml", body),
-        ("Stories/Story_path.xml", path_text),
-    ]), &|_| None)
+    let imported = import_idml_report(
+        &zip_files(&[
+            ("designmap.xml", designmap),
+            ("Spreads/Spread_s.xml", spread),
+            ("Stories/Story_body.xml", body),
+            ("Stories/Story_path.xml", path_text),
+        ]),
+        &|_| None,
+    )
     .unwrap();
     let d = imported.document;
     let warnings = imported.warnings;
@@ -5118,6 +5121,8 @@ fn text_frame_with_both_body_and_path_text_keeps_body() {
     let item = &d.spreads[0].items[0];
     let tf = item.text_frame().expect("the path is a text frame");
     assert_eq!(d.stories[&tf.story].text, "Body text here", "body text is kept");
+    // ...and the frame is threaded into the body story.
+    assert!(d.stories[&tf.story].frames.contains(&item.id), "the frame is threaded into the body story");
     // When body text is kept, the path options should NOT be present (path text was dropped)
     assert!(tf.options.path.is_none(), "path options should not be kept when body text is kept");
     // Warning should be in import report
