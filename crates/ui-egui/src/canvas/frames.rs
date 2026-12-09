@@ -409,6 +409,17 @@ pub(super) fn layer_color(doc: &Document, it: &Item) -> Color32 {
     doc.layer(it.layer).map(|l| c32(l.color)).unwrap_or(Color32::from_rgb(79, 153, 255))
 }
 
+/// The screen positions of the handles on a turned object's own box (`None` when it isn't turned),
+/// drawing that box in the `outline` colour when given.
+fn turned_handles(painter: &egui::Painter, xf: &Xf, it: &Item, a: Affine, outline: Option<Color32>) -> Option<[Pos2; 8]> {
+    let m = a * it.xf;
+    let hs = designcraft_tools::select::handles(designcraft_tools::select::turned_box(it, m)?).map(|h| xf.to_screen(m * h));
+    if let Some(color) = outline {
+        painter.add(egui::Shape::closed_line(vec![hs[0], hs[2], hs[4], hs[6]], Stroke::new(1.0, color)));
+    }
+    Some(hs)
+}
+
 /// Draw selection chrome; returns the selection's screen bounds (for the Contextual Task Bar).
 pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) -> Option<Rect> {
     let st = app.session.active()?;
@@ -431,17 +442,21 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
     let mut single_center: Option<Pos2> = None;
     let mut color = Color32::from_rgb(79, 153, 255);
     let direct = matches!(app.session.tool_id(), "directSelection" | "pen" | "addAnchor" | "deleteAnchor" | "convertDirection");
+    // One turned object: its box and handles turn with it (screen corners of its own box).
+    let mut turned: Option<[Pos2; 8]> = None;
     for id in &sel.items {
         let (Some(it), Some((a, _))) = (doc.item(*id), item_canvas_xf(doc, layout, *id)) else { continue };
         color = layer_color(doc, it);
         for poly in path_screen(it, xf, a) {
             painter.add(egui::Shape::line(poly, Stroke::new(1.0, color)));
         }
-        // InDesign draws a 1 pt bounding box around the selection; with the Direct Selection and
-        // pen tools, only the path and its points.
-        if sel.items.len() == 1 && sel.text.is_none() && !direct {
+        let outline = sel.text.is_none() && !direct;
+        turned = (sel.items.len() == 1 && !sel.content).then(|| turned_handles(painter, xf, it, a, outline.then_some(color))).flatten();
+        if turned.is_none() && sel.items.len() == 1 && outline {
+            // InDesign draws a 1 pt bounding box around the selection; with the Direct Selection
+            // and pen tools, only the path and its points.
             painter.rect_stroke(xf.rect(a.transform_rect_bbox(it.bounds())), 0.0, Stroke::new(1.0, color), StrokeKind::Middle);
-        } else if sel.key == Some(*id) {
+        } else if turned.is_none() && sel.key == Some(*id) {
             // The key object for Align: a thicker bounding box, as in InDesign.
             painter.rect_stroke(xf.rect(a.transform_rect_bbox(it.bounds())), 0.0, Stroke::new(3.0, color), StrokeKind::Middle);
         }
@@ -533,11 +548,12 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
         // A selected placed graphic has its own handles instead of the frame's.
         let graphic_selected =
             sel.content && sel.items.len() == 1 && doc.item(sel.items[0]).is_some_and(|i| matches!(i.content, Content::Graphic(_)));
-        for h in designcraft_tools::select::handles(DRect::new(u.min.x as f64, u.min.y as f64, u.max.x as f64, u.max.y as f64))
-            .into_iter()
-            .filter(|_| !graphic_selected)
-        {
-            let r = Rect::from_center_size(pos2(h.x as f32, h.y as f32), vec2(hs, hs));
+        let box_handles = turned.unwrap_or_else(|| {
+            designcraft_tools::select::handles(DRect::new(u.min.x as f64, u.min.y as f64, u.max.x as f64, u.max.y as f64))
+                .map(|h| pos2(h.x as f32, h.y as f32))
+        });
+        for h in box_handles.into_iter().filter(|_| !graphic_selected) {
+            let r = Rect::from_center_size(h, vec2(hs, hs));
             painter.rect_filled(r, 0.0, Color32::WHITE);
             painter.rect_stroke(r, 0.0, Stroke::new(hair(painter), color), StrokeKind::Inside);
         }
@@ -548,7 +564,13 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
             let Some(sid) = doc.item(*id).and_then(|i| i.text_frame()).map(|t| t.story) else { continue };
             let Some(story) = doc.story(sid) else { continue };
             for w in story.frames.windows(2) {
-                let (Some(a), Some(b)) = (port_pos(doc, layout, w[0], true), port_pos(doc, layout, w[1], false)) else { continue };
+                // From the out port square to the in port square, where `draw_ports` draws them.
+                let (Some(a), Some(b)) = (
+                    designcraft_tools::thread::port_center(doc, layout, w[0], true, xf.zoom),
+                    designcraft_tools::thread::port_center(doc, layout, w[1], false, xf.zoom),
+                ) else {
+                    continue;
+                };
                 let col = doc.item(w[0]).map(|i| layer_color(doc, i)).unwrap_or(color);
                 painter.line_segment([xf.to_screen(a), xf.to_screen(b)], Stroke::new(1.0, col));
             }
@@ -640,15 +662,6 @@ pub(super) fn text_frames_in<'a>(it: &'a Item, depth: usize, out: &mut Vec<(&'a 
         }
         _ => {}
     }
-}
-
-/// Port location (canvas): out port at bottom-right, in port at top-left.
-fn port_pos(doc: &Document, layout: &CanvasLayout, id: designcraft_doc::ItemId, out: bool) -> Option<Point> {
-    let it = doc.item(id)?;
-    let (a, _) = item_canvas_xf(doc, layout, id)?;
-    let r = it.inner_bounds();
-    let p = if out { Point::new(r.x1 - 10.0, r.y1) } else { Point::new(r.x0 + 10.0, r.y0) };
-    Some(a * it.xf * p)
 }
 
 #[allow(clippy::too_many_arguments)]

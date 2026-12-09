@@ -782,6 +782,15 @@ pub struct Asset {
     /// measured yet (`designcraft_render::shown_box` measures it when the graphic is drawn).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_box: Option<[f64; 4]>,
+    /// A Bounding Box crop's box as recorded when the PDF was placed: x0, y0, x1, y1 in the page's
+    /// user space (points, y up), which IDML writes as the graphic's `GraphicBounds` Left, Top,
+    /// Right and Bottom. A package read in gives the box its document recorded; placing or
+    /// relinking a file records the box measured on it, and updating a changed file keeps the box
+    /// while the new drawing fits in it. The placement's size and position were set against it, so
+    /// drawing takes it for the crop when it lies on the page and holds all the page draws
+    /// (`designcraft_render::shown_box`); a file that changed since is measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_recorded_box: Option<[f64; 4]>,
 }
 
 /// An asset's bytes for output ([`Asset::output_bytes`]) and what to tell the user about them.
@@ -1516,6 +1525,37 @@ impl Document {
             if st.id != *sid {
                 return Err(DocError::Invalid(format!("story key {sid} != id {}", st.id)));
             }
+            // Caption references must be local, one-to-one, and target anchored text,
+            // including table cells, footnotes, and endnotes.
+            /// Validate one-to-one caption links within one text scope and its nested scopes.
+            fn check_captions(st: &Story, sid: StoryId) -> Result<()> {
+                let mut claimed_captions = std::collections::HashSet::new();
+                for obj in &st.objects {
+                    if let Some(caption) = obj.caption_id {
+                        if caption == obj.item.id || !matches!(obj.item.content, crate::Content::Graphic(_)) {
+                            return Err(DocError::Invalid(format!("invalid caption source {}", obj.item.id)));
+                        }
+                        let target = st
+                            .objects
+                            .iter()
+                            .find(|candidate| candidate.item.id == caption)
+                            .ok_or_else(|| DocError::Invalid(format!("caption {caption} not in story {sid}")))?;
+                        if !matches!(target.item.content, crate::Content::Text(_)) || !claimed_captions.insert(caption) {
+                            return Err(DocError::Invalid(format!("caption {caption} is not unique anchored text")));
+                        }
+                    }
+                }
+                for table in st.tables.values() {
+                    for cell in &table.cells {
+                        check_captions(&cell.text, sid)?;
+                    }
+                }
+                for note in st.notes.iter().chain(st.endnotes.iter()) {
+                    check_captions(&note.text, sid)?;
+                }
+                Ok(())
+            }
+            check_captions(st, *sid)?;
             for f in &st.frames {
                 let story = match frame_story.get(f) {
                     Some(story) => *story,
