@@ -793,8 +793,6 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("{chord}: {label}", "{chord} : {label}"),
     ("{contributors} contributors · {commits} commits", "{contributors} contributeurs · {commits} commits"),
     ("{count} conflict(s): {names}", "{count} conflit(s) : {names}"),
-    ("{count} match(es)", "{count} correspondance(s)"),
-    ("{count} replacement(s) made", "{count} remplacement(s) effectué(s)"),
     ("{label}: {name} (double-click: Color Picker)", "{label} : {name} (double-clic : Sélecteur de couleurs)"),
     ("{menu} Menu", "Menu {menu}"),
     (
