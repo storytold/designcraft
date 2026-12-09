@@ -379,3 +379,121 @@ fn pdf_font_warnings_keep_custom_and_inherited_annotation_font_requests() {
         }
     }
 }
+
+fn sheet_ink(s: &Session, sid: designcraft_doc::StoryId) -> std::collections::BTreeMap<String, designcraft_geom::Rect> {
+    use designcraft_geom::Shape as _;
+    let d = &s.doc().unwrap().doc;
+    let cs = s.cache.get(d, sid, None);
+    let frame = &cs.frames[0];
+    let item = d.item(frame.frame).unwrap();
+    let mut out = std::collections::BTreeMap::<String, designcraft_geom::Rect>::new();
+    let mut add = |style: u32, bounds: designcraft_geom::Rect| {
+        let family = cs.styles[style as usize].requested_family.clone();
+        out.entry(family).and_modify(|r| *r = r.union(bounds)).or_insert(bounds);
+    };
+    if let designcraft_doc::Content::Text(tf) = &item.content
+        && let Some(path_type) = &tf.options.path
+    {
+        let path = if item.corners.is_none() { item.path.to_bezpath() } else { designcraft_geom::corners::apply(&item.path, &item.corners) };
+        for (style, ink) in designcraft_compose::path_glyphs(&cs, frame, &path, path_type) {
+            add(style, item.xf.transform_rect_bbox(ink.bounding_box()));
+        }
+    } else {
+        let xf = item.xf * d.text_local(item);
+        for line in &frame.lines {
+            for g in &line.glyphs {
+                if let Some(ink) = designcraft_pdf::glyph_ink_bounds(g, &cs.styles[g.style as usize], line.baseline, frame.vertical) {
+                    add(g.style, xf.transform_rect_bbox(ink));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn pdf_font_warnings_clip_crossing_transformed_text_and_keep_partial_ink_and_bleed() {
+    use designcraft_geom::{Affine, Vec2};
+    for vertical in [false, true] {
+        for angle in [0.0, 0.25] {
+            for skew in [0.0, 20.0] {
+                let mut s = document("Missing Sheet A", "Regular");
+                let (sid, item, original) = {
+                    let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+                    d.settings.bleed = [100.0; 4];
+                    let sid = *d.stories.keys().next().unwrap();
+                    let story = d.story_mut(sid).unwrap();
+                    story.insert(4, "\nTail");
+                    story.vertical = vertical;
+                    story.format_chars(0..9, |f| {
+                        f.over.leading = Some(designcraft_doc::Leading::Points(40.0));
+                        f.over.skew = Some(skew);
+                    });
+                    story.format_chars(5..9, |f| f.over.font_family = Some("Missing Sheet B".into()));
+                    let item = d.spreads[0].items[0].id;
+                    let it = d.item_mut(item).unwrap();
+                    it.xf = Affine::rotate(angle) * it.xf;
+                    (sid, item, it.xf)
+                };
+                let ink = sheet_ink(&s, sid);
+                let (a, b) = (ink["Missing Sheet A"], ink["Missing Sheet B"]);
+                // Horizontal lines progress down; vertical columns progress left. Cut in the
+                // real ink gap, not at an assumed glyph origin or fixed font measurement.
+                let (outside, partial) = if b.y0 > a.y1 {
+                    (Vec2::new(0.0, 200.0 - (a.y1 + b.y0) / 2.0), Vec2::new(0.0, 200.0 - b.center().y))
+                } else {
+                    assert!(b.x1 < a.x0, "separate composed columns: {a:?}, {b:?}");
+                    (Vec2::new(-(b.x1 + a.x0) / 2.0, 0.0), Vec2::new(-b.center().x, 0.0))
+                };
+                Arc::make_mut(&mut s.doc_mut().unwrap().doc).item_mut(item).unwrap().xf = Affine::translate(outside) * original;
+                let w = warnings(&mut s, json!({"pages":[1],"bleed":false}));
+                assert!(w.iter().any(|w| w.contains("Missing Sheet A")), "visible crossing-frame text still warns: {w:?}");
+                assert!(!w.iter().any(|w| w.contains("Missing Sheet B")), "wholly off-sheet text does not warn: {w:?}");
+                let w = warnings(&mut s, json!({"pages":[1],"bleed":true}));
+                assert!(w.iter().any(|w| w.contains("Missing Sheet B")), "the actual bleed clip includes it: {w:?}");
+                Arc::make_mut(&mut s.doc_mut().unwrap().doc).item_mut(item).unwrap().xf = Affine::translate(partial) * original;
+                let w = warnings(&mut s, json!({"pages":[1],"bleed":false}));
+                assert!(w.iter().any(|w| w.contains("Missing Sheet B")), "partially clipped glyph ink is retained: {w:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn pdf_font_warnings_use_sheet_selection_for_crossing_body_and_path_text() {
+    use designcraft_geom::Affine;
+    for on_path in [false, true] {
+        let mut s = document("Missing Sheet A", "Regular");
+        let (sid, item) = {
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            d.settings.bleed = [20.0; 4];
+            let sid = *d.stories.keys().next().unwrap();
+            d.story_mut(sid).unwrap().format_chars(2..4, |f| f.over.font_family = Some("Missing Sheet B".into()));
+            let item = d.spreads[0].items[0].id;
+            if on_path && let designcraft_doc::Content::Text(tf) = &mut d.item_mut(item).unwrap().content {
+                tf.options.path = Some(Default::default());
+            }
+            let moved = Arc::make_mut(&mut d.spreads[0]).items.remove(0);
+            Arc::make_mut(&mut d.spreads[1]).items.push(moved);
+            (sid, item)
+        };
+        let ink = sheet_ink(&s, sid);
+        let (a, b) = (ink["Missing Sheet A"], ink["Missing Sheet B"]);
+        assert!(a.x1 < b.x0, "the font groups have an ink gap: {a:?}, {b:?}");
+        {
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let gutter = d.spreads[1].pages[0].bounds().x1;
+            let it = d.item_mut(item).unwrap();
+            it.xf = Affine::translate((gutter - (a.x1 + b.x0) / 2.0, 0.0)) * it.xf;
+        }
+        let w = warnings(&mut s, json!({"pages":[2],"bleed":false}));
+        assert!(w.iter().any(|w| w.contains("Missing Sheet A")), "left-page ink: path={on_path}, {w:?}");
+        assert!(!w.iter().any(|w| w.contains("Missing Sheet B")), "right-page-only ink: path={on_path}, {w:?}");
+        let w = warnings(&mut s, json!({"pages":[2],"spreads":true,"bleed":false}));
+        assert!(w.iter().any(|w| w.contains("Missing Sheet A")) && w.iter().any(|w| w.contains("Missing Sheet B")), "spread shows both: {w:?}");
+        let w = warnings(&mut s, json!({"pages":[2],"bleed":true}));
+        assert!(w.iter().any(|w| w.contains("Missing Sheet B")), "inside bleed crosses the gutter: {w:?}");
+        let w = warnings(&mut s, json!({"pages":[3],"bleed":false}));
+        assert!(!w.iter().any(|w| w.contains("Missing Sheet A")) && w.iter().any(|w| w.contains("Missing Sheet B")), "right sheet: {w:?}");
+    }
+}

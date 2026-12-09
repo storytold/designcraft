@@ -108,7 +108,7 @@ pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = options(p, s.doc()?.doc.page_count())?;
     let warn_pages = opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(s, pages) } else { pages.to_vec() });
     r.warnings.extend(crate::cmd::preflight::overset_warnings(s, warn_pages.as_deref()));
-    r.warnings.extend(super::font_warnings::warnings(&s.doc()?.doc, &s.cache, &opts, warn_pages.as_deref()));
+    r.warnings.extend(super::font_warnings::warnings(&s.doc()?.doc, &s.cache, &opts));
     // Characters drawn as the font's missing-glyph box are in the file as boxes (#3339).
     r.warnings.extend(crate::cmd::preflight::missing_glyph_warnings(s, warn_pages.as_deref()));
     match str_param(p, "path") {

@@ -17,7 +17,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use craft_pdf::write::backend as krilla;
-use designcraft_compose::{ComposedStory, FrameText, PlacedGlyph};
+use designcraft_compose::{ComposedStory, FrameText, PlacedGlyph, RunStyle};
 use designcraft_fonts::{FontDb, FontFace};
 use designcraft_geom::kurbo::Shape as _;
 use designcraft_geom::{Affine, BezPath, Rect};
@@ -272,10 +272,7 @@ impl Exporter<'_> {
             }
             // Vertical type: an upright glyph turns back a quarter about its em box centre.
             // Shatai slants each glyph about its own em box centre first.
-            let turn = if ft.vertical { g.vertical_xf(l.baseline) } else { None };
-            let shatai = cs.styles.get(g.style as usize).and_then(|st| st.shatai_xf(g, l.baseline));
-            if turn.is_some() || shatai.is_some() {
-                let m = turn.unwrap_or(Affine::IDENTITY) * shatai.unwrap_or(Affine::IDENTITY);
+            if let Some(m) = glyph_orientation(g, l.baseline, ft.vertical, cs.styles.get(g.style as usize)) {
                 s.push_transform(&crate::export::tf(m));
                 self.tagged_run(s, cs, &gs[i..i + 1], l.baseline, story);
                 s.pop();
@@ -575,11 +572,7 @@ impl Exporter<'_> {
         let g0 = &glyphs[0];
         let st = &cs.styles[g0.style as usize];
         let face = g0.face;
-        let size = g0.sy * face.upem;
-        let hs = g0.sx / g0.sy;
-        let tan = if st.skew != 0.0 { st.skew.to_radians().tan() } else { 0.0 };
-        let skew = if st.skew != 0.0 { Affine::new([1.0, 0.0, -tan, 1.0, 0.0, 0.0]) } else { Affine::IDENTITY };
-        let origin = Affine::translate((g0.x, baseline + g0.y)) * skew * Affine::scale_non_uniform(hs, 1.0);
+        let (size, hs, tan, origin) = run_placement(g0, baseline, st.skew);
         // Outside a frame (no text area), a gradient spans the run.
         let end = glyphs.last().map_or(g0.x, |g| g.x + g.adv);
         let run_area = Rect::new(g0.x, baseline - size, end.max(g0.x + 1.0), baseline + size * 0.25);
@@ -744,6 +737,37 @@ impl Exporter<'_> {
         s.draw_glyphs(Point::from_xy(at.0 as f32, at.1 as f32), &glyphs, font, text, size as f32, false);
         s.set_fill(None);
     }
+}
+
+/// Conservative frame-space fill-ink bounds of one ordinary PDF glyph. Uses the writer's
+/// placement and outline path, including vertical/shatai transforms and PDF .notdef handling.
+/// This excludes stroke, decorations and sheet clipping; callers must retain uncertain strokes.
+pub fn glyph_ink_bounds(g: &PlacedGlyph, style: &RunStyle, baseline: f64, vertical: bool) -> Option<Rect> {
+    if !g.visible || g.sx <= 0.0 || g.sy <= 0.0 {
+        return None;
+    }
+    let (size, _, tan, origin) = run_placement(g, baseline, style.skew);
+    let outline = glyph_outlines(std::slice::from_ref(g), size, tan);
+    if outline.elements().is_empty() {
+        return None;
+    }
+    let orientation = glyph_orientation(g, baseline, vertical, Some(style)).unwrap_or(Affine::IDENTITY);
+    Some((orientation * origin).transform_rect_bbox(outline.bounding_box()))
+}
+
+fn glyph_orientation(g: &PlacedGlyph, baseline: f64, vertical: bool, style: Option<&RunStyle>) -> Option<Affine> {
+    let turn = if vertical { g.vertical_xf(baseline) } else { None };
+    let shatai = style.and_then(|st| st.shatai_xf(g, baseline));
+    if turn.is_none() && shatai.is_none() { None } else { Some(turn.unwrap_or(Affine::IDENTITY) * shatai.unwrap_or(Affine::IDENTITY)) }
+}
+
+fn run_placement(g: &PlacedGlyph, baseline: f64, skew: f64) -> (f64, f64, f64, Affine) {
+    let size = g.sy * g.face.upem;
+    let hs = g.sx / g.sy;
+    let tan = if skew != 0.0 { skew.to_radians().tan() } else { 0.0 };
+    let skew = if skew != 0.0 { Affine::new([1.0, 0.0, -tan, 1.0, 0.0, 0.0]) } else { Affine::IDENTITY };
+    let origin = Affine::translate((g.x, baseline + g.y)) * skew * Affine::scale_non_uniform(hs, 1.0);
+    (size, hs, tan, origin)
 }
 
 /// A run's glyph outlines at `size`, relative to its first glyph's origin. A vertical offset (a

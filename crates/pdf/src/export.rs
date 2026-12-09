@@ -49,7 +49,7 @@ pub(crate) use metadata::civil;
 pub(crate) use pipeline::export_pdf_with_cms;
 pub(crate) use pipeline::{MARK_LEN, Sheet, exported_items, mark_start};
 pub use pipeline::{
-    drawn_children, export_pdf, export_pdf_with_report, item_exported, layer_exported, print_color, sheet_spreads, shown_parent_items,
+    drawn_children, export_pdf, export_pdf_with_report, item_exported, layer_exported, print_color, sheet_clips, sheet_spreads, shown_parent_items,
 };
 #[cfg(test)]
 impl std::hash::Hasher for ConstantImageHasher {
