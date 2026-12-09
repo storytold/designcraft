@@ -54,7 +54,10 @@ pub use crate::outline::FrameOutline;
 use crate::parabox::ParaBox;
 pub use crate::placed::Placement;
 use crate::shape::{Glyph, StyleTable, SubstCtx};
-pub use crate::table::{BorderHit, PlacedCell, StrokeSeg, TableFrag, cell_caret, find_cell, hit_border, hit_cell, hit_cell_with};
+pub use crate::table::{
+    BorderHit, PlacedCell, StrokeSeg, TableEdge, TableEdgeHit, TableFrag, cell_caret, find_cell, hit_border, hit_cell, hit_cell_with, hit_table_edge,
+    table_column_at_x, table_row_at_y,
+};
 
 /// Character appearance shared by many glyphs (indexed from [`PlacedGlyph::style`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +76,8 @@ pub struct RunStyle {
     pub strike_rule: Rule,
     pub skew: f64,
     pub size: f64,
+    /// Display capitalization is All Caps (PDF export maps transformed letters to their display form).
+    pub all_caps: bool,
     /// The run's font isn't installed (shown in a substitute; highlighted on screen).
     pub missing_font: bool,
     /// Tracking or manual kerning (Highlight Custom Tracking/Kerning).
@@ -275,6 +280,9 @@ pub struct Deco {
     pub nonprinting: bool,
     /// Set to overprint (paragraph shading or border); PDF export doesn't overprint yet.
     pub overprint: bool,
+    /// The paragraphs (story indices, as [`Line::para`]) a rule, shading or border belongs to;
+    /// `None` for the frame's own (column rules, the footnote separator).
+    pub paras: Option<Range<usize>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1108,6 +1116,10 @@ pub struct ComposeOptions {
     pub running: Option<std::sync::Arc<vars::RunningIndex>>,
     /// Generated text before the first paragraph (a footnote's number and separator).
     pub label: Option<String>,
+    /// The character style part of the label takes on top of the paragraph's, and that part's
+    /// byte range in the label (a custom footnote mark's own style, which the prefix, suffix and
+    /// separator don't take).
+    pub label_style: Option<(String, std::ops::Range<usize>)>,
     /// Anchor pages for cross-references (needed when the story contains cross-references).
     pub xrefs: Option<Arc<xref::XrefIndex>>,
     /// Where the story's anchored frames sit on their spreads; an anchored frame not listed is
@@ -2059,6 +2071,8 @@ struct LinePosition {
     x0: f64,
     x1: f64,
     baseline: f64,
+    /// The baseline before a text wrap pushed the line down.
+    natural: f64,
     grid_end: Option<f64>,
     continues: bool,
 }
@@ -2112,6 +2126,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
     let holds = |&(a, b): &(f64, f64)| b - a - ind + 0.01 >= need;
     let mut continues = false;
     let mut baseline = *carry_baseline;
+    let mut natural = baseline;
     let mut grid_end = None;
     if let Some(i) = carry.iter().position(holds) {
         continues = i == 0;
@@ -2190,6 +2205,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
             }
         }
         let on_grid = baseline;
+        natural = baseline;
         let snap = |y: f64| grid.map_or(y, |(_, inc)| on_grid + ((y - on_grid) / inc - 1e-6).ceil().max(0.0) * inc);
         if !f.exclusions.is_empty() || f.outline.is_some() {
             let jump = cur.jump(f, advance, asc, tops);
@@ -2218,7 +2234,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         *carry_baseline = baseline;
         *carry_grid = grid_end;
     }
-    LinePosition { x0, x1, baseline, grid_end, continues }
+    LinePosition { x0, x1, baseline, natural, grid_end, continues }
 }
 
 struct BreakInput<'a> {
@@ -2292,7 +2308,10 @@ struct LineFitInput<'a> {
     split_limits: &'a mut Rc<Vec<(SplitKey, f64)>>,
     split_runs: &'a mut usize,
     split_budget: usize,
-    balance_runs: usize,
+    trial: &'a mut Option<Trial>,
+    limits: &'a mut Rc<Vec<(BandKey, f64)>>,
+    balance_runs: &'a mut usize,
+    balance_budget: usize,
     hyph_relays: &'a mut usize,
     restores: &'a mut usize,
     paragraph_count: usize,
@@ -2307,6 +2326,7 @@ struct LineFitInput<'a> {
     column: Rect,
     line_glyphs: &'a [Glyph],
     baseline: f64,
+    natural: f64,
     descent: f64,
     hyphen_at: Option<usize>,
     sub_objects: &'a HashMap<usize, shape::ObjectSpec>,
@@ -2339,7 +2359,10 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
         split_limits,
         split_runs,
         split_budget,
+        trial,
+        limits,
         balance_runs,
+        balance_budget,
         restores,
         paragraph_count,
         info,
@@ -2353,6 +2376,7 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
         column: col,
         line_glyphs,
         baseline,
+        natural,
         descent: desc,
         hyph_relays,
         hyphen_at,
@@ -2418,9 +2442,24 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
             remaining: remaining_lines,
             here: (cur.fi, cur.col),
         };
-        if *restores < (4 * paragraph_count + 64) * (balance_runs + 1)
-            && let Some(action) = keep_violation(&ctx, pp, info, force_col, line_cap)
+        let action =
+            if *restores < (4 * paragraph_count + 64) * (*balance_runs + 1) { keep_violation(&ctx, pp, info, force_col, line_cap) } else { None };
+        // A balancing trial of this band (after a column break, of its tail) fails, and the band is
+        // laid out again lower, when its bottom is what breaks keep options: a text wrap pushed the
+        // line below the shortened column, though unpushed it fits there. (The pushed baseline
+        // says nothing more: past the shortened bottom it is always set 1 pt below it.) A line
+        // that doesn't fit for want of room moves on with its keep chain, as without balancing.
+        let trial_bottom_pushes = natural + fit_descent <= col.y1 - reserve + 0.01;
+        if action.is_some()
+            && trial_bottom_pushes
+            && trial.as_ref().is_some_and(|t| cur.in_band_trial(t.key))
+            && let Some(j) = trial_failed(trial, limits, *balance_runs < balance_budget)
         {
+            *balance_runs += 1;
+            rewind(j, snaps, note_snaps, notes, out, cur, list_counter, force_col, line_cap, no_hyph);
+            return LineFit::Restart(j);
+        }
+        if let Some(action) = action {
             let j = match action {
                 KeepAction::Force(j) => {
                     force_col[j] = true;
@@ -2610,7 +2649,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
     let mut hyphen_at: Option<usize> = None;
     let has_tabs = glyphs.iter().any(|g| g.ch == '\t');
     let mut first_line_rect: Option<(usize, f64, f64, f64)> = None; // frame, baseline, ascent, x-span
-    let rtl = para_props.direction == designcraft_doc::TextDirection::RightToLeft;
+    let rtl = lines_rtl(para_props);
     // The paragraph's settings with the start-side indent an Indent to Here character set for
     // the lines after it (InDesign's ^i): those lines start where the character sits.
     let mut indented: Option<designcraft_doc::ParaProps> = None;
@@ -2745,7 +2784,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 mark_em,
                 last_line_mark,
             });
-            let LinePosition { x0, x1, baseline, grid_end, continues } = position;
+            let LinePosition { x0, x1, baseline, natural, grid_end, continues } = position;
             // The breaker set this line for another segment width: re-break the rest of the
             // paragraph from here, starting with this line's segments as they are. A pass
             // re-breaks at its first line only for a new line, whose segments it carries, so
@@ -2778,7 +2817,10 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 split_limits,
                 split_runs,
                 split_budget,
-                balance_runs: *balance_runs,
+                trial,
+                limits,
+                balance_runs,
+                balance_budget,
                 hyph_relays,
                 restores,
                 paragraph_count: np,
@@ -2793,6 +2835,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 column: col,
                 line_glyphs,
                 baseline,
+                natural,
                 descent: desc,
                 hyphen_at,
                 sub_objects,
@@ -2851,7 +2894,9 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             // Warichu runs before ruby so a reading is placed over the stacked note, and before
             // the trimmed spaces and the drop cap join the line, so neither is stacked.
             let end_x = end_x + warichu::place(styles_tab, &mut placed);
-            push_trailing_spaces(&mut placed, glyphs, e, (g0 + b.next).min(glyphs.len()), end_x, pp.direction);
+            // The lines' own direction: a paragraph that isn't World-Ready is set left to right.
+            let direction = if rtl { designcraft_doc::TextDirection::RightToLeft } else { designcraft_doc::TextDirection::LeftToRight };
+            push_trailing_spaces(&mut placed, glyphs, e, (g0 + b.next).min(glyphs.len()), end_x, direction);
             let mut drop_box = None;
             if line_no == 0
                 && let Some(dc) = &drop_cap
@@ -3086,6 +3131,8 @@ struct ShapedParagraph {
     para_box: Option<ParaBox>,
 }
 
+/// Shape one paragraph of a story: its glyphs and pieces, with a footnote label (and the custom
+/// mark's own character style over its range) put before the text of a note's first paragraph.
 fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     let ParagraphShapeInput {
         db,
@@ -3110,7 +3157,12 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     } = input;
     let drop_end = drop_cap_end(&story.text, prange.clone(), pp, sub.vertical);
     let mut table = StyleTable { styles, missing: missing_fonts };
-    let env = shape::TypeEnv { auto_leading: pp.auto_leading, adv: doc.settings.advanced_type, glyph_fallback: doc.settings.glyph_fallback };
+    let env = shape::TypeEnv {
+        auto_leading: pp.auto_leading,
+        adv: doc.settings.advanced_type,
+        glyph_fallback: doc.settings.glyph_fallback,
+        unjoined: !pp.is_world_ready(),
+    };
     let mut sp = shape::shape_para(
         shape::ShapeInput {
             db,
@@ -3152,10 +3204,10 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         face.cap_height * base_chars.size / face.upem * base_chars.v_scale
     };
     let drop_grid = cur_frame.and_then(FrameSpec::countable_grid).filter(|_| pp.grid_align == GridAlign::AllLines).map(|g| g.1);
-    // Align Left Edge (left-to-right paragraphs).
-    let drop_align = pp.drop_cap_align_left && pp.direction == designcraft_doc::TextDirection::LeftToRight;
+    // Align Left Edge (lines set left to right).
+    let drop_align = pp.drop_cap_align_left && !lines_rtl(pp);
     // Tab stops for the drop cap, with the start-side indent (the right one, right to left).
-    let drop_tab_indent = if pp.direction == designcraft_doc::TextDirection::RightToLeft { pp.right_indent } else { pp.left_indent };
+    let drop_tab_indent = if lines_rtl(pp) { pp.right_indent } else { pp.left_indent };
     apply_nested_line_styles(NestedLineStyleInput {
         db,
         doc,
@@ -3186,6 +3238,10 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         g.and_then(|g| table.styles.get(g.style as usize)).map_or((base_chars.fill.clone(), base_chars.fill_tint), |s| (s.fill.clone(), s.fill_tint))
     };
     let (above, below) = (text_color(sp.glyphs.iter().find(|g| g.len > 0)), text_color(sp.glyphs.iter().rev().find(|g| g.len > 0)));
+    // The drop cap's mirrored characters resolve in the whole paragraph, before it's split off.
+    if sp.glyphs.first().is_some_and(|g| g.byte < drop_end) {
+        paragraph_bidi(&mut sp.glyphs, &story.text, pp);
+    }
     // Classified before the drop cap is split off (see the same call in the measuring loop above).
     let korean = hyphen::korean_paragraph(sp.glyphs.iter().map(|g| (g.byte, g.ch, g.list_label || g.generated_text.is_some())));
     let drop_cap = split_drop_cap(
@@ -3249,11 +3305,28 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     if paragraph == 0
         && let Some(label) = &opts.label
     {
-        prepend_label(db, &mut sp.glyphs, label, prange.start, base_chars, label_env, &mut table);
+        // A custom footnote mark's own character style, on top of the paragraph's, for the mark
+        // alone. The parts go on in reverse: each goes before what is there.
+        let styled = opts.label_style.as_ref().and_then(|(s, range)| {
+            let chars = doc.styles.resolve_char(base_chars, &designcraft_doc::CharFormat { style: s.clone(), ..Default::default() });
+            Some((chars, label.get(..range.start)?, label.get(range.clone())?, label.get(range.end..)?))
+        });
+        match &styled {
+            Some((chars, before, mark, after)) => {
+                for (part, chars) in [(*after, base_chars), (*mark, chars), (*before, base_chars)] {
+                    if !part.is_empty() {
+                        prepend_label(db, &mut sp.glyphs, part, prange.start, chars, label_env, &mut table);
+                    }
+                }
+            }
+            None => {
+                prepend_label(db, &mut sp.glyphs, label, prange.start, base_chars, label_env, &mut table);
+            }
+        }
         label_aligned = 0;
     }
     let list_align = match pp.list_type {
-        _ if label_aligned == 0 || pp.direction == designcraft_doc::TextDirection::RightToLeft => designcraft_doc::ListAlign::Left,
+        _ if label_aligned == 0 || lines_rtl(pp) => designcraft_doc::ListAlign::Left,
         designcraft_doc::ListType::Bullets => pp.bullet_align,
         _ => pp.number_align,
     };
@@ -3267,14 +3340,7 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
             g.character_alignment = designcraft_doc::cjk::CharacterAlignment::Baseline;
         }
     }
-    let bidi_text = bidi::paragraph_text(&mut glyphs, &story.text);
-    bidi::resolve_mirroring(
-        &mut glyphs,
-        &unicode_bidi::BidiInfo::new(
-            &bidi_text,
-            Some(if pp.direction == designcraft_doc::TextDirection::RightToLeft { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() }),
-        ),
-    );
+    let bidi_text = paragraph_bidi(&mut glyphs, &story.text, pp);
     apply_desired_spacing(&mut glyphs, pp);
     mojikumi::apply(&mut glyphs, &doc.styles, &pp.mojikumi);
     let mut hyph_after =
@@ -3450,7 +3516,7 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
             let top = frames.get(fi).map_or(f64::NEG_INFINITY, |f| f.area.y0 - if f.vertical { 0.0 } else { f.opts.inset[0] });
             let y = if r.keep_in_frame && y - r.weight < top { top + r.weight } else { y };
             let rect = Rect::new(col.0 + r.left_indent, y - r.weight, col.1 - r.right_indent, y);
-            ft.decos.extend(rule_decos(doc, r, rect, (color, tint), above));
+            ft.decos.extend(rule_decos(doc, r, rect, (color, tint), above).into_iter().map(|d| Deco { paras: Some(pi..pi + 1), ..d }));
         }
     }
     if pp.rule_below.on
@@ -3461,7 +3527,8 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
         let y = l.baseline + r.offset;
         let (x0, x1) = if r.column_width { (l.x0, l.x1) } else { (l.x0, l.end_x) };
         let (color, tint) = rule_color(r, below);
-        ft.decos.extend(rule_decos(doc, r, Rect::new(x0 + r.left_indent, y, x1 - r.right_indent, y + r.weight), (color, tint), below));
+        let rect = Rect::new(x0 + r.left_indent, y, x1 - r.right_indent, y + r.weight);
+        ft.decos.extend(rule_decos(doc, r, rect, (color, tint), below).into_iter().map(|d| Deco { paras: Some(pi..pi + 1), ..d }));
     }
     // The end of a split block: text after it continues below its deepest sub-column, which
     // are balanced first. A block that ends the story fills its sub-columns in turn.
@@ -3630,6 +3697,8 @@ fn compose_run(
     snaps.extend((0..pi).map(|_| Snapshot::take(&out, &cur, &list_counter)));
     note_snaps.resize(pi, (notes.num, notes.key, 0));
     'paras: while pi <= np {
+        drop_trial_after(&mut trial, &mut limits, pi);
+        drop_trial_after(&mut split_trial, &mut split_limits, pi);
         cur.pi = pi;
         cur.limits = Rc::clone(&limits);
         cur.split_limits = Rc::clone(&split_limits);
@@ -3788,10 +3857,7 @@ fn compose_run(
             last_line_mark,
             para_box: _,
         } = shaped;
-        let bidi_info = unicode_bidi::BidiInfo::new(
-            &bidi_text,
-            Some(if pp.direction == designcraft_doc::TextDirection::RightToLeft { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() }),
-        );
+        let bidi_info = unicode_bidi::BidiInfo::new(&bidi_text, Some(bidi_level(&pp)));
         // A paragraph set across the columns moves on to the next frame where others move on to
         // the next column.
         let spanning = matches!(pp.span_columns, SpanColumns::Span(n) if n != 1);
@@ -4608,7 +4674,7 @@ fn keep_violation(ctx: &KeepCtx, pp: &ParaProps, info: &[ParaInfo], force_col: &
     let total_lines = ctx.line_no + ctx.remaining;
     // Keep with next: the previous paragraph's last line must share a column with our first lines.
     if ctx.started_here && ctx.pi > 0 {
-        let prev = &info[ctx.pi - 1];
+        let prev = info.get(ctx.pi - 1)?;
         let need = (prev.keep_with_next as usize).min(total_lines);
         if prev.keep_with_next > 0 && prev.end == ctx.here && ctx.line_no < need {
             let j = chain_start(ctx.pi);
@@ -4898,6 +4964,17 @@ fn balance_end(
     Some(key.1)
 }
 
+/// A rewind to before a balancing trial's paragraph (keep options) lays that paragraph out again:
+/// its trial and the bottoms it found are stale. Left in place, the trial would rewind forward to
+/// its paragraph when it fails, past paragraphs not laid out yet.
+fn drop_trial_after<K: TrialKey>(trial: &mut Option<Trial<K>>, limits: &mut Rc<Vec<(K, f64)>>, pi: usize) {
+    if trial.as_ref().is_some_and(|t| t.key.para() > pi)
+        && let Some(t) = trial.take()
+    {
+        set_limit(limits, t.key, None);
+    }
+}
+
 fn set_limit<K: TrialKey>(limits: &mut Rc<Vec<(K, f64)>>, key: K, bottom: Option<f64>) {
     let v = Rc::make_mut(limits);
     v.retain(|(k, _)| *k != key);
@@ -5034,13 +5111,20 @@ impl Cursor {
     fn band_key(&self) -> BandKey {
         (self.fi, self.band.para)
     }
+    /// The band's tail (the columns from its last column break on), keyed by its paragraph.
+    fn tail_key(&self) -> Option<BandKey> {
+        self.band.tail.filter(|&(_, c)| self.col >= c).map(|(p, _)| (self.fi, p))
+    }
+    /// Whether a balancing trial with this key limits the column the cursor is in.
+    fn in_band_trial(&self, key: BandKey) -> bool {
+        key == self.band_key() || self.tail_key() == Some(key)
+    }
     /// The current column of the frame (`col`) limited to the band: below the spanning paragraph
     /// above it and, while balancing, above the trial bottom (Balance Columns limits only the
     /// columns after the band's last column break).
     fn clip(&self, col: Rect) -> Rect {
         let y0 = self.band.above.map_or(col.y0, |a| a.top.max(col.y0).min(col.y1.max(col.y0)));
-        let tail = self.band.tail.filter(|&(_, c)| self.col >= c).map(|(p, _)| (self.fi, p));
-        let limit = limit_of(&self.limits, self.band_key()).or_else(|| tail.and_then(|k| limit_of(&self.limits, k)));
+        let limit = limit_of(&self.limits, self.band_key()).or_else(|| self.tail_key().and_then(|k| limit_of(&self.limits, k)));
         let y1 = limit.filter(|b| !b.is_nan()).map_or(col.y1, |b| b.min(col.y1).max(y0));
         Rect::new(col.x0, y0, col.x1, y1)
     }
@@ -5638,7 +5722,8 @@ fn page_alignment(align: Align, left_page: bool) -> Align {
 
 /// Allocate justified Arabic elongation before distributing the remaining space.
 fn allocate_kashidas(line: &[Glyph], add: &mut [f64], pp: &ParaProps, seg: usize, extra: &mut f64) -> Vec<(usize, f64)> {
-    if !(*extra > 0.0 && pp.kashidas && pp.arabic_justification != "DefaultJustification") {
+    // Not World-Ready, Arabic letters stand unjoined: there are no joins to stretch.
+    if !(*extra > 0.0 && pp.is_world_ready() && pp.kashidas && pp.arabic_justification != "DefaultJustification") {
         return Vec::new();
     }
     let points: Vec<usize> = kashida_points(line).into_iter().filter(|&i| i >= seg).collect();
@@ -5816,7 +5901,7 @@ fn layout_line(
                     .enumerate()
                     .take(line.len() - 1)
                     .skip(seg)
-                    .filter(|(_, g)| !g.moji.active && (!g.locked_advance || g.break_after != Some(false)))
+                    .filter(|(i, g)| !g.moji.active && (!g.locked_advance || g.break_after != Some(false)) && !inside_tcy_group(&line, *i))
                     .map(|(i, _)| i)
                     .collect();
                 if !gaps.is_empty() {
@@ -5890,6 +5975,31 @@ fn layout_line(
     }
     append_kashidas(&line, &mut out, kashidas);
     (out, x, ratio)
+}
+
+/// Whether the paragraph's lines run right to left: a World-Ready right-to-left paragraph. A
+/// paragraph that isn't World-Ready sets its lines left to right whatever its direction, as
+/// InDesign's Paragraph Composer does, so its start edge (first-line indent, drop cap, list label)
+/// is the left one and beside an object the left segment fills first.
+fn lines_rtl(pp: &designcraft_doc::ParaProps) -> bool {
+    pp.is_world_ready() && pp.direction == designcraft_doc::TextDirection::RightToLeft
+}
+
+/// The paragraph's base bidi level ([`lines_rtl`]).
+fn bidi_level(pp: &designcraft_doc::ParaProps) -> unicode_bidi::Level {
+    if lines_rtl(pp) { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() }
+}
+
+/// The paragraph's bidi input ([`bidi::paragraph_text`]), with its mirrored characters resolved
+/// at their levels. Not World-Ready, the line runs left to right in text order whatever the script:
+/// every glyph is set left to right and bidi controls in the text don't reorder it.
+fn paragraph_bidi(glyphs: &mut [Glyph], source: &str, pp: &designcraft_doc::ParaProps) -> String {
+    if !pp.is_world_ready() {
+        glyphs.iter_mut().for_each(|g| g.character_direction = designcraft_doc::arabic::CharacterDirection::LeftToRight);
+    }
+    let text = bidi::paragraph_text(glyphs, source, pp.is_world_ready());
+    bidi::resolve_mirroring(glyphs, &unicode_bidi::BidiInfo::new(&text, Some(bidi_level(pp))));
+    text
 }
 
 /// Arabic letters that join the following letter (dual-joining).
@@ -6076,6 +6186,13 @@ fn tab_leader(tab: &Glyph, leader: &str, x: f64, w: f64, origin: f64, out: &mut 
     }
 }
 
+/// Whether the gap after glyph `i` is inside a tate-chu-yoko group: its glyphs turn about one
+/// centre ([`shape::collapse_tcy`]), so justification adds nothing between them. The gap after
+/// the group's last glyph is an ordinary one.
+fn inside_tcy_group(line: &[Glyph], i: usize) -> bool {
+    line.get(i).is_some_and(|g| g.tcy.is_some()) && line.get(i + 1).is_some_and(|g| g.tcy.is_some())
+}
+
 /// Share `extra` points among word spaces, letter gaps and glyph scaling (see [`layout_line`]).
 fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &mut [f64], scale: &mut [f64]) {
     let stretch = extra >= 0.0;
@@ -6094,7 +6211,9 @@ fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &
         .collect();
     // Letter gaps: between visible glyphs (not after the line's last glyph).
     let last_box = line.iter().rposition(|g| !g.is_justify_space() && g.adv > 0.0).unwrap_or(0);
-    let is_box = |i: usize, g: &Glyph| i < last_box && !g.is_justify_space() && g.adv > 0.0 && (!g.locked_advance || g.break_after != Some(false));
+    let is_box = |i: usize, g: &Glyph| {
+        i < last_box && !g.is_justify_space() && g.adv > 0.0 && (!g.locked_advance || g.break_after != Some(false)) && !inside_tcy_group(line, i)
+    };
     let letter: Vec<f64> = line
         .iter()
         .enumerate()
@@ -6111,7 +6230,9 @@ fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &
     let glyph: Vec<f64> = line
         .iter()
         .map(|g| {
-            if g.is_justify_space() || g.adv <= 0.0 || g.locked_advance {
+            // A tate-chu-yoko glyph keeps its advance: scaling it would move the glyphs after it
+            // in its group off their centre.
+            if g.is_justify_space() || g.adv <= 0.0 || g.locked_advance || g.tcy.is_some() {
                 0.0
             } else {
                 let natural = g.adv / sp.glyph_desired.max(0.01);
@@ -7239,6 +7360,18 @@ fn band_quad(x0: f64, x1: f64, top: f64, bot: f64) -> [Point; 4] {
     [Point::new(x0, top), Point::new(x1, top), Point::new(x1, bot), Point::new(x0, bot)]
 }
 
+/// The glyphs of line `l` in the selected range `s..e`, by index. A cluster's other glyphs (subscripts,
+/// marks, and in right-to-left text the base that follows its first mark) carry no length of their
+/// own but belong to it; generated ones (a list label, a line-end hyphen) are never selected.
+fn selected_cluster_glyphs(l: &Line, s: usize, e: usize) -> impl Iterator<Item = usize> {
+    // The byte of the cluster being walked, once its first glyph has been found.
+    let mut cluster = None;
+    l.glyphs.iter().enumerate().filter_map(move |(i, g)| {
+        cluster = if g.len > 0 { Some(g.byte) } else { cluster.filter(|byte| *byte == g.byte) };
+        (g.byte >= s && g.byte < e && cluster == Some(g.byte)).then_some(i)
+    })
+}
+
 /// Highlight rectangles for bytes `s..e` on `l`. `past_end` extends the line-end caret when the
 /// selection continues onto the next line. Stacked rows (warichu) each get their own band.
 pub fn highlight_quads(l: &Line, s: usize, e: usize, past_end: bool) -> Vec<[Point; 4]> {
@@ -7280,12 +7413,23 @@ pub fn highlight_quads(l: &Line, s: usize, e: usize, past_end: bool) -> Vec<[Poi
     let top = l.baseline - l.ascent;
     let bot = l.baseline + l.descent;
     if l.glyphs.iter().any(|g| g.rtl) {
-        let mut spans: Vec<(f64, f64)> = selected.iter().map(|g| (g.x, g.x + g.adv)).collect();
+        // By every glyph of a cluster: the first may be a mark with no advance of its own. Selected
+        // text is one band unless other text lies between: joined letters needn't touch, and a
+        // selection across a change of direction lands in separate places.
+        let chosen: std::collections::HashSet<usize> = selected_cluster_glyphs(l, s, e).collect();
+        let others: Vec<f64> = l
+            .glyphs
+            .iter()
+            .enumerate()
+            .filter(|(i, g)| !chosen.contains(i) && g.visible && g.adv > 0.0 && g.byte < l.range.end)
+            .map(|(_, g)| g.x + g.adv / 2.0)
+            .collect();
+        let mut spans: Vec<(f64, f64)> = chosen.iter().filter_map(|i| l.glyphs.get(*i)).map(|g| (g.x, g.x + g.adv)).collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut merged: Vec<(f64, f64)> = Vec::new();
         for (a, b) in spans {
             match merged.last_mut() {
-                Some(m) if a <= m.1 + 0.5 => m.1 = m.1.max(b),
+                Some(m) if !others.iter().any(|x| *x > m.1 && *x < a) => m.1 = m.1.max(b),
                 _ => merged.push((a, b)),
             }
         }

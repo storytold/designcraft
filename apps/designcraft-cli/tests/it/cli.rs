@@ -8,6 +8,53 @@ fn cli() -> Command {
 }
 
 #[test]
+fn validate_pdf_selects_a_supported_standard_or_reports_why_it_cannot() {
+    use designcraft_pdf::{PdfOptions, Standard, export_pdf};
+
+    let path = std::env::temp_dir().join(format!("dc-cli-validate-pdf-{}.pdf", std::process::id()));
+    let doc = designcraft_doc::Document::new(&Default::default());
+    let export = |standard| {
+        let options = PdfOptions { standard, created: Some(1_700_000_000), ..Default::default() };
+        export_pdf(&doc, &designcraft_compose::Cache::new(), &options).unwrap()
+    };
+    let validate = |bytes: &[u8], args: &[&str], standard: Option<&str>, issue: Option<&str>| {
+        std::fs::write(&path, bytes).unwrap();
+        let out = cli().arg("validate-pdf").arg(&path).args(args).output();
+        std::fs::remove_file(&path).unwrap();
+        let out = out.unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {stderr}"));
+        assert_eq!(out.status.code(), Some(if issue.is_some() { 1 } else { 0 }), "{report}: {stderr}");
+        assert_eq!(report.get("standard"), Some(&serde_json::json!(standard)));
+        assert_eq!(report["valid"], issue.is_none());
+        let issues = report["issues"].as_array().unwrap();
+        if let Some(message) = issue {
+            assert!(issues.iter().any(|issue| issue.as_str().is_some_and(|text| text.contains(message))), "{report}");
+            assert!(stderr.contains(standard.unwrap_or(message)), "{stderr}");
+        } else {
+            assert!(issues.is_empty(), "{report}");
+        }
+    };
+
+    let plain = export(Standard::None);
+    validate(&plain, &[], None, Some("no PDF/X standard declared"));
+    let x1a = export(Standard::PdfX1a);
+    validate(&x1a, &[], Some("PDF/X-1a:2003"), None);
+    let x4 = export(Standard::PdfX4);
+    validate(&x4, &[], Some("PDF/X-4"), None);
+    validate(&x1a, &["--standard", "x4"], Some("PDF/X-4"), Some("the document information doesn't name PDF/X-4"));
+    validate(&x4, &["--standard", "x1a"], Some("PDF/X-1a:2003"), Some("the document information doesn't name PDF/X-1:2003"));
+
+    // Derive the unsupported fixture from our own export, keeping object and stream lengths.
+    let mut unsupported = x4.clone();
+    for (at, _) in x4.windows(7).enumerate().filter(|(_, bytes)| *bytes == b"PDF/X-4") {
+        unsupported[at..at + 7].copy_from_slice(b"PDF/X-3");
+    }
+    validate(&unsupported, &[], None, Some("unsupported PDF/X declaration: \"PDF/X-3\""));
+    validate(b"%PDF-1.7\n", &[], None, Some("invalid or unreadable PDF"));
+}
+
+#[test]
 fn bench_without_spreads_reports_an_error_instead_of_panicking() {
     struct Fixture(std::path::PathBuf);
     impl Drop for Fixture {

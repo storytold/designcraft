@@ -1565,22 +1565,23 @@ fn set_with_kerning(text: &str, kerning: designcraft_doc::Kerning) -> (f64, Vec<
 }
 
 #[test]
-fn optical_kerning_closes_open_pairs_and_leaves_stems() {
+fn optical_kerning_closes_open_pairs_and_stems_a_little() {
     use designcraft_doc::Kerning;
-    // `AV` and `To` set tighter than unkerned; `nn`, the reference pair, stays as the font set it.
+    // `AV` and `To` set tighter than unkerned, as in InDesign.
     for pair in ["AV", "To", "r."] {
         let (none, _) = set_with_kerning(pair, Kerning::None);
         let (optical, _) = set_with_kerning(pair, Kerning::Optical);
         assert!(optical < none - 0.5, "{pair}: optical {optical:.2} vs none {none:.2}");
     }
+    // Straight stems close up a little (InDesign: about 1/100 em for `nn`), never much.
     let (none, _) = set_with_kerning("nn", Kerning::None);
     let (optical, _) = set_with_kerning("nn", Kerning::Optical);
-    assert!((none - optical).abs() < 48.0 * 0.02, "nn: optical {optical:.2} vs none {none:.2}");
-    // Optical is measured, not the font's pairs: `HH` has no kern pair but its gap is wider
-    // than `nn`'s, so it closes up under Optical and not under Metrics.
+    assert!(optical < none && none - optical < 48.0 * 0.03, "nn: optical {optical:.2} vs none {none:.2}");
+    // Optical is measured, not the font's pairs: `HH` has no kern pair, so Metrics leaves it,
+    // while Optical closes it up a little.
     let (metrics, _) = set_with_kerning("HH", Kerning::Metrics);
     let (optical, _) = set_with_kerning("HH", Kerning::Optical);
-    assert!(optical < metrics - 0.5, "HH: optical {optical:.2} vs metrics {metrics:.2}");
+    assert!(optical < metrics - 0.1, "HH: optical {optical:.2} vs metrics {metrics:.2}");
 }
 
 #[test]
@@ -1592,7 +1593,7 @@ fn optical_kerning_is_bounded_and_skips_spaces() {
     assert_eq!(none.len(), optical.len());
     for ((c, a), (_, b)) in none.iter().zip(&optical) {
         let em = (b - a) / 48.0;
-        assert!((-0.12 - 1e-6..=0.06 + 1e-6).contains(&em), "{c:?}: {em:.3} em");
+        assert!((-0.145 - 1e-6..=0.024 + 1e-6).contains(&em), "{c:?}: {em:.3} em");
         if c.is_whitespace() {
             assert!((a - b).abs() < 1e-9, "space before a word keeps its width");
         }
@@ -4229,6 +4230,111 @@ fn digits_option_draws_figures_in_another_script() {
     assert_eq!(plain[0].gid, hindi[0].gid);
     let gid = |gs: &[PlacedGlyph], b: usize| gs.iter().find(|g| g.byte == b).map(|g| g.gid);
     assert_ne!(gid(&plain, 4), gid(&hindi, 4));
+}
+
+/// A font without a non-breaking hyphen of its own draws it as its hyphen-minus (not .notdef), and
+/// the line still doesn't break there.
+#[test]
+fn a_non_breaking_hyphen_the_font_lacks_is_drawn_as_its_hyphen() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('1', '1'), ('K', 'K'), ('a', 'a'), ('n', 'n'), ('l', 'l'), ('-', '-'), (' ', ' ')];
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test No NB Hyphen", &glyphs).unwrap());
+    let compose = |text: &str, width: f64| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(100.0, 100.0, 100.0 + width, 300.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test No NB Hyphen".into()));
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let gid = |cs: &ComposedStory, b: usize| cs.frames[0].lines[0].glyphs.iter().find(|g| g.byte == b).map(|g| g.gid);
+    let nb = compose("1\u{2011}Kanal", 300.0);
+    let plain = compose("1-Kanal", 300.0);
+    assert_ne!(gid(&nb, 1), Some(0), "not the .notdef box");
+    assert_eq!(gid(&nb, 1), gid(&plain, 1), "the font's own hyphen");
+    // "Kanal 1‑Kanal" in a frame too narrow for it: the hyphen (byte 7) and the "K" after it (byte
+    // 10) stay on one line, where a hyphen-minus would allow a break between them.
+    let narrow = compose("Kanal 1\u{2011}Kanal", 40.0);
+    let line_of = |b: usize| narrow.frames.iter().flat_map(|f| &f.lines).position(|l| l.glyphs.iter().any(|g| g.byte == b));
+    assert!(narrow.frames.iter().map(|f| f.lines.len()).sum::<usize>() > 1, "the frame is narrow enough to break the line");
+    assert_eq!(line_of(7), line_of(10));
+}
+
+/// Generated text (here a section marker) with a non-breaking hyphen the font lacks: drawn as its
+/// hyphen-minus too, the glyph's generated text keeping the original character.
+#[test]
+fn a_generated_non_breaking_hyphen_the_font_lacks_is_drawn_as_its_hyphen() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('1', '1'), ('K', 'K'), ('-', '-'), (' ', ' ')];
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test No NB Hyphen Marker", &glyphs).unwrap());
+    let text = format!("K {}", story::SECTION_MARKER);
+    let (mut d, sid, _) = doc_with(&text, Rect::new(100.0, 100.0, 400.0, 200.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test No NB Hyphen Marker".into()));
+    let opts = ComposeOptions { section_marker: Some("1\u{2011}K".into()), ..Default::default() };
+    let glyphs = compose_story(&d, sid, &opts).frames[0].lines[0].glyphs.clone();
+    let marker: Vec<_> = glyphs.iter().filter(|g| g.byte == 2).collect();
+    assert_eq!(marker.len(), 3, "{marker:?}");
+    assert!(marker.iter().all(|g| g.gid != 0), "no .notdef box: {marker:?}");
+    let texts: Vec<_> = marker.iter().map(|g| g.generated_text.as_deref().unwrap_or("")).collect();
+    assert_eq!(texts.concat(), "1\u{2011}K");
+    let plain = ComposeOptions { section_marker: Some("1-K".into()), ..Default::default() };
+    let hyphen = compose_story(&d, sid, &plain).frames[0].lines[0].glyphs.iter().filter(|g| g.byte == 2).nth(1).map(|g| g.gid);
+    assert_eq!(Some(marker[1].gid), hyphen, "the font's own hyphen");
+}
+
+/// The stand-in hyphen is shaped in its run, in story and generated text alike: kerning against its
+/// neighbours and spaces come out exactly as for a typed hyphen-minus.
+#[test]
+fn a_stand_in_hyphen_composes_like_a_typed_hyphen() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('T', 'T'), ('A', 'A'), ('V', 'V'), ('o', 'o'), ('-', '-'), (' ', ' ')];
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test No NB Hyphen Run", &glyphs).unwrap());
+    let compose = |story: &str, marker: &str| {
+        let text = format!("{story} {}", story::SECTION_MARKER);
+        let (mut d, sid, _) = doc_with(&text, Rect::new(100.0, 100.0, 500.0, 200.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test No NB Hyphen Run".into()));
+        let opts = ComposeOptions { section_marker: Some(marker.into()), ..Default::default() };
+        let line = compose_story(&d, sid, &opts).frames[0].lines[0].clone();
+        line.glyphs.iter().map(|g| (g.gid, (g.x * 1000.0).round(), (g.adv * 1000.0).round(), g.upright)).collect::<Vec<_>>()
+    };
+    let typed = compose("T-A Vo-V", "T-A V-o");
+    let nb = compose("T\u{2011}A Vo\u{2011}V", "T\u{2011}A V\u{2010}o");
+    assert_eq!(nb, typed);
+}
+
+/// Offsets map between the original text and the stand-in text in both directions, for every character
+/// start and the end; an offset inside a character stays as it is.
+#[test]
+fn stand_in_offsets_map_both_ways() {
+    use crate::shape::stand_in_offset;
+    // "a‑b": a at 0, ‑ at 1..4, b at 4, end 5; in "a-b": 0, 1, 2, end 3.
+    let starts = [(0, 0), (1, 1), (4, 2), (5, 3)];
+    for (s, d) in starts {
+        assert_eq!(stand_in_offset(Some(&starts), s, true), d);
+        assert_eq!(stand_in_offset(Some(&starts), d, false), s);
+    }
+    assert_eq!(stand_in_offset(Some(&starts), 2, true), 2, "inside a character");
+    assert_eq!(stand_in_offset(None, 7, true), 7, "no stand-in");
+}
+
+/// In a vertical frame with Rotate Roman, a stand-in hyphen keeps its own orientation: U+2011 isn't a
+/// half-width roman character, so it is set sideways like it, not upright like `-`.
+#[test]
+fn a_stand_in_hyphen_keeps_its_orientation_in_vertical_text() {
+    use designcraft_fonts::testing::font_mapping;
+    let glyphs = [('1', '1'), ('K', 'K'), ('-', '-')];
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test No NB Hyphen Vertical", &glyphs).unwrap());
+    let upright = |text: &str| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(100.0, 100.0, 200.0, 400.0), ParaAttrs::default());
+        let st = d.story_mut(sid).unwrap();
+        st.vertical = true;
+        st.paras[0].para.rotate_roman = Some(true);
+        st.format_chars(0..text.len(), |f| f.over.font_family = Some("DC Test No NB Hyphen Vertical".into()));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        cs.frames[0].lines[0].glyphs.iter().find(|g| g.byte == 1).map(|g| (g.upright, g.gid))
+    };
+    let (typed_up, typed_gid) = upright("1-K").unwrap();
+    let (nb_up, nb_gid) = upright("1\u{2011}K").unwrap();
+    assert!(typed_up, "Rotate Roman stands `-` upright");
+    assert!(!nb_up, "U+2011 keeps its own (sideways) orientation");
+    assert_eq!(nb_gid, typed_gid, "drawn with the font's hyphen");
 }
 
 #[test]
@@ -7192,6 +7298,45 @@ fn tracking_keeps_joined_arabic_letters_together() {
 }
 
 #[test]
+fn untracked_paragraph_skips_arabic_join_lookups() {
+    use designcraft_doc::Kerning;
+
+    let text = "word ".repeat(30);
+    let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+    let _ = crate::shape::take_join_lookup_steps();
+    let _ = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(crate::shape::take_join_lookup_steps(), 0);
+
+    // Tracking and manual kerning that cancel to 0 also need no join check.
+    let (mut d_cancel, sid_cancel, _) = doc_with(&text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+    d_cancel.story_mut(sid_cancel).unwrap().format_chars(0..text.len(), |f| {
+        f.over.tracking = Some(100.0);
+        f.over.kerning = Some(Kerning::Manual(-100.0));
+    });
+    let _ = crate::shape::take_join_lookup_steps();
+    let _ = compose_story(&d_cancel, sid_cancel, &ComposeOptions::default());
+    assert_eq!(crate::shape::take_join_lookup_steps(), 0);
+}
+
+#[test]
+fn tracked_paragraph_join_lookups_scale_subquadratically() {
+    let steps_for = |words: usize| -> usize {
+        let text = "word ".repeat(words);
+        let (mut d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.tracking = Some(50.0);
+        });
+        let _ = crate::shape::take_join_lookup_steps();
+        let _ = compose_story(&d, sid, &ComposeOptions::default());
+        crate::shape::take_join_lookup_steps()
+    };
+    let steps_n = steps_for(16);
+    let steps_8n = steps_for(128);
+    assert!(steps_n > 0, "tracked paragraph should perform join lookups");
+    assert!(steps_8n < steps_n * 20, "join lookups grew too fast from n to 8n: {steps_n} -> {steps_8n}");
+}
+
+#[test]
 fn arabic_joining_context_crosses_character_style_boundaries() {
     let text = "ببب";
     let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 600.0, 200.0), ParaAttrs::default());
@@ -7493,11 +7638,16 @@ fn a_mark_starting_a_run_is_shaped_with_its_base() {
     };
     // A missing font: its substitute lacks both, so the letter comes from a fallback font, and the
     // mark from the same font, in its letter's cluster.
+    // Which fallback font that is depends on the fonts loaded so far (other tests load system
+    // fonts): one that has the pointed letter as a glyph of its own draws the two as one.
     let g = glyphs("DC Test No Such Family", None);
-    let (base, dot) = (g[0], g[1]);
+    let base = g[0];
     assert_ne!(base.1, 0, "{g:?}");
-    assert_eq!((dot.0.family.as_str(), dot.2), (base.0.family.as_str(), 0), "the sin dot goes with its shin: {g:?}");
-    assert_ne!(dot.1, 0, "{g:?}");
+    let lamed = mark + '\u{5C2}'.len_utf8();
+    for part in g.iter().filter(|x| x.2 < lamed) {
+        assert_eq!((part.0.family.as_str(), part.2), (base.0.family.as_str(), 0), "the sin dot goes with its shin: {g:?}");
+        assert_ne!(part.1, 0, "{g:?}");
+    }
     // The run's own font lacks the mark: its box, whatever font the letter before it has.
     let g = glyphs(HEBREW, Some(designcraft_fonts::DEFAULT_FAMILY));
     let dot = g.iter().find(|x| x.2 == mark).unwrap();
@@ -8208,6 +8358,46 @@ fn mojikumi_kinsoku_push_in_and_push_out_select_different_legal_breaks() {
     }
 }
 
+/// Push Out First with the paragraph composer (InDesign 20.4.1, observed with its default
+/// mojikumi set in a measure of 10 ems): a line whose punctuation could close up to take the
+/// full stop in is ended before it all the same, where Push In First takes the full stop in.
+#[test]
+fn push_out_first_pushes_out_where_the_line_could_be_squeezed() {
+    use designcraft_fonts::testing::font_mapping;
+    // Every character an em wide (the em dash's glyph), so the punctuation has its half-em blanks.
+    let glyphs: Vec<(char, char)> = "国、。「」".chars().map(|c| (c, '\u{2014}')).collect();
+    designcraft_fonts::FontDb::global().add_font(font_mapping("DC Test Kinsoku Em", &glyphs).unwrap());
+    let face = designcraft_fonts::FontDb::global().face("DC Test Kinsoku Em", "Regular");
+    let em = face.advance(designcraft_fonts::first_glyph(&face, &['国'])) / face.upem * 20.0;
+    let first_line = |text: &str, kind: &str, align: Align| {
+        let (mut d, sid, _) = doc_with(
+            text,
+            Rect::new(0.0, 0.0, 10.0 * em, 300.0),
+            ParaAttrs { mojikumi: Some("LineEndAllOneHalfEmEnum".into()), kinsoku_type: Some(kind.into()), align: Some(align), ..Default::default() },
+        );
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.font_family = Some("DC Test Kinsoku Em".into());
+            f.over.size = Some(20.0);
+        });
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let l = all_lines(&cs)[0];
+        (l.glyphs.len(), l.end_x)
+    };
+    // Brackets, and two commas: either line holds a full em of blanks to close up.
+    for text in ["国国「国国」国国国国。国国国国", "国国国、国国、国国国。国国国国"] {
+        for align in [Align::Left, Align::LeftJustified] {
+            let (pushed_in, end) = first_line(text, "KinsokuPushInFirst", align);
+            assert_eq!(pushed_in, 11, "{text} {align:?}");
+            assert!((end - 10.0 * em).abs() < 0.01, "{text} {align:?}: {end}");
+            let (pushed_out, end) = first_line(text, "KinsokuPushOutFirst", align);
+            assert_eq!(pushed_out, 9, "{text} {align:?}");
+            // The line pushed out is short in ragged text and stretched to the measure when justified.
+            let expected = if align == Align::Left { 9.0 * em } else { 10.0 * em };
+            assert!((end - expected).abs() < 0.01, "{text} {align:?}: {end}");
+        }
+    }
+}
+
 /// A paragraph that can compress: the Mojikumi table gives its ideographs shrinkable space, so
 /// a line ending before a 禁則 boundary can be pulled in (追い込み) or pushed out (追い出し).
 fn kinsoku_push_pull_doc(kind: Option<&str>) -> (Document, StoryId) {
@@ -8338,7 +8528,7 @@ fn shape_for_script_test_with(text: &str, sub: &SubstCtx) -> Vec<Glyph> {
             story: &story,
             range: 0..text.len(),
             para_chars: &designcraft_doc::CharProps::default(),
-            auto_leading: shape::TypeEnv { auto_leading: 1.2, adv: Default::default(), glyph_fallback: true },
+            auto_leading: shape::TypeEnv { auto_leading: 1.2, adv: Default::default(), glyph_fallback: true, unjoined: false },
             sub,
             nested: &[],
             grep: &[],
@@ -8368,7 +8558,7 @@ fn paragraph_script_counts_a_drop_cap_but_not_a_generated_label() {
         "第1章",
         0,
         &designcraft_doc::CharProps::default(),
-        shape::TypeEnv { auto_leading: 1.2, adv: Default::default(), glyph_fallback: true },
+        shape::TypeEnv { auto_leading: 1.2, adv: Default::default(), glyph_fallback: true, unjoined: false },
         &mut table,
     );
     assert!(n > 0);
@@ -9633,6 +9823,47 @@ fn fixed_width_spaces_do_not_stretch_on_justified_lines() {
 }
 
 #[test]
+fn overlapping_grep_styles_combine_and_the_later_wins_per_attribute() {
+    // #3761: the later GREP style replaced the earlier one where they overlapped, so the ® in
+    // "Nori® LED" lost either the red or the underline depending on the rules' order.
+    let text = "Nori® LED und Nori® allein";
+    let g = |style: &str, pattern: &str| designcraft_doc::GrepStyle { style: style.into(), pattern: pattern.into() };
+    let mark = text.find('®').unwrap();
+    let led = text.find("LED").unwrap();
+    let second_mark = text.rfind('®').unwrap();
+    for (rules, want_mark_fill) in [
+        (vec![g("rot", "Nori® LED"), g("hoch", "®")], "Red"),
+        (vec![g("hoch", "®"), g("rot", "Nori® LED")], "Red"),
+        (vec![g("rot", "Nori® LED"), g("hoch", "®"), g("blau", "®")], "Blue"),
+    ] {
+        let para = ParaAttrs { grep_styles: Some(rules.clone()), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 400.0, 100.0), para);
+        for (name, chars) in [
+            ("rot", designcraft_doc::CharAttrs { fill: Some("Red".into()), ..Default::default() }),
+            ("hoch", designcraft_doc::CharAttrs { underline: Some(true), ..Default::default() }),
+            ("blau", designcraft_doc::CharAttrs { fill: Some("Blue".into()), ..Default::default() }),
+        ] {
+            std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+                name: name.into(),
+                based_on: None,
+                chars,
+                shortcut: String::new(),
+            });
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        let style = |b: usize| {
+            let g = lines.iter().flat_map(|l| &l.glyphs).find(|g| g.byte == b).unwrap();
+            &cs.styles[g.style as usize]
+        };
+        let names: Vec<&str> = rules.iter().map(|r| r.style.as_str()).collect();
+        assert_eq!((style(mark).fill.as_str(), style(mark).underline), (want_mark_fill, true), "the first ® takes both styles: {names:?}");
+        assert!(style(led).fill == "Red" && !style(led).underline, "the product name keeps only its own style: {names:?}");
+        assert!(style(second_mark).fill != "Red" && style(second_mark).underline, "a lone ® is only underlined: {names:?}");
+    }
+}
+
+#[test]
 fn grep_style_in_the_documents_dialect_keeps_short_words_with_the_next() {
     // `\l` (lowercase letter) and `\h` (horizontal space) aren't Rust regex syntax; the style used
     // to be skipped silently.
@@ -9998,6 +10229,131 @@ fn shatai_slants_glyphs_about_their_em_centre_and_fits_the_advance() {
     // No shatai without magnification.
     d.story_mut(sid).unwrap().format_chars(0..2, |f| f.over.shatai_magnification = Some(0.0));
     assert!(glyph(&d).0.shatai.is_none());
+}
+
+/// Justification adds nothing between the glyphs of a tate-chu-yoko group and does not scale them:
+/// they turn about one centre, so room between them set one digit lower than the other.
+#[test]
+fn justification_keeps_a_tate_chu_yoko_group_together() {
+    // The centre each digit of the group turns about, along the line; the digits' positions; and
+    // the first two glyphs' positions.
+    let line = |text: &str, edit: &dyn Fn(&mut designcraft_doc::ParaAttrs)| {
+        let mut d = Document::new(&designcraft_doc::build::NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 200.0, 200.0), lid, text, ParaFormat::default()).unwrap();
+        let at = text.find("20").unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_chars(at..at + 2, |f| f.over.tate_chu_yoko = Some(true));
+        st.vertical = true;
+        st.paras[0].para.align = Some(designcraft_doc::Align::LeftJustified);
+        edit(&mut st.paras[0].para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let l = &cs.frames[0].lines[0];
+        let turned: Vec<f64> = l.glyphs.iter().filter_map(|g| g.tcy.map(|t| g.x + t[0])).collect();
+        let digits: Vec<f64> = l.glyphs.iter().filter(|g| g.tcy.is_some()).map(|g| g.x).collect();
+        (turned, digits, l.glyphs[0].x, l.glyphs[1].x)
+    };
+    // Word spacing that cannot stretch, so the room goes to the letter gaps or the glyphs.
+    let fixed_words = |p: &mut designcraft_doc::ParaAttrs| {
+        p.word_space_min = Some(1.0);
+        p.word_space_max = Some(1.0);
+    };
+    type Case<'a> = (&'a str, &'a str, Box<dyn Fn(&mut designcraft_doc::ParaAttrs)>);
+    let cases: [Case; 3] = [
+        // No word space: the single-word spread over every gap.
+        ("the spread over every gap", "昭和の日本20年以降の政府は経済", Box::new(|_| {})),
+        // A word space on the line: letter spacing within its maximum.
+        (
+            "letter spacing",
+            "昭和 の日本20年以降の政府は経済",
+            Box::new(move |p| {
+                fixed_words(p);
+                p.letter_space_max = Some(0.5);
+            }),
+        ),
+        // Glyph scaling takes the room.
+        (
+            "glyph scaling",
+            "昭和 の日本20年以降の政府は経済",
+            Box::new(move |p| {
+                fixed_words(p);
+                p.glyph_scale_max = Some(1.5);
+            }),
+        ),
+    ];
+    for (name, text, edit) in &cases {
+        let (turned, digits, first, second) = line(text, edit);
+        assert_eq!(turned.len(), 2, "{name}");
+        assert!((turned[0] - turned[1]).abs() < 1e-6, "{name}: the digits turn about {turned:?}");
+        // The two digits share the group's em: half of 12 pt each.
+        assert!((digits[1] - digits[0] - 6.0).abs() < 1e-6, "{name}: {digits:?}");
+        // The line is stretched: the other glyphs took the room.
+        assert!(second - first > 12.0 + 0.1, "{name}: {first} {second}");
+    }
+}
+
+/// The breaker counts no shrink the line can't take: a tate-chu-yoko glyph isn't scaled, so a line
+/// that would fit only by scaling its groups breaks earlier instead of running past the frame.
+#[test]
+fn a_line_is_not_broken_on_shrink_a_tate_chu_yoko_group_cannot_give() {
+    // 12 pt characters and groups in turn, in a frame 100 pt along the line. Nine of them are
+    // 108 pt: glyphs scaled to 90 % give 10.8 pt if the groups shrink too, and 6 pt at most if
+    // only the characters do.
+    let text = "昭20和21日22本23年24以25降26政27府28経29済30";
+    let mut d = Document::new(&designcraft_doc::build::NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 200.0, 200.0), lid, text, ParaFormat::default()).unwrap();
+    let st = d.story_mut(sid).unwrap();
+    // Each pair of digits is one group: it starts at a digit that follows a kanji.
+    for (at, _) in text.char_indices().filter(|&(at, c)| c.is_ascii_digit() && !text[..at].ends_with(|p: char| p.is_ascii_digit())) {
+        st.format_chars(at..at + 2, |f| f.over.tate_chu_yoko = Some(true));
+    }
+    st.vertical = true;
+    let p = &mut st.paras[0].para;
+    p.align = Some(designcraft_doc::Align::LeftJustified);
+    p.word_space_min = Some(1.0);
+    p.word_space_max = Some(1.0);
+    p.glyph_scale_min = Some(0.9);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = &cs.frames[0].lines;
+    assert!(lines.len() > 1, "the text takes several lines");
+    for (k, l) in lines.iter().enumerate() {
+        let (first, last) = (l.glyphs.first().unwrap(), l.glyphs.last().unwrap());
+        let extent = last.x + last.adv - first.x;
+        assert!(extent <= 100.0 + 1e-6, "line {k} is {extent} pt in a 100 pt frame");
+    }
+}
+
+/// Mojikumi spaces a tate-chu-yoko group as one ideograph (InDesign 20.4.1, observed with its
+/// default set): no aki between the group and the ideographs around it, and after the group the
+/// aki an ideograph takes before roman text.
+#[test]
+fn mojikumi_spaces_a_tate_chu_yoko_group_as_an_ideograph() {
+    // Glyph positions along the line by byte offset; `tcy` marks the two characters after the first.
+    let xs = |text: &str, tcy: bool| {
+        let mut d = Document::new(&designcraft_doc::build::NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 200.0, 400.0), lid, text, ParaFormat::default()).unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.vertical = true;
+        st.paras[0].para.mojikumi = Some("LineEndAllOneHalfEmEnum".into());
+        if tcy {
+            st.format_chars(3..5, |f| f.over.tate_chu_yoko = Some(true));
+        }
+        let gs = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].glyphs.clone();
+        move |byte: usize| gs.iter().find(|g| g.byte == byte).unwrap().x
+    };
+    let em = 12.0;
+    // Without the mark the digits are roman text: a quarter em before and after them.
+    let plain = xs("和20年", false);
+    assert!(plain(3) - plain(0) > em + 1.0 && plain(5) - plain(3) > em + 1.0, "{} {} {}", plain(0), plain(3), plain(5));
+    // The group follows the ideograph an em on, and the next ideograph follows the group an em on.
+    let group = xs("和20年", true);
+    assert!((group(3) - group(0) - em).abs() < 1e-6 && (group(5) - group(3) - em).abs() < 1e-6, "{} {} {}", group(0), group(3), group(5));
+    // Roman text after the group is spaced as after an ideograph.
+    let (after_group, after_ideograph) = (xs("和20ab", true), xs("和年ab", false));
+    assert!(((after_group(5) - after_group(3)) - (after_ideograph(6) - after_ideograph(3))).abs() < 1e-6);
+    assert!(after_group(5) - after_group(3) > em + 1.0, "{} {}", after_group(3), after_group(5));
 }
 
 #[test]
@@ -10522,6 +10878,39 @@ fn anchored_object_wraps_its_own_storys_later_lines() {
     // Settled: the object is where the final pass wrapped the text around.
     let o = &cs.frames[0].objects[0];
     assert!((o.origin.y - top).abs() < 1e-6);
+}
+
+/// An inline object lowered below its baseline (a negative Y offset) wraps the lines after its
+/// anchor, as an object in the other positions does (#3729): with Jump Object they start below
+/// it. They were set over it, as an inline object wrapped none of its own story.
+#[test]
+fn a_lowered_inline_object_wraps_its_own_storys_later_lines() {
+    use designcraft_doc::{AnchorPosition, AnchoredObject};
+    let text = format!("Intro\n{}", [LOREM; 2].join(" "));
+    let compose = |wrap: WrapMode| {
+        let (mut d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, 800.0), ParaAttrs::default());
+        let lid = d.default_layer();
+        let shape = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 200.0, 120.0));
+        let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, shape);
+        it.wrap.mode = wrap;
+        // At the end of "Intro", hanging 100 pt below that line's baseline.
+        d.story_mut(sid).unwrap().insert_object(5, AnchoredObject::new(it, AnchorPosition::Inline { y_offset: -100.0 }));
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let (plain, wrapped) = (compose(WrapMode::None), compose(WrapMode::JumpObject));
+    assert!(!wrapped.is_overset());
+    let bottom = |cs: &ComposedStory| {
+        let o = &cs.frames[0].objects[0];
+        (o.origin.y, o.origin.y + o.size.1)
+    };
+    let (top, end) = bottom(&wrapped);
+    assert_eq!(bottom(&plain), (top, end), "the object stays where its line puts it");
+    let (pl, wl) = (all_lines(&plain), all_lines(&wrapped));
+    assert!((pl[0].baseline - wl[0].baseline).abs() < 1e-6, "the anchor's line doesn't move");
+    assert!(pl[1].baseline - pl[1].ascent < end, "without a wrap the next line is set over the object");
+    for l in &wl[1..] {
+        assert!(l.baseline - l.ascent >= end - 1e-6, "a line at {} starts above the object's bottom {end}", l.baseline);
+    }
 }
 
 /// Vertical Justification › Justify with a Paragraph Spacing Limit: the space goes between the
@@ -11523,6 +11912,184 @@ fn an_empty_last_paragraph_isnt_overset() {
     assert!(compose_story(&d, sid, &ComposeOptions::default()).is_overset(), "an empty paragraph before the last one is text");
 }
 
+/// A paragraph that isn't World-Ready (InDesign's Paragraph Composer) sets Arabic left to right
+/// in text order, each letter in its isolated form, as InDesign does.
+#[test]
+fn arabic_outside_a_world_ready_paragraph_runs_left_to_right_unjoined() {
+    let text = "\u{0628}\u{0644}";
+    let set = |world_ready: bool, text: &str| {
+        let para = ParaAttrs { world_ready: Some(world_ready), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), para);
+        d.settings.glyph_fallback = true;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        cs.frames[0].lines[0].glyphs.iter().map(|g| (g.byte, g.gid, g.x)).collect::<Vec<_>>()
+    };
+    let beh = set(true, "\u{0628}")[0].1;
+    let lam = set(true, "\u{0644}")[0].1;
+    let joined = set(true, text);
+    let (b, l) = (joined.iter().find(|g| g.0 == 0).unwrap(), joined.iter().find(|g| g.0 == 2).unwrap());
+    assert!(b.2 > l.2 && b.1 != beh, "World-Ready: joined, right to left");
+    let plain = set(false, text);
+    let (b, l) = (plain.iter().find(|g| g.0 == 0).unwrap(), plain.iter().find(|g| g.0 == 2).unwrap());
+    assert!(b.2 < l.2, "left to right: {plain:?}");
+    assert_eq!((b.1, l.1), (beh, lam), "isolated forms");
+}
+
+/// The Japanese composers are always World-Ready, as in InDesign (IDML has one name for each): World-Ready
+/// off under one is ignored, so the paragraph sets as it reads back from IDML.
+#[test]
+fn a_japanese_composer_is_always_world_ready() {
+    let text = "\u{0628}\u{0644}";
+    let set = |composer, world_ready: bool| {
+        let para = ParaAttrs { composer: Some(composer), world_ready: Some(world_ready), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), para);
+        d.settings.glyph_fallback = true;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        cs.frames[0].lines[0].glyphs.iter().map(|g| (g.byte, g.gid, g.x)).collect::<Vec<_>>()
+    };
+    for composer in [designcraft_doc::Composer::Japanese, designcraft_doc::Composer::JapaneseSingleLine] {
+        assert_eq!(set(composer, false), set(composer, true), "{composer:?}");
+    }
+    assert_ne!(set(designcraft_doc::Composer::Paragraph, false), set(designcraft_doc::Composer::Paragraph, true), "control");
+}
+
+/// A vowelled Arabic word in a paragraph that isn't World-Ready: its letters stand unjoined, left
+/// to right, and each vowel mark is still drawn on its own letter (over the letter's advance, not
+/// after it), with no advance of its own pushing the next letter away.
+#[test]
+fn vowel_marks_stay_on_their_letters_outside_a_world_ready_paragraph() {
+    // Beh with fatha, lam with kasra.
+    let text = "\u{0628}\u{064E}\u{0644}\u{0650}";
+    let para = ParaAttrs { world_ready: Some(false), ..Default::default() };
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), para);
+    d.settings.glyph_fallback = true;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    // Each letter with its mark: one cluster (the font's glyph order within it), or two.
+    let glyphs: Vec<_> = cs.frames[0].lines[0].glyphs.iter().filter(|g| g.visible).collect();
+    if glyphs.len() != 4 || glyphs.iter().any(|g| g.gid == 0) {
+        eprintln!("skipped: no installed font has these Arabic letters and marks");
+        return;
+    }
+    let pair = |first: usize| {
+        let (marks, bases): (Vec<&PlacedGlyph>, Vec<&PlacedGlyph>) =
+            glyphs.iter().copied().filter(|g| g.byte == first || (g.byte == first + 2 && g.len > 0)).partition(|g| g.adv.abs() < 0.01);
+        assert_eq!((marks.len(), bases.len()), (1, 1), "a letter and its mark at byte {first}");
+        (bases[0], marks[0])
+    };
+    let ((beh, fatha), (lam, kasra)) = (pair(0), pair(4));
+    assert!(beh.x < lam.x, "left to right: {} {}", beh.x, lam.x);
+    assert!(lam.x >= beh.x + beh.adv - 0.01, "the fatha pushes nothing away: {} {} {}", beh.x, beh.adv, lam.x);
+    for (mark, base) in [(fatha, beh), (kasra, lam)] {
+        let outline = designcraft_fonts::FontDb::global().outline(mark.face.get(), mark.gid);
+        let ink = designcraft_geom::Shape::bounding_box(&*outline);
+        let (x0, x1) = (mark.x + ink.x0 * mark.sx, mark.x + ink.x1 * mark.sx);
+        let centre = (x0 + x1) / 2.0;
+        assert!(centre > base.x && centre < base.x + base.adv, "the mark ({x0}..{x1}) is on its letter ({}..{})", base.x, base.x + base.adv);
+    }
+}
+
+/// A paragraph that isn't World-Ready sets its lines left to right whatever its direction, as
+/// InDesign's Paragraph Composer does: beside an object the left segment fills first, and the
+/// first-line indent and the drop cap are at the left edge. A right-to-left paragraph's lines
+/// used to start at the right even so.
+#[test]
+fn a_paragraph_that_isnt_world_ready_places_its_lines_from_the_left() {
+    let not_world_ready = |para: &mut ParaAttrs| {
+        para.direction = Some(designcraft_doc::TextDirection::RightToLeft);
+        para.world_ready = Some(false);
+        para.align = Some(Align::Left);
+    };
+    let left_edge = |l: &Line| l.glyphs.iter().filter(|g| g.visible).map(|g| g.x).fold(f64::MAX, f64::min);
+    // Beside an object with text on both sides: the left segment, then the right one.
+    let (mut d, sid) = doc_with_ellipse(WrapMode::Contour, WrapSide::BothSides);
+    not_world_ready(&mut d.story_mut(sid).unwrap().paras[0].para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = &cs.frames[0].lines;
+    let pairs: Vec<(&Line, &Line)> = lines.windows(2).filter(|w| w[0].baseline == w[1].baseline).map(|w| (&w[0], &w[1])).collect();
+    assert!(pairs.len() >= 4, "{} lines share a baseline", pairs.len());
+    for (first, second) in &pairs {
+        assert!(first.x1 < 150.0 && second.x0 > 150.0, "left segment first: {} {}", first.x1, second.x0);
+        assert_eq!(first.range.end, second.range.start);
+    }
+    // The first-line indent is at the left.
+    let mut para = ParaAttrs { first_line_indent: Some(20.0), ..Default::default() };
+    not_world_ready(&mut para);
+    let (d, sid, _) = doc_with(LOREM, Rect::new(0.0, 0.0, 200.0, 300.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    assert!((left_edge(lines[0]) - 20.0).abs() < 1.0, "first line indented: {}", left_edge(lines[0]));
+    assert!(left_edge(lines[1]).abs() < 1.0, "the next line at the edge: {}", left_edge(lines[1]));
+    // So is the drop cap, with its lines' text after it.
+    let mut para = drop_cap(2, 1);
+    not_world_ready(&mut para);
+    let (d, sid, _) = drop_doc(LOREM, para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    let dc = lines[0].glyphs.iter().find(|g| g.byte == 0).unwrap();
+    assert!(dc.x < 1.0 && !dc.rtl, "{dc:?}");
+    for l in &lines[..2] {
+        assert!(l.glyphs.iter().filter(|g| g.byte > 0 && g.visible).all(|g| g.x >= dc.x + dc.adv - 0.5));
+    }
+}
+
+/// Outside a World-Ready paragraph a parenthesis in the drop cap is drawn unmirrored, like the
+/// same parenthesis in the line. The drop cap used to be split off before mirroring was resolved,
+/// so it kept the mirrored glyph of the right-to-left run it was shaped in.
+#[test]
+fn a_drop_cap_parenthesis_outside_a_world_ready_paragraph_isnt_mirrored() {
+    let text = "(\u{0627}\u{0628}) \u{0627}\u{0628}";
+    let first = |drop: bool| {
+        let mut para = if drop { drop_cap(2, 1) } else { ParaAttrs::default() };
+        para.world_ready = Some(false);
+        // One face for all of it (no fallback), so the parenthesis is shaped in the Arabic's run.
+        let (mut d, sid, _) = drop_doc(text, para);
+        d.settings.glyph_fallback = false;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let g = cs.frames[0].lines[0].glyphs.iter().find(|g| g.byte == 0).cloned().unwrap();
+        (g.gid, g.face.glyph_for('('), g.face.glyph_for(')'))
+    };
+    let (gid, open, close) = first(false);
+    assert!(open != 0 && open != close && gid == open, "in the line: {gid} ( {open} ) {close}");
+    let (gid, open, _) = first(true);
+    assert_eq!(gid, open, "in the drop cap");
+}
+
+/// A paragraph that isn't World-Ready stretches no Arabic joins with kashidas: its letters
+/// stand apart.
+#[test]
+fn a_paragraph_that_isnt_world_ready_gets_no_kashidas() {
+    let text = "بسم الله الرحمن الرحيم الحمد لله رب العالمين";
+    let tatweels = |world_ready: bool| {
+        let para = ParaAttrs { align: Some(Align::LeftJustified), world_ready: Some(world_ready), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 160.0, 300.0), para);
+        d.settings.glyph_fallback = true;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).filter(|g| g.len == 0 && g.gid != 0 && g.face.glyph_for('\u{0640}') == g.gid).count()
+    };
+    assert!(tatweels(true) > 0, "World-Ready: kashidas");
+    assert_eq!(tatweels(false), 0, "not World-Ready");
+}
+
+/// A paragraph that isn't World-Ready keeps Hebrew in text order even inside a right-to-left
+/// isolate (U+2067 … U+2069) typed in the text: the isolate used to give it a right-to-left level
+/// inside the left-to-right override, and the line reordered it.
+#[test]
+fn bidi_controls_dont_reorder_a_paragraph_that_isnt_world_ready() {
+    let text = "a \u{2067}\u{05D0}\u{05D1}\u{2069} b";
+    let xs = |world_ready: bool| {
+        let para = ParaAttrs { world_ready: Some(world_ready), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), para);
+        d.settings.glyph_fallback = true;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let x = |byte: usize| cs.frames[0].lines[0].glyphs.iter().find(|g| g.byte == byte).map(|g| g.x).unwrap();
+        (x(5), x(7))
+    };
+    let (alef, bet) = xs(true);
+    assert!(alef > bet, "World-Ready: right to left {alef} {bet}");
+    let (alef, bet) = xs(false);
+    assert!(alef < bet, "not World-Ready: text order {alef} {bet}");
+}
+
 #[test]
 fn greek_text_gets_greek_hyphenation() {
     // Greek had no hyphenation at all: `hypher`'s Greek patterns were not among the features
@@ -11588,6 +12155,151 @@ fn an_object_wraps_the_frame_its_anchor_lands_in_after_an_earlier_object_pushed_
     assert_eq!(f1.objects.len(), 1);
     // Deterministic: the same lines again.
     assert_eq!(line_layout(&compose_story(&d, sid, &ComposeOptions::default())), line_layout(&cs));
+}
+
+/// An introduction, a heading kept with the paragraph after it, that paragraph starting under a
+/// picture that wraps the left column, and a paragraph spanning the columns after them, as on
+/// page 11 of Learn Skills Daily's long-document exercise (Hansel & Petal). Balancing the columns
+/// above the spanning paragraph tries bottoms above the picture's. The body's first line can't
+/// start there, as the wrap pushes it below the shortened column: that is the trial's failure, not
+/// a reason to move the heading on to the next column. Moving it on left that trial behind, which
+/// could then rewind forward past paragraphs not laid out yet (the next keep check read their
+/// missing information out of bounds); this test asserts the layout only.
+#[test]
+fn balancing_above_a_spanning_paragraph_keeps_a_heading_with_text_under_a_wrap() {
+    let body = [LOREM; 2].join(" ");
+    let intro = "The readiest way to increase these plants is to take the young and dwarf growths from the woody crown of the roots.";
+    let text = [intro, "Campanula Speciosa", &body, "A sidebar across the columns", &body].join(
+        "
+",
+    );
+    let (mut d, sid, fid) = doc_with(&text, Rect::new(36.0, 36.0, 576.0, 756.0), ParaAttrs::default());
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    {
+        let st = d.story_mut(sid).unwrap();
+        st.format_chars(0..text.len(), |f| {
+            f.over.size = Some(10.0);
+            f.over.leading = Some(designcraft_doc::Leading::Points(12.0));
+        });
+        st.paras[0].para.span_columns = Some(SpanColumns::Span(0));
+        st.paras[1].para.keep_with_next = Some(1);
+        st.paras[3].para.span_columns = Some(SpanColumns::Span(0));
+    }
+    // A picture over the left column (x 36 to 300) that reaches 48 pt into the right column
+    // (from x 312), under the heading, with a 15 pt wrap.
+    add_wrap_objects(&mut d, &[(Rect::new(36.0, 80.0, 348.0, 330.0), [15.0; 4], WrapMode::BoundingBox)]);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = &cs.frames[0];
+    let first = |p: usize| ft.lines.iter().find(|l| l.para == p).expect("the paragraph is in the frame");
+    assert_eq!((first(1).column, first(2).column), (0, 0), "the heading and its text start in the left column");
+    assert!(first(1).baseline < 80.0, "the heading stays under the introduction: {}", first(1).baseline);
+    assert!(first(2).baseline > 330.0 + 15.0, "the text starts under the picture's wrap: {}", first(2).baseline);
+    assert!(ft.lines.iter().any(|l| l.para == 3), "the spanning paragraph follows in the frame");
+    assert!(!cs.is_overset());
+}
+
+/// Balance Columns after a column break (the band's tail, the last two of three columns), with a
+/// heading kept with the paragraph after it near the balanced bottom. A trial bottom that leaves
+/// the heading alone at the foot of a column moves it on to the next column, as without
+/// balancing; that layout fits, so balancing keeps it: the columns end within two lines of each
+/// other and the heading stays with its text. Failing the trial instead would keep the heading
+/// low in the middle column and leave the last one four lines short.
+#[test]
+fn balanced_columns_after_a_break_move_a_kept_heading_on() {
+    let pre: String = LOREM.split(' ').cycle().take(85).collect::<Vec<_>>().join(" ");
+    let text = format!(
+        "{LOREM}{}
+{pre}
+Heading
+{LOREM}
+{LOREM}",
+        designcraft_doc::story::COLUMN_BREAK
+    );
+    let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 540.0, 500.0), ParaAttrs::default());
+    let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+    o.columns = 3;
+    o.balance_columns = true;
+    d.story_mut(sid).unwrap().paras[2].para.keep_with_next = Some(2);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let ft = &cs.frames[0];
+    assert_no_overlap(ft);
+    let first = |p: usize| ft.lines.iter().find(|l| l.para == p).expect("the paragraph is in the frame");
+    assert_eq!((first(2).column, first(3).column), (2, 2), "the heading starts the last column with its text");
+    let ends = column_ends(ft);
+    assert!((ends[2] - ends[1]).abs() <= 2.0 * 14.4 + 1e-6, "the balanced columns end within two lines: {ends:?}");
+}
+
+/// Balance Columns in a two-column frame (no column break), with a heading kept with the
+/// paragraph after it landing near the balanced bottom. Balancing tries shortened columns that
+/// leave the heading alone at a column's foot; it moves on to the next column, as without
+/// balancing, and the columns still end within two lines of each other. Failing those trials
+/// instead kept the heading low in the first column and left the second short.
+#[test]
+fn balanced_columns_move_a_kept_heading_on_without_a_column_break() {
+    for n in 90..=100 {
+        let pre: String = LOREM.split(' ').cycle().take(n).collect::<Vec<_>>().join(" ");
+        let text = format!("{pre}\nHeading\n{LOREM}\n{LOREM}");
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 400.0, 500.0), ParaAttrs::default());
+        let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+        o.columns = 2;
+        o.balance_columns = true;
+        d.story_mut(sid).unwrap().paras[1].para.keep_with_next = Some(2);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        let ft = &cs.frames[0];
+        let first = |p: usize| ft.lines.iter().find(|l| l.para == p).expect("the paragraph is in the frame");
+        assert_eq!(first(1).column, first(2).column, "the heading is with its text ({n} words)");
+        let ends = column_ends(ft);
+        assert!((ends[0] - ends[1]).abs() <= 2.0 * 14.4 + 1e-6, "the balanced columns end within two lines ({n} words): {ends:?}");
+    }
+}
+
+/// A heading kept with the paragraph after it near the balanced bottom of the columns above a
+/// spanning paragraph (no Balance Columns): the trials that leave it alone at a column's foot move
+/// it on, so the band's columns end within two lines of each other.
+#[test]
+fn balancing_above_a_spanning_paragraph_moves_a_kept_heading_on() {
+    for n in [85, 90, 100] {
+        let pre: String = LOREM.split(' ').cycle().take(n).collect::<Vec<_>>().join(" ");
+        let text = format!("{pre}\nHeading\n{LOREM}\n{LOREM}\nA sidebar across the columns\nAfter");
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 400.0, 500.0), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+        {
+            let st = d.story_mut(sid).unwrap();
+            st.paras[1].para.keep_with_next = Some(2);
+            st.paras[4].para.span_columns = Some(SpanColumns::Span(0));
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        let ft = &cs.frames[0];
+        let band = |c: u32| ft.lines.iter().filter(|l| l.column == c && l.para < 4).map(|l| l.baseline).fold(f64::NEG_INFINITY, f64::max);
+        let ends = [band(0), band(1)];
+        assert!((ends[0] - ends[1]).abs() <= 2.0 * 14.4 + 1e-6, "the band's columns end within two lines ({n} words): {ends:?}");
+    }
+}
+
+/// A rewind to before a balancing trial's paragraph leaves the trial and the bottom it set
+/// behind: both go once a paragraph before the trial's is laid again, so a later failure can't
+/// rewind forward to the trial's paragraph, past paragraphs not laid out yet. A trial at or
+/// before the paragraph stays.
+#[test]
+fn a_trial_after_the_paragraph_being_laid_is_dropped_with_its_bottom() {
+    let key: BandKey = (0, 5);
+    let trial = || Some(Trial { key, span: 8, lo: 0.0, hi: 100.0, tries: 1, done: false });
+    let limits_with = || Rc::new(vec![(key, 50.0), ((0, 2), 70.0)]);
+
+    let (mut t, mut limits) = (trial(), limits_with());
+    drop_trial_after(&mut t, &mut limits, 3);
+    assert!(t.is_none(), "the trial is dropped");
+    assert_eq!(limit_of(&limits, key), None, "with the bottom it set");
+    assert_eq!(limit_of(&limits, (0, 2)), Some(70.0), "other bands keep theirs");
+
+    for pi in [5, 6] {
+        let (mut t, mut limits) = (trial(), limits_with());
+        drop_trial_after(&mut t, &mut limits, pi);
+        assert!(t.is_some() && limit_of(&limits, key) == Some(50.0), "paragraph {pi} keeps the trial");
+    }
 }
 
 #[test]
@@ -12122,6 +12834,70 @@ fn anchored_text_frames_compose_against_the_grid_where_they_are_placed() {
     assert!(!Arc::ptr_eq(&before, &cache.get(&d, nsid, None)));
 }
 
+/// Custom footnote marks: the reference and the footnote text show the user's mark, each mark in
+/// its own character style on top of the reference's (a font that has the glyph), and the
+/// numbering rules (restart, start at) apply as to numbers.
+#[test]
+fn custom_footnote_marks_show_with_their_own_character_style() {
+    use designcraft_doc::{CustomMarks, MarksAfter, NoteMark};
+    let font = designcraft_fonts::testing::font_with("Custom Mark Glyphs", &['♪', '♫']).unwrap();
+    designcraft_fonts::FontDb::global().add_font(font);
+    let (mut d, sid, fid) = doc_with(&format!("{LOREM} {LOREM}"), Rect::new(36.0, 36.0, 300.0, 400.0), ParaAttrs::default());
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: "Music".into(),
+        based_on: None,
+        chars: designcraft_doc::CharAttrs { font_family: Some("Custom Mark Glyphs".into()), ..Default::default() },
+        shortcut: String::new(),
+    });
+    let mark = |text: &str, char_style: &str| NoteMark { text: text.into(), char_style: char_style.into() };
+    d.footnote_options.custom_marks =
+        Some(CustomMarks { marks: vec![mark("♪", "Music"), mark("+", designcraft_doc::NO_CHAR_STYLE)], after: MarksAfter::Double });
+    {
+        let st = d.story_mut(sid).unwrap();
+        for at in [40, 20, 10] {
+            st.insert_note(at, "Note.", ParaFormat::default());
+        }
+        st.check().unwrap();
+    }
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = cs.frame(fid).unwrap();
+    let labels: Vec<&str> = ft.notes.iter().map(|n| n.label.as_str()).collect();
+    assert_eq!(labels, ["♪", "+", "♪♪"]);
+    // In the text: the first reference's mark from the Music style's font, the second's from the text's.
+    let refs: Vec<&PlacedGlyph> = ft.lines.iter().flat_map(|l| l.glyphs.iter()).filter(|g| g.len > 0 && "♪+".contains(g.rendered_char)).collect();
+    let first = refs.iter().find(|g| g.rendered_char == '♪').unwrap();
+    assert_eq!(first.face.family, "Custom Mark Glyphs");
+    assert_ne!(first.gid, 0);
+    let second = refs.iter().find(|g| g.rendered_char == '+').unwrap();
+    assert_ne!(second.face.family, "Custom Mark Glyphs");
+    // Superscript still applies under the mark's style: the mark sits above the baseline.
+    assert!(first.y < -0.5, "raised from the baseline: {}", first.y);
+    // In the footnote text the label takes the mark's style too.
+    let note_mark = ft.notes[0].text.frames[0].lines[0].glyphs.iter().find(|g| g.rendered_char == '♪').unwrap();
+    assert_eq!(note_mark.face.family, "Custom Mark Glyphs");
+    // The prefix, suffix and separator keep the text's style: only the mark takes the Music style.
+    d.footnote_options.prefix = "[".into();
+    d.footnote_options.suffix = "]".into();
+    d.footnote_options.affix_in = designcraft_doc::notes::AffixIn::Both;
+    d.footnote_options.separator = "|".into();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = cs.frame(fid).unwrap();
+    let first_line = &ft.notes[0].text.frames[0].lines[0].glyphs;
+    let shown: String = first_line.iter().take(4).map(|g| g.rendered_char).collect();
+    assert_eq!(shown, "[♪]|");
+    for g in first_line.iter().take(4) {
+        let music = g.rendered_char == '♪';
+        assert_eq!(g.face.family == "Custom Mark Glyphs", music, "`{}` in {}", g.rendered_char, g.face.family);
+    }
+    d.footnote_options.affix_in = designcraft_doc::notes::AffixIn::None;
+    d.footnote_options.separator = designcraft_doc::FootnoteOptions::default().separator;
+    // Start at and restart apply as to numbers.
+    d.footnote_options.start_at = 2;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let labels: Vec<String> = cs.frame(fid).unwrap().notes.iter().map(|n| n.label.clone()).collect();
+    assert_eq!(labels, ["+", "♪♪", "++"]);
+}
+
 /// A centred line wider than its column (a word set to No Break) is centred on the column and
 /// hangs out on both sides, as in InDesign; it used to start at the left edge.
 #[test]
@@ -12652,6 +13428,47 @@ fn small_caps_come_from_the_font_or_are_drawn_when_it_has_none() {
     let (_, a_named, _, _, _) = at(&named, 0);
     assert_ne!(a_named, cap_plain, "the a takes the font's small capital, not an uppercased A");
     assert_ne!(a_named, a_plain, "and it is not the plain a either");
+}
+
+/// In right-to-left text a cluster can start with a mark that has no advance: the highlight must
+/// still cover its base, or the selected letters are drawn inverted on the bare page.
+#[test]
+fn the_highlight_covers_every_glyph_of_a_right_to_left_cluster() {
+    use designcraft_fonts::testing::font_mapping;
+    const FAMILY: &str = "DC Test Selected Arabic";
+    static ADDED: std::sync::Once = std::sync::Once::new();
+    ADDED.call_once(|| {
+        let glyphs = [('\u{0628}', 'a'), ('\u{064e}', 'b'), ('\u{0644}', 'c'), (' ', ' '), ('x', 'x'), ('y', 'y')];
+        designcraft_fonts::FontDb::global().add_font(font_mapping(FAMILY, &glyphs).unwrap());
+    });
+    let text = "\u{0628}\u{064e}\u{0644}\u{064e} \u{0628}\u{064e}\u{0644}\u{064e}";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = all_lines(&cs)[0];
+    assert!(line.glyphs.iter().any(|g| g.rtl), "exercise right-to-left text");
+    assert!(line.glyphs.iter().any(|g| g.len == 0 && g.byte < text.len() && g.adv > 0.0), "a cluster's later glyph has its own width");
+    let quads = highlight_quads(line, 0, text.len(), false);
+    assert_eq!(quads.len(), 1, "one line of one direction is one band: {quads:?}");
+    for g in line.glyphs.iter().filter(|g| g.byte < text.len() && g.adv > 0.0) {
+        let covered = quads.iter().any(|q| {
+            let (x0, x1) = (q[0].x.min(q[1].x), q[0].x.max(q[1].x));
+            x0 <= g.x + 1e-6 && g.x + g.adv <= x1 + 1e-6
+        });
+        assert!(covered, "glyph at byte {} ({:.2}+{:.2}) outside {quads:?}", g.byte, g.x, g.adv);
+    }
+    // A selection across a change of direction lands in two places, and not on what lies between.
+    let text = "xy \u{0628}\u{0644}\u{0628} yx";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 600.0, 400.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some(FAMILY.into()));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let line = all_lines(&cs)[0];
+    let first_arabic_end = "xy \u{0628}".len();
+    let quads = highlight_quads(line, 1, first_arabic_end, false);
+    assert_eq!(quads.len(), 2, "{quads:?}");
+    let last = line.glyphs.iter().find(|g| g.byte == "xy \u{0628}\u{0644}".len()).unwrap();
+    let middle = last.x + last.adv / 2.0;
+    assert!(quads.iter().all(|q| middle < q[0].x.min(q[1].x) || middle > q[0].x.max(q[1].x)), "an unselected letter stays out");
 }
 
 /// A story numbering list `list` (continuing across stories; Upper Roman, no tab after the
