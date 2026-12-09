@@ -125,3 +125,32 @@ fn the_generated_endnote_story_is_not_counted_twice() {
     let opf = package(export_epub(&doc, &EpubOptions::default()).unwrap());
     assert!(opf.contains(">en"), "{opf}");
 }
+
+#[test]
+fn fixed_layout_does_not_count_the_generated_endnote_story_twice() {
+    let mut doc = Document::new(&NewDocument::default());
+    let (_, id) = add(&mut doc, 36.0, ENGLISH, "English: USA");
+    let note = "Eine deutsche Notiz.";
+    doc.story_mut(id).unwrap().insert_endnote(ENGLISH.len(), note, ParaFormat::default()).unwrap();
+    doc.styles_mut().paragraph.iter_mut().for_each(|p| p.chars.language = Some("German: 2006 Reform".into()));
+    let (_, generated) = add(&mut doc, 120.0, note, "German: 2006 Reform");
+    doc.endnote_story = Some(generated);
+    let page = FixedPage { png: Vec::new(), width: 612.0, height: 792.0, text: String::new() };
+    let opf = package(export_fixed_epub(&doc, &[page], &EpubOptions::default()).unwrap());
+    assert!(opf.contains(">en"), "{opf}");
+}
+
+#[test]
+fn variable_values_in_text_without_a_language_use_up_the_export_budget() {
+    let mut doc = Document::new(&NewDocument::default());
+    for (name, text) in [("big", "x".repeat(40 << 20)), ("de", GERMAN.repeat((25 << 20) / GERMAN.len()))] {
+        doc.text_variables.push(TextVariable { name: name.into(), kind: VarKind::Custom { text }, before: String::new(), after: String::new() });
+    }
+    let marker = |doc: &Document, name: &str| var_char(doc.variable(name).unwrap()).unwrap().to_string();
+    let (big, de) = (marker(&doc, "big"), marker(&doc, "de"));
+    add(&mut doc, 36.0, &big, "[No Language]");
+    add(&mut doc, 120.0, &de, "German: 2006 Reform");
+    // The writer runs out of budget at the second value and leaves it out, so nothing is German.
+    let opf = package(export_epub(&doc, &EpubOptions::default()).unwrap());
+    assert!(opf.contains(">en"), "{opf}");
+}

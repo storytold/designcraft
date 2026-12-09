@@ -37,13 +37,16 @@ fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTre
             if doc.hides_run(&base, f) {
                 continue;
             }
-            if let Some(tag) = designcraft_doc::language_tag(&doc.styles.resolve_char(&base, f).language) {
-                let text = story.text.get(r.start.max(para.start)..r.end.min(para.end)).unwrap_or_default();
-                let n = if text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) {
-                    expand_variables(doc, text, left).chars().count()
-                } else {
-                    text.chars().count()
-                };
+            let text = story.text.get(r.start.max(para.start)..r.end.min(para.end)).unwrap_or_default();
+            // The writer spends the variable budget on every run, whatever its language.
+            let n = if text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) {
+                expand_variables(doc, text, left).chars().count()
+            } else {
+                text.chars().count()
+            };
+            if n > 0
+                && let Some(tag) = designcraft_doc::language_tag(&doc.styles.resolve_char(&base, f).language)
+            {
                 *chars.entry(tag).or_default() += n;
             }
         }
@@ -115,8 +118,13 @@ fn metadata(doc: &Document, opts: &EpubOptions, title: &str, language: &str) -> 
 /// A pre-paginated (fixed-layout) EPUB: one XHTML page per document page.
 pub fn export_fixed_epub(doc: &Document, pages: &[FixedPage], opts: &EpubOptions) -> Result<Vec<u8>, EpubError> {
     let title = capped_title(opts.title.clone().unwrap_or_else(|| doc.metadata_title().to_string()));
-    // Every page is exported, Articles or not, so count the stories that print on one.
-    let printed = doc.stories.values().filter(|s| s.frames.iter().any(|f| doc.printed_page_of_item(*f).is_some()));
+    // Every page is exported, Articles or not, so count the stories that print on one. The endnote
+    // frame's story repeats the endnotes, which are counted with their stories.
+    let printed = doc
+        .stories
+        .iter()
+        .filter(|(id, s)| doc.endnote_story != Some(**id) && s.frames.iter().any(|f| doc.printed_page_of_item(*f).is_some()))
+        .map(|(_, s)| s);
     let text_lang = text_language(doc, printed.map(|s| &**s));
     let language = if opts.language.trim().is_empty() { text_lang.to_owned() } else { opts.language.clone() };
     let lang = language_tag(&language);
