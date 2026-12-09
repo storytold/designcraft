@@ -95,8 +95,9 @@ impl craft_window_sdk::system::WindowSystem for SyntheticInput {
         None
     }
 
-    fn warp_pointer(&self, to: [f32; 2]) -> bool {
-        craft_window_sdk::system::WindowSystem::warp_pointer(&craft_window_sdk::system::SystemWindows, to)
+    /// Never warps: the running platform's warp moves the real mouse pointer, and a test must leave the desktop alone.
+    fn warp_pointer(&self, _: [f32; 2]) -> bool {
+        false
     }
 
     fn monitors(&self) -> Vec<craft_behavior::Monitor> {
@@ -864,4 +865,24 @@ pub(crate) fn inspect(app: &DesignApp) -> Value {
     Value::Object(
         app.framework_fields.iter().map(|(key, rect)| (key.clone(), json!([rect.left(), rect.top(), rect.width(), rect.height()]))).collect(),
     )
+}
+
+#[cfg(test)]
+mod synthetic_input_tests {
+    use super::*;
+    use craft_window_sdk::system::{SystemWindows, WindowSystem};
+
+    /// The test windows' platform tells nothing about the mouse buttons or Cmd, never moves the OS pointer, and passes
+    /// the rest through to the running platform's services.
+    #[test]
+    fn synthetic_input_reports_no_buttons_or_command_and_forwards_the_rest() {
+        let system = SyntheticInput;
+        assert_eq!(system.buttons_held(), None, "a test's drags are its own events, never the OS's buttons");
+        assert_eq!(system.command_held(), None);
+        assert_eq!(system.desktop_pointer(), SystemWindows.desktop_pointer());
+        assert!(!system.warp_pointer([10.0, 20.0]), "a test never moves the OS pointer");
+        assert_eq!(system.monitors(), SystemWindows.monitors());
+        // The input method's answer is the running platform's; asked, never compared (it touches AppKit on the Mac).
+        let _ = system.discard_marked_text();
+    }
 }
