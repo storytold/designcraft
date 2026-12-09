@@ -327,12 +327,14 @@ impl<'r> Importer<'r> {
                 } else {
                     // Page items pasted into this frame (Paste Into).
                     let outer = self.parent_layer.replace(item.layer);
-                    let kids: Vec<Arc<Item>> = e
-                        .elements()
-                        .filter(|c| matches!(c.local(), "Rectangle" | "Oval" | "Polygon" | "GraphicLine" | "Group" | "TextFrame"))
-                        .filter_map(|c| self.item(c, Affine::IDENTITY))
-                        .map(Arc::new)
-                        .collect();
+                    // A plain loop: this recurses, and iterator adapters cost a debug build
+                    // several frames, each holding an `Item`, per level.
+                    let mut kids = Vec::new();
+                    for c in e.elements().filter(|c| matches!(c.local(), "Rectangle" | "Oval" | "Polygon" | "GraphicLine" | "Group" | "TextFrame")) {
+                        if let Some(k) = self.item(c, Affine::IDENTITY) {
+                            kids.push(Arc::new(k));
+                        }
+                    }
                     self.parent_layer = outer;
                     if !kids.is_empty() {
                         item.content = Content::Group { items: kids };
@@ -388,18 +390,36 @@ impl<'r> Importer<'r> {
             })
         };
         let mut data = model.contents().unwrap_or_default();
+        // An embedded WMF (a screenshot pasted from the Windows clipboard) is drawn as the bitmap
+        // it holds: nothing else reads WMF.
+        if designcraft_images::is_wmf(&data) {
+            let id = model.self_id().unwrap_or("(unnamed)");
+            match designcraft_images::wmf_bitmap(&data) {
+                Some(bitmap) => {
+                    if bitmap.partial {
+                        self.warnings.push(format!("graphic {id}: only one bitmap of the embedded WMF is shown; the rest of its drawing is dropped"));
+                    }
+                    data = bitmap.file;
+                }
+                None => self.warnings.push(format!("graphic {id}: embedded WMF draws no bitmap that can be shown")),
+            }
+        }
         let pdf_attribute = model.pdf_attribute();
         let page = pdf_attribute.as_ref().map(craft_idml::model::PdfAttribute::page_index).unwrap_or(0);
         // Where the box sits on the page needs the PDF parsed: the engine finds it after import.
         let pdf_crop =
             pdf_attribute.as_ref().and_then(craft_idml::model::PdfAttribute::crop).map_or(designcraft_doc::PdfCrop::Crop, names::pdf_crop_in);
+        // A Bounding Box crop's `GraphicBounds` are the box InDesign measured, in the page's user
+        // space: drawing takes them for the box when they still fit the file.
+        let content_crop = matches!(pdf_crop, designcraft_doc::PdfCrop::ContentVisible | designcraft_doc::PdfCrop::ContentAll);
+        let pdf_recorded_box = Some([l, t, r, b]).filter(|v| content_crop && v.iter().all(|x| x.is_finite()) && r > l && b > t);
         let mut read_from = None;
         if data.is_empty()
             && let Some(p) = &uri
         {
-            // Every placement of a linked file with one page and crop shares one asset; read the
-            // file once.
-            let key = (p.clone(), page, pdf_crop);
+            // Every placement of a linked file with one page and crop (and recorded box) shares
+            // one asset; read the file once.
+            let key = (p.clone(), page, pdf_crop, pdf_recorded_box.map(|b| b.map(f64::to_bits)));
             if let Some(id) = self.linked_assets.get(&key) {
                 let size = self.assets.get(id).and_then(|a| svg_viewbox_size(a.data.embedded_bytes()?)).unwrap_or(size);
                 return graphic(*id, size);
@@ -443,6 +463,7 @@ impl<'r> Importer<'r> {
                 data: designcraft_doc::AssetData::embedded(preview.cloned().unwrap_or_else(|| Arc::new(data))),
                 pixels,
                 pdf_crop,
+                pdf_recorded_box,
                 proxy,
                 ..Default::default()
             },

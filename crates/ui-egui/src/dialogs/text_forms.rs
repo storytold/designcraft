@@ -517,6 +517,7 @@ fn footnote_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<
             ("arabicLeadingZero", "01, 02, 03..."),
             ("symbols", "*, †, ‡, §..."),
             ("kanji", "一, 二, 三, 四..."),
+            (super::CUSTOM_MARKS, "Custom…"),
         ],
     );
     let restarts = captioned(lang, &[("never", "Never (continuous)"), ("page", "Page"), ("spread", "Spread"), ("section", "Section")]);
@@ -545,6 +546,10 @@ fn footnote_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<
     let para_styles = style_options(app, false);
     let swatches: Vec<(Value, String)> =
         app.session.active().map(|st| st.doc.swatches.iter().map(|s| (json!(s.name), s.name.clone())).collect()).unwrap_or_default();
+    let custom = d.s("style") == super::CUSTOM_MARKS;
+    if custom {
+        super::drop_unusable_mark_styles(app, d);
+    }
     Stack::new().id_salt("footnote_options").fill_width().show(ui, |ui, _| {
         if let Some(next) = tabs(ui, "footnote", &tr("Footnote Options"), tab, &tab_list) {
             d.fields.insert("tab".into(), json!(next));
@@ -589,6 +594,9 @@ fn footnote_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<
                     field(ui, &tr(caption), key, |ui| text(ui, d, &a, key, &tr(caption), true));
                 }
             });
+            if custom {
+                custom_marks(ui, d, &a, lang, &char_styles);
+            }
             GroupBox::new(tr("Footnote Reference Number in Text"), None).id_salt("footnote_reference_box").show(ui, |ui, _| {
                 field(ui, &tr("Position:"), "refPosition", |ui| choice(ui, d, &a, "refPosition", &tr("Position:"), &positions, true));
                 field(ui, &tr("Character Style:"), "refCharStyle", |ui| {
@@ -602,6 +610,59 @@ fn footnote_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<
         });
     });
     None
+}
+
+/// Footnote Options › Custom: one row per mark (its text and character style, and − to remove it), Add Mark, what follows
+/// the last mark, and the first footnotes' marks as they will read.
+fn custom_marks(ui: &mut Ui, d: &mut Dialog, a: &Attrs, lang: &str, char_styles: &[(Value, String)]) {
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+    let max = designcraft_doc::MAX_CUSTOM_MARKS;
+    let mut n = d.n("markCount").unwrap_or(0.0).clamp(0.0, max as f64) as usize;
+    if n == 0 {
+        super::add_mark_row(d);
+        n = 1;
+    }
+    let afters = captioned(
+        lang,
+        &[("double", "Double Them (**, ††)"), ("repeat", "Repeat Them"), ("counter", "Add a Count (*2, †2)"), ("numbers", "Then Numbers (1, 2, 3)")],
+    );
+    GroupBox::new(tr("Custom Marks"), None).id_salt("footnote_marks_box").show(ui, |ui, _| {
+        let mut remove = None;
+        for i in 0..n {
+            let text_key = format!("mark.{i}.text");
+            let style_key = format!("mark.{i}.charStyle");
+            if d.s(&style_key).is_empty() {
+                d.fields.insert(style_key.clone(), json!(designcraft_doc::NO_CHAR_STYLE));
+            }
+            Row::new().id_salt(("footnote_mark", i)).show(ui, |ui, _| {
+                let current = d.s(&text_key);
+                let out = TextField::new(tr("Mark"), Bind::given(current.clone()))
+                    .id_salt(("footnote_mark_text", i))
+                    .limit(Some(designcraft_doc::MAX_MARK_CHARS))
+                    .show(ui);
+                if let Some(next) = out.events.landed().filter(|next| **next != current).cloned() {
+                    d.fields.insert(text_key.clone(), json!(next));
+                }
+                choice(ui, d, a, &style_key, &tr("Character Style:"), char_styles, true);
+                if n > 1 && push(ui, &format!("footnote_mark_remove_{i}"), &tr("Remove this mark"), true) {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(r) = remove {
+            super::remove_mark_row(d, r);
+        }
+        if push(ui, "footnote_mark_add", &tr("Add Mark"), n < max) {
+            super::add_mark_row(d);
+        }
+        FieldGroup::new(tr("Custom Marks")).id_salt("footnote_marks_after").show(ui, |ui, _| {
+            field(ui, &tr("After the Last Mark:"), "marksAfter", |ui| choice(ui, d, a, "marksAfter", &tr("After the Last Mark:"), &afters, true));
+        });
+        let preview = super::marks_preview(d);
+        if !preview.is_empty() {
+            line(ui, &format!("{} {}", tr("Preview:"), preview.join("  ")));
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -740,8 +801,6 @@ pub(crate) fn justification_form(lang: &str, ui: &mut Ui, d: &mut Dialog, prefix
     let a = Attrs::new(prefix, current);
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
     let single_words: Vec<(Value, String)> = super::SINGLE_WORD_CHOICES.iter().map(|(value, caption)| (json!(value), tr(caption))).collect();
-    let (single, [paragraph, single_line]) = crate::panels::properties::composer_choice(a.get(d, "composer").as_str());
-    let composers = [(paragraph, tr("Paragraph Composer")), (single_line, tr("Single-line Composer"))];
     Stack::new().id_salt(("justification_form", prefix.to_owned())).fill_width().show(ui, |ui, _| {
         // The spacing table, as the native dialog's: Minimum, Desired and Maximum across, one row each for Word
         // Spacing, Letter Spacing and Glyph Scaling, so the three values of a row compare side by side. Each field is
@@ -781,14 +840,16 @@ pub(crate) fn justification_form(lang: &str, ui: &mut Ui, d: &mut Dialog, prefix
                 }
             });
             field(ui, &tr("Composer:"), "composer", |ui| {
-                // Mixed (null) selects neither; a Japanese composer keeps its kind.
-                let known = !a.get(d, "composer").is_null();
-                let entries: Vec<Entry<String>> = composers.iter().map(|(id, caption)| Entry::new((*id).to_owned(), caption.clone())).collect();
-                let value = if known { Mixed::Same(composers[usize::from(single)].0.to_owned()) } else { Mixed::Mixed };
-                let out =
-                    Segmented::new(tr("Composer:"), Bind::given(value), &entries).id_salt(("justification_composer", prefix.to_owned())).show(ui);
-                if let Some(next) = out.events.committed().cloned() {
-                    a.set(d, "composer", json!(next));
+                // InDesign's Composer list: the Paragraph and Single-line Composers and their World-Ready forms, each
+                // setting `composer` and `worldReady`. Mixed (null) selects none; a Japanese composer keeps its kind.
+                let entries = crate::panels::properties::composer_entries(&a.get(d, "composer"), &a.get(d, "worldReady"));
+                let captions: Vec<String> = entries.iter().map(|entry| tr(entry.0)).collect();
+                let at = entries.iter().position(|entry| entry.1);
+                let picked = select_at(ui, &a.field("composer"), &tr("Composer:"), &captions, at, None, true);
+                if let Some(Value::Object(set)) = picked.and_then(|at| entries.get(at)).map(|entry| entry.2.clone()) {
+                    for (key, value) in set {
+                        a.set(d, &key, value);
+                    }
                 }
             });
         });
@@ -1104,6 +1165,71 @@ mod tests {
         let options = &h.state().session.doc().unwrap().doc.footnote_options;
         assert_eq!(options.prefix, "[");
         assert_eq!(kit::undo_steps(&h), undo + 1, "one undo step");
+    }
+
+    /// Footnote Options › Style › Custom…: rows of marks with their character styles, added and removed with the form's
+    /// buttons, set on OK as the document's custom marks over the built-in style; reopening shows them; another style
+    /// clears them.
+    #[test]
+    fn footnote_options_form_edits_custom_marks() {
+        let mut app = kit::app(1, false);
+        app.run("style.character.create", json!({"name": "Music"})).unwrap();
+        app.run("app.footnoteOptionsDialog", json!({})).unwrap();
+        let mut h = kit::harness(app);
+        assert!(!kit::shows(&h, "Add Mark"), "the marks show only for Custom");
+        kit::pick(&mut h, "Style:", "Custom…");
+        kit::steps(&mut h, 3);
+        assert_eq!(kit::draft(&h).n("markCount"), Some(1.0), "one empty row to start with");
+        kit::type_into(&mut h, "Mark", 0, "\u{266A}");
+        kit::pick_named_like(&mut h, "Character Style:", 0, "Music");
+        kit::steps(&mut h, 3);
+        for _ in 0..2 {
+            kit::click(&mut h, &[Role::Button], "Add Mark", 0);
+            kit::steps(&mut h, 3);
+        }
+        kit::type_into(&mut h, "Mark", 1, "drop me");
+        kit::type_into(&mut h, "Mark", 2, "[ii]");
+        // The second row goes: the third moves up.
+        kit::click(&mut h, &[Role::Button], "Remove this mark", 1);
+        kit::steps(&mut h, 3);
+        assert_eq!((kit::draft(&h).n("markCount"), kit::draft(&h).s("mark.1.text")), (Some(2.0), "[ii]".to_owned()));
+        kit::pick(&mut h, "After the Last Mark:", "Then Numbers (1, 2, 3)");
+        kit::steps(&mut h, 3);
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        assert!(h.state().ui.dialog.is_none());
+        let o = h.state().session.doc().unwrap().doc.footnote_options.clone();
+        assert_eq!(o.style, designcraft_doc::NumberStyle::Arabic, "the built-in style stays underneath");
+        assert_eq!([1, 2, 3].map(|n| o.label(n, false)), ["\u{266A}", "[ii]", "1"]);
+        assert_eq!(o.mark_style(1).as_deref(), Some("Music"));
+        // Reopened: Custom, with its rows.
+        kit::reopen(&mut h, "app.footnoteOptionsDialog");
+        let d = kit::draft(&h);
+        assert_eq!(
+            (d.s("style").as_str(), d.n("markCount"), d.s("mark.0.text").as_str(), d.s("mark.0.charStyle").as_str(), d.s("marksAfter").as_str()),
+            ("custom", Some(2.0), "\u{266A}", "Music", "numbers")
+        );
+        // Another style: the custom marks go.
+        kit::pick(&mut h, "Style:", "*, †, ‡, §...");
+        kit::steps(&mut h, 3);
+        assert!(!kit::shows(&h, "Add Mark"));
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        let o = h.state().session.doc().unwrap().doc.footnote_options.clone();
+        assert_eq!((o.custom_marks.is_none(), o.label(1, false).as_str()), (true, "*"));
+    }
+
+    /// A mark field takes no more than the longest mark a footnote takes, so OK sets what was typed up to that length
+    /// rather than the command refusing it after the dialog has closed.
+    #[test]
+    fn footnote_options_form_takes_a_mark_up_to_the_longest_a_footnote_takes() {
+        let mut app = kit::app(1, false);
+        app.run("app.footnoteOptionsDialog", json!({})).unwrap();
+        let mut h = kit::harness(app);
+        kit::pick(&mut h, "Style:", "Custom…");
+        kit::steps(&mut h, 3);
+        kit::type_into(&mut h, "Mark", 0, &"\u{2726}".repeat(designcraft_doc::MAX_MARK_CHARS + 8));
+        kit::click(&mut h, &[Role::Button], "OK", 0);
+        let o = h.state().session.doc().unwrap().doc.footnote_options.clone();
+        assert_eq!(o.label(1, false), "\u{2726}".repeat(designcraft_doc::MAX_MARK_CHARS));
     }
 
     /// A destination of the other kind than Link To shows (a stale key after the user switched, or an anchor key with no

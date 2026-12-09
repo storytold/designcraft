@@ -116,6 +116,7 @@ impl DesignApp {
             let uid = st.uid;
             self.views.entry(uid).or_default();
         }
+        crate::panels::pages::reconcile_selection(self);
     }
 
     pub fn select_tool(&mut self, id: &str) {
