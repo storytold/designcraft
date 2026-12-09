@@ -1534,7 +1534,10 @@ mod height_tests {
         doc.footnote_options.space_before = 6.0;
         let mut cell = text_cell("Reference.", 0.0);
         cell.text.insert_note(10, "A note that needs room.", ParaFormat::default());
-        let layout = compose_cell(&doc, &cell, 92.0, &ComposeOptions::default(), (false, false));
+        let layer = doc.default_layer();
+        let (_, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 200.0), layer, "", ParaFormat::default()).unwrap();
+        let host = crate::frame_specs(&doc, sid).remove(0);
+        let layout = compose_cell(&doc, &cell, 92.0, &ComposeOptions::default(), &host);
         let ft = &layout.text.frames[0];
         assert!(!ft.notes.is_empty() && ft.decos.iter().any(|d| d.paras.is_none()), "the cell has a note and its separator");
         let line = &ft.lines[0];
