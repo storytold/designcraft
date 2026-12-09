@@ -31,4 +31,4 @@ serde_json = { workspace = true }
 
 [features]
 default = ["wingman"]
-wingman = []
+wingman = ["designcraft-compose/wingman", "designcraft-doc/wingman", "designcraft-engine/wingman", "designcraft-format/wingman", "designcraft-mcp/wingman", "designcraft-pdf/wingman", "designcraft-render/wingman"]

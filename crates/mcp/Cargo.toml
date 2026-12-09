@@ -24,3 +24,6 @@ craft-automation = { workspace = true, features = ["agents"] }
 
 [dev-dependencies]
 image = { workspace = true, features = ["png"] }
+
+[features]
+wingman = ["designcraft-engine/wingman", "designcraft-render/wingman", "designcraft-tools/wingman"]

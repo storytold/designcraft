@@ -75,4 +75,4 @@ winit = { version = "0.30", default-features = false, features = ["wayland-csd-a
 
 [features]
 default = ["wingman"]
-wingman = []
+wingman = ["designcraft-engine/wingman", "designcraft-mcp/wingman", "designcraft-ui-egui/wingman"]

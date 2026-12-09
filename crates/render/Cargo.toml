@@ -33,5 +33,5 @@ image = { workspace = true, features = ["png", "gif", "tiff"] }
 vello_cpu = { workspace = true, features = ["multithreading"] }
 
 [features]
-default = ["wingman"]
-wingman = []
+default = []
+wingman = ["designcraft-compose/wingman", "designcraft-doc/wingman"]

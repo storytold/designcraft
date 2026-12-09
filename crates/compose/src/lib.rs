@@ -2064,6 +2064,8 @@ struct LinePosition {
     x0: f64,
     x1: f64,
     baseline: f64,
+    /// The baseline before a text wrap pushed the line down.
+    natural: f64,
     grid_end: Option<f64>,
     continues: bool,
 }
@@ -2117,6 +2119,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
     let holds = |&(a, b): &(f64, f64)| b - a - ind + 0.01 >= need;
     let mut continues = false;
     let mut baseline = *carry_baseline;
+    let mut natural = baseline;
     let mut grid_end = None;
     if let Some(i) = carry.iter().position(holds) {
         continues = i == 0;
@@ -2195,6 +2198,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
             }
         }
         let on_grid = baseline;
+        natural = baseline;
         let snap = |y: f64| grid.map_or(y, |(_, inc)| on_grid + ((y - on_grid) / inc - 1e-6).ceil().max(0.0) * inc);
         if !f.exclusions.is_empty() || f.outline.is_some() {
             let jump = cur.jump(f, advance, asc, tops);
@@ -2223,7 +2227,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         *carry_baseline = baseline;
         *carry_grid = grid_end;
     }
-    LinePosition { x0, x1, baseline, grid_end, continues }
+    LinePosition { x0, x1, baseline, natural, grid_end, continues }
 }
 
 struct BreakInput<'a> {
@@ -2297,7 +2301,10 @@ struct LineFitInput<'a> {
     split_limits: &'a mut Rc<Vec<(SplitKey, f64)>>,
     split_runs: &'a mut usize,
     split_budget: usize,
-    balance_runs: usize,
+    trial: &'a mut Option<Trial>,
+    limits: &'a mut Rc<Vec<(BandKey, f64)>>,
+    balance_runs: &'a mut usize,
+    balance_budget: usize,
     hyph_relays: &'a mut usize,
     restores: &'a mut usize,
     paragraph_count: usize,
@@ -2312,6 +2319,7 @@ struct LineFitInput<'a> {
     column: Rect,
     line_glyphs: &'a [Glyph],
     baseline: f64,
+    natural: f64,
     descent: f64,
     hyphen_at: Option<usize>,
     sub_objects: &'a HashMap<usize, shape::ObjectSpec>,
@@ -2344,7 +2352,10 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
         split_limits,
         split_runs,
         split_budget,
+        trial,
+        limits,
         balance_runs,
+        balance_budget,
         restores,
         paragraph_count,
         info,
@@ -2358,6 +2369,7 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
         column: col,
         line_glyphs,
         baseline,
+        natural,
         descent: desc,
         hyph_relays,
         hyphen_at,
@@ -2423,9 +2435,24 @@ fn fit_line(input: LineFitInput<'_>) -> LineFit {
             remaining: remaining_lines,
             here: (cur.fi, cur.col),
         };
-        if *restores < (4 * paragraph_count + 64) * (balance_runs + 1)
-            && let Some(action) = keep_violation(&ctx, pp, info, force_col, line_cap)
+        let action =
+            if *restores < (4 * paragraph_count + 64) * (*balance_runs + 1) { keep_violation(&ctx, pp, info, force_col, line_cap) } else { None };
+        // A balancing trial of this band (after a column break, of its tail) fails, and the band is
+        // laid out again lower, when its bottom is what breaks keep options: a text wrap pushed the
+        // line below the shortened column, though unpushed it fits there. (The pushed baseline
+        // says nothing more: past the shortened bottom it is always set 1 pt below it.) A line
+        // that doesn't fit for want of room moves on with its keep chain, as without balancing.
+        let trial_bottom_pushes = natural + fit_descent <= col.y1 - reserve + 0.01;
+        if action.is_some()
+            && trial_bottom_pushes
+            && trial.as_ref().is_some_and(|t| cur.in_band_trial(t.key))
+            && let Some(j) = trial_failed(trial, limits, *balance_runs < balance_budget)
         {
+            *balance_runs += 1;
+            rewind(j, snaps, note_snaps, notes, out, cur, list_counter, force_col, line_cap, no_hyph);
+            return LineFit::Restart(j);
+        }
+        if let Some(action) = action {
             let j = match action {
                 KeepAction::Force(j) => {
                     force_col[j] = true;
@@ -2750,7 +2777,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 mark_em,
                 last_line_mark,
             });
-            let LinePosition { x0, x1, baseline, grid_end, continues } = position;
+            let LinePosition { x0, x1, baseline, natural, grid_end, continues } = position;
             // The breaker set this line for another segment width: re-break the rest of the
             // paragraph from here, starting with this line's segments as they are. A pass
             // re-breaks at its first line only for a new line, whose segments it carries, so
@@ -2783,7 +2810,10 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 split_limits,
                 split_runs,
                 split_budget,
-                balance_runs: *balance_runs,
+                trial,
+                limits,
+                balance_runs,
+                balance_budget,
                 hyph_relays,
                 restores,
                 paragraph_count: np,
@@ -2798,6 +2828,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 column: col,
                 line_glyphs,
                 baseline,
+                natural,
                 descent: desc,
                 hyphen_at,
                 sub_objects,
@@ -3636,6 +3667,8 @@ fn compose_run(
     snaps.extend((0..pi).map(|_| Snapshot::take(&out, &cur, &list_counter)));
     note_snaps.resize(pi, (notes.num, notes.key, 0));
     'paras: while pi <= np {
+        drop_trial_after(&mut trial, &mut limits, pi);
+        drop_trial_after(&mut split_trial, &mut split_limits, pi);
         cur.pi = pi;
         cur.limits = Rc::clone(&limits);
         cur.split_limits = Rc::clone(&split_limits);
@@ -4614,7 +4647,7 @@ fn keep_violation(ctx: &KeepCtx, pp: &ParaProps, info: &[ParaInfo], force_col: &
     let total_lines = ctx.line_no + ctx.remaining;
     // Keep with next: the previous paragraph's last line must share a column with our first lines.
     if ctx.started_here && ctx.pi > 0 {
-        let prev = &info[ctx.pi - 1];
+        let prev = info.get(ctx.pi - 1)?;
         let need = (prev.keep_with_next as usize).min(total_lines);
         if prev.keep_with_next > 0 && prev.end == ctx.here && ctx.line_no < need {
             let j = chain_start(ctx.pi);
@@ -4904,6 +4937,17 @@ fn balance_end(
     Some(key.1)
 }
 
+/// A rewind to before a balancing trial's paragraph (keep options) lays that paragraph out again:
+/// its trial and the bottoms it found are stale. Left in place, the trial would rewind forward to
+/// its paragraph when it fails, past paragraphs not laid out yet.
+fn drop_trial_after<K: TrialKey>(trial: &mut Option<Trial<K>>, limits: &mut Rc<Vec<(K, f64)>>, pi: usize) {
+    if trial.as_ref().is_some_and(|t| t.key.para() > pi)
+        && let Some(t) = trial.take()
+    {
+        set_limit(limits, t.key, None);
+    }
+}
+
 fn set_limit<K: TrialKey>(limits: &mut Rc<Vec<(K, f64)>>, key: K, bottom: Option<f64>) {
     let v = Rc::make_mut(limits);
     v.retain(|(k, _)| *k != key);
@@ -5040,13 +5084,20 @@ impl Cursor {
     fn band_key(&self) -> BandKey {
         (self.fi, self.band.para)
     }
+    /// The band's tail (the columns from its last column break on), keyed by its paragraph.
+    fn tail_key(&self) -> Option<BandKey> {
+        self.band.tail.filter(|&(_, c)| self.col >= c).map(|(p, _)| (self.fi, p))
+    }
+    /// Whether a balancing trial with this key limits the column the cursor is in.
+    fn in_band_trial(&self, key: BandKey) -> bool {
+        key == self.band_key() || self.tail_key() == Some(key)
+    }
     /// The current column of the frame (`col`) limited to the band: below the spanning paragraph
     /// above it and, while balancing, above the trial bottom (Balance Columns limits only the
     /// columns after the band's last column break).
     fn clip(&self, col: Rect) -> Rect {
         let y0 = self.band.above.map_or(col.y0, |a| a.top.max(col.y0).min(col.y1.max(col.y0)));
-        let tail = self.band.tail.filter(|&(_, c)| self.col >= c).map(|(p, _)| (self.fi, p));
-        let limit = limit_of(&self.limits, self.band_key()).or_else(|| tail.and_then(|k| limit_of(&self.limits, k)));
+        let limit = limit_of(&self.limits, self.band_key()).or_else(|| self.tail_key().and_then(|k| limit_of(&self.limits, k)));
         let y1 = limit.filter(|b| !b.is_nan()).map_or(col.y1, |b| b.min(col.y1).max(y0));
         Rect::new(col.x0, y0, col.x1, y1)
     }
@@ -5822,7 +5873,7 @@ fn layout_line(
                     .enumerate()
                     .take(line.len() - 1)
                     .skip(seg)
-                    .filter(|(_, g)| !g.moji.active && (!g.locked_advance || g.break_after != Some(false)))
+                    .filter(|(i, g)| !g.moji.active && (!g.locked_advance || g.break_after != Some(false)) && !inside_tcy_group(&line, *i))
                     .map(|(i, _)| i)
                     .collect();
                 if !gaps.is_empty() {
@@ -6082,6 +6133,13 @@ fn tab_leader(tab: &Glyph, leader: &str, x: f64, w: f64, origin: f64, out: &mut 
     }
 }
 
+/// Whether the gap after glyph `i` is inside a tate-chu-yoko group: its glyphs turn about one
+/// centre ([`shape::collapse_tcy`]), so justification adds nothing between them. The gap after
+/// the group's last glyph is an ordinary one.
+fn inside_tcy_group(line: &[Glyph], i: usize) -> bool {
+    line.get(i).is_some_and(|g| g.tcy.is_some()) && line.get(i + 1).is_some_and(|g| g.tcy.is_some())
+}
+
 /// Share `extra` points among word spaces, letter gaps and glyph scaling (see [`layout_line`]).
 fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &mut [f64], scale: &mut [f64]) {
     let stretch = extra >= 0.0;
@@ -6100,7 +6158,9 @@ fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &
         .collect();
     // Letter gaps: between visible glyphs (not after the line's last glyph).
     let last_box = line.iter().rposition(|g| !g.is_justify_space() && g.adv > 0.0).unwrap_or(0);
-    let is_box = |i: usize, g: &Glyph| i < last_box && !g.is_justify_space() && g.adv > 0.0 && (!g.locked_advance || g.break_after != Some(false));
+    let is_box = |i: usize, g: &Glyph| {
+        i < last_box && !g.is_justify_space() && g.adv > 0.0 && (!g.locked_advance || g.break_after != Some(false)) && !inside_tcy_group(line, i)
+    };
     let letter: Vec<f64> = line
         .iter()
         .enumerate()
@@ -6117,7 +6177,9 @@ fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &
     let glyph: Vec<f64> = line
         .iter()
         .map(|g| {
-            if g.is_justify_space() || g.adv <= 0.0 || g.locked_advance {
+            // A tate-chu-yoko glyph keeps its advance: scaling it would move the glyphs after it
+            // in its group off their centre.
+            if g.is_justify_space() || g.adv <= 0.0 || g.locked_advance || g.tcy.is_some() {
                 0.0
             } else {
                 let natural = g.adv / sp.glyph_desired.max(0.01);

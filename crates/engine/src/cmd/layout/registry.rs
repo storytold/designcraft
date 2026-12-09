@@ -284,11 +284,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Apply Parent to Pages…",
             ["Layout", "Pages"],
             None,
-            "{pages: [0-based page indices], parent: id|\"A-Parent\"|\"A\"|null (null or \"[None]\" clears)} → {applied: how many pages took the parent}",
+            "{pages: [0-based page indices] | 1-based range string (\"1-5, 8\", \"8-\", \"all\"), parent: id|\"A-Parent\"|\"A\"|null (null or \"[None]\" clears)} → {applied: how many pages took the parent}",
             has_doc,
             |s, p| {
                 const ID: &str = "layout.pages.applyParent";
-                let pages = page_indices(ID, s.doc()?.doc.page_count(), p)?;
+                let pages = apply_parent_pages(ID, s.doc()?.doc.page_count(), p)?;
                 let applied = distinct_pages(&pages);
                 let parent = parent_ref(ID, &s.doc()?.doc, p.get("parent"))?.unwrap_or(None);
                 s.edit(|d, _| {
@@ -999,6 +999,30 @@ fn page_indices(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
     Ok(out)
 }
 
+/// The page indices `layout.pages.applyParent` was given: either a list of 0-based indices or a
+/// 1-based range string (`"1-5, 8"`, `"8-"`, `"all"`). Empty or invalid strings are refused rather
+/// than silently becoming all pages or a no-op.
+fn apply_parent_pages(id: &str, count: usize, p: &Value) -> Result<Vec<usize>> {
+    match p.get("pages") {
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err(bad(id, "empty page range (use \"all\" or a 1-based range like \"1-5, 8\")"));
+            }
+            if !trimmed.eq_ignore_ascii_case("all") && trimmed.split(',').any(|part| matches!(part.trim(), "" | "-")) {
+                return Err(bad(id, format!("bad page range `{s}`")));
+            }
+            let pages = designcraft_pdf::parse_page_range(trimmed, count).map_err(|e| bad(id, e.to_string()))?;
+            if pages.is_empty() {
+                return Err(bad(id, format!("bad page range `{s}`")));
+            }
+            Ok(pages)
+        }
+        Some(Value::Array(_)) => page_indices(id, count, p),
+        _ => Err(bad(id, "pages takes a list of 0-based page indices or a 1-based page range string")),
+    }
+}
+
 /// How many pages a list of indices names, counting a repeated index once.
 fn distinct_pages(pages: &[usize]) -> usize {
     let mut v = pages.to_vec();
@@ -1212,5 +1236,80 @@ mod page_index_tests {
             let spec = crate::cmd::command_specs().iter().find(|s| s.id == id).unwrap();
             assert!(spec.params.contains("0-based"), "{id} says its base: {}", spec.params);
         }
+    }
+
+    /// `layout.pages.applyParent` accepts 1-based range strings and `"all"` and undoes in one step.
+    #[test]
+    fn apply_parent_accepts_one_based_page_ranges_and_all() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 6, "facingPages": false})).unwrap();
+        let a = s.doc().unwrap().doc.parents[0].id;
+        let b = designcraft_doc::SpreadId(s.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap()["id"].as_u64().unwrap());
+        let parents = |s: &crate::Session| (0..6).map(|i| s.doc().unwrap().doc.page(i).unwrap().parent).collect::<Vec<_>>();
+
+        let r = s.execute("layout.pages.applyParent", &json!({"pages": "1-3, 5", "parent": "B"})).unwrap();
+        assert_eq!(r["applied"], 4);
+        assert_eq!(parents(&s), [Some(b), Some(b), Some(b), Some(a), Some(b), Some(a)]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(parents(&s), [Some(a); 6], "single-step undo restores all pages");
+
+        let r = s.execute("layout.pages.applyParent", &json!({"pages": "5-", "parent": "B"})).unwrap();
+        assert_eq!(r["applied"], 2);
+        assert_eq!(parents(&s), [Some(a), Some(a), Some(a), Some(a), Some(b), Some(b)]);
+
+        let r = s.execute("layout.pages.applyParent", &json!({"pages": "-2", "parent": "[None]"})).unwrap();
+        assert_eq!(r["applied"], 2);
+        assert_eq!(parents(&s), [None, None, Some(a), Some(a), Some(b), Some(b)]);
+
+        let r = s.execute("layout.pages.applyParent", &json!({"pages": "2-4, 3-5", "parent": "B"})).unwrap();
+        assert_eq!(r["applied"], 4);
+        assert_eq!(parents(&s), [None, Some(b), Some(b), Some(b), Some(b), Some(b)]);
+
+        let r = s.execute("layout.pages.applyParent", &json!({"pages": "ALL", "parent": null})).unwrap();
+        assert_eq!(r["applied"], 6);
+        assert_eq!(parents(&s), [None; 6]);
+
+        let r = s.execute("layout.pages.applyParent", &json!({"pages": "all", "parent": "A"})).unwrap();
+        assert_eq!(r["applied"], 6);
+        assert_eq!(parents(&s), [Some(a); 6]);
+    }
+
+    /// Invalid, empty, and out-of-range page ranges are refused atomically with no document or undo change.
+    #[test]
+    fn apply_parent_refuses_invalid_and_out_of_range_page_ranges_without_mutating() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 6, "facingPages": false})).unwrap();
+        s.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap();
+        let before: Vec<_> = (0..6).map(|i| s.doc().unwrap().doc.page(i).unwrap().parent).collect();
+        let undo_before = s.doc().unwrap().history.undo.len();
+
+        for bad_pages in [
+            json!(""),
+            json!("   "),
+            json!(","),
+            json!("1,"),
+            json!(",2"),
+            json!("1,,3"),
+            json!("-"),
+            json!("1, -"),
+            json!("0"),
+            json!("0-2"),
+            json!("4-2"),
+            json!("1-2-3"),
+            json!("abc"),
+            json!("7"),
+            json!("2-7"),
+            json!("7-"),
+            json!(4),
+            json!(null),
+        ] {
+            let err = s.execute("layout.pages.applyParent", &json!({"pages": bad_pages, "parent": "B"})).unwrap_err().to_string();
+            assert!(!err.is_empty(), "refused: {bad_pages}");
+        }
+        assert!(s.execute("layout.pages.applyParent", &json!({"parent": "B"})).is_err());
+
+        let after: Vec<_> = (0..6).map(|i| s.doc().unwrap().doc.page(i).unwrap().parent).collect();
+        assert_eq!(before, after, "no page changed parent");
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo_before, "no undo step recorded");
     }
 }

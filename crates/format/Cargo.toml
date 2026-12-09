@@ -19,5 +19,5 @@ designcraft-doc = { workspace = true }
 zip = { workspace = true }
 
 [features]
-default = ["wingman"]
-wingman = []
+default = []
+wingman = ["designcraft-doc/wingman"]

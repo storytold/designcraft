@@ -75,6 +75,11 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         crate::dialogs::open_insert_pages(app, cur);
         return;
     }
+    if params.is_null() && id == "layout.pages.applyParent" {
+        let cur = crate::dialogs::apply_parent_target_page(app);
+        crate::dialogs::open_apply_parent(app, &[cur]);
+        return;
+    }
     if params.is_null() && id == "layout.createGuides" {
         crate::dialogs::open_create_guides(app);
         return;

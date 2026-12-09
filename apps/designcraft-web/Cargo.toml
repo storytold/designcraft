@@ -34,4 +34,4 @@ web-sys = { version = "0.3", features = ["Event", "EventTarget", "Window", "Docu
 
 [features]
 default = ["wingman"]
-wingman = []
+wingman = ["designcraft-engine/wingman", "designcraft-format/wingman", "designcraft-ui-egui/wingman"]
