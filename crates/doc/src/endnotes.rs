@@ -310,26 +310,33 @@ impl crate::Document {
     pub fn keep_endnote_frame_formatting(&mut self, before: &crate::Document) {
         let Some(sid) = self.endnote_story else { return };
         let (Some(cur), Some(old)) = (self.stories.get(&sid), before.stories.get(&sid)) else { return };
-        if Arc::ptr_eq(cur, old) || cur.chars == old.chars || cur.text != old.text {
+        // A paragraph style applied in the frame also resets character overrides; that is not
+        // formatting of the endnote text, so the frame is rebuilt from the endnotes instead.
+        if Arc::ptr_eq(cur, old) || cur.chars == old.chars || cur.text != old.text || cur.paras != old.paras {
             return;
         }
         let (fresh, spans) = self.endnote_text_spans(sid);
         if fresh.text != cur.text {
             return;
         }
-        // The runs of `st` within `r`, relative to `r.start`.
-        let runs_in = |st: &Story, r: &std::ops::Range<usize>| -> Vec<(std::ops::Range<usize>, CharFormat)> {
-            st.runs()
+        let cur_runs: Vec<_> = cur.runs().collect();
+        let old_runs: Vec<_> = old.runs().collect();
+        // The runs of `runs` (in order) within `r`, relative to `r.start`.
+        let runs_in = |runs: &[(std::ops::Range<usize>, &CharFormat)], r: &std::ops::Range<usize>| -> Vec<(std::ops::Range<usize>, CharFormat)> {
+            let first = runs.partition_point(|(x, _)| x.end <= r.start);
+            runs[first..]
+                .iter()
+                .take_while(|(x, _)| x.start < r.end)
                 .filter_map(|(x, f)| {
                     let (a, b) = (x.start.max(r.start), x.end.min(r.end));
-                    (a < b).then(|| (a - r.start..b - r.start, f.clone()))
+                    (a < b).then(|| (a - r.start..b - r.start, (*f).clone()))
                 })
                 .collect()
         };
         let mut changed = Vec::new();
         for (owner, id, r) in spans {
-            let now = runs_in(cur, &r);
-            if now != runs_in(old, &r) {
+            let now = runs_in(&cur_runs, &r);
+            if now != runs_in(&old_runs, &r) {
                 changed.push((owner, id, r.len(), now));
             }
         }

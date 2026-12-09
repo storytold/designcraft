@@ -3977,6 +3977,30 @@ fn powerpoint_export_embeds_fonts_only_when_asked() {
 }
 
 #[test]
+fn exports_show_their_warnings_as_imports_do() {
+    // Scripts read `warnings` from the result; someone exporting from the menus sees them in the
+    // status line and an alert, or not at all.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    run_ui(&mut app, "app.exportPdf", &json!({"path": "/tmp/fits.pdf"})).unwrap().unwrap();
+    assert!(app.ui.dialog.is_none() && app.ui.status.is_empty(), "nothing to say: {}", app.ui.status);
+    let text = "First line is visible.\nSecond paragraph does not fit: this sentence carries a notice that must not vanish from the export without a warning.";
+    let frame = app.run("frame.create", json!({"rect": [36, 36, 300, 56], "content": "text", "text": text})).unwrap();
+    app.run("selection.set", json!({"ids": [frame["id"]]})).unwrap();
+    app.run("object.opacity", json!({"opacity": 1.0, "blend": "multiply"})).unwrap();
+    for (cmd, file, says) in [("app.exportPdf", "overset.pdf", "do not fit"), ("app.exportPptx", "blend.pptx", "blend modes")] {
+        app.ui.dialog = None;
+        app.status("");
+        let r = run_ui(&mut app, cmd, &json!({"path": format!("/tmp/{file}")})).unwrap().unwrap();
+        let alert = app.ui.dialog.as_ref().unwrap_or_else(|| panic!("{cmd} shows its warnings: {r}"));
+        assert_eq!((alert.id.as_str(), alert.s("title").as_str(), alert.s("file").as_str()), ("alert", "Export Warnings", file));
+        assert!(alert.s("message").contains(says), "{cmd}: {}", alert.s("message"));
+        assert!(app.ui.status.starts_with(file) && app.ui.status.contains(says), "{cmd}: {}", app.ui.status);
+    }
+}
+
+#[test]
 fn export_results_carry_an_empty_warnings_list_when_nothing_is_reported() {
     // The engine's export contract keeps `warnings` present and empty; a caller can then tell
     // "nothing to report" from "this command has no such field" without a second lookup.
@@ -4186,4 +4210,51 @@ fn window_menu_commands_restore_hidden_panels() {
     assert_eq!(app.ui.hidden_panels, 0);
     assert!(app.ui.control_bar);
     assert_eq!(checked(&app, "window.controlBar", &Value::Null), Some(true));
+}
+
+/// Type ▸ Insert Math Expression… with an equation selected edits that equation (#2559): the
+/// dialog starts with its LaTeX and size, and OK replaces it in place instead of adding another.
+#[test]
+fn insert_math_expression_edits_the_selected_equation() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let r = app.run("math.insert", json!({"latex": r"\frac{a}{b}", "size": 24, "x": 100, "y": 100})).unwrap();
+    let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+    let count = |app: &crate::DesignApp| app.session.active().unwrap().doc.all_items().len();
+    let before = count(&app);
+    activate(&mut app, "math.insert", &Value::Null);
+    let d = app.ui.dialog.as_mut().expect("the dialog opens");
+    assert_eq!(d.id, "cmd:math.insert");
+    assert_eq!(d.s("latex"), r"\frac{a}{b}", "it starts with the equation's LaTeX");
+    assert_eq!(d.s("size"), "24", "and its size");
+    d.fields.insert("latex".into(), json!(r"\sqrt{x}"));
+    // Through the real dialog, then OK.
+    let ctx = egui::Context::default();
+    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| {
+        app.logic(&ui.ctx().clone());
+        app.ui(ui);
+    });
+    out.textures_delta.clear();
+    assert!(app.ui.dialog.as_ref().is_some_and(|d| d.id == "cmd:math.insert"), "the dialog is still open");
+    crate::dialogs::confirm(&mut app).unwrap();
+    assert_eq!(count(&app), before, "no second equation");
+    let doc = &app.session.active().unwrap().doc;
+    let it = doc.item(id).unwrap();
+    assert_eq!(it.alt_text, r"\sqrt{x}");
+    let (_, (_, h24)) = designcraft_engine::math::to_svg(r"\sqrt{x}", 24.0);
+    assert!((it.graphic().unwrap().size.1 - h24).abs() < 1e-6, "the size is kept");
+}
+
+/// With anything but an equation selected, the menu item still inserts a new equation.
+#[test]
+fn insert_math_expression_inserts_beside_other_selections() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let r = app.run("frame.create", json!({"rect": [72, 72, 200, 200]})).unwrap();
+    let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    activate(&mut app, "math.insert", &Value::Null);
+    let d = app.ui.dialog.as_ref().expect("the dialog opens");
+    assert!(d.fields.get("id").is_none() && d.s("latex").is_empty());
 }

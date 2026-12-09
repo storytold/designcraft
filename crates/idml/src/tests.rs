@@ -12,6 +12,7 @@ mod clipping;
 mod decorations;
 mod facing_ltr;
 mod frame_grid;
+mod hostile;
 mod index_sort;
 mod liquid_guides;
 mod object_styles;
@@ -324,7 +325,7 @@ fn indesign_text_defaults() -> Vec<AttrRow> {
         "DropCapCharacters": "0" => 0, "1" => 1, |r| r.0.drop_cap_chars;
         "DropcapDetail": "1" => (true, false), "2" => (false, true), |r| (r.0.drop_cap_align_left, r.0.drop_cap_scale_descenders);
         "GridAlignment": "None" => GridAlign::None, "AlignToBaseline" => GridAlign::AllLines, |r| r.0.grid_align;
-        "Composer": "HL Composer" => Composer::Paragraph, "HL Single" => Composer::SingleLine, |r| r.0.composer;
+        "Composer": "HL Composer" => (Composer::Paragraph, false), "HL Single Optyca" => (Composer::SingleLine, true), |r| (r.0.composer, r.0.world_ready);
         "Hyphenation": "true" => true, "false" => false, |r| r.0.hyphenate;
         "HyphenateWordsLongerThan": "5" => 5, "7" => 7, |r| r.0.hyph_min_word;
         "HyphenateAfterFirst": "2" => 2, "3" => 3, |r| r.0.hyph_after_first;
@@ -2453,6 +2454,80 @@ fn composers_import_by_kind_and_round_trip() {
     }
 }
 
+/// InDesign's Paragraph and Single-line Composers ("HL Composer", "HL Single") aren't World-Ready;
+/// the World-Ready ones end in "Optyca". Both come in and go back out.
+#[test]
+fn world_ready_composers_import_and_round_trip() {
+    let doc_with = |composer: &str| {
+        let story = format!(
+            r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Story Self="s1">
+      <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/[No paragraph style]" Composer="{composer}">
+        <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>text</Content></CharacterStyleRange>
+      </ParagraphStyleRange></Story></idPkg:Story>"#
+        );
+        import_idml(&fixture_with_story(&story)).unwrap()
+    };
+    let attrs = |doc: &Document| {
+        let st = doc.stories.values().find(|s| s.text.contains("text")).unwrap();
+        (st.paras[0].para.composer, st.paras[0].para.world_ready)
+    };
+    use designcraft_doc::Composer;
+    for (name, want) in [
+        ("HL Composer", (Composer::Paragraph, false)),
+        ("HL Single", (Composer::SingleLine, false)),
+        ("HL Composer Optyca", (Composer::Paragraph, true)),
+        ("HL Single Optyca", (Composer::SingleLine, true)),
+    ] {
+        let doc = doc_with(name);
+        assert_eq!(attrs(&doc), (Some(want.0), Some(want.1)), "{name}");
+        let back = import_idml(&export_idml(&doc)).unwrap();
+        assert_eq!(attrs(&back), (Some(want.0), Some(want.1)), "{name} round trip");
+    }
+}
+
+/// A Japanese composer with World-Ready off writes "HL Composer J", which reads back World-Ready:
+/// the Japanese composers are always World-Ready (`ParaProps::is_world_ready`), so the paragraph
+/// sets the same before and after the round trip.
+#[test]
+fn a_japanese_composer_round_trips_as_world_ready() {
+    use designcraft_doc::{Composer, ParaAttrs};
+    for composer in [Composer::Japanese, Composer::JapaneseSingleLine] {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let format =
+            ParaFormat { para: ParaAttrs { composer: Some(composer), world_ready: Some(false), ..Default::default() }, ..Default::default() };
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 100.0, 100.0), lid, "text", format).unwrap();
+        let props = |doc: &Document| {
+            let st = doc.stories.values().find(|s| s.text.contains("text")).unwrap();
+            doc.styles.resolve_para(&st.paras[0]).0
+        };
+        let before = props(&d);
+        let back = import_idml(&export_idml(&d)).unwrap();
+        let after = props(&back);
+        assert_eq!((after.composer, after.is_world_ready()), (before.composer, before.is_world_ready()), "{composer:?}");
+        assert!(after.is_world_ready());
+    }
+}
+
+/// A paragraph that only turns World-Ready off keeps its style's composer: the one Composer name
+/// it writes takes the composer from the style.
+#[test]
+fn world_ready_alone_keeps_the_styles_composer() {
+    use designcraft_doc::{Composer, ParaAttrs, ParagraphStyle};
+    let mut d = Document::new(&NewDocument::default());
+    let para = ParaAttrs { composer: Some(Composer::SingleLine), ..Default::default() };
+    let style = ParagraphStyle { name: "Single".into(), based_on: None, next_style: None, para, chars: Default::default(), shortcut: String::new() };
+    d.styles_mut().paragraph.push(style);
+    let lid = d.default_layer();
+    let format = ParaFormat { style: "Single".into(), para: ParaAttrs { world_ready: Some(false), ..Default::default() }, ..Default::default() };
+    d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 100.0, 100.0), lid, "text", format).unwrap();
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let st = back.stories.values().find(|s| s.text.contains("text")).unwrap();
+    let style = back.styles.resolve_para_style(&st.paras[0].style).0;
+    let para = &st.paras[0].para;
+    assert_eq!((para.composer.unwrap_or(style.composer), para.world_ready.unwrap_or(style.world_ready)), (Composer::SingleLine, false));
+}
+
 #[test]
 fn text_stroke_alignment_imports_as_stroke_behind_fill_and_round_trips() {
     let story = r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Story Self="s1">
@@ -2797,6 +2872,38 @@ fn drop_caps_import_and_round_trip() {
     assert_eq!(st.para.nested_styles, Some(vec![designcraft_doc::NestedStyle::drop_cap("Strong")]));
 }
 
+/// InDesign stores a paragraph style's line styles as `AllLineStyles` (each item with a `RepeatLast`,
+/// -1 for a style and the number of styles for a Repeat entry), not the `AllNestedLineStyles` the
+/// model reads: they are read from there, a Repeat entry is left out, and the export writes them back
+/// under InDesign's name.
+#[test]
+fn line_styles_are_read_and_written_under_indesigns_name() {
+    let lines = r#"<ParagraphStyle Self="ParagraphStyle/Lines" Name="Lines">
+        <Properties><AllLineStyles type="list">
+          <ListItem type="record"><AppliedCharacterStyle type="object">CharacterStyle/Strong</AppliedCharacterStyle><LineCount type="long">2</LineCount><RepeatLast type="long">-1</RepeatLast></ListItem>
+          <ListItem type="record"><AppliedCharacterStyle type="object">CharacterStyle/$ID/[No character style]</AppliedCharacterStyle><LineCount type="long">1</LineCount><RepeatLast type="long">1</RepeatLast></ListItem>
+        </AllLineStyles></Properties>
+      </ParagraphStyle>
+    </RootParagraphStyleGroup>"#;
+    let styles = STYLES.replace("</RootParagraphStyleGroup>", lines);
+    let bytes = zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", &styles),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+    ]);
+    let d = import_idml_with(&bytes, &|_| None).unwrap();
+    let want = Some(vec![designcraft_doc::NestedLineStyle { style: "Strong".into(), lines: 2 }]);
+    assert_eq!(d.styles.para("Lines").unwrap().para.nested_line_styles, want);
+    let out = export_idml(&d);
+    let xml = zip_text(&out, "Resources/Styles.xml");
+    assert!(xml.contains("<AllLineStyles") && xml.contains("RepeatLast"), "{xml}");
+    assert!(!xml.contains("AllNestedLineStyles"), "{xml}");
+    assert_eq!(import_idml(&out).unwrap().styles.para("Lines").unwrap().para.nested_line_styles, want);
+}
+
 /// IDML styles and stories with an `Opener` style whose drop cap style is `Strong`, plus `styles`
 /// (more paragraph styles) and `paras` (the story's paragraph ranges). `WORDS` in them stands for
 /// a nested style list of `Strong` through 1 word.
@@ -2831,6 +2938,44 @@ fn drop_cap_fixture(styles: &str, paras: &str) -> Vec<u8> {
         ("Spreads/Spread_sp1.xml", SPREAD),
         ("Stories/Story_s1.xml", &story),
     ])
+}
+
+/// Nested styles through an em or en space keep their delimiter (#3735). InDesign names them
+/// `EmSpace` and `EnSpace`; the reader knew only `EmSpaces` and `EnSpaces`, so a running header
+/// styled through the em space after its title was styled word by word instead.
+#[test]
+fn nested_styles_through_an_em_or_en_space_keep_their_delimiter() {
+    use designcraft_doc::{NestedStyle, NestedUntil};
+    let entry = |delim: &str| {
+        format!(
+            r#"<ListItem type="record"><AppliedCharacterStyle type="object">CharacterStyle/Strong</AppliedCharacterStyle><Delimiter type="enumeration">{delim}</Delimiter><Repetition type="long">1</Repetition><Inclusive type="boolean">true</Inclusive></ListItem>"#
+        )
+    };
+    let list = |delims: &[&str]| format!(r#"<AllNestedStyles type="list">{}</AllNestedStyles>"#, delims.iter().map(|d| entry(d)).collect::<String>());
+    // The singular is InDesign's; the plural is what DesignCraft wrote before.
+    let styles = format!(
+        r#"<ParagraphStyle Self="ParagraphStyle/Folio" Name="Folio"><Properties>{}</Properties></ParagraphStyle>
+    <ParagraphStyle Self="ParagraphStyle/Older" Name="Older"><Properties>{}</Properties></ParagraphStyle>"#,
+        list(&["EmSpace", "EnSpace"]),
+        list(&["EmSpaces", "EnSpaces"])
+    );
+    let paras = r#"<ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Folio">
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Title</Content></CharacterStyleRange>
+    </ParagraphStyleRange>"#;
+    let through = |until: NestedUntil| NestedStyle { style: "Strong".into(), through: true, count: 1, until };
+    let expected = Some(vec![through(NestedUntil::EmSpace), through(NestedUntil::EnSpace)]);
+    let d = import_idml_with(&drop_cap_fixture(&styles, paras), &|_| None).unwrap();
+    let nested = |d: &Document, name: &str| d.styles.para(name).unwrap().para.nested_styles.clone();
+    assert_eq!(nested(&d, "Folio"), expected, "not one word each");
+    assert_eq!(nested(&d, "Older"), expected);
+    // Written back under InDesign's names.
+    let bytes = export_idml(&d);
+    let xml = zip_text(&bytes, "Resources/Styles.xml");
+    for delim in ["EmSpace", "EnSpace"] {
+        assert!(xml.contains(&format!(r#"<Delimiter type="enumeration">{delim}</Delimiter>"#)), "{delim}");
+    }
+    assert!(!xml.contains("EmSpaces") && !xml.contains("EnSpaces"));
+    assert_eq!(nested(&import_idml(&bytes).unwrap(), "Folio"), expected);
 }
 
 /// A nested style list replaces the inherited one, drop cap style entry included: a style or
@@ -6114,6 +6259,151 @@ fn epub_split_document_round_trips() {
         assert_eq!(d.settings.epub_split, want, "{attrs}");
         assert_eq!(import_idml(&export_idml(&d)).unwrap().settings.epub_split, want, "{attrs}");
     }
+}
+
+/// Custom footnote marks, which InDesign has no setting for: export writes its Symbols style and
+/// keeps the marks in a document label, which import reads back (a mark naming a character style
+/// the file lacks keeps the reference's style alone).
+#[test]
+fn custom_footnote_marks_round_trip_through_a_document_label() {
+    use designcraft_doc::{CustomMarks, MarksAfter, NoteMark};
+    let mut d = Document::new(&NewDocument::default());
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: "Music".into(),
+        based_on: None,
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    let marks = CustomMarks {
+        marks: vec![NoteMark { text: "\u{266A}".into(), char_style: "Music".into() }, NoteMark { text: "[\"x\"]".into(), ..Default::default() }],
+        after: MarksAfter::Counter,
+    };
+    d.footnote_options.custom_marks = Some(marks.clone());
+    let bytes = export_idml(&d);
+    let designmap = zip_text(&bytes, "designmap.xml");
+    assert!(designmap.contains("designcraft.footnoteMarks"), "the label: {designmap}");
+    let prefs = zip_text(&bytes, "Resources/Preferences.xml");
+    assert!(prefs.contains(r#"<FootnoteNumberingStyle type="enumeration">Symbols</FootnoteNumberingStyle>"#), "InDesign's nearest style: {prefs}");
+    let back = import_idml(&bytes).unwrap();
+    assert_eq!(back.footnote_options.custom_marks, Some(marks));
+    // Without the character style in the file, the mark stays and takes the reference's style.
+    std::sync::Arc::make_mut(&mut d.styles).character.retain(|s| s.name != "Music");
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let got = back.footnote_options.custom_marks.unwrap();
+    assert_eq!(got.marks[0].text, "\u{266A}");
+    assert_eq!(got.marks[0].char_style, designcraft_doc::NO_CHAR_STYLE);
+    // No custom marks: no label.
+    assert!(!zip_text(&export_idml(&Document::new(&NewDocument::default())), "designmap.xml").contains("footnoteMarks"));
+}
+
+/// The package `bytes` with part `name` rewritten by `f` (every part of an exported package is text).
+fn rewrite_part(bytes: &[u8], name: &str, f: impl Fn(String) -> String) -> Vec<u8> {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut parts = Vec::new();
+    for i in 0..z.len() {
+        let mut e = z.by_index(i).unwrap();
+        let mut text = String::new();
+        e.read_to_string(&mut text).unwrap();
+        let n = e.name().unwrap().to_string();
+        if n != "mimetype" {
+            let text = if n == name { f(text) } else { text };
+            parts.push((n, text));
+        }
+    }
+    let parts: Vec<(&str, &str)> = parts.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+    zip_files(&parts)
+}
+
+/// A document with custom footnote marks over numbering style `style`.
+fn custom_marks_doc(style: designcraft_doc::NumberStyle) -> Document {
+    let mut d = Document::new(&NewDocument::default());
+    d.footnote_options.style = style;
+    d.footnote_options.custom_marks = Some(designcraft_doc::CustomMarks {
+        marks: vec![designcraft_doc::NoteMark { text: "\u{2726}".into(), ..Default::default() }],
+        after: designcraft_doc::MarksAfter::Repeat,
+    });
+    d
+}
+
+/// The numbering style under custom marks comes back with them: clearing the marks after a
+/// round trip gives the footnotes that style again, not the Symbols written for InDesign.
+#[test]
+fn custom_footnote_marks_keep_the_style_under_them() {
+    let d = custom_marks_doc(designcraft_doc::NumberStyle::LowerRoman);
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert_eq!(back.footnote_options.custom_marks, d.footnote_options.custom_marks);
+    assert_eq!(back.footnote_options.style, designcraft_doc::NumberStyle::LowerRoman);
+}
+
+/// InDesign keeps the label when its numbering style is changed there: the marks then don't
+/// come back over the style chosen.
+#[test]
+fn custom_footnote_marks_count_only_while_the_style_is_symbols() {
+    let bytes = export_idml(&custom_marks_doc(designcraft_doc::NumberStyle::Arabic));
+    let symbols = r#"<FootnoteNumberingStyle type="enumeration">Symbols</FootnoteNumberingStyle>"#;
+    let changed = rewrite_part(&bytes, "Resources/Preferences.xml", |t| {
+        assert!(t.contains(symbols));
+        t.replace(symbols, r#"<FootnoteNumberingStyle type="enumeration">Arabic</FootnoteNumberingStyle>"#)
+    });
+    let back = import_idml(&changed).unwrap();
+    assert_eq!(back.footnote_options.custom_marks, None);
+    assert_eq!(back.footnote_options.style, designcraft_doc::NumberStyle::Arabic);
+}
+
+/// A custom marks label past its size cap isn't parsed: a file can't make import build marks
+/// of any size before their limits apply.
+#[test]
+fn an_oversized_footnote_marks_label_is_not_read() {
+    let bytes = export_idml(&custom_marks_doc(designcraft_doc::NumberStyle::Arabic));
+    let padded = rewrite_part(&bytes, "designmap.xml", |t| {
+        assert!(t.contains(r#"Value="{"#));
+        // Still valid JSON, only larger than the cap.
+        t.replacen(r#"Value="{"#, &format!(r#"Value="{{{}"#, " ".repeat(crate::names::MAX_FOOTNOTE_MARKS_LABEL)), 1)
+    });
+    assert!(import_idml(&padded).unwrap().footnote_options.custom_marks.is_none());
+    // Within the cap the same label is read.
+    assert!(import_idml(&bytes).unwrap().footnote_options.custom_marks.is_some());
+}
+
+/// The largest marks the limits allow (every mark at its longest, each with a character style of
+/// the longest name a mark takes) come back from IDML: the label export writes always fits what
+/// import reads.
+#[test]
+fn the_largest_custom_marks_survive_idml() {
+    let mut d = Document::new(&NewDocument::default());
+    let name = "\u{1F3B5}".repeat(designcraft_doc::MAX_MARK_STYLE_CHARS);
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: name.clone(),
+        based_on: None,
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    let mark = designcraft_doc::NoteMark { text: "\u{1F3B6}".repeat(designcraft_doc::MAX_MARK_CHARS), char_style: name };
+    d.footnote_options.custom_marks =
+        Some(designcraft_doc::CustomMarks { marks: vec![mark; designcraft_doc::MAX_CUSTOM_MARKS], after: designcraft_doc::MarksAfter::Repeat });
+    let back = import_idml(&export_idml(&d)).unwrap();
+    assert_eq!(back.footnote_options.custom_marks, d.footnote_options.custom_marks);
+}
+
+/// A mark whose character style has a longer name than a mark takes (only a hand-made file can
+/// hold one) is written without it, so the label still fits.
+#[test]
+fn a_mark_style_name_past_the_cap_is_left_out_of_the_label() {
+    let mut d = custom_marks_doc(designcraft_doc::NumberStyle::Arabic);
+    let name = "s".repeat(designcraft_doc::MAX_MARK_STYLE_CHARS + 1);
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: name.clone(),
+        based_on: None,
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    if let Some(c) = d.footnote_options.custom_marks.as_mut() {
+        c.marks[0].char_style = name;
+    }
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let marks = back.footnote_options.custom_marks.unwrap().marks;
+    assert_eq!(marks[0].char_style, designcraft_doc::NO_CHAR_STYLE);
 }
 
 /// Text typed over a cross-reference's generated text is kept as shown, its page number live

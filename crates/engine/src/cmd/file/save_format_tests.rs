@@ -123,9 +123,9 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     let dir = temp_dir("lossy");
     let mut s = Session::new();
     document_with(&mut s, "Has a note");
-    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap(), json!({"editorialNotes": 0, "endnotes": 0}));
+    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap(), json!({"editorialNotes": 0, "endnotes": 0, "hyphenationExceptions": 0}));
     s.execute("note.new", &json!({"text": "Check this"})).unwrap();
-    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap(), json!({"editorialNotes": 1, "endnotes": 0}));
+    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap(), json!({"editorialNotes": 1, "endnotes": 0, "hyphenationExceptions": 0}));
 
     let path = dir.join("Notes.idml");
     let copy = dir.join("Copy.idml");
@@ -143,12 +143,34 @@ fn an_idml_save_that_would_lose_content_is_refused_unless_allowed() {
     s.execute("file.saveAs", &json!({"path": path.to_string_lossy(), "allowLoss": true})).unwrap();
     assert!(designcraft_idml::is_idml(&std::fs::read(&path).unwrap()));
     s.execute("endnote.insert", &json!({"text": "An endnote."})).unwrap();
-    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap(), json!({"editorialNotes": 1, "endnotes": 1}));
+    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap(), json!({"editorialNotes": 1, "endnotes": 1, "hyphenationExceptions": 0}));
     assert!(s.execute("file.save", &json!({})).is_err());
     assert!(s.doc().unwrap().is_dirty());
     s.execute("file.save", &json!({"allowLoss": true})).unwrap();
     assert!(!s.doc().unwrap().is_dirty());
     s.execute("file.saveACopy", &json!({"path": copy.to_string_lossy(), "allowLoss": true})).unwrap();
     assert!(copy.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// IDML export writes no user hyphenation exceptions, so a document holding only those would
+/// reflow after a round trip: the loss is reported, and an IDML save asks for `allowLoss`.
+#[test]
+fn hyphenation_exceptions_are_reported_as_an_idml_loss() {
+    let dir = temp_dir("hyphenation");
+    let mut s = Session::new();
+    document_with(&mut s, "Zuckerkuchen");
+    let clean = s.execute("file.exportIdml", &json!({})).unwrap();
+    s.execute("hyphenation.addException", &json!({"word": "Zu~ckerkuchen"})).unwrap();
+    assert_eq!(s.execute("file.idmlLosses", &json!({})).unwrap()["hyphenationExceptions"], 1);
+
+    let path = dir.join("Words.idml");
+    let e = s.execute("file.saveAs", &json!({"path": path.to_string_lossy()})).unwrap_err();
+    assert!(e.to_string().starts_with(super::bytes::LOSSY_IDML_SAVE), "{e}");
+    assert!(!path.exists(), "nothing written");
+
+    let exported = s.execute("file.exportIdml", &json!({})).unwrap();
+    let warnings = |v: &serde_json::Value| v["warnings"].to_string().matches("hyphenation exception").count();
+    assert!(warnings(&exported) > warnings(&clean), "{}", exported["warnings"]);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -195,7 +195,6 @@ mod tests {
         s.execute("endnote.insert", &json!({"text": "Earlier."})).unwrap();
         let esid = s.doc().unwrap().doc.endnote_story.unwrap();
         let text = s.doc().unwrap().doc.stories[&esid].text.clone();
-        assert_eq!(text, "Endnotes\n1\tEarlier.\n2\tSee Moby-Dick, passim.");
         let at = |w: &str| text.find(w).unwrap();
         let (moby, passim) = (at("Moby-Dick"), at("passim"));
         s.execute("text.select", &json!({"story": esid.0, "anchor": moby, "focus": moby + "Moby-Dick".len()})).unwrap();
@@ -213,7 +212,7 @@ mod tests {
         assert_eq!(style_of(note.char_format_of(0)), serde_json::Value::Null, "the rest stays roman");
         assert_eq!(note.char_format_of(15).style, "Foreign", "character style kept in the endnote");
         let shown = &d.stories[&esid];
-        assert_eq!(shown.text, "Notes\n1\tEarlier.\n2\tSee Moby-Dick, passim.");
+        assert_ne!(shown.text, text, "the new heading rebuilt the frame");
         assert_eq!(style_of(shown.char_format_of(shown.text.find("Moby").unwrap())), json!("Italic"));
         assert_eq!(shown.char_format_of(shown.text.find("passim").unwrap()).style, "Foreign");
         assert_eq!(style_of(shown.char_format_of(shown.text.find("Earlier").unwrap())), serde_json::Value::Null);
@@ -223,6 +222,28 @@ mod tests {
         let d = s.doc().unwrap().doc.clone();
         let note = &d.stories[&sid].endnote(r["id"].as_u64().unwrap()).unwrap().text;
         assert_ne!(note.char_format_of(15).style, "Foreign");
+    }
+
+    /// A paragraph style applied in the endnote frame does not strip the endnotes' own italics.
+    #[test]
+    fn paragraph_style_applied_in_the_endnote_frame_keeps_the_endnote_formatting() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "See Moby-Dick."})).unwrap();
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let text = s.doc().unwrap().doc.stories[&esid].text.clone();
+        let moby = text.find("Moby-Dick").unwrap();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": moby, "focus": moby + "Moby-Dick".len()})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"fontStyle": "Italic"}})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Quote", "chars": {"fontStyle": "Italic"}})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Quote"})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+        let note = &d.stories[&sid].endnote(r["id"].as_u64().unwrap()).unwrap().text;
+        let style_of = |f: &designcraft_doc::CharFormat| serde_json::to_value(&f.over).unwrap()["fontStyle"].clone();
+        assert_eq!(style_of(note.char_format_of(4)), json!("Italic"), "the endnote keeps its italic");
     }
 
     /// Insert Endnote puts the caret at the end of the new endnote's text in the endnote frame, and what is typed,

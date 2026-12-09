@@ -17,7 +17,7 @@ use crate::{DocState, EngineError, Result, Session};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "file.exportIdml", "Export IDML…", [], None,
-            "{path?, embedImages?: true} — writes an IDML package to `path`, or returns {base64} without a path; `warnings` names each image written as a link because the embedded-image limit was reached",
+            "{path?, embedImages?: true} — writes an IDML package to `path`, or returns {base64} without a path; `warnings` names each image written as a link because the embedded-image limit was reached, and each Bounding Box crop of a PDF that can't be read, written with only its size, and says when hyphenation exceptions are not written",
             has_doc, export_idml),
         cmd!(noundo "file.openIdml", "Open IDML", [], None,
             "{path | base64, name?} — opens an IDML package, or an InDesign document or template (.indd, .indt: converted to IDML first; its conversion warnings join `warnings`), as a new document (linked images are read next to the file or from its Links/ folder; the fonts in a `Document Fonts` folder beside it load first) → {index, documentFonts, warnings: conversion warnings, package parts missing, font files skipped, GREP styles whose pattern can't compile}",
@@ -66,8 +66,53 @@ pub(crate) fn has_applicable_pdf_layer_overrides(doc: &Document) -> bool {
 /// `doc` as an IDML package, with its placed PDFs' layer choices (as Export IDML and an IDML save
 /// write it).
 pub(crate) fn idml_bytes(doc: &Document, opts: &designcraft_idml::ExportOptions) -> Result<(Vec<u8>, Vec<String>)> {
+    let (doc, unread) = with_recorded_boxes(doc);
+    let doc = doc.as_ref();
     let layer_doc = with_pdf_layer_variants(doc, opts.embed_images)?;
-    Ok(designcraft_idml::export_idml_report(layer_doc.as_ref().unwrap_or(doc), opts))
+    let (bytes, mut warnings) = designcraft_idml::export_idml_report(layer_doc.as_ref().unwrap_or(doc), opts);
+    warnings.extend(unread);
+    Ok((bytes, warnings))
+}
+
+/// `d` with each Bounding Box crop without a recorded box given the box it is drawn with, in the
+/// PDF page's user space ([`designcraft_doc::Asset::pdf_recorded_box`]). Placing a file records
+/// it, so these are crops placed before it did. IDML export writes that box as the graphic's
+/// `GraphicBounds`, as InDesign does, so the package read back crops to it instead of measuring
+/// again or taking bounds that only give a size. Also → a warning for each placed crop whose box
+/// can't be found because its PDF can't be read: it is written with only its size.
+pub(crate) fn with_recorded_boxes(d: &Document) -> (std::borrow::Cow<'_, Document>, Vec<String>) {
+    use designcraft_doc::PdfCrop;
+    let placed: std::collections::HashSet<_> = d.placed_items().into_iter().filter_map(|i| i.graphic().map(|g| g.asset)).collect();
+    let mut unread = Vec::new();
+    let boxes: Vec<_> = d
+        .assets
+        .values()
+        .filter(|a| {
+            a.pdf_recorded_box.is_none() && matches!(a.pdf_crop, PdfCrop::ContentVisible | PdfCrop::ContentAll) && a.mime == "application/pdf"
+        })
+        .filter_map(|a| {
+            let found = designcraft_render::shown_box(a)
+                .zip(a.data.load().ok())
+                .and_then(|(shown, bytes)| designcraft_render::pdf_user_box(&bytes, a.page as usize, shown));
+            if found.is_none() && placed.contains(&a.id) {
+                unread.push(format!(
+                    "image {} is written with only the size of its Bounding Box crop: its PDF can't be read to find where the crop sits on the page, so the package may crop it elsewhere when opened (relink it and export again)",
+                    a.name
+                ));
+            }
+            Some((a.id, found?))
+        })
+        .collect();
+    if boxes.is_empty() {
+        return (std::borrow::Cow::Borrowed(d), unread);
+    }
+    let mut out = d.clone();
+    for (id, b) in boxes {
+        if let Some(a) = out.assets.get_mut(&id) {
+            std::sync::Arc::make_mut(a).pdf_recorded_box = Some(b);
+        }
+    }
+    (std::borrow::Cow::Owned(out), unread)
 }
 
 fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Document>> {
@@ -921,6 +966,7 @@ mod nested_layer_tests {
 
     // One default placement and two nested placements share bytes. The latter use a legacy
     // nonempty hidden list and explicit all-on, so each needs a different embedded variant.
+    /// Build a document with shared PDF assets in the requested text location.
     fn fixture(location: &str) -> (Session, ItemId, [ItemId; 2]) {
         let pdf = designcraft_render::pdf_hide_layers(&super::super::pdflayers::tests::two_layer_pdf(), &["Red".into()]).unwrap();
         let mut session = Session::new();
@@ -941,7 +987,7 @@ mod nested_layer_tests {
             let ids = [hidden.id, all_on.id];
             let mut nested = Story::new(StoryId(0));
             for item in [hidden, all_on] {
-                nested.insert_object(nested.len(), AnchoredObject { item, position: Default::default() });
+                nested.insert_object(nested.len(), AnchoredObject { item, position: Default::default(), caption_id: None });
             }
             let layer = doc.default_layer();
             let (_, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 200.0), layer, "Body", Default::default()).unwrap();
@@ -1059,6 +1105,7 @@ mod nested_layer_tests {
 
     // Duplicating a text frame that holds an anchored placed PDF copies the placement under a
     // fresh id (#1522). Export must apply the choice to both.
+    /// Verify an anchored PDF copy preserves its layer choice through IDML export.
     #[test]
     fn duplicated_frame_keeps_its_anchored_pdf_choice_in_idml() {
         let pdf = designcraft_render::pdf_hide_layers(&super::super::pdflayers::tests::two_layer_pdf(), &["Red".into()]).unwrap();
@@ -1074,7 +1121,7 @@ mod nested_layer_tests {
             let chosen = item.id;
             let layer = doc.default_layer();
             let (frame, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 200.0), layer, "Body", Default::default()).unwrap();
-            doc.story_mut(sid).unwrap().insert_object(0, AnchoredObject { item, position: Default::default() });
+            doc.story_mut(sid).unwrap().insert_object(0, AnchoredObject { item, position: Default::default(), caption_id: None });
             (frame, chosen)
         };
         s.execute("transform.move", &json!({"ids": [frame.0], "dx": 10, "dy": 10, "copy": true})).unwrap();
@@ -1097,6 +1144,7 @@ mod nested_layer_tests {
 
     // Duplication no longer shares anchored ids (#1522), so this fixture forces the shared id.
     // Conflicting choices must not silently select one variant; only the copy's choice changes.
+    /// Verify incompatible PDF layer choices cannot share a placement identifier.
     #[test]
     fn shared_id_with_divergent_pdf_choices_is_rejected() {
         let mut s = Session::new();
@@ -1112,7 +1160,7 @@ mod nested_layer_tests {
             let anchored = item.id;
             let layer = doc.default_layer();
             let (frame, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 200.0), layer, "Body", Default::default()).unwrap();
-            doc.story_mut(sid).unwrap().insert_object(0, AnchoredObject { item, position: Default::default() });
+            doc.story_mut(sid).unwrap().insert_object(0, AnchoredObject { item, position: Default::default(), caption_id: None });
             (frame, anchored)
         };
         s.execute("transform.move", &json!({"ids": [frame.0], "dx": 10, "dy": 10, "copy": true})).unwrap();

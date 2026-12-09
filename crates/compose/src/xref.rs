@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use designcraft_doc::numbering::NumberStarts;
 use designcraft_doc::{Document, Story, StoryId, XREF_MARK, xref};
 
 use crate::ComposedStory;
@@ -82,13 +83,20 @@ impl XrefIndex {
 /// The text a cross-reference shows ("??" when its destination is gone, like an unresolved
 /// reference in typesetting, unless the text was edited).
 pub fn xref_text(doc: &Document, x: &xref::CrossRef, index: Option<&XrefIndex>) -> String {
+    let cell = std::cell::OnceCell::new();
+    xref_text_with(doc, x, index, &|| cell.get_or_init(|| doc.number_starts()))
+}
+
+/// [`xref_text`] with `starts`, the document's numbering starts, asked for only when a
+/// destination's number needs them (composition builds them once for all the references it shows).
+pub(crate) fn xref_text_with<'s>(doc: &Document, x: &xref::CrossRef, index: Option<&XrefIndex>, starts: &dyn Fn() -> &'s NumberStarts) -> String {
     // Edited text stays as typed; its page numbers still follow the destination, or show the
     // page last shown when the destination is gone (as in InDesign).
     if let Some(t) = &x.text {
-        let live = index.filter(|_| doc.xref_values(x.target).is_some()).and_then(|i| i.page(x.target));
+        let live = index.filter(|_| doc.xref_values_with(x.target, starts).is_some()).and_then(|i| i.page(x.target));
         return xref::expand_edited(t, live.or(x.page.as_deref()).unwrap_or("?"));
     }
-    let Some(mut v) = doc.xref_values(x.target) else { return "??".into() };
+    let Some(mut v) = doc.xref_values_with(x.target, starts) else { return "??".into() };
     v.page = index.and_then(|i| i.page(x.target)).unwrap_or("?").to_string();
     let def = doc.xref_format(&x.format).map_or("<fullPara />", |f| f.definition.as_str());
     xref::expand(def, &v)
@@ -100,17 +108,19 @@ pub fn texts_in(doc: &Document, story: &Story, range: std::ops::Range<usize>, in
         return HashMap::new();
     }
     let before = story.text[..range.start].matches(XREF_MARK).count();
-    texts_after(doc, story, range, before, index)
+    let cell = std::cell::OnceCell::new();
+    texts_after(doc, story, range, before, index, &|| cell.get_or_init(|| doc.number_starts()))
 }
 
 /// [`texts_in`] for a caller that already knows `before`, the number of cross-reference marks in
 /// `story` before `range`.
-pub(crate) fn texts_after(
+pub(crate) fn texts_after<'s>(
     doc: &Document,
     story: &Story,
     range: std::ops::Range<usize>,
     before: usize,
     index: Option<&XrefIndex>,
+    starts: &dyn Fn() -> &'s NumberStarts,
 ) -> HashMap<usize, String> {
     let mut out = HashMap::new();
     if story.xrefs.is_empty() {
@@ -118,7 +128,7 @@ pub(crate) fn texts_after(
     }
     for (k, (i, _)) in story.text[range.clone()].match_indices(XREF_MARK).enumerate() {
         if let Some(x) = story.xrefs.get(before + k) {
-            out.insert(range.start + i, xref_text(doc, x, index));
+            out.insert(range.start + i, xref_text_with(doc, x, index, starts));
         }
     }
     out

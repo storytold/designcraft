@@ -648,3 +648,130 @@ fn layer_wraps_text_unless_hidden_and_suppressed() {
         assert_eq!(l.wraps_text(), wraps, "visible {visible}, suppress {suppress}");
     }
 }
+
+#[test]
+fn move_pages_reorders_contiguous_and_disjoint_pages_with_items_and_sections() {
+    let mut d = Document::new(&NewDocument { pages: 6, facing_pages: true, ..Default::default() });
+    let lid = d.default_layer();
+    let mut item_by_page = Vec::new();
+    for abs in 0..6 {
+        let (si, pi) = d.page_loc(abs).unwrap();
+        let x0 = d.spreads[si].pages[pi].x;
+        let (id, _) = d
+            .add_text_frame(SpreadRef::Doc(si), Rect::new(x0 + 10.0, 10.0, x0 + 60.0, 60.0), lid, &format!("p{abs}"), ParaFormat::default())
+            .unwrap();
+        item_by_page.push(id);
+    }
+    let page_ids: Vec<PageId> = (0..6).map(|i| d.page(i).unwrap().id).collect();
+    d.sections.push(Section {
+        start: 3,
+        start_number: Some(10),
+        style: Default::default(),
+        prefix: String::new(),
+        marker: String::new(),
+        include_prefix: false,
+        layout: None,
+    });
+
+    // Move non-contiguous pages [1, 4] (repeated index deduplicated) to end (`insert_at = 6`).
+    d.move_pages(&[4, 1, 1], 6).unwrap();
+    d.check().unwrap();
+    let order = |d: &Document| (0..d.page_count()).map(|i| d.page(i).unwrap().id).collect::<Vec<_>>();
+    assert_eq!(order(&d), [page_ids[0], page_ids[2], page_ids[3], page_ids[5], page_ids[1], page_ids[4]]);
+    for (orig, id) in item_by_page.iter().enumerate() {
+        let expected_abs = order(&d).iter().position(|pid| *pid == page_ids[orig]).unwrap();
+        assert_eq!(d.page_of_item(*id), Some(expected_abs), "item follows page {orig}");
+    }
+    // Page 3 moved from index 3 to index 2; the section starting at it followed.
+    assert_eq!(d.sections.iter().find(|s| s.start_number == Some(10)).map(|s| s.start), Some(2));
+
+    // Move contiguous slice [4, 5] before index 1 (backward).
+    d.move_pages(&[4, 5], 1).unwrap();
+    d.check().unwrap();
+    assert_eq!(order(&d), [page_ids[0], page_ids[1], page_ids[4], page_ids[2], page_ids[3], page_ids[5]]);
+
+    // Moving the section's start page moves the section start to the next staying page.
+    let s_start = d.sections.iter().find(|s| s.start_number == Some(10)).unwrap().start;
+    assert_eq!(s_start, 4);
+    d.move_pages(&[4], 0).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.iter().find(|s| s.start_number == Some(10)).map(|s| s.start), Some(5));
+}
+
+#[test]
+fn move_pages_validates_bounds_and_fixed_spreads_before_mutation() {
+    let mut d = Document::new(&NewDocument { pages: 4, facing_pages: true, ..Default::default() });
+    let before = d.spreads.clone();
+    assert!(matches!(d.move_pages(&[0, 9], 1), Err(DocError::NoPage(9))));
+    assert!(matches!(d.move_pages(&[0], 5), Err(DocError::NoPage(5))));
+    assert_eq!(d.spreads, before);
+
+    d.page_to_spread(3, 1).unwrap();
+    let fixed = d.spreads.clone();
+    assert!(d.move_pages(&[0, 1], 0).is_ok());
+    assert!(d.move_pages(&[0, 1], 2).is_ok());
+    assert_eq!(d.spreads, fixed);
+    assert!(matches!(d.move_pages(&[0, 1], 4), Err(DocError::Invalid(_))));
+    assert_eq!(d.spreads, fixed);
+}
+
+#[test]
+fn move_pages_preserves_entire_moved_numbered_sections() {
+    let sec = |start: usize, start_number: Option<u32>, style: NumberStyle, prefix: &str| Section {
+        start,
+        start_number,
+        style,
+        prefix: prefix.into(),
+        marker: String::new(),
+        include_prefix: false,
+        layout: None,
+    };
+
+    // 1. Move all pages of the last section ([4, 5]) earlier to index 2.
+    let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, ..Default::default() });
+    d.sections.push(sec(4, Some(10), NumberStyle::UpperRoman, "R-"));
+    d.move_pages(&[4, 5], 2).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.len(), 2);
+    assert_eq!(d.sections[1].start, 2);
+    assert_eq!(d.sections[1].style, NumberStyle::UpperRoman);
+    assert_eq!(d.sections[1].prefix, "R-");
+    assert_eq!((d.page_number(2), d.page_number(3)), (10, 11));
+
+    // 2. Move all pages of the last section ([4, 5]) to the front (index 0).
+    let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, ..Default::default() });
+    d.sections.push(sec(4, Some(10), NumberStyle::UpperRoman, "R-"));
+    d.move_pages(&[4, 5], 0).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.len(), 2);
+    assert_eq!((d.sections[0].start, d.sections[0].style, d.page_number(0)), (0, NumberStyle::UpperRoman, 10));
+    assert_eq!((d.sections[1].start, d.sections[1].style, d.page_number(2)), (2, NumberStyle::Arabic, 1));
+
+    // 3. Move an entire middle section ([2, 3]) past a third section ([4, 5]) to the end (index 6).
+    let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, ..Default::default() });
+    d.sections.push(sec(2, Some(1), NumberStyle::UpperLetters, "A-"));
+    d.sections.push(sec(4, Some(5), NumberStyle::LowerRoman, "r-"));
+    d.move_pages(&[2, 3], 6).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.len(), 3);
+    assert_eq!((d.sections[0].start, d.sections[0].style), (0, NumberStyle::Arabic));
+    assert_eq!((d.sections[1].start, d.sections[1].style, d.sections[1].prefix.as_str(), d.page_number(2)), (2, NumberStyle::LowerRoman, "r-", 5));
+    assert_eq!((d.sections[2].start, d.sections[2].style, d.sections[2].prefix.as_str(), d.page_number(4)), (4, NumberStyle::UpperLetters, "A-", 1));
+
+    // 4. Move an entire single-page middle section ([2]) to the end, and move the first section ([0, 1]) to the end.
+    let mut d = Document::new(&NewDocument { pages: 5, facing_pages: false, ..Default::default() });
+    d.sections.push(sec(2, Some(20), NumberStyle::UpperLetters, "M-"));
+    d.sections.push(sec(3, Some(30), NumberStyle::LowerRoman, "L-"));
+    d.move_pages(&[2], 5).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.len(), 3);
+    assert_eq!((d.sections[2].start, d.sections[2].style, d.page_number(4)), (4, NumberStyle::UpperLetters, 20));
+
+    let mut d = Document::new(&NewDocument { pages: 6, facing_pages: false, ..Default::default() });
+    d.sections.push(sec(2, Some(1), NumberStyle::UpperLetters, "A-"));
+    d.sections.push(sec(4, Some(5), NumberStyle::LowerRoman, "r-"));
+    d.move_pages(&[0, 1], 6).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.sections.len(), 3);
+    assert_eq!(d.sections[0].start, 0);
+}
