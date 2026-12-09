@@ -385,7 +385,7 @@ fn lists_docx(numbering: &str, styles: &str, body: &[String]) -> Imported {
 }
 
 /// The label composition gives paragraph `i`: numbered paragraphs count per level on one
-/// counter that a paragraph outside a list restarts; bullets and empty paragraphs leave it.
+/// counter through the story; paragraphs outside a list, bullets and empty paragraphs leave it.
 fn label(st: &Story, i: usize) -> String {
     let mut counter = designcraft_doc::ListCounter::default();
     let mut label = String::new();
@@ -399,10 +399,7 @@ fn label(st: &Story, i: usize) -> String {
                 p.number_label_in(&counter)
             }
             ListType::Bullets => p.bullet_label(),
-            ListType::None => {
-                counter = designcraft_doc::ListCounter::default();
-                String::new()
-            }
+            ListType::None => String::new(),
         };
     }
     label
@@ -470,9 +467,9 @@ fn nested_levels_and_restarts() {
     let st = lists_docx(&numbering, "", &body).story;
     let start: Vec<Option<Option<u32>>> = st.paras.iter().map(|p| p.para.start_at).collect();
     // Word's numbers: 1, a, b, 1.b.I, 2, –, 3, 1 (own counter), 4 (shares numId 1's). The
-    // model numbers each level on its own, so only the paragraphs after the plain one need
-    // Start At.
-    assert_eq!(start, [None, None, None, None, None, None, Some(Some(3)), Some(Some(1)), Some(Some(4))]);
+    // model numbers each level on its own and carries on past the plain paragraph, as
+    // composition does, so only the restart and the return to numId 1's count need Start At.
+    assert_eq!(start, [None, None, None, None, None, None, None, Some(Some(1)), Some(Some(4))]);
     let levels: Vec<Option<u32>> = st.paras.iter().map(|p| p.para.list_level).collect();
     assert_eq!(levels, [Some(1), Some(2), Some(2), Some(3), Some(1), None, Some(1), Some(1), Some(1)]);
     assert_eq!(label(&st, 1), "a) ");

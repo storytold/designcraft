@@ -43,6 +43,47 @@ pub(crate) mod table_layout_kit;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
 
+#[derive(Clone, Debug)]
+pub(crate) struct MovePagesSource {
+    uid: u64,
+    identity_epoch: u64,
+    removal_seq: u64,
+    page_order: Vec<designcraft_doc::PageId>,
+}
+
+impl MovePagesSource {
+    fn capture(st: &designcraft_engine::DocState) -> Self {
+        Self {
+            uid: st.uid,
+            identity_epoch: st.identity_epoch,
+            removal_seq: st.page_removal_seq,
+            page_order: st.doc.pages().map(|(_, _, p)| p.id).collect(),
+        }
+    }
+
+    fn matches(&self, st: &designcraft_engine::DocState) -> bool {
+        if st.uid != self.uid || st.identity_epoch != self.identity_epoch {
+            return false;
+        }
+        if st.page_removal_seq != self.removal_seq {
+            let survives = |id: &designcraft_doc::PageId| {
+                self.removal_seq >= st.page_removed_floor && st.page_removed_at.get(id).is_none_or(|&seq| seq <= self.removal_seq)
+            };
+            if !self.page_order.iter().all(survives) {
+                return false;
+            }
+        }
+        let mut cur = st.doc.pages();
+        for &id in &self.page_order {
+            let Some((_, _, pg)) = cur.next() else { return false };
+            if pg.id != id {
+                return false;
+            }
+        }
+        cur.next().is_none()
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Dialog {
     pub id: String,
@@ -59,9 +100,20 @@ pub struct Dialog {
     /// edit replaces them, so a dialog whose document holds other contents knows it was edited.
     #[serde(skip)]
     pub contents: Option<std::sync::Arc<designcraft_doc::Document>>,
+    /// The document `(uid, identity_epoch)` the dialog opened on, when confirmation must stay on it.
+    #[serde(skip)]
+    pub(crate) document: Option<(u64, u64)>,
+    /// Whether `fields["status"]` holds a new refusal to announce once through the polite live region.
+    #[serde(skip)]
+    pub(crate) announce_status: bool,
+    /// The document identity and page order when Move Pages… opened, so confirming after switching
+    /// documents or reordering pages rejects cleanly without touching another target.
+    #[serde(skip)]
+    pub(crate) move_pages_source: Option<MovePagesSource>,
 }
 
 impl Dialog {
+    /// Dialog `id` with the fields `params` gives (an object), over the dialog's defaults.
     pub fn new(id: &str, params: Value) -> Self {
         let mut fields = match params {
             Value::Object(m) => m,
@@ -71,6 +123,7 @@ impl Dialog {
             "newDocument" => crate::new_document::defaults(),
             "contactSheet" => json!({"columns": 3, "rows": 4, "gutter": "6pt", "margin": "36pt"}),
             "goToPage" => json!({"page": "1"}),
+            "applyParent" => json!({"parent": "", "pages": "1"}),
             "epubExport" => json!({"split": false, "mode": "style", "style": designcraft_doc::BASIC_PARAGRAPH, "coverImage": ""}),
             "qrCode" => json!({"type": "url", "content": "https://", "color": "[Black]"}),
             "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0}),
@@ -112,6 +165,21 @@ impl Dialog {
             let sep = fields.get("separator").and_then(Value::as_str).unwrap_or("").to_string();
             fields.insert("separator".into(), json!(sep.replace('\t', "^t").replace('\u{2003}', "^m").replace('\u{2002}', "^>")));
             fields.entry("tab".to_string()).or_insert(json!("numbering"));
+            // Custom marks as rows (`mark.{i}.text`, `mark.{i}.charStyle`) and the Style menu's
+            // "Custom" entry; the built-in style stays for when Custom is left.
+            let base = fields.get("style").cloned().unwrap_or(json!("arabic"));
+            fields.insert("baseStyle".into(), base);
+            let custom = fields.remove("customMarks");
+            let marks = custom.as_ref().and_then(|c| c.get("marks")).and_then(Value::as_array).cloned().unwrap_or_default();
+            for (i, m) in marks.iter().enumerate() {
+                fields.insert(format!("mark.{i}.text"), m.get("text").cloned().unwrap_or(json!("")));
+                fields.insert(format!("mark.{i}.charStyle"), m.get("charStyle").cloned().unwrap_or(json!(designcraft_doc::NO_CHAR_STYLE)));
+            }
+            fields.insert("markCount".into(), json!(marks.len()));
+            fields.insert("marksAfter".into(), custom.as_ref().and_then(|c| c.get("after")).cloned().unwrap_or(json!("double")));
+            if !marks.is_empty() {
+                fields.insert("style".into(), json!(CUSTOM_MARKS));
+            }
         }
         if id == "paragraphStyleOptions" || id == "characterStyleOptions" {
             fields.entry("section".to_string()).or_insert(json!("general"));
@@ -119,12 +187,25 @@ impl Dialog {
         if id == "ruby" {
             fields.entry("section".to_string()).or_insert(json!("cjk.rubyPlacement"));
         }
-        Dialog { id: id.into(), fields, unit: Unit::Picas, vertical_unit: None, contents: None }
+        Dialog {
+            id: id.into(),
+            fields,
+            unit: Unit::Picas,
+            vertical_unit: None,
+            contents: None,
+            document: None,
+            announce_status: false,
+            move_pages_source: None,
+        }
     }
     /// Set a field and report a genuine Find domain/mode transition to the caller.
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
         let before =
             (self.id == "findChange" && matches!(key, "scope" | "story" | "objectMode")).then(|| (self.b("objectMode"), find_change_params(self)));
+        if self.id == "applyParent" && matches!(key, "parent" | "pages") && self.fields.get(key) != Some(&value) {
+            self.fields.remove("status");
+            self.announce_status = false;
+        }
         self.fields.insert(key.into(), value);
         before.is_some_and(|(object_mode, params)| {
             object_mode != self.b("objectMode") || !designcraft_engine::cmd::same_find_domain(&params, &find_change_params(self))
@@ -210,6 +291,102 @@ pub(crate) fn open_insert_pages(app: &mut DesignApp, abs: usize) {
     let abs = abs.min(st.doc.page_count().saturating_sub(1));
     let parent = st.doc.page(abs).and_then(|p| p.parent).map_or_else(String::new, |id| id.0.to_string());
     app.ui.dialog = Some(Dialog::new("insertPages", json!({"count": 1, "insert": "after", "page": abs, "parent": parent})));
+}
+
+/// The page Apply Parent to Pages… targets when opened from a menu without a clicked page:
+/// the selected page when in range, otherwise the page in view.
+pub(crate) fn apply_parent_target_page(app: &DesignApp) -> usize {
+    app.session
+        .active()
+        .and_then(|st| st.selection.page.filter(|&p| p < st.doc.page_count()))
+        .or_else(|| crate::canvas::current_page(app))
+        .unwrap_or(0)
+}
+
+/// The Apply Parent to Pages dialog for `ui.dialog.open`, bound to the document active when it opened.
+pub(crate) fn apply_parent_dialog(app: &DesignApp, fields: Value) -> Dialog {
+    let mut d = Dialog::new("applyParent", fields);
+    d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    d
+}
+
+/// The `"parent"` key shown in the Apply Parent selector (`""` for `[None]`, numeric id string for a parent).
+pub(crate) fn apply_parent_selected(d: &Dialog) -> String {
+    match d.fields.get("parent") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) if s.is_empty() || s == "[None]" => String::new(),
+        Some(Value::Number(n)) => n.as_u64().map_or_else(|| n.to_string(), |id| id.to_string()),
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+    }
+}
+
+/// The `"pages"` text of an Apply Parent dialog, shared by the form and confirmation so what the field displays is
+/// always what OK sends.
+pub(crate) fn apply_parent_pages_text(d: &Dialog) -> String {
+    match d.fields.get("pages") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+    }
+}
+
+fn apply_parent_confirm_parent(d: &Dialog) -> Value {
+    let key = apply_parent_selected(d);
+    if key.is_empty() {
+        Value::Null
+    } else if let Ok(id) = key.parse::<u64>() {
+        json!(id)
+    } else {
+        Value::String(key)
+    }
+}
+
+/// 0-based page indices as the 1-based range text To Pages takes: `[0, 1, 2, 4]` is `1-3, 5`.
+fn page_range_text(pages: &[usize]) -> String {
+    let mut sorted = pages.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let runs = sorted.chunk_by(|a, b| a.checked_add(1) == Some(*b));
+    let texts: Vec<String> = runs
+        .filter_map(|run| {
+            let (first, last) = (run.first()?.saturating_add(1), run.last()?.saturating_add(1));
+            Some(if first == last { first.to_string() } else { format!("{first}-{last}") })
+        })
+        .collect();
+    texts.join(", ")
+}
+
+/// Apply Parent to Pages…, prefilled with the 0-based page indices `pages` (shown 1-based in To Pages) and the selected
+/// parent, or else the first page's.
+pub(crate) fn open_apply_parent(app: &mut DesignApp, pages: &[usize]) {
+    let Some(st) = app.session.active() else { return };
+    let last = st.doc.page_count().saturating_sub(1);
+    let mut pages: Vec<usize> = pages.iter().map(|&p| p.min(last)).collect();
+    pages.sort_unstable();
+    let abs = pages.first().copied().unwrap_or(0);
+    let parent = crate::panels::pages::target_parent(app, &st.doc)
+        .or_else(|| match st.doc.page(abs) {
+            Some(page) => page.parent,
+            None => st.doc.parents.first().map(|p| p.id),
+        })
+        .map_or_else(String::new, |id| id.0.to_string());
+    let mut d = Dialog::new("applyParent", json!({"parent": parent, "pages": page_range_text(&pages)}));
+    d.document = Some((st.uid, st.identity_epoch));
+    app.ui.dialog = Some(d);
+}
+
+/// Move Pages…, bound to the active document identity and page order when the dialog opened.
+pub(crate) fn open_move_pages(app: &mut DesignApp, pages: Vec<usize>) {
+    let params = if pages.len() > 1 {
+        json!({"pages": pages})
+    } else {
+        let page = pages.first().copied().unwrap_or(0);
+        json!({"from": page, "to": page})
+    };
+    let mut dialog = Dialog::new("cmd:layout.pages.move", params);
+    dialog.move_pages_source = app.session.active().map(MovePagesSource::capture);
+    app.ui.dialog = Some(dialog);
 }
 
 /// Separators the Convert dialogs offer by name; anything else typed in the field is the
@@ -1488,6 +1665,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "goToRow" => crate::i18n::tr(&app.ui.language, "Go to Row"),
         "goToPage" => crate::i18n::tr(&app.ui.language, "Go to Page"),
         "insertPages" => crate::i18n::tr(&app.ui.language, "Insert Pages"),
+        "applyParent" => crate::i18n::tr(&app.ui.language, "Apply Parent to Pages"),
         "insertTable" => crate::i18n::tr(&app.ui.language, "Insert Table…").trim_end_matches('…').trim_end(),
         // The menu items' translations (every language has them), without the ellipsis.
         "convertTextToTable" => crate::i18n::tr(&app.ui.language, "Convert Text to Table…").trim_end_matches('…').trim_end(),
@@ -1532,6 +1710,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "closeDocument" => crate::i18n::tr(&app.ui.language, "Unsaved Changes"),
         "idmlLoss" => crate::i18n::tr(&app.ui.language, "Save as IDML"),
         "deletePages" => crate::i18n::tr(&app.ui.language, "Warning"),
+        "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Chapters Outside the Book's Folder"),
         "pagesPanelOptions" => crate::i18n::tr(&app.ui.language, "Panel Options"),
         "parentOptions" => crate::i18n::tr(&app.ui.language, "Parent Options"),
         "updateLink" => crate::i18n::tr(&app.ui.language, "Update Link"),
@@ -1571,6 +1750,7 @@ pub(crate) fn footer_labels(app: &DesignApp, d: &Dialog) -> (String, &'static st
         "colorTheme" => crate::i18n::tr(&app.ui.language, "Add to Swatches").to_string(),
         "closeDocument" => crate::i18n::tr(&app.ui.language, "  Save  ").to_string(),
         "updateLink" => crate::i18n::tr(&app.ui.language, "  Update  ").to_string(),
+        "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Update Anyway").to_string(),
         "findFont" => crate::i18n::tr(&app.ui.language, "Replace All").to_string(),
         "newDocument" => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Create")),
         crate::export_batch_dialog::ID => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Export…")),
@@ -2431,13 +2611,15 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 params["pages"] = json!(pages);
             }
             let title = d.s("title");
-            // Without a title the document's name names the file, and the PDF's title comes from
-            // File Info.
+            // Without a title the file is named after the document — or, when the document has
+            // been exported under another name before (#2712), after that name — and the PDF's
+            // title comes from File Info.
             let doc_name = app.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
             if !title.is_empty() {
                 params["title"] = json!(title);
             }
-            let stem = if title.is_empty() { doc_name } else { title };
+            let remembered = app.pdf_export_stem().map(str::to_owned);
+            let stem = if !title.is_empty() { title } else { remembered.unwrap_or(doc_name) };
             let name = if stem.is_empty() { "Export.pdf".to_string() } else { format!("{stem}.pdf") };
             app.ask_save(&name, Bound::Document, move |app, path| crate::menus::export_pdf(app, &with_path(&params, "path", path)))
         }
@@ -2615,6 +2797,30 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             "window.newWorkspace",
             json!({"name": d.s("name"), "panelLocations": d.b("panelLocations"), "menuCustomization": d.b("menuCustomization")}),
         ),
+        "bookOutsideFolder" => match d.s("command").as_str() {
+            command @ ("book.paginate" | "book.syncStyles") => {
+                // The list was shown for one book: consent is not carried to another one opened
+                // meanwhile, even if it names the same paths.
+                let book = app.session.book.as_ref().map(|b| b.path.clone());
+                let mut changed = book.as_deref() != d.fields.get("book").and_then(Value::as_str);
+                if !changed {
+                    let current = app.run("book.outsideFolder", json!({"command": command}))?;
+                    changed = current.get("chapters") != d.fields.get("chapters");
+                }
+                if changed {
+                    // The dialog is already closed and the caller drops this result, so say it here.
+                    let why = crate::i18n::tr(&app.ui.language, "The chapters outside the book's folder changed. Start the update again.").to_string();
+                    app.status_error("Book", &why);
+                    return Err(why);
+                }
+                app.run(command, json!({"allowOutside": true}))
+            }
+            other => {
+                let why = format!("not a book update: {other}");
+                app.status_error("Book", &why);
+                Err(why)
+            }
+        },
         "deletePages" => {
             if d.b("dontShowAgain") {
                 app.ui.skip_delete_pages_warning = true;
@@ -2630,6 +2836,26 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 // A refused prefix or name: the dialog stays, with what was typed, saying why.
                 let mut d = d;
                 d.fields.insert("status".into(), json!(e));
+                app.ui.dialog = Some(d);
+            }
+            r
+        }
+        "applyParent" => {
+            let active = app.session.active().map(|st| (st.uid, st.identity_epoch));
+            let r = if active.is_none() && d.document.is_none() {
+                Err("no document open".into())
+            } else if active != d.document {
+                Err("Apply Parent to Pages: the document the dialog opened on is no longer active".into())
+            } else {
+                let parent = apply_parent_confirm_parent(&d);
+                let pages = Value::String(apply_parent_pages_text(&d));
+                app.run("layout.pages.applyParent", json!({"pages": pages, "parent": parent}))
+            };
+            if let Err(e) = &r {
+                // An invalid range or switched/reverted document keeps the dialog open with what was typed and why.
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
             }
             r
@@ -2732,6 +2958,42 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     }
 }
 
+/// Document Footnote Options' Apply: `footnote.options` with the dialog's settings and custom marks.
+fn confirm_footnote_options(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let mut d = d;
+    drop_unusable_mark_styles(app, &mut d);
+    let pt = |k: &str| d.pt(k).map_or(Value::Null, |v| json!(v));
+    // Custom: the marks with text (none: back to the built-in style), and the built-in
+    // style kept underneath.
+    let custom = d.s("style") == CUSTOM_MARKS;
+    let marks = if custom { dialog_marks(&d) } else { Vec::new() };
+    let style = if custom { d.s("baseStyle") } else { d.s("style") };
+    let custom_marks =
+        if marks.is_empty() { Value::Null } else { json!({"marks": serde_json::to_value(&marks).unwrap_or_default(), "after": d.s("marksAfter")}) };
+    let mut p = json!({
+        "style": style, "startAt": d.n("startAt").unwrap_or(1.0).max(0.0) as u32, "restart": d.s("restart"),
+        "prefix": d.s("prefix"), "suffix": d.s("suffix"), "affixIn": d.s("affixIn"), "refPosition": d.s("refPosition"),
+        "refCharStyle": d.s("refCharStyle"), "paraStyle": d.s("paraStyle"),
+        "separator": d.s("separator").replace("^t", "\t").replace("^m", "\u{2003}").replace("^>", "\u{2002}"),
+        "spaceBefore": pt("spaceBefore"), "spaceBetween": pt("spaceBetween"), "firstBaseline": d.s("firstBaseline"),
+        "firstBaselineMin": pt("firstBaselineMin"), "spanColumns": d.b("spanColumns"),
+        "rule": {"on": d.b("rule.on"), "weight": pt("rule.weight"), "color": d.s("rule.color"), "width": pt("rule.width"),
+            "offset": pt("rule.offset"), "leftIndent": pt("rule.leftIndent")},
+    });
+    // Unparsable measures keep their current values.
+    if let Some(o) = p.as_object_mut() {
+        o.retain(|_, v| !v.is_null());
+    }
+    if let Some(r) = p.get_mut("rule").and_then(Value::as_object_mut) {
+        r.retain(|_, v| !v.is_null());
+    }
+    // After the measures: null clears the custom marks.
+    if let Some(o) = p.as_object_mut() {
+        o.insert("customMarks".into(), custom_marks);
+    }
+    app.run("footnote.options", p)
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
@@ -2756,27 +3018,7 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             app.run("xref.insert", params)
         }
-        "footnoteOptions" => {
-            let pt = |k: &str| d.pt(k).map_or(Value::Null, |v| json!(v));
-            let mut p = json!({
-                "style": d.s("style"), "startAt": d.n("startAt").unwrap_or(1.0).max(0.0) as u32, "restart": d.s("restart"),
-                "prefix": d.s("prefix"), "suffix": d.s("suffix"), "affixIn": d.s("affixIn"), "refPosition": d.s("refPosition"),
-                "refCharStyle": d.s("refCharStyle"), "paraStyle": d.s("paraStyle"),
-                "separator": d.s("separator").replace("^t", "\t").replace("^m", "\u{2003}").replace("^>", "\u{2002}"),
-                "spaceBefore": pt("spaceBefore"), "spaceBetween": pt("spaceBetween"), "firstBaseline": d.s("firstBaseline"),
-                "firstBaselineMin": pt("firstBaselineMin"), "spanColumns": d.b("spanColumns"),
-                "rule": {"on": d.b("rule.on"), "weight": pt("rule.weight"), "color": d.s("rule.color"), "width": pt("rule.width"),
-                    "offset": pt("rule.offset"), "leftIndent": pt("rule.leftIndent")},
-            });
-            // Unparsable measures keep their current values.
-            if let Some(o) = p.as_object_mut() {
-                o.retain(|_, v| !v.is_null());
-            }
-            if let Some(r) = p.get_mut("rule").and_then(Value::as_object_mut) {
-                r.retain(|_, v| !v.is_null());
-            }
-            app.run("footnote.options", p)
-        }
+        "footnoteOptions" => confirm_footnote_options(app, d),
         "alert" => Ok(Value::Null),
         crate::effects_dialog::ID => crate::effects_dialog::confirm(app, &d),
         crate::export_batch_dialog::ID => crate::export_batch_dialog::confirm(app, &d),
@@ -2860,7 +3102,7 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 app.session.active().map(|st| st.doc.layouts().iter().map(|l| l.name.clone()).collect()).unwrap_or_default();
             let mut p = Map::new();
             let index_source = d.fields.get(INDEX_SOURCE).filter(|_| cid == INDEX_REFERENCE);
-            for f in command_fields(doc) {
+            for f in dialog_command_fields(cid, &d, doc) {
                 match d.fields.get(&f.key) {
                     Some(Value::String(v)) if cid == INDEX_REFERENCE && f.key == "topic" => {
                         // Let the engine take an unchanged prefill from the selection (a literal `>` is not a level separator).
@@ -2890,6 +3132,21 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             if cid == "layout.alternate.options" {
                 drop_unchanged_size(&d, &mut p);
             }
+            // Opened on a selected equation (not a form field): edit that one, not a new one.
+            if cid == "math.insert"
+                && let Some(id) = d.fields.get("id").filter(|v| v.is_u64())
+            {
+                p.insert("id".into(), id.clone());
+            }
+            // The LaTeX is always text, even when it reads as a number ("123") or `true`.
+            if cid == "math.insert"
+                && let Some(Value::String(v)) = d.fields.get("latex")
+                && !v.trim().is_empty()
+            {
+                p.insert("latex".into(), json!(v.trim()));
+            }
+            let move_pages_stale =
+                cid == "layout.pages.move" && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
             let r = if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
                 Err(crate::i18n::tr(&app.ui.language, "The text selection changed. Reopen New Page Reference to use the current selection.").into())
             } else if index_source.is_some()
@@ -2897,6 +3154,8 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 && d.fields.get("topic").and_then(Value::as_str).is_some_and(|topic| topic.trim().is_empty())
             {
                 Err(crate::i18n::tr(&app.ui.language, "Enter a topic for this page reference.").into())
+            } else if move_pages_stale {
+                Err(crate::i18n::tr(&app.ui.language, "The document or its pages changed. Reopen Move Pages to move the current pages.").into())
             } else {
                 app.run(cid, Value::Object(p))
             };
@@ -3327,7 +3586,7 @@ impl CharFields<'_> {
 const RULES: [(&str, &str); 2] = [("ruleAbove", "Rule Above"), ("ruleBelow", "Rule Below")];
 
 /// The paragraph attributes of the Justification controls.
-pub const JUSTIFY_ATTRS: [&str; 14] = [
+pub const JUSTIFY_ATTRS: [&str; 15] = [
     "wordSpaceMin",
     "wordSpaceDesired",
     "wordSpaceMax",
@@ -3340,6 +3599,7 @@ pub const JUSTIFY_ATTRS: [&str; 14] = [
     "autoLeading",
     "singleWordJustify",
     "composer",
+    "worldReady",
     "kashidas",
     "koreanCharBreaks",
 ];
@@ -3491,6 +3751,83 @@ fn rule_types() -> Vec<designcraft_doc::StrokeType> {
     ]
 }
 
+/// The Style menu's entry for the marks the user defines (not a numbering style).
+pub(super) const CUSTOM_MARKS: &str = "custom";
+
+/// Custom marks in the Footnote Options dialog's fields, in order, the ones without text left
+/// out, each cut to [`MAX_MARK_CHARS`](designcraft_doc::MAX_MARK_CHARS) characters: the command
+/// takes no more, and the dialog has closed by then.
+pub(super) fn dialog_marks(d: &Dialog) -> Vec<designcraft_doc::NoteMark> {
+    let n = d.n("markCount").unwrap_or(0.0).clamp(0.0, designcraft_doc::MAX_CUSTOM_MARKS as f64) as usize;
+    (0..n)
+        .map(|i| {
+            let style = d.s(&format!("mark.{i}.charStyle"));
+            designcraft_doc::NoteMark {
+                text: d.s(&format!("mark.{i}.text")).chars().take(designcraft_doc::MAX_MARK_CHARS).collect(),
+                char_style: if style.is_empty() { designcraft_doc::NO_CHAR_STYLE.into() } else { style },
+            }
+        })
+        .filter(|m| !m.text.is_empty())
+        .collect()
+}
+
+/// The first footnotes' marks as they will read: from Start At, counting on as the footnotes do.
+pub(super) fn marks_preview(d: &Dialog) -> Vec<String> {
+    let after = serde_json::from_value(json!(d.s("marksAfter"))).unwrap_or_default();
+    let marks = designcraft_doc::CustomMarks { marks: dialog_marks(d), after };
+    let start = d.n("startAt").unwrap_or(1.0).max(0.0) as u32;
+    (0..8u32).filter_map(|k| marks.mark(start.saturating_add(k)).map(|(m, _)| m)).collect()
+}
+
+/// Marks whose character style is gone (deleted since), or has a name longer than a mark takes,
+/// show and save with none of their own: on the page they already have none, and
+/// `footnote.options` refuses such a style once the marks change, after the dialog has closed.
+pub(super) fn drop_unusable_mark_styles(app: &DesignApp, d: &mut Dialog) {
+    let n = d.n("markCount").unwrap_or(0.0).clamp(0.0, designcraft_doc::MAX_CUSTOM_MARKS as f64) as usize;
+    let Some(doc) = app.session.active().map(|st| &st.doc) else { return };
+    for i in 0..n {
+        let key = format!("mark.{i}.charStyle");
+        let style = d.s(&key);
+        if style.is_empty() || style == designcraft_doc::NO_CHAR_STYLE {
+            continue;
+        }
+        if style.chars().count() > designcraft_doc::MAX_MARK_STYLE_CHARS || doc.styles.char_style(&style).is_none() {
+            d.fields.insert(key, json!(designcraft_doc::NO_CHAR_STYLE));
+        }
+    }
+}
+
+/// Footnote Options › Custom › Add Mark: an empty row at the end (at most [`MAX_CUSTOM_MARKS`]).
+///
+/// [`MAX_CUSTOM_MARKS`]: designcraft_doc::MAX_CUSTOM_MARKS
+pub(super) fn add_mark_row(d: &mut Dialog) {
+    let n = d.n("markCount").unwrap_or(0.0).clamp(0.0, designcraft_doc::MAX_CUSTOM_MARKS as f64) as usize;
+    if n >= designcraft_doc::MAX_CUSTOM_MARKS {
+        return;
+    }
+    d.fields.insert(format!("mark.{n}.text"), json!(""));
+    d.fields.insert(format!("mark.{n}.charStyle"), json!(designcraft_doc::NO_CHAR_STYLE));
+    d.fields.insert("markCount".into(), json!(n + 1));
+}
+
+/// Footnote Options › Custom › −: row `r` goes and the later rows move up one.
+pub(super) fn remove_mark_row(d: &mut Dialog, r: usize) {
+    let n = d.n("markCount").unwrap_or(0.0).clamp(0.0, designcraft_doc::MAX_CUSTOM_MARKS as f64) as usize;
+    if r >= n {
+        return;
+    }
+    for i in r..n - 1 {
+        for f in ["text", "charStyle"] {
+            let next = d.fields.get(&format!("mark.{}.{f}", i + 1)).cloned().unwrap_or(Value::Null);
+            d.fields.insert(format!("mark.{i}.{f}"), next);
+        }
+    }
+    for f in ["text", "charStyle"] {
+        d.fields.remove(&format!("mark.{}.{f}", n - 1));
+    }
+    d.fields.insert("markCount".into(), json!(n - 1));
+}
+
 /// One parameter of a command, parsed from its params documentation
 /// (`{name, type?: a|b|c, count?, flag?: bool, …}`).
 #[derive(Clone, Debug, PartialEq)]
@@ -3504,25 +3841,30 @@ pub struct CommandField {
     pub hint: String,
 }
 
-/// Parameters of a command from its documentation string: the top-level keys of the first `{…}`.
-pub fn command_fields(doc: &str) -> Vec<CommandField> {
-    let Some(start) = doc.find('{') else { return vec![] };
+fn brace_span(doc: &str) -> Option<(usize, usize)> {
+    let start = doc.find('{')?;
     let mut depth = 0i32;
     let mut end = doc.len();
-    for (i, c) in doc[start..].char_indices() {
+    for (i, c) in doc.get(start..)?.char_indices() {
         match c {
             '{' | '[' | '(' => depth += 1,
             '}' | ']' | ')' => {
                 depth -= 1;
                 if depth == 0 {
-                    end = start + i;
+                    end = start.saturating_add(i);
                     break;
                 }
             }
             _ => {}
         }
     }
-    let body = &doc[start + 1..end];
+    Some((start, end))
+}
+
+/// Parameters of a command from its documentation string: the top-level keys of the first `{…}`.
+pub fn command_fields(doc: &str) -> Vec<CommandField> {
+    let Some((start, end)) = brace_span(doc) else { return vec![] };
+    let Some(body) = doc.get(start.saturating_add(1)..end) else { return vec![] };
     let mut parts = Vec::new();
     let (mut depth, mut from) = (0i32, 0usize);
     for (i, c) in body.char_indices() {
@@ -3572,6 +3914,21 @@ pub fn command_fields(doc: &str) -> Vec<CommandField> {
         });
     }
     out
+}
+
+/// Parameters of a `cmd:` dialog: uses the second `{…}` form when `layout.pages.move` is opened for a page group.
+pub(crate) fn dialog_command_fields(command: &str, d: &Dialog, doc: &str) -> Vec<CommandField> {
+    if command == "layout.pages.move"
+        && d.fields.contains_key("pages")
+        && let Some((_, first_end)) = brace_span(doc)
+        && let Some(rest) = doc.get(first_end.saturating_add(1)..)
+    {
+        let alt = command_fields(rest);
+        if !alt.is_empty() {
+            return alt;
+        }
+    }
+    command_fields(doc)
 }
 
 fn humanize(key: &str) -> String {
