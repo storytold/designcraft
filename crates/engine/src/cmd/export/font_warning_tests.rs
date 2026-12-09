@@ -190,3 +190,147 @@ fn pdf_font_warnings_follow_composed_condition_and_deletion_visibility() {
         }
     }
 }
+
+fn character_style(d: &mut designcraft_doc::Document, name: &str, chars: designcraft_doc::CharAttrs) {
+    d.styles_mut().character.push(designcraft_doc::CharacterStyle { name: name.into(), based_on: None, chars, shortcut: String::new() });
+}
+
+#[test]
+fn pdf_font_warnings_use_composed_overlay_fonts_and_visibility() {
+    for overlay in 0..3 {
+        let family = "Missing Overlay Export Family";
+        let mut s = document("Source Sans 3", "Regular");
+        let sid = {
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            character_style(d, "Export overlay", designcraft_doc::CharAttrs { font_family: Some(family.into()), ..Default::default() });
+            let sid = *d.stories.keys().next().unwrap();
+            // Direct font overrides take precedence over overlays; let the overlay supply it.
+            d.story_mut(sid).unwrap().format_chars(0..4, |f| {
+                f.over.font_family = None;
+                f.over.font_style = None;
+            });
+            let p = &mut d.story_mut(sid).unwrap().paras[0].para;
+            match overlay {
+                0 => p.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: "Export overlay".into(), pattern: "Body".into() }]),
+                1 => {
+                    p.nested_styles = Some(vec![designcraft_doc::NestedStyle {
+                        style: "Export overlay".into(),
+                        through: true,
+                        count: 4,
+                        until: designcraft_doc::NestedUntil::Characters,
+                    }])
+                }
+                _ => p.nested_line_styles = Some(vec![designcraft_doc::NestedLineStyle { style: "Export overlay".into(), lines: 1 }]),
+            }
+            sid
+        };
+        let w = warnings(&mut s, json!({}));
+        assert_eq!(w.iter().filter(|w| w.contains(family)).count(), 1, "the effective overlay font is reported: {w:?}");
+        let cs = s.cache.get(&s.doc().unwrap().doc, sid, None);
+        let g = cs.frames[0].lines.iter().flat_map(|l| &l.glyphs).find(|g| g.visible && g.byte == 0).unwrap();
+        assert_eq!(cs.styles[g.style as usize].requested_family, family);
+        assert_ne!(g.face.family, family, "requested identity survives fallback");
+        {
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            d.conditions.push(designcraft_doc::Condition { name: "Hidden overlay".into(), color: [0, 0, 0], visible: false });
+            d.styles_mut().character.iter_mut().find(|st| st.name == "Export overlay").unwrap().chars.conditions =
+                Some(vec!["Hidden overlay".into()]);
+        }
+        let w = warnings(&mut s, json!({}));
+        assert!(!w.iter().any(|w| w.contains(family)), "an overlay can also hide its font use: {w:?}");
+    }
+}
+
+#[test]
+fn pdf_font_warnings_include_generated_bullet_and_number_font_requests() {
+    for label in 0..3 {
+        let family = "Missing Label Export Family";
+        let mut s = document("Source Sans 3", "Regular");
+        let sid = {
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            character_style(d, "Export label", designcraft_doc::CharAttrs { font_family: Some(family.into()), ..Default::default() });
+            let sid = *d.stories.keys().next().unwrap();
+            let p = &mut d.story_mut(sid).unwrap().paras[0].para;
+            p.list_type = Some(if label == 2 { designcraft_doc::ListType::Numbers } else { designcraft_doc::ListType::Bullets });
+            match label {
+                0 => {
+                    p.bullet_font = Some(family.into());
+                    p.bullet_font_style = Some("Regular".into());
+                }
+                1 => p.bullet_char_style = Some("Export label".into()),
+                _ => p.number_char_style = Some("Export label".into()),
+            }
+            sid
+        };
+        let w = warnings(&mut s, json!({}));
+        assert_eq!(w.iter().filter(|w| w.contains(family)).count(), 1, "generated labels use their requested fonts: {w:?}");
+        let cs = s.cache.get(&s.doc().unwrap().doc, sid, None);
+        let labels: Vec<_> = cs.frames[0].lines.iter().flat_map(|l| &l.glyphs).filter(|g| g.visible && g.list_label).collect();
+        assert!(!labels.is_empty());
+        assert!(labels.iter().all(|g| cs.styles[g.style as usize].requested_family == family));
+        assert!(labels.iter().all(|g| g.len == 0), "there is no source font run to tally for these labels");
+        assert!(warnings(&mut s, json!({"pages":[2]})).is_empty(), "unexported labels do not warn");
+    }
+}
+
+#[test]
+fn pdf_font_warnings_use_the_composite_entry_of_generated_note_numbers() {
+    let family = "Missing Note Digits Export Family";
+    let mut s = document("Source Sans 3", "Regular");
+    {
+        let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        d.styles_mut().composite_fonts.push(designcraft_doc::cjk::CompositeFont {
+            name: "Export note composite".into(),
+            entries: vec![
+                designcraft_doc::cjk::CompositeFontEntry { family: "Source Sans 3".into(), style: "Regular".into(), ..Default::default() },
+                designcraft_doc::cjk::CompositeFontEntry {
+                    characters: "0123456789".into(),
+                    family: family.into(),
+                    style: "Regular".into(),
+                    ..Default::default()
+                },
+            ],
+        });
+        character_style(
+            d,
+            "Export note reference",
+            designcraft_doc::CharAttrs { font_family: Some("Export note composite".into()), ..Default::default() },
+        );
+        d.footnote_options.ref_char_style = "Export note reference".into();
+        let sid = *d.stories.keys().next().unwrap();
+        let story = d.story_mut(sid).unwrap();
+        story.insert_note(4, "Note", Default::default());
+        let end = story.text.len();
+        story.format_chars(0..end, |f| {
+            f.over.font_family = None;
+            f.over.font_style = None;
+        });
+    }
+    let w = warnings(&mut s, json!({}));
+    assert_eq!(
+        w.iter().filter(|w| w.contains(family)).count(),
+        1,
+        "the drawn digit's entry, not its private-use source marker, selects the font: {w:?}"
+    );
+    assert!(!w.iter().any(|w| w.contains("Missing font: Export note composite")), "the composite name is not an installed family: {w:?}");
+}
+
+#[test]
+fn pdf_font_warnings_keep_different_requests_that_share_a_fallback_face() {
+    let mut s = document("Export Missing A", "Regular");
+    let sid = {
+        let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let sid = *d.stories.keys().next().unwrap();
+        d.story_mut(sid).unwrap().format_chars(2..4, |f| f.over.font_family = Some("Export Missing B".into()));
+        sid
+    };
+    let w = warnings(&mut s, json!({}));
+    for family in ["Export Missing A", "Export Missing B"] {
+        assert_eq!(w.iter().filter(|w| w.contains(family)).count(), 1, "distinct requested fonts must remain distinct: {w:?}");
+    }
+    let cs = s.cache.get(&s.doc().unwrap().doc, sid, None);
+    let at = |byte| cs.frames[0].lines.iter().flat_map(|l| &l.glyphs).find(|g| g.visible && g.byte == byte).unwrap();
+    let (a, b) = (at(0), at(2));
+    assert_eq!(a.face.id(), b.face.id(), "both requests resolve to the same face");
+    assert_ne!(cs.styles[a.style as usize].requested_family, cs.styles[b.style as usize].requested_family);
+}

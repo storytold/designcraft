@@ -2,12 +2,12 @@
 
 use std::collections::HashSet;
 
-use designcraft_compose::{Cache, FrameText};
+use designcraft_compose::{Cache, ComposedStory, FrameText};
 use designcraft_doc::{Content, Document, Item, PageSide, Story};
 use designcraft_geom::{Affine, Rect};
 use designcraft_pdf::{PdfOptions, drawn_children, item_exported, layer_exported, shown_parent_items};
 
-use crate::cmd::fonts::{FontTally, describe_fonts, tally_visible_range};
+use crate::cmd::fonts::{FontTally, describe_fonts};
 
 pub(super) fn warnings(d: &Document, cache: &Cache, opts: &PdfOptions, pages: Option<&[usize]>) -> Vec<String> {
     let mut used = FontTally::new();
@@ -79,26 +79,44 @@ impl Scan<'_> {
         if let Content::Text(tf) = &it.content {
             let cs = self.cache.get(self.d, tf.story, self.page);
             if let (Some(frame), Some(story)) = (cs.frame(it.id), self.d.story(tf.story)) {
-                self.text(story, frame, xf * self.d.text_local(it), depth + 1);
+                self.text(story, &cs, frame, xf * self.d.text_local(it), depth + 1);
             }
         }
     }
 
-    fn text(&mut self, story: &Story, frame: &FrameText, xf: Affine, depth: usize) {
+    fn text(&mut self, story: &Story, composed: &ComposedStory, frame: &FrameText, xf: Affine, depth: usize) {
         if depth >= 64 {
             return;
         }
-        // Source ranges also contain the composer's undrawn conditional/deleted placeholders.
-        tally_visible_range(self.d, story, frame.range.clone(), self.used);
+        // Composition resolved overlays, generated labels and composite entries before fallback.
+        // Its visible glyphs retain the requested font separately from the actual fallback face.
+        let mut clusters = HashSet::new();
+        for glyph in frame.lines.iter().flat_map(|line| &line.glyphs).filter(|g| g.visible) {
+            let Some(style) = composed.styles.get(glyph.style as usize) else { continue };
+            let mut rendered = [0; 4];
+            let text = match glyph.generated_text.as_deref() {
+                Some(text) => text,
+                None if glyph.len > 0 && clusters.insert((glyph.style, glyph.byte, glyph.len)) => {
+                    story.text.get(glyph.byte..glyph.byte.saturating_add(glyph.len)).unwrap_or("")
+                }
+                None if glyph.len == 0 => glyph.rendered_char.encode_utf8(&mut rendered),
+                None => continue,
+            };
+            if !text.is_empty() {
+                let used = self.used.entry((style.requested_family.clone(), style.requested_style.clone())).or_default();
+                used.0 += text.chars().count();
+                used.1.extend(text.chars());
+            }
+        }
         for note in &frame.notes {
             if let (Some(source), Some(f)) = (story.note(note.id), note.text.frames.first()) {
-                self.text(&source.text, f, xf * Affine::translate(note.origin.to_vec2()), depth + 1);
+                self.text(&source.text, &note.text, f, xf * Affine::translate(note.origin.to_vec2()), depth + 1);
             }
         }
         for table in &frame.tables {
             for cell in &table.cells {
                 if let (Some(source), Some(f)) = (story.tables.get(&table.table).and_then(|t| t.cell(cell.row, cell.col)), cell.text.frames.first()) {
-                    self.text(&source.text, f, xf * Affine::translate(cell.origin.to_vec2()), depth + 1);
+                    self.text(&source.text, &cell.text, f, xf * Affine::translate(cell.origin.to_vec2()), depth + 1);
                 }
             }
         }

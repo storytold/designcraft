@@ -269,6 +269,8 @@ impl StyleTable<'_> {
             None
         };
         let rs = RunStyle {
+            requested_family: p.font_family.clone(),
+            requested_style: p.font_style.clone(),
             fill: p.fill.clone(),
             fill_tint: p.fill_tint,
             stroke: p.stroke.clone(),
