@@ -108,6 +108,8 @@ pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = options(p, s.doc()?.doc.page_count())?;
     let warn_pages = opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(s, pages) } else { pages.to_vec() });
     r.warnings.extend(crate::cmd::preflight::overset_warnings(s, warn_pages.as_deref()));
+    // Characters drawn as the font's missing-glyph box are in the file as boxes (#3339).
+    r.warnings.extend(crate::cmd::preflight::missing_glyph_warnings(s, warn_pages.as_deref()));
     match str_param(p, "path") {
         Some(path) => {
             write_file(path, &r.bytes)?;
@@ -750,5 +752,42 @@ mod overset_tests {
         let (x1a, _) = export(&mut s, json!({"standard": "x1a"}));
         let x1a_text = String::from_utf8_lossy(&x1a);
         assert!(!x1a_text.contains("/DefaultCMYK"), "PDF/X-1a must not carry ICCBased DefaultCMYK");
+    }
+}
+
+#[cfg(test)]
+mod missing_glyph_tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    fn boxes(s: &mut Session, params: serde_json::Value) -> Vec<String> {
+        let r = s.execute("file.exportPdf", &params).unwrap();
+        let ws = r["warnings"].as_array().cloned().unwrap_or_default();
+        ws.iter().filter_map(|w| w.as_str()).filter(|w| w.contains("missing-glyph")).map(str::to_owned).collect()
+    }
+
+    /// Hindi set in a font with no Devanagari exported as a page of boxes with `warnings` empty,
+    /// so a script could not tell anything was wrong; preflight listed the same characters (#3339).
+    #[test]
+    fn an_export_warns_about_characters_drawn_as_missing_glyph_boxes() {
+        // Some font has them, for when fallback fonts are on.
+        designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_with("DC Test Export Glyph Helper", &['न', 'म']).unwrap());
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [20, 20, 280, 180], "content": "text", "text": "Hello नमन"})).unwrap()["id"].as_u64().unwrap();
+
+        let all = boxes(&mut s, json!({}));
+        assert_eq!(all.len(), 1, "{all:?}");
+        let w = &all[0];
+        assert!(w.contains("page 1") && w.contains(&format!("frame {id}")), "where: {w}");
+        assert!(w.contains('न') && w.contains('म') && !w.contains("Hello"), "which characters: {w}");
+
+        // Page 2 has no boxes on it.
+        assert!(boxes(&mut s, json!({"pages": [2]})).is_empty());
+
+        // Drawn from a fallback font, they are not boxes.
+        s.execute("document.preferences", &json!({"glyphFallback": true})).unwrap();
+        assert!(boxes(&mut s, json!({})).is_empty());
     }
 }

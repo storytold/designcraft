@@ -96,6 +96,52 @@ fn missing_glyphs(
     }
 }
 
+/// `chars` as a missing-glyph report names them: the first [`MISSING_GLYPHS_LISTED`], then
+/// "and N more".
+fn listed_chars(chars: &[char]) -> String {
+    let listed: Vec<String> = chars.iter().take(MISSING_GLYPHS_LISTED).map(char::to_string).collect();
+    let more = chars.len().saturating_sub(MISSING_GLYPHS_LISTED);
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    format!("{}{more}", listed.join(" "))
+}
+
+/// Characters an export draws as the font's missing-glyph box, the ones preflight lists as
+/// `missingGlyphs`, said in the export's warnings so a script sees them (#3339). `pages`: the
+/// pages the export has (0-based), `None` for all; a frame on no exported page puts no box in the
+/// file. A frame on a parent page is named on the pages that show it.
+pub fn missing_glyph_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<String> {
+    let Some(st) = s.active() else { return vec![] };
+    let d = &st.doc;
+    let mut missing: Vec<(FaceRef, Vec<char>, designcraft_doc::ItemId)> = Vec::new();
+    for story in d.stories.values() {
+        missing_glyphs(&s.cache.get(d, story.id, None), None, 0, &mut missing);
+    }
+    let mut out = Vec::new();
+    for (face, chars, item) in missing {
+        let shown = match parent_page_of(d, item) {
+            Some(parent) => pages_showing(d, parent),
+            None => match d.find(item).zip(d.item(item)) {
+                Some((loc, it)) => pages_of(d, loc.spread, it, d.parent_xf(&loc)),
+                None => vec![],
+            },
+        };
+        let shown: Vec<usize> = shown.into_iter().filter(|p| pages.is_none_or(|sel| sel.contains(p))).collect();
+        if shown.is_empty() {
+            continue;
+        }
+        out.push(format!(
+            "{}: frame {} draws {} character(s) that {} {} lacks as missing-glyph boxes: {} (Preferences › Composition › Draw Missing Glyphs from Fallback Fonts draws them from other fonts)",
+            page_list(&shown),
+            item.0,
+            chars.len(),
+            face.family,
+            face.style,
+            listed_chars(&chars),
+        ));
+    }
+    out
+}
+
 /// Locate an embedded frame at the outer page frame that actually renders it: the frame, the page
 /// its centre is on, and every page it reaches (see [`pages_of`]).
 type Located = (designcraft_doc::ItemId, Option<usize>, Vec<usize>);
@@ -430,13 +476,10 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
     }
     out.extend(white_items);
     for (face, chars, item) in missing {
-        let listed: Vec<String> = chars.iter().take(MISSING_GLYPHS_LISTED).map(char::to_string).collect();
-        let more = chars.len().saturating_sub(MISSING_GLYPHS_LISTED);
-        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
         out.push(Issue {
             severity: "error",
             kind: "missingGlyphs",
-            message: format!("Missing glyphs in {} {}: {}{more}", face.family, face.style, listed.join(" ")),
+            message: format!("Missing glyphs in {} {}: {}", face.family, face.style, listed_chars(&chars)),
             item: Some(item.0),
             page: d.find(item).zip(d.item(item)).and_then(|(loc, it)| page_of(d, loc.spread, it, d.parent_xf(&loc))),
         });
