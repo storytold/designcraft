@@ -24,7 +24,8 @@ pub(super) fn download_document(app: &mut DesignApp, after: super::run::After) -
 fn download_as(app: &mut DesignApp, format: designcraft_engine::SaveFormat) -> Result<Value, String> {
     let name = app.session.active().map(|d| format!("{}.{}", d.doc.title, format.extension())).ok_or("no document")?;
     let ser = match format {
-        designcraft_engine::SaveFormat::Idml => app.run("file.exportIdml", json!({}))?,
+        // A save writes a new package, as it does where there are files.
+        designcraft_engine::SaveFormat::Idml => app.run("file.exportIdml", json!({"rewrite": true}))?,
         designcraft_engine::SaveFormat::Designcraft => app.run("file.serialize", json!({}))?,
     };
     let bytes = designcraft_engine::cmd::base64_decode(ser["base64"].as_str().unwrap_or_default());
@@ -85,10 +86,11 @@ pub(super) fn export_idml(app: &mut DesignApp, p: &Value) -> Result<Value, Strin
     };
     let r = app.run("file.exportIdml", json!({}))?;
     let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
-    match app.services.write.as_mut() {
-        Some(w) => w(&path, &bytes).map(|_| json!({"path": path, "bytes": bytes.len()})),
-        None => Err("no writer".into()),
-    }
+    let w = app.services.write.as_mut().ok_or("no writer")?;
+    w(&path, &bytes)?;
+    let out = json!({"path": path, "bytes": bytes.len(), "warnings": r["warnings"].as_array().cloned().unwrap_or_default()});
+    show_export_warnings(app, &path, &out);
+    Ok(out)
 }
 
 /// Export EPUB / Text: ask for a path (default extension `ext`), run `cmd` without one and write

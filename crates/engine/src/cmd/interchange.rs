@@ -14,10 +14,14 @@ use super::file::{base64_decode, base64_encode};
 use super::{CommandSpec, always, bad, cmd, has_doc, str_param};
 use crate::{DocState, EngineError, Result, Session};
 
+mod overlay;
+
+pub use overlay::{OpenedPackage, OverlayReport, export_idml_overlay};
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "file.exportIdml", "Export IDML…", [], None,
-            "{path?, embedImages?: true} — writes an IDML package to `path`, or returns {base64} without a path; `warnings` names each image written as a link because the embedded-image limit was reached, and each Bounding Box crop of a PDF that can't be read, written with only its size, and says when hyphenation exceptions are not written",
+            "{path?, embedImages?: true, rewrite?: false} — writes an IDML package to `path`, or returns {base64} without a path. A document opened from IDML or InDesign is exported over that package while only story text changed (`original`: {kept, patchedStories}); otherwise, or with `rewrite` or `embedImages: false`, DesignCraft writes a new one and `warnings` says why the original isn't preserved. `warnings` names each image written as a link because the embedded-image limit was reached, and each Bounding Box crop of a PDF that can't be read, written with only its size, and says when hyphenation exceptions are not written",
             has_doc, export_idml),
         cmd!(noundo "file.openIdml", "Open IDML", [], None,
             "{path | base64, name?} — opens an IDML package, or an InDesign document or template (.indd, .indt: converted to IDML first; its conversion warnings join `warnings`), as a new document (linked images are read next to the file or from its Links/ folder; the fonts in a `Document Fonts` folder beside it load first) → {index, documentFonts, warnings: conversion warnings, package parts missing, font files skipped, GREP styles whose pattern can't compile}",
@@ -31,7 +35,21 @@ fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
     // A data-merge preview's fill is session state: the unfilled template is exported (as
     // `file.serialize` and the saves write it).
     let doc = st.preview_stash.as_deref().unwrap_or(st.doc.as_ref());
-    let (bytes, warnings) = idml_bytes(doc, &opts)?;
+    let rewrite = p.get("rewrite").and_then(Value::as_bool).unwrap_or(false);
+    let (bytes, warnings, original) = match st.source.as_deref() {
+        Some(source) => {
+            let (bytes, report) = match (rewrite, opts.embed_images) {
+                (false, true) => export_idml_overlay(doc, source)?,
+                (true, _) => overlay::rewrite(doc, source, &opts, "a new package was asked for")?,
+                (false, false) => overlay::rewrite(doc, source, &opts, "images were to be written as links")?,
+            };
+            (bytes, report.warnings, Some(json!({"kept": report.kept, "patchedStories": report.patched_stories})))
+        }
+        None => {
+            let (bytes, warnings) = idml_bytes(doc, &opts)?;
+            (bytes, warnings, None)
+        }
+    };
     let mut out = match str_param(p, "path") {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]
@@ -42,6 +60,9 @@ fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
     };
     if !warnings.is_empty() {
         out["warnings"] = json!(warnings);
+    }
+    if let Some(original) = original {
+        out["original"] = original;
     }
     Ok(out)
 }
@@ -576,6 +597,8 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     } else {
         bytes
     };
+    // Only the converter has spoken so far.
+    let converter_warnings = warnings.clone();
     let (mut d, import_warnings, story_ids) = import_report_with_previews(&bytes, package, &previews)?;
     warnings.extend(import_warnings);
     if !title.is_empty() {
@@ -587,6 +610,10 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     };
     warnings.extend(font_warnings);
     warnings.extend(super::style::grep_style_warnings(&d));
+    let source = OpenedPackage::keep(bytes, from_indd, converter_warnings, &story_ids, package, previews);
+    if source.is_none() {
+        warnings.push("the original package is too large to keep with the document".to_string());
+    }
     let warning_items: Vec<Value> = warnings.iter().map(|w| warning_item(&d, &story_ids, w).map_or(Value::Null, |i| json!(i.0))).collect();
     // Saving IDML (Preferences › File Handling): an opened .idml file is the document's file, and
     // Save writes IDML back to it. Anything else starts unsaved, so neither a converted .indd nor a
@@ -599,6 +626,7 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     };
     let mut st = DocState::new(d, path);
     st.fonts = fonts;
+    st.source = source;
     let i = s.add_document(st);
     Ok(json!({"index": i, "documentFonts": faces, "warnings": warnings, "warningItems": warning_items}))
 }
