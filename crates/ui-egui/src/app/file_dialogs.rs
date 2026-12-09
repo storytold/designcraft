@@ -10,6 +10,8 @@
 //! The browser build has no native dialogs: Open goes through `Services::open_async` and the
 //! inbox, and Save hands the suggested name to `Services::download`.
 
+use std::path::PathBuf;
+
 use super::{DesignApp, Value, json};
 
 /// What runs with the chosen path, on the frame the answer arrives.
@@ -84,6 +86,10 @@ pub type Dialogs = craft_dialogs::Dialogs<Asked>;
 #[cfg(not(target_arch = "wasm32"))]
 const DIALOG_UNAVAILABLE: &str = "The file dialog couldn't be shown";
 
+/// A Save panel answered with a path that isn't Unicode text.
+#[cfg(not(target_arch = "wasm32"))]
+const SAVE_PATH_NOT_UNICODE: &str = "Not saved: the name of the file or of a folder it is in isn’t Unicode text";
+
 /// The browser build has no dialog for this purpose.
 #[cfg(target_arch = "wasm32")]
 const NO_PICKER: &str = "needs a file picker";
@@ -91,7 +97,7 @@ const NO_PICKER: &str = "needs a file picker";
 /// The dialogs, with a wake-up that repaints once the first frame has given it the context.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn new_dialogs(ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>>) -> Dialogs {
-    craft_dialogs::Dialogs::new(std::sync::Arc::new(move || {
+    craft_dialogs::Dialogs::new(craft_dialogs::Wake::new(move || {
         if let Some(ctx) = ctx.get() {
             ctx.request_repaint();
         }
@@ -108,9 +114,24 @@ impl DesignApp {
         bound: Bound,
         then: impl FnOnce(&mut DesignApp, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
+        self.ask_open_at(purpose, bound, None, then)
+    }
+
+    /// Ask to open a file, suggesting `directory` as the starting location when given.
+    #[track_caller]
+    pub(crate) fn ask_open_at(
+        &mut self,
+        purpose: &str,
+        bound: Bound,
+        directory: Option<PathBuf>,
+        then: impl FnOnce(&mut DesignApp, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut dialog = craft_dialogs::FileDialog::open();
+            if let Some(directory) = directory {
+                dialog = dialog.directory(directory);
+            }
             for filter in open_filters(purpose) {
                 dialog = dialog.filter(filter.name, filter.extensions);
             }
@@ -119,23 +140,27 @@ impl DesignApp {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (purpose, bound, then);
+            let _ = (purpose, bound, directory, then);
             Err(NO_PICKER.into())
         }
     }
 
-    /// [`Self::ask_open`] for a dialog that takes several files: `then` runs with their paths,
+    /// [`Self::ask_open_at`] for a dialog that takes several files: `then` runs with their paths,
     /// in the order chosen.
     #[track_caller]
     pub(crate) fn ask_open_many(
         &mut self,
         purpose: &str,
         bound: Bound,
+        directory: Option<PathBuf>,
         then: impl FnOnce(&mut DesignApp, Vec<String>) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut dialog = craft_dialogs::FileDialog::open_many();
+            if let Some(directory) = directory {
+                dialog = dialog.directory(directory);
+            }
             for filter in open_filters(purpose) {
                 dialog = dialog.filter(filter.name, filter.extensions);
             }
@@ -144,9 +169,17 @@ impl DesignApp {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (purpose, bound, then);
+            let _ = (purpose, bound, directory, then);
             Err(NO_PICKER.into())
         }
+    }
+
+    /// A missing document directory leaves the starting location up to the system picker.
+    pub(crate) fn open_dialog_document_folder(&self) -> Option<PathBuf> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.session.active().and_then(|d| d.path.as_deref()).and_then(folder_of).filter(|folder| folder.is_dir());
+        #[cfg(target_arch = "wasm32")]
+        None
     }
 
     /// Ask for a folder, the dialog titled `title` (File › Export Layouts and Versions). `then`
@@ -227,6 +260,23 @@ impl DesignApp {
         }
     }
 
+    /// The stem (name without extension) the active document's PDF export was last saved under
+    /// (#2712): its next export proposes that name instead of the document's. None until the
+    /// document has been exported under a name of its own.
+    pub(crate) fn pdf_export_stem(&self) -> Option<&str> {
+        let uid = self.session.active()?.uid;
+        self.pdf_export_names.get(&uid).map(String::as_str)
+    }
+
+    /// Remembers the stem of `path`, the name a PDF export saved under, for the active document
+    /// (#2712): its next export proposes that name. A path without a usable stem is not remembered.
+    pub(crate) fn remember_pdf_export_stem(&mut self, path: &str) {
+        let Some(uid) = self.session.active().map(|st| st.uid) else { return };
+        if let Some(stem) = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty()) {
+            self.pdf_export_names.insert(uid, stem);
+        }
+    }
+
     /// Queues `dialog` unless the same code already asked for the same one for the same document
     /// and it is still showing or waiting: choosing File › Open again while its panel is up brings
     /// that panel to the front instead of showing a second one.
@@ -297,8 +347,20 @@ impl DesignApp {
                         self.continue_in(Held { doc, dialog, then, path: first });
                     }
                 }
-                (Step::Save { ext, then }, Answer::Paths(paths)) => {
-                    let Some(picked) = paths.into_iter().next() else { continue };
+                // A Save panel answers `Saved`; `Paths` is what a dialog answered by an override may still give.
+                (Step::Save { ext, then }, answer @ (Answer::Saved { .. } | Answer::Paths(_))) => {
+                    let picked = match answer {
+                        Answer::Saved { path, .. } => Some(path),
+                        Answer::Paths(paths) => paths.into_iter().next(),
+                        _ => None,
+                    };
+                    let Some(picked) = picked else { continue };
+                    // The engine takes its paths as text. A path that isn't Unicode would be changed on the way, to a
+                    // file the dialog never asked about: nothing is written.
+                    if picked.to_str().is_none() {
+                        self.status(crate::i18n::tr(&self.ui.language, SAVE_PATH_NOT_UNICODE));
+                        continue;
+                    }
                     let path = picked_save_path(picked.clone(), ext.as_deref());
                     if path != picked && path.exists() {
                         self.ask_replace(key, dialog, path, then);
@@ -447,9 +509,18 @@ fn open_filters(purpose: &str) -> &'static [OpenFilter] {
             OpenFilter { name: "Text (Word, RTF, plain, Excel)", extensions: &["docx", "rtf", "txt", "md", "xlsx"] },
             OpenFilter { name: "Video and sound", extensions: &["mp4", "m4v", "mov", "webm", "mp3", "m4a", "wav", "ogg"] },
         ],
-        _ => &[
+        // A document the Book panel adds, or a document to load styles from: a book is not one.
+        "document" | "styles" => &[
             OpenFilter { name: "DesignCraft, IDML or InDesign", extensions: &["designcraft", "idml", "indd", "indt"] },
             OpenFilter { name: "DesignCraft", extensions: &["designcraft"] },
+            OpenFilter { name: "InDesign Markup (IDML)", extensions: &["idml"] },
+            OpenFilter { name: "InDesign document or template (INDD, INDT)", extensions: &["indd", "indt"] },
+            OpenFilter { name: "All files", extensions: &[ALL_FILES] },
+        ],
+        _ => &[
+            OpenFilter { name: "DesignCraft, Book, IDML or InDesign", extensions: &["designcraft", "dcbook", "idml", "indd", "indt"] },
+            OpenFilter { name: "DesignCraft", extensions: &["designcraft"] },
+            OpenFilter { name: "Book", extensions: &["dcbook"] },
             OpenFilter { name: "InDesign Markup (IDML)", extensions: &["idml"] },
             OpenFilter { name: "InDesign document or template (INDD, INDT)", extensions: &["indd", "indt"] },
             // Files saved without an extension; `file.open` tells the formats apart by content.
@@ -471,14 +542,17 @@ fn suggested_extension(name: &str) -> Option<&str> {
 }
 
 /// The file a save dialog's answer writes: `picked` with the suggested extension added when it has
-/// none (Linux dialogs don't add it). A document always ends in `.designcraft`, as `file.save`
-/// writes it.
+/// none (Linux dialogs don't add it). A document keeps a typed `.idml` or `.designcraft` (its
+/// extension decides the format `file.save` writes) and otherwise gets the suggested one, so
+/// "Issue 3.1" saves as "Issue 3.1.idml" with IDML chosen (Preferences › Save documents as).
 #[cfg(not(target_arch = "wasm32"))]
 fn picked_save_path(picked: std::path::PathBuf, ext: Option<&str>) -> std::path::PathBuf {
     let Some(ext) = ext else { return picked };
-    if ext.eq_ignore_ascii_case("designcraft") {
-        let p = picked.to_string_lossy();
-        return designcraft_engine::cmd::with_document_extension(&p).into();
+    if ext.eq_ignore_ascii_case("designcraft") || ext.eq_ignore_ascii_case("idml") {
+        if picked.file_name().is_none() {
+            return picked;
+        }
+        return crate::menus::run::with_save_extension(&picked.to_string_lossy(), ext).into();
     }
     if picked.extension().is_some() || picked.file_name().is_none() {
         return picked;
@@ -502,7 +576,7 @@ fn save_dialog_start(suggested: &str) -> (Option<std::path::PathBuf>, String) {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    use craft_dialogs::{Answer, MessageResult, Request};
+    use craft_dialogs::{Answer, Kind, MessageResult, Request};
 
     use super::DesignApp;
 
@@ -521,10 +595,12 @@ pub(crate) mod testing {
         }
     }
 
-    /// Every file dialog answers `path` (`None`: Cancel); every message box answers Yes.
+    /// Every file dialog answers `path` (`None`: Cancel) as its panel does, a Save with `Saved`; every message box
+    /// answers Yes.
     pub(crate) fn answer_with(path: Option<String>) -> impl FnMut(&Request) -> Answer + 'static {
         move |request| match (request, &path) {
             (Request::Message(_), _) => Answer::Message(MessageResult::Yes),
+            (Request::File(dialog), Some(path)) if dialog.kind == Kind::Save => Answer::Saved { path: path.into(), filter: None },
             (Request::File(_), Some(path)) => Answer::Paths(vec![path.into()]),
             (Request::File(_), None) => Answer::Cancelled,
         }
@@ -583,11 +659,23 @@ mod tests {
         assert!(documents.last().is_some_and(|filter| filter.extensions == [ALL_FILES]), "files without an extension can be picked");
     }
 
+    /// The Book panel's Add Document and Load Styles take a document, never a book file, which
+    /// only File › Open lists.
+    #[test]
+    fn document_pickers_other_than_open_leave_out_book_files() {
+        let lists_books = |purpose: &str| open_filters(purpose).iter().any(|filter| filter.extensions.contains(&"dcbook"));
+        assert!(lists_books("open"), "File › Open lists book files");
+        for purpose in ["document", "styles"] {
+            assert!(!lists_books(purpose), "{purpose} lists book files");
+            assert!(open_filters(purpose).iter().any(|filter| filter.extensions.contains(&"designcraft")), "{purpose} lists documents");
+        }
+    }
+
     #[test]
     fn save_dialog_answers_get_the_suggested_extension() {
         let save = |picked: &str, name: &str| picked_save_path(PathBuf::from(picked), suggested_extension(name));
         assert_eq!(save("/d/Brochure", "Untitled.designcraft"), PathBuf::from("/d/Brochure.designcraft"));
-        assert_eq!(save("/d/Brochure.idml", "Untitled.designcraft"), PathBuf::from("/d/Brochure.idml.designcraft"));
+        assert_eq!(save("/d/Brochure.idml", "Untitled.designcraft"), PathBuf::from("/d/Brochure.idml"), "a typed .idml is written as IDML");
         assert_eq!(save("/d/Brochure.designcraft", "Untitled.designcraft"), PathBuf::from("/d/Brochure.designcraft"));
         assert_eq!(save("/d/Brochure", "Untitled.pdf"), PathBuf::from("/d/Brochure.pdf"));
         assert_eq!(save("/d/Brochure.txt", "Untitled.rtf"), PathBuf::from("/d/Brochure.txt"), "another export format is kept");
@@ -644,6 +732,43 @@ mod tests {
         app.ui.dialog = None;
         app.handle_file_dialog_answers();
         assert_eq!(app.session.documents().len(), 1);
+        assert!(!app.file_dialogs_pending());
+    }
+
+    /// File › Save As without a path writes the document where the Save panel says, on the frame its answer arrives.
+    #[test]
+    fn save_as_without_a_path_saves_where_the_save_panel_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Saved.designcraft");
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.answer_dialogs(answer_with(Some(path.to_string_lossy().to_string())));
+        app.run("file.new", serde_json::json!({})).unwrap();
+        app.run("app.saveDialog", serde_json::json!({})).unwrap();
+        assert!(!path.exists(), "nothing is written before the panel has answered");
+        app.settle_dialogs();
+        assert!(path.exists(), "the document is written to the chosen file");
+        assert_eq!(app.session.active().and_then(|d| d.path.clone()).map(PathBuf::from), Some(path));
+    }
+
+    /// A Save panel's path that isn't Unicode text can't reach the engine unchanged: nothing is written, the
+    /// document keeps no file, and the status line says why.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_panel_path_that_is_not_unicode_writes_nothing() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(std::ffi::OsStr::from_bytes(b"Sav\xffed.designcraft"));
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.answer_dialogs(move |request| match request {
+            craft_dialogs::Request::File(_) => craft_dialogs::Answer::Saved { path: path.clone(), filter: None },
+            craft_dialogs::Request::Message(_) => craft_dialogs::Answer::Message(craft_dialogs::MessageResult::Yes),
+        });
+        app.run("file.new", serde_json::json!({})).unwrap();
+        app.run("app.saveDialog", serde_json::json!({})).unwrap();
+        app.settle_dialogs();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "no file under another name");
+        assert_eq!(app.session.active().and_then(|d| d.path.clone()), None);
+        assert!(!app.ui.status.is_empty(), "the status line says the save did not happen");
         assert!(!app.file_dialogs_pending());
     }
 

@@ -23,6 +23,7 @@ use crate::{IdmlError, Result, sniff_image};
 mod document;
 mod frame;
 mod item;
+mod nesting;
 mod object_style;
 mod package;
 mod spread;
@@ -184,6 +185,9 @@ struct Importer<'r> {
     para_els: HashMap<String, El>,
     layers: Vec<Layer>,
     layer_ids: HashMap<String, LayerId>,
+    /// The layer of the group (or frame) whose children are being read: IDML gives children no
+    /// ItemLayer of their own, they sit on their parent's layer.
+    parent_layer: Option<LayerId>,
     stories: BTreeMap<StoryId, Story>,
     story_ids: HashMap<String, StoryId>,
     parents: Vec<Spread>,
@@ -200,9 +204,9 @@ struct Importer<'r> {
     assets: BTreeMap<AssetId, Arc<Asset>>,
     /// Content lookup for `assets`, so each placed graphic doesn't compare against every earlier one.
     asset_index: designcraft_doc::AssetIndex,
-    /// Assets read from a link path at a page and crop, so later placements of that path, page
-    /// and crop reuse them unread.
-    linked_assets: HashMap<(String, u32, designcraft_doc::PdfCrop), AssetId>,
+    /// Assets read from a link path at a page and crop (with a Bounding Box crop's recorded box,
+    /// as bits), so later placements of that path, page and crop reuse them unread.
+    linked_assets: HashMap<(String, u32, designcraft_doc::PdfCrop, Option<[u64; 4]>), AssetId>,
     ctx: ItemCtx,
     sections: Vec<Section>,
     footnote_options: designcraft_doc::FootnoteOptions,
@@ -290,6 +294,7 @@ impl<'r> Importer<'r> {
             para_els: HashMap::new(),
             layers: Vec::new(),
             layer_ids: HashMap::new(),
+            parent_layer: None,
             stories: BTreeMap::new(),
             story_ids: HashMap::new(),
             parents: Vec::new(),
@@ -459,7 +464,9 @@ impl<'r> Importer<'r> {
         Ok(())
     }
 
-    fn run(&mut self, _root: &craft_idml::model::Values, top: &[TopLevelNode]) -> Result<()> {
+    /// Read the package's parts into the document: preferences, graphics and styles, the footnote
+    /// options (with the custom marks a document label keeps), layers, then spreads and stories.
+    fn run(&mut self, root: &craft_idml::model::Values, top: &[TopLevelNode]) -> Result<()> {
         self.read_preferences(top);
         self.read_composite_fonts(top);
         self.read_cjk_tables(top)?;
@@ -468,6 +475,7 @@ impl<'r> Importer<'r> {
         if let Some(e) = top_els_of(top, TopKind::FootnoteOption).next() {
             self.footnote_option(&e);
         }
+        self.footnote_marks_label(root);
         if let Some(e) = top_els_of(top, TopKind::EpubExportPreference).next() {
             self.epub_split(&e);
         }

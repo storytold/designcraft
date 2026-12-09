@@ -152,6 +152,8 @@ impl<'r> Importer<'r> {
         a
     }
 
+    /// Reads a paragraph's formatting from its IDML attributes, such as alignment, hyphenation and
+    /// keep options. Attributes it doesn't know are left unset.
     pub(super) fn para_attrs(&mut self, e: &El) -> ParaAttrs {
         let mut a = ParaAttrs::default();
         let alignment = craft_idml::model::ParagraphAlignmentValues::from_el(&crate::xml::to_craft(e));
@@ -229,7 +231,8 @@ impl<'r> Importer<'r> {
                 a.grid_reference = Some(crate::cjk::grid_reference_in(&g));
             }
         }
-        a.composer = alignment.composer.map(|c| composer_in(&c));
+        a.composer = alignment.composer.as_deref().map(composer_in);
+        a.world_ready = alignment.composer.as_deref().map(world_ready_in);
         a.hyphenate = flow.hyphenate;
         a.hyph_min_word = flow.hyphenate_min_word.map(|v| v.max(0.0) as u32);
         a.hyph_after_first = flow.hyphenate_after_first.map(|v| v.max(0.0) as u32);
@@ -252,6 +255,7 @@ impl<'r> Importer<'r> {
         a.auto_leading = flow.auto_leading.map(|v| v / 100.0);
         a.single_word_justify = flow.single_word_justification.as_deref().and_then(|v| names::align_in(v.trim()));
         a.keep_with_next = flow.keep_with_next.map(|v| v.max(0.0) as u32);
+        a.keep_with_previous = e.boolean("KeepWithPrevious");
         a.keep_lines_together = flow.keep_lines_together;
         a.ignore_optical_margin = flow.ignore_edge_alignment;
         a.keep_all_lines = flow.keep_all_lines_together;
@@ -370,7 +374,21 @@ impl<'r> Importer<'r> {
             attrs.drop_cap_style = styles.first().filter(|style| style.is_drop_cap()).map(|style| style.style.clone());
             attrs.nested_styles = Some(styles);
         }
-        if let Some(values) = lists.lines {
+        // InDesign names the list `AllLineStyles` (with a `RepeatLast` per item, -1 for a style and the
+        // number of styles for a Repeat entry); the model reads `AllNestedLineStyles`, so take it from
+        // the element when the model found none. Repeat entries are left out.
+        let lines = lists.lines.or_else(|| {
+            e.prop_el("AllLineStyles").map(|list| {
+                list.find_all("ListItem")
+                    .filter(|item| item.find("RepeatLast").map(El::text_content).and_then(|v| v.trim().parse::<i64>().ok()).is_none_or(|n| n < 0))
+                    .map(|item| craft_idml::model::NestedLineStyleValue {
+                        character_style: item.find("AppliedCharacterStyle").map(El::text_content).unwrap_or_default(),
+                        line_count: item.find("LineCount").map(El::text_content).and_then(|v| v.trim().parse().ok()).unwrap_or(1),
+                    })
+                    .collect()
+            })
+        });
+        if let Some(values) = lines {
             attrs.nested_line_styles = Some(
                 values
                     .into_iter()
@@ -419,6 +437,14 @@ pub(super) fn ace_char(v: &str) -> Option<char> {
         craft_idml::model::Ace::RightIndentTab => Some(st::RIGHT_INDENT_TAB),
         craft_idml::model::Ace::FootnoteNumber | craft_idml::model::Ace::Other(_) => None,
     }
+}
+
+/// Whether IDML composer `name` is World-Ready: the `… Optyca` composers are; `HL Composer` and
+/// `HL Single` (InDesign's Paragraph and Single-line Composers) aren't. The Japanese composers
+/// (`… J`) set text as they did before the attribute.
+fn world_ready_in(name: &str) -> bool {
+    let name = name.trim().trim_start_matches("$ID/");
+    name.contains("Optyca") || name.ends_with(" J") || name.contains("Japanese")
 }
 
 /// `HL Composer` and `HL Single`, their World-Ready (`… Optyca`) and Japanese (`… J`) forms.

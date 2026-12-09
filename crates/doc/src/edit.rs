@@ -155,8 +155,12 @@ impl Document {
     pub fn find(&self, id: ItemId) -> Option<ItemLoc> {
         for r in self.spread_refs() {
             let mut path = Vec::new();
-            if find_in(&self.spread(r)?.items, id, &mut path) {
-                return Some(ItemLoc { spread: r, path });
+            for (i, it) in self.spread(r)?.items.iter().enumerate() {
+                path.push(i);
+                if it.id == id || find_in(it.children(), id, &mut path) {
+                    return Some(ItemLoc { spread: r, path });
+                }
+                path.pop();
             }
         }
         None
@@ -220,15 +224,16 @@ impl Document {
     /// Spread-space transform of the parent group chain of the item at `loc` (identity at top level).
     pub fn parent_xf(&self, loc: &ItemLoc) -> designcraft_geom::Affine {
         let mut xf = designcraft_geom::Affine::IDENTITY;
-        if let Some(sp) = self.spread(loc.spread) {
-            let mut items = &sp.items;
-            for &i in &loc.path[..loc.path.len().saturating_sub(1)] {
-                let it = &items[i];
+        let ancestors = &loc.path[..loc.path.len().saturating_sub(1)];
+        if let (Some(sp), Some((&first, rest))) = (self.spread(loc.spread), ancestors.split_first())
+            && let Some(top) = sp.items.get(first)
+        {
+            xf *= top.xf;
+            let mut items = top.children();
+            for &i in rest {
+                let Some(it) = items.get(i) else { break };
                 xf *= it.xf;
-                items = match &it.content {
-                    Content::Group { items } => items,
-                    _ => break,
-                };
+                items = it.children();
             }
         }
         xf
@@ -238,28 +243,37 @@ impl Document {
     pub fn insert_item(&mut self, r: SpreadRef, item: Item, index: Option<usize>) -> Result<ItemId> {
         let id = item.id;
         let sp = self.spread_mut(r).ok_or_else(|| DocError::Invalid(format!("no spread {r:?}")))?;
-        let i = index.unwrap_or(sp.items.len()).min(sp.items.len());
-        sp.items.insert(i, Arc::new(item));
+        match index {
+            None => sp.items.push(Arc::new(item)),
+            Some(i) => {
+                let i = i.min(sp.items.len());
+                sp.items.insert(i, Arc::new(item));
+            }
+        }
         Ok(id)
+    }
+
+    /// Remove an item (and its descendants) from its spread or group, leaving text frames in
+    /// their stories' threads. Anchoring a text frame needs its story to stay threaded to it
+    /// after the frame is no longer a spread item.
+    pub fn take_item(&mut self, id: ItemId) -> Result<Arc<Item>> {
+        let loc = self.find(id).ok_or(DocError::NoItem(id))?;
+        let sp = self.spread_mut(loc.spread).ok_or(DocError::NoItem(id))?;
+        if loc.path.len() == 1 {
+            return Ok(sp.items.remove(loc.path[0]));
+        }
+        let mut it: &mut Item = Arc::make_mut(&mut sp.items[loc.path[0]]);
+        for &i in &loc.path[1..loc.path.len() - 1] {
+            it = Arc::make_mut(&mut it.children_mut().ok_or(DocError::NoItem(id))?[i]);
+        }
+        let last = *loc.path.last().ok_or(DocError::NoItem(id))?;
+        Ok(it.children_mut().ok_or(DocError::NoItem(id))?.remove(last))
     }
 
     /// Remove an item (and its descendants) from the document. Text frames leave their threads;
     /// stories that lose their last frame are deleted.
     pub fn remove_item(&mut self, id: ItemId) -> Result<Arc<Item>> {
-        let loc = self.find(id).ok_or(DocError::NoItem(id))?;
-        let removed = {
-            let sp = self.spread_mut(loc.spread).ok_or(DocError::NoItem(id))?;
-            if loc.path.len() == 1 {
-                sp.items.remove(loc.path[0])
-            } else {
-                let mut it: &mut Item = Arc::make_mut(&mut sp.items[loc.path[0]]);
-                for &i in &loc.path[1..loc.path.len() - 1] {
-                    it = Arc::make_mut(&mut it.children_mut().ok_or(DocError::NoItem(id))?[i]);
-                }
-                let last = *loc.path.last().ok_or(DocError::NoItem(id))?;
-                it.children_mut().ok_or(DocError::NoItem(id))?.remove(last)
-            }
-        };
+        let removed = self.take_item(id)?;
         let mut frames = Vec::new();
         removed.walk(&mut |i| {
             if let Some(t) = i.text_frame() {
@@ -1139,12 +1153,16 @@ mod placed_item_tests {
         assert!(item_hit(&group, Point::new(60.0, 60.0), 1.0));
     }
 
-    /// Placing or dropping a graphic fills a frame holding only nested graphics, not one holding
-    /// other objects.
+    /// Placing or dropping a graphic fills a frame holding one nested graphic, not one holding
+    /// several, or other objects.
     #[test]
-    fn a_frame_with_only_nested_graphics_takes_a_graphic() {
+    fn a_frame_with_one_nested_graphic_takes_a_graphic() {
         let frame = frame_with_nested_image();
         assert!(frame.takes_graphic());
+        let mut several = frame.clone();
+        let Content::Group { items } = &mut several.content else { panic!("a nested image") };
+        items.push(items[0].clone());
+        assert!(!several.takes_graphic(), "one graphic would replace them all");
         let mut other = frame.clone();
         other.content = Content::Group { items: vec![Arc::new(Item::new(ItemId(3), LayerId(1), Shape::Rectangle, Default::default()))] };
         assert!(!other.takes_graphic());
@@ -1153,6 +1171,7 @@ mod placed_item_tests {
         assert!(!group.takes_graphic(), "a group of images is not a frame");
     }
 
+    /// Verify nested placement edits preserve unrelated copy-on-write branches.
     #[test]
     fn exhaustive_placements_keep_unselected_branches_shared() {
         let mut d = Document::new(&Default::default());
@@ -1163,7 +1182,7 @@ mod placed_item_tests {
         item.content = Content::Group { items: vec![Arc::new(Item::new(ItemId(d.alloc()), layer, Shape::Rectangle, Default::default()))] };
         let child = item.children()[0].id;
         let mut table = crate::Table::new(1, 1, 1, 0, 0, 20.0);
-        table.cells[0].text.insert_object(0, crate::AnchoredObject { item, position: Default::default() });
+        table.cells[0].text.insert_object(0, crate::AnchoredObject { item, position: Default::default(), caption_id: None });
         d.story_mut(sid).unwrap().insert_table(0, table);
         let untouched = StoryId(d.alloc());
         d.stories.insert(untouched, Arc::new(Story::new(untouched)));
@@ -1182,6 +1201,7 @@ mod placed_item_tests {
         assert!(d.parents.iter().zip(&unchanged.parents).all(|(a, b)| Arc::ptr_eq(a, b)));
         assert!(d.stories.iter().all(|(id, st)| Arc::ptr_eq(st, &unchanged.stories[id])));
     }
+    /// Verify recursive placement traversal respects its maximum nesting depth.
     #[test]
     fn exhaustive_placements_bound_nested_stories_and_groups() {
         let mut d = Document::new(&Default::default());
@@ -1204,7 +1224,11 @@ mod placed_item_tests {
         let mut story = Story::new(sid);
         story.insert_object(
             0,
-            crate::AnchoredObject { item: Item::new(nested, layer, Shape::Rectangle, Default::default()), position: Default::default() },
+            crate::AnchoredObject {
+                item: Item::new(nested, layer, Shape::Rectangle, Default::default()),
+                position: Default::default(),
+                caption_id: None,
+            },
         );
         for _ in 0..MAX_PLACEMENT_DEPTH + 2 {
             let mut outer = Story::new(sid);
