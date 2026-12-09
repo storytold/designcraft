@@ -4709,3 +4709,382 @@ fn selected_frame_handle_wins_over_overlapping_ruler_and_column_guides() {
     let tl_x = h.state().app.session.doc().unwrap().doc.item(id).unwrap().path.subpaths[0].anchors[0].p.x;
     assert!(tl_x > anchor_x + 5.0, "direct-selection anchor moved over the guide: {tl_x} vs {anchor_x}");
 }
+
+fn wrap_outline_paths(app: &mut DesignApp, window: Rect) -> Vec<Vec<Pos2>> {
+    let col = {
+        let doc = &app.session.active().unwrap().doc;
+        doc.spreads.first().and_then(|sp| sp.items.first()).map_or(Color32::from_rgb(79, 153, 255), |it| frames::layer_color(doc, it.as_ref()))
+    };
+    wrap_outline_paths_for_color(app, window, col)
+}
+
+fn wrap_outline_paths_for_color(app: &mut DesignApp, window: Rect, col: Color32) -> Vec<Vec<Pos2>> {
+    let ctx = crate::test_window::context();
+    let mut shapes = Vec::new();
+    for _ in 0..2 {
+        let raw = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| show(app, ui));
+        out.textures_delta.clear();
+        shapes = out.shapes;
+    }
+    let want = egui::epaint::ColorMode::Solid(col.gamma_multiply(0.65));
+    shapes
+        .into_iter()
+        .filter_map(|s| match s.shape {
+            egui::Shape::Path(p) if p.stroke.color == want && p.points.len() >= 2 => Some(p.points),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn text_wrap_bounding_box_paints_asymmetric_offset_outline_and_clears_on_none() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [120, 120, 220, 220]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [id], "mode": "boundingBox", "offset": [10, 15, 20, 25]})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    let paths = wrap_outline_paths(&mut app, window);
+    assert_eq!(paths.len(), 1, "one wrap outline path: {paths:?}");
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = CanvasLayout::new(&doc, false);
+    let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+    let (a, _) = item_canvas_xf(&doc, &layout, designcraft_doc::ItemId(id)).unwrap();
+    let item_screen = xf.rect(a.transform_rect_bbox(out_frame(&doc, id).bounds()));
+    let wrap_screen = Rect::from_points(&paths[0]);
+    let z = xf.zoom as f32;
+    assert!((item_screen.min.y - wrap_screen.min.y - 10.0 * z).abs() < 0.75);
+    assert!((item_screen.min.x - wrap_screen.min.x - 15.0 * z).abs() < 0.75);
+    assert!((wrap_screen.max.y - item_screen.max.y - 20.0 * z).abs() < 0.75);
+    assert!((wrap_screen.max.x - item_screen.max.x - 25.0 * z).abs() < 0.75);
+
+    app.run("object.textWrap", json!({"ids": [id], "mode": "none"})).unwrap();
+    assert!(wrap_outline_paths(&mut app, window).is_empty(), "WrapMode::None removes wrap outline");
+}
+
+#[test]
+fn text_wrap_contour_around_concave_shape_preserves_concavity() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let pts: Vec<Value> = [[100, 100], [260, 100], [260, 160], [160, 160], [160, 260], [100, 260]].iter().map(|p| json!({"p": p})).collect();
+    let id = app.run("path.create", json!({"anchors": pts, "closed": true})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [id], "mode": "contour", "offset": 12})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    let paths = wrap_outline_paths(&mut app, window);
+    assert_eq!(paths.len(), 1);
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = CanvasLayout::new(&doc, false);
+    let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+    let (a, _) = item_canvas_xf(&doc, &layout, designcraft_doc::ItemId(id)).unwrap();
+    let item_screen = xf.rect(a.transform_rect_bbox(out_frame(&doc, id).bounds()));
+    let wrap_screen = Rect::from_points(&paths[0]);
+    let z = xf.zoom as f32;
+    assert!((item_screen.min.x - wrap_screen.min.x - 12.0 * z).abs() < 0.75);
+    assert!((wrap_screen.max.x - item_screen.max.x - 12.0 * z).abs() < 0.75);
+
+    // Point (230, 230) in spread space sits inside the concave notch outside the 12pt offset.
+    let notch = xf.to_screen(layout.slots[0].xf * Point::new(230.0, 230.0));
+    let mut winding = 0i32;
+    for w in paths[0].windows(2) {
+        let [p0, p1] = w else { continue };
+        if (p0.y <= notch.y && notch.y < p1.y) || (p1.y <= notch.y && notch.y < p0.y) {
+            let x = p0.x + (notch.y - p0.y) / (p1.y - p0.y) * (p1.x - p0.x);
+            if x > notch.x {
+                winding += if p1.y > p0.y { 1 } else { -1 };
+            }
+        }
+    }
+    assert_eq!(winding, 0, "concave notch must stay outside painted wrap outline");
+}
+
+#[test]
+fn text_wrap_outline_respects_preview_and_frame_edges_visibility() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [120, 120, 220, 220]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [id], "mode": "boundingBox", "offset": 10})).unwrap();
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+
+    // Frame Edges off hides unselected wrap outlines, but shows selected item's wrap outline.
+    app.ui.frame_edges = false;
+    app.run("edit.deselectAll", json!({})).unwrap();
+    assert!(wrap_outline_paths(&mut app, window).is_empty(), "unselected hidden when Frame Edges off");
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    assert_eq!(wrap_outline_paths(&mut app, window).len(), 1, "selected still shows when Frame Edges off");
+
+    // Preview mode hides wrap outlines even when selected and Frame Edges on.
+    app.ui.frame_edges = true;
+    app.ui.screen_mode = ScreenMode::Preview;
+    assert!(wrap_outline_paths(&mut app, window).is_empty(), "Preview hides wrap outline even when selected");
+}
+
+#[test]
+fn offscreen_item_whose_wrap_offset_reaches_into_view_still_paints_outline() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [-160, 100, -60, 200]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [id], "mode": "boundingBox", "offset": [0, 0, 0, 120]})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0));
+    let spread_origin = CanvasLayout::new(&app.session.doc().unwrap().doc, false).slots[0].to_canvas(Point::new(0.0, 0.0));
+    *app.view_mut().unwrap() = crate::state::View { zoom: 1.0, origin: spread_origin, fitted: true, rotation: 0 };
+    let paths = wrap_outline_paths(&mut app, window);
+    assert_eq!(paths.len(), 1, "wrap offset extending into viewport from offscreen item must paint");
+    let wrap_screen = Rect::from_points(&paths[0]);
+    assert!(wrap_screen.max.x > 40.0, "right edge of wrap reaches into viewport: {wrap_screen:?}");
+}
+
+#[test]
+fn text_wrap_outline_covers_groups_graphics_anchored_and_skips_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("photo.png");
+    std::fs::write(&png, designcraft_render::Rendered { width: 100, height: 100, pixels: vec![90; 100 * 100 * 4] }.to_png()).unwrap();
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0));
+
+    // 1) Group with wrap.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let a = app.run("frame.create", json!({"rect": [100, 100, 180, 180]})).unwrap()["id"].as_u64().unwrap();
+    let b = app.run("frame.create", json!({"rect": [180, 100, 260, 180]})).unwrap()["id"].as_u64().unwrap();
+    let g = app.run("object.group", json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [g], "mode": "boundingBox", "offset": 8})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let col = frames::layer_color(&app.session.doc().unwrap().doc, out_frame(&app.session.doc().unwrap().doc, g));
+    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "group wrap outline");
+
+    // 2) Placed graphic with g.wrap.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let gf = app.run("frame.create", json!({"rect": [100, 100, 220, 220]})).unwrap()["id"].as_u64().unwrap();
+    app.run("file.place", json!({"path": png.to_string_lossy(), "frame": gf})).unwrap();
+    app.run("object.textWrap", json!({"ids": [gf], "content": true, "mode": "boundingBox", "offset": 10})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let col = frames::layer_color(&app.session.doc().unwrap().doc, out_frame(&app.session.doc().unwrap().doc, gf));
+    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "graphic wrap outline");
+
+    // 3) Hidden item and hidden layer draw no wrap outline.
+    app.run("object.hide", json!({"ids": [gf]})).unwrap();
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "hidden item hides wrap outline");
+    app.run("object.showAll", json!({})).unwrap();
+    let lid = app.session.doc().unwrap().doc.default_layer();
+    app.run("layer.set", json!({"id": lid.0, "visible": false})).unwrap();
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "hidden layer hides wrap outline");
+
+    // 4) Wrapping anchored object draws its wrap outline.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let tf =
+        app.run("frame.create", json!({"rect": [100, 100, 400, 400], "content": "text", "text": "Hello world"})).unwrap()["id"].as_u64().unwrap();
+    let box_id = app.run("frame.create", json!({"rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [box_id], "mode": "boundingBox", "offset": 6})).unwrap();
+    let sid = out_frame(&app.session.doc().unwrap().doc, tf).text_frame().unwrap().story;
+    app.run("anchored.insert", json!({"ids": [box_id], "story": sid.0, "pos": 5})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let col = frames::layer_color(&app.session.doc().unwrap().doc, out_frame(&app.session.doc().unwrap().doc, tf));
+    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "anchored object wrap outline");
+    app.ui.frame_edges = false;
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "unselected anchored hidden when Frame Edges off");
+    app.run("anchored.select", json!({"story": sid.0, "index": 0})).unwrap();
+    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "selected anchored shows when Frame Edges off");
+}
+
+#[test]
+fn text_wrap_outline_skips_footnote_and_table_objects_and_hidden_enclosing_group() {
+    use designcraft_doc::{AnchoredObject, Item, Shape, WrapMode};
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0));
+
+    // 1) Wrapping object inside a footnote draws no wrap outline (compose never wraps around footnote objects).
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let tf = app.run("frame.create", json!({"rect": [100, 100, 420, 400], "content": "text", "text": "Body text"})).unwrap()["id"].as_u64().unwrap();
+    let sid = out_frame(&app.session.doc().unwrap().doc, tf).text_frame().unwrap().story;
+    app.run("text.select", json!({"story": sid.0, "anchor": 4, "focus": 4})).unwrap();
+    app.run("footnote.insert", json!({"text": "Note text"})).unwrap();
+    {
+        let st = app.session.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let lid = doc.default_layer();
+        let mut obj_item = Item::new(
+            designcraft_doc::ItemId(doc.alloc()),
+            lid,
+            Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(DRect::new(0.0, 0.0, 40.0, 30.0)),
+        );
+        obj_item.wrap.mode = WrapMode::BoundingBox;
+        obj_item.wrap.offsets = [5.0; 4];
+        let obj = AnchoredObject::new(obj_item, Default::default());
+        let note = std::sync::Arc::make_mut(&mut doc.story_mut(sid).unwrap().notes[0]);
+        note.text.insert_object(4, obj);
+        st.revision += 1;
+    }
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let doc = app.session.doc().unwrap().doc.clone();
+    let col = frames::layer_color(&doc, out_frame(&doc, tf));
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "footnote anchored object must not draw wrap outline");
+
+    // 2) Wrapping object inside a table cell draws no wrap outline (compose never wraps around cell objects).
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let tf = app.run("frame.create", json!({"rect": [100, 100, 420, 320], "content": "text", "text": "Header"})).unwrap()["id"].as_u64().unwrap();
+    let sid = out_frame(&app.session.doc().unwrap().doc, tf).text_frame().unwrap().story;
+    app.run("text.select", json!({"story": sid.0, "anchor": 6, "focus": 6})).unwrap();
+    let tid = app.run("table.insert", json!({"rows": 1, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    {
+        let st = app.session.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let lid = doc.default_layer();
+        let mut obj_item = Item::new(
+            designcraft_doc::ItemId(doc.alloc()),
+            lid,
+            Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(DRect::new(0.0, 0.0, 30.0, 20.0)),
+        );
+        obj_item.wrap.mode = WrapMode::BoundingBox;
+        obj_item.wrap.offsets = [5.0; 4];
+        let obj = AnchoredObject::new(obj_item, Default::default());
+        let table = std::sync::Arc::make_mut(doc.story_mut(sid).unwrap().tables.get_mut(&tid).unwrap());
+        table.cell_mut(0, 0).unwrap().text.insert_object(0, obj);
+        st.revision += 1;
+    }
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let col = frames::layer_color(&app.session.doc().unwrap().doc, out_frame(&app.session.doc().unwrap().doc, tf));
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "table cell object must not draw wrap outline");
+
+    // 3) Top-level anchored wrapping object inside a text frame hides when its enclosing group is hidden.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let tf =
+        app.run("frame.create", json!({"rect": [100, 100, 400, 300], "content": "text", "text": "Hello world"})).unwrap()["id"].as_u64().unwrap();
+    let box_id = app.run("frame.create", json!({"rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [box_id], "mode": "boundingBox", "offset": 6})).unwrap();
+    let sid = out_frame(&app.session.doc().unwrap().doc, tf).text_frame().unwrap().story;
+    app.run("anchored.insert", json!({"ids": [box_id], "story": sid.0, "pos": 5})).unwrap();
+    let other = app.run("frame.create", json!({"rect": [420, 100, 500, 200]})).unwrap()["id"].as_u64().unwrap();
+    let gid = app.run("object.group", json!({"ids": [tf, other]})).unwrap()["id"].as_u64().unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+    let col = frames::layer_color(&app.session.doc().unwrap().doc, out_frame(&app.session.doc().unwrap().doc, tf));
+    assert_eq!(wrap_outline_paths_for_color(&mut app, window, col).len(), 1, "visible grouped frame shows anchored wrap");
+    app.run("object.hide", json!({"ids": [gid]})).unwrap();
+    assert!(!out_frame(&app.session.doc().unwrap().doc, tf).hidden, "child frame keeps its own hidden=false");
+    assert!(wrap_outline_paths_for_color(&mut app, window, col).is_empty(), "hiding enclosing group hides anchored wrap");
+}
+
+#[test]
+fn text_wrap_cache_hits_across_frames_and_selection_changes_and_invalidates_on_edit() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let id = app.run("frame.create", json!({"rect": [120, 120, 220, 220]})).unwrap()["id"].as_u64().unwrap();
+    app.run("object.textWrap", json!({"ids": [id], "mode": "boundingBox", "offset": 10})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    let ctx = crate::test_window::context();
+    let spread = designcraft_doc::SpreadRef::Doc(0);
+    let step = |app: &mut DesignApp| {
+        let raw = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| show(app, ui));
+        out.textures_delta.clear();
+    };
+
+    step(&mut app);
+    let ptr1 = frames::wrap_cache_spread_ptr(&ctx, app.pane, spread).expect("cache populated on frame 1");
+    step(&mut app);
+    let ptr2 = frames::wrap_cache_spread_ptr(&ctx, app.pane, spread).expect("cache retained on frame 2");
+    assert_eq!(ptr2, ptr1, "WrapCache must hit across consecutive frames with deterministic Id::unique");
+
+    app.run("selection.set", json!({"ids": [id]})).unwrap();
+    step(&mut app);
+    let ptr3 = frames::wrap_cache_spread_ptr(&ctx, app.pane, spread).expect("cache retained on selection.set");
+    assert_eq!(ptr3, ptr1, "selection.set must not rebuild WrapCache");
+
+    app.run("edit.deselectAll", json!({})).unwrap();
+    step(&mut app);
+    let ptr4 = frames::wrap_cache_spread_ptr(&ctx, app.pane, spread).expect("cache retained on deselectAll");
+    assert_eq!(ptr4, ptr1, "edit.deselectAll must not rebuild WrapCache");
+
+    app.run("object.textWrap", json!({"ids": [id], "mode": "boundingBox", "offset": 24})).unwrap();
+    step(&mut app);
+    let ptr5 = frames::wrap_cache_spread_ptr(&ctx, app.pane, spread).expect("cache rebuilt after document edit");
+    assert_ne!(ptr5, ptr1, "editing document wrap offset must invalidate WrapCache");
+}
+
+#[test]
+fn type_tool_table_edge_hover_and_click_selects_tracks_with_arrow_cursor() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let fid =
+        designcraft_doc::ItemId(app.run("frame.create", json!({"rect": [72, 72, 432, 400], "content": "text"})).unwrap()["id"].as_u64().unwrap());
+    app.run("table.insert", json!({"rows": 3, "cols": 3})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+    app.session.set_tool("type");
+
+    let mut h = crate::test_window::open(app, vec2(1400.0, 900.0));
+    h.run_steps(4);
+
+    let (col_pos, row_pos, corner_pos) = {
+        let app = &h.state().app;
+        let st = app.session.active().unwrap();
+        let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        let loc = st.doc.find(fid).unwrap();
+        let it = st.doc.item_at(&loc).unwrap();
+        let sid = it.text_frame().unwrap().story;
+        let cs = app.session.cache.get(&st.doc, sid, None);
+        let frag = &cs.frames[0].tables[0];
+        let to_canvas = layout.xf(loc.spread) * st.doc.parent_xf(&loc) * st.doc.text_xf(it);
+        let col1 = frag.cell(0, 1).unwrap().rect.center().x;
+        let row2 = frag.cell(2, 0).unwrap().rect.center().y;
+        (
+            xf.to_screen(to_canvas * Point::new(col1, frag.rect.y0 - 2.0)),
+            xf.to_screen(to_canvas * Point::new(frag.rect.x0 - 2.0, row2)),
+            xf.to_screen(to_canvas * Point::new(frag.rect.x0 - 2.5, frag.rect.y0 - 2.5)),
+        )
+    };
+
+    let click_at = |h: &mut Harness<'_, crate::test_window::Window>, p: Pos2| {
+        h.hover_at(p);
+        h.run_steps(2);
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.step();
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    };
+
+    // Hovering and clicking top edge of column 1 shows downward arrow and selects column 1.
+    h.hover_at(col_pos);
+    h.run_steps(2);
+    let ppp = h.ctx.pixels_per_point();
+    let expected_col_cursor = h.state_mut().app.cursors.get(Cursor::TableSelectS, ppp);
+    match crate::cursors::mode() {
+        crate::cursors::Mode::Os => {
+            let out = &h.output().platform_output;
+            assert_eq!(out.cursor_icon, egui::CursorIcon::ResizeSouth);
+            assert_eq!(out.cursor_image, expected_col_cursor);
+        }
+        crate::cursors::Mode::Painted => assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::None),
+        crate::cursors::Mode::System => assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::ResizeSouth),
+    }
+    click_at(&mut h, col_pos);
+    assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(0, 1, 2, 1));
+
+    // Hovering and clicking left edge of row 2 shows rightward arrow and selects row 2.
+    h.hover_at(row_pos);
+    h.run_steps(2);
+    let expected_row_cursor = h.state_mut().app.cursors.get(Cursor::TableSelectE, ppp);
+    if crate::cursors::mode() == crate::cursors::Mode::Os {
+        let out = &h.output().platform_output;
+        assert_eq!(out.cursor_icon, egui::CursorIcon::ResizeEast);
+        assert_eq!(out.cursor_image, expected_row_cursor);
+    }
+    click_at(&mut h, row_pos);
+    assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(2, 0, 2, 2));
+
+    // Clicking top-left corner selects the whole table.
+    click_at(&mut h, corner_pos);
+    assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(0, 0, 2, 2));
+}
