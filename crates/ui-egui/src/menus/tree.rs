@@ -134,7 +134,8 @@ pub fn native_menu_tree() -> Vec<(&'static str, Vec<Item>)> {
     let in_app_menu = |id: &str| MAC_APP_MENU.iter().any(|m| matches!(m, AppMenuItem::Cmd { command, .. } if *command == id));
     let mut tree = menu_tree();
     for (title, entries) in &mut tree {
-        without_commands(entries, &in_app_menu);
+        // The browser-only provider can arm numeric drafts after startup. The native menu is static.
+        without_commands(entries, &|id| in_app_menu(id) || id == "edit.discardNumericDrafts");
         if *title == "Window" {
             let minimize = Item::Cmd { label: "Minimize".into(), id: "window.minimize".into(), params: Value::Null, shortcut: Some("Cmd+M") };
             entries.splice(0..0, [minimize, Item::Sep]);
@@ -273,6 +274,22 @@ fn recent_menu_items(app: &DesignApp, ui: &mut egui::Ui, pick: &mut Option<Pick>
     use craft_ui::contract::{Props as _, Show as _};
     use craft_ui::display::Divider;
     use craft_ui::menu::MenuItem;
+    use craft_ui_widgets::display::{Shade, Text};
+
+    let lang = &app.ui.language;
+    if let Some(group) = app.file_providers.recent_group(lang) {
+        Text::new(group.heading).show(ui);
+        if group.resources.is_empty() {
+            Text::new(crate::i18n::tr(lang, "No recent files from this provider")).shade(Shade::Muted).show(ui);
+        }
+        for resource in group.resources {
+            if MenuItem::new(row_label(&resource.name)).id_salt((&group.connection_id, &resource.id)).tooltip(resource.updated_at).show(ui).ran {
+                *pick = Some(Pick::Run("file.openProviderResource".into(), json!({"connectionId": group.connection_id, "resourceId": resource.id})));
+            }
+        }
+        Divider::horizontal().show(ui);
+        Text::new(crate::i18n::tr(lang, "Recent files on this device")).shade(Shade::Muted).show(ui);
+    }
     for it in recent_items(app) {
         match it {
             Item::Cmd { label, id, params, .. } => {

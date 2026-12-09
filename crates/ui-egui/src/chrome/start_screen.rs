@@ -61,6 +61,7 @@ fn recent_preview_texture(ctx: &egui::Context, path: &str, modified: Option<std:
 /// files and the presets as cards, with the same commands.
 mod framework {
     use super::{DesignApp, START_SCREEN_RECENT, Tokens, json, recent_file_stat, recent_preview_texture};
+    use crate::file_providers::{Host, RecentChoice};
     use craft_behavior::{Metrics, NavShape, Roving, Sense};
     use craft_ui_panels::sections::GroupBox;
     use craft_ui_widgets::buttons::{Button, Link};
@@ -184,6 +185,38 @@ mod framework {
         crate::i18n::tr(lang, key).trim().to_owned()
     }
 
+    pub(super) fn provider_recents(host: &Host, lang: &str, ui: &mut egui::Ui) -> Option<RecentChoice> {
+        let group = host.recent_group(lang)?;
+        let tokens = Tokens::get(ui.ctx());
+        Text::new(group.heading).role(TypeRole::BodyStrong).sizing(Sizing::FillWidth).show(ui);
+        let mut choice = None;
+        if group.resources.is_empty() {
+            Text::new(crate::i18n::tr(lang, "No recent files from this provider")).shade(Shade::Muted).show(ui);
+        } else {
+            Stack::new().id_salt(("start_provider_scroll", &group.connection_id)).fill_width().scroll(Scroll::vertical()).room_height(180.0).show(
+                ui,
+                |ui, _| {
+                    TileRow::new().id_salt(("start_provider_rows", &group.connection_id)).show(ui, |ui, _| {
+                        for resource in &group.resources {
+                            let name = &resource.name;
+                            let face = |painter: &egui::Painter, rect: egui::Rect| {
+                                let label =
+                                    crate::rtl::truncated(painter.ctx(), name, crate::theme::semibold(12.0), tokens.text_strong, rect.width() - 12.0);
+                                painter.galley(rect.center() - label.size() * 0.5, label, tokens.text_strong);
+                            };
+                            let tile = Tile::new(name.clone(), &face).id_salt(&resource.id).tooltip(resource.updated_at.clone()).show(ui);
+                            if clicked(&tile) {
+                                choice = Some(RecentChoice { connection_id: group.connection_id.clone(), resource_id: resource.id.clone() });
+                            }
+                        }
+                    });
+                },
+            );
+        }
+        Text::new(crate::i18n::tr(lang, "Recent files on this device")).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+        choice
+    }
+
     pub(super) fn start_screen(app: &mut DesignApp, ui: &mut egui::Ui) {
         let t = Tokens::get(ui.ctx());
         let r = ui.available_rect_before_wrap();
@@ -238,6 +271,9 @@ mod framework {
                         }
                     });
                 });
+                if let Some(choice) = provider_recents(&app.file_providers, &lang, ui) {
+                    asks.push(Ask::Run("file.openProviderResource", json!({"connectionId": choice.connection_id, "resourceId": choice.resource_id})));
+                }
                 if !rows.is_empty() {
                     Text::new(tr("Recent files")).role(TypeRole::BodyStrong).sizing(Sizing::FillWidth).show(ui);
                     TileRow::new().id_salt("start_recent").show(ui, |ui, _| {
@@ -422,5 +458,56 @@ mod tests {
                 assert!((doc.settings.page_width - p.width).abs() < 0.01, "Enter opens the named preset");
             }
         }
+    }
+
+    #[test]
+    fn start_screen_provider_recents_keep_the_next_section_in_reach_and_scroll_to_the_last_project() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let ctx = crate::test_window::context();
+        crate::theme::install_fonts(&ctx, "");
+        app.install_framework(&ctx);
+        let host = app.file_providers.clone();
+        host.set_session("0123456789abcdef0123456789abcdef".into()).unwrap();
+        let connection = host.connect("test".into(), "Test storage".into(), "account".into()).unwrap();
+        host.set_resources(
+            &connection,
+            (0..100)
+                .map(|index| crate::file_providers::Resource {
+                    id: format!("project-{index}"),
+                    name: format!("Project {index:02}.designcraft"),
+                    updated_at: String::new(),
+                })
+                .collect(),
+        )
+        .unwrap();
+        let mut h = egui_kittest::Harness::builder().with_context(ctx).with_size(egui::vec2(500.0, 360.0)).build_ui_state(
+            move |ui, choice: &mut Option<crate::file_providers::RecentChoice>| {
+                if let Some(clicked) = framework::provider_recents(&host, "", ui) {
+                    *choice = Some(clicked);
+                }
+                ui.label("Document presets");
+            },
+            None,
+        );
+        h.run_steps(3);
+        let first = h.get_by_label("Project 00.designcraft").rect();
+        let presets = h.get_by_label("Document presets").rect();
+        let device = h.get_by_label("Recent files on this device").rect();
+        assert!(presets.bottom() < 360.0 && device.top() < presets.top());
+        h.event(egui::Event::PointerMoved(first.center()));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -12000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(20);
+        let last = h.get_by_label("Project 99.designcraft");
+        assert!(last.rect().bottom() < device.top());
+        last.click();
+        h.run_steps(2);
+        let choice = h.state().as_ref().unwrap();
+        assert_eq!((choice.connection_id.as_str(), choice.resource_id.as_str()), (connection.as_str(), "project-99"));
     }
 }
