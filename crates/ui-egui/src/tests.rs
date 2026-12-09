@@ -119,6 +119,53 @@ fn save_dialogs_start_beside_the_document_or_in_the_last_folder() {
     assert_eq!(last(&asked), elsewhere.path().join(untitled).to_string_lossy(), "a new document starts in the last folder used");
 }
 
+/// The name a PDF export was saved under is proposed again for the document's next export
+/// (#2712): a supplied title names the file ahead of it, a failed export does not change it, and
+/// another document proposes its own name.
+#[test]
+fn pdf_export_proposes_the_name_it_was_last_saved_under() {
+    use std::{cell::RefCell, rc::Rc};
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let answer: Rc<RefCell<Option<String>>> = Rc::default();
+    let (seen, reply) = (asked.clone(), answer.clone());
+    app.answer_dialogs(move |request| {
+        let craft_dialogs::Request::File(dialog) = request else { return craft_dialogs::Answer::Cancelled };
+        seen.borrow_mut().push(dialog.file_name.clone().unwrap_or_default());
+        reply.borrow().clone().map_or(craft_dialogs::Answer::Cancelled, |path| craft_dialogs::Answer::Paths(vec![path.into()]))
+    });
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    let export = |app: &mut DesignApp| {
+        dialogs::open_pdf_export(app);
+        dialogs::confirm(app).unwrap();
+        app.settle_dialogs();
+    };
+    let last = || asked.borrow().last().cloned().unwrap_or_default();
+
+    app.run("file.new", json!({"title": "flyer"})).unwrap();
+    *answer.borrow_mut() = Some("/tmp/Proof.pdf".to_string());
+    export(&mut app);
+    assert_eq!(last(), "flyer.pdf", "the first export proposes the document's name");
+    export(&mut app);
+    assert_eq!(last(), "Proof.pdf", "the next export proposes the name the last one saved under");
+
+    // The scripted route takes its name from the same precedence the dialog does.
+    app.run("app.exportPdf", json!({"title": "Requested"})).unwrap();
+    app.settle_dialogs();
+    assert_eq!(last(), "Requested.pdf", "a supplied title names the file ahead of the remembered name");
+
+    // Only a write that succeeded names the next export.
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Err("read-only".into())));
+    assert!(menus::export_pdf(&mut app, &json!({"path": "/tmp/Failed.pdf"})).is_err(), "the writer fails");
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    export(&mut app);
+    assert_eq!(last(), "Proof.pdf", "a failed export leaves the name the last success used");
+
+    app.run("file.new", json!({"title": "catalog"})).unwrap();
+    export(&mut app);
+    assert_eq!(last(), "catalog.pdf", "another document proposes its own name");
+}
+
 #[test]
 fn file_open_and_place_start_beside_the_active_document() {
     use std::{cell::RefCell, path::PathBuf, rc::Rc};
@@ -2706,4 +2753,22 @@ fn a_save_waits_for_the_checks_of_linked_files() {
     app.run_waiting_save(true);
     assert!(app.waiting_save.is_none() && !app.session.active().unwrap().is_dirty(), "Esc saves without waiting");
     assert_ne!(std::fs::read(&doc).unwrap(), before);
+}
+
+/// The window keeps one interface scale from frame to frame at any UI Size. The framework's per-frame input sets egui's
+/// zoom too, so it has to carry the app's UI Size, or the two settings alternate and the whole UI flashes between two
+/// sizes (#3682, reported on macOS at a UI Size other than 100%).
+#[test]
+fn every_ui_size_keeps_one_zoom_from_frame_to_frame() {
+    for scale in [0.75_f32, 1.0, 1.25] {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.ui_scale = scale;
+        let mut h = crate::test_window::open_scaled(app, egui::vec2(1280.0, 800.0), 2.0);
+        let mut zooms = Vec::new();
+        for _ in 0..8 {
+            h.step();
+            zooms.push(h.ctx.zoom_factor());
+        }
+        assert!(zooms.iter().all(|zoom| (zoom - scale).abs() < 1e-3), "UI Size {scale}: the zoom per frame was {zooms:?}");
+    }
 }

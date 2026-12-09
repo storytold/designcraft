@@ -76,7 +76,8 @@ pub fn damage_with(old: &Document, new: &Document, cache: Option<&designcraft_co
                 stories.extend(text_stories(o));
             }
         }
-        let order = |v: &[Arc<Item>]| v.iter().map(|i| i.id).filter(|id| olds.contains_key(id) && news.contains_key(id)).collect::<Vec<_>>();
+        let order =
+            |v: &designcraft_doc::ItemList| v.iter().map(|i| i.id).filter(|id| olds.contains_key(id) && news.contains_key(id)).collect::<Vec<_>>();
         if order(&a.items) != order(&b.items) {
             // Reordered: repaint every item whose rank changed (cheap to over-approximate).
             for it in b.items.iter() {

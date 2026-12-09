@@ -1004,7 +1004,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Replace With", "החלפה ב"),
     ("Right-click: stroke, groups", "לחיצה ימנית: קו מתאר, קבוצות"),
     ("Ruler Units", "יחידות סרגל"),
-    ("Saves which bars show and where the panels are.", "שומר אילו סרגלים מוצגים והיכן ממוקמות החלוניות."),
+    ("Saves which bars show and where the panels are.", "שמירת הסרגלים המוצגים ומיקום החלוניות."),
     (
         "Select an object or text to color its fill or stroke.",
         "יש לבחור אובייקט או טקסט כדי לצבוע את המילוי או קו המתאר שלו.",
