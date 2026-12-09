@@ -1,4 +1,4 @@
-use super::common::{change_type, uid, with_props, xref_format_self};
+use super::common::{change_type, color_percent, uid, with_props, xref_format_self};
 use super::{CHAR_BUILTINS, CharFormat, El, Ex, ListType, NO_CHAR_ID, Node, PARA_BUILTINS, ParaAttrs, ParaFormat, Story, TOC_STYLE_ID, names, st};
 
 impl<'a> Ex<'a> {
@@ -30,6 +30,8 @@ impl<'a> Ex<'a> {
         crate::xml::from_craft(model.to_el(|| self.fresh()))
     }
 
+    /// The document's footnote options as IDML's `FootnoteOption` (custom marks written as Symbols,
+    /// InDesign's nearest style).
     pub(super) fn footnote_option_el(&self) -> El {
         let o = &self.d.footnote_options;
         let marker = if o.ref_char_style == st::NO_CHAR_STYLE {
@@ -39,6 +41,9 @@ impl<'a> Ex<'a> {
         };
         let restart = names::NOTE_RESTART.iter().find(|r| r.0 == o.restart).map_or("DontRestart", |r| r.1);
         let affix = names::NOTE_AFFIX.iter().find(|r| r.0 == o.affix_in).map_or("NoPrefixSuffix", |r| r.1);
+        // Custom marks: InDesign's nearest style is Symbols; the marks themselves go in a document
+        // label (`FOOTNOTE_MARKS_LABEL`) for DesignCraft to read back.
+        let style = if o.custom().is_some() { designcraft_doc::NumberStyle::Symbols } else { o.style };
         let values = craft_idml::model::FootnotePreferences {
             start_at: Some(f64::from(o.start_at)),
             prefix: Some(o.prefix.clone()),
@@ -53,12 +58,12 @@ impl<'a> Ex<'a> {
             span_columns: Some(o.span_columns),
             rule_on: Some(o.rule.on),
             rule_weight: Some(o.rule.weight),
-            rule_tint: Some(f64::from(o.rule.tint) * 100.0),
+            rule_tint: Some(color_percent(o.rule.tint)),
             rule_left_indent: Some(o.rule.left_indent),
             rule_width: Some(o.rule.width),
             rule_offset: Some(o.rule.offset),
             rule_color: Some(self.sw(&o.rule.color)),
-            numbering_style: Some(names::number_style_out(o.style).into()),
+            numbering_style: Some(names::number_style_out(style).into()),
             restart_numbering: Some(restart.into()),
             show_prefix_suffix: Some(affix.into()),
             marker_positioning: Some(names::note_marker_out(o.ref_position).into()),
@@ -215,7 +220,7 @@ impl<'a> Ex<'a> {
         // Tracked changes wrap the text they mark.
         if let Some(kind) = change_type(f.over.change) {
             for c in csrs.iter_mut().filter(|c| c.name == "CharacterStyleRange" && !c.children.is_empty()) {
-                let mut ch = El::new("Change").attr("Self", self.fresh()).attr("ChangeType", kind);
+                let mut ch = crate::xml::from_craft(craft_idml::model::tracked_change_el(&self.fresh(), kind, Vec::new()));
                 ch.children = std::mem::take(&mut c.children);
                 c.push(ch);
             }
@@ -230,7 +235,7 @@ impl<'a> Ex<'a> {
                 Some(kind) => match c.children.last_mut() {
                     Some(Node::El(ch)) if ch.name == "Change" && ch.get("ChangeType") == Some(kind) => ch.push(El::new("Br")),
                     _ => {
-                        let mut ch = El::new("Change").attr("Self", self.fresh()).attr("ChangeType", kind);
+                        let mut ch = crate::xml::from_craft(craft_idml::model::tracked_change_el(&self.fresh(), kind, Vec::new()));
                         ch.push(El::new("Br"));
                         c.push(ch);
                     }
@@ -284,13 +289,12 @@ impl<'a> Ex<'a> {
         let page = x.page.clone().unwrap_or_else(|| "?".into());
         for (n, part) in t.split(designcraft_doc::xref::PAGE_NUM_BLOCK).enumerate() {
             if n > 0 {
-                c.push(
-                    El::new("TextVariableInstance")
-                        .attr("Self", self.fresh())
-                        .attr("Name", "<?AID 001b?>TV XRefPageNumber")
-                        .attr("ResultText", &page)
-                        .attr("AssociatedTextVariable", "dTextVariablen<?AID 001b?>TV XRefPageNumber"),
-                );
+                c.push(crate::xml::from_craft(craft_idml::model::text_variable_instance_el(
+                    &self.fresh(),
+                    "<?AID 001b?>TV XRefPageNumber",
+                    &page,
+                    "dTextVariablen<?AID 001b?>TV XRefPageNumber",
+                )));
             }
             if !part.is_empty() {
                 let mut content = El::new("Content");
@@ -402,12 +406,12 @@ impl<'a> Ex<'a> {
                         let fmt = self.d.xref_formats.iter().position(|ff| ff.name == x.format).map_or("n".to_string(), xref_format_self);
                         let mut c = self.csr_el(&f);
                         self.xref_content(&mut c, x);
-                        let mut src = El::new("CrossReferenceSource")
-                            .attr("Self", &me)
-                            .attr("AppliedFormat", fmt)
-                            .attr("Name", format!("Cross-Reference {}", self.xref_sources.len() + 1))
-                            .attr("Hidden", "false");
-                        src.push(c);
+                        let src = crate::xml::from_craft(craft_idml::model::CrossReferenceSource::to_el(
+                            &me,
+                            &fmt,
+                            &format!("Cross-Reference {}", self.xref_sources.len() + 1),
+                            crate::xml::to_craft(&c),
+                        ));
                         csrs.push(src);
                         self.xref_sources.push((me, x.target));
                     }
@@ -416,13 +420,12 @@ impl<'a> Ex<'a> {
                     flush_content(&mut pending, &mut out);
                     if let Some(v) = self.d.text_variables.get(vi) {
                         let result = self.d.variable_value(vi, None).unwrap_or_else(|| format!("{}{}", v.before, v.after));
-                        out.push(Node::El(
-                            El::new("TextVariableInstance")
-                                .attr("Self", self.fresh())
-                                .attr("Name", &v.name)
-                                .attr("ResultText", result)
-                                .attr("AssociatedTextVariable", format!("dTextVariablen{}", v.name)),
-                        ));
+                        out.push(Node::El(crate::xml::from_craft(craft_idml::model::text_variable_instance_el(
+                            &self.fresh(),
+                            &v.name,
+                            &result,
+                            &format!("dTextVariablen{}", v.name),
+                        ))));
                     }
                 } else if ch == designcraft_doc::NOTE_MARK {
                     // Editorial notes aren't written to IDML yet.

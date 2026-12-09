@@ -249,6 +249,35 @@ fn table_gradient_fill_exports_a_shading() {
     assert!(pdf.contains("/ShadingType 2") || pdf.contains("/ShadingType2"), "table fill must export a linear gradient");
 }
 
+/// A table edge's dashed stroke carries no dash array of its own, so matching the raw pattern
+/// exported it solid while the renderer dashed it -- the PDF disagreed with the screen (#1467,
+/// noted in review). The edge goes through `StrokeType::dashes` like every other stroke.
+#[test]
+fn a_dashed_table_edge_exports_dashed() {
+    let table = |kind: designcraft_doc::StrokeType| {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+        let mut t = designcraft_doc::Table::new(1, 1, 2, 0, 0, 200.0);
+        t.rows[0].height = 40.0;
+        t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        t.options.border.weight = 2.0;
+        t.options.border.kind = kind;
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        uncompressed(&d, PdfOptions::default())
+    };
+    // `d` is the PDF dash operator; krilla writes it `[a b]0 d`, with no space before the phase.
+    let ops = |pdf: &str| pdf.replace("]0 d", "] 0 d");
+
+    // Dashed with no pattern of its own: three weights on, two off, as the renderer draws it.
+    let dashed = ops(&table(designcraft_doc::StrokeType::Dashed { pattern: vec![] }));
+    assert!(dashed.contains("] 0 d"), "a dashed edge exports a dash array");
+    assert!(dashed.contains("[6 4] 0 d"), "three weights on, two off at weight 2");
+
+    // A solid edge still writes no dash array, so the check above means something.
+    assert!(!ops(&table(designcraft_doc::StrokeType::Solid)).contains("] 0 d"), "a solid edge exports none");
+}
+
 #[test]
 fn tables_export_cell_text() {
     let mut d = Document::new(&NewDocument::default());
@@ -522,7 +551,7 @@ fn archival_exports_keep_placed_images_without_interpolation() {
 }
 
 /// What a page draws: each glyph (its text and outline bounds) and each filled path's bounds.
-fn drawn(bytes: &[u8]) -> (Vec<(String, kurbo::Rect)>, Vec<kurbo::Rect>) {
+fn drawn(bytes: &[u8]) -> (Vec<(String, kurbo::Point)>, Vec<kurbo::Rect>) {
     use hayro_interpret::font::Glyph;
     use hayro_interpret::{
         BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
@@ -530,7 +559,7 @@ fn drawn(bytes: &[u8]) -> (Vec<(String, kurbo::Rect)>, Vec<kurbo::Rect>) {
     };
     use kurbo::Shape as _;
     #[derive(Default)]
-    struct Rec(Vec<(String, kurbo::Rect)>, Vec<kurbo::Rect>);
+    struct Rec(Vec<(String, kurbo::Point)>, Vec<kurbo::Rect>);
     impl Device<'_> for Rec {
         fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
         fn set_blend_mode(&mut self, _: BlendMode) {}
@@ -539,17 +568,13 @@ fn drawn(bytes: &[u8]) -> (Vec<(String, kurbo::Rect)>, Vec<kurbo::Rect>) {
         }
         fn push_clip_path(&mut self, _: &ClipPath) {}
         fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
-        fn draw_glyph(&mut self, g: &Glyph<'_>, _: kurbo::Affine, _: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {
+        fn draw_glyph(&mut self, g: &Glyph<'_>, xf: kurbo::Affine, glyph_xf: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {
             let text = match g.as_unicode() {
                 Some(hayro_cmap::BfString::Char(c)) => c.to_string(),
                 Some(hayro_cmap::BfString::String(s)) => s,
                 None => String::new(),
             };
-            let bounds = match g {
-                Glyph::Outline(o) => o.outline().bounding_box(),
-                Glyph::Type3(_) => kurbo::Rect::ZERO,
-            };
-            self.0.push((text, bounds));
+            self.0.push((text, xf * glyph_xf * kurbo::Point::ORIGIN));
         }
         fn draw_image(&mut self, _: Image<'_, '_>, _: kurbo::Affine) {}
         fn pop_clip_path(&mut self) {}
@@ -666,8 +691,67 @@ fn pdfa_leaves_out_form_fields_added_after_validation() {
     assert!(a.warnings.iter().any(|w| w.contains("PDF/A-2b") && w.contains("left out")), "{:?}", a.warnings);
 }
 
+/// A text frame converted to a form field kept drawing its text into the page, under the field's
+/// opaque widget: hidden in a viewer, but still in the file for anyone who moves the field or
+/// extracts the text (#2810). Where the fields are left out (PDF/X), the text is all there is.
 #[test]
-fn missing_glyphs_print_as_boxes() {
+fn a_form_fields_frame_text_is_not_hidden_under_its_widget() {
+    let mut d = doc_with_a_text_field();
+    let lid = d.default_layer();
+    d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 300.0, 80.0), lid, "Visible label", ParaFormat::default()).unwrap();
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("/AcroForm"), "the field is exported");
+    let text = extract_text(&bytes).concat();
+    assert!(text.contains("Visible label"), "other text stays: {text:?}");
+    assert!(!text.contains("private"), "the field's frame text must not be in the PDF: {text:?}");
+    let opts = PdfOptions { standard: Standard::PdfX4, created: Some(1_700_000_000), ..Default::default() };
+    let x4 = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+    assert!(extract_text(&x4.bytes).concat().contains("my private text"), "without the field, the text is drawn");
+}
+
+/// A page with a text frame converted to a text field holding "my private text".
+fn doc_with_a_text_field() -> Document {
+    let mut d = Document::new(&NewDocument { pages: 1, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let (id, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 100.0, 300.0, 140.0), lid, "my private text", ParaFormat::default()).unwrap();
+    d.item_mut(id).unwrap().form_field = Some(designcraft_doc::FormField {
+        kind: designcraft_doc::FieldKind::TextField,
+        name: "name".into(),
+        value: String::new(),
+        options: Vec::new(),
+        multiline: false,
+        required: false,
+        font_size: 0.0,
+    });
+    d
+}
+
+#[test]
+fn a_field_that_cannot_be_added_keeps_its_frame_text() {
+    let d = doc_with_a_text_field();
+    let report = {
+        // As when the written file's structure isn't the kind forms::add_fields reads.
+        let _unreadable = crate::forms::unreadable_tests::unreadable();
+        export_pdf_with_report(&d, &Cache::new(), &PdfOptions::default()).unwrap()
+    };
+    assert!(report.warnings.iter().any(|w| w.contains("couldn't be added")), "{:?}", report.warnings);
+    assert!(!String::from_utf8_lossy(&report.bytes).contains("/AcroForm"), "no field to hide under");
+    let text = extract_text(&report.bytes).concat();
+    assert!(text.contains("my private text"), "the frame's text is drawn when its field can't be: {text:?}");
+}
+
+#[test]
+fn a_booklet_keeps_a_field_frames_text() {
+    // A booklet adds no form fields, so the text is the only thing showing the field.
+    let d = doc_with_a_text_field();
+    let report = export_booklet(&d, &Cache::new(), &BookletOptions::default()).unwrap();
+    assert!(!String::from_utf8_lossy(&report.bytes).contains("/AcroForm"), "a booklet adds no fields");
+    let text = extract_text(&report.bytes).concat();
+    assert!(text.contains("my private text"), "{text:?}");
+}
+
+#[test]
+fn missing_glyphs_print_as_the_fonts_notdef() {
     // Source Serif 4 lacks 語: its .notdef box is drawn as a path, not as a .notdef glyph
     // (which PDF/A and PDF/UA forbid).
     let boxes = |paths: &[kurbo::Rect]| paths.iter().filter(|r| r.width() > 1.0 && r.width() < 12.0 && r.height() > 3.0 && r.height() < 12.0).count();
@@ -678,7 +762,7 @@ fn missing_glyphs_print_as_boxes() {
     assert_eq!(boxes(&paths), 1, "{paths:?}");
     let a = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { standard: Standard::PdfA2b, ..Default::default() });
     assert!(a.is_ok(), "PDF/A takes the box: {:?}", a.err());
-    // A font whose .notdef is empty: the box DesignCraft draws for it.
+    // A font whose .notdef is empty prints nothing there, as InDesign exports it.
     const FAMILY: &str = "DC Test PDF Empty Notdef";
     let font = designcraft_fonts::testing::font_mapping(FAMILY, &[('a', 'a'), ('b', 'b')]).unwrap();
     designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::with_empty_notdef(font).unwrap());
@@ -687,7 +771,15 @@ fn missing_glyphs_print_as_boxes() {
     d.story_mut(sid).unwrap().format_chars(0.."a語b".len(), |f| f.over.font_family = Some(FAMILY.into()));
     let (glyphs, paths) = drawn(&export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap());
     assert_eq!(glyphs.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["a", "b"], "{glyphs:?}");
-    assert_eq!(boxes(&paths), 1, "{paths:?}");
+    assert_eq!(boxes(&paths), 0, "{paths:?}");
+    // The empty .notdef still takes its advance: `b` stays where the layout puts it.
+    let cs = designcraft_compose::compose_story(&d, sid, &designcraft_compose::ComposeOptions::default());
+    let line = &cs.frames[0].lines[0];
+    let x = |c: char| line.glyphs.iter().find(|g| g.rendered_char == c).unwrap().x;
+    let notdef = line.glyphs.iter().find(|g| g.gid == 0).unwrap();
+    assert!(notdef.adv > 0.0 && x('b') - x('a') > notdef.adv, "the .notdef has an advance");
+    let pdf_gap = glyphs[1].1.x - glyphs[0].1.x;
+    assert!((pdf_gap - (x('b') - x('a'))).abs() < 0.01, "pdf {pdf_gap}, layout {}", x('b') - x('a'));
 }
 
 #[test]
@@ -717,6 +809,411 @@ fn fills_open_contours_without_changing_strokes() {
     d.item_mut(id).unwrap().path.subpaths[0].closed = false;
     let (_, paths) = drawn(&export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap());
     assert!(paths.iter().any(|r| (r.width() - 22.0).abs() < 0.01 && (r.height() - 17.0).abs() < 0.01), "{paths:?}");
+}
+
+/// Anchor, at byte `at` of `host` (at most its end), a 300 pt wide text frame `h` high (above the
+/// line) showing a new story with `text`; returns that story.
+fn anchor_text_frame(d: &mut Document, host: designcraft_doc::StoryId, at: usize, text: &str, h: f64) -> designcraft_doc::StoryId {
+    let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, h), d.default_layer(), text, ParaFormat::default()).unwrap();
+    let it = d.item(fid).unwrap().clone();
+    d.spread_mut(SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != fid);
+    let above = designcraft_doc::AnchorPosition::AboveLine { align: Default::default(), space_before: 0.0, space_after: 0.0 };
+    d.story_mut(host).unwrap().insert_object(at, designcraft_doc::AnchoredObject::new(it, above));
+    sid
+}
+
+/// The structure tree as text: each element as `Tag(…)` around its children, marked content as
+/// the text it shows on the first page.
+fn structure(bytes: &[u8]) -> String {
+    use hayro_interpret::font::Glyph;
+    use hayro_interpret::hayro_syntax::Pdf;
+    use hayro_interpret::hayro_syntax::object::{Dict, Name, Object};
+    use hayro_interpret::{
+        BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
+        interpret_page,
+    };
+    #[derive(Default)]
+    struct Marked {
+        open: Vec<Option<i32>>,
+        text: std::collections::HashMap<i32, String>,
+    }
+    impl Device<'_> for Marked {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+        fn set_blend_mode(&mut self, _: BlendMode) {}
+        fn draw_path(&mut self, _: &kurbo::BezPath, _: kurbo::Affine, _: &Paint<'_>, _: &PathDrawMode) {}
+        fn push_clip_path(&mut self, _: &ClipPath) {}
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, g: &Glyph<'_>, _: kurbo::Affine, _: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {
+            let Some(id) = self.open.iter().rev().find_map(|m| *m) else { return };
+            let t = self.text.entry(id).or_default();
+            match g.as_unicode() {
+                Some(hayro_cmap::BfString::Char(c)) => t.push(c),
+                Some(hayro_cmap::BfString::String(s)) => t.push_str(&s),
+                None => t.push('\u{FFFD}'),
+            }
+        }
+        fn draw_image(&mut self, _: Image<'_, '_>, _: kurbo::Affine) {}
+        fn pop_clip_path(&mut self) {}
+        fn pop_transparency_group(&mut self) {}
+        fn begin_marked_content(&mut self, _: &[u8], mcid: Option<i32>) {
+            self.open.push(mcid);
+        }
+        fn end_marked_content(&mut self) {
+            self.open.pop();
+        }
+    }
+    fn walk(o: Object<'_>, m: &Marked, out: &mut String) {
+        match o {
+            Object::Number(n) => out.push_str(m.text.get(&(n.as_i64() as i32)).map_or("", String::as_str)),
+            Object::Array(a) => a.iter::<Object<'_>>().for_each(|k| walk(k, m, out)),
+            Object::Dict(d) => match (d.get::<i32>(b"MCID"), d.get::<Name<'_>>(b"S")) {
+                (Some(id), _) => out.push_str(m.text.get(&id).map_or("", String::as_str)),
+                (None, Some(s)) => {
+                    out.push_str(s.as_str());
+                    out.push('(');
+                    if let Some(k) = d.get::<Object<'_>>(b"K") {
+                        walk(k, m, out);
+                    }
+                    out.push(')');
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    let pdf = Pdf::new(bytes.to_vec()).expect("parse");
+    let cache = InterpreterCache::new();
+    let mut ctx = Context::new(kurbo::Affine::IDENTITY, kurbo::Rect::new(0.0, 0.0, 1.0, 1.0), &cache, pdf.xref(), InterpreterSettings::default());
+    let mut m = Marked::default();
+    interpret_page(&pdf.pages()[0], &mut ctx, &mut m);
+    let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).expect("catalog");
+    let root = catalog.get::<Dict<'_>>(b"StructTreeRoot").expect("structure tree");
+    let mut out = String::new();
+    walk(root.get::<Object<'_>>(b"K").expect("elements"), &m, &mut out);
+    out
+}
+
+#[test]
+fn anchored_text_frames_are_tagged_as_stories_of_their_own() {
+    let mut d = doc_with_text("Host words");
+    let host = d.spreads[0].items[0].text_frame().unwrap().story;
+    let inner = anchor_text_frame(&mut d, host, usize::MAX, "Inner words", 120.0);
+    anchor_text_frame(&mut d, inner, usize::MAX, "Deeper words", 40.0);
+    d.check().unwrap();
+    let text = extract_text(&export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap());
+    assert!(text[0].contains("Host") && text[0].contains("Inner") && text[0].contains("Deeper"), "{text:?}");
+    // A paragraph element per story: the anchored text isn't marked content of its host's paragraph.
+    let s = uncompressed(&d, PdfOptions { tagged: true, ..Default::default() });
+    assert_eq!(s.matches("/Type/StructElem/S/P/").count(), 3, "{s}");
+}
+
+/// A screen reader reads an anchored text frame's story where it is anchored, not after all of
+/// its host's text.
+#[test]
+fn anchored_text_frames_are_read_at_their_anchors() {
+    let mut d = doc_with_text("Before after\nNext paragraph");
+    let host = d.spreads[0].items[0].text_frame().unwrap().story;
+    let inner = anchor_text_frame(&mut d, host, "Before ".len(), "Inner words", 120.0);
+    anchor_text_frame(&mut d, inner, "Inner ".len(), "Deeper words", 40.0);
+    d.check().unwrap();
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    // Inside the paragraph that holds the anchor, between the text before and after it.
+    let tree = structure(&bytes).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(tree, "Document(P(Before P(Inner P(Deeper words)words)after)P(Next paragraph))");
+}
+
+/// `/ListNumbering` values of every `/L` structure element in reading order.
+fn list_numberings(bytes: &[u8]) -> Vec<String> {
+    use hayro_interpret::hayro_syntax::Pdf;
+    use hayro_interpret::hayro_syntax::object::{Dict, Name, Object};
+
+    fn attr_numbering(d: &Dict<'_>) -> Option<String> {
+        let extract = |attr: &Dict<'_>| attr.get::<Name<'_>>(b"ListNumbering").map(|n| n.as_str().to_string());
+        match d.get::<Object<'_>>(b"A")? {
+            Object::Dict(attr) => extract(&attr),
+            Object::Array(arr) => arr.iter::<Dict<'_>>().find_map(|attr| extract(&attr)),
+            _ => None,
+        }
+    }
+
+    fn walk(o: Object<'_>, out: &mut Vec<String>) {
+        match o {
+            Object::Array(a) => a.iter::<Object<'_>>().for_each(|k| walk(k, out)),
+            Object::Dict(d) => {
+                if d.get::<Name<'_>>(b"S").is_some_and(|s| s.as_str() == "L") {
+                    out.push(attr_numbering(&d).unwrap_or_default());
+                }
+                if let Some(k) = d.get::<Object<'_>>(b"K") {
+                    walk(k, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let pdf = Pdf::new(bytes.to_vec()).expect("parse");
+    let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).expect("catalog");
+    let root = catalog.get::<Dict<'_>>(b"StructTreeRoot").expect("structure tree");
+    let mut out = Vec::new();
+    walk(root.get::<Object<'_>>(b"K").expect("elements"), &mut out);
+    out
+}
+
+#[test]
+fn tagged_bulleted_and_two_level_numbered_lists() {
+    use designcraft_doc::{ListType, NumberStyle, ParaAttrs};
+
+    // Bulleted list with default tab separator, then non-tab space separator (label & body stay split).
+    for (sep, want) in [
+        (None, "Document(L(LI(Lbl(•)LBody(Alpha))LI(Lbl(•)LBody(Beta))))"),
+        (Some(" "), "Document(L(LI(Lbl(• )LBody(Alpha))LI(Lbl(• )LBody(Beta))))"),
+    ] {
+        let mut d = doc_with_text("Alpha\nBeta");
+        let sid = *d.stories.keys().next().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_paras(0..st.len(), |f| {
+            f.para.list_type = Some(ListType::Bullets);
+            f.para.list_separator = sep.map(str::to_string);
+        });
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+        assert_eq!(structure(&bytes), want, "sep={sep:?}");
+        assert_eq!(list_numberings(&bytes), ["Disc"], "sep={sep:?}");
+    }
+
+    for (bullet, want_num) in [("◦", "Circle"), ("▪", "Square"), ("–", "None")] {
+        let mut d = doc_with_text("One");
+        let sid = *d.stories.keys().next().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_paras(0..st.len(), |f| {
+            f.para.list_type = Some(ListType::Bullets);
+            f.para.bullet_char = Some(bullet.into());
+        });
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+        assert_eq!(list_numberings(&bytes), [want_num], "bullet={bullet}");
+    }
+
+    // Two-level numbered list: nested level sits as an L inside the parent item's LBody.
+    let mut d = doc_with_text("First\nSub one\nSub two\nSecond");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    for (p, (level, style)) in
+        st.paras.iter_mut().zip([(1, NumberStyle::Arabic), (2, NumberStyle::LowerLetters), (2, NumberStyle::LowerLetters), (1, NumberStyle::Arabic)])
+    {
+        p.para = ParaAttrs {
+            list_type: Some(ListType::Numbers),
+            list_level: Some(level),
+            number_style: Some(style),
+            number_expression: Some("^#.^t".into()),
+            ..Default::default()
+        };
+    }
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(
+        structure(&bytes),
+        "Document(L(LI(Lbl(1.)LBody(FirstL(LI(Lbl(a.)LBody(Sub one))LI(Lbl(b.)LBody(Sub two)))))LI(Lbl(2.)LBody(Second))))"
+    );
+    assert_eq!(list_numberings(&bytes), ["Decimal", "LowerAlpha"]);
+
+    for (style, want_num) in
+        [(NumberStyle::UpperRoman, "UpperRoman"), (NumberStyle::LowerRoman, "LowerRoman"), (NumberStyle::UpperLetters, "UpperAlpha")]
+    {
+        let mut d = doc_with_text("One");
+        let sid = *d.stories.keys().next().unwrap();
+        let st = d.story_mut(sid).unwrap();
+        st.format_paras(0..st.len(), |f| {
+            f.para.list_type = Some(ListType::Numbers);
+            f.para.number_style = Some(style);
+        });
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+        assert_eq!(list_numberings(&bytes), [want_num], "style={style:?}");
+    }
+}
+
+#[test]
+fn tagged_export_tag_li_and_numbered_headings() {
+    use designcraft_doc::{ExportTag, ListType, ParagraphStyle};
+
+    // Export Tag `li` on plain paragraphs produces L/LI/LBody with /ListNumbering /None and no empty Lbl.
+    let mut d = doc_with_text("One\nTwo");
+    d.styles_mut().paragraph.push(ParagraphStyle {
+        name: "ListItem".into(),
+        based_on: None,
+        next_style: None,
+        para: Default::default(),
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    d.styles_mut().export_tags.insert("p:ListItem".into(), ExportTag { tag: "li".into(), ..Default::default() });
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    for p in &mut st.paras {
+        p.style = "ListItem".into();
+    }
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(L(LI(LBody(One))LI(LBody(Two))))");
+    assert_eq!(list_numberings(&bytes), ["None"]);
+
+    // Numbered heading keeps its heading tag and keeps its number inside H1.
+    let mut d = doc_with_text("Chapter");
+    d.styles_mut().paragraph.push(ParagraphStyle {
+        name: "NumHeading".into(),
+        based_on: None,
+        next_style: None,
+        para: designcraft_doc::ParaAttrs { list_type: Some(ListType::Numbers), ..Default::default() },
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    d.styles_mut().export_tags.insert("p:NumHeading".into(), ExportTag { tag: "h1".into(), ..Default::default() });
+    let sid = *d.stories.keys().next().unwrap();
+    d.story_mut(sid).unwrap().paras[0].style = "NumHeading".into();
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(H1(1.Chapter))");
+    assert!(list_numberings(&bytes).is_empty());
+}
+
+#[test]
+fn tagged_list_boundaries_nesting_and_embedded_content() {
+    use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource, ListType, ParaAttrs};
+
+    // Bullet list followed by numbered list produces two separate L elements.
+    let mut d = doc_with_text("Bullet\nNumber");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.list_type = Some(ListType::Bullets);
+    st.paras[1].para.list_type = Some(ListType::Numbers);
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(L(LI(Lbl(•)LBody(Bullet)))L(LI(Lbl(1.)LBody(Number))))");
+    assert_eq!(list_numberings(&bytes), ["Disc", "Decimal"]);
+
+    // Named lists A then B, and a restarted list (`start_at = 1`), open distinct L elements.
+    let mut d = doc_with_text("A1\nB1\nR1\nR2");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("A".into()), ..Default::default() };
+    st.paras[1].para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("B".into()), ..Default::default() };
+    st.paras[2].para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("B".into()), start_at: Some(Some(1)), ..Default::default() };
+    st.paras[3].para = ParaAttrs { list_type: Some(ListType::Numbers), list_name: Some("B".into()), ..Default::default() };
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(L(LI(Lbl(1.)LBody(A1)))L(LI(Lbl(1.)LBody(B1)))L(LI(Lbl(1.)LBody(R1))LI(Lbl(2.)LBody(R2))))");
+
+    // Non-1 explicit restart (`start_at = 10`) splits into a new L, while ordinary continuation (`start_at = None`) stays in the same L.
+    let mut d = doc_with_text("First\nSecond\nTenth\nEleventh");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.format_paras(0..st.len(), |f| f.para.list_type = Some(ListType::Numbers));
+    st.paras[2].para.start_at = Some(Some(10));
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(
+        structure(&bytes),
+        "Document(L(LI(Lbl(1.)LBody(First))LI(Lbl(2.)LBody(Second)))L(LI(Lbl(10.)LBody(Tenth))LI(Lbl(11.)LBody(Eleventh))))"
+    );
+    assert_eq!(list_numberings(&bytes), ["Decimal", "Decimal"]);
+
+    // A blank non-list paragraph splits a list into two Ls (the numbering carries on: 1., 2.), whereas a blank list paragraph keeps one L.
+    let mut d = doc_with_text("One\n\nTwo");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.list_type = Some(ListType::Numbers);
+    st.paras[2].para.list_type = Some(ListType::Numbers);
+    let split = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&split), "Document(L(LI(Lbl(1.)LBody(One)))L(LI(Lbl(2.)LBody(Two))))");
+    d.story_mut(sid).unwrap().paras[1].para.list_type = Some(ListType::Numbers);
+    let kept = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&kept), "Document(L(LI(Lbl(1.)LBody(One))LI(Lbl(2.)LBody(Two))))");
+
+    // An intervening visible table splits a list (whether its anchor paragraph has list_type None or inherits one),
+    // while a deleted table paragraph does not.
+    let mut d = doc_with_text("One\nTwo");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.format_paras(0..st.len(), |f| f.para.list_type = Some(ListType::Bullets));
+    let t = designcraft_doc::Table::new(1, 1, 1, 0, 0, 200.0);
+    let anchor = st.insert_table("One".len(), t);
+    let inherited = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&inherited), "Document(L(LI(Lbl(•)LBody(One)))L(LI(Lbl(•)LBody(Two))))");
+    assert_eq!(list_numberings(&inherited), ["Disc", "Disc"]);
+    d.story_mut(sid).unwrap().paras[1].para.list_type = Some(ListType::None);
+    let non_list = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&non_list), "Document(L(LI(Lbl(•)LBody(One)))L(LI(Lbl(•)LBody(Two))))");
+    assert_eq!(list_numberings(&non_list), ["Disc", "Disc"]);
+    d.story_mut(sid).unwrap().format_chars(anchor..anchor + designcraft_doc::TABLE_ANCHOR.len_utf8() + 1, |f| {
+        f.over.change = Some(designcraft_doc::ChangeMark::Deleted);
+    });
+    let deleted = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&deleted), "Document(L(LI(Lbl(•)LBody(One))LI(Lbl(•)LBody(Two))))");
+    assert_eq!(list_numberings(&deleted), ["Disc"]);
+
+    // An intervening non-list column-break paragraph splits a numbered list into two L elements; the numbering carries on.
+    let mut d = doc_with_text(&format!("One\n{}\nTwo", designcraft_doc::story::COLUMN_BREAK));
+    let fid = d.spreads[0].items[0].id;
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.list_type = Some(ListType::Numbers);
+    st.paras[2].para.list_type = Some(ListType::Numbers);
+    let col_break = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&col_break), "Document(L(LI(Lbl(1.)LBody(One)))L(LI(Lbl(2.)LBody(Two))))");
+    assert_eq!(list_numberings(&col_break), ["Decimal", "Decimal"]);
+
+    // A tracked-deleted blank paragraph keeps numbering continuous (1., 2.) and stays in one L.
+    let mut d = doc_with_text("One\n\nTwo");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.list_type = Some(ListType::Numbers);
+    st.paras[2].para.list_type = Some(ListType::Numbers);
+    st.format_chars(4..5, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    let deleted_blank = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&deleted_blank), "Document(L(LI(Lbl(1.)LBody(One))LI(Lbl(2.)LBody(Two))))");
+    assert_eq!(list_numberings(&deleted_blank), ["Decimal"]);
+
+    // A non-list paragraph whose text is tracked-deleted without deleting its return splits the list into two Ls; the numbering carries on.
+    let mut d = doc_with_text("One\nGone\nTwo");
+    let sid = *d.stories.keys().next().unwrap();
+    let st = d.story_mut(sid).unwrap();
+    st.paras[0].para.list_type = Some(ListType::Numbers);
+    st.paras[2].para.list_type = Some(ListType::Numbers);
+    st.format_chars(4..8, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    let deleted_text = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&deleted_text), "Document(L(LI(Lbl(1.)LBody(One)))L(LI(Lbl(2.)LBody(Two))))");
+    assert_eq!(list_numberings(&deleted_text), ["Decimal", "Decimal"]);
+
+    // Level jump 1 -> 3 -> 2 -> 1 keeps every nested L inside the previous LI's LBody.
+    let mut d = doc_with_text("Top\nDeep\nMid\nBack");
+    let sid = *d.stories.keys().next().unwrap();
+    for (p, lvl) in d.story_mut(sid).unwrap().paras.iter_mut().zip([1, 3, 2, 1]) {
+        p.para = ParaAttrs { list_type: Some(ListType::Numbers), list_level: Some(lvl), ..Default::default() };
+    }
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(L(LI(Lbl(1.)LBody(TopL(LI(Lbl(1.)LBody(Deep)))L(LI(Lbl(1.)LBody(Mid)))))LI(Lbl(2.)LBody(Back))))");
+
+    // Starting at level 2 then dropping to level 1 closes the level 2 list at the document root.
+    let mut d = doc_with_text("Sub\nMain");
+    let sid = *d.stories.keys().next().unwrap();
+    for (p, lvl) in d.story_mut(sid).unwrap().paras.iter_mut().zip([2, 1]) {
+        p.para = ParaAttrs { list_type: Some(ListType::Bullets), list_level: Some(lvl), ..Default::default() };
+    }
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(structure(&bytes), "Document(L(LI(Lbl(•)LBody(Sub)))L(LI(Lbl(•)LBody(Main))))");
+
+    // Anchored text frame at byte 0 and link annotation go inside LBody, leaving only the bullet in Lbl.
+    let mut d = doc_with_text("Before visit after");
+    let host = *d.stories.keys().next().unwrap();
+    d.story_mut(host).unwrap().format_paras(0.."Before visit after".len(), |f| {
+        f.para.list_type = Some(ListType::Bullets);
+        f.para.list_separator = Some(" ".into());
+    });
+    anchor_text_frame(&mut d, host, 0, "Anchored", 40.0);
+    // `anchor_text_frame` shifted text by the anchor mark.
+    let visit_at = d.story(host).unwrap().text.find("visit").unwrap();
+    d.hyperlinks.push(Hyperlink {
+        id: 1,
+        name: "visit".into(),
+        source: HyperlinkSource::Text { story: host, start: visit_at, end: visit_at + "visit".len() },
+        dest: HyperlinkDest::Url("https://example.com".into()),
+    });
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    // `OBJECT_MARK` at byte 0 emits a carrier space glyph before the anchored frame.
+    assert_eq!(structure(&bytes), "Document(L(LI(Lbl(• )LBody( P(Anchored)Before visit afterLink()))))");
 }
 
 #[test]
@@ -781,6 +1278,103 @@ fn small_caps_and_small_cap_figures_extract_as_typed() {
     assert!(uncompressed(&d, PdfOptions::default()).contains("/ActualText"));
 }
 
+#[test]
+fn ordinary_lowercase_keeps_its_source_when_case_forms_share_a_glyph() {
+    const FAMILY: &str = "DC Test PDF Shared Case Glyph";
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_mapping(FAMILY, &[('a', 'A'), ('A', 'A')]).unwrap());
+    let mut d = doc_with_text("a");
+    let sid = *d.stories.keys().next().unwrap();
+    d.story_mut(sid).unwrap().format_chars(0..1, |f| f.over.font_family = Some(FAMILY.into()));
+    for tagged in [false, true] {
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged, ..Default::default() }).unwrap();
+        assert_eq!(extract_text(&bytes)[0], "a", "ordinary text is not All Caps, tagged={tagged}");
+    }
+}
+
+#[test]
+fn all_caps_extracts_complete_display_text_when_glyphs_are_reused() {
+    // The second paragraph reuses the first paragraph's uppercase glyphs for lowercase source
+    // letters. Per-letter ActualText inside the structure span made poppler truncate it to `FE`.
+    let first = "THE SPRING ISSUE · NO. 01";
+    let second = "Feature · Design";
+    let mut d = doc_with_text(first);
+    let lid = d.default_layer();
+    let (_, second_story) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 120.0, 576.0, 180.0), lid, second, ParaFormat::default()).unwrap();
+    let first_story = *d.stories.keys().next().unwrap();
+    for (sid, len) in [(first_story, first.len()), (second_story, second.len())] {
+        d.story_mut(sid).unwrap().format_paras(0..len, |f| {
+            f.chars.font_family = Some("Source Sans 3".into());
+            f.chars.font_style = Some("Semibold".into());
+            f.chars.size = Some(9.0);
+            f.chars.capitalization = Some(designcraft_doc::Capitalization::AllCaps);
+            f.chars.tracking = Some(160.0);
+        });
+    }
+    for tagged in [false, true] {
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, tagged, ..Default::default() }).unwrap();
+        let text = extract_text(&bytes)[0].clone();
+        assert!(text.contains("THE SPRING ISSUE · NO. 01"), "tagged={tagged}: {text}");
+        assert!(text.contains("FEATURE · DESIGN"), "tagged={tagged}: {text}");
+        let raw = String::from_utf8_lossy(&bytes);
+        assert!(!raw.contains("/ActualText"), "display capitalization needs no alternate spelling, tagged={tagged}");
+    }
+}
+
+#[test]
+fn all_caps_and_ordinary_text_keep_complete_structure_with_a_shared_glyph() {
+    const FAMILY: &str = "DC Test PDF Shared Case Tagged";
+    designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_mapping(FAMILY, &[('a', 'A'), ('A', 'A')]).unwrap());
+    for ordinary_first in [true, false] {
+        let mut d = doc_with_text("a");
+        let first_story = *d.stories.keys().next().unwrap();
+        let (_, second_story) =
+            d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 120.0, 576.0, 180.0), d.default_layer(), "a", ParaFormat::default()).unwrap();
+        for (sid, all_caps) in [(first_story, !ordinary_first), (second_story, ordinary_first)] {
+            d.story_mut(sid).unwrap().format_chars(0..1, |f| {
+                f.over.font_family = Some(FAMILY.into());
+                f.over.capitalization = all_caps.then_some(designcraft_doc::Capitalization::AllCaps);
+            });
+        }
+        let first = designcraft_compose::compose_story(&d, first_story, &Default::default());
+        let second = designcraft_compose::compose_story(&d, second_story, &Default::default());
+        assert_eq!(first.frames[0].lines[0].glyphs[0].gid, second.frames[0].lines[0].glyphs[0].gid);
+        let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, tagged: true, ..Default::default() }).unwrap();
+        let expected = if ordinary_first { "aA" } else { "Aa" };
+        assert_eq!(extract_text(&bytes)[0].split_whitespace().collect::<String>(), expected, "ordinary_first={ordinary_first}");
+        let raw = String::from_utf8_lossy(&bytes);
+        assert!(!raw.contains("/ActualText"), "each spelling has its own ToUnicode map, ordinary_first={ordinary_first}: {raw}");
+    }
+}
+
+#[test]
+fn all_caps_uses_display_text_when_opentype_substitutes_an_alternate_glyph() {
+    // `c2sc` maps the capital to a small-cap alternate, not the cmap-default capital glyph.
+    // The ordinary capital establishes that alternate's Unicode mapping before All Caps reuses it.
+    let mut d = doc_with_text("A");
+    let first_story = *d.stories.keys().next().unwrap();
+    let (_, second_story) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 120.0, 576.0, 180.0), d.default_layer(), "a", ParaFormat::default()).unwrap();
+    d.story_mut(first_story).unwrap().format_chars(0..1, |f| {
+        f.over.font_family = Some("Source Sans 3".into());
+        f.over.otf_features = Some(vec!["c2sc".into()]);
+    });
+    d.story_mut(second_story).unwrap().format_chars(0..1, |f| {
+        f.over.font_family = Some("Source Sans 3".into());
+        f.over.otf_features = Some(vec!["c2sc".into()]);
+        f.over.capitalization = Some(designcraft_doc::Capitalization::AllCaps);
+    });
+    let first = designcraft_compose::compose_story(&d, first_story, &Default::default());
+    let second = designcraft_compose::compose_story(&d, second_story, &Default::default());
+    let first_gid = first.frames[0].lines[0].glyphs[0].gid;
+    let second_gid = second.frames[0].lines[0].glyphs[0].gid;
+    assert_eq!(first_gid, second_gid, "the fixture must share the small-cap alternate");
+
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { compress: false, tagged: true, ..Default::default() }).unwrap();
+    assert_eq!(extract_text(&bytes)[0].split_whitespace().collect::<String>(), "AA");
+    let raw = String::from_utf8_lossy(&bytes);
+    assert!(!raw.contains("/ActualText"), "All Caps and the ordinary capital share one displayed spelling: {raw}");
+}
+
 /// Links and buttons from an imported document still go through the export allowlist.
 #[test]
 fn link_annotation_export_refuses_non_web_schemes() {
@@ -813,6 +1407,139 @@ fn link_annotation_export_refuses_non_web_schemes() {
     assert!(s.contains("https://example.com/button") && s.contains("https://example.com/link"), "safe links export: {s}");
     assert!(!s.contains("file:///etc/passwd"), "a file URL is not exported: {s}");
     assert!(!s.contains("javascript:"), "a javascript URL is not exported: {s}");
+}
+
+/// A non-breaking hyphen the font lacks is drawn as its hyphen-minus, but the PDF's text keeps the
+/// original character, in body text and in a list label (a bullet) alike.
+#[test]
+fn a_substituted_non_breaking_hyphen_keeps_its_text() {
+    use designcraft_doc::ListType;
+    const FAMILY: &str = "DC Test PDF No NB Hyphen";
+    let font = designcraft_fonts::testing::font_mapping(FAMILY, &[('1', '1'), ('K', 'K'), ('-', '-'), (' ', ' ')]).unwrap();
+    designcraft_fonts::FontDb::global().add_font(font);
+    let text = "1\u{2011}K";
+    let mut d = doc_with_text(text);
+    let sid = *d.stories.keys().next().unwrap();
+    d.story_mut(sid).unwrap().format_paras(0..text.len(), |f| {
+        f.chars.font_family = Some(FAMILY.into());
+        f.para.list_type = Some(ListType::Bullets);
+        f.para.bullet_char = Some("\u{2011}".into());
+    });
+    let got = extract_text(&export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap()).concat();
+    assert_eq!(got.split_whitespace().collect::<String>(), "\u{2011}1\u{2011}K", "{got:?}");
+}
+
+/// Each page's annotations: the URI of the link (empty for none) and the rectangle (empty for
+/// none), so an annotation with neither still counts.
+fn page_links(bytes: Vec<u8>) -> Vec<Vec<(String, Vec<f32>)>> {
+    use craft_pdf::syntax::object::{Array, Dict};
+    let pdf = craft_pdf::syntax::Pdf::new(bytes).expect("parse");
+    pdf.pages()
+        .iter()
+        .map(|page| {
+            let Some(annots) = page.raw().get::<Array>(b"Annots") else { return Vec::new() };
+            annots
+                .iter::<Dict>()
+                .map(|a| {
+                    let uri = a.get::<Dict>(b"A").and_then(|a| a.get::<craft_pdf::syntax::object::String>(b"URI"));
+                    let uri = uri.map(|u| String::from_utf8_lossy(u.as_bytes()).into_owned()).unwrap_or_default();
+                    (uri, a.get::<Array>(b"Rect").map(|r| r.iter::<f32>().collect()).unwrap_or_default())
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A multi-state object draws only its active state, so only a link in that state goes into
+/// the PDF: a link in another state would be a clickable area over nothing (#2913 review).
+#[test]
+fn only_the_active_state_of_a_multi_state_object_links() {
+    use designcraft_doc::{Content, Hyperlink, HyperlinkDest, HyperlinkSource, Shape};
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let state = |d: &mut Document, r: Rect| Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
+    let (a, b) = (state(&mut d, Rect::new(100.0, 100.0, 200.0, 160.0)), state(&mut d, Rect::new(300.0, 100.0, 400.0, 160.0)));
+    let (aid, bid) = (a.id, b.id);
+    let mut group = Item::new(ItemId(d.alloc()), lid, Shape::Group, designcraft_geom::PathData::default());
+    group.content = Content::Group { items: vec![std::sync::Arc::new(a), std::sync::Arc::new(b)] };
+    group.states = vec!["A".into(), "B".into()];
+    let gid = group.id;
+    d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+    for (id, name, item) in [(1, "a", aid), (2, "b", bid)] {
+        d.hyperlinks.push(Hyperlink {
+            id,
+            name: name.into(),
+            source: HyperlinkSource::Item { id: item },
+            dest: HyperlinkDest::Url(format!("https://example.com/{name}")),
+        });
+    }
+    let links = |d: &Document| page_links(export_pdf(d, &Cache::new(), &PdfOptions::default()).unwrap()).concat();
+    // Each state links over itself: y 100 to 160 from the top of a 792 pt page.
+    let a = ("https://example.com/a".to_owned(), vec![100.0, 632.0, 200.0, 692.0]);
+    let b = ("https://example.com/b".to_owned(), vec![300.0, 632.0, 400.0, 692.0]);
+    assert_eq!(links(&d), [a], "state A shows");
+    d.item_mut(gid).unwrap().active_state = 1;
+    assert_eq!(links(&d), [b], "state B shows");
+}
+
+/// A hyperlink on a parent page's item or text links on every page that shows it, where it is
+/// drawn there; a page that hides its parent items has no link, nor has a hidden or nonprinting
+/// parent item, which the PDF does not draw (#2910).
+#[test]
+fn links_on_a_parent_page_link_on_its_pages() {
+    use designcraft_doc::story::PAGE_NUMBER;
+    use designcraft_doc::{Hyperlink, HyperlinkDest, HyperlinkSource, Shape};
+    let mut d = Document::new(&NewDocument { pages: 12, facing_pages: false, ..NewDocument::default() });
+    let lid = d.default_layer();
+    let rect = |r: Rect| designcraft_geom::shapes::rectangle(r);
+    let box_id = ItemId(d.alloc());
+    d.insert_item(SpreadRef::Parent(0), Item::new(box_id, lid, Shape::Rectangle, rect(Rect::new(100.0, 100.0, 200.0, 160.0))), None).unwrap();
+    let hidden_id = ItemId(d.alloc());
+    let mut hidden = Item::new(hidden_id, lid, Shape::Rectangle, rect(Rect::new(300.0, 100.0, 400.0, 160.0)));
+    hidden.hidden = true;
+    d.insert_item(SpreadRef::Parent(0), hidden, None).unwrap();
+    let unprinted_id = ItemId(d.alloc());
+    let mut unprinted = Item::new(unprinted_id, lid, Shape::Rectangle, rect(Rect::new(300.0, 200.0, 400.0, 260.0)));
+    unprinted.nonprinting = true;
+    d.insert_item(SpreadRef::Parent(0), unprinted, None).unwrap();
+    let folio = format!("{PAGE_NUMBER} Folio");
+    let (_, sid) = d.add_text_frame(SpreadRef::Parent(0), Rect::new(36.0, 700.0, 300.0, 740.0), lid, &folio, ParaFormat::default()).unwrap();
+    let word = folio.len() - 5;
+    for (id, name, source) in [
+        (1, "box", HyperlinkSource::Item { id: box_id }),
+        (2, "folio", HyperlinkSource::Text { story: sid, start: word, end: folio.len() }),
+        (3, "hidden", HyperlinkSource::Item { id: hidden_id }),
+        (4, "nonprinting", HyperlinkSource::Item { id: unprinted_id }),
+    ] {
+        d.hyperlinks.push(Hyperlink { id, name: name.into(), source, dest: HyperlinkDest::Url(format!("https://example.com/{name}")) });
+    }
+    std::sync::Arc::make_mut(&mut d.spreads[1]).pages[0].show_parent_items = false;
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap();
+    let pages = page_links(bytes);
+    assert_eq!(pages.len(), 12);
+    assert!(pages[1].is_empty(), "page 2 hides its parent items: {:?}", pages[1]);
+    let mut starts = Vec::new();
+    for (i, links) in pages.iter().enumerate().filter(|(i, _)| *i != 1) {
+        let uris: Vec<&str> = links.iter().map(|(u, _)| u.as_str()).collect();
+        assert_eq!(
+            uris,
+            ["https://example.com/box", "https://example.com/folio"],
+            "page {}: one of each, none for the hidden or nonprinting box",
+            i + 1
+        );
+        // On a spread of its own, the box links where it is drawn: x 100 to 200, y 100 to 160 from
+        // the top of a 792 pt page.
+        assert_eq!(links[0].1, [100.0, 632.0, 200.0, 692.0], "page {}", i + 1);
+        // The word is on the line at the frame's top (y 700 down), after the page's number.
+        let r = &links[1].1;
+        assert!(r[0] > 36.0 && r[3] <= 92.5 && r[3] > 52.0, "page {}: {r:?}", i + 1);
+        starts.push((i + 1, r[0]));
+    }
+    // Each page's own number: one digit up to page 9, two from page 10, so the word starts
+    // further right on pages 10 to 12.
+    let near = starts.iter().map(|s| s.1).fold(f32::MAX, f32::min);
+    let far: Vec<usize> = starts.iter().filter(|s| s.1 > near + 3.0).map(|s| s.0).collect();
+    assert_eq!(far, [10, 11, 12], "{starts:?}");
 }
 
 /// A clipping path on a placed image becomes a clip in the page content, inside the frame's.
@@ -871,6 +1598,40 @@ fn based_on_parent_items_export_base_first() {
     let (cyan, magenta) = (s.find("1 0 0 0 k"), s.find("0 1 0 0 k"));
     assert!(cyan.is_some() && magenta.is_some(), "both parents' items are on the page");
     assert!(cyan < magenta, "the base parent's item is drawn first");
+}
+
+/// Parent B based on A, used by a page: an A item that B's page overrides, and every A item once
+/// B's page hides its parent's items, stays out of the PDF; B's own item is exported.
+#[test]
+fn base_items_a_parent_page_overrides_or_hides_do_not_export() {
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..NewDocument::default() });
+    d.swatches.push(Swatch::color("Base Cyan", Color::cmyk(1.0, 0.0, 0.0, 0.0)));
+    d.swatches.push(Swatch::color("Parent Magenta", Color::cmyk(0.0, 1.0, 0.0, 0.0)));
+    let a = d.parents[0].id;
+    let b = d.add_parent("B", "Opening", 1, 12.0, designcraft_doc::Margins::uniform(36.0));
+    std::sync::Arc::make_mut(&mut d.parents[1]).parent.as_mut().unwrap().based_on = Some(a);
+    d.apply_parent(&[0], Some(b)).unwrap();
+    let lid = d.default_layer();
+    let mut ids = Vec::new();
+    for (pi, swatch, r) in [(0, "Base Cyan", Rect::new(36.0, 36.0, 136.0, 136.0)), (1, "Parent Magenta", Rect::new(200.0, 36.0, 300.0, 136.0))] {
+        let mut it = Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(r));
+        it.fill = Fill::swatch(swatch);
+        ids.push(it.id);
+        d.insert_item(SpreadRef::Parent(pi), it, None).unwrap();
+    }
+    // A valid one-page PDF with B's magenta item and without A's cyan one.
+    let check = |d: &Document, why: &str| {
+        let bytes = export_pdf(d, &Cache::new(), &PdfOptions { compress: false, ..PdfOptions::default() }).expect("export");
+        let pdf = craft_pdf::syntax::Pdf::new(bytes.clone()).expect("a valid PDF");
+        assert_eq!(pdf.pages().len(), 1, "{why}");
+        let s = String::from_utf8_lossy(&bytes);
+        assert!(!s.contains("1 0 0 0 k") && s.contains("0 1 0 0 k"), "{why}");
+    };
+    std::sync::Arc::make_mut(&mut d.parents[1]).pages[0].overridden.push(ids[0]);
+    check(&d, "B overrides A's item");
+    std::sync::Arc::make_mut(&mut d.parents[1]).pages[0].overridden.clear();
+    std::sync::Arc::make_mut(&mut d.parents[1]).pages[0].show_parent_items = false;
+    check(&d, "B hides A's items");
 }
 
 /// Form fields and buttons that don't print stay out of the PDF: inside a hidden group, on a
@@ -992,6 +1753,107 @@ fn empty_and_populated_export_metadata_preserve_key_presence() {
     assert!(s.contains("Synthetic title") && s.contains("Test author"));
 }
 
+#[test]
+fn viewer_title_follows_the_effective_nonblank_metadata_title() {
+    use craft_pdf::syntax::{
+        Pdf,
+        object::{Dict, Stream},
+    };
+
+    for (document, file_info, override_title, expected) in [
+        ("Document title", "", None, Some("Document title")),
+        ("File name", "File Info title", None, Some("File Info title")),
+        ("File name", "File Info title", Some("Export title"), Some("Export title")),
+        ("", "", Some("Export title"), Some("Export title")),
+        ("", "", None, None),
+        (" \t\n", "\u{2003}", None, None),
+        ("File name", "File Info title", Some(""), None),
+        ("File name", "File Info title", Some(" \t\u{2003}"), None),
+    ] {
+        for tagged in [false, true] {
+            let mut d = doc_with_text("A tagged paragraph");
+            d.title = document.into();
+            d.file_info.document_title = file_info.into();
+            let opts = PdfOptions { tagged, title: override_title.map(str::to_owned), created: Some(1_700_000_000), ..Default::default() };
+            let bytes = export_pdf(&d, &Cache::new(), &opts).unwrap();
+            let pdf = Pdf::new(bytes.clone()).unwrap();
+            let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
+            let display = catalog.get::<Dict<'_>>(b"ViewerPreferences").and_then(|p| p.get::<bool>(b"DisplayDocTitle"));
+            assert_eq!(display == Some(true), expected.is_some(), "{document:?}, {file_info:?}, {override_title:?}, tagged={tagged}");
+            if let Some(title) = expected {
+                assert_eq!(crate::pdfx::info_text(&bytes, &pdf, b"Title").as_deref(), Some(title));
+                let xmp = catalog.get::<Stream<'_>>(b"Metadata").unwrap().decoded().unwrap().into_owned();
+                let xmp = String::from_utf8(xmp).unwrap();
+                assert!(xmp.contains("<dc:title>") && xmp.contains(title));
+            }
+            assert_eq!(catalog.contains_key(b"StructTreeRoot"), tagged);
+            if tagged {
+                assert_eq!(catalog.get::<Dict<'_>>(b"MarkInfo").unwrap().get::<bool>(b"Marked"), Some(true));
+            }
+            assert_eq!(pdf.pages().len(), 2);
+        }
+    }
+}
+
+#[test]
+fn displaying_the_title_preserves_existing_viewer_and_catalog_entries() {
+    use craft_pdf::syntax::{
+        Pdf,
+        object::{Dict, Name},
+    };
+
+    let mut d = doc_with_text("Keep the structure tree");
+    d.title.clear();
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
+    let parsed = Pdf::new(bytes.clone()).unwrap();
+    let root = parsed.xref().root_id();
+    let catalog = parsed.xref().get::<Dict<'_>>(root).unwrap();
+    let catalog = crate::optional_content::edited(
+        &catalog,
+        &[(b"ViewerPreferences", b"<</HideToolbar true/Direction/R2L/DisplayDocTitle false>>"), (b"PageMode", b"/FullScreen")],
+    )
+    .unwrap();
+    let bytes = crate::optional_content::append(&bytes, &[(root, catalog)], root).unwrap();
+    let bytes = crate::transitions::display_document_title(&bytes).unwrap();
+    let pdf = Pdf::new(bytes.clone()).unwrap();
+    let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
+    let preferences = catalog.get::<Dict<'_>>(b"ViewerPreferences").unwrap();
+    assert_eq!(preferences.get::<bool>(b"DisplayDocTitle"), Some(true));
+    assert_eq!(preferences.get::<bool>(b"HideToolbar"), Some(true));
+    assert_eq!(preferences.get::<Name<'_>>(b"Direction").unwrap().as_ref(), b"R2L");
+    assert_eq!(catalog.get::<Name<'_>>(b"PageMode").unwrap().as_ref(), b"FullScreen");
+    assert!(catalog.get::<Dict<'_>>(b"StructTreeRoot").is_some());
+    assert!(catalog.get::<Dict<'_>>(b"Pages").is_some());
+    assert_eq!(pdf.pages().len(), 2);
+    assert_eq!(crate::transitions::display_document_title(&bytes).unwrap(), bytes, "already enabled: no update needed");
+}
+
+#[test]
+fn titled_standard_exports_keep_metadata_and_output_intents() {
+    use craft_pdf::syntax::{
+        Pdf,
+        object::{Array, Dict, Stream},
+    };
+
+    let mut d = Document::new(&NewDocument::default());
+    d.file_info.document_title = "Standard export title".into();
+    for standard in [Standard::PdfX4, Standard::PdfX1a, Standard::PdfA2b] {
+        let opts = PdfOptions { standard, created: Some(1_700_000_000), ..Default::default() };
+        let bytes = export_pdf(&d, &Cache::new(), &opts).unwrap();
+        let pdf = Pdf::new(bytes.clone()).unwrap();
+        let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
+        assert_eq!(catalog.get::<Dict<'_>>(b"ViewerPreferences").unwrap().get::<bool>(b"DisplayDocTitle"), Some(true), "{standard:?}");
+        assert_eq!(crate::pdfx::info_text(&bytes, &pdf, b"Title").as_deref(), Some("Standard export title"), "{standard:?}");
+        assert!(catalog.get::<Stream<'_>>(b"Metadata").is_some());
+        assert_eq!(pdf.pages().len(), 1);
+        if standard.is_pdfx() {
+            assert!(catalog.get::<Array<'_>>(b"OutputIntents").is_some());
+            let issues = if standard == Standard::PdfX4 { check_pdfx4(&bytes) } else { check_pdfx1a(&bytes) };
+            assert!(issues.is_empty(), "{standard:?}: {issues:?}");
+        }
+    }
+}
+
 /// File › File Info goes into the PDF's document information and XMP; the export options' title
 /// and author replace File Info's, and PDF/X-4 and Print Booklet keep them.
 #[test]
@@ -1067,6 +1929,59 @@ fn a_swatch_colours_a_greyscale_image() {
     assert!(!gone.contains("/SMask"), "nothing painted through it");
     let (s, _) = export(&rgb, Some("PANTONE Test"));
     assert!(!s.contains("PANTONE#20Test"), "a colour image keeps its colours");
+}
+
+/// A 1-bit (bitmap mode) TIFF with no colour applied (`Fill::none()`) exports with transparent
+/// white pixels and black ink, not as an opaque white image or JPEG (#3379).
+#[test]
+fn uncoloured_one_bit_tiff_exports_with_transparent_white() {
+    // 1-bit WhiteIsZero TIFF, 8×1: first 4 pixels white (0), last 4 pixels black (1).
+    let entries: [(u16, u16, u32); 8] = [(256, 3, 8), (257, 3, 1), (258, 3, 1), (259, 3, 1), (262, 3, 0), (273, 4, 8), (278, 3, 1), (279, 4, 1)];
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend(10u32.to_le_bytes());
+    tiff.extend([0b0000_1111u8, 0]);
+    tiff.extend(u16::try_from(entries.len()).unwrap().to_le_bytes());
+    for (tag, kind, value) in entries {
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(kind.to_le_bytes());
+        tiff.extend(1u32.to_le_bytes());
+        if kind == 3 {
+            tiff.extend(u16::try_from(value).unwrap().to_le_bytes());
+            tiff.extend([0, 0]);
+        } else {
+            tiff.extend(value.to_le_bytes());
+        }
+    }
+    tiff.extend(0u32.to_le_bytes());
+
+    let mut d = doc_with_text("underneath");
+    place(&mut d, tiff, (8, 1));
+    let expected_mask = vec![0, 0, 0, 0, 255, 255, 255, 255];
+
+    for (standard, compress_images) in [(Standard::None, false), (Standard::None, true), (Standard::PdfX4, false), (Standard::PdfA2b, false)] {
+        let opts = PdfOptions { standard, compress_images, compress: false, created: Some(1_700_000_000), ..Default::default() };
+        let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap_or_else(|e| panic!("{standard:?} compress={compress_images}: {e}"));
+        if standard != Standard::PdfA2b {
+            assert!(r.warnings.is_empty(), "{standard:?} compress={compress_images}: {:?}", r.warnings);
+        }
+        let s = String::from_utf8_lossy(&r.bytes);
+        assert!(s.contains("/SMask"), "{standard:?} compress={compress_images}: white pixels must be masked transparent");
+        assert!(!s.contains("/DCTDecode"), "{standard:?} compress={compress_images}: 1-bit bitmap must not become opaque JPEG");
+        let xobjects = image_xobjects(&r.bytes);
+        assert_eq!(xobjects.len(), 1, "{standard:?} compress={compress_images}: {xobjects:?}");
+        if standard != Standard::PdfA2b {
+            assert_eq!(xobjects[0].0, "DeviceGray", "{standard:?} compress={compress_images}");
+        }
+        assert_eq!(xobjects[0].1, expected_mask, "{standard:?} compress={compress_images}: coverage mask has 0 for white and 255 for black");
+    }
+    // PDF/X-1a flattens the 1-bit bitmap's transparency cleanly with no transparency left.
+    let x1a = export_pdf_with_report(
+        &d,
+        &Cache::new(),
+        &PdfOptions { standard: Standard::PdfX1a, compress: false, created: Some(1_700_000_000), ..Default::default() },
+    )
+    .expect("PDF/X-1a export succeeds");
+    assert!(!String::from_utf8_lossy(&x1a.bytes).contains("/SMask"), "PDF/X-1a flattens soft masks");
 }
 
 /// An inline object is painted under its frame's text, as InDesign draws it: a picture whose
@@ -1177,4 +2092,157 @@ fn an_item_a_parent_overrode_and_deleted_is_not_exported() {
     assert!(has_box(&d), "the page exports parent A's box through parent B");
     std::sync::Arc::make_mut(&mut d.parents[1]).pages[0].overridden.push(box_id);
     assert!(!has_box(&d), "removed on B, so the page using B exports no box");
+}
+
+/// Compress Images left a greyscale photo coloured by a swatch, as catalogues place them, at full
+/// size and lossless: the swatch is painted through the photo's coverage, which went in as a
+/// Flate image of every pixel whatever the option said.
+#[test]
+fn compressed_images_include_greyscale_tiffs_coloured_by_a_swatch() {
+    let px: Vec<u8> = (0..32u32).flat_map(|y| (0..64u32).map(move |x| ((x * 7 + y * 3) % 256) as u8)).collect();
+    let mut tif = Vec::new();
+    tiff::encoder::TiffEncoder::new(std::io::Cursor::new(&mut tif))
+        .unwrap()
+        .with_compression(tiff::encoder::Compression::Lzw)
+        .write_image::<tiff::encoder::colortype::Gray8>(64, 32, &px)
+        .unwrap();
+    for compress_images in [true, false] {
+        let mut d = doc_with_text("x");
+        d.swatches.push(Swatch {
+            name: "PANTONE Test".into(),
+            value: SwatchValue::Color { color: Color::cmyk(1.0, 0.5, 0.0, 0.0), color_type: ColorType::Spot },
+            locked: false,
+            named: true,
+            hidden: false,
+        });
+        place(&mut d, tif.clone(), (64, 32));
+        let id = d.spreads[0].items.last().unwrap().id;
+        if let designcraft_doc::Content::Graphic(g) = &mut d.item_mut(id).unwrap().content {
+            g.fill = Fill::swatch("PANTONE Test");
+        }
+        let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { compress_images, compress: false, ..Default::default() }).unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let s = String::from_utf8_lossy(&r.bytes);
+        assert!(s.contains("/PANTONE#20Test"), "still on the spot plate");
+        assert_eq!(s.contains("/DCTDecode"), compress_images, "the coverage is a JPEG only when images are compressed");
+    }
+}
+
+/// `image` with an EXIF block whose only tag is Orientation `o`: an APP1 segment for a JPEG, an
+/// eXIf chunk for a PNG.
+fn with_orientation(image: &[u8], o: u16) -> Vec<u8> {
+    let mut tiff = b"II*\0\x08\0\0\0\x01\0".to_vec();
+    tiff.extend([0x12, 0x01, 3, 0, 1, 0, 0, 0]);
+    tiff.extend(o.to_le_bytes());
+    tiff.extend([0; 6]);
+    if image.starts_with(b"\xFF\xD8") {
+        let mut seg = vec![0xFF, 0xE1];
+        seg.extend(((tiff.len() + 8) as u16).to_be_bytes());
+        seg.extend(b"Exif\0\0");
+        seg.extend(&tiff);
+        return [&image[..2], &seg, &image[2..]].concat();
+    }
+    let mut crc = flate2::Crc::new();
+    crc.update(b"eXIf");
+    crc.update(&tiff);
+    let mut chunk = (tiff.len() as u32).to_be_bytes().to_vec();
+    chunk.extend(b"eXIf");
+    chunk.extend(&tiff);
+    chunk.extend(crc.sum().to_be_bytes());
+    // After the signature and IHDR.
+    [&image[..33], &chunk, &image[33..]].concat()
+}
+
+/// Each raster image the page draws: its RGB pixels and the transform from its pixel space (x
+/// right, y down from the top left) to the page.
+fn drawn_images(bytes: &[u8]) -> Vec<(image::RgbImage, kurbo::Affine)> {
+    use hayro_interpret::font::Glyph;
+    use hayro_interpret::{
+        BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, ImageData, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
+        interpret_page,
+    };
+    #[derive(Default)]
+    struct Rec(Vec<(image::RgbImage, kurbo::Affine)>);
+    impl Device<'_> for Rec {
+        fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+        fn set_blend_mode(&mut self, _: BlendMode) {}
+        fn draw_path(&mut self, _: &kurbo::BezPath, _: kurbo::Affine, _: &Paint<'_>, _: &PathDrawMode) {}
+        fn push_clip_path(&mut self, _: &ClipPath) {}
+        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+        fn draw_glyph(&mut self, _: &Glyph<'_>, _: kurbo::Affine, _: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {}
+        fn draw_image(&mut self, image: Image<'_, '_>, transform: kurbo::Affine) {
+            let Image::Raster(raster) = image else { return };
+            raster.with_rgba(
+                |data, _| {
+                    let (w, h, rgb) = match data {
+                        ImageData::Rgb(d) => (d.width, d.height, d.data),
+                        ImageData::Luma(d) => (d.width, d.height, d.data.iter().flat_map(|v| [*v; 3]).collect()),
+                    };
+                    self.0.push((image::RgbImage::from_raw(w, h, rgb).expect("w × h × 3"), transform));
+                },
+                None,
+            );
+        }
+        fn pop_clip_path(&mut self) {}
+        fn pop_transparency_group(&mut self) {}
+    }
+    let pdf = craft_pdf::syntax::Pdf::new(bytes.to_vec()).expect("parse");
+    let cache = InterpreterCache::new();
+    let mut ctx = Context::new(kurbo::Affine::IDENTITY, kurbo::Rect::new(0.0, 0.0, 1.0, 1.0), &cache, pdf.xref(), InterpreterSettings::default());
+    let mut rec = Rec::default();
+    interpret_page(&pdf.pages()[0], &mut ctx, &mut rec);
+    rec.0
+}
+
+/// A photo whose EXIF orientation turns it (a phone photo, or one rotated in Windows Explorer)
+/// shows upright in its frame on the canvas, but went into PDFs as its stored pixels, stretched
+/// into the upright frame (#3212): a JPEG, PNG or WebP passed through as it is must be drawn
+/// upright too.
+#[test]
+fn photos_with_an_exif_orientation_export_upright() {
+    // Four quadrants of distinct colours tell all eight orientations apart.
+    const COLOURS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [0, 0, 0]];
+    let nearest = |p: [u8; 3]| (0..4).min_by_key(|&i| COLOURS[i].iter().zip(p).map(|(a, b)| u32::from(a.abs_diff(b))).sum::<u32>()).unwrap();
+    let (w, h) = (32, 16);
+    let stored = image::RgbImage::from_fn(w, h, |x, y| image::Rgb(COLOURS[usize::from(x >= w / 2) + 2 * usize::from(y >= h / 2)]));
+    for fmt in [image::ImageFormat::Jpeg, image::ImageFormat::Png] {
+        let mut plain = std::io::Cursor::new(Vec::new());
+        stored.write_to(&mut plain, fmt).unwrap();
+        for o in 2..=8u16 {
+            let file = with_orientation(plain.get_ref(), o);
+            assert_eq!(designcraft_images::orientation(&file), o, "{fmt:?} {o}");
+            // What the canvas shows, and the same pixels stored upright, which export as they are.
+            let upright = designcraft_images::decode_rgba(&file).unwrap();
+            let size = upright.dimensions();
+            assert_eq!(size, if o >= 5 { (h, w) } else { (w, h) }, "{fmt:?} {o}");
+            let reference = designcraft_images::png_from_rgba(size.0, size.1, upright.clone().into_raw()).unwrap();
+            let mut d = doc_with_text("x");
+            place(&mut d, file, size);
+            place(&mut d, reference, size);
+            for compress_images in [false, true] {
+                let at = format!("{fmt:?}, orientation {o}, compress images {compress_images}");
+                let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { compress_images, ..Default::default() }).unwrap();
+                assert!(r.warnings.is_empty(), "{at}: {:?}", r.warnings);
+                let [(photo, photo_xf), (_, reference_xf)] = &drawn_images(&r.bytes)[..] else { panic!("{at}: two images") };
+                // From the reference's pixels to the photo's, through the page.
+                let to_photo = photo_xf.inverse() * *reference_xf;
+                let (pw, ph) = (f64::from(photo.width()), f64::from(photo.height()));
+                // The photo fills the reference's box: neither stretched nor skewed out of it.
+                for (x, y) in [(0, 0), (size.0, 0), (0, size.1), (size.0, size.1)] {
+                    let p = to_photo * kurbo::Point::new(f64::from(x), f64::from(y));
+                    let on = |v: f64, end: f64| v.abs() < 1e-3 || (v - end).abs() < 1e-3;
+                    assert!(on(p.x, pw) && on(p.y, ph), "{at}: corner ({x}, {y}) lands at {p:?} of a {pw} × {ph} image");
+                }
+                // Each quadrant of the frame shows what the canvas shows there.
+                for (fx, fy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                    let (ux, uy) = (f64::from(size.0) * fx, f64::from(size.1) * fy);
+                    let p = to_photo * kurbo::Point::new(ux, uy);
+                    let got = nearest(photo.get_pixel(p.x as u32, p.y as u32).0);
+                    let px = upright.get_pixel(ux as u32, uy as u32).0;
+                    let want = nearest([px[0], px[1], px[2]]);
+                    assert_eq!(COLOURS[got], COLOURS[want], "{at}: at ({fx}, {fy}) of the frame");
+                }
+            }
+        }
+    }
 }
