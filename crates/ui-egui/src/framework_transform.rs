@@ -51,7 +51,13 @@ pub(crate) fn install_with(ctx: &egui::Context, chrome: craft_host::target::Wind
     use craft_window_sdk::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
     // The running platform's window services, so floating dock panels open OS windows of their own where it allows.
     let shell = ShellInfo::default().backend(backend).window(WindowInfo::new(WindowKind::Main).chrome(chrome));
-    let mut spec = craft_ui_widgets::InstallSpec::new(shell, std::sync::Arc::new(craft_window_sdk::system::SystemWindows));
+    #[cfg(not(test))]
+    let system = std::sync::Arc::new(craft_window_sdk::system::SystemWindows);
+    // Tests press buttons and keys through egui events alone, so the OS's own button and Cmd state says nothing about
+    // them: on macOS it reports the button up mid-drag, and the runtime's lost-release recovery ends the drag.
+    #[cfg(test)]
+    let system = std::sync::Arc::new(SyntheticInput);
+    let mut spec = craft_ui_widgets::InstallSpec::new(shell, system);
     if chrome == WindowChrome::Integrated {
         // Without an installed frame decision, `WindowHost::frame()` gives an integrated frame an empty caption
         // layout, hiding Minimize, Maximize/Restore and Close on Windows (#3826).
@@ -62,6 +68,39 @@ pub(crate) fn install_with(ctx: &egui::Context, chrome: craft_host::target::Wind
     match craft_ui_widgets::install(ctx, spec) {
         Ok(()) | Err(craft_ui_widgets::InstallError::AlreadyInstalled) => crate::panel_docking::note_runtime(ctx),
         Err(error) => log::warn!("the craft UI runtime was not installed; the interface takes no input: {error}"),
+    }
+}
+
+/// The running platform's window services for a test, except that the mouse buttons and Cmd held are unknown, as on a
+/// platform that doesn't tell: the test's own events are the only input. A test of the runtime's recovery from a release
+/// the window never received sets a known state with the framework's `FakeSystem` instead.
+#[cfg(test)]
+struct SyntheticInput;
+
+#[cfg(test)]
+impl craft_window_sdk::system::WindowSystem for SyntheticInput {
+    fn desktop_pointer(&self) -> Option<[f32; 2]> {
+        craft_window_sdk::system::WindowSystem::desktop_pointer(&craft_window_sdk::system::SystemWindows)
+    }
+
+    fn buttons_held(&self) -> Option<craft_window_sdk::system::HeldButtons> {
+        None
+    }
+
+    fn discard_marked_text(&self) -> bool {
+        craft_window_sdk::system::WindowSystem::discard_marked_text(&craft_window_sdk::system::SystemWindows)
+    }
+
+    fn command_held(&self) -> Option<bool> {
+        None
+    }
+
+    fn warp_pointer(&self, to: [f32; 2]) -> bool {
+        craft_window_sdk::system::WindowSystem::warp_pointer(&craft_window_sdk::system::SystemWindows, to)
+    }
+
+    fn monitors(&self) -> Vec<craft_behavior::Monitor> {
+        craft_window_sdk::system::WindowSystem::monitors(&craft_window_sdk::system::SystemWindows)
     }
 }
 
