@@ -3991,6 +3991,53 @@ fn hidden_characters_follow_frame_layer_and_group_visibility() {
     assert!(marks(&app, &grouped).is_empty(), "hidden groups draw no child marks");
 }
 
+/// Type on a path: the marks follow the path with the text, not the straight line it is set on.
+#[test]
+fn hidden_characters_follow_type_on_a_path() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    // An arch: up from (100, 400) over (300, 200) and down to (500, 400).
+    let anchors =
+        json!([{"p": [100, 400], "out": [100, 250]}, {"p": [300, 200], "in": [200, 200], "out": [400, 200]}, {"p": [500, 400], "in": [500, 250]}]);
+    let id = app.run("path.create", json!({"anchors": anchors})).unwrap()["id"].as_u64().unwrap();
+    app.run("type.onPath", json!({"id": id, "text": "AAAA BBBB CCCC DDDD EEEE"})).unwrap();
+    let doc = (*app.session.active().unwrap().doc).clone();
+    let layout = CanvasLayout::new(&doc, false);
+    let ctx = egui::Context::default();
+    let xf = Xf::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)), &View::default());
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw_hidden_characters(&app, ui.painter(), &xf, &doc, &layout));
+    out.textures_delta.clear();
+    // Where each mark is anchored: the bottom of its text, at its centre (spaces) or its start.
+    let marks: Vec<(String, Pos2)> = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => {
+                let r = t.galley.rect.translate(t.pos.to_vec2());
+                let mark = t.galley.text().to_owned();
+                let x = if mark == "·" { r.center().x } else { r.left() };
+                Some((mark, Pos2::new(x, r.bottom())))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(marks.iter().filter(|(m, _)| m == "·").count(), 4, "{marks:?}");
+    assert!(marks.iter().any(|(m, _)| m == "#"), "{marks:?}");
+    // The arch on screen, finely sampled.
+    let it = doc.item(designcraft_doc::ItemId(id)).unwrap();
+    let a = layout.slots[0].xf * it.xf;
+    let warp = designcraft_geom::warp::PathWarp::new(&it.path.to_bezpath(), false);
+    let n = 400;
+    let arch: Vec<Pos2> = (0..=n).filter_map(|k| warp.at(warp.length() * f64::from(k) / f64::from(n))).map(|(p, _)| xf.to_screen(a * p)).collect();
+    // Every mark sits on the arch (within its own height), and the spaces climb and fall with it.
+    for (mark, p) in &marks {
+        let d = arch.iter().map(|q| q.distance(*p)).fold(f32::INFINITY, f32::min);
+        assert!(d < 12.0, "{mark} at {p:?} is {d} px off the path");
+    }
+    let ys: Vec<f32> = marks.iter().filter(|(m, _)| m == "·").map(|(_, p)| p.y).collect();
+    assert!(ys.iter().fold(f32::INFINITY, |a, &b| a.min(b)) < ys.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b)) - 20.0, "{ys:?}");
+}
+
 /// Parent editing and viewport culling must not paint marks for a spread absent from the layout.
 #[test]
 fn hidden_characters_only_paint_laid_out_spreads() {

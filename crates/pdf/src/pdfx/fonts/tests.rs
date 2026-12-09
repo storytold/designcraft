@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use super::{DEPTH_WARNING, FontScan, LIMIT_WARNING, MAX_OPERATIONS, unembedded_fonts};
+use super::{DEPTH_WARNING, FontScan, LIMIT_WARNING, unembedded_fonts};
 use crate::check_pdfx4;
 use crate::pdfx::tests::{place, tiny_pdf_with, x4};
 use designcraft_doc::{Document, build::NewDocument};
@@ -124,9 +124,44 @@ fn form_memo_keeps_inherited_font_and_resource_contexts_distinct() {
 
 #[test]
 fn font_scan_operation_budget_warns_instead_of_silently_truncating() {
-    let content = "q Q\n".repeat(MAX_OPERATIONS);
-    let bytes = tiny_pdf_with("/Resources<<>>", &content, "<<>>");
-    assert_eq!(unembedded_fonts(&bytes), [LIMIT_WARNING]);
+    // Many saved states, then many operators that cost only parsing.
+    for content in ["q Q\n".repeat(150_000), "n\n".repeat(2_100_000)] {
+        let bytes = tiny_pdf_with("/Resources<<>>", &content, "<<>>");
+        assert_eq!(unembedded_fonts(&bytes), [LIMIT_WARNING]);
+    }
+}
+
+/// A document whose pages share one content stream, except the last, which has its own.
+fn book_pdf(pages: usize, shared: &str, last: &str) -> Vec<u8> {
+    let kids: String = (0..pages).map(|i| format!("{} 0 R ", i + 5)).collect();
+    let mut objects = vec![
+        "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+        format!("<</Type/Pages/Kids[{kids}]/Count {pages}>>"),
+        stream("", shared),
+        stream("", last),
+    ];
+    for i in 0..pages {
+        let content = if i + 1 == pages { 4 } else { 3 };
+        objects.push(format!(
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Embedded/FontDescriptor<</FontFile2 3 0 R>>>>/F2<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>/Contents {content} 0 R>>"
+        ));
+    }
+    pdf_objects(&objects)
+}
+
+#[test]
+fn a_long_book_is_scanned_to_its_last_page() {
+    let line = "q 1 0 0 1 0 0 cm 0 0 0 1 k BT 0 Tr /F1 12 Tf 1 0 0 1 0 0 Tm [(x)] TJ ET Q\n";
+    let issues = unembedded_fonts(&book_pdf(400, &line.repeat(45), "BT /F2 12 Tf (last) Tj ET"));
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].contains("Helvetica isn't embedded (page 400)"), "{issues:?}");
+}
+
+#[test]
+fn a_long_scan_of_bulky_content_is_cut_off() {
+    // Few enough operators to fit, but every page makes the same large stream be read again.
+    let bulky = format!("{}{}", "n\n".repeat(5_000), " ".repeat(4 << 20));
+    assert_eq!(unembedded_fonts(&book_pdf(40, &bulky, "n")), [LIMIT_WARNING]);
 }
 
 #[test]

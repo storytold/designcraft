@@ -1,7 +1,6 @@
 # CJK typesetting plan
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-22 · **Change:** minor (Japanese measurement units Q (級) and H (歯): both already in `geom::units` and named 級/歯 in the Japanese interface, with H offered by the ruler menus with Show CJK Features (Q is a text-size unit); mojikumi is applied (since #129); consecutive punctuation closes up in the japanese sets; previously: trivial, status line and revision history added; content unchanged in the 2026-10-10 review) · **Target:** Adobe InDesign 2026
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-22 · **Change:** minor (Ruby Adjusts Leading: the line grows by the room the ruby needs, a DesignCraft setting with no IDML counterpart; mojikumi is applied (since #129); consecutive punctuation closes up in the japanese sets; previously: trivial, status line and revision history added; content unchanged in the 2026-10-10 review) · **Target:** Adobe InDesign 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-29 · **Change:** trivial (mojikumi spaces a tate-chu-yoko group as an ideograph) · **Target:** Adobe InDesign 2026
 
 Goal: the Chinese, Japanese and Korean typesetting that InDesign offers with its East Asian
 feature set (the "Japanese/CJK" feature set, `Feature Set Locale Setting` 257), so that a
@@ -41,7 +40,7 @@ presets or tables are copied. Our default mojikumi and kinsoku tables are built 
 | Mojikumi | applied in composition: the built-in base sets (line end half-width, line end one em, Simplified and Traditional Chinese) and the document's tables with their override rows, kept through IDML; Preflight notes tables it can't apply. In the Japanese sets consecutive punctuation closes up (JLREQ 3.1.4: 」。, 「『 touch; 」・ a quarter em, 」「 half an em apart). Still open: 、・ and ・・ take the sum of both blanks in JLREQ (Table 1 notes) |
 | Aki, tsume, jidori | done ([cjk-typography.md](cjk-typography.md)) |
 | Character alignment, leading model | em box top / centre / bottom, ICF top / bottom (`BASE` `icft`/`icfb`, else the em box inset by 5%), roman baseline; aki above / below, centre (centre down as centre); under aki below a line's leading is the space to the line below it; with the Japanese composers (`Composer::Japanese`, `JapaneseSingleLine`, IDML `HL Composer J` / `HL Single J`), the others set lines baseline to baseline on the Roman baseline |
-| Tate-chu-yoko | manual, with offsets; auto tate-chu-yoko of short digit runs (with roman letters when asked) in vertical text, narrowed to fit the em (`type.autoTateChuYoko`, IDML `AutoTcy`, `AutoTcyIncludeRoman`); manual groups of 3+ digits overflow the em |
+| Tate-chu-yoko | manual, with offsets; auto tate-chu-yoko of short digit runs (with roman letters when asked) in vertical text, narrowed to fit the em (`type.autoTateChuYoko`, IDML `AutoTcy`, `AutoTcyIncludeRoman`); manual groups of 3+ digits overflow the em; mojikumi spaces a group as one ideograph |
 | Ruby | group and per-character (jukugo) ruby; alignment (shoulder, centre, end, justify, JIS 1-2-1, equal aki, 1 ruby-character aki); above/right or below/left with offsets; font, size (½ by default), scales, OpenType `ruby` glyphs, auto tate-chu-yoko of digits; overhang onto kana and punctuation; parent spacing and automatic narrowing when the ruby is longer; flush with the line edge (a group stays on the line of each neighbour its ruby overhangs, so the reserved spacing holds at line edges); set beyond kenten on the same side; fill, stroke, tint, weight, and overprint in Overprint Preview; every setting through `type.ruby` and IDML; Ruby Adjusts Leading (`rubyAdjustLeading`, a DesignCraft setting without an IDML counterpart) makes the line grow by the room the ruby needs above or below in horizontal text, otherwise ruby never changes leading; PDF export writes the overprint |
 | Kenten | the kinds and a custom mark (up to 8 characters) in its own font; size, x/y scale, distance, above/right or below/left, centred or at the character's start; fill, stroke, tints, weight, and overprint in Overprint Preview (`type.kenten`, IDML `Kenten*`). The character set (input mode) is kept, not converted; PDF export writes the overprint |
 | Shatai | magnification, angle, adjust rotation and adjust tsume on screen, in PDF, outlines and type on a path (`type.shatai`, IDML `Shatai*`) |
@@ -294,6 +293,7 @@ Each follows what an InDesign user expects.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-29 | trivial | Mojikumi spaces a tate-chu-yoko group as one ideograph, from InDesign observed black-box (#2104) |
 | 2026-10-22 | minor | Measurement units row: H (歯) in the ruler menus with Show CJK Features (Q is a text-size unit), Japanese unit names, parsing/formatting coverage (#1357) |
 | 2026-10-22 | minor | Ruby Adjusts Leading: the line grows by the room the ruby needs (off by default, horizontal text, no IDML counterpart) |
 | 2026-10-18 | minor | Mojikumi is applied (since #129); consecutive punctuation closes up in the Japanese sets |

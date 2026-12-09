@@ -2,19 +2,52 @@
 use super::metadata::civil;
 #[cfg(test)]
 use super::pipeline::export_pdf_with_report;
+use super::{Affine, Image, krilla};
 #[cfg(test)]
 use super::{
-    Affine, AssetId, Cache, Content, Document, Exporter, Item, PageSettings, PdfOptions, PdfVersion, Rect, Size, Standard, Writer, registration_tests,
+    AssetId, Cache, Content, Document, Exporter, Item, PageSettings, PdfOptions, PdfVersion, Rect, Size, Standard, Writer, registration_tests,
 };
-use super::{Image, krilla};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A successful conversion and its name-independent diagnostic. Replayed once for each asset.
 #[derive(Clone)]
 pub(super) struct ConvertedImage {
-    pub(super) image: Image,
+    pub(super) image: OrientedImage,
     pub(super) warning: Option<&'static str>,
+}
+
+/// An image as written to the PDF, with the EXIF/TIFF orientation (1–8) of its pixels there: a
+/// file passed through as it is (JPEG, PNG, WebP) keeps its own, which krilla doesn't apply; a
+/// decoded one is already upright (1).
+#[derive(Clone)]
+pub(super) struct OrientedImage {
+    pub(super) image: Image,
+    pub(super) orientation: u16,
+}
+
+impl OrientedImage {
+    pub(super) fn upright(image: Image) -> Self {
+        Self { image, orientation: 1 }
+    }
+}
+
+/// How to draw pixels of EXIF/TIFF orientation `o` so that they show upright in a `w` × `h` box,
+/// as the canvas shows the decoded (upright) image: the size to draw the image at, and the
+/// transform from that box to the upright one. Orientations 5–8 swap the sides.
+pub(super) fn upright_placement(o: u16, (w, h): (f64, f64)) -> ((f64, f64), Affine) {
+    // Each maps a point (x, y) of the stored image's box to the upright box.
+    let (swap, coeffs) = match o {
+        2 => (false, [-1.0, 0.0, 0.0, 1.0, w, 0.0]),
+        3 => (false, [-1.0, 0.0, 0.0, -1.0, w, h]),
+        4 => (false, [1.0, 0.0, 0.0, -1.0, 0.0, h]),
+        5 => (true, [0.0, 1.0, 1.0, 0.0, 0.0, 0.0]),
+        6 => (true, [0.0, 1.0, -1.0, 0.0, w, 0.0]),
+        7 => (true, [0.0, -1.0, -1.0, 0.0, w, h]),
+        8 => (true, [0.0, -1.0, 1.0, 0.0, 0.0, h]),
+        _ => return ((w, h), Affine::IDENTITY),
+    };
+    (if swap { (h, w) } else { (w, h) }, Affine::new(coeffs))
 }
 
 pub(super) const CMYK_FALLBACK_WARNING: &str = "converted to RGB (a CMYK TIFF that uses other inks or is over 256 MiB)";
@@ -129,7 +162,7 @@ pub(super) fn jpeg(data: krilla::Data, icc: impl FnOnce() -> Option<Vec<u8>>, mo
     Image::from_jpeg_with_icc(data, Some(SRGB_ICC.into()), mode.interpolate).ok()
 }
 
-pub(super) fn lossless(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format>, mode: RasterMode) -> Option<Image> {
+pub(super) fn lossless(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Format>, mode: RasterMode) -> Option<OrientedImage> {
     if designcraft_images::too_large_to_decode(data) {
         return None;
     }
@@ -152,23 +185,27 @@ pub(super) fn lossless(data: &Arc<Vec<u8>>, fmt: Option<craft_image_codecs::Form
         Some(craft_image_codecs::Format::WebP) => Image::from_webp(data.clone().into(), i).ok(),
         _ => None,
     };
-    direct.or_else(|| {
-        // A grey TIFF, BMP… stays DeviceGray, as a grey PNG or JPEG does (#1426).
-        if let Some(grey) = GreyImage::new(data) {
-            return Image::from_custom(grey, i).ok();
-        }
-        // TIFF, BMP, PSD composites… and, with `tag_rgb`, untagged RGB.
-        if mode.tag_rgb {
-            let rgba = if !will_tag_srgb && let Some(icc) = own_icc.as_deref().filter(|p| needs_srgb_conversion(p)) {
-                designcraft_images::decode_rgb_to_srgb(data, icc)?
-            } else {
-                rgba
-            };
-            return SrgbImage::new(rgba).and_then(|img| Image::from_custom(img, i).ok());
-        }
-        let (w, h) = rgba.dimensions();
-        Some(Image::from_rgba8(rgba.into_raw(), w, h))
-    })
+    if let Some(image) = direct {
+        return Some(OrientedImage { image, orientation: designcraft_images::orientation(data) });
+    }
+    decoded(data, rgba, mode, own_icc.as_deref().filter(|_| !will_tag_srgb)).map(OrientedImage::upright)
+}
+
+/// [`lossless`] for a file krilla doesn't take as it is: its decoded, upright pixels.
+fn decoded(data: &[u8], rgba: image::RgbaImage, mode: RasterMode, own_icc: Option<&[u8]>) -> Option<Image> {
+    let i = mode.interpolate;
+    // A grey TIFF, BMP… stays DeviceGray, as a grey PNG or JPEG does (#1426).
+    if let Some(grey) = GreyImage::new(data) {
+        return Image::from_custom(grey, i).ok();
+    }
+    // TIFF, BMP, PSD composites… and, with `tag_rgb`, untagged RGB.
+    if mode.tag_rgb {
+        let rgba =
+            if let Some(icc) = own_icc.filter(|p| needs_srgb_conversion(p)) { designcraft_images::decode_rgb_to_srgb(data, icc)? } else { rgba };
+        return SrgbImage::new(rgba).and_then(|img| Image::from_custom(img, i).ok());
+    }
+    let (w, h) = rgba.dimensions();
+    Some(Image::from_rgba8(rgba.into_raw(), w, h))
 }
 
 /// An RGB raster tagged with the sRGB profile, for PDF/X-4.
@@ -199,14 +236,14 @@ pub(super) struct GreyImage {
 pub(super) struct CmykImage(pub(super) Arc<designcraft_images::CmykRaster>);
 
 /// A CMYK TIFF as a DeviceCMYK image. `None` when it can't be read as CMYK.
-pub(super) fn cmyk_tiff(data: &[u8], mode: RasterMode) -> Option<Image> {
+pub(super) fn cmyk_tiff(data: &[u8], mode: RasterMode) -> Option<OrientedImage> {
     let r = designcraft_images::decode_cmyk_tiff(data)?;
     // krilla panics when the channel lengths don't match the size.
     let pixels = usize::try_from(r.width).ok()?.checked_mul(usize::try_from(r.height).ok()?)?;
     if r.cmyk.len() != pixels.checked_mul(4)? || r.alpha.as_ref().is_some_and(|a| a.len() != pixels) {
         return None;
     }
-    Image::from_custom(CmykImage(Arc::new(r)), mode.interpolate).ok()
+    Image::from_custom(CmykImage(Arc::new(r)), mode.interpolate).ok().map(OrientedImage::upright)
 }
 
 #[cfg(test)]
@@ -397,7 +434,7 @@ mod image_content_cache_tests {
         assert_eq!(h1.finish(), h2.finish());
         assert_ne!(d.assets[&a1].data, d.assets[&b1].data);
         for (id, count, size) in [(a1, 1, (2, 1)), (b1, 2, (1, 2)), (a2, 2, (2, 1)), (a1, 2, (2, 1)), (b2, 2, (1, 2))] {
-            assert_eq!(ex.load_image(id).unwrap().size(), size);
+            assert_eq!(ex.load_image(id).unwrap().image.size(), size);
             assert_eq!(ex.image_conversions, count, "count actual converter executions, not krilla resource equality");
         }
         assert_eq!(ex.images.len(), 4);
@@ -405,7 +442,7 @@ mod image_content_cache_tests {
         let first_key = ex.images_by_content.keys().find(|key| key.as_slice() == d.assets[&a1].data.embedded_bytes().unwrap().as_slice()).unwrap();
         assert!(Arc::ptr_eq(first_key, d.assets[&a1].data.embedded_bytes().unwrap()), "cache keys share the original encoded payload");
         ex.images_by_content.clear();
-        assert_eq!(ex.load_image(a1).unwrap().size(), (2, 1));
+        assert_eq!(ex.load_image(a1).unwrap().image.size(), (2, 1));
         assert_eq!(ex.image_conversions, 2, "the AssetId cache remains the first lookup");
         assert!(ex.images_by_content.is_empty());
     }
@@ -457,7 +494,7 @@ mod image_content_cache_tests {
             let opts = PdfOptions { compress_images, ..Default::default() };
             let mut ex = exporter(&d, &cache, &opts);
             for id in [a, b, a, b] {
-                assert_eq!(ex.load_image(id).unwrap().size(), (2, 1));
+                assert_eq!(ex.load_image(id).unwrap().image.size(), (2, 1));
             }
             assert_eq!(ex.image_conversions, 1);
             assert_eq!(ex.images_by_content.len(), 1);
@@ -482,7 +519,7 @@ mod image_content_cache_tests {
                 ex.rgb_only = standard == Standard::PdfA2b;
                 // Every alpha kind decodes as inks, and as RGB for RGB-only exports; associated
                 // alpha (1) is made straight, so it gives the same inks as unassociated (2).
-                let first = ex.load_image(a).unwrap();
+                let first = ex.load_image(a).unwrap().image;
                 let (space, samples) = image_color_samples(first);
                 assert_eq!(space, if ex.rgb_only { "DeviceRGB" } else { "DeviceCMYK" }, "{alpha:?} {standard:?}");
                 let want = if ex.rgb_only { screen_rgb.clone() } else { crate::image_fixtures::INKS.to_vec() };

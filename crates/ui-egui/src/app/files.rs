@@ -40,7 +40,7 @@ impl DesignApp {
     /// as the panel's Open… does, rather than being read as a document (#2727); anything else opens
     /// as a new document ([`Self::open_document`]).
     pub(crate) fn open_path(&mut self, path: &str) -> Result<Value, String> {
-        if !is_book_file(path) {
+        if !designcraft_engine::cmd::book::is_book_file(path) {
             return self.open_document(path.to_string());
         }
         let opened = self.open_file("book.open", json!({"path": path}))?;
@@ -54,7 +54,7 @@ impl DesignApp {
     /// panel and anything else as `file.open` opens it (no `path` is `file.open`'s error). An error
     /// is answered, not shown in an alert, so automation never waits on a click.
     pub(crate) fn open_scripted(&mut self, path: Option<&str>) -> Result<Value, String> {
-        let Some(book) = path.filter(|p| is_book_file(p)) else { return self.run("file.open", json!({"path": path})) };
+        let Some(book) = path.filter(|p| designcraft_engine::cmd::book::is_book_file(p)) else { return self.run("file.open", json!({"path": path})) };
         let opened = self.run("book.open", json!({"path": book}))?;
         if let Err(e) = self.run("window.panel.activate", json!({"panel": "book"})) {
             log::warn!("{book}: {e}");
@@ -436,7 +436,7 @@ impl DesignApp {
         if craft_file_formats::detect(path, &[]) == Some(craft_file_formats::Format::Ase) {
             return self.run("swatch.load", json!({"path": path}));
         }
-        if is_book_file(path) {
+        if designcraft_engine::cmd::book::is_book_file(path) {
             return self.open_path(path);
         }
         let document = opens_as_document(path)
@@ -701,11 +701,6 @@ pub(crate) fn is_cursor_image(name: &str) -> bool {
     std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| {
         matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "svg" | "psd" | "eps")
     })
-}
-
-/// A book file (.dcbook, any case), saved from the Book panel: it opens in that panel.
-fn is_book_file(name: &str) -> bool {
-    std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("dcbook"))
 }
 
 /// Files that open as documents (when dropped or picked) rather than being placed: DesignCraft,
