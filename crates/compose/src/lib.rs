@@ -1387,7 +1387,7 @@ pub fn compose(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &Compo
     compose_with_db(doc, story, frames, opts, FontDb::global())
 }
 
-struct SubstitutionInput<'a> {
+struct SubstitutionInput<'a, 's> {
     doc: &'a Document,
     story: &'a Story,
     range: Range<usize>,
@@ -1401,6 +1401,8 @@ struct SubstitutionInput<'a> {
     marks: MarkCounts,
     /// Where the story's endnote numbering starts (read only when it has endnotes).
     endnote_start: &'a dyn Fn() -> u32,
+    /// Where document-wide numbering starts (read only when a cross-reference needs them).
+    starts: &'a dyn Fn() -> &'s designcraft_doc::numbering::NumberStarts,
 }
 
 /// Endnote references, anchored-object marks and cross-reference marks in a stretch of story text.
@@ -1454,8 +1456,9 @@ impl MarkCounts {
     }
 }
 
-fn paragraph_substitution(input: SubstitutionInput<'_>) -> SubstCtx {
-    let SubstitutionInput { doc, story, range: prange, props: pp, frame: cur_frame, opts, var_story, var_cache, notes, marks, endnote_start } = input;
+fn paragraph_substitution(input: SubstitutionInput<'_, '_>) -> SubstCtx {
+    let SubstitutionInput { doc, story, range: prange, props: pp, frame: cur_frame, opts, var_story, var_cache, notes, marks, endnote_start, starts } =
+        input;
     let var_values = if var_story {
         let page = opts.page.or_else(|| cur_frame.and_then(|f| f.page));
         // A parent page itself (not composed for one of the pages it applies to).
@@ -1496,7 +1499,7 @@ fn paragraph_substitution(input: SubstitutionInput<'_>) -> SubstCtx {
         }
     }
     if !story.xrefs.is_empty() {
-        sub.xrefs = xref::texts_after(doc, story, prange.clone(), marks.xrefs, opts.xrefs.as_deref());
+        sub.xrefs = xref::texts_after(doc, story, prange.clone(), marks.xrefs, opts.xrefs.as_deref(), starts);
     }
     if notes.active() {
         notes.number_refs(doc, prange.clone(), cur_frame.and_then(|f| f.page), &mut sub);
@@ -3717,6 +3720,7 @@ fn compose_run(
             notes: &mut notes,
             marks: marks_before.get(pi).copied().unwrap_or_default(),
             endnote_start: &|| starts().endnote(story.id),
+            starts: &starts,
         });
         sub.page_names_from = page_relays.from.get(pi).cloned().unwrap_or_default();
         #[cfg(test)]

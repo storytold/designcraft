@@ -403,6 +403,14 @@ impl Document {
 
     /// Values for the paragraph holding anchor `id` (page left empty: it needs composition).
     pub fn xref_values(&self, id: u64) -> Option<XrefValues> {
+        let cell = std::cell::OnceCell::new();
+        self.xref_values_with(id, &|| cell.get_or_init(|| self.number_starts()))
+    }
+
+    /// [`Document::xref_values`] with `starts`, where document-wide numbering starts, for a caller
+    /// that holds [`Document::number_starts`] already. It is asked for only when the destination
+    /// is numbered in a list that continues across stories.
+    pub fn xref_values_with<'s>(&self, id: u64, starts: &dyn Fn() -> &'s crate::numbering::NumberStarts) -> Option<XrefValues> {
         let (sid, pos) = self.find_anchor(id)?;
         let st = self.story(sid)?;
         let pi = st.para_at(pos);
@@ -410,7 +418,7 @@ impl Document {
         let r = ranges[pi].clone();
         let (pp, _) = self.styles.resolve_para(&st.paras[pi]);
         let para_num = match pp.list_type {
-            crate::ListType::Numbers if !r.is_empty() => self.paragraph_number(st, &ranges, pi).trim_end().to_string(),
+            crate::ListType::Numbers if !r.is_empty() => self.paragraph_number(st, &ranges, pi, starts).trim_end().to_string(),
             _ => String::new(),
         };
         Some(XrefValues {
@@ -429,10 +437,15 @@ impl Document {
     /// Empty and tracked-deleted paragraphs take no number, nor does a table's own paragraph in the
     /// default list. A named list counts its own paragraphs, after those of the stories before when
     /// it continues across stories.
-    fn paragraph_number(&self, st: &Story, ranges: &[std::ops::Range<usize>], pi: usize) -> String {
+    fn paragraph_number<'s>(
+        &self,
+        st: &Story,
+        ranges: &[std::ops::Range<usize>],
+        pi: usize,
+        starts: &dyn Fn() -> &'s crate::numbering::NumberStarts,
+    ) -> String {
         let mut unnamed = crate::ListCounter::default();
         let mut named: std::collections::HashMap<String, crate::ListCounter> = std::collections::HashMap::new();
-        let mut starts = None;
         let mut label = String::new();
         // A story's paragraphs mostly repeat a few formats: the first few are resolved once each.
         const KEPT: usize = 32;
@@ -466,7 +479,7 @@ impl Document {
             } else {
                 named.entry(pp.list_name.clone()).or_insert_with(|| {
                     let continues = self.settings.lists.iter().any(|l| l.name == pp.list_name && l.continue_across_stories);
-                    if continues { starts.get_or_insert_with(|| self.number_starts()).list(st.id, &pp.list_name) } else { Default::default() }
+                    if continues { starts().list(st.id, &pp.list_name) } else { Default::default() }
                 })
             };
             counter.advance(pp);
