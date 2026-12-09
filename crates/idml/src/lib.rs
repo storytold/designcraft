@@ -55,6 +55,8 @@ mod cjk;
 mod export;
 mod import;
 mod names;
+pub mod overlay;
+pub mod overlay_export;
 mod ruby;
 mod xml;
 

@@ -1,0 +1,279 @@
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read};
+use std::sync::Arc;
+
+use designcraft_doc::build::NewDocument;
+use designcraft_doc::{Document, ParaFormat, SpreadRef, Story, StoryId};
+use designcraft_geom::Rect;
+use zip::ZipArchive;
+
+use super::text::{Align, text_edits};
+use super::{NotKept, Overlaid, comparable, export_over_original};
+use crate::{Imported, export_idml, import_idml_report};
+
+struct Opened {
+    package: Vec<u8>,
+    stories: BTreeMap<String, StoryId>,
+    doc: Document,
+}
+
+fn read(bytes: &[u8]) -> Result<Imported, String> {
+    import_idml_report(bytes, &|_| None).map_err(|e| e.to_string())
+}
+
+/// A package with two stories, as it opens. The first has a bold word in its second paragraph.
+fn opened() -> Opened {
+    let mut d = Document::new(&NewDocument { pages: 2, ..Default::default() });
+    let layer = d.layers[0].id;
+    let text = "The first paragraph.\nSome bold words here and there.";
+    let (_, one) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 300.0), layer, text, ParaFormat::default()).unwrap();
+    d.add_text_frame(SpreadRef::Doc(1), Rect::new(40.0, 40.0, 400.0, 300.0), layer, "Another story.", ParaFormat::default()).unwrap();
+    let bold = find(text, "bold");
+    Arc::make_mut(d.stories.get_mut(&one).unwrap()).format_chars(bold..bold + 4, |f| f.over.size = Some(30.0));
+    let package = export_idml(&d);
+    let imported = import_idml_report(&package, &|_| None).unwrap();
+    Opened { stories: imported.story_ids.into_iter().collect(), doc: imported.document, package }
+}
+
+fn find(text: &str, needle: &str) -> usize {
+    text[..text.find(needle).unwrap()].chars().count()
+}
+
+impl Opened {
+    fn export(&self, doc: &Document) -> Result<Overlaid, NotKept> {
+        export_over_original(doc, &self.package, &self.stories, &read)
+    }
+
+    fn story_with(&self, needle: &str) -> StoryId {
+        *self.doc.stories.iter().find(|(_, s)| s.text.contains(needle)).unwrap().0
+    }
+
+    /// The document with `edit` made to the story holding `needle`.
+    fn edited(&self, needle: &str, edit: impl FnOnce(&mut Story)) -> Document {
+        let mut d = self.doc.clone();
+        let id = self.story_with(needle);
+        edit(Arc::make_mut(d.stories.get_mut(&id).unwrap()));
+        d
+    }
+}
+
+fn replace_word(story: &mut Story, word: &str, with: &str) {
+    let at = find(&story.text, word);
+    story.replace(at..at + word.chars().count(), with);
+}
+
+/// Each entry's name and content, in order.
+fn entries(package: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut archive = ZipArchive::new(Cursor::new(package)).unwrap();
+    (0..archive.len())
+        .map(|i| {
+            let mut entry = archive.by_index(i).unwrap();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            (entry.name().unwrap().into_owned(), bytes)
+        })
+        .collect()
+}
+
+fn differing(a: &[u8], b: &[u8]) -> Vec<String> {
+    let (a, b) = (entries(a), entries(b));
+    assert!(a.iter().map(|e| &e.0).eq(b.iter().map(|e| &e.0)), "entry names or order differ");
+    a.into_iter().zip(b).filter(|(x, y)| x.1 != y.1).map(|(x, _)| x.0).collect()
+}
+
+/// An export over the original gives the document it was asked for.
+fn assert_carries(out: &Overlaid, doc: &Document) {
+    assert!(comparable(&read(&out.bytes).unwrap().document) == comparable(doc), "the package doesn't read back as the document");
+}
+
+#[test]
+fn an_unchanged_document_gives_the_original_bytes() {
+    let o = opened();
+    // Edited and put back: only counters tell it apart from the opened document.
+    let mut undone = o.edited("Another", |s| s.insert(0, "x"));
+    let id = o.story_with("Another");
+    Arc::make_mut(undone.stories.get_mut(&id).unwrap()).delete(0..1);
+    undone.next_id += 5;
+    for doc in [&o.doc, &undone] {
+        let out = o.export(doc).unwrap();
+        assert!(out.patched_stories == 0 && out.bytes == o.package);
+    }
+}
+
+/// `package` without the part that says when it was made.
+fn undated(package: &[u8]) -> Vec<u8> {
+    let mut archive = ZipArchive::new(Cursor::new(package)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let entry = archive.by_index_raw(i).unwrap();
+        if entry.name().unwrap() != "META-INF/metadata.xml" {
+            out.raw_copy_file(entry).unwrap();
+        }
+    }
+    out.finish().unwrap().into_inner()
+}
+
+/// Reading an undated package dates the document with the time of the read, which differs from one
+/// read to the next.
+#[test]
+fn an_undated_package_is_kept_although_each_read_dates_it_anew() {
+    let mut o = opened();
+    o.package = undated(&o.package);
+    o.doc = read(&o.package).unwrap().document;
+    let doc = o.edited("Another", |s| s.insert(0, "Yet "));
+    let later = std::cell::Cell::new(o.doc.created);
+    let import = |bytes: &[u8]| {
+        later.set(later.get() + 60);
+        read(bytes).map(|mut d| {
+            d.document.created = later.get();
+            d
+        })
+    };
+    for doc in [&o.doc, &doc] {
+        assert!(export_over_original(doc, &o.package, &o.stories, &import).is_ok());
+    }
+}
+
+#[test]
+fn a_text_edit_changes_only_its_story_part() {
+    let o = opened();
+    for (word, with) in [("first", "very first"), (" paragraph", ""), ("bold", "bald"), ("there.", "there, żółw.")] {
+        let doc = o.edited("bold", |s| replace_word(s, word, with));
+        let out = o.export(&doc).unwrap();
+        assert_eq!(differing(&o.package, &out.bytes).len(), 1, "{word}");
+        assert_carries(&out, &doc);
+        assert_eq!(&out.bytes[30..38], b"mimetype");
+    }
+}
+
+#[test]
+fn separate_edits_around_formatted_text_are_patched() {
+    let o = opened();
+    let doc = o.edited("bold", |s| {
+        replace_word(s, "there", "where");
+        replace_word(s, "first", "1st");
+    });
+    let mut doc = doc;
+    let id = o.story_with("Another");
+    replace_word(Arc::make_mut(doc.stories.get_mut(&id).unwrap()), "Another", "A second");
+    let out = o.export(&doc).unwrap();
+    assert_eq!(out.patched_stories, 2);
+    assert_eq!(differing(&o.package, &out.bytes).len(), 2);
+    assert_carries(&out, &doc);
+}
+
+/// The invariant: whatever the change, the export either reads back as the changed document or is
+/// refused. None of these can be patched into a story part.
+#[test]
+fn no_other_change_is_dropped() {
+    type Change = (&'static str, fn(&mut Document));
+    let changes: [Change; 11] = [
+        ("pages or page items", |d| {
+            let spread = Arc::make_mut(&mut d.spreads[0]);
+            let item = Arc::make_mut(&mut spread.items[0]);
+            item.xf = designcraft_geom::Affine::translate((5.0, 0.0)) * item.xf;
+        }),
+        ("pages or page items", |d| Arc::make_mut(&mut d.spreads[1]).pages[0].width += 10.0),
+        ("pages or page items", |d| Arc::make_mut(&mut d.spreads[0]).items.clear()),
+        ("styles", |d| Arc::make_mut(&mut d.styles).paragraph[0].chars.size = Some(41.0)),
+        ("swatches", |d| {
+            d.swatches.pop();
+        }),
+        ("layers", |d| d.layers[0].visible = !d.layers[0].visible),
+        ("document setup", |d| d.settings.bleed[0] += 3.0),
+        ("character formatting", |d| {
+            let story = Arc::make_mut(d.stories.values_mut().next().unwrap());
+            story.format_chars(0..3, |f| f.over.size = Some(22.0));
+        }),
+        ("paragraph formatting", |d| {
+            let story = Arc::make_mut(d.stories.values_mut().next().unwrap());
+            story.paras[0].para.space_before = Some(9.0);
+        }),
+        ("text of a story", |d| {
+            // An inserted text variable is a marker character in the story.
+            let story = Arc::make_mut(d.stories.values_mut().next().unwrap());
+            story.insert(0, &designcraft_doc::vars::var_char(0).unwrap().to_string());
+        }),
+        ("an added or removed story", |d| {
+            let layer = d.layers[0].id;
+            d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 400.0, 100.0, 450.0), layer, "new", ParaFormat::default()).unwrap();
+        }),
+    ];
+    let o = opened();
+    for (named, change) in changes {
+        // Alone, and beside a text edit that could be patched by itself.
+        for base in [o.doc.clone(), o.edited("Another", |s| s.insert(0, "Yet "))] {
+            let mut doc = base;
+            change(&mut doc);
+            assert!(comparable(&doc) != comparable(&o.doc), "{named}: nothing changed");
+            match o.export(&doc) {
+                Ok(out) => panic!("{named}: kept the original with {} stories patched", out.patched_stories),
+                Err(e) => assert!(e.0.contains(named), "{named}: {e}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_story_edit_the_patcher_cannot_express_is_refused() {
+    let o = opened();
+    // Typed text in a format nothing next to it has.
+    let doc = o.edited("Another", |s| {
+        s.insert(0, "Big ");
+        s.format_chars(0..3, |f| f.over.size = Some(50.0));
+    });
+    assert!(o.export(&doc).is_err());
+}
+
+#[test]
+fn a_package_that_cannot_be_read_again_is_refused() {
+    let o = opened();
+    assert!(export_over_original(&o.doc, b"not a package", &o.stories, &read).is_err());
+}
+
+#[test]
+fn text_edits_turn_one_text_into_the_other() {
+    let apply = |old: &str, edits: &[crate::overlay::TextEdit]| {
+        let mut chars: Vec<char> = old.chars().collect();
+        for e in edits.iter().rev() {
+            chars.splice(e.range.clone(), e.text.chars());
+        }
+        chars.into_iter().collect::<String>()
+    };
+    let texts = ["", "a", "aaaa", "abcabba", "cbabac", "the quick brown fox", "The quick, brown fox!", "żółć\nżół", "x\n\ny"];
+    for old in texts {
+        for new in texts.into_iter().filter(|new| *new != old) {
+            for align in [Align::Front, Align::Back, Align::Pieces] {
+                let edits = text_edits(old, new, align);
+                assert_eq!(apply(old, &edits), new, "{old:?} -> {new:?}");
+                assert!(edits.windows(2).all(|w| w[0].range.end < w[1].range.start), "{old:?} -> {new:?}: edits touch");
+            }
+        }
+    }
+}
+
+/// `package` with one more entry, which the designmap says nothing about.
+fn with_entry(package: &[u8], name: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut archive = ZipArchive::new(Cursor::new(package)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        out.raw_copy_file(archive.by_index_raw(i).unwrap()).unwrap();
+    }
+    out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut out, bytes).unwrap();
+    out.finish().unwrap().into_inner()
+}
+
+/// Only what the designmap includes is part of the document, whatever else lies beside it.
+#[test]
+fn story_parts_the_designmap_does_not_include_are_left_alone() {
+    let o = opened();
+    let (name, part) =
+        entries(&o.package).into_iter().find(|(n, b)| n.starts_with("Stories/") && String::from_utf8_lossy(b).contains("Another")).unwrap();
+    let orphan = String::from_utf8(part).unwrap().replace("Another", "Orphaned");
+    let package = with_entry(&o.package, "Stories/Story_orphan.xml", orphan.as_bytes());
+    let doc = o.edited("Another", |s| s.insert(0, "Yet "));
+    let out = export_over_original(&doc, &package, &o.stories, &read).unwrap();
+    assert_eq!(differing(&package, &out.bytes), [name]);
+    assert_carries(&out, &doc);
+}

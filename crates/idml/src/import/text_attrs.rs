@@ -429,7 +429,7 @@ impl<'r> Importer<'r> {
     }
 }
 
-pub(super) fn ace_char(v: &str) -> Option<char> {
+pub(crate) fn ace_char(v: &str) -> Option<char> {
     match craft_idml::model::Ace::from_decimal(v)? {
         craft_idml::model::Ace::PageNumber => Some(st::PAGE_NUMBER),
         craft_idml::model::Ace::SectionMarker => Some(st::SECTION_MARKER),
