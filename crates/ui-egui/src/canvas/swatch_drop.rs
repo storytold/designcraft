@@ -50,7 +50,7 @@ pub(crate) fn landing(app: &DesignApp, rect: Rect, area: Rect, at: Pos2) -> Opti
         let member = it.children().iter().rev().find(|c| !c.hidden && designcraft_doc::edit_hit(c, inner, tol))?;
         parent *= it.xf;
         it = member.as_ref();
-        locked |= it.locked;
+        locked |= it.locked || st.doc.layer(it.layer).is_some_and(|l| l.locked);
     }
     if locked || st.doc.layer(front.layer).is_some_and(|l| l.locked) {
         return None;
@@ -71,19 +71,30 @@ fn front_item(doc: &designcraft_doc::Document, spread: designcraft_doc::SpreadRe
         .map(|it| it.as_ref())
 }
 
-/// Whether `p` (spread space) is on `it`'s edge: within `tol` of its outline, beside half its stroke, both measured in
-/// spread space through `to_spread` (the item and the groups it sits in), so a scaled group doesn't widen the band. An
-/// open path has only its stroke to colour; a group, whose members carry the outlines, takes the swatch as its fill.
+/// Whether `p` (spread space) is on `it`'s edge: on its visible stroke, or within `tol` of its outline. The stroke is
+/// measured in the item's own space, where it is drawn (`to_spread` maps that space to the spread, stretching the stroke
+/// with any scale of the item and its groups), and reaches inside or outside the outline by its alignment. The
+/// tolerance is measured in the spread, as the screen shows it. An open path has only its stroke to colour; a group,
+/// whose members carry the outlines, takes the swatch as its fill.
 fn on_edge(it: &Item, to_spread: designcraft_geom::Affine, p: Point, tol: f64) -> bool {
+    use designcraft_doc::StrokeAlign;
+    use designcraft_geom::hit::{distance_to_outline, fill_contains};
     if matches!(it.content, Content::Group { .. }) && !it.has_nested_items() {
         return false;
     }
     if !it.path.is_closed() {
         return true;
     }
-    let outline = to_spread * it.path.to_bezpath();
-    let scale = to_spread.determinant().abs().sqrt();
-    designcraft_geom::hit::distance_to_outline(&outline, p) <= it.stroke.weight.max(1.0) * scale / 2.0 + tol
+    let outline = it.path.to_bezpath();
+    let q = to_spread.inverse() * p;
+    let w = it.stroke.weight.max(0.0);
+    let inside = fill_contains(&outline, designcraft_geom::FillRule::NonZero, q);
+    let reach = match (it.stroke.align, inside) {
+        (StrokeAlign::Center, _) => w / 2.0,
+        (StrokeAlign::Inside, true) | (StrokeAlign::Outside, false) => w,
+        _ => 0.0,
+    };
+    distance_to_outline(&outline, q) <= reach || distance_to_outline(&(to_spread * outline), p) <= tol
 }
 
 /// The canvas as a target of swatches dragged from the Swatches panel.

@@ -5250,6 +5250,41 @@ mod swatch_drop_tests {
         assert_eq!(undo_len(&h), undo, "no undo step");
     }
 
+    /// An inside-aligned stroke is drawn inside the outline: a drop on it, well inside the edge, colours the stroke.
+    #[test]
+    fn a_swatch_dropped_on_an_inside_aligned_stroke_becomes_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 40, "align": "inside"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 + 30.0, b.center().y));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke, 30 pt inside a 40 pt inside stroke");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A group member on a locked layer is locked, even where the group itself sits on an unlocked layer.
+    #[test]
+    fn a_swatch_dropped_on_a_member_of_a_locked_layer_changes_nothing() {
+        let (mut app, id) = app();
+        let b = app.run("frame.create", json!({"rect": [320, 72, 400, 152], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let layer = app.run("layer.new", json!({"name": "Locked"})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.setLayer", json!({"ids": [b], "layer": layer})).unwrap();
+        app.run("object.group", json!({"ids": [id.0, b]})).unwrap();
+        app.run("layer.set", json!({"id": layer, "locked": true})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let undo = undo_len(&h);
+        let before = item(&h, designcraft_doc::ItemId(b));
+        let to = on_screen(&h, before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, designcraft_doc::ItemId(b)).fill, before.fill, "the member on the locked layer stays");
+        assert_eq!(undo_len(&h), undo, "no undo step");
+    }
+
     /// Let go over the page where there is no object, nothing changes.
     #[test]
     fn a_swatch_dropped_on_empty_canvas_changes_nothing() {
