@@ -185,16 +185,28 @@ fn mcp_with_roots_uses_the_window_only_inside_them() {
     let _ = std::fs::remove_dir_all(base);
 }
 
+/// The switch off: with the command's roots, a session without a window kept inside them, whose
+/// window tools say there is no window; without them, nothing to keep a session to, so no call is
+/// served (rule 18) -- never an unconfined session.
 #[test]
-fn without_a_window_plain_mcp_works_headless() {
-    // The switch off: a session without a window, with the command's folders (none: unconfined, as
-    // `mcp` always was), whose window tools say there is no window.
+fn without_a_window_plain_mcp_works_headless_only_inside_roots() {
     let dir = folder("off");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
     let mut server = live(&dir, no, None);
+    let (failed, text) = tool(&mut server, "inspect_document", json!({}));
+    assert!(failed && text.contains("may not use"), "served without the switch or roots: {text}");
+    let (_, folders) = tool(&mut server, "agent_folders", json!({}));
+    assert!(!folders.contains("unrestricted"), "{folders}");
+
+    let mut cfg = LiveConfig::new(dir.clone(), Box::new(|| Ok(Headless::with_document())));
+    cfg.allowed = no;
+    cfg.roots = designcraft_engine::file_access::AutomationRoots::new(&[work.as_path()], &[work.as_path()]).unwrap();
+    let mut server = Server::new(Box::new(agents::live(cfg)));
     let (failed, text) = tool(&mut server, "inspect_document", json!({}));
     assert!(!failed, "{text}");
     let (_, folders) = tool(&mut server, "agent_folders", json!({}));
-    assert!(folders.contains("unrestricted"), "{folders}");
+    assert!(folders.contains("work") && !folders.contains("unrestricted"), "{folders}");
     let (failed, text) = tool(&mut server, "menu_list", json!({}));
     assert!(failed && text.contains("no DesignCraft window"), "{text}");
     let _ = std::fs::remove_dir_all(dir);

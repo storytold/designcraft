@@ -13,7 +13,8 @@
 //! designcraft-cli mcp [--headless | --when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...
 //!                                      # MCP server over stdio (docs/mcp.md): in the open window while agents may use
 //!                                      # it (Preferences > AI Agents) and its agent folders lie inside the
-//!                                      # roots, else headless inside them
+//!                                      # roots, else headless inside them; without both roots, refuses to
+//!                                      # start unless agents may use the window
 //! designcraft-cli perf [--pages N] [--frames N] [--chars N] [--images N] [--runs N] [--strict]  # budgets on a synthetic stress document
 //! designcraft-cli bench FILE [--runs N]  # the same measurements on one document
 //! designcraft-cli validate-pdf FILE.pdf [--standard x4|x1a]   # the built-in PDF/X-4 or PDF/X-1a checks (default: the
@@ -44,7 +45,7 @@ use designcraft_engine::Session;
 use serde_json::{Value, json};
 
 /// The usage block. Shared by `--help` (stdout, success) and an unknown command (stderr, failure).
-const USAGE: &str = "usage: designcraft-cli run [--in FILE | --sample] [--cmd ID[=JSON]]... [--page N] [--scale S] [--pdf-options JSON] [--export OUT] [--all-pages DIR]\n         (--page, --scale and --pdf-options apply to the exports that follow them)\n         stdout carries one JSON line per --cmd result and one {\"wrote\": PATH, ...} line per file written, including by a --cmd, in the order they happen;\n         the human lines stay on stderr\n       designcraft-cli commands [FILTER]\n       designcraft-cli describe COMMAND\n       designcraft-cli script [FILE|-] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]\n       designcraft-cli app [--port PORT] COMMAND [JSON] | --method METHOD [JSON]\n       designcraft-cli mcp [--headless | --when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...\n         works in the open DesignCraft window while agents may use it (Preferences > AI Agents > Let AI agents use this window;\n         with the suite's AI-MCP flag, the ArtCraft Launcher's switch). The window keeps them to its agent folders;\n         with it closed, its closed-app choice; headless while agents may not use it; --headless (or --sample) is always\n         headless; --when-closed overrides the app's choice for when it is closed (start it, headless, or an error).\n         With the roots, the window is used only while its agent folders lie inside them, else the session is\n         headless inside them; they confine every file its commands read (open, placed images, data sources, libraries) and write (save, export, package) to those\n         folders, links followed. Each may be given more than\n         once; a kind left out grants none of its access.\n         --connect PORT (an app started with `designcraft --control PORT`) still works for one release; it is\n         deprecated and takes no roots.\n       designcraft-cli perf [--pages N] [--frames N] [--chars N] [--images N] [--runs N] [--strict]\n       designcraft-cli bench FILE [--runs N]\n       designcraft-cli validate-pdf FILE.pdf [--standard x4|x1a]  # built-in PDF/X checks (including visible unembedded fonts; the standard defaults to the file's own)\n       designcraft-cli thumbnail FILE.designcraft OUT.png [SIZE]  # the saved first-page preview, at most SIZE px\n       designcraft-cli links\n       designcraft-cli --version";
+const USAGE: &str = "usage: designcraft-cli run [--in FILE | --sample] [--cmd ID[=JSON]]... [--page N] [--scale S] [--pdf-options JSON] [--export OUT] [--all-pages DIR]\n         (--page, --scale and --pdf-options apply to the exports that follow them)\n         stdout carries one JSON line per --cmd result and one {\"wrote\": PATH, ...} line per file written, including by a --cmd, in the order they happen;\n         the human lines stay on stderr\n       designcraft-cli commands [FILTER]\n       designcraft-cli describe COMMAND\n       designcraft-cli script [FILE|-] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]\n       designcraft-cli app [--port PORT] COMMAND [JSON] | --method METHOD [JSON]\n       designcraft-cli mcp [--headless | --when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...\n         works in the open DesignCraft window while agents may use it (Preferences > AI Agents > Let AI agents use this window;\n         with the suite's AI-MCP flag, the ArtCraft Launcher's switch). The window keeps them to its agent folders;\n         with it closed, its closed-app choice; --headless (or --sample) is always\n         headless; --when-closed overrides the app's choice for when it is closed (start it, headless, or an error).\n         With the roots, the window is used only while its agent folders lie inside them, else the session is\n         headless inside them; they confine every file its commands read (open, placed images, data sources, libraries) and write (save, export, package) to those\n         folders, links followed. Each may be given more than\n         once; a kind left out grants none of its access. Without both roots, mcp refuses to start unless agents may\n         use the window; --connect PORT (an app started with `designcraft --control PORT`) is no longer served.\n       designcraft-cli perf [--pages N] [--frames N] [--chars N] [--images N] [--runs N] [--strict]\n       designcraft-cli bench FILE [--runs N]\n       designcraft-cli validate-pdf FILE.pdf [--standard x4|x1a]  # built-in PDF/X checks (including visible unembedded fonts; the standard defaults to the file's own)\n       designcraft-cli thumbnail FILE.designcraft OUT.png [SIZE]  # the saved first-page preview, at most SIZE px\n       designcraft-cli links\n       designcraft-cli --version";
 
 /// `script --help`: the script syntax, otherwise only in `describe script.run` and docs/agents.md.
 const SCRIPT_HELP: &str = r#"usage: designcraft-cli script [FILE|-] [--in FILE | --sample] [--connect PORT] [--save OUT] [--export OUT] [--keep-going]
@@ -345,22 +346,25 @@ fn fit_png(png: Vec<u8>, size: Option<u32>) -> Result<Vec<u8>, String> {
     craft_image_codecs::encode(&encoded, craft_image_codecs::Format::Png, &Default::default()).map_err(|e| e.to_string())
 }
 
+/// Why `mcp` refused to start, and what to give it (AGENTS.md rule 18).
+const NEEDS_ROOTS: &str = "Give both --automation-read-root DIR and --automation-write-root DIR (docs/mcp.md)";
+
 /// The options of `mcp`.
 const MCP_USAGE: &str = "usage: designcraft-cli mcp [--headless | --when-closed launch|headless|error] [--sample] [--automation-read-root DIR]... [--automation-write-root DIR]...";
 
 /// `mcp`: the MCP server on stdio. Plain `mcp` works in the open DesignCraft window while agents may
 /// use it (Preferences › AI Agents › Let AI agents use this window; with the suite's `AI-MCP` flag, the
-/// ArtCraft Launcher's switch; with DesignCraft closed, its closed-app choice), and headless while
-/// they may not
-/// (`designcraft_mcp::agents::Live`); `--headless` (or `--sample`, a headless document) always
-/// headless. With automation roots, the window is used only while its agent folders lie inside
-/// them; otherwise the session is headless inside them.
-/// `--connect PORT|HOST:PORT` drives an app started with `designcraft --control PORT`, kept for one
-/// release and deprecated. JSON-RPC on stdin/stdout; logs on stderr.
+/// ArtCraft Launcher's switch; with DesignCraft closed, its closed-app choice), which keeps them to
+/// its agent folders (`designcraft_mcp::agents::Live`); `--headless` (or `--sample`, a headless
+/// document) is always headless. With automation roots, the window is used only while its agent
+/// folders lie inside them; otherwise the session is headless inside them. Without both roots,
+/// `mcp` refuses to start unless agents may use the window, and `--connect` (an app started with
+/// `designcraft --control PORT`, which keeps agents inside no folders) is refused (AGENTS.md rule
+/// 18). JSON-RPC on stdin/stdout; logs on stderr.
 fn mcp(args: &[String]) -> Result<(), String> {
     use designcraft_engine::file_access::{self, AutomationRoots};
     use designcraft_mcp::agents;
-    use designcraft_mcp::{Backend, Headless, Remote, Server, control_addr};
+    use designcraft_mcp::{Backend, Headless, Server};
     let mut connect: Option<String> = None;
     let mut sample = false;
     let mut headless = false;
@@ -388,16 +392,17 @@ fn mcp(args: &[String]) -> Result<(), String> {
     if headless && when_closed.is_some() {
         return Err("--headless never looks for the window, so --when-closed has nothing to decide; give one of them".into());
     }
-    if connect.is_some() && (headless || when_closed.is_some()) {
-        return Err("--connect drives the app at that port; it takes neither --headless nor --when-closed".into());
+    // Rule 18: an app started with `designcraft --control PORT` keeps agents inside no folders, so
+    // `mcp` no longer drives it.
+    if connect.is_some() {
+        return Err(format!(
+            "`mcp --connect` is no longer served: an app started with `designcraft --control PORT` doesn't keep agents inside any folders. {NEEDS_ROOTS}"
+        ));
     }
+    let both_roots = !roots_args.read_roots.is_empty() && !roots_args.write_roots.is_empty();
     let read: Vec<&std::path::Path> = roots_args.read_roots.iter().map(std::path::PathBuf::as_path).collect();
     let write: Vec<&std::path::Path> = roots_args.write_roots.iter().map(std::path::PathBuf::as_path).collect();
     let roots = AutomationRoots::new(&read, &write)?;
-    if roots.is_some() && connect.is_some() {
-        return Err("--automation-read-root and --automation-write-root confine the in-process server; a running app is not confined by them, so drop --connect (or use --connect without the roots)"
-            .into());
-    }
     if let Some(roots) = &roots {
         // Every thread of this process, not only the server's: nothing reaches past the roots.
         file_access::confine_process(roots.clone());
@@ -407,19 +412,16 @@ fn mcp(args: &[String]) -> Result<(), String> {
     // open window's file commands run in its own process, inside its agent folders, where the
     // command's roots can't reach: with roots, the window is used only while those folders lie
     // inside them, and the session is headless inside them otherwise.
-    let settings = if connect.is_some() || headless || sample { None } else { designcraft_engine::profile::settings_dir() };
-    let backend: Box<dyn Backend> = match (connect, settings) {
-        (Some(c), _) => {
-            eprintln!(
-                "designcraft-cli: `mcp --connect` is deprecated and will be removed in a later release: plain `designcraft-cli mcp` works in the open DesignCraft window once Preferences › AI Agents › Let AI agents use this window is on (with the suite's AI-MCP flag, while the ArtCraft Launcher's Settings › AI agents switch names DesignCraft)"
-            );
-            let addr = control_addr(&c);
-            Box::new(
-                Remote::connect(&addr)
-                    .map_err(|e| format!("cannot connect to the DesignCraft app at {addr}: {e} (start it with `designcraft --control PORT`)"))?,
-            )
-        }
-        (None, Some(dir)) => {
+    let settings = if headless || sample { None } else { designcraft_engine::profile::settings_dir() };
+    let backend: Box<dyn Backend> = match settings {
+        Some(dir) => {
+            // Rule 18: without both roots, only a window agents may use (which keeps them to its
+            // agent folders, as does its headless session when it is closed) may be served.
+            if !both_roots && !(agents::allowed_now(&dir) && agents::read_settings(&dir).allow_agent_control) {
+                return Err(format!(
+                    "agents may not use DesignCraft (Preferences › AI Agents › Let AI agents use this window and Allow Agent Control; with the suite's AI-MCP flag, the ArtCraft Launcher's Settings › AI agents switch), so there are no agent folders to keep this session to. {NEEDS_ROOTS}"
+                ));
+            }
             let mut cfg = agents::LiveConfig::new(dir, Box::new(|| Ok(Headless::with_document())));
             cfg.when_closed = when_closed;
             // Writes stay out of the settings folder (the agent settings, the token), even when a
@@ -428,13 +430,20 @@ fn mcp(args: &[String]) -> Result<(), String> {
             cfg.launch = std::env::current_exe().ok().and_then(|cli| craft_control::agents::launcher(&cli, agents::APP_EXE));
             Box::new(agents::live(cfg))
         }
-        (None, None) => {
+        None => {
             // A `--sample` session is headless by choice: the closed-app choice has nothing to decide.
             if let Some(choice) = when_closed.filter(|c| !sample && *c != craft_control::agents::WhenAppClosed::Headless) {
                 return Err(format!(
                     "--when-closed {}: DesignCraft has no settings folder here, so the open window can't be found or started; use --headless",
                     choice.name()
                 ));
+            }
+            if !both_roots {
+                return Err(if headless || sample {
+                    format!("a headless session needs folders to keep to. {NEEDS_ROOTS}")
+                } else {
+                    format!("DesignCraft has no settings folder here, so the open window and its agent folders can't be found. {NEEDS_ROOTS}")
+                });
             }
             if !(headless || sample) {
                 eprintln!("designcraft-cli: DesignCraft has no settings folder here, so the open window can't be found; working headless");

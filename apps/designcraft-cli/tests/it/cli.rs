@@ -474,8 +474,8 @@ fn without_verbatim_prefix_keeps_a_share_a_share() {
     assert_eq!(p("/private/var/dir"), std::path::PathBuf::from("/private/var/dir"));
 }
 
-/// Plain `mcp` follows the ArtCraft Launcher's switch: off, a session without a window and with
-/// no folders of its own; on (the suite's `AI-MCP` flag and the launcher's list naming
+/// Plain `mcp` follows the ArtCraft Launcher's switch: off, and with no automation roots, it
+/// refuses to start (rule 18: nothing to keep the session to); on (the suite's `AI-MCP` flag and the launcher's list naming
 /// `designcraft`) with DesignCraft closed and set to work headless, a session kept to the agent
 /// folders of the app's settings. Without the flag, Let AI agents use this window (`connectAgents`) lets
 /// agents in the same way.
@@ -512,8 +512,8 @@ fn plain_mcp_follows_the_launchers_switch() {
     let off = env("-AI-MCP");
     let off: Vec<(&str, &str)> = off.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let (success, stderr, replies) = mcp_session_with(&off, &[], &calls[..1]);
-    assert!(success, "{stderr}");
-    assert!(text(&replies[0]).contains("unrestricted"), "switch off: {}", text(&replies[0]));
+    assert!(!success && replies.is_empty(), "switch off, no roots, yet served: {replies:?}");
+    assert!(stderr.contains("agents may not use") && stderr.contains("--automation-write-root"), "{stderr}");
 
     // Without the flag, the person's Let AI agents use this window lets agents in, as the launcher's switch does.
     std::fs::write(
@@ -600,13 +600,18 @@ fn headless_mcp_keeps_out_of_the_settings_folder() {
     let _ = std::fs::remove_dir_all(base);
 }
 
-/// `mcp --connect` still works for one release and says it is deprecated; `--headless` and
-/// `--when-closed` don't mix.
+/// `mcp --connect` is refused without dialling (an app started with `--control` keeps agents
+/// inside no folders); `--headless` and `--when-closed` don't mix; without both roots and without a
+/// window agents may use, `mcp` refuses to start (rule 18).
 #[test]
 fn mcp_options_for_the_window() {
-    let o = cli().args(["mcp", "--connect", "127.0.0.1:1"]).stdin(Stdio::null()).output().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let o = cli().args(["mcp", "--connect", &port]).stdin(Stdio::null()).output().unwrap();
     let err = String::from_utf8_lossy(&o.stderr);
-    assert!(!o.status.success() && err.contains("deprecated") && err.contains("cannot connect"), "{err}");
+    assert!(!o.status.success() && err.contains("no longer served") && err.contains("--automation-read-root"), "{err}");
+    assert!(listener.accept().is_err(), "`mcp --connect` dialled the app");
     for (args, needle) in [
         (&["mcp", "--headless", "--when-closed", "launch"][..], "--headless"),
         (&["mcp", "--when-closed", "sometimes"][..], "launch, headless or error"),
@@ -617,13 +622,24 @@ fn mcp_options_for_the_window() {
         (&["mcp", "--when-closed", "launch"][..], "no settings folder"),
         // Roots don't make that choice moot: the window inside them may still be wanted.
         (&["mcp", "--when-closed", "error", "--automation-read-root", "."][..], "no settings folder"),
+        // Rule 18: no window to keep agents to its folders, so both roots are needed.
+        (&["mcp"][..], "--automation-write-root"),
+        (&["mcp", "--headless"][..], "--automation-write-root"),
+        (&["mcp", "--sample"][..], "--automation-write-root"),
+        (&["mcp", "--headless", "--automation-read-root", "."][..], "--automation-write-root"),
+        (&["mcp", "--headless", "--automation-write-root", "."][..], "--automation-read-root"),
     ] {
         let o = cli().args(args).env("DESIGNCRAFT_CONFIG_DIR", "").stdin(Stdio::null()).output().unwrap();
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(!o.status.success() && err.contains(needle), "{args:?}: {err}");
     }
     // A `--sample` session is headless by choice, so a closed-app choice doesn't stop it.
-    let o = cli().args(["mcp", "--sample", "--when-closed", "error"]).env("DESIGNCRAFT_CONFIG_DIR", "").stdin(Stdio::null()).output().unwrap();
+    let o = cli()
+        .args(["mcp", "--sample", "--when-closed", "error", "--automation-read-root", ".", "--automation-write-root", "."])
+        .env("DESIGNCRAFT_CONFIG_DIR", "")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
@@ -665,19 +681,12 @@ fn mcp_automation_roots_confine_the_server() {
         assert!(!elsewhere.join(name).exists(), "{name} was written outside the write root");
     }
 
-    // A root left out grants none of its access.
-    let save = [("new_document", serde_json::json!({})), calls[2].clone()];
-    let (_, _, replies) = mcp_session(&[&read_flag], &save);
-    assert_eq!(replies[1]["result"]["isError"], true);
-    assert!(text(&replies[1]).contains("write authority is absent"), "{}", text(&replies[1]));
-    let (_, _, replies) = mcp_session(&["--automation-write-root", work_s], &calls[..1]);
-    assert_eq!(replies[0]["result"]["isError"], true);
-    assert!(text(&replies[0]).contains("read authority is absent"), "{}", text(&replies[0]));
-
-    // No flags: nothing is confined.
-    let (success, _, replies) = mcp_session(&[], &calls[1..2]);
-    assert!(success);
-    assert_eq!(replies[0]["result"]["isError"], false, "{}", replies[0]);
+    // One root or none, and no window to keep agents to its folders: no session at all (rule 18).
+    for args in [&[read_flag.as_str()][..], &["--automation-write-root", work_s][..], &[][..]] {
+        let (success, stderr, replies) = mcp_session(args, &calls[1..2]);
+        assert!(!success && replies.is_empty(), "{args:?} served: {replies:?}");
+        assert!(stderr.contains("--automation-read-root DIR and --automation-write-root DIR"), "{args:?}: {stderr}");
+    }
     let _ = std::fs::remove_dir_all(base);
 }
 

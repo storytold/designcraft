@@ -249,19 +249,23 @@ pub fn live(cfg: LiveConfig) -> Live {
         if has_roots {
             return in_roots();
         }
-        let session = headless()?;
         let read: Vec<&Path> = folders.read.iter().map(PathBuf::as_path).collect();
         let write: Vec<&Path> = folders.write.iter().map(PathBuf::as_path).collect();
         let roots = match AutomationRoots::new(&read, &write)? {
-            Some(roots) => Some(roots),
+            Some(roots) => roots,
             // No folder at all. With agents let in, that is an agent folder that couldn't be made:
-            // nothing may be opened or saved. Only with agents not let in does the session keep
-            // `mcp`'s old unconfined behaviour without automation roots.
-            None if allowed(&settings_dir) && read_settings(&settings_dir).allow_agent_control => Some(AutomationRoots::none()),
-            None => None,
+            // nothing may be opened or saved.
+            None if allowed(&settings_dir) && read_settings(&settings_dir).allow_agent_control => AutomationRoots::none(),
+            // Agents not let in (any more) and no automation roots: nothing to keep the session to,
+            // so it isn't served (rule 18).
+            None => {
+                return Err(format!(
+                    "agents may not use {APP_NAME} now, and this session has no --automation-read-root and --automation-write-root to keep to"
+                ));
+            }
         };
-        let roots = roots.map(|roots| guarded(roots, Some(&settings_dir))).transpose()?;
-        let session = session.with_automation_roots(roots).without_window();
+        let roots = guarded(roots, Some(&settings_dir))?;
+        let session = headless()?.with_automation_roots(Some(roots)).without_window();
         Ok(Rc::new(RefCell::new(Box::new(session) as Box<dyn Backend>)))
     };
     let mut shared_cfg = shared::LiveConfig::new(APP_NAME, config_dir.clone(), consent, connect, make_headless);
