@@ -1423,7 +1423,7 @@ pub fn compose(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &Compo
     compose_with_db(doc, story, frames, opts, FontDb::global())
 }
 
-struct SubstitutionInput<'a> {
+struct SubstitutionInput<'a, 's> {
     doc: &'a Document,
     story: &'a Story,
     range: Range<usize>,
@@ -1437,6 +1437,8 @@ struct SubstitutionInput<'a> {
     marks: MarkCounts,
     /// Where the story's endnote numbering starts (read only when it has endnotes).
     endnote_start: &'a dyn Fn() -> u32,
+    /// Where document-wide numbering starts (read only when a cross-reference needs them).
+    starts: &'a dyn Fn() -> &'s designcraft_doc::numbering::NumberStarts,
 }
 
 /// Endnote references, anchored-object marks and cross-reference marks in a stretch of story text.
@@ -1490,8 +1492,9 @@ impl MarkCounts {
     }
 }
 
-fn paragraph_substitution(input: SubstitutionInput<'_>) -> SubstCtx {
-    let SubstitutionInput { doc, story, range: prange, props: pp, frame: cur_frame, opts, var_story, var_cache, notes, marks, endnote_start } = input;
+fn paragraph_substitution(input: SubstitutionInput<'_, '_>) -> SubstCtx {
+    let SubstitutionInput { doc, story, range: prange, props: pp, frame: cur_frame, opts, var_story, var_cache, notes, marks, endnote_start, starts } =
+        input;
     let var_values = if var_story {
         let page = opts.page.or_else(|| cur_frame.and_then(|f| f.page));
         // A parent page itself (not composed for one of the pages it applies to).
@@ -1532,7 +1535,7 @@ fn paragraph_substitution(input: SubstitutionInput<'_>) -> SubstCtx {
         }
     }
     if !story.xrefs.is_empty() {
-        sub.xrefs = xref::texts_after(doc, story, prange.clone(), marks.xrefs, opts.xrefs.as_deref());
+        sub.xrefs = xref::texts_after(doc, story, prange.clone(), marks.xrefs, opts.xrefs.as_deref(), starts);
     }
     if notes.active() {
         notes.number_refs(doc, prange.clone(), cur_frame.and_then(|f| f.page), &mut sub);
@@ -1832,7 +1835,6 @@ fn place_table_paragraph(input: TableParagraphInput<'_>) -> TableParagraphResult
         keep_first: 1,
         keep_last: 1,
     });
-    *list_counter = ListCounter::default();
     boxes[paragraph] = None;
     cursor.pending += props.space_after;
     TableParagraphResult::Placed
@@ -3308,10 +3310,9 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
             Some(pp.number_label_in(list_counter))
         }
         designcraft_doc::ListType::Bullets => Some(pp.bullet_label()),
-        designcraft_doc::ListType::None => {
-            *list_counter = ListCounter::default();
-            None
-        }
+        // A paragraph outside the list doesn't end it: the next numbered paragraph carries on
+        // (only a start number or a higher level restarts it).
+        designcraft_doc::ListType::None => None,
     };
     // The label's glyphs at the paragraph start, and how many of them (up to its first tab)
     // the list alignment places.
@@ -3853,6 +3854,7 @@ fn compose_run(
             notes: &mut notes,
             marks: marks_before.get(pi).copied().unwrap_or_default(),
             endnote_start: &|| starts().endnote(story.id),
+            starts: &starts,
         });
         sub.page_names_from = page_relays.from.get(pi).cloned().unwrap_or_default();
         #[cfg(test)]
@@ -4631,31 +4633,9 @@ fn rewind(
     }
 }
 
-/// Paragraphs that tracked changes delete: all their text is deleted, and so is their return or
-/// the return before them (then they join a paragraph and add nothing to it). Composing skips them.
+/// Paragraphs that tracked changes delete ([`Story::deleted_paras`]). Composing skips them.
 pub fn deleted_paras(story: &Story, ranges: &[Range<usize>]) -> Vec<bool> {
-    let mut spans: Vec<Range<usize>> = Vec::new();
-    for (r, f) in story.runs() {
-        if f.over.change != Some(designcraft_doc::ChangeMark::Deleted) {
-            continue;
-        }
-        match spans.last_mut() {
-            Some(l) if l.end == r.start => l.end = r.end,
-            _ => spans.push(r),
-        }
-    }
-    if spans.is_empty() {
-        return vec![false; ranges.len()];
-    }
-    let covered = |r: Range<usize>| {
-        r.is_empty() || spans.get(spans.partition_point(|s| s.end <= r.start)).is_some_and(|s| s.start <= r.start && s.end >= r.end)
-    };
-    let return_deleted = |r: &Range<usize>| r.end < story.text.len() && covered(r.end..r.end + 1);
-    ranges
-        .iter()
-        .enumerate()
-        .map(|(i, r)| covered(r.clone()) && (return_deleted(r) || i.checked_sub(1).and_then(|p| ranges.get(p)).is_some_and(return_deleted)))
-        .collect()
+    story.deleted_paras(ranges)
 }
 
 /// Where a placed paragraph sits (for keep resolution).
