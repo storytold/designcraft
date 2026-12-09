@@ -36,65 +36,120 @@ pub(crate) fn landing(app: &DesignApp, rect: Rect, area: Rect, at: Pos2) -> Opti
     let v = app.view()?;
     let xf = Xf::new(rect, v);
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let doc = &st.doc;
+    let layout = CanvasLayout::new(doc, st.editing_parents);
     let (spread, sp) = layout.spread_at(xf.to_canvas(at))?;
     let tol = EDGE_PX / v.zoom.max(1e-6);
     // The object in front under the pointer, locked or not: a drop on a locked object is refused, never handed to the
     // object behind it.
-    let front = front_item(&st.doc, spread, sp, tol)?;
+    let front = front_item(doc, spread, sp, tol)?;
     // A group is coloured through the member under the pointer, as its own fill and stroke never show. A locked group
     // on the way locks what it holds, and a group whose only member there is hidden takes nothing.
     let (mut it, mut parent, mut locked) = (front, designcraft_geom::Affine::IDENTITY, front.locked);
     while it.is_group() && !it.has_nested_items() {
-        let inner = (parent * it.xf).inverse() * sp;
-        let member = it.children().iter().rev().find(|c| !c.hidden && designcraft_doc::edit_hit(c, inner, tol))?;
-        parent *= it.xf;
+        let group = parent * it.xf;
+        let member = it.children().iter().rev().find(|c| !c.hidden && hits(doc, c, group * c.xf, sp, tol))?;
+        parent = group;
         it = member.as_ref();
-        locked |= it.locked || st.doc.layer(it.layer).is_some_and(|l| l.locked);
+        locked |= it.locked || doc.layer(it.layer).is_some_and(|l| l.locked);
     }
-    if locked || st.doc.layer(front.layer).is_some_and(|l| l.locked) {
+    if locked || doc.layer(front.layer).is_some_and(|l| l.locked) {
         return None;
     }
     let to_spread = parent * it.xf;
     let mark = xf.rect((layout.xf(spread) * parent).transform_rect_bbox(it.bounds()));
-    Some(Landing { id: it.id, stroke: on_edge(it, to_spread, sp, tol), mark })
+    Some(Landing { id: it.id, stroke: on_edge(doc, it, to_spread, sp, tol), mark })
 }
 
-/// The frontmost shown object on spread `spread` under `p` (spread space), whether or not it or its layer is locked.
+/// The frontmost shown object on spread `spread` under `p` (spread space), whether or not it or its layer is locked:
+/// what a click there would hit, or an object whose visible stroke reaches `p` past that.
 fn front_item(doc: &designcraft_doc::Document, spread: designcraft_doc::SpreadRef, p: Point, tol: f64) -> Option<&Item> {
     let mut items: Vec<&std::sync::Arc<Item>> = doc.spread(spread)?.items.iter().collect();
     items.sort_by_key(|it| doc.layer_rank(it.layer));
     items
         .into_iter()
         .rev()
-        .find(|it| !it.hidden && doc.layer(it.layer).is_none_or(|l| l.visible) && designcraft_doc::edit_hit(it, p, tol))
+        .find(|it| !it.hidden && doc.layer(it.layer).is_none_or(|l| l.visible) && hits(doc, it, it.xf, p, tol))
         .map(|it| it.as_ref())
 }
 
-/// Whether `p` (spread space) is on `it`'s edge: on its visible stroke, or within `tol` of its outline. The stroke is
-/// measured in the item's own space, where it is drawn (`to_spread` maps that space to the spread, stretching the stroke
-/// with any scale of the item and its groups), and reaches inside or outside the outline by its alignment. The
-/// tolerance is measured in the spread, as the screen shows it. An open path has only its stroke to colour; a group,
-/// whose members carry the outlines, takes the swatch as its fill.
-fn on_edge(it: &Item, to_spread: designcraft_geom::Affine, p: Point, tol: f64) -> bool {
-    use designcraft_doc::StrokeAlign;
-    use designcraft_geom::hit::{distance_to_outline, fill_contains};
+/// Whether a drop at `p` (spread space) is on `it`, whose own space maps to the spread through `to_spread`: what a
+/// click there would hit, or its visible stroke, which reaches further where the stroke lies outside the outline or a
+/// miter join rounds a corner.
+fn hits(doc: &designcraft_doc::Document, it: &Item, to_spread: designcraft_geom::Affine, p: Point, tol: f64) -> bool {
+    use designcraft_geom::hit::distance_to_outline;
+    let q = to_spread.inverse() * p;
+    // The tolerance is measured on screen, so it is `tol` in the spread and fewer units in a scaled object's own space.
+    let scale = to_spread.determinant().abs().sqrt().max(1e-9);
+    designcraft_doc::edit_hit(it, q, tol / scale) || on_stroke(doc, it, q) || distance_to_outline(&(to_spread * it.path.to_bezpath()), p) <= tol
+}
+
+/// Whether `q` (the item's own space) is on `it`'s visible stroke: the band the renderer paints, with the stroke's type,
+/// caps, joins and dash pattern, cut to the inside or the outside of the outline by its alignment.
+fn on_stroke(doc: &designcraft_doc::Document, it: &Item, q: Point) -> bool {
+    use designcraft_doc::{Cap, Join, StrokeAlign, StrokeType};
+    use designcraft_geom::hit::fill_contains;
+    use designcraft_geom::kurbo;
+    let (bp, st) = (it.path.to_bezpath(), &it.stroke);
+    if st.is_none() || st.weight <= 0.0 {
+        return false;
+    }
+    let closed = it.path.is_closed();
+    let kind = doc.stroke_kind(&st.kind);
+    // Stripes, wavy and hash strokes are filled outlines along the centre line, whatever their alignment.
+    if let Some(region) = kind.outline(&bp, st.weight, 0.0) {
+        return fill_contains(&region, designcraft_geom::FillRule::NonZero, q);
+    }
+    let mut stroke = kurbo::Stroke::new(st.weight)
+        .with_caps(match st.cap {
+            Cap::Butt => kurbo::Cap::Butt,
+            Cap::Round => kurbo::Cap::Round,
+            Cap::Projecting => kurbo::Cap::Square,
+        })
+        .with_join(match st.join {
+            Join::Miter => kurbo::Join::Miter,
+            Join::Round => kurbo::Join::Round,
+            Join::Bevel => kurbo::Join::Bevel,
+        })
+        .with_miter_limit(st.miter_limit);
+    let length = designcraft_doc::path_length_bound(&bp);
+    match &kind {
+        StrokeType::Dashed { .. } => {
+            if let Some(p) = kind.dashes(st.weight).filter(|p| StrokeType::expandable_dashes(p, length)) {
+                stroke = stroke.with_dashes(0.0, p);
+            }
+        }
+        StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, st.weight * 2.0], length) => {
+            stroke = stroke.with_dashes(0.0, vec![0.0, st.weight * 2.0]);
+        }
+        _ => {}
+    }
+    // An inside or outside stroke on a closed path is a double-width band cut to that side of the outline.
+    let cut = match (st.align, closed) {
+        (StrokeAlign::Inside, true) => Some(true),
+        (StrokeAlign::Outside, true) => Some(false),
+        _ => None,
+    };
+    let band = match cut {
+        Some(_) => kurbo::Stroke { width: st.weight * 2.0, ..stroke },
+        None => stroke,
+    };
+    let region = kurbo::stroke(bp.iter(), &band, &kurbo::StrokeOpts::default(), 0.05);
+    fill_contains(&region, designcraft_geom::FillRule::NonZero, q)
+        && cut.is_none_or(|inside| inside == fill_contains(&bp, designcraft_geom::FillRule::NonZero, q))
+}
+
+/// Whether `p` (spread space) is on `it`'s edge: on its visible stroke, or within `tol` of its outline, as the screen
+/// shows it. An open path has only its stroke to colour; a group, whose members carry the outlines, takes the
+/// swatch as its fill.
+fn on_edge(doc: &designcraft_doc::Document, it: &Item, to_spread: designcraft_geom::Affine, p: Point, tol: f64) -> bool {
     if matches!(it.content, Content::Group { .. }) && !it.has_nested_items() {
         return false;
     }
     if !it.path.is_closed() {
         return true;
     }
-    let outline = it.path.to_bezpath();
-    let q = to_spread.inverse() * p;
-    let w = it.stroke.weight.max(0.0);
-    let inside = fill_contains(&outline, designcraft_geom::FillRule::NonZero, q);
-    let reach = match (it.stroke.align, inside) {
-        (StrokeAlign::Center, _) => w / 2.0,
-        (StrokeAlign::Inside, true) | (StrokeAlign::Outside, false) => w,
-        _ => 0.0,
-    };
-    distance_to_outline(&outline, q) <= reach || distance_to_outline(&(to_spread * outline), p) <= tol
+    on_stroke(doc, it, to_spread.inverse() * p) || designcraft_geom::hit::distance_to_outline(&(to_spread * it.path.to_bezpath()), p) <= tol
 }
 
 /// The canvas as a target of swatches dragged from the Swatches panel.
