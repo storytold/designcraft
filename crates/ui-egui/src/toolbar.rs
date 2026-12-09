@@ -26,6 +26,16 @@ fn transform_dialog_of(tool: &str) -> Option<&'static str> {
     }
 }
 
+/// The View command a double-clicked navigation tool runs, as in InDesign: Zoom shows the document at Actual Size, Hand
+/// fits the spread in the window.
+fn view_command_of(tool: &str) -> Option<&'static str> {
+    match tool {
+        "zoom" => Some("view.actualSize"),
+        "hand" => Some("view.fitSpread"),
+        _ => None,
+    }
+}
+
 /// Default Fill and Stroke (D): text gets a black fill and no stroke, objects no fill and a black
 /// stroke. Colour keys act on what the proxy shows (see `panels::colors_affect_text`).
 pub(crate) fn default_fill_stroke(app: &mut DesignApp) -> Result<Value, String> {
@@ -146,7 +156,7 @@ pub(crate) fn tool_catalog(lang: &str, keymap: &craft_keymap::Keymap) -> Option<
 /// fill and stroke pair, Formatting affects container or text, the apply buttons, View Options and the Screen Mode.
 /// The same commands, tool state and dialogs as the native panel.
 mod framework {
-    use super::{VIEW_OPTIONS, transform_dialog_of};
+    use super::{VIEW_OPTIONS, transform_dialog_of, view_command_of};
     use crate::DesignApp;
     use crate::framework_transform::{self as kit, Artwork, MenuRow};
     use crate::theme::Tokens;
@@ -281,9 +291,13 @@ mod framework {
                     if let Some(at) = out.select {
                         app.select_tool(all[usize::from(at)].id);
                     }
-                    // A double click: Polygon Settings for a polygon tool, a transform tool's Object › Transform dialog.
+                    // A double click: Polygon Settings for a polygon tool, a transform tool's Object › Transform dialog,
+                    // Actual Size for the Zoom tool and Fit Spread in Window for the Hand tool.
                     if let Some(at) = out.double_clicked {
                         let id = all[usize::from(at)].id;
+                        if let Some(cmd) = view_command_of(id) {
+                            crate::menus::activate(app, cmd, &Value::Null);
+                        }
                         if matches!(id, "polygon" | "polygonFrame") {
                             let cur = app.session.execute("tool.polygonSettings", &json!({})).unwrap_or_default();
                             app.ui.dialog = Some(crate::dialogs::Dialog::new("polygonSettings", cur));
