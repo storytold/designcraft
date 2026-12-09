@@ -1878,25 +1878,63 @@ fn assert_edge_escape_and_empty_frame(v: crate::ViewInfo) {
     // `f2` belongs to `sid` but shows no fragment of `tid`, so `table.select` refuses it while accepting `f1`.
     assert!(s.execute("table.select", &json!({"story": sid, "table": tid, "frame": f2, "what": "table"})).is_err());
     s.execute("table.select", &json!({"story": sid, "table": tid, "frame": f1, "cols": [1, 1], "what": "column"})).unwrap();
-    let undo_before = s.doc().unwrap().history.undo.len();
 
-    let (row0, row2) = {
+    let (row0, row2, in_cell, on_border, border_dragged) = {
         let st = s.doc().unwrap();
         let layout = s.layout();
         let loc = st.doc.find(doc::ItemId(f1)).unwrap();
         let xf = layout.xf(loc.spread) * st.doc.parent_xf(&loc) * st.doc.text_xf(st.doc.item_at(&loc).unwrap());
         let frag = &s.cache.get(&st.doc, doc::StoryId(sid), None).frames[0].tables[0];
+        let c11 = frag.cell(1, 1).unwrap().rect;
+        let c10 = frag.cell(1, 0).unwrap().rect;
+        let mid = (c10.y0 + c10.y1) / 2.0;
         (
             xf * designcraft_geom::Point::new(frag.rect.x0 - 2.0, frag.cell(0, 0).unwrap().rect.center().y),
             xf * designcraft_geom::Point::new(frag.rect.x0 - 2.0, frag.cell(2, 0).unwrap().rect.center().y),
+            xf * c11.center(),
+            xf * designcraft_geom::Point::new(c10.x1 + 1.0, mid),
+            xf * designcraft_geom::Point::new(c10.x1 + 21.0, mid),
         )
     };
-    s.pointer(&PointerEvent::new(PointerKind::Down, row0.x, row0.y), v).unwrap();
-    s.pointer(&PointerEvent::new(PointerKind::Drag, row2.x, row2.y), v).unwrap();
-    assert_eq!(s.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(0, 0, 2, 2));
-    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
-    s.pointer(&PointerEvent::new(PointerKind::Up, row2.x, row2.y), v).unwrap();
+    // Press, drag, Escape on the start edge puts back the selection the gesture began with:
+    // a cell selection, a caret in the story's own text, and a caret in a cell.
+    let cancel_row_drag = |s: &mut Session| {
+        let before = s.doc().unwrap().selection.clone();
+        let undo_before = s.doc().unwrap().history.undo.len();
+        s.pointer(&PointerEvent::new(PointerKind::Down, row0.x, row0.y), v).unwrap();
+        s.pointer(&PointerEvent::new(PointerKind::Drag, row2.x, row2.y), v).unwrap();
+        assert_eq!(s.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(0, 0, 2, 2));
+        assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+        s.pointer(&PointerEvent::new(PointerKind::Up, row2.x, row2.y), v).unwrap();
+        assert_eq!(s.doc().unwrap().selection, before);
+        assert!(s.doc().unwrap().interaction.is_none());
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo_before);
+    };
+    cancel_row_drag(&mut s);
     assert_eq!(s.doc().unwrap().selection.cells.unwrap().range, doc::CellRange::new(0, 1, 2, 1));
+
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let caret = s.doc().unwrap().selection.text.unwrap();
+    assert!(caret.is_caret() && caret.cell.is_none(), "{caret:?}");
+    cancel_row_drag(&mut s);
+
+    s.pointer(&PointerEvent::new(PointerKind::Down, in_cell.x, in_cell.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, in_cell.x, in_cell.y), v).unwrap();
+    let caret = s.doc().unwrap().selection.text.unwrap();
+    assert!(caret.is_caret() && caret.cell.is_some_and(|c| (c.row, c.col) == (1, 1)), "{caret:?}");
+    assert!(s.doc().unwrap().selection.cells.is_none());
+    cancel_row_drag(&mut s);
+
+    // Escape still cancels an ordinary border resize: the column keeps its width.
+    let widths = |s: &Session| table_for(s, sid, tid).columns.clone();
+    let (cols_before, undo_before) = (widths(&s), s.doc().unwrap().history.undo.len());
+    s.pointer(&PointerEvent::new(PointerKind::Down, on_border.x, on_border.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Drag, border_dragged.x, border_dragged.y), v).unwrap();
+    assert!(s.doc().unwrap().interaction.is_some());
+    assert_ne!(widths(&s), cols_before);
+    assert!(s.tool_key(ToolKey::Escape, Mods::default(), v).unwrap());
+    s.pointer(&PointerEvent::new(PointerKind::Up, border_dragged.x, border_dragged.y), v).unwrap();
+    assert_eq!(widths(&s), cols_before);
     assert!(s.doc().unwrap().interaction.is_none());
     assert_eq!(s.doc().unwrap().history.undo.len(), undo_before);
 }
