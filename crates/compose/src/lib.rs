@@ -1087,7 +1087,22 @@ fn wrap_exclusion(
     };
     // A custom boundary already includes the offsets.
     if let Some(p) = &wrap.path {
-        return resolved_to_exclusion(resolve_custom_path(p, xf, wrap.mode), wrap.mode, side, inv);
+        if matches!(wrap.mode, WrapMode::BoundingBox | WrapMode::Contour) {
+            return resolved_to_exclusion(resolve_custom_path(p, xf, wrap.mode), wrap.mode, side, inv);
+        }
+        if wrap.mode == WrapMode::None {
+            return Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None };
+        }
+        let to_inner = inv * xf;
+        if !to_inner.as_coeffs().iter().all(|v| v.is_finite()) {
+            return Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None };
+        }
+        return match p.transformed(to_inner).bounds() {
+            Some(rect) if rect.is_finite() && rect.x0 <= rect.x1 && rect.y0 <= rect.y1 && !(rect.x0 == rect.x1 && rect.y0 == rect.y1) => {
+                Exclusion { rect, mode: wrap.mode, side, contour: None, after: None, anchor_baseline: None }
+            }
+            _ => Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None },
+        };
     }
     let Some(b) = b else {
         return Exclusion { rect: Rect::ZERO, mode: WrapMode::None, side, contour: None, after: None, anchor_baseline: None };

@@ -13783,3 +13783,64 @@ fn acute_corner_negative_bbox_and_open_custom_path_match_composition() {
     assert!(wrap_outline(&d, &item, Affine::IDENTITY).is_empty());
     assert_eq!(exclusion(&d, &item, item.xf, Affine::IDENTITY, false).mode, WrapMode::None);
 }
+
+#[test]
+fn rotated_frame_custom_jump_wrap_uses_frame_local_bounds() {
+    use designcraft_doc::{Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+
+    let rot = Affine::rotate(std::f64::consts::FRAC_PI_4);
+    let (mut d, sid, fid) = doc_with(&"word ".repeat(200), Rect::new(0.0, 0.0, 220.0, 200.0), ParaAttrs::default());
+    d.item_mut(fid).unwrap().xf = rot;
+    {
+        let opts = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+        opts.columns = 2;
+        opts.gutter = 20.0;
+    }
+
+    let lid = d.default_layer();
+    let wid = ItemId(d.alloc());
+    let mut wrap_item = Item::new(wid, lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 10.0)));
+    wrap_item.xf = rot;
+    wrap_item.wrap.mode = WrapMode::JumpObject;
+    wrap_item.wrap.offsets = [40.0; 4];
+    wrap_item.wrap.path = Some(PathData::single(SubPath::polyline(
+        &[Point::new(0.0, 50.0), Point::new(100.0, 50.0), Point::new(100.0, 60.0), Point::new(0.0, 60.0)],
+        true,
+    )));
+
+    let ex = exclusion(&d, &wrap_item, wrap_item.xf, rot.inverse(), false);
+    assert!(ex.contour.is_none());
+    assert!((ex.rect.x0 - 0.0).abs() < 1e-6 && (ex.rect.x1 - 100.0).abs() < 1e-6, "unexpected x bounds: {:?}", ex.rect);
+    assert!((ex.rect.y0 - 50.0).abs() < 1e-6 && (ex.rect.y1 - 60.0).abs() < 1e-6, "unexpected y bounds: {:?}", ex.rect);
+
+    d.insert_item(SpreadRef::Doc(0), wrap_item, None).unwrap();
+
+    // 1) JumpObject skips only the y=50..60 band in column 0 and resumes promptly below y=60.
+    let cs_jump = compose_story(&d, sid, &ComposeOptions::default());
+    let jump_lines = all_lines(&cs_jump);
+    let col0: Vec<_> = jump_lines.iter().filter(|l| l.column == 0).collect();
+    let col0_above: Vec<_> = col0.iter().copied().filter(|l| l.baseline <= 50.0).collect();
+    assert!(col0_above.len() >= 2, "expected multiple lines above y=50 in col 0: {col0_above:?}");
+    for &l in &col0 {
+        let top = l.baseline - l.ascent;
+        assert!(!(top < 60.0 && l.baseline > 50.0), "line crossed JumpObject band 50..60: top={top}, base={}", l.baseline);
+    }
+    let first_below = col0.iter().copied().find(|l| l.baseline - l.ascent >= 60.0).expect("lines must resume below y=60 in col 0");
+    assert!(
+        first_below.baseline - first_below.ascent < 85.0,
+        "JumpObject resumed too low (inflated rotated box?): top={}",
+        first_below.baseline - first_below.ascent
+    );
+
+    // 2) JumpToNextColumn keeps lines above y=50 in column 0 before jumping remaining text to column 1.
+    d.item_mut(wid).unwrap().wrap.mode = WrapMode::JumpToNextColumn;
+    let cs_col = compose_story(&d, sid, &ComposeOptions::default());
+    let col_lines = all_lines(&cs_col);
+    let col0_only: Vec<_> = col_lines.iter().filter(|l| l.column == 0).collect();
+    let col1: Vec<_> = col_lines.iter().filter(|l| l.column == 1).collect();
+    assert!(col0_only.len() >= 2, "JumpToNextColumn must keep lines above y=50 in col 0: {col0_only:?}");
+    assert!(col0_only.iter().all(|l| l.baseline <= 50.0), "JumpToNextColumn must leave nothing below y=50 in col 0: {col0_only:?}");
+    assert!(!col1.is_empty(), "text must jump to col 1");
+    assert!(col1[0].baseline < 25.0, "jumped text must start near top of col 1: {:?}", col1[0]);
+}
