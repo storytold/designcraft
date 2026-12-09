@@ -52,11 +52,9 @@ struct Shaped {
 /// The ruby's face: its own font, else the parent glyph's. With `fallback`, a face that lacks a
 /// character of `text` gives way to a fallback font for it.
 fn ruby_face(db: &ScopedFonts<'_>, parent: FaceRef, spec: &RubySpec, text: &str, fallback: bool) -> FaceRef {
-    let face = if spec.font_family.is_empty() {
-        parent
-    } else {
-        let style = if spec.font_style.is_empty() { "Regular" } else { spec.font_style.as_str() };
-        FaceRef::of(&db.face(&spec.font_family, style))
+    let face = match requested_font(spec) {
+        Some((family, style)) => FaceRef::of(&db.face(family, style)),
+        None => parent,
     };
     if fallback
         && let Some(c) = text.chars().find(|c| !c.is_whitespace() && !face.covers(*c))
@@ -65,6 +63,15 @@ fn ruby_face(db: &ScopedFonts<'_>, parent: FaceRef, spec: &RubySpec, text: &str,
         return FaceRef::of(&f);
     }
     face
+}
+
+/// The explicit request before fallback; no family inherits the parent's requested pair.
+fn requested_font(spec: &RubySpec) -> Option<(&str, &str)> {
+    if spec.font_family.is_empty() {
+        None
+    } else {
+        Some((spec.font_family.as_str(), if spec.font_style.is_empty() { "Regular" } else { spec.font_style.as_str() }))
+    }
 }
 
 fn tcy_char(c: char, roman: bool) -> bool {
@@ -490,6 +497,10 @@ pub(crate) fn reserve(db: &ScopedFonts<'_>, styles: &mut Vec<RunStyle>, glyphs: 
 /// parent's decorations.
 fn ruby_style(styles: &mut Vec<RunStyle>, base: &RunStyle, spec: &RubySpec, size: f64, missing: bool) -> u32 {
     let mut rs = base.clone();
+    if let Some((family, style)) = requested_font(spec) {
+        rs.requested_family = family.into();
+        rs.requested_style = style.into();
+    }
     if spec.fill.is_empty() {
         if let Some(t) = spec.fill_tint {
             rs.fill_tint = t;

@@ -256,7 +256,13 @@ impl StyleTable<'_> {
         // Kenten are drawn in a run style of their own (Kenten Color); it has no kenten itself.
         let kenten_mark = if p.kenten {
             use designcraft_doc::cjk_settings::AdornmentOverprint as O;
-            let mut style = self.intern(db, &crate::kenten::mark_props(p));
+            let mut mark = crate::kenten::KentenMark::of(p, 0);
+            let mut props = crate::kenten::mark_props(p);
+            if let Some((family, style)) = &mark.font {
+                props.font_family.clone_from(family);
+                props.font_style.clone_from(style);
+            }
+            let mut style = self.intern(db, &props);
             // Text has no overprint of its own, so `Auto` is off.
             let (fill, stroke) = (p.kenten_overprint_fill == O::On, p.kenten_overprint_stroke == O::On);
             if (fill || stroke)
@@ -264,7 +270,8 @@ impl StyleTable<'_> {
             {
                 style = self.push_unique(RunStyle { overprint_fill: fill, overprint_stroke: stroke, ..base.clone() });
             }
-            Some(crate::kenten::KentenMark::of(p, style))
+            mark.style = style;
+            Some(mark)
         } else {
             None
         };

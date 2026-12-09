@@ -334,3 +334,48 @@ fn pdf_font_warnings_keep_different_requests_that_share_a_fallback_face() {
     assert_eq!(a.face.id(), b.face.id(), "both requests resolve to the same face");
     assert_ne!(cs.styles[a.style as usize].requested_family, cs.styles[b.style as usize].requested_family);
 }
+
+#[test]
+fn pdf_font_warnings_keep_custom_and_inherited_annotation_font_requests() {
+    for ruby in [false, true] {
+        for (family, style) in [("Missing Annotation Export Family", ""), ("Source Sans 3", "Missing Annotation Export Style"), ("", "")] {
+            let mut s = document("Source Sans 3", "Regular");
+            let sid = {
+                let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+                let sid = *d.stories.keys().next().unwrap();
+                d.story_mut(sid).unwrap().format_chars(0..4, |f| {
+                    if ruby {
+                        f.over.ruby = Some("1234".into());
+                        f.over.ruby_font = Some(family.into());
+                        f.over.ruby_font_style = Some(style.into());
+                    } else {
+                        f.over.kenten = Some(true);
+                        f.over.kenten_kind = Some(designcraft_doc::cjk_settings::KentenKind::Custom);
+                        f.over.kenten_character = Some(".".into());
+                        f.over.kenten_font = Some(family.into());
+                        f.over.kenten_font_style = Some(style.into());
+                    }
+                });
+                sid
+            };
+            let w = warnings(&mut s, json!({}));
+            if family.is_empty() {
+                assert!(w.is_empty(), "inherited available requests remain available: ruby={ruby}, {w:?}");
+            } else {
+                let marker = if style.is_empty() { family } else { style };
+                assert_eq!(w.iter().filter(|w| w.contains(marker)).count(), 1, "the annotation's actual request is reported: ruby={ruby}, {w:?}");
+            }
+            let cs = s.cache.get(&s.doc().unwrap().doc, sid, None);
+            let marks: Vec<_> = cs.frames[0].lines.iter().flat_map(|l| &l.glyphs).filter(|g| g.visible && g.len == 0).collect();
+            assert!(!marks.is_empty(), "the PDF has composed annotation glyphs: ruby={ruby}");
+            for g in marks {
+                let request = &cs.styles[g.style as usize];
+                assert_eq!(request.requested_family, if family.is_empty() { "Source Sans 3" } else { family });
+                assert_eq!(request.requested_style, if style.is_empty() { "Regular" } else { style });
+                if family.starts_with("Missing") {
+                    assert_ne!(g.face.family, request.requested_family, "requested identity survives fallback");
+                }
+            }
+        }
+    }
+}
