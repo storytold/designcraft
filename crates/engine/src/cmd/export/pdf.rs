@@ -791,4 +791,70 @@ mod missing_glyph_tests {
         s.execute("document.preferences", &json!({"glyphFallback": true})).unwrap();
         assert!(boxes(&mut s, json!({})).is_empty());
     }
+
+    /// A nonprinting frame is not in the PDF, so its boxes aren't either (#3935 review).
+    #[test]
+    fn a_frame_the_pdf_leaves_out_is_not_reported() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 1, "facingPages": false, "margins": 0})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [20, 20, 280, 180], "content": "text", "text": "नमन"})).unwrap()["id"].clone();
+        assert_eq!(boxes(&mut s, json!({})).len(), 1, "drawn, so reported");
+        s.execute("selection.set", &json!({"ids": [id]})).unwrap();
+        s.execute("object.attributes", &json!({"nonprinting": true})).unwrap();
+        let w = boxes(&mut s, json!({}));
+        assert!(w.is_empty(), "nonprinting: not in the PDF: {w:?}");
+    }
+
+    /// A frame anchored in text is drawn where its host frame is; `Document::find` has no anchored
+    /// frames, so its boxes went unreported (#3935 review).
+    #[test]
+    fn an_anchored_frame_is_reported_on_its_host_frames_page() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+        // Spread 1 is page 2: one page a spread.
+        let host = s.execute("frame.create", &json!({"spread": 1, "rect": [20, 20, 280, 180], "content": "text", "text": "Before after."})).unwrap();
+        let inner = s.execute("frame.create", &json!({"rect": [20, 20, 120, 60], "content": "text", "text": "नमन"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("anchored.insert", &json!({"ids": [inner], "story": host["story"], "pos": 7})).unwrap();
+        let w = boxes(&mut s, json!({}));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("page 2") && w[0].contains(&format!("frame {inner}")), "{}", w[0]);
+        assert!(boxes(&mut s, json!({"pages": [1]})).is_empty(), "page 1 has neither frame");
+    }
+
+    /// A parent frame's section marker is the section's text on each page that shows it. Checked
+    /// once with no page, it was the Latin placeholder, and a Hindi marker went unreported (#3935
+    /// review).
+    #[test]
+    fn a_parent_frame_is_checked_with_each_pages_text() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+        let marker = designcraft_doc::story::SECTION_MARKER.to_string();
+        s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [20, 20, 280, 60], "content": "text", "text": marker}))
+            .unwrap();
+        s.execute("layout.section", &json!({"page": 2, "marker": "नमन"})).unwrap();
+        let w = boxes(&mut s, json!({}));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("page 2") && !w[0].contains("page 1") && w[0].contains('न'), "only page 2's section is Hindi: {}", w[0]);
+
+        // Page 2 hides its parent's items, so its marker is not in the PDF (#3935 review).
+        std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).spreads[1]).pages[0].show_parent_items = false;
+        let w = boxes(&mut s, json!({}));
+        assert!(w.is_empty(), "{w:?}");
+    }
+
+    /// A frame anchored in a parent page's text is drawn on the pages that show that parent
+    /// page; its host's position on the parent spread named no page (#3935 review).
+    #[test]
+    fn a_frame_anchored_on_a_parent_page_is_reported_on_the_pages_that_show_it() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+        let parent = json!({"kind": "parent", "index": 0});
+        let host =
+            s.execute("frame.create", &json!({"spread": parent, "rect": [20, 20, 280, 180], "content": "text", "text": "Before after."})).unwrap();
+        let inner = s.execute("frame.create", &json!({"rect": [20, 20, 120, 60], "content": "text", "text": "नमन"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("anchored.insert", &json!({"ids": [inner], "story": host["story"], "pos": 7})).unwrap();
+        let w = boxes(&mut s, json!({}));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("pages 1, 2") && w[0].contains(&format!("frame {inner}")), "{}", w[0]);
+    }
 }
