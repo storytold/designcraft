@@ -316,7 +316,7 @@ impl Item {
     /// Bounds of the outline under `outer` (then this item's own transform). A group's are its
     /// children's outlines transformed by the full transform, which a rotated group's box of its
     /// children's boxes would overstate.
-    fn bounds_under(&self, outer: Affine) -> Option<Rect> {
+    pub fn bounds_under(&self, outer: Affine) -> Option<Rect> {
         let xf = outer * self.xf;
         if !self.is_group() {
             return self.path.transformed(xf).bounds();
@@ -336,7 +336,12 @@ impl Item {
 
     /// Visible bounds including stroke weight (approximate for inside/outside alignment).
     pub fn visible_bounds(&self) -> Rect {
-        let b = self.bounds();
+        self.visible_bounds_under(Affine::IDENTITY)
+    }
+
+    /// [`Self::visible_bounds`] with the item's container transform `outer` applied.
+    pub fn visible_bounds_under(&self, outer: Affine) -> Rect {
+        let b = self.bounds_under(outer).unwrap_or(Rect::ZERO);
         if self.stroke.is_none() {
             return b;
         }
