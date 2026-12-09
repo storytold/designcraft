@@ -3961,7 +3961,7 @@ fn glyph_with_font_bullet_maps_to_its_character_or_falls_back_to_the_text_font()
         r#"      <ParagraphStyle Self="ParagraphStyle/Arrow" Name="Arrow" BulletsAndNumberingListType="BulletList">
         <Properties>
           <BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="23"/>
-          <BulletsFont type="string">Webdings</BulletsFont>
+          <BulletsFont type="string">$ID/Webdings</BulletsFont>
           <BulletsFontStyle type="string">Regular</BulletsFontStyle>
         </Properties>
       </ParagraphStyle>
@@ -3994,7 +3994,8 @@ fn glyph_with_font_bullet_maps_to_its_character_or_falls_back_to_the_text_font()
     };
     let webdings = |c: &str| (c.to_string(), "Webdings".to_string(), "Regular".to_string());
 
-    // Webdings available: glyph 23 is drawn by `4`.
+    // Webdings available: glyph 23 is drawn by `4`. The base names it as InDesign can, with
+    // its `$ID/` prefix, which Arrow2 inherits.
     let asked = std::cell::RefCell::new(Vec::new());
     let fonts = |family: &str, style: &str, gid: u32| {
         asked.borrow_mut().push((family.to_string(), style.to_string(), gid));

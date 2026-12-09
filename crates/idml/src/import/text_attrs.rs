@@ -12,11 +12,10 @@ const MAX_BULLET_GLYPHS: usize = 256;
 /// Bullet glyph warnings one import lists before it says there were more.
 const MAX_BULLET_WARNINGS: usize = 20;
 
-/// The bullet font family a `BulletsFont` value names: `$ID/` is none (the text font), and only
-/// the family before a tab counts.
+/// The bullet font family a `BulletsFont` value names: `$ID/` is none (the text font), a family
+/// may carry the `$ID/` prefix (`$ID/Webdings`), and only the family before a tab counts.
 fn bullet_font_in(font: &str) -> String {
-    let font = font.trim();
-    if font == "$ID/" { String::new() } else { font.split('\t').next().unwrap_or(font).to_string() }
+    names::font_family_in(font.trim()).unwrap_or_default()
 }
 
 /// The bullet font style a `BulletsFontStyle` value names: `Nothing` and `$ID/` are none.
