@@ -1357,6 +1357,67 @@ mod framework_tests {
         assert_eq!(h.state().app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("polygonSettings"));
     }
 
+    /// The View zoom of the open document.
+    fn zoom_of(h: &Harness<'_, Rig>) -> f64 {
+        h.state().app.view().expect("a document is open").zoom
+    }
+
+    /// Two quick clicks on the Tools panel button named `label`: a double click, as a person gives a tool icon.
+    fn double_click_tool(h: &mut Harness<'_, Rig>, label: &str) {
+        let at = control(h, &tr(h, label), BUTTONS).center();
+        for _ in 0..2 {
+            event(h, Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+            event(h, Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        }
+        idle(h, 3);
+    }
+
+    #[test]
+    fn installed_double_clicking_the_zoom_tool_shows_the_document_at_actual_size() {
+        let mut h = harness();
+        h.state_mut().app.run("view.zoom", json!({"zoom": 0.5})).unwrap();
+        idle(&mut h, 3);
+        assert!((zoom_of(&h) - 0.5).abs() < 1e-6, "the test starts zoomed out, at {}", zoom_of(&h));
+        // A single click only picks the tool: the view stays where it was.
+        let at = control(&h, &tr(&h, "Zoom Tool"), BUTTONS).center();
+        press(&mut h, at, PointerButton::Primary, Modifiers::NONE);
+        idle(&mut h, 3);
+        assert_eq!(h.state().app.session.tool_id(), "zoom");
+        assert!((zoom_of(&h) - 0.5).abs() < 1e-6, "a single click on the Zoom tool left the zoom at {}", zoom_of(&h));
+        // A double click (from another tool, as a person comes to it) also snaps to 100%. Let egui's multi-click window
+        // (0.3 s; 0.01 s a frame here) pass first, so the pair is a double click of its own and not a third click.
+        h.state_mut().app.select_tool("selection");
+        idle(&mut h, 50);
+        double_click_tool(&mut h, "Zoom Tool");
+        assert_eq!(h.state().app.session.tool_id(), "zoom", "the double click picks the Zoom tool too");
+        assert!((zoom_of(&h) - 1.0).abs() < 1e-6, "double-clicking the Zoom tool should show actual size, got {}", zoom_of(&h));
+    }
+
+    #[test]
+    fn installed_double_clicking_the_hand_tool_fits_the_spread_in_the_window() {
+        let mut h = harness();
+        // What View > Fit Spread in Window gives this window.
+        h.state_mut().app.run("view.fitSpread", json!({})).unwrap();
+        idle(&mut h, 3);
+        let fitted = zoom_of(&h);
+        h.state_mut().app.run("view.zoom", json!({"zoom": 1.0})).unwrap();
+        idle(&mut h, 3);
+        assert!((zoom_of(&h) - 1.0).abs() < 1e-6 && (fitted - 1.0).abs() > 1e-3, "the test starts at actual size, off the fit ({fitted})");
+        // A single click only picks the tool: the view stays where it was.
+        let at = control(&h, &tr(&h, "Hand Tool"), BUTTONS).center();
+        press(&mut h, at, PointerButton::Primary, Modifiers::NONE);
+        idle(&mut h, 3);
+        assert_eq!(h.state().app.session.tool_id(), "hand");
+        assert!((zoom_of(&h) - 1.0).abs() < 1e-6, "a single click on the Hand tool left the zoom at {}", zoom_of(&h));
+        // A double click (from another tool) fits the spread, as the menu command does, once the multi-click window has
+        // passed, so the pair is a double click of its own and not a third click.
+        h.state_mut().app.select_tool("selection");
+        idle(&mut h, 50);
+        double_click_tool(&mut h, "Hand Tool");
+        assert_eq!(h.state().app.session.tool_id(), "hand", "the double click picks the Hand tool too");
+        assert!((zoom_of(&h) - fitted).abs() < 1e-6, "double-clicking the Hand tool should fit the spread ({fitted}), got {}", zoom_of(&h));
+    }
+
     #[test]
     fn installed_fill_and_stroke_pair_swaps_resets_brings_a_box_forward_and_opens_the_picker() {
         let mut h = harness();
