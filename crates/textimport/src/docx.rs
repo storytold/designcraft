@@ -370,7 +370,8 @@ struct ImportContext<'a> {
     /// doesn't move the body's numbers.
     note_numbering: NumberingState,
     /// Character styles of the footnotes' own number marks: imported, though the marks
-    /// themselves aren't (the footnote options draw the number).
+    /// themselves aren't (the footnote options draw the number). No footnote option applies a
+    /// style to the footnote's number yet, so the style is only made available.
     note_mark_styles: HashSet<String>,
 }
 
