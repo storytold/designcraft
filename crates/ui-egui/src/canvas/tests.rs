@@ -5226,6 +5226,30 @@ mod swatch_drop_tests {
         assert_ne!(doc.item(designcraft_doc::ItemId(group)).unwrap().fill.swatch, CYAN, "not the group's own fill");
     }
 
+    /// A member of a locked group is locked with it, and a group whose member under the pointer is hidden takes nothing:
+    /// neither drop changes the document.
+    #[test]
+    fn a_swatch_dropped_through_a_locked_group_or_on_a_hidden_member_changes_nothing() {
+        let (mut app, id) = app();
+        let b = app.run("frame.create", json!({"rect": [320, 72, 400, 152], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let c = app.run("frame.create", json!({"rect": [420, 72, 500, 152], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        let inner = app.run("object.group", json!({"ids": [id.0, b]})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.group", json!({"ids": [inner, c]})).unwrap();
+        app.run("object.setFlags", json!({"ids": [inner], "locked": true})).unwrap();
+        app.run("object.setFlags", json!({"ids": [c], "hidden": true})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let undo = undo_len(&h);
+        let (a_before, c_before) = (item(&h, id), item(&h, designcraft_doc::ItemId(c)));
+        let to = on_screen(&h, a_before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        let to = on_screen(&h, c_before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, id).fill, a_before.fill, "the locked group's member stays");
+        assert_eq!(item(&h, designcraft_doc::ItemId(c)).fill, c_before.fill, "the hidden member stays");
+        assert_eq!(undo_len(&h), undo, "no undo step");
+    }
+
     /// Let go over the page where there is no object, nothing changes.
     #[test]
     fn a_swatch_dropped_on_empty_canvas_changes_nothing() {

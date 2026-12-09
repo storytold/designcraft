@@ -39,36 +39,51 @@ pub(crate) fn landing(app: &DesignApp, rect: Rect, area: Rect, at: Pos2) -> Opti
     let layout = CanvasLayout::new(&st.doc, st.editing_parents);
     let (spread, sp) = layout.spread_at(xf.to_canvas(at))?;
     let tol = EDGE_PX / v.zoom.max(1e-6);
-    let id = match spread {
-        designcraft_doc::SpreadRef::Doc(si) => st.doc.hit_item(si, sp, tol)?,
-        designcraft_doc::SpreadRef::Parent(_) => st.doc.hit_parent_item(spread, sp, tol)?,
-    };
-    // A group is coloured through the member under the pointer, as its own fill and stroke never show.
-    let (mut it, mut p, mut parent) = (st.doc.item(id)?, sp, designcraft_geom::Affine::IDENTITY);
+    // The object in front under the pointer, locked or not: a drop on a locked object is refused, never handed to the
+    // object behind it.
+    let front = front_item(&st.doc, spread, sp, tol)?;
+    // A group is coloured through the member under the pointer, as its own fill and stroke never show. A locked group
+    // on the way locks what it holds, and a group whose only member there is hidden takes nothing.
+    let (mut it, mut parent, mut locked) = (front, designcraft_geom::Affine::IDENTITY, front.locked);
     while it.is_group() && !it.has_nested_items() {
-        let inner = it.xf.inverse() * p;
-        let Some(member) = it.children().iter().rev().find(|c| !c.hidden && designcraft_doc::edit_hit(c, inner, tol)) else { break };
+        let inner = (parent * it.xf).inverse() * sp;
+        let member = it.children().iter().rev().find(|c| !c.hidden && designcraft_doc::edit_hit(c, inner, tol))?;
         parent *= it.xf;
-        (it, p) = (member.as_ref(), inner);
+        it = member.as_ref();
+        locked |= it.locked;
     }
-    if it.locked || st.doc.item(id).is_some_and(|top| top.locked) {
+    if locked || st.doc.layer(front.layer).is_some_and(|l| l.locked) {
         return None;
     }
+    let to_spread = parent * it.xf;
     let mark = xf.rect((layout.xf(spread) * parent).transform_rect_bbox(it.bounds()));
-    Some(Landing { id: it.id, stroke: on_edge(it, p, tol), mark })
+    Some(Landing { id: it.id, stroke: on_edge(it, to_spread, sp, tol), mark })
 }
 
-/// Whether `p` (in the space `it` sits in) is on `it`'s edge: within `tol` of its outline, beside half its stroke. An
+/// The frontmost shown object on spread `spread` under `p` (spread space), whether or not it or its layer is locked.
+fn front_item(doc: &designcraft_doc::Document, spread: designcraft_doc::SpreadRef, p: Point, tol: f64) -> Option<&Item> {
+    let mut items: Vec<&std::sync::Arc<Item>> = doc.spread(spread)?.items.iter().collect();
+    items.sort_by_key(|it| doc.layer_rank(it.layer));
+    items
+        .into_iter()
+        .rev()
+        .find(|it| !it.hidden && doc.layer(it.layer).is_none_or(|l| l.visible) && designcraft_doc::edit_hit(it, p, tol))
+        .map(|it| it.as_ref())
+}
+
+/// Whether `p` (spread space) is on `it`'s edge: within `tol` of its outline, beside half its stroke, both measured in
+/// spread space through `to_spread` (the item and the groups it sits in), so a scaled group doesn't widen the band. An
 /// open path has only its stroke to colour; a group, whose members carry the outlines, takes the swatch as its fill.
-fn on_edge(it: &Item, p: Point, tol: f64) -> bool {
+fn on_edge(it: &Item, to_spread: designcraft_geom::Affine, p: Point, tol: f64) -> bool {
     if matches!(it.content, Content::Group { .. }) && !it.has_nested_items() {
         return false;
     }
     if !it.path.is_closed() {
         return true;
     }
-    let inner = it.xf.inverse() * p;
-    designcraft_geom::hit::distance_to_outline(&it.path.to_bezpath(), inner) <= it.stroke.weight.max(1.0) / 2.0 + tol
+    let outline = to_spread * it.path.to_bezpath();
+    let scale = to_spread.determinant().abs().sqrt();
+    designcraft_geom::hit::distance_to_outline(&outline, p) <= it.stroke.weight.max(1.0) * scale / 2.0 + tol
 }
 
 /// The canvas as a target of swatches dragged from the Swatches panel.
