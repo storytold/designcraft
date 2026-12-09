@@ -36,6 +36,24 @@ impl DesignApp {
     /// context and before the first pass: the desktop shell and the browser runner with their creation
     /// context, a test with its own. A context that already has the runtime keeps it.
     pub fn install_framework(&mut self, ctx: &egui::Context) {
+        self.install_framework_with_backend(ctx, craft_host::target::Backend::default());
+    }
+
+    /// Installs the UI for the display the desktop window actually opened on. A Wayland session
+    /// may also run the window through XWayland.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn install_native_framework(&mut self, ctx: &egui::Context, window: &impl raw_window_handle::HasDisplayHandle) {
+        use craft_host::target::Backend;
+        use raw_window_handle::RawDisplayHandle;
+
+        let backend = match window.display_handle().map(|handle| handle.as_raw()) {
+            Ok(RawDisplayHandle::Wayland(_)) => Backend::Wayland,
+            _ => Backend::X11,
+        };
+        self.install_framework_with_backend(ctx, backend);
+    }
+
+    fn install_framework_with_backend(&mut self, ctx: &egui::Context, backend: craft_host::target::Backend) {
         // The main window's frame: the app's own title bar where decorations are off, the bar under the macOS traffic lights.
         let chrome = if self.custom_titlebar {
             craft_host::target::WindowChrome::Integrated
@@ -44,7 +62,7 @@ impl DesignApp {
         } else {
             craft_host::target::WindowChrome::Native
         };
-        crate::framework_transform::install_with(ctx, chrome);
+        crate::framework_transform::install_with(ctx, chrome, backend);
         // The canvas's tool cursor images reach the window past the runtime's cursor stage.
         crate::cursors::install(ctx);
     }
@@ -85,6 +103,7 @@ impl DesignApp {
             services,
             views: HashMap::new(),
             page_history: HashMap::new(),
+            pdf_export_names: HashMap::new(),
             canvas: CanvasCache::new(),
             #[cfg(not(target_arch = "wasm32"))]
             links_worker: crate::links_worker::State::default(),

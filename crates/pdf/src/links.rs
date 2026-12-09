@@ -55,10 +55,14 @@ fn placed_on(doc: &Document, loc: &ItemLoc, si: usize, pi: Option<usize>) -> Opt
 /// one the PDF does not draw, and it has no link.
 fn shown(doc: &Document, loc: &ItemLoc) -> bool {
     let Some(sp) = doc.spread(loc.spread) else { return false };
-    let mut items: &[std::sync::Arc<designcraft_doc::Item>] = &sp.items;
+    let mut children: Option<&[std::sync::Arc<designcraft_doc::Item>]> = None;
     let mut only: Option<usize> = None;
     for (depth, &i) in loc.path.iter().enumerate() {
-        let Some(it) = items.get(i).filter(|_| only.is_none_or(|a| a == i)) else { return false };
+        let item = match children {
+            None => sp.items.get(i),
+            Some(items) => items.get(i),
+        };
+        let Some(it) = item.filter(|_| only.is_none_or(|a| a == i)) else { return false };
         if it.hidden
             || (it.nonprinting && matches!(loc.spread, SpreadRef::Parent(_)))
             || (depth == 0 && !doc.layer(it.layer).is_some_and(crate::export::layer_exported))
@@ -66,7 +70,7 @@ fn shown(doc: &Document, loc: &ItemLoc) -> bool {
             return false;
         }
         only = (!it.states.is_empty() && !it.has_nested_items()).then_some(it.active_state);
-        items = it.children();
+        children = Some(it.children());
     }
     true
 }
