@@ -528,31 +528,37 @@ impl DesignApp {
             }
             self.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": title, "file": file, "message": e})));
         } else if let Ok(result) = &r {
-            // Each warning with the frame it is about (`warningItems`), if any.
-            let items = result.get("warningItems").and_then(Value::as_array);
-            let (warnings, lines): (Vec<&str>, Vec<Value>) = result
-                .get("warnings")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .enumerate()
-                .filter_map(|(i, w)| Some((i, w.as_str()?)))
-                .filter(|(_, warning)| !warning.is_empty())
-                .map(|(i, w)| (w, json!({"text": w, "item": items.and_then(|a| a.get(i)).cloned().unwrap_or(Value::Null)})))
-                .unzip();
-            if !warnings.is_empty() {
-                self.status(format!("{file}: {}", warnings.join("; ")));
-                // Find Font, offered for the document's missing fonts, stays up: the status line
-                // keeps the warnings.
-                if self.ui.dialog.as_ref().is_none_or(|d| d.id != "findFont") {
-                    self.ui.dialog = Some(dialogs::Dialog::new(
-                        "alert",
-                        json!({"title": "Import Warnings", "file": file, "message": warnings.join("\n"), "lines": lines}),
-                    ));
-                }
-            }
+            self.show_warnings("Import Warnings", &file, result);
         }
         r
+    }
+
+    /// The `warnings` of an import or export `result` about `file`: in the status line, and in an
+    /// alert titled `title` that offers Show on each warning naming a frame (`warningItems`).
+    /// Nothing happens when there are none.
+    pub(crate) fn show_warnings(&mut self, title: &str, file: &str, result: &Value) {
+        // Each warning with the frame it is about (`warningItems`), if any.
+        let items = result.get("warningItems").and_then(Value::as_array);
+        let (warnings, lines): (Vec<&str>, Vec<Value>) = result
+            .get("warnings")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(i, w)| Some((i, w.as_str()?)))
+            .filter(|(_, warning)| !warning.is_empty())
+            .map(|(i, w)| (w, json!({"text": w, "item": items.and_then(|a| a.get(i)).cloned().unwrap_or(Value::Null)})))
+            .unzip();
+        if warnings.is_empty() {
+            return;
+        }
+        self.status(format!("{file}: {}", warnings.join("; ")));
+        // Find Font, offered for the document's missing fonts, stays up: the status line keeps
+        // the warnings.
+        if self.ui.dialog.as_ref().is_none_or(|d| d.id != "findFont") {
+            self.ui.dialog =
+                Some(dialogs::Dialog::new("alert", json!({"title": title, "file": file, "message": warnings.join("\n"), "lines": lines})));
+        }
     }
 
     /// Relink graphics from delivered files, returning the files left to import. Files chosen

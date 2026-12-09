@@ -3977,6 +3977,30 @@ fn powerpoint_export_embeds_fonts_only_when_asked() {
 }
 
 #[test]
+fn exports_show_their_warnings_as_imports_do() {
+    // Scripts read `warnings` from the result; someone exporting from the menus sees them in the
+    // status line and an alert, or not at all.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    run_ui(&mut app, "app.exportPdf", &json!({"path": "/tmp/fits.pdf"})).unwrap().unwrap();
+    assert!(app.ui.dialog.is_none() && app.ui.status.is_empty(), "nothing to say: {}", app.ui.status);
+    let text = "First line is visible.\nSecond paragraph does not fit: this sentence carries a notice that must not vanish from the export without a warning.";
+    let frame = app.run("frame.create", json!({"rect": [36, 36, 300, 56], "content": "text", "text": text})).unwrap();
+    app.run("selection.set", json!({"ids": [frame["id"]]})).unwrap();
+    app.run("object.opacity", json!({"opacity": 1.0, "blend": "multiply"})).unwrap();
+    for (cmd, file, says) in [("app.exportPdf", "overset.pdf", "do not fit"), ("app.exportPptx", "blend.pptx", "blend modes")] {
+        app.ui.dialog = None;
+        app.status("");
+        let r = run_ui(&mut app, cmd, &json!({"path": format!("/tmp/{file}")})).unwrap().unwrap();
+        let alert = app.ui.dialog.as_ref().unwrap_or_else(|| panic!("{cmd} shows its warnings: {r}"));
+        assert_eq!((alert.id.as_str(), alert.s("title").as_str(), alert.s("file").as_str()), ("alert", "Export Warnings", file));
+        assert!(alert.s("message").contains(says), "{cmd}: {}", alert.s("message"));
+        assert!(app.ui.status.starts_with(file) && app.ui.status.contains(says), "{cmd}: {}", app.ui.status);
+    }
+}
+
+#[test]
 fn export_results_carry_an_empty_warnings_list_when_nothing_is_reported() {
     // The engine's export contract keeps `warnings` present and empty; a caller can then tell
     // "nothing to report" from "this command has no such field" without a second lookup.

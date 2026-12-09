@@ -124,15 +124,21 @@ pub(super) fn export_bytes(app: &mut DesignApp, p: &Value, ext: &str, cmd: &str)
         Some(t) => t.as_bytes().to_vec(),
         None => designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default()),
     };
-    match app.services.write.as_mut() {
-        // `warnings` is always a list, empty when nothing was reported: the engine's export
-        // contract pins `"warnings": []` for the page reports, and a format that has no report
-        // of its own (text, XML) would otherwise answer `null` — the same thing said two ways.
-        Some(w) => {
-            w(&path, &bytes).map(|_| json!({"path": path, "bytes": bytes.len(), "warnings": r["warnings"].as_array().cloned().unwrap_or_default()}))
-        }
-        None => Err("no writer".into()),
-    }
+    let w = app.services.write.as_mut().ok_or("no writer")?;
+    w(&path, &bytes)?;
+    // `warnings` is always a list, empty when nothing was reported: the engine's export
+    // contract pins `"warnings": []` for the page reports, and a format that has no report
+    // of its own (text, XML) would otherwise answer `null` — the same thing said two ways.
+    let out = json!({"path": path, "bytes": bytes.len(), "warnings": r["warnings"].as_array().cloned().unwrap_or_default()});
+    show_export_warnings(app, &path, &out);
+    Ok(out)
+}
+
+/// What an export written to `path` left out or changed (`result["warnings"]`), shown to the user
+/// as an import's warnings are; scripts and the CLI read them from the result.
+fn show_export_warnings(app: &mut DesignApp, path: &str, result: &Value) {
+    let file = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().to_string());
+    app.show_warnings("Export Warnings", &file, result);
 }
 
 /// View › Separations Preview (`view.separations`): updates the plate and the ink limit and
@@ -209,8 +215,9 @@ pub(crate) fn export_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String
     }
     let r = app.run("file.exportPdf", params)?;
     let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
-    match app.services.write.as_mut() {
-        Some(w) => w(&path, &bytes).map(|_| json!({"path": path, "bytes": bytes.len(), "pages": r["pages"], "warnings": r["warnings"]})),
-        None => Err("no writer".into()),
-    }
+    let w = app.services.write.as_mut().ok_or("no writer")?;
+    w(&path, &bytes)?;
+    let out = json!({"path": path, "bytes": bytes.len(), "pages": r["pages"], "warnings": r["warnings"]});
+    show_export_warnings(app, &path, &out);
+    Ok(out)
 }
