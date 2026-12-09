@@ -222,6 +222,48 @@ fn pdf_export_name_survives_closing_and_reopening_the_file() {
     assert_eq!(last(), "Proof.pdf", "the reopened file proposes the name its last export saved under");
 }
 
+/// Equivalent paths to one file key alike (#2712): reopening the file through a symlinked folder
+/// proposes the name its last export saved under.
+#[cfg(unix)]
+#[test]
+fn pdf_export_name_is_keyed_by_the_file_not_by_the_path_spelling() {
+    use std::{cell::RefCell, rc::Rc};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let answer: Rc<RefCell<Option<String>>> = Rc::default();
+    let (seen, reply) = (asked.clone(), answer.clone());
+    app.answer_dialogs(move |request| {
+        let craft_dialogs::Request::File(dialog) = request else { return craft_dialogs::Answer::Cancelled };
+        seen.borrow_mut().push(dialog.file_name.clone().unwrap_or_default());
+        reply.borrow().clone().map_or(craft_dialogs::Answer::Cancelled, |path| craft_dialogs::Answer::Paths(vec![path.into()]))
+    });
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    let export = |app: &mut DesignApp| {
+        dialogs::open_pdf_export(app);
+        dialogs::confirm(app).unwrap();
+        app.settle_dialogs();
+    };
+    let last = || asked.borrow().last().cloned().unwrap_or_default();
+
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    let saved = real.join("flyer.designcraft");
+    app.run("file.new", json!({"title": "flyer"})).unwrap();
+    app.run("file.save", json!({"path": saved.to_string_lossy()})).unwrap();
+    *answer.borrow_mut() = Some(dir.path().join("Proof.pdf").to_string_lossy().to_string());
+    export(&mut app);
+    app.run("file.close", json!({})).unwrap();
+
+    // Reopen through the symlink: a different path spelling, the same file.
+    app.run("file.open", json!({"path": link.join("flyer.designcraft").to_string_lossy()})).unwrap();
+    export(&mut app);
+    assert_eq!(last(), "Proof.pdf", "the symlinked spelling keys alike");
+}
+
 #[test]
 fn file_open_and_place_start_beside_the_active_document() {
     use std::{cell::RefCell, path::PathBuf, rc::Rc};

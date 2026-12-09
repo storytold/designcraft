@@ -266,7 +266,15 @@ impl DesignApp {
     fn pdf_export_name_key(&self) -> Option<crate::PdfExportNameKey> {
         let st = self.session.active()?;
         match st.path.as_deref().filter(|p| !p.is_empty()) {
-            Some(path) => Some(crate::PdfExportNameKey::File(PathBuf::from(path))),
+            Some(path) => {
+                // The canonical form, best effort: a symlinked folder, a `.` segment or the
+                // spelling a case-insensitive file system reads back key alike, so the name an
+                // export saved under is proposed however the file is reached. A path that cannot
+                // be canonicalized keys as typed.
+                let path = std::path::Path::new(path);
+                let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                Some(crate::PdfExportNameKey::File(key))
+            }
             None => Some(crate::PdfExportNameKey::Open(st.uid)),
         }
     }
