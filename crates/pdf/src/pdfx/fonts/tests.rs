@@ -165,6 +165,16 @@ fn a_long_scan_of_bulky_content_is_cut_off() {
 }
 
 #[test]
+fn content_read_before_the_long_scan_does_not_use_up_its_budget() {
+    // More than the long-scan budget of content, all read before the operator mark is passed.
+    let bulky = format!("n{}", " ".repeat(4 << 20));
+    let last = format!("{}BT /F2 12 Tf (last) Tj ET", "n\n".repeat(100_001));
+    let issues = unembedded_fonts(&book_pdf(20, &bulky, &last));
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].contains("Helvetica isn't embedded (page 20)"), "{issues:?}");
+}
+
+#[test]
 fn font_scan_depth_limit_warns_instead_of_silently_truncating() {
     // The font is two levels below the deepest form followed, and every level draws the next
     // ten times: memo replays of the cut-short subtree still give one warning.
