@@ -1055,7 +1055,7 @@ mod tests {
 
     /// Wait for job `id` to finish — through the same bounded wait a quit uses — and read its
     /// answer, which forgets it.
-    #[allow(clippy::unwrap_used, clippy::panic)]
+    #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     fn read_finished_print(s: &mut Session, id: u64) -> Value {
         let job = s.print_job.as_ref().map(std::sync::Arc::clone).expect("the job is in the slot");
         assert!(job.wait(std::time::Duration::from_secs(30)), "the print job never finished");
