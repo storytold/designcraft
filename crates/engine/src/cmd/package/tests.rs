@@ -619,6 +619,22 @@ fn package_accepts_a_relative_destination() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_package_in_a_relative_folder_has_its_images_in_the_pdf() {
+    let source = tempfile::tempdir().unwrap();
+    let image = source.path().join("photo.png");
+    std::fs::write(&image, super::super::paste_image::pasted_png(4, 4, vec![128; 64]).unwrap()).unwrap();
+    // Under the working directory, so that the path given is relative.
+    let out = tempfile::Builder::new().prefix(".dc-package-relative-pdf-").tempdir_in(".").unwrap();
+    let dir = Path::new(out.path().file_name().unwrap());
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"title": "Relative"})).unwrap();
+    s.execute("file.place", &json!({"path": image, "x": 50, "y": 50})).unwrap();
+    s.execute("file.package", &json!({"dir": dir.to_string_lossy(), "idml": false, "pdf": true})).unwrap();
+    let pdf = std::fs::read(dir.join("Relative.pdf")).unwrap();
+    assert!(String::from_utf8_lossy(&pdf).contains("/Subtype/Image"), "the placed image is missing");
+}
+
 #[cfg(unix)]
 #[test]
 fn package_refuses_redirected_destinations() {
