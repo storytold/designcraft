@@ -199,10 +199,12 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
         }
         for (name, pages) in fonts.iter().take(10) {
             let count = if pages.len() > 1 { format!(", {} pages in all", pages.len()) } else { String::new() };
-            issues.push(format!("Type 3 font '{name}' isn't allowed (first used on page {}{count})", pages[0]));
+            issues.push(format!("Type 3 font '{name}' isn't allowed (first listed on page {}{count})", pages[0]));
         }
         if fonts.len() > 10 {
-            issues.push(format!("{} more Type 3 fonts aren't allowed", fonts.len() - 10));
+            let more = fonts.len() - 10;
+            let noun = if more == 1 { "font isn't" } else { "fonts aren't" };
+            issues.push(format!("{more} more Type 3 {noun} allowed"));
         }
     }
     if let Some(f) = file.as_ref() {

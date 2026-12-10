@@ -342,3 +342,72 @@ fn type3_shared_form_chain_is_walked_once_not_per_page() {
     assert_eq!(found.len(), 1);
     assert_eq!((found[0].0.as_str(), found[0].1.len()), ("Chain-Bold", pages as usize));
 }
+
+/// One page per entry of `pages` (each its own resource entries), then `objects`, numbered from `3 + pages.len()`.
+fn type3_doc(pages: &[&str], objects: &[String]) -> Vec<u8> {
+    let kids: Vec<String> = (0..pages.len()).map(|i| format!("{} 0 R", i + 3)).collect();
+    let mut all = vec!["<</Type/Catalog/Pages 2 0 R>>".to_string(), format!("<</Type/Pages/Kids[{}]/Count {}>>", kids.join(" "), pages.len())];
+    all.extend(pages.iter().map(|r| format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<{r}>>>>")));
+    all.extend_from_slice(objects);
+    pdf_objects(&all)
+}
+
+fn form(resources: &str) -> String {
+    stream(&format!("/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<{resources}>>"), "")
+}
+
+fn type3_dict(entries: &str) -> String {
+    format!("<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<<>>/FirstChar 0/LastChar 0/Widths[1]{entries}>>")
+}
+
+#[test]
+fn type3_every_page_is_found_whichever_side_of_a_form_cycle_it_enters() {
+    // Form 5 holds the font and lists form 6, which lists form 5. The reader refuses the reference
+    // back, so form 6 read on the way from form 5 seems to hold nothing.
+    let font = type3_dict("/Name/Cycle-Regular");
+    let bytes = type3_doc(
+        &["/XObject<</A 5 0 R>>", "/XObject<</B 6 0 R>>"],
+        &[form(&format!("/XObject<</B 6 0 R>>/Font<</F{font}>>")), form("/XObject<</A 5 0 R>>")],
+    );
+    let issues = type3_issues(&bytes);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].contains("page 1") && issues[0].contains("2 pages"), "{issues:?}");
+}
+
+#[test]
+fn type3_names_from_the_file_are_shown_cleaned_and_short() {
+    let long = "x".repeat(100_000);
+    let font = type3_dict(&format!("/Name/Bad#0AName#1B{long}"));
+    let issues = type3_issues(&type3_doc(&[&format!("/Font<</F{font}>>")], &[]));
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].contains("BadName") && !issues[0].chars().any(char::is_control), "{issues:?}");
+    assert!(issues[0].len() < 300, "{}", issues[0].len());
+}
+
+#[test]
+fn type3_fonts_without_a_usable_name_stay_apart() {
+    // A bare subset tag is no name, and two fonts with none are still two fonts.
+    let bytes = type3_doc(&["/Font<</F 4 0 R/G 5 0 R>>"], &[type3_dict("/Name/ABCDEF+"), type3_dict("")]);
+    let issues = type3_issues(&bytes);
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert_ne!(issues[0], issues[1]);
+    assert!(issues.iter().all(|i| i.contains("unnamed") && !i.contains("''")), "{issues:?}");
+}
+
+#[test]
+fn type3_font_descriptor_name_beats_the_resource_name() {
+    let font = type3_dict("/Name/F7/FontDescriptor<</Type/FontDescriptor/FontName/ABCDEF+Real-Name>>");
+    let issues = type3_issues(&type3_doc(&[&format!("/Font<</F{font}>>")], &[]));
+    assert!(issues.len() == 1 && issues[0].contains("'Real-Name'"), "{issues:?}");
+}
+
+#[test]
+fn type3_fonts_of_one_page_are_listed_in_name_order_and_the_rest_counted() {
+    // Resource keys run against the names, and one more font than is listed.
+    let fonts: String = (0..11).map(|i| format!("/F{i}{}", type3_dict(&format!("/Name/N{:02}", 10 - i)))).collect();
+    let issues = type3_issues(&type3_doc(&[&format!("/Font<<{fonts}>>")], &[]));
+    assert_eq!(issues.len(), 11, "{issues:?}");
+    let listed: Vec<&str> = issues.iter().take(10).filter_map(|i| i.split('\'').nth(1)).collect();
+    assert!(listed.len() == 10 && listed.is_sorted(), "{listed:?}");
+    assert!(issues[10].starts_with("1 more Type 3 font isn't"), "{issues:?}");
+}

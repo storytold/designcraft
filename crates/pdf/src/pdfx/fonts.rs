@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use craft_pdf::syntax::content::UntypedIter;
 use craft_pdf::syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream};
@@ -53,105 +54,166 @@ pub(super) fn unembedded_fonts(pdf: &[u8]) -> Vec<String> {
     warnings
 }
 
-/// Dictionary entries and form results the Type 3 walk may read before it gives up: the file may be hostile.
+/// Dictionary entries and form visits the Type 3 walk may spend before it gives up: the file may be hostile.
 const MAX_TYPE3_WORK: usize = 200_000;
+// A font's name comes from the file: only this much of it is read, and less is shown.
+const MAX_NAME_BYTES: usize = 512;
+const MAX_NAME_CHARS: usize = 100;
 
-struct Type3Walk {
-    work: usize,
-    limit: usize,
-    active: HashSet<ObjectIdentifier>,
-    // A form's names, found once however many pages draw it.
-    memo: HashMap<ObjectIdentifier, Vec<String>>,
-    // Set when a form cycle was cut: the names found meanwhile may be incomplete, so aren't memoized.
-    cut: bool,
+/// What one resource scope lists: the names of its Type 3 fonts, and its XObjects.
+struct Scope {
+    fonts: Vec<String>,
+    x_objects: Vec<ObjectIdentifier>,
 }
 
-impl Type3Walk {
+struct Type3Walk<'a> {
+    file: &'a craft_pdf::syntax::Pdf,
+    work: usize,
+    limit: usize,
+    // Each font and XObject is read once. `None`: not a Type 3 font, or not a form.
+    fonts: HashMap<ObjectIdentifier, Option<String>>,
+    forms: HashMap<ObjectIdentifier, Option<Rc<Scope>>>,
+    // The names reached from the XObjects a page lists, so pages listing the same ones walk them once.
+    reached: HashMap<Vec<ObjectIdentifier>, Rc<BTreeSet<String>>>,
+}
+
+impl<'a> Type3Walk<'a> {
     fn spend(&mut self, n: usize) -> Option<()> {
         self.work += n;
         (self.work <= self.limit).then_some(())
     }
 
-    /// The Type 3 fonts named by one resource scope's own font and XObject dictionaries, and by the forms
-    /// it draws. `None` when the work limit is passed.
-    fn names(&mut self, fonts: &Dict<'_>, x_objects: &Dict<'_>, depth: usize) -> Option<Vec<String>> {
-        let mut out: Vec<String> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
+    /// `None` when the work limit is passed, as for the methods below.
+    fn scope(&mut self, fonts: &Dict<'_>, x_objects: &Dict<'_>) -> Option<Scope> {
+        let mut scope = Scope { fonts: Vec::new(), x_objects: Vec::new() };
         for key in fonts.keys() {
             self.spend(1)?;
-            let Some(font) = fonts.get::<Dict<'_>>(&*key) else { continue };
-            if font.get::<Name<'_>>(b"Subtype").as_deref() != Some(b"Type3") {
-                continue;
-            }
-            let raw = font.get::<Name<'_>>(b"Name").or_else(|| font.get::<Name<'_>>(b"BaseFont")).map(|n| n.as_str().to_string());
-            // A subset tag is six capitals and a plus sign.
-            let name = raw.map_or_else(
-                || "(unnamed)".to_string(),
-                |n| match n.split_once('+') {
-                    Some((tag, rest)) if tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase()) => rest.to_string(),
-                    _ => n,
-                },
-            );
-            if seen.insert(name.clone()) {
-                out.push(name);
-            }
+            let id: Option<ObjectIdentifier> = fonts.get_ref(&*key).map(Into::into);
+            let name = match id.and_then(|id| self.fonts.get(&id)) {
+                Some(done) => done.clone(),
+                None => {
+                    let name = fonts.get::<Dict<'_>>(&*key).and_then(|font| type3_name(&font, id));
+                    if let Some(id) = id {
+                        self.fonts.insert(id, name.clone());
+                    }
+                    name
+                }
+            };
+            scope.fonts.extend(name);
         }
         for key in x_objects.keys() {
             self.spend(1)?;
-            let Some(form) = x_objects.get::<Stream<'_>>(&*key) else { continue };
-            if form.dict().get::<Name<'_>>(b"Subtype").as_deref() != Some(b"Form") {
-                continue;
-            }
-            let id = form.obj_id();
-            let inner = if let Some(done) = self.memo.get(&id) {
-                done.clone()
-            } else if depth >= MAX_DEPTH || !self.active.insert(id) {
-                self.cut = true;
-                continue;
-            } else {
-                let cut_before = std::mem::replace(&mut self.cut, false);
-                let res = form.dict().get::<Dict<'_>>(b"Resources").unwrap_or_default();
-                let result =
-                    self.names(&res.get::<Dict<'_>>(b"Font").unwrap_or_default(), &res.get::<Dict<'_>>(b"XObject").unwrap_or_default(), depth + 1);
-                self.active.remove(&id);
-                let names = result?;
-                if !self.cut {
-                    self.memo.insert(id, names.clone());
-                }
-                self.cut |= cut_before;
-                names
-            };
-            self.spend(inner.len())?;
-            for name in inner {
-                if seen.insert(name.clone()) {
-                    out.push(name);
-                }
-            }
+            scope.x_objects.extend(x_objects.get_ref(&*key).map(ObjectIdentifier::from));
         }
-        Some(out)
+        Some(scope)
+    }
+
+    /// What the XObject lists, if it is a form. It is looked up by its number alone: the reader refuses
+    /// a reference back to an object it came through, so read from the form that lists it, what a
+    /// form in a cycle seems to hold would depend on the way there.
+    fn form(&mut self, id: ObjectIdentifier) -> Option<Option<Rc<Scope>>> {
+        if let Some(done) = self.forms.get(&id) {
+            return Some(done.clone());
+        }
+        let file = self.file;
+        let stream = file.xref().get::<Stream<'_>>(id).filter(|s| s.dict().get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Form"));
+        let form = match stream {
+            Some(stream) => {
+                let res = stream.dict().get::<Dict<'_>>(b"Resources").unwrap_or_default();
+                let fonts = res.get::<Dict<'_>>(b"Font").unwrap_or_default();
+                Some(Rc::new(self.scope(&fonts, &res.get::<Dict<'_>>(b"XObject").unwrap_or_default())?))
+            }
+            None => None,
+        };
+        self.forms.insert(id, form.clone());
+        Some(form)
+    }
+
+    /// The names in the forms among `roots` and in the forms those list, `MAX_DEPTH` forms deep.
+    /// Breadth first, so each form counts at its shallowest depth, in whatever order they are listed.
+    fn reach(&mut self, mut roots: Vec<ObjectIdentifier>) -> Option<Rc<BTreeSet<String>>> {
+        roots.sort_by_key(|id| (id.obj_number, id.gen_number));
+        roots.dedup();
+        if let Some(done) = self.reached.get(&roots) {
+            return Some(done.clone());
+        }
+        let mut names = BTreeSet::new();
+        let mut seen: HashSet<ObjectIdentifier> = roots.iter().copied().collect();
+        let mut level = roots.clone();
+        for _ in 0..MAX_DEPTH {
+            let mut next = Vec::new();
+            for id in level {
+                self.spend(1)?;
+                let Some(form) = self.form(id)? else { continue };
+                self.spend(form.fonts.len() + form.x_objects.len())?;
+                names.extend(form.fonts.iter().cloned());
+                next.extend(form.x_objects.iter().copied().filter(|&child| seen.insert(child)));
+            }
+            level = next;
+        }
+        let names = Rc::new(names);
+        self.reached.insert(roots, names.clone());
+        Some(names)
     }
 }
 
-/// The Type 3 fonts the pages' resources (and the forms they draw) name, each with the 1-based
-/// pages it is named on, in order of first use. The name is the font's own, without its subset tag.
+/// How to call a font in a message, if it is a Type 3 font.
+fn type3_name(font: &Dict<'_>, id: Option<ObjectIdentifier>) -> Option<String> {
+    if font.get::<Name<'_>>(b"Subtype").as_deref() != Some(b"Type3") {
+        return None;
+    }
+    let described = font.get::<Dict<'_>>(b"FontDescriptor").and_then(|d| d.get::<Name<'_>>(b"FontName")).and_then(|n| readable(&n));
+    let name = described
+        .or_else(|| font.get::<Name<'_>>(b"Name").and_then(|n| readable(&n)))
+        .or_else(|| font.get::<Name<'_>>(b"BaseFont").and_then(|n| readable(&n)));
+    Some(name.unwrap_or_else(|| id.map_or_else(|| "(unnamed)".to_string(), |id| format!("(unnamed, object {})", id.obj_number))))
+}
+
+/// A name from the file without its subset tag or control characters, cut short. `None` if nothing is left.
+fn readable(name: &[u8]) -> Option<String> {
+    let name = String::from_utf8_lossy(name.get(..MAX_NAME_BYTES).unwrap_or(name));
+    // A subset tag is six capitals and a plus sign.
+    let name = match name.split_once('+') {
+        Some((tag, rest)) if tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase()) => rest,
+        _ => &name,
+    };
+    // Line separators and direction overrides would garble the message as control characters do.
+    let mut chars =
+        name.chars().filter(|&c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'));
+    let mut shown: String = chars.by_ref().take(MAX_NAME_CHARS).collect();
+    if chars.next().is_some() {
+        shown.push('…');
+    }
+    (!shown.is_empty()).then_some(shown)
+}
+
+/// The Type 3 fonts listed in the pages' resources and in those of the forms listed there, each with
+/// the 1-based pages that list it, ordered by first such page and then name.
 /// `None` when the file is too large to walk within the limit.
 pub(super) fn type3_fonts(file: &craft_pdf::syntax::Pdf) -> Option<Vec<(String, Vec<usize>)>> {
     type3_fonts_within(file, MAX_TYPE3_WORK)
 }
 
 fn type3_fonts_within(file: &craft_pdf::syntax::Pdf, limit: usize) -> Option<Vec<(String, Vec<usize>)>> {
-    let mut walk = Type3Walk { work: 0, limit, active: HashSet::new(), memo: HashMap::new(), cut: false };
+    let mut walk = Type3Walk { file, work: 0, limit, fonts: HashMap::new(), forms: HashMap::new(), reached: HashMap::new() };
     let mut found: Vec<(String, Vec<usize>)> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for (i, page) in file.pages().iter().enumerate() {
         walk.spend(1)?;
         let res = page.resources();
-        for name in walk.names(&res.fonts, &res.x_objects, 0)? {
+        let own = walk.scope(&res.fonts, &res.x_objects)?;
+        let reached = walk.reach(own.x_objects)?;
+        walk.spend(reached.len())?;
+        let mut names: BTreeSet<String> = own.fonts.into_iter().collect();
+        names.extend(reached.iter().cloned());
+        for name in names {
             let at = *index.entry(name.clone()).or_insert_with(|| {
                 found.push((name, Vec::new()));
                 found.len() - 1
             });
-            found[at].1.push(i + 1);
+            if let Some((_, pages)) = found.get_mut(at) {
+                pages.push(i + 1);
+            }
         }
     }
     Some(found)
