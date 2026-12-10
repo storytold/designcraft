@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn apply_parent_dialog_resolves_unique_names_to_the_selector_key() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let parent = &app.session.doc().unwrap().doc.parents[0];
+    let info = parent.parent.as_ref().unwrap();
+    for name in [info.prefix.clone(), info.label()] {
+        let dialog = apply_parent_dialog(&app, json!({"parent":name}));
+        assert_eq!(apply_parent_selected(&dialog), parent.id.0.to_string());
+        assert_eq!(apply_parent_confirm_parent(&dialog), json!(parent.id.0));
+    }
+    let key = parent.id.0.to_string();
+    let dialog = apply_parent_dialog(&app, json!({"parent":key}));
+    assert_eq!(apply_parent_selected(&dialog), key);
+    assert_eq!(apply_parent_confirm_parent(&dialog), json!(parent.id.0), "numeric selector keys remain supported");
+    for name in ["Unknown parent".into(), u64::MAX.to_string()] {
+        let unknown = apply_parent_dialog(&app, json!({"parent":name}));
+        let value = apply_parent_confirm_parent(&unknown);
+        assert!(app.run("layout.pages.applyParent", json!({"pages":[0],"parent":value})).is_err(), "{name}");
+    }
+}
+
+#[test]
 fn paragraph_style_settings_show_captured_color_and_pending_spacing_without_changing_the_document() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();

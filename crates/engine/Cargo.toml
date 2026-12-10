@@ -9,10 +9,13 @@ description = "DesignCraft engine: session, documents, history, selection, comma
 workspace = true
 
 [features]
+default = []
+wingman = ["designcraft-compose/wingman", "designcraft-doc/wingman", "designcraft-epub/wingman", "designcraft-format/wingman", "designcraft-idml/wingman", "designcraft-pdf/wingman", "designcraft-pptx/wingman", "designcraft-render/wingman", "designcraft-textimport/wingman", "designcraft-tools/wingman"]
 # Recovery-writer handshakes for other crates' tests (`designcraft_engine::recovery::testing`).
 testing = []
 
 [dependencies]
+craft-ai-agents.workspace = true
 craft-mime = { workspace = true }
 craft-print = { workspace = true }
 craft-docpath = { workspace = true }

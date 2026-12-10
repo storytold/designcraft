@@ -150,6 +150,7 @@ impl Preview {
 
     /// Notes `key` as sent to the worker. The worker keeps only the newest waiting job of a
     /// spread and drops the rest unanswered, so an older key of the spread is no longer pending.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     fn queued(&mut self, key: Key) {
         self.pending.retain(|k| k.spread != key.spread);
         self.pending.push(key);

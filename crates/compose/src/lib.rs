@@ -2281,6 +2281,7 @@ struct PositionLineInput<'a, 'font> {
     line_no: usize,
     carry: &'a mut Vec<(f64, f64)>,
     carry_baseline: &'a mut f64,
+    carry_natural: &'a mut f64,
     carry_grid: &'a mut Option<f64>,
     para_block: &'a mut Option<((usize, usize), f64)>,
     index: usize,
@@ -2333,6 +2334,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         line_no,
         carry,
         carry_baseline,
+        carry_natural,
         carry_grid,
         para_block,
         index: s,
@@ -2370,7 +2372,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
     let holds = |&(a, b): &(f64, f64)| b - a - ind + 0.01 >= need;
     let mut continues = false;
     let mut baseline = *carry_baseline;
-    let mut natural = baseline;
+    let mut natural = *carry_natural;
     let mut grid_end = None;
     if let Some(i) = carry.iter().position(holds) {
         continues = i == 0;
@@ -2484,6 +2486,7 @@ fn position_line(input: PositionLineInput<'_, '_>) -> LinePosition {
         }
         grid_end = grid_end.map(|end| end + baseline - on_grid);
         *carry_baseline = baseline;
+        *carry_natural = natural;
         *carry_grid = grid_end;
     }
     LinePosition { x0, x1, baseline, natural, grid_end, continues }
@@ -2911,6 +2914,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
     // next lines of the paragraph fill before a new line starts, and that line's baseline.
     let mut carry: Vec<(f64, f64)> = Vec::new();
     let mut carry_baseline = 0.0;
+    let mut carry_natural = 0.0;
     // The grid line after the carried line's band (see `grid_end`).
     let mut carry_grid: Option<f64> = None;
     // Re-breaks after a line's segment turned out other than the breaker assumed.
@@ -3019,6 +3023,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
                 line_no,
                 carry: &mut carry,
                 carry_baseline: &mut carry_baseline,
+                carry_natural: &mut carry_natural,
                 carry_grid: &mut carry_grid,
                 para_block: &mut para_block,
                 index: s,
@@ -7788,19 +7793,21 @@ pub fn highlight_quads(l: &Line, s: usize, e: usize, past_end: bool) -> Vec<[Poi
         // text is one band unless other text lies between: joined letters needn't touch, and a
         // selection across a change of direction lands in separate places.
         let chosen: std::collections::HashSet<usize> = selected_cluster_glyphs(l, s, e).collect();
-        let others: Vec<f64> = l
+        let mut others: Vec<f64> = l
             .glyphs
             .iter()
             .enumerate()
             .filter(|(i, g)| !chosen.contains(i) && g.visible && g.adv > 0.0 && g.byte < l.range.end)
             .map(|(_, g)| g.x + g.adv / 2.0)
+            .filter(|x| x.is_finite())
             .collect();
+        others.sort_by(f64::total_cmp);
         let mut spans: Vec<(f64, f64)> = chosen.iter().filter_map(|i| l.glyphs.get(*i)).map(|g| (g.x, g.x + g.adv)).collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut merged: Vec<(f64, f64)> = Vec::new();
         for (a, b) in spans {
             match merged.last_mut() {
-                Some(m) if !others.iter().any(|x| *x > m.1 && *x < a) => m.1 = m.1.max(b),
+                Some(m) if a <= m.1 || others.get(others.partition_point(|x| *x <= m.1)).is_none_or(|x| *x >= a) => m.1 = m.1.max(b),
                 _ => merged.push((a, b)),
             }
         }

@@ -10,6 +10,7 @@ description = "DesignCraft egui frontend (InDesign-style UI); swappable — noth
 workspace = true
 
 [dependencies]
+craft-ai-agents = { workspace = true, default-features = true }
 craft-ui = { workspace = true }
 craft-i18n = { workspace = true }
 # The craft UI framework: the whole interface, on the desktop and in the browser.
@@ -75,3 +76,7 @@ raw-window-handle = { workspace = true }
 # connection file) and the Agents page of Preferences.
 craft-automation = { workspace = true, features = ["agents", "ui"] }
 craft-control = { workspace = true, features = ["agents"] }
+
+[features]
+default = []
+wingman = ["designcraft-compose/wingman", "designcraft-doc/wingman", "designcraft-engine/wingman", "designcraft-render/wingman", "designcraft-textimport/wingman", "designcraft-tools/wingman"]

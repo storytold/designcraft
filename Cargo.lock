@@ -2339,6 +2339,7 @@ name = "designcraft"
 version = "0.22.0"
 dependencies = [
  "arboard",
+ "craft-ai-agents",
  "craft-control",
  "craft-nightly",
  "craft-update",
@@ -2421,6 +2422,7 @@ name = "designcraft-doc"
 version = "0.22.0"
 dependencies = [
  "chrono",
+ "craft-ai-agents",
  "designcraft-color",
  "designcraft-geom",
  "proptest",
@@ -2434,6 +2436,7 @@ name = "designcraft-engine"
 version = "0.22.0"
 dependencies = [
  "caseless",
+ "craft-ai-agents",
  "craft-atomic",
  "craft-csv",
  "craft-docpath",
@@ -2502,7 +2505,9 @@ dependencies = [
 name = "designcraft-format"
 version = "0.22.0"
 dependencies = [
+ "craft-ai-agents",
  "craft-designcraft-format",
+ "craft-document-bundle",
  "designcraft-doc",
  "serde_json",
  "zip",
@@ -2525,6 +2530,7 @@ dependencies = [
 name = "designcraft-idml"
 version = "0.22.0"
 dependencies = [
+ "craft-ai-agents",
  "craft-file-formats",
  "craft-idml",
  "craft-xml",
@@ -2631,6 +2637,7 @@ name = "designcraft-render"
 version = "0.22.0"
 dependencies = [
  "bytemuck",
+ "craft-ai-agents",
  "craft-image-codecs",
  "craft-pdf",
  "designcraft-color",
@@ -2677,6 +2684,7 @@ dependencies = [
 name = "designcraft-ui-egui"
 version = "0.22.0"
 dependencies = [
+ "craft-ai-agents",
  "craft-automation",
  "craft-behavior",
  "craft-color-ui",

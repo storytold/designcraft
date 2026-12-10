@@ -565,18 +565,22 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
             let Some(story) = doc.story(sid) else { continue };
             for w in story.frames.windows(2) {
                 // From the out port square to the in port square, where `draw_ports` draws them.
-                let (Some(a), Some(b)) = (
-                    designcraft_tools::thread::port_center(doc, layout, w[0], true, xf.zoom),
-                    designcraft_tools::thread::port_center(doc, layout, w[1], false, xf.zoom),
-                ) else {
-                    continue;
-                };
+                let Some((a, b)) = thread_endpoints(doc, layout, [w[0], w[1]], xf.zoom) else { continue };
                 let col = doc.item(w[0]).map(|i| layer_color(doc, i)).unwrap_or(color);
                 painter.line_segment([xf.to_screen(a), xf.to_screen(b)], Stroke::new(1.0, col));
             }
         }
     }
     text_rect.or(union)
+}
+
+fn thread_endpoints(doc: &Document, layout: &CanvasLayout, frames: [designcraft_doc::ItemId; 2], zoom: f64) -> Option<(Point, Point)> {
+    item_canvas_xf(doc, layout, frames[0])?;
+    item_canvas_xf(doc, layout, frames[1])?;
+    Some((
+        designcraft_tools::thread::port_center(doc, layout, frames[0], true, zoom)?,
+        designcraft_tools::thread::port_center(doc, layout, frames[1], false, zoom)?,
+    ))
 }
 
 /// How deep a selected group is walked for the text frames whose ports are drawn.

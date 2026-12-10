@@ -37,3 +37,19 @@ fn find_and_change_reach_footnote_text() {
     let after = s.execute("find.find", &json!({"find": "heron", "scope": "document"})).unwrap();
     assert!(after.as_array().unwrap().is_empty(), "{after}");
 }
+
+#[test]
+fn deleting_a_found_marker_refreshes_the_remaining_footnote_targets() {
+    let mut s = session();
+    let sid = s.doc().unwrap().selection.text.unwrap().story;
+    let end = s.doc().unwrap().doc.story(sid).unwrap().len();
+    s.execute("text.select", &json!({"story":sid.0,"anchor":end,"focus":end})).unwrap();
+    s.execute("footnote.insert", &json!({"text":"A surviving footnote."})).unwrap();
+    s.execute("text.select", &json!({"story":sid.0,"anchor":0,"focus":0})).unwrap();
+    let query = json!({"find":"\u{e00a}","scope":"document"});
+    assert!(!s.execute("find.next", &query).unwrap().is_null());
+    assert_eq!(s.execute("find.change", &json!({"find":"\u{e00a}","change":"","found":true,"scope":"document"})).unwrap()["count"], 1);
+    assert!(!s.execute("find.next", &query).unwrap().is_null());
+    assert!(s.execute("find.next", &query).unwrap().is_null());
+    assert_eq!(s.execute("find.find", &json!({"find":"surviving","scope":"document"})).unwrap().as_array().unwrap().len(), 1);
+}
