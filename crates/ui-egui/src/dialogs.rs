@@ -2558,6 +2558,11 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 params["layouts"] = chosen;
                 params["separateJobs"] = json!(d.b("separateJobs"));
             }
+            // The submission shows the print driver's own dialog and waits for the spooler: on this
+            // thread it starves that dialog of its messages and the window stops answering (#3819).
+            // `poll_print` sends the outcome, and reopens this dialog with the reason if the print
+            // was refused.
+            params["background"] = json!(true);
             let r = match app.run("file.print", params) {
                 Ok(r) => r,
                 Err(e) => {
@@ -2568,6 +2573,11 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                     return Err(e);
                 }
             };
+            if r["pending"].as_bool() == Some(true) {
+                // Sending now; the dialog's settings wait for what the spooler says.
+                app.printing = Some(d);
+                return Ok(r);
+            }
             let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));
             app.status(
                 crate::i18n::tr(&app.ui.language, "Sent {count} page(s) to {printer}")

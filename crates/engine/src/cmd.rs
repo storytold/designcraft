@@ -57,6 +57,8 @@ pub mod preflight;
 mod prefs;
 mod prepress;
 mod print;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use print::PrintJob;
 mod qr;
 mod rulers;
 mod scripts;

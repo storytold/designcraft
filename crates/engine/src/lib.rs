@@ -599,6 +599,10 @@ pub struct Session {
     /// polled): a file of the recorded size and time isn't read again, and one touched but not
     /// changed is read once.
     pub(crate) link_checks: cmd::LinkListChecks,
+    /// A print submission running on a thread of its own (`file.print {background: true}`), which
+    /// `file.printProgress` reports and forgets (#3819).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) print_job: Option<std::sync::Arc<cmd::PrintJob>>,
     /// Per-nesting-level history rollback logs while [`Session::guarded`] is active.
     pub(crate) guard_history: Vec<guard::GuardFrame>,
 }
@@ -641,6 +645,8 @@ impl Session {
             recovery_owner: recovery::Owner::new(),
             text_clipboard: None,
             link_checks: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            print_job: None,
             guard_history: Vec::new(),
             ui_requests: vec![],
             loaded: None,

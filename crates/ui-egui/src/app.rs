@@ -193,6 +193,7 @@ impl DesignApp {
             lossy_save: None,
             idml_loss_accepted: Default::default(),
             waiting_save: None,
+            printing: None,
             #[cfg(not(target_arch = "wasm32"))]
             opening: Vec::new(),
             cursors: cursors::Images::default(),
