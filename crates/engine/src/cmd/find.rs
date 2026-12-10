@@ -370,10 +370,11 @@ impl Search {
             _ => {
                 let found = self.find_all(d, sid, cell, r, text, limit)?;
                 // Every match gets its own copy of the change: bounded before any is made.
-                if found.len().saturating_mul(rep.len()) > MAX_CHANGE_BYTES {
+                let per_match = if rep.contains(designcraft_doc::is_break_char) { normalized_break_len(rep, Some('\n')) } else { rep.len() };
+                if found.len().saturating_mul(per_match) > MAX_CHANGE_BYTES {
                     return Err(bad(
                         "find.change",
-                        format!("changing {} matches to {} bytes each would put more than {MAX_CHANGE_BYTES} bytes in", found.len(), rep.len()),
+                        format!("changing {} matches to {} bytes each would put more than {MAX_CHANGE_BYTES} bytes in", found.len(), per_match),
                     ));
                 }
                 Ok(found.into_iter().map(|m| (m, rep.to_string())).collect())
@@ -384,6 +385,37 @@ impl Search {
 
 /// The most text one Change All may put into a story: the matches times the change's length.
 const MAX_CHANGE_BYTES: usize = 64 << 20;
+
+/// Byte length of `text` after [`designcraft_doc::end_paragraphs_at_breaks`] with following char `next`.
+fn normalized_break_len(text: &str, next: Option<char>) -> usize {
+    let mut extra = 0usize;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if designcraft_doc::is_break_char(c) && chars.peek().copied().or(next) != Some('\n') {
+            extra += 1;
+        }
+    }
+    text.len().saturating_add(extra)
+}
+
+/// Refuse a sorted, non-overlapping batch of replacements for `story_text` whose post-normalization
+/// byte count would exceed `max_bytes`, before mutating the story.
+fn check_normalized_budget(story_text: &str, edits: &[(Range<usize>, String)], max_bytes: usize) -> Result<()> {
+    let mut total = 0usize;
+    let mut tail_start = story_text.len();
+    let mut tail_first = None;
+    for (range, new) in edits.iter().rev() {
+        let next = if range.end < tail_start { story_text.get(range.end..tail_start).and_then(|t| t.chars().next()) } else { tail_first };
+        let len = if new.contains(designcraft_doc::is_break_char) { normalized_break_len(new, next) } else { new.len() };
+        total = total.saturating_add(len);
+        if total > max_bytes {
+            return Err(bad("find.change", format!("the replacements would put more than {max_bytes} bytes in")));
+        }
+        tail_first = new.chars().next().or(next);
+        tail_start = range.start;
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Domain {
@@ -738,6 +770,9 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             };
             edits.sort_by_key(|(range, _)| range.start);
             let Some(st) = d.text_story_mut(sid, cell) else { continue };
+            if !format_only {
+                check_normalized_budget(&st.text, &edits, MAX_CHANGE_BYTES)?;
+            }
             for (range, new) in edits.iter_mut().rev() {
                 let changed = if format_only {
                     range.clone()

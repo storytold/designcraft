@@ -979,6 +979,35 @@ fn change_all_is_bounded_by_what_it_would_put_in() {
 }
 
 #[test]
+fn change_all_budget_counts_break_normalization_growth() {
+    let initial = "x ".repeat(2048);
+    for (grep, token) in [(false, "^P"), (true, "~P")] {
+        let (mut s, sid) = scope_session(&initial);
+        let e = s.execute("find.change", &json!({"find": "x", "change": token.repeat(10_000), "grep": grep})).unwrap_err().to_string();
+        assert!(e.contains("would put more than"), "grep={grep}: {e}");
+        let st = s.doc().unwrap();
+        st.doc.check().unwrap();
+        assert_eq!(st.doc.story(sid).unwrap().text, initial);
+    }
+
+    let brk = designcraft_doc::PAGE_BREAK.to_string();
+    let two_breaks = vec![(0..1, brk.clone()), (2..3, brk.clone())];
+    assert!(super::check_normalized_budget("x x", &two_breaks, 8).is_ok());
+    let e = super::check_normalized_budget("x x", &two_breaks, 7).unwrap_err().to_string();
+    assert!(e.contains("would put more than"), "{e}");
+    assert!(super::check_normalized_budget("x\nx\n", &two_breaks, 6).is_ok());
+    assert!(super::check_normalized_budget("x\nx\n", &two_breaks, 5).is_err());
+
+    let adj_return = vec![(0..1, brk.clone()), (1..2, "\n".to_string())];
+    assert!(super::check_normalized_budget("xy", &adj_return, 4).is_ok());
+    assert!(super::check_normalized_budget("xy", &adj_return, 3).is_err());
+
+    let adj_delete = vec![(0..1, brk), (1..2, String::new())];
+    assert!(super::check_normalized_budget("xy\n", &adj_delete, 3).is_ok());
+    assert!(super::check_normalized_budget("xy\n", &adj_delete, 2).is_err());
+}
+
+#[test]
 fn text_and_grep_target_forced_line_breaks_and_paragraph_returns_independently() {
     for (grep, forced_break, para_return) in [(false, "^n", "^p"), (true, r"\n", r"\r")] {
         let (mut s, sid) = scope_session(&format!("Para 1\nLine 1{}Line 2", designcraft_doc::FORCED_LINE_BREAK));
