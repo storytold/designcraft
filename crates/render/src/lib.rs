@@ -41,6 +41,7 @@ mod driver;
 mod pdf_raster;
 mod prepare;
 mod stroke;
+pub use stroke::{StrokeBand, gap_band_painted, stroke_bands};
 mod types;
 
 use color::{PLATE, rect_overlaps, set_fill_paint};

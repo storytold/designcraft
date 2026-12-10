@@ -48,7 +48,8 @@ pub(crate) fn landing(app: &DesignApp, rect: Rect, area: Rect, at: Pos2) -> Opti
     let (mut it, mut parent, mut locked) = (front, designcraft_geom::Affine::IDENTITY, front.locked);
     while it.is_group() && !it.has_nested_items() {
         let group = parent * it.xf;
-        let member = it.children().iter().rev().find(|c| !c.hidden && hits(doc, c, group * c.xf, sp, tol))?;
+        // Only the children the canvas draws: a multi-state object's inactive states take no drop.
+        let member = it.shown_children().filter(|c| !c.hidden && hits(doc, c, group * c.xf, sp, tol)).last()?;
         parent = group;
         it = member.as_ref();
         locked |= it.locked || doc.layer(it.layer).is_some_and(|l| l.locked);
@@ -78,65 +79,26 @@ fn front_item(doc: &designcraft_doc::Document, spread: designcraft_doc::SpreadRe
 /// miter join rounds a corner.
 fn hits(doc: &designcraft_doc::Document, it: &Item, to_spread: designcraft_geom::Affine, p: Point, tol: f64) -> bool {
     use designcraft_geom::hit::distance_to_outline;
+    // The item's own space, and its parent's: `edit_hit` takes the parent's and applies `it.xf` itself.
     let q = to_spread.inverse() * p;
-    // The tolerance is measured on screen, so it is `tol` in the spread and fewer units in a scaled object's own space.
-    let scale = to_spread.determinant().abs().sqrt().max(1e-9);
-    designcraft_doc::edit_hit(it, q, tol / scale) || on_stroke(doc, it, q) || distance_to_outline(&(to_spread * it.path.to_bezpath()), p) <= tol
+    let parent = it.xf * q;
+    let parent_scale = (to_spread * it.xf.inverse()).determinant().abs().sqrt().max(1e-9);
+    designcraft_doc::edit_hit(it, parent, tol / parent_scale)
+        || on_stroke(doc, it, q)
+        || distance_to_outline(&(to_spread * it.path.to_bezpath()), p) <= tol
 }
 
-/// Whether `q` (the item's own space) is on `it`'s visible stroke: the band the renderer paints, with the stroke's type,
-/// caps, joins and dash pattern, cut to the inside or the outside of the outline by its alignment.
+/// Whether `q` (the item's own space) is on `it`'s visible stroke: the bands the renderer paints, with the stroke's type,
+/// caps, joins, dash pattern, gap colour and alignment.
 fn on_stroke(doc: &designcraft_doc::Document, it: &Item, q: Point) -> bool {
-    use designcraft_doc::{Cap, Join, StrokeAlign, StrokeType};
     use designcraft_geom::hit::fill_contains;
-    use designcraft_geom::kurbo;
-    let (bp, st) = (it.path.to_bezpath(), &it.stroke);
-    if st.is_none() || st.weight <= 0.0 {
-        return false;
-    }
-    let closed = it.path.is_closed();
-    let kind = doc.stroke_kind(&st.kind);
-    // Stripes, wavy and hash strokes are filled outlines along the centre line, whatever their alignment.
-    if let Some(region) = kind.outline(&bp, st.weight, 0.0) {
-        return fill_contains(&region, designcraft_geom::FillRule::NonZero, q);
-    }
-    let mut stroke = kurbo::Stroke::new(st.weight)
-        .with_caps(match st.cap {
-            Cap::Butt => kurbo::Cap::Butt,
-            Cap::Round => kurbo::Cap::Round,
-            Cap::Projecting => kurbo::Cap::Square,
-        })
-        .with_join(match st.join {
-            Join::Miter => kurbo::Join::Miter,
-            Join::Round => kurbo::Join::Round,
-            Join::Bevel => kurbo::Join::Bevel,
-        })
-        .with_miter_limit(st.miter_limit);
-    let length = designcraft_doc::path_length_bound(&bp);
-    match &kind {
-        StrokeType::Dashed { .. } => {
-            if let Some(p) = kind.dashes(st.weight).filter(|p| StrokeType::expandable_dashes(p, length)) {
-                stroke = stroke.with_dashes(0.0, p);
-            }
-        }
-        StrokeType::Dotted if StrokeType::expandable_dashes(&[0.0, st.weight * 2.0], length) => {
-            stroke = stroke.with_dashes(0.0, vec![0.0, st.weight * 2.0]);
-        }
-        _ => {}
-    }
-    // An inside or outside stroke on a closed path is a double-width band cut to that side of the outline.
-    let cut = match (st.align, closed) {
-        (StrokeAlign::Inside, true) => Some(true),
-        (StrokeAlign::Outside, true) => Some(false),
-        _ => None,
-    };
-    let band = match cut {
-        Some(_) => kurbo::Stroke { width: st.weight * 2.0, ..stroke },
-        None => stroke,
-    };
-    let region = kurbo::stroke(bp.iter(), &band, &kurbo::StrokeOpts::default(), 0.05);
-    fill_contains(&region, designcraft_geom::FillRule::NonZero, q)
-        && cut.is_none_or(|inside| inside == fill_contains(&bp, designcraft_geom::FillRule::NonZero, q))
+    let bp = it.path.to_bezpath();
+    let kind = doc.stroke_kind(&it.stroke.kind);
+    let gap = doc.resolve_color(&it.stroke.gap_swatch, it.stroke.gap_tint).is_some();
+    designcraft_render::stroke_bands(&it.stroke, &kind, &bp, it.path.is_closed(), gap).iter().any(|band| {
+        fill_contains(&band.region, designcraft_geom::FillRule::NonZero, q)
+            && band.side.is_none_or(|inside| inside == fill_contains(&bp, designcraft_geom::FillRule::NonZero, q))
+    })
 }
 
 /// Whether `p` (spread space) is on `it`'s edge: on its visible stroke, or within `tol` of its outline, as the screen

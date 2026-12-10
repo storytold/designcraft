@@ -5334,6 +5334,70 @@ mod swatch_drop_tests {
         assert_eq!(after.fill, before.fill, "the fill stays");
     }
 
+    /// A multi-state object's inactive states aren't drawn: a drop colours the active state, never the one on top.
+    #[test]
+    fn a_swatch_dropped_on_a_multi_state_object_colours_the_active_state() {
+        let (mut app, id) = app();
+        let b = app.run("frame.create", json!({"rect": [72, 72, 300, 300], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        app.run("states.create", json!({"ids": [id.0, b]})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, designcraft_doc::ItemId(b));
+        let to = on_screen(&h, item(&h, id).bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, id).fill.swatch, CYAN, "the active state");
+        assert_eq!(item(&h, designcraft_doc::ItemId(b)).fill, before.fill, "not the inactive state");
+    }
+
+    /// A moved object's transform is applied once: a drop in its middle is its fill.
+    #[test]
+    fn a_swatch_dropped_in_the_middle_of_a_moved_object_is_its_fill() {
+        let (mut app, id) = app();
+        app.run("transform.move", json!({"ids": [id.0], "dx": 400.0, "dy": 0.0})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let to = on_screen(&h, before.bounds().center());
+        drag_swatch(&mut h, CYAN, to);
+        assert_eq!(item(&h, id).fill.swatch, CYAN, "the moved object's middle");
+    }
+
+    /// A stroke with a gap colour paints its whole band undashed, so a drop in a gap is still the stroke.
+    #[test]
+    fn a_swatch_dropped_in_a_dashed_strokes_gap_is_the_stroke() {
+        let (mut app, id) = app();
+        app.run(
+            "object.stroke",
+            json!({"ids": [id.0], "swatch": "[Black]", "weight": 40, "gapSwatch": "[Paper]", "type": {"kind": "dashed", "pattern": [4, 4000]}}),
+        )
+        .unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 + 15.0, b.center().y));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the gap band, 15 pt inside a 40 pt stroke");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// A dotted stroke is round dots: a drop on a dot at the path's start is the stroke.
+    #[test]
+    fn a_swatch_dropped_on_a_dotted_strokes_dot_is_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 40, "type": {"kind": "dotted"}})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let b = before.bounds();
+        let to = on_screen(&h, Point::new(b.x0 - 12.0, b.y0 - 12.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the first dot, 12 pt off the corner, past the edge tolerance");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
     /// Let go over the page where there is no object, nothing changes.
     #[test]
     fn a_swatch_dropped_on_empty_canvas_changes_nothing() {
