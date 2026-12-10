@@ -128,13 +128,24 @@ struct Piece {
     composite_note: bool,
 }
 
-/// The style of each byte of a shaped run: `(first byte, style)` in story order.
-struct StyleRuns<'a>(&'a [(usize, u32)]);
+/// How a run shaped as one spans its pieces: the style of each byte (`(first byte, style)` in
+/// story order).
+struct StyleRuns<'a> {
+    styles: &'a [(usize, u32)],
+    /// Every character keeps its own cluster (a mark isn't merged into its letter's), so each
+    /// glyph can take its own character's style ([`designcraft_fonts::ShapeContext::cluster_chars`]).
+    cluster_chars: bool,
+}
 
-impl StyleRuns<'_> {
+impl<'a> StyleRuns<'a> {
+    /// A run in `styles`, its characters clustered as the shaper clusters them.
+    fn of(styles: &'a [(usize, u32)]) -> Self {
+        StyleRuns { styles, cluster_chars: false }
+    }
+
     fn at(&self, byte: usize) -> u32 {
-        let k = self.0.partition_point(|&(start, _)| start <= byte);
-        self.0.get(k.saturating_sub(1)).map_or(0, |&(_, s)| s)
+        let k = self.styles.partition_point(|&(start, _)| start <= byte);
+        self.styles.get(k.saturating_sub(1)).map_or(0, |&(_, s)| s)
     }
 }
 
@@ -614,7 +625,7 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
                         &props,
                         &face,
                         env,
-                        &StyleRuns(&[(at, style)]),
+                        &StyleRuns::of(&[(at, style)]),
                         &mut glyphs,
                         sub.upright(),
                     );
@@ -643,20 +654,39 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
         let group = &pieces[i..j];
         let range = group[0].range.start..group[j - i - 1].range.end;
         let runs: Vec<(usize, u32)> = group.iter().map(|p| (p.range.start, p.style)).collect();
+        let mut spans = StyleRuns::of(&runs);
         let start = glyphs.len();
-        shape_run(db, &story.text, range, &first.props, first.env, &StyleRuns(&runs), sub, &mut glyphs);
-        // A cluster (a ligature, a letter with its marks) that spans two styles would paint one
-        // of them in the other's colour: shape those pieces apart instead.
-        let spans_cut = |g: &Glyph| runs[1..].iter().any(|&(cut, _)| g.byte < cut && cut < g.byte + g.len);
-        if group.len() > 1 && glyphs[start..].iter().any(spans_cut) {
+        shape_run(db, &story.text, range.clone(), &first.props, first.env, &spans, sub, &mut glyphs);
+        // A cluster that spans two styles (a letter with a mark in a colour of its own, a
+        // ligature) would paint one of them in the other's colour.
+        let cuts = runs.get(1..).unwrap_or_default();
+        if glyphs[start..].iter().any(|g| cuts_inside(cuts, g.byte, g.len).next().is_some()) {
+            // Every character in a cluster of its own: a mark keeps its colour and still sits on
+            // its letter, as in InDesign.
             glyphs.truncate(start);
-            for p in group {
-                shape_run(db, &story.text, p.range.clone(), &p.props, p.env, &StyleRuns(&[(p.range.start, p.style)]), sub, &mut glyphs);
+            spans.cluster_chars = true;
+            shape_run(db, &story.text, range, &first.props, first.env, &spans, sub, &mut glyphs);
+            // What still spans a cut is a ligature. Between Arabic characters (lam-alif) it
+            // stays, in its first character's style, as in InDesign; elsewhere a change of style
+            // ends it, so each letter keeps its colour: those pieces are shaped apart.
+            if glyphs[start..].iter().any(|g| cuts_inside(cuts, g.byte, g.len).any(|cut| !between_arabic_characters(&story.text, cut))) {
+                glyphs.truncate(start);
+                for p in group {
+                    shape_run(db, &story.text, p.range.clone(), &p.props, p.env, &StyleRuns::of(&[(p.range.start, p.style)]), sub, &mut glyphs);
+                }
             }
         }
         i = j;
     }
     glyphs
+}
+
+/// The style cuts strictly inside a glyph's cluster, found by binary search: `cuts` is sorted by
+/// story byte (the pieces of a group are contiguous). A ligature can span several cuts.
+fn cuts_inside(cuts: &[(usize, u32)], byte: usize, len: usize) -> impl Iterator<Item = usize> + '_ {
+    let end = byte.saturating_add(len);
+    let from = cuts.partition_point(|&(cut, _)| cut <= byte);
+    cuts.get(from..).unwrap_or_default().iter().map(|&(cut, _)| cut).take_while(move |&cut| cut < end)
 }
 
 /// Combining marks that start a run are shaped with the letter before them when the two runs
@@ -778,7 +808,16 @@ fn features_for(p: &CharProps) -> Vec<Feature> {
     v
 }
 
-fn is_mark(c: char) -> bool {
+/// Whether the style change at story byte `cut` falls between two Arabic characters (letters or
+/// marks), which a ligature such as lam-alif may join across it.
+pub(crate) fn between_arabic_characters(text: &str, cut: usize) -> bool {
+    let arabic = |c: Option<char>| {
+        c.is_some_and(|c| matches!(c, '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{0870}'..='\u{08FF}' | '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}'))
+    };
+    arabic(text.get(..cut).and_then(|s| s.chars().next_back())) && arabic(text.get(cut..).and_then(|s| s.chars().next()))
+}
+
+pub(crate) fn is_mark(c: char) -> bool {
     unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM || matches!(c, '\u{200C}' | '\u{200D}')
 }
 
@@ -1076,7 +1115,8 @@ fn word_map(key: WordKey) -> Arc<RwLock<WordMap>> {
 
 /// Shape `src` word by word through a cache (like a browser's word cache): the text is split
 /// after each U+0020 so repeated words are shaped once. Shaping does not cross word spaces in the
-/// scripts we lay out, and clusters stay byte offsets into `src`.
+/// scripts we lay out, and clusters stay byte offsets into `src`. Text with every character in a
+/// cluster of its own is shaped whole.
 #[allow(clippy::too_many_arguments)]
 fn shape_cached(
     face: &FontFace,
@@ -1086,6 +1126,7 @@ fn shape_cached(
     caps: bool,
     vertical: bool,
     (before, after): (&str, &str),
+    cluster_chars: bool,
     unjoined: bool,
 ) -> Vec<ShapedGlyph> {
     use designcraft_fonts::ShapeContext;
@@ -1097,8 +1138,8 @@ fn shape_cached(
             designcraft_fonts::shape_with_context(face, s, feats, map, context)
         }
     };
-    if src.len() < 2 || !src.contains(' ') || src.chars().any(designcraft_fonts::is_rtl) {
-        return shape(src, ShapeContext { before, after, language: lang, unjoined });
+    if cluster_chars || src.len() < 2 || !src.contains(' ') || src.chars().any(designcraft_fonts::is_rtl) {
+        return shape(src, ShapeContext { before, after, language: lang, cluster_chars, unjoined });
     }
     let words = word_map((face.id(), vertical, caps, format!("{feats:?}"), lang, unjoined));
     let pieces: Vec<&str> = src.split_inclusive(' ').collect();
@@ -1373,7 +1414,17 @@ fn shape_segment(
             Some(_) => ("", ""),
         };
         let sr = stand_in_offset(starts, r.start, true)..stand_in_offset(starts, r.end, true);
-        let g = shape_cached(face, &shaping[sr.clone()], if up { &upright_feats } else { &feats }, lang, caps, up, around, auto_leading.unjoined);
+        let g = shape_cached(
+            face,
+            &shaping[sr.clone()],
+            if up { &upright_feats } else { &feats },
+            lang,
+            caps,
+            up,
+            around,
+            styles.cluster_chars,
+            auto_leading.unjoined,
+        );
         upright.extend(std::iter::repeat_n(up, g.len()));
         shaped.extend(g.into_iter().map(|g| ShapedGlyph { cluster: stand_in_offset(starts, g.cluster + sr.start, false), ..g }));
     }
@@ -1427,11 +1478,21 @@ fn shape_segment(
         };
         let (ascent, descent) = if up { (em_top * k_v, -em_bottom * k_v) } else { (ascent, descent) };
         let body = adv;
+        // Tracking follows a letter with its marks, on the glyph laid out last of them, so it never
+        // moves a mark off its letter. A run shaped across styles keeps every character in a
+        // cluster of its own, and its glyphs come in text order: left to right a mark follows its
+        // letter (the mark takes the tracking, not the letter before it); right to left the
+        // shaper sets a mark before its letter, which is laid out last and takes it (a mark,
+        // never). Left to right the mark may also start the next segment (a piece shaped apart, a
+        // face of its own): the source text after this one says so. A generated label never
+        // looks past itself.
+        let with_its_letter = tracks_with_its_letter(&shaped, gi, ch, src, text.get(range.end..).filter(|_| replacement.is_none()));
         let mut track = 0.0;
         if ch == SOFT_HYPHEN {
             adv = 0.0;
         } else if track_delta != 0.0
             && last_in_cluster
+            && with_its_letter
             // No tracking between two Arabic letters that join: InDesign keeps a joined word together.
             && !(check_joins && joins_after_cluster(text, &starts, range.start + sg.cluster, range.end))
         {
@@ -1496,6 +1557,24 @@ fn shape_segment(
             list_label: false,
         });
     }
+}
+
+/// Whether glyph `gi` of `shaped` (drawing `ch`) takes its cluster's tracking: the glyph laid out
+/// last of a letter and its marks. Right to left that is the letter; left to right the glyph no
+/// mark follows, in `src` or, at the segment's end, in the text `after` it.
+fn tracks_with_its_letter(shaped: &[ShapedGlyph], gi: usize, ch: char, src: &str, after: Option<&str>) -> bool {
+    if shaped.get(gi).is_some_and(|sg| sg.rtl) {
+        return !is_mark(ch);
+    }
+    !starts_with_mark(match shaped.get(gi + 1) {
+        Some(next) => src.get(next.cluster..),
+        None => after,
+    })
+}
+
+/// Whether `text` starts with a combining mark.
+fn starts_with_mark(text: Option<&str>) -> bool {
+    text.and_then(|t| t.chars().next()).is_some_and(is_mark)
 }
 
 #[cfg(test)]
@@ -1702,7 +1781,20 @@ fn overlay_bands(overlays: &[(std::ops::Range<usize>, String)]) -> Vec<(usize, V
 
 #[cfg(test)]
 mod tests {
-    use super::{joins_after_cluster, overlay_bands};
+    use super::{cuts_inside, joins_after_cluster, overlay_bands};
+
+    /// The binary search finds the same cuts inside a cluster as checking every cut.
+    #[test]
+    fn cuts_inside_match_a_scan_of_every_cut() {
+        let cuts: Vec<(usize, u32)> = [3, 4, 7, 10, 11, 12, 20].into_iter().map(|c| (c, 0)).collect();
+        for byte in 0..24 {
+            for len in 0..12 {
+                let want: Vec<usize> = cuts.iter().map(|c| c.0).filter(|&c| byte < c && c < byte + len).collect();
+                assert_eq!(cuts_inside(&cuts, byte, len).collect::<Vec<_>>(), want, "{byte}+{len}");
+            }
+        }
+        assert_eq!(cuts_inside(&cuts, usize::MAX - 1, 5).count(), 0);
+    }
 
     /// The band sweep finds the same overlays, in the same order, as checking every overlay at
     /// each boundary.
