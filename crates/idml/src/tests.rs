@@ -2184,6 +2184,34 @@ fn round_trips_index_references() {
     assert!(s.text.starts_with(&format!("{0}{0}Ke{0}rning", designcraft_doc::INDEX_MARK)), "{:?}", s.text);
 }
 
+/// A literal private-use character in a story's text is not one of our marks: read as one, it takes
+/// the entry of the real mark that follows it.
+#[test]
+fn literal_marker_characters_are_left_out_of_story_text() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "Alpha beta.", ParaFormat::default()).unwrap();
+    d.story_mut(sid).unwrap().insert_index_ref(6, designcraft_doc::IndexRef { topics: vec!["Beta".into()], ..Default::default() });
+    let clean = export_idml(&d);
+    let name = zip::ZipArchive::new(std::io::Cursor::new(&clean))
+        .unwrap()
+        .file_names()
+        .filter_map(|n| n.ok())
+        .find(|n| n.starts_with("Stories/"))
+        .unwrap()
+        .to_string();
+    let literal = rewrite_part(&clean, &name, |t| t.replace("Alpha ", "Al\u{E00D}ph\u{E00E}a "));
+    let want = import_idml_report(&clean, &|_| None).unwrap();
+    let got = import_idml_report(&literal, &|_| None).unwrap();
+    got.document.check().unwrap();
+    let story = |d: &Document| d.stories.values().next().unwrap().clone();
+    let (want_story, got_story) = (story(&want.document), story(&got.document));
+    assert_eq!(got_story.text, want_story.text);
+    assert_eq!(got_story.index_refs, want_story.index_refs);
+    assert!(got_story.objects.is_empty());
+    assert!(got.warnings.len() > want.warnings.len(), "{:?}", got.warnings);
+}
+
 #[test]
 fn round_trips_anchored_objects() {
     use designcraft_doc::{AnchorPosition, AnchoredObject, anchored::AnchorAlign};
