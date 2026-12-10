@@ -15,7 +15,6 @@ use std::sync::Arc;
 use designcraft_color::BlendMode as DcBlend;
 use designcraft_compose::{Cache, ComposedStory, ShownOn};
 use designcraft_doc::{Content, Document, Item, PageSide, SpreadRef, StoryId, StrokeAlign, StrokeType};
-use designcraft_geom::corners;
 use designcraft_geom::{Affine, BezPath, Rect, Shape, Vec2};
 use vello_cpu::kurbo;
 use vello_cpu::peniko::{self, BlendMode, Compose, Mix};
@@ -41,7 +40,7 @@ mod driver;
 mod pdf_raster;
 mod prepare;
 mod stroke;
-pub use stroke::{StrokeBand, gap_band_painted, stroke_bands};
+pub use stroke::{StrokeBand, stroke_bands, stroked_path};
 mod types;
 
 use color::{PLATE, rect_overlaps, set_fill_paint};

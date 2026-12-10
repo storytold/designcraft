@@ -88,16 +88,14 @@ fn hits(doc: &designcraft_doc::Document, it: &Item, to_spread: designcraft_geom:
         || distance_to_outline(&(to_spread * it.path.to_bezpath()), p) <= tol
 }
 
-/// Whether `q` (the item's own space) is on `it`'s visible stroke: the bands the renderer paints, with the stroke's type,
-/// caps, joins, dash pattern, gap colour and alignment.
+/// Whether `q` (the item's own space) is on `it`'s visible stroke: the bands the renderer paints, with the stroke's
+/// type, caps, joins, dash pattern, gap colour and alignment, its corners and its arrowheads.
 fn on_stroke(doc: &designcraft_doc::Document, it: &Item, q: Point) -> bool {
     use designcraft_geom::hit::fill_contains;
-    let bp = it.path.to_bezpath();
-    let kind = doc.stroke_kind(&it.stroke.kind);
-    let gap = doc.resolve_color(&it.stroke.gap_swatch, it.stroke.gap_tint).is_some();
-    designcraft_render::stroke_bands(&it.stroke, &kind, &bp, it.path.is_closed(), gap).iter().any(|band| {
+    let path = designcraft_render::stroked_path(it);
+    designcraft_render::stroke_bands(doc, it).iter().any(|band| {
         fill_contains(&band.region, designcraft_geom::FillRule::NonZero, q)
-            && band.side.is_none_or(|inside| inside == fill_contains(&bp, designcraft_geom::FillRule::NonZero, q))
+            && band.side.is_none_or(|inside| inside == fill_contains(&path, designcraft_geom::FillRule::NonZero, q))
     })
 }
 

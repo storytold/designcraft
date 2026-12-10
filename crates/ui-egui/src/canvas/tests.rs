@@ -5398,6 +5398,39 @@ mod swatch_drop_tests {
         assert_eq!(after.fill, before.fill, "the fill stays");
     }
 
+    /// A rounded corner's stroke follows the rounded outline: a drop on it is the stroke, not the fill.
+    #[test]
+    fn a_swatch_dropped_on_a_rounded_corners_stroke_is_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.cornerOptions", json!({"ids": [id.0], "shape": "rounded", "size": 40})).unwrap();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[Black]", "weight": 20})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let to = on_screen(&h, Point::new(84.0, 84.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke on the rounded corner");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
+    /// An arrowhead is painted past the path's end: a drop on it is the stroke.
+    #[test]
+    fn a_swatch_dropped_on_an_arrowhead_is_the_stroke() {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let id = app.run("line.create", json!({"a": [72, 186], "b": [300, 186]})).unwrap()["id"].as_u64().unwrap();
+        app.run("object.stroke", json!({"ids": [id], "swatch": "[Black]", "weight": 10, "end": "triangle"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, designcraft_doc::ItemId(id));
+        let to = on_screen(&h, Point::new(260.0, 201.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, designcraft_doc::ItemId(id));
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke, on the arrowhead");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
     /// Let go over the page where there is no object, nothing changes.
     #[test]
     fn a_swatch_dropped_on_empty_canvas_changes_nothing() {
