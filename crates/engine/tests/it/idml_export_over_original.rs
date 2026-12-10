@@ -68,20 +68,21 @@ fn write_png(path: &std::path::Path, side: u32) {
     std::fs::write(path, png).unwrap();
 }
 
+fn parts(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+    (0..archive.len())
+        .map(|i| {
+            let mut entry = archive.by_index(i).unwrap();
+            let mut out = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut out).unwrap();
+            (entry.name().unwrap().into_owned(), out)
+        })
+        .collect()
+}
+
 /// The names of the entries of `b` whose bytes differ from the entry of `a` of the same name.
 fn differing(a: &[u8], b: &[u8]) -> Vec<String> {
-    let read = |bytes: &[u8]| {
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
-        (0..archive.len())
-            .map(|i| {
-                let mut entry = archive.by_index(i).unwrap();
-                let mut out = Vec::new();
-                std::io::Read::read_to_end(&mut entry, &mut out).unwrap();
-                (entry.name().unwrap().into_owned(), out)
-            })
-            .collect::<Vec<_>>()
-    };
-    let (a, b) = (read(a), read(b));
+    let (a, b) = (parts(a), parts(b));
     assert!(a.iter().map(|e| &e.0).eq(b.iter().map(|e| &e.0)), "the entries differ in name or order");
     a.into_iter().zip(b).filter(|(x, y)| x.1 != y.1).map(|(x, _)| x.0).collect()
 }
@@ -166,4 +167,62 @@ fn updating_a_link_is_an_edit() {
     let (_, result) = o.export(json!({}));
     assert_eq!(result["original"]["kept"], false, "{result}");
     assert!(result["warnings"].to_string().contains("placed graphics"), "{result}");
+}
+
+/// One image anchored in a story and placed in a table cell of it, one of the two holding the image
+/// itself and the other only linking the file: opening makes one graphic of the file of both.
+#[test]
+fn an_embedded_and_a_linked_copy_of_one_file_inside_a_story_stay_one_graphic() {
+    for embedded in [0, 1] {
+        let mut o = Opened::new(&format!("mixed-{embedded}"));
+        let image = o.dir.join("logo.png");
+        write_png(&image, 2);
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let frame = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": ""})).unwrap();
+        s.execute("text.select", &json!({"story": frame["story"], "anchor": 0, "focus": 0})).unwrap();
+        s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+        s.execute("table.placeGraphic", &json!({"path": image})).unwrap();
+        let placed = s.execute("file.place", &json!({"path": image, "x": 0, "y": 500, "width": 72})).unwrap();
+        s.execute("anchored.insert", &json!({"ids": [placed["id"]], "story": frame["story"], "pos": 0})).unwrap();
+
+        let package = |embed_images| designcraft_idml::export_idml_with(&s.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images });
+        let (full, linked) = (package(true), package(false));
+        let contents = parts(&full)
+            .iter()
+            .find_map(|(_, p)| {
+                let p = String::from_utf8_lossy(p);
+                let from = p.find("<Contents>")?;
+                let to = p[from..].find("</Contents>")? + from + "</Contents>".len();
+                Some(p[from..to].to_string())
+            })
+            .unwrap();
+        let mut seen = 0;
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in parts(&linked) {
+            let mut text = String::from_utf8(bytes).unwrap();
+            let images: Vec<usize> = text.match_indices("<Image ").map(|(at, _)| at).collect();
+            for at in images {
+                if seen == embedded {
+                    let tag = text[at..].find('>').unwrap() + at + 1;
+                    text.insert_str(tag, &format!("<Properties>{contents}</Properties>"));
+                }
+                seen += 1;
+            }
+            // The package's first entry is its type, stored as it is.
+            let method = if name == "mimetype" { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
+            out.start_file(name, zip::write::SimpleFileOptions::default().compression_method(method)).unwrap();
+            std::io::Write::write_all(&mut out, text.as_bytes()).unwrap();
+        }
+        assert_eq!(seen, 2);
+        o.package = out.finish().unwrap().into_inner();
+        std::fs::write(o.dir.join("in.idml"), &o.package).unwrap();
+        o.session = Session::new();
+        o.session.execute("file.open", &json!({"path": o.dir.join("in.idml")})).unwrap();
+        assert_eq!(o.session.doc().unwrap().doc.assets.len(), 1);
+
+        o.type_into_a_story();
+        let (_, result) = o.export(json!({}));
+        assert_eq!(result["original"], json!({"kept": true, "patchedStories": 1}), "{embedded}: {result}");
+    }
 }

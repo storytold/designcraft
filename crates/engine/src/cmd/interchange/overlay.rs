@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use designcraft_doc::{Document, StoryId};
+use designcraft_doc::{Asset, AssetId, Document, StoryId};
 use designcraft_idml::ExportOptions;
 
 use super::{glyph_char, idml_bytes};
@@ -72,11 +72,30 @@ pub struct OverlayReport {
 pub fn export_idml_overlay(doc: &Document, source: &OpenedPackage) -> Result<(Vec<u8>, OverlayReport)> {
     let import = |bytes: &[u8]| {
         let read = |link: &str| source.read_links.get(link).cloned();
-        designcraft_idml::import_idml_report_with_fonts(bytes, &read, &source.previews, &glyph_char).map_err(|e| e.to_string())
+        let mut imported = designcraft_idml::import_idml_report_with_fonts(bytes, &read, &source.previews, &glyph_char).map_err(|e| e.to_string())?;
+        merge_as_opened(&mut imported.document, &source.opened);
+        Ok(imported)
     };
     match designcraft_idml::overlay_export::export_over_original(doc, &source.opened, &source.bytes, &source.stories, &import) {
         Ok(out) => Ok((out.bytes, OverlayReport { kept: true, patched_stories: out.patched_stories, warnings: notices(source) })),
         Err(cause) => rewrite(doc, source, &ExportOptions::default(), &cause.to_string()),
+    }
+}
+
+/// A stand-in isn't the file's bytes, so reading again can keep apart what opening made one
+/// graphic of: a copy embedded in the package and a link to the same file. Points every use of the
+/// extra one (on pages, anchored, in table cells and notes) at the one `opened` has.
+fn merge_as_opened(read: &mut Document, opened: &Document) {
+    let same = |a: &Asset, b: &Asset| (&a.link, a.page, a.pdf_crop, a.pdf_recorded_box) == (&b.link, b.page, b.pdf_crop, b.pdf_recorded_box);
+    let extra: HashMap<AssetId, AssetId> = read
+        .assets
+        .iter()
+        .filter(|(id, a)| !opened.assets.contains_key(id) && a.link.is_some())
+        .filter_map(|(id, a)| read.assets.iter().find(|(k, b)| opened.assets.contains_key(k) && same(a, b)).map(|(k, _)| (*id, *k)))
+        .collect();
+    read.remap_assets(&extra);
+    for id in extra.keys() {
+        read.assets.remove(id);
     }
 }
 
