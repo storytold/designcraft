@@ -264,4 +264,21 @@ mod tests {
         assert_eq!(within("four".into(), &mut left), "");
         assert_eq!(left, 3);
     }
+
+    /// Exports read a destination story once, however many references point into it.
+    #[test]
+    fn a_destination_story_is_read_once() {
+        let mut doc = Document::new(&NewDocument::default());
+        let layer = doc.default_layer();
+        let (_, sid) = doc
+            .add_text_frame(crate::SpreadRef::Doc(0), designcraft_geom::Rect::new(0.0, 0.0, 100.0, 100.0), layer, "Ziel", Default::default())
+            .unwrap();
+        let id = doc.story_mut(sid).unwrap().insert_anchor(0, "Ziel");
+        let starts = doc.number_starts();
+        let targets = XrefTargets::new(&doc);
+        assert!(targets.values(id, &|| &starts).is_some());
+        let first = targets.story(sid).unwrap();
+        assert!(targets.values(id, &|| &starts).is_some());
+        assert!(Rc::ptr_eq(&first, &targets.story(sid).unwrap()));
+    }
 }

@@ -593,31 +593,3 @@ fn html_keeps_a_leading_zero_number() {
     let html = s.execute("file.exportHtml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
     assert!(html.contains(">01.\tEins</li>") && html.contains("<ol style=\"list-style:none\">"), "{html}");
 }
-
-/// Many references to a numbered paragraph at the end of a long story don't read the story once
-/// each.
-#[test]
-fn many_cross_references_export_in_linear_time() {
-    let mut s = Session::new();
-    s.execute("file.new", &json!({})).unwrap();
-    s.execute("style.paragraph.create", &json!({"name": "Nr", "para": {"listType": "numbers"}})).unwrap();
-    let r = s.execute("frame.create", &json!({"rect": [36, 36, 380, 500], "content": "text", "caret": true})).unwrap();
-    let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
-    s.execute("text.insert", &json!({"text": "\nZiel", "raw": true})).unwrap();
-    s.execute("text.select", &json!({"story": sid.0, "anchor": 1, "focus": 1})).unwrap();
-    s.execute("style.paragraph.apply", &json!({"name": "Nr"})).unwrap();
-    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
-    s.execute("xref.insert", &json!({"paragraph": "Ziel"})).unwrap();
-    let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
-    let st = doc.story_mut(sid).unwrap();
-    let x = (*st.xrefs[0]).clone();
-    // One reference per paragraph, all to the numbered one.
-    for _ in 0..8000 {
-        st.insert(0, "\n");
-        st.insert_xref(0, x.clone());
-    }
-    let t = std::time::Instant::now();
-    let txt = s.execute("file.exportText", &json!({"story": sid.0})).unwrap()["text"].as_str().unwrap().to_string();
-    assert!(t.elapsed().as_secs() < 10, "{:?}", t.elapsed());
-    assert_eq!(txt.matches("1. Ziel\u{201d} on page ").count(), 8001, "{}", &txt[..200]);
-}
