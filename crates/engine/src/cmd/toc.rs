@@ -20,15 +20,14 @@ pub fn specs() -> Vec<CommandSpec> {
             "Table of Contents…",
             ["Layout"],
             None,
-            "{entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default \"TOC Level n\"), pageNumber?: \"after\"|\"before\"|\"none\", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: \"Contents\", titleStyle?: paragraph style of the title (default \"TOC Title\"), pageNumbers?: true, createBookmarks?: bool (generate PDF bookmarks; keeps the existing setting when omitted, which is off for a new table), replace?: true (regenerate the existing table of contents in place; false makes a new frame), page?: 1-based page for a new frame (its margins), rect?: [x0,y0,x1,y1] (spread coords)} → {story, entries}",
+            "{entries: [{style, level?: 1 (1-9), entryStyle?: paragraph style of its entries (default \"TOC Level n\"), pageNumber?: \"after\"|\"before\"|\"none\", separator?: text between entry and number (default a tab), pageNumberStyle?: character style of the page number, separatorStyle?: character style of the separator, sort?: bool (Sort Entries in Alphabetical Order: among their siblings, each with the entries under it)}] | styles: [names] (levels 1, 2, …), title?: \"Contents\", titleStyle?: paragraph style of the title (default \"TOC Title\"), pageNumbers?: true, createBookmarks?: bool (generate PDF bookmarks; keeps the existing setting when omitted, which is off for a new table), replace?: true (regenerate the existing table of contents in place; false makes a new frame), page?: 1-based page for a new frame (its margins), rect?: [x0,y0,x1,y1] (spread coords)} — overset text flows into empty pages, adding pages as needed → {story, entries, pagesAdded, overset}",
             has_doc,
             generate
         ),
         cmd!("toc.update", "Update Table of Contents", ["Layout"], None, "{} — regenerate the existing table of contents", has_toc, |s, _| {
             s.edit(|d, _| {
                 let toc = d.toc.clone().ok_or_else(|| bad("toc.update", "no table of contents"))?;
-                let n = fill(d, &toc, None)?;
-                Ok(json!({"story": toc.story.0, "entries": n}))
+                fill_and_flow(d, &toc, None, "toc.update")
             })
         }),
         cmd!(query "toc.entries", "Table of Contents Entries", [], None, "{entries | styles} → [{level, text, page}] without changing the document", has_doc, |s, p| {
@@ -314,6 +313,13 @@ fn fill(d: &mut Document, toc: &Toc, width: Option<f64>) -> Result<usize> {
     Ok(found.len())
 }
 
+/// [`fill`] the table of contents and flow it onto further pages when it doesn't fit.
+fn fill_and_flow(d: &mut Document, toc: &Toc, width: Option<f64>, cmd: &str) -> Result<Value> {
+    let (entries, pages) = super::fill_and_flow(d, toc.story, cmd, |d| fill(d, toc, width))?;
+    let overset = designcraft_compose::compose_story(d, toc.story, &Default::default()).overset_at.is_some();
+    Ok(json!({"story": toc.story.0, "entries": entries, "pagesAdded": pages, "overset": overset}))
+}
+
 /// Levels are validated to 1–9. Recursion follows strictly increasing levels, including when
 /// a document skips a level; each destination is the physical page, not its section label.
 fn bookmarks(found: &[Found]) -> Vec<designcraft_doc::Bookmark> {
@@ -375,9 +381,8 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         let toc = Toc { story, title: title.clone(), entries: entries.clone(), page_numbers, title_style: title_style.clone(), create_bookmarks };
-        let n = fill(d, &toc, width)?;
-        d.toc = Some(toc);
-        Ok(json!({"story": story.0, "entries": n}))
+        d.toc = Some(toc.clone());
+        fill_and_flow(d, &toc, width, "toc.generate")
     })
 }
 
@@ -426,6 +431,42 @@ mod tests {
         let d = &s.doc().unwrap().doc;
         let st = d.story(d.toc.as_ref().unwrap().story).unwrap();
         st.para_ranges().into_iter().zip(&st.paras).map(|(r, f)| (st.text[r].trim_end_matches('\n').to_string(), f.style.clone())).collect()
+    }
+
+    #[test]
+    fn a_long_toc_flows_onto_new_pages_before_the_chapters_and_numbers_them_there() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
+        let sp = s.doc().unwrap().doc.page_loc(1).unwrap().0;
+        let rect = s.doc().unwrap().doc.spreads[sp].pages[s.doc().unwrap().doc.page_loc(1).unwrap().1].margin_rect();
+        let headings = (0..80).map(|i| format!("Heading {i}")).collect::<Vec<_>>().join("\n");
+        let r = s
+            .execute(
+                "frame.create",
+                &json!({"spread": sp, "rect": [rect.x0, rect.y0, rect.x1, rect.y1], "content": "text", "text": headings, "caret": true}),
+            )
+            .unwrap();
+        let chapter = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+        s.execute("style.paragraph.create", &json!({"name": "Head", "chars": {"size": 5}})).unwrap();
+        let body = s.doc().unwrap().doc.item(chapter).unwrap().text_frame().unwrap().story;
+        s.execute("text.select", &json!({"story": body.0, "anchor": 0, "focus": headings.len()})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Head"})).unwrap();
+        let r = s.execute("toc.generate", &json!({"entries": [{"style": "Head"}], "page": 1})).unwrap();
+        let toc = StoryId(r["story"].as_u64().unwrap());
+        let d = s.doc().unwrap().doc.clone();
+        let frames = d.story(toc).unwrap().frames.clone();
+        assert!(frames.len() > 1);
+        assert!(designcraft_compose::compose_story(&d, toc, &Default::default()).overset_at.is_none());
+        // The chapter's page got no contents frame: pages were added before it instead.
+        let page = d.page_of_item(chapter).unwrap();
+        assert!(page > 1, "{page}");
+        assert!(frames.iter().all(|f| d.page_of_item(*f).unwrap() < page));
+        // The entries name the page the headings ended up on.
+        assert!(d.story(toc).unwrap().text.contains(&format!("Heading 0\t{}", d.page_name(page))), "{}", d.story(toc).unwrap().text);
+        let pages = d.page_count();
+        s.execute("toc.update", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.page_count(), pages);
+        s.doc().unwrap().doc.check().unwrap();
     }
 
     #[test]

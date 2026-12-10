@@ -1,5 +1,6 @@
 //! Index: page references (New Page Reference) and Generate Index.
 
+use designcraft_compose::Cache;
 use designcraft_doc::index::{IndexRange, IndexRef, IndexSpec, Resolved};
 use designcraft_doc::{Document, INDEX_MARK, ParaAttrs, ParaFormat, ParagraphStyle, SpreadRef, StoryId, TextSel};
 use designcraft_geom::Rect;
@@ -25,7 +26,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Generate Index…",
             ["Layout", "Index"],
             None,
-            "{title?: \"Index\", sectionHeadings?: true, runIn?: false, page?: 1-based page for a new frame, rect?: [x0,y0,x1,y1]} — replaces the existing index → {story, entries}",
+            "{title?: \"Index\", sectionHeadings?: true, runIn?: false, page?: 1-based page for a new frame, rect?: [x0,y0,x1,y1]} — replaces the existing index; overset text flows into empty pages, adding pages as needed → {story, entries, pagesAdded, overset}",
             has_doc,
             generate
         ),
@@ -97,10 +98,10 @@ fn add_reference(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Every page reference with its page span.
-fn resolve(s: &Session, d: &Document, skip: Option<StoryId>) -> Vec<(StoryId, usize, Resolved)> {
+fn resolve(cache: &Cache, d: &Document, skip: Option<StoryId>) -> Vec<(StoryId, usize, Resolved)> {
     let mut out = Vec::new();
     for st in d.stories.values().filter(|st| !st.index_refs.is_empty() && Some(st.id) != skip) {
-        let cs = s.cache.get(d, st.id, None);
+        let cs = cache.get(d, st.id, None);
         let page = |pos: usize| designcraft_compose::vars::page_of(d, &cs, pos);
         for ((pos, _), r) in st.text.match_indices(INDEX_MARK).zip(&st.index_refs) {
             let start = page(pos);
@@ -127,7 +128,7 @@ fn resolve(s: &Session, d: &Document, skip: Option<StoryId>) -> Vec<(StoryId, us
 
 fn list(s: &mut Session, _: &Value) -> Result<Value> {
     let d = s.doc()?.doc.clone();
-    let rs = resolve(s, &d, None);
+    let rs = resolve(&s.cache, &d, None);
     Ok(Value::Array(
         rs.into_iter()
             .map(|(sid, pos, r)| json!({"story": sid.0, "pos": pos, "topics": r.r.topics, "range": r.r.range, "page": r.pages.map(|p| d.page_name(p.0))}))
@@ -169,9 +170,7 @@ fn ensure_styles(d: &mut Document) {
 fn fill_index(s: &mut Session, spec: IndexSpec, new_frame: Option<(usize, Option<Rect>)>) -> Result<Value> {
     let d0 = s.doc()?.doc.clone();
     let existing = d0.index.as_ref().map(|i| i.story).filter(|sid| d0.story(*sid).is_some());
-    let refs = resolve(s, &d0, existing);
-    let resolved: Vec<Resolved> = refs.into_iter().map(|(_, _, r)| r).collect();
-    let paras = designcraft_doc::index::build(&spec, &resolved, &|p| d0.page_name(p));
+    let cache = s.cache.clone();
     s.edit(|d, sel| {
         ensure_styles(d);
         let story = match existing {
@@ -186,21 +185,29 @@ fn fill_index(s: &mut Session, spec: IndexSpec, new_frame: Option<(usize, Option
                 sid
             }
         };
-        let text = paras.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n");
-        {
-            let st = d.story_mut(story).ok_or(designcraft_doc::DocError::NoStory(story))?;
-            let len = st.len();
-            st.replace(0..len, &text);
-            for (pi, r) in st.para_ranges().into_iter().enumerate() {
-                if let Some((name, _)) = paras.get(pi) {
-                    st.format_paras(r.start..r.start, |f| *f = ParaFormat { style: name.clone(), ..Default::default() });
-                }
-            }
-        }
-        d.prune_story_text_ranges(story);
         d.index = Some(IndexSpec { story, ..spec.clone() });
-        Ok(json!({"story": story.0, "entries": paras.iter().filter(|(s, _)| s.starts_with("Index Level")).count()}))
+        let cmd = if existing.is_some() { "index.update" } else { "index.generate" };
+        let (entries, pages) = super::fill_and_flow(d, story, cmd, |d| write_index(&cache, d, &spec, story))?;
+        let overset = designcraft_compose::compose_story(d, story, &Default::default()).overset_at.is_some();
+        Ok(json!({"story": story.0, "entries": entries, "pagesAdded": pages, "overset": overset}))
     })
+}
+
+/// Replace the index story's text with the entries on their current pages; returns how many.
+fn write_index(cache: &Cache, d: &mut Document, spec: &IndexSpec, story: StoryId) -> Result<usize> {
+    let resolved: Vec<Resolved> = resolve(cache, d, Some(story)).into_iter().map(|(_, _, r)| r).collect();
+    let paras = designcraft_doc::index::build(spec, &resolved, &|p| d.page_name(p));
+    let text = paras.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n");
+    let st = d.story_mut(story).ok_or(designcraft_doc::DocError::NoStory(story))?;
+    let len = st.len();
+    st.replace(0..len, &text);
+    for (pi, r) in st.para_ranges().into_iter().enumerate() {
+        if let Some((name, _)) = paras.get(pi) {
+            st.format_paras(r.start..r.start, |f| *f = ParaFormat { style: name.clone(), ..Default::default() });
+        }
+    }
+    d.prune_story_text_ranges(story);
+    Ok(paras.iter().filter(|(s, _)| s.starts_with("Index Level")).count())
 }
 
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -263,5 +270,45 @@ mod tests {
         let text = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
         assert!(text.contains("Kerning  2\n"), "{text}");
         s.doc().unwrap().doc.check().unwrap();
+    }
+
+    #[test]
+    fn a_long_index_flows_onto_new_pages_and_updates_in_place() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+        s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Chapter.", "caret": true})).unwrap();
+        for i in 0..130 {
+            s.execute("index.addReference", &json!({"topic": format!("Term {i}")})).unwrap();
+        }
+        s.execute("layout.pages.insert", &json!({"count": 1})).unwrap();
+        let r = s.execute("index.generate", &json!({"page": 2})).unwrap();
+        let sid = StoryId(r["story"].as_u64().unwrap());
+        let overset = |s: &Session| designcraft_compose::compose_story(&s.doc().unwrap().doc, sid, &Default::default()).overset_at.is_some();
+        let size = |s: &Session| (s.doc().unwrap().doc.page_count(), s.doc().unwrap().doc.story(sid).unwrap().frames.len());
+        assert!(!overset(&s));
+        let made = size(&s);
+        assert!(made.0 > 2, "{made:?}");
+        s.execute("index.update", &json!({})).unwrap();
+        s.execute("index.generate", &json!({})).unwrap();
+        assert_eq!(size(&s), made, "regenerating adds nothing");
+        s.doc().unwrap().doc.check().unwrap();
+        // One undo step takes the story, its frames and its pages away together.
+        for _ in 0..3 {
+            s.execute("edit.undo", &json!({})).unwrap();
+        }
+        assert_eq!(s.doc().unwrap().doc.page_count(), 2);
+        assert!(s.doc().unwrap().doc.story(sid).is_none());
+    }
+
+    #[test]
+    fn index_text_no_page_can_hold_stays_overset_without_adding_pages() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Chapter.", "caret": true})).unwrap();
+        s.execute("index.addReference", &json!({"topic": "Giant"})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Index Level 1", "chars": {"size": 1200}})).unwrap();
+        let r = s.execute("index.generate", &json!({"page": 1})).unwrap();
+        assert_eq!((r["overset"].as_bool(), r["pagesAdded"].as_u64()), (Some(true), Some(0)), "{r}");
+        assert_eq!(s.doc().unwrap().doc.page_count(), 1);
     }
 }
