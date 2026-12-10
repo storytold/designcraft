@@ -9,7 +9,7 @@ use zip::ZipArchive;
 
 use super::text::{Align, text_edits};
 use super::{NotKept, Overlaid, comparable, export_over_original};
-use crate::{Imported, export_idml, import_idml_report};
+use crate::{Imported, export_idml, import_idml_report, import_idml_report_with_fonts};
 
 struct Opened {
     package: Vec<u8>,
@@ -423,4 +423,43 @@ fn only_a_changed_story_in_a_part_too_large_to_patch_is_refused_for_its_size() {
     stories.insert("nowhere".into(), id);
     let e = export_over_original(&other, &package, &stories, &read).unwrap_err();
     assert!(e.0.contains("nowhere") && e.0.contains("may be"), "{e}");
+}
+
+/// The patcher reads a story part without fonts, while the import that opens and reads back the
+/// package finds the glyph's character: a paragraph with a glyph bullet is still patched.
+#[test]
+fn a_story_with_a_glyph_bullet_is_patched_and_reads_back() {
+    let package = with_glyph_bullet(&export_idml(&base()), "Another story.");
+    let read = |bytes: &[u8]| import_idml_report_with_fonts(bytes, &|_| None, &Default::default(), &|_, _, _| Some('4')).map_err(|e| e.to_string());
+    let imported = read(&package).unwrap();
+    let o = Opened { stories: imported.story_ids.into_iter().collect(), doc: imported.document, package };
+    let id = o.story_with("Another");
+    assert_eq!(o.doc.stories[&id].paras[0].para.bullet_char.as_deref(), Some("4"));
+    let doc = o.edited("Another", |s| s.insert(0, "Yet "));
+    let out = export_over_original(&doc, &o.package, &o.stories, &read).unwrap();
+    assert_eq!(out.patched_stories, 1);
+    assert!(comparable(&read(&out.bytes).unwrap().document) == comparable(&doc));
+}
+
+/// `package` with a `GlyphWithFont` bullet set on the paragraph range of the story holding `text`.
+fn with_glyph_bullet(package: &[u8], text: &str) -> Vec<u8> {
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut archive = ZipArchive::new(Cursor::new(package)).unwrap();
+    let mut changed = 0;
+    for (i, (name, content)) in entries(package).into_iter().enumerate() {
+        let part = String::from_utf8_lossy(&content);
+        if !name.starts_with("Stories/") || !part.contains(text) {
+            out.raw_copy_file(archive.by_index_raw(i).unwrap()).unwrap();
+            continue;
+        }
+        let start = part.find("<ParagraphStyleRange").unwrap();
+        let end = start + part[start..].find('>').unwrap() + 1;
+        let bullet = r#"<Properties><BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="23"/><BulletsFont type="string">Webdings</BulletsFont><BulletsFontStyle type="string">Regular</BulletsFontStyle></Properties>"#;
+        assert!(!part[end..].trim_start().starts_with("<Properties"), "{part}");
+        out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut out, format!("{}{bullet}{}", &part[..end], &part[end..]).as_bytes()).unwrap();
+        changed += 1;
+    }
+    assert_eq!(changed, 1);
+    out.finish().unwrap().into_inner()
 }

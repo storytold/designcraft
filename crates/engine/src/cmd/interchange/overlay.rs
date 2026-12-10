@@ -70,7 +70,7 @@ pub fn export_idml_overlay(doc: &Document, source: &OpenedPackage) -> Result<(Ve
     let file = source.file.as_deref().map(Path::new);
     let import = |bytes: &[u8]| {
         import_report_with_previews(bytes, file, &source.previews)
-            .map(|(document, warnings, story_ids)| Imported { document, warnings, story_ids })
+            .map(|(document, warnings, story_ids)| Imported { document, warnings, story_ids, style_warnings: Default::default() })
             .map_err(|e| e.to_string())
     };
     match designcraft_idml::overlay_export::export_over_original(doc, &source.bytes, &source.stories, &import) {
