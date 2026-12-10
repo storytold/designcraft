@@ -937,6 +937,43 @@ mod resolution_tests {
         assert!(scope.canonical_family("An Unavailable Original Family").is_none());
         assert_eq!(scope.face("An Unavailable Original Family", "Regular").family, FALLBACK_FAMILY);
     }
+
+    /// A bullet InDesign stores as a glyph id comes back as the character that draws it (#2620).
+    #[test]
+    fn char_for_glyph_finds_the_character_that_draws_a_glyph() {
+        let db = FontDb::with_font_dirs(Vec::new());
+        // U+F034 (where a symbol font keeps its `4`) and `4` draw different glyphs here.
+        db.add_font(testing::font_mapping("DC Test Symbols", &[('a', 'a'), ('4', 'X'), ('\u{F034}', 'Z')]).unwrap());
+        let face = db.face("DC Test Symbols", "Regular");
+        assert_eq!(face.char_for_glyph(face.glyph_for('a')), Some('a'));
+        // `4` reaches another glyph, so the private-use character is the one that draws it.
+        assert_eq!(face.char_for_glyph(face.glyph_for('\u{F034}')), Some('\u{F034}'));
+        assert_eq!(face.char_for_glyph(0), None, ".notdef has no character");
+        assert_eq!(face.char_for_glyph(u32::MAX), None, "a glyph no character reaches");
+    }
+
+    /// In a symbol font a byte reaches the glyph of its private-use character only by lookup. The
+    /// glyph comes back as the private-use character, which the font covers, and never as a soft
+    /// hyphen or a control character that text doesn't draw (#2620).
+    #[test]
+    fn char_for_glyph_of_a_symbol_font_is_its_private_use_character() {
+        let db = FontDb::with_font_dirs(Vec::new());
+        let glyphs = [('\u{F034}', 'X'), ('\u{F0AD}', 'Z'), ('\u{F085}', 'a')];
+        db.add_font(testing::symbol_font_mapping("DC Test Symbol Font", &glyphs).unwrap());
+        let face = db.face("DC Test Symbol Font", "Regular");
+        assert_eq!(face.family, "DC Test Symbol Font");
+        for (c, _) in glyphs {
+            let gid = face.glyph_for(c);
+            assert_ne!(gid, 0);
+            // The symbol path: the byte reaches the same glyph, but the font doesn't cover it.
+            let byte = char::from_u32(c as u32 - 0xF000).unwrap();
+            assert_eq!(face.glyph_for(byte), gid);
+            assert!(!face.covers(byte));
+            let found = face.char_for_glyph(gid);
+            assert_eq!(found, Some(c));
+            assert!(found.is_some_and(|f| face.covers(f)));
+        }
+    }
 }
 
 #[cfg(test)]

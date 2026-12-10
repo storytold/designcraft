@@ -2754,3 +2754,21 @@ fn a_save_waits_for_the_checks_of_linked_files() {
     assert!(app.waiting_save.is_none() && !app.session.active().unwrap().is_dirty(), "Esc saves without waiting");
     assert_ne!(std::fs::read(&doc).unwrap(), before);
 }
+
+/// The window keeps one interface scale from frame to frame at any UI Size. The framework's per-frame input sets egui's
+/// zoom too, so it has to carry the app's UI Size, or the two settings alternate and the whole UI flashes between two
+/// sizes (#3682, reported on macOS at a UI Size other than 100%).
+#[test]
+fn every_ui_size_keeps_one_zoom_from_frame_to_frame() {
+    for scale in [0.75_f32, 1.0, 1.25] {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.ui_scale = scale;
+        let mut h = crate::test_window::open_scaled(app, egui::vec2(1280.0, 800.0), 2.0);
+        let mut zooms = Vec::new();
+        for _ in 0..8 {
+            h.step();
+            zooms.push(h.ctx.zoom_factor());
+        }
+        assert!(zooms.iter().all(|zoom| (zoom - scale).abs() < 1e-3), "UI Size {scale}: the zoom per frame was {zooms:?}");
+    }
+}
