@@ -21,8 +21,8 @@
 //!   Appearance of Black says so) as `/op` and `/OP` with `/OPM 1`; left out of PDF/A.
 //! - **Images:** clipped to their frame; JPEG data is passed through, PNG/GIF/WebP are embedded
 //!   losslessly (or re-encoded as JPEG with [`PdfOptions::compress_images`]). PDF/X-4 and PDF/A
-//!   images are written without interpolation. In PDF/X-4 an RGB image without a profile of its own
-//!   carries sRGB (`assets/icc/sRGB-v2-magic.icc`).
+//!   images are written without interpolation. In PDF/X-4 an RGB image without a PDF 1.6-compatible
+//!   profile of its own carries sRGB (`assets/icc/sRGB-v2-magic.icc`).
 //! - **Text as real text:** the composed glyph runs are emitted with embedded, subsetted fonts and a
 //!   Unicode mapping taken from the story text (ligatures, page numbers and inserted hyphens get the
 //!   right characters), so text is selectable and searchable.
@@ -43,10 +43,12 @@ mod links;
 mod marks;
 mod text;
 
+mod default_cmyk;
 mod forms;
 mod optional_content;
 mod pdfx;
 mod pdfx1a;
+mod svg_options;
 mod transitions;
 pub use export::{
     BookletKind, BookletOptions, booklet_pairs, drawn_children, export_booklet, export_pdf, export_pdf_with_report, item_exported, layer_exported,
@@ -87,6 +89,16 @@ impl Standard {
     /// PDF/X: a CMYK output intent, trim boxes, no interpolation.
     pub fn is_pdfx(self) -> bool {
         matches!(self, Self::PdfX4 | Self::PdfX1a)
+    }
+
+    /// The standard's name as a warning says it.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::None => "PDF",
+            Self::PdfX4 => "PDF/X-4",
+            Self::PdfX1a => "PDF/X-1a",
+            Self::PdfA2b => "PDF/A-2b",
+        }
     }
 }
 

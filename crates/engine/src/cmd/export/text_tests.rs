@@ -92,6 +92,25 @@ fn epub_cover_and_fixed_layout() {
     assert!(p1.contains("width=612, height=792") && p1.contains("Page one words"), "{p1}");
 }
 
+/// Fixed-layout page text leaves out frames in a multi-state object's inactive states.
+#[test]
+fn fixed_epub_text_skips_inactive_states() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = s.execute("frame.create", &json!({"rect": [72, 72, 200, 100], "content": "text", "text": "Active words", "caret": false})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let b =
+        s.execute("frame.create", &json!({"rect": [72, 300, 200, 100], "content": "text", "text": "Inactive words", "caret": false})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+    s.execute("states.create", &json!({"ids": [a, b]})).unwrap();
+    let r = s.execute("file.exportFixedEpub", &json!({})).unwrap();
+    let mut z = unzip(r["base64"].as_str().unwrap());
+    let p1 = read(&mut z, "OEBPS/page1.xhtml");
+    assert!(p1.contains("Active words") && !p1.contains("Inactive words"), "{p1}");
+}
+
 /// #775: the fallback follows the font's class, and embedFonts packages the stylesheet's fonts
 /// (and reports those it can't).
 #[test]
@@ -322,6 +341,32 @@ fn flattener_rasterises_spreads_with_transparency() {
     let r = s.execute("file.exportPdf", &json!({})).unwrap();
     let text = String::from_utf8_lossy(&super::super::file::base64_decode(r["base64"].as_str().unwrap())).to_string();
     assert_eq!(text.matches("/S/Transparency/CS/DeviceCMYK").count(), 1, "only the page with transparency");
+}
+
+/// The flattener rasterises a spread for the parent items that show on it: parent A's
+/// transparent item makes page 1 (using A) an image, but not page 2, whose parent B is based
+/// on A with Show Parent Items off on B's page.
+#[test]
+fn flattener_judges_the_parent_items_that_show() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    s.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap();
+    let id = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [100, 100, 300, 300]})).unwrap()["id"].clone();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [id]})).unwrap();
+    s.execute("object.opacity", &json!({"ids": [id], "opacity": 0.5})).unwrap();
+    s.execute("layout.parents.options", &json!({"parent": "B", "basedOn": "A"})).unwrap();
+    s.execute("layout.pages.applyParent", &json!({"pages": [1], "parent": "B"})).unwrap();
+    let flattened = |s: &mut Session| -> Vec<String> {
+        let r = s.execute("file.exportPdf", &json!({"flatten": "low"})).unwrap();
+        r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("flattened")).map(str::to_string).collect()
+    };
+    assert!(flattened(&mut s).iter().any(|w| w.contains("flattened: 2 ")), "both pages show A's item: {:?}", flattened(&mut s));
+    s.edit(|d, _| {
+        std::sync::Arc::make_mut(&mut d.parents[1]).pages[0].show_parent_items = false;
+        Ok(())
+    })
+    .unwrap();
+    assert!(flattened(&mut s).iter().any(|w| w.contains("flattened: 1 ")), "{:?}", flattened(&mut s));
 }
 
 #[test]
