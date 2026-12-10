@@ -8930,4 +8930,36 @@ mod nested_page_space_tests {
             assert!(((centres[1] - centres[0]) - (centres[2] - centres[1])).abs() < 1e-6, "rotated_scaled={rotated_scaled}: {centres:?}");
         }
     }
+
+    #[test]
+    fn sizing_a_stroked_member_of_a_scaled_group_counts_the_scaled_stroke() {
+        for angle in [0.0, 30.0] {
+            let (mut s, a) = nested(false);
+            let g = s.doc().unwrap().doc.spreads[0].items[0].id.0;
+            s.execute("transform.scale", &json!({"ids": [g], "sx": 2.0, "sy": 2.0})).unwrap();
+            s.execute("transform.rotate", &json!({"ids": [g], "angle": angle})).unwrap();
+            let free = ItemId(s.execute("frame.create", &json!({"rect": [300, 300, 340, 330]})).unwrap()["id"].as_u64().unwrap());
+            // The group draws the member's 10 pt stroke 20 pt wide: it sizes like a free frame with that stroke.
+            for (id, weight) in [(a, 10), (free, 20)] {
+                s.execute("object.stroke", &json!({"ids": [id.0], "weight": weight, "swatch": "[Black]"})).unwrap();
+                s.execute("transform.set", &json!({"ids": [id.0], "x": 30, "y": 40, "width": 300, "height": 120, "ref": 0})).unwrap();
+            }
+            let (got, want) = (page(&s, a), page(&s, free));
+            assert!(near(got, want), "angle={angle}: {got:?} != {want:?}");
+        }
+    }
+
+    #[test]
+    fn inspect_reports_a_group_member_where_it_was_put() {
+        for rotated_scaled in [false, true] {
+            let (mut s, a) = nested(rotated_scaled);
+            let to = Rect::new(40.0, 50.0, 190.0, 110.0);
+            s.execute("transform.resize", &json!({"ids": [a.0], "from": rect_json(page(&s, a)), "to": rect_json(to)})).unwrap();
+            let v = s.execute("document.inspect", &json!({})).unwrap();
+            let b = &v["spreads"][0]["items"][0]["children"][0]["bounds"];
+            let n = |i: usize| b[i].as_f64().unwrap();
+            let got = Rect::new(n(0), n(1), n(2), n(3));
+            assert!(near(got, to), "rotated_scaled={rotated_scaled}: {got:?} != {to:?}");
+        }
+    }
 }

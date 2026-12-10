@@ -209,13 +209,12 @@ pub fn sel_info(app: &DesignApp) -> Option<SelInfo> {
     for id in &st.selection.items {
         let it = d.item(*id)?;
         // Direct Selection of a placed graphic: its bounds, as the Transform fields then set.
+        let full = d.find(*id).map_or(designcraft_geom::Affine::IDENTITY, |l| d.parent_xf(&l));
         let ib = match it.graphic() {
-            Some(g) if st.selection.content => {
-                let full = d.find(*id).map_or(designcraft_geom::Affine::IDENTITY, |l| d.parent_xf(&l));
-                (full * it.xf * g.xf).transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1))
-            }
-            _ if with_stroke => it.visible_bounds(),
-            _ => it.bounds(),
+            Some(g) if st.selection.content => (full * it.xf * g.xf).transform_rect_bbox(Rect::new(0.0, 0.0, g.size.0, g.size.1)),
+            // On the spread, through the item's groups: the space the Transform fields set.
+            _ if with_stroke => it.visible_bounds_under(full),
+            _ => it.bounds_under(full).unwrap_or(Rect::ZERO),
         };
         b = Some(b.map_or(ib, |r| r.union(ib)));
     }
@@ -714,5 +713,43 @@ mod content_selection_tests {
         app.run("transform.set", json!({"width": 401})).unwrap();
         let after = super::sel_info(&app).unwrap().page_rect;
         assert!((after.width() - 401.0).abs() < 1e-6, "{after:?}");
+    }
+}
+
+#[cfg(test)]
+mod group_member_readback_tests {
+    use serde_json::{Value, json};
+
+    fn id_of(v: Value) -> u64 {
+        v["id"].as_u64().unwrap()
+    }
+
+    /// What is typed into X/Y/W/H reads back, at the top level and through any chain of groups.
+    #[test]
+    fn typed_position_and_size_read_back() {
+        for (depth, turned, stroke) in [(0, false, true), (1, false, true), (1, true, true), (1, true, false), (2, true, true)] {
+            let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({})).unwrap();
+            app.session.prefs.dimensions_include_stroke = stroke;
+            let a = id_of(app.run("frame.create", json!({"rect": [10, 20, 110, 80]})).unwrap());
+            app.run("object.stroke", json!({"ids": [a], "weight": 10, "swatch": "[Black]"})).unwrap();
+            let mut top = a;
+            for level in 0..depth {
+                let other = id_of(app.run("frame.create", json!({"rect": [200 + 80 * level, 200, 260 + 80 * level, 260]})).unwrap());
+                top = id_of(app.run("object.group", json!({"ids": [top, other]})).unwrap());
+                if turned {
+                    app.run("transform.rotate", json!({"ids": [top], "angle": 30})).unwrap();
+                    app.run("transform.scale", json!({"ids": [top], "sx": 1.5, "sy": 0.75})).unwrap();
+                }
+                app.run("transform.move", json!({"ids": [top], "dx": 25, "dy": -15})).unwrap();
+            }
+            app.run("selection.set", json!({"ids": [a]})).unwrap();
+            app.run("transform.set", json!({"x": 30, "y": 40, "width": 150, "height": 90, "ref": 0})).unwrap();
+            let i = super::sel_info(&app).unwrap();
+            let (r, size) = (i.page_rect, i.object_size);
+            let got = [r.x0, r.y0, r.width(), r.height(), size.0, size.1];
+            let typed = [30.0, 40.0, 150.0, 90.0, 150.0, 90.0];
+            assert!(got.iter().zip(typed).all(|(g, t)| (g - t).abs() < 1e-6), "depth={depth} turned={turned} stroke={stroke}: {got:?}");
+        }
     }
 }

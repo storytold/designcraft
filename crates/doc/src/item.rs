@@ -339,7 +339,8 @@ impl Item {
         self.visible_bounds_under(Affine::IDENTITY)
     }
 
-    /// [`Self::visible_bounds`] with the item's container transform `outer` applied.
+    /// [`Self::visible_bounds`] with the item's container transform `outer` applied, to the
+    /// stroke too: a scaled group draws its members' strokes scaled.
     pub fn visible_bounds_under(&self, outer: Affine) -> Rect {
         let b = self.bounds_under(outer).unwrap_or(Rect::ZERO);
         if self.stroke.is_none() {
@@ -352,7 +353,8 @@ impl Item {
         };
         // Arrowheads on open paths.
         let w = if self.path.is_closed() { w } else { w.max(self.stroke.extent() - self.stroke.weight) };
-        b.inflate(w, w)
+        let [xx, yx, xy, yy, _, _] = outer.as_coeffs();
+        b.inflate(w * xx.hypot(xy), w * yx.hypot(yy))
     }
 
     /// The text frame's text area (inner space): inside the part of a visible stroke that lies
