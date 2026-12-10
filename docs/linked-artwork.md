@@ -42,13 +42,13 @@ A Modified file's bytes are never adopted silently. The proxy stays on screen un
 | Command | Does |
 |---|---|
 | `links.update` | Reloads modified links from their files (every link when none is named). A new hash and proxy are recorded. Undoable. |
-| `links.relink` | Points every placement of a graphic at another file; a placed PDF keeps its page. Fails if the file is missing. |
-| `links.relinkFolder` | Looks for missing links in a folder, or for the same name with another extension. Returns `relinked` and `notFound`. |
+| `links.relink` | Points every placement of a graphic at another file; a placed PDF keeps its page. Relinking to a flat raster (TIFF, JPEG, PNG, GIF, WebP, BMP) clears the placements' layer options. Fails if the file is missing, or if a placement of the graphic nests too deeply in the document to be reached. |
+| `links.relinkFolder` | Looks for missing links in a folder, or for the same name with another extension. Returns `relinked` and `notFound`. Layer options and failures are as for `links.relink`. |
 | `links.embed` | Copies the linked file into the document. Fails when the file is missing or modified: update or relink first. The link record is kept so Unembed can restore it. |
 | `links.unembed {asset, dir?}` | Links an embedded graphic to its original file when that file holds the same bytes. Otherwise it writes the bytes into `dir` (reusing a file there with the same bytes) and links that. Not available on the web. |
 | `links.goTo` | Selects the frames that show the graphic. |
 
-`links.list` reports each asset's `storage` (`linked` or `embedded`) and `status` (`ok`, `checking`, `modified`, `missing`, `embedded`).
+`links.list` reports each asset's `storage` (`linked` or `embedded`) and `status` (`ok`, `checking`, `modified`, `missing`, `embedded`). A use whose placement overrides the file's layer visibility also has `layers`, a list of `{name, visible}`.
 
 ## Save format
 

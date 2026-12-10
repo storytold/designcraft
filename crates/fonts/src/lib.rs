@@ -158,6 +158,10 @@ pub struct ShapeContext<'a> {
     pub before: &'a str,
     pub after: &'a str,
     pub language: Option<&'a str>,
+    /// Letters of joining scripts (Arabic and the like) don't join: each takes its isolated form
+    /// and mandatory ligatures stay apart; marks are still placed. How InDesign's composers that
+    /// aren't World-Ready set them.
+    pub unjoined: bool,
 }
 
 /// Shape `text` with `face`. `chars` lets callers substitute characters (e.g. uppercase for All
@@ -182,6 +186,7 @@ pub fn shape_with_context(
             before: if r.start == 0 { context.before } else { &text[..r.start] },
             after: if r.end == text.len() { context.after } else { &text[r.end..] },
             language: context.language,
+            unjoined: context.unjoined,
         };
         let mut g = shape_dir(face, &text[r.clone()], features, &map, rtl, script, local);
         for x in &mut g {
@@ -208,9 +213,16 @@ pub fn shape_with_context(
 /// Arabic joins (connecting strokes, tatweel and letter variants): InDesign keeps them in Arabic
 /// text with Contextual Alternates off, so `calt` off is dropped there, except over a letter with
 /// a kasra and a small meem: there the alternates fuse the letter and both marks into one glyph,
-/// so the marks can't take a colour of their own.
-fn script_features<'f>(features: &'f [Feature], script: unicode_script::Script, text: &str) -> std::borrow::Cow<'f, [Feature]> {
+/// so the marks can't take a colour of their own. [`ShapeContext::unjoined`] turns the joining
+/// forms, mandatory ligatures and contextual alternates of a joining script off.
+fn script_features<'f>(features: &'f [Feature], script: unicode_script::Script, text: &str, unjoined: bool) -> std::borrow::Cow<'f, [Feature]> {
     use unicode_script::Script;
+    let joining = matches!(script, Script::Adlam | Script::Arabic | Script::Syriac | Script::Nko | Script::Mandaic | Script::Mongolian);
+    if unjoined && joining {
+        let mut v = features.to_vec();
+        v.extend(["-init", "-medi", "-fina", "-med2", "-fin2", "-fin3", "-rlig", "-calt"].into_iter().filter_map(feature));
+        return v.into();
+    }
     let calt = Tag::new(b"calt");
     let off = |f: &Feature| f.tag == calt && f.value == 0;
     if script != Script::Arabic || !features.iter().any(off) {
@@ -254,7 +266,7 @@ fn shape_dir(
     context: ShapeContext<'_>,
 ) -> Vec<ShapedGlyph> {
     let mut out = Vec::with_capacity(text.len());
-    let features = script_features(features, script, text);
+    let features = script_features(features, script, text, context.unjoined);
     let features = &features[..];
     let shaped = face.hb().map(|hb| {
         let shaper = face.shaper.shaper(&hb).instance(face.instance.as_ref()).build();
@@ -383,12 +395,23 @@ pub fn first_glyph(face: &FontFace, chars: &[char]) -> u32 {
 mod tests {
     use super::*;
 
+    /// Outside a World-Ready paragraph every joining script stands unjoined, Adlam too.
+    #[test]
+    fn unjoined_scripts_lose_their_joining_features() {
+        use unicode_script::Script;
+        for script in [Script::Adlam, Script::Arabic, Script::Syriac, Script::Nko, Script::Mandaic, Script::Mongolian] {
+            let tags: Vec<_> = script_features(&[], script, "", true).iter().map(|f| (f.tag, f.value)).collect();
+            assert!(tags.contains(&(Tag::new(b"fina"), 0)) && tags.contains(&(Tag::new(b"rlig"), 0)), "{script:?}: {tags:?}");
+        }
+        assert!(script_features(&[], Script::Latin, "", true).is_empty());
+    }
+
     #[test]
     fn arabic_keeps_contextual_alternates() {
         use unicode_script::Script;
         let off = feature("-calt").unwrap();
         let liga = feature("-liga").unwrap();
-        let tags = |s: Script| script_features(&[off, liga], s, "").iter().map(|f| (f.tag, f.value)).collect::<Vec<_>>();
+        let tags = |s: Script| script_features(&[off, liga], s, "", false).iter().map(|f| (f.tag, f.value)).collect::<Vec<_>>();
         assert_eq!(tags(Script::Arabic), vec![(liga.tag, 0)]);
         assert_eq!(tags(Script::Latin), vec![(off.tag, 0), (liga.tag, 0)]);
     }
@@ -397,7 +420,7 @@ mod tests {
     fn calt_stays_off_over_a_kasra_with_a_small_low_meem() {
         use unicode_script::Script;
         let off = feature("-calt").unwrap();
-        let kept = |text: &str, f: Feature| script_features(&[f], Script::Arabic, text).iter().any(|f| f.tag == off.tag && f.value == 0);
+        let kept = |text: &str, f: Feature| script_features(&[f], Script::Arabic, text, false).iter().any(|f| f.tag == off.tag && f.value == 0);
         // Noon, kasra, small low meem (U+06ED) or small high meem (U+06E2).
         assert!(kept("\u{0646}\u{0650}\u{06ED}", off));
         assert!(kept("\u{0646}\u{0650}\u{06E2}", off));
@@ -405,7 +428,7 @@ mod tests {
         // Off over that letter and its marks only (here with a shadda too): its neighbours keep
         // their alternates.
         let text = "\u{0628}\u{0646}\u{0651}\u{0650}\u{06ED}\u{0628}";
-        let ranges: Vec<_> = script_features(&[off], Script::Arabic, text).iter().map(|f| f.start as usize..f.end as usize).collect();
+        let ranges: Vec<_> = script_features(&[off], Script::Arabic, text, false).iter().map(|f| f.start as usize..f.end as usize).collect();
         let (noon, next) = (text.find('\u{0646}').unwrap(), text.rfind('\u{0628}').unwrap());
         assert!(!ranges.is_empty() && ranges.iter().all(|r| r.contains(&noon) && !r.contains(&0) && !r.contains(&next)), "{ranges:?}");
         // Switched off over the kasra alone: the meem after it is styled apart.
@@ -504,6 +527,94 @@ mod tests {
         let g = shape(&face, "ab", &[], |c| c.to_ascii_uppercase());
         assert_eq!(g[0].gid, face.glyph_for('A'));
         assert_eq!(g[1].cluster, 1);
+    }
+
+    #[test]
+    fn an_indesign_optical_size_style_is_the_variable_font_at_that_size() {
+        let base = crate::testing::font_with_names(
+            &[
+                (1, "Opsz Synth"),
+                (2, "Regular"),
+                (6, "OpszSynth-Regular"),
+                (256, "Optical size"),
+                (257, "Weight"),
+                (258, "Text ExtraBold"),
+                (259, "Display ExtraBold"),
+                (260, "Condensed Bold"),
+                (261, "SemiCondensed Light"),
+            ],
+            &['X'],
+        )
+        .unwrap();
+        let data = crate::testing::with_fvar(
+            &base,
+            &[(*b"opsz", 8.0, 12.0, 72.0, 256), (*b"wght", 100.0, 400.0, 900.0, 257)],
+            &[(258, None, vec![12.0, 800.0]), (259, None, vec![72.0, 800.0]), (260, None, vec![12.0, 700.0]), (261, None, vec![12.0, 300.0])],
+        )
+        .unwrap();
+        let db = FontDb::global();
+        db.add_font(data);
+        let style = "Optical Size-37.860 ExtraBold";
+        let face = db.face("Opsz Synth", style);
+        let at = |tag: &[u8; 4]| face.coords.iter().find(|(t, _)| t == tag).map(|(_, v)| *v);
+        assert_eq!((at(b"opsz"), at(b"wght")), (Some(37.86), Some(800.0)), "{:?}", face.coords);
+        assert_eq!(face.style, style);
+        assert!(db.scoped(0).has_style("Opsz Synth", style));
+        // A weight the font has no named style for is a substitute, not the style asked for.
+        assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 Thin"));
+        assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 ExtraBold Condensed"), "a width it has no style for");
+        // Nested prefixes are not a style, so they are never resolved level by level.
+        let nested = format!("{}ExtraBold", "Optical Size-37.860 ".repeat(40));
+        assert!(!db.scoped(0).has_style("Opsz Synth", &nested), "nested prefixes are not a style");
+        assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 Bold"), "neither Text ExtraBold nor Condensed Bold is Bold");
+        assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 Light"), "SemiCondensed Light is another width");
+        assert!(!db.scoped(0).has_style("Opsz Synth", "Optical Size-37.860 Condensed Light"), "nor Condensed Light");
+        // A face asked for by a requested style needs a qualifier that is an optical size: an
+        // abbreviated width or a style with no letters is not one.
+        let base = crate::testing::font_with_names(
+            &[(1, "Opsz Abbr"), (2, "Regular"), (6, "OpszAbbr-Regular"), (256, "Optical size"), (257, "Weight"), (258, "Text Bold")],
+            &['X'],
+        )
+        .unwrap();
+        let data = crate::testing::with_fvar(
+            &base,
+            &[(*b"opsz", 8.0, 12.0, 72.0, 256), (*b"wght", 100.0, 400.0, 900.0, 257)],
+            &[(258, None, vec![12.0, 700.0])],
+        )
+        .unwrap();
+        db.add_font(data);
+        assert!(db.scoped(0).has_style("Opsz Abbr", "Optical Size-37.860 Bold"), "Text Bold is Bold at an optical size");
+        assert!(!db.scoped(0).has_style("Opsz Abbr", "Optical Size-37.860 !!!"), "a style with no letters is no style");
+        let base = crate::testing::font_with_names(
+            &[(1, "Opsz Cn"), (2, "Regular"), (6, "OpszCn-Regular"), (256, "Optical size"), (257, "Weight"), (258, "Cn Bold")],
+            &['X'],
+        )
+        .unwrap();
+        let data = crate::testing::with_fvar(
+            &base,
+            &[(*b"opsz", 8.0, 12.0, 72.0, 256), (*b"wght", 100.0, 400.0, 900.0, 257)],
+            &[(258, None, vec![12.0, 700.0])],
+        )
+        .unwrap();
+        db.add_font(data);
+        assert!(!db.scoped(0).has_style("Opsz Cn", "Optical Size-37.860 Bold"), "Cn Bold is another width");
+        // A family named by its WWS name finds its faces by their WWS style.
+        let base = crate::testing::font_with_wws("Opsz Wws", "Light Display", "Opsz Wws Display", "Light", &['X']).unwrap();
+        let data = crate::testing::with_fvar(&base, &[(*b"opsz", 8.0, 12.0, 72.0, 256), (*b"wght", 100.0, 400.0, 900.0, 257)], &[]).unwrap();
+        db.add_font(data);
+        let wws_style = "Optical Size-37.860 Light";
+        assert!(db.scoped(0).has_style("Opsz Wws Display", wws_style));
+        let face = db.face("Opsz Wws Display", wws_style);
+        assert_eq!(face.coords.iter().find(|(t, _)| t == b"opsz").map(|(_, v)| *v), Some(37.86), "{:?}", face.coords);
+        // A font with no optical size axis can't show one.
+        let base = crate::testing::font_with_names(
+            &[(1, "Wght Synth"), (2, "Regular"), (6, "WghtSynth-Regular"), (256, "Weight"), (257, "ExtraBold")],
+            &['X'],
+        )
+        .unwrap();
+        let data = crate::testing::with_fvar(&base, &[(*b"wght", 100.0, 400.0, 900.0, 256)], &[(257, None, vec![800.0])]).unwrap();
+        db.add_font(data);
+        assert!(!db.scoped(0).has_style("Wght Synth", "Optical Size-37.860 ExtraBold"));
     }
 
     #[test]
@@ -825,6 +936,43 @@ mod resolution_tests {
         assert_eq!(scope.substitute_family("Calibri"), "Carlito");
         assert!(scope.canonical_family("An Unavailable Original Family").is_none());
         assert_eq!(scope.face("An Unavailable Original Family", "Regular").family, FALLBACK_FAMILY);
+    }
+
+    /// A bullet InDesign stores as a glyph id comes back as the character that draws it (#2620).
+    #[test]
+    fn char_for_glyph_finds_the_character_that_draws_a_glyph() {
+        let db = FontDb::with_font_dirs(Vec::new());
+        // U+F034 (where a symbol font keeps its `4`) and `4` draw different glyphs here.
+        db.add_font(testing::font_mapping("DC Test Symbols", &[('a', 'a'), ('4', 'X'), ('\u{F034}', 'Z')]).unwrap());
+        let face = db.face("DC Test Symbols", "Regular");
+        assert_eq!(face.char_for_glyph(face.glyph_for('a')), Some('a'));
+        // `4` reaches another glyph, so the private-use character is the one that draws it.
+        assert_eq!(face.char_for_glyph(face.glyph_for('\u{F034}')), Some('\u{F034}'));
+        assert_eq!(face.char_for_glyph(0), None, ".notdef has no character");
+        assert_eq!(face.char_for_glyph(u32::MAX), None, "a glyph no character reaches");
+    }
+
+    /// In a symbol font a byte reaches the glyph of its private-use character only by lookup. The
+    /// glyph comes back as the private-use character, which the font covers, and never as a soft
+    /// hyphen or a control character that text doesn't draw (#2620).
+    #[test]
+    fn char_for_glyph_of_a_symbol_font_is_its_private_use_character() {
+        let db = FontDb::with_font_dirs(Vec::new());
+        let glyphs = [('\u{F034}', 'X'), ('\u{F0AD}', 'Z'), ('\u{F085}', 'a')];
+        db.add_font(testing::symbol_font_mapping("DC Test Symbol Font", &glyphs).unwrap());
+        let face = db.face("DC Test Symbol Font", "Regular");
+        assert_eq!(face.family, "DC Test Symbol Font");
+        for (c, _) in glyphs {
+            let gid = face.glyph_for(c);
+            assert_ne!(gid, 0);
+            // The symbol path: the byte reaches the same glyph, but the font doesn't cover it.
+            let byte = char::from_u32(c as u32 - 0xF000).unwrap();
+            assert_eq!(face.glyph_for(byte), gid);
+            assert!(!face.covers(byte));
+            let found = face.char_for_glyph(gid);
+            assert_eq!(found, Some(c));
+            assert!(found.is_some_and(|f| face.covers(f)));
+        }
     }
 }
 

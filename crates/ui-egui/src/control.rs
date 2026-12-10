@@ -499,6 +499,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     Err(e) => return err(e),
                 },
                 "contactSheet" => crate::dialogs::contact_sheet_dialog(app, fields),
+                "applyParent" => crate::dialogs::apply_parent_dialog(app, fields),
                 "fittingOptions" => {
                     let mut d = crate::dialogs::Dialog::new(id, fields);
                     d.unit = app.session.active().map_or(designcraft_geom::Unit::Picas, |s| s.doc.settings.horizontal_units);
@@ -666,6 +667,67 @@ mod automation_contract_tests {
         assert_eq!(response["ok"], true, "{response}");
         let d = app.ui.dialog.as_ref().unwrap();
         assert_eq!(d.unit, designcraft_geom::Unit::Inches);
+    }
+
+    #[test]
+    fn apply_parent_opened_over_the_control_channel_refuses_a_switched_document() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        let doc0_parent = app.session.documents()[0].doc.parents[0].id;
+        app.run("file.new", json!({"pages": 3, "facingPages": false})).unwrap();
+        let doc1_parent = app.session.documents()[1].doc.parents[0].id;
+        app.run("file.activate", json!({"index": 0})).unwrap();
+
+        let opened = call(&mut app, &ctx, "ui.dialog.open", json!({"id": "applyParent", "fields": {"parent": "", "pages": "all"}}));
+        assert_eq!(opened["ok"], true, "{opened}");
+
+        let switched = call(&mut app, &ctx, "engine.execute", json!({"command": "file.activate", "params": {"index": 1}}));
+        assert_eq!(switched["ok"], true, "{switched}");
+
+        let refused = call(&mut app, &ctx, "ui.dialog.confirm", json!({}));
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(app.session.documents()[1].doc.page(0).unwrap().parent, Some(doc1_parent));
+        assert_eq!(app.session.documents()[0].doc.page(0).unwrap().parent, Some(doc0_parent));
+        let d = app.ui.dialog.as_ref().expect("applyParent keeps draft open on refusal");
+        assert_eq!((d.id.as_str(), d.s("pages").as_str(), d.s("parent").as_str()), ("applyParent", "all", ""));
+        assert!(!d.s("status").is_empty());
+
+        let back = call(&mut app, &ctx, "engine.execute", json!({"command": "file.activate", "params": {"index": 0}}));
+        assert_eq!(back["ok"], true, "{back}");
+        let confirmed = call(&mut app, &ctx, "ui.dialog.confirm", json!({}));
+        assert_eq!(confirmed["ok"], true, "{confirmed}");
+        assert!(app.ui.dialog.is_none());
+        assert_eq!(app.session.documents()[0].doc.page(0).unwrap().parent, None);
+    }
+
+    #[test]
+    fn apply_parent_control_clears_status_on_set_and_matches_non_string_fields() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        app.run("layout.pages.insert", json!({"count": 2})).unwrap();
+        let doc_parent = app.session.doc().unwrap().doc.parents[0].id;
+
+        // ui.dialog.set clears stale refusal status.
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.open", json!({"id": "applyParent", "fields": {"parent": "", "pages": "2-9"}}))["ok"], true);
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({}))["ok"], false);
+        assert!(app.ui.dialog.as_ref().unwrap().fields.contains_key("status"));
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"field": "pages", "value": "2"}))["ok"], true);
+        assert!(!app.ui.dialog.as_ref().unwrap().fields.contains_key("status"));
+
+        // Non-string scalar `pages: 3` displays `"3"` and confirms `"3"` (page 3), while `[0, 1]` displays as JSON and refuses.
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.open", json!({"id": "applyParent", "fields": {"parent": null, "pages": 3}}))["ok"], true);
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!((crate::dialogs::apply_parent_selected(d).as_str(), crate::dialogs::apply_parent_pages_text(d).as_str()), ("", "3"));
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({}))["ok"], true);
+        let doc = &app.session.doc().unwrap().doc;
+        assert_eq!(
+            (doc.page(0).unwrap().parent, doc.page(1).unwrap().parent, doc.page(2).unwrap().parent),
+            (Some(doc_parent), Some(doc_parent), None)
+        );
+
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.open", json!({"id": "applyParent", "fields": {"parent": null, "pages": [0, 1]}}))["ok"], true);
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({}))["ok"], false);
+        assert_eq!(app.session.doc().unwrap().doc.page(0).unwrap().parent, Some(doc_parent));
     }
     /// #3643: `app.open` opens a book file as File › Open does, in the Book panel, rather than
     /// reading it as a document.
