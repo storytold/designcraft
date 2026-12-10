@@ -8,6 +8,53 @@ fn cli() -> Command {
 }
 
 #[test]
+fn validate_pdf_selects_a_supported_standard_or_reports_why_it_cannot() {
+    use designcraft_pdf::{PdfOptions, Standard, export_pdf};
+
+    let path = std::env::temp_dir().join(format!("dc-cli-validate-pdf-{}.pdf", std::process::id()));
+    let doc = designcraft_doc::Document::new(&Default::default());
+    let export = |standard| {
+        let options = PdfOptions { standard, created: Some(1_700_000_000), ..Default::default() };
+        export_pdf(&doc, &designcraft_compose::Cache::new(), &options).unwrap()
+    };
+    let validate = |bytes: &[u8], args: &[&str], standard: Option<&str>, issue: Option<&str>| {
+        std::fs::write(&path, bytes).unwrap();
+        let out = cli().arg("validate-pdf").arg(&path).args(args).output();
+        std::fs::remove_file(&path).unwrap();
+        let out = out.unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {stderr}"));
+        assert_eq!(out.status.code(), Some(if issue.is_some() { 1 } else { 0 }), "{report}: {stderr}");
+        assert_eq!(report.get("standard"), Some(&serde_json::json!(standard)));
+        assert_eq!(report["valid"], issue.is_none());
+        let issues = report["issues"].as_array().unwrap();
+        if let Some(message) = issue {
+            assert!(issues.iter().any(|issue| issue.as_str().is_some_and(|text| text.contains(message))), "{report}");
+            assert!(stderr.contains(standard.unwrap_or(message)), "{stderr}");
+        } else {
+            assert!(issues.is_empty(), "{report}");
+        }
+    };
+
+    let plain = export(Standard::None);
+    validate(&plain, &[], None, Some("no PDF/X standard declared"));
+    let x1a = export(Standard::PdfX1a);
+    validate(&x1a, &[], Some("PDF/X-1a:2003"), None);
+    let x4 = export(Standard::PdfX4);
+    validate(&x4, &[], Some("PDF/X-4"), None);
+    validate(&x1a, &["--standard", "x4"], Some("PDF/X-4"), Some("the document information doesn't name PDF/X-4"));
+    validate(&x4, &["--standard", "x1a"], Some("PDF/X-1a:2003"), Some("the document information doesn't name PDF/X-1:2003"));
+
+    // Derive the unsupported fixture from our own export, keeping object and stream lengths.
+    let mut unsupported = x4.clone();
+    for (at, _) in x4.windows(7).enumerate().filter(|(_, bytes)| *bytes == b"PDF/X-4") {
+        unsupported[at..at + 7].copy_from_slice(b"PDF/X-3");
+    }
+    validate(&unsupported, &[], None, Some("unsupported PDF/X declaration: \"PDF/X-3\""));
+    validate(b"%PDF-1.7\n", &[], None, Some("invalid or unreadable PDF"));
+}
+
+#[test]
 fn bench_without_spreads_reports_an_error_instead_of_panicking() {
     struct Fixture(std::path::PathBuf);
     impl Drop for Fixture {
@@ -474,12 +521,13 @@ fn without_verbatim_prefix_keeps_a_share_a_share() {
     assert_eq!(p("/private/var/dir"), std::path::PathBuf::from("/private/var/dir"));
 }
 
-/// Plain `mcp` follows the ArtCraft Launcher's switch: off, a session without a window and with
-/// no folders of its own; on (the suite's `AI-MCP` flag and the launcher's list naming
-/// `designcraft`) with DesignCraft closed and set to work headless, a session kept to the agent
-/// folders of the app's settings.
+/// Plain `mcp` without both automation roots refuses to start whatever lets agents use the window
+/// (rule 18): the ArtCraft Launcher's switch off or on (the suite's `AI-MCP` flag and the
+/// launcher's list naming `designcraft`), or, without the flag, Let AI agents use this window
+/// (`connectAgents`). With both roots, and DesignCraft closed and set to work headless, it serves a
+/// session kept to them.
 #[test]
-fn plain_mcp_follows_the_launchers_switch() {
+fn plain_mcp_refuses_without_roots_whatever_lets_agents_in() {
     let base = std::env::temp_dir().join(format!("dc-cli-switch-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let (settings, launcher, agents, elsewhere) = (base.join("settings"), base.join("mcp"), base.join("agents"), base.join("elsewhere"));
@@ -487,11 +535,6 @@ fn plain_mcp_follows_the_launchers_switch() {
         std::fs::create_dir_all(dir).unwrap();
     }
     let agents_s = agents.to_str().unwrap();
-    std::fs::write(
-        settings.join("agents.json"),
-        serde_json::json!({"whenAppClosed": "headless", "readRoot": agents_s, "writeRoot": agents_s}).to_string(),
-    )
-    .unwrap();
     let cli_path = env!("CARGO_BIN_EXE_designcraft-cli");
     let apps = serde_json::json!({"version": 1, "apps": [{"id": "designcraft", "name": "DesignCraft", "command": cli_path, "args": ["mcp"]}]});
     std::fs::write(launcher.join("apps.json"), apps.to_string()).unwrap();
@@ -508,36 +551,42 @@ fn plain_mcp_follows_the_launchers_switch() {
         ("save_document", serde_json::json!({"path": agents.join("a.designcraft").to_str().unwrap()})),
     ];
 
-    let off = env("-AI-MCP");
+    let settings_with = |consent: bool| {
+        let saved = serde_json::json!({"whenAppClosed": "headless", "readRoot": agents_s, "writeRoot": agents_s, "connectAgents": consent});
+        std::fs::write(settings.join("agents.json"), saved.to_string()).unwrap();
+    };
+    let (off, on) = (env("-AI-MCP"), env("AI-MCP"));
     let off: Vec<(&str, &str)> = off.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let (success, stderr, replies) = mcp_session_with(&off, &[], &calls[..1]);
-    assert!(success, "{stderr}");
-    assert!(text(&replies[0]).contains("unrestricted"), "switch off: {}", text(&replies[0]));
-
-    let on = env("AI-MCP");
     let on: Vec<(&str, &str)> = on.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let (success, stderr, replies) = mcp_session_with(&on, &[], &calls);
+    for (consent, env) in [(false, &off), (true, &off), (false, &on)] {
+        settings_with(consent);
+        let (success, stderr, replies) = mcp_session_with(env, &[], &calls[..1]);
+        assert!(!success && replies.is_empty(), "served without roots (consent {consent}, {env:?}): {replies:?}");
+        assert!(stderr.contains("--automation-read-root") && stderr.contains("--automation-write-root"), "{stderr}");
+    }
+
+    let roots = ["--automation-read-root", agents_s, "--automation-write-root", agents_s];
+    let (success, stderr, replies) = mcp_session_with(&on, &roots, &calls);
     assert!(success, "{stderr}");
     let folders: serde_json::Value = serde_json::from_str(text(&replies[0])).unwrap();
-    assert!(folders["write_folder"].as_str().is_some_and(|f| f.ends_with("agents")), "switch on: {folders}");
-    assert_eq!(replies[1]["result"]["isError"], true, "saved outside the agent folder: {}", replies[1]);
+    assert!(folders["write_folder"].as_str().is_some_and(|f| f.ends_with("agents")), "with roots: {folders}");
+    assert_eq!(replies[1]["result"]["isError"], true, "saved outside the roots: {}", replies[1]);
     assert_eq!(replies[2]["result"]["isError"], false, "{}", replies[2]);
     assert!(agents.join("a.designcraft").exists() && !elsewhere.join("a.designcraft").exists());
     let _ = std::fs::remove_dir_all(base);
 }
 
-/// With only `--automation-read-root`, plain `mcp` grants no writes at all, even with the switch on
-/// and the app set to work headless in its agent folder: that folder doesn't fill the kind the
-/// command left out, and the open window (which can't be kept inside the roots) isn't used.
+/// With only `--automation-read-root`, plain `mcp` refuses to start, even with the switch on and
+/// the app set to work headless in its agent folder: that folder doesn't fill the kind the command
+/// left out (rule 18).
 #[test]
-fn plain_mcp_with_one_root_stays_inside_the_command_roots() {
+fn plain_mcp_with_one_root_refuses_to_start() {
     let base = std::env::temp_dir().join(format!("dc-cli-one-root-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let (settings, launcher, agents, work) = (base.join("settings"), base.join("mcp"), base.join("agents"), base.join("work"));
     for dir in [&settings, &launcher, &agents, &work] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    make_document(&agents.join("in.designcraft"));
     let agents_s = agents.to_str().unwrap();
     std::fs::write(
         settings.join("agents.json"),
@@ -548,20 +597,11 @@ fn plain_mcp_with_one_root_stays_inside_the_command_roots() {
     let apps = serde_json::json!({"version": 1, "apps": [{"id": "designcraft", "name": "DesignCraft", "command": cli_path, "args": ["mcp"]}]});
     std::fs::write(launcher.join("apps.json"), apps.to_string()).unwrap();
     let env = [("DESIGNCRAFT_CONFIG_DIR", settings.to_str().unwrap()), ("CRAFT_FLAGS", "AI-MCP"), ("CRAFT_MCP_DIR", launcher.to_str().unwrap())];
-    let calls = [
-        ("agent_folders", serde_json::json!({})),
-        ("save_document", serde_json::json!({"path": agents.join("a.designcraft").to_str().unwrap()})),
-        ("save_document", serde_json::json!({"path": work.join("a.designcraft").to_str().unwrap()})),
-        ("open_document", serde_json::json!({"path": agents.join("in.designcraft").to_str().unwrap()})),
-    ];
+    let calls = [("save_document", serde_json::json!({"path": agents.join("a.designcraft").to_str().unwrap()}))];
     let (success, stderr, replies) = mcp_session_with(&env, &["--automation-read-root", work.to_str().unwrap()], &calls);
-    assert!(success, "{stderr}");
-    let folders: serde_json::Value = serde_json::from_str(text(&replies[0])).unwrap();
-    assert!(folders["write_folder"].is_null(), "the agent folder became a write folder: {folders}");
-    for reply in &replies[1..] {
-        assert_eq!(reply["result"]["isError"], true, "reached past the command's roots: {reply}");
-    }
-    assert!(!agents.join("a.designcraft").exists() && !work.join("a.designcraft").exists());
+    assert!(!success && replies.is_empty(), "served with one root: {replies:?}");
+    assert!(stderr.contains("--automation-write-root"), "{stderr}");
+    assert!(!agents.join("a.designcraft").exists());
     let _ = std::fs::remove_dir_all(base);
 }
 
@@ -588,30 +628,68 @@ fn headless_mcp_keeps_out_of_the_settings_folder() {
     let _ = std::fs::remove_dir_all(base);
 }
 
-/// `mcp --connect` still works for one release and says it is deprecated; `--headless` and
-/// `--when-closed` don't mix.
+/// `mcp --connect` needs no roots but refuses to start, without sending anything, when no window
+/// keeps agents to folders on that port: none publishes a connection (an app started with
+/// `--control` doesn't), or the window takes agents on another port. `--headless` and
+/// `--when-closed` don't mix; plain `mcp` without both roots refuses to start (rule 18).
 #[test]
 fn mcp_options_for_the_window() {
-    let o = cli().args(["mcp", "--connect", "127.0.0.1:1"]).stdin(Stdio::null()).output().unwrap();
+    let base = std::env::temp_dir().join(format!("dc-cli-connect-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let connect = |settings: &std::path::Path| {
+        cli().args(["mcp", "--connect", &port]).env("DESIGNCRAFT_CONFIG_DIR", settings).stdin(Stdio::null()).output().unwrap()
+    };
+    let o = connect(&base);
     let err = String::from_utf8_lossy(&o.stderr);
-    assert!(!o.status.success() && err.contains("deprecated") && err.contains("cannot connect"), "{err}");
+    assert!(!o.status.success() && err.contains("no DesignCraft window takes agents") && err.contains("--control"), "{err}");
+    // The window publishes another port: the app on this one (started with `--control`) isn't used.
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let other_port = other.local_addr().unwrap().port();
+    std::fs::write(base.join("token"), "secret").unwrap();
+    // On Unix a token others could read is refused, as the window's own token file is owner-only.
+    #[cfg(unix)]
+    std::fs::set_permissions(base.join("token"), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let connection = craft_control::agents::Connection::new(other_port, base.join("token"), "DesignCraft test");
+    craft_control::agents::write_connection(&base, &connection).unwrap();
+    let o = connect(&base);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains(&format!("port {other_port}, not {port}")), "{err}");
+    assert!(listener.accept().is_err(), "`mcp --connect` dialled an app that keeps agents inside no folders");
+    let _ = std::fs::remove_dir_all(&base);
     for (args, needle) in [
         (&["mcp", "--headless", "--when-closed", "launch"][..], "--headless"),
         (&["mcp", "--when-closed", "sometimes"][..], "launch, headless or error"),
         (&["mcp", "--connect", "7979", "--headless"][..], "--connect"),
+        (&["mcp", "--connect", "7979", "--when-closed", "error"][..], "--connect"),
+        (&["mcp", "--connect", "a port"][..], "expected the port"),
         // Without a settings folder the window can't be found or started: an explicit choice that
         // needs it is refused rather than turned into a headless session.
-        (&["mcp", "--when-closed", "error"][..], "no settings folder"),
-        (&["mcp", "--when-closed", "launch"][..], "no settings folder"),
-        // With roots the session is headless inside them, so there is no window to decide about.
-        (&["mcp", "--when-closed", "headless", "--automation-read-root", "."][..], "--when-closed has nothing to decide"),
+        (&["mcp", "--when-closed", "error", "--automation-read-root", ".", "--automation-write-root", "."][..], "no settings folder"),
+        (&["mcp", "--when-closed", "launch", "--automation-read-root", ".", "--automation-write-root", "."][..], "no settings folder"),
+        (&["mcp", "--connect", "7979"][..], "no settings folder"),
+        // Rule 18: plain `mcp` needs both roots, whatever the window allows.
+        (&["mcp"][..], "--automation-write-root"),
+        (&["mcp", "--when-closed", "error"][..], "--automation-write-root"),
+        (&["mcp", "--headless"][..], "--automation-write-root"),
+        (&["mcp", "--sample"][..], "--automation-write-root"),
+        (&["mcp", "--headless", "--automation-read-root", "."][..], "--automation-write-root"),
+        (&["mcp", "--headless", "--automation-write-root", "."][..], "--automation-read-root"),
     ] {
         let o = cli().args(args).env("DESIGNCRAFT_CONFIG_DIR", "").stdin(Stdio::null()).output().unwrap();
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(!o.status.success() && err.contains(needle), "{args:?}: {err}");
     }
     // A `--sample` session is headless by choice, so a closed-app choice doesn't stop it.
-    let o = cli().args(["mcp", "--sample", "--when-closed", "error"]).env("DESIGNCRAFT_CONFIG_DIR", "").stdin(Stdio::null()).output().unwrap();
+    let o = cli()
+        .args(["mcp", "--sample", "--when-closed", "error", "--automation-read-root", ".", "--automation-write-root", "."])
+        .env("DESIGNCRAFT_CONFIG_DIR", "")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
@@ -653,19 +731,12 @@ fn mcp_automation_roots_confine_the_server() {
         assert!(!elsewhere.join(name).exists(), "{name} was written outside the write root");
     }
 
-    // A root left out grants none of its access.
-    let save = [("new_document", serde_json::json!({})), calls[2].clone()];
-    let (_, _, replies) = mcp_session(&[&read_flag], &save);
-    assert_eq!(replies[1]["result"]["isError"], true);
-    assert!(text(&replies[1]).contains("write authority is absent"), "{}", text(&replies[1]));
-    let (_, _, replies) = mcp_session(&["--automation-write-root", work_s], &calls[..1]);
-    assert_eq!(replies[0]["result"]["isError"], true);
-    assert!(text(&replies[0]).contains("read authority is absent"), "{}", text(&replies[0]));
-
-    // No flags: nothing is confined.
-    let (success, _, replies) = mcp_session(&[], &calls[1..2]);
-    assert!(success);
-    assert_eq!(replies[0]["result"]["isError"], false, "{}", replies[0]);
+    // One root or none, and no window to keep agents to its folders: no session at all (rule 18).
+    for args in [&[read_flag.as_str()][..], &["--automation-write-root", work_s][..], &[][..]] {
+        let (success, stderr, replies) = mcp_session(args, &calls[1..2]);
+        assert!(!success && replies.is_empty(), "{args:?} served: {replies:?}");
+        assert!(stderr.contains("--automation-read-root DIR and --automation-write-root DIR"), "{args:?}: {stderr}");
+    }
     let _ = std::fs::remove_dir_all(base);
 }
 
