@@ -5088,3 +5088,155 @@ fn type_tool_table_edge_hover_and_click_selects_tracks_with_arrow_cursor() {
     click_at(&mut h, corner_pos);
     assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(0, 0, 2, 2));
 }
+
+fn table_gridline_segments(app: &mut DesignApp, window: Rect, col: Color32) -> Vec<[Pos2; 2]> {
+    let ctx = crate::test_window::context();
+    let mut shapes = Vec::new();
+    for _ in 0..2 {
+        let raw = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| show(app, ui));
+        out.textures_delta.clear();
+        shapes = out.shapes;
+    }
+    let want = col.gamma_multiply(0.4);
+    shapes
+        .into_iter()
+        .filter_map(|s| match s.shape {
+            egui::Shape::LineSegment { points, stroke } if stroke.color == want => Some(points),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn borderless_table_shows_nonprinting_gridlines_with_frame_edges_only() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let fid = app.run("frame.create", json!({"rect": [100, 100, 420, 320], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+    let tid = app.run("table.insert", json!({"rows": 2, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    let doc = app.session.doc().unwrap().doc.clone();
+    let it = out_frame(&doc, fid);
+    let col = frames::layer_color(&doc, it);
+
+    // Default bordered table has no non-printing gridlines.
+    app.run("edit.deselectAll", json!({})).unwrap();
+    assert!(frames::table_gridlines(&doc, &app.session.cache, it).is_empty());
+    assert!(table_gridline_segments(&mut app, window, col).is_empty());
+
+    // Remove all borders on all cells.
+    app.run("table.select", json!({"table": tid, "frame": fid, "what": "table"})).unwrap();
+    app.run("table.setCell", json!({"stroke": {"weight": 0}})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let doc = app.session.doc().unwrap().doc.clone();
+    let it = out_frame(&doc, fid);
+    let sid = it.text_frame().unwrap().story;
+    let cs = app.session.cache.get(&doc, sid, None);
+    let frag = &cs.frames[0].tables[0];
+    assert!(frag.strokes.is_empty(), "all table strokes disabled");
+
+    // 2x3 borderless table -> 3 horizontal + 4 vertical coalesced segments inside the frame.
+    let gridlines = frames::table_gridlines(&doc, &app.session.cache, it);
+    assert_eq!(gridlines.len(), 7, "expected 7 coalesced gridlines: {gridlines:?}");
+    let segs = table_gridline_segments(&mut app, window, col);
+    assert_eq!(segs.len(), 7, "expected 7 painted gridline segments in Normal mode with Frame Edges on: {segs:?}");
+    let layout = CanvasLayout::new(&doc, false);
+    let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+    let (a, _) = item_canvas_xf(&doc, &layout, it.id).unwrap();
+    let frame_screen = xf.rect(a.transform_rect_bbox(it.bounds())).expand(1.0);
+    for [p0, p1] in &segs {
+        assert!(frame_screen.contains(*p0) && frame_screen.contains(*p1), "gridline outside frame: {p0:?} -> {p1:?} in {frame_screen:?}");
+    }
+
+    // Frame Edges off hides table gridlines.
+    app.ui.frame_edges = false;
+    assert!(table_gridline_segments(&mut app, window, col).is_empty());
+
+    // Screen modes other than Normal hide table gridlines even when Frame Edges is on.
+    app.ui.frame_edges = true;
+    for mode in [ScreenMode::Preview, ScreenMode::Bleed, ScreenMode::Slug, ScreenMode::Presentation] {
+        app.ui.screen_mode = mode;
+        assert!(table_gridline_segments(&mut app, window, col).is_empty(), "screen mode {mode:?} must hide gridlines");
+    }
+    app.ui.screen_mode = ScreenMode::Normal;
+    assert_eq!(table_gridline_segments(&mut app, window, col).len(), 7);
+
+    // Hidden frame and hidden layer hide gridlines.
+    app.run("object.hide", json!({"ids": [fid]})).unwrap();
+    assert!(table_gridline_segments(&mut app, window, col).is_empty(), "hidden item hides gridlines");
+    app.run("edit.undo", json!({})).unwrap();
+    let layer_id = it.layer.0;
+    app.run("layer.set", json!({"id": layer_id, "visible": false})).unwrap();
+    assert!(table_gridline_segments(&mut app, window, col).is_empty(), "hidden layer hides gridlines");
+    app.run("layer.set", json!({"id": layer_id, "visible": true})).unwrap();
+
+    // Non-printing proof: raster render (both printing and screen texture) paints pure paper, and PDF export succeeds with no strokes.
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = CanvasLayout::new(&doc, false);
+    let placed: Vec<_> = layout.slots.iter().map(|s| designcraft_render::Placed { spread: s.spread, xf: s.xf }).collect();
+    let table_canvas = (a * doc.text_xf(it)).transform_rect_bbox(frag.rect);
+    let view = Affine::scale(2.0) * Affine::translate((-table_canvas.x0 + 4.0, -table_canvas.y0 + 4.0));
+    let size = (((table_canvas.width() + 8.0) * 2.0).ceil() as u32, ((table_canvas.height() + 8.0) * 2.0).ceil() as u32);
+    for opts in [
+        designcraft_render::RenderOptions { printing_only: true, background: Some([255, 255, 255, 255]), ..Default::default() },
+        designcraft_render::RenderOptions { background: Some([255, 255, 255, 255]), ..screen_options(&app, &layout, false, 1.0) },
+    ] {
+        let img = designcraft_render::Renderer::new().render(&doc, &app.session.cache, &placed, size, view, &opts);
+        assert!(
+            img.pixels.as_chunks::<4>().0.iter().all(|&px| px == [255, 255, 255, 255]),
+            "borderless table gridlines must not render into raster output"
+        );
+    }
+    let pdf = app.run("file.exportPdf", json!({})).unwrap();
+    assert!(pdf["base64"].as_str().is_some_and(|b| !b.is_empty()));
+}
+
+#[test]
+fn nested_borderless_table_inside_bordered_cell_shows_offset_gridlines() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let fid = app.run("frame.create", json!({"rect": [100, 100, 460, 360], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+    app.run("table.insert", json!({"rows": 1, "cols": 1})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let tid_inner = {
+        let st = app.session.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let inner_id = doc.alloc();
+        let mut inner = designcraft_doc::Table::new(inner_id, 2, 2, 0, 0, 100.0);
+        inner.options.border = designcraft_doc::CellStroke::none();
+        for c in &mut inner.cells {
+            c.strokes = std::array::from_fn(|_| designcraft_doc::CellStroke::none());
+            c.border_overrides = [true; 4];
+            c.stroke_defined = [true; 4];
+        }
+        let sid = out_frame(doc, fid).text_frame().unwrap().story;
+        let story = doc.story_mut(sid).unwrap();
+        let outer_id = *story.tables.keys().next().unwrap();
+        let outer = std::sync::Arc::make_mut(story.tables.get_mut(&outer_id).unwrap());
+        outer.cell_mut(0, 0).unwrap().text.insert_table(0, inner);
+        story.rev = story.rev.wrapping_add(1);
+        st.revision += 1;
+        inner_id
+    };
+
+    let doc = app.session.doc().unwrap().doc.clone();
+    let it = out_frame(&doc, fid);
+    let col = frames::layer_color(&doc, it);
+    let cs = app.session.cache.get(&doc, it.text_frame().unwrap().story, None);
+    let outer_cell = cs.frames[0].tables[0].cell(0, 0).unwrap();
+    let expected_offset = outer_cell.origin.to_vec2();
+    assert!(expected_offset.x > 0.0 || expected_offset.y > 0.0);
+    let gridlines = frames::table_gridlines(&doc, &app.session.cache, it);
+    // Outer 1x1 table is bordered (0 gridlines); inner 2x2 borderless table has 3+3 = 6 gridlines offset by outer cell origin.
+    assert_eq!(gridlines.len(), 6, "nested borderless table gridlines: {gridlines:?}");
+    let nested_frag = &outer_cell.text.frames[0].tables[0];
+    assert_eq!(nested_frag.table, tid_inner);
+    let expected: Vec<_> = nested_frag.gridlines.iter().map(|&(a, b)| (a + expected_offset, b + expected_offset)).collect();
+    assert_eq!(gridlines, expected);
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    assert_eq!(table_gridline_segments(&mut app, window, col).len(), 6);
+}

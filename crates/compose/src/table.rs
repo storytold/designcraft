@@ -63,6 +63,8 @@ pub struct TableFrag {
     /// Repeated header and footer rows in the fragment, each with its top and bottom.
     pub repeated_rows: Vec<(usize, f64, f64)>,
     pub strokes: Vec<StrokeSeg>,
+    /// Non-printing cell boundaries where no visible border stroke is drawn (frame inner space).
+    pub gridlines: Vec<(Point, Point)>,
     /// Index of the fragment's (glyph-less) line in the frame's lines.
     pub line: usize,
     pub first: bool,
@@ -113,6 +115,10 @@ impl TableFrag {
         for s in &mut self.strokes {
             s.a += v;
             s.b += v;
+        }
+        for (a, b) in &mut self.gridlines {
+            *a += v;
+            *b += v;
         }
     }
 
@@ -541,6 +547,7 @@ pub(crate) fn place_table(
             }
             let relaid = relaid_for(cur, &frag_rows);
             emit(
+                doc,
                 table,
                 anchor,
                 pi,
@@ -580,7 +587,7 @@ pub(crate) fn place_table(
     }
     place_rows(body_end..nr, &mut y, false, &mut frag_rows);
     let relaid = relaid_for(cur, &frag_rows);
-    emit(table, anchor, pi, &frag_rows, &heights, &colx, col.x0 + x_off, top, y, first_frag, true, (&layouts, &relaid), &owners, cur, col, out);
+    emit(doc, table, anchor, pi, &frag_rows, &heights, &colx, col.x0 + x_off, top, y, first_frag, true, (&layouts, &relaid), &owners, cur, col, out);
     cur.last_baseline = Some(y);
     cur.last_descent = 0.0;
     cur.pending = o.space_after;
@@ -616,6 +623,7 @@ fn clip_overset(lay: &CellLayout, clip_height: f64) -> Arc<ComposedStory> {
 /// fragment's page (by cell index).
 #[allow(clippy::too_many_arguments)]
 fn emit(
+    doc: &Document,
     table: &Table,
     anchor: usize,
     pi: usize,
@@ -710,7 +718,7 @@ fn emit(
             });
         }
     }
-    let strokes = fragment_strokes(table, rows, heights, colx, x0, bottom, owners);
+    let (strokes, gridlines) = fragment_strokes(doc, table, rows, heights, colx, (x0, bottom), owners);
     let ft = &mut out.frames[cur.fi];
     let line = ft.lines.len();
     let h = bottom - top;
@@ -743,6 +751,7 @@ fn emit(
         rows: rows.iter().filter(|r| !r.2).map(|&(r, y, _)| (r, y, y + heights[r])).collect(),
         repeated_rows: rows.iter().filter(|r| r.2).map(|&(r, y, _)| (r, y, y + heights[r])).collect(),
         strokes,
+        gridlines,
         line,
         first,
         last,
@@ -910,17 +919,37 @@ fn push_boundary_stroke(
     *previous = Some(source);
 }
 
+fn stroke_draws(doc: &Document, s: &CellStroke) -> bool {
+    s.is_visible() && s.weight.is_finite() && doc.resolve_color(&s.color, s.tint).is_some()
+}
+
+fn push_gridline(gridlines: &mut Vec<(Point, Point)>, prev: &mut bool, a: Point, b: Point) {
+    if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite() || a == b {
+        *prev = false;
+        return;
+    }
+    if *prev
+        && let Some(last) = gridlines.last_mut()
+        && last.1 == a
+    {
+        last.1 = b;
+    } else {
+        gridlines.push((a, b));
+    }
+    *prev = true;
+}
+
 /// Visit each displayed grid boundary once, including boundaries between repeated headers /
 /// footers and nonadjacent source body rows. Interior lines within a merged owner are omitted.
 fn fragment_strokes(
+    doc: &Document,
     table: &Table,
     rows: &[(usize, f64, bool)],
     heights: &[f64],
     colx: &[f64],
-    x0: f64,
-    bottom: f64,
+    (x0, bottom): (f64, f64),
     owners: &[(usize, usize)],
-) -> Vec<StrokeSeg> {
+) -> (Vec<StrokeSeg>, Vec<(Point, Point)>) {
     let nc = table.ncols();
     let right = x0 + colx.last().copied().unwrap_or(0.0);
     let rtl = table.options.direction == designcraft_doc::TextDirection::RightToLeft;
@@ -932,6 +961,7 @@ fn fragment_strokes(
     let (row_stroke, column_stroke) = table_patterns(table);
     let body = table.body_rows();
     let mut strokes = Vec::new();
+    let mut gridlines = Vec::new();
     for boundary in 0..=rows.len() {
         let before = boundary.checked_sub(1).and_then(|r| rows.get(r));
         let after = rows.get(boundary);
@@ -939,6 +969,7 @@ fn fragment_strokes(
         let pattern =
             if before.is_some_and(|row| body.contains(&row.0)) && after.is_some_and(|row| body.contains(&row.0)) { row_stroke } else { None };
         let mut previous = None;
+        let mut prev_grid = false;
         for physical_col in 0..nc {
             let c = if rtl { nc - physical_col - 1 } else { physical_col };
             let above = before.and_then(|row| owner(row.0, c));
@@ -946,16 +977,28 @@ fn fragment_strokes(
             let pair = (above.map(|v| v.0), below.map(|v| v.0));
             if pair.0 == pair.1 {
                 previous = None;
+                prev_grid = false;
                 continue;
             }
-            let (Some(a), Some(b)) = (x(c), x(c + 1)) else { continue };
+            let (Some(a), Some(b)) = (x(c), x(c + 1)) else {
+                previous = None;
+                prev_grid = false;
+                continue;
+            };
+            let (p0, p1) = (Point::new(a.min(b), y), Point::new(a.max(b), y));
             let edge = boundary_stroke(table, above, below, 2, 0, pattern);
-            push_boundary_stroke(&mut strokes, &mut previous, Point::new(a.min(b), y), Point::new(a.max(b), y), edge);
+            push_boundary_stroke(&mut strokes, &mut previous, p0, p1, edge);
+            if edge.is_none_or(|(s, _, _)| !stroke_draws(doc, s)) {
+                push_gridline(&mut gridlines, &mut prev_grid, p0, p1);
+            } else {
+                prev_grid = false;
+            }
         }
     }
     for boundary in 0..=nc {
         let Some(x) = x(boundary) else { continue };
         let mut previous = None;
+        let mut prev_grid = false;
         for &(r, y, _) in rows {
             let before = boundary.checked_sub(1).and_then(|c| owner(r, c));
             let after = (boundary < nc).then(|| owner(r, boundary)).flatten();
@@ -963,16 +1006,27 @@ fn fragment_strokes(
             let pair = (left.map(|v| v.0), right.map(|v| v.0));
             if pair.0 == pair.1 {
                 previous = None;
+                prev_grid = false;
                 continue;
             }
-            let Some(&height) = heights.get(r) else { continue };
+            let Some(&height) = heights.get(r) else {
+                previous = None;
+                prev_grid = false;
+                continue;
+            };
+            let (p0, p1) = (Point::new(x, y), Point::new(x, y + height));
             let edge = boundary_stroke(table, left, right, 3, 1, if body.contains(&r) { column_stroke } else { None });
-            push_boundary_stroke(&mut strokes, &mut previous, Point::new(x, y), Point::new(x, y + height), edge);
+            push_boundary_stroke(&mut strokes, &mut previous, p0, p1, edge);
+            if edge.is_none_or(|(s, _, _)| !stroke_draws(doc, s)) {
+                push_gridline(&mut gridlines, &mut prev_grid, p0, p1);
+            } else {
+                prev_grid = false;
+            }
         }
     }
     // Shared edges have a single winner; retain the documented priority at crossings too.
     strokes.sort_by_key(|(_, priority)| *priority);
-    strokes.into_iter().map(|(stroke, _)| stroke).collect()
+    (strokes.into_iter().map(|(stroke, _)| stroke).collect(), gridlines)
 }
 
 // ---------- hit testing and carets in cells ----------

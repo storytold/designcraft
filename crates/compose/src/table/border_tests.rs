@@ -749,3 +749,108 @@ fn assert_overlapping_front_table_edge_hits() {
     let p_only_a = Point::new(frag_a.cell(0, 0).unwrap().rect.center().x, frag_a.rect.y0 + 0.5);
     assert_eq!(hit_table_edge(&composed, 0, &map, p_only_a, 4.0).map(|h| (h.table, h.edge)), Some((77, TableEdge::Column(0))));
 }
+
+fn assert_no_overlapping_gridlines(gridlines: &[(Point, Point)]) {
+    for (i, &(a0, a1)) in gridlines.iter().enumerate() {
+        assert!(a0 != a1, "zero-length gridline: {a0:?}");
+        assert!(a0.x == a1.x || a0.y == a1.y, "non-axis gridline: {a0:?} -> {a1:?}");
+        for &(b0, b1) in &gridlines[i + 1..] {
+            let h_overlap = a0.y == a1.y && a0.y == b0.y && b0.y == b1.y && a0.x.max(b0.x) < a1.x.min(b1.x);
+            let v_overlap = a0.x == a1.x && a0.x == b0.x && b0.x == b1.x && a0.y.max(b0.y) < a1.y.min(b1.y);
+            assert!(!h_overlap && !v_overlap, "overlapping gridlines: ({a0:?},{a1:?}) vs ({b0:?},{b1:?})");
+        }
+    }
+}
+
+#[test]
+fn unstroked_cell_boundaries_emit_coalesced_gridlines_only_where_no_stroke_draws() {
+    // 1) Default bordered table emits no gridlines.
+    let bordered = Table::new(77, 2, 3, 0, 0, 120.0);
+    let frag = &compose_table(bordered).frames[0].tables[0];
+    assert!(!frag.strokes.is_empty());
+    assert!(frag.gridlines.is_empty(), "bordered table needs no fallback gridlines");
+
+    // 2) Borderless via 0 pt weight, [None] swatch, or unresolved swatch emits 3 horizontal + 4 vertical coalesced lines.
+    for stroke in [
+        CellStroke::none(),
+        CellStroke { color: designcraft_color::swatch::NONE.into(), ..Default::default() },
+        CellStroke { color: "MissingSwatch".into(), ..Default::default() },
+    ] {
+        let mut table = rule_table(2, 3, 0, 0);
+        table.options.border = stroke.clone();
+        for cell in &mut table.cells {
+            cell.strokes = std::array::from_fn(|_| stroke.clone());
+            cell.border_overrides = [true; 4];
+            cell.stroke_defined = [true; 4];
+        }
+        let frag = &compose_table(table).frames[0].tables[0];
+        if stroke.color != "MissingSwatch" {
+            assert!(frag.strokes.is_empty(), "expected no visible strokes for {stroke:?}");
+        }
+        assert_eq!(frag.gridlines.len(), 7, "2x3 table has 3 horizontal + 4 vertical coalesced gridlines: {:?}", frag.gridlines);
+        assert_no_overlapping_gridlines(&frag.gridlines);
+        let h_len: f64 = frag.gridlines.iter().filter(|(a, b)| a.y == b.y).map(|(a, b)| (b.x - a.x).abs()).sum();
+        let v_len: f64 = frag.gridlines.iter().filter(|(a, b)| a.x == b.x).map(|(a, b)| (b.y - a.y).abs()).sum();
+        assert!((h_len - 3.0 * frag.rect.width()).abs() < 1e-6);
+        assert!((v_len - 4.0 * frag.rect.height()).abs() < 1e-6);
+    }
+
+    // 3) Partial borders: 1 pt horizontal rules + 0 pt vertical rules put only vertical edges in gridlines.
+    let mut partial = rule_table(2, 2, 0, 0);
+    for r in 0..2 {
+        for c in 0..2 {
+            for side in [0, 2] {
+                set_rule(&mut partial, r, c, side, 1.0, 0);
+                partial.cell_mut(r, c).unwrap().border_overrides[side] = true;
+            }
+            for side in [1, 3] {
+                partial.cell_mut(r, c).unwrap().border_overrides[side] = true;
+                partial.cell_mut(r, c).unwrap().stroke_defined[side] = true;
+            }
+        }
+    }
+    let frag = &compose_table(partial).frames[0].tables[0];
+    assert!(frag.strokes.iter().all(|s| s.a.y == s.b.y), "only horizontal strokes");
+    assert_eq!(frag.gridlines.len(), 3, "three full-height vertical gridlines");
+    assert!(frag.gridlines.iter().all(|(a, b)| a.x == b.x && a.y == frag.rect.y0 && b.y == frag.rect.y1));
+}
+
+#[test]
+fn merged_and_bottom_justified_borderless_tables_keep_accurate_gridlines() {
+    for rtl in [false, true] {
+        let mut table = rule_table(2, 2, 0, 0);
+        if rtl {
+            table.options.direction = designcraft_doc::TextDirection::RightToLeft;
+        }
+        table.columns[0].width = 30.0;
+        table.columns[1].width = 70.0;
+        table.merge(CellRange::new(0, 0, 0, 1)).unwrap();
+        for cell in &mut table.cells {
+            cell.border_overrides = [true; 4];
+            cell.stroke_defined = [true; 4];
+        }
+        let frag = &compose_table(table).frames[0].tables[0];
+        assert!(frag.strokes.is_empty());
+        assert_no_overlapping_gridlines(&frag.gridlines);
+        // Inner vertical boundary between col 0 and col 1 exists only on row 1 (not inside row 0's merged span).
+        let split_x = if rtl { frag.rect.x1 - 30.0 } else { frag.rect.x0 + 30.0 };
+        let inner_v: Vec<_> = frag.gridlines.iter().filter(|(a, b)| a.x == b.x && (a.x - split_x).abs() < 1e-6).collect();
+        let row1_y0 = frag.cell(1, 0).unwrap().rect.y0;
+        assert_eq!(inner_v, [&(Point::new(split_x, row1_y0), Point::new(split_x, frag.rect.y1))]);
+    }
+
+    // Bottom-justified frame shifts gridlines with the table fragment.
+    let mut table = rule_table(1, 1, 0, 0);
+    table.cell_mut(0, 0).unwrap().border_overrides = [true; 4];
+    table.cell_mut(0, 0).unwrap().stroke_defined = [true; 4];
+    let mut doc = Document::new(&NewDocument::default());
+    let layer = doc.default_layer();
+    let (fid, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 300.0), layer, "", ParaFormat::default()).unwrap();
+    doc.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = VerticalJustification::Bottom;
+    doc.story_mut(sid).unwrap().insert_table(0, table);
+    let composed = crate::compose_story(&doc, sid, &ComposeOptions::default());
+    let frag = &composed.frames[0].tables[0];
+    assert!(frag.rect.y0 > 200.0);
+    assert_eq!(frag.gridlines.len(), 4);
+    assert!(frag.gridlines.iter().all(|(a, b)| a.y >= frag.rect.y0 - 1e-6 && b.y <= frag.rect.y1 + 1e-6));
+}

@@ -78,7 +78,7 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
         let seen: Vec<&std::sync::Arc<Item>> =
             sp.items.iter().filter(|it| reach(it, 0).is_none_or(|r| in_view(xf, clip, a.transform_rect_bbox(r), EDGE_MARGIN))).collect();
         for it in &seen {
-            draw_item_edges(painter, xf, doc, &app.session.cache, it, a);
+            draw_item_edges(painter, xf, doc, &app.session.cache, it, a, 0);
         }
         // Every overset frame, selected or not and inside groups too, shows its red mark at the
         // out port (InDesign shows it only on the selected frame; a report in Preflight is easy
@@ -134,8 +134,8 @@ fn reach(it: &Item, depth: usize) -> Option<DRect> {
     Some(it.xf.transform_rect_bbox(all.unwrap_or(DRect::ZERO)))
 }
 
-fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, cache: &compose::Cache, it: &Item, a: Affine) {
-    if it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
+fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, cache: &compose::Cache, it: &Item, a: Affine, depth: usize) {
+    if depth > PORT_GROUP_DEPTH || it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
         return;
     }
     let col = doc.layer(it.layer).map(|l| c32(l.color)).unwrap_or(Color32::LIGHT_BLUE);
@@ -145,7 +145,7 @@ fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, cache: &com
         && it.is_group()
     {
         for c in items {
-            draw_item_edges(painter, xf, doc, cache, c, a * it.xf);
+            draw_item_edges(painter, xf, doc, cache, c, a * it.xf, depth + 1);
         }
         return;
     }
@@ -164,6 +164,21 @@ fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, cache: &com
         let stroke = Stroke::new(hair(painter), col.gamma_multiply(0.4));
         for (p0, p1) in guides {
             painter.line_segment([xf.to_screen(m * p0), xf.to_screen(m * p1)], stroke);
+        }
+    }
+    // Non-printing gridlines for table cell edges with no visible stroke (#3954).
+    let gridlines = table_gridlines(doc, cache, it);
+    if !gridlines.is_empty() {
+        let m = a * doc.text_xf(it);
+        let clip = painter.clip_rect();
+        let stroke = Stroke::new(hair(painter), col.gamma_multiply(0.4));
+        for (p0, p1) in gridlines {
+            let q0 = xf.to_screen(m * p0);
+            let q1 = xf.to_screen(m * p1);
+            if q0.x.is_finite() && q0.y.is_finite() && q1.x.is_finite() && q1.y.is_finite() && Rect::from_two_pos(q0, q1).expand(1.0).intersects(clip)
+            {
+                painter.line_segment([q0, q1], stroke);
+            }
         }
     }
     // Empty graphic frame: the X.
@@ -204,6 +219,41 @@ pub(super) fn column_guides(doc: &Document, cache: &compose::Cache, it: &Item) -
         let [p0, p1, p2, p3] = [(area.x0, area.y0), (area.x1, area.y0), (area.x1, area.y1), (area.x0, area.y1)].map(|(x, y)| Point::new(x, y));
         out.extend([(p0, p1), (p1, p2), (p2, p3), (p3, p0)]);
     }
+    out
+}
+
+const MAX_TABLE_GRIDLINE_DEPTH: usize = 16;
+
+fn collect_frame_table_gridlines(ft: &compose::FrameText, offset: designcraft_geom::Vec2, depth: usize, out: &mut Vec<(Point, Point)>) {
+    if depth > MAX_TABLE_GRIDLINE_DEPTH {
+        return;
+    }
+    for t in &ft.tables {
+        out.extend(t.gridlines.iter().map(|&(a, b)| (a + offset, b + offset)));
+        for c in t.cells.iter().filter(|c| c.graphic.is_none()) {
+            if let Some(cft) = c.text.frames.first() {
+                collect_frame_table_gridlines(cft, offset + c.origin.to_vec2(), depth + 1, out);
+            }
+        }
+    }
+    for n in &ft.notes {
+        if let Some(nft) = n.text.frames.first() {
+            collect_frame_table_gridlines(nft, offset + n.origin.to_vec2(), depth + 1, out);
+        }
+    }
+}
+
+/// Non-printing gridlines for table cell boundaries without visible strokes in text frame `it` (#3954).
+pub(super) fn table_gridlines(doc: &Document, cache: &compose::Cache, it: &Item) -> Vec<(Point, Point)> {
+    let Some(tf) = it.text_frame().filter(|tf| tf.options.path.is_none()) else { return vec![] };
+    let Some(story) = doc.story(tf.story) else { return vec![] };
+    if story.tables.is_empty() && story.notes.iter().all(|n| n.text.tables.is_empty()) {
+        return vec![];
+    }
+    let cs = cache.get(doc, tf.story, None);
+    let Some(ft) = cs.frame(it.id) else { return vec![] };
+    let mut out = Vec::new();
+    collect_frame_table_gridlines(ft, designcraft_geom::Vec2::ZERO, 0, &mut out);
     out
 }
 
