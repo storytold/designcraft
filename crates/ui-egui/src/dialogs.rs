@@ -113,6 +113,7 @@ pub struct Dialog {
 }
 
 impl Dialog {
+    /// Dialog `id` with the fields `params` gives (an object), over the dialog's defaults.
     pub fn new(id: &str, params: Value) -> Self {
         let mut fields = match params {
             Value::Object(m) => m,
@@ -164,6 +165,21 @@ impl Dialog {
             let sep = fields.get("separator").and_then(Value::as_str).unwrap_or("").to_string();
             fields.insert("separator".into(), json!(sep.replace('\t', "^t").replace('\u{2003}', "^m").replace('\u{2002}', "^>")));
             fields.entry("tab".to_string()).or_insert(json!("numbering"));
+            // Custom marks as rows (`mark.{i}.text`, `mark.{i}.charStyle`) and the Style menu's
+            // "Custom" entry; the built-in style stays for when Custom is left.
+            let base = fields.get("style").cloned().unwrap_or(json!("arabic"));
+            fields.insert("baseStyle".into(), base);
+            let custom = fields.remove("customMarks");
+            let marks = custom.as_ref().and_then(|c| c.get("marks")).and_then(Value::as_array).cloned().unwrap_or_default();
+            for (i, m) in marks.iter().enumerate() {
+                fields.insert(format!("mark.{i}.text"), m.get("text").cloned().unwrap_or(json!("")));
+                fields.insert(format!("mark.{i}.charStyle"), m.get("charStyle").cloned().unwrap_or(json!(designcraft_doc::NO_CHAR_STYLE)));
+            }
+            fields.insert("markCount".into(), json!(marks.len()));
+            fields.insert("marksAfter".into(), custom.as_ref().and_then(|c| c.get("after")).cloned().unwrap_or(json!("double")));
+            if !marks.is_empty() {
+                fields.insert("style".into(), json!(CUSTOM_MARKS));
+            }
         }
         if id == "paragraphStyleOptions" || id == "characterStyleOptions" {
             fields.entry("section".to_string()).or_insert(json!("general"));
@@ -2595,13 +2611,15 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 params["pages"] = json!(pages);
             }
             let title = d.s("title");
-            // Without a title the document's name names the file, and the PDF's title comes from
-            // File Info.
+            // Without a title the file is named after the document — or, when the document has
+            // been exported under another name before (#2712), after that name — and the PDF's
+            // title comes from File Info.
             let doc_name = app.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
             if !title.is_empty() {
                 params["title"] = json!(title);
             }
-            let stem = if title.is_empty() { doc_name } else { title };
+            let remembered = app.pdf_export_stem().map(str::to_owned);
+            let stem = if !title.is_empty() { title } else { remembered.unwrap_or(doc_name) };
             let name = if stem.is_empty() { "Export.pdf".to_string() } else { format!("{stem}.pdf") };
             app.ask_save(&name, Bound::Document, move |app, path| crate::menus::export_pdf(app, &with_path(&params, "path", path)))
         }
@@ -2940,6 +2958,42 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     }
 }
 
+/// Document Footnote Options' Apply: `footnote.options` with the dialog's settings and custom marks.
+fn confirm_footnote_options(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let mut d = d;
+    drop_unusable_mark_styles(app, &mut d);
+    let pt = |k: &str| d.pt(k).map_or(Value::Null, |v| json!(v));
+    // Custom: the marks with text (none: back to the built-in style), and the built-in
+    // style kept underneath.
+    let custom = d.s("style") == CUSTOM_MARKS;
+    let marks = if custom { dialog_marks(&d) } else { Vec::new() };
+    let style = if custom { d.s("baseStyle") } else { d.s("style") };
+    let custom_marks =
+        if marks.is_empty() { Value::Null } else { json!({"marks": serde_json::to_value(&marks).unwrap_or_default(), "after": d.s("marksAfter")}) };
+    let mut p = json!({
+        "style": style, "startAt": d.n("startAt").unwrap_or(1.0).max(0.0) as u32, "restart": d.s("restart"),
+        "prefix": d.s("prefix"), "suffix": d.s("suffix"), "affixIn": d.s("affixIn"), "refPosition": d.s("refPosition"),
+        "refCharStyle": d.s("refCharStyle"), "paraStyle": d.s("paraStyle"),
+        "separator": d.s("separator").replace("^t", "\t").replace("^m", "\u{2003}").replace("^>", "\u{2002}"),
+        "spaceBefore": pt("spaceBefore"), "spaceBetween": pt("spaceBetween"), "firstBaseline": d.s("firstBaseline"),
+        "firstBaselineMin": pt("firstBaselineMin"), "spanColumns": d.b("spanColumns"),
+        "rule": {"on": d.b("rule.on"), "weight": pt("rule.weight"), "color": d.s("rule.color"), "width": pt("rule.width"),
+            "offset": pt("rule.offset"), "leftIndent": pt("rule.leftIndent")},
+    });
+    // Unparsable measures keep their current values.
+    if let Some(o) = p.as_object_mut() {
+        o.retain(|_, v| !v.is_null());
+    }
+    if let Some(r) = p.get_mut("rule").and_then(Value::as_object_mut) {
+        r.retain(|_, v| !v.is_null());
+    }
+    // After the measures: null clears the custom marks.
+    if let Some(o) = p.as_object_mut() {
+        o.insert("customMarks".into(), custom_marks);
+    }
+    app.run("footnote.options", p)
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
@@ -2964,27 +3018,7 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             app.run("xref.insert", params)
         }
-        "footnoteOptions" => {
-            let pt = |k: &str| d.pt(k).map_or(Value::Null, |v| json!(v));
-            let mut p = json!({
-                "style": d.s("style"), "startAt": d.n("startAt").unwrap_or(1.0).max(0.0) as u32, "restart": d.s("restart"),
-                "prefix": d.s("prefix"), "suffix": d.s("suffix"), "affixIn": d.s("affixIn"), "refPosition": d.s("refPosition"),
-                "refCharStyle": d.s("refCharStyle"), "paraStyle": d.s("paraStyle"),
-                "separator": d.s("separator").replace("^t", "\t").replace("^m", "\u{2003}").replace("^>", "\u{2002}"),
-                "spaceBefore": pt("spaceBefore"), "spaceBetween": pt("spaceBetween"), "firstBaseline": d.s("firstBaseline"),
-                "firstBaselineMin": pt("firstBaselineMin"), "spanColumns": d.b("spanColumns"),
-                "rule": {"on": d.b("rule.on"), "weight": pt("rule.weight"), "color": d.s("rule.color"), "width": pt("rule.width"),
-                    "offset": pt("rule.offset"), "leftIndent": pt("rule.leftIndent")},
-            });
-            // Unparsable measures keep their current values.
-            if let Some(o) = p.as_object_mut() {
-                o.retain(|_, v| !v.is_null());
-            }
-            if let Some(r) = p.get_mut("rule").and_then(Value::as_object_mut) {
-                r.retain(|_, v| !v.is_null());
-            }
-            app.run("footnote.options", p)
-        }
+        "footnoteOptions" => confirm_footnote_options(app, d),
         "alert" => Ok(Value::Null),
         crate::effects_dialog::ID => crate::effects_dialog::confirm(app, &d),
         crate::export_batch_dialog::ID => crate::export_batch_dialog::confirm(app, &d),
@@ -3552,7 +3586,7 @@ impl CharFields<'_> {
 const RULES: [(&str, &str); 2] = [("ruleAbove", "Rule Above"), ("ruleBelow", "Rule Below")];
 
 /// The paragraph attributes of the Justification controls.
-pub const JUSTIFY_ATTRS: [&str; 14] = [
+pub const JUSTIFY_ATTRS: [&str; 15] = [
     "wordSpaceMin",
     "wordSpaceDesired",
     "wordSpaceMax",
@@ -3565,6 +3599,7 @@ pub const JUSTIFY_ATTRS: [&str; 14] = [
     "autoLeading",
     "singleWordJustify",
     "composer",
+    "worldReady",
     "kashidas",
     "koreanCharBreaks",
 ];
@@ -3714,6 +3749,83 @@ fn rule_types() -> Vec<designcraft_doc::StrokeType> {
         T::Hashed,
         T::Wavy,
     ]
+}
+
+/// The Style menu's entry for the marks the user defines (not a numbering style).
+pub(super) const CUSTOM_MARKS: &str = "custom";
+
+/// Custom marks in the Footnote Options dialog's fields, in order, the ones without text left
+/// out, each cut to [`MAX_MARK_CHARS`](designcraft_doc::MAX_MARK_CHARS) characters: the command
+/// takes no more, and the dialog has closed by then.
+pub(super) fn dialog_marks(d: &Dialog) -> Vec<designcraft_doc::NoteMark> {
+    let n = d.n("markCount").unwrap_or(0.0).clamp(0.0, designcraft_doc::MAX_CUSTOM_MARKS as f64) as usize;
+    (0..n)
+        .map(|i| {
+            let style = d.s(&format!("mark.{i}.charStyle"));
+            designcraft_doc::NoteMark {
+                text: d.s(&format!("mark.{i}.text")).chars().take(designcraft_doc::MAX_MARK_CHARS).collect(),
+                char_style: if style.is_empty() { designcraft_doc::NO_CHAR_STYLE.into() } else { style },
+            }
+        })
+        .filter(|m| !m.text.is_empty())
+        .collect()
+}
+
+/// The first footnotes' marks as they will read: from Start At, counting on as the footnotes do.
+pub(super) fn marks_preview(d: &Dialog) -> Vec<String> {
+    let after = serde_json::from_value(json!(d.s("marksAfter"))).unwrap_or_default();
+    let marks = designcraft_doc::CustomMarks { marks: dialog_marks(d), after };
+    let start = d.n("startAt").unwrap_or(1.0).max(0.0) as u32;
+    (0..8u32).filter_map(|k| marks.mark(start.saturating_add(k)).map(|(m, _)| m)).collect()
+}
+
+/// Marks whose character style is gone (deleted since), or has a name longer than a mark takes,
+/// show and save with none of their own: on the page they already have none, and
+/// `footnote.options` refuses such a style once the marks change, after the dialog has closed.
+pub(super) fn drop_unusable_mark_styles(app: &DesignApp, d: &mut Dialog) {
+    let n = d.n("markCount").unwrap_or(0.0).clamp(0.0, designcraft_doc::MAX_CUSTOM_MARKS as f64) as usize;
+    let Some(doc) = app.session.active().map(|st| &st.doc) else { return };
+    for i in 0..n {
+        let key = format!("mark.{i}.charStyle");
+        let style = d.s(&key);
+        if style.is_empty() || style == designcraft_doc::NO_CHAR_STYLE {
+            continue;
+        }
+        if style.chars().count() > designcraft_doc::MAX_MARK_STYLE_CHARS || doc.styles.char_style(&style).is_none() {
+            d.fields.insert(key, json!(designcraft_doc::NO_CHAR_STYLE));
+        }
+    }
+}
+
+/// Footnote Options › Custom › Add Mark: an empty row at the end (at most [`MAX_CUSTOM_MARKS`]).
+///
+/// [`MAX_CUSTOM_MARKS`]: designcraft_doc::MAX_CUSTOM_MARKS
+pub(super) fn add_mark_row(d: &mut Dialog) {
+    let n = d.n("markCount").unwrap_or(0.0).clamp(0.0, designcraft_doc::MAX_CUSTOM_MARKS as f64) as usize;
+    if n >= designcraft_doc::MAX_CUSTOM_MARKS {
+        return;
+    }
+    d.fields.insert(format!("mark.{n}.text"), json!(""));
+    d.fields.insert(format!("mark.{n}.charStyle"), json!(designcraft_doc::NO_CHAR_STYLE));
+    d.fields.insert("markCount".into(), json!(n + 1));
+}
+
+/// Footnote Options › Custom › −: row `r` goes and the later rows move up one.
+pub(super) fn remove_mark_row(d: &mut Dialog, r: usize) {
+    let n = d.n("markCount").unwrap_or(0.0).clamp(0.0, designcraft_doc::MAX_CUSTOM_MARKS as f64) as usize;
+    if r >= n {
+        return;
+    }
+    for i in r..n - 1 {
+        for f in ["text", "charStyle"] {
+            let next = d.fields.get(&format!("mark.{}.{f}", i + 1)).cloned().unwrap_or(Value::Null);
+            d.fields.insert(format!("mark.{i}.{f}"), next);
+        }
+    }
+    for f in ["text", "charStyle"] {
+        d.fields.remove(&format!("mark.{}.{f}", n - 1));
+    }
+    d.fields.insert("markCount".into(), json!(n - 1));
 }
 
 /// One parameter of a command, parsed from its params documentation

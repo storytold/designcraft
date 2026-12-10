@@ -356,6 +356,12 @@ fn overrun_word_break(a: &Glyph, b: &Glyph, sp: &Spacing) -> bool {
         && (a.break_after == Some(true) || cjk_break(a, b, sp))
 }
 
+/// A space the line may break at. The Single-line Composer measures any other space as a box, so
+/// it takes room at the line's end too.
+pub(crate) fn is_break_space(g: &Glyph) -> bool {
+    g.is_space() && !g.no_break && g.break_after != Some(false)
+}
+
 pub fn is_forced(c: char) -> bool {
     use designcraft_doc::story::{FORCED_LINE_BREAK, is_break_char};
     c == FORCED_LINE_BREAK || is_break_char(c)
@@ -1179,7 +1185,7 @@ pub fn greedy(
                 brk = Some((i + 1, false, true));
                 break;
             }
-            if g.is_space() && !g.no_break && g.break_after != Some(false) {
+            if is_break_space(g) {
                 if sp.justify {
                     shrink += sp.space_elastic(g).1;
                 }
