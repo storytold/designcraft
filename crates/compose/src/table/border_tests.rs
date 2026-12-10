@@ -852,3 +852,45 @@ fn merged_and_bottom_justified_borderless_tables_keep_accurate_gridlines() {
     assert_eq!(frag.gridlines.len(), 4);
     assert!(frag.gridlines.iter().all(|(a, b)| a.y >= frag.rect.y0 - 1e-6 && b.y <= frag.rect.y1 + 1e-6));
 }
+
+#[test]
+fn zero_height_row_emits_single_coincident_gridline_without_merging_across_gaps() {
+    // 1) Zero-height first row must not emit duplicate coincident top horizontal gridlines.
+    let mut table = rule_table(2, 1, 0, 0);
+    table.rows[0].mode = RowHeightMode::Exactly;
+    table.rows[0].height = 0.0;
+    table.rows[1].mode = RowHeightMode::Exactly;
+    table.rows[1].height = 20.0;
+    for cell in &mut table.cells {
+        cell.border_overrides = [true; 4];
+        cell.stroke_defined = [true; 4];
+    }
+    let frag = &compose_table(table).frames[0].tables[0];
+    assert!(frag.strokes.is_empty());
+    assert_no_overlapping_gridlines(&frag.gridlines);
+    let h: Vec<_> = frag.gridlines.iter().filter(|(a, b)| a.y == b.y).copied().collect();
+    let v: Vec<_> = frag.gridlines.iter().filter(|(a, b)| a.x == b.x).copied().collect();
+    assert_eq!(h.len(), 2, "expected top emitted once + bottom: {h:?}");
+    assert_eq!(v.len(), 2, "expected left + right: {v:?}");
+
+    // 2) Gaps at a shared coordinate separated by a visible stroke stay separate spans.
+    let mut gapped = rule_table(2, 3, 0, 0);
+    gapped.rows[0].mode = RowHeightMode::Exactly;
+    gapped.rows[0].height = 0.0;
+    gapped.rows[1].mode = RowHeightMode::Exactly;
+    gapped.rows[1].height = 20.0;
+    for r in 0..2 {
+        for c in 0..3 {
+            gapped.cell_mut(r, c).unwrap().border_overrides = [true; 4];
+            gapped.cell_mut(r, c).unwrap().stroke_defined = [true; 4];
+        }
+    }
+    set_rule(&mut gapped, 0, 1, 0, 1.0, 5);
+    set_rule(&mut gapped, 0, 1, 2, 1.0, 5);
+    set_rule(&mut gapped, 1, 1, 0, 1.0, 5);
+    let frag = &compose_table(gapped).frames[0].tables[0];
+    assert_no_overlapping_gridlines(&frag.gridlines);
+    let top_h: Vec<_> = frag.gridlines.iter().filter(|(a, b)| a.y == b.y && (a.y - frag.rect.y0).abs() < 1e-6).copied().collect();
+    assert_eq!(top_h.len(), 2, "cols 0 and 2 remain separated across col 1's visible stroke: {top_h:?}");
+    assert!(top_h[0].1.x < top_h[1].0.x);
+}

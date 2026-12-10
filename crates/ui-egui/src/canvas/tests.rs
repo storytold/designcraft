@@ -5274,12 +5274,12 @@ fn missing_swatch_table_gridlines_clear_when_swatch_is_created_without_clearing_
     let col = frames::layer_color(&doc, it);
     let frag = &app.session.cache.get(&doc, sid, None).frames[0].tables[0];
     let initial = frames::table_gridlines(&doc, &app.session.cache, it);
-    assert!(!initial.is_empty());
+    assert_eq!(initial.len(), 6, "missing-swatch segments coalesce like zero-weight gridlines: {initial:?}");
     let h_len: f64 = initial.iter().filter(|(a, b)| (a.y - b.y).abs() < 1e-6).map(|(a, b)| (b.x - a.x).abs()).sum();
     let v_len: f64 = initial.iter().filter(|(a, b)| (a.x - b.x).abs() < 1e-6).map(|(a, b)| (b.y - a.y).abs()).sum();
     assert!((h_len - 3.0 * frag.rect.width()).abs() < 1e-6);
     assert!((v_len - 3.0 * frag.rect.height()).abs() < 1e-6);
-    assert_eq!(table_gridline_segments(&mut app, window, col).len(), initial.len());
+    assert_eq!(table_gridline_segments(&mut app, window, col).len(), 6);
 
     app.run("swatch.create", json!({"name": "PendingSwatch", "color": "#108080"})).unwrap();
     let doc = app.session.doc().unwrap().doc.clone();
@@ -5290,8 +5290,8 @@ fn missing_swatch_table_gridlines_clear_when_swatch_is_created_without_clearing_
     app.run("edit.undo", json!({})).unwrap();
     let doc = app.session.doc().unwrap().doc.clone();
     let it = out_frame(&doc, fid);
-    assert_eq!(frames::table_gridlines(&doc, &app.session.cache, it).len(), initial.len(), "undoing swatch creation restores fallback gridlines");
-    assert_eq!(table_gridline_segments(&mut app, window, col).len(), initial.len());
+    assert_eq!(frames::table_gridlines(&doc, &app.session.cache, it).len(), 6, "undoing swatch creation restores fallback gridlines");
+    assert_eq!(table_gridline_segments(&mut app, window, col).len(), 6);
 }
 
 #[test]
@@ -5451,7 +5451,7 @@ fn anchored_text_frame_borderless_table_shows_gridlines_and_respects_visibility(
 #[test]
 fn parent_page_borderless_table_shows_gridlines_on_document_page() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"facingPages": false})).unwrap();
+    app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
     app.run("layout.parents.edit", json!({"on": true, "parent": "A-Parent"})).unwrap();
     let fid =
         app.run("frame.create", json!({"spread": {"kind": "parent", "index": 0}, "rect": [100, 100, 360, 300], "content": "text"})).unwrap()["id"]
@@ -5464,11 +5464,23 @@ fn parent_page_borderless_table_shows_gridlines_on_document_page() {
     app.run("edit.deselectAll", json!({})).unwrap();
 
     let doc = app.session.doc().unwrap().doc.clone();
-    assert!(doc.spreads[0].items.is_empty());
+    assert!(doc.spreads[0].items.is_empty() && doc.spreads[1].items.is_empty());
     let parent_item = out_frame(&doc, fid);
     let col = frames::layer_color(&doc, parent_item);
+    let want = col.gamma_multiply(0.4);
+    let layout = CanvasLayout::new(&doc, false);
+    assert_eq!(layout.slots.len(), 2);
     let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
-    assert_eq!(table_gridline_segments(&mut app, window, col).len(), 6, "parent borderless table shows gridlines on document page");
+    for slot in &layout.slots {
+        let xf = Xf { min: Pos2::ZERO, origin: Point::new(slot.bounds.x0 - 20.0, slot.bounds.y0 - 20.0), zoom: 1.0, rot: 0, pivot: window.center() };
+        let ctx = crate::test_window::context();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+            draw_frames(&app, &ui.painter_at(window), &xf, &doc, &layout);
+        });
+        out.textures_delta.clear();
+        let segs = out.shapes.iter().filter(|s| matches!(s.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == want)).count();
+        assert_eq!(segs, 6, "parent borderless table shows gridlines on {:?}", slot.spread);
+    }
 
     app.ui.frame_edges = false;
     assert!(table_gridline_segments(&mut app, window, col).is_empty());
@@ -5484,4 +5496,123 @@ fn parent_page_borderless_table_shows_gridlines_on_document_page() {
         st.revision += 1;
     }
     assert!(table_gridline_segments(&mut app, window, col).is_empty(), "hidden parent item hides gridlines on document page");
+}
+
+#[test]
+fn negative_space_before_borderless_table_shows_gridlines_above_frame() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let fid = app.run("frame.create", json!({"rect": [100, 100, 220, 260], "content": "text", "text": "A\n"})).unwrap()["id"].as_u64().unwrap();
+    let tid = app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    app.run("table.select", json!({"table": tid, "frame": fid, "what": "table"})).unwrap();
+    app.run("table.setCell", json!({"stroke": {"weight": 0}})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    {
+        let st = app.session.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sid = out_frame(doc, fid).text_frame().unwrap().story;
+        let story = doc.story_mut(sid).unwrap();
+        let table = std::sync::Arc::make_mut(story.tables.get_mut(&tid).unwrap());
+        table.options.space_before = -80.0;
+        story.rev = story.rev.wrapping_add(1);
+        st.revision += 1;
+    }
+
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = CanvasLayout::new(&doc, false);
+    let it = out_frame(&doc, fid);
+    let sid = it.text_frame().unwrap().story;
+    let col = frames::layer_color(&doc, it);
+    let (a, _) = item_canvas_xf(&doc, &layout, it.id).unwrap();
+    let frame = a.transform_rect_bbox(it.bounds());
+    let frag = &app.session.cache.get(&doc, sid, None).frames[0].tables[0];
+    let table_top = (a * doc.text_xf(it)).transform_rect_bbox(frag.rect).y0;
+    assert!(table_top < frame.y0 - 44.0, "table extends past the 36+8pt text margin above frame: {table_top} vs {}", frame.y0);
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 20.0));
+    let xf = Xf { min: Pos2::ZERO, origin: Point::new(frame.x0 - 20.0, table_top - 4.0), zoom: 1.0, rot: 0, pivot: window.center() };
+    let paint_at = |view_xf: Xf| {
+        let ctx = crate::test_window::context();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+            draw_frames(&app, &ui.painter_at(window), &view_xf, &doc, &layout);
+        });
+        out.textures_delta.clear();
+        let paths = out.shapes.iter().filter(|s| matches!(s.shape, egui::Shape::Path(_))).count();
+        let want = col.gamma_multiply(0.4);
+        let segs: Vec<_> = out
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == want => Some(points),
+                _ => None,
+            })
+            .collect();
+        (paths, segs)
+    };
+
+    let (paths, segs) = paint_at(xf);
+    assert_eq!(paths, 0, "the frame lies strictly below the viewport");
+    assert!(!segs.is_empty(), "gridlines extending above frame via negative spaceBefore must still paint");
+    for [q0, q1] in segs {
+        assert!(Rect::from_two_pos(q0, q1).expand(1.0).intersects(window));
+    }
+
+    let far = Xf { origin: Point::new(frame.x0 - 20.0, frame.y0 - 300.0), ..xf };
+    app.session.cache.clear();
+    let (_, far_segs) = paint_at(far);
+    assert!(far_segs.is_empty());
+    assert!(app.session.cache.composed_for(&doc, sid).is_none(), "offscreen table stories remain culled without composition");
+}
+
+#[test]
+fn paste_into_borderless_table_shows_clipped_gridlines_without_child_outline() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let tf_id = app.run("frame.create", json!({"rect": [100, 100, 340, 260], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+    let tid = app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    app.run("table.select", json!({"table": tid, "frame": tf_id, "what": "table"})).unwrap();
+    app.run("table.setCell", json!({"stroke": {"weight": 0}})).unwrap();
+    app.run("selection.set", json!({"ids": [tf_id]})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
+    app.run("edit.clear", json!({})).unwrap();
+
+    let clip_id = app.run("frame.create", json!({"rect": [140, 110, 240, 210]})).unwrap()["id"].as_u64().unwrap();
+    app.run("selection.set", json!({"ids": [clip_id]})).unwrap();
+    app.run("edit.pasteInto", json!({})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let doc = app.session.doc().unwrap().doc.clone();
+    let clip_it = out_frame(&doc, clip_id);
+    assert!(clip_it.has_nested_items());
+    let col = frames::layer_color(&doc, clip_it);
+    let layout = CanvasLayout::new(&doc, false);
+    let (a, _) = item_canvas_xf(&doc, &layout, clip_it.id).unwrap();
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    let slot = &layout.slots[0];
+    let xf = Xf { min: Pos2::ZERO, origin: Point::new(slot.bounds.x0 - 20.0, slot.bounds.y0 - 20.0), zoom: 1.0, rot: 0, pivot: window.center() };
+    let clip_screen = xf.rect(a.transform_rect_bbox(clip_it.bounds())).expand(1.5);
+
+    let ctx = crate::test_window::context();
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+        draw_frames(&app, &ui.painter_at(window), &xf, &doc, &layout);
+    });
+    out.textures_delta.clear();
+    let paths = out.shapes.iter().filter(|s| matches!(s.shape, egui::Shape::Path(_))).count();
+    assert_eq!(paths, 1, "only the clipping frame's own outline draws (#2345)");
+
+    let want = col.gamma_multiply(0.4);
+    let segs: Vec<_> = out
+        .shapes
+        .into_iter()
+        .filter_map(|s| match s.shape {
+            egui::Shape::LineSegment { points, stroke } if stroke.color == want => Some(points),
+            _ => None,
+        })
+        .collect();
+    assert!(!segs.is_empty(), "borderless table inside Paste Into frame must draw gridlines");
+    for [p0, p1] in &segs {
+        assert!(clip_screen.contains(*p0) && clip_screen.contains(*p1), "clipped gridline outside frame: {p0:?} -> {p1:?} in {clip_screen:?}");
+        assert!((p1.x - p0.x).abs() <= 100.5 && (p1.y - p0.y).abs() <= 100.5, "gridline was not clipped to the 100x100 host: {p0:?} -> {p1:?}");
+    }
 }

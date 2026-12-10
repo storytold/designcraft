@@ -917,20 +917,43 @@ fn push_boundary_stroke(
     *previous = Some(source);
 }
 
-fn push_gridline(gridlines: &mut Vec<(Point, Point)>, prev: &mut bool, a: Point, b: Point) {
-    if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite() || a == b {
-        *prev = false;
-        return;
+/// Normalize, merge coincident/overlapping/touching axis-aligned gridline spans, and drop zero-length runs.
+pub fn coalesce_gridlines(segs: &mut Vec<(Point, Point)>) {
+    let norm = |v: f64| if v == 0.0 { 0.0 } else { v };
+    let mut horiz: Vec<(f64, f64, f64)> = Vec::new();
+    let mut vert: Vec<(f64, f64, f64)> = Vec::new();
+    let mut other: Vec<(Point, Point)> = Vec::new();
+    for &(a, b) in segs.iter() {
+        if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite() || a == b {
+            continue;
+        }
+        if a.y == b.y {
+            horiz.push((norm(a.y), norm(a.x.min(b.x)), norm(a.x.max(b.x))));
+        } else if a.x == b.x {
+            vert.push((norm(a.x), norm(a.y.min(b.y)), norm(a.y.max(b.y))));
+        } else {
+            other.push((a, b));
+        }
     }
-    if *prev
-        && let Some(last) = gridlines.last_mut()
-        && last.1 == a
-    {
-        last.1 = b;
-    } else {
-        gridlines.push((a, b));
-    }
-    *prev = true;
+    let merge_axis = |runs: &mut Vec<(f64, f64, f64)>| {
+        runs.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then_with(|| a.2.total_cmp(&b.2)));
+        let mut out: Vec<(f64, f64, f64)> = Vec::with_capacity(runs.len());
+        for &(fixed, start, end) in runs.iter() {
+            if let Some(last) = out.last_mut()
+                && (last.0 - fixed).abs() <= 1e-9
+                && start <= last.2 + 1e-6
+            {
+                last.2 = last.2.max(end);
+            } else {
+                out.push((fixed, start, end));
+            }
+        }
+        out
+    };
+    segs.clear();
+    segs.extend(merge_axis(&mut horiz).into_iter().map(|(y, x0, x1)| (Point::new(x0, y), Point::new(x1, y))));
+    segs.extend(merge_axis(&mut vert).into_iter().map(|(x, y0, y1)| (Point::new(x, y0), Point::new(x, y1))));
+    segs.extend(other);
 }
 
 /// Visit each displayed grid boundary once, including boundaries between repeated headers /
@@ -963,7 +986,6 @@ fn fragment_strokes(
         let pattern =
             if before.is_some_and(|row| body.contains(&row.0)) && after.is_some_and(|row| body.contains(&row.0)) { row_stroke } else { None };
         let mut previous = None;
-        let mut prev_grid = false;
         for physical_col in 0..nc {
             let c = if rtl { nc - physical_col - 1 } else { physical_col };
             let above = before.and_then(|row| owner(row.0, c));
@@ -971,28 +993,23 @@ fn fragment_strokes(
             let pair = (above.map(|v| v.0), below.map(|v| v.0));
             if pair.0 == pair.1 {
                 previous = None;
-                prev_grid = false;
                 continue;
             }
             let (Some(a), Some(b)) = (x(c), x(c + 1)) else {
                 previous = None;
-                prev_grid = false;
                 continue;
             };
             let (p0, p1) = (Point::new(a.min(b), y), Point::new(a.max(b), y));
             let edge = boundary_stroke(table, above, below, 2, 0, pattern);
             push_boundary_stroke(&mut strokes, &mut previous, p0, p1, edge);
             if edge.is_none_or(|(s, _, _)| !s.is_visible()) {
-                push_gridline(&mut gridlines, &mut prev_grid, p0, p1);
-            } else {
-                prev_grid = false;
+                gridlines.push((p0, p1));
             }
         }
     }
     for boundary in 0..=nc {
         let Some(x) = x(boundary) else { continue };
         let mut previous = None;
-        let mut prev_grid = false;
         for &(r, y, _) in rows {
             let before = boundary.checked_sub(1).and_then(|c| owner(r, c));
             let after = (boundary < nc).then(|| owner(r, boundary)).flatten();
@@ -1000,26 +1017,25 @@ fn fragment_strokes(
             let pair = (left.map(|v| v.0), right.map(|v| v.0));
             if pair.0 == pair.1 {
                 previous = None;
-                prev_grid = false;
                 continue;
             }
             let Some(&height) = heights.get(r) else {
                 previous = None;
-                prev_grid = false;
                 continue;
             };
             let (p0, p1) = (Point::new(x, y), Point::new(x, y + height));
             let edge = boundary_stroke(table, left, right, 3, 1, if body.contains(&r) { column_stroke } else { None });
             push_boundary_stroke(&mut strokes, &mut previous, p0, p1, edge);
             if edge.is_none_or(|(s, _, _)| !s.is_visible()) {
-                push_gridline(&mut gridlines, &mut prev_grid, p0, p1);
-            } else {
-                prev_grid = false;
+                gridlines.push((p0, p1));
             }
         }
     }
     // Shared edges have a single winner; retain the documented priority at crossings too.
     strokes.sort_by_key(|(_, priority)| *priority);
+    if !gridlines.is_empty() {
+        coalesce_gridlines(&mut gridlines);
+    }
     (strokes.into_iter().map(|(stroke, _)| stroke).collect(), gridlines)
 }
 
