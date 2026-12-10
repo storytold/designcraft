@@ -2574,8 +2574,9 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 }
             };
             if r["pending"].as_bool() == Some(true) {
-                // Sending now; the dialog's settings wait for what the spooler says.
-                app.printing = Some(d);
+                // Sending now: `poll_print` reports the outcome, and reopens this dialog with the
+                // spooler's reason if the print was refused.
+                app.watch_print(&r, Some(d));
                 return Ok(r);
             }
             let printer = r["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "the default printer"));

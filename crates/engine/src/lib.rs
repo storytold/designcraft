@@ -614,6 +614,35 @@ impl Default for Session {
 }
 
 impl Session {
+    /// A print the spooler is still sending (`file.print {background: true}`): the window must not
+    /// be closed over it, or the in-process submission and the print driver's own dialog die with
+    /// the process (#3819).
+    pub fn print_in_flight(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.print_job.as_ref().is_some_and(|job| job.running())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
+    /// Wait up to `timeout` for a print the spooler is still sending to leave the process: `true`
+    /// when nothing is being sent any more. A quit waits here, so the pages are the spooler's before
+    /// the process goes (#3819).
+    pub fn wait_for_print(&self, timeout: std::time::Duration) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.print_job.as_ref().is_none_or(|job| job.wait(timeout))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = timeout;
+            true
+        }
+    }
+
     /// The name `file.new` gives the next document without a title (New Document shows it).
     pub fn next_untitled_title(&self) -> String {
         format!("Untitled-{}", self.untitled.saturating_add(1))

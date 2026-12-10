@@ -20,6 +20,7 @@ mod input;
 mod keys;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod opening;
+pub(crate) mod print;
 mod quit;
 mod screenshot;
 mod view;
@@ -194,6 +195,7 @@ impl DesignApp {
             idml_loss_accepted: Default::default(),
             waiting_save: None,
             printing: None,
+            quit_print_since: None,
             #[cfg(not(target_arch = "wasm32"))]
             opening: Vec::new(),
             cursors: cursors::Images::default(),

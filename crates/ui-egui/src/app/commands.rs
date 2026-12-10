@@ -35,8 +35,29 @@ impl DesignApp {
         {
             p.entry("spread").or_insert(json!(spread));
         }
+        // An agent's or MCP's `file.print` runs inside a frame (the control channel drains here):
+        // sending from this thread would hold the window, and the print driver's own dialog with it
+        // — the bug this print path exists to close (#3819). The Print dialog asks for the
+        // background path itself; the channel doesn't know to, so it is given it here, and
+        // `poll_print` reports the outcome wherever the print came from.
+        let params = if id == "file.print" && self.in_control && params.get("background").is_none() {
+            let mut params = params;
+            if let Some(o) = params.as_object_mut() {
+                o.insert("background".into(), json!(true));
+            }
+            params
+        } else {
+            params
+        };
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         self.after_engine();
+        // A print sent on a thread of its own is watched until its answer is read, whoever started
+        // it: nothing else asks `file.printProgress`, and until it is read no print may start.
+        if id == "file.print"
+            && let Ok(answer) = &r
+        {
+            self.watch_print(answer, None);
+        }
         // Where a save or an open gave the document its file, that path is resolved once here, in
         // the I/O path that just ran (#2712): resolving can block on an unreachable share, and the
         // export-name proposal reads the cache alone rather than paying that on the UI thread. A

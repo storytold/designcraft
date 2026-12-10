@@ -381,9 +381,13 @@ pub struct DesignApp {
     /// A save asked for while the open-time checks of the document's linked files run: it runs
     /// once they are done, so the first save already writes the links they confirm.
     pub(crate) waiting_save: Option<WaitingSave>,
-    /// The Print dialog's settings while `file.print {background: true}` sends them: the outcome
-    /// reopens it with the spooler's reason when the print was refused ([`DesignApp::poll_print`]).
-    pub(crate) printing: Option<dialogs::Dialog>,
+    /// The print `file.print {background: true}` left sending: the Print dialog's settings, which a
+    /// refusal reopens with the spooler's reason, and the job's id, so only its own answer is
+    /// reported ([`DesignApp::poll_print`]).
+    pub(crate) printing: Option<app::print::Watch>,
+    /// `now_ms` when a quit began waiting for a print still sending: the wait is bounded, so a print
+    /// driver's dialog nobody answers cannot pin the window open ([`DesignApp::print_holds_quit`]).
+    pub(crate) quit_print_since: Option<f64>,
     /// Document files being read on worker threads, in the order they were asked for.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) opening: Vec<app::opening::Opening>,

@@ -327,6 +327,65 @@ mod tests {
         assert_eq!(kit::draft(&h).s("coverImage"), "cover.png", "the field can be typed over");
     }
 
+    /// Regression (#3819, carried over from the retired `private/print-ok` branch): one OK press accepts the Print
+    /// dialog. The pages go out on a thread of its own, so the pass that takes the press never waits for the spooler —
+    /// the window keeps painting, a second press is never needed, and the outcome arrives through the poll. The other
+    /// branch deferred the print a pass to get the same press; this design gets it without the delay, so the assertion
+    /// that moves is only when the pages are sent: here the press starts them at once, off the interface thread.
+    #[test]
+    fn print_one_ok_press_accepts_the_dialog_before_the_pages_are_sent() {
+        // One gate, one test at a time; and the spooler holds the submission, so the test never prints and can look at
+        // the interface while it sends.
+        let _print_tests = designcraft_engine::cmd::print_testing::serialize();
+        let held = designcraft_engine::cmd::print_testing::hold_next_print();
+        let mut app = kit::app(1, false);
+        crate::dialogs::open_print(&mut app);
+        let mut h = kit::harness(app);
+        let _ = h.get_by_role_and_label(Role::Dialog, "Print");
+        // Copies typed and left with the caret still in it, as a person leaves the form: the modal's drafts rule holds OK
+        // only for a draft that does not parse, and these two fields are text, whose drafts always do.
+        kit::type_into(&mut h, "Copies:", 0, "2");
+        assert_eq!(kit::draft(&h).s("copies"), "2");
+        assert!(!kit::disabled(&h, BUTTON, "OK", 0), "OK is live with a typed field in the dialog");
+        // The press and its release, with no further pass: the pass that carries the click is the whole of it.
+        kit::press(&mut h, BUTTON, "OK", 0);
+        assert!(h.state().ui.dialog.is_none(), "one OK press accepts the Print dialog");
+        let print = kit::journal(&h, "file.print");
+        assert_eq!(print.len(), 1, "the press sends the print, once");
+        assert_eq!(print[0].1["background"], true, "it goes out on a thread of its own, so the press's pass never waits");
+        let id = h.state().printing.as_ref().expect("the print is watched until its answer is read").id;
+        assert!(h.state().ui.dialog.is_none(), "nothing reopens the dialog while the pages are sending");
+        // The spooler takes them: the poll reports what was sent, once, and reading the answer clears the slot.
+        held.wait_until_held();
+        assert!(!held.ran_here(), "the print ran on the interface thread, where the driver's own dialog cannot pump (#3819)");
+        held.release();
+        assert!(h.state().session.wait_for_print(std::time::Duration::from_secs(30)), "the submission returned");
+        let ctx = h.ctx.clone();
+        h.state_mut().poll_print(&ctx);
+        assert_eq!(h.state().ui.status, "Sent 1 page(s) to the default printer");
+        assert!(h.state().printing.is_none(), "the answer is read once, and the slot is free for the next print");
+        let after = h.state_mut().session.execute("file.printProgress", &json!({})).unwrap();
+        assert!(after["id"].is_null(), "job {id} was read, so the slot names no job: {after}");
+    }
+
+    /// A print the export refuses (a page the document doesn't have) reopens the Print dialog with the reason in the
+    /// press's own pass, as it always did: nothing is sent, and the press is not lost on the way.
+    #[test]
+    fn print_one_ok_press_reopens_the_dialog_when_the_pages_are_refused() {
+        let mut app = kit::app(1, false);
+        crate::dialogs::open_print(&mut app);
+        let mut h = kit::harness(app);
+        let _ = h.get_by_role_and_label(Role::Dialog, "Print");
+        kit::click(&mut h, RADIO, "Range:", 0);
+        kit::type_and_commit(&mut h, "Pages:", 0, "9-9");
+        kit::press(&mut h, BUTTON, "OK", 0);
+        let d = kit::draft(&h);
+        assert_eq!(d.id, "print");
+        assert!(d.s("status").contains("page 9 does not exist"), "{:?}", d.s("status"));
+        assert!(kit::journal(&h, "file.print").is_empty(), "the refused print is not a print");
+        assert!(h.state().printing.is_none(), "nothing is watched: nothing was sent");
+    }
+
     /// Regression: Print keeps the printer, copies, page range and flags in the draft and shows why a print failed.
     #[test]
     fn print_edits_the_draft_and_shows_a_refusal() {

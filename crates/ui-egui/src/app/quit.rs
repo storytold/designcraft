@@ -18,6 +18,13 @@ impl DesignApp {
             ctx.request_repaint();
             return;
         }
+        // A print the spooler is still sending is not dropped with the process (#3819): quitting
+        // keeps the window open until the pages have gone, saying so, and only a wait that outlives
+        // its bound goes on without them.
+        let asked = close_requested || self.close_requested_pending || self.quit_requested;
+        if asked && self.print_holds_quit(ctx) {
+            return;
+        }
         let replay_close = std::mem::take(&mut self.close_requested_pending);
         if std::mem::take(&mut self.quit_requested) || replay_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

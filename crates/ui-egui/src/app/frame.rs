@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "wasm32"))]
 use super::json;
 use super::{DesignApp, canvas, chrome, new_document, now_ms, theme, updates_ui};
 
@@ -126,41 +127,6 @@ impl DesignApp {
         }
         self.last_time = now;
         self.issue_screenshots(ctx);
-    }
-
-    /// Report what the background submission File › Print started has done (#3819). Sending runs on
-    /// a thread of its own so this window keeps answering — and so the print driver's own dialog
-    /// gets its messages — while the spooler works; this says what was sent, and a refusal reopens
-    /// the Print dialog with the spooler's reason, where a print refused before it was sent leaves
-    /// it.
-    fn poll_print(&mut self, ctx: &egui::Context) {
-        if self.printing.is_none() {
-            return;
-        }
-        let Ok(v) = self.session.execute("file.printProgress", &json!({})) else { return };
-        if v["pending"].as_bool() == Some(true) {
-            // The job has no interface to ask for a frame of its own: look again shortly.
-            ctx.request_repaint_after(std::time::Duration::from_millis(150));
-            return;
-        }
-        let Some(d) = self.printing.take() else { return };
-        if let Some(error) = v["error"].as_str() {
-            if self.ui.dialog.is_none() {
-                let mut d = d;
-                d.fields.insert("status".into(), json!(error));
-                self.ui.dialog = Some(d);
-            } else {
-                // Another dialog is up: its own answer must not be replaced, so say it beside it.
-                self.status_error("Print", error);
-            }
-            return;
-        }
-        let printer = v["printer"].as_str().unwrap_or_else(|| crate::i18n::tr(&self.ui.language, "the default printer"));
-        self.status(
-            crate::i18n::tr(&self.ui.language, "Sent {count} page(s) to {printer}")
-                .replace("{count}", &v["pages"].to_string())
-                .replace("{printer}", printer),
-        );
     }
 
     /// Take what the background recovery writer finished: its checkpoints, and what failed.

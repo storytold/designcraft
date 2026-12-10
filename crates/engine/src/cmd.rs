@@ -59,6 +59,9 @@ mod prepress;
 mod print;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use print::PrintJob;
+/// The print path's handshake for tests in the app's crates (`testing` feature).
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+pub use print::testing as print_testing;
 mod qr;
 mod rulers;
 mod scripts;
