@@ -1726,6 +1726,15 @@ pub(crate) fn replace_dialog(app: &mut DesignApp, d: Dialog) {
     app.ui.dialog = Some(d);
 }
 
+/// Ends the preview of the open dialog, if it has one, before another dialog reads the document
+/// to open in its place: the values shown are the document's own, not the preview's.
+pub(crate) fn end_open_dialog_preview(app: &mut DesignApp) {
+    if let Some(mut old) = app.ui.dialog.take() {
+        end_dialog_preview(app, &mut old);
+        app.ui.dialog = Some(old);
+    }
+}
+
 /// Records the document and the interaction a dialog's preview was just begun in.
 pub(crate) fn record_preview_owner(app: &DesignApp, d: &mut Dialog) {
     let st = app.session.active();
@@ -1743,6 +1752,13 @@ fn is_preview_interaction(st: &designcraft_engine::DocState, d: &Dialog) -> bool
     d.fields.get(PREVIEW_INTERACTION).and_then(Value::as_u64) == Some(it.id)
 }
 
+/// Whether the open dialog's preview owns the active document's open interaction, so that
+/// replacing the dialog ends it.
+pub(crate) fn open_dialog_owns_interaction(app: &DesignApp) -> bool {
+    let (Some(d), Some(st)) = (app.ui.dialog.as_ref(), app.session.active()) else { return false };
+    d.fields.get(PREVIEW_DOC).and_then(Value::as_u64) == Some(st.uid) && is_preview_interaction(st, d)
+}
+
 /// The status line while a dialog's preview is shown in a document that is not the active one.
 const PREVIEW_IN_OTHER_DOCUMENT: &str = "The preview is shown in another document. Switch back to that document to change it.";
 
@@ -1755,7 +1771,7 @@ const PREVIEW_REPLACED: &str = "Finish the action in progress in this document t
 /// Removes the status line that waited for another gesture to end, once Preview is turned off: no
 /// update waits any more. A dialog whose preview was never shown records no document, so this runs
 /// whether or not the dialog owns a preview. Validation errors and `PREVIEW_ENDED` stay.
-fn clear_preview_replaced(d: &mut Dialog) {
+pub(crate) fn clear_preview_replaced(d: &mut Dialog) {
     if d.fields.get("status").and_then(Value::as_str) == Some(PREVIEW_REPLACED) {
         d.fields.remove("status");
     }
@@ -1908,9 +1924,10 @@ fn text_frame_baseline_grid(d: &Dialog, bad: &dyn Fn(&str) -> String) -> Result<
 
 fn confirm_text_frame_options(app: &mut DesignApp, d: &mut Dialog) -> Result<Value, String> {
     seed_text_frame_options(app, d);
-    // The preview goes; the options are set once, as one undo step.
+    // The preview goes from its document; the options are set once, as one undo step. The dialog
+    // keeps that document, so a refused value does not move the preview elsewhere.
     if d.fields.contains_key(PREVIEWED) {
-        end_dialog_preview(app, d);
+        take_off_dialog_preview(app, d);
     }
     let p = text_frame_params(app, d)?;
     if p.keys().all(|k| k == "ids") {
@@ -2112,6 +2129,7 @@ pub fn frame_size_dialog(app: &DesignApp, params: Value) -> Dialog {
 /// spread being edited), as InDesign's do; "This page" narrows them to
 /// the page in view. The gutters are typed in the document's ruler unit.
 pub fn open_create_guides(app: &mut DesignApp) {
+    end_open_dialog_preview(app);
     let unit = doc_unit(app);
     let Some((spread, page)) = crate::canvas::current_spread_page(app) else { return };
     let gutter = json!(format_measure(12.0, unit));
@@ -2125,7 +2143,7 @@ pub fn open_create_guides(app: &mut DesignApp) {
             "where": target_description(app, spread, page)}),
     );
     d.unit = unit;
-    app.ui.dialog = Some(d);
+    replace_dialog(app, d);
 }
 
 /// "Page 4" / "Pages 4–5" / "Parent A-Parent": what a dialog's target choice refers to.
@@ -2146,6 +2164,7 @@ fn target_description(app: &DesignApp, spread: SpreadRef, page: usize) -> String
 /// Layout › Margins and Columns…: the margins and columns of the page in view (or of the parent
 /// spread while parents are edited), shown and typed in the document's ruler unit.
 pub fn open_margins_and_columns(app: &mut DesignApp) {
+    end_open_dialog_preview(app);
     let unit = doc_unit(app);
     let parent = crate::canvas::current_parent_page(app);
     let cur = crate::canvas::current_page(app).unwrap_or(0);
@@ -2181,7 +2200,7 @@ pub fn open_margins_and_columns(app: &mut DesignApp) {
     }
     let mut d = Dialog::new("marginsAndColumns", f);
     d.unit = unit;
-    app.ui.dialog = Some(d);
+    replace_dialog(app, d);
 }
 
 /// The margin fields of Margins and Columns: (key, label on a facing page, label on a single one).
@@ -2884,8 +2903,9 @@ pub fn confirm(app: &mut DesignApp) -> Result<Value, String> {
         d = refuse_ok_during_interaction(app, d)?;
     }
     if matches!(d.id.as_str(), "paragraphStyleOptions" | "characterStyleOptions") && d.fields.contains_key(PREVIEWED) {
-        // Restore the original before the ordinary command commits one undoable edit.
-        end_dialog_preview(app, &mut d);
+        // Restore the original before the ordinary command commits one undoable edit. The dialog
+        // keeps the document the preview was shown in, so a refused value does not move it.
+        take_off_dialog_preview(app, &mut d);
     }
     if d.id != "pdfImport" || !d.b("async") {
         app.cancel_pdf_import();
@@ -4444,7 +4464,8 @@ fn hyphenation_preview(app: &mut DesignApp, d: &mut Dialog) {
     }
 }
 
-/// The hyphenation settings a preview was refused for (not tried again until they change).
+/// The hyphenation settings a preview was refused for (not tried again until they change, or until
+/// the status line no longer shows the reason they were refused with).
 const PREVIEW_FAILED: &str = "previewFailed";
 
 /// The reason the preview of [`PREVIEW_FAILED`]'s settings was refused with.
@@ -4715,7 +4736,9 @@ fn toc_params(app: &DesignApp, d: &Dialog) -> Value {
     p
 }
 
-/// The params a previewing dialog shows on the page (its interaction is open while it is set).
+/// The params a previewing dialog shows on the page. Its interaction is open while it is set, until
+/// a gesture replaces it: the field stays set then, so the update that finds the gesture over can
+/// turn Preview off.
 const PREVIEWED: &str = "_previewed";
 /// The uid of the document a previewing dialog's preview is shown in.
 pub(crate) const PREVIEW_DOC: &str = "_previewDoc";

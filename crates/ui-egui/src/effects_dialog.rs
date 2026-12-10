@@ -10,7 +10,9 @@ use crate::dialogs::Dialog;
 
 /// The dialog's id.
 pub const ID: &str = "effects";
-/// The params a previewing dialog shows on the page (its interaction is open while it is set).
+/// The params a previewing dialog shows on the page. Its interaction is open while it is set, until
+/// a gesture replaces it: the field stays set then, so the update that finds the gesture over can
+/// turn Preview off.
 const PREVIEWED: &str = "_previewed";
 /// The uid of the document the dialog opened on: its `ids` are that document's objects.
 const DOC: &str = "_doc";
@@ -61,14 +63,20 @@ const FINISH_INTERACTION: &str = "Finish the action in progress before you open 
 
 /// Open the dialog on `page` for the selected objects, the page's effect turned on (as InDesign
 /// does when an effect is chosen from a menu). Nothing selected: a status message. While the
-/// document has an action in progress (a gesture, or another dialog's preview), the dialog does
-/// not open, the status line says why and the reason is returned.
+/// document has an action in progress (a gesture, or the preview of a dialog in another
+/// document), the dialog does not open, the status line says why and the reason is returned. The
+/// preview of the open dialog in this document ends first, as the dialog is replaced.
 pub fn open(app: &mut DesignApp, page: &str) -> Result<(), String> {
     let Some(st) = app.session.active() else { return Err("no document open".into()) };
-    if st.interaction.is_some() {
+    if st.interaction.is_some() && !crate::dialogs::open_dialog_owns_interaction(app) {
         app.status(crate::i18n::tr(&app.ui.language, FINISH_INTERACTION).to_string());
         return Err(FINISH_INTERACTION.into());
     }
+    if st.selection.items.first().and_then(|i| st.doc.item(*i)).is_some() {
+        // The object's effects are read as they are, not as the open dialog's preview shows them.
+        crate::dialogs::end_open_dialog_preview(app);
+    }
+    let Some(st) = app.session.active() else { return Err("no document open".into()) };
     let ids: Vec<u64> = st.selection.items.iter().map(|i| i.0).collect();
     let Some(it) = st.selection.items.first().and_then(|i| st.doc.item(*i)) else {
         app.status(crate::i18n::tr(&app.ui.language, "Select an object.").to_string());
@@ -207,8 +215,9 @@ fn other_document(app: &DesignApp, d: &Dialog) -> Option<&'static str> {
 }
 
 /// Apply: the preview goes and the settings are made once, as one undo step. While another
-/// document is active, or the dialog's document is closed, the dialog stays open with the reason
-/// on the status line and nothing changes.
+/// document is active, the dialog's document is closed, or it was reverted or its objects changed
+/// since the dialog opened, the dialog stays open with the reason on the status line and nothing
+/// changes.
 pub fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
     if let Some(e) = other_document(app, d) {
         let mut d = d.clone();
@@ -225,8 +234,9 @@ pub fn confirm(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
 
 /// Preview on: the effects show on the page (redone when a value changes); off: they go. The
 /// dialog records the document and interaction its preview is in, so Undo and Redo end it first.
-/// While a document other than the dialog's is active, nothing is previewed and the status line
-/// says why.
+/// While a document other than the dialog's is active, the dialog's document is closed, or it was
+/// reverted or its objects changed since the dialog opened, nothing is previewed and the status
+/// line says why.
 fn preview(app: &mut DesignApp, d: &mut Dialog) {
     let elsewhere = other_document(app, d);
     if elsewhere.is_none() {
@@ -243,6 +253,7 @@ fn preview(app: &mut DesignApp, d: &mut Dialog) {
             crate::dialogs::end_dialog_preview(app, d);
             d.fields.remove("status");
         }
+        crate::dialogs::clear_preview_replaced(d);
         if let Some(e) = elsewhere {
             d.fields.insert("status".into(), json!(e));
         }
