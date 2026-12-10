@@ -1109,14 +1109,14 @@ fn tagged_list_boundaries_nesting_and_embedded_content() {
     );
     assert_eq!(list_numberings(&bytes), ["Decimal", "Decimal"]);
 
-    // A blank non-list paragraph splits a list, whereas a blank list paragraph keeps one L.
+    // A blank non-list paragraph splits a list into two Ls (the numbering carries on: 1., 2.), whereas a blank list paragraph keeps one L.
     let mut d = doc_with_text("One\n\nTwo");
     let sid = *d.stories.keys().next().unwrap();
     let st = d.story_mut(sid).unwrap();
     st.paras[0].para.list_type = Some(ListType::Numbers);
     st.paras[2].para.list_type = Some(ListType::Numbers);
     let split = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
-    assert_eq!(structure(&split), "Document(L(LI(Lbl(1.)LBody(One)))L(LI(Lbl(1.)LBody(Two))))");
+    assert_eq!(structure(&split), "Document(L(LI(Lbl(1.)LBody(One)))L(LI(Lbl(2.)LBody(Two))))");
     d.story_mut(sid).unwrap().paras[1].para.list_type = Some(ListType::Numbers);
     let kept = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
     assert_eq!(structure(&kept), "Document(L(LI(Lbl(1.)LBody(One))LI(Lbl(2.)LBody(Two))))");
@@ -1143,7 +1143,7 @@ fn tagged_list_boundaries_nesting_and_embedded_content() {
     assert_eq!(structure(&deleted), "Document(L(LI(Lbl(•)LBody(One))LI(Lbl(•)LBody(Two))))");
     assert_eq!(list_numberings(&deleted), ["Disc"]);
 
-    // An intervening non-list column-break paragraph splits a numbered list into two L elements.
+    // An intervening non-list column-break paragraph splits a numbered list into two L elements; the numbering carries on.
     let mut d = doc_with_text(&format!("One\n{}\nTwo", designcraft_doc::story::COLUMN_BREAK));
     let fid = d.spreads[0].items[0].id;
     d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
@@ -1152,7 +1152,7 @@ fn tagged_list_boundaries_nesting_and_embedded_content() {
     st.paras[0].para.list_type = Some(ListType::Numbers);
     st.paras[2].para.list_type = Some(ListType::Numbers);
     let col_break = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
-    assert_eq!(structure(&col_break), "Document(L(LI(Lbl(1.)LBody(One)))L(LI(Lbl(1.)LBody(Two))))");
+    assert_eq!(structure(&col_break), "Document(L(LI(Lbl(1.)LBody(One)))L(LI(Lbl(2.)LBody(Two))))");
     assert_eq!(list_numberings(&col_break), ["Decimal", "Decimal"]);
 
     // A tracked-deleted blank paragraph keeps numbering continuous (1., 2.) and stays in one L.
@@ -1166,7 +1166,7 @@ fn tagged_list_boundaries_nesting_and_embedded_content() {
     assert_eq!(structure(&deleted_blank), "Document(L(LI(Lbl(1.)LBody(One))LI(Lbl(2.)LBody(Two))))");
     assert_eq!(list_numberings(&deleted_blank), ["Decimal"]);
 
-    // A non-list paragraph whose text is tracked-deleted without deleting its return restarts numbering and splits into two Ls.
+    // A non-list paragraph whose text is tracked-deleted without deleting its return splits the list into two Ls; the numbering carries on.
     let mut d = doc_with_text("One\nGone\nTwo");
     let sid = *d.stories.keys().next().unwrap();
     let st = d.story_mut(sid).unwrap();
@@ -1174,7 +1174,7 @@ fn tagged_list_boundaries_nesting_and_embedded_content() {
     st.paras[2].para.list_type = Some(ListType::Numbers);
     st.format_chars(4..8, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
     let deleted_text = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
-    assert_eq!(structure(&deleted_text), "Document(L(LI(Lbl(1.)LBody(One)))L(LI(Lbl(1.)LBody(Two))))");
+    assert_eq!(structure(&deleted_text), "Document(L(LI(Lbl(1.)LBody(One)))L(LI(Lbl(2.)LBody(Two))))");
     assert_eq!(list_numberings(&deleted_text), ["Decimal", "Decimal"]);
 
     // Level jump 1 -> 3 -> 2 -> 1 keeps every nested L inside the previous LI's LBody.

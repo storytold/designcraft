@@ -560,3 +560,192 @@ fn fragment_boundary_does_not_resolve_against_an_undisplayed_neighbor() {
     assert_eq!(second.strokes[0].stroke.weight, 4.0);
     assert_eq!(second.strokes[0].a.y, second.rect.y0);
 }
+
+#[test]
+fn hit_table_edge_resolves_ltr_rtl_merged_repeated_small_and_hostile() {
+    for rtl in [false, true] {
+        let mut table = rule_table(3, 3, 0, 0);
+        if rtl {
+            table.options.direction = designcraft_doc::TextDirection::RightToLeft;
+        }
+        for (i, w) in [30.0, 40.0, 50.0].into_iter().enumerate() {
+            table.columns[i].width = w;
+        }
+        // Merged cells along the top edge and start edge must still resolve individual tracks.
+        table.merge(CellRange::new(0, 0, 0, 1)).unwrap();
+        table.merge(CellRange::new(1, 0, 2, 0)).unwrap();
+        let map = std::collections::BTreeMap::from([(table.id, Arc::new(table.clone()))]);
+        let composed = compose_table(table);
+        let frag = &composed.frames[0].tables[0];
+        let r = frag.rect;
+        let start_x = if rtl { r.x1 } else { r.x0 };
+        let end_x = if rtl { r.x0 } else { r.x1 };
+        let inward = if rtl { -1.0 } else { 1.0 };
+        let col_mid = |c: usize| -> f64 {
+            let offsets = [15.0, 50.0, 95.0];
+            if rtl { r.x1 - offsets[c] } else { r.x0 + offsets[c] }
+        };
+        let hit = |p: Point| hit_table_edge(&composed, 0, &map, p, 4.0);
+        // Column hits (both outside top edge and slightly inside).
+        for col in 0..3 {
+            assert_eq!(hit(Point::new(col_mid(col), r.y0 - 2.0)).map(|h| h.edge), Some(TableEdge::Column(col)), "rtl={rtl} col={col}");
+            assert_eq!(hit(Point::new(col_mid(col), r.y0 + 1.5)).map(|h| h.edge), Some(TableEdge::Column(col)), "rtl={rtl} inner col={col}");
+        }
+        // Row hits (both outside start edge and slightly inside).
+        for row in 0..3 {
+            let y = r.y0 + row as f64 * 20.0 + 10.0;
+            assert_eq!(hit(Point::new(start_x - 2.0 * inward, y)).map(|h| h.edge), Some(TableEdge::Row(row)), "rtl={rtl} row={row}");
+            assert_eq!(hit(Point::new(start_x + 1.5 * inward, y)).map(|h| h.edge), Some(TableEdge::Row(row)), "rtl={rtl} inner row={row}");
+        }
+        // Top-start corner selects the whole table.
+        assert_eq!(hit(Point::new(start_x - 2.0 * inward, r.y0 - 2.0)).map(|h| h.edge), Some(TableEdge::Table), "rtl={rtl} corner");
+        // Interior, end edge, bottom edge, and top-end corner must miss.
+        assert_eq!(hit(Point::new(col_mid(1), r.y0 + 10.0)), None);
+        assert_eq!(hit(Point::new(end_x, r.y0 + 10.0)), None);
+        assert_eq!(hit(Point::new(col_mid(1), r.y1)), None);
+        assert_eq!(hit(Point::new(end_x + 2.0 * inward, r.y0 - 2.0)), None);
+        // Hostile inputs never hit or panic.
+        for bad in [Point::new(f64::NAN, 0.0), Point::new(0.0, f64::INFINITY)] {
+            assert_eq!(hit(bad), None);
+        }
+        for tol in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(hit_table_edge(&composed, 0, &map, Point::new(col_mid(0), r.y0 - 1.0), tol), None);
+        }
+    }
+
+    // Small cells clamp inner reach to 25% of track size so cell centers remain interior.
+    let mut small = rule_table(1, 1, 0, 0);
+    small.columns[0].width = 8.0;
+    small.rows[0].height = 10.0;
+    let mut doc = Document::new(&NewDocument::default());
+    let layer = doc.default_layer();
+    let (_, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 120.0, 200.0), layer, "", ParaFormat::default()).unwrap();
+    doc.story_mut(sid).unwrap().insert_table(0, small);
+    let composed = crate::compose_story(&doc, sid, &ComposeOptions::default());
+    let frag = &composed.frames[0].tables[0];
+    let map = doc.story(sid).unwrap().tables.clone();
+    assert_eq!(hit_table_edge(&composed, 0, &map, frag.rect.center(), 8.0), None);
+    assert_eq!(
+        hit_table_edge(&composed, 0, &map, Point::new(frag.rect.center().x, frag.rect.y0 - 2.0), 8.0).map(|h| h.edge),
+        Some(TableEdge::Column(0))
+    );
+
+    // Continuation fragment with repeated header row resolves both repeated header and body rows.
+    let mut multi = rule_table(4, 2, 1, 0);
+    multi.columns.iter_mut().for_each(|c| c.width = 40.0);
+    let mut doc = Document::new(&NewDocument::default());
+    let layer = doc.default_layer();
+    let (f1, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 120.0, 65.0), layer, "", ParaFormat::default()).unwrap();
+    let (f2, _) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 200.0, 120.0, 300.0), layer, "", ParaFormat::default()).unwrap();
+    doc.thread(f1, f2).unwrap();
+    doc.story_mut(sid).unwrap().insert_table(0, multi);
+    let composed = crate::compose_story(&doc, sid, &ComposeOptions::default());
+    let map = doc.story(sid).unwrap().tables.clone();
+    let frag2 = &composed.frames[1].tables[0];
+    assert!(frag2.cell(0, 0).unwrap().repeated);
+    assert_eq!(
+        hit_table_edge(&composed, 1, &map, Point::new(frag2.rect.x0 - 2.0, frag2.rect.y0 + 10.0), 4.0).map(|h| h.edge),
+        Some(TableEdge::Row(0))
+    );
+    let body_row = frag2.rows[0].0;
+    let body_y = (frag2.rows[0].1 + frag2.rows[0].2) / 2.0;
+    assert_eq!(hit_table_edge(&composed, 1, &map, Point::new(frag2.rect.x0 - 2.0, body_y), 4.0).map(|h| h.edge), Some(TableEdge::Row(body_row)));
+
+    // Inverted fragment bounds must return `None` instead of panicking in `f64::clamp`.
+    let mut inverted = frag2.clone();
+    std::mem::swap(&mut inverted.rect.y0, &mut inverted.rect.y1);
+    assert_eq!(table_row_at_y(&inverted, body_y, true), None);
+
+    assert_merged_repeated_row_edges();
+}
+
+fn assert_merged_repeated_row_edges() {
+    // Vertically merged repeated header and footer rows must resolve each logical row band individually.
+    let mut merged_repeat = rule_table(3, 2, 2, 2);
+    merged_repeat.columns.iter_mut().for_each(|c| c.width = 40.0);
+    merged_repeat.options.repeat_header = true;
+    merged_repeat.options.repeat_footer = true;
+    merged_repeat.merge(CellRange::new(0, 0, 1, 0)).unwrap();
+    merged_repeat.merge(CellRange::new(0, 1, 1, 1)).unwrap();
+    merged_repeat.merge(CellRange::new(5, 0, 6, 0)).unwrap();
+    merged_repeat.merge(CellRange::new(5, 1, 6, 1)).unwrap();
+    let mut doc = Document::new(&NewDocument::default());
+    let layer = doc.default_layer();
+    let (f1, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 120.0, 110.0), layer, "", ParaFormat::default()).unwrap();
+    let (f2, _) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 200.0, 120.0, 360.0), layer, "", ParaFormat::default()).unwrap();
+    doc.thread(f1, f2).unwrap();
+    doc.story_mut(sid).unwrap().insert_table(0, merged_repeat);
+    let composed = crate::compose_story(&doc, sid, &ComposeOptions::default());
+    let map = doc.story(sid).unwrap().tables.clone();
+    let m_frag1 = &composed.frames[0].tables[0];
+    let m_frag2 = &composed.frames[1].tables[0];
+    assert!(m_frag2.cell(0, 0).unwrap().repeated);
+    assert!(m_frag2.cell(1, 0).is_none(), "vertical merge leaves only owner row 0 in placed cells");
+    for (row_idx, offset) in [(0, 10.0), (1, 30.0)] {
+        assert_eq!(
+            hit_table_edge(&composed, 1, &map, Point::new(m_frag2.rect.x0 - 2.0, m_frag2.rect.y0 + offset), 4.0).map(|h| h.edge),
+            Some(TableEdge::Row(row_idx)),
+            "repeated header row {row_idx} in frag2"
+        );
+    }
+    assert!(m_frag1.cell(5, 0).unwrap().repeated);
+    assert!(m_frag1.cell(6, 0).is_none(), "vertical merge leaves only owner row 5 in placed footer cells");
+    let footer_start_y = m_frag1.cell(5, 0).unwrap().rect.y0;
+    for (row_idx, offset) in [(5, 10.0), (6, 30.0)] {
+        assert_eq!(
+            hit_table_edge(&composed, 0, &map, Point::new(m_frag1.rect.x0 - 2.0, footer_start_y + offset), 4.0).map(|h| h.edge),
+            Some(TableEdge::Row(row_idx)),
+            "repeated footer row {row_idx} in frag1"
+        );
+    }
+    assert_adjacent_table_blocks_edge_hit();
+    assert_overlapping_front_table_edge_hits();
+}
+
+fn assert_adjacent_table_blocks_edge_hit() {
+    let mut doc = Document::new(&NewDocument::default());
+    let layer = doc.default_layer();
+    let (_, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 120.0, 200.0), layer, "", ParaFormat::default()).unwrap();
+    let mut ta = rule_table(2, 2, 0, 0);
+    ta.id = 77;
+    let mut tb = rule_table(2, 2, 0, 0);
+    tb.id = 78;
+    doc.story_mut(sid).unwrap().insert_table(0, ta);
+    let end = doc.story(sid).unwrap().len();
+    doc.story_mut(sid).unwrap().insert_table(end, tb);
+    let composed = crate::compose_story(&doc, sid, &ComposeOptions::default());
+    let map = doc.story(sid).unwrap().tables.clone();
+    let frag_a = &composed.frames[0].tables[0];
+    let frag_b = &composed.frames[0].tables[1];
+    let tol = (frag_b.rect.y0 - frag_a.rect.y1).max(0.0) + 4.0;
+    let p_in_a = Point::new(frag_a.cell(1, 1).unwrap().rect.center().x, frag_a.rect.y1 - 1.5);
+    assert_eq!(hit_table_edge(&composed, 0, &map, p_in_a, tol), None);
+    let on_b_top = hit_table_edge(&composed, 0, &map, Point::new(frag_b.cell(0, 1).unwrap().rect.center().x, frag_b.rect.y0 + 0.5), 4.0);
+    assert_eq!(on_b_top.map(|h| (h.table, h.edge)), Some((78, TableEdge::Column(1))));
+}
+
+fn assert_overlapping_front_table_edge_hits() {
+    let mut doc = Document::new(&NewDocument::default());
+    let layer = doc.default_layer();
+    let (fid, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 240.0, 50.0), layer, "", ParaFormat::default()).unwrap();
+    doc.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    let mut ta = rule_table(2, 2, 0, 0);
+    for c in &mut ta.columns {
+        c.width = 110.0;
+    }
+    let mut tb = rule_table(2, 2, 0, 0);
+    tb.id = 78;
+    doc.story_mut(sid).unwrap().insert_table(0, ta);
+    let end = doc.story(sid).unwrap().len();
+    doc.story_mut(sid).unwrap().insert_table(end, tb);
+    let composed = crate::compose_story(&doc, sid, &ComposeOptions::default());
+    assert_eq!(composed.frames[0].tables.len(), 2);
+    let frag_a = &composed.frames[0].tables[0];
+    let frag_b = &composed.frames[0].tables[1];
+    let p = Point::new(frag_b.cell(0, 0).unwrap().rect.center().x, frag_b.rect.y0 + 0.5);
+    assert!(frag_a.rect.contains(p) && frag_b.rect.contains(p), "expected frag_a and frag_b to overlap at {p:?}");
+    let map = doc.story(sid).unwrap().tables.clone();
+    assert_eq!(hit_table_edge(&composed, 0, &map, p, 4.0).map(|h| (h.table, h.edge)), Some((78, TableEdge::Column(0))));
+    let p_only_a = Point::new(frag_a.cell(0, 0).unwrap().rect.center().x, frag_a.rect.y0 + 0.5);
+    assert_eq!(hit_table_edge(&composed, 0, &map, p_only_a, 4.0).map(|h| (h.table, h.edge)), Some((77, TableEdge::Column(0))));
+}

@@ -969,10 +969,7 @@ enum Act {
     DeletePages(Vec<usize>),
     NewParent,
     Parent(ParentAction, SpreadId),
-    ApplyParent {
-        pages: Vec<usize>,
-        parent: Option<SpreadId>,
-    },
+    ApplyParent(Vec<usize>),
     /// A command on a page's parent items: Override All, Remove All Local Overrides, Detach All.
     PageCommand {
         id: &'static str,
@@ -1025,8 +1022,8 @@ impl Act {
                 crate::menus::activate(app, "layout.parents.new", &serde_json::Value::Null);
             }
             Act::Parent(action, id) => action.run(app, doc, id),
-            Act::ApplyParent { pages, parent } => {
-                let _ = app.run("layout.pages.applyParent", json!({"pages": pages, "parent": parent.map(|id| id.0)}));
+            Act::ApplyParent(pages) => {
+                crate::dialogs::open_apply_parent(app, &pages);
             }
             Act::PageCommand { id, page } => {
                 let _ = app.run(id, json!({"page": page}));
@@ -1154,13 +1151,15 @@ fn parent_entries(lang: &str, doc: &designcraft_doc::Document, target: Option<Sp
 }
 
 /// The entries of the menu of page `abs` in spread `si`, in InDesign's order: pages, parents, layouts and numbering,
-/// shuffling.
+/// shuffling. `apply_parent_pages` are the 0-based pages Apply Parent to Pages… opens with when they differ from the
+/// pages the other entries act on (the panel menu without a Pages panel selection).
 fn page_entries(
     app: &DesignApp,
     (doc, layouts): (&designcraft_doc::Document, &[designcraft_doc::LayoutRange]),
     selected: &[usize],
     (abs, si): (usize, usize),
     allow_delete: bool,
+    apply_parent_pages: Option<Vec<usize>>,
 ) -> Vec<MenuEntry> {
     let lang = app.ui.language.as_str();
     let tr = |label: &str| crate::i18n::tr(lang, label).to_owned();
@@ -1196,12 +1195,8 @@ fn page_entries(
     }
     entries.push(MenuEntry::Sep);
     entries.extend(parent_entries(lang, doc, target_parent(app, doc), true));
-    let mut apply = vec![MenuEntry::item(tr("[None]"), Act::ApplyParent { pages: target_pages.clone(), parent: None })];
-    for pp in &doc.parents {
-        let label = pp.parent.as_ref().map(|i| i.label()).unwrap_or_default();
-        apply.push(MenuEntry::item(label, Act::ApplyParent { pages: target_pages.clone(), parent: Some(pp.id) }));
-    }
-    entries.push(MenuEntry::Sub { label: tr("Apply Parent to Pages"), enabled: true, items: apply });
+    let apply_parent_pages = apply_parent_pages.unwrap_or_else(|| target_pages.clone());
+    entries.push(MenuEntry::item(tr("Apply Parent to Pages…"), Act::ApplyParent(apply_parent_pages)));
     entries.push(MenuEntry::item(tr("Override All Parent Page Items"), Act::PageCommand { id: "layout.overrideParentItems", page: abs }));
     entries.push(MenuEntry::Sub {
         label: tr("Parent Pages"),

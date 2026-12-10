@@ -204,6 +204,9 @@ pub struct SubstCtx {
     /// Footnote reference formatting: position and character style (`None` = the text's).
     pub note_position: designcraft_doc::Position,
     pub note_style: Option<String>,
+    /// The character style a reference's own mark adds on top of [`SubstCtx::note_style`]
+    /// (custom footnote marks), by story byte of the reference character.
+    pub note_mark_styles: HashMap<usize, String>,
     /// Cross-reference texts by story byte of the cross-reference mark.
     pub xrefs: HashMap<usize, String>,
     /// Anchored objects by story byte of their mark.
@@ -393,6 +396,8 @@ pub(crate) fn shape_para(input: ShapeInput<'_, '_>, table: &mut StyleTable<'_>) 
     ShapedPara { glyphs, range }
 }
 
+/// The pieces of a paragraph's text with their resolved styles (a footnote reference's custom
+/// mark in its own character style), and the ranges they cover.
 fn resolve_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>) -> (Vec<Piece>, Vec<std::ops::Range<usize>>) {
     let db = input.db;
     let styles = input.styles;
@@ -532,6 +537,23 @@ fn resolve_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>) -> (Ve
             if m.starts_with(designcraft_doc::ENDNOTE_REF) {
                 pieces.push(Piece { range: i..e, props: eprops.clone(), style: estyle, env: eenv, hidden: false, composite_note: false });
             } else {
+                // A custom mark's own character style, on top of the reference's.
+                let marked = sub.note_mark_styles.get(&i).map(|ms| {
+                    let mf = designcraft_doc::CharFormat {
+                        style: ms.clone(),
+                        over: designcraft_doc::CharAttrs { position: Some(sub.note_position), ..Default::default() },
+                    };
+                    let mprops = styles.resolve_char(&rprops, &mf);
+                    let mstyle = table.intern(db, &mprops);
+                    (mprops, mstyle)
+                });
+                let (rprops, rstyle, renv) = match marked {
+                    Some((mprops, mstyle)) => {
+                        let menv = table.env_for(auto_leading, mstyle);
+                        (mprops, mstyle, menv)
+                    }
+                    None => (rprops.clone(), rstyle, renv),
+                };
                 if styles.composite_font(&rprops.font_family).is_some() {
                     // Shaped entry by entry below, from the run's env: the composite font's own
                     // name is never an installed family, so `renv` would force glyph fallback.
@@ -1126,10 +1148,10 @@ fn shape_run_raw(
 }
 
 type WordMap = HashMap<Box<str>, Arc<[ShapedGlyph]>>;
-type WordKey = (u32, bool, bool, String, Option<&'static str>);
+type WordKey = (u32, bool, bool, String, Option<&'static str>, bool);
 
-/// Shaped words (font units) by (face, vertical, caps, features, language), then text. Lookups
-/// take read locks and misses are shaped outside any lock, so parallel composition doesn't
+/// Shaped words (font units) by (face, vertical, caps, features, language, unjoined), then text.
+/// Lookups take read locks and misses are shaped outside any lock, so parallel composition doesn't
 /// serialize here.
 static WORD_CACHE: RwLock<Vec<(WordKey, Arc<RwLock<WordMap>>)>> = RwLock::new(Vec::new());
 const WORD_CACHE_MAX: usize = 50_000;
@@ -1164,6 +1186,7 @@ fn shape_cached(
     vertical: bool,
     (before, after): (&str, &str),
     cluster_chars: bool,
+    unjoined: bool,
 ) -> Vec<ShapedGlyph> {
     use designcraft_fonts::ShapeContext;
     let map = |c: char| if caps { c.to_uppercase().next().unwrap_or(c) } else { c };
@@ -1176,9 +1199,9 @@ fn shape_cached(
     };
     let ranged = feats.iter().any(|f| f.start != 0 || f.end != u32::MAX);
     if cluster_chars || ranged || src.len() < 2 || !src.contains(' ') || src.chars().any(designcraft_fonts::is_rtl) {
-        return shape(src, ShapeContext { before, after, language: lang, cluster_chars });
+        return shape(src, ShapeContext { before, after, language: lang, cluster_chars, unjoined });
     }
-    let words = word_map((face.id(), vertical, caps, format!("{feats:?}"), lang));
+    let words = word_map((face.id(), vertical, caps, format!("{feats:?}"), lang, unjoined));
     let pieces: Vec<&str> = src.split_inclusive(' ').collect();
     let mut found: Vec<Option<Arc<[ShapedGlyph]>>> = {
         let r = words.read().unwrap_or_else(|e| e.into_inner());
@@ -1187,7 +1210,7 @@ fn shape_cached(
     let mut fresh: Vec<(Box<str>, Arc<[ShapedGlyph]>)> = Vec::new();
     for (k, f) in found.iter_mut().enumerate() {
         if f.is_none() {
-            let g: Arc<[ShapedGlyph]> = shape(pieces[k], ShapeContext { language: lang, ..Default::default() }).into();
+            let g: Arc<[ShapedGlyph]> = shape(pieces[k], ShapeContext { language: lang, unjoined, ..Default::default() }).into();
             fresh.push((pieces[k].into(), g.clone()));
             *f = Some(g);
         }
@@ -1256,6 +1279,9 @@ pub struct TypeEnv {
     pub adv: designcraft_doc::AdvancedType,
     /// Characters the font lacks are drawn from fallback fonts (else as its .notdef glyph).
     pub glyph_fallback: bool,
+    /// The paragraph isn't World-Ready: Arabic letters stand unjoined
+    /// ([`designcraft_fonts::ShapeContext::unjoined`]).
+    pub unjoined: bool,
 }
 
 /// The face and em box height a character `c` with `p` is shaped with: a composite font
@@ -1444,7 +1470,7 @@ fn shape_segment(
         };
         let sr = stand_in_offset(starts, r.start, true)..stand_in_offset(starts, r.end, true);
         let piece = piece_features(if up { &upright_feats } else { &feats }, r.clone(), starts, sr.start);
-        let g = shape_cached(face, &shaping[sr.clone()], &piece, lang, caps, up, around, styles.cluster_chars);
+        let g = shape_cached(face, &shaping[sr.clone()], &piece, lang, caps, up, around, styles.cluster_chars, auto_leading.unjoined);
         upright.extend(std::iter::repeat_n(up, g.len()));
         shaped.extend(g.into_iter().map(|g| ShapedGlyph { cluster: stand_in_offset(starts, g.cluster + sr.start, false), ..g }));
     }

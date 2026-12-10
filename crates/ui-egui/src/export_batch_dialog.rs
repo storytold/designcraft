@@ -606,7 +606,10 @@ fn export_files(app: &mut DesignApp, d: &Dialog, job: ExportJob, dir: Option<Str
             download(&path.replace('/', " - "), &designcraft_engine::cmd::base64_decode(b64))?;
         }
     }
-    app.ui.status = crate::i18n::tr(&app.ui.language, "Exported {n} files").replace("{n}", &files.len().to_string());
+    let done = crate::i18n::tr(&app.ui.language, "Exported {n} files").replace("{n}", &files.len().to_string());
+    app.ui.status = done.clone();
+    // Each warning already names its file; the count stays in front of them.
+    app.show_warnings("Export Warnings", &done, &r);
     Ok(r)
 }
 
@@ -674,6 +677,35 @@ mod tests {
         // Reopened, it is the same job.
         open(&mut app, None);
         assert_eq!(job_of(app.ui.dialog.as_ref().unwrap()).layouts, ["Tablet H"]);
+    }
+
+    #[test]
+    fn files_exported_with_warnings_show_them_after_the_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"pages": 1, "facingPages": false, "width": 300, "height": 400, "title": "Mag"})).unwrap();
+        // A placed graphic whose linked file is gone: the PDFs leave it out and say so.
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#;
+        app.run("file.place", json!({"name": "gone.svg", "base64": designcraft_engine::cmd::base64_encode(svg), "x": 50, "y": 50})).unwrap();
+        app.session
+            .edit(|d, _| {
+                for a in d.assets.values_mut() {
+                    let a = std::sync::Arc::make_mut(a);
+                    a.link = Some("/nowhere/gone.svg".into());
+                    a.data = designcraft_doc::AssetData::embedded(Vec::new());
+                    a.link_hash = None;
+                }
+                Ok(())
+            })
+            .unwrap();
+        app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(dir.path().to_string_lossy().to_string())));
+        open(&mut app, None);
+        assert_eq!(crate::dialogs::confirm(&mut app).unwrap(), Value::Null);
+        app.settle_dialogs();
+        assert!(app.ui.status.starts_with("Exported") && app.ui.status.contains("gone.svg"), "{}", app.ui.status);
+        let alert = app.ui.dialog.as_ref().expect("the warnings are shown");
+        assert_eq!((alert.id.as_str(), alert.s("title").as_str()), ("alert", "Export Warnings"));
+        assert!(alert.s("message").contains("gone.svg"), "{}", alert.s("message"));
     }
 
     #[test]

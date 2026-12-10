@@ -197,6 +197,10 @@ pub struct DesignApp {
     pub views: HashMap<u64, View>,
     /// Layout ▸ Go Back / Go Forward, by view (like `views`).
     pub(crate) page_history: HashMap<u64, page_history::PageHistory>,
+    /// The stem (name without extension) each document's PDF export was last saved under
+    /// (#2712): the document's next export proposes that name instead of the document's. Like
+    /// `views` and `page_history`, session state, not persisted.
+    pub(crate) pdf_export_names: HashMap<u64, String>,
     /// The canvas cache and rect of the pane in `pane` (the other pane's are in `other_pane`).
     pub canvas: CanvasCache,
     /// Native link checks run separately because an unavailable network share may block for an
