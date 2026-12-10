@@ -3371,6 +3371,43 @@ fn interactive_pdf_export_asks_for_options_and_exports_spreads() {
     assert!((width(1) - 2.0 * width(0)).abs() < 0.5, "the middle spread is two pages wide: {} and {}", width(0), width(1));
 }
 
+/// Without a path, the command's options the dialog does not show reach the export as given: an
+/// explicit `flatten` still flattens, and `title` names the file the save dialog proposes, as they
+/// do with a path.
+#[test]
+fn interactive_pdf_export_dialog_keeps_the_callers_other_options() {
+    use std::sync::{Arc, Mutex};
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"title": "flyer"})).unwrap();
+    let png = make_checker_png_b64(400);
+    let blended = app.run("file.place", json!({"base64": png, "name": "blend.png", "x": 36, "y": 36, "width": 200})).unwrap()["id"].clone();
+    app.run("object.effects", json!({"ids": [blended], "blend": "Multiply"})).unwrap();
+    let writes: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let sink = writes.clone();
+    app.services.write = Some(Box::new(move |_: &str, bytes: &[u8]| {
+        sink.lock().unwrap().push(bytes.to_vec());
+        Ok(())
+    }));
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = asked.clone();
+    app.answer_dialogs(move |request| {
+        let craft_dialogs::Request::File(dialog) = request else { return craft_dialogs::Answer::Cancelled };
+        seen.lock().unwrap().push(dialog.file_name.clone().unwrap_or_default());
+        craft_dialogs::Answer::Saved { path: "/tmp/interactive-options-test.pdf".into(), filter: None }
+    });
+    app.run("app.exportInteractivePdf", json!({"flatten": "low", "title": "Requested"})).unwrap();
+    confirm(&mut app).unwrap();
+    app.settle_dialogs();
+    app.run("app.exportInteractivePdf", json!({})).unwrap();
+    confirm(&mut app).unwrap();
+    app.settle_dialogs();
+    assert_eq!(*asked.lock().unwrap(), ["Requested.pdf", "flyer.pdf"], "the title names the file, else the document");
+    let pdfs = writes.lock().unwrap();
+    assert_eq!(pdfs.len(), 2);
+    assert!(!String::from_utf8_lossy(&pdfs[0]).contains("/Width 400"), "an explicit flatten still flattens");
+    assert!(String::from_utf8_lossy(&pdfs[1]).contains("/Width 400"), "without one, transparency stays live");
+}
+
 /// Range with nothing typed selects no page: OK refuses it, saying why, rather than exporting
 /// every page, and so does a range seeded empty by the command.
 #[test]

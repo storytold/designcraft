@@ -797,7 +797,9 @@ pub fn open_epub_export(app: &mut DesignApp) {
 /// the layout and the presentation), seeded from `p`, the command's own `file.exportPdf` options.
 /// OK asks where to save (#2756).
 pub fn open_interactive_pdf_export(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
-    let mut fields = json!({});
+    // The command's other export options (`flatten`, `bleed`, `title`, …) are kept for OK, which
+    // overlays only the options the dialog shows.
+    let mut fields = json!({"base": if p.is_object() { p.clone() } else { json!({}) }});
     // The options are for the document open now: OK exports that one, not whichever document is
     // active by then.
     if let Some(st) = app.session.active() {
@@ -851,10 +853,20 @@ fn confirm_interactive_pdf_export(app: &mut DesignApp, d: Dialog) -> Result<Valu
             return Ok(Value::Null);
         }
     }
-    // `flatten: false`: Interactive PDF keeps transparency live, not the print flattener, as the
-    // command with a path does.
-    let mut params = json!({"spreads": d.b("spreads"), "fullScreen": d.b("fullScreen"), "bookmarksPanel": d.b("bookmarksPanel"),
-        "media": d.b("media"), "flatten": false});
+    // The command's own options with the dialog's overlaid: an option the dialog does not show
+    // (`flatten`, `bleed`, `tagged`, `title`, …) reaches the export as the caller gave it.
+    let mut params = d.fields.get("base").filter(|b| b.is_object()).cloned().unwrap_or_else(|| json!({}));
+    if let Some(o) = params.as_object_mut() {
+        for key in ["path", "pages", "view", "pageLayout", "advanceSeconds"] {
+            o.remove(key);
+        }
+        for key in ["spreads", "fullScreen", "bookmarksPanel", "media"] {
+            o.insert(key.into(), json!(d.b(key)));
+        }
+        // Interactive PDF keeps transparency live, not the print flattener, unless the caller
+        // asked for flattening, as the command with a path does.
+        o.entry("flatten").or_insert(json!(false));
+    }
     let pages = d.s("pages");
     if d.s("range") == "range" {
         // Range with nothing typed selects no page: without a `pages` option the export would
@@ -889,9 +901,9 @@ fn confirm_interactive_pdf_export(app: &mut DesignApp, d: Dialog) -> Result<Valu
         };
         params["advanceSeconds"] = json!(secs);
     }
-    let title = app.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
-    let name = if title.is_empty() { "Export.pdf".to_string() } else { format!("{title}.pdf") };
-    app.ask_save(&name, Bound::Document, move |app, path| crate::menus::export_pdf(app, &with_path(&params, "path", path)))
+    // The interactive export's own save step, as the command takes it: the name proposed is
+    // `title`, else the document's.
+    crate::menus::export_interactive_pdf(app, &params)
 }
 
 /// Put `d` back with `message` in it, for a field the export would refuse: the dialog stays open
