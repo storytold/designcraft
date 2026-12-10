@@ -63,7 +63,17 @@ pub fn export_over_original(
     let refuse = |why: &str| NotKept(format!("changed since the document was opened: {changed}; {why}"));
     let changes = classify(&want, &had, story_ids).map_err(|why| refuse(&why))?;
     let mut why = String::new();
-    for attempt in text::attempts(original, &changes.text)? {
+    // Whether the story with this id comes out as wanted when only these parts are patched in.
+    let alone = |text: &parts::Parts, id: StoryId| {
+        let read = parts::merge(original, text).ok().and_then(|bytes| import(&bytes).ok());
+        read.is_some_and(|read| comparable(&read.document).stories.get(&id) == want.stories.get(&id))
+    };
+    let attempts = match text::attempts(original, &changes.text, &alone) {
+        Ok(attempts) => attempts,
+        Err(Failed::Package(e)) => return Err(e),
+        Err(Failed::ThisWay(e) | Failed::ForGood(e)) => return Err(refuse(&e)),
+    };
+    for attempt in attempts {
         let result = attempt.and_then(|text| {
             let patched_stories = text.len();
             let bytes = parts::merge(original, &text).map_err(Failed::Package)?;
@@ -103,7 +113,7 @@ fn classify<'a>(want: &'a Document, had: &'a Document, story_ids: &'a BTreeMap<S
         if new.text == old.text {
             return Err(format!("story {name} changed in more than its text"));
         }
-        text.push(TextChange { name, old: &old.text, new: &new.text });
+        text.push(TextChange { name, id: *id, old: &old.text, new: &new.text });
     }
     if text.is_empty() {
         return Err("only story text can be patched into it".into());

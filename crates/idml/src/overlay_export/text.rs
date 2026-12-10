@@ -3,35 +3,95 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use crate::overlay::{TextEdit, patch_story};
+use designcraft_doc::{INDEX_MARK, StoryId};
 
+use crate::overlay::{TextEdit, part_text, patch_story};
+
+use super::Failed;
 use super::parts::{Parts, story_parts};
-use super::{Failed, NotKept};
 
 /// Character differences a multi-edit comparison works out before the whole span counts as one edit.
 const MAX_DIFFERENCES: usize = 1_000;
+
+const ALIGNS: [Align; 3] = [Align::Front, Align::Back, Align::Pieces];
 
 /// A story whose text changed.
 pub(super) struct TextChange<'a> {
     /// The story's `Self` in the original package.
     pub name: &'a str,
+    pub id: StoryId,
     pub old: &'a str,
     pub new: &'a str,
 }
 
+/// How a try reads the changes: the same way for every story, or each story its own way.
+#[derive(Clone, Copy)]
+enum Reading {
+    All(Align),
+    Each,
+}
+
 /// The ways to patch `changes` into the story parts of `original`, one for each distinct reading of
-/// where the text changed, each made when it is asked for.
-pub(super) fn attempts<'a>(original: &[u8], changes: &'a [TextChange<'a>]) -> Result<impl Iterator<Item = Result<Parts, Failed>> + 'a, NotKept> {
-    let parts = story_parts(original, &changes.iter().map(|c| c.name).collect())?;
+/// where the text changed, each made when it is asked for. `alone` says whether the document read
+/// from the original with only the given story parts changed has the story with this id as wanted.
+pub(super) fn attempts<'a>(
+    original: &[u8],
+    changes: &'a [TextChange<'a>],
+    alone: &'a dyn Fn(&Parts, StoryId) -> bool,
+) -> Result<impl Iterator<Item = Result<Parts, Failed>> + 'a, Failed> {
+    let parts = story_parts(original, &changes.iter().map(|c| c.name).collect()).map_err(Failed::Package)?;
+    let changes = changes.iter().map(|c| in_the_part(c, parts.get(c.name))).collect::<Result<Vec<_>, _>>()?;
     let mut tried: Vec<Vec<Vec<TextEdit>>> = Vec::new();
-    Ok([Align::Front, Align::Back, Align::Pieces].into_iter().filter_map(move |align| {
-        let edits: Vec<Vec<TextEdit>> = changes.iter().map(|c| text_edits(c.old, c.new, align)).collect();
+    Ok([Reading::All(Align::Front), Reading::All(Align::Back), Reading::All(Align::Pieces), Reading::Each].into_iter().filter_map(move |reading| {
+        let edits: Vec<Vec<TextEdit>> = match reading {
+            Reading::All(align) => changes.iter().map(|c| text_edits(c.old, c.new, align)).collect(),
+            Reading::Each => each_its_own(&parts, &changes, alone)?,
+        };
         if tried.contains(&edits) {
             return None;
         }
         tried.push(edits.clone());
-        Some(patch(&parts, changes, &edits))
+        Some(patch(&parts, &changes, &edits))
     }))
+}
+
+/// For each of several changes, the edits of the first reading that gives its story as wanted when
+/// patched in alone: where typed text goes among equal characters decides the format it takes, so
+/// one story may need what another can't have.
+fn each_its_own(
+    parts: &BTreeMap<String, (String, Vec<u8>)>,
+    changes: &[TextChange],
+    alone: &dyn Fn(&Parts, StoryId) -> bool,
+) -> Option<Vec<Vec<TextEdit>>> {
+    if changes.len() < 2 {
+        return None;
+    }
+    changes
+        .iter()
+        .map(|change| {
+            ALIGNS
+                .into_iter()
+                .map(|align| text_edits(change.old, change.new, align))
+                .find(|edits| patch(parts, std::slice::from_ref(change), std::slice::from_ref(edits)).is_ok_and(|patched| alone(&patched, change.id)))
+        })
+        .collect()
+}
+
+/// `change` with its texts as the story's part has them. Import places the index cross-references
+/// (See, See also) that the package keeps on topics, not in text, as markers at the start of the
+/// first story with text: they are in the document's text but in no part, so the edits of the part
+/// count without them.
+fn in_the_part<'a>(change: &TextChange<'a>, part: Option<&(String, Vec<u8>)>) -> Result<TextChange<'a>, Failed> {
+    let leading = |text: &str| text.chars().take_while(|&c| c == INDEX_MARK).count();
+    let in_part = part.and_then(|(_, xml)| part_text(xml).ok()).map_or(0, |text| leading(&text));
+    let placed = leading(change.old).saturating_sub(in_part);
+    if leading(change.new) < placed {
+        let name = change.name;
+        return Err(Failed::ForGood(format!("story {name}: its text changed in front of index cross-references that import places at its start")));
+    }
+    let cut = placed * INDEX_MARK.len_utf8();
+    let (old, new) = (change.old.get(cut..).unwrap_or_default(), change.new.get(cut..).unwrap_or_default());
+    Ok(TextChange { name: change.name, id: change.id, old, new })
 }
 
 /// `parts` (`Self` → (entry name, bytes)) with each change's `edits` made.

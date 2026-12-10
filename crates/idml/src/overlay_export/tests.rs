@@ -21,8 +21,9 @@ fn read(bytes: &[u8]) -> Result<Imported, String> {
     import_idml_report(bytes, &|_| None).map_err(|e| e.to_string())
 }
 
-/// A package with two stories, as it opens. The first has a bold word in its second paragraph.
-fn opened() -> Opened {
+/// The document `opened` is made from: two stories, the first with a bold word in its second
+/// paragraph.
+fn base() -> Document {
     let mut d = Document::new(&NewDocument { pages: 2, ..Default::default() });
     let layer = d.layers[0].id;
     let text = "The first paragraph.\nSome bold words here and there.";
@@ -30,9 +31,12 @@ fn opened() -> Opened {
     d.add_text_frame(SpreadRef::Doc(1), Rect::new(40.0, 40.0, 400.0, 300.0), layer, "Another story.", ParaFormat::default()).unwrap();
     let bold = find(text, "bold");
     Arc::make_mut(d.stories.get_mut(&one).unwrap()).format_chars(bold..bold + 4, |f| f.over.size = Some(30.0));
-    let package = export_idml(&d);
-    let imported = import_idml_report(&package, &|_| None).unwrap();
-    Opened { stories: imported.story_ids.into_iter().collect(), doc: imported.document, package }
+    d
+}
+
+/// A package with two stories, as it opens.
+fn opened() -> Opened {
+    Opened::of(&base())
 }
 
 fn find(text: &str, needle: &str) -> usize {
@@ -40,6 +44,13 @@ fn find(text: &str, needle: &str) -> usize {
 }
 
 impl Opened {
+    /// `d` written as a package and opened again.
+    fn of(d: &Document) -> Opened {
+        let package = export_idml(d);
+        let imported = import_idml_report(&package, &|_| None).unwrap();
+        Opened { stories: imported.story_ids.into_iter().collect(), doc: imported.document, package }
+    }
+
     fn export(&self, doc: &Document) -> Result<Overlaid, NotKept> {
         export_over_original(doc, &self.package, &self.stories, &read)
     }
@@ -276,4 +287,90 @@ fn story_parts_the_designmap_does_not_include_are_left_alone() {
     let out = export_over_original(&doc, &package, &o.stories, &read).unwrap();
     assert_eq!(differing(&package, &out.bytes), [name]);
     assert_carries(&out, &doc);
+}
+
+/// A See reference is no part of any story's XML: it opens as a marker at the start of the first
+/// story with text, wherever it was typed.
+#[test]
+fn text_edits_after_generated_index_markers_are_patched() {
+    let mut d = base();
+    let last = *d.stories.keys().last().unwrap();
+    let see =
+        designcraft_doc::IndexRef { topics: vec!["Spacing".into()], sort: vec![], range: designcraft_doc::index::IndexRange::See("Type".into()) };
+    Arc::make_mut(d.stories.get_mut(&last).unwrap()).insert_index_ref(3, see);
+    let o = Opened::of(&d);
+    let first = o.doc.stories.values().next().unwrap();
+    assert!(first.text.starts_with(designcraft_doc::INDEX_MARK), "the marker opens in the first story");
+    for (needle, word, with) in [("bold", "first", "very first"), ("bold", "there.", "there, żółw."), ("Another", "Another", "A second")] {
+        let doc = o.edited(needle, |s| replace_word(s, word, with));
+        let out = o.export(&doc).unwrap_or_else(|e| panic!("{word}: {e}"));
+        assert_eq!(out.patched_stories, 1, "{word}");
+        assert_carries(&out, &doc);
+    }
+}
+
+/// Two stories whose text is `aa`, the second character in size 30, as they open.
+fn two_aa() -> Opened {
+    let mut d = Document::new(&NewDocument { pages: 2, ..Default::default() });
+    let layer = d.layers[0].id;
+    for page in 0..2 {
+        let (_, id) = d.add_text_frame(SpreadRef::Doc(page), Rect::new(40.0, 40.0, 400.0, 300.0), layer, "aa", ParaFormat::default()).unwrap();
+        Arc::make_mut(d.stories.get_mut(&id).unwrap()).format_chars(1..2, |f| f.over.size = Some(30.0));
+    }
+    Opened::of(&d)
+}
+
+/// Where typed text goes among equal characters decides the format it takes, so a story may need
+/// the edit read from the front and another the same edit read from the back.
+#[test]
+fn each_story_gets_the_reading_of_its_edit_that_gives_its_formats() {
+    let o = two_aa();
+    let ids: Vec<StoryId> = o.doc.stories.keys().copied().collect();
+    let edit = |id: StoryId, at: usize| {
+        let mut d = o.doc.clone();
+        Arc::make_mut(d.stories.get_mut(&id).unwrap()).insert(at, "a");
+        d
+    };
+    let (at_start, at_end) = (edit(ids[0], 0), edit(ids[1], 2));
+    // Each alone is patched, in its own reading.
+    for doc in [&at_start, &at_end] {
+        assert_carries(&o.export(doc).unwrap(), doc);
+    }
+    let mut both = at_start.clone();
+    both.stories.insert(ids[1], at_end.stories[&ids[1]].clone());
+    let out = o.export(&both).unwrap();
+    assert_eq!(out.patched_stories, 2);
+    assert_carries(&out, &both);
+}
+
+/// `package` with the entry `name` followed by `padding` spaces, which XML allows after the root.
+fn with_padded_entry(package: &[u8], name: &str, padding: usize) -> Vec<u8> {
+    let mut archive = ZipArchive::new(Cursor::new(package)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let entry = archive.by_index_raw(i).unwrap();
+        if entry.name().unwrap() != name {
+            out.raw_copy_file(entry).unwrap();
+            continue;
+        }
+        drop(entry);
+        let mut bytes = Vec::new();
+        archive.by_index(i).unwrap().read_to_end(&mut bytes).unwrap();
+        bytes.resize(bytes.len() + padding, b' ');
+        out.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+        std::io::Write::write_all(&mut out, &bytes).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+/// The reader takes parts far larger than the patcher reads: the refusal says that is why.
+#[test]
+fn a_story_part_too_large_to_patch_is_refused_for_its_size() {
+    let o = opened();
+    let (name, _) =
+        entries(&o.package).into_iter().find(|(n, b)| n.starts_with("Stories/") && String::from_utf8_lossy(b).contains("Another")).unwrap();
+    let package = with_padded_entry(&o.package, &name, 17 << 20);
+    let doc = o.edited("Another", |s| s.insert(0, "Yet "));
+    let e = export_over_original(&doc, &package, &o.stories, &read).unwrap_err();
+    assert!(e.0.contains("MiB"), "{e}");
 }

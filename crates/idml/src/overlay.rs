@@ -93,6 +93,12 @@ pub fn patch_story(xml: &[u8], edits: &[TextEdit]) -> Result<Vec<u8>, Refusal> {
     Ok([bom, &patched].concat())
 }
 
+/// The text import builds from the story part `xml` alone, without what the rest of the package
+/// adds to a story.
+pub(crate) fn part_text(xml: &[u8]) -> Result<String, Refusal> {
+    Ok(load(xml.strip_prefix(BOM).unwrap_or(xml))?.1.text)
+}
+
 /// Compares the two imports: every paragraph and character has the format it should, and what
 /// the story holds besides its text is unchanged.
 fn same_import(old: &Scan, was: &doc::Story, now: &doc::Story, expected: &[Wanted], paragraphs: &[usize]) -> Result<(), Refusal> {

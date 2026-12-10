@@ -56,12 +56,14 @@ fn included_stories(package: &[u8], archive: &mut ZipArchive<Cursor<&[u8]>>) -> 
 pub(super) fn story_parts(package: &[u8], selfs: &BTreeSet<&str>) -> Result<BTreeMap<String, (String, Vec<u8>)>, NotKept> {
     let mut archive = ZipArchive::new(Cursor::new(package)).map_err(zip_error)?;
     let mut out = BTreeMap::new();
+    let mut too_large = 0usize;
     for i in included_stories(package, &mut archive)? {
         let entry = archive.by_index(i).map_err(zip_error)?;
         let name = entry.name().map_err(zip_error)?.into_owned();
         let mut bytes = Vec::new();
         entry.take(MAX_PART + 1).read_to_end(&mut bytes).map_err(zip_error)?;
         if bytes.len() as u64 > MAX_PART {
+            too_large += 1;
             continue;
         }
         let Ok(root) = craft_idml::parse_part(&bytes) else { continue };
@@ -77,6 +79,14 @@ pub(super) fn story_parts(package: &[u8], selfs: &BTreeSet<&str>) -> Result<BTre
                 return Err(NotKept(format!("story {id} is in more than one part of the original package")));
             }
         }
+    }
+    // A part this large is not read, so which story it holds is not known: say that, not that the
+    // story has no part.
+    if let Some(missing) = selfs.iter().find(|name| !out.contains_key(**name)).filter(|_| too_large > 0) {
+        return Err(NotKept(format!(
+            "story {missing} has no part that can be read to be patched; {too_large} story parts are larger than the {} MiB read",
+            MAX_PART >> 20
+        )));
     }
     Ok(out)
 }
