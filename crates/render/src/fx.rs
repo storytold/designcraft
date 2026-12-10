@@ -1132,29 +1132,13 @@ pub(crate) fn group_reach(it: &Item, xf: Affine) -> Rect {
 /// than it did. Exact Euclidean distances (Felzenszwalb and Huttenlocher's transform), seeded
 /// with sub-pixel distances from the antialiased edge.
 ///
-/// Partial opacity is kept apart from edge coverage: a pixel's level is the most alpha among its
-/// immediate neighbours, its edge coverage is its alpha against that level, and what the
+/// Partial opacity is kept apart from edge coverage: a pixel's level follows increasing alpha to
+/// its local peak, its edge coverage is its alpha against that level, and what the
 /// growth adds reaches at most the level of the nearest painted pixel. A uniformly half-transparent
 /// shape grows as a half-transparent shape; an opaque one grows opaque.
 fn dilate(coverage: &[u8], w: usize, h: usize, radius: f64) -> Vec<u8> {
     const FAR: f64 = 1e20;
-    // Antialiasing is local; the growth radius must not change a source pixel's opacity estimate.
-    let k = 1.min(w.max(h));
-    let mut level = coverage.to_vec();
-    let mut buf = Vec::with_capacity(w.max(h));
-    for y in 0..h {
-        sliding_max(&mut level[y * w..(y + 1) * w], k, &mut buf);
-    }
-    let mut col = vec![0u8; h];
-    for x in 0..w {
-        for y in 0..h {
-            col[y] = level[y * w + x];
-        }
-        sliding_max(&mut col, k, &mut buf);
-        for y in 0..h {
-            level[y * w + x] = col[y];
-        }
-    }
+    let level = opacity_levels(coverage, w, h);
     // A pixel's centre lies (0.5 − coverage) outside the edge when less than half covered.
     let seed = |a: u8, l: u8| {
         if a == 0 {
@@ -1201,27 +1185,36 @@ fn dilate(coverage: &[u8], w: usize, h: usize, radius: f64) -> Vec<u8> {
         .collect()
 }
 
-/// Each of `line`'s values replaced by the most within `k` of it on either side (`buf` is scratch).
-fn sliding_max(line: &mut [u8], k: usize, buf: &mut Vec<usize>) {
-    let n = line.len();
-    let src = line.to_vec();
-    // `buf` holds indices of falling values: its front is the window's maximum.
-    buf.clear();
-    let mut head = 0;
-    let mut next = 0;
-    for (i, out) in line.iter_mut().enumerate() {
-        while next < n && next <= i + k {
-            while buf.len() > head && buf.last().is_some_and(|&j| src[j] <= src[next]) {
-                buf.pop();
+/// Follow a resampled edge to its local opacity plateau, independent of the growth radius.
+/// Equal-alpha neighbours stop the walk, so a distant opaque region cannot strengthen it.
+fn opacity_levels(coverage: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut parent: Vec<usize> = (0..coverage.len()).collect();
+    for (i, next) in parent.iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        for yy in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+            for xx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                let candidate = yy * w + xx;
+                if coverage[candidate] > coverage[*next] {
+                    *next = candidate;
+                }
             }
-            buf.push(next);
-            next += 1;
         }
-        while buf[head] + k < i {
-            head += 1;
-        }
-        *out = src[buf[head]];
     }
+    let mut levels = Vec::with_capacity(coverage.len());
+    for i in 0..coverage.len() {
+        let mut root = i;
+        while parent[root] != root {
+            root = parent[root];
+        }
+        let mut cursor = i;
+        while parent[cursor] != root {
+            let next = parent[cursor];
+            parent[cursor] = root;
+            cursor = next;
+        }
+        levels.push(coverage[root]);
+    }
+    levels
 }
 
 /// Squared distance transform of one line (`f`: 0 at sources, huge elsewhere) into `out`, with

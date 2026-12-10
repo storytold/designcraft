@@ -1469,6 +1469,273 @@ fn tabs_align_to_stops() {
     assert!((l.end_x - 100.0).abs() < 0.5, "{}", l.end_x);
 }
 
+/// A number in a table cell whose paragraph has a decimal tab stop and no tab character lines up
+/// its decimal point on the stop, as if a tab came first (in a cell the Tab key moves to the next
+/// cell). It was set flush left (#3733). The same paragraph outside a table needs its tab.
+#[test]
+fn a_decimal_tab_stop_aligns_a_number_in_a_table_cell_without_a_tab() {
+    let number = "\u{2013}773.975";
+    let stop = designcraft_doc::TabStop { position: 34.0, align: TabAlign::Char, leader: String::new(), align_on: ".".into() };
+    let para = ParaFormat { para: ParaAttrs { tabs: Some(vec![stop]), ..Default::default() }, ..Default::default() };
+    let dot_x = |cs: &ComposedStory| {
+        let dot = number.find('.').unwrap();
+        cs.frames.iter().flat_map(|f| &f.lines).flat_map(|l| &l.glyphs).find(|g| g.len > 0 && g.byte == dot).map(|g| g.x)
+    };
+    let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    table.cells[0] = designcraft_doc::Cell::with_text(number, para.clone());
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let cell = cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed");
+    let in_cell = dot_x(&cell.text).expect("the decimal point is set");
+    assert!((in_cell - 34.0).abs() < 0.01, "the decimal point sits on the stop: {in_cell}");
+    // Outside a table, a paragraph without a tab doesn't move to its stop.
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 100.0), lid, number, para).unwrap();
+    let in_frame = dot_x(&compose_story(&d, sid, &ComposeOptions::default())).unwrap();
+    assert!(in_frame < in_cell - 1.0, "{in_frame} vs {in_cell}");
+}
+
+/// The text of a one-cell table `width` wide, with no insets, holding `text` (at `size`): its
+/// paragraph has a stop at 30 pt aligned as `align` (on "."), and a first line in a character
+/// style of another colour ("Lead").
+fn cell_with_a_stop(text: &str, align: TabAlign, width: f64, size: Option<f64>) -> std::sync::Arc<ComposedStory> {
+    let stop = designcraft_doc::TabStop { position: 30.0, align, leader: String::new(), align_on: ".".into() };
+    let nested = vec![designcraft_doc::NestedLineStyle { style: "Lead".into(), lines: 1 }];
+    let para =
+        ParaFormat { para: ParaAttrs { tabs: Some(vec![stop]), nested_line_styles: Some(nested), ..Default::default() }, ..Default::default() };
+    let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 200.0), ParaAttrs::default());
+    let chars = designcraft_doc::CharAttrs { fill: Some("[Registration]".into()), ..Default::default() };
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: "Lead".into(),
+        based_on: None,
+        chars,
+        shortcut: String::new(),
+    });
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, width);
+    table.cells[0] = designcraft_doc::Cell::with_text(text, para);
+    table.cells[0].insets = [0.0; 4];
+    if let Some(size) = size {
+        table.cells[0].text.format_chars(0..text.len(), |f| f.over.size = Some(size));
+    }
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed").text.clone()
+}
+
+/// The tab a table cell's paragraph lines up with (#3733) only moves its text along the line: a
+/// number set at 6 pt in a 12 pt paragraph keeps the first baseline of its own text.
+#[test]
+fn the_tab_a_table_cell_lines_up_with_keeps_the_line_height() {
+    let baseline = |align| all_lines(&cell_with_a_stop("773.975", align, 100.0, Some(6.0)))[0].baseline;
+    let (on_stop, flush) = (baseline(TabAlign::Char), baseline(TabAlign::Left));
+    assert!((on_stop - flush).abs() < 1e-6, "{on_stop} vs {flush}");
+}
+
+/// A nested line style ends where the line does once the tab a table cell lines up with (#3733)
+/// has moved the text along: the first line of "12.34 56.78" holds only "12.34".
+#[test]
+fn the_tab_a_table_cell_lines_up_with_counts_for_nested_line_styles() {
+    let cs = cell_with_a_stop("12.34 56.78", TabAlign::Char, 70.0, None);
+    let lines = all_lines(&cs);
+    assert_eq!(lines.len(), 2, "the tab moves the second number to the next line");
+    let lead = |l: &Line| {
+        l.glyphs.iter().filter(|g| g.len > 0 && g.visible).map(|g| cs.styles[g.style as usize].fill == "[Registration]").collect::<Vec<_>>()
+    };
+    assert!(lead(lines[0]).iter().all(|&r| r), "first line: {:?}", lead(lines[0]));
+    assert!(lead(lines[1]).iter().all(|&r| !r), "second line: {:?}", lead(lines[1]));
+}
+
+/// A drop cap of no characters is no drop cap: the cell's number still lines up on its stop.
+#[test]
+fn a_drop_cap_of_no_characters_leaves_a_cell_number_on_its_stop() {
+    let number = "773.975";
+    let stop = designcraft_doc::TabStop { position: 34.0, align: TabAlign::Char, leader: String::new(), align_on: ".".into() };
+    let para = ParaFormat {
+        para: ParaAttrs { tabs: Some(vec![stop]), drop_cap_lines: Some(2), drop_cap_chars: Some(0), ..Default::default() },
+        ..Default::default()
+    };
+    let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    table.cells[0] = designcraft_doc::Cell::with_text(number, para);
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let cell = cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed");
+    let dot = number.find('.').unwrap();
+    let x = all_lines(&cell.text).iter().flat_map(|l| &l.glyphs).find(|g| g.len > 0 && g.byte == dot).map(|g| g.x);
+    assert!(x.is_some_and(|x| (x - 34.0).abs() < 0.01), "the decimal point sits on the stop: {x:?}");
+}
+
+/// A cell paragraph with a right indent tab of its own isn't lined up on its first stop (#3733):
+/// its number stays at the left of the cell, and the right indent tab sets what follows it.
+#[test]
+fn a_right_indent_tab_in_a_cell_leaves_its_number_at_the_left() {
+    let text = format!("12.34{}X", story::RIGHT_INDENT_TAB);
+    let cs = cell_with_a_stop(&text, TabAlign::Char, 100.0, None);
+    let first = all_lines(&cs).iter().flat_map(|l| &l.glyphs).find(|g| g.len > 0 && g.visible).map(|g| g.x);
+    assert!(first.is_some_and(|x| x.abs() < 0.01), "the number starts at the cell's edge: {first:?}");
+}
+
+/// The text of a one-cell table 100 pt wide, with no insets, holding `text` in a paragraph with
+/// attributes `para`.
+fn cell_text(text: &str, para: ParaAttrs) -> std::sync::Arc<ComposedStory> {
+    let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    table.cells[0] = designcraft_doc::Cell::with_text(text, ParaFormat { para, ..Default::default() });
+    table.cells[0].insets = [0.0; 4];
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed").text.clone()
+}
+
+/// A table cell's paragraph lines up only on a character-aligned stop its first line reaches
+/// (#3733): indented past its decimal stop, a tab would go on to the next stop, a left one, so the
+/// number stays at the indent.
+#[test]
+fn a_cell_number_indented_past_its_decimal_stop_stays_at_the_indent() {
+    let stop = |position, align| designcraft_doc::TabStop { position, align, leader: String::new(), align_on: ".".into() };
+    let tabs = vec![stop(20.0, TabAlign::Char), stop(60.0, TabAlign::Left)];
+    let cs = cell_text("12.34", ParaAttrs { tabs: Some(tabs), first_line_indent: Some(40.0), ..Default::default() });
+    let first = all_lines(&cs).iter().flat_map(|l| &l.glyphs).find(|g| g.len > 0 && g.visible).map(|g| g.x);
+    assert!(first.is_some_and(|x| (x - 40.0).abs() < 0.01), "the number starts at the first-line indent: {first:?}");
+}
+
+/// A table cell's number lines up on a decimal stop only when it fits on the first line there
+/// (#3733): past a 100 pt cell's edge, the tab would take the first line on its own and push the
+/// number onto the next, so it stays flush left on the first line. A stop inside the cell still
+/// lines it up.
+#[test]
+fn a_cell_number_that_would_not_fit_on_its_stop_stays_on_the_first_line() {
+    let at = |position| {
+        let stop = designcraft_doc::TabStop { position, align: TabAlign::Char, leader: String::new(), align_on: ".".into() };
+        let cs = cell_text("12.34", ParaAttrs { tabs: Some(vec![stop]), ..Default::default() });
+        let lines = all_lines(&cs);
+        let dot = lines.first().and_then(|l| l.glyphs.iter().find(|g| g.len > 0 && g.byte == 2)).map(|g| g.x);
+        (lines.len(), dot)
+    };
+    let (lines, dot) = at(120.0);
+    assert!(lines == 1 && dot.is_some_and(|x| x < 100.0), "the number is set on the first line, inside the cell: {lines} lines, {dot:?}");
+    let (lines, dot) = at(34.0);
+    assert!(lines == 1 && dot.is_some_and(|x| (x - 34.0).abs() < 0.01), "a stop inside the cell lines it up: {lines} lines, {dot:?}");
+}
+
+/// A cell paragraph whose first line is set flush left on its page lines its number up on a
+/// decimal stop (#3733): left justified (a line with a character tab isn't justified), and towards
+/// the spine on a right-hand page.
+#[test]
+fn a_cell_number_set_flush_left_on_its_page_lines_up_on_its_stop() {
+    let stop = designcraft_doc::TabStop { position: 34.0, align: TabAlign::Char, leader: String::new(), align_on: ".".into() };
+    for align in [Align::LeftJustified, Align::TowardsSpine] {
+        let cs = cell_text("773.975", ParaAttrs { tabs: Some(vec![stop.clone()]), align: Some(align), ..Default::default() });
+        let dot = all_lines(&cs).iter().flat_map(|l| &l.glyphs).find(|g| g.len > 0 && g.byte == 3).map(|g| g.x);
+        assert!(dot.is_some_and(|x| (x - 34.0).abs() < 0.01), "{align:?}: the decimal point sits on the stop: {dot:?}");
+    }
+}
+
+/// A one-cell table holding `number`, with `local` applied to the cell's story. Its paragraph is
+/// in style "Cell", whose character attributes are `chars` and whose one stop, at 30 pt, aligns
+/// with `align` on ".". The cell's first baseline is `first`. Condition "Hidden" is hidden.
+fn cell_in_a_style(
+    number: &str,
+    chars: designcraft_doc::CharAttrs,
+    local: impl FnOnce(&mut designcraft_doc::Story),
+    first: designcraft_doc::FirstBaseline,
+    align: TabAlign,
+) -> std::sync::Arc<ComposedStory> {
+    let stop = designcraft_doc::TabStop { position: 30.0, align, leader: String::new(), align_on: ".".into() };
+    let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 200.0), ParaAttrs::default());
+    d.conditions.push(designcraft_doc::Condition { name: "Hidden".into(), color: [255, 0, 0], visible: false });
+    std::sync::Arc::make_mut(&mut d.styles).paragraph.push(designcraft_doc::ParagraphStyle {
+        name: "Cell".into(),
+        based_on: None,
+        next_style: None,
+        para: ParaAttrs { tabs: Some(vec![stop]), ..Default::default() },
+        chars,
+        shortcut: String::new(),
+    });
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    table.cells[0] = designcraft_doc::Cell::with_text(number, ParaFormat { style: "Cell".into(), ..Default::default() });
+    table.cells[0].insets = [0.0; 4];
+    table.cells[0].first_baseline = first;
+    local(&mut table.cells[0].text);
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed").text.clone()
+}
+
+/// The tab a table cell lines up with (#3733) is set in the formatting of the number after it.
+/// A paragraph style's underline that the number turns off doesn't rule the gap before it, and an
+/// underline on the number alone does.
+#[test]
+fn the_tab_a_table_cell_lines_up_with_is_ruled_only_where_its_text_is() {
+    use designcraft_doc::{CharAttrs, FirstBaseline};
+    let ruled = |chars: CharAttrs, underline: bool| {
+        let number = |st: &mut designcraft_doc::Story| st.format_chars(0..5, |f| f.over.underline = Some(underline));
+        let cs = cell_in_a_style("12.34", chars, number, FirstBaseline::Ascent, TabAlign::Char);
+        let lines = all_lines(&cs);
+        let glyphs: Vec<_> = lines.iter().flat_map(|l| &l.glyphs).collect();
+        let tab = glyphs.iter().find(|g| g.rendered_char == '\t').expect("the cell lines up on a tab");
+        let digit = glyphs.iter().find(|g| g.len > 0).expect("the number is set");
+        (cs.styles[tab.style as usize].underline, cs.styles[digit.style as usize].underline)
+    };
+    assert_eq!(ruled(CharAttrs { underline: Some(true), ..Default::default() }, false), (false, false));
+    assert_eq!(ruled(CharAttrs::default(), true), (true, true));
+}
+
+/// The tab a table cell lines up with (#3733) takes the formatting of the first character shown
+/// after it: hidden conditional text before the number, underlined, doesn't underline the gap. A
+/// cell whose text is all hidden gets no tab.
+#[test]
+fn the_tab_a_table_cell_lines_up_with_passes_over_hidden_text() {
+    use designcraft_doc::{CharAttrs, FirstBaseline};
+    let hide = |range: std::ops::Range<usize>| {
+        move |st: &mut designcraft_doc::Story| {
+            st.format_chars(range, |f| {
+                f.over.conditions = Some(vec!["Hidden".into()]);
+                f.over.underline = Some(true);
+            })
+        }
+    };
+    let tabs = |text: &str, hidden: std::ops::Range<usize>| {
+        let cs = cell_in_a_style(text, CharAttrs::default(), hide(hidden), FirstBaseline::Ascent, TabAlign::Char);
+        all_lines(&cs)
+            .iter()
+            .flat_map(|l| &l.glyphs)
+            .filter(|g| g.rendered_char == '\t')
+            .map(|g| cs.styles[g.style as usize].underline)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tabs("x12.34", 0..1), [false], "one tab, not underlined");
+    assert_eq!(tabs("12.34", 0..5), Vec::<bool>::new(), "no tab");
+}
+
+/// With an Em Box Height first baseline, the tab a table cell lines up with (#3733) keeps the
+/// baseline of the number's font. The paragraph's font has a taller em box.
+#[test]
+fn the_tab_a_table_cell_lines_up_with_keeps_the_em_box_of_its_text() {
+    use designcraft_doc::{CharAttrs, FirstBaseline};
+    // A CJK font (JIS code page) without its `BASE` table, whose one-em typo box tops 0.9 em above
+    // the baseline. Source Sans 3, the number's font, tops 0.83 em.
+    let mut b = test_font("EmBoxCell 900", Some(&[(TYPO_ASCENDER, 900), (TYPO_DESCENDER, -100), (CODE_PAGES_HIGH, 1 << 1)]));
+    let tables = u16::from_be_bytes([b[4], b[5]]) as usize;
+    let rec = (0..tables).map(|t| 12 + 16 * t).find(|&r| &b[r..r + 4] == b"BASE").unwrap();
+    b[rec..rec + 4].copy_from_slice(b"BASX");
+    designcraft_fonts::FontDb::global().add_font(b);
+    let chars = CharAttrs { font_family: Some("EmBoxCell 900".into()), font_style: Some("Regular".into()), size: Some(10.0), ..Default::default() };
+    let baseline = |align| {
+        let number = |st: &mut designcraft_doc::Story| {
+            st.format_chars(0..5, |f| {
+                f.over.font_family = Some("Source Sans 3".into());
+                f.over.font_style = Some("Regular".into());
+            })
+        };
+        all_lines(&cell_in_a_style("12.34", chars.clone(), number, FirstBaseline::EmboxHeight, align))[0].baseline
+    };
+    let (on_stop, flush) = (baseline(TabAlign::Char), baseline(TabAlign::Left));
+    assert!((on_stop - flush).abs() < 1e-6, "{on_stop} vs {flush}");
+}
+
 const SWATCH_TEXT: &str = "Color holds it all together. A restrained palette of two or three swatches, applied consistently to headlines, rules and backgrounds, gives a publication its voice. Spot inks, tints and gradients are all just named swatches, so a single change ripples through every page.";
 
 /// Worst word-space ratio (excluding last lines) of `text` in a narrow justified column.
@@ -7638,11 +7905,16 @@ fn a_mark_starting_a_run_is_shaped_with_its_base() {
     };
     // A missing font: its substitute lacks both, so the letter comes from a fallback font, and the
     // mark from the same font, in its letter's cluster.
+    // Which fallback font that is depends on the fonts loaded so far (other tests load system
+    // fonts): one that has the pointed letter as a glyph of its own draws the two as one.
     let g = glyphs("DC Test No Such Family", None);
-    let (base, dot) = (g[0], g[1]);
+    let base = g[0];
     assert_ne!(base.1, 0, "{g:?}");
-    assert_eq!((dot.0.family.as_str(), dot.2), (base.0.family.as_str(), 0), "the sin dot goes with its shin: {g:?}");
-    assert_ne!(dot.1, 0, "{g:?}");
+    let lamed = mark + '\u{5C2}'.len_utf8();
+    for part in g.iter().filter(|x| x.2 < lamed) {
+        assert_eq!((part.0.family.as_str(), part.2), (base.0.family.as_str(), 0), "the sin dot goes with its shin: {g:?}");
+        assert_ne!(part.1, 0, "{g:?}");
+    }
     // The run's own font lacks the mark: its box, whatever font the letter before it has.
     let g = glyphs(HEBREW, Some(designcraft_fonts::DEFAULT_FAMILY));
     let dot = g.iter().find(|x| x.2 == mark).unwrap();
@@ -8523,7 +8795,7 @@ fn shape_for_script_test_with(text: &str, sub: &SubstCtx) -> Vec<Glyph> {
             story: &story,
             range: 0..text.len(),
             para_chars: &designcraft_doc::CharProps::default(),
-            auto_leading: shape::TypeEnv { auto_leading: 1.2, adv: Default::default(), glyph_fallback: true },
+            auto_leading: shape::TypeEnv { auto_leading: 1.2, adv: Default::default(), glyph_fallback: true, unjoined: false },
             sub,
             nested: &[],
             grep: &[],
@@ -8553,7 +8825,7 @@ fn paragraph_script_counts_a_drop_cap_but_not_a_generated_label() {
         "第1章",
         0,
         &designcraft_doc::CharProps::default(),
-        shape::TypeEnv { auto_leading: 1.2, adv: Default::default(), glyph_fallback: true },
+        shape::TypeEnv { auto_leading: 1.2, adv: Default::default(), glyph_fallback: true, unjoined: false },
         &mut table,
     );
     assert!(n > 0);
@@ -10083,6 +10355,57 @@ fn level_two_numbering_restarts_after_level_one() {
     assert_eq!(list_labels(&cs, LABEL_CHARS), ["1.1", "1.1", "1.2", "2.2", "2.3"]);
 }
 
+/// Numbered questions with an answer paragraph outside the list and a table between them are
+/// numbered on through the story: a paragraph or table that isn't in the list doesn't end it.
+/// Each one started the numbering again, so every question was "1." (#3732).
+#[test]
+fn numbering_carries_on_past_paragraphs_and_tables_outside_the_list() {
+    let (mut d, sid, _) = doc_with("Q\nA\nQ\nQ", Rect::new(0.0, 0.0, 300.0, 300.0), numbered(designcraft_doc::NumberStyle::Arabic, "^#."));
+    let story = d.story_mut(sid).unwrap();
+    story.paras[1].para.list_type = Some(designcraft_doc::ListType::None);
+    // A table between the second and the third question.
+    story.insert_table(6, designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let labels: Vec<String> = list_labels(&cs, LABEL_CHARS).into_iter().filter(|l| !l.is_empty()).collect();
+    assert_eq!(labels, ["1.", "2.", "3."]);
+}
+
+/// A Paragraph Number cross-reference shows the number its paragraph is set with, also past a
+/// paragraph outside the list and a table between the numbered ones (#3732): it counted only the
+/// unbroken run of numbered paragraphs before its destination, so the second question was "1.".
+#[test]
+fn a_paragraph_number_cross_reference_shows_the_number_its_paragraph_is_set_with() {
+    let (mut d, sid, _) = doc_with("Q\nA\nQ\nQ", Rect::new(0.0, 0.0, 300.0, 300.0), numbered(designcraft_doc::NumberStyle::Arabic, "^#."));
+    let story = d.story_mut(sid).unwrap();
+    story.paras[1].para.list_type = Some(designcraft_doc::ListType::None);
+    story.insert_table(6, designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0));
+    let questions: Vec<usize> = story.para_ranges().into_iter().filter(|r| story.text[r.clone()] == *"Q").map(|r| r.start).collect();
+    assert_eq!(questions.len(), 3);
+    let mut anchors: Vec<u64> = questions.iter().rev().map(|&at| story.insert_anchor(at, "Q")).collect();
+    anchors.reverse();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let labels: Vec<String> = list_labels(&cs, LABEL_CHARS).into_iter().filter(|l| !l.is_empty()).collect();
+    assert_eq!(labels, ["1.", "2.", "3."]);
+    let shown: Vec<String> = anchors.iter().map(|&a| d.xref_values(a).unwrap().para_num).collect();
+    assert_eq!(shown, labels);
+}
+
+/// A Paragraph Number cross-reference doesn't count a numbered paragraph that tracked changes
+/// delete, as composition doesn't (#3732): "Q", a deleted "Gone", then "Q" numbers 1., 2.
+#[test]
+fn a_paragraph_number_cross_reference_skips_a_deleted_paragraph() {
+    let (mut d, sid, _) = doc_with("Q\nGone\nQ", Rect::new(0.0, 0.0, 300.0, 300.0), numbered(designcraft_doc::NumberStyle::Arabic, "^#."));
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(2..7, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    assert_eq!(story.deleted_paras(&story.para_ranges()), [false, true, false]);
+    let anchor = story.insert_anchor(7, "Q");
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let labels: Vec<String> = list_labels(&cs, LABEL_CHARS).into_iter().filter(|l| !l.is_empty()).collect();
+    assert_eq!(labels, ["1.", "2."]);
+    assert_eq!(d.xref_values(anchor).unwrap().para_num, "2.");
+}
+
 #[test]
 fn the_tab_position_places_the_text_after_the_label() {
     use designcraft_doc::ListType;
@@ -11233,6 +11556,193 @@ fn oval_frame_keeps_lines_an_inset_inside_the_outline() {
     }
 }
 
+/// A short paragraph in a small round frame is set where it fits (#3734): a band narrower than
+/// 1.5 em isn't a sliver when it holds the rest of the paragraph. A one-digit number at 24 pt in a
+/// 37 pt circle was overset, as no band of the circle from the line's top to its descent is 1.5 em
+/// of the paragraph's 12 pt base size wide. A trailing space hangs outside the line, as the breaker
+/// sets it, so the number with one is set the same. Longer text still leaves such bands empty
+/// (`oval_frame_sets_lines_inside_the_ellipse`).
+#[test]
+fn a_number_in_a_small_round_frame_is_set() {
+    let r = Rect::new(0.0, 0.0, 37.0, 37.0);
+    let set = |text: &str| {
+        let (mut d, sid, fid) = doc_with(text, r, ParaAttrs { align: Some(Align::Center), ..Default::default() });
+        let it = d.item_mut(fid).unwrap();
+        it.path = designcraft_geom::shapes::ellipse(r);
+        it.text_frame_mut().unwrap().options.inset = [0.0; 4];
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(24.0));
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let mut slots = Vec::new();
+    for text in ["9", "9 "] {
+        let cs = set(text);
+        assert!(!cs.is_overset(), "{text:?} is set");
+        let lines = all_lines(&cs);
+        assert_eq!(lines.len(), 1, "{text:?}");
+        let l = lines[0];
+        assert!(l.x1 - l.x0 < 18.0, "{text:?} in a band narrower than 1.5 em: {}..{}", l.x0, l.x1);
+        for p in line_corners(l) {
+            assert!(in_ellipse(r, p), "{text:?}: line corner {p:?} outside the circle");
+        }
+        let digit = l.glyphs.iter().find(|g| g.visible && g.rendered_char == '9').unwrap();
+        assert!(digit.x >= l.x0 - 1e-6 && digit.x + digit.adv <= l.x1 + 1e-6, "{text:?}: the digit stays in its slot");
+        slots.push((l.baseline, l.x0, l.x1));
+    }
+    assert_eq!(slots[0], slots[1], "the trailing space takes no room");
+}
+
+/// An empty line in a shaped frame keeps the 1.5 em minimum (#3734): it has no text that a
+/// narrower band would hold, so it moves down to a band 1.5 em wide as before, and the text after
+/// it with it. Here an empty paragraph, a paragraph of spaces and the empty line a trailing forced
+/// line break leaves, near a triangle's apex.
+#[test]
+fn an_empty_line_in_a_shaped_frame_keeps_the_minimum_band() {
+    use designcraft_doc::story::FORCED_LINE_BREAK;
+    use designcraft_geom::{Anchor, PathData, Point, SubPath};
+    let r = Rect::new(0.0, 0.0, 120.0, 120.0);
+    let triangle = |pts: [(f64, f64); 3]| {
+        PathData::single(SubPath { anchors: pts.iter().map(|&(x, y)| Anchor::corner(Point::new(x, y))).collect(), closed: true })
+    };
+    let up = triangle([(60.0, 0.0), (120.0, 120.0), (0.0, 120.0)]);
+    let down = triangle([(0.0, 0.0), (120.0, 0.0), (60.0, 120.0)]);
+    let cases = [(up.clone(), "\nWord".to_string()), (up, "   \nWord".to_string()), (down, format!("Word{FORCED_LINE_BREAK}").repeat(6))];
+    for (path, text) in cases {
+        let (mut d, sid, fid) = doc_with(&text, r, ParaAttrs { align: Some(Align::Center), ..Default::default() });
+        let it = d.item_mut(fid).unwrap();
+        it.path = path;
+        it.text_frame_mut().unwrap().options.inset = [0.0; 4];
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        assert!(lines.len() >= 2, "{text:?}: {}", lines.len());
+        for l in &lines {
+            assert!(l.x1 - l.x0 >= 18.0 - 1e-6, "{text:?}: a line in a band narrower than 1.5 em: {}..{}", l.x0, l.x1);
+        }
+    }
+}
+
+/// A column or frame break at a paragraph's end leaves no line after it in the frame (#3734):
+/// a number followed by one is set in a small round frame like the number alone.
+#[test]
+fn a_number_with_a_trailing_break_in_a_small_round_frame_is_set() {
+    use designcraft_doc::story::{COLUMN_BREAK, FRAME_BREAK};
+    let r = Rect::new(0.0, 0.0, 37.0, 37.0);
+    for brk in [COLUMN_BREAK, FRAME_BREAK] {
+        let text = format!("9{brk}");
+        let (mut d, sid, fid) = doc_with(&text, r, ParaAttrs { align: Some(Align::Center), ..Default::default() });
+        let it = d.item_mut(fid).unwrap();
+        it.path = designcraft_geom::shapes::ellipse(r);
+        it.text_frame_mut().unwrap().options.inset = [0.0; 4];
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(24.0));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let digit = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).any(|g| g.visible && g.rendered_char == '9');
+        assert!(digit, "{brk:?}: the digit is set");
+    }
+}
+
+/// A space the line may not break at takes room before a trailing frame break (#3734): the
+/// Single-line Composer measures it as a box, so a band that holds only the digit split the
+/// digit from the break. Each composer sets "9 " and the break on one line.
+#[test]
+fn a_no_break_space_before_a_trailing_break_in_a_round_frame_takes_room() {
+    use designcraft_doc::story::FRAME_BREAK;
+    let r = Rect::new(0.0, 0.0, 37.0, 37.0);
+    let text = format!("9 {FRAME_BREAK}");
+    for composer in [Composer::Paragraph, Composer::SingleLine] {
+        let (mut d, sid, fid) = doc_with(&text, r, ParaAttrs { align: Some(Align::Center), composer: Some(composer), ..Default::default() });
+        let it = d.item_mut(fid).unwrap();
+        it.path = designcraft_geom::shapes::ellipse(r);
+        it.text_frame_mut().unwrap().options.inset = [0.0; 4];
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(18.0));
+        d.story_mut(sid).unwrap().format_chars(1..2, |f| f.over.no_break = Some(true));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset(), "{composer:?}: the break isn't left over");
+        let lines = all_lines(&cs);
+        assert_eq!(lines.len(), 1, "{composer:?}: the digit and the break on one line");
+    }
+}
+
+/// A short paragraph in a round frame takes a band narrower than 1.5 em only when that band holds
+/// it with its indents, and not when a tab is in it (#3734): a digit with a left indent is set in
+/// a small circle with room for the indent, "1 2" with a left indent stays on one line, and a tab,
+/// whose width only the line's layout finds, keeps the 1.5 em minimum.
+#[test]
+fn a_short_paragraph_in_a_round_frame_takes_a_band_that_holds_its_indents_and_tabs() {
+    let set = |d: f64, text: &str, para: ParaAttrs, size: f64| {
+        let r = Rect::new(0.0, 0.0, d, d);
+        let (mut doc, sid, fid) = doc_with(text, r, ParaAttrs { align: Some(Align::Center), ..para });
+        let it = doc.item_mut(fid).unwrap();
+        it.path = designcraft_geom::shapes::ellipse(r);
+        it.text_frame_mut().unwrap().options.inset = [0.0; 4];
+        doc.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(size));
+        compose_story(&doc, sid, &ComposeOptions::default())
+    };
+    let cs = set(37.0, "9", ParaAttrs { left_indent: Some(2.0), ..Default::default() }, 24.0);
+    assert!(!cs.is_overset(), "the indented digit is set");
+    let l = all_lines(&cs)[0];
+    let digit = l.glyphs.iter().find(|g| g.visible && g.rendered_char == '9').unwrap();
+    assert!(digit.x >= l.x0 + 2.0 - 1e-6 && digit.x + digit.adv <= l.x1 + 1e-6, "the digit and its indent stay in the slot");
+
+    let cs = set(62.0, "1 2", ParaAttrs { left_indent: Some(2.0), ..Default::default() }, 12.0);
+    let lines = all_lines(&cs);
+    assert_eq!(lines.len(), 1, "both digits on one line");
+    assert_eq!(lines[0].glyphs.iter().filter(|g| g.rendered_char.is_ascii_digit()).count(), 2);
+
+    let stop = designcraft_doc::TabStop { position: 10.0, align: TabAlign::Left, leader: String::new(), align_on: String::new() };
+    let cs = set(44.0, "\t9", ParaAttrs { tabs: Some(vec![stop]), ..Default::default() }, 24.0);
+    let l = all_lines(&cs)[0];
+    assert!(l.x1 - l.x0 >= 18.0 - 1e-6, "the tab's line is 1.5 em of 12 pt wide: {}..{}", l.x0, l.x1);
+}
+
+/// How wide a segment of a shaped frame must be for the rest of a paragraph (#3734): the text
+/// with the line's indents and the mojikumi spacing at its edges, at its widest, up to the 1.5 em
+/// minimum. Trailing spaces hang and take no room, and a trailing frame break leaves no line to
+/// follow. A tab, whose width only the line's layout finds, a forced line break, after which more
+/// lines follow, and a line with nothing to set keep the minimum.
+#[test]
+fn a_shaped_frame_segment_holds_the_rest_of_the_paragraph_with_its_indents() {
+    let floor = 18.0;
+    let digit = shape_for_script_test("9");
+    let w: f64 = digit.iter().map(|g| g.adv).sum();
+    assert!(w > 0.0 && w + 4.0 < floor, "{w}");
+    assert_eq!(rest_width(&digit, 0.0, floor), w);
+    assert_eq!(rest_width(&digit, 4.0, floor), w + 4.0, "the indents are in the segment too");
+    assert_eq!(rest_width(&digit, floor, floor), floor);
+    let tabbed = shape_for_script_test("\t9");
+    assert!(tabbed.iter().any(|g| g.ch == '\t'));
+    assert_eq!(rest_width(&tabbed, 0.0, floor), floor, "a tab keeps the minimum");
+    let broken = shape_for_script_test("9\u{2028}9");
+    assert!(broken.iter().any(|g| g.ch == story::FORCED_LINE_BREAK));
+    assert_eq!(rest_width(&broken, 0.0, floor), floor, "a forced break keeps the minimum");
+    assert_eq!(rest_width(&[], 0.0, floor), floor, "an empty line keeps the minimum");
+    assert_eq!(rest_width(&shape_for_script_test("   "), 0.0, floor), floor, "so does a line of spaces");
+    assert_eq!(rest_width(&shape_for_script_test("9  "), 0.0, floor), w, "trailing spaces hang");
+    let framed = shape_for_script_test(&format!("9 {}", story::FRAME_BREAK));
+    assert!(framed.iter().any(|g| g.ch == story::FRAME_BREAK));
+    assert_eq!(rest_width(&framed, 0.0, floor), w, "a frame break ends the rest");
+    let gap = shape_for_script_test("9 9");
+    let inner: f64 = gap.iter().map(|g| g.adv).sum();
+    assert!(inner > 2.0 * w && inner < floor, "{inner}");
+    assert_eq!(rest_width(&gap, 0.0, floor), inner, "a space before a glyph takes room");
+    // The spacing mojikumi gives the line's first and last glyphs is in the segment.
+    let mut spaced = digit.clone();
+    spaced[0].moji.start = 3.0;
+    spaced.last_mut().unwrap().moji.end = 2.0;
+    assert_eq!(rest_width(&spaced, 0.0, floor), w + 5.0, "the line's edges are spaced");
+    // A line end that takes space back is measured with it.
+    spaced.last_mut().unwrap().moji.end = -3.0;
+    let tight_end = rest_width(&spaced, 0.0, floor);
+    assert!((tight_end - w).abs() < 1e-9, "{tight_end} vs {w}");
+    spaced[0].moji.start = floor;
+    assert_eq!(rest_width(&spaced, 0.0, floor), floor);
+    // A negative advance (tight tracking on the last digit) doesn't narrow it below the widest the
+    // line gets before it.
+    let mut tight = shape_for_script_test("999");
+    let one = tight[0].adv;
+    assert!(2.0 * one < floor, "{one}");
+    tight[2].adv = -one / 2.0;
+    assert_eq!(rest_width(&tight, 0.0, floor), 2.0 * one, "the widest point, not the end");
+}
+
 #[test]
 fn triangle_frame_lines_widen_downward() {
     use designcraft_geom::{Anchor, PathData, Point, SubPath};
@@ -11905,6 +12415,184 @@ fn an_empty_last_paragraph_isnt_overset() {
     assert!(compose_story(&d, sid, &ComposeOptions::default()).is_overset());
     let (d, sid, _) = doc_with("One\nTwo\n\n", Rect::new(0.0, 0.0, 200.0, 35.0), ParaAttrs::default());
     assert!(compose_story(&d, sid, &ComposeOptions::default()).is_overset(), "an empty paragraph before the last one is text");
+}
+
+/// A paragraph that isn't World-Ready (InDesign's Paragraph Composer) sets Arabic left to right
+/// in text order, each letter in its isolated form, as InDesign does.
+#[test]
+fn arabic_outside_a_world_ready_paragraph_runs_left_to_right_unjoined() {
+    let text = "\u{0628}\u{0644}";
+    let set = |world_ready: bool, text: &str| {
+        let para = ParaAttrs { world_ready: Some(world_ready), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), para);
+        d.settings.glyph_fallback = true;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        cs.frames[0].lines[0].glyphs.iter().map(|g| (g.byte, g.gid, g.x)).collect::<Vec<_>>()
+    };
+    let beh = set(true, "\u{0628}")[0].1;
+    let lam = set(true, "\u{0644}")[0].1;
+    let joined = set(true, text);
+    let (b, l) = (joined.iter().find(|g| g.0 == 0).unwrap(), joined.iter().find(|g| g.0 == 2).unwrap());
+    assert!(b.2 > l.2 && b.1 != beh, "World-Ready: joined, right to left");
+    let plain = set(false, text);
+    let (b, l) = (plain.iter().find(|g| g.0 == 0).unwrap(), plain.iter().find(|g| g.0 == 2).unwrap());
+    assert!(b.2 < l.2, "left to right: {plain:?}");
+    assert_eq!((b.1, l.1), (beh, lam), "isolated forms");
+}
+
+/// The Japanese composers are always World-Ready, as in InDesign (IDML has one name for each): World-Ready
+/// off under one is ignored, so the paragraph sets as it reads back from IDML.
+#[test]
+fn a_japanese_composer_is_always_world_ready() {
+    let text = "\u{0628}\u{0644}";
+    let set = |composer, world_ready: bool| {
+        let para = ParaAttrs { composer: Some(composer), world_ready: Some(world_ready), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), para);
+        d.settings.glyph_fallback = true;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        cs.frames[0].lines[0].glyphs.iter().map(|g| (g.byte, g.gid, g.x)).collect::<Vec<_>>()
+    };
+    for composer in [designcraft_doc::Composer::Japanese, designcraft_doc::Composer::JapaneseSingleLine] {
+        assert_eq!(set(composer, false), set(composer, true), "{composer:?}");
+    }
+    assert_ne!(set(designcraft_doc::Composer::Paragraph, false), set(designcraft_doc::Composer::Paragraph, true), "control");
+}
+
+/// A vowelled Arabic word in a paragraph that isn't World-Ready: its letters stand unjoined, left
+/// to right, and each vowel mark is still drawn on its own letter (over the letter's advance, not
+/// after it), with no advance of its own pushing the next letter away.
+#[test]
+fn vowel_marks_stay_on_their_letters_outside_a_world_ready_paragraph() {
+    // Beh with fatha, lam with kasra.
+    let text = "\u{0628}\u{064E}\u{0644}\u{0650}";
+    let para = ParaAttrs { world_ready: Some(false), ..Default::default() };
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), para);
+    d.settings.glyph_fallback = true;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    // Each letter with its mark: one cluster (the font's glyph order within it), or two.
+    let glyphs: Vec<_> = cs.frames[0].lines[0].glyphs.iter().filter(|g| g.visible).collect();
+    if glyphs.len() != 4 || glyphs.iter().any(|g| g.gid == 0) {
+        eprintln!("skipped: no installed font has these Arabic letters and marks");
+        return;
+    }
+    let pair = |first: usize| {
+        let (marks, bases): (Vec<&PlacedGlyph>, Vec<&PlacedGlyph>) =
+            glyphs.iter().copied().filter(|g| g.byte == first || (g.byte == first + 2 && g.len > 0)).partition(|g| g.adv.abs() < 0.01);
+        assert_eq!((marks.len(), bases.len()), (1, 1), "a letter and its mark at byte {first}");
+        (bases[0], marks[0])
+    };
+    let ((beh, fatha), (lam, kasra)) = (pair(0), pair(4));
+    assert!(beh.x < lam.x, "left to right: {} {}", beh.x, lam.x);
+    assert!(lam.x >= beh.x + beh.adv - 0.01, "the fatha pushes nothing away: {} {} {}", beh.x, beh.adv, lam.x);
+    for (mark, base) in [(fatha, beh), (kasra, lam)] {
+        let outline = designcraft_fonts::FontDb::global().outline(mark.face.get(), mark.gid);
+        let ink = designcraft_geom::Shape::bounding_box(&*outline);
+        let (x0, x1) = (mark.x + ink.x0 * mark.sx, mark.x + ink.x1 * mark.sx);
+        let centre = (x0 + x1) / 2.0;
+        assert!(centre > base.x && centre < base.x + base.adv, "the mark ({x0}..{x1}) is on its letter ({}..{})", base.x, base.x + base.adv);
+    }
+}
+
+/// A paragraph that isn't World-Ready sets its lines left to right whatever its direction, as
+/// InDesign's Paragraph Composer does: beside an object the left segment fills first, and the
+/// first-line indent and the drop cap are at the left edge. A right-to-left paragraph's lines
+/// used to start at the right even so.
+#[test]
+fn a_paragraph_that_isnt_world_ready_places_its_lines_from_the_left() {
+    let not_world_ready = |para: &mut ParaAttrs| {
+        para.direction = Some(designcraft_doc::TextDirection::RightToLeft);
+        para.world_ready = Some(false);
+        para.align = Some(Align::Left);
+    };
+    let left_edge = |l: &Line| l.glyphs.iter().filter(|g| g.visible).map(|g| g.x).fold(f64::MAX, f64::min);
+    // Beside an object with text on both sides: the left segment, then the right one.
+    let (mut d, sid) = doc_with_ellipse(WrapMode::Contour, WrapSide::BothSides);
+    not_world_ready(&mut d.story_mut(sid).unwrap().paras[0].para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = &cs.frames[0].lines;
+    let pairs: Vec<(&Line, &Line)> = lines.windows(2).filter(|w| w[0].baseline == w[1].baseline).map(|w| (&w[0], &w[1])).collect();
+    assert!(pairs.len() >= 4, "{} lines share a baseline", pairs.len());
+    for (first, second) in &pairs {
+        assert!(first.x1 < 150.0 && second.x0 > 150.0, "left segment first: {} {}", first.x1, second.x0);
+        assert_eq!(first.range.end, second.range.start);
+    }
+    // The first-line indent is at the left.
+    let mut para = ParaAttrs { first_line_indent: Some(20.0), ..Default::default() };
+    not_world_ready(&mut para);
+    let (d, sid, _) = doc_with(LOREM, Rect::new(0.0, 0.0, 200.0, 300.0), para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    assert!((left_edge(lines[0]) - 20.0).abs() < 1.0, "first line indented: {}", left_edge(lines[0]));
+    assert!(left_edge(lines[1]).abs() < 1.0, "the next line at the edge: {}", left_edge(lines[1]));
+    // So is the drop cap, with its lines' text after it.
+    let mut para = drop_cap(2, 1);
+    not_world_ready(&mut para);
+    let (d, sid, _) = drop_doc(LOREM, para);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    let dc = lines[0].glyphs.iter().find(|g| g.byte == 0).unwrap();
+    assert!(dc.x < 1.0 && !dc.rtl, "{dc:?}");
+    for l in &lines[..2] {
+        assert!(l.glyphs.iter().filter(|g| g.byte > 0 && g.visible).all(|g| g.x >= dc.x + dc.adv - 0.5));
+    }
+}
+
+/// Outside a World-Ready paragraph a parenthesis in the drop cap is drawn unmirrored, like the
+/// same parenthesis in the line. The drop cap used to be split off before mirroring was resolved,
+/// so it kept the mirrored glyph of the right-to-left run it was shaped in.
+#[test]
+fn a_drop_cap_parenthesis_outside_a_world_ready_paragraph_isnt_mirrored() {
+    let text = "(\u{0627}\u{0628}) \u{0627}\u{0628}";
+    let first = |drop: bool| {
+        let mut para = if drop { drop_cap(2, 1) } else { ParaAttrs::default() };
+        para.world_ready = Some(false);
+        // One face for all of it (no fallback), so the parenthesis is shaped in the Arabic's run.
+        let (mut d, sid, _) = drop_doc(text, para);
+        d.settings.glyph_fallback = false;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let g = cs.frames[0].lines[0].glyphs.iter().find(|g| g.byte == 0).cloned().unwrap();
+        (g.gid, g.face.glyph_for('('), g.face.glyph_for(')'))
+    };
+    let (gid, open, close) = first(false);
+    assert!(open != 0 && open != close && gid == open, "in the line: {gid} ( {open} ) {close}");
+    let (gid, open, _) = first(true);
+    assert_eq!(gid, open, "in the drop cap");
+}
+
+/// A paragraph that isn't World-Ready stretches no Arabic joins with kashidas: its letters
+/// stand apart.
+#[test]
+fn a_paragraph_that_isnt_world_ready_gets_no_kashidas() {
+    let text = "بسم الله الرحمن الرحيم الحمد لله رب العالمين";
+    let tatweels = |world_ready: bool| {
+        let para = ParaAttrs { align: Some(Align::LeftJustified), world_ready: Some(world_ready), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 160.0, 300.0), para);
+        d.settings.glyph_fallback = true;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).filter(|g| g.len == 0 && g.gid != 0 && g.face.glyph_for('\u{0640}') == g.gid).count()
+    };
+    assert!(tatweels(true) > 0, "World-Ready: kashidas");
+    assert_eq!(tatweels(false), 0, "not World-Ready");
+}
+
+/// A paragraph that isn't World-Ready keeps Hebrew in text order even inside a right-to-left
+/// isolate (U+2067 … U+2069) typed in the text: the isolate used to give it a right-to-left level
+/// inside the left-to-right override, and the line reordered it.
+#[test]
+fn bidi_controls_dont_reorder_a_paragraph_that_isnt_world_ready() {
+    let text = "a \u{2067}\u{05D0}\u{05D1}\u{2069} b";
+    let xs = |world_ready: bool| {
+        let para = ParaAttrs { world_ready: Some(world_ready), ..Default::default() };
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), para);
+        d.settings.glyph_fallback = true;
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let x = |byte: usize| cs.frames[0].lines[0].glyphs.iter().find(|g| g.byte == byte).map(|g| g.x).unwrap();
+        (x(5), x(7))
+    };
+    let (alef, bet) = xs(true);
+    assert!(alef > bet, "World-Ready: right to left {alef} {bet}");
+    let (alef, bet) = xs(false);
+    assert!(alef < bet, "not World-Ready: text order {alef} {bet}");
 }
 
 #[test]
@@ -12651,6 +13339,70 @@ fn anchored_text_frames_compose_against_the_grid_where_they_are_placed() {
     assert!(!Arc::ptr_eq(&before, &cache.get(&d, nsid, None)));
 }
 
+/// Custom footnote marks: the reference and the footnote text show the user's mark, each mark in
+/// its own character style on top of the reference's (a font that has the glyph), and the
+/// numbering rules (restart, start at) apply as to numbers.
+#[test]
+fn custom_footnote_marks_show_with_their_own_character_style() {
+    use designcraft_doc::{CustomMarks, MarksAfter, NoteMark};
+    let font = designcraft_fonts::testing::font_with("Custom Mark Glyphs", &['♪', '♫']).unwrap();
+    designcraft_fonts::FontDb::global().add_font(font);
+    let (mut d, sid, fid) = doc_with(&format!("{LOREM} {LOREM}"), Rect::new(36.0, 36.0, 300.0, 400.0), ParaAttrs::default());
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: "Music".into(),
+        based_on: None,
+        chars: designcraft_doc::CharAttrs { font_family: Some("Custom Mark Glyphs".into()), ..Default::default() },
+        shortcut: String::new(),
+    });
+    let mark = |text: &str, char_style: &str| NoteMark { text: text.into(), char_style: char_style.into() };
+    d.footnote_options.custom_marks =
+        Some(CustomMarks { marks: vec![mark("♪", "Music"), mark("+", designcraft_doc::NO_CHAR_STYLE)], after: MarksAfter::Double });
+    {
+        let st = d.story_mut(sid).unwrap();
+        for at in [40, 20, 10] {
+            st.insert_note(at, "Note.", ParaFormat::default());
+        }
+        st.check().unwrap();
+    }
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = cs.frame(fid).unwrap();
+    let labels: Vec<&str> = ft.notes.iter().map(|n| n.label.as_str()).collect();
+    assert_eq!(labels, ["♪", "+", "♪♪"]);
+    // In the text: the first reference's mark from the Music style's font, the second's from the text's.
+    let refs: Vec<&PlacedGlyph> = ft.lines.iter().flat_map(|l| l.glyphs.iter()).filter(|g| g.len > 0 && "♪+".contains(g.rendered_char)).collect();
+    let first = refs.iter().find(|g| g.rendered_char == '♪').unwrap();
+    assert_eq!(first.face.family, "Custom Mark Glyphs");
+    assert_ne!(first.gid, 0);
+    let second = refs.iter().find(|g| g.rendered_char == '+').unwrap();
+    assert_ne!(second.face.family, "Custom Mark Glyphs");
+    // Superscript still applies under the mark's style: the mark sits above the baseline.
+    assert!(first.y < -0.5, "raised from the baseline: {}", first.y);
+    // In the footnote text the label takes the mark's style too.
+    let note_mark = ft.notes[0].text.frames[0].lines[0].glyphs.iter().find(|g| g.rendered_char == '♪').unwrap();
+    assert_eq!(note_mark.face.family, "Custom Mark Glyphs");
+    // The prefix, suffix and separator keep the text's style: only the mark takes the Music style.
+    d.footnote_options.prefix = "[".into();
+    d.footnote_options.suffix = "]".into();
+    d.footnote_options.affix_in = designcraft_doc::notes::AffixIn::Both;
+    d.footnote_options.separator = "|".into();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = cs.frame(fid).unwrap();
+    let first_line = &ft.notes[0].text.frames[0].lines[0].glyphs;
+    let shown: String = first_line.iter().take(4).map(|g| g.rendered_char).collect();
+    assert_eq!(shown, "[♪]|");
+    for g in first_line.iter().take(4) {
+        let music = g.rendered_char == '♪';
+        assert_eq!(g.face.family == "Custom Mark Glyphs", music, "`{}` in {}", g.rendered_char, g.face.family);
+    }
+    d.footnote_options.affix_in = designcraft_doc::notes::AffixIn::None;
+    d.footnote_options.separator = designcraft_doc::FootnoteOptions::default().separator;
+    // Start at and restart apply as to numbers.
+    d.footnote_options.start_at = 2;
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let labels: Vec<String> = cs.frame(fid).unwrap().notes.iter().map(|n| n.label.clone()).collect();
+    assert_eq!(labels, ["+", "♪♪", "++"]);
+}
+
 /// A centred line wider than its column (a word set to No Break) is centred on the column and
 /// hangs out on both sides, as in InDesign; it used to start at the left edge.
 #[test]
@@ -12715,6 +13467,146 @@ fn cross_reference_text_breaks_at_its_spaces() {
             assert!(words.contains(&w), "a line breaks inside a word: {w:?} in {lines:?}");
         }
     }
+}
+
+/// A page number in a table cell of a frame on a document page shows that page's number, as the
+/// frame's own text does. The cell took its page only from a story composed for a page (a parent
+/// item), so a footer table on a document page (an overridden parent item) showed `#` (#3730).
+#[test]
+fn a_page_number_in_a_table_cell_shows_the_page_of_its_frame() {
+    let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+    d.sections[0].start_number = Some(7);
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    table.cells[0] = designcraft_doc::Cell::with_text(&story::PAGE_NUMBER.to_string(), ParaFormat::default());
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let cell = cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed");
+    let shown: String =
+        cell.text.frames.iter().flat_map(|f| &f.lines).flat_map(|l| &l.glyphs).filter(|g| g.visible).map(|g| g.rendered_char).collect();
+    assert_eq!(shown, d.page_name(0));
+}
+
+/// A table set on in a frame on another page shows that page's number in its cells: when the
+/// whole table moves on, and in the rows and repeated header of a table that breaks across the
+/// pages. The cells were composed only for the frame the table starts in (#3730 review).
+#[test]
+fn a_page_number_in_a_table_cell_follows_the_page_its_row_is_set_on() {
+    let marker = story::PAGE_NUMBER.to_string();
+    let compose_in = |first_height: f64| {
+        let (mut d, sid, _) = doc_with("", Rect::new(36.0, 36.0, 156.0, 36.0 + first_height), ParaAttrs::default());
+        let mut table = designcraft_doc::Table::new(1, 6, 1, 1, 0, 100.0);
+        for cell in &mut table.cells {
+            *cell = designcraft_doc::Cell::with_text(&marker, ParaFormat::default());
+        }
+        d.story_mut(sid).unwrap().insert_table(0, table);
+        let mut specs = frame_specs(&d, sid);
+        specs[0].page_name = Some("9".into());
+        let mut next = specs[0].clone();
+        next.id = ItemId(1 << 40);
+        next.area = Rect::new(36.0, 36.0, 156.0, 756.0);
+        next.page_name = Some("10".into());
+        specs.push(next);
+        compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default())
+    };
+    // (shown text, repeated header) of each cell set in frame `fi`.
+    let cells = |cs: &ComposedStory, fi: usize| -> Vec<(String, bool)> {
+        cs.frames[fi]
+            .tables
+            .iter()
+            .flat_map(|t| &t.cells)
+            .map(|c| {
+                let shown =
+                    c.text.frames.iter().flat_map(|f| &f.lines).flat_map(|l| &l.glyphs).filter(|g| g.visible).map(|g| g.rendered_char).collect();
+                (shown, c.repeated)
+            })
+            .collect()
+    };
+    // A frame too short for the header and a row: the table moves on whole.
+    let moved = compose_in(10.0);
+    assert!(cells(&moved, 0).is_empty());
+    let on = cells(&moved, 1);
+    assert_eq!(on.len(), 7, "{on:?}");
+    assert!(on.iter().all(|(s, _)| s == "10"), "{on:?}");
+    // A frame for the header and a row or two: the table breaks, and its header repeats.
+    let split = compose_in(70.0);
+    let (first, second) = (cells(&split, 0), cells(&split, 1));
+    assert!(first.len() >= 2 && second.len() >= 2, "{first:?} {second:?}");
+    assert!(first.iter().all(|(s, _)| s == "9"), "{first:?}");
+    assert!(second.iter().all(|(s, _)| s == "10"), "{second:?}");
+    assert!(second.iter().any(|(_, repeated)| *repeated), "the header repeats: {second:?}");
+}
+
+/// A table that moves on to a frame on the other side of the spread sets its page-showing cells
+/// for that side, also where the two frames' pages are otherwise alike: a page number aligned
+/// towards the spine sits right on a left page and left on a right page.
+#[test]
+fn a_page_number_in_a_table_cell_follows_the_side_its_table_moves_to() {
+    let (mut d, sid, _) = doc_with("", Rect::new(36.0, 36.0, 156.0, 46.0), ParaAttrs::default());
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    let para = ParaFormat { para: ParaAttrs { align: Some(Align::TowardsSpine), ..Default::default() }, ..Default::default() };
+    table.cells[0] = designcraft_doc::Cell::with_text(&story::PAGE_NUMBER.to_string(), para);
+    table.cells[0].insets = [0.0; 4];
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let mut specs = frame_specs(&d, sid);
+    (specs[0].left_page, specs[0].right_page) = (true, false);
+    let mut next = specs[0].clone();
+    next.id = ItemId(1 << 40);
+    next.area = Rect::new(36.0, 36.0, 156.0, 756.0);
+    (next.left_page, next.right_page) = (false, true);
+    assert_eq!(
+        (next.page, next.parent, &next.page_name, &next.section_marker),
+        (specs[0].page, specs[0].parent, &specs[0].page_name, &specs[0].section_marker)
+    );
+    specs.push(next);
+    let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+    let cell = cs.frames[1].tables.first().and_then(|t| t.cells.first()).expect("the table moves on to the right page");
+    let x = all_lines(&cell.text).iter().flat_map(|l| &l.glyphs).find(|g| g.visible).map(|g| g.x);
+    assert!(x.is_some_and(|x| x < 1.0), "flush left, towards the spine of a right page: {x:?}");
+}
+
+/// A cell paragraph that starts on the next odd or even page stays in its cell on a page of the
+/// other parity: the cell has no other frame to move on to. Its page number still shows its page.
+#[test]
+fn a_cell_paragraph_starting_on_the_next_odd_or_even_page_stays_in_its_cell() {
+    use designcraft_doc::StartParagraph;
+    for (page, start) in [(0, StartParagraph::NextEvenPage), (1, StartParagraph::NextOddPage)] {
+        let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..Default::default() });
+        let lid = d.default_layer();
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(page), Rect::new(36.0, 36.0, 300.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+        let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 200.0);
+        let para = ParaFormat { para: ParaAttrs { start_paragraph: Some(start), ..Default::default() }, ..Default::default() };
+        table.cells[0] = designcraft_doc::Cell::with_text(&format!("Visible {}", story::PAGE_NUMBER), para);
+        d.story_mut(sid).unwrap().insert_table(0, table);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let cell = cs.frames[0].tables.first().and_then(|t| t.cells.first()).expect("the table is placed");
+        let shown: String = all_lines(&cell.text).iter().flat_map(|l| &l.glyphs).filter(|g| g.visible).map(|g| g.rendered_char).collect();
+        assert_eq!(shown, format!("Visible {}", page + 1), "{start:?} on page {}", page + 1);
+    }
+}
+
+/// A page number in the footnote of a table cell follows the table to the page it is set on, as
+/// the cell's own text does.
+#[test]
+fn a_page_number_in_a_cell_footnote_follows_the_table_to_its_page() {
+    let (mut d, sid, _) = doc_with("", Rect::new(36.0, 36.0, 156.0, 46.0), ParaAttrs::default());
+    let mut table = designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0);
+    table.cells[0] = designcraft_doc::Cell::with_text("x", ParaFormat::default());
+    table.cells[0].text.insert_note(1, &story::PAGE_NUMBER.to_string(), ParaFormat::default());
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    let mut specs = frame_specs(&d, sid);
+    specs[0].page_name = Some("9".into());
+    let mut next = specs[0].clone();
+    next.id = ItemId(1 << 40);
+    next.area = Rect::new(36.0, 36.0, 156.0, 756.0);
+    next.page_name = Some("10".into());
+    specs.push(next);
+    let cs = compose(&d, d.story(sid).unwrap(), &specs, &ComposeOptions::default());
+    let cell = cs.frames[1].tables.first().and_then(|t| t.cells.first()).expect("the table moves on to page 10");
+    let note = cell.text.frames.iter().flat_map(|f| &f.notes).next().expect("the cell's footnote is set");
+    let shown: String =
+        note.text.frames.iter().flat_map(|f| &f.lines).flat_map(|l| &l.glyphs).filter(|g| g.visible).map(|g| g.rendered_char).collect();
+    // The footnote's number, then the page.
+    assert_eq!(shown, format!("{}10", note.label), "{shown}");
 }
 
 /// A paragraph that runs on from a frame on page 9 into one on page 10: each page number shows
@@ -13425,4 +14317,422 @@ fn editing_a_paragraph_style_rebuilds_the_numbering_starts() {
     let basic = d.styles_mut().para_mut(designcraft_doc::story::BASIC_PARAGRAPH).unwrap();
     basic.para = ParaAttrs { list_name: Some("Steps".into()), ..numbered(designcraft_doc::NumberStyle::Arabic, "^#.") };
     assert_eq!(cache.number_starts(&d).lists_in(sid).count(), 1);
+}
+
+#[test]
+fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
+    use designcraft_doc::{AlphaOutline, AssetId, Content, ContourType, Graphic, Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let ring_bounds =
+        |rings: &[Vec<Point>]| rings.iter().flatten().fold(None::<Rect>, |acc, &p| Some(acc.map_or(Rect::from_points(p, p), |r| r.union_pt(p))));
+
+    // 1) WrapMode::None returns empty.
+    let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(50.0, 50.0, 150.0, 150.0)));
+    assert!(wrap_outline(&d, &it, Affine::IDENTITY).is_empty());
+
+    // 2) BoundingBox with asymmetric offsets matches exclusion(...).rect; collapsed negative offsets return empty.
+    it.wrap.mode = WrapMode::BoundingBox;
+    it.wrap.offsets = [10.0, 5.0, 20.0, 15.0];
+    let rings = wrap_outline(&d, &it, Affine::IDENTITY);
+    assert_eq!(rings.len(), 1);
+    let b = ring_bounds(&rings).unwrap();
+    let ex = exclusion(&d, &it, it.xf, Affine::IDENTITY, false);
+    assert_eq!(b, ex.rect);
+    it.wrap.offsets = [-60.0, 0.0, -60.0, 0.0];
+    assert!(wrap_outline(&d, &it, Affine::IDENTITY).is_empty());
+    assert_eq!(exclusion(&d, &it, it.xf, Affine::IDENTITY, false).mode, WrapMode::None);
+
+    // 3) Contour on a scaled L-shaped polygon expands in page/spread units and preserves concavity.
+    let pts = [(0.0, 0.0), (50.0, 0.0), (50.0, 20.0), (20.0, 20.0), (20.0, 50.0), (0.0, 50.0)].map(|(x, y)| Point::new(x, y));
+    let mut poly = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::single(SubPath::polyline(&pts, true)));
+    poly.xf = Affine::translate((100.0, 100.0)) * Affine::scale(2.0);
+    poly.wrap.mode = WrapMode::Contour;
+    poly.wrap.offsets = [12.0; 4];
+    let c_rings = wrap_outline(&d, &poly, Affine::IDENTITY);
+    assert_eq!(c_rings.len(), 1);
+    let cb = ring_bounds(&c_rings).unwrap();
+    let cex = exclusion(&d, &poly, poly.xf, Affine::IDENTITY, false);
+    assert!((cb.x0 - cex.rect.x0).abs() < 0.25 && (cb.y0 - cex.rect.y0).abs() < 0.25);
+    assert!((cb.x1 - cex.rect.x1).abs() < 0.25 && (cb.y1 - cex.rect.y1).abs() < 0.25);
+    // Concave notch around (190, 190) in spread space stays outside the offset polygon.
+    let mut w = 0i32;
+    for seg in c_rings[0].windows(2) {
+        let [a, b] = seg else { continue };
+        if (a.y <= 190.0 && 190.0 < b.y) || (b.y <= 190.0 && 190.0 < a.y) {
+            let x = a.x + (190.0 - a.y) / (b.y - a.y) * (b.x - a.x);
+            if x > 190.0 {
+                w += if b.y > a.y { 1 } else { -1 };
+            }
+        }
+    }
+    assert_eq!(w, 0, "concave notch must not be filled by wrap outline: {cb:?}");
+
+    // 4) Custom wrap.path follows wrap.path directly.
+    let custom = PathData::single(SubPath::polyline(&[Point::new(10.0, 10.0), Point::new(40.0, 10.0), Point::new(25.0, 40.0)], true));
+    poly.wrap.path = Some(custom);
+    let p_rings = wrap_outline(&d, &poly, Affine::IDENTITY);
+    assert_eq!(p_rings.len(), 1);
+    assert_eq!(ring_bounds(&p_rings).unwrap(), Rect::new(120.0, 120.0, 180.0, 180.0));
+
+    // 5) Graphic wrap outline follows g.wrap clipped to shown_bounds, and empty alpha mask yields empty.
+    let asset = AssetId(d.alloc());
+    let mut frame = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(20.0, 20.0, 120.0, 120.0)));
+    frame.content = Content::Graphic(Graphic {
+        layer_options: None,
+        asset,
+        size: (200.0, 200.0),
+        xf: Affine::translate((20.0, 20.0)),
+        clip: None,
+        auto_fit: Default::default(),
+        fit_align: 0,
+        crop: [0.0; 4],
+        wrap: designcraft_doc::TextWrap { mode: WrapMode::BoundingBox, offsets: [4.0, 6.0, 8.0, 10.0], ..Default::default() },
+        fill: Default::default(),
+    });
+    let g_rings = graphic_wrap_outline(&d, &frame, Affine::IDENTITY);
+    assert_eq!(ring_bounds(&g_rings).unwrap(), Rect::new(14.0, 16.0, 130.0, 128.0));
+
+    d.alpha_outlines.push(std::sync::Arc::new(AlphaOutline {
+        asset,
+        threshold: designcraft_doc::DEFAULT_ALPHA_THRESHOLD,
+        width: 100,
+        height: 100,
+        outer: PathData::default(),
+        holes: PathData::default(),
+        source: designcraft_doc::SourceKey(0),
+        serial: AlphaOutline::next_serial(),
+    }));
+    if let Content::Graphic(g) = &mut frame.content {
+        g.wrap.mode = WrapMode::Contour;
+        g.wrap.contour = ContourType::AlphaChannel;
+    }
+    assert!(graphic_wrap_outline(&d, &frame, Affine::IDENTITY).is_empty());
+}
+
+#[test]
+fn contour_wrap_outline_and_exclusion_agree_on_diagonal_edge() {
+    use designcraft_doc::{Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let pts = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(0.0, 100.0)];
+    let mut tri = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::single(SubPath::polyline(&pts, true)));
+    tri.wrap.mode = WrapMode::Contour;
+    tri.wrap.side = WrapSide::RightSide;
+    tri.wrap.offsets = [10.0; 4];
+
+    let expected = 50.0 + 10.0 * std::f64::consts::SQRT_2;
+    let rings = wrap_outline(&d, &tri, Affine::IDENTITY);
+    assert_eq!(rings.len(), 1);
+    let mut max_x = f64::NEG_INFINITY;
+    for w in rings[0].windows(2) {
+        let [a, b] = w else { continue };
+        if (a.y <= 50.0 && 50.0 <= b.y) || (b.y <= 50.0 && 50.0 <= a.y) {
+            let dy = b.y - a.y;
+            let x = if dy.abs() < 1e-12 { a.x.max(b.x) } else { a.x + (50.0 - a.y) / dy * (b.x - a.x) };
+            max_x = max_x.max(x);
+        }
+    }
+    assert!((max_x - expected).abs() < 0.5, "outline at y=50: {max_x} vs {expected}");
+
+    let ex = exclusion(&d, &tri, tri.xf, Affine::IDENTITY, false);
+    let spans = ex.contour.as_ref().unwrap().band_spans(49.9, 50.1);
+    let excl_right = spans.iter().map(|s| s.1).fold(f64::NEG_INFINITY, f64::max);
+    assert!((excl_right - expected).abs() < 0.5 && excl_right < 66.0, "exclusion at y=50: {excl_right} vs {expected}");
+
+    d.insert_item(SpreadRef::Doc(0), tri, None).unwrap();
+    let body = "alpha beta gamma delta epsilon zeta eta theta ".repeat(16);
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 240.0, 120.0), lid, &body, ParaFormat::default()).unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let mid_line = cs.frames[0].lines.iter().find(|l| l.baseline - l.ascent <= 50.0 && l.baseline >= 50.0).expect("line spanning y=50");
+    let line_expected = (100.0 - (mid_line.baseline - mid_line.ascent)) + 10.0 * std::f64::consts::SQRT_2;
+    assert!((mid_line.x0 - line_expected).abs() < 0.5, "composed line x0: {} vs {line_expected}", mid_line.x0);
+}
+
+#[test]
+fn contour_wrap_fallback_and_open_zero_offset_match_between_outline_and_exclusion() {
+    use designcraft_doc::{Fill, Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let pts = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(0.0, 100.0)];
+
+    // 1) Complexity fallback uses the same bounding box for both outline and exclusion.
+    let mut heavy = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::new(vec![SubPath::polyline(&pts, true); 1002]));
+    heavy.wrap.mode = WrapMode::Contour;
+    heavy.wrap.offsets = [0.0; 4];
+    let rings = wrap_outline(&d, &heavy, Affine::IDENTITY);
+    assert_eq!(rings.len(), 1);
+    let b = rings.iter().flatten().fold(Rect::from_points(rings[0][0], rings[0][0]), |r, &p| r.union_pt(p));
+    assert_eq!(b, Rect::new(0.0, 0.0, 100.0, 100.0));
+    let heavy_ex = exclusion(&d, &heavy, heavy.xf, Affine::IDENTITY, false);
+    assert!(heavy_ex.contour.is_none());
+    assert_eq!(heavy_ex.rect, Rect::new(0.0, 0.0, 100.0, 100.0));
+
+    // Asymmetric offsets on the complexity fallback must apply all four sides in both paths.
+    heavy.wrap.offsets = [0.0, 40.0, 0.0, 0.0];
+    let asym_rings = wrap_outline(&d, &heavy, Affine::IDENTITY);
+    assert_eq!(asym_rings.len(), 1);
+    let asym_b = asym_rings.iter().flatten().fold(Rect::from_points(asym_rings[0][0], asym_rings[0][0]), |r, &p| r.union_pt(p));
+    assert_eq!(asym_b, Rect::new(-40.0, 0.0, 100.0, 100.0));
+    let asym_ex = exclusion(&d, &heavy, heavy.xf, Affine::IDENTITY, false);
+    assert!(asym_ex.contour.is_none());
+    assert_eq!(asym_ex.rect, Rect::new(-40.0, 0.0, 100.0, 100.0));
+
+    // Rotated inverse transform on FallbackBox preserves the rotated rectangle instead of inflating to AABB.
+    heavy.wrap.offsets = [0.0; 4];
+    let rot_inv = Affine::rotate(std::f64::consts::FRAC_PI_4).inverse();
+    let rot_ex = exclusion(&d, &heavy, heavy.xf, rot_inv, false);
+    assert!(rot_ex.rect.width() > 130.0);
+    let rot_spans = rot_ex.contour.as_ref().expect("rotated fallback must keep contour").band_spans(69.7, 71.7);
+    assert!(!rot_spans.is_empty());
+    let span_width: f64 = rot_spans.iter().map(|&(lo, hi)| hi - lo).sum();
+    assert!(span_width < 40.0, "rotated fallback near diamond tip must be narrow: {rot_spans:?}");
+
+    // 2) Unfilled open contour path at zero offset stays open in both indicator and exclusion.
+    let mut open = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::single(SubPath::polyline(&pts, false)));
+    open.wrap.mode = WrapMode::Contour;
+    open.wrap.offsets = [0.0; 4];
+    let open_rings = wrap_outline(&d, &open, Affine::IDENTITY);
+    assert_eq!(open_rings.len(), 1);
+    assert_eq!(open_rings[0].len(), 3);
+    assert_ne!(open_rings[0].first(), open_rings[0].last());
+    let open_ex = exclusion(&d, &open, open.xf, Affine::IDENTITY, false);
+    let spans = open_ex.contour.as_ref().unwrap().band_spans(49.9, 50.1);
+    assert!(!spans.is_empty());
+    for (lo, hi) in spans {
+        assert!(lo >= 49.8 && hi <= 50.2, "open path at y=50 must exclude only hypotenuse, not x=0 or interior: ({lo}, {hi})");
+    }
+
+    // 3) Filled open 3+-vertex path closes implicitly in both indicator and exclusion to match rendered fill.
+    open.fill = Fill::swatch("Black");
+    let filled_rings = wrap_outline(&d, &open, Affine::IDENTITY);
+    assert_eq!(filled_rings.len(), 1);
+    assert_eq!(filled_rings[0].first(), filled_rings[0].last());
+    let filled_ex = exclusion(&d, &open, open.xf, Affine::IDENTITY, false);
+    let filled_spans = filled_ex.contour.as_ref().unwrap().band_spans(49.9, 50.1);
+    assert!(!filled_spans.is_empty());
+    let min_lo = filled_spans.iter().map(|&(lo, _)| lo).fold(f64::INFINITY, f64::min);
+    let max_hi = filled_spans.iter().map(|&(_, hi)| hi).fold(f64::NEG_INFINITY, f64::max);
+    assert!(min_lo <= 0.1 && max_hi >= 49.8, "filled open path at y=50 must exclude painted interior: {filled_spans:?}");
+}
+
+#[test]
+fn empty_paths_skip_wrap_and_open_loop_stays_unfilled() {
+    use designcraft_doc::{Content, Fill, Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+
+    // Empty non-group items produce no outline or exclusion in BoundingBox or Contour mode.
+    let mut empty = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::default());
+    empty.wrap.offsets = [10.0; 4];
+    for mode in [WrapMode::BoundingBox, WrapMode::Contour] {
+        empty.wrap.mode = mode;
+        assert!(wrap_outline(&d, &empty, Affine::IDENTITY).is_empty());
+        assert_eq!(exclusion(&d, &empty, empty.xf, Affine::IDENTITY, false).mode, WrapMode::None);
+    }
+
+    // Empty groups (no children or only empty-path children) also skip wrapping.
+    let mut empty_group = Item::new(ItemId(d.alloc()), lid, Shape::Group, PathData::default());
+    empty_group.content = Content::Group { items: vec![std::sync::Arc::new(empty.clone())] };
+    empty_group.wrap.mode = WrapMode::BoundingBox;
+    empty_group.wrap.offsets = [10.0; 4];
+    assert!(wrap_outline(&d, &empty_group, Affine::IDENTITY).is_empty());
+    assert_eq!(exclusion(&d, &empty_group, empty_group.xf, Affine::IDENTITY, false).mode, WrapMode::None);
+
+    // An empty item with an explicit custom wrap.path still wraps around that custom path.
+    empty.wrap.mode = WrapMode::BoundingBox;
+    empty.wrap.path = Some(PathData::single(SubPath::polyline(
+        &[Point::new(20.0, 20.0), Point::new(60.0, 20.0), Point::new(60.0, 60.0), Point::new(20.0, 60.0)],
+        true,
+    )));
+    let custom_rings = wrap_outline(&d, &empty, Affine::IDENTITY);
+    assert_eq!(custom_rings.len(), 1);
+    let custom_ex = exclusion(&d, &empty, empty.xf, Affine::IDENTITY, false);
+    assert_eq!(custom_ex.mode, WrapMode::BoundingBox);
+    assert_eq!(custom_ex.rect, Rect::new(20.0, 20.0, 60.0, 60.0));
+
+    // An unfilled open polyline whose last point coincides with its first stays open (does not fill interior).
+    let loop_pts = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(0.0, 100.0), Point::new(0.0, 0.0)];
+    let mut loop_open = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::single(SubPath::polyline(&loop_pts, false)));
+    loop_open.wrap.mode = WrapMode::Contour;
+    loop_open.wrap.offsets = [0.0; 4];
+    let open_ex = exclusion(&d, &loop_open, loop_open.xf, Affine::IDENTITY, false);
+    let open_spans = open_ex.contour.as_ref().expect("open loop contour").band_spans(49.9, 50.1);
+    assert!(open_spans.iter().any(|&(lo, hi)| lo <= 0.1 && (-0.1..5.0).contains(&hi)), "missing x=0 edge in {open_spans:?}");
+    assert!(open_spans.iter().any(|&(lo, hi)| lo <= 50.2 && hi >= 49.8 && lo > 45.0), "missing hypotenuse edge in {open_spans:?}");
+    assert!(!open_spans.iter().any(|&(lo, hi)| lo < 25.0 && hi > 25.0), "unfilled open loop must not exclude interior: {open_spans:?}");
+
+    // Giving the open loop a non-None fill closes it implicitly, excluding the interior.
+    loop_open.fill = Fill::swatch("Black");
+    let filled_ex = exclusion(&d, &loop_open, loop_open.xf, Affine::IDENTITY, false);
+    let filled_spans = filled_ex.contour.as_ref().expect("filled loop contour").band_spans(49.9, 50.1);
+    assert!(filled_spans.iter().any(|&(lo, hi)| lo <= 25.0 && hi >= 25.0), "filled loop must exclude interior: {filled_spans:?}");
+}
+
+#[test]
+fn acute_corner_negative_bbox_and_open_custom_path_match_composition() {
+    use designcraft_doc::{Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+
+    // 1) Acute triangle apex keeps full 12 pt outward clearance in both outline and composed lines.
+    let (mut d, sid, _) = doc_with(&"word ".repeat(200), Rect::new(0.0, 0.0, 300.0, 260.0), ParaAttrs::default());
+    let lid = d.default_layer();
+    let apex = Point::new(150.0, 100.0);
+    let mut tri = Item::new(
+        ItemId(d.alloc()),
+        lid,
+        Shape::Polygon,
+        PathData::single(SubPath::polyline(&[apex, Point::new(165.0, 220.0), Point::new(135.0, 220.0)], true)),
+    );
+    tri.wrap.mode = WrapMode::Contour;
+    tri.wrap.side = WrapSide::BothSides;
+    tri.wrap.offsets = [12.0; 4];
+
+    let rings = wrap_outline(&d, &tri, Affine::IDENTITY);
+    assert_eq!(rings.len(), 1);
+    let outline_y0 = rings.iter().flatten().map(|p| p.y).fold(f64::INFINITY, f64::min);
+    let ex = exclusion(&d, &tri, tri.xf, Affine::IDENTITY, false);
+    assert!(outline_y0 <= 88.5, "round offset outline must reach y <= 88.5, got {outline_y0}");
+    assert!((outline_y0 - ex.rect.y0).abs() < 0.25, "outline y0 {outline_y0} vs exclusion {}", ex.rect.y0);
+
+    d.insert_item(SpreadRef::Doc(0), tri, None).unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    assert!(
+        lines.iter().any(|l| {
+            let top = l.baseline - l.ascent;
+            top < 98.0 && l.baseline > 88.5 && (l.x1 <= apex.x || l.x0 >= apex.x)
+        }),
+        "expected lines in the apex clearance band y=88.5..98 splitting around x=150"
+    );
+    for l in &lines {
+        let top = l.baseline - l.ascent;
+        let dx = if apex.x < l.x0 {
+            l.x0 - apex.x
+        } else if apex.x > l.x1 {
+            apex.x - l.x1
+        } else {
+            0.0
+        };
+        let dy = if apex.y < top {
+            top - apex.y
+        } else if apex.y > l.baseline {
+            apex.y - l.baseline
+        } else {
+            0.0
+        };
+        assert!(dx.hypot(dy) >= 11.2, "composed segment {:?}..{:?} intruded into 12pt apex circle: {dx} {dy}", l.x0, l.x1);
+    }
+
+    // 2) Negative BoundingBox offsets that invert the rectangle drop both outline and exclusion.
+    let (mut d2, sid2, _) = doc_with(&"word ".repeat(200), Rect::new(0.0, 0.0, 250.0, 200.0), ParaAttrs::default());
+    let lid2 = d2.default_layer();
+    let mut inv_box = Item::new(ItemId(d2.alloc()), lid2, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(50.0, 50.0, 150.0, 150.0)));
+    inv_box.wrap.mode = WrapMode::BoundingBox;
+    inv_box.wrap.offsets = [-60.0, 0.0, -60.0, 0.0];
+    assert!(wrap_outline(&d2, &inv_box, Affine::IDENTITY).is_empty());
+    assert_eq!(exclusion(&d2, &inv_box, inv_box.xf, Affine::IDENTITY, false).mode, WrapMode::None);
+    d2.insert_item(SpreadRef::Doc(0), inv_box, None).unwrap();
+    let cs2 = compose_story(&d2, sid2, &ComposeOptions::default());
+    let lines2 = all_lines(&cs2);
+    let mid_band: Vec<_> = lines2.iter().filter(|l| l.baseline > 60.0 && l.baseline < 140.0).collect();
+    assert!(!mid_band.is_empty());
+    for l in mid_band {
+        assert!(l.x0 < 1.0 && l.x1 > 200.0, "inverted wrap box must leave full line unblocked: {}..{}", l.x0, l.x1);
+    }
+
+    // 3) Custom wrap.path uses shared resolution across open loops, fallback boxes, and empty paths.
+    let mut item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(10.0, 10.0, 100.0, 100.0)));
+    item.wrap.mode = WrapMode::Contour;
+    item.wrap.offsets = [40.0; 4];
+
+    let tri_loop = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(0.0, 100.0), Point::new(0.0, 0.0)];
+    item.wrap.path = Some(PathData::single(SubPath::polyline(&tri_loop, false)));
+    let open_rings = wrap_outline(&d, &item, Affine::IDENTITY);
+    assert_eq!(open_rings.len(), 1);
+    assert_eq!(open_rings[0].len(), 4);
+    let open_ex = exclusion(&d, &item, item.xf, Affine::IDENTITY, false);
+    let open_spans = open_ex.contour.as_ref().expect("open custom contour").band_spans(49.9, 50.1);
+    assert!(!open_spans.iter().any(|&(lo, hi)| lo < 25.0 && hi > 25.0), "open custom wrap.path must stay unfilled: {open_spans:?}");
+
+    item.wrap.path = Some(PathData::new(vec![SubPath::polyline(&tri_loop[..3], true); 1002]));
+    let heavy_rings = wrap_outline(&d, &item, Affine::IDENTITY);
+    assert_eq!(heavy_rings.len(), 1);
+    let heavy_b = heavy_rings.iter().flatten().fold(Rect::from_points(heavy_rings[0][0], heavy_rings[0][0]), |r, &p| r.union_pt(p));
+    assert_eq!(heavy_b, Rect::new(0.0, 0.0, 100.0, 100.0));
+    let heavy_ex = exclusion(&d, &item, item.xf, Affine::IDENTITY, false);
+    assert!(heavy_ex.contour.is_none());
+    assert_eq!(heavy_ex.rect, Rect::new(0.0, 0.0, 100.0, 100.0));
+
+    item.wrap.path = Some(PathData::default());
+    assert!(wrap_outline(&d, &item, Affine::IDENTITY).is_empty());
+    assert_eq!(exclusion(&d, &item, item.xf, Affine::IDENTITY, false).mode, WrapMode::None);
+}
+
+#[test]
+fn rotated_frame_custom_jump_wrap_uses_frame_local_bounds() {
+    use designcraft_doc::{Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+
+    let rot = Affine::rotate(std::f64::consts::FRAC_PI_4);
+    let (mut d, sid, fid) = doc_with(&"word ".repeat(200), Rect::new(0.0, 0.0, 220.0, 200.0), ParaAttrs::default());
+    d.item_mut(fid).unwrap().xf = rot;
+    {
+        let opts = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+        opts.columns = 2;
+        opts.gutter = 20.0;
+    }
+
+    let lid = d.default_layer();
+    let wid = ItemId(d.alloc());
+    let mut wrap_item = Item::new(wid, lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 10.0)));
+    wrap_item.xf = rot;
+    wrap_item.wrap.mode = WrapMode::JumpObject;
+    wrap_item.wrap.offsets = [40.0; 4];
+    wrap_item.wrap.path = Some(PathData::single(SubPath::polyline(
+        &[Point::new(0.0, 50.0), Point::new(100.0, 50.0), Point::new(100.0, 60.0), Point::new(0.0, 60.0)],
+        true,
+    )));
+
+    let ex = exclusion(&d, &wrap_item, wrap_item.xf, rot.inverse(), false);
+    assert!(ex.contour.is_none());
+    assert!((ex.rect.x0 - 0.0).abs() < 1e-6 && (ex.rect.x1 - 100.0).abs() < 1e-6, "unexpected x bounds: {:?}", ex.rect);
+    assert!((ex.rect.y0 - 50.0).abs() < 1e-6 && (ex.rect.y1 - 60.0).abs() < 1e-6, "unexpected y bounds: {:?}", ex.rect);
+
+    d.insert_item(SpreadRef::Doc(0), wrap_item, None).unwrap();
+
+    // 1) JumpObject skips only the y=50..60 band in column 0 and resumes promptly below y=60.
+    let cs_jump = compose_story(&d, sid, &ComposeOptions::default());
+    let jump_lines = all_lines(&cs_jump);
+    let col0: Vec<_> = jump_lines.iter().filter(|l| l.column == 0).collect();
+    let col0_above: Vec<_> = col0.iter().copied().filter(|l| l.baseline <= 50.0).collect();
+    assert!(col0_above.len() >= 2, "expected multiple lines above y=50 in col 0: {col0_above:?}");
+    for &l in &col0 {
+        let top = l.baseline - l.ascent;
+        assert!(!(top < 60.0 && l.baseline > 50.0), "line crossed JumpObject band 50..60: top={top}, base={}", l.baseline);
+    }
+    let first_below = col0.iter().copied().find(|l| l.baseline - l.ascent >= 60.0).expect("lines must resume below y=60 in col 0");
+    assert!(
+        first_below.baseline - first_below.ascent < 85.0,
+        "JumpObject resumed too low (inflated rotated box?): top={}",
+        first_below.baseline - first_below.ascent
+    );
+
+    // 2) JumpToNextColumn keeps lines above y=50 in column 0 before jumping remaining text to column 1.
+    d.item_mut(wid).unwrap().wrap.mode = WrapMode::JumpToNextColumn;
+    let cs_col = compose_story(&d, sid, &ComposeOptions::default());
+    let col_lines = all_lines(&cs_col);
+    let col0_only: Vec<_> = col_lines.iter().filter(|l| l.column == 0).collect();
+    let col1: Vec<_> = col_lines.iter().filter(|l| l.column == 1).collect();
+    assert!(col0_only.len() >= 2, "JumpToNextColumn must keep lines above y=50 in col 0: {col0_only:?}");
+    assert!(col0_only.iter().all(|l| l.baseline <= 50.0), "JumpToNextColumn must leave nothing below y=50 in col 0: {col0_only:?}");
+    assert!(!col1.is_empty(), "text must jump to col 1");
+    assert!(col1[0].baseline < 25.0, "jumped text must start near top of col 1: {:?}", col1[0]);
 }

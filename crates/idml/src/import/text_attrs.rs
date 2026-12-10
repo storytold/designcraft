@@ -5,6 +5,25 @@ use super::{
     st, unescape_id,
 };
 
+/// Distinct bullet glyphs (font, style, glyph id) one import looks up in the fonts. Each lookup
+/// searches a font's whole `cmap`, and a file names as many glyphs as it likes.
+const MAX_BULLET_GLYPHS: usize = 256;
+
+/// Bullet glyph warnings one import lists before it says there were more.
+const MAX_BULLET_WARNINGS: usize = 20;
+
+/// The bullet font family a `BulletsFont` value names: `$ID/` is none (the text font), a family
+/// may carry the `$ID/` prefix (`$ID/Webdings`), and only the family before a tab counts.
+fn bullet_font_in(font: &str) -> String {
+    names::font_family_in(font.trim()).unwrap_or_default()
+}
+
+/// The bullet font style a `BulletsFontStyle` value names: `Nothing` and `$ID/` are none.
+fn bullet_font_style_in(style: &str) -> String {
+    let style = style.trim();
+    if style == "Nothing" || style == "$ID/" { String::new() } else { style.trim_start_matches("$ID/").to_string() }
+}
+
 /// Whether sanitizing a file's tab list dropped, moved or shortened a stop. Sorting, and the `.`
 /// a char stop with no character aligns on, change nothing.
 fn tab_list_repaired(read: &[TabStop], sanitized: &[TabStop]) -> bool {
@@ -231,7 +250,8 @@ impl<'r> Importer<'r> {
                 a.grid_reference = Some(crate::cjk::grid_reference_in(&g));
             }
         }
-        a.composer = alignment.composer.map(|c| composer_in(&c));
+        a.composer = alignment.composer.as_deref().map(composer_in);
+        a.world_ready = alignment.composer.as_deref().map(world_ready_in);
         a.hyphenate = flow.hyphenate;
         a.hyph_min_word = flow.hyphenate_min_word.map(|v| v.max(0.0) as u32);
         a.hyph_after_first = flow.hyphenate_after_first.map(|v| v.max(0.0) as u32);
@@ -284,15 +304,23 @@ impl<'r> Importer<'r> {
         a.number_style = list.numbering_format.as_deref().and_then(names::numbering_format_in);
         a.number_expression = list.expression;
         a.list_separator = list.separator;
-        // A glyph of a named font (`GlyphWithFont`) has no character to map to.
-        let unicode = matches!(list.bullet_type.as_deref(), Some("UnicodeOnly" | "UnicodeWithFont"));
-        if unicode {
-            a.bullet_char = list
-                .bullet_value
-                .as_deref()
-                .and_then(|value| value.trim().parse::<u32>().ok())
-                .and_then(char::from_u32)
-                .map(|value| value.to_string());
+        // A glyph of a named font (`GlyphWithFont`) is mapped once the bullet font is read.
+        let value = list.bullet_value.as_deref().and_then(|value| value.trim().parse::<u32>().ok());
+        let mut bullet_glyph = None;
+        // A Unicode bullet that names no font of its own, of a style based on a glyph bullet: the
+        // font it inherits is named here, since a glyph bullet that can't be read leaves the text
+        // font to the style it belongs to, not to this one.
+        let mut inherit_bullet_font = false;
+        match list.bullet_type.as_deref() {
+            Some("UnicodeOnly" | "UnicodeWithFont") => {
+                a.bullet_char = value.and_then(char::from_u32).map(|value| value.to_string());
+                inherit_bullet_font = self.inherited_bullet_glyph(e).is_some();
+            }
+            Some("GlyphWithFont") => bullet_glyph = value,
+            // No bullet character of its own, but a bullet font: the character is inherited, and
+            // a glyph one is drawn in the font named here, not in the one it was read in.
+            None if list.bullet_font.is_some() || list.bullet_font_style.is_some() => bullet_glyph = self.inherited_bullet_glyph(e),
+            _ => {}
         }
         a.balance_ragged = list.balance_ragged.map(|value| value.trim() != "NoBalancing" && value.trim() != "false");
         let boxes = craft_idml::model::ParagraphBoxValues::from_el(&crate::xml::to_craft(e));
@@ -345,15 +373,103 @@ impl<'r> Importer<'r> {
             a.restart_after_level = Some(if list.restart_after_specific_level { level } else { 0 });
         }
         if let Some(font) = list.bullet_font {
-            let font = font.trim();
-            a.bullet_font = Some(if font == "$ID/" { String::new() } else { font.split('\t').next().unwrap_or(font).to_string() });
+            a.bullet_font = Some(bullet_font_in(&font));
         }
         if let Some(style) = list.bullet_font_style {
-            let style = style.trim();
-            a.bullet_font_style =
-                Some(if style == "Nothing" || style == "$ID/" { String::new() } else { style.trim_start_matches("$ID/").to_string() });
+            a.bullet_font_style = Some(bullet_font_style_in(&style));
+        }
+        if inherit_bullet_font {
+            if a.bullet_font.is_none() {
+                a.bullet_font = Some(self.para_setting(e, "BulletsFont").map(|f| bullet_font_in(&f)).unwrap_or_default());
+            }
+            if a.bullet_font_style.is_none() {
+                a.bullet_font_style = Some(self.para_setting(e, "BulletsFontStyle").map(|s| bullet_font_style_in(&s)).unwrap_or_default());
+            }
+        }
+        if let Some(gid) = bullet_glyph {
+            self.glyph_bullet(e, gid, &mut a);
         }
         a
+    }
+
+    /// A bullet stored as glyph `gid` of the bullet font this element names becomes the character
+    /// that draws it (#2620). When the font can't be read, or none is named, the default `•` in
+    /// the text font stands in, with a warning: `•` in a symbol font such as Webdings is an empty
+    /// box, and another font's glyph ids differ. Without a font named here the font is that of
+    /// the style this one is based on, and the glyph is still this element's own; a glyph found
+    /// in it keeps that font here. A style that names a font but no bullet character brings the
+    /// glyph it inherits here, so that it is drawn in this font.
+    fn glyph_bullet(&mut self, e: &El, gid: u32, a: &mut ParaAttrs) {
+        let family = match a.bullet_font.clone() {
+            Some(f) => f,
+            None => self.para_setting(e, "BulletsFont").map(|f| bullet_font_in(&f)).unwrap_or_default(),
+        };
+        let style = match a.bullet_font_style.clone() {
+            Some(s) => s,
+            None => self.para_setting(e, "BulletsFontStyle").map(|s| bullet_font_style_in(&s)).unwrap_or_default(),
+        };
+        let key = (family, style, gid);
+        let found = match self.glyph_chars.get(&key) {
+            Some(found) => found.clone(),
+            None => {
+                let found = self.look_up_bullet_glyph(&key);
+                self.glyph_chars.insert(key.clone(), found.clone());
+                found
+            }
+        };
+        match found {
+            Ok(c) => {
+                a.bullet_char = Some(c.to_string());
+                // The glyph was found in this font, so it is drawn in it even when the style this
+                // one is based on fell back to the text font. `get_or_insert_with` only fills a
+                // value this element does not set; one it does set is already `key`'s.
+                a.bullet_font.get_or_insert_with(|| key.0.clone());
+                a.bullet_font_style.get_or_insert_with(|| key.1.clone());
+            }
+            Err(why) => {
+                a.bullet_char = Some("\u{2022}".into());
+                a.bullet_font = Some(String::new());
+                a.bullet_font_style = Some(String::new());
+                self.warn_bullet_glyph(key, why);
+            }
+        }
+    }
+
+    /// The character that draws bullet glyph `gid` of `family` `style`, or the warning why there
+    /// is none. A file names as many glyphs as it likes, and each lookup searches a font's whole
+    /// `cmap`, so at most [`MAX_BULLET_GLYPHS`] are looked up.
+    fn look_up_bullet_glyph(&self, (family, style, gid): &(String, String, u32)) -> std::result::Result<char, String> {
+        if family.is_empty() {
+            return Err(format!("bullet glyph {gid} names no bullet font, so the bullet is drawn as • in the text font"));
+        }
+        let font = if style.is_empty() { family.clone() } else { format!("{family} {style}") };
+        if self.glyph_chars.len() >= MAX_BULLET_GLYPHS {
+            return Err(format!(
+                "bullet glyph {gid} of {font} was not looked up, as the file names more than {MAX_BULLET_GLYPHS} bullet glyphs, so the bullet is drawn as • in the text font"
+            ));
+        }
+        (self.glyph_char)(family, style, *gid).ok_or_else(|| {
+            format!(
+                "bullet glyph {gid} of {font}: the font is not available or does not draw that glyph, so the bullet is drawn as • in the text font"
+            )
+        })
+    }
+
+    /// Report bullet glyph `key` once, with no style named taken as Regular, and at most
+    /// [`MAX_BULLET_WARNINGS`] lines in all; the element's style gets it in any case.
+    fn warn_bullet_glyph(&mut self, (family, style, gid): (String, String, u32), why: String) {
+        self.bullet_warning = Some(why.clone());
+        let style = if style.is_empty() { "Regular".to_string() } else { style };
+        if !self.bullet_warned.insert((family, style, gid)) {
+            return;
+        }
+        let n = self.bullet_warned.len();
+        if n <= MAX_BULLET_WARNINGS {
+            self.warnings.push(why);
+        } else if n == MAX_BULLET_WARNINGS + 1 {
+            self.warnings
+                .push(format!("more than {MAX_BULLET_WARNINGS} bullet glyphs could not be read, so their bullets are drawn as • in the text font"));
+        }
     }
 
     fn read_nested_styles(&self, e: &El, attrs: &mut ParaAttrs) {
@@ -436,6 +552,14 @@ pub(super) fn ace_char(v: &str) -> Option<char> {
         craft_idml::model::Ace::RightIndentTab => Some(st::RIGHT_INDENT_TAB),
         craft_idml::model::Ace::FootnoteNumber | craft_idml::model::Ace::Other(_) => None,
     }
+}
+
+/// Whether IDML composer `name` is World-Ready: the `… Optyca` composers are; `HL Composer` and
+/// `HL Single` (InDesign's Paragraph and Single-line Composers) aren't. The Japanese composers
+/// (`… J`) set text as they did before the attribute.
+fn world_ready_in(name: &str) -> bool {
+    let name = name.trim().trim_start_matches("$ID/");
+    name.contains("Optyca") || name.ends_with(" J") || name.contains("Japanese")
 }
 
 /// `HL Composer` and `HL Single`, their World-Ready (`… Optyca`) and Japanese (`… J`) forms.

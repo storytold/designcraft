@@ -299,6 +299,19 @@ impl ScopedFonts<'_> {
             .unwrap_or_else(last_resort_face)
     }
 
+    /// The face of `family` in exactly `style` (named as [`Self::has_style`] accepts it), or None
+    /// when the family or that style isn't available or its file can't be read. Unlike
+    /// [`Self::face`] it never stands in another style or family: what depends on one font file,
+    /// such as a glyph id, must not be read in another.
+    pub fn exact_face(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
+        let canonical = self.canonical_family(family).or_else(|| alternate_names(family).find_map(|f| self.canonical_family(f)))?;
+        let face = self.find_or_load(&canonical, style)?;
+        let exact = norm(&face.style) == norm(style)
+            || (face.coords.is_empty() && face.style_aliases.iter().any(|alias| norm(alias) == norm(style)))
+            || face.wws.as_ref().is_some_and(|w| w.0.eq_ignore_ascii_case(&canonical) && norm(&w.1) == norm(style));
+        exact.then_some(face)
+    }
+
     fn find_or_load(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
         if let Some(f) = self.find(family, style) {
             // Only another style of the family is loaded. Of the document's fonts alone, without a
