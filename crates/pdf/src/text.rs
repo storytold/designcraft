@@ -104,8 +104,8 @@ fn tagged_run_end(gs: &[PlacedGlyph], i: usize, j: usize, text: &str) -> usize {
 }
 
 /// A tagged run ends where the language changes.
-fn language_end(languages: &StoryLanguages, gs: &[PlacedGlyph], i: usize, j: usize) -> usize {
-    let language = |k: usize| gs.get(k).and_then(|g| languages.at(g.byte));
+fn language_end(gs: &[PlacedGlyph], i: usize, j: usize) -> usize {
+    let language = |k: usize| gs.get(k).and_then(|g| g.lang);
     let first = language(i);
     (i + 1..j).find(|&k| language(k) != first).unwrap_or(j)
 }
@@ -266,7 +266,7 @@ impl Exporter<'_> {
                 let first = gs.iter().map(|g| g.byte).min().unwrap_or(0);
                 let languages = self.story_languages(sid);
                 // A run in another language than its paragraph says so.
-                let language = languages.at(g0.byte).filter(|l| Some(*l) != languages.para(pi));
+                let language = g0.lang.filter(|l| Some(*l) != languages.para(pi));
                 let id = s.start_tagged(ContentTag::Span(SpanTag::empty().with_lang(language)));
                 self.run(s, cs, gs, baseline, story);
                 s.end_tagged();
@@ -300,7 +300,7 @@ impl Exporter<'_> {
             }
             let j = run_end(ft, gs, i);
             let j = match self.tag_story {
-                Some(sid) => language_end(&self.story_languages(sid), gs, i, tagged_run_end(gs, i, j, story)),
+                Some(_) => language_end(gs, i, tagged_run_end(gs, i, j, story)),
                 None => j,
             };
             self.tagged_run(s, cs, &gs[i..j], l.baseline, story);

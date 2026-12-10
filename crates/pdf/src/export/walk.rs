@@ -210,9 +210,10 @@ impl Exporter<'_> {
                     _ => Tag::P.into(),
                 }
             };
-            // `/Lang` only where it differs from what the element inherits.
+            // `/Lang` only where it differs from what the element inherits. A list item carries
+            // its own on `LI`, over its label too.
             let language = languages.para(pi).or(inherited);
-            if language != inherited {
+            if list_spec.is_none() && language != inherited {
                 kind.set_lang(language.map(str::to_string));
             }
             let mut g = TagGroup::new(kind);
@@ -260,12 +261,18 @@ impl Exporter<'_> {
                 if lists.last().is_some_and(|top| top.level == spec.level && (spec.restart || top.key != spec.key)) {
                     close_top_list(&mut lists, &mut out);
                 }
+                // A nested list sits inside its parent item and inherits that item's language.
+                let around = lists.iter().rev().find(|top| top.level < spec.level).map_or(inherited, |top| top.language);
+                if language != around {
+                    li.tag.set_lang(language.map(str::to_string));
+                }
                 if let Some(top) = lists.last_mut().filter(|top| top.level == spec.level) {
                     top.group.push(li);
+                    top.language = language;
                 } else {
                     let mut list = TagGroup::new(Tag::L(spec.key.numbering));
                     list.push(li);
-                    lists.push(OpenList { level: spec.level, key: spec.key, group: list });
+                    lists.push(OpenList { level: spec.level, key: spec.key, group: list, language });
                 }
             } else {
                 flush_lists(&mut lists, &mut out);
@@ -627,6 +634,8 @@ struct OpenList {
     level: u32,
     key: ListKey,
     group: TagGroup,
+    /// The language of the list's last item.
+    language: Option<&'static str>,
 }
 
 fn list_numbering(pp: &designcraft_doc::ParaProps) -> krilla::tagging::ListNumbering {

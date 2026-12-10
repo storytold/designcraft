@@ -42,12 +42,6 @@ impl StoryLanguages {
         Self { runs, paras }
     }
 
-    /// The language of the character at byte `at`.
-    pub(crate) fn at(&self, at: usize) -> Option<&'static str> {
-        let i = self.runs.partition_point(|(r, _)| r.end <= at);
-        self.runs.get(i).filter(|(r, _)| r.start <= at).and_then(|(_, tag)| *tag)
-    }
-
     pub(crate) fn para(&self, index: usize) -> Option<&'static str> {
         self.paras.get(index).copied().flatten()
     }

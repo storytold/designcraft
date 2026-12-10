@@ -124,6 +124,7 @@ fn shape_mark(face: FaceRef, text: &str, m: &KentenMark, b: &PlacedGlyph) -> Vec
         let adv = f64::from(sg.x_advance) * sx;
         out.push(PlacedGlyph {
             list_label: false,
+            lang: b.lang,
             rendered_char: ch,
             face,
             gid: sg.gid,
