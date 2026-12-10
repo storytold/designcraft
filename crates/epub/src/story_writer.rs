@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, within};
+use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, XrefTargets, within};
 use designcraft_doc::{AssetId, ListType, XREF_MARK};
 
 use super::chapters::{CHAPTER_MARK, heading_level, starts_chapter};
@@ -77,6 +77,8 @@ pub(crate) struct StoryWriter<'a, 'f> {
     /// Bytes of variable values, list labels and cross-references still allowed into the output
     /// (see [`MAX_GENERATED_BYTES`]).
     generated_bytes: usize,
+    /// The cross-reference destinations read so far.
+    targets: XrefTargets<'a>,
 }
 
 impl<'a, 'f> StoryWriter<'a, 'f> {
@@ -99,6 +101,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
             split: doc.settings.epub_split.clone(),
             note_refs: std::collections::HashMap::new(),
             generated_bytes: MAX_GENERATED_BYTES,
+            targets: XrefTargets::new(doc),
         }
     }
 
@@ -143,7 +146,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
         let runs: Vec<(std::ops::Range<usize>, &story::CharFormat)> = st.runs().collect();
         let ranges = st.para_ranges();
         let mut labels = ListLabels::new(doc, st, &ranges);
-        let xrefs = StoryXrefs::new(doc, st);
+        let xrefs = StoryXrefs::new(st);
         // The number the browser gives the next item of the open `ol`.
         let mut next_value = 1u32;
         for (pi, (r, pf)) in ranges.iter().cloned().zip(&st.paras).enumerate() {
@@ -174,7 +177,11 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                     out.push_str("</pre>\n");
                 }
                 // The number of a label that reads as a browser's own "1.".
-                let number = label.as_deref().and_then(|l| l.trim_end().strip_suffix('.')?.parse::<u32>().ok());
+                // "01." is not one: a browser would write "1.".
+                let number = label.as_deref().and_then(|l| {
+                    let digits = l.trim_end().strip_suffix('.')?;
+                    digits.parse::<u32>().ok().filter(|n| n.to_string() == digits)
+                });
                 let drawn = tag == "li"
                     && match props.list_type {
                         ListType::Numbers => number.is_some(),
@@ -270,7 +277,7 @@ impl<'a, 'f> StoryWriter<'a, 'f> {
                 }
             } else if c == XREF_MARK {
                 let starts = &self.starts;
-                t.push_str(&story_markup(&xrefs.shown(a + i, &move || starts, &mut self.generated_bytes)));
+                t.push_str(&story_markup(&xrefs.shown(&self.targets, a + i, &move || starts, &mut self.generated_bytes)));
             } else if depth < MAX_DEPTH {
                 if c == FOOTNOTE_REF {
                     self.footnote(st, a + i, depth, &mut t, after);

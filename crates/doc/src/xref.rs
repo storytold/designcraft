@@ -426,41 +426,7 @@ impl Document {
     /// that holds [`Document::number_starts`] already. It is asked for only when the destination
     /// is numbered in a list that continues across stories.
     pub fn xref_values_with<'s>(&self, id: u64, starts: &dyn Fn() -> &'s crate::numbering::NumberStarts) -> Option<XrefValues> {
-        let (sid, pos) = self.find_anchor(id)?;
-        let st = self.story(sid)?;
-        let pi = st.para_at(pos);
-        let ranges = st.para_ranges();
-        let r = ranges[pi].clone();
-        let (pp, _) = self.styles.resolve_para(&st.paras[pi]);
-        let para_num = match pp.list_type {
-            crate::ListType::Numbers if !r.is_empty() => self.paragraph_number(st, &ranges, pi, starts).trim_end().to_string(),
-            _ => String::new(),
-        };
-        Some(XrefValues {
-            para: clean(&st.text[r]),
-            para_num,
-            page: String::new(),
-            anchor_name: self.anchor(id).map(|a| a.name.clone()).unwrap_or_default(),
-            chapter: self.chapter_label(),
-            file_name: self.title.clone(),
-        })
-    }
-
-    /// The label of numbered paragraph `pi` of `st` (`ranges` are its paragraphs), numbered as
-    /// [`crate::generated::ListLabels`] numbers it.
-    fn paragraph_number<'s>(
-        &self,
-        st: &Story,
-        ranges: &[std::ops::Range<usize>],
-        pi: usize,
-        starts: &dyn Fn() -> &'s crate::numbering::NumberStarts,
-    ) -> String {
-        let mut labels = crate::generated::ListLabels::new(self, st, ranges);
-        let mut label = None;
-        for (k, r) in ranges.iter().enumerate().take(pi + 1) {
-            label = labels.next(k, r, k == pi, starts);
-        }
-        label.unwrap_or_default()
+        crate::generated::XrefTargets::new(self).values(id, starts)
     }
 
     pub fn xref_format(&self, name: &str) -> Option<&XrefFormat> {

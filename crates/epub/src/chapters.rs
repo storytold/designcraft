@@ -3,7 +3,7 @@ use super::html::Block;
 #[cfg(test)]
 use super::markup::xml_text;
 use super::*;
-use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs};
+use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, XrefTargets};
 
 /// Whether an EPUB chapter file starts before a paragraph of `style` (Split Document): never
 /// when it's off, before each paragraph of the one style it names, or before each paragraph of
@@ -97,6 +97,7 @@ pub(crate) fn toc_entries(doc: &Document, order: &[Block]) -> Vec<(String, Strin
     };
     let starts = doc.number_starts();
     let mut left = MAX_GENERATED_BYTES;
+    let targets = XrefTargets::new(doc);
     let mut headings = Vec::new();
     let mut firsts = Vec::new();
     for (k, b) in order.iter().enumerate() {
@@ -109,7 +110,7 @@ pub(crate) fn toc_entries(doc: &Document, order: &[Block]) -> Vec<(String, Strin
         let spans = doc.visible_spans(st);
         let ranges = st.para_ranges();
         let mut labels = ListLabels::new(doc, st, &ranges);
-        let xrefs = StoryXrefs::new(doc, st);
+        let xrefs = StoryXrefs::new(st);
         let mut first = true;
         for (pi, r) in ranges.iter().enumerate() {
             let Some(pf) = st.paras.get(pi) else { continue };
@@ -119,7 +120,7 @@ pub(crate) fn toc_entries(doc: &Document, order: &[Block]) -> Vec<(String, Strin
             if !first && level.is_none() {
                 continue;
             }
-            let text = xrefs.visible_text(&spans, r.clone(), &|| &starts, &mut left);
+            let text = xrefs.visible_text(&targets, &spans, r.clone(), &|| &starts, &mut left);
             if label(&text).is_empty() {
                 continue;
             }

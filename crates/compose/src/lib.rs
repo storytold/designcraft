@@ -1652,7 +1652,7 @@ pub fn compose(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &Compo
     compose_with_db(doc, story, frames, opts, FontDb::global())
 }
 
-struct SubstitutionInput<'a, 's> {
+struct SubstitutionInput<'a, 's, 'd> {
     doc: &'a Document,
     story: &'a Story,
     range: Range<usize>,
@@ -1668,6 +1668,8 @@ struct SubstitutionInput<'a, 's> {
     endnote_start: &'a dyn Fn() -> u32,
     /// Where document-wide numbering starts (read only when a cross-reference needs them).
     starts: &'a dyn Fn() -> &'s designcraft_doc::numbering::NumberStarts,
+    /// The cross-reference destinations read so far in this composition.
+    targets: &'a designcraft_doc::generated::XrefTargets<'d>,
 }
 
 /// Endnote references, anchored-object marks and cross-reference marks in a stretch of story text.
@@ -1721,9 +1723,22 @@ impl MarkCounts {
     }
 }
 
-fn paragraph_substitution(input: SubstitutionInput<'_, '_>) -> SubstCtx {
-    let SubstitutionInput { doc, story, range: prange, props: pp, frame: cur_frame, opts, var_story, var_cache, notes, marks, endnote_start, starts } =
-        input;
+fn paragraph_substitution(input: SubstitutionInput<'_, '_, '_>) -> SubstCtx {
+    let SubstitutionInput {
+        doc,
+        story,
+        range: prange,
+        props: pp,
+        frame: cur_frame,
+        opts,
+        var_story,
+        var_cache,
+        notes,
+        marks,
+        endnote_start,
+        starts,
+        targets,
+    } = input;
     let var_values = if var_story {
         let page = opts.page.or_else(|| cur_frame.and_then(|f| f.page));
         // A parent page itself (not composed for one of the pages it applies to).
@@ -1764,7 +1779,7 @@ fn paragraph_substitution(input: SubstitutionInput<'_, '_>) -> SubstCtx {
         }
     }
     if !story.xrefs.is_empty() {
-        sub.xrefs = xref::texts_after(doc, story, prange.clone(), marks.xrefs, opts.xrefs.as_deref(), starts);
+        sub.xrefs = xref::texts_after(targets, story, prange.clone(), marks.xrefs, opts.xrefs.as_deref(), starts);
     }
     if notes.active() {
         notes.number_refs(doc, prange.clone(), cur_frame.and_then(|f| f.page), &mut sub);
@@ -3910,6 +3925,7 @@ fn compose_run(
     let hyph_exceptions = doc.hyphenation_exception_map();
     let mut list_counter = ListCounter::default();
     // Document-wide numbering starts: from the options, or built once when this story needs them.
+    let targets = designcraft_doc::generated::XrefTargets::new(doc);
     let starts_cell = std::cell::OnceCell::new();
     let starts = || -> &designcraft_doc::numbering::NumberStarts {
         starts_cell.get_or_init(|| opts.starts.clone().unwrap_or_else(|| Arc::new(doc.number_starts())))
@@ -4084,6 +4100,7 @@ fn compose_run(
             marks: marks_before.get(pi).copied().unwrap_or_default(),
             endnote_start: &|| starts().endnote(story.id),
             starts: &starts,
+            targets: &targets,
         });
         sub.page_names_from = page_relays.from.get(pi).cloned().unwrap_or_default();
         #[cfg(test)]
