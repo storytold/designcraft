@@ -696,7 +696,7 @@ impl<'r> Importer<'r> {
                 TopKind::Hyperlink => {
                     if let (Some(src), Some(dest)) = (attr_or_prop(&e, "Source"), attr_or_prop(&e, "Destination")) {
                         let name = e.get("Name").unwrap_or("").trim().to_string();
-                        self.links.push((name, src, dest, e.get("Visible") == Some("true")));
+                        self.links.push((name, src, dest, xsd_true(e.get("Visible"))));
                     }
                 }
                 // A destination kind this importer does not read (an external page, say): kept
@@ -880,4 +880,9 @@ impl<'r> Importer<'r> {
         d.drop_generated_xref_text();
         Ok((d, std::mem::take(&mut self.warnings)))
     }
+}
+
+/// `xsd:boolean` writes true as `true` or `1`.
+pub(crate) fn xsd_true(v: Option<&str>) -> bool {
+    matches!(v, Some("true" | "1"))
 }
