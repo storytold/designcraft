@@ -10355,6 +10355,57 @@ fn level_two_numbering_restarts_after_level_one() {
     assert_eq!(list_labels(&cs, LABEL_CHARS), ["1.1", "1.1", "1.2", "2.2", "2.3"]);
 }
 
+/// Numbered questions with an answer paragraph outside the list and a table between them are
+/// numbered on through the story: a paragraph or table that isn't in the list doesn't end it.
+/// Each one started the numbering again, so every question was "1." (#3732).
+#[test]
+fn numbering_carries_on_past_paragraphs_and_tables_outside_the_list() {
+    let (mut d, sid, _) = doc_with("Q\nA\nQ\nQ", Rect::new(0.0, 0.0, 300.0, 300.0), numbered(designcraft_doc::NumberStyle::Arabic, "^#."));
+    let story = d.story_mut(sid).unwrap();
+    story.paras[1].para.list_type = Some(designcraft_doc::ListType::None);
+    // A table between the second and the third question.
+    story.insert_table(6, designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let labels: Vec<String> = list_labels(&cs, LABEL_CHARS).into_iter().filter(|l| !l.is_empty()).collect();
+    assert_eq!(labels, ["1.", "2.", "3."]);
+}
+
+/// A Paragraph Number cross-reference shows the number its paragraph is set with, also past a
+/// paragraph outside the list and a table between the numbered ones (#3732): it counted only the
+/// unbroken run of numbered paragraphs before its destination, so the second question was "1.".
+#[test]
+fn a_paragraph_number_cross_reference_shows_the_number_its_paragraph_is_set_with() {
+    let (mut d, sid, _) = doc_with("Q\nA\nQ\nQ", Rect::new(0.0, 0.0, 300.0, 300.0), numbered(designcraft_doc::NumberStyle::Arabic, "^#."));
+    let story = d.story_mut(sid).unwrap();
+    story.paras[1].para.list_type = Some(designcraft_doc::ListType::None);
+    story.insert_table(6, designcraft_doc::Table::new(1, 1, 1, 0, 0, 100.0));
+    let questions: Vec<usize> = story.para_ranges().into_iter().filter(|r| story.text[r.clone()] == *"Q").map(|r| r.start).collect();
+    assert_eq!(questions.len(), 3);
+    let mut anchors: Vec<u64> = questions.iter().rev().map(|&at| story.insert_anchor(at, "Q")).collect();
+    anchors.reverse();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let labels: Vec<String> = list_labels(&cs, LABEL_CHARS).into_iter().filter(|l| !l.is_empty()).collect();
+    assert_eq!(labels, ["1.", "2.", "3."]);
+    let shown: Vec<String> = anchors.iter().map(|&a| d.xref_values(a).unwrap().para_num).collect();
+    assert_eq!(shown, labels);
+}
+
+/// A Paragraph Number cross-reference doesn't count a numbered paragraph that tracked changes
+/// delete, as composition doesn't (#3732): "Q", a deleted "Gone", then "Q" numbers 1., 2.
+#[test]
+fn a_paragraph_number_cross_reference_skips_a_deleted_paragraph() {
+    let (mut d, sid, _) = doc_with("Q\nGone\nQ", Rect::new(0.0, 0.0, 300.0, 300.0), numbered(designcraft_doc::NumberStyle::Arabic, "^#."));
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(2..7, |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+    assert_eq!(story.deleted_paras(&story.para_ranges()), [false, true, false]);
+    let anchor = story.insert_anchor(7, "Q");
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let labels: Vec<String> = list_labels(&cs, LABEL_CHARS).into_iter().filter(|l| !l.is_empty()).collect();
+    assert_eq!(labels, ["1.", "2."]);
+    assert_eq!(d.xref_values(anchor).unwrap().para_num, "2.");
+}
+
 #[test]
 fn the_tab_position_places_the_text_after_the_label() {
     use designcraft_doc::ListType;
@@ -14266,4 +14317,422 @@ fn editing_a_paragraph_style_rebuilds_the_numbering_starts() {
     let basic = d.styles_mut().para_mut(designcraft_doc::story::BASIC_PARAGRAPH).unwrap();
     basic.para = ParaAttrs { list_name: Some("Steps".into()), ..numbered(designcraft_doc::NumberStyle::Arabic, "^#.") };
     assert_eq!(cache.number_starts(&d).lists_in(sid).count(), 1);
+}
+
+#[test]
+fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
+    use designcraft_doc::{AlphaOutline, AssetId, Content, ContourType, Graphic, Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let ring_bounds =
+        |rings: &[Vec<Point>]| rings.iter().flatten().fold(None::<Rect>, |acc, &p| Some(acc.map_or(Rect::from_points(p, p), |r| r.union_pt(p))));
+
+    // 1) WrapMode::None returns empty.
+    let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(50.0, 50.0, 150.0, 150.0)));
+    assert!(wrap_outline(&d, &it, Affine::IDENTITY).is_empty());
+
+    // 2) BoundingBox with asymmetric offsets matches exclusion(...).rect; collapsed negative offsets return empty.
+    it.wrap.mode = WrapMode::BoundingBox;
+    it.wrap.offsets = [10.0, 5.0, 20.0, 15.0];
+    let rings = wrap_outline(&d, &it, Affine::IDENTITY);
+    assert_eq!(rings.len(), 1);
+    let b = ring_bounds(&rings).unwrap();
+    let ex = exclusion(&d, &it, it.xf, Affine::IDENTITY, false);
+    assert_eq!(b, ex.rect);
+    it.wrap.offsets = [-60.0, 0.0, -60.0, 0.0];
+    assert!(wrap_outline(&d, &it, Affine::IDENTITY).is_empty());
+    assert_eq!(exclusion(&d, &it, it.xf, Affine::IDENTITY, false).mode, WrapMode::None);
+
+    // 3) Contour on a scaled L-shaped polygon expands in page/spread units and preserves concavity.
+    let pts = [(0.0, 0.0), (50.0, 0.0), (50.0, 20.0), (20.0, 20.0), (20.0, 50.0), (0.0, 50.0)].map(|(x, y)| Point::new(x, y));
+    let mut poly = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::single(SubPath::polyline(&pts, true)));
+    poly.xf = Affine::translate((100.0, 100.0)) * Affine::scale(2.0);
+    poly.wrap.mode = WrapMode::Contour;
+    poly.wrap.offsets = [12.0; 4];
+    let c_rings = wrap_outline(&d, &poly, Affine::IDENTITY);
+    assert_eq!(c_rings.len(), 1);
+    let cb = ring_bounds(&c_rings).unwrap();
+    let cex = exclusion(&d, &poly, poly.xf, Affine::IDENTITY, false);
+    assert!((cb.x0 - cex.rect.x0).abs() < 0.25 && (cb.y0 - cex.rect.y0).abs() < 0.25);
+    assert!((cb.x1 - cex.rect.x1).abs() < 0.25 && (cb.y1 - cex.rect.y1).abs() < 0.25);
+    // Concave notch around (190, 190) in spread space stays outside the offset polygon.
+    let mut w = 0i32;
+    for seg in c_rings[0].windows(2) {
+        let [a, b] = seg else { continue };
+        if (a.y <= 190.0 && 190.0 < b.y) || (b.y <= 190.0 && 190.0 < a.y) {
+            let x = a.x + (190.0 - a.y) / (b.y - a.y) * (b.x - a.x);
+            if x > 190.0 {
+                w += if b.y > a.y { 1 } else { -1 };
+            }
+        }
+    }
+    assert_eq!(w, 0, "concave notch must not be filled by wrap outline: {cb:?}");
+
+    // 4) Custom wrap.path follows wrap.path directly.
+    let custom = PathData::single(SubPath::polyline(&[Point::new(10.0, 10.0), Point::new(40.0, 10.0), Point::new(25.0, 40.0)], true));
+    poly.wrap.path = Some(custom);
+    let p_rings = wrap_outline(&d, &poly, Affine::IDENTITY);
+    assert_eq!(p_rings.len(), 1);
+    assert_eq!(ring_bounds(&p_rings).unwrap(), Rect::new(120.0, 120.0, 180.0, 180.0));
+
+    // 5) Graphic wrap outline follows g.wrap clipped to shown_bounds, and empty alpha mask yields empty.
+    let asset = AssetId(d.alloc());
+    let mut frame = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(20.0, 20.0, 120.0, 120.0)));
+    frame.content = Content::Graphic(Graphic {
+        layer_options: None,
+        asset,
+        size: (200.0, 200.0),
+        xf: Affine::translate((20.0, 20.0)),
+        clip: None,
+        auto_fit: Default::default(),
+        fit_align: 0,
+        crop: [0.0; 4],
+        wrap: designcraft_doc::TextWrap { mode: WrapMode::BoundingBox, offsets: [4.0, 6.0, 8.0, 10.0], ..Default::default() },
+        fill: Default::default(),
+    });
+    let g_rings = graphic_wrap_outline(&d, &frame, Affine::IDENTITY);
+    assert_eq!(ring_bounds(&g_rings).unwrap(), Rect::new(14.0, 16.0, 130.0, 128.0));
+
+    d.alpha_outlines.push(std::sync::Arc::new(AlphaOutline {
+        asset,
+        threshold: designcraft_doc::DEFAULT_ALPHA_THRESHOLD,
+        width: 100,
+        height: 100,
+        outer: PathData::default(),
+        holes: PathData::default(),
+        source: designcraft_doc::SourceKey(0),
+        serial: AlphaOutline::next_serial(),
+    }));
+    if let Content::Graphic(g) = &mut frame.content {
+        g.wrap.mode = WrapMode::Contour;
+        g.wrap.contour = ContourType::AlphaChannel;
+    }
+    assert!(graphic_wrap_outline(&d, &frame, Affine::IDENTITY).is_empty());
+}
+
+#[test]
+fn contour_wrap_outline_and_exclusion_agree_on_diagonal_edge() {
+    use designcraft_doc::{Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let pts = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(0.0, 100.0)];
+    let mut tri = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::single(SubPath::polyline(&pts, true)));
+    tri.wrap.mode = WrapMode::Contour;
+    tri.wrap.side = WrapSide::RightSide;
+    tri.wrap.offsets = [10.0; 4];
+
+    let expected = 50.0 + 10.0 * std::f64::consts::SQRT_2;
+    let rings = wrap_outline(&d, &tri, Affine::IDENTITY);
+    assert_eq!(rings.len(), 1);
+    let mut max_x = f64::NEG_INFINITY;
+    for w in rings[0].windows(2) {
+        let [a, b] = w else { continue };
+        if (a.y <= 50.0 && 50.0 <= b.y) || (b.y <= 50.0 && 50.0 <= a.y) {
+            let dy = b.y - a.y;
+            let x = if dy.abs() < 1e-12 { a.x.max(b.x) } else { a.x + (50.0 - a.y) / dy * (b.x - a.x) };
+            max_x = max_x.max(x);
+        }
+    }
+    assert!((max_x - expected).abs() < 0.5, "outline at y=50: {max_x} vs {expected}");
+
+    let ex = exclusion(&d, &tri, tri.xf, Affine::IDENTITY, false);
+    let spans = ex.contour.as_ref().unwrap().band_spans(49.9, 50.1);
+    let excl_right = spans.iter().map(|s| s.1).fold(f64::NEG_INFINITY, f64::max);
+    assert!((excl_right - expected).abs() < 0.5 && excl_right < 66.0, "exclusion at y=50: {excl_right} vs {expected}");
+
+    d.insert_item(SpreadRef::Doc(0), tri, None).unwrap();
+    let body = "alpha beta gamma delta epsilon zeta eta theta ".repeat(16);
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 240.0, 120.0), lid, &body, ParaFormat::default()).unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let mid_line = cs.frames[0].lines.iter().find(|l| l.baseline - l.ascent <= 50.0 && l.baseline >= 50.0).expect("line spanning y=50");
+    let line_expected = (100.0 - (mid_line.baseline - mid_line.ascent)) + 10.0 * std::f64::consts::SQRT_2;
+    assert!((mid_line.x0 - line_expected).abs() < 0.5, "composed line x0: {} vs {line_expected}", mid_line.x0);
+}
+
+#[test]
+fn contour_wrap_fallback_and_open_zero_offset_match_between_outline_and_exclusion() {
+    use designcraft_doc::{Fill, Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let pts = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(0.0, 100.0)];
+
+    // 1) Complexity fallback uses the same bounding box for both outline and exclusion.
+    let mut heavy = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::new(vec![SubPath::polyline(&pts, true); 1002]));
+    heavy.wrap.mode = WrapMode::Contour;
+    heavy.wrap.offsets = [0.0; 4];
+    let rings = wrap_outline(&d, &heavy, Affine::IDENTITY);
+    assert_eq!(rings.len(), 1);
+    let b = rings.iter().flatten().fold(Rect::from_points(rings[0][0], rings[0][0]), |r, &p| r.union_pt(p));
+    assert_eq!(b, Rect::new(0.0, 0.0, 100.0, 100.0));
+    let heavy_ex = exclusion(&d, &heavy, heavy.xf, Affine::IDENTITY, false);
+    assert!(heavy_ex.contour.is_none());
+    assert_eq!(heavy_ex.rect, Rect::new(0.0, 0.0, 100.0, 100.0));
+
+    // Asymmetric offsets on the complexity fallback must apply all four sides in both paths.
+    heavy.wrap.offsets = [0.0, 40.0, 0.0, 0.0];
+    let asym_rings = wrap_outline(&d, &heavy, Affine::IDENTITY);
+    assert_eq!(asym_rings.len(), 1);
+    let asym_b = asym_rings.iter().flatten().fold(Rect::from_points(asym_rings[0][0], asym_rings[0][0]), |r, &p| r.union_pt(p));
+    assert_eq!(asym_b, Rect::new(-40.0, 0.0, 100.0, 100.0));
+    let asym_ex = exclusion(&d, &heavy, heavy.xf, Affine::IDENTITY, false);
+    assert!(asym_ex.contour.is_none());
+    assert_eq!(asym_ex.rect, Rect::new(-40.0, 0.0, 100.0, 100.0));
+
+    // Rotated inverse transform on FallbackBox preserves the rotated rectangle instead of inflating to AABB.
+    heavy.wrap.offsets = [0.0; 4];
+    let rot_inv = Affine::rotate(std::f64::consts::FRAC_PI_4).inverse();
+    let rot_ex = exclusion(&d, &heavy, heavy.xf, rot_inv, false);
+    assert!(rot_ex.rect.width() > 130.0);
+    let rot_spans = rot_ex.contour.as_ref().expect("rotated fallback must keep contour").band_spans(69.7, 71.7);
+    assert!(!rot_spans.is_empty());
+    let span_width: f64 = rot_spans.iter().map(|&(lo, hi)| hi - lo).sum();
+    assert!(span_width < 40.0, "rotated fallback near diamond tip must be narrow: {rot_spans:?}");
+
+    // 2) Unfilled open contour path at zero offset stays open in both indicator and exclusion.
+    let mut open = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::single(SubPath::polyline(&pts, false)));
+    open.wrap.mode = WrapMode::Contour;
+    open.wrap.offsets = [0.0; 4];
+    let open_rings = wrap_outline(&d, &open, Affine::IDENTITY);
+    assert_eq!(open_rings.len(), 1);
+    assert_eq!(open_rings[0].len(), 3);
+    assert_ne!(open_rings[0].first(), open_rings[0].last());
+    let open_ex = exclusion(&d, &open, open.xf, Affine::IDENTITY, false);
+    let spans = open_ex.contour.as_ref().unwrap().band_spans(49.9, 50.1);
+    assert!(!spans.is_empty());
+    for (lo, hi) in spans {
+        assert!(lo >= 49.8 && hi <= 50.2, "open path at y=50 must exclude only hypotenuse, not x=0 or interior: ({lo}, {hi})");
+    }
+
+    // 3) Filled open 3+-vertex path closes implicitly in both indicator and exclusion to match rendered fill.
+    open.fill = Fill::swatch("Black");
+    let filled_rings = wrap_outline(&d, &open, Affine::IDENTITY);
+    assert_eq!(filled_rings.len(), 1);
+    assert_eq!(filled_rings[0].first(), filled_rings[0].last());
+    let filled_ex = exclusion(&d, &open, open.xf, Affine::IDENTITY, false);
+    let filled_spans = filled_ex.contour.as_ref().unwrap().band_spans(49.9, 50.1);
+    assert!(!filled_spans.is_empty());
+    let min_lo = filled_spans.iter().map(|&(lo, _)| lo).fold(f64::INFINITY, f64::min);
+    let max_hi = filled_spans.iter().map(|&(_, hi)| hi).fold(f64::NEG_INFINITY, f64::max);
+    assert!(min_lo <= 0.1 && max_hi >= 49.8, "filled open path at y=50 must exclude painted interior: {filled_spans:?}");
+}
+
+#[test]
+fn empty_paths_skip_wrap_and_open_loop_stays_unfilled() {
+    use designcraft_doc::{Content, Fill, Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+
+    // Empty non-group items produce no outline or exclusion in BoundingBox or Contour mode.
+    let mut empty = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::default());
+    empty.wrap.offsets = [10.0; 4];
+    for mode in [WrapMode::BoundingBox, WrapMode::Contour] {
+        empty.wrap.mode = mode;
+        assert!(wrap_outline(&d, &empty, Affine::IDENTITY).is_empty());
+        assert_eq!(exclusion(&d, &empty, empty.xf, Affine::IDENTITY, false).mode, WrapMode::None);
+    }
+
+    // Empty groups (no children or only empty-path children) also skip wrapping.
+    let mut empty_group = Item::new(ItemId(d.alloc()), lid, Shape::Group, PathData::default());
+    empty_group.content = Content::Group { items: vec![std::sync::Arc::new(empty.clone())] };
+    empty_group.wrap.mode = WrapMode::BoundingBox;
+    empty_group.wrap.offsets = [10.0; 4];
+    assert!(wrap_outline(&d, &empty_group, Affine::IDENTITY).is_empty());
+    assert_eq!(exclusion(&d, &empty_group, empty_group.xf, Affine::IDENTITY, false).mode, WrapMode::None);
+
+    // An empty item with an explicit custom wrap.path still wraps around that custom path.
+    empty.wrap.mode = WrapMode::BoundingBox;
+    empty.wrap.path = Some(PathData::single(SubPath::polyline(
+        &[Point::new(20.0, 20.0), Point::new(60.0, 20.0), Point::new(60.0, 60.0), Point::new(20.0, 60.0)],
+        true,
+    )));
+    let custom_rings = wrap_outline(&d, &empty, Affine::IDENTITY);
+    assert_eq!(custom_rings.len(), 1);
+    let custom_ex = exclusion(&d, &empty, empty.xf, Affine::IDENTITY, false);
+    assert_eq!(custom_ex.mode, WrapMode::BoundingBox);
+    assert_eq!(custom_ex.rect, Rect::new(20.0, 20.0, 60.0, 60.0));
+
+    // An unfilled open polyline whose last point coincides with its first stays open (does not fill interior).
+    let loop_pts = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(0.0, 100.0), Point::new(0.0, 0.0)];
+    let mut loop_open = Item::new(ItemId(d.alloc()), lid, Shape::Polygon, PathData::single(SubPath::polyline(&loop_pts, false)));
+    loop_open.wrap.mode = WrapMode::Contour;
+    loop_open.wrap.offsets = [0.0; 4];
+    let open_ex = exclusion(&d, &loop_open, loop_open.xf, Affine::IDENTITY, false);
+    let open_spans = open_ex.contour.as_ref().expect("open loop contour").band_spans(49.9, 50.1);
+    assert!(open_spans.iter().any(|&(lo, hi)| lo <= 0.1 && (-0.1..5.0).contains(&hi)), "missing x=0 edge in {open_spans:?}");
+    assert!(open_spans.iter().any(|&(lo, hi)| lo <= 50.2 && hi >= 49.8 && lo > 45.0), "missing hypotenuse edge in {open_spans:?}");
+    assert!(!open_spans.iter().any(|&(lo, hi)| lo < 25.0 && hi > 25.0), "unfilled open loop must not exclude interior: {open_spans:?}");
+
+    // Giving the open loop a non-None fill closes it implicitly, excluding the interior.
+    loop_open.fill = Fill::swatch("Black");
+    let filled_ex = exclusion(&d, &loop_open, loop_open.xf, Affine::IDENTITY, false);
+    let filled_spans = filled_ex.contour.as_ref().expect("filled loop contour").band_spans(49.9, 50.1);
+    assert!(filled_spans.iter().any(|&(lo, hi)| lo <= 25.0 && hi >= 25.0), "filled loop must exclude interior: {filled_spans:?}");
+}
+
+#[test]
+fn acute_corner_negative_bbox_and_open_custom_path_match_composition() {
+    use designcraft_doc::{Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+
+    // 1) Acute triangle apex keeps full 12 pt outward clearance in both outline and composed lines.
+    let (mut d, sid, _) = doc_with(&"word ".repeat(200), Rect::new(0.0, 0.0, 300.0, 260.0), ParaAttrs::default());
+    let lid = d.default_layer();
+    let apex = Point::new(150.0, 100.0);
+    let mut tri = Item::new(
+        ItemId(d.alloc()),
+        lid,
+        Shape::Polygon,
+        PathData::single(SubPath::polyline(&[apex, Point::new(165.0, 220.0), Point::new(135.0, 220.0)], true)),
+    );
+    tri.wrap.mode = WrapMode::Contour;
+    tri.wrap.side = WrapSide::BothSides;
+    tri.wrap.offsets = [12.0; 4];
+
+    let rings = wrap_outline(&d, &tri, Affine::IDENTITY);
+    assert_eq!(rings.len(), 1);
+    let outline_y0 = rings.iter().flatten().map(|p| p.y).fold(f64::INFINITY, f64::min);
+    let ex = exclusion(&d, &tri, tri.xf, Affine::IDENTITY, false);
+    assert!(outline_y0 <= 88.5, "round offset outline must reach y <= 88.5, got {outline_y0}");
+    assert!((outline_y0 - ex.rect.y0).abs() < 0.25, "outline y0 {outline_y0} vs exclusion {}", ex.rect.y0);
+
+    d.insert_item(SpreadRef::Doc(0), tri, None).unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let lines = all_lines(&cs);
+    assert!(
+        lines.iter().any(|l| {
+            let top = l.baseline - l.ascent;
+            top < 98.0 && l.baseline > 88.5 && (l.x1 <= apex.x || l.x0 >= apex.x)
+        }),
+        "expected lines in the apex clearance band y=88.5..98 splitting around x=150"
+    );
+    for l in &lines {
+        let top = l.baseline - l.ascent;
+        let dx = if apex.x < l.x0 {
+            l.x0 - apex.x
+        } else if apex.x > l.x1 {
+            apex.x - l.x1
+        } else {
+            0.0
+        };
+        let dy = if apex.y < top {
+            top - apex.y
+        } else if apex.y > l.baseline {
+            apex.y - l.baseline
+        } else {
+            0.0
+        };
+        assert!(dx.hypot(dy) >= 11.2, "composed segment {:?}..{:?} intruded into 12pt apex circle: {dx} {dy}", l.x0, l.x1);
+    }
+
+    // 2) Negative BoundingBox offsets that invert the rectangle drop both outline and exclusion.
+    let (mut d2, sid2, _) = doc_with(&"word ".repeat(200), Rect::new(0.0, 0.0, 250.0, 200.0), ParaAttrs::default());
+    let lid2 = d2.default_layer();
+    let mut inv_box = Item::new(ItemId(d2.alloc()), lid2, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(50.0, 50.0, 150.0, 150.0)));
+    inv_box.wrap.mode = WrapMode::BoundingBox;
+    inv_box.wrap.offsets = [-60.0, 0.0, -60.0, 0.0];
+    assert!(wrap_outline(&d2, &inv_box, Affine::IDENTITY).is_empty());
+    assert_eq!(exclusion(&d2, &inv_box, inv_box.xf, Affine::IDENTITY, false).mode, WrapMode::None);
+    d2.insert_item(SpreadRef::Doc(0), inv_box, None).unwrap();
+    let cs2 = compose_story(&d2, sid2, &ComposeOptions::default());
+    let lines2 = all_lines(&cs2);
+    let mid_band: Vec<_> = lines2.iter().filter(|l| l.baseline > 60.0 && l.baseline < 140.0).collect();
+    assert!(!mid_band.is_empty());
+    for l in mid_band {
+        assert!(l.x0 < 1.0 && l.x1 > 200.0, "inverted wrap box must leave full line unblocked: {}..{}", l.x0, l.x1);
+    }
+
+    // 3) Custom wrap.path uses shared resolution across open loops, fallback boxes, and empty paths.
+    let mut item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(10.0, 10.0, 100.0, 100.0)));
+    item.wrap.mode = WrapMode::Contour;
+    item.wrap.offsets = [40.0; 4];
+
+    let tri_loop = [Point::new(0.0, 0.0), Point::new(100.0, 0.0), Point::new(0.0, 100.0), Point::new(0.0, 0.0)];
+    item.wrap.path = Some(PathData::single(SubPath::polyline(&tri_loop, false)));
+    let open_rings = wrap_outline(&d, &item, Affine::IDENTITY);
+    assert_eq!(open_rings.len(), 1);
+    assert_eq!(open_rings[0].len(), 4);
+    let open_ex = exclusion(&d, &item, item.xf, Affine::IDENTITY, false);
+    let open_spans = open_ex.contour.as_ref().expect("open custom contour").band_spans(49.9, 50.1);
+    assert!(!open_spans.iter().any(|&(lo, hi)| lo < 25.0 && hi > 25.0), "open custom wrap.path must stay unfilled: {open_spans:?}");
+
+    item.wrap.path = Some(PathData::new(vec![SubPath::polyline(&tri_loop[..3], true); 1002]));
+    let heavy_rings = wrap_outline(&d, &item, Affine::IDENTITY);
+    assert_eq!(heavy_rings.len(), 1);
+    let heavy_b = heavy_rings.iter().flatten().fold(Rect::from_points(heavy_rings[0][0], heavy_rings[0][0]), |r, &p| r.union_pt(p));
+    assert_eq!(heavy_b, Rect::new(0.0, 0.0, 100.0, 100.0));
+    let heavy_ex = exclusion(&d, &item, item.xf, Affine::IDENTITY, false);
+    assert!(heavy_ex.contour.is_none());
+    assert_eq!(heavy_ex.rect, Rect::new(0.0, 0.0, 100.0, 100.0));
+
+    item.wrap.path = Some(PathData::default());
+    assert!(wrap_outline(&d, &item, Affine::IDENTITY).is_empty());
+    assert_eq!(exclusion(&d, &item, item.xf, Affine::IDENTITY, false).mode, WrapMode::None);
+}
+
+#[test]
+fn rotated_frame_custom_jump_wrap_uses_frame_local_bounds() {
+    use designcraft_doc::{Item, Shape};
+    use designcraft_geom::{PathData, SubPath};
+
+    let rot = Affine::rotate(std::f64::consts::FRAC_PI_4);
+    let (mut d, sid, fid) = doc_with(&"word ".repeat(200), Rect::new(0.0, 0.0, 220.0, 200.0), ParaAttrs::default());
+    d.item_mut(fid).unwrap().xf = rot;
+    {
+        let opts = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+        opts.columns = 2;
+        opts.gutter = 20.0;
+    }
+
+    let lid = d.default_layer();
+    let wid = ItemId(d.alloc());
+    let mut wrap_item = Item::new(wid, lid, Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 10.0)));
+    wrap_item.xf = rot;
+    wrap_item.wrap.mode = WrapMode::JumpObject;
+    wrap_item.wrap.offsets = [40.0; 4];
+    wrap_item.wrap.path = Some(PathData::single(SubPath::polyline(
+        &[Point::new(0.0, 50.0), Point::new(100.0, 50.0), Point::new(100.0, 60.0), Point::new(0.0, 60.0)],
+        true,
+    )));
+
+    let ex = exclusion(&d, &wrap_item, wrap_item.xf, rot.inverse(), false);
+    assert!(ex.contour.is_none());
+    assert!((ex.rect.x0 - 0.0).abs() < 1e-6 && (ex.rect.x1 - 100.0).abs() < 1e-6, "unexpected x bounds: {:?}", ex.rect);
+    assert!((ex.rect.y0 - 50.0).abs() < 1e-6 && (ex.rect.y1 - 60.0).abs() < 1e-6, "unexpected y bounds: {:?}", ex.rect);
+
+    d.insert_item(SpreadRef::Doc(0), wrap_item, None).unwrap();
+
+    // 1) JumpObject skips only the y=50..60 band in column 0 and resumes promptly below y=60.
+    let cs_jump = compose_story(&d, sid, &ComposeOptions::default());
+    let jump_lines = all_lines(&cs_jump);
+    let col0: Vec<_> = jump_lines.iter().filter(|l| l.column == 0).collect();
+    let col0_above: Vec<_> = col0.iter().copied().filter(|l| l.baseline <= 50.0).collect();
+    assert!(col0_above.len() >= 2, "expected multiple lines above y=50 in col 0: {col0_above:?}");
+    for &l in &col0 {
+        let top = l.baseline - l.ascent;
+        assert!(!(top < 60.0 && l.baseline > 50.0), "line crossed JumpObject band 50..60: top={top}, base={}", l.baseline);
+    }
+    let first_below = col0.iter().copied().find(|l| l.baseline - l.ascent >= 60.0).expect("lines must resume below y=60 in col 0");
+    assert!(
+        first_below.baseline - first_below.ascent < 85.0,
+        "JumpObject resumed too low (inflated rotated box?): top={}",
+        first_below.baseline - first_below.ascent
+    );
+
+    // 2) JumpToNextColumn keeps lines above y=50 in column 0 before jumping remaining text to column 1.
+    d.item_mut(wid).unwrap().wrap.mode = WrapMode::JumpToNextColumn;
+    let cs_col = compose_story(&d, sid, &ComposeOptions::default());
+    let col_lines = all_lines(&cs_col);
+    let col0_only: Vec<_> = col_lines.iter().filter(|l| l.column == 0).collect();
+    let col1: Vec<_> = col_lines.iter().filter(|l| l.column == 1).collect();
+    assert!(col0_only.len() >= 2, "JumpToNextColumn must keep lines above y=50 in col 0: {col0_only:?}");
+    assert!(col0_only.iter().all(|l| l.baseline <= 50.0), "JumpToNextColumn must leave nothing below y=50 in col 0: {col0_only:?}");
+    assert!(!col1.is_empty(), "text must jump to col 1");
+    assert!(col1[0].baseline < 25.0, "jumped text must start near top of col 1: {:?}", col1[0]);
 }

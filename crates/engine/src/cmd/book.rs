@@ -519,7 +519,10 @@ fn export_pdf_with(s: &Session, p: &Value, mut read: impl FnMut(&str) -> Result<
         // refused, as the exporter answers with one buffer.
         held = held.saturating_add(r.bytes.len());
         if held > MAX_BOOK_CHAPTER_BYTES {
-            return Err(bad(ID, format!("the book's chapters are more than {} MiB of PDF: export them in parts", MAX_BOOK_CHAPTER_BYTES / (1 << 20))));
+            return Err(bad(
+                ID,
+                format!("the book's chapters are more than {} MiB of PDF: export them in parts", MAX_BOOK_CHAPTER_BYTES / (1 << 20)),
+            ));
         }
         files.push((r.bytes, r.pages));
     }
