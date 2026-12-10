@@ -917,43 +917,96 @@ fn push_boundary_stroke(
     *previous = Some(source);
 }
 
-/// Normalize, merge coincident/overlapping/touching axis-aligned gridline spans, and drop zero-length runs.
-pub fn coalesce_gridlines(segs: &mut Vec<(Point, Point)>) {
-    let norm = |v: f64| if v == 0.0 { 0.0 } else { v };
-    let mut horiz: Vec<(f64, f64, f64)> = Vec::new();
-    let mut vert: Vec<(f64, f64, f64)> = Vec::new();
-    let mut other: Vec<(Point, Point)> = Vec::new();
-    for &(a, b) in segs.iter() {
+fn norm_coord(v: f64) -> f64 {
+    if v == 0.0 { 0.0 } else { v }
+}
+
+fn partition_axes(segs: &[(Point, Point)]) -> (Vec<(f64, f64, f64)>, Vec<(f64, f64, f64)>, Vec<(Point, Point)>) {
+    let mut horiz = Vec::new();
+    let mut vert = Vec::new();
+    let mut other = Vec::new();
+    for &(a, b) in segs {
         if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite() || a == b {
             continue;
         }
         if a.y == b.y {
-            horiz.push((norm(a.y), norm(a.x.min(b.x)), norm(a.x.max(b.x))));
+            horiz.push((norm_coord(a.y), norm_coord(a.x.min(b.x)), norm_coord(a.x.max(b.x))));
         } else if a.x == b.x {
-            vert.push((norm(a.x), norm(a.y.min(b.y)), norm(a.y.max(b.y))));
+            vert.push((norm_coord(a.x), norm_coord(a.y.min(b.y)), norm_coord(a.y.max(b.y))));
         } else {
             other.push((a, b));
         }
     }
-    let merge_axis = |runs: &mut Vec<(f64, f64, f64)>| {
-        runs.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then_with(|| a.2.total_cmp(&b.2)));
-        let mut out: Vec<(f64, f64, f64)> = Vec::with_capacity(runs.len());
-        for &(fixed, start, end) in runs.iter() {
-            if let Some(last) = out.last_mut()
-                && (last.0 - fixed).abs() <= 1e-9
-                && start <= last.2 + 1e-6
-            {
-                last.2 = last.2.max(end);
-            } else {
-                out.push((fixed, start, end));
+    (horiz, vert, other)
+}
+
+fn merge_axis(runs: &mut [(f64, f64, f64)]) -> Vec<(f64, f64, f64)> {
+    runs.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then_with(|| a.2.total_cmp(&b.2)));
+    let mut out: Vec<(f64, f64, f64)> = Vec::with_capacity(runs.len());
+    for &(fixed, start, end) in runs.iter() {
+        if let Some(last) = out.last_mut()
+            && last.0 == fixed
+            && start <= last.2
+        {
+            last.2 = last.2.max(end);
+        } else {
+            out.push((fixed, start, end));
+        }
+    }
+    out
+}
+
+fn subtract_axis(guides: Vec<(f64, f64, f64)>, occ: &[(f64, f64, f64)]) -> Vec<(f64, f64, f64)> {
+    let mut out = Vec::with_capacity(guides.len());
+    for (fixed, start, end) in guides {
+        let idx = occ.partition_point(|o| o.0.total_cmp(&fixed).is_lt());
+        let mut cur = start;
+        for &(o_fixed, o_start, o_end) in &occ[idx..] {
+            if o_fixed != fixed || o_start >= end {
+                break;
+            }
+            if o_end <= cur {
+                continue;
+            }
+            if o_start > cur {
+                out.push((fixed, cur, o_start));
+            }
+            cur = cur.max(o_end);
+            if cur >= end {
+                break;
             }
         }
-        out
-    };
+        if cur < end {
+            out.push((fixed, cur, end));
+        }
+    }
+    out
+}
+
+/// Normalize, merge coincident/overlapping/touching axis-aligned gridline spans, and drop zero-length runs.
+pub fn coalesce_gridlines(segs: &mut Vec<(Point, Point)>) {
+    let (mut horiz, mut vert, other) = partition_axes(segs);
     segs.clear();
     segs.extend(merge_axis(&mut horiz).into_iter().map(|(y, x0, x1)| (Point::new(x0, y), Point::new(x1, y))));
     segs.extend(merge_axis(&mut vert).into_iter().map(|(x, y0, y1)| (Point::new(x, y0), Point::new(x, y1))));
     segs.extend(other);
+}
+
+/// Subtract spans occupied by visible `occluders` from coincident `gridlines`, keeping any uncovered sub-spans.
+pub fn subtract_gridline_spans(gridlines: &mut Vec<(Point, Point)>, occluders: &[(Point, Point)]) {
+    if gridlines.is_empty() || occluders.is_empty() {
+        return;
+    }
+    let (mut occ_h, mut occ_v, _) = partition_axes(occluders);
+    let occ_h = merge_axis(&mut occ_h);
+    let occ_v = merge_axis(&mut occ_v);
+    let (mut horiz, mut vert, other) = partition_axes(gridlines);
+    let horiz = subtract_axis(merge_axis(&mut horiz), &occ_h);
+    let vert = subtract_axis(merge_axis(&mut vert), &occ_v);
+    gridlines.clear();
+    gridlines.extend(horiz.into_iter().map(|(y, x0, x1)| (Point::new(x0, y), Point::new(x1, y))));
+    gridlines.extend(vert.into_iter().map(|(x, y0, y1)| (Point::new(x, y0), Point::new(x, y1))));
+    gridlines.extend(other);
 }
 
 /// Visit each displayed grid boundary once, including boundaries between repeated headers /
@@ -1035,6 +1088,10 @@ fn fragment_strokes(
     strokes.sort_by_key(|(_, priority)| *priority);
     if !gridlines.is_empty() {
         coalesce_gridlines(&mut gridlines);
+        if !strokes.is_empty() {
+            let occluders: Vec<_> = strokes.iter().map(|(s, _)| (s.a, s.b)).collect();
+            subtract_gridline_spans(&mut gridlines, &occluders);
+        }
     }
     (strokes.into_iter().map(|(stroke, _)| stroke).collect(), gridlines)
 }

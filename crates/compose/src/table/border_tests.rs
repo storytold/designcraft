@@ -893,4 +893,45 @@ fn zero_height_row_emits_single_coincident_gridline_without_merging_across_gaps(
     let top_h: Vec<_> = frag.gridlines.iter().filter(|(a, b)| a.y == b.y && (a.y - frag.rect.y0).abs() < 1e-6).copied().collect();
     assert_eq!(top_h.len(), 2, "cols 0 and 2 remain separated across col 1's visible stroke: {top_h:?}");
     assert!(top_h[0].1.x < top_h[1].0.x);
+
+    // 3) Disjoint spans on nearly coincident lines (5e-10 apart) are not dropped.
+    let mut near = vec![(Point::new(80.0, 0.0), Point::new(100.0, 0.0)), (Point::new(0.0, 5e-10), Point::new(20.0, 5e-10))];
+    coalesce_gridlines(&mut near);
+    assert_eq!(near.len(), 2, "nearly coincident disjoint spans must both be preserved: {near:?}");
+
+    // 4) Zero-height first row with visible top perimeter and borderless interior leaves no gridline on top of the visible stroke.
+    let mut top_vis = rule_table(2, 1, 0, 0);
+    top_vis.rows[0].mode = RowHeightMode::Exactly;
+    top_vis.rows[0].height = 0.0;
+    top_vis.rows[1].mode = RowHeightMode::Exactly;
+    top_vis.rows[1].height = 20.0;
+    for cell in &mut top_vis.cells {
+        cell.border_overrides = [true; 4];
+        cell.stroke_defined = [true; 4];
+    }
+    set_rule(&mut top_vis, 0, 0, 0, 1.0, 5);
+    let frag = &compose_table(top_vis).frames[0].tables[0];
+    assert!(
+        !frag.gridlines.iter().any(|(a, b)| a.y == b.y && (a.y - frag.rect.y0).abs() < 1e-6),
+        "visible top perimeter must suppress coincident interior boundary gridline: {:?}",
+        frag.gridlines
+    );
+
+    // Partial top perimeter on col 1 only: middle span is subtracted while cols 0 and 2 keep their gridlines.
+    let mut partial_top = rule_table(2, 3, 0, 0);
+    partial_top.rows[0].mode = RowHeightMode::Exactly;
+    partial_top.rows[0].height = 0.0;
+    partial_top.rows[1].mode = RowHeightMode::Exactly;
+    partial_top.rows[1].height = 20.0;
+    for cell in &mut partial_top.cells {
+        cell.border_overrides = [true; 4];
+        cell.stroke_defined = [true; 4];
+    }
+    set_rule(&mut partial_top, 0, 1, 0, 1.0, 5);
+    let frag = &compose_table(partial_top).frames[0].tables[0];
+    assert_no_overlapping_gridlines(&frag.gridlines);
+    let top_h: Vec<_> = frag.gridlines.iter().filter(|(a, b)| a.y == b.y && (a.y - frag.rect.y0).abs() < 1e-6).copied().collect();
+    assert_eq!(top_h.len(), 2, "cols 0 and 2 keep guides while col 1's visible stroke is subtracted: {top_h:?}");
+    let col1 = frag.cell(0, 1).unwrap().rect;
+    assert!((top_h[0].1.x - col1.x0).abs() < 1e-6 && (top_h[1].0.x - col1.x1).abs() < 1e-6);
 }

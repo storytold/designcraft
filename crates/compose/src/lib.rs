@@ -56,7 +56,7 @@ pub use crate::placed::Placement;
 use crate::shape::{Glyph, StyleTable, SubstCtx};
 pub use crate::table::{
     BorderHit, PlacedCell, StrokeSeg, TableEdge, TableEdgeHit, TableFrag, cell_caret, coalesce_gridlines, find_cell, hit_border, hit_cell,
-    hit_cell_with, hit_table_edge, table_column_at_x, table_row_at_y,
+    hit_cell_with, hit_table_edge, subtract_gridline_spans, table_column_at_x, table_row_at_y,
 };
 
 /// Character appearance shared by many glyphs (indexed from [`PlacedGlyph::style`]).

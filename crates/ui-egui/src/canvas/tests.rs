@@ -5616,3 +5616,69 @@ fn paste_into_borderless_table_shows_clipped_gridlines_without_child_outline() {
         assert!((p1.x - p0.x).abs() <= 100.5 && (p1.y - p0.y).abs() <= 100.5, "gridline was not clipped to the 100x100 host: {p0:?} -> {p1:?}");
     }
 }
+
+#[test]
+fn right_aligned_continuation_table_shows_gridlines_past_narrower_frame() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let f1 = app.run("frame.create", json!({"rect": [0, 0, 260, 35], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+    let tid = app.run("table.insert", json!({"rows": 3, "cols": 1})).unwrap()["table"].as_u64().unwrap();
+    app.run("table.select", json!({"table": tid, "frame": f1, "what": "table"})).unwrap();
+    app.run("table.setCell", json!({"stroke": {"weight": 0}})).unwrap();
+    {
+        let st = app.session.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sid = out_frame(doc, f1).text_frame().unwrap().story;
+        let story = doc.story_mut(sid).unwrap();
+        let table = std::sync::Arc::make_mut(story.tables.get_mut(&tid).unwrap());
+        table.columns[0].width = 40.0;
+        for row in &mut table.rows {
+            row.mode = designcraft_doc::RowHeightMode::Exactly;
+            row.height = 20.0;
+        }
+        for pf in &mut story.paras {
+            if pf.table == Some(tid) {
+                pf.para.align = Some(designcraft_doc::Align::Right);
+            }
+        }
+        story.rev = story.rev.wrapping_add(1);
+        st.revision += 1;
+    }
+    let f2 = app.run("frame.create", json!({"rect": [0, 100, 100, 260], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+    app.run("text.thread", json!({"from": f1, "to": f2})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = CanvasLayout::new(&doc, false);
+    let it2 = out_frame(&doc, f2);
+    let sid = it2.text_frame().unwrap().story;
+    let col = frames::layer_color(&doc, it2);
+    let (a2, _) = item_canvas_xf(&doc, &layout, it2.id).unwrap();
+    let frame2 = a2.transform_rect_bbox(it2.bounds());
+    let cs = app.session.cache.get(&doc, sid, None);
+    let cont = cs.frame(it2.id).unwrap().tables[0].rect;
+    assert!(cont.x0 > 200.0, "right-aligned continuation retains first frame's x offset: {cont:?}");
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(80.0, 180.0));
+    let xf = Xf { min: Pos2::ZERO, origin: Point::new(frame2.x1 + 110.0, frame2.y0 - 5.0), zoom: 1.0, rot: 0, pivot: window.center() };
+    let ctx = crate::test_window::context();
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+        draw_frames(&app, &ui.painter_at(window), &xf, &doc, &layout);
+    });
+    out.textures_delta.clear();
+    let paths = out.shapes.iter().filter(|s| matches!(s.shape, egui::Shape::Path(_))).count();
+    assert_eq!(paths, 0, "narrower second frame sits strictly left of the viewport");
+    let want = col.gamma_multiply(0.4);
+    let segs: Vec<_> = out
+        .shapes
+        .into_iter()
+        .filter_map(|s| match s.shape {
+            egui::Shape::LineSegment { points, stroke } if stroke.color == want => Some(points),
+            _ => None,
+        })
+        .collect();
+    assert!(!segs.is_empty(), "continuation table gridlines past narrower frame must paint: {segs:?}");
+    for [q0, q1] in segs {
+        assert!(Rect::from_two_pos(q0, q1).expand(1.0).intersects(window));
+    }
+}

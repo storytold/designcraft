@@ -333,12 +333,20 @@ fn story_table_hint_inner(
     }
     let mut max_indent = 0.0f64;
     let mut neg_para_after = 0.0f64;
+    let mut any_aligned = false;
     if !story.tables.is_empty() {
         for (i, pf) in story.paras.iter().enumerate() {
             if pf.table.is_none() {
                 continue;
             }
             let (pp, _) = doc.styles.resolve_para(pf);
+            any_aligned |= matches!(
+                pp.align,
+                designcraft_doc::Align::Center
+                    | designcraft_doc::Align::CenterJustified
+                    | designcraft_doc::Align::Right
+                    | designcraft_doc::Align::RightJustified
+            );
             let indent = pp.left_indent.abs().max(pp.right_indent.abs());
             max_indent = max_pad(max_indent, indent);
             if let Some(prev) = i.checked_sub(1).and_then(|pi| story.paras.get(pi)) {
@@ -346,6 +354,19 @@ fn story_table_hint_inner(
                 let neg = if prev_pp.space_after.is_finite() { (-prev_pp.space_after).max(0.0) } else { f64::INFINITY };
                 neg_para_after = max_pad(neg_para_after, neg);
             }
+        }
+        if any_aligned && story.frames.len() > 1 {
+            let max_measure = story
+                .frames
+                .iter()
+                .filter_map(|fid| doc.item(*fid).or_else(|| doc.anchored_item(*fid)))
+                .map(|it| {
+                    let b = it.inner_bounds();
+                    if story.vertical { b.height() } else { b.width() }
+                })
+                .filter(|m| m.is_finite() && *m > 0.0)
+                .fold(0.0f64, f64::max);
+            max_w = max_pad(max_w, max_measure);
         }
         hint.max_x = max_pad(hint.max_x, add_pad(max_w, max_indent));
         hint.max_y = max_pad(hint.max_y, add_pad(total_neg_y, neg_para_after));
@@ -382,6 +403,27 @@ fn story_table_hint_cached(
     let hint = story_table_hint_inner(doc, story, 0, &mut seen);
     hints.insert(sid, hint);
     hint
+}
+
+fn item_has_tables_cached(
+    doc: &Document,
+    it: &Item,
+    hints: &mut std::collections::HashMap<designcraft_doc::StoryId, TableHint>,
+    depth: usize,
+) -> bool {
+    if depth > PORT_GROUP_DEPTH || it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
+        return false;
+    }
+    if it.is_group() {
+        return it.shown_children().any(|c| item_has_tables_cached(doc, c, hints, depth + 1));
+    }
+    if it.has_nested_items() {
+        return it.children().iter().any(|c| item_has_tables_cached(doc, c, hints, depth + 1));
+    }
+    let Some(tf) = it.text_frame().filter(|tf| tf.options.path.is_none()) else {
+        return false;
+    };
+    doc.story(tf.story).is_some_and(|s| story_table_hint_cached(doc, tf.story, s, hints).any)
 }
 
 #[derive(Clone)]
@@ -435,37 +477,6 @@ fn clip_poly(it: &Item, clip_xf: Affine, zoom: f64) -> Option<ClipPoly> {
     Some(ClipPoly { bbox: bbox?, edges })
 }
 
-fn winding_nonzero(edges: &[(Point, Point)], p: Point) -> bool {
-    let mut w = 0i32;
-    for &(a, b) in edges {
-        let cross = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
-        if a.y <= p.y {
-            if b.y > p.y && cross > 0.0 {
-                w += 1;
-            }
-        } else if b.y <= p.y && cross < 0.0 {
-            w -= 1;
-        }
-    }
-    w != 0
-}
-
-fn on_poly_edge(edges: &[(Point, Point)], p: Point) -> bool {
-    edges.iter().any(|&(a, b)| {
-        let ab = b - a;
-        let len2 = ab.hypot2();
-        if !len2.is_finite() || len2 <= 0.0 {
-            return false;
-        }
-        let t = (p - a).dot(ab) / len2;
-        if !(-1e-6..=1.0 + 1e-6).contains(&t) {
-            return false;
-        }
-        let proj = a + ab * t.clamp(0.0, 1.0);
-        (p - proj).hypot2() <= 1e-12
-    })
-}
-
 fn clip_segment_to_poly(poly: &ClipPoly, a: Point, b: Point, out: &mut Vec<(Point, Point)>) {
     if a.x.max(b.x) < poly.bbox.x0 - 1e-6
         || a.x.min(b.x) > poly.bbox.x1 + 1e-6
@@ -475,46 +486,75 @@ fn clip_segment_to_poly(poly: &ClipPoly, a: Point, b: Point, out: &mut Vec<(Poin
         return;
     }
     let d = b - a;
-    let d_mag = d.x.abs() + d.y.abs();
-    if !d_mag.is_finite() || d_mag <= 0.0 {
+    let len2 = d.hypot2();
+    let len = len2.sqrt();
+    if !len.is_finite() || len <= 0.0 {
         return;
     }
-    let mut ts = vec![0.0, 1.0];
+    let tol = 1e-6 * len;
+    let mut w = 0i32;
+    let mut events: Vec<(f64, i32)> = Vec::new();
+    let mut kept: Vec<(f64, f64)> = Vec::new();
     for &(ea, eb) in &poly.edges {
-        let e = eb - ea;
-        let e_mag = e.x.abs() + e.y.abs();
-        let denom = d.x * e.y - d.y * e.x;
-        if denom.abs() <= 1e-12 * d_mag * e_mag {
-            continue;
-        }
-        let w = ea - a;
-        let t = (w.x * e.y - w.y * e.x) / denom;
-        let u = (w.x * d.y - w.y * d.x) / denom;
-        if t > 1e-9 && t < 1.0 - 1e-9 && (-1e-9..=1.0 + 1e-9).contains(&u) {
-            ts.push(t);
-        }
-    }
-    ts.sort_by(f64::total_cmp);
-    let mut run: Option<(f64, f64)> = None;
-    for pair in ts.windows(2) {
-        let (t0, t1) = (pair[0], pair[1]);
-        if t1 - t0 <= 1e-9 {
-            continue;
-        }
-        let mid = a + d * (0.5 * (t0 + t1));
-        if winding_nonzero(&poly.edges, mid) || on_poly_edge(&poly.edges, mid) {
-            match &mut run {
-                Some((_, end)) if (t0 - *end).abs() <= 1e-7 => *end = t1,
-                Some((s, e)) => {
-                    out.push((a + d * *s, a + d * *e));
-                    run = Some((t0, t1));
-                }
-                None => run = Some((t0, t1)),
+        let s0 = d.x * (ea.y - a.y) - d.y * (ea.x - a.x);
+        let s1 = d.x * (eb.y - a.y) - d.y * (eb.x - a.x);
+        if s0.abs() <= tol && s1.abs() <= tol {
+            let t0 = ((ea - a).dot(d) / len2).clamp(0.0, 1.0);
+            let t1 = ((eb - a).dot(d) / len2).clamp(0.0, 1.0);
+            if (t1 - t0).abs() > 1e-9 {
+                kept.push((t0.min(t1), t0.max(t1)));
             }
+            continue;
+        }
+        let delta = if s0 <= 0.0 && s1 > 0.0 {
+            1
+        } else if s0 > 0.0 && s1 <= 0.0 {
+            -1
+        } else {
+            continue;
+        };
+        let u = s0 / (s0 - s1);
+        let p = ea + (eb - ea) * u;
+        let t = (p - a).dot(d) / len2;
+        if t <= 1e-9 {
+            w += delta;
+        } else if t < 1.0 - 1e-9 {
+            events.push((t, delta));
         }
     }
-    if let Some((s, e)) = run {
-        out.push((a + d * s, a + d * e));
+    events.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut i = 0;
+    let mut prev_t = 0.0;
+    while i < events.len() {
+        let t = events[i].0;
+        let mut delta = 0;
+        while i < events.len() && events[i].0 - t <= 1e-9 {
+            delta += events[i].1;
+            i += 1;
+        }
+        if w != 0 && t - prev_t > 1e-9 {
+            kept.push((prev_t, t));
+        }
+        w += delta;
+        prev_t = t;
+    }
+    if w != 0 && 1.0 - prev_t > 1e-9 {
+        kept.push((prev_t, 1.0));
+    }
+    kept.sort_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.total_cmp(&y.1)));
+    let mut run: Option<(f64, f64)> = None;
+    for (s, e) in kept {
+        match &mut run {
+            Some((_, end)) if s <= *end + 1e-7 => *end = end.max(e),
+            Some((rs, re)) => {
+                out.push((a + d * *rs, a + d * *re));
+                run = Some((s, e));
+            }
+            None => run = Some((s, e)),
+        }
+    }
+    if let Some((rs, re)) = run {
+        out.push((a + d * rs, a + d * re));
     }
 }
 
@@ -564,12 +604,18 @@ impl<F: FnMut(Color32, Point, Point)> GridlineCollector<'_, F> {
                 t.strokes.iter().any(|s| !s.stroke.weight.is_finite() || self.doc.resolve_color(&s.stroke.color, s.stroke.tint).is_none());
             if has_fallback_stroke {
                 let mut segs = t.gridlines.clone();
+                let mut resolved = Vec::new();
                 for s in &t.strokes {
                     if !s.stroke.weight.is_finite() || self.doc.resolve_color(&s.stroke.color, s.stroke.tint).is_none() {
                         segs.push((s.a, s.b));
+                    } else {
+                        resolved.push((s.a, s.b));
                     }
                 }
                 compose::coalesce_gridlines(&mut segs);
+                if !resolved.is_empty() {
+                    compose::subtract_gridline_spans(&mut segs, &resolved);
+                }
                 for (a, b) in segs {
                     Self::emit_seg(col, &self.clips, &mut self.emit, frame_xf * a, frame_xf * b);
                 }
@@ -606,7 +652,9 @@ impl<F: FnMut(Color32, Point, Point)> GridlineCollector<'_, F> {
             }
         } else if it.has_nested_items() {
             let next_xf = parent_xf * it.xf;
-            if let Some(poly) = clip_poly(it, next_xf, self.zoom) {
+            if it.children().iter().any(|c| item_has_tables_cached(self.doc, c, self.hints, depth + 1))
+                && let Some(poly) = clip_poly(it, next_xf, self.zoom)
+            {
                 self.clips.push(poly);
                 for c in it.children() {
                     self.collect_anchored(c, next_xf, depth + 1);
@@ -648,12 +696,14 @@ fn draw_item_table_gridlines(g: &mut GridlineCanvas<'_>, it: &Item, a: Affine, s
     }
     if it.has_nested_items() {
         let next_xf = a * it.xf;
+        if !in_view(g.xf, g.painter.clip_rect(), next_xf.transform_rect_bbox(it.inner_bounds()), EDGE_MARGIN)
+            || !it.children().iter().any(|c| item_has_tables_cached(g.doc, c, g.hints, depth + 1))
+        {
+            return;
+        }
         let Some(poly) = clip_poly(it, next_xf, g.xf.zoom) else {
             return;
         };
-        if !in_view(g.xf, g.painter.clip_rect(), poly.bbox, EDGE_MARGIN) {
-            return;
-        }
         g.clips.push(poly);
         for c in it.children() {
             draw_item_table_gridlines(g, c, next_xf, shown_on, depth + 1);
@@ -1518,4 +1568,56 @@ fn rings_bounds(rings: &[Vec<Point>]) -> Option<DRect> {
     let mut pts = rings.iter().flatten();
     let &p0 = pts.next()?;
     Some(pts.fold(DRect::from_points(p0, p0), |r, &p| r.union_pt(p)))
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+
+    fn poly_from_pts(pts: &[(f64, f64)]) -> ClipPoly {
+        let mut edges = Vec::with_capacity(pts.len());
+        let mut bbox: Option<DRect> = None;
+        for w in pts.windows(2) {
+            let (a, b) = (Point::new(w[0].0, w[0].1), Point::new(w[1].0, w[1].1));
+            edges.push((a, b));
+            let r = DRect::from_points(a, b);
+            bbox = Some(bbox.map_or(r, |acc| acc.union(r)));
+        }
+        if let (Some(&first), Some(&last)) = (pts.first(), pts.last())
+            && first != last
+        {
+            let (a, b) = (Point::new(last.0, last.1), Point::new(first.0, first.1));
+            edges.push((a, b));
+            let r = DRect::from_points(a, b);
+            bbox = Some(bbox.map_or(r, |acc| acc.union(r)));
+        }
+        ClipPoly { bbox: bbox.unwrap(), edges }
+    }
+
+    #[test]
+    fn clip_sweep_handles_vertices_grazes_concave_spans_and_edges() {
+        let diamond = poly_from_pts(&[(5.0, 0.0), (10.0, 5.0), (5.0, 10.0), (0.0, 5.0)]);
+        let mut out = Vec::new();
+        clip_segment_to_poly(&diamond, Point::new(-5.0, 5.0), Point::new(15.0, 5.0), &mut out);
+        assert_eq!(out, vec![(Point::new(0.0, 5.0), Point::new(10.0, 5.0))]);
+
+        out.clear();
+        clip_segment_to_poly(&diamond, Point::new(-5.0, 0.0), Point::new(15.0, 0.0), &mut out);
+        assert!(out.is_empty(), "top vertex graze must emit nothing: {out:?}");
+
+        let concave = poly_from_pts(&[(0.0, 0.0), (3.0, 0.0), (3.0, 6.0), (7.0, 6.0), (7.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        out.clear();
+        clip_segment_to_poly(&concave, Point::new(-2.0, 3.0), Point::new(12.0, 3.0), &mut out);
+        assert_eq!(out, vec![(Point::new(0.0, 3.0), Point::new(3.0, 3.0)), (Point::new(7.0, 3.0), Point::new(10.0, 3.0))]);
+
+        let rect = poly_from_pts(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        for y in [0.0, 5.0, 10.0] {
+            out.clear();
+            clip_segment_to_poly(&rect, Point::new(-5.0, y), Point::new(15.0, y), &mut out);
+            assert_eq!(out, vec![(Point::new(0.0, y), Point::new(10.0, y))], "y={y}");
+        }
+        out.clear();
+        clip_segment_to_poly(&rect, Point::new(2.0, 5.0), Point::new(8.0, 5.0), &mut out);
+        assert_eq!(out, vec![(Point::new(2.0, 5.0), Point::new(8.0, 5.0))]);
+    }
 }
