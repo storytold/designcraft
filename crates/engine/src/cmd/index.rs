@@ -301,6 +301,39 @@ mod tests {
     }
 
     #[test]
+    fn a_long_index_stays_off_another_parents_text_but_not_its_own() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false})).unwrap();
+        s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Chapter.", "caret": true})).unwrap();
+        for i in 0..130 {
+            s.execute("index.addReference", &json!({"topic": format!("Term {i}")})).unwrap();
+        }
+        s.execute("layout.pages.insert", &json!({"count": 7})).unwrap();
+        s.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap();
+        // The same box in the live area of both parents.
+        for index in 0..2 {
+            let spread = json!({"kind": "parent", "index": index});
+            s.execute("frame.create", &json!({"spread": spread, "rect": [100, 100, 300, 200], "content": "unassigned"})).unwrap();
+        }
+        assert!(s.doc().unwrap().doc.parents.iter().all(|p| p.items.len() == 1));
+        s.execute("edit.deselectAll", &json!({})).unwrap();
+
+        // What the index's own page shows behind it is no reason to add pages.
+        let r = s.execute("index.generate", &json!({"page": 2})).unwrap();
+        assert_eq!((r["overset"].as_bool(), r["pagesAdded"].as_u64()), (Some(false), Some(0)), "{r}");
+        s.execute("edit.undo", &json!({})).unwrap();
+
+        s.execute("layout.pages.applyParent", &json!({"pages": [2], "parent": "B"})).unwrap();
+        let other = s.doc().unwrap().doc.page(2).unwrap().id;
+        let r = s.execute("index.generate", &json!({"page": 2})).unwrap();
+        assert_eq!(r["overset"], false, "{r}");
+        assert!(r["pagesAdded"].as_u64().unwrap() > 0, "{r}");
+        let d = &s.doc().unwrap().doc;
+        let frames = &d.story(StoryId(r["story"].as_u64().unwrap())).unwrap().frames;
+        assert!(frames.iter().all(|f| d.page(d.page_of_item(*f).unwrap()).unwrap().id != other));
+    }
+
+    #[test]
     fn index_text_no_page_can_hold_stays_overset_without_adding_pages() {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 1})).unwrap();

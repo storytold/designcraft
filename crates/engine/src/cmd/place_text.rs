@@ -328,9 +328,22 @@ fn clear(d: &Document, sid: StoryId, page: usize, area: Rect) -> bool {
     d.spreads[si].items.iter().all(|it| own.contains(&it.id) || !over(it.bounds()))
 }
 
+/// Whether no parent item shows under the live area of `page` that wouldn't also show behind the
+/// pages added after `from`, which take its parent.
+fn parent_clear(d: &Document, from: usize, page: usize, live: &[Rect]) -> bool {
+    let Some((si, pi)) = d.page_loc(page) else { return false };
+    if d.page(from).map(|p| p.parent) == d.page(page).map(|p| p.parent) {
+        return true;
+    }
+    d.shown_parent_items(SpreadRef::Doc(si), pi).iter().all(|shown| {
+        let b = shown.item.bounds();
+        // Parent items outside the live area, such as folios, are in no frame's way.
+        !live.iter().any(|a| b.x0 + shown.dx < a.x1 && a.x0 < b.x1 + shown.dx && b.y0 < a.y1 && a.y0 < b.y1)
+    })
+}
+
 /// [`autoflow`]; with `spare`, existing columns and pages that hold anything else get no frame.
 fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str, primary: bool, spare: bool) -> Result<usize> {
-    let free = |d: &Document, page: usize| !spare || d.page(page).is_some_and(|p| clear(d, sid, page, p.bounds()));
     let last = d.story(sid).and_then(|s| s.frames.last().copied()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
     if !matches!(d.find(last).map(|l| l.spread), Some(SpreadRef::Doc(_))) {
         return Err(bad(cmd, "autoflow works only from a frame on a document page"));
@@ -338,6 +351,10 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
     let (dir, story_vertical) = d.story(sid).map(|s| (s.direction, s.vertical)).ok_or_else(|| bad(cmd, "no such story"))?;
     // One frame per page: on the live area, its columns those of the page.
     let vertical = story_vertical || primary;
+    // Whether following page `to` can take frames of a story that has got as far as page `from`.
+    let free = |d: &Document, from: usize, to: usize| {
+        !spare || d.page(to).is_some_and(|p| clear(d, sid, to, p.bounds()) && parent_clear(d, from, to, &flow_rects(d, dir, vertical, to)))
+    };
     let mut added = 0;
     let mut made = Vec::new();
     let mut new_pages = Vec::new();
@@ -377,9 +394,9 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
             }
         }
         following = following.max(page + 1);
-        if !primary && following < d.page_count() && free(d, following) {
+        if !primary && following < d.page_count() && free(d, page, following) {
             let mut left = want;
-            while left > 0 && following < d.page_count() && free(d, following) {
+            while left > 0 && following < d.page_count() && free(d, page, following) {
                 let Some((si, _)) = d.page_loc(following) else { break };
                 for r in flow_rects(d, dir, vertical, following) {
                     prev = add_flow_frame(d, si, r, layer, prev)?;
