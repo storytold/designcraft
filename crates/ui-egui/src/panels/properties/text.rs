@@ -15,7 +15,7 @@ const TYPE_SIZES: &[f64] = &[6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 2
 /// The trackings the tracking field's presets list offers, in 1/1000 em.
 const TRACKING: &[f64] = &[-100.0, -75.0, -50.0, -25.0, -10.0, -5.0, 0.0, 5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 200.0];
 /// The horizontal and vertical scales the scale fields' presets lists offer, in percent.
-const SCALES: &[f64] = &[25.0, 50.0, 75.0, 80.0, 90.0, 100.0, 110.0, 120.0, 125.0, 150.0, 200.0];
+pub(super) const SCALES: &[f64] = &[25.0, 50.0, 75.0, 80.0, 90.0, 100.0, 110.0, 120.0, 125.0, 150.0, 200.0];
 /// The paragraph alignment buttons, in InDesign's order.
 const PARA_ALIGN_BUTTONS: [(Align, &str); 9] = [
     (Align::Left, "palign-left"),

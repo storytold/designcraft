@@ -602,7 +602,11 @@ fn field_rect(h: &Harness<'_, DesignApp>, label: &str) -> egui::Rect {
 
 /// A harness drawing `panel` for `app` (fonts installed before the first frame).
 fn panel_harness(app: DesignApp, panel: fn(&mut DesignApp, &mut egui::Ui)) -> Harness<'static, DesignApp> {
-    crate::test_window::builder::<DesignApp>().with_size(vec2(320.0, 1400.0)).build_ui_state(
+    panel_harness_at_width(app, panel, 320.0)
+}
+
+fn panel_harness_at_width(app: DesignApp, panel: fn(&mut DesignApp, &mut egui::Ui), width: f32) -> Harness<'static, DesignApp> {
+    crate::test_window::builder::<DesignApp>().with_size(vec2(width, 1400.0)).build_ui_state(
         move |ui, app: &mut DesignApp| {
             let id = egui::Id::unique("test_fonts");
             if ui.data(|d| d.get_temp::<bool>(id)).is_none() {
@@ -742,6 +746,57 @@ fn character_size_field_reads_the_unit_typed() {
         type_in_field(&mut h, field, typed);
         let got = size(h.state_mut());
         assert!((got - pt).abs() < 1e-6, "{typed}: {got} pt, want {pt}");
+    }
+}
+
+#[test]
+fn character_panel_edits_each_scale_as_a_percentage() {
+    let mut app = text_app();
+    app.run("type.char", json!({"attrs": {"hScale": 0.86}})).unwrap();
+    let mut h = panel_harness(app, character_panel);
+    h.run_steps(3);
+    let displayed = named_field(&h, "Horizontal Scale").value().unwrap();
+    assert_eq!(displayed.trim_end_matches('%').trim().parse::<f64>(), Ok(86.0), "{displayed}");
+    let horizontal = field_rect(&h, "Horizontal Scale");
+    let vertical = field_rect(&h, "Vertical Scale");
+    assert!(horizontal.bottom() <= vertical.top(), "narrow panel: {horizontal:?}, {vertical:?}");
+
+    let scales = |app: &mut DesignApp| {
+        let chars = text_attrs(app).unwrap()["chars"].clone();
+        (chars["hScale"].as_f64().unwrap(), chars["vScale"].as_f64().unwrap())
+    };
+    let before = scales(h.state_mut());
+    type_in_field(&mut h, horizontal, "75%");
+    assert_eq!(scales(h.state_mut()), (0.75, before.1));
+    type_in_field(&mut h, vertical, "125%");
+    assert_eq!(scales(h.state_mut()), (0.75, 1.25));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(scales(h.state_mut()), (0.75, before.1));
+    h.state_mut().run("edit.redo", json!({})).unwrap();
+    assert_eq!(scales(h.state_mut()), (0.75, 1.25));
+}
+
+#[test]
+fn character_scale_fields_follow_the_current_text_selection() {
+    let mut app = text_app();
+    let story = app.session.active().unwrap().selection.text.unwrap().story;
+    app.run("text.select", json!({"story": story.0, "anchor": 0, "focus": 1})).unwrap();
+    app.run("type.char", json!({"attrs": {"hScale": 0.86}})).unwrap();
+    app.run("edit.selectAll", json!({})).unwrap();
+    let mut h = panel_harness_at_width(app, character_panel, 560.0);
+    h.run_steps(3);
+    let horizontal = field_rect(&h, "Horizontal Scale");
+    let vertical = field_rect(&h, "Vertical Scale");
+    assert!(horizontal.right() <= vertical.left() && horizontal.bottom() > vertical.top(), "wide panel: {horizontal:?}, {vertical:?}");
+    // The selection's character attributes come from the first selected character.
+    let displayed = named_field(&h, "Horizontal Scale").value().unwrap();
+    assert_eq!(displayed.trim_end_matches('%').trim().parse::<f64>(), Ok(86.0), "{displayed}");
+
+    h.state_mut().run("selection.set", json!({"ids": []})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Select text or a text frame.").is_some());
+    for label in ["Horizontal Scale", "Vertical Scale"] {
+        assert!(h.query_by_label(label).is_none(), "{label} has no text target");
     }
 }
 
