@@ -419,3 +419,363 @@ fn feather_choke_and_corners() {
     let rounded = render(&d);
     assert!(lum(sharp.pixel(41, 41)) + 20 < lum(rounded.pixel(41, 41)), "{:?} vs {:?}", sharp.pixel(41, 41), rounded.pixel(41, 41));
 }
+
+/// A 160 × 160 pt frame without fill at (0, 0) holding a 16 × 16 px image, 10 pt a pixel, that
+/// is transparent apart from a black square in its middle (pt 60..100).
+fn transparent_image_frame(d: &mut Document) -> ItemId {
+    use image::ImageEncoder;
+    let px: Vec<u8> =
+        (0..16 * 16).flat_map(|i| if (6..10).contains(&(i % 16)) && (6..10).contains(&(i / 16)) { [0, 0, 0, 255] } else { [0, 0, 0, 0] }).collect();
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(std::io::Cursor::new(&mut png)).write_image(&px, 16, 16, image::ExtendedColorType::Rgba8).unwrap();
+    let aid = designcraft_doc::AssetId(d.alloc());
+    d.assets.insert(
+        aid,
+        std::sync::Arc::new(designcraft_doc::Asset {
+            page: 0,
+            id: aid,
+            name: "a".into(),
+            mime: "image/png".into(),
+            link: None,
+            data: designcraft_doc::AssetData::embedded(png),
+            pixels: Some((16, 16)),
+            ..Default::default()
+        }),
+    );
+    let id = rect_item(d, Rect::new(0.0, 0.0, 160.0, 160.0), "[None]");
+    d.item_mut(id).unwrap().content = designcraft_doc::Content::Graphic(designcraft_doc::Graphic {
+        layer_options: None,
+        asset: aid,
+        size: (160.0, 160.0),
+        xf: Affine::IDENTITY,
+        clip: None,
+        auto_fit: Default::default(),
+        fit_align: 4,
+        crop: [0.0; 4],
+        wrap: Default::default(),
+        fill: Fill::none(),
+    });
+    id
+}
+
+/// Spread grows the shadow of what an image paints, not of its frame: the transparent rest of
+/// the image casts nothing, in single- and multithreaded rendering alike.
+#[test]
+fn spread_grows_what_an_image_paints_not_its_frame() {
+    let mut d = doc();
+    let id = transparent_image_frame(&mut d);
+    let ds = &mut d.item_mut(id).unwrap().effects.drop_shadow;
+    ds.on = true;
+    ds.color = "[Black]".into();
+    ds.distance = 0.0;
+    ds.size = 20.0;
+    ds.spread = 100.0;
+    ds.opacity = 1.0;
+    for threads in [0, 3] {
+        let img = render_with(&d, threads);
+        assert!(lum(img.pixel(110, 80)) < 100, "{threads} threads: the square's shadow grows past it: {:?}", img.pixel(110, 80));
+        for (x, y) in [(5, 80), (150, 80), (80, 5), (80, 155), (5, 5)] {
+            assert_eq!(lum(img.pixel(x, y)), WHITE, "{threads} threads: no shadow along the frame at ({x}, {y})");
+        }
+    }
+}
+
+/// A group's drop shadow and outer glow are cast by its objects together, offset as set.
+#[test]
+fn a_groups_drop_shadow_is_cast_by_its_objects() {
+    let mut d = doc();
+    let lid = d.default_layer();
+    let kid = |d: &mut Document, r: Rect| {
+        std::sync::Arc::new(Item {
+            fill: Fill::swatch("C=100 M=0 Y=0 K=0"),
+            ..Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(r))
+        })
+    };
+    let items = vec![kid(&mut d, Rect::new(20.0, 20.0, 60.0, 60.0)), kid(&mut d, Rect::new(90.0, 20.0, 130.0, 60.0))];
+    let gid = ItemId(d.alloc());
+    let mut g = Item::new(gid, lid, Shape::Group, shapes::rectangle(Rect::new(20.0, 20.0, 130.0, 60.0)));
+    g.content = designcraft_doc::Content::Group { items };
+    d.insert_item(SpreadRef::Doc(0), g, None).unwrap();
+    let plain = render(&d);
+    let ds = &mut d.item_mut(gid).unwrap().effects.drop_shadow;
+    ds.on = true;
+    ds.color = "[Black]".into();
+    // Straight down by 40 pt, hard.
+    ds.angle = 90.0;
+    ds.distance = 40.0;
+    ds.size = 0.0;
+    ds.opacity = 1.0;
+    for threads in [0, 3] {
+        let img = render_with(&d, threads);
+        assert_eq!(lum(plain.pixel(40, 80)), WHITE);
+        assert!(lum(img.pixel(40, 80)) < 120, "{threads} threads: under the first object: {:?}", img.pixel(40, 80));
+        assert!(lum(img.pixel(110, 80)) < 120, "{threads} threads: under the second object: {:?}", img.pixel(110, 80));
+        assert_eq!(lum(img.pixel(75, 80)), WHITE, "{threads} threads: not between them");
+        assert_eq!(img.pixel(40, 40), plain.pixel(40, 40), "{threads} threads: the objects stay on top");
+    }
+    let e = &mut d.item_mut(gid).unwrap().effects;
+    e.drop_shadow.on = false;
+    e.outer_glow = designcraft_doc::OuterGlow { on: true, color: "[Black]".into(), opacity: 1.0, size: 10.0, spread: 100.0, ..Default::default() };
+    let img = render(&d);
+    assert!(lum(img.pixel(65, 40)) < 120, "the glow surrounds the objects: {:?}", img.pixel(65, 40));
+    assert_eq!(lum(img.pixel(75, 40)), WHITE, "and stops {} pt from them", 10);
+}
+
+/// A knockout group's shadow is cast by what the group paints: an object that knocks out the one
+/// behind it takes that one's shadow away too.
+#[test]
+fn a_knockout_groups_shadow_follows_what_it_paints() {
+    let mut d = doc();
+    let lid = d.default_layer();
+    let r = Rect::new(20.0, 20.0, 60.0, 60.0);
+    let kid = |d: &mut Document, opacity: f32| {
+        std::sync::Arc::new(Item {
+            fill: Fill::swatch("C=100 M=0 Y=0 K=0"),
+            opacity,
+            ..Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(r))
+        })
+    };
+    let items = vec![kid(&mut d, 1.0), kid(&mut d, 0.0)];
+    let gid = ItemId(d.alloc());
+    let mut g = Item::new(gid, lid, Shape::Group, shapes::rectangle(r));
+    g.content = designcraft_doc::Content::Group { items };
+    d.insert_item(SpreadRef::Doc(0), g, None).unwrap();
+    let ds = &mut d.item_mut(gid).unwrap().effects.drop_shadow;
+    ds.on = true;
+    ds.color = "[Black]".into();
+    ds.angle = 90.0;
+    ds.distance = 40.0;
+    // A size above 0 with a Spread above 0 is a growth, which takes the grown silhouette.
+    ds.size = 4.0;
+    ds.opacity = 1.0;
+    let img = render(&d);
+    assert!(lum(img.pixel(40, 80)) < 120, "a plain group casts its first object's shadow: {:?}", img.pixel(40, 80));
+    d.item_mut(gid).unwrap().knockout = true;
+    for spread in [0.0, 50.0] {
+        d.item_mut(gid).unwrap().effects.drop_shadow.spread = spread;
+        for threads in [0, 3] {
+            let img = render_with(&d, threads);
+            assert_eq!(lum(img.pixel(40, 40)), WHITE, "the group paints nothing");
+            assert_eq!(lum(img.pixel(40, 80)), WHITE, "spread {spread}, {threads} threads: and casts no shadow: {:?}", img.pixel(40, 80));
+        }
+    }
+}
+
+/// Knockout acts between a group's objects only: an object knocking out what is behind it leaves
+/// the group's own shadow there.
+#[test]
+fn a_knockout_groups_objects_leave_its_shadow_alone() {
+    let mut d = doc();
+    let lid = d.default_layer();
+    let kid = |d: &mut Document, r: Rect, opacity: f32| {
+        std::sync::Arc::new(Item {
+            fill: Fill::swatch("C=100 M=0 Y=0 K=0"),
+            opacity,
+            ..Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(r))
+        })
+    };
+    // The opaque object's shadow falls 40 pt down, on 20..60 × 60..100; the transparent one covers
+    // its right half from 70 down.
+    let items = vec![kid(&mut d, Rect::new(20.0, 20.0, 60.0, 60.0), 1.0), kid(&mut d, Rect::new(40.0, 70.0, 80.0, 110.0), 0.0)];
+    let gid = ItemId(d.alloc());
+    let mut g = Item::new(gid, lid, Shape::Group, shapes::rectangle(Rect::new(20.0, 20.0, 80.0, 110.0)));
+    g.content = designcraft_doc::Content::Group { items };
+    g.knockout = true;
+    d.insert_item(SpreadRef::Doc(0), g, None).unwrap();
+    for (size, spread) in [(0.0, 0.0), (4.0, 100.0)] {
+        let ds = &mut d.item_mut(gid).unwrap().effects.drop_shadow;
+        ds.on = true;
+        ds.color = "[Black]".into();
+        ds.angle = 90.0;
+        ds.distance = 40.0;
+        ds.size = size;
+        ds.spread = spread;
+        ds.opacity = 1.0;
+        for threads in [0, 3] {
+            let img = render_with(&d, threads);
+            let at = |x, y| lum(img.pixel(x, y));
+            assert!(at(30, 80) < 120, "size {size}, {threads} threads: the shadow beside the transparent object: {:?}", img.pixel(30, 80));
+            assert!(at(50, 80) < 120, "size {size}, {threads} threads: the shadow under the transparent object stays: {:?}", img.pixel(50, 80));
+            assert_eq!(at(75, 105), WHITE, "size {size}, {threads} threads: the transparent object paints nothing");
+            assert_ne!(at(40, 40), WHITE, "the opaque object is drawn");
+        }
+    }
+}
+
+/// With Spread, the shadow keeps the ink a text frame's glyphs paint outside the frame: here
+/// descenders below a frame whose first baseline sits on its bottom edge.
+#[test]
+fn spread_keeps_the_shadow_of_glyphs_overhanging_their_frame() {
+    let text = |shadow: bool| {
+        let mut d = doc();
+        let lid = d.default_layer();
+        let (fid, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(20.0, 20.0, 140.0, 40.0), lid, "gyp", ParaFormat::default()).unwrap();
+        let it = d.item_mut(fid).unwrap();
+        let tf = it.text_frame_mut().unwrap();
+        tf.options.first_baseline = designcraft_doc::FirstBaseline::Fixed;
+        tf.options.first_baseline_min = 20.0;
+        if shadow {
+            let ds = &mut it.effects.drop_shadow;
+            ds.on = true;
+            ds.color = "[Black]".into();
+            ds.distance = 0.0;
+            ds.size = 6.0;
+            ds.spread = 100.0;
+            ds.opacity = 1.0;
+        }
+        d.story_mut(sid).unwrap().format_chars(0..3, |f| {
+            f.over.font_family = Some("Source Serif 4".into());
+            f.over.size = Some(40.0);
+        });
+        d
+    };
+    let ink = |img: &Rendered, y: u32| (0..SIZE).any(|x| lum(img.pixel(x, y)) < 384);
+    let plain = render(&text(false));
+    let bottom = (0..SIZE).rev().find(|&y| ink(&plain, y)).expect("the glyphs are drawn");
+    assert!(bottom > 45, "the descenders reach below the frame (40 pt): {bottom}");
+    let d = text(true);
+    for threads in [0, 3] {
+        let img = render_with(&d, threads);
+        assert!(ink(&img, bottom + 3), "{threads} threads: the shadow grows past the descenders");
+    }
+}
+
+/// A group of rectangles (spread space, cyan) on the first spread.
+fn group_of(d: &mut Document, rects: &[Rect]) -> ItemId {
+    let lid = d.default_layer();
+    let items = rects
+        .iter()
+        .map(|r| {
+            std::sync::Arc::new(Item {
+                fill: Fill::swatch("C=100 M=0 Y=0 K=0"),
+                ..Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(*r))
+            })
+        })
+        .collect();
+    let gid = ItemId(d.alloc());
+    let bounds = rects.iter().fold(rects[0], |a, r| a.union(*r));
+    let mut g = Item::new(gid, lid, Shape::Group, shapes::rectangle(bounds));
+    g.content = designcraft_doc::Content::Group { items };
+    d.insert_item(SpreadRef::Doc(0), g, None).unwrap();
+    gid
+}
+
+/// With Spread, the blur of an object just outside the view reaches into it as it does without
+/// Spread, in single- and multithreaded rendering alike.
+#[test]
+fn spread_shadow_of_an_object_outside_the_view_blurs_in() {
+    let mut d = doc();
+    let id = rect_item(&mut d, Rect::new(-60.0, 60.0, -20.0, 100.0), "[Black]");
+    let ds = &mut d.item_mut(id).unwrap().effects.drop_shadow;
+    ds.on = true;
+    ds.color = "[Black]".into();
+    ds.distance = 0.0;
+    ds.size = 60.0;
+    ds.opacity = 1.0;
+    for threads in [0, 3] {
+        d.item_mut(id).unwrap().effects.drop_shadow.spread = 0.0;
+        let without = lum(render_with(&d, threads).pixel(0, 80));
+        d.item_mut(id).unwrap().effects.drop_shadow.spread = 10.0;
+        let with = lum(render_with(&d, threads).pixel(0, 80));
+        assert!(without < WHITE - 50, "{threads} threads: the blur reaches in: {without}");
+        assert!(with < WHITE - 50 && with <= without + 5, "{threads} threads: with Spread too, and no lighter: {with} against {without}");
+    }
+}
+
+/// An isolated group's objects stay apart from each other, not its effect from the page: a Screen
+/// glow blends with what is behind the group whether the group isolates its objects or not.
+#[test]
+fn an_isolated_groups_glow_blends_with_the_page() {
+    let mut d = doc();
+    rect_item(&mut d, Rect::new(0.0, 0.0, 160.0, 160.0), "C=100 M=0 Y=0 K=0");
+    let gid = group_of(&mut d, &[Rect::new(60.0, 60.0, 100.0, 100.0)]);
+    d.item_mut(gid).unwrap().effects.outer_glow =
+        designcraft_doc::OuterGlow { on: true, color: "C=0 M=0 Y=100 K=0".into(), opacity: 1.0, size: 20.0, spread: 100.0, ..Default::default() };
+    let open = render(&d).pixel(50, 80);
+    let behind = render(&{
+        let mut e = d.clone();
+        e.item_mut(gid).unwrap().effects.outer_glow.on = false;
+        e
+    })
+    .pixel(50, 80);
+    assert_ne!(open, behind, "the glow shows");
+    for (isolate, knockout) in [(true, false), (false, true)] {
+        let g = d.item_mut(gid).unwrap();
+        g.isolate = isolate;
+        g.knockout = knockout;
+        let img = render(&d);
+        for c in 0..4 {
+            assert!(img.pixel(50, 80)[c].abs_diff(open[c]) <= 2, "isolate {isolate}, knockout {knockout}: {:?} against {open:?}", img.pixel(50, 80));
+        }
+    }
+}
+
+/// An object faded out by its feather paints nothing, so it casts no part of its group's shadow.
+#[test]
+fn a_group_member_faded_out_casts_no_shadow() {
+    let mut d = doc();
+    let gid = group_of(&mut d, &[Rect::new(20.0, 20.0, 60.0, 60.0), Rect::new(90.0, 20.0, 130.0, 60.0)]);
+    let g = d.item_mut(gid).unwrap();
+    let designcraft_doc::Content::Group { items } = &mut g.content else { unreachable!() };
+    let faded = std::sync::Arc::make_mut(&mut items[1]);
+    faded.effects.gradient_feather = designcraft_doc::GradientFeather { on: true, start: 0.0, end: 0.0, ..Default::default() };
+    let ds = &mut g.effects.drop_shadow;
+    ds.on = true;
+    ds.color = "[Black]".into();
+    ds.angle = 90.0;
+    ds.distance = 40.0;
+    ds.size = 0.0;
+    ds.opacity = 1.0;
+    for threads in [0, 3] {
+        let img = render_with(&d, threads);
+        assert_eq!(lum(img.pixel(110, 40)), WHITE, "{threads} threads: the faded object paints nothing");
+        assert!(lum(img.pixel(40, 80)) < 120, "{threads} threads: the other object casts its shadow: {:?}", img.pixel(40, 80));
+        assert_eq!(lum(img.pixel(110, 80)), WHITE, "{threads} threads: the faded one casts none");
+    }
+}
+
+/// A knockout group's object the render skips clears nothing, in the group or in its shadow.
+#[test]
+fn a_knockout_group_object_the_render_skips_clears_nothing() {
+    let mut d = doc();
+    let gid = group_of(&mut d, &[Rect::new(20.0, 20.0, 60.0, 60.0), Rect::new(20.0, 20.0, 60.0, 60.0)]);
+    let g = d.item_mut(gid).unwrap();
+    g.knockout = true;
+    let ds = &mut g.effects.drop_shadow;
+    ds.on = true;
+    ds.color = "[Black]".into();
+    ds.angle = 90.0;
+    ds.distance = 40.0;
+    ds.size = 0.0;
+    ds.opacity = 1.0;
+    let designcraft_doc::Content::Group { items } = &g.content else { unreachable!() };
+    let skipped = items[1].id;
+    let mut r = Renderer::new();
+    let opts = RenderOptions { background: Some([255, 255, 255, 255]), hidden: vec![skipped], ..Default::default() };
+    let placed = [Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }];
+    let img = r.render(&d, &Cache::new(), &placed, (SIZE, SIZE), Affine::IDENTITY, &opts);
+    assert_ne!(lum(img.pixel(40, 40)), WHITE, "the first object is drawn");
+    assert!(lum(img.pixel(40, 80)) < 120, "and casts its shadow: {:?}", img.pixel(40, 80));
+}
+
+/// A group's shadow and glow draw its objects again; the frame counts each once.
+#[test]
+fn a_groups_shadow_does_not_count_its_objects_again() {
+    let mut d = doc();
+    let gid = group_of(&mut d, &[Rect::new(20.0, 20.0, 60.0, 60.0), Rect::new(90.0, 20.0, 130.0, 60.0)]);
+    let count = |d: &Document| {
+        let mut r = Renderer::new();
+        let opts = RenderOptions { background: Some([255, 255, 255, 255]), ..Default::default() };
+        r.render(d, &Cache::new(), &[Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY }], (SIZE, SIZE), Affine::IDENTITY, &opts);
+        r.stats.items
+    };
+    let plain = count(&d);
+    let ds = &mut d.item_mut(gid).unwrap().effects.drop_shadow;
+    ds.on = true;
+    ds.color = "[Black]".into();
+    ds.distance = 10.0;
+    ds.size = 4.0;
+    ds.spread = 50.0;
+    ds.opacity = 1.0;
+    assert_eq!(count(&d), plain);
+}
