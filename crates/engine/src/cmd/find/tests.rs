@@ -1072,3 +1072,36 @@ fn text_metachars_parse_single_pass_and_extended_codes() {
     st.doc.check().unwrap();
     assert_eq!(st.doc.story(sid).unwrap().text, "a\u{2003}b\u{2002}c\u{2013}d");
 }
+
+#[test]
+fn grep_find_format_only_decodes_grep_change_escapes_without_capture_expansion() {
+    let (mut s, sid) = scope_session("Keep X End");
+    s.execute("style.character.create", &json!({"name": "Emph"})).unwrap();
+    s.execute("find.change", &json!({"find": "X", "change": "", "charStyle": "Emph"})).unwrap();
+
+    let r = s.execute("find.change", &json!({"find": "", "change": r"\r", "grep": true, "findFormat": {"charStyle": "Emph"}})).unwrap();
+    assert_eq!(r["count"], 1);
+    let st = s.doc().unwrap();
+    st.doc.check().unwrap();
+    let story = st.doc.story(sid).unwrap();
+    assert_eq!(story.text, "Keep \n End");
+    assert_eq!(story.paras.len(), 2);
+
+    let (mut s, sid) = scope_session("Keep X End");
+    s.execute("style.character.create", &json!({"name": "Emph"})).unwrap();
+    s.execute("find.change", &json!({"find": "X", "change": "", "charStyle": "Emph"})).unwrap();
+    let r = s.execute("find.change", &json!({"find": "", "change": r"a~m\n\$1\\b", "grep": true, "findFormat": {"charStyle": "Emph"}})).unwrap();
+    assert_eq!(r["count"], 1);
+    let st = s.doc().unwrap();
+    st.doc.check().unwrap();
+    assert_eq!(st.doc.story(sid).unwrap().text, format!("Keep a\u{2003}{}$1\\b End", designcraft_doc::FORCED_LINE_BREAK));
+
+    let (mut s, sid) = scope_session("Keep X End");
+    s.execute("style.character.create", &json!({"name": "Emph"})).unwrap();
+    s.execute("find.change", &json!({"find": "X", "change": "", "charStyle": "Emph"})).unwrap();
+    let r = s.execute("find.change", &json!({"find": "", "change": "^p", "grep": false, "findFormat": {"charStyle": "Emph"}})).unwrap();
+    assert_eq!(r["count"], 1);
+    let st = s.doc().unwrap();
+    st.doc.check().unwrap();
+    assert_eq!(st.doc.story(sid).unwrap().text, "Keep \n End");
+}

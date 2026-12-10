@@ -191,9 +191,12 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
                 f = f.help(Help::Text(help.clone().into()));
             }
             f.show(ui, |ui, _| {
-                // With an empty Find what and a Find Format, `find.change` decodes Change to via Text metachars.
-                let field_grep = grep && (find_field || !find_formatted || !d.s("find").is_empty());
-                find_text_field(ui, d, key, &tr(caption), lang, field_grep, find_field);
+                let mode = match (grep, find_field) {
+                    (false, find) => SpecialPickerMode::Text { find },
+                    (true, true) => SpecialPickerMode::GrepFind,
+                    (true, false) => SpecialPickerMode::GrepChange { allow_found: !find_formatted || !d.s("find").is_empty() },
+                };
+                find_text_field(ui, d, key, &tr(caption), lang, mode);
             });
         }
         field(ui, &tr("Search:"), "scope", |ui| {
@@ -264,6 +267,13 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
 struct FieldCaret {
     text: String,
     caret: usize,
+}
+
+#[derive(Clone, Copy)]
+enum SpecialPickerMode {
+    Text { find: bool },
+    GrepFind,
+    GrepChange { allow_found: bool },
 }
 
 type SpecialItem = (&'static str, &'static str);
@@ -444,9 +454,13 @@ fn special_items(ui: &mut Ui, tr: &impl Fn(&str) -> String, items: &[SpecialItem
     }
 }
 
-fn special_menu_body(ui: &mut Ui, lang: &str, grep: bool, find_field: bool, picked: &mut Option<&'static str>) {
+fn special_menu_body(ui: &mut Ui, lang: &str, mode: SpecialPickerMode, picked: &mut Option<&'static str>) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
-    let grep_groups = grep.then(|| grep_special_groups(find_field));
+    let grep_groups = match mode {
+        SpecialPickerMode::Text { .. } => None,
+        SpecialPickerMode::GrepFind => Some(grep_special_groups(true)),
+        SpecialPickerMode::GrepChange { .. } => Some(grep_special_groups(false)),
+    };
     let (top, groups): (&[SpecialItem], &[SpecialGroup]) = match &grep_groups {
         Some(groups) => (GREP_TOP_SPECIALS, groups),
         None => (TEXT_TOP_SPECIALS, TEXT_SPECIAL_GROUPS),
@@ -458,19 +472,22 @@ fn special_menu_body(ui: &mut Ui, lang: &str, grep: bool, find_field: bool, pick
             special_items(ui, &tr, items, picked);
         });
     }
-    if grep {
-        Divider::horizontal().show(ui);
-        if find_field {
+    match mode {
+        SpecialPickerMode::GrepFind => {
+            Divider::horizontal().show(ui);
             for (group, items) in [("Wildcards", GREP_WILDCARDS), ("Locations", GREP_LOCATIONS)] {
                 let _ = Menu::submenu_row(ui, tr(group), |ui, _| {
                     special_items(ui, &tr, items, picked);
                 });
             }
-        } else {
+        }
+        SpecialPickerMode::GrepChange { allow_found: true } => {
+            Divider::horizontal().show(ui);
             let _ = Menu::submenu_row(ui, tr("Found"), |ui, _| {
                 special_items(ui, &tr, GREP_FOUND, picked);
             });
         }
+        SpecialPickerMode::Text { .. } | SpecialPickerMode::GrepChange { allow_found: false } => {}
     }
 }
 
@@ -489,8 +506,10 @@ fn insert_special_token(text: &mut String, caret: usize, code: &str, grep: bool)
 
 /// Find/Change text field (`Find what:` / `Change to:`) with a special-character menu button that inserts into the
 /// current caret position.
-fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: &str, grep: bool, find_field: bool) {
+fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: &str, mode: SpecialPickerMode) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+    let find_field = matches!(mode, SpecialPickerMode::Text { find: true } | SpecialPickerMode::GrepFind);
+    let is_grep = !matches!(mode, SpecialPickerMode::Text { .. });
     let caret_id = ui.make_persistent_id(("find_field_caret", key));
     let mut value = d.s(key);
     let mut state = ui
@@ -518,11 +537,11 @@ fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: 
             .popup(PopupKind::Menu)
             .show(ui);
         let _ = Menu::new(picker_label).id_salt(("find_special_menu", key)).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
-            special_menu_body(ui, lang, grep, find_field, &mut picked);
+            special_menu_body(ui, lang, mode, &mut picked);
         });
     });
     if let Some(code) = picked {
-        state.caret = insert_special_token(&mut value, state.caret, code, grep);
+        state.caret = insert_special_token(&mut value, state.caret, code, is_grep);
         state.text = value.clone();
         d.fields.insert(key.into(), json!(value));
     }
@@ -1215,6 +1234,12 @@ mod tests {
         let matched: Vec<&str> = any_letter_re.find_all(sample, usize::MAX).unwrap().into_iter().map(|r| &sample[r]).collect();
         assert_eq!(matched, ["A", "z", "ǅ", "中", "文"]);
 
+        for &(_, code) in GREP_TOP_SPECIALS.iter().chain(grep_special_groups(false).iter().flat_map(|(_, items)| items.iter())) {
+            let lit = designcraft_compose::grep::translate_literal_replacement(code);
+            assert!(!lit.is_empty(), "empty literal GREP replacement for {code:?}");
+            assert!(!lit.contains('~'), "untranslated tilde in literal GREP replacement {code:?}: {lit:?}");
+        }
+
         for &(_, code) in
             GREP_TOP_SPECIALS.iter().chain(grep_special_groups(false).iter().flat_map(|(_, items)| items.iter())).chain(GREP_FOUND.iter())
         {
@@ -1244,36 +1269,57 @@ mod tests {
         }
     }
 
-    /// With empty Find what and a Find Format in GREP mode, `find.change` decodes Change to via Text metachars; the
-    /// Change picker follows that dialect and switches back to GREP (with Found groups) once Find what is nonempty.
+    /// With empty Find what and a Find Format in GREP mode, Change to keeps the GREP escape dialect (omitting Found
+    /// groups until Find what has a pattern) so picked tokens mean the same thing both for immediate format-only
+    /// replacement and after entering Find text.
     #[test]
-    fn find_change_grep_empty_find_with_format_uses_text_change_picker() {
-        let mut app = kit::app(1, false);
-        let frame = app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "Keep X End"})).unwrap();
-        let sid = designcraft_doc::StoryId(frame["story"].as_u64().unwrap());
-        app.run("style.character.create", json!({"name": "Emph"})).unwrap();
-        app.run("find.change", json!({"find": "X", "change": "", "charStyle": "Emph"})).unwrap();
+    fn find_change_grep_empty_find_with_format_keeps_grep_dialect_and_preserves_picked_tokens() {
+        let setup = || {
+            let mut app = kit::app(1, false);
+            let frame = app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "Keep X End"})).unwrap();
+            let sid = designcraft_doc::StoryId(frame["story"].as_u64().unwrap());
+            app.run("style.character.create", json!({"name": "Emph"})).unwrap();
+            app.run("find.change", json!({"find": "X", "change": "", "charStyle": "Emph"})).unwrap();
+            (app, sid)
+        };
 
+        // 1. Immediate format-only replacement in GREP mode decodes GREP escapes.
+        let (app, sid) = setup();
         let mut h = open(app, "findChange", json!({"grep": true, "findFormat": {"charStyle": "Emph"}}));
         kit::click(&mut h, BUTTON, "Insert Special Character for Change", 0);
-        assert!(h.query_by_role_and_label(Role::MenuItem, "Paragraph Return (^p)").is_some());
-        assert!(h.query_by_role_and_label(Role::MenuItem, r"Paragraph Return (\r)").is_none());
+        assert!(h.query_by_role_and_label(Role::MenuItem, r"Paragraph Return (\r)").is_some());
+        assert!(h.query_by_role_and_label(Role::MenuItem, "Paragraph Return (^p)").is_none());
         assert!(h.query_by_role_and_label(Role::MenuItem, "Found").is_none());
-        kit::click(&mut h, MENU_ITEM, "Paragraph Return (^p)", 0);
-        assert_eq!(kit::draft(&h).s("change"), "^p");
-
+        kit::click(&mut h, MENU_ITEM, r"Paragraph Return (\r)", 0);
+        assert_eq!(kit::draft(&h).s("change"), r"\r");
         kit::click(&mut h, BUTTON, "Change All", 0);
         assert_eq!(kit::draft(&h).s("status"), "1 replacement(s) made");
         {
             let st = h.state().session.doc().unwrap();
             st.doc.check().unwrap();
-            assert_eq!(st.doc.story(sid).unwrap().text, "Keep \n End");
+            let story = st.doc.story(sid).unwrap();
+            assert_eq!(story.text, "Keep \n End");
+            assert_eq!(story.paras.len(), 2);
         }
 
-        kit::type_and_commit(&mut h, "Find what:", 0, "End");
+        // 2. Picking before entering Find what retains Paragraph Return meaning once a pattern is typed, and enables Found.
+        let (app, sid) = setup();
+        let mut h = open(app, "findChange", json!({"grep": true, "findFormat": {"charStyle": "Emph"}}));
+        kit::click(&mut h, BUTTON, "Insert Special Character for Change", 0);
+        kit::click(&mut h, MENU_ITEM, r"Paragraph Return (\r)", 0);
+        assert_eq!(kit::draft(&h).s("change"), r"\r");
+        kit::type_and_commit(&mut h, "Find what:", 0, "X");
         kit::click(&mut h, BUTTON, "Insert Special Character for Change", 0);
         assert!(h.query_by_role_and_label(Role::MenuItem, r"Paragraph Return (\r)").is_some());
         assert!(h.query_by_role_and_label(Role::MenuItem, "Found").is_some());
         assert!(h.query_by_role_and_label(Role::MenuItem, "Paragraph Return (^p)").is_none());
+        kit::key(&mut h, Key::Escape, Modifiers::NONE);
+        kit::click(&mut h, BUTTON, "Change All", 0);
+        assert_eq!(kit::draft(&h).s("status"), "1 replacement(s) made");
+        let st = h.state().session.doc().unwrap();
+        st.doc.check().unwrap();
+        let story = st.doc.story(sid).unwrap();
+        assert_eq!(story.text, "Keep \n End");
+        assert_eq!(story.paras.len(), 2);
     }
 }

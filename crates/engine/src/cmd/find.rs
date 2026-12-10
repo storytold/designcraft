@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
-use designcraft_compose::grep::{Grep, GrepOptions, translate_replacement};
+use designcraft_compose::grep::{Grep, GrepOptions, translate_literal_replacement, translate_replacement};
 use designcraft_doc::story::floor_char_boundary;
 use designcraft_doc::{CellAddr, Document, Selection, Story, StoryId, Styles, TextSel};
 use serde_json::{Value, json};
@@ -621,10 +621,15 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Array(out))
 }
 
-/// The change string: an expansion template (`$1`…) for GREP, else literal text.
-fn replacement(p: &Value) -> String {
+/// The change string: an expansion template (`$1`…) for GREP with a pattern, literal GREP escapes
+/// (`\r`, `\n`, `\t`, `~`…) for GREP with a Find Format alone, else Text metacharacters (`^p`…).
+fn replacement(p: &Value, has_pattern: bool) -> String {
     let c = str_param(p, "change").unwrap_or("");
-    if bool_or(p, "grep", false) { translate_replacement(c) } else { metachars(c) }
+    match (bool_or(p, "grep", false), has_pattern) {
+        (true, true) => translate_replacement(c),
+        (true, false) => translate_literal_replacement(c),
+        (false, _) => metachars(c),
+    }
 }
 
 /// Repair byte validity of a text selection once against the final story, without remapping valid offsets.
@@ -655,9 +660,9 @@ fn char_overrides(attrs: Option<&Value>) -> Result<designcraft_doc::CharAttrs> {
 fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let re = search(p)?;
     re.check(&s.doc()?.doc.styles)?;
-    // With no pattern (a Find Format alone), the change is literal text.
+    // With no pattern (a Find Format alone), there are no regex captures, so Change stays literal.
     let grep = bool_or(p, "grep", false) && re.re.is_some();
-    let rep = if re.re.is_some() { replacement(p) } else { metachars(str_param(p, "change").unwrap_or("")) };
+    let rep = replacement(p, re.re.is_some());
     let first_only = bool_or(p, "first", false);
     let attrs = p.get("attrs").cloned();
     let over = char_overrides(attrs.as_ref())?;
