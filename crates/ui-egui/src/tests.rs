@@ -304,6 +304,51 @@ fn pdf_export_names_of_documents_saved_by_download_stay_apart() {
     assert!(last().ends_with("flyer.pdf"), "the second document names its own export, not the first's: {}", last());
 }
 
+/// Proposing an export name never resolves the document's file (#2712): the identity is cached
+/// where the I/O ran, at the save, and the proposal reads it back. The name survives even when the
+/// document's own path spelling stops resolving afterwards — a proposal that resolved the path would
+/// fall back to that spelling, miss the cached identity and lose the name.
+#[cfg(unix)]
+#[test]
+fn pdf_export_name_proposal_never_resolves_the_file_system() {
+    use std::{cell::RefCell, rc::Rc};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let answer: Rc<RefCell<Option<String>>> = Rc::default();
+    let (seen, reply) = (asked.clone(), answer.clone());
+    app.answer_dialogs(move |request| {
+        let craft_dialogs::Request::File(dialog) = request else { return craft_dialogs::Answer::Cancelled };
+        seen.borrow_mut().push(dialog.file_name.clone().unwrap_or_default());
+        reply.borrow().clone().map_or(craft_dialogs::Answer::Cancelled, |path| craft_dialogs::Answer::Paths(vec![path.into()]))
+    });
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    let export = |app: &mut DesignApp| {
+        dialogs::open_pdf_export(app);
+        dialogs::confirm(app).unwrap();
+        app.settle_dialogs();
+    };
+    let last = || asked.borrow().last().cloned().unwrap_or_default();
+
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    // The document is saved through the symlinked folder: its own spelling is not the file's.
+    app.run("file.new", json!({"title": "flyer"})).unwrap();
+    let saved = link.join("flyer.designcraft");
+    app.run("file.save", json!({"path": saved.to_string_lossy()})).unwrap();
+    *answer.borrow_mut() = Some(dir.path().join("Proof.pdf").to_string_lossy().to_string());
+    export(&mut app);
+    assert_eq!(last(), "flyer.pdf", "the first export proposes the document's name and writes the one asked for");
+
+    // The spelling stops resolving; the file itself stays where it is.
+    std::fs::remove_file(&link).unwrap();
+    export(&mut app);
+    assert_eq!(last(), "Proof.pdf", "the proposal reads the cached identity, it does not resolve the path");
+}
+
 /// Equivalent paths to one file key alike (#2712): reopening the file through a symlinked folder
 /// proposes the name its last export saved under.
 #[cfg(unix)]

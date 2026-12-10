@@ -214,6 +214,10 @@ pub struct DesignApp {
     /// file, so there it stays keyed by the uid. Like `views` and `page_history`, session state, not
     /// persisted.
     pub(crate) pdf_export_names: HashMap<PdfExportNameKey, String>,
+    /// The canonical path each open document's file has, cached for `pdf_export_names`' key
+    /// (#2712): filled where the document was opened or saved, because resolving a path can block
+    /// on an unreachable share and the export-name proposal must not do that on the UI thread.
+    pub(crate) pdf_export_file_keys: HashMap<u64, std::path::PathBuf>,
     /// The canvas cache and rect of the pane in `pane` (the other pane's are in `other_pane`).
     pub canvas: CanvasCache,
     /// Native link checks run separately because an unavailable network share may block for an

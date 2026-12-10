@@ -262,24 +262,38 @@ impl DesignApp {
 
     /// The key the active document's remembered PDF export name lives under (#2712): the file it
     /// was saved under, so closing and reopening it in the session finds the name again; the
-    /// document's uid while it has no file of its own. None without an active document.
+    /// document's uid while it has no file of its own, or while its file has no identity cached for
+    /// it. None without an active document.
+    ///
+    /// A pure lookup: the proposal runs on the UI thread, with the document possibly open from a
+    /// network share that is currently unreachable, so the path is never resolved here —
+    /// [`DesignApp::cache_pdf_export_file_key`] did that where the I/O already was.
     fn pdf_export_name_key(&self) -> Option<crate::PdfExportNameKey> {
         let st = self.session.active()?;
-        match self.pdf_export_file_path() {
-            Some(path) => Some(crate::PdfExportNameKey::File(pdf_export_file_key(&path))),
+        match self.pdf_export_file_keys.get(&st.uid) {
+            Some(path) => Some(crate::PdfExportNameKey::File(path.clone())),
             None => Some(crate::PdfExportNameKey::Open(st.uid)),
         }
     }
 
-    /// The file the active document's remembered PDF export name keys by (#2712), when it has such
-    /// a file. Where saving is a download (`Services::download`), it has none: that save hands over
-    /// a name taken from the document's title, which two different documents share, so such a
-    /// document is keyed by its open alone and never lends another document its export name.
-    fn pdf_export_file_path(&self) -> Option<String> {
-        if self.services.download.is_some() {
-            return None;
-        }
-        self.session.active().and_then(|st| st.path.clone()).filter(|p| !p.is_empty())
+    /// Caches the canonical path of the active document's file, the key its remembered PDF export
+    /// name goes by (#2712). Call it only where the document was just opened or saved: resolving a
+    /// path can block for as long as an unavailable share takes to time out, and the name proposal
+    /// must not pay that on the UI thread — it reads the cache alone. Best effort, as before: a
+    /// path that cannot be resolved keys as the document's own path. Where a save is a download
+    /// (`Services::download`) there is no file to key by: that name comes from the document's title,
+    /// which two different documents share, so such a document keys by its open alone and never
+    /// lends another document its export name.
+    pub(crate) fn cache_pdf_export_file_key(&mut self) {
+        let Some((uid, path)) = self.session.active().map(|st| (st.uid, st.path.clone())) else { return };
+        let file = match path.filter(|p| !p.is_empty()).filter(|_| self.services.download.is_none()) {
+            Some(path) => pdf_export_file_key(&path),
+            None => {
+                self.pdf_export_file_keys.remove(&uid);
+                return;
+            }
+        };
+        self.pdf_export_file_keys.insert(uid, file);
     }
 
     /// Settles the PDF export name remembered for the active document's open when a save gives the
@@ -288,10 +302,10 @@ impl DesignApp {
     /// keeps it, and the uid entry goes either way: a Save As to a second file inherits nothing,
     /// and no name is left to be found when the document is saved somewhere else first.
     pub(crate) fn settle_pdf_export_name(&mut self) {
-        let Some(path) = self.pdf_export_file_path() else { return };
         let Some(uid) = self.session.active().map(|st| st.uid) else { return };
+        let Some(crate::PdfExportNameKey::File(file)) = self.pdf_export_name_key() else { return };
         if let Some(name) = self.pdf_export_names.remove(&crate::PdfExportNameKey::Open(uid)) {
-            self.pdf_export_names.entry(crate::PdfExportNameKey::File(pdf_export_file_key(&path))).or_insert(name);
+            self.pdf_export_names.entry(crate::PdfExportNameKey::File(file)).or_insert(name);
         }
     }
 
@@ -480,7 +494,8 @@ pub(crate) fn with_path(p: &Value, key: &str, path: String) -> Value {
 
 /// The key form of a saved document's path (#2712): its canonical path, so a symlinked folder, a
 /// `.` segment or the spelling a case-insensitive file system reads back key alike, and the path as
-/// typed when it cannot be canonicalized.
+/// typed when it cannot be resolved. Only called where the document was just opened or saved: this
+/// is a file-system call, and it may block on an unreachable share.
 fn pdf_export_file_key(path: &str) -> std::path::PathBuf {
     let path = std::path::Path::new(path);
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
