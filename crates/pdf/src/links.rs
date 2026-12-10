@@ -1,8 +1,10 @@
 //! Interactive PDF: hyperlink annotations (frames and text ranges → URLs, e-mail, pages) and the
 //! bookmark outline.
 
+use std::collections::{HashMap, HashSet};
+
 use craft_pdf::write::backend as krilla;
-use designcraft_doc::{Bookmark, Document, HyperlinkDest, HyperlinkSource, ItemLoc, SpreadRef};
+use designcraft_doc::{Bookmark, Document, Hyperlink, HyperlinkDest, HyperlinkSource, ItemLoc, SpreadRef, TocPageNumber};
 use designcraft_geom::{Affine, Rect};
 use krilla::action::{Action, LinkAction};
 use krilla::annotation::{Annotation, LinkAnnotation, Target};
@@ -236,12 +238,113 @@ mod visual_link_tests {
     }
 }
 
+/// Longest heading or table of contents line that is matched, in bytes.
+const MAX_TOC_LINE: usize = 4096;
+/// Most headings and most lines of a table of contents that are looked at.
+const MAX_TOC_ENTRIES: usize = 10_000;
+
+/// The links from a table of contents' lines to their headings' pages. Not stored in the
+/// document: derived at export, so a table made before this has them too.
+#[derive(Default)]
+pub(crate) struct TocLinks {
+    links: Vec<Hyperlink>,
+    /// The spreads with a frame of the table of contents.
+    spreads: HashSet<usize>,
+}
+
+/// A line is linked when it reads as the table of contents would write it for a heading now,
+/// page number included: an edited or out-of-date line gets no link.
+pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> TocLinks {
+    let mut out = TocLinks::default();
+    let Some((toc, story)) = doc.toc.as_ref().and_then(|t| Some((t, doc.story(t.story)?))) else { return out };
+    let mut entries = HashMap::new();
+    for e in &toc.entries {
+        entries.entry(e.style.as_str()).or_insert(e);
+    }
+    // Line as written → the pages of the headings that read so.
+    let mut lines: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut headings = 0;
+    for (sid, st) in &doc.stories {
+        if *sid == toc.story || !st.paras.iter().any(|p| entries.contains_key(p.style.as_str())) {
+            continue;
+        }
+        let composed = cache.get(doc, *sid, None);
+        for (range, para) in st.para_ranges().into_iter().zip(&st.paras) {
+            let Some(e) = entries.get(para.style.as_str()) else { continue };
+            if headings >= MAX_TOC_ENTRIES || range.len() > MAX_TOC_LINE {
+                continue;
+            }
+            let Some(text) = st.text.get(range.clone()).map(designcraft_doc::toc_heading_text).filter(|t| !t.is_empty()) else { continue };
+            let Some(frame) = composed.frames.iter().find(|f| f.range.contains(&range.start)) else { continue };
+            let (Some(loc), Some(item)) = (doc.find(frame.frame), doc.item(frame.frame)) else { continue };
+            let SpreadRef::Doc(si) = loc.spread else { continue };
+            let Some(spread) = doc.spreads.get(si) else { continue };
+            let abs = doc.first_page_of_spread(si) + spread.page_at_x(item.bounds().center().x).unwrap_or(0);
+            let separator = e.separator.as_deref().unwrap_or("\t");
+            let line = match e.page_number {
+                TocPageNumber::After if toc.page_numbers => format!("{text}{separator}{}", doc.page_name(abs)),
+                TocPageNumber::Before if toc.page_numbers => format!("{}{separator}{text}", doc.page_name(abs)),
+                _ => text,
+            };
+            lines.entry(line.trim().to_string()).or_default().push(abs);
+            headings += 1;
+        }
+    }
+    for pages in lines.values_mut() {
+        pages.sort_unstable_by(|a, b| b.cmp(a));
+    }
+    // A hyperlink the document already has on a line wins.
+    let linked: Vec<_> = doc
+        .hyperlinks
+        .iter()
+        .filter_map(|h| match h.source {
+            HyperlinkSource::Text { story, start, end } if story == toc.story => Some(start..end),
+            _ => None,
+        })
+        .collect();
+    let title = usize::from(!toc.title.is_empty());
+    for range in story.para_ranges().into_iter().skip(title).take(MAX_TOC_ENTRIES) {
+        if range.len() > MAX_TOC_LINE || linked.iter().any(|l| l.start < range.end && l.end > range.start) {
+            continue;
+        }
+        let Some(written) = story.text.get(range.clone()) else { continue };
+        let Some(pages) = lines.get_mut(written.trim()) else { continue };
+        // Lines that read the same take their headings in page order.
+        let Some(&page) = pages.last() else { continue };
+        if pages.len() > 1 {
+            pages.pop();
+        }
+        out.links.push(Hyperlink {
+            id: 0,
+            name: written.trim().replace('\t', " "),
+            source: HyperlinkSource::Text { story: toc.story, start: range.start, end: range.start + written.trim_end_matches('\n').len() },
+            dest: HyperlinkDest::Page(page),
+        });
+    }
+    out.spreads = story
+        .frames
+        .iter()
+        .filter_map(|f| match doc.find(*f)?.spread {
+            SpreadRef::Doc(s) => Some(s),
+            SpreadRef::Parent(_) => None,
+        })
+        .collect();
+    out
+}
+
 /// Link annotations for the sheet at `idx`; those on text come apart, with their paragraph.
-pub(crate) fn annotations(doc: &Document, cache: &designcraft_compose::Cache, sheets: &[Sheet], idx: usize) -> (Vec<Annotation>, Vec<StoryLink>) {
+pub(crate) fn annotations(
+    doc: &Document,
+    cache: &designcraft_compose::Cache,
+    sheets: &[Sheet],
+    idx: usize,
+    toc: &TocLinks,
+) -> (Vec<Annotation>, Vec<StoryLink>) {
     let sh = &sheets[idx];
     let mut out = Vec::new();
     let mut tagged = Vec::new();
-    for h in &doc.hyperlinks {
+    let toc_links = if toc.spreads.contains(&sh.spread) { toc.links.as_slice() } else { &[] };
+    for h in doc.hyperlinks.iter().chain(toc_links) {
         let para = match &h.source {
             HyperlinkSource::Text { story, start, .. } => doc.story(*story).map(|st| (*story, st.para_at((*start).min(st.len())))),
             HyperlinkSource::Item { .. } => None,

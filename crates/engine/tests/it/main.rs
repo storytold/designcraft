@@ -32,6 +32,7 @@ mod text_frame_options_enabled;
 mod text_insert_memory;
 mod text_thread_regressions;
 mod thread_color_safety;
+mod toc_pdf_links;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod save_conflict;

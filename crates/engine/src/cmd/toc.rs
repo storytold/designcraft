@@ -169,12 +169,7 @@ pub fn collect(d: &Document, entries: &[TocEntry], skip: Option<StoryId>) -> Vec
         let cs = compose_story(d, *sid, &ComposeOptions::default());
         for (pi, r) in st.para_ranges().into_iter().enumerate() {
             let Some((ei, e)) = entries.iter().enumerate().find(|(_, e)| e.style == st.paras[pi].style) else { continue };
-            let text: String = st.text[r.clone()]
-                .chars()
-                .filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c))
-                .map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c })
-                .collect();
-            let text = text.trim().to_string();
+            let text = designcraft_doc::toc_heading_text(&st.text[r.clone()]);
             if text.is_empty() {
                 continue;
             }
