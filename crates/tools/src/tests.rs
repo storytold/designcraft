@@ -197,6 +197,161 @@ fn cmd_shift_click_overrides_parent_item() {
     assert_eq!(a, vec![Action::Exec("layout.overrideParentItems".into(), serde_json::json!({"page": 0, "ids": [pid.0]}))]);
 }
 
+/// Each Cmd-click selects the next object down under the pointer, then wraps to the front one;
+/// a plain click still picks the front one.
+#[test]
+fn cmd_click_selects_the_object_behind_and_wraps() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut frame = |r: Rect| d.add_text_frame(SpreadRef::Doc(0), r, lid, "x", ParaFormat::default()).unwrap().0;
+    let back = frame(Rect::new(100.0, 100.0, 300.0, 300.0));
+    let middle = frame(Rect::new(120.0, 120.0, 280.0, 280.0));
+    let front = frame(Rect::new(140.0, 140.0, 260.0, 260.0));
+    frame(Rect::new(400.0, 400.0, 450.0, 450.0));
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let p = Point::new(200.0 + off.x, 200.0 + off.y);
+    let cmd = Mods { cmd: true, ..Default::default() };
+    let set = |id: ItemId| vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [id.0], "content": false}))];
+    let mut t = create("selection");
+    let mut sel = Selection::default();
+    for want in [front, middle, back, front] {
+        assert_eq!(click(&mut t, &ctx(&d, &sel, &c, &l), p, cmd), set(want));
+        sel = Selection::items(vec![want]);
+    }
+    // Option+Cmd-click steps the other way, toward the front, and wraps to the back.
+    let up = Mods { cmd: true, alt: true, ..Default::default() };
+    for want in [back, middle, front, back] {
+        assert_eq!(click(&mut t, &ctx(&d, &sel, &c, &l), p, up), set(want));
+        sel = Selection::items(vec![want]);
+    }
+    // Selected elsewhere: the next Cmd-click starts again from the front.
+    let elsewhere = Selection::items(vec![ItemId(u64::MAX)]);
+    assert_eq!(click(&mut t, &ctx(&d, &elsewhere, &c, &l), p, cmd), set(front));
+    // A plain click on the stack picks the front object, as before.
+    let sel = Selection::items(vec![back]);
+    assert_eq!(click(&mut t, &ctx(&d, &sel, &c, &l), p, Mods::default()), set(front));
+    // Quick Cmd-clicks (a double click's second press) keep stepping back instead of
+    // starting to edit the front frame's text.
+    let sel = Selection::items(vec![front]);
+    let mut press = PointerEvent::new(PointerKind::Down, p.x, p.y).with_mods(cmd);
+    press.clicks = 2;
+    assert_eq!(t.pointer(&ctx(&d, &sel, &c, &l), &press), set(middle));
+    // So does a double click sent as such (scripts send one), and a plain one still does nothing.
+    let double = PointerEvent::new(PointerKind::DoubleClick, p.x, p.y);
+    assert_eq!(t.pointer(&ctx(&d, &sel, &c, &l), &double.with_mods(cmd)), set(middle));
+    t.pointer(&ctx(&d, &sel, &c, &l), &PointerEvent::new(PointerKind::Up, p.x, p.y).with_mods(cmd));
+    let mut t = create("selection");
+    let sel = Selection::items(vec![back]);
+    assert!(!t.pointer(&ctx(&d, &sel, &c, &l), &double).iter().any(|a| matches!(a, Action::Exec(id, _) if id == "selection.set")));
+}
+
+/// A Cmd press on one of several selected objects steps behind only on release, so a Cmd-drag
+/// still moves the whole selection.
+#[test]
+fn cmd_drag_on_a_multiple_selection_moves_it_all() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut frame = |r: Rect| d.add_text_frame(SpreadRef::Doc(0), r, lid, "x", ParaFormat::default()).unwrap().0;
+    let back = frame(Rect::new(100.0, 100.0, 300.0, 300.0));
+    let front = frame(Rect::new(140.0, 140.0, 260.0, 260.0));
+    let other = frame(Rect::new(400.0, 400.0, 450.0, 450.0));
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let p = Point::new(200.0 + off.x, 200.0 + off.y);
+    let cmd = Mods { cmd: true, ..Default::default() };
+    let sel = Selection::items(vec![front, other]);
+    let cx = ctx(&d, &sel, &c, &l);
+    let sets = |a: &[Action]| a.iter().filter(|a| matches!(a, Action::Exec(id, _) if id == "selection.set")).count();
+
+    let mut t = create("selection");
+    let mut a = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p.x, p.y).with_mods(cmd));
+    a.extend(t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p.x + 40.0, p.y + 30.0).with_mods(cmd)));
+    a.extend(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, p.x + 40.0, p.y + 30.0).with_mods(cmd)));
+    assert_eq!(sets(&a), 0, "the drag keeps both selected: {a:?}");
+    assert_eq!(a.last(), Some(&Action::Commit));
+
+    // A Cmd-click without a drag steps into the stack, from the front.
+    let a = click(&mut t, &cx, p, cmd);
+    assert_eq!(a, vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [front.0], "content": false}))]);
+    let sel = Selection::items(vec![front]);
+    let a = click(&mut t, &ctx(&d, &sel, &c, &l), p, cmd);
+    assert_eq!(a, vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [back.0], "content": false}))]);
+
+    // A double click sent as such is a whole click, so on the selection it steps at once.
+    let mut t = create("selection");
+    let a = t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, p.x, p.y).with_mods(cmd));
+    assert_eq!(a, vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [front.0], "content": false}))]);
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, p.x, p.y).with_mods(cmd)).is_empty());
+}
+
+/// Cmd-click steps behind on a parent spread too.
+#[test]
+fn cmd_click_selects_the_object_behind_on_a_parent_spread() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let px = d.parents[0].pages.last().unwrap().x;
+    let mut frame = |r: Rect| d.add_text_frame(SpreadRef::Parent(0), r, lid, "x", ParaFormat::default()).unwrap().0;
+    let back = frame(Rect::new(px + 100.0, 100.0, px + 300.0, 300.0));
+    let front = frame(Rect::new(px + 140.0, 140.0, px + 260.0, 260.0));
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, true));
+    let off = l.xf(SpreadRef::Parent(0)).translation();
+    let p = Point::new(px + 200.0 + off.x, 200.0 + off.y);
+    let cmd = Mods { cmd: true, ..Default::default() };
+    let set = |id: ItemId| vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [id.0], "content": false}))];
+    let mut t = create("selection");
+    let mut sel = Selection::default();
+    for want in [front, back, front] {
+        assert_eq!(click(&mut t, &ctx(&d, &sel, &c, &l), p, cmd), set(want));
+        sel = Selection::items(vec![want]);
+    }
+    // A plain click and a Cmd-click read the same stack: a hidden parent item is in neither.
+    d.item_mut(front).unwrap().hidden = true;
+    let cx = ctx(&d, &sel, &c, &l);
+    assert_eq!(cx.hit(p).map(|(_, id)| id), Some(back));
+    assert_eq!(cx.hits(p), vec![back]);
+    assert_eq!(click(&mut t, &cx, p, cmd), set(back));
+}
+
+/// What is drawn on the selection takes a Cmd press first: on a resize handle it resizes (a
+/// Cmd-drag there scales the content), even with objects behind the handle.
+#[test]
+fn a_cmd_press_on_a_resize_handle_resizes() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut frame = |r: Rect| d.add_text_frame(SpreadRef::Doc(0), r, lid, "x", ParaFormat::default()).unwrap().0;
+    frame(Rect::new(100.0, 100.0, 300.0, 300.0));
+    let front = frame(Rect::new(140.0, 140.0, 260.0, 260.0));
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let sel = Selection::items(vec![front]);
+    let corner = Point::new(260.0 + off.x, 260.0 + off.y);
+    let mut t = create("selection");
+    let a = t.pointer(
+        &ctx(&d, &sel, &c, &l),
+        &PointerEvent::new(PointerKind::Down, corner.x, corner.y).with_mods(Mods { cmd: true, ..Default::default() }),
+    );
+    assert_eq!(a, vec![Action::Begin("Resize".into())]);
+}
+
+#[test]
+fn cmd_click_skips_hidden_objects() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let mut frame = |r: Rect| d.add_text_frame(SpreadRef::Doc(0), r, lid, "x", ParaFormat::default()).unwrap().0;
+    let back = frame(Rect::new(100.0, 100.0, 300.0, 300.0));
+    let hidden = frame(Rect::new(120.0, 120.0, 280.0, 280.0));
+    let front = frame(Rect::new(140.0, 140.0, 260.0, 260.0));
+    d.item_mut(hidden).unwrap().hidden = true;
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let off = l.xf(SpreadRef::Doc(0)).translation();
+    let p = Point::new(200.0 + off.x, 200.0 + off.y);
+    let mut t = create("selection");
+    let sel = Selection::items(vec![front]);
+    let a = click(&mut t, &ctx(&d, &sel, &c, &l), p, Mods { cmd: true, ..Default::default() });
+    assert_eq!(a, vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [back.0], "content": false}))]);
+}
+
 /// A parent page that overrode an item of its base and deleted the override hides it on the pages
 /// that use it, so a click there finds nothing to override: the hit list is what the renderer
 /// draws, and it looked only at the page's own overrides (#1469).
@@ -1779,6 +1934,248 @@ fn type_tool_drags_a_table_column_border() {
 }
 
 #[test]
+fn type_tool_selects_table_columns_rows_and_table_from_edges() {
+    for degrees in [0.0, 90.0] {
+        let (mut d, id) = table_frame(degrees);
+        let sid = d.item(id).unwrap().text_frame().unwrap().story;
+        let tid = *d.story(sid).unwrap().tables.keys().next().unwrap();
+        let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+        let cx = ctx(&d, &s, &c, &l);
+        let it = d.item(id).unwrap();
+        let cs = c.get(&d, sid, None);
+        let frag = &cs.frames[0].tables[0];
+        let xf = cx.item_canvas_xf(id).unwrap() * d.text_xf(it);
+        let col_pt = |col: usize| {
+            let cell = frag.cell(0, col).unwrap();
+            xf * Point::new((cell.rect.x0 + cell.rect.x1) / 2.0, frag.rect.y0 - 2.0)
+        };
+        let row_pt = |row: usize| {
+            let cell = frag.cell(row, 0).unwrap();
+            xf * Point::new(frag.rect.x0 - 2.0, (cell.rect.y0 + cell.rect.y1) / 2.0)
+        };
+        let corner_pt = xf * Point::new(frag.rect.x0 - 3.0, frag.rect.y0 - 3.0);
+
+        let mut t = create("type");
+        assert_eq!(t.cursor(&cx, col_pt(1), Mods::default()), if degrees == 0.0 { Cursor::TableSelectS } else { Cursor::TableSelectW });
+        assert_eq!(t.cursor(&cx, row_pt(1), Mods::default()), if degrees == 0.0 { Cursor::TableSelectE } else { Cursor::TableSelectS });
+        assert_eq!(t.cursor(&cx, corner_pt, Mods::default()), if degrees == 0.0 { Cursor::TableSelectSe } else { Cursor::TableSelectSw });
+
+        // Click col 1, drag to col 2, then back past anchor to col 0; release commits.
+        let c1 = col_pt(1);
+        let c2 = col_pt(2);
+        let c0 = col_pt(0);
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::Down, c1.x, c1.y)),
+            vec![
+                Action::Begin("Select Table".into()),
+                Action::Preview(
+                    "table.select".into(),
+                    serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "cols": [1, 1], "what": "column"})
+                )
+            ]
+        );
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, c2.x, c2.y)),
+            vec![Action::Preview(
+                "table.select".into(),
+                serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "cols": [1, 2], "what": "column"})
+            )]
+        );
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, c0.x, c0.y)),
+            vec![Action::Preview(
+                "table.select".into(),
+                serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "cols": [0, 1], "what": "column"})
+            )]
+        );
+        assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, c0.x, c0.y)), vec![Action::Commit]);
+
+        // Row click + drag selects rows.
+        let r0 = row_pt(0);
+        let r2 = row_pt(2);
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::Down, r0.x, r0.y)),
+            vec![
+                Action::Begin("Select Table".into()),
+                Action::Preview(
+                    "table.select".into(),
+                    serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "rows": [0, 0], "what": "row"})
+                )
+            ]
+        );
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, r2.x, r2.y)),
+            vec![Action::Preview(
+                "table.select".into(),
+                serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "rows": [0, 2], "what": "row"})
+            )]
+        );
+        assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, r2.x, r2.y)), vec![Action::Commit]);
+
+        // Top-start corner click selects the whole table (even on rapid DoubleClick).
+        assert_eq!(
+            t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, corner_pt.x, corner_pt.y)),
+            vec![
+                Action::Begin("Select Table".into()),
+                Action::Preview("table.select".into(), serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "what": "table"}))
+            ]
+        );
+        assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, corner_pt.x, corner_pt.y)), vec![Action::Commit]);
+
+        // With a whole column selected, clicking another column's top edge selects it instead of starting cell_drag;
+        // Shift+click extends from the selected column.
+        let col0_sel = Selection {
+            cells: Some(designcraft_doc::TableSel { story: sid, table: tid, range: designcraft_doc::CellRange::new(0, 0, 2, 0) }),
+            text: Some(designcraft_doc::TextSel::caret(sid, 0)),
+            ..Default::default()
+        };
+        let cx_sel = ctx(&d, &col0_sel, &c, &l);
+        assert_eq!(
+            t.pointer(&cx_sel, &PointerEvent::new(PointerKind::Down, c2.x, c2.y)),
+            vec![
+                Action::Begin("Select Table".into()),
+                Action::Preview(
+                    "table.select".into(),
+                    serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "cols": [2, 2], "what": "column"})
+                )
+            ]
+        );
+        assert_eq!(t.pointer(&cx_sel, &PointerEvent::new(PointerKind::Up, c2.x, c2.y)), vec![Action::Commit]);
+        let shift = Mods { shift: true, ..Mods::default() };
+        assert_eq!(
+            t.pointer(&cx_sel, &PointerEvent::new(PointerKind::Down, c2.x, c2.y).with_mods(shift)),
+            vec![
+                Action::Begin("Select Table".into()),
+                Action::Preview(
+                    "table.select".into(),
+                    serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "cols": [0, 2], "what": "column"})
+                )
+            ]
+        );
+        assert_eq!(t.pointer(&cx_sel, &PointerEvent::new(PointerKind::Up, c2.x, c2.y)), vec![Action::Commit]);
+
+        // Locked text frame still allows selecting columns/rows/table from edges, while inner borders stay inactive.
+        d.item_mut(id).unwrap().locked = true;
+        let cx_locked = ctx(&d, &s, &c, &l);
+        assert_eq!(t.cursor(&cx_locked, col_pt(0), Mods::default()), if degrees == 0.0 { Cursor::TableSelectS } else { Cursor::TableSelectW });
+        let border_pt =
+            xf * Point::new(frag.cell(1, 0).unwrap().rect.x1, (frag.cell(1, 0).unwrap().rect.y0 + frag.cell(1, 0).unwrap().rect.y1) / 2.0);
+        assert_eq!(t.cursor(&cx_locked, border_pt, Mods::default()), Cursor::Text);
+    }
+
+    // RTL table: start edge is physical right, top-right corner points south-west.
+    let (mut d, id) = table_frame(0.0);
+    let sid = d.item(id).unwrap().text_frame().unwrap().story;
+    let tid = *d.story(sid).unwrap().tables.keys().next().unwrap();
+    std::sync::Arc::make_mut(d.story_mut(sid).unwrap().tables.get_mut(&tid).unwrap()).options.direction = designcraft_doc::TextDirection::RightToLeft;
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let it = d.item(id).unwrap();
+    let cs = c.get(&d, sid, None);
+    let frag = &cs.frames[0].tables[0];
+    let xf = cx.item_canvas_xf(id).unwrap() * d.text_xf(it);
+    let mut t = create("type");
+    let rtl_row = xf * Point::new(frag.rect.x1 + 2.0, (frag.cell(1, 0).unwrap().rect.y0 + frag.cell(1, 0).unwrap().rect.y1) / 2.0);
+    let rtl_corner = xf * Point::new(frag.rect.x1 + 3.0, frag.rect.y0 - 3.0);
+    assert_eq!(t.cursor(&cx, rtl_row, Mods::default()), Cursor::TableSelectW);
+    assert_eq!(t.cursor(&cx, rtl_corner, Mods::default()), Cursor::TableSelectSw);
+    assert_eq!(
+        t.pointer(&cx, &PointerEvent::new(PointerKind::Down, rtl_row.x, rtl_row.y)),
+        vec![
+            Action::Begin("Select Table".into()),
+            Action::Preview("table.select".into(), serde_json::json!({"story": sid.0, "table": tid, "frame": id.0, "rows": [1, 1], "what": "row"}))
+        ]
+    );
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, rtl_row.x, rtl_row.y)), vec![Action::Commit]);
+
+    assert_overflow_table_edge_selection();
+    assert_edge_escape_and_doubleclick_border();
+}
+
+fn assert_overflow_table_edge_selection() {
+    // Table wider than its text frame: columns extending past the frame still hit while front items occlude them.
+    let mut od = Document::new(&NewDocument::default());
+    let olid = od.default_layer();
+    let (oid, osid) = od.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 200.0, 400.0), olid, "", ParaFormat::default()).unwrap();
+    let otid = od.alloc();
+    od.story_mut(osid).unwrap().insert_table(0, designcraft_doc::Table::new(otid, 3, 3, 0, 0, 240.0));
+    let behind = ItemId(od.alloc());
+    od.insert_item(SpreadRef::Doc(0), Item::new(behind, olid, Shape::Rectangle, shapes::rectangle(Rect::new(220.0, 60.0, 380.0, 140.0))), Some(0))
+        .unwrap();
+    let (os, oc, ol) = (Selection::default(), Cache::new(), CanvasLayout::new(&od, false));
+    let ocx = ctx(&od, &os, &oc, &ol);
+    let oit = od.item(oid).unwrap();
+    let ocs = oc.get(&od, osid, None);
+    let ofrag = &ocs.frames[0].tables[0];
+    let oxf = ocx.item_canvas_xf(oid).unwrap() * od.text_xf(oit);
+    let over_col2 = oxf * Point::new(ofrag.cell(0, 2).unwrap().rect.center().x, ofrag.rect.y0 - 2.0);
+    assert!(over_col2.x > 250.0, "column 2 extends beyond the 100 pt frame: {over_col2:?}");
+    let mut t = create("type");
+    assert_eq!(t.cursor(&ocx, over_col2, Mods::default()), Cursor::TableSelectS);
+    assert_eq!(
+        t.pointer(&ocx, &PointerEvent::new(PointerKind::Down, over_col2.x, over_col2.y)),
+        vec![
+            Action::Begin("Select Table".into()),
+            Action::Preview(
+                "table.select".into(),
+                serde_json::json!({"story": osid.0, "table": otid, "frame": oid.0, "cols": [2, 2], "what": "column"})
+            )
+        ]
+    );
+    assert_eq!(t.pointer(&ocx, &PointerEvent::new(PointerKind::Up, over_col2.x, over_col2.y)), vec![Action::Commit]);
+
+    let front = ItemId(od.alloc());
+    od.insert_item(SpreadRef::Doc(0), Item::new(front, olid, Shape::Rectangle, shapes::rectangle(Rect::new(220.0, 60.0, 380.0, 140.0))), None)
+        .unwrap();
+    let ocx_front = ctx(&od, &os, &oc, &ol);
+    assert_eq!(t.cursor(&ocx_front, over_col2, Mods::default()), Cursor::Text);
+    let occluded = t.pointer(&ocx_front, &PointerEvent::new(PointerKind::Down, over_col2.x, over_col2.y));
+    assert!(
+        !occluded.iter().any(|a| matches!(a, Action::Begin(l) if l == "Select Table")
+            || matches!(a, Action::Preview(cmd, _) | Action::Exec(cmd, _) if cmd == "table.select")),
+        "occluded edge must not trigger table.select: {occluded:?}"
+    );
+    let _ = t.pointer(&ocx_front, &PointerEvent::new(PointerKind::Up, over_col2.x, over_col2.y));
+}
+
+fn assert_edge_escape_and_doubleclick_border() {
+    for degrees in [0.0, 90.0] {
+        let (d, id) = table_frame(degrees);
+        let sid = d.item(id).unwrap().text_frame().unwrap().story;
+        let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+        let cx = ctx(&d, &s, &c, &l);
+        let it = d.item(id).unwrap();
+        let cs = c.get(&d, sid, None);
+        let frag = &cs.frames[0].tables[0];
+        let xf = cx.item_canvas_xf(id).unwrap() * d.text_xf(it);
+
+        let mut t = create("type");
+        if degrees == 0.0 {
+            let c0 = xf * Point::new(frag.cell(0, 0).unwrap().rect.center().x, frag.rect.y0 - 2.0);
+            let c2 = xf * Point::new(frag.cell(0, 2).unwrap().rect.center().x, frag.rect.y0 - 2.0);
+            let start = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, c0.x, c0.y));
+            assert!(matches!(start.as_slice(), [Action::Begin(_), Action::Preview(cmd, _)] if cmd == "table.select"));
+            let dragged = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, c2.x, c2.y));
+            assert!(matches!(dragged.as_slice(), [Action::Preview(cmd, _)] if cmd == "table.select"));
+            assert_eq!(t.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Cancel]);
+            assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, c2.x, c2.y)).is_empty());
+        }
+
+        // DoubleClick where hover shows a column border resize cursor must not start edge selection.
+        let border_top = xf * Point::new(frag.cell(0, 0).unwrap().rect.x1, frag.rect.y0 + 1.0);
+        let expected_cursor = if degrees == 0.0 { Cursor::ResizeH } else { Cursor::ResizeV };
+        assert_eq!(t.cursor(&cx, border_top, Mods::default()), expected_cursor);
+        let dbl = t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, border_top.x, border_top.y));
+        assert!(
+            !dbl.iter().any(|a| matches!(a, Action::Begin(l) if l == "Select Table")
+                || matches!(a, Action::Preview(cmd, _) | Action::Exec(cmd, _) if cmd == "table.select")),
+            "DoubleClick on border must not emit table.select: {dbl:?}"
+        );
+        let _ = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, border_top.x, border_top.y));
+    }
+}
+
+#[test]
 fn eyedropper_samples_a_placed_image_and_matches_other_objects() {
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
@@ -1813,6 +2210,7 @@ fn eyedropper_samples_a_placed_image_and_matches_other_objects() {
             page: 0,
             pdf_crop: Default::default(),
             pdf_box: None,
+            pdf_recorded_box: None,
         }),
     );
     d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
@@ -1965,12 +2363,13 @@ fn double_clicking_handles_on_sheared_frame_keeps_axis_and_opposite_ref() {
     let s = Selection { items: vec![id], ..Default::default() };
     let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
     let cx = ctx(&d, &s, &c, &l);
-    let b = cx.selection_bounds().unwrap();
+    // A sheared frame's handles sit on its own box.
+    let on_frame = |xf| select::handles(Rect::new(100.0, 100.0, 300.0, 200.0)).map(|h| l.xf(SpreadRef::Doc(0)) * xf * h);
     let mut t = create("selection");
     // A 60° horizontal shear keeps local X horizontal, so top/bottom still fit height and
     // left/right still fit width, with each handle pinning its opposite local side.
     for (handle, axis, rf) in [(1, "height", 7), (5, "height", 1), (7, "width", 5), (3, "width", 3), (0, "both", 8)] {
-        let p = select::handles(b)[handle];
+        let p = on_frame(shear)[handle];
         assert_eq!(
             t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, p.x, p.y)),
             vec![Action::Exec("object.fit".into(), serde_json::json!({"mode": "fitFrameToContent", "axis": axis, "ref": rf}))],
@@ -1978,11 +2377,12 @@ fn double_clicking_handles_on_sheared_frame_keeps_axis_and_opposite_ref() {
         );
     }
     // 90° clockwise rotation combined with 60° horizontal shear maps local X vertically.
-    d.item_mut(id).unwrap().xf = designcraft_geom::Affine::rotate(std::f64::consts::FRAC_PI_2) * shear;
+    let turned = designcraft_geom::Affine::rotate(std::f64::consts::FRAC_PI_2) * shear;
+    d.item_mut(id).unwrap().xf = turned;
     let cx = ctx(&d, &s, &c, &l);
-    let b = cx.selection_bounds().unwrap();
-    for (handle, axis, rf) in [(1, "width", 5), (3, "height", 7)] {
-        let p = select::handles(b)[handle];
+    // Its own left handle is now at the top, its own top handle on the right.
+    for (handle, axis, rf) in [(7, "width", 5), (1, "height", 7)] {
+        let p = on_frame(turned)[handle];
         assert_eq!(
             t.pointer(&cx, &PointerEvent::new(PointerKind::DoubleClick, p.x, p.y)),
             vec![Action::Exec("object.fit".into(), serde_json::json!({"mode": "fitFrameToContent", "axis": axis, "ref": rf}))],
@@ -2438,6 +2838,172 @@ fn loaded_text_cursor_threads_into_a_frame_inside_a_group() {
     assert_eq!(t2.cursor(&cx2, q, Mods::default()), Cursor::NotAllowed);
 }
 
+/// A text frame holding a 24 × 40 inline box after "Before": (document, story, the box's canvas rect).
+fn inline_box_doc() -> (Document, designcraft_doc::StoryId) {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(100.0, 100.0, 400.0, 400.0), lid, "Before after", ParaFormat::default()).unwrap();
+    let item = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 24.0, 40.0)));
+    let obj = designcraft_doc::AnchoredObject::new(item, designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 });
+    d.story_mut(sid).unwrap().insert_object(7, obj);
+    (d, sid)
+}
+
+#[test]
+fn selection_tool_selects_an_inline_object_and_resizes_it_by_a_handle() {
+    let (d, sid) = inline_box_doc();
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let pl = crate::anchored::placed(&d, &c, &l, None);
+    assert_eq!(pl.len(), 1);
+    let r = pl[0].canvas_rect;
+    assert!((r.width() - 24.0).abs() < 1e-6 && (r.height() - 40.0).abs() < 1e-6, "{r:?}");
+    // A click on it selects it (not the text frame), and a drag doesn't move it.
+    let mut t = create("selection");
+    let c0 = r.center();
+    assert_eq!(
+        t.pointer(&cx, &PointerEvent::new(PointerKind::Down, c0.x, c0.y)),
+        vec![Action::Exec("anchored.select".into(), serde_json::json!({"story": sid.0, "index": 0}))]
+    );
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, c0.x + 30.0, c0.y)).is_empty());
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, c0.x + 30.0, c0.y)).is_empty());
+    // Selected, its left handle drags an outline (the object stays as it is while dragging, as in
+    // InDesign); on release it resizes in its own space and the text places it again.
+    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+    let cx = ctx(&d, &s, &c, &l);
+    let mut t = create("selection");
+    let left = Point::new(r.x0, r.center().y);
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, left.x, left.y)), vec![Action::Handled]);
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, left.x + 6.0, left.y)), vec![Action::Handled]);
+    let ov = t.overlays(&cx);
+    assert!(ov.iter().any(|o| matches!(o, Overlay::Path { path, .. } if (designcraft_geom::Shape::bounding_box(path).x0 - (r.x0 + 6.0)).abs() < 1e-6 && (designcraft_geom::Shape::bounding_box(path).x1 - r.x1).abs() < 1e-6)), "{ov:?}");
+    // A new document measures in picas: 18 pt is 1p6.
+    assert!(ov.iter().any(|o| matches!(o, Overlay::Measure { text, .. } if text.starts_with("W: 1p6"))), "{ov:?}");
+    // The readout is in the document's units (inches here), not the tool's default.
+    let mut din = d.clone();
+    din.settings.horizontal_units = Unit::Inches;
+    din.settings.vertical_units = Unit::Inches;
+    let lin = CanvasLayout::new(&din, false);
+    let cxin = ctx(&din, &s, &c, &lin);
+    let mut t2 = create("selection");
+    t2.pointer(&cxin, &PointerEvent::new(PointerKind::Down, left.x, left.y));
+    t2.pointer(&cxin, &PointerEvent::new(PointerKind::Drag, left.x + 6.0, left.y));
+    let ov = t2.overlays(&cxin);
+    assert!(ov.iter().any(|o| matches!(o, Overlay::Measure { text, .. } if text.contains(" in") && !text.contains("pt"))), "{ov:?}");
+    match t.pointer(&cx, &PointerEvent::new(PointerKind::Up, left.x + 6.0, left.y)).as_slice() {
+        [Action::Exec(cmd, p)] => {
+            assert_eq!(cmd, "anchored.resize");
+            assert_eq!(p["from"], serde_json::json!([0.0, 0.0, 24.0, 40.0]));
+            assert_eq!(p["to"], serde_json::json!([6.0, 0.0, 24.0, 40.0]));
+            assert_eq!(p["content"], false);
+        }
+        other => panic!("{other:?}"),
+    }
+    // A press on a handle without a drag changes nothing.
+    let mut t = create("selection");
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, r.x1, r.y1));
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, r.x1, r.y1)).is_empty());
+    // Clicking the text beside it selects the frame as before.
+    let mut t = create("selection");
+    let a = t.pointer(
+        &cx,
+        &PointerEvent::new(PointerKind::Down, 380.0 + l.xf(SpreadRef::Doc(0)).translation().x, 380.0 + l.xf(SpreadRef::Doc(0)).translation().y),
+    );
+    assert!(matches!(a.as_slice(), [Action::Exec(c, _)] if c == "selection.set"), "{a:?}");
+}
+
+/// Review of #1195: an item stacked above an anchored object's text frame keeps a click on it;
+/// the object is only picked where its own frame is the top item.
+#[test]
+fn an_item_above_the_text_frame_keeps_a_click_on_an_anchored_object() {
+    let (mut d, _) = inline_box_doc();
+    let c = Cache::new();
+    let r = crate::anchored::placed(&d, &c, &CanvasLayout::new(&d, false), None)[0].canvas_rect;
+    let (s, l) = (Selection::default(), CanvasLayout::new(&d, false));
+    let p = r.center();
+    let mut t = create("selection");
+    let a = t.pointer(&ctx(&d, &s, &c, &l), &PointerEvent::new(PointerKind::Down, p.x, p.y));
+    assert!(matches!(a.as_slice(), [Action::Exec(c, _)] if c == "anchored.select"), "{a:?}");
+    // A filled rectangle over the object, above the text frame.
+    let lid = d.default_layer();
+    let spread = l.xf(SpreadRef::Doc(0)).inverse() * p;
+    let box_id = ItemId(d.alloc());
+    let mut cover =
+        Item::new(box_id, lid, Shape::Rectangle, shapes::rectangle(Rect::new(spread.x - 30.0, spread.y - 30.0, spread.x + 30.0, spread.y + 30.0)));
+    cover.fill = designcraft_doc::Fill::swatch("Black");
+    d.insert_item(SpreadRef::Doc(0), cover, None).unwrap();
+    let l = CanvasLayout::new(&d, false);
+    let mut t = create("selection");
+    let a = t.pointer(&ctx(&d, &s, &c, &l), &PointerEvent::new(PointerKind::Down, p.x, p.y));
+    assert!(!a.iter().any(|a| matches!(a, Action::Exec(c, _) if c == "anchored.select")), "the item above wins: {a:?}");
+    assert!(a.iter().any(|a| matches!(a, Action::Exec(c, p) if c == "selection.set" && p["ids"] == serde_json::json!([box_id.0]))), "{a:?}");
+}
+
+/// Review of #1195: a selected anchored object takes Delete and Backspace (`edit.clear`) and
+/// Escape (deselect) from the Selection tool; the arrows don't move it (it flows with the text).
+#[test]
+fn keys_act_on_a_selected_anchored_object() {
+    let (d, sid) = inline_box_doc();
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+    let cx = ctx(&d, &s, &c, &l);
+    let mut t = create("selection");
+    for key in [ToolKey::Delete, ToolKey::Backspace] {
+        assert_eq!(t.key(&cx, key, Mods::default()), vec![Action::Exec("edit.clear".into(), serde_json::json!({}))], "{key:?}");
+    }
+    assert_eq!(t.key(&cx, ToolKey::Escape, Mods::default()), vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": []}))]);
+    assert!(t.key(&cx, ToolKey::Left, Mods::default()).is_empty());
+}
+
+/// Review of #1195: the Selection tool doesn't pick an anchored object it can't select: one in a
+/// locked text frame (`anchored.select` refuses it), or a hidden one (it isn't drawn).
+#[test]
+fn locked_frames_and_hidden_anchored_objects_are_not_picked() {
+    let (d, sid) = inline_box_doc();
+    let c = Cache::new();
+    let r = crate::anchored::placed(&d, &c, &CanvasLayout::new(&d, false), None)[0].canvas_rect;
+    let mut locked = d.clone();
+    let frame = locked.story(sid).unwrap().frames[0];
+    locked.item_mut(frame).unwrap().locked = true;
+    let mut hidden = d.clone();
+    std::sync::Arc::make_mut(&mut hidden.story_mut(sid).unwrap().objects[0]).item.hidden = true;
+    for (what, d) in [("locked frame", &locked), ("hidden object", &hidden)] {
+        let l = CanvasLayout::new(d, false);
+        assert!(crate::anchored::placed(d, &c, &l, None).is_empty(), "{what}");
+        assert!(crate::anchored::at(d, &c, &l, r.center()).is_none(), "{what}");
+    }
+}
+
+/// Review of #1195: Shift on a selected anchored object's handle resizes it proportionally, as
+/// other frames; a Shift-click on an unselected one doesn't select it.
+#[test]
+fn shift_on_an_anchored_handle_resizes_proportionally() {
+    let (d, sid) = inline_box_doc();
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let r = crate::anchored::placed(&d, &c, &l, None)[0].canvas_rect;
+    let shift = Mods { shift: true, ..Default::default() };
+    let s = Selection { anchored: Some(designcraft_doc::AnchoredSel { story: sid, index: 0 }), ..Default::default() };
+    let cx = ctx(&d, &s, &c, &l);
+    let mut t = create("selection");
+    // The bottom-right corner, dragged 12 to the right with Shift: 24 × 40 becomes 36 × 60.
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, r.x1, r.y1).with_mods(shift)), vec![Action::Handled]);
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, r.x1 + 12.0, r.y1).with_mods(shift));
+    match t.pointer(&cx, &PointerEvent::new(PointerKind::Up, r.x1 + 12.0, r.y1).with_mods(shift)).as_slice() {
+        [Action::Exec(cmd, p)] => {
+            assert_eq!(cmd, "anchored.resize");
+            let to: Vec<f64> = serde_json::from_value(p["to"].clone()).unwrap();
+            assert!(((to[2] - to[0]) / (to[3] - to[1]) - 24.0 / 40.0).abs() < 1e-6, "proportional: {to:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Unselected, a Shift-click on it doesn't select it on its own.
+    let none = Selection::default();
+    let cx = ctx(&d, &none, &c, &l);
+    let mut t = create("selection");
+    let a = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, r.center().x, r.center().y).with_mods(shift));
+    assert!(!a.iter().any(|a| matches!(a, Action::Exec(c, _) if c == "anchored.select")), "{a:?}");
+}
+
 #[test]
 fn parent_resize_page_tool_targets_the_visible_parent() {
     let d = Document::new(&NewDocument { width: 400.0, height: 600.0, pages: 3, facing_pages: true, ..Default::default() });
@@ -2497,7 +3063,10 @@ fn pulling_a_corner_of_an_unselected_frame_selects_the_frame_not_its_content() {
     let acts = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p.x, p.y));
     assert_eq!(
         acts,
-        vec![Action::Exec("selection.set".into(), serde_json::json!({"ids": [a.0], "content": false})), Action::Begin("Move Anchor".into())]
+        vec![
+            Action::Exec("selection.set".into(), serde_json::json!({"ids": [a.0], "content": false, "anchors": [[a.0, 0, 1]]})),
+            Action::Begin("Move Anchor".into())
+        ]
     );
 }
 
@@ -2806,4 +3375,138 @@ fn place_gun_grid_preview_matches_the_release_on_a_rotated_spread() {
     // A quarter turn: the columns stack down the canvas.
     let (Overlay::Marquee(first), Overlay::Marquee(second)) = (&shown[0], &shown[1]) else { panic!("{shown:?}") };
     assert!((first.x0 - second.x0).abs() < 1e-6, "{shown:?}");
+}
+
+/// A turned object's handles sit on its own (turned) box, not on the bounding box around it; a
+/// drag on one resizes it along its own axes (`transform.resize` with `own`).
+#[test]
+fn a_turned_objects_handles_turn_with_it() {
+    let mut d = Document::new(&NewDocument::default());
+    let id = add_rect(&mut d, Rect::new(100.0, 100.0, 200.0, 150.0));
+    let turn = designcraft_geom::Affine::translate((150.0, 125.0))
+        * designcraft_geom::Affine::rotate(30f64.to_radians())
+        * designcraft_geom::Affine::translate((-150.0, -125.0));
+    d.item_mut(id).unwrap().xf = turn;
+    let s = Selection { items: vec![id], ..Default::default() };
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let m = l.xf(SpreadRef::Doc(0)) * turn;
+    // The corner of the bounding box around the turned rect is no handle.
+    let bbox = m.transform_rect_bbox(Rect::new(100.0, 100.0, 200.0, 150.0));
+    let mut t = create("selection");
+    let down = t.pointer(&cx, &PointerEvent::new(PointerKind::Down, bbox.x1, bbox.y1));
+    assert_ne!(down, vec![Action::Begin("Resize".into())]);
+    // The turned bottom right corner is.
+    let mut t = create("selection");
+    let br = m * Point::new(200.0, 150.0);
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, br.x, br.y)), vec![Action::Begin("Resize".into())]);
+    // Turned 30°, the right side handle points down-right on the canvas, and so does its cursor;
+    // upright it would be the across one.
+    let right = m * Point::new(200.0, 125.0);
+    assert_eq!(create("selection").cursor(&cx, right, Mods::default()), Cursor::ResizeNwSe);
+    // Dragged 50 pt further along its own x axis: 50 pt wider, the same height.
+    let to = m * Point::new(250.0, 150.0);
+    match &t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, to.x, to.y))[0] {
+        Action::Preview(cmd, p) => {
+            assert_eq!(cmd, "transform.resize");
+            assert_eq!(p["own"], true);
+            assert_eq!(p["ids"], serde_json::json!([id.0]));
+            let r: Vec<f64> = p["to"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+            let want = [100.0, 100.0, 250.0, 150.0];
+            assert!(r.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "{r:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// With its content selected a turned object shows the upright box, so its handles are there too.
+#[test]
+fn a_turned_objects_content_selection_keeps_the_upright_handles() {
+    let mut d = Document::new(&NewDocument::default());
+    let id = add_rect(&mut d, Rect::new(100.0, 100.0, 200.0, 150.0));
+    let turn = designcraft_geom::Affine::translate((150.0, 125.0))
+        * designcraft_geom::Affine::rotate(30f64.to_radians())
+        * designcraft_geom::Affine::translate((-150.0, -125.0));
+    d.item_mut(id).unwrap().xf = turn;
+    let s = Selection { items: vec![id], content: true, ..Default::default() };
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let m = l.xf(SpreadRef::Doc(0)) * turn;
+    let bbox = m.transform_rect_bbox(Rect::new(100.0, 100.0, 200.0, 150.0));
+    let mut t = create("selection");
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, bbox.x1, bbox.y1)), vec![Action::Begin("Resize".into())]);
+}
+
+#[test]
+fn rotation_tools_keep_the_same_pivot_for_rotated_uneven_shapes() {
+    let mut doc = Document::new(&NewDocument::default());
+    let layer = doc.default_layer();
+    let id = ItemId(doc.alloc());
+    let tri = designcraft_geom::PathData::single(designcraft_geom::SubPath::polyline(
+        &[Point::new(100.0, 100.0), Point::new(200.0, 100.0), Point::new(100.0, 200.0)],
+        true,
+    ));
+    let mut item = Item::new(id, layer, Shape::Path, tri);
+    let spread_center = Point::new(150.0, 150.0);
+    item.xf = designcraft_geom::Affine::rotate_about(45f64.to_radians(), spread_center);
+    doc.insert_item(SpreadRef::Doc(0), item, None).unwrap();
+
+    let sel = Selection::items(vec![id]);
+    let cache = Cache::new();
+    let layout = CanvasLayout::new(&doc, false);
+    let cx = dims_ctx(&doc, &sel, &cache, &layout, false);
+    let want = layout.to_canvas(SpreadRef::Doc(0), spread_center);
+    let aabb_center = cx.selection_bounds().unwrap().center();
+    let pivot = cx.selection_transform_center().unwrap();
+    assert!((aabb_center - want).hypot() > 10.0, "rotated uneven AABB centre shifts");
+    assert!((pivot - want).hypot() < 1e-9, "transform centre stays fixed: {pivot:?} != {want:?}");
+
+    let r = 80.0;
+    let down = Point::new(want.x + r, want.y);
+    let drag_at = Point::new(want.x, want.y - r);
+    let mut t = create("rotate");
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, down.x, down.y));
+    let actions = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, drag_at.x, drag_at.y));
+    let angle = match &actions[..] {
+        [Action::Preview(cmd, p)] if cmd == "transform.rotate" => p["angle"].as_f64().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert!((angle - 90.0).abs() < 1e-4, "quarter-turn around the invariant pivot, got {angle}");
+}
+
+/// On a compact rectangle frame, resize handles take priority over the overlapping live-corner
+/// widget hit zone (while clicking the widget itself still enters corner editing), and overlapping
+/// handles on a tiny frame pick the closest handle rather than always handle 0.
+#[test]
+fn resize_handle_beats_overlapping_live_corner_widget_and_picks_closest_handle() {
+    let mut d = Document::new(&NewDocument::default());
+    let compact = add_rect(&mut d, Rect::new(100.0, 100.0, 300.0, 140.0));
+    let s = Selection { items: vec![compact], ..Default::default() };
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let at = |x, y| spread_pt(&l, x, y);
+    let mut t = create("selection");
+
+    // Right-middle handle is at y = 120, live-corner widget at y = 111.5: y = 115 is inside both
+    // hit zones, and must resize rather than open corner editing.
+    let overlap = at(300.0, 115.0);
+    assert_eq!(t.cursor(&cx, overlap, Mods::default()), Cursor::ResizeH);
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, overlap.x, overlap.y)), vec![Action::Begin("Resize".into())]);
+    let drag = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, overlap.x - 20.0, overlap.y));
+    assert!(matches!(drag.as_slice(), [Action::Preview(cmd, _)] if cmd == "transform.resize"), "{drag:?}");
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, overlap.x - 20.0, overlap.y)), vec![Action::Commit]);
+
+    // Clicking the live-corner widget itself still enters corner editing.
+    let widget = at(300.0, 111.5);
+    assert_eq!(t.cursor(&cx, widget, Mods::default()), Cursor::Arrow);
+    assert_eq!(t.pointer(&cx, &PointerEvent::new(PointerKind::Down, widget.x, widget.y)), vec![Action::Handled]);
+    assert!(t.pointer(&cx, &PointerEvent::new(PointerKind::Up, widget.x, widget.y)).is_empty());
+
+    // On a very small frame whose handles overlap, aiming at the right-middle handle grabs it
+    // instead of the earlier top-left handle.
+    let tiny = add_rect(&mut d, Rect::new(100.0, 200.0, 108.0, 208.0));
+    let s2 = Selection { items: vec![tiny], ..Default::default() };
+    let cx2 = ctx(&d, &s2, &c, &l);
+    let right_mid = at(108.0, 204.0);
+    assert_eq!(t.cursor(&cx2, right_mid, Mods::default()), Cursor::ResizeH);
 }
