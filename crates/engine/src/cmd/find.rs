@@ -61,37 +61,85 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(query "find.find", "Find", ["Edit", "Find/Change"], None,
-            "{find, grep?: bool, caseSensitive?: bool, wholeWord?: bool, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} → matches [{story, start, end, text, cell?: {table, row, col}}] (document scope also searches table cells and footnotes; start/end then index the cell's or footnote's text; a footnote match has cell {table: 18446744073709551615, row: footnote id, col: 0})",
+            "{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \\r, \\n, \\t, ~ codes), grep?: bool, caseSensitive?: bool, wholeWord?: bool, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} → matches [{story, start, end, text, cell?: {table, row, col}}] (document scope also searches table cells and footnotes; start/end then index the cell's or footnote's text; a footnote match has cell {table: 18446744073709551615, row: footnote id, col: 0})",
             has_doc, find),
         cmd!(
             "find.change",
             "Change All",
             ["Edit", "Find/Change"],
             None,
-            "{find, change, grep?, caseSensitive?, wholeWord?, scope?, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs} → {count} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
+            "{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \\r, \\n, \\t, ~ codes), change (text metacharacters or GREP \\r, \\n, \\t, ~ codes, $0–$9), grep?, caseSensitive?, wholeWord?, scope?, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs} → {count} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
             has_doc,
             change
         ),
-        cmd!(noundo "find.next", "Find Next", ["Edit"], Some("Cmd+Alt+F"), "{find, grep?, caseSensitive?, wholeWord?, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} — Selection starts at its original beginning; later calls advance within the scope", has_doc, find_next),
+        cmd!(noundo "find.next", "Find Next", ["Edit"], Some("Cmd+Alt+F"), "{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \\r, \\n, \\t, ~ codes), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} — Selection starts at its original beginning; later calls advance within the scope", has_doc, find_next),
     ]
 }
 
-/// Translate text-search metacharacters (`^p`, `^t`…) to our story encoding.
+/// Translate text-search metacharacters (`^p`, `^n`, `^t`, `^^`…) to our story encoding in one pass.
 fn metachars(s: &str) -> String {
-    let pairs: &[(&str, &str)] = &[
-        ("^p", "\n"),
-        ("^t", "\t"),
-        ("^n", "\u{2028}"),
-        ("^#", "\u{E000}"),
-        ("^_", "\u{2014}"),
-        ("^=", "\u{2013}"),
-        ("^-", "\u{AD}"),
-        ("^s", "\u{A0}"),
-        ("^^", "^"),
-    ];
-    let mut out = s.to_string();
-    for (a, b) in pairs {
-        out = out.replace(a, b);
+    use designcraft_doc::story;
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '^' {
+            out.push(ch);
+            continue;
+        }
+        let Some(code) = chars.next() else {
+            out.push('^');
+            break;
+        };
+        let mapped = match code {
+            '^' => '^',
+            'p' => '\n',
+            'n' => story::FORCED_LINE_BREAK,
+            't' => '\t',
+            'y' => story::RIGHT_INDENT_TAB,
+            'i' => story::INDENT_HERE,
+            '#' | 'N' => story::PAGE_NUMBER,
+            'X' => story::NEXT_PAGE_NUMBER,
+            'V' => story::PREV_PAGE_NUMBER,
+            'x' => story::SECTION_MARKER,
+            'M' => story::COLUMN_BREAK,
+            'R' => story::FRAME_BREAK,
+            'P' => story::PAGE_BREAK,
+            'L' => story::ODD_PAGE_BREAK,
+            'E' => story::EVEN_PAGE_BREAK,
+            'k' => '\u{200B}',
+            'j' => '\u{200C}',
+            '_' => '\u{2014}',
+            '=' => '\u{2013}',
+            '-' => '\u{AD}',
+            '~' => '\u{2011}',
+            'S' | 's' => '\u{A0}',
+            'm' => '\u{2003}',
+            '>' => '\u{2002}',
+            'f' => '\u{2001}',
+            '|' => '\u{200A}',
+            '%' => '\u{2006}',
+            '<' => '\u{2009}',
+            '4' => '\u{2005}',
+            '3' => '\u{2004}',
+            '.' => '\u{2008}',
+            '/' => '\u{2007}',
+            '8' => '\u{2022}',
+            '2' => '\u{A9}',
+            'e' => '\u{2026}',
+            '7' => '\u{B6}',
+            'r' => '\u{AE}',
+            '6' => '\u{A7}',
+            'd' => '\u{2122}',
+            '{' => '\u{201C}',
+            '}' => '\u{201D}',
+            '[' => '\u{2018}',
+            ']' => '\u{2019}',
+            other => {
+                out.push('^');
+                other
+            }
+        };
+        out.push(mapped);
     }
     out
 }

@@ -977,3 +977,98 @@ fn change_all_is_bounded_by_what_it_would_put_in() {
     let r = s.execute("find.change", &json!({"find": "x", "change": "yy"})).unwrap();
     assert_eq!(r["count"], 2048);
 }
+
+#[test]
+fn text_and_grep_target_forced_line_breaks_and_paragraph_returns_independently() {
+    for (grep, forced_break, para_return) in [(false, "^n", "^p"), (true, r"\n", r"\r")] {
+        let (mut s, sid) = scope_session(&format!("Para 1\nLine 1{}Line 2", designcraft_doc::FORCED_LINE_BREAK));
+        let hits = s.execute("find.find", &json!({"find": forced_break, "grep": grep})).unwrap();
+        assert_eq!(hits.as_array().map(Vec::len), Some(1), "grep={grep}: matches only forced line break");
+        let changed = s.execute("find.change", &json!({"find": forced_break, "change": para_return, "grep": grep})).unwrap();
+        assert_eq!(changed["count"], 1);
+        let st = s.doc().unwrap();
+        st.doc.check().unwrap();
+        let story = st.doc.story(sid).unwrap();
+        assert_eq!(story.text, "Para 1\nLine 1\nLine 2");
+        assert_eq!(story.paras.len(), 3);
+
+        let (mut s, sid) = scope_session(&format!("Para 1\nPara 2{}Line 2", designcraft_doc::FORCED_LINE_BREAK));
+        let hits = s.execute("find.find", &json!({"find": para_return, "grep": grep})).unwrap();
+        assert_eq!(hits.as_array().map(Vec::len), Some(1), "grep={grep}: matches only paragraph return");
+        let changed = s.execute("find.change", &json!({"find": para_return, "change": forced_break, "grep": grep})).unwrap();
+        assert_eq!(changed["count"], 1);
+        let st = s.doc().unwrap();
+        st.doc.check().unwrap();
+        let story = st.doc.story(sid).unwrap();
+        assert_eq!(story.text, format!("Para 1{}Para 2{}Line 2", designcraft_doc::FORCED_LINE_BREAK, designcraft_doc::FORCED_LINE_BREAK));
+        assert_eq!(story.paras.len(), 1);
+    }
+}
+
+#[test]
+fn text_metachars_parse_single_pass_and_extended_codes() {
+    use designcraft_doc::story;
+    assert_eq!(super::metachars("^^p"), "^p");
+    assert_eq!(super::metachars("^^^p"), "^\n");
+    assert_eq!(super::metachars("a^"), "a^");
+    assert_eq!(super::metachars("^q"), "^q");
+
+    let cases = [
+        ("^p", '\n'),
+        ("^n", story::FORCED_LINE_BREAK),
+        ("^t", '\t'),
+        ("^y", story::RIGHT_INDENT_TAB),
+        ("^i", story::INDENT_HERE),
+        ("^#", story::PAGE_NUMBER),
+        ("^N", story::PAGE_NUMBER),
+        ("^X", story::NEXT_PAGE_NUMBER),
+        ("^V", story::PREV_PAGE_NUMBER),
+        ("^x", story::SECTION_MARKER),
+        ("^M", story::COLUMN_BREAK),
+        ("^R", story::FRAME_BREAK),
+        ("^P", story::PAGE_BREAK),
+        ("^L", story::ODD_PAGE_BREAK),
+        ("^E", story::EVEN_PAGE_BREAK),
+        ("^k", '\u{200B}'),
+        ("^j", '\u{200C}'),
+        ("^_", '\u{2014}'),
+        ("^=", '\u{2013}'),
+        ("^-", '\u{AD}'),
+        ("^~", '\u{2011}'),
+        ("^S", '\u{A0}'),
+        ("^s", '\u{A0}'),
+        ("^m", '\u{2003}'),
+        ("^>", '\u{2002}'),
+        ("^f", '\u{2001}'),
+        ("^|", '\u{200A}'),
+        ("^%", '\u{2006}'),
+        ("^<", '\u{2009}'),
+        ("^4", '\u{2005}'),
+        ("^3", '\u{2004}'),
+        ("^.", '\u{2008}'),
+        ("^/", '\u{2007}'),
+        ("^8", '\u{2022}'),
+        ("^2", '\u{A9}'),
+        ("^e", '\u{2026}'),
+        ("^7", '\u{B6}'),
+        ("^r", '\u{AE}'),
+        ("^6", '\u{A7}'),
+        ("^d", '\u{2122}'),
+        ("^{", '\u{201C}'),
+        ("^}", '\u{201D}'),
+        ("^[", '\u{2018}'),
+        ("^]", '\u{2019}'),
+        ("^^", '^'),
+    ];
+    for (token, ch) in cases {
+        assert_eq!(super::metachars(token), ch.to_string(), "token {token}");
+    }
+
+    let (mut s, sid) = scope_session("a\u{2003}b\u{E006}c\u{2014}d");
+    assert_eq!(s.execute("find.find", &json!({"find": "^m"})).unwrap().as_array().map(Vec::len), Some(1));
+    assert_eq!(s.execute("find.change", &json!({"find": "^y", "change": "^>"})).unwrap()["count"], 1);
+    assert_eq!(s.execute("find.change", &json!({"find": "^_", "change": "^="})).unwrap()["count"], 1);
+    let st = s.doc().unwrap();
+    st.doc.check().unwrap();
+    assert_eq!(st.doc.story(sid).unwrap().text, "a\u{2003}b\u{2002}c\u{2013}d");
+}

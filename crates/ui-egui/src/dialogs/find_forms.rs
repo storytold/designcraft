@@ -13,14 +13,16 @@ use craft_ui_panels::dialog::Dialog as FrameworkDialog;
 use craft_ui_panels::sections::{DialogRole, FooterButton, GroupBox};
 use craft_ui_widgets::buttons::{Button, IconButton};
 use craft_ui_widgets::choice::Segmented;
-use craft_ui_widgets::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft_ui_widgets::contract::{Bind, Entry, Gap, Pad, PopupKind, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Trigger};
 use craft_ui_widgets::display::{Divider, Text};
 use craft_ui_widgets::form::{Field, FieldGroup, Help};
 use craft_ui_widgets::layout_components::{Row, Stack};
+use craft_ui_widgets::menu::{Menu, MenuItem};
 use craft_ui_widgets::pickers::Select;
 use craft_ui_widgets::primitives::IconSpec;
 use craft_ui_widgets::runtime::overlay::Backdrop;
 use craft_ui_widgets::style::{SurfaceKind, TypeRole};
+use craft_ui_widgets::text::TextField;
 use egui::Ui;
 use serde_json::{Map, Value, json};
 
@@ -181,14 +183,15 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         .collect();
     let find_help = find_formatted.then(|| tr("With a Find Format, only text that has it is found; with nothing in Find what, all text that has it"));
     let change_help = change_formatted.then(|| tr("With a Change Format and nothing in Change to, the found text stays and is only formatted"));
+    let grep = d.b("grep");
     FieldGroup::new(tr("Find/Change")).id_salt("find_text").show(ui, |ui, _| {
-        for (caption, key, help) in [("Find what:", "find", &find_help), ("Change to:", "change", &change_help)] {
+        for (caption, key, help, find_field) in [("Find what:", "find", &find_help, true), ("Change to:", "change", &change_help, false)] {
             let mut f = Field::new(tr(caption)).id_salt(("find_field", key));
             if let Some(help) = help {
                 f = f.help(Help::Text(help.clone().into()));
             }
             f.show(ui, |ui, _| {
-                text(ui, d, key, &tr(caption), true);
+                find_text_field(ui, d, key, &tr(caption), lang, grep, find_field);
             });
         }
         field(ui, &tr("Search:"), "scope", |ui| {
@@ -253,6 +256,275 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     if !status.is_empty() {
         message(ui, &find_change_status(lang, &status));
     }
+}
+
+#[derive(Clone, Default)]
+struct FieldCaret {
+    text: String,
+    caret: usize,
+}
+
+type SpecialItem = (&'static str, &'static str);
+type SpecialGroup = (&'static str, &'static [SpecialItem]);
+
+const TEXT_TOP_SPECIALS: &[SpecialItem] = &[
+    ("Paragraph Return", "^p"),
+    ("Forced Line Break", "^n"),
+    ("Tab", "^t"),
+    ("Right Indent Tab", "^y"),
+    ("Indent to Here", "^i"),
+    ("Caret Character", "^^"),
+];
+
+const TEXT_SPECIAL_GROUPS: &[SpecialGroup] = &[
+    (
+        "Symbols",
+        &[
+            ("Bullet Character", "^8"),
+            ("Copyright Symbol", "^2"),
+            ("Ellipsis", "^e"),
+            ("Paragraph Symbol", "^7"),
+            ("Registered Trademark Symbol", "^r"),
+            ("Section Symbol", "^6"),
+            ("Trademark Symbol", "^d"),
+        ],
+    ),
+    ("Markers", &[("Current Page Number", "^N"), ("Next Page Number", "^X"), ("Previous Page Number", "^V"), ("Section Marker", "^x")]),
+    ("Hyphens and Dashes", &[("Em Dash", "^_"), ("En Dash", "^="), ("Discretionary Hyphen", "^-"), ("Nonbreaking Hyphen", "^~")]),
+    (
+        "White Space",
+        &[
+            ("Em Space", "^m"),
+            ("En Space", "^>"),
+            ("Flush Space", "^f"),
+            ("Hair Space", "^|"),
+            ("Nonbreaking Space", "^S"),
+            ("Thin Space", "^<"),
+            ("Figure Space", "^/"),
+            ("Punctuation Space", "^."),
+            ("Third Space", "^3"),
+            ("Quarter Space", "^4"),
+            ("Sixth Space", "^%"),
+        ],
+    ),
+    (
+        "Break Character",
+        &[
+            ("Column Break", "^M"),
+            ("Frame Break", "^R"),
+            ("Page Break", "^P"),
+            ("Odd Page Break", "^L"),
+            ("Even Page Break", "^E"),
+            ("Discretionary Line Break", "^k"),
+        ],
+    ),
+    (
+        "Quotation Marks",
+        &[
+            ("Double Left Quotation Marks", "^{"),
+            ("Double Right Quotation Marks", "^}"),
+            ("Single Left Quotation Mark", "^["),
+            ("Single Right Quotation Mark", "^]"),
+        ],
+    ),
+    ("Other", &[("Nonjoiner", "^j")]),
+];
+
+const GREP_TOP_SPECIALS: &[SpecialItem] =
+    &[("Paragraph Return", r"\r"), ("Forced Line Break", r"\n"), ("Tab", r"\t"), ("Right Indent Tab", "~y"), ("Indent to Here", "~i")];
+
+const GREP_SYMBOLS: &[SpecialItem] = &[
+    ("Bullet Character", "~8"),
+    ("Copyright Symbol", "~2"),
+    ("Ellipsis", "~e"),
+    ("Paragraph Symbol", "~7"),
+    ("Registered Trademark Symbol", "~r"),
+    ("Section Symbol", "~6"),
+    ("Trademark Symbol", "~d"),
+];
+
+const GREP_FIND_MARKERS: &[SpecialItem] =
+    &[("Any Page Number", "~#"), ("Current Page Number", "~N"), ("Next Page Number", "~X"), ("Previous Page Number", "~V"), ("Section Marker", "~x")];
+
+const GREP_CHANGE_MARKERS: &[SpecialItem] =
+    &[("Current Page Number", "~N"), ("Next Page Number", "~X"), ("Previous Page Number", "~V"), ("Section Marker", "~x")];
+
+const GREP_DASHES: &[SpecialItem] = &[("Em Dash", "~_"), ("En Dash", "~="), ("Discretionary Hyphen", "~-"), ("Nonbreaking Hyphen", "~~")];
+
+const GREP_SPACES: &[SpecialItem] = &[
+    ("Em Space", "~m"),
+    ("En Space", "~>"),
+    ("Flush Space", "~f"),
+    ("Hair Space", "~|"),
+    ("Nonbreaking Space", "~S"),
+    ("Nonbreaking Space (Fixed Width)", "~s"),
+    ("Thin Space", "~<"),
+    ("Figure Space", "~/"),
+    ("Punctuation Space", "~."),
+    ("Third Space", "~3"),
+    ("Quarter Space", "~4"),
+    ("Sixth Space", "~%"),
+];
+
+const GREP_BREAKS: &[SpecialItem] = &[
+    ("Column Break", "~M"),
+    ("Frame Break", "~R"),
+    ("Page Break", "~P"),
+    ("Odd Page Break", "~L"),
+    ("Even Page Break", "~E"),
+    ("Discretionary Line Break", "~k"),
+];
+
+const GREP_FIND_QUOTES: &[SpecialItem] = &[
+    ("Any Double Quotation Mark", "~\""),
+    ("Any Single Quotation Mark", "~'"),
+    ("Double Left Quotation Marks", "~{"),
+    ("Double Right Quotation Marks", "~}"),
+    ("Single Left Quotation Mark", "~["),
+    ("Single Right Quotation Mark", "~]"),
+];
+
+const GREP_CHANGE_QUOTES: &[SpecialItem] = &[
+    ("Double Left Quotation Marks", "~{"),
+    ("Double Right Quotation Marks", "~}"),
+    ("Single Left Quotation Mark", "~["),
+    ("Single Right Quotation Mark", "~]"),
+];
+
+const GREP_OTHER: &[SpecialItem] = &[("Nonjoiner", "~j")];
+
+const GREP_WILDCARDS: &[SpecialItem] = &[
+    ("Any Digit", r"\d"),
+    ("Any Letter", r"[\l\u]"),
+    ("Any Character", "."),
+    ("Any White Space", r"\s"),
+    ("Any Horizontal White Space", r"\h"),
+    ("Any Vertical White Space", r"\v"),
+    ("Any Uppercase Letter", r"\u"),
+    ("Any Lowercase Letter", r"\l"),
+    ("Any Word Character", r"\w"),
+];
+
+const GREP_LOCATIONS: &[SpecialItem] =
+    &[("Beginning of Paragraph", "^"), ("End of Paragraph", "$"), ("Word Boundary", r"\b"), ("Beginning of Word", r"\<"), ("End of Word", r"\>")];
+
+const GREP_FOUND: &[SpecialItem] = &[
+    ("Found Text", "$0"),
+    ("Found 1", "$1"),
+    ("Found 2", "$2"),
+    ("Found 3", "$3"),
+    ("Found 4", "$4"),
+    ("Found 5", "$5"),
+    ("Found 6", "$6"),
+    ("Found 7", "$7"),
+    ("Found 8", "$8"),
+    ("Found 9", "$9"),
+];
+
+fn grep_special_groups(find_field: bool) -> [SpecialGroup; 7] {
+    [
+        ("Symbols", GREP_SYMBOLS),
+        ("Markers", if find_field { GREP_FIND_MARKERS } else { GREP_CHANGE_MARKERS }),
+        ("Hyphens and Dashes", GREP_DASHES),
+        ("White Space", GREP_SPACES),
+        ("Break Character", GREP_BREAKS),
+        ("Quotation Marks", if find_field { GREP_FIND_QUOTES } else { GREP_CHANGE_QUOTES }),
+        ("Other", GREP_OTHER),
+    ]
+}
+
+fn special_items(ui: &mut Ui, tr: &impl Fn(&str) -> String, items: &[SpecialItem], picked: &mut Option<&'static str>) {
+    for &(caption, code) in items {
+        let label = format!("{} ({code})", tr(caption));
+        if MenuItem::new(label).id_salt(code).show(ui).ran {
+            *picked = Some(code);
+        }
+    }
+}
+
+fn special_menu_body(ui: &mut Ui, lang: &str, grep: bool, find_field: bool, picked: &mut Option<&'static str>) {
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+    let grep_groups = grep.then(|| grep_special_groups(find_field));
+    let (top, groups): (&[SpecialItem], &[SpecialGroup]) = match &grep_groups {
+        Some(groups) => (GREP_TOP_SPECIALS, groups),
+        None => (TEXT_TOP_SPECIALS, TEXT_SPECIAL_GROUPS),
+    };
+    special_items(ui, &tr, top, picked);
+    Divider::horizontal().show(ui);
+    for &(group, items) in groups {
+        let _ = Menu::submenu_row(ui, tr(group), |ui, _| {
+            special_items(ui, &tr, items, picked);
+        });
+    }
+    if grep {
+        Divider::horizontal().show(ui);
+        if find_field {
+            for (group, items) in [("Wildcards", GREP_WILDCARDS), ("Locations", GREP_LOCATIONS)] {
+                let _ = Menu::submenu_row(ui, tr(group), |ui, _| {
+                    special_items(ui, &tr, items, picked);
+                });
+            }
+        } else {
+            let _ = Menu::submenu_row(ui, tr("Found"), |ui, _| {
+                special_items(ui, &tr, GREP_FOUND, picked);
+            });
+        }
+    }
+}
+
+/// Inserts a special-character `code` into `text` at byte `caret` (clamped to a char boundary), returning the byte
+/// offset right after the inserted token. In Text mode, an odd run of carets before a `^`-prefixed code is escaped
+/// first so a literal caret does not swallow the inserted token.
+fn insert_special_token(text: &mut String, caret: usize, code: &str, grep: bool) -> usize {
+    let mut at = designcraft_doc::story::floor_char_boundary(text, caret.min(text.len()));
+    if !grep && code.starts_with('^') && text.get(..at).is_some_and(|head| head.chars().rev().take_while(|&c| c == '^').count() % 2 == 1) {
+        text.insert(at, '^');
+        at += 1;
+    }
+    text.insert_str(at, code);
+    at + code.len()
+}
+
+/// Find/Change text field (`Find what:` / `Change to:`) with a special-character menu button that inserts into the
+/// current caret position.
+fn find_text_field(ui: &mut Ui, d: &mut Dialog, key: &str, caption: &str, lang: &str, grep: bool, find_field: bool) {
+    let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
+    let caret_id = ui.make_persistent_id(("find_field_caret", key));
+    let mut value = d.s(key);
+    let mut state = ui
+        .ctx()
+        .data(|data| data.get_temp::<FieldCaret>(caret_id))
+        .filter(|s| s.text == value)
+        .unwrap_or_else(|| FieldCaret { text: value.clone(), caret: value.len() });
+    let mut picked = None;
+    Row::new().id_salt(("find_field_row", key)).show(ui, |ui, _| {
+        let out = TextField::new(caption.to_owned(), Bind::given(value.clone()))
+            .caret(Bind::bound(&mut state.caret))
+            .id_salt(("frame_form_text", key))
+            .limit(None::<usize>)
+            .show(ui);
+        if let Some(next) = out.events.landed().filter(|next| **next != value).cloned() {
+            value = next;
+            state.text = value.clone();
+            d.fields.insert(key.into(), json!(value));
+        }
+        let picker_label = tr(if find_field { "Insert Special Character for Find" } else { "Insert Special Character for Change" });
+        let opener = IconButton::new(IconSpec::glyph(&Artwork("chevron-right")))
+            .id_salt(("find_special", key))
+            .label(picker_label.clone())
+            .tooltip(picker_label.clone())
+            .popup(PopupKind::Menu)
+            .show(ui);
+        let _ = Menu::new(picker_label).id_salt(("find_special_menu", key)).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
+            special_menu_body(ui, lang, grep, find_field, &mut picked);
+        });
+    });
+    if let Some(code) = picked {
+        state.caret = insert_special_token(&mut value, state.caret, code, grep);
+        state.text = value.clone();
+        d.fields.insert(key.into(), json!(value));
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(caret_id, state));
 }
 
 /// Find/Change's Find Format (`find`) or Change Format: what the found text must have or what Change All also gives the
@@ -815,5 +1087,153 @@ mod tests {
         // A message that only looks like a count stays as it is.
         assert_eq!(find_change_status("de", "null replacement(s) made"), "null replacement(s) made");
         assert_eq!(find_change_status("de", " found"), " found");
+    }
+
+    const MENU_ITEM: &[Role] = &[Role::MenuItem];
+
+    /// Reproduces #3231: Find/Change exposes special-character pickers for both Find what and Change to in Text and
+    /// GREP modes, allowing forced line breaks and paragraph returns to be swapped independently.
+    #[test]
+    fn find_change_special_character_picker_replaces_breaks_in_text_and_grep_modes() {
+        let mut app = kit::app(1, false);
+        let text = format!("Para 1\nLine 1{}Line 2", designcraft_doc::FORCED_LINE_BREAK);
+        let frame = app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": text})).unwrap();
+        let sid = designcraft_doc::StoryId(frame["story"].as_u64().unwrap());
+
+        let mut h = open(app, "findChange", json!({}));
+        let find_btn = h.get_by_role_and_label(Role::Button, "Insert Special Character for Find");
+        let change_btn = h.get_by_role_and_label(Role::Button, "Insert Special Character for Change");
+        assert!(find_btn.accesskit_node().has_popup().is_some());
+        assert!(change_btn.accesskit_node().has_popup().is_some());
+
+        // Text mode: replace Shift+Enter (^n) with Enter (^p) without disturbing the existing Enter.
+        kit::click(&mut h, BUTTON, "Insert Special Character for Find", 0);
+        kit::click(&mut h, MENU_ITEM, "Forced Line Break (^n)", 0);
+        assert_eq!(kit::draft(&h).s("find"), "^n");
+
+        kit::click(&mut h, BUTTON, "Insert Special Character for Change", 0);
+        kit::click(&mut h, MENU_ITEM, "Paragraph Return (^p)", 0);
+        assert_eq!(kit::draft(&h).s("change"), "^p");
+
+        kit::click(&mut h, BUTTON, "Count", 0);
+        assert_eq!(kit::draft(&h).s("status"), "1 match(es)");
+        kit::click(&mut h, BUTTON, "Change All", 0);
+        assert_eq!(kit::draft(&h).s("status"), "1 replacement(s) made");
+        {
+            let st = h.state().session.doc().unwrap();
+            st.doc.check().unwrap();
+            assert_eq!(st.doc.story(sid).unwrap().text, "Para 1\nLine 1\nLine 2");
+        }
+
+        // Also verify a categorized submenu item in Text mode (White Space > Em Space).
+        kit::click(&mut h, BUTTON, "Insert Special Character for Change", 0);
+        let ws = h.get_by_role_and_label(Role::MenuItem, "White Space").rect().center();
+        kit::event(&mut h, egui::Event::PointerMoved(ws));
+        kit::steps(&mut h, 24);
+        kit::click(&mut h, MENU_ITEM, "Em Space (^m)", 0);
+        assert_eq!(kit::draft(&h).s("change"), "^p^m");
+
+        // GREP mode: reverse — replace Enter (\r) with Shift+Enter (\n) without touching existing \u{2028}.
+        let mut app = kit::app(1, false);
+        let reverse_text = format!("Para 1\nPara 2{}Line 2", designcraft_doc::FORCED_LINE_BREAK);
+        let reverse_frame = app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": reverse_text})).unwrap();
+        let rev_sid = designcraft_doc::StoryId(reverse_frame["story"].as_u64().unwrap());
+        let mut h = open(app, "findChange", json!({}));
+
+        kit::click(&mut h, RADIO, "GREP", 0);
+        assert!(kit::draft(&h).b("grep"));
+
+        kit::click(&mut h, BUTTON, "Insert Special Character for Find", 0);
+        kit::click(&mut h, MENU_ITEM, r"Paragraph Return (\r)", 0);
+        assert_eq!(kit::draft(&h).s("find"), r"\r");
+
+        kit::click(&mut h, BUTTON, "Insert Special Character for Change", 0);
+        kit::click(&mut h, MENU_ITEM, r"Forced Line Break (\n)", 0);
+        assert_eq!(kit::draft(&h).s("change"), r"\n");
+
+        kit::click(&mut h, BUTTON, "Count", 0);
+        assert_eq!(kit::draft(&h).s("status"), "1 match(es)");
+        kit::click(&mut h, BUTTON, "Change All", 0);
+        assert_eq!(kit::draft(&h).s("status"), "1 replacement(s) made");
+        let st = h.state().session.doc().unwrap();
+        st.doc.check().unwrap();
+        assert_eq!(
+            st.doc.story(rev_sid).unwrap().text,
+            format!("Para 1{}Para 2{}Line 2", designcraft_doc::FORCED_LINE_BREAK, designcraft_doc::FORCED_LINE_BREAK)
+        );
+    }
+
+    /// Keyboard navigation opens the picker, Escape closes only the picker menu without closing Find/Change, and
+    /// picking inserts at the field's current caret position (with UTF-8 and literal-caret safety).
+    #[test]
+    fn find_change_special_picker_keyboard_escape_keeps_dialog_open_and_inserts_at_caret() {
+        let mut s = String::from("éx");
+        assert_eq!(insert_special_token(&mut s, 1, "^n", false), 2);
+        assert_eq!(s, "^néx");
+        let mut caret_text = String::from("a^");
+        assert_eq!(insert_special_token(&mut caret_text, 2, "^p", false), 5);
+        assert_eq!(caret_text, "a^^^p");
+        let mut grep_text = String::from("a^");
+        assert_eq!(insert_special_token(&mut grep_text, 2, r"\n", true), 4);
+        assert_eq!(grep_text, r"a^\n");
+
+        let mut h = open(app_with_text(), "findChange", json!({}));
+        kit::type_into(&mut h, "Find what:", 0, "ab");
+        // Move caret between 'a' and 'b', Tab to the Find picker button, open via keyboard, Escape leaves dialog open.
+        kit::key(&mut h, Key::ArrowLeft, Modifiers::NONE);
+        kit::key(&mut h, Key::Tab, Modifiers::NONE);
+        kit::key(&mut h, Key::Enter, Modifiers::NONE);
+        assert!(h.query_by_role_and_label(Role::MenuItem, "Paragraph Return (^p)").is_some(), "menu opened from keyboard");
+        kit::key(&mut h, Key::Escape, Modifiers::NONE);
+        assert!(h.query_by_role_and_label(Role::MenuItem, "Paragraph Return (^p)").is_none(), "Escape closed the menu");
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("findChange"), "Find/Change stayed open");
+
+        // Re-open with keyboard, move to Forced Line Break (^n), activate with Enter, and verify mid-string insertion.
+        kit::key(&mut h, Key::Enter, Modifiers::NONE);
+        kit::key(&mut h, Key::ArrowDown, Modifiers::NONE);
+        kit::key(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(kit::draft(&h).s("find"), "a^nb");
+    }
+
+    /// Every token offered by the Text and GREP special-character pickers is accepted by the engine and translates as
+    /// expected.
+    #[test]
+    fn find_change_special_picker_tokens_are_all_valid() {
+        for &(_, code) in GREP_TOP_SPECIALS
+            .iter()
+            .chain(grep_special_groups(true).iter().flat_map(|(_, items)| items.iter()))
+            .chain(GREP_WILDCARDS.iter())
+            .chain(GREP_LOCATIONS.iter())
+        {
+            assert!(designcraft_compose::grep::Grep::new(code, Default::default()).is_ok(), "invalid GREP find token {code:?}");
+        }
+
+        for &(_, code) in
+            GREP_TOP_SPECIALS.iter().chain(grep_special_groups(false).iter().flat_map(|(_, items)| items.iter())).chain(GREP_FOUND.iter())
+        {
+            let expanded = designcraft_compose::grep::translate_replacement(code);
+            assert!(!expanded.is_empty(), "empty GREP replacement for {code:?}");
+            assert!(!expanded.contains('~'), "untranslated tilde in GREP replacement {code:?}: {expanded:?}");
+            let mut s = designcraft_engine::Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            let f = s.execute("frame.create", &json!({"rect": [36, 36, 200, 200], "content": "text", "text": "abcdefghi"})).unwrap();
+            let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+            let r = s.execute("find.change", &json!({"find": "(a)(b)(c)(d)(e)(f)(g)(h)(i)", "change": code, "grep": true})).unwrap();
+            assert_eq!(r["count"], 1, "GREP change failed for {code:?}");
+            let out = &s.doc().unwrap().doc.story(sid).unwrap().text;
+            assert!(!out.is_empty(), "GREP change produced empty story for {code:?}");
+        }
+
+        for &(_, code) in TEXT_TOP_SPECIALS.iter().chain(TEXT_SPECIAL_GROUPS.iter().flat_map(|(_, items)| items.iter())) {
+            let mut s = designcraft_engine::Session::new();
+            s.execute("file.new", &json!({})).unwrap();
+            let f = s.execute("frame.create", &json!({"rect": [36, 36, 200, 200], "content": "text", "text": "X"})).unwrap();
+            let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+            s.execute("find.change", &json!({"find": "X", "change": code, "grep": false})).unwrap();
+            let out = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
+            assert_eq!(out.chars().count(), 1, "Text token {code:?} produced {out:?}");
+            assert_ne!(out, code, "Text token {code:?} stayed raw");
+            assert_eq!(s.execute("find.find", &json!({"find": code, "grep": false})).unwrap().as_array().map(Vec::len), Some(1), "find {code:?}");
+        }
     }
 }
