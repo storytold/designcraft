@@ -300,6 +300,24 @@ impl FontFace {
         crate::psname::instance_postscript_name(&self.skrifa()?, &self.coords)
     }
 
+    /// A character that draws glyph `gid`: the lowest the `cmap` lists for it, leaving out control
+    /// characters and the soft hyphen, which text never draws. None when no such character
+    /// reaches it. A symbol font's glyph comes back as the private-use character it is listed
+    /// under (Webdings U+F034, not `4`): the byte reaches the glyph only through a lookup of one
+    /// character, so [`Self::covers`] doesn't count it and a fallback font would draw it.
+    pub fn char_for_glyph(&self, gid: u32) -> Option<char> {
+        if gid == 0 || self.is_placeholder() {
+            return None;
+        }
+        self.skrifa()?
+            .charmap()
+            .mappings()
+            .filter(|&(_, g)| g.to_u32() == gid)
+            .filter_map(|(cp, _)| char::from_u32(cp))
+            .filter(|&c| !c.is_control() && c != '\u{AD}')
+            .min()
+    }
+
     /// Glyph id for `c` (0 = .notdef).
     pub fn glyph_for(&self, c: char) -> u32 {
         self.skrifa().and_then(|f| f.charmap().map(c)).map(|g| g.to_u32()).unwrap_or(0)

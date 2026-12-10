@@ -34,6 +34,12 @@ pub(crate) struct Placed {
     parts: Arc<Vec<NotePart>>,
 }
 
+/// A footnote part's label and, for a custom mark with its own character style, that style and the mark's byte range in
+/// the label.
+type NoteLabel = (String, Option<(String, std::ops::Range<usize>)>);
+/// A composed footnote block's cache key: (index, number, label, width, left page, right page).
+type NoteKey = (usize, u32, String, Option<(String, std::ops::Range<usize>)>, u64, bool, bool);
+
 /// One footnote of a placed footnote's block: the footnote itself, then the footnotes nested in
 /// it in reading order, each printed under the one before as if after a forced line break.
 #[derive(Clone, Debug)]
@@ -92,8 +98,8 @@ pub(crate) struct Notes {
     pub num: u32,
     pub key: Option<usize>,
     pub placed: Vec<Placed>,
-    /// Composed footnote blocks by (index, number, width, page sides).
-    cache: HashMap<(usize, u32, u64, bool, bool), (Arc<Vec<NotePart>>, NoteMetrics)>,
+    /// Composed footnote blocks by (index, number, label and its mark's style, width, page sides).
+    cache: HashMap<NoteKey, (Arc<Vec<NotePart>>, NoteMetrics)>,
     notes: Vec<Arc<designcraft_doc::Footnote>>,
     /// Numbers of the nested footnotes by id, assigned with the footnote they're nested in.
     nested: Arc<HashMap<u64, u32>>,
@@ -174,6 +180,9 @@ impl Notes {
             self.numbers[k] = self.num;
             self.num = self.num.saturating_add(1);
             sub.notes.insert(self.refs[k], o.label(self.numbers[k], false));
+            if let Some(ms) = o.mark_style(self.numbers[k]) {
+                sub.note_mark_styles.insert(self.refs[k], ms);
+            }
             // The notes nested in it take the next numbers, in reading order: each reference
             // then the notes nested in its note, before the next reference.
             if let Some(note) = self.notes.get(k)
@@ -207,14 +216,21 @@ impl Notes {
         v
     }
 
-    /// Footnote `k` composed at width `w`, with the footnotes nested in it printed under it
-    /// ([`NotePart`]), and the block's metrics.
+    /// Footnote `k` composed at width `w`, with the footnotes nested in it printed under it ([`NotePart`]), and the
+    /// block's metrics. Each part's label is its number or custom mark (the mark in its own character style) and the
+    /// separator.
     fn compose(&mut self, doc: &Document, k: usize, w: f64, f: &FrameSpec, opts: &ComposeOptions) -> (Arc<Vec<NotePart>>, NoteMetrics) {
         let o = &doc.footnote_options;
         let number = self.numbers.get(k).copied().unwrap_or(1);
-        let mark = o.label(number, true);
+        // A part's label and the byte range of its mark, which alone takes the mark's own style.
+        let label_of = |n: u32| -> NoteLabel {
+            let (before, mark, after) = o.label_parts(n, true);
+            let style = o.mark_style(n).map(|s| (s, before.len()..before.len() + mark.len()));
+            (format!("{before}{mark}{after}{}", o.separator), style)
+        };
+        let (label, label_style) = label_of(number);
         // The page side sets towards/away-from-spine alignment and spine-relative anchored objects.
-        let key = (k, number, w.to_bits(), f.left_page, f.right_page);
+        let key = (k, number, label.clone(), label_style.clone(), w.to_bits(), f.left_page, f.right_page);
         if let Some(c) = self.cache.get(&key) {
             return c.clone();
         }
@@ -235,17 +251,19 @@ impl Notes {
             page_rect: None,
         };
         let nested = Arc::clone(&self.nested);
-        let compose_part = |story: &Story, label: String| {
+        let compose_part = |story: &Story, (label, label_style): NoteLabel| {
             let nopts = ComposeOptions {
                 page_name: opts.page_name.clone(),
                 section_marker: opts.section_marker.clone(),
                 page: opts.page,
                 running: opts.running.clone(),
                 label: Some(label),
+                label_style,
                 xrefs: opts.xrefs.clone(),
                 placed: Vec::new(),
                 note_numbers: Some(Arc::clone(&nested)),
                 starts: opts.starts.clone(),
+                cell: false,
             };
             let cs = crate::compose(doc, story, std::slice::from_ref(&spec), &nopts);
             let lines = cs.frames.first().map(|ft| ft.lines.as_slice()).unwrap_or_default();
@@ -256,22 +274,22 @@ impl Notes {
             (Arc::new(cs), m)
         };
         let Some(note) = self.notes.get(k) else { return (Arc::default(), NoteMetrics::default()) };
-        let (text, first) = compose_part(&note.text, format!("{mark}{}", o.separator));
-        let mut parts = vec![NotePart { id: note.id, label: mark, text, source: Arc::from(note.text.text.as_str()), dy: 0.0, m: first }];
+        let (text, first) = compose_part(&note.text, (label, label_style));
+        let mut parts =
+            vec![NotePart { id: note.id, label: o.label(number, true), text, source: Arc::from(note.text.text.as_str()), dy: 0.0, m: first }];
         for n in note.nested() {
             let Some(&num) = self.nested.get(&n.id) else { continue };
-            let label = o.label(num, true);
             // Printed as if after a forced line break: no first-line indent and no space before.
             let mut story = n.text.clone();
             if let Some(p) = story.paras.first_mut() {
                 p.para.first_line_indent = Some(0.0);
                 p.para.space_before = Some(0.0);
             }
-            let (text, m) = compose_part(&story, format!("{label}{}", o.separator));
+            let (text, m) = compose_part(&story, label_of(num));
             let Some(prev) = parts.last() else { continue };
             // Its first baseline a line's leading below the previous part's last.
             let dy = prev.dy + prev.m.last + m.lead - m.first;
-            parts.push(NotePart { id: n.id, label, text, source: Arc::from(n.text.text.as_str()), dy, m });
+            parts.push(NotePart { id: n.id, label: o.label(num, true), text, source: Arc::from(n.text.text.as_str()), dy, m });
         }
         // The block: the footnote's first line to its last nested note's last.
         let m = parts.last().map_or(first, |p| NoteMetrics { first: first.first, lead: first.lead, last: p.dy + p.m.last, descent: p.m.descent });
