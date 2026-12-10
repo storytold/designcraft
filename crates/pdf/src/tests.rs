@@ -1210,6 +1210,7 @@ fn tagged_list_boundaries_nesting_and_embedded_content() {
         name: "visit".into(),
         source: HyperlinkSource::Text { story: host, start: visit_at, end: visit_at + "visit".len() },
         dest: HyperlinkDest::Url("https://example.com".into()),
+        visible: false,
     });
     let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged: true, ..Default::default() }).unwrap();
     // `OBJECT_MARK` at byte 0 emits a carrier space glyph before the anchored frame.
@@ -1396,12 +1397,14 @@ fn link_annotation_export_refuses_non_web_schemes() {
         name: "bad".into(),
         source: HyperlinkSource::Item { id: safe },
         dest: HyperlinkDest::Url("javascript:alert(1)".into()),
+        visible: false,
     });
     d.hyperlinks.push(Hyperlink {
         id: 2,
         name: "good".into(),
         source: HyperlinkSource::Item { id: safe },
         dest: HyperlinkDest::Url("https://example.com/link".into()),
+        visible: false,
     });
     let s = uncompressed(&d, PdfOptions::default());
     assert!(s.contains("https://example.com/button") && s.contains("https://example.com/link"), "safe links export: {s}");
@@ -1471,6 +1474,7 @@ fn only_the_active_state_of_a_multi_state_object_links() {
             name: name.into(),
             source: HyperlinkSource::Item { id: item },
             dest: HyperlinkDest::Url(format!("https://example.com/{name}")),
+            visible: false,
         });
     }
     let links = |d: &Document| page_links(export_pdf(d, &Cache::new(), &PdfOptions::default()).unwrap()).concat();
@@ -1511,7 +1515,13 @@ fn links_on_a_parent_page_link_on_its_pages() {
         (3, "hidden", HyperlinkSource::Item { id: hidden_id }),
         (4, "nonprinting", HyperlinkSource::Item { id: unprinted_id }),
     ] {
-        d.hyperlinks.push(Hyperlink { id, name: name.into(), source, dest: HyperlinkDest::Url(format!("https://example.com/{name}")) });
+        d.hyperlinks.push(Hyperlink {
+            id,
+            name: name.into(),
+            source,
+            dest: HyperlinkDest::Url(format!("https://example.com/{name}")),
+            visible: false,
+        });
     }
     std::sync::Arc::make_mut(&mut d.spreads[1]).pages[0].show_parent_items = false;
     let bytes = export_pdf(&d, &Cache::new(), &PdfOptions::default()).unwrap();

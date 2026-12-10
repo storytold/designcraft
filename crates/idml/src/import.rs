@@ -262,7 +262,7 @@ struct Importer<'r> {
     /// Destination Self → element name, for the kinds this importer does not read.
     other_dests: HashMap<String, String>,
     /// Each `Hyperlink`: its name, its source's Self and its destination's Self.
-    links: Vec<(String, String, String)>,
+    links: Vec<(String, String, String, bool)>,
     /// Cross-reference format Self → name.
     xref_format_names: HashMap<String, String>,
     xref_formats: Vec<designcraft_doc::XrefFormat>,
@@ -696,7 +696,7 @@ impl<'r> Importer<'r> {
                 TopKind::Hyperlink => {
                     if let (Some(src), Some(dest)) = (attr_or_prop(&e, "Source"), attr_or_prop(&e, "Destination")) {
                         let name = e.get("Name").unwrap_or("").trim().to_string();
-                        self.links.push((name, src, dest));
+                        self.links.push((name, src, dest, e.get("Visible") == Some("true")));
                     }
                 }
                 // A destination kind this importer does not read (an external page, say): kept
@@ -745,7 +745,7 @@ impl<'r> Importer<'r> {
     fn hyperlink_list(&mut self) -> Vec<designcraft_doc::Hyperlink> {
         use designcraft_doc::{HyperlinkDest as D, HyperlinkSource as S};
         let mut out: Vec<designcraft_doc::Hyperlink> = Vec::new();
-        for (name, src, dest) in std::mem::take(&mut self.links) {
+        for (name, src, dest, visible) in std::mem::take(&mut self.links) {
             // A cross-reference's source is its own kind and is joined to its anchor elsewhere.
             if self.xref_srcs.contains_key(&src) {
                 continue;
@@ -807,7 +807,7 @@ impl<'r> Importer<'r> {
                 },
             };
             let name = if name.is_empty() { dest.label() } else { name };
-            out.push(designcraft_doc::Hyperlink { id: self.alloc(), name, source, dest });
+            out.push(designcraft_doc::Hyperlink { id: self.alloc(), name, source, dest, visible });
         }
         out
     }
