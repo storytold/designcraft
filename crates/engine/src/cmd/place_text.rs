@@ -79,29 +79,21 @@ fn map_styles(
             s.based_on = Some(b.clone());
         }
     }
-    with_notes(&mut imp.story, |story| {
-        let n = story.len();
-        story.format_paras(0..n, |p| {
+    // The story and every text inside it (table cells, footnotes).
+    imp.story.for_each_text_mut(&mut |s| {
+        let n = s.len();
+        s.format_paras(0..n, |p| {
             if let Some(m) = rename.get(&p.style) {
                 p.style = m.clone();
             }
         });
-        story.format_chars(0..n, |f| {
+        s.format_chars(0..n, |f| {
             if let Some(m) = rename.get(&f.style) {
                 f.style = m.clone();
             }
         });
     });
     rename
-}
-
-/// `f` on `story` and on the text of each of its footnotes, which an import brings with their
-/// own styles and formatting.
-fn with_notes(story: &mut Story, mut f: impl FnMut(&mut Story)) {
-    f(story);
-    for note in &mut story.notes {
-        f(&mut std::sync::Arc::make_mut(note).text);
-    }
 }
 
 fn add_styles(d: &mut Document, imp: &designcraft_textimport::Imported, conflict: Conflict) {
@@ -138,12 +130,12 @@ fn add_styles(d: &mut Document, imp: &designcraft_textimport::Imported, conflict
 }
 
 /// "Remove styles and formatting": every paragraph [Basic Paragraph], no local formatting, in the
-/// footnotes too.
+/// footnotes and table cells too.
 fn strip(story: &mut Story) {
-    with_notes(story, |story| {
-        let n = story.len();
-        story.format_paras(0..n, |p| *p = ParaFormat { table: p.table, ..Default::default() });
-        story.format_chars(0..n, |f| *f = Default::default());
+    story.for_each_text_mut(&mut |s| {
+        let n = s.len();
+        s.format_paras(0..n, |p| *p = ParaFormat { table: p.table, ..Default::default() });
+        s.format_chars(0..n, |f| *f = Default::default());
     });
 }
 
