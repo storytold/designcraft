@@ -504,7 +504,6 @@ fn clip_segment_to_poly(poly: &ClipPoly, a: Point, b: Point, out: &mut Vec<(Poin
             if (t1 - t0).abs() > 1e-9 {
                 kept.push((t0.min(t1), t0.max(t1)));
             }
-            continue;
         }
         let delta = if s0 <= 0.0 && s1 > 0.0 {
             1
@@ -1619,5 +1618,19 @@ mod clip_tests {
         out.clear();
         clip_segment_to_poly(&rect, Point::new(2.0, 5.0), Point::new(8.0, 5.0), &mut out);
         assert_eq!(out, vec![(Point::new(2.0, 5.0), Point::new(8.0, 5.0))]);
+
+        let nearly_collinear = poly_from_pts(&[(0.0, -5e-7), (10.0, 5e-7), (10.0, 10.0), (0.0, 10.0)]);
+        out.clear();
+        clip_segment_to_poly(&nearly_collinear, Point::new(-5.0, 0.0), Point::new(20.0, 0.0), &mut out);
+        assert_eq!(out, vec![(Point::new(0.0, 0.0), Point::new(10.0, 0.0))]);
+
+        out.clear();
+        clip_segment_to_poly(&nearly_collinear, Point::new(6.0, 0.0), Point::new(20.0, 0.0), &mut out);
+        assert_eq!(out, vec![(Point::new(6.0, 0.0), Point::new(10.0, 0.0))]);
+
+        let zero_touch = poly_from_pts(&[(0.0, 0.0), (10.0, 5e-7), (10.0, 10.0), (0.0, 10.0)]);
+        out.clear();
+        clip_segment_to_poly(&zero_touch, Point::new(-5.0, 0.0), Point::new(20.0, 0.0), &mut out);
+        assert_eq!(out, vec![(Point::new(0.0, 0.0), Point::new(10.0, 0.0))]);
     }
 }
