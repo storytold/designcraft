@@ -45,8 +45,8 @@ pub use story_writer::story_html;
 pub struct EpubOptions {
     pub title: Option<String>,
     pub author: Option<String>,
-    /// The book's language (BCP 47); when empty, the one most of the text is in. Text in another
-    /// language than most of it is marked either way.
+    /// The book's language (BCP 47) in the package metadata; when empty, the one most of the text
+    /// is in. The content files state the latter either way, and mark text in another one.
     pub language: String,
     /// Stable identifier (urn:uuid:…); derived from the title when absent.
     pub identifier: Option<String>,

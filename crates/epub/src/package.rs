@@ -15,21 +15,25 @@ pub fn contents_title(language: &str) -> &'static str {
     craft_epub::contents_title(language)
 }
 
-/// The language most of the text of `stories` (their tables and notes included) is in, else
-/// English.
-fn text_language<'a>(doc: &Document, stories: impl Iterator<Item = &'a Story>) -> &'static str {
+/// The language most of the text of `stories` (their tables and notes included) is in; `None` when
+/// none of it names one.
+fn text_language<'a>(doc: &Document, stories: impl Iterator<Item = &'a Story>) -> Option<&'static str> {
     let mut chars = BTreeMap::new();
     let mut left = MAX_VARIABLE_BYTES;
     for story in stories {
         count_languages(doc, story, 0, &mut chars, &mut left);
     }
-    chars.into_iter().max_by_key(|(_, n)| *n).map_or("en", |(tag, _)| tag)
+    chars.into_iter().max_by_key(|(_, n)| *n).map(|(tag, _)| tag)
 }
 
 /// Add the characters of `story` per language, leaving out what [`StoryWriter`] leaves out and
-/// counting a variable as the value it exports (`left` is the budget for those, as in the writer).
+/// counting a variable as the value it exports (`left` is the budget for those, as in the writer,
+/// so text is visited in the writer's order: a note where its mark is).
 fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTreeMap<&'static str, usize>, left: &mut usize) {
     let runs: Vec<_> = story.runs().collect();
+    // The k-th mark of a kind belongs to the k-th note of that kind.
+    let marks = |mark| story.text.match_indices(mark).map(|(at, _)| at).collect::<Vec<_>>();
+    let (feet, ends) = (marks(FOOTNOTE_REF), marks(ENDNOTE_REF));
     for (para, format) in story.para_ranges().into_iter().zip(&story.paras) {
         let base = doc.styles.resolve_para(format).1;
         let first = runs.partition_point(|(r, _)| r.end <= para.start);
@@ -37,18 +41,21 @@ fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTre
             if doc.hides_run(&base, f) {
                 continue;
             }
-            let text = story.text.get(r.start.max(para.start)..r.end.min(para.end)).unwrap_or_default();
-            // The writer spends the variable budget on every run, whatever its language.
-            let n = if text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) {
-                expand_variables(doc, text, left).chars().count()
-            } else {
-                text.chars().count()
-            };
-            if n > 0
-                && let Some(tag) = designcraft_doc::language_tag(&doc.styles.resolve_char(&base, f).language)
-            {
-                *chars.entry(tag).or_default() += n;
+            let start = r.start.max(para.start);
+            let text = story.text.get(start..r.end.min(para.end)).unwrap_or_default();
+            let tag = designcraft_doc::language_tag(&doc.styles.resolve_char(&base, f).language);
+            let mut from = 0;
+            for (at, mark) in text.match_indices([FOOTNOTE_REF, ENDNOTE_REF]) {
+                tally(doc, text.get(from..at).unwrap_or_default(), tag, chars, left);
+                from = at + mark.len();
+                let (positions, notes) = if mark.starts_with(FOOTNOTE_REF) { (&feet, &story.notes) } else { (&ends, &story.endnotes) };
+                if depth < MAX_DEPTH
+                    && let Some(note) = notes.get(positions.partition_point(|&p| p < start + at))
+                {
+                    count_languages(doc, &note.text, depth + 1, chars, left);
+                }
             }
+            tally(doc, text.get(from..).unwrap_or_default(), tag, chars, left);
         }
         let text = story.text.get(para.clone()).unwrap_or_default();
         if depth < MAX_DEPTH
@@ -59,15 +66,20 @@ fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTre
             }
         }
     }
-    if depth < MAX_DEPTH {
-        let shown = doc.visible_spans(story);
-        for (mark, notes) in [(FOOTNOTE_REF, &story.notes), (ENDNOTE_REF, &story.endnotes)] {
-            for ((at, _), note) in story.text.match_indices(mark).zip(notes) {
-                if shown.get(shown.partition_point(|s| s.end <= at)).is_some_and(|s| s.contains(&at)) {
-                    count_languages(doc, &note.text, depth + 1, chars, left);
-                }
-            }
-        }
+}
+
+/// Count `text` as `tag`. The writer spends the variable budget on all text, whatever its
+/// language, so the values are expanded even without a tag.
+fn tally(doc: &Document, text: &str, tag: Option<&'static str>, chars: &mut BTreeMap<&'static str, usize>, left: &mut usize) {
+    let n = if text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) {
+        expand_variables(doc, text, left).chars().count()
+    } else {
+        text.chars().count()
+    };
+    if n > 0
+        && let Some(tag) = tag
+    {
+        *chars.entry(tag).or_default() += n;
     }
 }
 
@@ -126,8 +138,10 @@ pub fn export_fixed_epub(doc: &Document, pages: &[FixedPage], opts: &EpubOptions
         .filter(|(id, s)| doc.endnote_story != Some(**id) && s.frames.iter().any(|f| doc.printed_page_of_item(*f).is_some()))
         .map(|(_, s)| s);
     let text_lang = text_language(doc, printed.map(|s| &**s));
-    let language = if opts.language.trim().is_empty() { text_lang.to_owned() } else { opts.language.clone() };
+    let language = if opts.language.trim().is_empty() { text_lang.unwrap_or("en").to_owned() } else { opts.language.clone() };
     let lang = language_tag(&language);
+    // The pages state the language their text is in; one passed for the book goes in the metadata.
+    let content_lang = text_lang.unwrap_or(lang);
     let mut resources = Vec::with_capacity(pages.len().saturating_mul(2));
     let mut spine = Vec::with_capacity(pages.len());
     let mut navigation = Vec::with_capacity(pages.len());
@@ -136,7 +150,7 @@ pub fn export_fixed_epub(doc: &Document, pages: &[FixedPage], opts: &EpubOptions
         let width = page.width.round().max(1.0) as u32;
         let height = page.height.round().max(1.0) as u32;
         let xhtml = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{lang}\" lang=\"{lang}\">\n<head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width={width}, height={height}\"/><title>{} — {number}</title>\n<style>body{{margin:0;width:{width}px;height:{height}px;position:relative}} img{{position:absolute;left:0;top:0;width:{width}px;height:{height}px}} .t{{position:absolute;left:0;top:0;width:{width}px;color:transparent;font-size:1px;overflow:hidden}}</style></head>\n<body><img src=\"pages/p{number}.png\" alt=\"\"/><div class=\"t\">{}</div></body>\n</html>\n",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{content_lang}\" lang=\"{content_lang}\">\n<head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width={width}, height={height}\"/><title>{} — {number}</title>\n<style>body{{margin:0;width:{width}px;height:{height}px;position:relative}} img{{position:absolute;left:0;top:0;width:{width}px;height:{height}px}} .t{{position:absolute;left:0;top:0;width:{width}px;color:transparent;font-size:1px;overflow:hidden}}</style></head>\n<body><img src=\"pages/p{number}.png\" alt=\"\"/><div class=\"t\">{}</div></body>\n</html>\n",
             xml_text(&title),
             story_markup(&page.text).replace('\n', "<br/>")
         );
@@ -174,14 +188,17 @@ pub fn export_epub(doc: &Document, opts: &EpubOptions) -> Result<Vec<u8>, EpubEr
         Block::Image(_) => None,
     });
     let text_lang = text_language(doc, exported);
-    let language = if opts.language.trim().is_empty() { text_lang.to_owned() } else { opts.language.clone() };
+    let language = if opts.language.trim().is_empty() { text_lang.unwrap_or("en").to_owned() } else { opts.language.clone() };
     let lang = language_tag(&language);
-    let Body { html: body, images, toc, .. } = body_html(doc, true, opts.split.as_ref(), Some(text_lang), &|name, _, _| name.to_string());
+    // The content states the language its text is in, and marks what differs from that; one
+    // passed for the book goes in the metadata.
+    let content_lang = text_lang.unwrap_or(lang);
+    let Body { html: body, images, toc, .. } = body_html(doc, true, opts.split.as_ref(), Some(content_lang), &|name, _, _| name.to_string());
     let chapters: Vec<String> = split_chapters(&body)
         .into_iter()
         .map(|part| {
             format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"{lang}\" lang=\"{lang}\">\n<head><meta charset=\"utf-8\"/><title>{}</title><link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/></head>\n<body>\n{part}</body>\n</html>\n",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"{content_lang}\" lang=\"{content_lang}\">\n<head><meta charset=\"utf-8\"/><title>{}</title><link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/></head>\n<body>\n{part}</body>\n</html>\n",
                 xml_text(&title)
             )
         })

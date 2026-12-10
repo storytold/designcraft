@@ -48,11 +48,49 @@ fn add(doc: &mut Document, y: f64, text: &str, language: &str) -> (ItemId, Story
     (item, story)
 }
 
-fn package(epub: Vec<u8>) -> String {
+fn entry(epub: Vec<u8>, path: &str) -> String {
     let mut zip = zip::ZipArchive::new(Cursor::new(epub)).unwrap();
     let mut text = String::new();
-    zip.by_name("OEBPS/content.opf").unwrap().read_to_string(&mut text).unwrap();
+    zip.by_name(path).unwrap().read_to_string(&mut text).unwrap();
     text
+}
+
+fn package(epub: Vec<u8>) -> String {
+    entry(epub, "OEBPS/content.opf")
+}
+
+/// The language `words` are read in: that of the nearest element around them that states one.
+fn inherited(xhtml: &str, words: &str) -> String {
+    let mut open = Vec::new();
+    for tag in xhtml[..xhtml.find(words).unwrap()].split('<').skip(1) {
+        let tag = tag.split('>').next().unwrap();
+        if tag.starts_with('/') {
+            open.pop();
+        } else if !tag.starts_with(['!', '?']) && !tag.ends_with('/') {
+            open.push(tag.split_once(" xml:lang=\"").and_then(|(_, rest)| rest.split('"').next()));
+        }
+    }
+    open.into_iter().rev().flatten().next().unwrap().to_owned()
+}
+
+#[test]
+fn a_book_language_override_leaves_the_text_read_in_its_own_language() {
+    let mut doc = Document::new(&NewDocument::default());
+    add(&mut doc, 36.0, ENGLISH, "English: USA");
+    add(&mut doc, 120.0, GERMAN, "German: 2006 Reform");
+    let opts = EpubOptions { language: "fr".into(), ..Default::default() };
+    let page = FixedPage { png: Vec::new(), width: 612.0, height: 792.0, text: GERMAN.into() };
+
+    let reflowable = export_epub(&doc, &opts).unwrap();
+    let fixed = export_fixed_epub(&doc, &[page], &opts).unwrap();
+    for (epub, path) in [(reflowable, "OEBPS/content.xhtml"), (fixed, "OEBPS/page1.xhtml")] {
+        let opf = package(epub.clone());
+        assert!(opf.contains(">fr<"), "{opf}");
+        let content = entry(epub, path);
+        assert!(inherited(&content, GERMAN).starts_with("de"), "{content}");
+    }
+    let content = entry(export_epub(&doc, &opts).unwrap(), "OEBPS/content.xhtml");
+    assert!(inherited(&content, ENGLISH).starts_with("en"), "{content}");
 }
 
 #[test]
@@ -151,6 +189,24 @@ fn variable_values_in_text_without_a_language_use_up_the_export_budget() {
     add(&mut doc, 36.0, &big, "[No Language]");
     add(&mut doc, 120.0, &de, "German: 2006 Reform");
     // The writer runs out of budget at the second value and leaves it out, so nothing is German.
+    let opf = package(export_epub(&doc, &EpubOptions::default()).unwrap());
+    assert!(opf.contains(">en"), "{opf}");
+}
+
+#[test]
+fn a_note_uses_up_the_export_budget_where_it_is_referred_to() {
+    let mut doc = Document::new(&NewDocument::default());
+    for (name, text) in [("big", "x".repeat(40 << 20)), ("de", GERMAN.repeat((25 << 20) / GERMAN.len()))] {
+        doc.text_variables.push(TextVariable { name: name.into(), kind: VarKind::Custom { text }, before: String::new(), after: String::new() });
+    }
+    let marker = |doc: &Document, name: &str| var_char(doc.variable(name).unwrap()).unwrap().to_string();
+    let (big, de) = (marker(&doc, "big"), marker(&doc, "de"));
+    add(&mut doc, 36.0, ENGLISH, "English: USA");
+    let (_, id) = add(&mut doc, 120.0, &de, "German: 2006 Reform");
+    let story = doc.story_mut(id).unwrap();
+    story.insert_endnote(0, &big, ParaFormat::default()).unwrap();
+    std::sync::Arc::make_mut(&mut story.endnotes[0]).text.format_chars(0..big.len(), |f| f.over.language = Some("[No Language]".into()));
+    // The note's value is written first, so the German one after it no longer fits.
     let opf = package(export_epub(&doc, &EpubOptions::default()).unwrap());
     assert!(opf.contains(">en"), "{opf}");
 }
