@@ -123,8 +123,7 @@ fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
         // A placed graphic's file, in its own application (greyed when embedded or missing).
         if !is_text {
             let can = app.services.launch.is_some() && designcraft_engine::cmd::link_originals(&app.session, &target).is_ok();
-            let edit = ui.add_enabled(can, egui::Button::new(crate::rtl::widget(ui, crate::i18n::tr(&app.ui.language, "Edit Original"))));
-            if edit.clicked()
+            if link_button(app, ui, ("asset", aid, "edit_original"), "Edit Original", None, can).clicked
                 && let Err(e) = app.run(crate::edit_original::EDIT_ORIGINAL, target.clone())
             {
                 app.status(e);

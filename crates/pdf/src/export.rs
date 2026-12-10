@@ -43,7 +43,7 @@ use graphics::CoverageImage;
 #[cfg(test)]
 use images::ConstantImageHasher;
 pub(crate) use images::SRGB_ICC;
-use images::{CmykImage, GreyImage, ImageContentCache, RasterMode, SrgbImage, embedded_icc, is_grey, is_grey_icc};
+use images::{CmykImage, GreyImage, ImageContentCache, OrientedImage, RasterMode, SrgbImage, embedded_icc, is_grey, is_grey_icc};
 pub(crate) use metadata::civil;
 #[cfg(test)]
 pub(crate) use pipeline::export_pdf_with_cms;
@@ -79,7 +79,7 @@ pub(crate) struct Exporter<'a> {
     pub clip: Rect,
     pub warnings: Vec<String>,
     drawing_items: Vec<designcraft_doc::ItemId>,
-    images: HashMap<AssetId, Option<Image>>,
+    images: HashMap<AssetId, Option<OrientedImage>>,
     /// Each asset's output bytes, read once per export (`None`: nothing to export, warned once).
     outputs: HashMap<AssetId, Option<Output>>,
     // Immutable export options (including rgb_only) make bytes the complete conversion key.
@@ -123,7 +123,14 @@ pub(crate) struct Exporter<'a> {
     /// spans (as InDesign lays it across the frame).
     pub(crate) text_area: Option<Rect>,
     /// Marked content of each (story, paragraph index), with the first byte each one shows.
-    pub(crate) para_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<(usize, Identifier)>>,
+    pub(crate) para_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<ParaTag>>,
+}
+
+/// One marked-content run of a paragraph, its first story byte and whether it is a list label.
+pub(crate) struct ParaTag {
+    pub(crate) first: usize,
+    pub(crate) id: Identifier,
+    pub(crate) list_label: bool,
 }
 
 impl CoverageImage {
