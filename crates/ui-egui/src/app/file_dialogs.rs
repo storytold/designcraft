@@ -265,10 +265,21 @@ impl DesignApp {
     /// document's uid while it has no file of its own. None without an active document.
     fn pdf_export_name_key(&self) -> Option<crate::PdfExportNameKey> {
         let st = self.session.active()?;
-        match st.path.as_deref().filter(|p| !p.is_empty()) {
-            Some(path) => Some(crate::PdfExportNameKey::File(pdf_export_file_key(path))),
+        match self.pdf_export_file_path() {
+            Some(path) => Some(crate::PdfExportNameKey::File(pdf_export_file_key(&path))),
             None => Some(crate::PdfExportNameKey::Open(st.uid)),
         }
+    }
+
+    /// The file the active document's remembered PDF export name keys by (#2712), when it has such
+    /// a file. Where saving is a download (`Services::download`), it has none: that save hands over
+    /// a name taken from the document's title, which two different documents share, so such a
+    /// document is keyed by its open alone and never lends another document its export name.
+    fn pdf_export_file_path(&self) -> Option<String> {
+        if self.services.download.is_some() {
+            return None;
+        }
+        self.session.active().and_then(|st| st.path.clone()).filter(|p| !p.is_empty())
     }
 
     /// Settles the PDF export name remembered for the active document's open when a save gives the
@@ -277,8 +288,8 @@ impl DesignApp {
     /// keeps it, and the uid entry goes either way: a Save As to a second file inherits nothing,
     /// and no name is left to be found when the document is saved somewhere else first.
     pub(crate) fn settle_pdf_export_name(&mut self) {
-        let Some((uid, path)) = self.session.active().map(|st| (st.uid, st.path.clone())) else { return };
-        let Some(path) = path.filter(|p| !p.is_empty()) else { return };
+        let Some(path) = self.pdf_export_file_path() else { return };
+        let Some(uid) = self.session.active().map(|st| st.uid) else { return };
         if let Some(name) = self.pdf_export_names.remove(&crate::PdfExportNameKey::Open(uid)) {
             self.pdf_export_names.entry(crate::PdfExportNameKey::File(pdf_export_file_key(&path))).or_insert(name);
         }

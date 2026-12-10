@@ -270,6 +270,40 @@ fn pdf_export_name_moves_to_the_file_when_the_document_is_first_saved() {
     assert_eq!(last(), "Proof.pdf", "the reopened file proposes the name saved before its first save");
 }
 
+/// Where a save is a download, the name it went under is no file (#2712): two documents of the same
+/// title keep their remembered PDF export names apart, so one never exports under a name the other
+/// chose.
+#[test]
+fn pdf_export_names_of_documents_saved_by_download_stay_apart() {
+    use std::sync::{Arc, Mutex};
+    let dir = tempfile::tempdir().unwrap();
+    // The title is a path in the temporary folder: a download save still runs `file.saveAs`, and on
+    // the desktop that writes where the browser would only name the download.
+    let title = dir.path().join("flyer").to_string_lossy().to_string();
+    let written: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = written.clone();
+    let services = crate::Services {
+        download: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
+        write: Some(Box::new(move |path: &str, _: &[u8]| {
+            sink.lock().unwrap().push(path.to_string());
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), services);
+    let last = || written.lock().unwrap().last().cloned().unwrap_or_default();
+
+    app.run("file.new", json!({"title": title.clone()})).unwrap();
+    app.run("app.save", json!({})).unwrap();
+    menus::export_pdf(&mut app, &json!({"path": dir.path().join("Proof.pdf").to_string_lossy()})).unwrap();
+    assert_eq!(last(), dir.path().join("Proof.pdf").to_string_lossy(), "the first document exports as asked");
+
+    app.run("file.new", json!({"title": title.clone()})).unwrap();
+    app.run("app.save", json!({})).unwrap();
+    menus::export_pdf(&mut app, &json!({})).unwrap();
+    assert!(last().ends_with("flyer.pdf"), "the second document names its own export, not the first's: {}", last());
+}
+
 /// Equivalent paths to one file key alike (#2712): reopening the file through a symlinked folder
 /// proposes the name its last export saved under.
 #[cfg(unix)]

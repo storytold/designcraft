@@ -210,7 +210,8 @@ pub struct DesignApp {
     /// proposes that name instead of the document's. Keyed by the file the document was saved
     /// under, so closing and reopening it in the session finds the name again; a document without
     /// a file of its own is keyed by its uid, and a name remembered there moves to the file's key
-    /// when the document is first saved. Like `views` and `page_history`, session state, not
+    /// when the document is first saved. Where a save is a download the name it went under is no
+    /// file, so there it stays keyed by the uid. Like `views` and `page_history`, session state, not
     /// persisted.
     pub(crate) pdf_export_names: HashMap<PdfExportNameKey, String>,
     /// The canvas cache and rect of the pane in `pane` (the other pane's are in `other_pane`).
