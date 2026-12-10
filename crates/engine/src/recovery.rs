@@ -18,7 +18,8 @@
 //! Each file is replaced atomically, but the pair is not a transaction. The document is published
 //! and made durable before its metadata so a crash can leave metadata missing or stale, never a
 //! listed metadata record without a complete primary document. Listing and opening recovery data
-//! therefore treat metadata as optional.
+//! therefore treat metadata as optional. The optional disk version is trusted only if it is
+//! paired with the digest of the exact recovery document.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
@@ -712,6 +713,8 @@ struct Snapshot {
     doc: std::sync::Arc<designcraft_doc::Document>,
     path: Option<String>,
     title: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    disk_version: Option<crate::disk_version::DiskVersion>,
     /// Whether this run may replace an entry already in the folder.
     own: bool,
     /// The folder is not this run's own: the entry, once written, is recorded as the session's.
@@ -763,6 +766,8 @@ impl Snapshot {
             doc,
             path: d.path.clone(),
             title: d.title(),
+            #[cfg(not(target_arch = "wasm32"))]
+            disk_version: d.disk_version.clone(),
             // An entry this run did not write is never replaced, even one made since it checked.
             own: access.owns(d.uid),
             shared: !access.own,
@@ -788,6 +793,29 @@ struct StopWhen<'a, W, C> {
     cancelled: &'a C,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(serde::Deserialize, serde::Serialize)]
+struct CheckpointDiskVersion {
+    snapshot_hash: [u8; 32],
+    baseline: crate::disk_version::DiskVersion,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn checkpoint_hash(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn with_disk_version(mut metadata: Value, baseline: Option<&crate::disk_version::DiskVersion>, snapshot_hash: Option<[u8; 32]>) -> Value {
+    if let (Some(baseline), Some(snapshot_hash)) = (baseline, snapshot_hash)
+        && let Ok(checked) = serde_json::to_value(CheckpointDiskVersion { snapshot_hash, baseline: baseline.clone() })
+    {
+        metadata["diskVersion"] = checked;
+    }
+    metadata
+}
+
 /// The most [`StopWhen`] writes between two checks for a cancel.
 const STOP_CHECK_BYTES: usize = 1 << 20;
 
@@ -811,6 +839,16 @@ impl<W: std::io::Seek, C> std::io::Seek for StopWhen<'_, W, C> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl<W: std::io::Read, C: Fn() -> bool> std::io::Read for StopWhen<'_, W, C> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if (self.cancelled)() {
+            return Err(std::io::Error::other("recovery write cancelled"));
+        }
+        self.out.read(buf)
+    }
+}
+
 /// Publish a document's recovery entry before its optional metadata. `cancelled` says whether the
 /// document was saved, reverted or closed since the write started: its snapshot is then dropped
 /// instead of published, so a crash cannot offer back a copy older than the saved file.
@@ -823,11 +861,26 @@ fn write_snapshot(entry: &Snapshot, cancelled: impl Fn() -> bool) -> Written {
     let document = proxied.as_ref().unwrap_or(&*entry.doc);
     // Set at the rename: an error after it (syncing the folder) leaves the entry on disk.
     let landed = std::cell::Cell::new(false);
+    #[cfg(not(target_arch = "wasm32"))]
+    let snapshot_hash = std::cell::Cell::new(None);
     let published = publish_recovery_written(
         &doc,
         entry.own,
         // A cancel stops the write at its next chunk instead of after the whole package.
-        |out| designcraft_format::write(&mut StopWhen { out, cancelled: &cancelled }, document, None).map_err(|e| EngineError::Other(e.to_string())),
+        |out| {
+            designcraft_format::write(&mut StopWhen { out, cancelled: &cancelled }, document, None).map_err(|e| EngineError::Other(e.to_string()))?;
+            #[cfg(not(target_arch = "wasm32"))]
+            if entry.disk_version.is_some() && !cancelled() {
+                use std::io::{Seek, SeekFrom};
+                // ZIP writing seeks to update headers. Hash the finalized staged file, with
+                // bounded reads, so old metadata cannot authorize a differently written primary.
+                out.flush().map_err(|e| EngineError::Other(format!("{}: {e}", doc.display())))?;
+                if out.seek(SeekFrom::Start(0)).is_ok() {
+                    snapshot_hash.set(crate::io::digest_stream(StopWhen { out: out.get_mut(), cancelled: &cancelled }).ok());
+                }
+            }
+            Ok(())
+        },
         &cancelled,
         // Written: in a folder that is not this run's own, the entry is now this session's to
         // replace and remove (Save and Close must clean up the snapshot they wrote). Recorded with
@@ -852,6 +905,8 @@ fn write_snapshot(entry: &Snapshot, cancelled: impl Fn() -> bool) -> Written {
         Err(e) => return Written { published: false, error: Some(e) },
     }
     let metadata = json!({"path": entry.path, "title": entry.title, "saved": designcraft_doc::vars::now()});
+    #[cfg(not(target_arch = "wasm32"))]
+    let metadata = with_disk_version(metadata, entry.disk_version.as_ref(), snapshot_hash.get());
     // A cancel after the primary landed removes it; the metadata must not be left without it.
     let bytes = metadata.to_string();
     let error = publish_recovery_written(
@@ -1720,6 +1775,16 @@ fn reserve_uid(state: &mut DocState, occupied: &mut std::collections::HashSet<u6
 
 /// Recovery entries in `dir`: (uid, metadata).
 pub fn list(dir: &Path) -> Vec<(u64, Value)> {
+    let mut entries = list_for_open(dir);
+    for (_, metadata) in &mut entries {
+        if let Some(metadata) = metadata.as_object_mut() {
+            metadata.remove("diskVersion");
+        }
+    }
+    entries
+}
+
+fn list_for_open(dir: &Path) -> Vec<(u64, Value)> {
     let mut out = Vec::new();
     #[cfg(not(target_arch = "wasm32"))]
     if validate_recovery_dir(dir).is_err() || relock(dir, false).is_err() {
@@ -1766,7 +1831,7 @@ fn open_with_publisher(s: &mut Session, dir: &Path, mut publish: impl FnMut(&Pat
     // For this run's own folder, first bring in what runs that ended left in theirs.
     #[cfg(not(target_arch = "wasm32"))]
     take_over(dir);
-    let entries = list(dir);
+    let entries = list_for_open(dir);
     // Reserve every source entry before opening the first one: publication must never overwrite
     // a source still waiting in this list, even after a fresh process restarts its allocator at 1.
     let mut occupied = occupied_uids(dir)?;
@@ -1800,6 +1865,12 @@ fn open_with_publisher(s: &mut Session, dir: &Path, mut publish: impl FnMut(&Pat
         // Linked files are found as the document's own open finds them; nothing becomes a link.
         let links = crate::cmd::native_links::resolve(&mut d, path.as_deref().map(Path::new), false);
         let mut st = DocState::new(d, path);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(checked) = meta.get("diskVersion").and_then(|value| serde_json::from_value::<CheckpointDiskVersion>(value.clone()).ok())
+            && checked.snapshot_hash == checkpoint_hash(&bytes)
+        {
+            st.disk_version = Some(checked.baseline);
+        }
         crate::cmd::native_links::start(&mut st, links);
         reserve_uid(&mut st, &mut occupied)?;
         st.recovery_entries.push((dir.to_path_buf(), uid));
@@ -1816,14 +1887,19 @@ fn open_with_publisher(s: &mut Session, dir: &Path, mut publish: impl FnMut(&Pat
         // clean up every snapshot this document actually owns rather than an unrelated same uid.
         if let Some(state) = s.docs.get_mut(index) {
             let (document, metadata) = files(&destination, state.uid);
-            let published = designcraft_format::save(state.doc.as_ref())
-                .map_err(|e| EngineError::Other(e.to_string()))
-                .and_then(|bytes| publish(&document, &bytes));
+            let published = designcraft_format::save(state.doc.as_ref()).map_err(|e| EngineError::Other(e.to_string())).and_then(|bytes| {
+                publish(&document, &bytes)?;
+                #[cfg(not(target_arch = "wasm32"))]
+                let snapshot_hash = state.disk_version.as_ref().map(|_| checkpoint_hash(&bytes));
+                let meta = json!({"path": state.path, "title": state.title(), "saved": designcraft_doc::vars::now()});
+                #[cfg(not(target_arch = "wasm32"))]
+                let meta = with_disk_version(meta, state.disk_version.as_ref(), snapshot_hash);
+                Ok(meta)
+            });
             match published {
-                Ok(()) => {
+                Ok(meta) => {
                     target.record(state.uid);
                     state.recovery_entries.push((destination.clone(), state.uid));
-                    let meta = json!({"path": state.path, "title": state.title(), "saved": designcraft_doc::vars::now()});
                     match publish(&metadata, meta.to_string().as_bytes()) {
                         Ok(()) => {
                             discard(dir, uid, owner);
