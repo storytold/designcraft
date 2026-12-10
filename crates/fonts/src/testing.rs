@@ -21,6 +21,18 @@ pub fn font_with_glyph(family: &str, chars: &[char], glyph: char) -> Option<Vec<
 /// paired with it (`('一', 'X')` draws 一 as X), so characters can have glyphs (and metrics) of
 /// their own. `None` if the bundled font can't be read or lacks a glyph asked for.
 pub fn font_mapping(family: &str, glyphs: &[(char, char)]) -> Option<Vec<u8>> {
+    font_mapping_encoded(family, glyphs, 10)
+}
+
+/// [`font_mapping`] as a symbol font (Webdings, Wingdings): its `cmap` subtable is the Windows
+/// symbol one (3,0), whose characters a font keeps at U+F020–U+F0FF and which a lookup of a
+/// byte (`4`) also reaches at U+F000 plus the byte.
+pub fn symbol_font_mapping(family: &str, glyphs: &[(char, char)]) -> Option<Vec<u8>> {
+    font_mapping_encoded(family, glyphs, 0)
+}
+
+/// [`font_mapping`] with its one `cmap` subtable under Windows encoding `encoding`.
+fn font_mapping_encoded(family: &str, glyphs: &[(char, char)], encoding: u16) -> Option<Vec<u8>> {
     let base = *crate::bundled().first()?;
     let base_cmap = skrifa::FontRef::new(base).ok()?.charmap();
     let mut map: Vec<(u32, u32)> = glyphs.iter().map(|(c, g)| Some((*c as u32, base_cmap.map(*g)?.to_u32()))).collect::<Option<_>>()?;
@@ -46,10 +58,10 @@ pub fn font_mapping(family: &str, glyphs: &[(char, char)]) -> Option<Vec<u8>> {
     strings.iter().for_each(|s| name.extend_from_slice(s));
     tables.push((*b"name", name));
 
-    // `cmap`: one format 12 subtable (Windows, full Unicode), one group per character.
+    // `cmap`: one format 12 subtable (Windows, `encoding`), one group per character.
     let sub_len = u32::try_from(16 + 12 * map.len()).ok()?;
     let mut cmap = Vec::new();
-    for v in [0u16, 1, 3, 10] {
+    for v in [0u16, 1, 3, encoding] {
         cmap.extend_from_slice(&v.to_be_bytes());
     }
     cmap.extend_from_slice(&12u32.to_be_bytes());

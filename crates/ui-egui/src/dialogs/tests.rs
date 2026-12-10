@@ -732,10 +732,11 @@ fn style_section_edit(sections: &[&str], fields: Value) -> Value {
 fn paragraph_style_options_keep_and_border_sections_reach_the_styled_paragraph() {
     let para = style_section_edit(
         &["keep", "border"],
-        json!({"p.keepWithNext": 2, "p.keepLinesTogether": true, "p.keepAllLines": false, "p.keepFirst": 3,
+        json!({"p.keepWithNext": 2, "p.keepWithPrevious": true, "p.keepLinesTogether": true, "p.keepAllLines": false, "p.keepFirst": 3,
             "p.startParagraph": "nextPage", "p.borderOn": true, "p.borderWeights": [2.0, 0.0, 2.0, 0.0]}),
     );
     assert_eq!(para["keepWithNext"], 2);
+    assert_eq!(para["keepWithPrevious"], true);
     assert_eq!(para["keepLinesTogether"], true);
     assert_eq!(para["keepAllLines"], false);
     assert_eq!(para["keepFirst"], 3);
@@ -3076,6 +3077,33 @@ fn a_change_format_goes_with_change_all() {
     // A Find Format goes with every search.
     d.fields.insert(FIND_FORMAT.into(), json!({"paraStyle": "Method"}));
     assert_eq!(find_change_params(&d)["findFormat"], json!({"paraStyle": "Method"}));
+}
+
+/// The marks preview starts where the footnotes do: at Start At.
+#[test]
+fn footnote_options_preview_starts_at_start_at() {
+    let d = Dialog::new("footnoteOptions", json!({"customMarks": {"marks": [{"text": "*"}, {"text": "\u{2020}"}], "after": "repeat"}, "startAt": 2}));
+    assert_eq!(marks_preview(&d)[..3], ["\u{2020}", "*", "\u{2020}"]);
+}
+
+/// A mark whose character style was deleted saves with none of its own when the marks change,
+/// instead of the command refusing the style after the dialog has closed.
+#[test]
+fn footnote_options_dialog_drops_a_deleted_mark_style() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.run("style.character.create", json!({"name": "Music"})).unwrap();
+    app.run("footnote.options", json!({"customMarks": {"marks": [{"text": "\u{266B}", "charStyle": "Music"}]}})).unwrap();
+    app.run("style.character.delete", json!({"name": "Music", "replaceWith": designcraft_doc::NO_CHAR_STYLE})).unwrap();
+    app.run("app.footnoteOptionsDialog", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("markCount".into(), json!(2));
+    d.fields.insert("mark.1.text".into(), json!("\u{266A}"));
+    d.fields.insert("mark.1.charStyle".into(), json!(designcraft_doc::NO_CHAR_STYLE));
+    confirm(&mut app).unwrap();
+    let marks = app.session.doc().unwrap().doc.footnote_options.custom_marks.clone().unwrap().marks;
+    let got: Vec<(&str, &str)> = marks.iter().map(|m| (m.text.as_str(), m.char_style.as_str())).collect();
+    assert_eq!(got, [("\u{266B}", designcraft_doc::NO_CHAR_STYLE), ("\u{266A}", designcraft_doc::NO_CHAR_STYLE)]);
 }
 
 /// Insert Table: the dimensions as typed, and the Table Style chosen is applied to the new
