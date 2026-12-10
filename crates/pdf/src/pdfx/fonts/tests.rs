@@ -486,3 +486,63 @@ fn type3_walk_counts_what_it_reads_again_and_again() {
         assert!(!walked(100_000), "{what}: long");
     }
 }
+
+#[test]
+fn type3_walk_looks_up_a_referenced_object_once() {
+    // Finding a referenced object can take long however little comes back: it may sit behind a long
+    // comment, or not be of the kind asked for. So how many refer to it must not decide how often it
+    // is looked up. Each case has `n` referrers, and `own` lookups for each of them.
+    let listed = |n: usize, first: usize| (0..n).map(|i| format!("/R{i} {} 0 R", first + i)).collect::<String>();
+    // A name where a dictionary is wanted, and an array where a name or dictionary is.
+    let wrong = ["/Name".to_string(), "[1]".to_string()];
+    let entries = |name: usize, array: usize| {
+        [
+            format!("/Subtype {array} 0 R"),
+            format!("/Subtype/Type3/Name {array} 0 R"),
+            format!("/Subtype/Type3/BaseFont {array} 0 R"),
+            format!("/Subtype/Type3/FontDescriptor {name} 0 R"),
+            format!("/Subtype/Type3/FontDescriptor {array} 0 R"),
+            format!("/Subtype/Type3/FontDescriptor<</FontName {array} 0 R>>"),
+        ]
+    };
+    // `n` pages inherit fonts written out in one resource dictionary.
+    let direct = |n: usize| {
+        let first = 3 + n;
+        let fonts: String = entries(first + 1, first + 2).iter().enumerate().map(|(i, e)| format!("/F{i}<</Type/Font{e}>>")).collect();
+        let page = format!("/Font {first} 0 R");
+        type3_doc(&vec![page.as_str(); n], &[format!("<<{fonts}>>"), wrong[0].clone(), wrong[1].clone()])
+    };
+    // One page lists `n` font objects with those same entries.
+    let indirect = |n: usize| {
+        let entries = entries(4, 5);
+        let mut objects = wrong.to_vec();
+        objects.extend((0..n).map(|i| format!("<</Type/Font{}>>", entries[i % entries.len()])));
+        type3_doc(&[&format!("/Font<<{}>>", listed(n, 6))], &objects)
+    };
+    // One page lists `n` XObjects with the same references: forms, and ones that aren't.
+    let forms = |entries: &str, n: usize| {
+        let mut objects = wrong.to_vec();
+        objects.extend(["<</Font 7 0 R/XObject 7 0 R>>".to_string(), "<<>>".to_string()]);
+        objects.extend((0..n).map(|_| stream(&format!("/Type/XObject/BBox[0 0 1 1]{entries}"), "")));
+        type3_doc(&[&format!("/XObject<<{}>>", listed(n, 8))], &objects)
+    };
+    let cases: [(&str, usize, &dyn Fn(usize) -> Vec<u8>); 6] = [
+        ("direct fonts", 0, &direct),
+        ("indirect fonts", 1, &indirect),
+        ("form subtype", 1, &|n| forms("/Subtype 5 0 R", n)),
+        ("form resources", 1, &|n| forms("/Subtype/Form/Resources 6 0 R", n)),
+        ("form resources of another kind", 1, &|n| forms("/Subtype/Form/Resources 5 0 R", n)),
+        ("form fonts and XObjects", 1, &|n| forms("/Subtype/Form/Resources<</Font 5 0 R/XObject 5 0 R>>", n)),
+    ];
+    for (what, own, build) in cases {
+        let reads = |n| {
+            let file = craft_pdf::syntax::Pdf::new(build(n)).unwrap();
+            let mut walk = super::Type3Walk::new(&file, 1_000_000);
+            assert!(walk.pages().is_some(), "{what}");
+            walk.reads
+        };
+        let (few, many) = (reads(6), reads(36));
+        assert!(few > 0, "{what}");
+        assert_eq!(many - few, own * 30, "{what}: {few} then {many}");
+    }
+}

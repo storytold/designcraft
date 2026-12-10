@@ -70,6 +70,12 @@ struct Type3Walk<'a> {
     file: &'a craft_pdf::syntax::Pdf,
     work: usize,
     limit: usize,
+    // What referenced names and dictionaries hold. See `Type3Walk::name`.
+    names: HashMap<ObjectIdentifier, Option<Name<'a>>>,
+    dicts: HashMap<ObjectIdentifier, Option<Dict<'a>>>,
+    // Objects looked up. Tests count them, as what a lookup costs isn't seen in what it returns.
+    #[cfg(test)]
+    reads: usize,
     // Each font and XObject is read once. `None`: not a Type 3 font, or not a form.
     fonts: HashMap<ObjectIdentifier, Option<String>>,
     forms: HashMap<ObjectIdentifier, Option<Rc<Scope>>>,
@@ -78,6 +84,28 @@ struct Type3Walk<'a> {
 }
 
 impl<'a> Type3Walk<'a> {
+    fn new(file: &'a craft_pdf::syntax::Pdf, limit: usize) -> Self {
+        Self {
+            file,
+            work: 0,
+            limit,
+            names: HashMap::new(),
+            dicts: HashMap::new(),
+            #[cfg(test)]
+            reads: 0,
+            fonts: HashMap::new(),
+            forms: HashMap::new(),
+            reached: HashMap::new(),
+        }
+    }
+
+    fn count_read(&mut self) {
+        #[cfg(test)]
+        {
+            self.reads += 1;
+        }
+    }
+
     fn spend(&mut self, n: usize) -> Option<()> {
         self.work += n;
         (self.work <= self.limit).then_some(())
@@ -89,20 +117,55 @@ impl<'a> Type3Walk<'a> {
         self.spend(bytes / MAX_NAME_BYTES)
     }
 
-    fn name<'d>(&mut self, dict: &Dict<'d>, key: &[u8]) -> Option<Option<Name<'d>>> {
-        let name = dict.get::<Name<'d>>(key);
+    /// The name under `key`. A referenced one is looked up once, by its number: finding it can
+    /// mean passing a long comment or a whole object of another kind, which what comes back
+    /// doesn't show, and the file can refer to it from every page.
+    fn name<'d>(&mut self, dict: &Dict<'d>, key: &[u8]) -> Option<Option<Name<'d>>>
+    where
+        'a: 'd,
+    {
+        let name: Option<Name<'d>> = match dict.get_ref(key).map(ObjectIdentifier::from) {
+            Some(id) => match self.names.get(&id) {
+                Some(done) => done.clone(),
+                None => {
+                    self.count_read();
+                    let name = self.file.xref().get::<Name<'a>>(id);
+                    self.names.insert(id, name.clone());
+                    name
+                }
+            },
+            None => dict.get::<Name<'d>>(key),
+        };
         self.spend_bytes(name.as_ref().map_or(0, |n| n.len()))?;
         Some(name)
     }
 
-    fn dict<'d>(&mut self, dict: &Dict<'d>, key: &[u8]) -> Option<Option<Dict<'d>>> {
-        let found = dict.get::<Dict<'d>>(key);
+    /// The dictionary under `key`, looked up as `name` does.
+    fn dict<'d>(&mut self, dict: &Dict<'d>, key: &[u8]) -> Option<Option<Dict<'d>>>
+    where
+        'a: 'd,
+    {
+        let found: Option<Dict<'d>> = match dict.get_ref(key).map(ObjectIdentifier::from) {
+            Some(id) => match self.dicts.get(&id) {
+                Some(done) => done.clone(),
+                None => {
+                    self.count_read();
+                    let found = self.file.xref().get::<Dict<'a>>(id);
+                    self.dicts.insert(id, found.clone());
+                    found
+                }
+            },
+            None => dict.get::<Dict<'d>>(key),
+        };
         self.spend_bytes(found.as_ref().map_or(0, |d| d.data().len()))?;
         Some(found)
     }
 
     /// How to call a font in a message, if it is a Type 3 font.
-    fn type3_name(&mut self, font: &Dict<'_>, id: Option<ObjectIdentifier>) -> Option<Option<String>> {
+    fn type3_name<'d>(&mut self, font: &Dict<'d>, id: Option<ObjectIdentifier>) -> Option<Option<String>>
+    where
+        'a: 'd,
+    {
         self.spend_bytes(font.data().len())?;
         if self.name(font, b"Subtype")?.as_deref() != Some(b"Type3") {
             return Some(None);
@@ -132,7 +195,10 @@ impl<'a> Type3Walk<'a> {
                     // An indirect font is looked up by its number alone, as a form is below, so what
                     // is kept for it doesn't depend on which resources listed it first.
                     let font = match id {
-                        Some(id) => file.xref().get::<Dict<'_>>(id),
+                        Some(id) => {
+                            self.count_read();
+                            file.xref().get::<Dict<'_>>(id)
+                        }
                         None => fonts.get::<Dict<'_>>(&*key),
                     };
                     let name = match font {
@@ -164,6 +230,7 @@ impl<'a> Type3Walk<'a> {
         }
         let file = self.file;
         let mut form = None;
+        self.count_read();
         if let Some(stream) = file.xref().get::<Stream<'_>>(id)
             && self.name(stream.dict(), b"Subtype")?.as_deref() == Some(b"Form")
         {
@@ -202,6 +269,32 @@ impl<'a> Type3Walk<'a> {
         self.reached.insert(roots, names.clone());
         Some(names)
     }
+
+    /// The walk over all pages, giving what `type3_fonts` returns.
+    fn pages(&mut self) -> Option<Vec<(String, Vec<usize>)>> {
+        let file = self.file;
+        let mut found: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut index: HashMap<String, usize> = HashMap::new();
+        for (i, page) in file.pages().iter().enumerate() {
+            self.spend(1)?;
+            let res = page.resources();
+            let own = self.scope(&res.fonts, &res.x_objects)?;
+            let reached = self.reach(own.x_objects)?;
+            self.spend(reached.len())?;
+            let mut names: BTreeSet<String> = own.fonts.into_iter().collect();
+            names.extend(reached.iter().cloned());
+            for name in names {
+                let at = *index.entry(name.clone()).or_insert_with(|| {
+                    found.push((name, Vec::new()));
+                    found.len() - 1
+                });
+                if let Some((_, pages)) = found.get_mut(at) {
+                    pages.push(i + 1);
+                }
+            }
+        }
+        Some(found)
+    }
 }
 
 /// A name from the file without its subset tag or control characters, cut short. `None` if nothing is left.
@@ -230,28 +323,7 @@ pub(super) fn type3_fonts(file: &craft_pdf::syntax::Pdf) -> Option<Vec<(String, 
 }
 
 fn type3_fonts_within(file: &craft_pdf::syntax::Pdf, limit: usize) -> Option<Vec<(String, Vec<usize>)>> {
-    let mut walk = Type3Walk { file, work: 0, limit, fonts: HashMap::new(), forms: HashMap::new(), reached: HashMap::new() };
-    let mut found: Vec<(String, Vec<usize>)> = Vec::new();
-    let mut index: HashMap<String, usize> = HashMap::new();
-    for (i, page) in file.pages().iter().enumerate() {
-        walk.spend(1)?;
-        let res = page.resources();
-        let own = walk.scope(&res.fonts, &res.x_objects)?;
-        let reached = walk.reach(own.x_objects)?;
-        walk.spend(reached.len())?;
-        let mut names: BTreeSet<String> = own.fonts.into_iter().collect();
-        names.extend(reached.iter().cloned());
-        for name in names {
-            let at = *index.entry(name.clone()).or_insert_with(|| {
-                found.push((name, Vec::new()));
-                found.len() - 1
-            });
-            if let Some((_, pages)) = found.get_mut(at) {
-                pages.push(i + 1);
-            }
-        }
-    }
-    Some(found)
+    Type3Walk::new(file, limit).pages()
 }
 
 fn font_embedded(font: &Dict<'_>) -> bool {
