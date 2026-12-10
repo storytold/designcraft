@@ -113,7 +113,8 @@ impl<'r> Importer<'r> {
         if let Some(s) = settings.inner_shadow.as_ref().filter(|s| s.applied) {
             let def = InnerShadow::default();
             // Resolve global light into the effect's angle before clearing the flag.
-            let angle = if s.use_global_light == Some(true) { self.settings.global_light } else { finite(s.angle).unwrap_or(def.angle) };
+            let angle =
+                if s.use_global_light.unwrap_or(def.global_light) { self.settings.global_light } else { finite(s.angle).unwrap_or(def.angle) };
             fx.inner_shadow = InnerShadow {
                 on: true,
                 color: s.color.as_deref().filter(|c| !c.is_empty() && *c != "n").map_or(def.color, |c| self.swatch_ref(c)),
@@ -170,7 +171,8 @@ impl<'r> Importer<'r> {
                     }
                 }
             }
-            let angle = if b.use_global_light == Some(true) { self.settings.global_light } else { finite(b.angle).unwrap_or(def.angle) };
+            let angle =
+                if b.use_global_light.unwrap_or(def.global_light) { self.settings.global_light } else { finite(b.angle).unwrap_or(def.angle) };
             fx.bevel = Bevel {
                 on: true,
                 size: len(b.size, def.size),

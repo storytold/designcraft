@@ -4924,7 +4924,7 @@ fn imports_global_light_for_inner_shadow_and_bevel() {
         r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
           <Spread Self="s">
             <Page Self="p" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
-            {}{}
+            {}{}{}
           </Spread>
         </idPkg:Spread>"#,
         rect(
@@ -4936,6 +4936,11 @@ fn imports_global_light_for_inner_shadow_and_bevel() {
             "local",
             r#"<InnerShadowSetting Applied="true" UseGlobalLight="false" Angle="120"/>
                <BevelAndEmbossSetting Applied="true" UseGlobalLight="false" Angle="35"/>"#,
+        ),
+        rect(
+            "default_flag",
+            r#"<InnerShadowSetting Applied="true" Angle="120"/>
+               <BevelAndEmbossSetting Applied="true" Angle="120"/>"#,
         ),
     );
     let zip = zip_files(&[("designmap.xml", designmap), ("Resources/Preferences.xml", prefs), ("Spreads/Spread_s.xml", &spread)]);
@@ -4951,6 +4956,10 @@ fn imports_global_light_for_inner_shadow_and_bevel() {
     assert!(!local_fx.inner_shadow.global_light);
     assert_eq!(local_fx.bevel.angle, 35.0);
     assert!(!local_fx.bevel.global_light);
+    let default_fx = &d.spreads[0].items[2].effects;
+    assert_eq!(default_fx.inner_shadow.angle, 120.0);
+    assert_eq!(default_fx.bevel.angle, 45.0);
+    assert!(!default_fx.bevel.global_light);
 }
 
 #[test]
