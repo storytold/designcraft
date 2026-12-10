@@ -53,6 +53,110 @@ pub(super) fn unembedded_fonts(pdf: &[u8]) -> Vec<String> {
     warnings
 }
 
+/// Dictionary entries and form results the Type 3 walk may read before it gives up: the file may be hostile.
+const MAX_TYPE3_WORK: usize = 200_000;
+
+struct Type3Walk {
+    work: usize,
+    limit: usize,
+    active: HashSet<ObjectIdentifier>,
+    // A form's names, found once however many pages draw it.
+    memo: HashMap<ObjectIdentifier, Vec<String>>,
+    // Set when a form cycle was cut: the names found meanwhile may be incomplete, so aren't memoized.
+    cut: bool,
+}
+
+impl Type3Walk {
+    fn spend(&mut self, n: usize) -> Option<()> {
+        self.work += n;
+        (self.work <= self.limit).then_some(())
+    }
+
+    /// The Type 3 fonts named by one resource scope's own font and XObject dictionaries, and by the forms
+    /// it draws. `None` when the work limit is passed.
+    fn names(&mut self, fonts: &Dict<'_>, x_objects: &Dict<'_>, depth: usize) -> Option<Vec<String>> {
+        let mut out: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for key in fonts.keys() {
+            self.spend(1)?;
+            let Some(font) = fonts.get::<Dict<'_>>(&*key) else { continue };
+            if font.get::<Name<'_>>(b"Subtype").as_deref() != Some(b"Type3") {
+                continue;
+            }
+            let raw = font.get::<Name<'_>>(b"Name").or_else(|| font.get::<Name<'_>>(b"BaseFont")).map(|n| n.as_str().to_string());
+            // A subset tag is six capitals and a plus sign.
+            let name = raw.map_or_else(
+                || "(unnamed)".to_string(),
+                |n| match n.split_once('+') {
+                    Some((tag, rest)) if tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase()) => rest.to_string(),
+                    _ => n,
+                },
+            );
+            if seen.insert(name.clone()) {
+                out.push(name);
+            }
+        }
+        for key in x_objects.keys() {
+            self.spend(1)?;
+            let Some(form) = x_objects.get::<Stream<'_>>(&*key) else { continue };
+            if form.dict().get::<Name<'_>>(b"Subtype").as_deref() != Some(b"Form") {
+                continue;
+            }
+            let id = form.obj_id();
+            let inner = if let Some(done) = self.memo.get(&id) {
+                done.clone()
+            } else if depth >= MAX_DEPTH || !self.active.insert(id) {
+                self.cut = true;
+                continue;
+            } else {
+                let cut_before = std::mem::replace(&mut self.cut, false);
+                let res = form.dict().get::<Dict<'_>>(b"Resources").unwrap_or_default();
+                let result =
+                    self.names(&res.get::<Dict<'_>>(b"Font").unwrap_or_default(), &res.get::<Dict<'_>>(b"XObject").unwrap_or_default(), depth + 1);
+                self.active.remove(&id);
+                let names = result?;
+                if !self.cut {
+                    self.memo.insert(id, names.clone());
+                }
+                self.cut |= cut_before;
+                names
+            };
+            self.spend(inner.len())?;
+            for name in inner {
+                if seen.insert(name.clone()) {
+                    out.push(name);
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
+/// The Type 3 fonts the pages' resources (and the forms they draw) name, each with the 1-based
+/// pages it is named on, in order of first use. The name is the font's own, without its subset tag.
+/// `None` when the file is too large to walk within the limit.
+pub(super) fn type3_fonts(file: &craft_pdf::syntax::Pdf) -> Option<Vec<(String, Vec<usize>)>> {
+    type3_fonts_within(file, MAX_TYPE3_WORK)
+}
+
+fn type3_fonts_within(file: &craft_pdf::syntax::Pdf, limit: usize) -> Option<Vec<(String, Vec<usize>)>> {
+    let mut walk = Type3Walk { work: 0, limit, active: HashSet::new(), memo: HashMap::new(), cut: false };
+    let mut found: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for (i, page) in file.pages().iter().enumerate() {
+        walk.spend(1)?;
+        let res = page.resources();
+        for name in walk.names(&res.fonts, &res.x_objects, 0)? {
+            let at = *index.entry(name.clone()).or_insert_with(|| {
+                found.push((name, Vec::new()));
+                found.len() - 1
+            });
+            found[at].1.push(i + 1);
+        }
+    }
+    Some(found)
+}
+
 fn font_embedded(font: &Dict<'_>) -> bool {
     let descriptor = match font.get::<Name<'_>>(b"Subtype").as_deref() {
         Some(b"Type3") => return true,

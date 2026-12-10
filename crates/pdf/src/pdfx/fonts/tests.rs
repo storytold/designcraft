@@ -196,3 +196,149 @@ fn font_scan_cycles_are_not_reported_as_incomplete() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("Helvetica isn't embedded"), "{warnings:?}");
 }
+
+#[test]
+fn type3_message_names_the_font_and_its_first_page() {
+    let font =
+        "/Type/Font/Subtype/Type3/Name/ABCDEF+Foo-Bold/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<<>>/FirstChar 0/LastChar 0/Widths[1]";
+    let plain = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<>>/Contents 7 0 R>>";
+    let direct = format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Font<</F1<<{font}>>>>>>/Contents 7 0 R>>");
+    // The last page reaches the same font through a form.
+    let via_form = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</XObject<</X 8 0 R>>>>/Contents 7 0 R>>";
+    let bytes = pdf_objects(&[
+        "<</Type/Catalog/Pages 2 0 R>>".into(),
+        "<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R 6 0 R]/Count 4>>".into(),
+        plain.into(),
+        plain.into(),
+        direct,
+        via_form.into(),
+        stream("", "BT ET"),
+        stream(&format!("/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</Font<</F1<<{font}>>>>>>"), "BT ET"),
+    ]);
+    let issues: Vec<String> = check_pdfx4(&bytes).into_iter().filter(|i| i.contains("Type 3")).collect();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    let issue = &issues[0];
+    assert!(issue.contains("Foo-Bold") && !issue.contains("ABCDEF"), "{issue}");
+    assert!(issue.contains("page 3") && !issue.contains("page 1") && !issue.contains("page 2"), "{issue}");
+    assert!(issue.contains("2 pages"), "{issue}");
+}
+
+const PLAIN_TYPE3: &str = "Type 3 fonts aren't allowed";
+
+fn type3_font(name: &str, glyph: u32) -> String {
+    format!(
+        "/Type/Font/Subtype/Type3/Name/{name}/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</a {glyph} 0 R>>\
+         /Encoding<</Type/Encoding/Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1]"
+    )
+}
+
+fn type3_issues(bytes: &[u8]) -> Vec<String> {
+    check_pdfx4(bytes).into_iter().filter(|i| i.contains("Type 3")).collect()
+}
+
+#[test]
+fn type3_glyph_drawn_by_a_page_is_named_end_to_end() {
+    let page = format!(
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Font<</F0<<{}>>>>>>/Contents 4 0 R>>",
+        type3_font("ABCDEF+Glyphs-Italic", 5)
+    );
+    let bytes = pdf_objects(&[
+        "<</Type/Catalog/Pages 2 0 R>>".into(),
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+        page,
+        stream("", "BT /F0 10 Tf (a) Tj ET"),
+        stream("", "1 0 d0 0 0 1 1 re f"),
+    ]);
+    let issues = type3_issues(&bytes);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].contains("Glyphs-Italic") && issues[0].contains("page 1") && !issues[0].contains("pages"), "{issues:?}");
+}
+
+#[test]
+fn type3_form_shared_by_many_pages_is_listed_once_with_every_page() {
+    let pages = 40;
+    let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", i + 3)).collect();
+    let mut objects = vec!["<</Type/Catalog/Pages 2 0 R>>".to_string(), format!("<</Type/Pages/Kids[{}]/Count {pages}>>", kids.join(" "))];
+    let contents = pages + 3;
+    let page = format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</XObject<</X {} 0 R>>>>/Contents {contents} 0 R>>", contents + 1);
+    objects.extend((0..pages).map(|_| page.clone()));
+    objects.push(stream("", "/X Do"));
+    objects.push(stream(
+        &format!("/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</Font<</F1<<{}>>>>>>", type3_font("Shared-Bold", contents + 2)),
+        "BT ET",
+    ));
+    let issues = type3_issues(&pdf_objects(&objects));
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].contains("Shared-Bold") && issues[0].contains("page 1") && issues[0].contains(&format!("{pages} pages")), "{issues:?}");
+}
+
+#[test]
+fn type3_walk_ends_on_a_form_cycle() {
+    // Form 5 draws form 6, which draws form 5 and holds the font.
+    let bytes = pdf_objects(&[
+        "<</Type/Catalog/Pages 2 0 R>>".into(),
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</XObject<</A 5 0 R>>>>/Contents 4 0 R>>".into(),
+        stream("", "/A Do"),
+        stream("/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</XObject<</B 6 0 R>>>>", "/B Do"),
+        stream(
+            &format!("/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</XObject<</A 5 0 R>>/Font<</F1<<{}>>>>>>", type3_font("Cycle-Regular", 4)),
+            "/A Do",
+        ),
+    ]);
+    let issues = type3_issues(&bytes);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].contains("Cycle-Regular") && issues[0].contains("page 1"), "{issues:?}");
+}
+
+#[test]
+fn type3_walk_over_its_limit_keeps_the_plain_message() {
+    let fonts: String = (0..200_001).map(|i| format!("/F{i}<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>")).collect();
+    let page =
+        format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Font<<{fonts}/T<<{}>>>>>>/Contents 4 0 R>>", type3_font("Late-Font", 5));
+    let bytes = pdf_objects(&[
+        "<</Type/Catalog/Pages 2 0 R>>".into(),
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+        page,
+        stream("", "BT ET"),
+        stream("", ""),
+    ]);
+    assert_eq!(type3_issues(&bytes), vec![PLAIN_TYPE3.to_string()]);
+    let file = craft_pdf::syntax::Pdf::new(bytes).unwrap();
+    assert!(super::type3_fonts_within(&file, 10).is_none());
+    assert!(super::type3_fonts_within(&file, 1_000_000).is_some_and(|f| f.len() == 1));
+}
+
+#[test]
+fn type3_in_an_unreadable_file_keeps_the_plain_message() {
+    let junk = b"%PDF-1.6\n% /Subtype/Type3 is only a comment here\n1 0 obj\n<</Type/Catalog/Pages 2 0 R\nstream\n/Subtype/Type3\n";
+    assert_eq!(type3_issues(junk), vec![PLAIN_TYPE3.to_string()]);
+}
+
+#[test]
+fn type3_shared_form_chain_is_walked_once_not_per_page() {
+    // 50 pages draw the same chain of 12 forms; the Type 3 font is in the last. Without each form's
+    // result kept, every page walks the whole chain and the work is several times the limit.
+    let (pages, depth) = (50_u32, 12_u32);
+    let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", i + 3)).collect();
+    let mut objects = vec!["<</Type/Catalog/Pages 2 0 R>>".to_string(), format!("<</Type/Pages/Kids[{}]/Count {pages}>>", kids.join(" "))];
+    let contents = pages + 3;
+    let first_form = contents + 1;
+    let page = format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</XObject<</X {first_form} 0 R>>>>/Contents {contents} 0 R>>");
+    objects.extend((0..pages).map(|_| page.clone()));
+    objects.push(stream("", "/X Do"));
+    for level in 0..depth {
+        let resources = if level + 1 == depth {
+            format!("/Font<</F1<<{}>>>>", type3_font("Chain-Bold", first_form + depth))
+        } else {
+            format!("/XObject<</X {} 0 R>>", first_form + level + 1)
+        };
+        objects.push(stream(&format!("/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<<{resources}>>"), "BT ET"));
+    }
+    objects.push(stream("", "1 0 d0 0 0 1 1 re f"));
+    let bytes = pdf_objects(&objects);
+    let file = craft_pdf::syntax::Pdf::new(bytes).unwrap();
+    let found = super::type3_fonts_within(&file, 400).expect("a shared chain is walked once");
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].0.as_str(), found[0].1.len()), ("Chain-Bold", pages as usize));
+}
