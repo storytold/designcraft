@@ -2013,6 +2013,11 @@ fn round_trips_page_item_and_text_hyperlinks() {
     assert!(repeated.is_empty(), "no Self is written twice, but these are: {repeated:?}");
     assert_eq!(text.matches("<HyperlinkPageItemSource").count(), 3, "one per link on the frame: {text}");
     assert_eq!(text.matches("<HyperlinkPageDestination").count(), 1, "one for the page, not one per link to it: {text}");
+
+    // `Visible="true"` has InDesign draw a box round the link, and the document has no link
+    // appearance that could ask for one.
+    let tags: Vec<&str> = text.split("<Hyperlink ").skip(1).filter_map(|t| t.split('>').next()).collect();
+    assert!(!tags.is_empty() && tags.iter().all(|t| t.contains(r#"Visible="false""#)), "{tags:?}");
 }
 
 /// A link to an anchor whose text has been deleted names no element, so writing it put a

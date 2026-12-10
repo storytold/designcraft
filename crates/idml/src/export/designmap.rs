@@ -180,7 +180,7 @@ impl<'a> Ex<'a> {
                 So::Text { .. } => text_sources.iter().filter(|(_, k)| *k == i).map(|(me, _)| me.clone()).collect(),
             };
             for src in sources {
-                root.push(crate::xml::from_craft(craft_idml::model::hyperlink_el(&self.fresh(), &h.name, &src, &dest, true, h.id)));
+                root.push(crate::xml::from_craft(craft_idml::model::hyperlink_el(&self.fresh(), &h.name, &src, &dest, false, h.id)));
             }
         }
         for (src, target) in self.xref_sources.clone() {
