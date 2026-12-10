@@ -2709,6 +2709,7 @@ dependencies = [
  "egui-wgpu",
  "egui_extras",
  "egui_kittest",
+ "image",
  "log",
  "pollster 1.0.1",
  "raw-window-handle",

@@ -21,6 +21,7 @@ pub(crate) mod framework;
 pub(crate) mod import_forms;
 mod layout_forms;
 mod options;
+mod output_preview;
 pub(crate) mod paragraph_forms;
 mod preferences;
 mod special_forms;
@@ -834,6 +835,33 @@ fn pdf_export_params(d: &Dialog) -> Value {
     });
     let flatten = d.s("flatten");
     params["flatten"] = if flatten.is_empty() { json!(false) } else { json!(flatten) };
+    params
+}
+
+/// [`pdf_export_params`] with the dialog's page range and title.
+fn pdf_export_job_params(d: &Dialog) -> Value {
+    let mut params = pdf_export_params(d);
+    let pages = d.s("pages");
+    if !pages.trim().is_empty() && pages != "all" {
+        params["pages"] = json!(pages);
+    }
+    let title = d.s("title");
+    if !title.is_empty() {
+        params["title"] = json!(title);
+    }
+    params
+}
+
+/// The `file.print` options the Print dialog's fields stand for.
+fn print_params(d: &Dialog) -> Value {
+    let pages = if d.s("range") == "range" { json!(d.s("pages")) } else { Value::Null };
+    let printer = d.s("printer");
+    let mut params = json!({"printer": if printer.is_empty() { Value::Null } else { json!(printer) }, "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
+        "pages": pages, "spreads": d.b("spreads"), "marks": d.b("marks"), "bleed": d.b("bleed")});
+    if d.s("range") == "layouts" {
+        params["layouts"] = d.fields.get("layouts").cloned().unwrap_or_else(|| json!([]));
+        params["separateJobs"] = json!(d.b("separateJobs"));
+    }
     params
 }
 
@@ -2541,22 +2569,14 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             Ok(placed)
         }
         "print" => {
-            let pages = if d.s("range") == "range" { json!(d.s("pages")) } else { Value::Null };
-            let printer = d.s("printer");
-            let mut params = json!({"printer": if printer.is_empty() { Value::Null } else { json!(printer) }, "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
-                "pages": pages, "spreads": d.b("spreads"), "marks": d.b("marks"), "bleed": d.b("bleed")});
-            if d.s("range") == "layouts" {
-                let chosen = d.fields.get("layouts").cloned().unwrap_or_else(|| json!([]));
-                if chosen.as_array().is_some_and(Vec::is_empty) {
-                    // Keep the dialog open, saying why.
-                    let e = "Choose at least one layout.".to_string();
-                    let mut d = d.clone();
-                    d.fields.insert("status".into(), json!(e));
-                    app.ui.dialog = Some(d);
-                    return Err(e);
-                }
-                params["layouts"] = chosen;
-                params["separateJobs"] = json!(d.b("separateJobs"));
+            let params = print_params(&d);
+            if params["layouts"].as_array().is_some_and(Vec::is_empty) {
+                // Keep the dialog open, saying why.
+                let e = "Choose at least one layout.".to_string();
+                let mut d = d.clone();
+                d.fields.insert("status".into(), json!(e));
+                app.ui.dialog = Some(d);
+                return Err(e);
             }
             let r = match app.run("file.print", params) {
                 Ok(r) => r,
@@ -2605,19 +2625,12 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             app.ui.pdf_export.marks_offset = d.s("marksOffset");
             app.ui.pdf_export.tagged = d.b("tagged");
 
-            let mut params = pdf_export_params(&d);
-            let pages = d.s("pages");
-            if !pages.trim().is_empty() && pages != "all" {
-                params["pages"] = json!(pages);
-            }
+            let params = pdf_export_job_params(&d);
             let title = d.s("title");
             // Without a title the file is named after the document — or, when the document has
             // been exported under another name before (#2712), after that name unchanged — and
             // the PDF's title comes from File Info.
             let doc_name = app.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
-            if !title.is_empty() {
-                params["title"] = json!(title);
-            }
             let name = if !title.is_empty() {
                 format!("{title}.pdf")
             } else if let Some(remembered) = app.pdf_export_name() {
