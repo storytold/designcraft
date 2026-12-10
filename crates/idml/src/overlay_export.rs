@@ -63,12 +63,13 @@ pub fn export_over_original(
     let refuse = |why: &str| NotKept(format!("changed since the document was opened: {changed}; {why}"));
     let changes = classify(&want, &had, story_ids).map_err(|why| refuse(&why))?;
     let mut why = String::new();
-    // Whether the story with this id comes out as wanted when only these parts are patched in.
-    let alone = |text: &parts::Parts, id: StoryId| {
-        let read = parts::merge(original, text).ok().and_then(|bytes| import(&bytes).ok());
-        read.is_some_and(|read| comparable(&read.document).stories.get(&id) == want.stories.get(&id))
+    // Which of these stories come out as wanted when these parts are patched in.
+    let right = |text: &parts::Parts, ids: &[StoryId]| {
+        let Some(read) = parts::merge(original, text).ok().and_then(|bytes| import(&bytes).ok()) else { return Vec::new() };
+        let got = comparable(&read.document);
+        ids.iter().copied().filter(|id| got.stories.get(id) == want.stories.get(id)).collect()
     };
-    let attempts = match text::attempts(original, &changes.text, &alone) {
+    let attempts = match text::attempts(original, &changes.text, &right) {
         Ok(attempts) => attempts,
         Err(Failed::Package(e)) => return Err(e),
         Err(Failed::ThisWay(e) | Failed::ForGood(e)) => return Err(refuse(&e)),

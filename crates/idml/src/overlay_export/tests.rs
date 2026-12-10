@@ -40,7 +40,7 @@ fn opened() -> Opened {
 }
 
 fn find(text: &str, needle: &str) -> usize {
-    text[..text.find(needle).unwrap()].chars().count()
+    text.find(needle).unwrap()
 }
 
 impl Opened {
@@ -69,8 +69,11 @@ impl Opened {
 }
 
 fn replace_word(story: &mut Story, word: &str, with: &str) {
+    let want = story.text.replacen(word, with, 1);
     let at = find(&story.text, word);
-    story.replace(at..at + word.chars().count(), with);
+    story.replace(at..at + word.len(), with);
+    // `Story` moves a byte offset inside a character to its start: a wrong one edits elsewhere.
+    assert_eq!(story.text, want);
 }
 
 /// Each entry's name and content, in order.
@@ -326,7 +329,11 @@ fn text_edits_in_a_story_that_itself_starts_with_the_marker_character_are_patche
     let imported = import_idml_report(&package, &|_| None).unwrap();
     stories.extend(imported.story_ids);
     let o = Opened { package, stories, doc: imported.document };
-    let doc = o.edited("Another", |s| s.insert(s.text.chars().count(), " More."));
+    let doc = o.edited("Another", |s| {
+        let want = format!("{} More.", s.text);
+        s.insert(s.text.len(), " More.");
+        assert_eq!(s.text, want);
+    });
     let out = o.export(&doc).unwrap();
     assert_carries(&out, &doc);
 }
@@ -344,38 +351,65 @@ fn typing_in_front_of_generated_index_markers_is_refused() {
     assert!(e.0.contains("cross-references"), "{e}");
 }
 
-/// Two stories whose text is `aa`, the second character in size 30, as they open.
-fn two_aa() -> Opened {
-    let mut d = Document::new(&NewDocument { pages: 2, ..Default::default() });
+/// `count` stories whose text is `aa`, the second character in size 30, as they open.
+fn aa_stories(count: usize) -> Opened {
+    let mut d = Document::new(&NewDocument::default());
     let layer = d.layers[0].id;
-    for page in 0..2 {
-        let (_, id) = d.add_text_frame(SpreadRef::Doc(page), Rect::new(40.0, 40.0, 400.0, 300.0), layer, "aa", ParaFormat::default()).unwrap();
+    for _ in 0..count {
+        let (_, id) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 300.0), layer, "aa", ParaFormat::default()).unwrap();
         Arc::make_mut(d.stories.get_mut(&id).unwrap()).format_chars(1..2, |f| f.over.size = Some(30.0));
     }
     Opened::of(&d)
+}
+
+/// `o` with an `a` typed in each story, in turn at its start and at its end: the same text, in the
+/// format that only one reading of the edit gives.
+fn typed_at_either_end(o: &Opened) -> Document {
+    let mut d = o.doc.clone();
+    for (i, story) in d.stories.values_mut().enumerate() {
+        let at = if i % 2 == 0 { 0 } else { 2 };
+        Arc::make_mut(story).insert(at, "a");
+        assert_eq!(story.text, "aaa");
+    }
+    d
 }
 
 /// Where typed text goes among equal characters decides the format it takes, so a story may need
 /// the edit read from the front and another the same edit read from the back.
 #[test]
 fn each_story_gets_the_reading_of_its_edit_that_gives_its_formats() {
-    let o = two_aa();
-    let ids: Vec<StoryId> = o.doc.stories.keys().copied().collect();
-    let edit = |id: StoryId, at: usize| {
-        let mut d = o.doc.clone();
-        Arc::make_mut(d.stories.get_mut(&id).unwrap()).insert(at, "a");
-        d
-    };
-    let (at_start, at_end) = (edit(ids[0], 0), edit(ids[1], 2));
+    let o = aa_stories(2);
+    let both = typed_at_either_end(&o);
     // Each alone is patched, in its own reading.
-    for doc in [&at_start, &at_end] {
-        assert_carries(&o.export(doc).unwrap(), doc);
+    for (id, story) in &both.stories {
+        let mut one = o.doc.clone();
+        one.stories.insert(*id, story.clone());
+        assert_carries(&o.export(&one).unwrap(), &one);
     }
-    let mut both = at_start.clone();
-    both.stories.insert(ids[1], at_end.stories[&ids[1]].clone());
     let out = o.export(&both).unwrap();
     assert_eq!(out.patched_stories, 2);
     assert_carries(&out, &both);
+}
+
+/// Choosing each story's reading reads the whole package, so it mustn't do that for each story:
+/// the work would grow with the square of the number of stories.
+#[test]
+fn more_changed_stories_do_not_mean_more_reads_of_the_package() {
+    let reads = |count: usize| {
+        let o = aa_stories(count);
+        let doc = typed_at_either_end(&o);
+        let calls = std::cell::Cell::new(0);
+        let import = |bytes: &[u8]| {
+            calls.set(calls.get() + 1);
+            read(bytes)
+        };
+        let out = export_over_original(&doc, &o.package, &o.stories, &import).unwrap();
+        assert_eq!(out.patched_stories, count);
+        assert_carries(&out, &doc);
+        calls.get()
+    };
+    let (few, many) = (reads(2), reads(10));
+    assert!(many <= few, "{few} reads for 2 stories, {many} for 10");
 }
 
 /// `package` with the entry `name` followed by `padding` spaces, which XML allows after the root.

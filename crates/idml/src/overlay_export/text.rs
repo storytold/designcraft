@@ -24,6 +24,10 @@ pub(super) struct TextChange<'a> {
     pub new: &'a str,
 }
 
+/// Which of the stories with these ids come out as wanted when the original is read with the
+/// given story parts changed.
+type Right<'a> = dyn Fn(&Parts, &[StoryId]) -> Vec<StoryId> + 'a;
+
 /// How a try reads the changes: the same way for every story, or each story its own way.
 #[derive(Clone, Copy)]
 enum Reading {
@@ -32,12 +36,11 @@ enum Reading {
 }
 
 /// The ways to patch `changes` into the story parts of `original`, one for each distinct reading of
-/// where the text changed, each made when it is asked for. `alone` says whether the document read
-/// from the original with only the given story parts changed has the story with this id as wanted.
+/// where the text changed, each made when it is asked for.
 pub(super) fn attempts<'a>(
     original: &[u8],
     changes: &'a [TextChange<'a>],
-    alone: &'a dyn Fn(&Parts, StoryId) -> bool,
+    right: &'a Right<'a>,
 ) -> Result<impl Iterator<Item = Result<Parts, Failed>> + 'a, Failed> {
     let parts = story_parts(original, &changes.iter().map(|c| c.name).collect()).map_err(Failed::Package)?;
     let changes = changes.iter().map(|c| in_the_part(c, parts.get(c.name))).collect::<Result<Vec<_>, _>>()?;
@@ -45,7 +48,7 @@ pub(super) fn attempts<'a>(
     Ok([Reading::All(Align::Front), Reading::All(Align::Back), Reading::All(Align::Pieces), Reading::Each].into_iter().filter_map(move |reading| {
         let edits: Vec<Vec<TextEdit>> = match reading {
             Reading::All(align) => changes.iter().map(|c| text_edits(c.old, c.new, align)).collect(),
-            Reading::Each => each_its_own(&parts, &changes, alone)?,
+            Reading::Each => each_its_own(&parts, &changes, right)?,
         };
         if tried.contains(&edits) {
             return None;
@@ -55,26 +58,39 @@ pub(super) fn attempts<'a>(
     }))
 }
 
-/// For each of several changes, the edits of the first reading that gives its story as wanted when
-/// patched in alone: where typed text goes among equal characters decides the format it takes, so
-/// one story may need what another can't have.
-fn each_its_own(
-    parts: &BTreeMap<String, (String, Vec<u8>)>,
-    changes: &[TextChange],
-    alone: &dyn Fn(&Parts, StoryId) -> bool,
-) -> Option<Vec<Vec<TextEdit>>> {
+/// For each of several changes, the edits of the first reading that gives its story as wanted:
+/// where typed text goes among equal characters decides the format it takes, so one story may need
+/// what another can't have.
+///
+/// A story's text reads the same whatever is patched into the others, so each reading is tried on
+/// all the stories still without one at once: reading the whole package for each story would take
+/// work that grows with the square of their number. The result is read back as a whole afterwards.
+fn each_its_own(parts: &BTreeMap<String, (String, Vec<u8>)>, changes: &[TextChange], right: &Right) -> Option<Vec<Vec<TextEdit>>> {
     if changes.len() < 2 {
         return None;
     }
-    changes
-        .iter()
-        .map(|change| {
-            ALIGNS
-                .into_iter()
-                .map(|align| text_edits(change.old, change.new, align))
-                .find(|edits| patch(parts, std::slice::from_ref(change), std::slice::from_ref(edits)).is_ok_and(|patched| alone(&patched, change.id)))
-        })
-        .collect()
+    let mut chosen: BTreeMap<StoryId, Vec<TextEdit>> = BTreeMap::new();
+    for align in ALIGNS {
+        let (mut patched, mut tried) = (Parts::new(), BTreeMap::new());
+        for change in changes.iter().filter(|c| !chosen.contains_key(&c.id)) {
+            let edits = text_edits(change.old, change.new, align);
+            // A story this reading can't be patched into leaves the others to be tried.
+            if let Ok(part) = patch(parts, std::slice::from_ref(change), std::slice::from_ref(&edits)) {
+                patched.extend(part);
+                tried.insert(change.id, edits);
+            }
+        }
+        if tried.is_empty() {
+            continue;
+        }
+        let ids: Vec<StoryId> = tried.keys().copied().collect();
+        for id in right(&patched, &ids) {
+            if let Some(edits) = tried.remove(&id) {
+                chosen.insert(id, edits);
+            }
+        }
+    }
+    changes.iter().map(|c| chosen.remove(&c.id)).collect()
 }
 
 /// `change` with its texts as the story's part has them. Import places the index cross-references
