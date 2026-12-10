@@ -146,7 +146,7 @@ printf 'APPL????' >"$APP/Contents/PkgInfo"
 smoke_version() {
   local bin="$1" host_arch
   host_arch="$(uname -m)"
-  if [[ "$ARCH" = universal || ( "$ARCH" = aarch64 && "$host_arch" = arm64 ) || ( "$ARCH" = x86_64 && "$host_arch" = x86_64 ) ]]; then
+  if [[ "$ARCH" = universal || ( "$ARCH" = aarch64 && ( "$host_arch" = arm64 || "$(sysctl -in hw.optional.arm64 2>/dev/null || true)" = 1 ) ) || ( "$ARCH" = x86_64 && "$host_arch" = x86_64 ) ]]; then
     "$bin" --version
   elif [[ "$ARCH" = x86_64 ]] && arch -x86_64 /usr/bin/true 2>/dev/null; then
     arch -x86_64 "$bin" --version
