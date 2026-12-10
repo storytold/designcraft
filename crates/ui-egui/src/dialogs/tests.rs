@@ -341,10 +341,15 @@ fn document_setup_keeps_resized_pages_unless_the_size_is_edited() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"pages": 3})).unwrap();
     app.run("layout.pageSize", json!({"pages": [2], "width": 300, "height": 400})).unwrap();
-    let sizes =
-        |app: &DesignApp| app.session.active().unwrap().doc.spreads.iter().flat_map(|s| &s.pages).map(|p| (p.width, p.height)).collect::<Vec<_>>();
+    let parent = app.session.active().unwrap().doc.parents[0].id.0;
+    app.run("layout.parentPageSize", json!({"parent": parent, "page": 0, "width": 320, "height": 420})).unwrap();
+    let sizes = |app: &DesignApp| {
+        let doc = &app.session.active().unwrap().doc;
+        doc.spreads.iter().chain(&doc.parents).flat_map(|s| &s.pages).map(|p| (p.width, p.height)).collect::<Vec<_>>()
+    };
     let before = sizes(&app);
     assert_eq!(before[1], (300.0, 400.0));
+    assert_eq!(before[3], (320.0, 420.0));
     // Bleed only, then margins only: no page changes size.
     for edit in [json!({"bleedTop": "9 pt", "bleedBottom": "9 pt", "bleedInside": "9 pt", "bleedOutside": "9 pt"}), json!({"marginTop": "1p0"})] {
         crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
@@ -352,11 +357,30 @@ fn document_setup_keeps_resized_pages_unless_the_size_is_edited() {
         confirm(&mut app).unwrap();
         assert_eq!(sizes(&app), before, "{edit}");
     }
-    // An edited width still goes to every page.
+    // Edit the height while page 2 still has its own width.
+    assert_ne!(before[0].0, before[1].0);
+    crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
+    setup_fields(&mut app, json!({"height": "600 pt"}));
+    confirm(&mut app).unwrap();
+    let expected: Vec<_> = before.iter().map(|&(width, _)| (width, 600.0)).collect();
+    assert_eq!(sizes(&app), expected);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(sizes(&app), before);
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(sizes(&app), expected);
+    app.run("edit.undo", json!({})).unwrap();
+
+    // A width-only edit starts with the original, different heights.
     crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
     setup_fields(&mut app, json!({"width": "500 pt"}));
     confirm(&mut app).unwrap();
-    assert!(sizes(&app).iter().all(|s| s.0 == 500.0));
+    let expected: Vec<_> = before.iter().map(|&(_, height)| (500.0, height)).collect();
+    assert_eq!(sizes(&app), expected);
+
+    crate::menus::activate(&mut app, "layout.documentSetup", &Value::Null);
+    setup_fields(&mut app, json!({"width": "520 pt", "height": "620 pt"}));
+    confirm(&mut app).unwrap();
+    assert_eq!(sizes(&app), vec![(520.0, 620.0); before.len()]);
 }
 
 #[test]
@@ -727,10 +751,11 @@ fn style_section_edit(sections: &[&str], fields: Value) -> Value {
 fn paragraph_style_options_keep_and_border_sections_reach_the_styled_paragraph() {
     let para = style_section_edit(
         &["keep", "border"],
-        json!({"p.keepWithNext": 2, "p.keepLinesTogether": true, "p.keepAllLines": false, "p.keepFirst": 3,
+        json!({"p.keepWithNext": 2, "p.keepWithPrevious": true, "p.keepLinesTogether": true, "p.keepAllLines": false, "p.keepFirst": 3,
             "p.startParagraph": "nextPage", "p.borderOn": true, "p.borderWeights": [2.0, 0.0, 2.0, 0.0]}),
     );
     assert_eq!(para["keepWithNext"], 2);
+    assert_eq!(para["keepWithPrevious"], true);
     assert_eq!(para["keepLinesTogether"], true);
     assert_eq!(para["keepAllLines"], false);
     assert_eq!(para["keepFirst"], 3);
@@ -3071,6 +3096,33 @@ fn a_change_format_goes_with_change_all() {
     // A Find Format goes with every search.
     d.fields.insert(FIND_FORMAT.into(), json!({"paraStyle": "Method"}));
     assert_eq!(find_change_params(&d)["findFormat"], json!({"paraStyle": "Method"}));
+}
+
+/// The marks preview starts where the footnotes do: at Start At.
+#[test]
+fn footnote_options_preview_starts_at_start_at() {
+    let d = Dialog::new("footnoteOptions", json!({"customMarks": {"marks": [{"text": "*"}, {"text": "\u{2020}"}], "after": "repeat"}, "startAt": 2}));
+    assert_eq!(marks_preview(&d)[..3], ["\u{2020}", "*", "\u{2020}"]);
+}
+
+/// A mark whose character style was deleted saves with none of its own when the marks change,
+/// instead of the command refusing the style after the dialog has closed.
+#[test]
+fn footnote_options_dialog_drops_a_deleted_mark_style() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.run("style.character.create", json!({"name": "Music"})).unwrap();
+    app.run("footnote.options", json!({"customMarks": {"marks": [{"text": "\u{266B}", "charStyle": "Music"}]}})).unwrap();
+    app.run("style.character.delete", json!({"name": "Music", "replaceWith": designcraft_doc::NO_CHAR_STYLE})).unwrap();
+    app.run("app.footnoteOptionsDialog", json!({})).unwrap();
+    let d = app.ui.dialog.as_mut().unwrap();
+    d.fields.insert("markCount".into(), json!(2));
+    d.fields.insert("mark.1.text".into(), json!("\u{266A}"));
+    d.fields.insert("mark.1.charStyle".into(), json!(designcraft_doc::NO_CHAR_STYLE));
+    confirm(&mut app).unwrap();
+    let marks = app.session.doc().unwrap().doc.footnote_options.custom_marks.clone().unwrap().marks;
+    let got: Vec<(&str, &str)> = marks.iter().map(|m| (m.text.as_str(), m.char_style.as_str())).collect();
+    assert_eq!(got, [("\u{266B}", designcraft_doc::NO_CHAR_STYLE), ("\u{266A}", designcraft_doc::NO_CHAR_STYLE)]);
 }
 
 /// Insert Table: the dimensions as typed, and the Table Style chosen is applied to the new

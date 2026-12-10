@@ -119,6 +119,88 @@ fn save_dialogs_start_beside_the_document_or_in_the_last_folder() {
     assert_eq!(last(&asked), elsewhere.path().join(untitled).to_string_lossy(), "a new document starts in the last folder used");
 }
 
+/// The name a PDF export was saved under is proposed again for the document's next export
+/// (#2712): a supplied title names the file ahead of it, a failed export does not change it, and
+/// another document proposes its own name.
+#[test]
+fn pdf_export_proposes_the_name_it_was_last_saved_under() {
+    use std::{cell::RefCell, rc::Rc};
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let answer: Rc<RefCell<Option<String>>> = Rc::default();
+    let (seen, reply) = (asked.clone(), answer.clone());
+    app.answer_dialogs(move |request| {
+        let craft_dialogs::Request::File(dialog) = request else { return craft_dialogs::Answer::Cancelled };
+        seen.borrow_mut().push(dialog.file_name.clone().unwrap_or_default());
+        reply.borrow().clone().map_or(craft_dialogs::Answer::Cancelled, |path| craft_dialogs::Answer::Paths(vec![path.into()]))
+    });
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    let export = |app: &mut DesignApp| {
+        dialogs::open_pdf_export(app);
+        dialogs::confirm(app).unwrap();
+        app.settle_dialogs();
+    };
+    let last = || asked.borrow().last().cloned().unwrap_or_default();
+
+    app.run("file.new", json!({"title": "flyer"})).unwrap();
+    *answer.borrow_mut() = Some("/tmp/Proof.pdf".to_string());
+    export(&mut app);
+    assert_eq!(last(), "flyer.pdf", "the first export proposes the document's name");
+    export(&mut app);
+    assert_eq!(last(), "Proof.pdf", "the next export proposes the name the last one saved under");
+
+    // The scripted route takes its name from the same precedence the dialog does.
+    app.run("app.exportPdf", json!({"title": "Requested"})).unwrap();
+    app.settle_dialogs();
+    assert_eq!(last(), "Requested.pdf", "a supplied title names the file ahead of the remembered name");
+
+    // Only a write that succeeded names the next export.
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Err("read-only".into())));
+    assert!(menus::export_pdf(&mut app, &json!({"path": "/tmp/Failed.pdf"})).is_err(), "the writer fails");
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+    export(&mut app);
+    assert_eq!(last(), "Proof.pdf", "a failed export leaves the name the last success used");
+
+    app.run("file.new", json!({"title": "catalog"})).unwrap();
+    export(&mut app);
+    assert_eq!(last(), "catalog.pdf", "another document proposes its own name");
+}
+
+#[test]
+fn file_open_and_place_start_beside_the_active_document() {
+    use std::{cell::RefCell, path::PathBuf, rc::Rc};
+
+    let project = tempfile::tempdir().unwrap();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), Services::default());
+    let seen = asked.clone();
+    app.answer_dialogs(move |request| {
+        if let craft_dialogs::Request::File(dialog) = request {
+            seen.borrow_mut().push(dialog.directory.clone());
+        }
+        craft_dialogs::Answer::Cancelled
+    });
+    let check = |app: &mut DesignApp, command: &str, folder: Option<PathBuf>| {
+        app.run(command, json!({})).unwrap();
+        app.settle_dialogs();
+        assert_eq!(asked.borrow_mut().pop(), Some(folder), "{command}");
+    };
+
+    check(&mut app, "app.openDialog", None);
+    app.run("file.new", json!({})).unwrap();
+    for command in ["app.openDialog", "app.placeDialog"] {
+        check(&mut app, command, None);
+    }
+    app.session.active_mut().unwrap().path = Some(project.path().join("Layout.designcraft").to_str().unwrap().into());
+    for command in ["app.openDialog", "app.placeDialog"] {
+        check(&mut app, command, Some(project.path().to_path_buf()));
+    }
+    project.close().unwrap();
+    for command in ["app.openDialog", "app.placeDialog"] {
+        check(&mut app, command, None);
+    }
+}
+
 /// No name (Save with no document) suggested the remembered folder itself as the file, and a
 /// title with a slash moved the suggestion out of the document's folder.
 #[test]
@@ -1644,7 +1726,9 @@ fn control_screenshot_replies_with_the_saved_capture() {
     let (requests, receiver) = std::sync::mpsc::channel();
     app = app.with_control(receiver);
     let (reply, replies) = std::sync::mpsc::channel();
-    requests.send(ControlRequest { method: "ui.screenshot".into(), params: json!({"path": "control.png", "focus": false}), reply }).unwrap();
+    requests
+        .send(ControlRequest { method: "ui.screenshot".into(), params: json!({"path": "control.png", "focus": false}), reply, agent: None })
+        .unwrap();
     shot_frame(&mut app, &ctx, egui::vec2(640.0, 480.0));
     assert_eq!(app.pending_shots.len(), 1, "ui.screenshot is admitted, not issued from the queue");
     assert!(replies.try_recv().is_err(), "the reply waits for the capture");
@@ -1677,7 +1761,9 @@ fn control_screenshot_times_out_without_writing_a_file() {
     let (requests, receiver) = std::sync::mpsc::channel();
     app = app.with_control(receiver);
     let (reply, replies) = std::sync::mpsc::channel();
-    requests.send(ControlRequest { method: "ui.screenshot".into(), params: json!({"path": "control.png", "focus": false}), reply }).unwrap();
+    requests
+        .send(ControlRequest { method: "ui.screenshot".into(), params: json!({"path": "control.png", "focus": false}), reply, agent: None })
+        .unwrap();
     shot_frame(&mut app, &ctx, egui::vec2(640.0, 480.0));
     assert_eq!(app.pending_shots.len(), 1);
     app.pending_shots[0].deadline = 0.0;
@@ -2284,7 +2370,12 @@ fn design_generation_screenshot_switch_before_issue_does_not_capture_the_new_doc
     app = app.with_control(receiver);
     let (reply, replies) = std::sync::mpsc::channel();
     requests
-        .send(ControlRequest { method: "ui.screenshot".into(), params: json!({"path": "switch-before-issue.png", "focus": false}), reply })
+        .send(ControlRequest {
+            method: "ui.screenshot".into(),
+            params: json!({"path": "switch-before-issue.png", "focus": false}),
+            reply,
+            agent: None,
+        })
         .unwrap();
     shot_frame(&mut app, &ctx, egui::vec2(640.0, 480.0));
     assert_eq!(app.pending_shots.len(), 1, "ui.screenshot is admitted");
@@ -2417,15 +2508,22 @@ fn temporary_png(name: &str) -> std::path::PathBuf {
     path
 }
 
-/// Build visible raw input with a pointer move and dropped-file handles.
+/// Build visible raw input from a file-manager drop with no pointer event.
 #[cfg(not(target_arch = "wasm32"))]
-fn visible_raw_with_drop(paths: &[&std::path::Path]) -> egui::RawInput {
+fn visible_raw_with_pointerless_drop(paths: &[&std::path::Path]) -> egui::RawInput {
     let mut raw = hidden_raw();
     let viewport = raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
     viewport.minimized = Some(false);
     viewport.occluded = Some(false);
-    raw.events.push(egui::Event::PointerMoved(egui::pos2(100.0, 100.0)));
     raw.dropped_files.extend(paths.iter().map(|path| dropped_file(path)));
+    raw
+}
+
+/// Build visible raw input with a pointer move and dropped-file handles.
+#[cfg(not(target_arch = "wasm32"))]
+fn visible_raw_with_drop(paths: &[&std::path::Path]) -> egui::RawInput {
+    let mut raw = visible_raw_with_pointerless_drop(paths);
+    raw.events.push(egui::Event::PointerMoved(egui::pos2(100.0, 100.0)));
     raw
 }
 
@@ -2439,6 +2537,79 @@ fn run_ui_pass(app: &mut DesignApp, ctx: &egui::Context, raw: egui::RawInput) {
     })
     .textures_delta
     .clear();
+}
+
+/// A reliable position fills the existing ellipse; an unknown one leaves the layout alone and
+/// loads the image for an explicit placement instead of guessing the centre of the view.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pointerless_single_image_drop_without_system_position_loads_the_place_cursor() {
+    for with_position in [true, false] {
+        let (mut app, ctx, _) = screenshot_app();
+        let ellipse = app.run("frame.create", json!({"shape": "ellipse", "content": "graphic", "rect": [36, 36, 136, 136]})).unwrap();
+        let ellipse = designcraft_doc::ItemId(ellipse["id"].as_u64().unwrap());
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let doc = &app.session.doc().unwrap().doc;
+        let layout = designcraft_tools::CanvasLayout::new(doc, false);
+        let slot = layout.slot(designcraft_doc::SpreadRef::Doc(0)).unwrap();
+        let inside =
+            canvas::Xf::new(app.canvas_rect.unwrap(), app.view().unwrap()).to_screen(slot.to_canvas(designcraft_geom::Point::new(86.0, 86.0)));
+        assert_eq!(canvas::drop_frame(&app, Some(inside)), Some(ellipse), "the fixture has an unlocked drop target");
+        let path = dropped_png("drop-ellipse-unknown-position");
+        let mut raw = pointerless_drop(&path, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0)));
+        let viewport = raw.viewports.get_mut(&raw.viewport_id).unwrap();
+        viewport.native_pixels_per_point = Some(1.0);
+        viewport.minimized = Some(false);
+        viewport.occluded = Some(false);
+        if with_position {
+            raw.events.push(egui::Event::PointerMoved(inside));
+        }
+        app.raw_input_hook(&ctx, &mut raw);
+        run_ui_pass(&mut app, &ctx, raw);
+        let _ = std::fs::remove_file(path);
+
+        let doc = &app.session.doc().unwrap().doc;
+        assert_eq!(doc.spreads[0].items.len(), 1, "a drop must not make a new frame at a guessed position (position supplied: {with_position})");
+        let content = &doc.item(ellipse).unwrap().content;
+        if with_position {
+            assert!(matches!(content, designcraft_doc::Content::Graphic(_)), "the existing ellipse received the image");
+            assert!(app.session.loaded.is_none(), "the image has already been placed");
+        } else {
+            assert!(matches!(content, designcraft_doc::Content::Unassigned), "a positionless drop must not guess a target");
+            assert!(loaded_names(&app).iter().any(|name| name.contains("drop-ellipse-unknown-position")), "the image is ready to place");
+            assert_eq!(app.ui.status, "Image loaded for placement");
+            assert!(
+                craft_ui::runtime::frame::take_output(&ctx).announcements.contains(&app.ui.status),
+                "announce placement without pointer movement"
+            );
+        }
+    }
+}
+
+/// Without pointer events, both a multiple-file drop and two singleton drops waiting for the same
+/// UI pass load all the images in arrival order, without adding any frames.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pointerless_native_image_drops_keep_queue_order() {
+    for separate in [false, true] {
+        let (mut app, ctx, _) = screenshot_app();
+        let first = dropped_png("drop-queue-first");
+        let second = dropped_png("drop-queue-second");
+        let mut raw = if separate {
+            let mut first_raw = visible_raw_with_pointerless_drop(&[&first]);
+            app.raw_input_hook(&ctx, &mut first_raw);
+            visible_raw_with_pointerless_drop(&[&second])
+        } else {
+            visible_raw_with_pointerless_drop(&[&first, &second])
+        };
+        app.raw_input_hook(&ctx, &mut raw);
+        run_ui_pass(&mut app, &ctx, raw);
+        let _ = (std::fs::remove_file(&first), std::fs::remove_file(&second));
+
+        let names = [&first, &second].map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
+        assert_eq!(loaded_names(&app), names, "dropped files queue in arrival order (separate: {separate})");
+        assert!(app.session.doc().unwrap().doc.spreads[0].items.is_empty(), "the loaded images are not placed before the next click");
+    }
 }
 
 /// A drop buffered before a document switch cannot add assets to the switched document.
@@ -2582,4 +2753,22 @@ fn a_save_waits_for_the_checks_of_linked_files() {
     app.run_waiting_save(true);
     assert!(app.waiting_save.is_none() && !app.session.active().unwrap().is_dirty(), "Esc saves without waiting");
     assert_ne!(std::fs::read(&doc).unwrap(), before);
+}
+
+/// The window keeps one interface scale from frame to frame at any UI Size. The framework's per-frame input sets egui's
+/// zoom too, so it has to carry the app's UI Size, or the two settings alternate and the whole UI flashes between two
+/// sizes (#3682, reported on macOS at a UI Size other than 100%).
+#[test]
+fn every_ui_size_keeps_one_zoom_from_frame_to_frame() {
+    for scale in [0.75_f32, 1.0, 1.25] {
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.ui_scale = scale;
+        let mut h = crate::test_window::open_scaled(app, egui::vec2(1280.0, 800.0), 2.0);
+        let mut zooms = Vec::new();
+        for _ in 0..8 {
+            h.step();
+            zooms.push(h.ctx.zoom_factor());
+        }
+        assert!(zooms.iter().all(|zoom| (zoom - scale).abs() < 1e-3), "UI Size {scale}: the zoom per frame was {zooms:?}");
+    }
 }
