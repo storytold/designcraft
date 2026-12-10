@@ -647,9 +647,10 @@ pub mod testing {
             self.ran_here.load(Ordering::SeqCst)
         }
 
-        /// Block until the submission has reached the gate.
-        pub fn wait_until_held(&self) {
-            let _ = self.entered.recv();
+        /// Wait (bounded) until the submission has reached the gate: `false` when it never started, so a
+        /// test fails with a message instead of hanging the suite.
+        pub fn wait_until_held(&self) -> bool {
+            self.entered.recv_timeout(std::time::Duration::from_secs(20)).is_ok()
         }
 
         /// Let the held submission go on.
