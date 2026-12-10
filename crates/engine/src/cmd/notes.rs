@@ -1,11 +1,15 @@
 //! Type › Insert Footnote, Document Footnote Options, footnote inspection and editing.
 
-use designcraft_doc::{CellAddr, FootnoteOptions, ParaFormat, StoryId, TextSel};
+use std::collections::HashMap;
+
+use designcraft_doc::{CellAddr, Document, FootnoteOptions, ParaFormat, SpreadRef, StoryId, TextSel};
+use designcraft_geom::Rect;
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_doc};
 use crate::{Result, Session};
 
+/// The footnote commands: insert, delete, list, options and moving between a note and its reference.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -22,11 +26,19 @@ pub fn specs() -> Vec<CommandSpec> {
             "Document Footnote Options…",
             ["Type"],
             None,
-            "{style?: arabic|upperRoman|lowerRoman|upperLetters|lowerLetters|symbols|kanji, startAt?, restart?: never|page|spread|section, prefix?, suffix?, affixIn?: none|reference|text|both, refPosition?: superscript|subscript|normal|otSuperscript, refCharStyle?, paraStyle?, separator?, spaceBefore?, spaceBetween?, firstBaseline?: ascent|capHeight|leading|xHeight|emboxHeight|fixed, firstBaselineMin?, spanColumns?, rule?: {on, weight, color, tint, width, offset, leftIndent}} → the options (no params: just read them)",
+            "{style?: arabic|upperRoman|lowerRoman|upperLetters|lowerLetters|symbols|kanji, startAt?, restart?: never|page|spread|section, prefix?, suffix?, affixIn?: none|reference|text|both, refPosition?: superscript|subscript|normal|otSuperscript, refCharStyle?, paraStyle?, separator?, spaceBefore?, spaceBetween?, firstBaseline?: ascent|capHeight|leading|xHeight|emboxHeight|fixed, firstBaselineMin?, spanColumns?, rule?: {on, weight, color, tint, width, offset, leftIndent}, customMarks?: {marks: [{text, charStyle?}] (at most 64, each at most 32 characters; the character style goes on top of the reference's), after?: double|repeat|counter|numbers (what follows the last mark)} | null (the marks the user defines, used instead of `style`; null: back to `style`)} → the options (no params: just read them)",
             has_doc,
             options
         ),
-        cmd!(query "footnote.list", "Footnotes", [], None, "{story?} → [{story, id, index, anchor, text}] in story order", has_doc, list),
+        cmd!(
+            query "footnote.list",
+            "Footnotes",
+            [],
+            None,
+            "{story?} → [{story, id, index, anchor, text, page, bounds}] in story order. page is the 0-based absolute page the footnote is laid out on and bounds its area [x0, y0, x1, y1] in spread coordinates, as the PDF export draws it; both are null while the footnote isn't laid out (its reference is overset, or its frame is anchored in text), and page is null on a parent page or the pasteboard",
+            has_doc,
+            list
+        ),
         cmd!("footnote.setText", "Set Footnote Text", [], None, "{story, id, text} — replaces the footnote's text", has_doc, set_text),
         cmd!("footnote.delete", "Delete Footnote", [], None, "{story, id} — deletes the reference (and so the footnote)", has_doc, delete),
         cmd!(
@@ -92,6 +104,8 @@ fn merge(base: &mut Value, p: &Value) {
     }
 }
 
+/// `footnote.options`: the document's footnote options, changed by the keys given (custom marks
+/// checked only when they change) in one undo step → the options as they are now.
 fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let cur = s.doc()?.doc.footnote_options.clone();
     if p.as_object().is_none_or(|o| o.is_empty()) {
@@ -100,6 +114,13 @@ fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let mut v = serde_json::to_value(&cur).unwrap_or_default();
     merge(&mut v, p);
     let next: FootnoteOptions = serde_json::from_value(v).map_err(|e| bad("footnote.options", e.to_string()))?;
+    // Only marks that change are checked: a mark's character style deleted since doesn't stop
+    // other changes (the mark then takes the reference's style alone).
+    if next.custom_marks != cur.custom_marks
+        && let Some(c) = &next.custom_marks
+    {
+        check_marks(c, &s.doc()?.doc)?;
+    }
     let out = serde_json::to_value(&next).unwrap_or_default();
     if next != cur {
         s.edit(|d, _| {
@@ -108,6 +129,30 @@ fn options(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
     }
     Ok(out)
+}
+
+/// Custom footnote marks a command may set: within the caps, each with text, and character styles
+/// the document has.
+fn check_marks(c: &designcraft_doc::CustomMarks, d: &designcraft_doc::Document) -> Result<()> {
+    const CMD: &str = "footnote.options";
+    if c.marks.len() > designcraft_doc::MAX_CUSTOM_MARKS {
+        return Err(bad(CMD, format!("at most {} custom marks", designcraft_doc::MAX_CUSTOM_MARKS)));
+    }
+    for m in &c.marks {
+        if m.text.is_empty() {
+            return Err(bad(CMD, "a custom mark needs text"));
+        }
+        if m.text.chars().count() > designcraft_doc::MAX_MARK_CHARS {
+            return Err(bad(CMD, format!("a custom mark has at most {} characters", designcraft_doc::MAX_MARK_CHARS)));
+        }
+        if m.char_style.chars().count() > designcraft_doc::MAX_MARK_STYLE_CHARS {
+            return Err(bad(CMD, format!("a custom mark's character style name has at most {} characters", designcraft_doc::MAX_MARK_STYLE_CHARS)));
+        }
+        if m.char_style != designcraft_doc::NO_CHAR_STYLE && d.styles.char_style(&m.char_style).is_none() {
+            return Err(bad(CMD, format!("no character style `{}`", m.char_style)));
+        }
+    }
+    Ok(())
 }
 
 fn story_id(p: &Value, cmd: &str) -> Result<StoryId> {
@@ -133,11 +178,46 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let only = p.get("story").and_then(Value::as_u64).map(StoryId);
     let mut out = Vec::new();
     for st in d.stories.values().filter(|st| only.is_none_or(|o| o == st.id)) {
+        let placed = if st.notes.is_empty() { HashMap::new() } else { placed_notes(s, d, st.id) };
         for (k, n) in st.notes.iter().enumerate() {
-            out.push(json!({"story": st.id.0, "id": n.id, "index": k, "anchor": st.note_anchor(n.id), "text": n.text.text}));
+            let (page, bounds) = placed.get(&n.id).map_or((None, None), |(page, r)| (*page, Some([r.x0, r.y0, r.x1, r.y1])));
+            out.push(json!({
+                "story": st.id.0, "id": n.id, "index": k, "anchor": st.note_anchor(n.id), "text": n.text.text,
+                "page": page, "bounds": bounds,
+            }));
         }
     }
     Ok(Value::Array(out))
+}
+
+/// Footnote id → (the 0-based absolute page under its centre, if any; its area in spread
+/// coordinates) for the footnotes of a story laid out in frames on a spread. Frame inner space maps
+/// to the spread as the PDF writer draws it. A footnote laid out in more than one place keeps the
+/// first.
+fn placed_notes(s: &Session, d: &Document, sid: StoryId) -> HashMap<u64, (Option<usize>, Rect)> {
+    let cs = s.cache.get(d, sid, None);
+    let mut out = HashMap::new();
+    for ft in cs.frames.iter().filter(|ft| !ft.notes.is_empty()) {
+        // A frame anchored in text is on no spread of its own: its footnotes stay unplaced.
+        let Some(loc) = d.find(ft.frame) else { continue };
+        let Some(item) = d.item_at(&loc) else { continue };
+        let xf = d.parent_xf(&loc) * d.text_xf(item);
+        let pages = match (loc.spread, d.spread(loc.spread)) {
+            (SpreadRef::Doc(si), Some(sp)) => Some((d.first_page_of_spread(si), &sp.pages)),
+            _ => None,
+        };
+        for n in &ft.notes {
+            let r = xf.transform_rect_bbox(n.rect);
+            let c = r.center();
+            // Unlike `page_at_x`, a footnote on the pasteboard is on no page.
+            let page = pages.and_then(|(first, pages)| {
+                let i = pages.iter().position(|pg| c.x >= pg.x && c.x < pg.x + pg.width && c.y >= 0.0 && c.y < pg.height)?;
+                Some(first.saturating_add(i))
+            });
+            out.entry(n.id).or_insert((page, r));
+        }
+    }
+    out
 }
 
 fn set_text(s: &mut Session, p: &Value) -> Result<Value> {
@@ -269,6 +349,63 @@ mod tests {
         assert!(s.typing_format.is_none(), "footnote.delete");
     }
 
+    /// footnote.list says where each footnote is laid out: its page, and its area in spread
+    /// coordinates, here on the left and right pages of one spread.
+    #[test]
+    fn list_gives_each_footnote_page_and_bounds() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true})).unwrap();
+        let d = s.doc().unwrap().doc.clone();
+        let mut stories = Vec::new();
+        for page in [1, 2] {
+            let (si, pi) = d.page_loc(page).unwrap();
+            let x = d.spreads[si].pages[pi].x;
+            let r = s
+                .execute("frame.create", &json!({"spread": si, "rect": [x + 72.0, 72, x + 300.0, 400], "content": "text", "text": "Body text."}))
+                .unwrap();
+            s.execute("text.select", &json!({"story": r["story"], "anchor": 4, "focus": 4})).unwrap();
+            s.execute("footnote.insert", &json!({"text": "A note."})).unwrap();
+            stories.push((r["story"].clone(), page, x));
+        }
+        let l = s.execute("footnote.list", &json!({})).unwrap();
+        let l = l.as_array().unwrap();
+        assert_eq!(l.len(), 2, "{l:?}");
+        for (story, page, x) in stories {
+            let n = l.iter().find(|n| n["story"] == story).unwrap();
+            assert_eq!(n["text"], "A note.", "the other fields stay: {n}");
+            assert_eq!(n["index"], 0, "{n}");
+            assert_eq!(n["page"], page, "{n}");
+            let b: Vec<f64> = n["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+            assert!(b[0] >= x + 72.0 - 0.01 && b[2] <= x + 300.0 + 0.01 && b[0] < b[2], "inside its frame, in spread coordinates: {n}");
+            assert!((b[3] - 400.0).abs() < 0.01, "stacked against the frame bottom: {n}");
+            assert!(b[1] > 300.0 && b[1] < b[3], "a line or two tall: {n}");
+        }
+    }
+
+    /// A footnote whose reference is overset isn't laid out: it is still listed, with no page or
+    /// bounds.
+    #[test]
+    fn list_gives_no_place_for_an_overset_footnote() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let text = "Words that fit. ".to_string() + &"More words that do not fit in this small frame. ".repeat(20);
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 160], "content": "text", "text": text})).unwrap();
+        let story = r["story"].clone();
+        for at in [4, text.len() - 2] {
+            s.execute("text.select", &json!({"story": story, "anchor": at, "focus": at})).unwrap();
+            s.execute("footnote.insert", &json!({"text": "A note."})).unwrap();
+        }
+        assert!(!s.execute("story.get", &json!({"story": story})).unwrap()["overset"].is_null());
+        let l = s.execute("footnote.list", &json!({"story": story})).unwrap();
+        let l = l.as_array().unwrap();
+        assert_eq!(l.len(), 2, "{l:?}");
+        assert_eq!(l[0]["page"], 0, "the first is laid out: {l:?}");
+        assert!(l[0]["bounds"].is_array(), "{l:?}");
+        assert_eq!(l[1]["text"], "A note.", "the overset one is listed: {l:?}");
+        assert_eq!(l[1]["page"], json!(null), "{l:?}");
+        assert_eq!(l[1]["bounds"], json!(null), "{l:?}");
+    }
+
     #[test]
     fn not_in_cells() {
         let (mut s, sid) = session_with_text();
@@ -276,6 +413,74 @@ mod tests {
         s.execute("footnote.insert", &json!({"text": "x"})).unwrap();
         // Caret is now in footnote text: no nested footnotes.
         assert!(s.execute("footnote.insert", &json!({})).is_err());
+    }
+
+    /// Custom marks through the command: set (one undo step), read back, refused past the caps or
+    /// with a missing character style, and cleared with null.
+    #[test]
+    fn custom_marks_are_set_checked_and_cleared() {
+        let (mut s, sid) = session_with_text();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 4, "focus": 4})).unwrap();
+        s.execute("footnote.insert", &json!({"text": "x"})).unwrap();
+        let set = json!({"customMarks": {"marks": [{"text": "\u{266A}"}, {"text": "[ii]"}], "after": "counter"}});
+        let r = s.execute("footnote.options", &set).unwrap();
+        assert_eq!(r["customMarks"]["marks"][1]["text"], "[ii]");
+        assert_eq!(r["customMarks"]["after"], "counter");
+        let o = s.doc().unwrap().doc.footnote_options.clone();
+        assert_eq!(o.label(1, false), "\u{266A}");
+        assert_eq!(o.label(3, false), "\u{266A}2");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().doc.footnote_options.custom_marks.is_none(), "one undo step");
+        s.execute("edit.redo", &json!({})).unwrap();
+        // Refused, leaving the marks as they were.
+        let too_many: Vec<Value> = (0..65).map(|i| json!({"text": i.to_string()})).collect();
+        for bad in [
+            json!({"customMarks": {"marks": too_many}}),
+            json!({"customMarks": {"marks": [{"text": "x".repeat(33)}]}}),
+            json!({"customMarks": {"marks": [{"text": ""}]}}),
+            json!({"customMarks": {"marks": [{"text": "a", "charStyle": "Nonexistent"}]}}),
+            json!({"customMarks": {"marks": [{"text": "a"}], "after": "sideways"}}),
+        ] {
+            assert!(s.execute("footnote.options", &bad).is_err(), "{bad}");
+        }
+        assert_eq!(s.doc().unwrap().doc.footnote_options.label(2, false), "[ii]");
+        // An existing character style is accepted.
+        s.execute("style.character.create", &json!({"name": "Music"})).unwrap();
+        s.execute("footnote.options", &json!({"customMarks": {"marks": [{"text": "\u{266B}", "charStyle": "Music"}]}})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.footnote_options.mark_style(1).as_deref(), Some("Music"));
+        // null: back to the numbering style.
+        s.execute("footnote.options", &json!({"customMarks": null})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.footnote_options.label(1, false), "1");
+    }
+
+    /// A mark's character style deleted since doesn't stop other footnote options changing, nor
+    /// the same marks being sent again (as the dialog does); new marks are still checked.
+    #[test]
+    fn a_deleted_mark_style_does_not_stop_other_changes() {
+        let (mut s, _) = session_with_text();
+        s.execute("style.character.create", &json!({"name": "Music"})).unwrap();
+        let marks = json!({"marks": [{"text": "\u{266B}", "charStyle": "Music"}]});
+        s.execute("footnote.options", &json!({"customMarks": marks})).unwrap();
+        s.execute("style.character.delete", &json!({"name": "Music", "replaceWith": designcraft_doc::NO_CHAR_STYLE})).unwrap();
+        s.execute("footnote.options", &json!({"startAt": 5})).unwrap();
+        s.execute("footnote.options", &json!({"customMarks": marks, "prefix": "("})).unwrap();
+        let o = s.doc().unwrap().doc.footnote_options.clone();
+        assert_eq!((o.start_at, o.prefix.as_str()), (5, "("));
+        let other = json!({"marks": [{"text": "x", "charStyle": "Music"}]});
+        assert!(s.execute("footnote.options", &json!({"customMarks": other})).is_err(), "new marks are checked");
+    }
+
+    #[test]
+    fn a_mark_style_name_past_the_cap_is_refused() {
+        let (mut s, _) = session_with_text();
+        let long = "s".repeat(designcraft_doc::MAX_MARK_STYLE_CHARS + 1);
+        let longest = "s".repeat(designcraft_doc::MAX_MARK_STYLE_CHARS);
+        for name in [&long, &longest] {
+            s.execute("style.character.create", &json!({"name": name})).unwrap();
+        }
+        let marks = |name: &str| json!({"customMarks": {"marks": [{"text": "*", "charStyle": name}]}});
+        assert!(s.execute("footnote.options", &marks(&long)).is_err());
+        s.execute("footnote.options", &marks(&longest)).unwrap();
     }
 
     #[test]
