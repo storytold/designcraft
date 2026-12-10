@@ -169,7 +169,7 @@ struct ShotRequest {
 /// What a document's remembered PDF export name is keyed by (#2712): the file the document was
 /// saved under, so closing and reopening it in the session finds the name again, or the document's
 /// uid while it has no file of its own.
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum PdfExportNameKey {
     File(std::path::PathBuf),
     Open(u64),
@@ -209,7 +209,8 @@ pub struct DesignApp {
     /// The file name each document's PDF export was last saved under (#2712): its next export
     /// proposes that name instead of the document's. Keyed by the file the document was saved
     /// under, so closing and reopening it in the session finds the name again; a document without
-    /// a file of its own is keyed by its uid. Like `views` and `page_history`, session state, not
+    /// a file of its own is keyed by its uid, and a name remembered there moves to the file's key
+    /// when the document is first saved. Like `views` and `page_history`, session state, not
     /// persisted.
     pub(crate) pdf_export_names: HashMap<PdfExportNameKey, String>,
     /// The canvas cache and rect of the pane in `pane` (the other pane's are in `other_pane`).

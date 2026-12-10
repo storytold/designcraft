@@ -263,26 +263,35 @@ impl DesignApp {
     /// The key the active document's remembered PDF export name lives under (#2712): the file it
     /// was saved under, so closing and reopening it in the session finds the name again; the
     /// document's uid while it has no file of its own. None without an active document.
-    fn pdf_export_name_key(&self) -> Option<crate::PdfExportNameKey> {
-        let st = self.session.active()?;
-        match st.path.as_deref().filter(|p| !p.is_empty()) {
-            Some(path) => {
-                // The canonical form, best effort: a symlinked folder, a `.` segment or the
-                // spelling a case-insensitive file system reads back key alike, so the name an
-                // export saved under is proposed however the file is reached. A path that cannot
-                // be canonicalized keys as typed.
-                let path = std::path::Path::new(path);
-                let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-                Some(crate::PdfExportNameKey::File(key))
-            }
-            None => Some(crate::PdfExportNameKey::Open(st.uid)),
+    ///
+    /// A name remembered under the uid is carried to the file's key the first time it is looked
+    /// for after the save: exporting an unsaved document as `Proof.pdf` and only then saving it as
+    /// `flyer.designcraft` still proposes `Proof.pdf`, the name that export wrote, rather than
+    /// starting over at the document's name. It is carried only while that file has no name of its
+    /// own, so a Save As to a second file inherits nothing.
+    fn pdf_export_name_key(&mut self) -> Option<crate::PdfExportNameKey> {
+        let (uid, path) = self.session.active().map(|st| (st.uid, st.path.clone()))?;
+        let Some(path) = path.filter(|p| !p.is_empty()) else {
+            return Some(crate::PdfExportNameKey::Open(uid));
+        };
+        // The canonical form, best effort: a symlinked folder, a `.` segment or the
+        // spelling a case-insensitive file system reads back key alike, so the name an
+        // export saved under is proposed however the file is reached. A path that cannot
+        // be canonicalized keys as typed.
+        let path = std::path::Path::new(&path);
+        let key = crate::PdfExportNameKey::File(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
+        if !self.pdf_export_names.contains_key(&key)
+            && let Some(name) = self.pdf_export_names.remove(&crate::PdfExportNameKey::Open(uid))
+        {
+            self.pdf_export_names.insert(key.clone(), name);
         }
+        Some(key)
     }
 
     /// The file name the active document's PDF export was last saved under (#2712): its next
     /// export proposes that name instead of the document's. None until the document has been
     /// exported under a name of its own.
-    pub(crate) fn pdf_export_name(&self) -> Option<&str> {
+    pub(crate) fn pdf_export_name(&mut self) -> Option<&str> {
         let key = self.pdf_export_name_key()?;
         self.pdf_export_names.get(&key).map(String::as_str)
     }
