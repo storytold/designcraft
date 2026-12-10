@@ -882,7 +882,7 @@ impl<'r> Importer<'r> {
     }
 }
 
-/// `xsd:boolean` writes true as `true` or `1`.
+/// `xsd:boolean` writes true as `true` or `1`, with whitespace around it collapsed.
 pub(crate) fn xsd_true(v: Option<&str>) -> bool {
-    matches!(v, Some("true" | "1"))
+    matches!(v.map(str::trim), Some("true" | "1"))
 }

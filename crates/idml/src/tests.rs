@@ -6681,6 +6681,6 @@ fn anchored_text_frames_with_unknown_stories_import_with_empty_ones() {
 #[test]
 fn hyperlink_visible_accepts_both_spellings_of_true() {
     use crate::import::xsd_true;
-    assert!(xsd_true(Some("true")) && xsd_true(Some("1")));
+    assert!(xsd_true(Some("true")) && xsd_true(Some("1")) && xsd_true(Some(" 1 ")) && xsd_true(Some("true\n")));
     assert!(!xsd_true(Some("false")) && !xsd_true(Some("0")) && !xsd_true(None));
 }
