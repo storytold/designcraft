@@ -222,9 +222,9 @@ fn pdf_export_name_survives_closing_and_reopening_the_file() {
     assert_eq!(last(), "Proof.pdf", "the reopened file proposes the name its last export saved under");
 }
 
-/// The name a PDF export saved under before the document had a file of its own is kept through
-/// that first save (#2712): the key moves from the open to the file, so the next export and a
-/// reopen both propose it. A Save As to a second file starts that file's own naming.
+/// The name a PDF export saved under before the document had a file of its own is settled on that
+/// file by the save (#2712): the next export after the save, a close and reopen without an export in
+/// between, and a Save As to a second file all behave, and a second file inherits nothing.
 #[test]
 fn pdf_export_name_moves_to_the_file_when_the_document_is_first_saved() {
     use std::{cell::RefCell, rc::Rc};
@@ -251,22 +251,23 @@ fn pdf_export_name_moves_to_the_file_when_the_document_is_first_saved() {
     export(&mut app);
     assert_eq!(last(), "flyer.pdf", "the first export proposes the document's name");
 
-    // The document gets its file only now, after the export chose a name of its own.
+    // The document gets its file only now, after the export chose a name of its own. No export
+    // follows the save: the name is the file's from the save on, not from the next lookup.
     let saved = dir.path().join("flyer.designcraft");
     app.run("file.save", json!({"path": saved.to_string_lossy()})).unwrap();
-    export(&mut app);
-    assert_eq!(last(), "Proof.pdf", "the first save keeps the name the export saved under");
-    app.run("file.close", json!({})).unwrap();
 
-    app.run("file.open", json!({"path": saved.to_string_lossy()})).unwrap();
-    export(&mut app);
-    assert_eq!(last(), "Proof.pdf", "the reopened file still proposes it");
-
-    // A Save As to another file is a different file: it inherits no name from the first one.
+    // A Save As to another file is a second file: it inherits nothing from the first one, and the
+    // first file's name is not left under the open for it to find.
     let other = dir.path().join("other.designcraft");
     app.run("file.saveAs", json!({"path": other.to_string_lossy()})).unwrap();
     export(&mut app);
-    assert_eq!(last(), "other.pdf", "the new file starts its own naming, not the name the first file exported under");
+    assert_eq!(last(), "other.pdf", "the second file starts its own naming");
+
+    // The first file keeps the name its export chose before the save across a close and reopen.
+    app.run("file.close", json!({})).unwrap();
+    app.run("file.open", json!({"path": saved.to_string_lossy()})).unwrap();
+    export(&mut app);
+    assert_eq!(last(), "Proof.pdf", "the reopened file proposes the name saved before its first save");
 }
 
 /// Equivalent paths to one file key alike (#2712): reopening the file through a symlinked folder

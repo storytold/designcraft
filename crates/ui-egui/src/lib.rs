@@ -169,7 +169,7 @@ struct ShotRequest {
 /// What a document's remembered PDF export name is keyed by (#2712): the file the document was
 /// saved under, so closing and reopening it in the session finds the name again, or the document's
 /// uid while it has no file of its own.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq, Hash)]
 pub(crate) enum PdfExportNameKey {
     File(std::path::PathBuf),
     Open(u64),

@@ -37,6 +37,12 @@ impl DesignApp {
         }
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         self.after_engine();
+        // A save gives a document its file, so it is where the PDF export name remembered while the
+        // document had none moves to that file's key (#2712): the name a pre-save export wrote is
+        // proposed after the save, and nothing is left under the uid for another file to pick up.
+        if r.is_ok() && matches!(id, "file.save" | "file.saveAs") {
+            self.settle_pdf_export_name();
+        }
         match &r {
             Err(e) => self.status(e.clone()),
             // Copied text goes to the system clipboard too, whichever way Copy was chosen.
