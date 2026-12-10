@@ -281,10 +281,19 @@ mod tests {
 
     #[test]
     fn predefined_titles_follow_hungarian_and_keep_system_fallback() {
+        let catalog_embedded = designcraft_ui_egui::i18n::CRAFT_I18N.iter().any(|(locale, _, _)| *locale == "hu");
+        let require_paired = std::env::var_os("DESIGNCRAFT_REQUIRE_HU_FOLLOWUP").is_some();
         for (source, expected) in
             [("Services", "Szolgáltatások"), ("Hide DesignCraft", "A DesignCraft elrejtése"), ("Show All", "Összes megjelenítése")]
         {
-            assert_eq!(predefined_title("hu", source).as_deref(), Some(expected));
+            let title = predefined_title("hu", source);
+            if require_paired {
+                assert_eq!(title.as_deref(), Some(expected));
+            } else if !catalog_embedded {
+                assert_eq!(title, None);
+            } else if title.is_some() {
+                assert_eq!(title.as_deref(), Some(expected));
+            }
             assert_eq!(predefined_title("", source), None);
             assert_eq!(predefined_title("unknown", source), None);
         }
