@@ -3279,6 +3279,34 @@ fn frame_size_dialog_keeps_its_units_while_open() {
     assert!((b.width() - 144.0).abs() < 0.01 && (b.height() - 216.0).abs() < 0.01, "{b:?}");
 }
 
+/// A size that does not read as a measure is refused rather than replaced by a 72 pt default: the click makes no frame,
+/// the dialog says why and stays open to be fixed. The framework's OK waits on the same draft while it is typed
+/// (`rectangle_ok_waits_while_a_size_does_not_parse`, simple_forms); this is the path the control channel takes.
+#[test]
+fn frame_size_confirm_refuses_a_size_that_does_not_parse() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let before = app.session.doc().unwrap().doc.clone();
+    for (field, value) in [("width", "abc"), ("height", "12+")] {
+        let mut d = frame_size_dialog(&app, json!({"width": 72.0, "height": 72.0}));
+        d.fields.insert(field.into(), json!(value));
+        app.ui.dialog = Some(d);
+        assert!(confirm(&mut app).is_err(), "{value:?} is no {field}");
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open to be fixed");
+        assert_eq!(d.id, "frameSize");
+        assert!(d.s("status").contains("valid width and height"), "the status says what to enter: {:?}", d.s("status"));
+        assert_eq!(app.session.doc().unwrap().doc, before, "no frame is made for {value:?}");
+    }
+    // A size that does read as a measure still makes the frame, in the unit the dialog showed.
+    app.ui.dialog = Some(frame_size_dialog(&app, json!({"width": 72.0, "height": 72.0})));
+    confirm(&mut app).unwrap();
+    let after = &app.session.doc().unwrap().doc;
+    let added: Vec<_> = after.spreads[0].items.iter().filter(|i| !before.spreads[0].items.iter().any(|b| b.id == i.id)).collect();
+    assert_eq!(added.len(), 1, "one frame");
+    let b = added[0].bounds();
+    assert!((b.width() - 72.0).abs() < 0.01 && (b.height() - 72.0).abs() < 0.01, "{b:?}");
+}
+
 /// A layout the generic layout form picks reaches the command by its name, even a name that reads as a number: a layout
 /// named "0" is that layout, not the document's first.
 #[test]

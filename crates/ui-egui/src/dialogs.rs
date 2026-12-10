@@ -246,7 +246,13 @@ impl Dialog {
     }
     /// Commits the measure `points` to the field `k`: its text in the document's unit, and the exact points beside it.
     pub(crate) fn set_measure(&mut self, k: &str, points: f64) -> String {
-        let shown = designcraft_geom::format_measure(points, self.unit);
+        self.set_measure_in(k, points, self.unit)
+    }
+
+    /// [`set_measure`](Self::set_measure) in `unit`: the vertical ruler unit for a height field, which shows and reads
+    /// its own unit while the dialog is open.
+    pub(crate) fn set_measure_in(&mut self, k: &str, points: f64, unit: Unit) -> String {
+        let shown = designcraft_geom::format_measure(points, unit);
         self.fields.insert(k.into(), json!(shown));
         self.fields.insert(format!("_pt.{k}"), json!(points));
         shown
@@ -2138,9 +2144,20 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         "frameSize" => {
             let x = d.fields.get("x").and_then(Value::as_f64).unwrap_or(0.0);
             let y = d.fields.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-            let w = d.m("width").unwrap_or(72.0);
             // In the units the dialog showed, not ones changed while it was open.
-            let h = d.m_in("height", d.vertical_unit.unwrap_or(d.unit)).unwrap_or(72.0);
+            let (w, h) = (d.m("width"), d.m_in("height", d.vertical_unit.unwrap_or(d.unit)));
+            let size = w.filter(|v| v.is_finite()).zip(h.filter(|v| v.is_finite()));
+            let Some((w, h)) = size else {
+                // A size that does not read as a measure keeps the dialog open to be fixed: a click never makes a
+                // default rectangle for text nobody meant (framework `crates/ui-panels/src/dialog/modal.rs`, where
+                // OK waits on a draft that does not parse).
+                let message = crate::i18n::tr(&app.ui.language, "Enter a valid width and height, e.g. 72 or 2 in.");
+                let mut held = d;
+                held.fields.insert("status".into(), json!(message));
+                held.announce_status = true;
+                app.ui.dialog = Some(held);
+                return Err(message.to_string());
+            };
             app.run(
                 "frame.create",
                 json!({"spread": d.fields.get("spread").cloned().unwrap_or(json!(0)), "shape": d.s("shape"), "content": d.s("content"), "rect": [x, y, x + w, y + h]}),
