@@ -608,3 +608,42 @@ fn html_keeps_a_leading_zero_number() {
     let html = s.execute("file.exportHtml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
     assert!(html.contains(">01.\tEins</li>") && html.contains("<ol style=\"list-style:none\">"), "{html}");
 }
+
+/// A list paragraph whose text is all hidden by a condition keeps its bullet or number on the
+/// page, so every text export writes the label and the following items count on from it.
+#[test]
+fn exports_keep_the_label_of_an_all_hidden_list_paragraph() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 380, 500], "content": "text", "text": "Eins\nGeheim\nDrei"})).unwrap();
+    let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+    s.execute("style.paragraph.create", &json!({"name": "Schritt", "para": {"listType": "numbers"}})).unwrap();
+    let all = s.doc().unwrap().doc.story(sid).unwrap().text.len();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": all})).unwrap();
+    s.execute("style.paragraph.apply", &json!({"name": "Schritt"})).unwrap();
+    s.execute("condition.new", &json!({"name": "Secret", "visible": false})).unwrap();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 11})).unwrap();
+    s.execute("condition.apply", &json!({"name": "Secret"})).unwrap();
+
+    let page: Vec<String> = designcraft_compose::compose_story(&s.doc().unwrap().doc, sid, &Default::default())
+        .frames
+        .iter()
+        .flat_map(|f| &f.lines)
+        // Hidden text stays in the line as zero-width place-holders.
+        .map(|l| l.glyphs.iter().filter(|g| g.adv > 0.0).map(|g| g.rendered_char).collect())
+        .collect();
+    assert!(page.len() == 3 && page[1].starts_with("2.") && !page[1].contains('G') && page[2].starts_with("3."), "{page:?}");
+
+    let mut export = |id: &str, p: serde_json::Value| s.execute(id, &p).unwrap()["text"].as_str().unwrap().to_string();
+    let text = export("file.exportText", json!({"story": sid.0}));
+    let rtf = export("file.exportText", json!({"story": sid.0, "format": "rtf"}));
+    let html = export("file.exportHtml", json!({}));
+    for out in [&text, &rtf] {
+        assert!(out.contains("2.") && out.contains("3.") && !out.contains("Geheim"), "{out}");
+    }
+    // The browser draws the numbers: three items, none left out.
+    assert!(html.matches("<li ").count() == 3 && !html.contains("Geheim"), "{html}");
+    let mut z = unzip(s.execute("file.exportEpub", &json!({})).unwrap()["base64"].as_str().unwrap());
+    let epub = read(&mut z, "OEBPS/content.xhtml");
+    assert!(epub.matches("<li ").count() == 3 && !epub.contains("Geheim"), "{epub}");
+}

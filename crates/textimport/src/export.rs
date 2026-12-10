@@ -198,8 +198,9 @@ pub fn rtf(doc: &Document, story: &Story) -> String {
             }
         }
         if para.runs.is_empty() {
+            // As on the page, a paragraph whose text is all hidden still has its list label.
             para.runs.push(craft_rtf::Run {
-                text: String::new(),
+                text: label.take().map(|l| within(l, &mut left)).unwrap_or_default(),
                 fmt: craft_rtf::CharFmt {
                     half_points: Some((base.size * 2.0).round().clamp(1.0, 25_000.0) as u32),
                     font: Some(base.font_family),
