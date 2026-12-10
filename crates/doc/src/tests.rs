@@ -818,3 +818,103 @@ fn move_pages_preserves_entire_moved_numbered_sections() {
     assert_eq!(d.sections.len(), 3);
     assert_eq!(d.sections[0].start, 0);
 }
+
+/// Every page's guides as offsets from the page: (vertical, spread, offset), by page.
+fn guide_offsets(d: &Document) -> std::collections::BTreeMap<PageId, Vec<(bool, bool, f64)>> {
+    d.spreads
+        .iter()
+        .flat_map(|s| &s.pages)
+        .map(|p| {
+            let of = |g: &Guide| {
+                let vertical = g.orientation == Orientation::Vertical;
+                (vertical, g.spread, if vertical { g.position - p.x } else { g.position })
+            };
+            (p.id, p.guides.iter().map(of).collect())
+        })
+        .collect()
+}
+
+#[test]
+fn ruler_guides_keep_their_place_on_their_page_when_pages_change() {
+    // A page guide, a spread guide, one on the pasteboard and a horizontal one on every page.
+    let make = |pages: usize, facing: bool, rtl: bool| {
+        let mut d = Document::new(&NewDocument { pages, facing_pages: facing, ..Default::default() });
+        d.settings.right_to_left_binding = rtl;
+        d.repaginate();
+        for sp in &mut d.spreads {
+            for p in &mut Arc::make_mut(sp).pages {
+                for (orientation, offset, spread) in [
+                    (Orientation::Vertical, 50.0, false),
+                    (Orientation::Vertical, 80.0, true),
+                    (Orientation::Vertical, -30.0, false),
+                    (Orientation::Horizontal, 70.0, false),
+                ] {
+                    let position = if orientation == Orientation::Vertical { p.x + offset } else { offset };
+                    p.guides.push(Guide { orientation, position, spread, locked: false, layer: None, liquid: false });
+                }
+            }
+        }
+        d
+    };
+    let check = |d: &Document, before: &std::collections::BTreeMap<PageId, Vec<(bool, bool, f64)>>, what: String| {
+        for (id, guides) in guide_offsets(d) {
+            // Inserted pages have none.
+            if let Some(was) = before.get(&id) {
+                assert_eq!(&guides, was, "{what}, page {id:?}");
+            }
+        }
+    };
+    for (facing, rtl) in [(true, false), (true, true), (false, false)] {
+        for n in [3, 6] {
+            let d = make(n, facing, rtl);
+            let before = guide_offsets(&d);
+            let case = |op: &str| format!("{n} pages, facing {facing}, rtl {rtl}, {op}");
+            for count in 1..=4 {
+                for after in [None, Some(0), Some(1), Some(n / 2), Some(n - 1)] {
+                    let mut d = d.clone();
+                    d.insert_pages(after, count, None).unwrap();
+                    check(&d, &before, case(&format!("insert {count} after {after:?}")));
+                }
+            }
+            for gone in [vec![0], vec![1], vec![n / 2], vec![n - 1], vec![0, 1], vec![0, n - 1]] {
+                let mut d = d.clone();
+                d.delete_pages(&gone).unwrap();
+                check(&d, &before, case(&format!("delete {gone:?}")));
+            }
+            for from in 0..n {
+                for to in 0..n {
+                    let mut d = d.clone();
+                    d.move_page(from, to).unwrap();
+                    check(&d, &before, case(&format!("move {from} to {to}")));
+                }
+            }
+            for (pages, at) in [(vec![0, 2], n), (vec![n - 1], 0), (vec![1, 2], 0)] {
+                let mut d = d.clone();
+                d.move_pages(&pages, at).unwrap();
+                check(&d, &before, case(&format!("move {pages:?} before {at}")));
+            }
+            for abs in 0..n {
+                for to in 0..d.spreads.len() {
+                    let mut d = d.clone();
+                    d.page_to_spread(abs, to).unwrap();
+                    check(&d, &before, case(&format!("page {abs} to spread {to}")));
+                }
+            }
+            // A section start (and book pagination) renumbers, which moves pages across the spine.
+            for (start, number) in [(0, 2), (1, 1), (2, 2)] {
+                let mut d = d.clone();
+                d.sections = vec![Section {
+                    start,
+                    start_number: Some(number),
+                    style: Default::default(),
+                    prefix: String::new(),
+                    marker: String::new(),
+                    include_prefix: false,
+                    layout: None,
+                }];
+                d.repaginate();
+                check(&d, &before, case(&format!("page {start} numbered {number}")));
+            }
+        }
+    }
+}

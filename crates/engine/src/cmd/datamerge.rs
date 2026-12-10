@@ -488,7 +488,11 @@ fn assign_page(dst: &mut Document, loc: Option<(usize, usize)>, from: &Page) {
     let sp = Arc::make_mut(sp);
     let Some(p) = sp.pages.get_mut(pi) else { return };
     let size_changed = (p.width - from.width).abs() > 0.01 || (p.height - from.height).abs() > 0.01;
+    // `from`'s guides are in its spread's coordinates: take them at its origin, then move back.
+    let x = p.x;
+    p.x = from.x;
     p.guides = from.guides.clone();
+    p.move_to(x);
     p.parent = from.parent;
     p.margins = from.margins;
     p.columns = p.columns_from(from);

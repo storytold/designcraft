@@ -460,15 +460,7 @@ impl Document {
                 all_items.push(items);
                 sp.pages.push(p);
             }
-            let old_x: Vec<f64> = sp.pages.iter().map(|p| p.x).collect();
             sp.relayout();
-            // Ruler guides are in spread coordinates: vertical ones move with their page.
-            for (p, old) in sp.pages.iter_mut().zip(old_x) {
-                let dx = p.x - old;
-                for g in p.guides.iter_mut().filter(|g| g.orientation == Orientation::Vertical) {
-                    g.position += dx;
-                }
-            }
             let mut placed = Vec::new();
             for (p, items) in sp.pages.iter().zip(all_items) {
                 for (n, it) in items {
