@@ -35,13 +35,16 @@ impl DesignApp {
         {
             p.entry("spread").or_insert(json!(spread));
         }
-        // An agent's or MCP's `file.print` runs inside a frame (the control channel drains here):
-        // sending from this thread would hold the window, and the print driver's own dialog with it
-        // — the bug this print path exists to close (#3819). The Print dialog asks for the
-        // background path itself; the channel doesn't know to, so it is given it here, and
-        // `poll_print` reports the outcome wherever the print came from.
-        let params = if id == "file.print" && self.in_control && params.get("background").is_none() {
-            let mut params = params;
+        // `run` is the one entry point every action from the interface takes: the Print dialog, a
+        // menu, a shortcut, the palette, and the control channel an agent or MCP drives (the app
+        // drains it inside a frame). `craft_print::submit` on this thread would hold the window —
+        // and the print driver's own dialog, which needs this thread — for the whole spool (#3819).
+        // So a print from here always takes the background path, whoever asked and whatever the
+        // caller said: it answers `pending: true` and the job's id *before* anything is submitted,
+        // so even the control channel's reply is sent without waiting, and `poll_print` reports the
+        // outcome. Only a caller that drives the session directly (the CLI) waits for its own print.
+        let params = if id == "file.print" {
+            let mut params = if params.is_object() { params } else { json!({}) };
             if let Some(o) = params.as_object_mut() {
                 o.insert("background".into(), json!(true));
             }

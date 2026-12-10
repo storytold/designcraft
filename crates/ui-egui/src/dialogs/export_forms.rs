@@ -356,7 +356,7 @@ mod tests {
         let id = h.state().printing.as_ref().expect("the print is watched until its answer is read").id;
         assert!(h.state().ui.dialog.is_none(), "nothing reopens the dialog while the pages are sending");
         // The spooler takes them: the poll reports what was sent, once, and reading the answer clears the slot.
-        held.wait_until_held();
+        assert!(held.wait_until_held(), "the submission reached the spooler");
         assert!(!held.ran_here(), "the print ran on the interface thread, where the driver's own dialog cannot pump (#3819)");
         held.release();
         assert!(h.state().session.wait_for_print(std::time::Duration::from_secs(30)), "the submission returned");

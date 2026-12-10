@@ -1028,7 +1028,7 @@ fn quitting_waits_for_a_print_the_spooler_is_still_taking() {
     let answer = app.run("file.print", json!({"background": true})).unwrap();
     assert_eq!(answer["pending"], true, "{answer}");
     assert!(app.printing.is_some(), "the print is watched until its answer is read");
-    held.wait_until_held();
+    assert!(held.wait_until_held(), "the submission reached the spooler");
     assert!(!held.ran_here(), "the print ran on the interface thread, where the driver's own dialog cannot pump (#3819)");
     // Quit asked mid-send: the window stays open, and the status line says why.
     let cmds = quit_frame(&mut app, &ctx, true);
@@ -1069,7 +1069,7 @@ fn a_quit_waiting_for_a_print_gives_up_after_its_bound() {
     let mut app = app_for_print_tests();
     let held = designcraft_engine::cmd::print_testing::hold_next_print();
     app.run("file.print", json!({"background": true})).unwrap();
-    held.wait_until_held();
+    assert!(held.wait_until_held(), "the submission reached the spooler");
     assert!(quit_frame(&mut app, &ctx, true).contains(&egui::ViewportCommand::CancelClose));
     // The wait began in an earlier frame; the bound is over.
     app.quit_print_since = Some(crate::now_ms() - crate::app::print::QUIT_WAIT_MS - 1.0);
@@ -1086,8 +1086,8 @@ fn a_quit_waiting_for_a_print_gives_up_after_its_bound() {
 
 /// An agent's or MCP's `file.print` reaches the window through the control channel, which runs
 /// inside a frame: sent from there it would freeze the window for the whole spool — the bug this
-/// print path exists to close — so it goes out on a thread of its own, watched like the dialog's
-/// (#3819).
+/// print path exists to close — so it goes out on a thread of its own and the channel's reply is
+/// sent before anything is submitted (#3819).
 #[test]
 fn the_control_channels_print_is_sent_on_a_thread_of_its_own() {
     // One gate, one test at a time.
@@ -1096,17 +1096,21 @@ fn the_control_channels_print_is_sent_on_a_thread_of_its_own() {
     let mut app = app_for_print_tests();
     let held = designcraft_engine::cmd::print_testing::hold_next_print();
     let (req, rx) = control::ControlRequest::new("engine.execute", json!({"command": "file.print"}));
+    // The app's own control entry point, run in a frame as `drain_control` runs it: it executes the
+    // request and sends the reply, which `control::handle` alone only returns as an `Outcome`.
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-        control::handle(&mut app, ui.ctx(), &req);
+        app.handle_control(ui.ctx(), &req);
     });
     out.textures_delta.clear();
-    let reply = rx.recv().unwrap();
+    // Bounded: a print that ran on this thread would hold the submission before the reply and fail
+    // here with a timeout, rather than hanging the suite.
+    let reply = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the control channel answered");
     assert_eq!(reply["ok"], true, "{reply}");
     // Answered at once: the channel's caller is not held while the spooler waits either.
     assert_eq!(reply["result"]["pending"], true, "{reply}");
     assert!(reply["result"]["id"].as_u64().is_some(), "the answer names the job to read: {reply}");
     assert!(app.printing.as_ref().is_some_and(|w| w.dialog.is_none()), "the channel's print is watched, with no dialog to reopen");
-    held.wait_until_held();
+    assert!(held.wait_until_held(), "the submission reached the spooler");
     assert!(!held.ran_here(), "the print ran on the interface thread, where the driver's own dialog cannot pump (#3819)");
     held.release();
     assert!(app.session.wait_for_print(std::time::Duration::from_secs(30)), "the submission returned");
