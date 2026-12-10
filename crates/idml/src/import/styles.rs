@@ -38,6 +38,16 @@ fn style_elements(top: &[TopLevelNode]) -> StyleElements {
 impl<'r> Importer<'r> {
     // ---------- styles ----------
 
+    /// The paragraph attributes of paragraph style `name`. `[No paragraph style]` without a composer
+    /// has InDesign's default, the Paragraph Composer, which isn't World-Ready.
+    fn para_style_attrs(&mut self, e: &El, name: &str) -> designcraft_doc::ParaAttrs {
+        let mut para = self.para_attrs(e);
+        if name == designcraft_doc::NO_PARA_STYLE {
+            para.world_ready.get_or_insert(false);
+        }
+        para
+    }
+
     pub(super) fn styles(&mut self, top: &[TopLevelNode]) {
         for e in top.iter().filter(|node| node.kind == TopKind::Condition).map(top_el) {
             let values = craft_idml::model::ConditionValues::from_el(&crate::xml::to_craft(&e));
@@ -76,7 +86,13 @@ impl<'r> Importer<'r> {
             let name = names::style_name_in(PARA_BUILTINS, e.get("Name").unwrap_or(""));
             let based_on = if name == designcraft_doc::NO_PARA_STYLE { None } else { self.based_on(e, true) };
             let next_style = e.get("NextStyle").map(|n| self.para_style_ref(n)).filter(|n| *n != name);
-            let para = self.para_attrs(e);
+            self.bullet_warning = None;
+            let para = self.para_style_attrs(e, &name);
+            // A later definition of the same name replaces the style, and so its warnings.
+            match self.bullet_warning.take() {
+                Some(w) => self.style_warnings.insert(name.clone(), vec![w]),
+                None => self.style_warnings.remove(&name),
+            };
             let chars = self.char_attrs(e);
             let s = ParagraphStyle { name: name.clone(), based_on, next_style, para, chars, shortcut: String::new() };
             match self.styles.para_mut(&name) {
@@ -348,10 +364,17 @@ impl<'r> Importer<'r> {
 
     /// Paragraph setting `k` of `e` (a paragraph style or a range): its own, else from its
     /// paragraph style chain (`BasedOn` of a style, the applied style of a range).
-    fn para_setting(&self, e: &El, k: &str) -> Option<String> {
+    pub(super) fn para_setting(&self, e: &El, k: &str) -> Option<String> {
         if let Some(v) = e.prop(k) {
             return Some(v);
         }
+        self.para_chain(e).into_iter().find_map(|s| s.prop(k))
+    }
+
+    /// The paragraph styles `e` (a paragraph style or a range) inherits from: the `BasedOn` chain
+    /// of a style, the applied style of a range and its own `BasedOn` chain, nearest first (at
+    /// most 16, a style whose `BasedOn` names no style ends the chain).
+    fn para_chain<'a>(&'a self, e: &'a El) -> Vec<&'a El> {
         // As `based_on` reads it: the reference as written, or without the line breaks and
         // indentation an indented file puts around it, when that names a style; else trimmed.
         let id = |r: &str| if r.starts_with("ParagraphStyle/") { r.to_string() } else { format!("ParagraphStyle/{}", names::escape_id(r)) };
@@ -359,13 +382,27 @@ impl<'r> Importer<'r> {
             |r: String| [r.as_str(), unindented(&r)].into_iter().map(id).find(|i| self.para_els.contains_key(i)).unwrap_or_else(|| id(r.trim()));
         let mut next =
             if e.local() == "ParagraphStyle" { e.prop("BasedOn") } else { e.get("AppliedParagraphStyle").map(str::to_string) }.map(style_ref);
+        let mut chain = Vec::new();
         for _ in 0..16 {
-            let Some(id) = next else { break };
-            let s = self.para_els.get(&id)?;
-            if let Some(v) = s.prop(k) {
-                return Some(v);
-            }
+            let Some(id) = next.take() else { break };
+            let Some(s) = self.para_els.get(&id) else { break };
+            chain.push(s);
             next = s.prop("BasedOn").map(style_ref);
+        }
+        chain
+    }
+
+    /// The glyph of the `GlyphWithFont` bullet `e` inherits, when that is what it inherits: the
+    /// nearest `BulletChar` of its paragraph style chain. A style that names a bullet font but no
+    /// bullet character keeps the character it inherits, and InDesign keeps a glyph one as the
+    /// glyph id it was stored as, drawn in the font the inheriting style names (#2620).
+    pub(super) fn inherited_bullet_glyph(&self, e: &El) -> Option<u32> {
+        for s in self.para_chain(e) {
+            let Some(bullet) = s.prop_el("BulletChar") else { continue };
+            if bullet.get("BulletCharacterType") != Some("GlyphWithFont") {
+                return None;
+            }
+            return bullet.get("BulletCharacterValue").and_then(|value| value.trim().parse::<u32>().ok());
         }
         None
     }

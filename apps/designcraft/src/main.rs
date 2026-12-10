@@ -273,8 +273,8 @@ fn services() -> Services {
     }
 }
 
-/// The window's agents link: the ArtCraft Launcher's switch, the agent settings saved in the
-/// settings folder (where `designcraft-cli mcp` reads them) and the folders agent requests run in.
+/// The window's agents link: the person's consent (Let AI agents use this window; with the `AI-MCP` flag the
+/// ArtCraft Launcher's switch), the agent settings saved in the settings folder (where `designcraft-cli mcp` reads them) and the folders agent requests run in.
 fn agents(ctx: &egui::Context, control_port: Option<u16>) -> designcraft_ui_egui::agents::Agents {
     use designcraft_mcp::agents as cli;
     let dir = profile::config_dir();
@@ -287,13 +287,14 @@ fn agents(ctx: &egui::Context, control_port: Option<u16>) -> designcraft_ui_egui
         move || ctx.request_repaint()
     });
     let settings = dir.as_deref().map(cli::read_settings).unwrap_or_default();
+    let consent = dir.as_deref().is_some_and(cli::read_consent);
     let save_dir = dir.clone();
-    let save: designcraft_ui_egui::agents::SaveFn = Box::new(move |settings| match &save_dir {
-        Some(dir) => cli::write_settings(dir, settings).map_err(|e| format!("couldn't save the agent settings: {e}")),
+    let save: designcraft_ui_egui::agents::SaveFn = Box::new(move |settings, consent| match &save_dir {
+        Some(dir) => cli::write_settings(dir, settings, consent).map_err(|e| format!("couldn't save the agent settings: {e}")),
         None => Err("DesignCraft has no settings folder (no home folder), so the agent settings can't be saved".into()),
     });
     let app = format!("DesignCraft {}", env!("CARGO_PKG_VERSION"));
-    let agents = designcraft_ui_egui::agents::Agents::new(dir, app, switch, settings, save, Box::new(agent_scope));
+    let agents = designcraft_ui_egui::agents::Agents::new(dir, app, switch, settings, save, Box::new(agent_scope)).with_consent(consent);
     match control_port {
         Some(port) => agents.launched_with_control(port),
         None => agents,
@@ -660,7 +661,7 @@ fn main() -> std::process::ExitCode {
                 app.custom_titlebar = cfg!(target_os = "windows");
                 // The craft UI framework's runtime, before the context's first pass (it refuses to install
                 // inside one): the whole interface is the framework's.
-                app.install_framework(&cc.egui_ctx);
+                app.install_native_framework(&cc.egui_ctx, cc);
                 if nightly {
                     // Installed and updated by the Launcher: never check the stable feed from here.
                     app.set_updates_managed(Some("ArtCraft Launcher"));
@@ -693,9 +694,10 @@ fn main() -> std::process::ExitCode {
                     let rx = control_server::start(port, cc.egui_ctx.clone());
                     app = app.with_control(rx);
                 }
-                // Agents in the open window: while the ArtCraft Launcher's switch (Settings › AI
-                // agents) names DesignCraft, the window serves agents and publishes where. Not in a
-                // Nightly session, which the launcher doesn't list. With `--control` the launch
+                // Agents in the open window: while the person lets agents in (Preferences › AI
+                // Agents › Let AI agents use this window; with the `AI-MCP` flag, the ArtCraft Launcher's
+                // switch), the window serves agents and publishes where. Not in a Nightly session,
+                // which the launcher doesn't list. With `--control` the launch
                 // options manage the connection for the whole run instead.
                 if !nightly {
                     app = app.with_agents(agents(&cc.egui_ctx, control_port));
