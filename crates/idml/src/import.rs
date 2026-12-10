@@ -34,6 +34,8 @@ mod table;
 mod text_attrs;
 mod values;
 
+pub use item::link_stand_in;
+
 use frame::margins_of_el;
 use package::Package;
 #[cfg(test)]

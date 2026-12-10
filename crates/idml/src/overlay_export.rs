@@ -36,15 +36,17 @@ pub struct Overlaid {
 pub struct NotKept(pub String);
 
 /// `doc` as `original`, the package it was imported from, with the text edits made since patched
-/// in. `story_ids` maps each story's `Self` to its id, and `import` reads a package as the one
-/// that opened `doc` did.
+/// in. `opened` is the document as it opened, `story_ids` maps each story's `Self` to its id, and
+/// `import` reads a package with the same ids and stories as opening did. Its assets and spreads
+/// may differ from `opened`'s (a linked file isn't read again): where a patched package reads as
+/// `original` does, `opened` says what they are.
 pub fn export_over_original(
     doc: &Document,
+    opened: &Document,
     original: &[u8],
     story_ids: &BTreeMap<String, StoryId>,
     import: &dyn Fn(&[u8]) -> Result<Imported, String>,
 ) -> Result<Overlaid, NotKept> {
-    let base = import(original).map_err(|e| NotKept(format!("the original package can't be read again: {e}")))?.document;
     // A creation date the package doesn't state is the time of each read: no part of the document.
     let dated = crate::import::states_creation_date(original);
     let comparable = |d: &Document| {
@@ -54,14 +56,26 @@ pub fn export_over_original(
         }
         d
     };
-    let (want, had) = (comparable(doc), comparable(&base));
-    drop(base);
+    let (want, had) = (comparable(doc), comparable(opened));
     if want == had {
         return Ok(Overlaid { bytes: original.to_vec(), patched_stories: 0 });
     }
     let changed = differences(&want, &had);
     let refuse = |why: &str| NotKept(format!("changed since the document was opened: {changed}; {why}"));
     let changes = classify(&want, &had, story_ids).map_err(|why| refuse(&why))?;
+    let again = comparable(&import(original).map_err(|e| NotKept(format!("the original package can't be read again: {e}")))?.document);
+    let as_opened = |mut read: Document| {
+        if read.assets == again.assets {
+            read.assets = had.assets.clone();
+        }
+        if read.spreads == again.spreads {
+            read.spreads = had.spreads.clone();
+        }
+        if read.parents == again.parents {
+            read.parents = had.parents.clone();
+        }
+        read
+    };
     let mut why = String::new();
     // Which of these stories come out as wanted when these parts are patched in.
     let right = |text: &parts::Parts, ids: &[StoryId]| {
@@ -78,7 +92,7 @@ pub fn export_over_original(
         let result = attempt.and_then(|text| {
             let patched_stories = text.len();
             let bytes = parts::merge(original, &text).map_err(Failed::Package)?;
-            read_back(import, &bytes, &want, &comparable)?;
+            read_back(import, &bytes, &want, &|d| as_opened(comparable(d)))?;
             Ok((bytes, patched_stories))
         });
         match result {
@@ -132,7 +146,8 @@ enum Failed {
     Package(NotKept),
 }
 
-/// Checks that `bytes` read again give `want`, a document already made `comparable`.
+/// Checks that `bytes` read again give `want`, a document already made `comparable`, as the read
+/// document is by `comparable`.
 fn read_back(
     import: &dyn Fn(&[u8]) -> Result<Imported, String>,
     bytes: &[u8],

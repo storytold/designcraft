@@ -45,6 +45,16 @@ fn svg_viewbox_size(data: &[u8]) -> Option<(f64, f64)> {
     }
 }
 
+/// What can stand for a linked file's `data` for its package to read the same way again, without
+/// keeping the file: not empty, with the viewBox an SVG is sized by. The assets read with it are
+/// not the file's.
+pub fn link_stand_in(data: &[u8]) -> Vec<u8> {
+    match svg_viewbox_size(data) {
+        Some((w, h)) => format!("<svg viewBox=\"0 0 {w} {h}\"></svg>").into_bytes(),
+        None => vec![0],
+    }
+}
+
 impl<'r> Importer<'r> {
     pub(super) fn item(&mut self, e: &El, parent: Affine) -> Option<Item> {
         let model_item = craft_idml::model::PageItem::from_el(&crate::xml::to_craft(e))?;

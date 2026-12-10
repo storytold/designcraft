@@ -269,15 +269,19 @@ pub fn import(bytes: &[u8], package: Option<&std::path::Path>) -> Result<Documen
 
 /// [`import`], with the problems that did not stop it (parts missing from the package, …).
 pub fn import_report(bytes: &[u8], package: Option<&std::path::Path>) -> Result<(Document, Vec<String>)> {
-    import_report_with_previews(bytes, package, &std::collections::HashMap::new()).map(|(document, warnings, _)| (document, warnings))
+    import_report_with_previews(bytes, package, &std::collections::HashMap::new(), &mut Default::default())
+        .map(|(document, warnings, _)| (document, warnings))
 }
 
-/// [`import_report`], showing `previews` (graphic `Self` → image) for linked files that can't be read.
+/// [`import_report`], showing `previews` (graphic `Self` → image) for linked files that can't be
+/// read. `read_links` gets a stand-in ([`designcraft_idml::link_stand_in`]) for each that was.
 fn import_report_with_previews(
     bytes: &[u8],
     package: Option<&std::path::Path>,
     previews: &std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
+    read_links: &mut std::collections::HashMap<String, Vec<u8>>,
 ) -> Result<(Document, Vec<String>, std::collections::HashMap<String, designcraft_doc::StoryId>)> {
+    let stand_ins = std::cell::RefCell::new(std::collections::HashMap::new());
     #[cfg(not(target_arch = "wasm32"))]
     let resolved = std::cell::RefCell::new(std::collections::HashMap::new());
     let read = |link: &str| -> Option<Vec<u8>> {
@@ -285,6 +289,7 @@ fn import_report_with_previews(
         {
             let (path, data, fingerprint) = read_packaged_link(link, package)?;
             resolved.borrow_mut().insert(link.to_string(), (path, fingerprint, data.len() as u64));
+            stand_ins.borrow_mut().insert(link.to_string(), designcraft_idml::link_stand_in(&data));
             Some(data)
         }
         #[cfg(target_arch = "wasm32")]
@@ -316,6 +321,7 @@ fn import_report_with_previews(
         resolve_packaged_links(&mut document, package);
         document
     };
+    *read_links = stand_ins.into_inner();
     Ok((document, warnings, story_ids))
 }
 
@@ -635,7 +641,8 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     };
     // Only the converter has spoken so far.
     let converter_warnings = warnings.clone();
-    let (mut d, import_warnings, story_ids) = import_report_with_previews(&bytes, package, &previews)?;
+    let mut read_links = std::collections::HashMap::new();
+    let (mut d, import_warnings, story_ids) = import_report_with_previews(&bytes, package, &previews, &mut read_links)?;
     warnings.extend(import_warnings);
     if !title.is_empty() {
         d.title = title;
@@ -646,7 +653,7 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     };
     warnings.extend(font_warnings);
     warnings.extend(super::style::grep_style_warnings(&d));
-    let source = OpenedPackage::keep(bytes, from_indd, converter_warnings, &story_ids, package, previews);
+    let source = OpenedPackage::keep(bytes, from_indd, converter_warnings, &story_ids, &d, read_links, previews);
     if source.is_none() {
         warnings.push("the original package is too large to keep with the document".to_string());
     }
@@ -775,7 +782,7 @@ mod tests {
         session.execute("file.new", &json!({})).unwrap();
         session.execute("frame.create", &json!({"rect": [36, 36, 300, 200], "content": "text"})).unwrap();
         let idml = designcraft_idml::export_idml_with(&session.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: true });
-        let (d, _, story_ids) = import_report_with_previews(&idml, None, &std::collections::HashMap::new()).unwrap();
+        let (d, _, story_ids) = import_report_with_previews(&idml, None, &std::collections::HashMap::new(), &mut Default::default()).unwrap();
         let (self_id, sid) = story_ids.iter().find(|(_, sid)| d.stories.get(sid).is_some_and(|s| !s.frames.is_empty())).unwrap();
         let frame = d.stories[sid].frames[0];
         assert_eq!(warning_item(&d, &story_ids, &format!("story {self_id}: something")), Some(frame));

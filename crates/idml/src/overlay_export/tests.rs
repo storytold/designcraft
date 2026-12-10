@@ -52,7 +52,7 @@ impl Opened {
     }
 
     fn export(&self, doc: &Document) -> Result<Overlaid, NotKept> {
-        export_over_original(doc, &self.package, &self.stories, &read)
+        export_over_original(doc, &self.doc, &self.package, &self.stories, &read)
     }
 
     fn story_with(&self, needle: &str) -> StoryId {
@@ -144,7 +144,7 @@ fn an_undated_package_is_kept_although_each_read_dates_it_anew() {
         })
     };
     for doc in [&o.doc, &doc] {
-        assert!(export_over_original(doc, &o.package, &o.stories, &import).is_ok());
+        assert!(export_over_original(doc, &o.doc, &o.package, &o.stories, &import).is_ok());
     }
 }
 
@@ -242,7 +242,8 @@ fn a_story_edit_the_patcher_cannot_express_is_refused() {
 #[test]
 fn a_package_that_cannot_be_read_again_is_refused() {
     let o = opened();
-    assert!(export_over_original(&o.doc, b"not a package", &o.stories, &read).is_err());
+    let doc = o.edited("Another", |s| s.insert(0, "Yet "));
+    assert!(export_over_original(&doc, &o.doc, b"not a package", &o.stories, &read).is_err());
 }
 
 #[test]
@@ -287,7 +288,7 @@ fn story_parts_the_designmap_does_not_include_are_left_alone() {
     let orphan = String::from_utf8(part).unwrap().replace("Another", "Orphaned");
     let package = with_entry(&o.package, "Stories/Story_orphan.xml", orphan.as_bytes());
     let doc = o.edited("Another", |s| s.insert(0, "Yet "));
-    let out = export_over_original(&doc, &package, &o.stories, &read).unwrap();
+    let out = export_over_original(&doc, &o.doc, &package, &o.stories, &read).unwrap();
     assert_eq!(differing(&package, &out.bytes), [name]);
     assert_carries(&out, &doc);
 }
@@ -403,7 +404,7 @@ fn more_changed_stories_do_not_mean_more_reads_of_the_package() {
             calls.set(calls.get() + 1);
             read(bytes)
         };
-        let out = export_over_original(&doc, &o.package, &o.stories, &import).unwrap();
+        let out = export_over_original(&doc, &o.doc, &o.package, &o.stories, &import).unwrap();
         assert_eq!(out.patched_stories, count);
         assert_carries(&out, &doc);
         calls.get()
@@ -441,11 +442,11 @@ fn only_a_changed_story_in_a_part_too_large_to_patch_is_refused_for_its_size() {
         entries(&o.package).into_iter().find(|(n, b)| n.starts_with("Stories/") && String::from_utf8_lossy(b).contains("Another")).unwrap();
     let package = with_padded_entry(&o.package, &name, 17 << 20);
     let doc = o.edited("Another", |s| s.insert(0, "Yet "));
-    let e = export_over_original(&doc, &package, &o.stories, &read).unwrap_err();
+    let e = export_over_original(&doc, &o.doc, &package, &o.stories, &read).unwrap_err();
     assert!(e.0.contains("MiB"), "{e}");
 
     let other = o.edited("bold", |s| replace_word(s, "first", "very first"));
-    let out = export_over_original(&other, &package, &o.stories, &read).unwrap();
+    let out = export_over_original(&other, &o.doc, &package, &o.stories, &read).unwrap();
     assert_eq!(differing(&package, &out.bytes).len(), 1);
     assert_carries(&out, &other);
 
@@ -455,7 +456,7 @@ fn only_a_changed_story_in_a_part_too_large_to_patch_is_refused_for_its_size() {
     let id = o.story_with("bold");
     stories.retain(|_, held| *held != id);
     stories.insert("nowhere".into(), id);
-    let e = export_over_original(&other, &package, &stories, &read).unwrap_err();
+    let e = export_over_original(&other, &o.doc, &package, &stories, &read).unwrap_err();
     assert!(e.0.contains("nowhere") && e.0.contains("may be"), "{e}");
 }
 
@@ -470,7 +471,7 @@ fn a_story_with_a_glyph_bullet_is_patched_and_reads_back() {
     let id = o.story_with("Another");
     assert_eq!(o.doc.stories[&id].paras[0].para.bullet_char.as_deref(), Some("4"));
     let doc = o.edited("Another", |s| s.insert(0, "Yet "));
-    let out = export_over_original(&doc, &o.package, &o.stories, &read).unwrap();
+    let out = export_over_original(&doc, &o.doc, &o.package, &o.stories, &read).unwrap();
     assert_eq!(out.patched_stories, 1);
     assert!(comparable(&read(&out.bytes).unwrap().document) == comparable(&doc));
 }

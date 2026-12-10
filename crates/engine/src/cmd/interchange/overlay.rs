@@ -2,28 +2,30 @@
 //! or with DesignCraft's own writer when the package can't carry the document as it is now.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 use std::sync::Arc;
 
 use designcraft_doc::{Document, StoryId};
-use designcraft_idml::{ExportOptions, Imported};
+use designcraft_idml::ExportOptions;
 
-use super::{idml_bytes, import_report_with_previews};
+use super::{glyph_char, idml_bytes};
 use crate::Result;
 
 /// The largest package that is kept with a document.
 const MAX_KEPT_BYTES: usize = 256 << 20;
 
-/// The IDML package a document was opened from, as it was opened, with what reading it again the
-/// way opening did needs.
+/// The IDML package a document was opened from, as it was opened, with the document it gave and
+/// what reading it again needs. Linked files are not read again: they may have changed or gone
+/// since, which is no change of the document.
 pub struct OpenedPackage {
     bytes: Vec<u8>,
     from_indd: bool,
     converter_warnings: Vec<String>,
     /// Each story's IDML `Self` → its id in the imported document.
     stories: BTreeMap<String, StoryId>,
-    /// The file it was read from, beside which its linked images were looked for.
-    file: Option<String>,
+    /// The document as it opened. It shares its parts with the document being edited.
+    opened: Document,
+    /// Each linked file opening read → its stand-in ([`designcraft_idml::link_stand_in`]).
+    read_links: HashMap<String, Vec<u8>>,
     /// What opening showed for linked files it couldn't read (graphic `Self` → image).
     previews: HashMap<String, Arc<Vec<u8>>>,
 }
@@ -42,13 +44,14 @@ impl OpenedPackage {
         from_indd: bool,
         converter_warnings: Vec<String>,
         story_ids: &HashMap<String, StoryId>,
-        package: Option<&Path>,
+        opened: &Document,
+        read_links: HashMap<String, Vec<u8>>,
         previews: HashMap<String, Arc<Vec<u8>>>,
     ) -> Option<Arc<Self>> {
         (bytes.len() <= MAX_KEPT_BYTES).then(|| {
             let stories = story_ids.iter().map(|(name, id)| (name.clone(), *id)).collect();
-            let file = package.and_then(Path::to_str).map(str::to_string);
-            Arc::new(OpenedPackage { bytes, from_indd, converter_warnings, stories, file, previews })
+            let opened = opened.clone();
+            Arc::new(OpenedPackage { bytes, from_indd, converter_warnings, stories, opened, read_links, previews })
         })
     }
 }
@@ -67,13 +70,11 @@ pub struct OverlayReport {
 /// changed in are copied as they are and text edits are patched in. When anything else changed,
 /// the whole document is written by DesignCraft's IDML writer, and a warning names the cause.
 pub fn export_idml_overlay(doc: &Document, source: &OpenedPackage) -> Result<(Vec<u8>, OverlayReport)> {
-    let file = source.file.as_deref().map(Path::new);
     let import = |bytes: &[u8]| {
-        import_report_with_previews(bytes, file, &source.previews)
-            .map(|(document, warnings, story_ids)| Imported { document, warnings, story_ids, style_warnings: Default::default() })
-            .map_err(|e| e.to_string())
+        let read = |link: &str| source.read_links.get(link).cloned();
+        designcraft_idml::import_idml_report_with_fonts(bytes, &read, &source.previews, &glyph_char).map_err(|e| e.to_string())
     };
-    match designcraft_idml::overlay_export::export_over_original(doc, &source.bytes, &source.stories, &import) {
+    match designcraft_idml::overlay_export::export_over_original(doc, &source.opened, &source.bytes, &source.stories, &import) {
         Ok(out) => Ok((out.bytes, OverlayReport { kept: true, patched_stories: out.patched_stories, warnings: notices(source) })),
         Err(cause) => rewrite(doc, source, &ExportOptions::default(), &cause.to_string()),
     }

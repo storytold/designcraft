@@ -27,6 +27,22 @@ impl Opened {
         Opened { session, package, dir }
     }
 
+    /// [`Opened::new`] with `logo.png`, beside the package, linked from two frames.
+    fn with_linked_image(name: &str) -> Opened {
+        let mut o = Opened::new(name);
+        let image = o.dir.join("logo.png");
+        write_png(&image, 2);
+        for x in [0, 100] {
+            o.session.execute("file.place", &json!({"path": image, "x": x, "y": 0, "width": 72})).unwrap();
+        }
+        let (package, _) = o.export(json!({"rewrite": true, "embedImages": false}));
+        std::fs::write(o.dir.join("in.idml"), &package).unwrap();
+        o.session = Session::new();
+        o.session.execute("file.open", &json!({"path": o.dir.join("in.idml")})).unwrap();
+        o.package = package;
+        o
+    }
+
     fn export(&mut self, params: Value) -> (Vec<u8>, Value) {
         let result = self.session.execute("file.exportIdml", &params).unwrap();
         (base64_decode(result["base64"].as_str().unwrap()), result)
@@ -45,6 +61,11 @@ impl Drop for Opened {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+fn write_png(path: &std::path::Path, side: u32) {
+    let png = designcraft_render::Rendered { width: side, height: side, pixels: vec![200; (side * side * 4) as usize] }.to_png();
+    std::fs::write(path, png).unwrap();
 }
 
 /// The names of the entries of `b` whose bytes differ from the entry of `a` of the same name.
@@ -114,4 +135,35 @@ fn a_document_not_opened_from_a_package_reports_nothing_about_one() {
     s.execute("file.newSample", &json!({})).unwrap();
     let result = s.execute("file.exportIdml", &json!({})).unwrap();
     assert!(result["original"].is_null() && result["warnings"].is_null(), "{result}");
+}
+
+#[test]
+fn a_linked_file_that_changed_or_went_since_opening_is_no_edit() {
+    let mut o = Opened::with_linked_image("linked");
+    let image = o.dir.join("logo.png");
+    for change in ["replaced", "removed"] {
+        if change == "replaced" {
+            write_png(&image, 5);
+        } else {
+            std::fs::remove_file(&image).unwrap();
+        }
+        let (out, result) = o.export(json!({}));
+        assert_eq!(result["original"], json!({"kept": true, "patchedStories": 0}), "{change}: {result}");
+        assert!(out == o.package, "{change}");
+    }
+    o.type_into_a_story();
+    let (out, result) = o.export(json!({}));
+    assert_eq!(result["original"], json!({"kept": true, "patchedStories": 1}), "{result}");
+    let changed = differing(&o.package, &out);
+    assert!(changed.len() == 1 && changed[0].starts_with("Stories/"), "{changed:?}");
+}
+
+#[test]
+fn updating_a_link_is_an_edit() {
+    let mut o = Opened::with_linked_image("updated");
+    write_png(&o.dir.join("logo.png"), 5);
+    o.session.execute("links.update", &json!({})).unwrap();
+    let (_, result) = o.export(json!({}));
+    assert_eq!(result["original"]["kept"], false, "{result}");
+    assert!(result["warnings"].to_string().contains("placed graphics"), "{result}");
 }
