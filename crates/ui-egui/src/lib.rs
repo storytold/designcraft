@@ -166,6 +166,15 @@ struct ShotRequest {
     slot: Option<craft_ui::runtime::windows::ScreenshotSlot>,
 }
 
+/// What a document's remembered PDF export name is keyed by (#2712): the file the document was
+/// saved under, so closing and reopening it in the session finds the name again, or the document's
+/// uid while it has no file of its own.
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) enum PdfExportNameKey {
+    File(std::path::PathBuf),
+    Open(u64),
+}
+
 /// A save that waits for the checks of document `uid`'s linked files ([`DesignApp::waiting_save`]).
 pub(crate) struct WaitingSave {
     pub(crate) uid: u64,
@@ -197,10 +206,18 @@ pub struct DesignApp {
     pub views: HashMap<u64, View>,
     /// Layout ▸ Go Back / Go Forward, by view (like `views`).
     pub(crate) page_history: HashMap<u64, page_history::PageHistory>,
-    /// The stem (name without extension) each document's PDF export was last saved under
-    /// (#2712): the document's next export proposes that name instead of the document's. Like
-    /// `views` and `page_history`, session state, not persisted.
-    pub(crate) pdf_export_names: HashMap<u64, String>,
+    /// The file name each document's PDF export was last saved under (#2712): its next export
+    /// proposes that name instead of the document's. Keyed by the file the document was saved
+    /// under, so closing and reopening it in the session finds the name again; a document without
+    /// a file of its own is keyed by its uid, and a name remembered there moves to the file's key
+    /// when the document is first saved. Where a save is a download the name it went under is no
+    /// file, so there it stays keyed by the uid. Like `views` and `page_history`, session state, not
+    /// persisted.
+    pub(crate) pdf_export_names: HashMap<PdfExportNameKey, String>,
+    /// The canonical path each open document's file has, cached for `pdf_export_names`' key
+    /// (#2712): filled where the document was opened or saved, because resolving a path can block
+    /// on an unreachable share and the export-name proposal must not do that on the UI thread.
+    pub(crate) pdf_export_file_keys: HashMap<u64, std::path::PathBuf>,
     /// The canvas cache and rect of the pane in `pane` (the other pane's are in `other_pane`).
     pub canvas: CanvasCache,
     /// Native link checks run separately because an unavailable network share may block for an

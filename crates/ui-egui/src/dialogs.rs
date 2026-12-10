@@ -2612,15 +2612,21 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             let title = d.s("title");
             // Without a title the file is named after the document — or, when the document has
-            // been exported under another name before (#2712), after that name — and the PDF's
-            // title comes from File Info.
+            // been exported under another name before (#2712), after that name unchanged — and
+            // the PDF's title comes from File Info.
             let doc_name = app.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
             if !title.is_empty() {
                 params["title"] = json!(title);
             }
-            let remembered = app.pdf_export_stem().map(str::to_owned);
-            let stem = if !title.is_empty() { title } else { remembered.unwrap_or(doc_name) };
-            let name = if stem.is_empty() { "Export.pdf".to_string() } else { format!("{stem}.pdf") };
+            let name = if !title.is_empty() {
+                format!("{title}.pdf")
+            } else if let Some(remembered) = app.pdf_export_name() {
+                remembered.to_owned()
+            } else if doc_name.is_empty() {
+                "Export.pdf".to_string()
+            } else {
+                format!("{doc_name}.pdf")
+            };
             app.ask_save(&name, Bound::Document, move |app, path| crate::menus::export_pdf(app, &with_path(&params, "path", path)))
         }
         _ => confirm_part4(app, d),

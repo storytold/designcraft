@@ -37,6 +37,18 @@ impl DesignApp {
         }
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         self.after_engine();
+        // Where a save or an open gave the document its file, that path is resolved once here, in
+        // the I/O path that just ran (#2712): resolving can block on an unreachable share, and the
+        // export-name proposal reads the cache alone rather than paying that on the UI thread. A
+        // save also moves the name remembered while the document had none to that file's key, so a
+        // pre-save export's name is proposed after the save and nothing is left under the uid for
+        // another file to pick up.
+        if r.is_ok() && matches!(id, "file.save" | "file.saveAs" | "file.open" | "file.openIdml" | "file.openBytes") {
+            self.cache_pdf_export_file_key();
+            if matches!(id, "file.save" | "file.saveAs") {
+                self.settle_pdf_export_name();
+            }
+        }
         match &r {
             Err(e) => self.status(e.clone()),
             // Copied text goes to the system clipboard too, whichever way Copy was chosen.

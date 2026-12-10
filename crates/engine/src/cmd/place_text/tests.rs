@@ -412,3 +412,128 @@ fn autoflow_counts_a_break_and_the_start_option_it_meets_once() {
     assert_eq!(designcraft_compose::compose_story(&d, sid, &Default::default()).overset_at, None);
     assert!(d.next_id - ids < 2000, "{} ids", d.next_id - ids);
 }
+
+/// Placing a Word file's footnotes follows the placement's style choices, as its body does: a
+/// mapped style (Customize Style Import) is the document's style in the footnotes too, and Remove
+/// Styles and Formatting clears the footnotes' styles and formatting.
+#[test]
+fn word_footnotes_follow_style_mapping_and_remove_styles() {
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+           <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/></w:style></w:styles>"#
+    );
+    let document =
+        format!(r#"<w:document {W}><w:body><w:p><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p></w:body></w:document>"#);
+    let footnotes = format!(
+        r#"<w:footnotes {W}><w:footnote w:id="1"><w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>
+           <w:r><w:footnoteRef/></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>Note</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+    let b64 = super::super::file::base64_encode(&super::word_package_with_footnotes(&document, &styles, &footnotes));
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Notes"})).unwrap();
+    let note = |s: &Session, r: &Value| s.doc().unwrap().doc.story(StoryId(r["story"].as_u64().unwrap())).unwrap().notes[0].text.clone();
+
+    let r = s.execute("file.place", &json!({"base64": b64, "name": "a.docx", "styleMap": {"Footnote Text": "Notes"}})).unwrap();
+    assert_eq!(note(&s, &r).paras[0].style, "Notes", "the footnote takes the mapped style");
+    assert!(s.doc().unwrap().doc.styles.para("Footnote Text").is_none(), "a mapped style isn't imported");
+
+    let r = s.execute("file.place", &json!({"base64": b64, "name": "a.docx", "removeStyles": true, "rect": [72, 400, 300, 500]})).unwrap();
+    let n = note(&s, &r);
+    assert_eq!(n.paras[0].style, designcraft_doc::story::BASIC_PARAGRAPH, "Remove Styles clears the footnote's style");
+    assert_eq!(n.format_after(0).over.font_style, None, "and its local formatting");
+}
+
+/// A Word file with two numbered lists (numIds 1 and 2) and `body` in its document.
+fn numbered_word_file(body: &str) -> Vec<u8> {
+    use std::io::Write;
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let numbering = format!(
+        r#"<w:numbering {W}>
+          <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+          <w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+          <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+          <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>
+        </w:numbering>"#
+    );
+    let document = format!(r#"<w:document {W}><w:body>{body}</w:body></w:document>"#);
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default();
+    for (n, c) in [
+        ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_string()),
+        ("word/_rels/document.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#.to_string()),
+        ("word/document.xml", document),
+        ("word/numbering.xml", numbering),
+    ] {
+        w.start_file(n, o).unwrap();
+        w.write_all(c.as_bytes()).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// A Word paragraph in list `num`, empty when `text` is.
+fn word_item(num: &str, text: &str) -> String {
+    let run = if text.is_empty() { String::new() } else { format!("<w:r><w:t>{text}</w:t></w:r>") };
+    format!(r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{num}"/></w:numPr></w:pPr>{run}</w:p>"#)
+}
+
+/// The labels of the lines a Word file autoflowed from the first page composes to: the generated
+/// glyphs at each line's start.
+fn placed_word_labels(bytes: &[u8]) -> Vec<String> {
+    let mut s = crate::Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(bytes), "name": "lists.docx", "page": 1, "autoflow": true})).unwrap();
+    let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+    let d = s.doc().unwrap().doc.clone();
+    let cs = designcraft_compose::compose_story(&d, sid, &Default::default());
+    cs.frames
+        .iter()
+        .flat_map(|f| &f.lines)
+        .map(|l| l.glyphs.iter().take_while(|g| g.len == 0).filter(|g| g.visible).map(|g| g.rendered_char).collect())
+        .collect()
+}
+
+/// A Word file whose numbered lists are separated by a plain paragraph is numbered as Word numbers
+/// it once composed (#3732): a new list starts at 1, and the first list carries on after it,
+/// counting the empty items Word numbers.
+#[test]
+fn word_lists_after_a_plain_paragraph_compose_with_their_own_numbers() {
+    // Word numbers the empty item (3.), which the paragraph after it replaces in the story.
+    let body = [
+        word_item("1", "a"),
+        word_item("1", "b"),
+        word_item("1", ""),
+        "<w:p><w:r><w:t>Between</w:t></w:r></w:p>".to_string(),
+        word_item("2", "c"),
+        word_item("1", "d"),
+        word_item("1", ""),
+        word_item("1", "e"),
+    ]
+    .concat();
+    assert_eq!(placed_word_labels(&numbered_word_file(&body)), ["1.", "2.", "", "1.", "4.", "6."]);
+}
+
+/// Word numbers an empty item that a table follows or that starts the story, which composition
+/// doesn't number: the item after it still composes with the number after the empty one (#3732).
+#[test]
+fn word_items_after_an_empty_item_before_a_table_or_at_the_start_keep_their_numbers() {
+    let table = "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
+    let body = [word_item("1", "a"), word_item("1", "b"), word_item("1", ""), table.to_string(), word_item("1", "c")].concat();
+    // The table's line has no label.
+    assert_eq!(placed_word_labels(&numbered_word_file(&body)), ["1.", "2.", "", "4."]);
+
+    let body = [word_item("1", ""), word_item("1", "a"), word_item("1", "b")].concat();
+    // The empty first paragraph stays, with no number.
+    assert_eq!(placed_word_labels(&numbered_word_file(&body)), ["", "2.", "3."]);
+}
+
+/// Word gives an item with a page break inside it one number; the story ends the paragraph at the
+/// break, and the part after it carries no number of its own, so the next item keeps Word's (#3732).
+#[test]
+fn word_item_with_a_page_break_inside_keeps_one_number() {
+    let broken = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>A</w:t><w:br w:type="page"/><w:t>continued</w:t></w:r></w:p>"#;
+    let body = [broken.to_string(), "<w:p><w:r><w:t>Between</w:t></w:r></w:p>".to_string(), word_item("1", "b")].concat();
+    // The continued part and the plain paragraph have no label.
+    assert_eq!(placed_word_labels(&numbered_word_file(&body)), ["1.", "", "", "2."]);
+}
