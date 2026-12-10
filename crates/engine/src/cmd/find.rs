@@ -738,10 +738,14 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             };
             edits.sort_by_key(|(range, _)| range.start);
             let Some(st) = d.text_story_mut(sid, cell) else { continue };
-            for (range, new) in edits.iter().rev() {
+            for (range, new) in edits.iter_mut().rev() {
                 let changed = if format_only {
                     range.clone()
                 } else {
+                    // A column, frame or page break ends its paragraph (story.rs contract).
+                    if new.contains(designcraft_doc::is_break_char) {
+                        *new = designcraft_doc::end_paragraphs_at_breaks(new, st.text.get(range.end..).and_then(|t| t.chars().next()));
+                    }
                     st.replace(range.clone(), new);
                     range.start..range.start + new.len()
                 };

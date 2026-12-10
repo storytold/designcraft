@@ -1315,7 +1315,13 @@ mod tests {
             let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
             s.execute("find.change", &json!({"find": "X", "change": code, "grep": false})).unwrap();
             let out = s.doc().unwrap().doc.story(sid).unwrap().text.clone();
-            assert_eq!(out.chars().count(), 1, "Text token {code:?} produced {out:?}");
+            let expected_chars = if out.chars().next().is_some_and(designcraft_doc::is_break_char) {
+                assert!(out.ends_with('\n'), "break token {code:?} must end its paragraph: {out:?}");
+                2
+            } else {
+                1
+            };
+            assert_eq!(out.chars().count(), expected_chars, "Text token {code:?} produced {out:?}");
             assert_ne!(out, code, "Text token {code:?} stayed raw");
             assert_eq!(s.execute("find.find", &json!({"find": code, "grep": false})).unwrap().as_array().map(Vec::len), Some(1), "find {code:?}");
         }
