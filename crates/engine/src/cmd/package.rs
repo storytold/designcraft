@@ -358,7 +358,12 @@ fn write_links(
         let path = dir.join(&name);
         root.write(&path, bytes.as_slice())?;
         // `dir` may be relative; links are read from the document, not from where this ran.
-        let full = std::path::absolute(&path).map_err(|e| path_error(&path, e))?;
+        let mut full = std::path::absolute(&path).map_err(|e| path_error(&path, e))?;
+        // A `..` left in it (Unix) was taken through any link before it when the file was
+        // written, but may be taken by name when the link is read: store where the copy is.
+        if full.components().any(|c| c == std::path::Component::ParentDir) {
+            full = std::fs::canonicalize(dir).map_err(|e| path_error(dir, e))?.join(&name);
+        }
         let mut na = (**a).clone();
         let link = match relative_to {
             Some(folder) => format!("{folder}/{name}"),
