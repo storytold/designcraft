@@ -104,13 +104,17 @@ impl Exporter<'_> {
     /// The structure tree: stories (paragraphs and grouped lists, its frames in thread order of
     /// appearance) and figures, in the order they first appear. The story of an anchored text frame
     /// is read where it is anchored, inside the paragraph that holds its anchor. `links` are the
-    /// link annotations of each paragraph.
-    pub(super) fn tag_tree(&mut self, mut links: HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>>) -> TagTree {
+    /// link annotations of each paragraph, `language` the document's.
+    pub(super) fn tag_tree(
+        &mut self,
+        mut links: HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>>,
+        language: Option<&'static str>,
+    ) -> TagTree {
         let mut tree = TagTree::new();
         for e in std::mem::take(&mut self.tags) {
             match e {
                 TagEntry::Story(sid) => {
-                    for g in self.story_elements(sid, 0, &mut links) {
+                    for g in self.story_elements(sid, 0, &mut links, language) {
                         tree.push(g);
                     }
                 }
@@ -121,7 +125,7 @@ impl Exporter<'_> {
         // end, so that all marked content has a parent.
         while let Some((_, nested)) = self.anchored_tags.pop_first() {
             for (_, sid) in nested {
-                for g in self.story_elements(sid, 0, &mut links) {
+                for g in self.story_elements(sid, 0, &mut links, language) {
                     tree.push(g);
                 }
             }
@@ -139,11 +143,13 @@ impl Exporter<'_> {
         sid: designcraft_doc::StoryId,
         depth: usize,
         links: &mut HashMap<(designcraft_doc::StoryId, usize), Vec<Identifier>>,
+        inherited: Option<&'static str>,
     ) -> Vec<TagGroup> {
         // As deep as drawing nests items.
         const NESTING: usize = 64;
         let doc = self.doc;
         let story = doc.story(sid);
+        let languages = self.story_languages(sid);
         let para = |at: usize| story.map_or(0, |st| st.para_at(at.min(st.len())));
         let mut anchored = if depth < NESTING { self.anchored_tags.remove(&sid).unwrap_or_default() } else { Vec::new() };
         anchored.sort_by_key(|&(at, _)| at);
@@ -188,7 +194,7 @@ impl Exporter<'_> {
             let tag = pf.and_then(|p| doc.styles.export_tag(&p.style, false)).map(|e| e.tag.as_str()).unwrap_or("");
             let list_spec = pf.and_then(|p| para_list_spec(doc, p, tag));
             let (mut lbl_runs, body_runs): (Vec<_>, Vec<_>) = runs.into_iter().partition(|r| r.list_label);
-            let kind: krilla::tagging::TagKind = if list_spec.is_some() {
+            let mut kind: krilla::tagging::TagKind = if list_spec.is_some() {
                 Tag::LBody.into()
             } else {
                 match tag {
@@ -204,6 +210,11 @@ impl Exporter<'_> {
                     _ => Tag::P.into(),
                 }
             };
+            // `/Lang` only where it differs from what the element inherits.
+            let language = languages.para(pi).or(inherited);
+            if language != inherited {
+                kind.set_lang(language.map(str::to_string));
+            }
             let mut g = TagGroup::new(kind);
             if list_spec.is_none() {
                 for r in lbl_runs.drain(..) {
@@ -215,14 +226,14 @@ impl Exporter<'_> {
             let mut here = anchored.iter().filter(|&&(at, _)| para(at) == pi).peekable();
             for r in body_runs {
                 while let Some(&(_, nested)) = here.next_if(|&&(at, _)| at < r.first) {
-                    for c in self.story_elements(nested, depth + 1, links) {
+                    for c in self.story_elements(nested, depth + 1, links, language) {
                         g.push(c);
                     }
                 }
                 g.push(r.id);
             }
             for &(_, nested) in here {
-                for c in self.story_elements(nested, depth + 1, links) {
+                for c in self.story_elements(nested, depth + 1, links, language) {
                     g.push(c);
                 }
             }

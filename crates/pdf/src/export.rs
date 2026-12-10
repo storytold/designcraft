@@ -124,6 +124,8 @@ pub(crate) struct Exporter<'a> {
     pub(crate) text_area: Option<Rect>,
     /// Marked content of each (story, paragraph index), with the first byte each one shows.
     pub(crate) para_tags: HashMap<(designcraft_doc::StoryId, usize), Vec<ParaTag>>,
+    /// The languages of the stories tagged so far.
+    pub(crate) languages: HashMap<designcraft_doc::StoryId, Arc<crate::lang::StoryLanguages>>,
 }
 
 /// One marked-content run of a paragraph, its first story byte and whether it is a list label.

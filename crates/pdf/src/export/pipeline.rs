@@ -240,7 +240,8 @@ fn export_with_form_fields(
     let created = opts.created.or_else(export_time);
     let metadata = Metadata { created: created.map(date_time), ..file_info_metadata(doc, opts.title.as_deref(), opts.author.as_deref()) };
     let display_doc_title = metadata.title.as_deref().is_some_and(|title| !title.trim().is_empty());
-    let mut writer = Writer::new(settings, metadata);
+    let language = if opts.tagged { crate::lang::document_language(doc) } else { None };
+    let mut writer = Writer::new_with_language(settings, metadata, language.map(str::to_string));
     let pdf = writer.document_mut();
 
     let mut ex = Exporter {
@@ -282,6 +283,7 @@ fn export_with_form_fields(
         anchored_tags: std::collections::BTreeMap::new(),
         text_area: None,
         para_tags: HashMap::new(),
+        languages: HashMap::new(),
     };
     if ex.rgb_only {
         ex.warn("PDF/A: CMYK colours were converted to RGB (no CMYK output intent profile is available yet)");
@@ -336,7 +338,7 @@ fn export_with_form_fields(
         page.finish();
     }
     if opts.tagged {
-        pdf.set_tag_tree(ex.tag_tree(link_tags));
+        pdf.set_tag_tree(ex.tag_tree(link_tags, language));
     }
     ex.check_placed_versions()?;
     if let Some(error) = ex.layer_error {

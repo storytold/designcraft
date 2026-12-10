@@ -39,6 +39,7 @@
 mod export;
 mod gradient_inks;
 pub mod inks;
+mod lang;
 mod links;
 mod marks;
 mod text;
