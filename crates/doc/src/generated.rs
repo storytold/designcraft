@@ -1,0 +1,168 @@
+//! The text composition generates (list labels and cross-references), for exports that write a
+//! story's text rather than its composed lines.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use crate::numbering::NumberStarts;
+use crate::story::ParaFormat;
+use crate::{CrossRef, Document, ListCounter, ListType, ParaProps, Story, XREF_MARK, xref};
+
+/// Bytes of generated text one export may write: one long paragraph or stored value referenced
+/// many times would otherwise multiply into the output.
+pub const MAX_GENERATED_BYTES: usize = 64 * 1024 * 1024;
+
+/// `s`, taken from the `left` bytes an export may still generate; empty when it doesn't fit.
+pub fn within(s: String, left: &mut usize) -> String {
+    match left.checked_sub(s.len()) {
+        Some(rest) => {
+            *left = rest;
+            s
+        }
+        None => String::new(),
+    }
+}
+
+/// The list labels of a story's paragraphs, numbered as composition numbers them
+/// ([`ListCounter`]): through the story, so a paragraph outside the list, an empty one or a table
+/// between numbered paragraphs doesn't restart the count. Empty and tracked-deleted paragraphs
+/// take no label, nor a number, nor does a table's own paragraph in the default list. A named
+/// list counts its own paragraphs, after those of the stories before when it continues across
+/// stories.
+pub struct ListLabels<'a> {
+    doc: &'a Document,
+    st: &'a Story,
+    deleted: Vec<bool>,
+    unnamed: ListCounter,
+    named: HashMap<String, ListCounter>,
+    /// A story's paragraphs mostly repeat a few formats: the first few are resolved once each.
+    resolved: Vec<(&'a ParaFormat, ParaProps)>,
+}
+
+impl<'a> ListLabels<'a> {
+    /// `ranges` are `st`'s paragraphs.
+    pub fn new(doc: &'a Document, st: &'a Story, ranges: &[Range<usize>]) -> Self {
+        ListLabels { doc, st, deleted: st.deleted_paras(ranges), unnamed: ListCounter::default(), named: HashMap::new(), resolved: Vec::new() }
+    }
+
+    /// Counts paragraph `k` (the bytes `r`) and returns its label, if it has one and it is
+    /// `wanted`. Call for every paragraph, in order.
+    pub fn next<'s>(&mut self, k: usize, r: &Range<usize>, wanted: bool, starts: &dyn Fn() -> &'s NumberStarts) -> Option<String> {
+        const KEPT: usize = 32;
+        if r.is_empty() || self.deleted.get(k).copied().unwrap_or(false) {
+            return None;
+        }
+        let f = self.st.paras.get(k)?;
+        let local;
+        let pp = match self.resolved.iter().position(|(g, _)| g.style == f.style && g.para == f.para) {
+            Some(i) => &self.resolved.get(i)?.1,
+            None if self.resolved.len() < KEPT => {
+                self.resolved.push((f, self.doc.styles.resolve_para(f).0));
+                &self.resolved.last()?.1
+            }
+            None => {
+                local = self.doc.styles.resolve_para(f).0;
+                &local
+            }
+        };
+        match pp.list_type {
+            ListType::None => None,
+            ListType::Bullets => wanted.then(|| pp.bullet_label()),
+            ListType::Numbers => {
+                let counter = if pp.list_name.is_empty() {
+                    if self.st.para_table(k).is_some() {
+                        return None;
+                    }
+                    &mut self.unnamed
+                } else {
+                    let (doc, st) = (self.doc, self.st);
+                    self.named.entry(pp.list_name.clone()).or_insert_with(|| {
+                        let continues = doc.settings.lists.iter().any(|l| l.name == pp.list_name && l.continue_across_stories);
+                        if continues { starts().list(st.id, &pp.list_name) } else { Default::default() }
+                    })
+                };
+                counter.advance(pp);
+                wanted.then(|| pp.number_label_in(counter))
+            }
+        }
+    }
+}
+
+/// The cross-references of one story, found by the byte offsets of their marks.
+pub struct StoryXrefs<'a> {
+    doc: &'a Document,
+    st: &'a Story,
+    marks: Vec<usize>,
+}
+
+impl<'a> StoryXrefs<'a> {
+    pub fn new(doc: &'a Document, st: &'a Story) -> Self {
+        let marks = if st.xrefs.is_empty() { Vec::new() } else { st.text.match_indices(XREF_MARK).map(|(i, _)| i).collect() };
+        StoryXrefs { doc, st, marks }
+    }
+
+    /// What the cross-reference marked at byte `pos` shows, with the page it holds
+    /// ([`CrossRef::page`]), taken from `left` ([`within`]).
+    pub fn shown<'s>(&self, pos: usize, starts: &dyn Fn() -> &'s NumberStarts, left: &mut usize) -> String {
+        let x = self.marks.binary_search(&pos).ok().and_then(|k| self.st.xrefs.get(k));
+        let Some(x) = x.filter(|_| *left > 0) else { return String::new() };
+        let text = self.doc.shown_xref(x, x.page.as_deref(), starts, *left);
+        within(text.unwrap_or_default(), left)
+    }
+
+    /// The visible text of `r` (`spans`: [`Document::visible_spans`] of the story) with each
+    /// cross-reference mark replaced by what it shows. Other markers stay.
+    pub fn visible_text<'s>(&self, spans: &[Range<usize>], r: Range<usize>, starts: &dyn Fn() -> &'s NumberStarts, left: &mut usize) -> String {
+        let mut out = String::new();
+        for s in spans.iter().skip(spans.partition_point(|s| s.end <= r.start)).take_while(|s| s.start < r.end) {
+            let a = s.start.max(r.start);
+            for (i, c) in self.st.text.get(a..s.end.min(r.end)).unwrap_or_default().char_indices() {
+                if c == XREF_MARK {
+                    out.push_str(&self.shown(a + i, starts, left));
+                } else {
+                    out.push(c);
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Document {
+    /// What cross-reference `x` shows when its destination is on the page named `page`: "??" when
+    /// the destination is gone, unless the text was edited. `None` when it is over `max` bytes.
+    pub fn shown_xref<'s>(&self, x: &CrossRef, page: Option<&str>, starts: &dyn Fn() -> &'s NumberStarts, max: usize) -> Option<String> {
+        // Edited text stays as typed; its page numbers still follow the destination, or show the
+        // page last shown when the destination is gone (as in InDesign).
+        if let Some(t) = &x.text {
+            let live = page.filter(|_| self.xref_values_with(x.target, starts).is_some());
+            let page = live.or(x.page.as_deref()).unwrap_or("?");
+            let len = t.matches(xref::PAGE_NUM_BLOCK).count().saturating_mul(page.len()).saturating_add(t.len());
+            return (len <= max).then(|| xref::expand_edited(t, page));
+        }
+        let Some(mut v) = self.xref_values_with(x.target, starts) else { return Some("??".into()) };
+        v.page = page.unwrap_or("?").to_string();
+        let def = self.xref_format(&x.format).map_or("<fullPara />", |f| f.definition.as_str());
+        xref::expand_within(def, &v, max)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::NewDocument;
+
+    /// A long destination referenced many times can't grow past what is left.
+    #[test]
+    fn cross_reference_text_stays_within_the_budget() {
+        let doc = Document::new(&NewDocument::default());
+        let x = CrossRef { target: 0, format: String::new(), text: Some("<pageNum />".repeat(100)), page: Some("12345678901234567890".into()) };
+        let starts = doc.number_starts();
+        assert!(doc.shown_xref(&x, None, &|| &starts, 100).is_none());
+        let v = xref::XrefValues { para: "long ".repeat(100), ..Default::default() };
+        assert!(xref::expand_within(&"<paraText />".repeat(100), &v, 1000).is_none());
+        let mut left = 3;
+        assert_eq!(within("four".into(), &mut left), "");
+        assert_eq!(left, 3);
+    }
+}

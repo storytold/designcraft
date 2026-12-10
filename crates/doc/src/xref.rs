@@ -95,6 +95,11 @@ pub struct XrefValues {
 
 /// Expand a format definition.
 pub fn expand(definition: &str, v: &XrefValues) -> String {
+    expand_within(definition, v, usize::MAX).unwrap_or_default()
+}
+
+/// [`expand`], giving up (`None`) once the text is over `max` bytes.
+pub fn expand_within(definition: &str, v: &XrefValues, max: usize) -> Option<String> {
     let mut out = String::new();
     let mut rest = definition;
     while let Some(i) = rest.find('<') {
@@ -131,9 +136,12 @@ pub fn expand(definition: &str, v: &XrefValues) -> String {
             _ => out.push_str(&rest[i..i + j + 1]),
         }
         rest = &rest[i + j + 1..];
+        if out.len() > max {
+            return None;
+        }
     }
     out.push_str(rest);
-    typographic_quotes(&out)
+    Some(typographic_quotes(&out)).filter(|s| s.len() <= max)
 }
 
 /// Byte index of the `>` that ends the tag starting at `s`, skipping quoted attribute values.
@@ -439,11 +447,7 @@ impl Document {
     }
 
     /// The label of numbered paragraph `pi` of `st` (`ranges` are its paragraphs), numbered as
-    /// composition numbers it ([`crate::ListCounter`]): through the story, so a paragraph outside
-    /// the list, an empty one or a table between numbered paragraphs doesn't restart the count.
-    /// Empty and tracked-deleted paragraphs take no number, nor does a table's own paragraph in the
-    /// default list. A named list counts its own paragraphs, after those of the stories before when
-    /// it continues across stories.
+    /// [`crate::generated::ListLabels`] numbers it.
     fn paragraph_number<'s>(
         &self,
         st: &Story,
@@ -451,50 +455,12 @@ impl Document {
         pi: usize,
         starts: &dyn Fn() -> &'s crate::numbering::NumberStarts,
     ) -> String {
-        let mut unnamed = crate::ListCounter::default();
-        let mut named: std::collections::HashMap<String, crate::ListCounter> = std::collections::HashMap::new();
-        let mut label = String::new();
-        // A story's paragraphs mostly repeat a few formats: the first few are resolved once each.
-        const KEPT: usize = 32;
-        let mut resolved: Vec<(&crate::story::ParaFormat, crate::ParaProps)> = Vec::new();
-        let deleted = st.deleted_paras(ranges);
+        let mut labels = crate::generated::ListLabels::new(self, st, ranges);
+        let mut label = None;
         for (k, r) in ranges.iter().enumerate().take(pi + 1) {
-            if r.is_empty() || deleted[k] {
-                continue;
-            }
-            let f = &st.paras[k];
-            let local;
-            let pp = match resolved.iter().position(|(g, _)| g.style == f.style && g.para == f.para) {
-                Some(i) => &resolved[i].1,
-                None if resolved.len() < KEPT => {
-                    resolved.push((f, self.styles.resolve_para(f).0));
-                    &resolved[resolved.len() - 1].1
-                }
-                None => {
-                    local = self.styles.resolve_para(f).0;
-                    &local
-                }
-            };
-            if pp.list_type != crate::ListType::Numbers {
-                continue;
-            }
-            let counter = if pp.list_name.is_empty() {
-                if st.para_table(k).is_some() {
-                    continue;
-                }
-                &mut unnamed
-            } else {
-                named.entry(pp.list_name.clone()).or_insert_with(|| {
-                    let continues = self.settings.lists.iter().any(|l| l.name == pp.list_name && l.continue_across_stories);
-                    if continues { starts().list(st.id, &pp.list_name) } else { Default::default() }
-                })
-            };
-            counter.advance(pp);
-            if k == pi {
-                label = pp.number_label_in(counter);
-            }
+            label = labels.next(k, r, k == pi, starts);
         }
-        label
+        label.unwrap_or_default()
     }
 
     pub fn xref_format(&self, name: &str) -> Option<&XrefFormat> {

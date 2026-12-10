@@ -90,16 +90,8 @@ pub fn xref_text(doc: &Document, x: &xref::CrossRef, index: Option<&XrefIndex>) 
 /// [`xref_text`] with `starts`, the document's numbering starts, asked for only when a
 /// destination's number needs them (composition builds them once for all the references it shows).
 pub(crate) fn xref_text_with<'s>(doc: &Document, x: &xref::CrossRef, index: Option<&XrefIndex>, starts: &dyn Fn() -> &'s NumberStarts) -> String {
-    // Edited text stays as typed; its page numbers still follow the destination, or show the
-    // page last shown when the destination is gone (as in InDesign).
-    if let Some(t) = &x.text {
-        let live = index.filter(|_| doc.xref_values_with(x.target, starts).is_some()).and_then(|i| i.page(x.target));
-        return xref::expand_edited(t, live.or(x.page.as_deref()).unwrap_or("?"));
-    }
-    let Some(mut v) = doc.xref_values_with(x.target, starts) else { return "??".into() };
-    v.page = index.and_then(|i| i.page(x.target)).unwrap_or("?").to_string();
-    let def = doc.xref_format(&x.format).map_or("<fullPara />", |f| f.definition.as_str());
-    xref::expand(def, &v)
+    let page = index.and_then(|i| i.page(x.target));
+    doc.shown_xref(x, page, starts, usize::MAX).unwrap_or_default()
 }
 
 /// Generated text of the cross-references in `range` of `story`, by byte of their mark.

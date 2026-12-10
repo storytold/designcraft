@@ -1,12 +1,13 @@
 //! Story → text files (File › Export of a story): Text Only and Rich Text Format.
 //!
 //! Text Only keeps paragraphs (CRLF), tabs and forced line breaks; tables become tab-separated
-//! rows; markers (footnote references, anchors, index marks) are dropped and page-number markers
+//! rows; list labels and cross-reference text are written out; other markers (footnote references, anchors, index marks) are dropped and page-number markers
 //! become `#`. RTF also keeps fonts, size, bold/italic, underline, strikethrough,
 //! superscript/subscript, alignment, indents and paragraph spacing.
 
+use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, within};
 use designcraft_doc::story::{FORCED_LINE_BREAK, NEXT_PAGE_NUMBER, PAGE_NUMBER, PREV_PAGE_NUMBER, TABLE_ANCHOR};
-use designcraft_doc::{Align, Document, Position, Story};
+use designcraft_doc::{Align, Document, Position, Story, XREF_MARK};
 
 /// Characters of a run as plain text (`None`: dropped).
 fn plain_char(c: char) -> Option<&'static str> {
@@ -20,12 +21,12 @@ fn plain_char(c: char) -> Option<&'static str> {
 
 /// Cells of table `id` as rows of tab-separated cell text (the cells' visible text, nested
 /// tables and notes left out), `nl` between rows.
-fn table_text(doc: &Document, story: &Story, id: u64, nl: &str) -> String {
+fn table_text(doc: &Document, story: &Story, id: u64, nl: &str, left: &mut usize) -> String {
     let Some(t) = story.tables.get(&id) else { return String::new() };
     (0..t.nrows())
         .map(|r| {
             (0..t.ncols())
-                .map(|c| t.cell(r, c).map(|x| plain_text(doc, &x.text).replace("\r\n", " ").replace('\n', " ")).unwrap_or_default())
+                .map(|c| t.cell(r, c).map(|x| story_text(doc, &x.text, left).replace("\r\n", " ").replace('\n', " ")).unwrap_or_default())
                 .collect::<Vec<_>>()
                 .join("\t")
         })
@@ -34,19 +35,32 @@ fn table_text(doc: &Document, story: &Story, id: u64, nl: &str) -> String {
 }
 
 /// Text Only: the story's text as it shows (hidden conditional text and tracked deletions left
-/// out), CRLF between paragraphs.
+/// out), CRLF between paragraphs, with list labels and cross-reference text.
 pub fn plain_text(doc: &Document, story: &Story) -> String {
+    story_text(doc, story, &mut { MAX_GENERATED_BYTES })
+}
+
+/// [`plain_text`], taking generated text from `left`.
+fn story_text(doc: &Document, story: &Story, left: &mut usize) -> String {
     let mut out = String::with_capacity(story.text.len() + 16);
     let spans = doc.visible_spans(story);
-    for (i, r) in story.para_ranges().into_iter().enumerate() {
+    let ranges = story.para_ranges();
+    let mut labels = ListLabels::new(doc, story, &ranges);
+    let xrefs = StoryXrefs::new(doc, story);
+    let numbers = std::cell::OnceCell::new();
+    let starts = || numbers.get_or_init(|| doc.number_starts());
+    for (i, r) in ranges.iter().enumerate() {
         if i > 0 {
             out.push_str("\r\n");
         }
-        for c in Document::visible_text(story, &spans, r).chars() {
+        if let Some(label) = labels.next(i, r, true, &starts) {
+            out.push_str(&within(label, left));
+        }
+        for c in xrefs.visible_text(&spans, r.clone(), &starts, left).chars() {
             match (c, plain_char(c)) {
                 (TABLE_ANCHOR, _) => {
                     if let Some(id) = story.paras.get(i).and_then(|p| p.table) {
-                        out.push_str(&table_text(doc, story, id, "\r\n"));
+                        out.push_str(&table_text(doc, story, id, "\r\n", left));
                     }
                 }
                 (_, Some("")) => out.push(c),
@@ -68,7 +82,14 @@ pub fn rtf(doc: &Document, story: &Story) -> String {
     let styles = &doc.styles;
     let all_runs: Vec<_> = story.runs().collect();
     let mut neutral = craft_rtf::Document::default();
-    for (i, r) in story.para_ranges().into_iter().enumerate() {
+    let ranges = story.para_ranges();
+    let mut labels = ListLabels::new(doc, story, &ranges);
+    let xrefs = StoryXrefs::new(doc, story);
+    let numbers = std::cell::OnceCell::new();
+    let starts = || numbers.get_or_init(|| doc.number_starts());
+    let mut left = MAX_GENERATED_BYTES;
+    for (i, r) in ranges.into_iter().enumerate() {
+        let mut label = labels.next(i, &r, true, &starts);
         let pf = story.paras.get(i).cloned().unwrap_or_default();
         let (pp, base) = styles.resolve_para(&pf);
         let mut para = craft_rtf::Para {
@@ -112,19 +133,24 @@ pub fn rtf(doc: &Document, story: &Story) -> String {
                 font: Some(cp.font_family.clone()),
             };
             let mut text = String::new();
-            for c in story.text[a..b].chars() {
+            for (i, c) in story.text[a..b].char_indices() {
                 match c {
                     TABLE_ANCHOR => {
                         if let Some(id) = pf.table {
-                            text.push_str(&table_text(doc, story, id, "\u{2028}"));
+                            text.push_str(&table_text(doc, story, id, "\u{2028}", &mut left));
                         }
                     }
                     PAGE_NUMBER | NEXT_PAGE_NUMBER | PREV_PAGE_NUMBER => text.push('#'),
+                    XREF_MARK => text.push_str(&xrefs.shown(a + i, &starts, &mut left)),
                     ''..='' => {}
                     c => text.push(c),
                 }
             }
             if !text.is_empty() {
+                // The list label leads the paragraph's first text.
+                if let Some(l) = label.take() {
+                    text.insert_str(0, &within(l, &mut left));
+                }
                 para.runs.push(craft_rtf::Run { text, fmt });
             }
         }

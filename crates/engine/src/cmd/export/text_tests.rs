@@ -539,3 +539,44 @@ fn rasterized_links_keep_exactly_one_wrapping_stand_in() {
     assert_eq!(copy.item(id).unwrap().wrap, before);
     assert_ne!(before.mode, designcraft_doc::WrapMode::None);
 }
+
+/// HTML, EPUB and Text Only carry the text composition generates: cross-references (with their
+/// page), list numbers and bullets.
+#[test]
+fn exports_keep_cross_references_and_list_labels() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Kap", "para": {"listType": "numbers", "numberExpression": "Kapitel ^#: "}})).unwrap();
+    s.execute("style.exportTag", &json!({"style": "Kap", "tag": "h1"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Punkt", "para": {"listType": "bullets"}})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Schritt", "para": {"listType": "numbers"}})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 380, 500], "content": "text", "caret": true})).unwrap();
+    let sid = r["story"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "Anfang\nSiehe ", "raw": true})).unwrap();
+    s.execute("xref.insert", &json!({"paragraph": "Anfang"})).unwrap();
+    s.execute("text.insert", &json!({"text": ".\nApfel\nBirne\nEins\nDazwischen\nZwei", "raw": true})).unwrap();
+    let text = s.doc().unwrap().doc.story(designcraft_doc::StoryId(sid)).unwrap().text.clone();
+    for (word, style) in [("Anfang", "Kap"), ("Apfel", "Punkt"), ("Birne", "Punkt"), ("Eins", "Schritt"), ("Zwei", "Schritt")] {
+        let at = text.find(word).unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": at, "focus": at})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": style})).unwrap();
+    }
+    let mut z = unzip(s.execute("file.exportEpub", &json!({})).unwrap()["base64"].as_str().unwrap());
+    let epub = read(&mut z, "OEBPS/content.xhtml");
+    let nav = read(&mut z, "OEBPS/nav.xhtml");
+    let css = read(&mut z, "OEBPS/style.css");
+    let html = s.execute("file.exportHtml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    for out in [&epub, &html] {
+        assert!(out.contains(">Kapitel 1: Anfang</h1>"), "{out}");
+        assert!(out.contains("Siehe \u{201c}Kapitel 1: Anfang\u{201d} on page 1."), "{out}");
+        assert!(out.contains("<ul>\n<li class=\"punkt\">Apfel</li>\n<li class=\"punkt\">Birne</li>\n</ul>"), "{out}");
+        // The default list carries on from the heading, and past the paragraph between the items.
+        assert!(out.contains("<ol>\n<li class=\"schritt\" value=\"2\">Eins</li>\n</ol>"), "{out}");
+        assert!(out.contains("<ol>\n<li class=\"schritt\" value=\"3\">Zwei</li>\n</ol>"), "{out}");
+    }
+    assert!(nav.contains("Kapitel 1: Anfang"), "{nav}");
+    assert!(css.contains("li.punkt"), "{css}");
+    let txt = s.execute("file.exportText", &json!({"story": sid})).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(txt.starts_with("Kapitel 1: Anfang\r\nSiehe \u{201c}Kapitel 1: Anfang\u{201d} on page 1.\r\n\u{2022}\tApfel"), "{txt:?}");
+    assert!(txt.contains("2.\tEins\r\nDazwischen\r\n3.\tZwei"), "{txt:?}");
+}
