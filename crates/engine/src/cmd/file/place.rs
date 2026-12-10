@@ -736,8 +736,12 @@ pub(super) fn place_contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
 /// 1-based) grouped, top-left at x/y (default: the source position on the first page).
 fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<craft_file_formats::Format>) -> Result<Value> {
     const ID: &str = "file.place";
-    let src = if format == Some(craft_file_formats::Format::Idml) {
-        let mut src = crate::cmd::interchange::import_idml_confined(bytes, str_param(p, "path").map(std::path::Path::new))
+    // The page's graphics link to the files the package names unless `embed`.
+    let embed = p.get("embed").and_then(Value::as_bool) == Some(true);
+    let src = if format == Some(craft_file_formats::Format::Idml) && embed {
+        crate::cmd::interchange::import_idml_confined(bytes, str_param(p, "path").map(std::path::Path::new)).map_err(|e| bad(ID, e.to_string()))?
+    } else if format == Some(craft_file_formats::Format::Idml) {
+        let mut src = crate::cmd::interchange::import_idml_linking(bytes, str_param(p, "path").map(std::path::Path::new))
             .map_err(|e| bad(ID, e.to_string()))?;
         let dst_doc = document_of(s);
         for asset in src.assets.values_mut() {
@@ -1481,6 +1485,33 @@ mod layout_place_tests {
         let img = renderer.render_page(&d, &dst.cache, 0, 1.0, false, &Default::default()).unwrap();
         let px = img.pixel(65, 65);
         assert!(px[0] > 150 && px[2] < 80, "expected red linked graphic, got {px:?}");
+    }
+
+    #[test]
+    fn place_an_idml_page_with_embed_keeps_its_graphics_embedded() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join("Links")).unwrap();
+        let png = designcraft_render::Rendered { width: 20, height: 20, pixels: [210, 20, 20, 255].repeat(400) }.to_png();
+        let photo = dir.path().join("Links").join("photo.png");
+        std::fs::write(&photo, &png).unwrap();
+
+        let mut src = Session::new();
+        src.execute("file.new", &json!({})).unwrap();
+        src.execute("file.place", &json!({"path": photo, "width": 40, "x": 10, "y": 10})).unwrap();
+        let idml = designcraft_idml::export_idml_with(&src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: false });
+        let idml_path = dir.path().join("src.idml");
+        std::fs::write(&idml_path, idml).unwrap();
+
+        let mut dst = Session::new();
+        dst.execute("file.new", &json!({})).unwrap();
+        let placed = dst.execute("file.place", &json!({"path": idml_path, "layoutPage": 1, "x": 50, "y": 50, "embed": true})).unwrap();
+        assert_eq!(placed["items"], 1);
+
+        let d = &dst.doc().unwrap().doc;
+        assert_eq!(d.assets.len(), 1);
+        let asset = d.assets.values().next().unwrap();
+        assert_eq!(asset.storage, designcraft_doc::Storage::Embedded, "embed: true keeps the page's graphic in the document");
+        assert_eq!(asset.data.embedded_bytes().map(|b| b.as_slice()), Some(png.as_slice()), "the file's bytes are embedded");
     }
 }
 

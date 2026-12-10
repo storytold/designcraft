@@ -202,8 +202,29 @@ fn with_pdf_layer_variants(doc: &Document, embed: bool) -> Result<Option<Documen
 
 /// [`designcraft_idml::import_idml`] with the linked images read through [`crate::io`] from
 /// beside `package` (the package's file, if it has one), so the automation read root applies to
-/// the paths the package names, and its PDF crops resolved.
+/// the paths the package names, and its PDF crops resolved. The graphics read stay embedded: the
+/// document is a throwaway one (revert, a book's chapter, a page to place), so its files are not
+/// hashed, proxied or kept in the linked-byte store ([`import_idml_linking`] links them).
 pub(crate) fn import_idml_confined(bytes: &[u8], package: Option<&std::path::Path>) -> designcraft_idml::Result<Document> {
+    let read = |link: &str| -> Option<Vec<u8>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            read_packaged_link(link, package, designcraft_doc::asset_data::MAX_LINKED_BYTES).map(|(_, data, _)| data)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (link, package);
+            None
+        }
+    };
+    let mut d = designcraft_idml::import_idml_report_with_fonts(bytes, &read, &std::collections::HashMap::new(), &glyph_char)?.document;
+    resolve_pdf_crops(&mut d, &std::collections::HashMap::new());
+    Ok(d)
+}
+
+/// [`import_idml_confined`] with each graphic read from a file linked to it
+/// ([`designcraft_doc::Storage::Linked`]), as opening the package links them.
+pub(crate) fn import_idml_linking(bytes: &[u8], package: Option<&std::path::Path>) -> designcraft_idml::Result<Document> {
     import_within(bytes, package, &std::collections::HashMap::new(), designcraft_doc::asset_data::MAX_LINKED_BYTES).map(|(document, _, _)| document)
 }
 
@@ -1124,17 +1145,18 @@ mod tests {
         assert_eq!(skipped_asset.storage, designcraft_doc::Storage::Embedded);
         assert!(skipped_asset.data.is_empty());
 
-        // Within the cap: imported directly into Storage::Linked (both open and confined import paths).
+        // Within the cap: imported directly into Storage::Linked.
         let (linked, _, _) = import_within(&idml, Some(&package), &Default::default(), png.len() as u64).unwrap();
         let asset = linked.assets.values().next().unwrap();
         assert_eq!(asset.storage, designcraft_doc::Storage::Linked);
         assert!(asset.data.embedded_bytes().is_none());
         assert_eq!(super::super::links::status_cached(asset, None, &mut Default::default()), "ok");
 
+        // A throwaway confined import reads the file but keeps its bytes embedded.
         let confined = import_idml_confined(&idml, Some(&package)).unwrap();
         let confined_asset = confined.assets.values().next().unwrap();
-        assert_eq!(confined_asset.storage, designcraft_doc::Storage::Linked);
-        assert!(confined_asset.data.embedded_bytes().is_none());
+        assert_eq!(confined_asset.storage, designcraft_doc::Storage::Embedded);
+        assert_eq!(confined_asset.data.embedded_bytes().map(|b| b.as_slice()), Some(png.as_slice()));
 
         // Over a small injected cap: `read_packaged_link` refuses via metadata without reading.
         assert!(read_packaged_link("Links/logo.png", Some(&package), (png.len() - 1) as u64).is_none());
