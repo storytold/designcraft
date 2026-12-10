@@ -21,7 +21,7 @@ pub use overlay::{OpenedPackage, OverlayReport, export_idml_overlay};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "file.exportIdml", "Export IDML…", [], None,
-            "{path?, embedImages?: true, rewrite?: false} — writes an IDML package to `path`, or returns {base64} without a path. A document opened from IDML or InDesign is exported over that package while only story text changed (`original`: {kept, patchedStories}); otherwise, or with `rewrite` or `embedImages: false`, DesignCraft writes a new one and `warnings` says why the original isn't preserved. `warnings` names each image written as a link because the embedded-image limit was reached, and each Bounding Box crop of a PDF that can't be read, written with only its size, and says when hyphenation exceptions are not written",
+            "{path?, embedImages?: true, rewrite?: false} — writes an IDML package to `path`, or returns {base64} without a path. A document opened from IDML or InDesign is exported over that package while only story text changed (`original`: {kept, patchedStories}); otherwise, or with `rewrite` or `embedImages: false`, DesignCraft writes a new one and `warnings` says why the original isn't preserved. `warnings` names each image written as a link because the embedded-image limit was reached, and each Bounding Box crop of a PDF that can't be read, written with only its size, and says when hyphenation exceptions are not written. An own-file path refuses with onDiskChanged if the disk contents changed, or diskVersionUnavailable when verification is unavailable; use a different path to keep the edits",
             has_doc, export_idml),
         cmd!(noundo "file.openIdml", "Open IDML", [], None,
             "{path | base64, name?} — opens an IDML package, or an InDesign document or template (.indd, .indt: converted to IDML first; its conversion warnings join `warnings`), as a new document (linked images are read next to the file or from its Links/ folder; the fonts in a `Document Fonts` folder beside it load first) → {index, documentFonts, warnings: conversion warnings, package parts missing, font files skipped, GREP styles whose pattern can't compile}",
@@ -53,7 +53,13 @@ fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
     let mut out = match str_param(p, "path") {
         Some(path) => {
             #[cfg(not(target_arch = "wasm32"))]
-            crate::io::write_file(path, &bytes).map_err(EngineError::Other)?;
+            {
+                let (disk_version, own) = s.write_document_disk_version(path, &bytes)?;
+                if own {
+                    // The export changes our disk baseline, not the document's saved/dirty state.
+                    s.doc_mut()?.disk_version = Some(disk_version);
+                }
+            }
             json!({"path": path, "bytes": bytes.len()})
         }
         None => json!({"base64": base64_encode(&bytes), "bytes": bytes.len()}),
@@ -579,7 +585,16 @@ pub(crate) fn open_idml(s: &mut Session, p: &Value) -> Result<Value> {
     let b = crate::io::read_file(path).map_err(EngineError::Other)?;
     #[cfg(target_arch = "wasm32")]
     let b: Vec<u8> = Vec::new();
-    open_idml_file(s, b, path)
+    #[cfg(not(target_arch = "wasm32"))]
+    let disk_version = crate::disk_version::DiskVersion::read(path, &b)?;
+    let result = open_idml_file(s, b, path)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Keep the source version even when the save preference leaves the import pathless:
+        // an explicit Save As/Copy to that source must not overwrite another writer.
+        s.doc_mut()?.disk_version = Some(disk_version);
+    }
+    Ok(result)
 }
 
 /// Open the IDML or InDesign file at `path`, whose content is `bytes`: titled by its file name,

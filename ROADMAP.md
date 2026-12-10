@@ -1,5 +1,6 @@
 # DesignCraft roadmap
 
+- **2026-12-10** · Save, Save As, Save a Copy and Export IDML refuse to overwrite the document's own file when another writer changed it after this document was opened or last saved: the error is `onDiskChanged` (or `diskVersionUnavailable` when the file can't be verified), and the disk bytes, unsaved edits and undo history stay intact. A Save As or export to a different path still replaces its target and is the way to keep the edits. A successful own-file export refreshes the recorded disk version, so the next Save is not refused; desktop File ▸ Export IDML writes through the checked engine path (the web build still downloads the bytes). A folder given only as a write root still allows repeated Saves, with no added read access. This is optimistic conflict detection, not cross-process locking (#3413, #3481). No readiness percentage change.
 - **2026-12-08** · IDML and `.indd` import reads a bullet stored as a glyph of a font (`GlyphWithFont`, a Webdings arrow) as the character that draws it, in that font, also through Load Styles; when it can't be read the bullet is `•` in the text font, with a warning (#2620). No readiness percentage change.
 - 2026-12-08: Desktop startup reports the actual window backend to the UI framework, so floating panels stay inside the app on native Wayland and remain separate windows on XWayland (#3896).
 

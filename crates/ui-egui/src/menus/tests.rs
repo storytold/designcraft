@@ -4012,12 +4012,11 @@ fn idml_export_shows_why_the_original_package_was_not_kept() {
     let file = dir.join("in.idml");
     std::fs::write(&file, designcraft_engine::cmd::base64_decode(package["base64"].as_str().unwrap())).unwrap();
     app.run("file.open", json!({"path": file})).unwrap();
-    app.services.write = Some(Box::new(|_, _| Ok(())));
     app.status("");
-    let r = run_ui(&mut app, "app.exportIdml", &json!({"path": "/tmp/unchanged.idml"})).unwrap().unwrap();
+    let r = run_ui(&mut app, "app.exportIdml", &json!({"path": dir.join("unchanged.idml")})).unwrap().unwrap();
     assert!(app.ui.status.is_empty(), "an untouched document has nothing to say: {r} {}", app.ui.status);
     app.run("layout.pages.insert", json!({})).unwrap();
-    let r = run_ui(&mut app, "app.exportIdml", &json!({"path": "/tmp/pages.idml"})).unwrap().unwrap();
+    let r = run_ui(&mut app, "app.exportIdml", &json!({"path": dir.join("pages.idml")})).unwrap().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(app.ui.status.starts_with("pages.idml") && app.ui.status.contains("not preserved"), "{r} {}", app.ui.status);
 }

@@ -76,21 +76,34 @@ pub(super) fn export_png(app: &mut DesignApp, p: &Value) -> Result<Value, String
     }
 }
 
-/// File › Export IDML…: ask for a path, export through `file.exportIdml` and write the bytes with
-/// the platform writer (a download on the web).
+/// Export IDML: native paths go through the engine's checked writer; the web
+/// exports bytes through the platform download writer.
 pub(super) fn export_idml(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
         let name = format!("{}.idml", st.doc.title);
         return ask_then_export(app, &name, p.clone(), export_idml);
     };
-    let r = app.run("file.exportIdml", json!({}))?;
-    let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
-    let w = app.services.write.as_mut().ok_or("no writer")?;
-    w(&path, &bytes)?;
-    let out = json!({"path": path, "bytes": bytes.len(), "warnings": r["warnings"].as_array().cloned().unwrap_or_default()});
-    show_export_warnings(app, &path, &out);
-    Ok(out)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut out = app.run("file.exportIdml", json!({"path": path}))?;
+        // `warnings` is always a list here, as on the other exports (see `export_bytes`).
+        if out.get("warnings").is_none() {
+            out["warnings"] = json!([]);
+        }
+        show_export_warnings(app, &path, &out);
+        Ok(out)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let r = app.run("file.exportIdml", json!({}))?;
+        let bytes = designcraft_engine::cmd::base64_decode(r["base64"].as_str().unwrap_or_default());
+        let w = app.services.write.as_mut().ok_or("no writer")?;
+        w(&path, &bytes)?;
+        let out = json!({"path": path, "bytes": bytes.len(), "warnings": r["warnings"].as_array().cloned().unwrap_or_default()});
+        show_export_warnings(app, &path, &out);
+        Ok(out)
+    }
 }
 
 /// Export EPUB / Text: ask for a path (default extension `ext`), run `cmd` without one and write
@@ -199,16 +212,26 @@ pub(super) fn separations_view(app: &mut DesignApp, p: &Value) -> Result<Value, 
 }
 
 /// File › Export PDF…: ask for a path, export through `file.exportPdf` and write the bytes with the
-/// platform writer (a download on the web).
+/// platform writer (a download on the web). The name the export writes under is the one the
+/// document's next export proposes (#2712).
 pub(crate) fn export_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    export_pdf_named(app, p, true)
+}
+
+/// As [`export_pdf`], but `remember_name` says whether the name this export reads and writes is
+/// the one the document's next *Export PDF…* proposes (#2712). The interactive PDF export keeps
+/// its own naming: it neither reads nor writes that memory.
+pub(super) fn export_pdf_named(app: &mut DesignApp, p: &Value, remember_name: bool) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let Some(path) = p.get("path").and_then(Value::as_str).map(str::to_string) else {
-        // A supplied title names the file, as it does in the dialog; else the name the document was
-        // last exported under (#2712); else the document's own name.
-        let title = p.get("title").and_then(Value::as_str).filter(|t| !t.is_empty());
-        let stem = title.or_else(|| app.pdf_export_stem()).unwrap_or(&st.doc.title);
-        let name = format!("{}.pdf", stem);
-        return ask_then_export(app, &name, p.clone(), export_pdf);
+        // A supplied title names the file, as it does in the dialog; else the name the document's
+        // last export saved under, unchanged (#2712); else the document's own name.
+        let name = match p.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+            Some(title) => format!("{title}.pdf"),
+            None if remember_name => app.pdf_export_name().map_or_else(|| format!("{}.pdf", st.doc.title), str::to_owned),
+            None => format!("{}.pdf", st.doc.title),
+        };
+        return ask_then_export(app, &name, p.clone(), move |app, q| export_pdf_named(app, q, remember_name));
     };
     let mut params = if p.is_object() { p.clone() } else { json!({}) };
     if let Some(o) = params.as_object_mut() {
@@ -225,7 +248,9 @@ pub(crate) fn export_pdf(app: &mut DesignApp, p: &Value) -> Result<Value, String
     w(&path, &bytes)?;
     // The name this export wrote under is the one the document's next export proposes (#2712); a
     // write that failed leaves the previous name in place.
-    app.remember_pdf_export_stem(&path);
+    if remember_name {
+        app.remember_pdf_export_name(&path);
+    }
     let out = json!({"path": path, "bytes": bytes.len(), "pages": r["pages"], "warnings": r["warnings"]});
     show_export_warnings(app, &path, &out);
     Ok(out)

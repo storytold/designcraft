@@ -52,8 +52,12 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     let (bytes, written) = bytes_for_path(&saved, &path, &s.cache, allow_loss)?;
     warnings.extend(written);
     #[cfg(not(target_arch = "wasm32"))]
-    crate::io::write_file(&path, &bytes).map_err(EngineError::Other)?;
+    let (disk_version, _) = s.write_document_disk_version(&path, &bytes)?;
     let st = s.doc_mut()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        st.disk_version = Some(disk_version);
+    }
     // Images saved as links let go of their bytes; linked files resolve against the new file.
     let doc = crate::cmd::native_links::after_save(&saved, destination).map_or(saved, Arc::new);
     if !Arc::ptr_eq(&doc, &st.doc) {
@@ -102,7 +106,12 @@ pub(super) fn file_save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let (bytes, written) = bytes_for_path(&copy, &path, &s.cache, allow_loss)?;
     warnings.extend(written);
     #[cfg(not(target_arch = "wasm32"))]
-    crate::io::write_file(&path, &bytes).map_err(EngineError::Other)?;
+    {
+        let (disk_version, own) = s.write_document_disk_version(&path, &bytes)?;
+        if own {
+            s.doc_mut()?.disk_version = Some(disk_version);
+        }
+    }
     Ok(json!({"path": path, "bytes": bytes.len(), "warnings": warnings}))
 }
 
@@ -152,6 +161,7 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let bytes = crate::io::read_file(&path).map_err(EngineError::Other)?;
+        let disk_version = crate::disk_version::DiskVersion::read(&path, &bytes)?;
         let mut d = if craft_file_formats::detect(&path, &bytes) == Some(craft_file_formats::Format::Idml) {
             crate::cmd::interchange::import_idml_confined(&bytes, Some(std::path::Path::new(&path))).map_err(|e| EngineError::Other(e.to_string()))?
         } else {
@@ -168,6 +178,7 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
         let recovery_dir = s.recovery_dir.clone();
         let index = s.active_index().ok_or(EngineError::NoDocument)?;
         let mut fresh = DocState::new(d, Some(path.clone()));
+        fresh.disk_version = Some(disk_version);
         fresh.fonts = fonts;
         fresh.uid = uid;
         crate::cmd::native_links::start(&mut fresh, links);
