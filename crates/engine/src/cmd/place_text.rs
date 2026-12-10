@@ -305,6 +305,7 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
     let (dir, story_vertical) = d.story(sid).map(|s| (s.direction, s.vertical)).ok_or_else(|| bad(cmd, "no such story"))?;
     // One frame per page: on the live area, its columns those of the page.
     let vertical = story_vertical || primary;
+    let flow = Flow { dir, vertical, primary };
     let mut added = 0;
     let mut made = Vec::new();
     let mut new_pages = Vec::new();
@@ -366,20 +367,7 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         // Past the following pages, `page` is the document's last: autoflow adds pages at its end.
         let per_page = if vertical { 1 } else { d.page(page).map_or(1, |p| p.column_rects().len().max(1)) };
         let pages = if stalled > 0 { 1 } else { want.div_ceil(per_page).clamp(1, max_pages - added) };
-        let parent = d.page_loc(page).and_then(|(si, pi)| d.spreads[si].pages[pi].parent);
-        new_pages.extend(d.insert_pages(Some(page), pages, parent)?);
-        for pg in page + 1..=page + pages {
-            let (si, pi) = d.page_loc(pg).ok_or_else(|| bad(cmd, "page insert failed"))?;
-            let columns = d.spreads[si].pages[pi].columns.clone();
-            for r in flow_rects(d, dir, vertical, pg) {
-                prev = add_flow_frame(d, si, r, layer, prev)?;
-                made.push(prev);
-                if primary && let Some(tf) = d.item_mut(prev).and_then(|it| it.text_frame_mut()) {
-                    tf.options.columns = columns.count.max(1);
-                    tf.options.gutter = columns.gutter;
-                }
-            }
-        }
+        new_pages.extend(add_flow_pages(d, page, pages, flow, prev, &mut made, cmd)?);
         added += pages;
     }
     let cs = designcraft_compose::compose_story(d, sid, &Default::default());
@@ -413,12 +401,63 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         }
         made.pop();
     }
-    // Only an error when the text really fills them: one big first estimate can spend every page
-    // on text that no page can hold, and those pages are gone again by now.
-    if capped && added >= max_pages {
+    // Not an error when the text left over fits on no page: one big first estimate can spend every
+    // page on such text. Pages cut for parity are gone by now too, so `added` can't tell the two
+    // apart: try some more pages, as many as the stall limit above, on a copy.
+    if capped
+        && let (Some(at), _, _, _, rows) = fit(d, sid)
+        && {
+            let mut probe = d.clone();
+            let prev = *probe.story(sid).and_then(|s| s.frames.last()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
+            let page = probe.page_count().saturating_sub(1);
+            add_flow_pages(&mut probe, page, 3, flow, prev, &mut Vec::new(), cmd)?;
+            let (overset, _, _, _, more_rows) = fit(&probe, sid);
+            overset.is_none_or(|a| a > at || more_rows > rows)
+        }
+    {
         return Err(bad(cmd, format!("autoflow stopped after {max_pages} pages")));
     }
     Ok(added)
+}
+
+/// How autoflow sets the frames of a page.
+#[derive(Clone, Copy)]
+struct Flow {
+    dir: TextDirection,
+    /// One frame on the live area, not one per column.
+    vertical: bool,
+    /// The frames take the page's columns.
+    primary: bool,
+}
+
+/// Insert `pages` pages after `page`, each with the frames autoflow sets on a page, threaded
+/// after `prev` and listed in `made`. Returns the new pages.
+fn add_flow_pages(
+    d: &mut Document,
+    page: usize,
+    pages: usize,
+    flow: Flow,
+    mut prev: designcraft_doc::ItemId,
+    made: &mut Vec<designcraft_doc::ItemId>,
+    cmd: &str,
+) -> Result<Vec<designcraft_doc::PageId>> {
+    let Flow { dir, vertical, primary } = flow;
+    let layer = d.default_layer();
+    let parent = d.page_loc(page).and_then(|(si, pi)| d.spreads[si].pages[pi].parent);
+    let new = d.insert_pages(Some(page), pages, parent)?;
+    for pg in page + 1..=page + pages {
+        let (si, pi) = d.page_loc(pg).ok_or_else(|| bad(cmd, "page insert failed"))?;
+        let columns = d.spreads[si].pages[pi].columns.clone();
+        for r in flow_rects(d, dir, vertical, pg) {
+            prev = add_flow_frame(d, si, r, layer, prev)?;
+            made.push(prev);
+            if primary && let Some(tf) = d.item_mut(prev).and_then(|it| it.text_frame_mut()) {
+                tf.options.columns = columns.count.max(1);
+                tf.options.gutter = columns.gutter;
+            }
+        }
+    }
+    Ok(new)
 }
 
 fn add_flow_frame(
@@ -768,6 +807,23 @@ mod reflow_tests {
             s.execute("prefs.set", &json!({"smartTextReflow": true})).unwrap();
             assert_eq!(pages_after_edits(&mut s), [1; 3], "tail: {} bytes", tail.len());
             s.doc().unwrap().doc.check().unwrap();
+        }
+    }
+
+    /// Pages skipped for odd or even breaks are removed again, which leaves the count under the
+    /// limit: text that more pages would take is still an error.
+    #[test]
+    fn autoflow_at_its_page_limit_errs_while_more_pages_would_take_text() {
+        for (brk, max) in [(designcraft_doc::story::EVEN_PAGE_BREAK, 2), (designcraft_doc::story::ODD_PAGE_BREAK, 1)] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 1})).unwrap();
+            let f = s.execute("frame.create", &json!({"rect": [72, 72, 300, 400], "content": "text"})).unwrap();
+            let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+            let text = ["one", "two", "three", "four"].join(&format!("{brk}\n"));
+            s.execute("text.insert", &json!({"text": text})).unwrap();
+            let mut d = s.doc().unwrap().doc.as_ref().clone();
+            let got = super::autoflow(&mut d, sid, max, "test", false);
+            assert!(got.is_err(), "{brk:?}, limit {max}: {got:?}");
         }
     }
 
