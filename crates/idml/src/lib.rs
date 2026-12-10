@@ -30,7 +30,7 @@
 //!   cross-reference markers, text variables, conditions, XML structure (`XML/*` parts).
 //! - Page-item overrides of parent items (only the page's `OverrideList` is read),
 //!   parent-of-parent page mapping beyond `AppliedMaster`, alternate layouts, liquid object constraints.
-//! - Nested/GREP/line styles, bullets & numbering details (bullet glyph, number format), OpenType
+//! - Nested/GREP/line styles, bullets & numbering details (number format), OpenType
 //!   feature flags, paragraph borders, grid alignment, custom dashed stroke styles; column rule
 //!   stroke type and overprint.
 //! - Mixed inks, gradient stop opacity, gradient feather stops between the first and last, its
@@ -64,7 +64,9 @@ mod tests;
 pub use craft_idml::is_idml;
 pub use craft_idml::value::{base64_decode, base64_encode};
 pub use export::{ExportOptions, export_idml, export_idml_report, export_idml_with};
-pub use import::{Imported, import_idml, import_idml_report, import_idml_report_with_previews, import_idml_with};
+pub use import::{
+    GlyphChar, Imported, import_idml, import_idml_report, import_idml_report_with_fonts, import_idml_report_with_previews, import_idml_with,
+};
 
 /// What an IDML package can't keep of a document (see [`unwritten`]): a save that writes IDML
 /// loses it.

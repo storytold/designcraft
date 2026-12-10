@@ -524,7 +524,8 @@ fn menu_rows(ui: &mut Ui, entries: &[MenuEntry], picked: &mut Option<Act>) {
 }
 
 /// The panel menu's rows, for the page `abs` in spread `si`, in the framework `Menu` the dock's menu button opens: the entry
-/// run does what its command does, and the menu closes.
+/// run does what its command does, and the menu closes. Apply Parent to Pages… targets the Pages panel's selected pages,
+/// falling back to the Page tool's page, then the page in view.
 pub(super) fn panel_menu(
     app: &mut DesignApp,
     ui: &mut Ui,
@@ -533,7 +534,10 @@ pub(super) fn panel_menu(
     (abs, si): (usize, usize),
     allow_delete: bool,
 ) {
-    let entries = page_entries(app, (doc, layouts), selected, (abs, si), allow_delete);
+    // With no page selected in the Pages panel, Apply Parent targets the Page tool's page, else the page in view.
+    let unselected = super::explicit_selection(app, doc).is_none_or(|pages| pages.is_empty());
+    let apply_parent_pages = unselected.then(|| vec![crate::dialogs::apply_parent_target_page(app)]);
+    let entries = page_entries(app, (doc, layouts), selected, (abs, si), allow_delete, apply_parent_pages);
     let mut picked = None;
     menu_rows(ui, &entries, &mut picked);
     if let Some(act) = picked {
@@ -1134,7 +1138,7 @@ fn page(app: &mut DesignApp, ui: &mut Ui, doc: &designcraft_doc::Document, p: &P
         *drop = Some(PageDrop::ApplyParent { parent, pages, target: abs });
     }
     let label = crate::i18n::tr(&app.ui.language, "Pages").to_owned();
-    if let Some(act) = context_menu(ui, label, &out.response, || page_entries(app, (doc, &p.layouts), &p.selected_pages, (abs, si), true)) {
+    if let Some(act) = context_menu(ui, label, &out.response, || page_entries(app, (doc, &p.layouts), &p.selected_pages, (abs, si), true, None)) {
         act.run(app, doc, &p.layouts);
     }
 }

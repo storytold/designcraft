@@ -341,17 +341,20 @@ impl FontFace {
         self.char_for_glyph(self.glyph_by_name(name)).into_iter().collect()
     }
 
-    /// The character the font maps to glyph `gid` (the lowest when several are), `None` for
-    /// .notdef or a glyph no character maps to.
+    /// A character that draws glyph `gid`: the lowest the `cmap` lists for it, leaving out control
+    /// characters and the soft hyphen, which text never draws. None when no such character
+    /// reaches it. A symbol font's glyph comes back as the private-use character it is listed
+    /// under (Webdings U+F034, not `4`): the byte reaches the glyph only through a lookup of one
+    /// character, so [`Self::covers`] doesn't count it and a fallback font would draw it.
     pub fn char_for_glyph(&self, gid: u32) -> Option<char> {
-        if gid == 0 {
+        if gid == 0 || self.is_placeholder() {
             return None;
         }
         let chars = self.glyph_chars.get_or_init(|| {
             let mut chars: std::collections::HashMap<u32, char> = std::collections::HashMap::new();
             if let Some(f) = self.skrifa() {
                 for (cp, g) in f.charmap().mappings() {
-                    let Some(c) = char::from_u32(cp) else { continue };
+                    let Some(c) = char::from_u32(cp).filter(|&c| !c.is_control() && c != '\u{AD}') else { continue };
                     chars.entry(g.to_u32()).and_modify(|lowest| *lowest = (*lowest).min(c)).or_insert(c);
                 }
             }
