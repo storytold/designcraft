@@ -23,6 +23,7 @@ use crate::{IdmlError, Result, sniff_image};
 mod document;
 mod frame;
 mod item;
+mod nesting;
 mod object_style;
 mod package;
 mod spread;
@@ -70,6 +71,9 @@ pub struct Imported {
     /// Each story's IDML `Self` → its id in `document`, so a warning that names a story can
     /// point at it.
     pub story_ids: HashMap<String, StoryId>,
+    /// Paragraph style name → the lines of `warnings` its own definition gave (its bullet glyph
+    /// could not be read), so a caller that takes only some styles reports only theirs.
+    pub style_warnings: HashMap<String, Vec<String>>,
 }
 
 /// Import with a custom reader for linked files, reporting the problems that did not stop it.
@@ -85,12 +89,27 @@ pub fn import_idml_report_with_previews(
     read_link: &dyn Fn(&str) -> Option<Vec<u8>>,
     previews: &HashMap<String, Arc<Vec<u8>>>,
 ) -> Result<Imported> {
+    import_idml_report_with_fonts(bytes, read_link, previews, &|_, _, _| None)
+}
+
+/// Finds the character that draws a glyph: (font family, font style, glyph id) → character.
+pub type GlyphChar<'a> = &'a dyn Fn(&str, &str, u32) -> Option<char>;
+
+/// [`import_idml_report_with_previews`], with `glyph_char` to turn a bullet InDesign stores as
+/// a glyph of a font (`GlyphWithFont`, a Webdings arrow) into the character that draws it (#2620).
+/// This crate reads no fonts, so without it such a bullet is drawn as `•` in the text font.
+pub fn import_idml_report_with_fonts(
+    bytes: &[u8],
+    read_link: &dyn Fn(&str) -> Option<Vec<u8>>,
+    previews: &HashMap<String, Arc<Vec<u8>>>,
+    glyph_char: GlyphChar<'_>,
+) -> Result<Imported> {
     let mut pkg = Package::open(bytes)?;
     let package = pkg.document()?;
     let root = package.root;
     let top = package.top;
     let mut warnings = package.warnings;
-    let mut im = Importer::new(read_link, previews);
+    let mut im = Importer::new(read_link, previews, glyph_char);
     if let Some(m) = package.metadata {
         im.created = xmp_date(&m, "xmp:CreateDate");
         im.modified = xmp_date(&m, "xmp:ModifyDate");
@@ -107,6 +126,7 @@ pub fn import_idml_report_with_previews(
     }
     warnings.append(&mut im.warnings);
     let story_ids = im.story_ids.clone();
+    let style_warnings = std::mem::take(&mut im.style_warnings);
     // `finish` resolves what needs the whole document (hyperlinks, #1446) and so reports its own
     // warnings; it is called after this append, so they come back with the document.
     let (mut document, finishing) = im.finish(&root).map_err(|e| match e {
@@ -117,7 +137,7 @@ pub fn import_idml_report_with_previews(
     warnings.extend(finishing);
     warnings.extend(document.fix_parent_bases());
     document.check().map_err(|e| IdmlError::Invalid(e.to_string()))?;
-    Ok(Imported { document, warnings, story_ids })
+    Ok(Imported { document, warnings, story_ids, style_warnings })
 }
 
 struct ItemCtx {
@@ -145,6 +165,18 @@ struct Importer<'r> {
     read_link: &'r dyn Fn(&str) -> Option<Vec<u8>>,
     /// Graphic `Self` → stand-in image for a linked file that can't be read.
     previews: &'r HashMap<String, Arc<Vec<u8>>>,
+    /// See [`import_idml_report_with_fonts`].
+    glyph_char: GlyphChar<'r>,
+    /// (family, style, glyph id) → the character `glyph_char` found, or the warning why there is
+    /// none, so a font's `cmap` is searched once and not for every paragraph.
+    glyph_chars: HashMap<(String, String, u32), std::result::Result<char, String>>,
+    /// The bullet glyphs warned about, with no style named taken as Regular, so one glyph is
+    /// warned about once; how many there were, for the cap on those lines.
+    bullet_warned: HashSet<(String, String, u32)>,
+    /// The warning of the last bullet glyph that could not be read, for `style_warnings`.
+    bullet_warning: Option<String>,
+    /// See [`Imported::style_warnings`].
+    style_warnings: HashMap<String, Vec<String>>,
     next_id: u64,
     /// Cells every table in this import has reserved. One table is capped, but a file chooses
     /// how many tables it has, so the cap has to be document-wide as well (noted in review).
@@ -251,7 +283,7 @@ struct Importer<'r> {
 }
 
 impl<'r> Importer<'r> {
-    fn new(read_link: &'r dyn Fn(&str) -> Option<Vec<u8>>, previews: &'r HashMap<String, Arc<Vec<u8>>>) -> Self {
+    fn new(read_link: &'r dyn Fn(&str) -> Option<Vec<u8>>, previews: &'r HashMap<String, Arc<Vec<u8>>>, glyph_char: GlyphChar<'r>) -> Self {
         let specials: Vec<Swatch> = designcraft_color::default_swatches().into_iter().filter(|s| s.locked).collect();
         let mut swatch_names = HashMap::new();
         swatch_names.insert("Swatch/None".to_string(), swatch::NONE.to_string());
@@ -264,6 +296,11 @@ impl<'r> Importer<'r> {
         Importer {
             read_link,
             previews,
+            glyph_char,
+            glyph_chars: HashMap::new(),
+            bullet_warned: HashSet::new(),
+            bullet_warning: None,
+            style_warnings: HashMap::new(),
             next_id: 0,
             table_cells: 0,
             table_warnings: 0,
@@ -463,7 +500,9 @@ impl<'r> Importer<'r> {
         Ok(())
     }
 
-    fn run(&mut self, _root: &craft_idml::model::Values, top: &[TopLevelNode]) -> Result<()> {
+    /// Read the package's parts into the document: preferences, graphics and styles, the footnote
+    /// options (with the custom marks a document label keeps), layers, then spreads and stories.
+    fn run(&mut self, root: &craft_idml::model::Values, top: &[TopLevelNode]) -> Result<()> {
         self.read_preferences(top);
         self.read_composite_fonts(top);
         self.read_cjk_tables(top)?;
@@ -472,6 +511,7 @@ impl<'r> Importer<'r> {
         if let Some(e) = top_els_of(top, TopKind::FootnoteOption).next() {
             self.footnote_option(&e);
         }
+        self.footnote_marks_label(root);
         if let Some(e) = top_els_of(top, TopKind::EpubExportPreference).next() {
             self.epub_split(&e);
         }

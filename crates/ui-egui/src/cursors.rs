@@ -1,6 +1,7 @@
 //! Tool cursors drawn in code: black glyphs with a white halo, so they read on any page colour.
 //! The Selection tool's filled arrow, Direct Selection's hollow arrow, the pen nib with a badge for
-//! what a click does (add, delete, close, convert, continue), and a curved double arrow for rotating.
+//! what a click does (add, delete, close, convert, continue), a curved double arrow for rotating,
+//! and eight directional solid arrows for table row, column, and table selection.
 //! Cursors without a glyph stay system cursors.
 //!
 //! Linux (X11) and Windows show the glyphs as OS cursors ([`Images`]): the system moves them itself,
@@ -171,8 +172,22 @@ fn rotate(ink: &mut Ink, o: Pos2) {
     }
 }
 
+/// A solid black arrow pointing in direction `angle` (0 = +x, +pi/2 = +y), hotspot at tip `o`.
+fn table_select_arrow(ink: &mut Ink, o: Pos2, angle: f32) {
+    let (sin, cos) = angle.sin_cos();
+    let rot = |pts: &[(f32, f32)]| -> Vec<Pos2> { pts.iter().map(|&(x, y)| o + vec2(x * cos - y * sin, x * sin + y * cos)).collect() };
+    let outline = rot(&[(0.0, 0.0), (-5.5, -4.5), (-5.5, -1.8), (-13.0, -1.8), (-13.0, 1.8), (-5.5, 1.8), (-5.5, 4.5)]);
+    let head = rot(&[(0.0, 0.0), (-5.5, -4.5), (-5.5, 4.5)]);
+    let shaft = rot(&[(-5.0, -1.8), (-13.0, -1.8), (-13.0, 1.8), (-5.0, 1.8)]);
+    ink.halo(Shape::closed_line(outline.clone(), Stroke::new(3.0, HALO)));
+    ink.add(Shape::convex_polygon(head, INK, Stroke::NONE));
+    ink.add(Shape::convex_polygon(shaft, INK, Stroke::NONE));
+    ink.add(Shape::closed_line(outline, Stroke::new(1.0, INK)));
+}
+
 /// The shapes of cursor `c` with its hotspot at `p`, in points; `None` for system cursors.
 fn glyph(c: Cursor, p: Pos2) -> Option<Vec<Shape>> {
+    use std::f32::consts::FRAC_PI_4;
     let mut ink = Ink::default();
     match c {
         Cursor::Arrow => arrow(&mut ink, p, false),
@@ -184,6 +199,14 @@ fn glyph(c: Cursor, p: Pos2) -> Option<Vec<Shape>> {
         Cursor::PenConvert => pen(&mut ink, p, Badge::Convert),
         Cursor::PenContinue => pen(&mut ink, p, Badge::Continue),
         Cursor::Rotate => rotate(&mut ink, p),
+        Cursor::TableSelectE => table_select_arrow(&mut ink, p, 0.0),
+        Cursor::TableSelectSe => table_select_arrow(&mut ink, p, FRAC_PI_4),
+        Cursor::TableSelectS => table_select_arrow(&mut ink, p, 2.0 * FRAC_PI_4),
+        Cursor::TableSelectSw => table_select_arrow(&mut ink, p, 3.0 * FRAC_PI_4),
+        Cursor::TableSelectW => table_select_arrow(&mut ink, p, 4.0 * FRAC_PI_4),
+        Cursor::TableSelectNw => table_select_arrow(&mut ink, p, 5.0 * FRAC_PI_4),
+        Cursor::TableSelectN => table_select_arrow(&mut ink, p, 6.0 * FRAC_PI_4),
+        Cursor::TableSelectNe => table_select_arrow(&mut ink, p, 7.0 * FRAC_PI_4),
         _ => return None,
     }
     Some(ink.into_shapes())
@@ -313,6 +336,14 @@ pub fn system(c: Cursor) -> egui::CursorIcon {
         Cursor::ThreadLink => C::Alias,
         Cursor::Unthread => C::NoDrop,
         Cursor::NotAllowed => C::NotAllowed,
+        Cursor::TableSelectE => C::ResizeEast,
+        Cursor::TableSelectSe => C::ResizeSouthEast,
+        Cursor::TableSelectS => C::ResizeSouth,
+        Cursor::TableSelectSw => C::ResizeSouthWest,
+        Cursor::TableSelectW => C::ResizeWest,
+        Cursor::TableSelectNw => C::ResizeNorthWest,
+        Cursor::TableSelectN => C::ResizeNorth,
+        Cursor::TableSelectNe => C::ResizeNorthEast,
     }
 }
 
@@ -481,7 +512,7 @@ mod tests {
     }
 
     /// Every cursor with a glyph.
-    const GLYPHS: [Cursor; 9] = [
+    const GLYPHS: [Cursor; 17] = [
         Cursor::Arrow,
         Cursor::ArrowHollow,
         Cursor::Pen,
@@ -491,6 +522,14 @@ mod tests {
         Cursor::PenConvert,
         Cursor::PenContinue,
         Cursor::Rotate,
+        Cursor::TableSelectE,
+        Cursor::TableSelectSe,
+        Cursor::TableSelectS,
+        Cursor::TableSelectSw,
+        Cursor::TableSelectW,
+        Cursor::TableSelectNw,
+        Cursor::TableSelectN,
+        Cursor::TableSelectNe,
     ];
 
     fn alpha(img: &CustomCursorImage, x: usize, y: usize) -> u8 {

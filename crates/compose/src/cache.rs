@@ -162,6 +162,8 @@ fn doc_signature(doc: &Document) -> u64 {
     (Arc::as_ptr(&doc.styles) as usize).hash(&mut h);
     doc.title.hash(&mut h);
     format!("{:?}", doc.text_variables).hash(&mut h);
+    // Continue Across Stories changes numbers, and with them where text falls.
+    format!("{:?}", doc.settings.lists).hash(&mut h);
     sections_hash(doc).hash(&mut h);
     // The compositions the indexes are built from also depend on these (see `signature`).
     let g = &doc.settings.baseline_grid;
@@ -350,9 +352,11 @@ impl Cache {
                 page,
                 running,
                 label: None,
+                label_style: None,
                 xrefs: with_xrefs.then(|| self.xref_index(doc)),
                 placed,
                 starts,
+                cell: false,
             },
             &others.iter().map(|o| &**o).collect::<Vec<_>>(),
             before.as_ref().map(|(story, composed, trace)| Reuse { story, composed, trace }),
@@ -700,7 +704,8 @@ fn composition_signature(
     }
     let with_xrefs = crate::xref::has_xrefs(story);
     if with_xrefs {
-        // Cross-references show other stories' text and pages.
+        // Cross-references show other stories' text and pages (`doc_signature` follows the
+        // lists' settings, which their paragraph numbers depend on).
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         format!("{:?}", doc.xref_formats).hash(&mut h);

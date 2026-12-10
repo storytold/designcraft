@@ -187,6 +187,27 @@ fn book_row_name(language: &str, action: &str, path: &str, index: usize) -> Stri
     format!("{}: {path} ({})", crate::i18n::tr(language, action), index + 1)
 }
 
+/// Update Numbering and Synchronize rewrite the book's chapters, so a chapter outside the book's
+/// folder -- a book from elsewhere can name a file of the user's own -- is asked about first, and
+/// the update runs with consent only once the user says so (#1597). A failure is shown, not
+/// dropped as it was.
+pub(crate) fn update_book(app: &mut DesignApp, command: &str) {
+    let outside = app
+        .run("book.outsideFolder", json!({"command": command}))
+        .ok()
+        .and_then(|r| r.get("chapters").and_then(serde_json::Value::as_array).cloned())
+        .unwrap_or_default();
+    if !outside.is_empty() {
+        let book = app.session.book.as_ref().map(|b| b.path.clone());
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("bookOutsideFolder", json!({"command": command, "chapters": outside, "book": book})));
+        return;
+    }
+    // Without consent: should a chapter be outside after all, the engine refuses and says so.
+    if let Err(e) = app.run(command, json!({})) {
+        app.status_error("Book", e);
+    }
+}
+
 /// Book panel: the open book's documents with their page ranges; numbering, synchronising and
 /// exporting the whole book.
 pub fn book(app: &mut DesignApp, ui: &mut egui::Ui) {
@@ -303,10 +324,10 @@ fn book_framework(app: &mut DesignApp, ui: &mut egui::Ui) {
                 report(app, "Book", asked);
             }
             BookAction::Paginate => {
-                let _ = app.run("book.paginate", json!({}));
+                update_book(app, "book.paginate");
             }
             BookAction::Sync => {
-                let _ = app.run("book.syncStyles", json!({}));
+                update_book(app, "book.syncStyles");
             }
             BookAction::Export => {
                 let asked = app.ask_save("Book.pdf", Bound::App, |app, path| {
@@ -1029,7 +1050,7 @@ mod book_workflow_tests {
         assert_eq!(designcraft_render::pdf_page_count(&bytes), Some(3));
         assert_eq!(
             &h.state().app.session.journal[start..],
-            &[("book.paginate".to_owned(), json!({})), ("book.syncStyles".to_owned(), json!({})), ("book.exportPdf".to_owned(), json!({"path":pdf}))]
+            &[("book.paginate".to_owned(), json!({})), ("book.syncStyles".to_owned(), json!({})), ("book.exportPdf".to_owned(), json!({"path":pdf})),]
         );
         unchanged(&h, &before);
     }
@@ -1915,5 +1936,102 @@ mod scripts_shelf_workflow_tests {
         assert_eq!(h.state().app.ui.scripts[0].1, "\t# line\n# two");
         unchanged(&h, &before);
         assert_eq!(h.state().app.session.journal.len(), start);
+    }
+}
+
+#[cfg(test)]
+mod book_update_tests {
+    use super::*;
+
+    /// A book in `book/` with one chapter beside it and one in `elsewhere/`, and the two files.
+    fn book_with_a_chapter_elsewhere(root: &std::path::Path) -> (DesignApp, std::path::PathBuf, std::path::PathBuf) {
+        let (inside, elsewhere) = (root.join("book"), root.join("elsewhere"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("book.new", json!({"path": inside.join("Guide.dcbook").to_string_lossy()})).unwrap();
+        let (beside, mine) = (inside.join("ch1.designcraft"), elsewhere.join("mine.designcraft"));
+        for path in [&beside, &mine] {
+            app.run("file.new", json!({})).unwrap();
+            app.run("file.saveAs", json!({"path": path.to_string_lossy()})).unwrap();
+            app.run("book.add", json!({"path": path.to_string_lossy()})).unwrap();
+            app.run("file.close", json!({})).unwrap();
+        }
+        (app, beside, mine)
+    }
+
+    /// The panel's Update Numbering and Synchronize ask before they rewrite a chapter outside the
+    /// book's folder, and write only once the user says so (#1597; noted in review: a report that
+    /// nothing reads protects nobody).
+    #[test]
+    fn a_book_update_asks_before_it_rewrites_a_chapter_elsewhere() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut app, beside, mine) = book_with_a_chapter_elsewhere(root.path());
+        let files = |a: &std::path::Path, b: &std::path::Path| (std::fs::read(a).unwrap(), std::fs::read(b).unwrap());
+        let before = files(&beside, &mine);
+
+        for command in ["book.paginate", "book.syncStyles"] {
+            update_book(&mut app, command);
+            let d = app.ui.dialog.clone().expect("the update asks first");
+            assert!(crate::dialogs::framework::form(&d.id).is_some(), "the framework can show the warning");
+            assert_eq!((d.id.as_str(), d.s("command")), ("bookOutsideFolder", command.to_string()));
+            let named: Vec<String> = d.fields["chapters"].as_array().unwrap().iter().filter_map(|c| c.as_str().map(str::to_owned)).collect();
+            assert_eq!(named.len(), 1, "{named:?}");
+            assert!(named[0].ends_with("mine.designcraft"), "{named:?}");
+            assert!(files(&beside, &mine) == before, "{command}: nothing is written while it asks");
+
+            // Cancel: still nothing written.
+            crate::dialogs::cancel(&mut app);
+            assert!(app.ui.dialog.is_none());
+            assert!(files(&beside, &mine) == before, "{command}: Cancel writes nothing");
+        }
+
+        // A changed target list must be presented again before anything is written.
+        update_book(&mut app, "book.paginate");
+        app.ui.dialog.as_mut().unwrap().fields.insert("chapters".into(), json!([]));
+        assert!(crate::dialogs::confirm(&mut app).is_err());
+        assert!(files(&beside, &mine) == before, "the old consent cannot authorize changed targets");
+        assert!(app.ui.status.contains("changed"), "the refusal is shown, not dropped: {}", app.ui.status);
+
+        // Consent was given for this book: another one opened meanwhile does not inherit it.
+        update_book(&mut app, "book.paginate");
+        let other = root.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        app.run("book.new", json!({"path": other.join("Other.dcbook").to_string_lossy()})).unwrap();
+        assert!(crate::dialogs::confirm(&mut app).is_err());
+        assert!(files(&beside, &mine) == before, "the dialog's consent belongs to the book it was shown for");
+        app.run("book.open", json!({"path": root.path().join("book").join("Guide.dcbook").to_string_lossy()})).unwrap();
+
+        // OK: the update runs, the chapter elsewhere included.
+        update_book(&mut app, "book.paginate");
+        crate::dialogs::confirm(&mut app).unwrap();
+        assert_ne!(std::fs::read(&mine).unwrap(), before.1, "Update Anyway rewrote the chapter");
+
+        // The dialog runs only the two updates, whatever its fields are made to say.
+        update_book(&mut app, "book.syncStyles");
+        if let Some(d) = app.ui.dialog.as_mut() {
+            d.fields.insert("command".into(), json!("file.close"));
+        }
+        let e = crate::dialogs::confirm(&mut app).unwrap_err();
+        assert!(e.contains("not a book update"), "{e}");
+    }
+
+    /// A book whose chapters are all beside it updates at once, without a question.
+    #[test]
+    fn a_tidy_book_updates_without_asking() {
+        let root = tempfile::tempdir().unwrap();
+        let inside = root.path().join("book");
+        std::fs::create_dir_all(&inside).unwrap();
+        let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("book.new", json!({"path": inside.join("Tidy.dcbook").to_string_lossy()})).unwrap();
+        let only = inside.join("only.designcraft");
+        app.run("file.new", json!({})).unwrap();
+        app.run("file.saveAs", json!({"path": only.to_string_lossy()})).unwrap();
+        app.run("book.add", json!({"path": only.to_string_lossy()})).unwrap();
+        app.run("file.close", json!({})).unwrap();
+        let before = std::fs::read(&only).unwrap();
+        update_book(&mut app, "book.paginate");
+        assert!(app.ui.dialog.is_none(), "nothing to ask about");
+        assert_ne!(std::fs::read(&only).unwrap(), before, "and the update ran");
     }
 }
