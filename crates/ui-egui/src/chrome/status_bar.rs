@@ -104,6 +104,7 @@ mod framework {
         Zoom(f64),
         Page(usize),
         PageBox(usize),
+        LivePreflight(bool),
         Preflight,
     }
 
@@ -117,15 +118,30 @@ mod framework {
         let pages = app.session.active().map(|d| d.doc.page_count()).unwrap_or(1);
         let cur = crate::canvas::current_page(app).unwrap_or(0);
         let page_box = crate::canvas::page_box(app);
-        let errors = if has_doc { panels::preflight_errors(app, ui.ctx()) } else { None };
+        let live_preflight = app.ui.live_preflight;
+        let errors = if !live_preflight {
+            app.preflight.stop();
+            None
+        } else if has_doc {
+            panels::preflight_errors(app, ui.ctx())
+        } else {
+            None
+        };
         let status = app.ui.status.clone();
         let mut asks: Vec<Ask> = Vec::new();
-        let preflight_count = match errors {
-            // The active document's first check hasn't ended.
-            None => format!("{} ▾", tr("Checking")),
-            Some(0) => format!("{} ▾", tr("No errors")),
-            Some(n) => {
-                format!("{} ▾", crate::i18n::count_label(&lang, if n == 1 && !crate::i18n::category_first(&lang) { "error" } else { "errors" }, n))
+        let preflight_count = if !live_preflight {
+            format!("{} ▾", tr("Preflight off"))
+        } else {
+            match errors {
+                // The active document's first check hasn't ended.
+                None => format!("{} ▾", tr("Checking")),
+                Some(0) => format!("{} ▾", tr("No errors")),
+                Some(n) => {
+                    format!(
+                        "{} ▾",
+                        crate::i18n::count_label(&lang, if n == 1 && !crate::i18n::category_first(&lang) { "error" } else { "errors" }, n)
+                    )
+                }
             }
         };
         let dot = match errors {
@@ -211,6 +227,10 @@ mod framework {
                     asks.push(Ask::Preflight);
                 }
                 let _ = Menu::new(count_label).id_salt("status_preflight_menu").opened_by(&count.response, Trigger::Click).show(ui, |ui, _| {
+                    if MenuItem::new(tr("Enable Preflight for All Documents")).id_salt("preflight_enable").check(live_preflight).show(ui).ran {
+                        asks.push(Ask::LivePreflight(!live_preflight));
+                    }
+                    Divider::horizontal().show(ui);
                     if MenuItem::new(tr("Preflight Panel…")).id_salt("preflight_panel").show(ui).ran {
                         asks.push(Ask::Preflight);
                     }
@@ -228,6 +248,9 @@ mod framework {
                     if let Some(b) = &page_box {
                         crate::canvas::page_box_go(app, b, i);
                     }
+                }
+                Ask::LivePreflight(on) => {
+                    let _ = app.run("preflight.live", json!({"on": on}));
                 }
                 Ask::Preflight => {
                     // A double click on the count shows the panel at once and leaves no menu open behind it (the first click

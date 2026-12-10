@@ -272,6 +272,9 @@ pub struct UiState {
     pub proof_setup: designcraft_color::cms::ProofSetup,
     /// Edit › Spelling › Dynamic Spelling: misspelled words underlined on the canvas.
     pub dynamic_spelling: bool,
+    /// Live preflight (Preflight panel and status bar): checks the document in the background.
+    #[serde(default = "default_true")]
+    pub live_preflight: bool,
     /// Preferences › Story Editor Display: text size (points).
     pub story_editor_size: f32,
     /// View › Story Editor › Show/Hide Depth Ruler.
@@ -483,6 +486,7 @@ impl Default for UiState {
             proof_colors: false,
             proof_setup: Default::default(),
             dynamic_spelling: false,
+            live_preflight: true,
             language: String::new(),
             flattener: String::new(),
             pdf_export: PdfExportSettings::default(),

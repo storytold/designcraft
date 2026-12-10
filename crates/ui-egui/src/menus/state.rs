@@ -155,6 +155,7 @@ pub fn checked(app: &DesignApp, id: &str, params: &Value) -> Option<bool> {
             _ => return None,
         },
         "edit.dynamicSpelling" => app.ui.dynamic_spelling,
+        "preflight.live" => app.ui.live_preflight,
         "app.language" => app.ui.language == params.get("lang").and_then(Value::as_str).unwrap_or(""),
         "app.flattener" => app.ui.pdf_export.resolved_flatten(&app.ui.flattener) == params.get("preset").and_then(Value::as_str).unwrap_or(""),
         "window.taskBar" => app.ui.task_bar,

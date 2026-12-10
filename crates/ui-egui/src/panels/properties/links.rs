@@ -440,9 +440,11 @@ pub fn preflight_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
     framework::preflight_panel(app, ui)
 }
 
-/// The Preflight panel's status: Checking, No errors, or the error and warning counts.
-fn preflight_status(app: &DesignApp, checking: bool, issues: &[designcraft_engine::cmd::preflight::Issue], errors: usize) -> String {
-    if checking {
+/// The Preflight panel's status: Preflight off, Checking, No errors, or the error and warning counts.
+fn preflight_status(app: &DesignApp, live: bool, checking: bool, issues: &[designcraft_engine::cmd::preflight::Issue], errors: usize) -> String {
+    if !live {
+        crate::i18n::tr(&app.ui.language, "Preflight off").to_string()
+    } else if checking {
         crate::i18n::tr(&app.ui.language, "Checking").to_string()
     } else if issues.is_empty() {
         crate::i18n::tr(&app.ui.language, "No errors").to_string()
@@ -455,9 +457,9 @@ fn preflight_status(app: &DesignApp, checking: bool, issues: &[designcraft_engin
     }
 }
 
-/// The colour of the Preflight status dot: dim while checking, green without errors, red with them.
-fn preflight_dot(t: &Tokens, checking: bool, errors: usize) -> egui::Color32 {
-    if checking {
+/// The colour of the Preflight status dot: dim when off or checking, green without errors, red with them.
+fn preflight_dot(t: &Tokens, live: bool, checking: bool, errors: usize) -> egui::Color32 {
+    if !live || checking {
         t.text_dim
     } else if errors == 0 {
         egui::Color32::from_rgb(60, 200, 90)
@@ -488,7 +490,8 @@ mod framework {
     use craft_theme::variant::Tone;
     use craft_theme::{ControlSize, Emphasis};
     use craft_ui_widgets::buttons::Button;
-    use craft_ui_widgets::contract::{Props as _, Show as _};
+    use craft_ui_widgets::choice::Checkbox;
+    use craft_ui_widgets::contract::{Bind, Props as _, Show as _};
     use craft_ui_widgets::display::{Badge, Divider, Elide, Icon, Shade, Text};
     use craft_ui_widgets::primitives::{Glyph, IconSpec};
     use craft_ui_widgets::style::{TypeRole, UiTokens, Variant};
@@ -708,16 +711,32 @@ mod framework {
     }
 
     pub(super) fn preflight_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
-        let found = crate::preflight_worker::issues(app, ui.ctx());
+        let live = app.ui.live_preflight;
+        let on_out = Checkbox::new(Bind::given(live))
+            .id_salt("preflight_on")
+            .label(crate::i18n::tr(&app.ui.language, "On").to_owned())
+            .description(crate::i18n::tr(&app.ui.language, "Live Preflight").to_owned())
+            .show(ui);
+        if let Some(next) = on_out.events.committed().copied().filter(|next| *next != live) {
+            let _ = app.run("preflight.live", json!({"on": next}));
+        }
+        ui.add_space(4.0);
+        let live = app.ui.live_preflight;
+        let found = if live {
+            crate::preflight_worker::issues(app, ui.ctx())
+        } else {
+            app.preflight.stop();
+            None
+        };
         // The active document's first check hasn't ended.
-        let checking = found.is_none() && app.session.active().is_some();
+        let checking = live && found.is_none() && app.session.active().is_some();
         let issues = found.unwrap_or_default();
         let errors = issues.iter().filter(|i| i.severity == "error").count();
         let b = block(ui, FIELD_H);
         // The status dot is drawing only; the status text after it is what is read out.
         let t = Tokens::get(ui.ctx());
-        ui.painter().circle_filled(sub(b, 0.0, 6.0, 10.0, 10.0).center(), 4.5, preflight_dot(&t, checking, errors));
-        Text::new(preflight_status(app, checking, &issues, errors)).show_at(ui, sub(b, 16.0, 0.0, (b.width() - 16.0).max(40.0), FIELD_H));
+        ui.painter().circle_filled(sub(b, 0.0, 6.0, 10.0, 10.0).center(), 4.5, preflight_dot(&t, live, checking, errors));
+        Text::new(preflight_status(app, live, checking, &issues, errors)).show_at(ui, sub(b, 16.0, 0.0, (b.width() - 16.0).max(40.0), FIELD_H));
         divider(ui);
         for i in issues.iter() {
             let page = i.page.filter(|_| app.session.active().is_some()).map(|p| app.session.page_label(p));

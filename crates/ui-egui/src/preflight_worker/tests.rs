@@ -357,3 +357,123 @@ fn waiting_for_a_worker_that_ended_fails() {
     drop(stalled_worker(&mut app));
     wait_for_worker(&mut app);
 }
+
+#[test]
+fn turning_live_preflight_off_stops_checks_and_clears_cached_issues() {
+    let (mut app, id) = overset_app();
+    let ctx = crate::test_window::context();
+    assert_eq!(super::issues(&mut app, &ctx).unwrap().iter().filter(|i| i.severity == "error").count(), 1);
+    assert_eq!(app.preflight.inline_checks, 1);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (jobs, _done) = stalled_worker(&mut app);
+        app.run("transform.move", json!({"ids": [id], "dx": 1.0, "dy": 0.0})).unwrap();
+        assert!(super::issues(&mut app, &ctx).is_some());
+        app.run("transform.move", json!({"ids": [id], "dx": -1.0, "dy": 0.0})).unwrap();
+        assert!(super::issues(&mut app, &ctx).is_some());
+        assert!(app.preflight.worker.waiting.is_some());
+        assert_eq!(app.run("preflight.live", json!({"on": false})).unwrap(), json!(false));
+        assert!(app.preflight.found.is_empty());
+        assert!(app.preflight.worker.waiting.is_none());
+        assert!(app.preflight.worker.in_flight.is_empty());
+        assert!(app.preflight.worker.channels.is_none());
+        assert!(jobs.try_recv().is_ok(), "previously queued job");
+        assert!(matches!(jobs.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
+    }
+    #[cfg(target_arch = "wasm32")]
+    assert_eq!(app.run("preflight.live", json!({"on": false})).unwrap(), json!(false));
+
+    assert_eq!(crate::menus::checked(&app, "preflight.live", &json!({})), Some(false));
+    for _ in 0..3 {
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+    }
+    assert!(!ctx.has_requested_repaint());
+
+    let checks = app.preflight.inline_checks;
+    app.run("transform.move", json!({"ids": [id], "dx": 1.0, "dy": 0.0})).unwrap();
+    assert!(super::issues(&mut app, &ctx).is_none());
+    assert!(crate::panels::preflight_errors(&mut app, &ctx).is_none());
+    assert_eq!(app.preflight.inline_checks, checks);
+    assert!(!ctx.has_requested_repaint());
+
+    // On-demand preflight still runs while live preflight is off.
+    let manual = app.run("preflight.run", json!({})).unwrap();
+    assert!(manual["issues"].as_array().unwrap().iter().any(|i| i["severity"] == "error"));
+
+    assert!(app.run("preflight.live", json!({"on": "yes"})).is_err());
+    assert!(!app.ui.live_preflight);
+
+    assert!(crate::UiState::from_preferences_json(b"{}").unwrap().live_preflight);
+    let saved = serde_json::to_vec(&app.ui).unwrap();
+    assert!(!crate::UiState::from_preferences_json(&saved).unwrap().live_preflight);
+
+    assert_eq!(app.run("preflight.live", json!({})).unwrap(), json!(true));
+    assert_eq!(crate::menus::checked(&app, "preflight.live", &json!({})), Some(true));
+    assert_eq!(super::issues(&mut app, &ctx).unwrap().iter().filter(|i| i.severity == "error").count(), 1);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn preflight_toggle_updates_panel_and_status_bar_and_skips_edits() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT as _;
+
+    let (mut app, id) = overset_app();
+    app.ui.dock_tab = "properties".into();
+    let mut h = test_window::open(app, vec2(1200.0, 700.0));
+    h.state_mut().app.run("window.panel", json!({"panel": "preflight"})).unwrap();
+    h.run_steps(6);
+
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "On").accesskit_node().toggled(), Some(Toggled::True));
+    assert!(painted(&h, "1 error ▾"));
+    assert!(h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.contains("Overset"))).next().is_some());
+
+    let before_dirty = h.state().app.session.active().unwrap().is_dirty();
+    let before_undo = h.state().app.session.active().unwrap().history.undo.len();
+    let on_box = h.get_by_role_and_label(Role::CheckBox, "On").rect().center();
+    test_window::click_at(&mut h, on_box);
+
+    assert!(!h.state().app.ui.live_preflight);
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "On").accesskit_node().toggled(), Some(Toggled::False));
+    assert!(h.query_by_label("Preflight off").is_some());
+    assert!(h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.contains("Overset"))).next().is_none());
+    assert!(painted(&h, "Preflight off ▾"));
+    assert_eq!(h.state().app.session.active().unwrap().is_dirty(), before_dirty);
+    assert_eq!(h.state().app.session.active().unwrap().history.undo.len(), before_undo);
+
+    let checks = h.state().app.preflight.inline_checks;
+    h.state_mut().app.run("transform.move", json!({"ids": [id], "dx": 1.0, "dy": 0.0})).unwrap();
+    h.run_steps(6);
+    assert_eq!(h.state().app.preflight.inline_checks, checks, "edits do not run live preflight while off");
+
+    let bar = egui::containers::panel::PanelState::load(&h.ctx, h.ui_id().with("status_bar")).map(|p| p.outer_rect).unwrap();
+    let status_btn = h
+        .query_all_by(|n| n.role() != Role::Label && n.label().as_deref() == Some("Preflight"))
+        .map(|n| n.rect())
+        .filter(|r| bar.contains(r.center()))
+        .min_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .unwrap()
+        .center();
+    test_window::click_at(&mut h, status_btn);
+    let enable_item = h.get_by_role_and_label(Role::MenuItemCheckBox, "Enable Preflight for All Documents");
+    assert_eq!(enable_item.accesskit_node().toggled(), Some(Toggled::False));
+    let enable_pos = enable_item.rect().center();
+    test_window::click_at(&mut h, enable_pos);
+
+    assert!(h.state().app.ui.live_preflight);
+    assert!(painted(&h, "1 error ▾"));
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "On").accesskit_node().toggled(), Some(Toggled::True));
+    assert!(h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.contains("Overset"))).next().is_some());
+
+    // Keyboard toggle via Space works without trapping Tab focus.
+    h.get_by_role_and_label(Role::CheckBox, "On").focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::CheckBox, "On").is_focused());
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert!(!h.state().app.ui.live_preflight);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert!(!h.get_by_role_and_label(Role::CheckBox, "On").is_focused());
+}

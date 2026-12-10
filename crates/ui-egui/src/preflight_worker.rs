@@ -113,6 +113,13 @@ impl State {
         }
         self.found.push(found);
     }
+
+    /// Stops live preflight work and drops cached issues and queued jobs.
+    pub(crate) fn stop(&mut self) {
+        self.found.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.worker.stop();
+    }
 }
 
 /// The issues of the active document: those last found, which may be of an earlier state of it
@@ -123,6 +130,10 @@ pub(crate) fn issues(app: &mut DesignApp, ctx: &egui::Context) -> Option<Arc<Vec
 }
 
 fn issues_at(app: &mut DesignApp, ctx: &egui::Context, now: f64) -> Option<Arc<Vec<Issue>>> {
+    if !app.ui.live_preflight {
+        app.preflight.stop();
+        return None;
+    }
     let Some((of, doc)) = Checked::new(app) else {
         // A job waiting for the worker would keep a closed document alive.
         #[cfg(not(target_arch = "wasm32"))]
@@ -249,11 +260,15 @@ impl Worker {
         self.failed.map(|at| RETRY_AFTER.saturating_sub(at.elapsed()))
     }
 
-    fn fail(&mut self) {
+    fn stop(&mut self) {
         self.channels = None;
         self.asked = Checked::default();
         self.waiting = None;
         self.in_flight.clear();
+    }
+
+    fn fail(&mut self) {
+        self.stop();
         self.failed = Some(Instant::now());
     }
 
@@ -263,6 +278,10 @@ impl Worker {
         if self.channels.is_none() {
             if !background() || !self.retry_due() {
                 return false;
+            }
+            if self.live.load(std::sync::atomic::Ordering::Relaxed) >= MAX_WORKERS {
+                ctx.request_repaint_after(SUPERSEDE_AFTER);
+                return true;
             }
             self.failed = None;
             self.channels = spawn(ctx.clone(), &self.live);

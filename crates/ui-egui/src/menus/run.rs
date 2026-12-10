@@ -1233,6 +1233,17 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             flag(&mut app.ui.tag_markers)
         }
         "edit.dynamicSpelling" => flag(&mut app.ui.dynamic_spelling),
+        "preflight.live" => {
+            if p.get("on").is_some_and(|v| !v.is_boolean()) {
+                return Some(Err("preflight.live: `on` must be a boolean".into()));
+            }
+            let on = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.live_preflight);
+            app.ui.live_preflight = on;
+            if !on {
+                app.preflight.stop();
+            }
+            Ok(json!(on))
+        }
         "window.split" => {
             let on = p.get("on").and_then(Value::as_bool).unwrap_or(!app.split);
             app.split = on;
