@@ -360,7 +360,7 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
         let want = rate.saturating_add(forced).max(1);
         let last = *d.story(sid).and_then(|s| s.frames.last()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
         let page = d.page_of_item(last).unwrap_or(d.page_count().saturating_sub(1));
-        let layer = d.default_layer();
+        let layer = d.item(last).map_or_else(|| d.default_layer(), |it| it.layer);
         let mut prev = last;
         if std::mem::take(&mut first) {
             let rects = flow_rects(d, dir, vertical, page);
