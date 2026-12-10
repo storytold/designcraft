@@ -1156,7 +1156,8 @@ impl Session {
             && (sel.text != Some(caret)
                 || doc.stories != st.doc.stories
                 || doc.text_variables != st.doc.text_variables
-                || st.doc.text_story(caret.story, caret.cell).map(|story| &story.text) != doc.text_story(caret.story, caret.cell).map(|story| &story.text))
+                || st.doc.text_story(caret.story, caret.cell).map(|story| &story.text)
+                    != doc.text_story(caret.story, caret.cell).map(|story| &story.text))
         {
             sel.text_variable_caret = None;
         }
