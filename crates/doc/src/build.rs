@@ -866,7 +866,14 @@ impl Document {
             let sp = Arc::make_mut(sp);
             // A pair's sides decide which way it is laid out, so they go with the position.
             if let [a, b] = sp.pages.as_mut_slice() {
-                (a.side, b.side) = pair;
+                // A page that crosses the spine takes its dragged column guides with its margins.
+                // A kept pair is skipped by `repaginate`, which does this for the others.
+                for (p, side) in [(a, pair.0), (b, pair.1)] {
+                    if (p.side == PageSide::Left) != (side == PageSide::Left) && p.columns.positions.is_some() {
+                        p.columns = p.columns.mirrored(p.margin_rect().width());
+                    }
+                    p.side = side;
+                }
             }
             sp.relayout();
             for (id, it) in &lifted {
@@ -1454,6 +1461,20 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{} problems, first {:#?}", bad.len(), &bad[..bad.len().min(12)]);
+    }
+
+    #[test]
+    fn reordering_a_kept_pair_mirrors_the_dragged_columns_of_pages_that_cross() {
+        let mut d = Document::new(&NewDocument { pages: 3, ..Default::default() });
+        Arc::make_mut(&mut d.spreads[1]).allow_shuffle = false;
+        let p = &mut Arc::make_mut(&mut d.spreads[1]).pages[0];
+        p.local_margins = true;
+        p.columns = Columns { count: 2, gutter: 12.0, positions: Some(vec![0.0, 100.0, 112.0, 540.0]) };
+        let id = d.page(1).map(|p| p.id);
+        d.move_page(1, 2).unwrap();
+        let p = d.page(2).unwrap();
+        assert_eq!((Some(p.id), p.side), (id, PageSide::Right));
+        assert_eq!(p.columns.positions.as_deref(), Some(&[0.0, 428.0, 440.0, 540.0][..]));
     }
 
     #[test]
