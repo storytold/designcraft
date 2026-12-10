@@ -7837,7 +7837,8 @@ pub fn highlight_quads(l: &Line, s: usize, e: usize, past_end: bool) -> Vec<[Poi
             .filter(|(i, g)| !chosen.contains(i) && g.visible && g.adv > 0.0 && g.byte < l.range.end)
             .map(|(_, g)| g.x + g.adv / 2.0)
             .collect();
-        let mut spans: Vec<(f64, f64)> = chosen.iter().filter_map(|i| l.glyphs.get(*i)).map(|g| if g.text_variable { x_span(g) } else { (g.x, g.x + g.adv) }).collect();
+        let mut spans: Vec<(f64, f64)> =
+            chosen.iter().filter_map(|i| l.glyphs.get(*i)).map(|g| if g.text_variable { x_span(g) } else { (g.x, g.x + g.adv) }).collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut merged: Vec<(f64, f64)> = Vec::new();
         for (a, b) in spans {
@@ -7962,20 +7963,46 @@ fn caret_stops(l: &Line) -> Vec<(usize, f64)> {
 /// drawn. `None` when the line has no right-to-left text or `pos` is at that side's edge of the
 /// line: then move in text order ([`line_rtl`] says which way that runs).
 pub fn visual_step(cs: &ComposedStory, pos: usize, left: bool) -> Option<usize> {
-    let (_, l) = caret_line(cs, pos)?;
+    visual_step_with_variable_side(cs, pos, None, left).map(|hit| hit.byte)
+}
+
+/// As with [`visual_step`], keeping the visual sides of adjacent variable markers distinct.
+pub fn visual_step_with_variable_side(cs: &ComposedStory, pos: usize, side: Option<TextVariableSide>, left: bool) -> Option<CaretHit> {
+    let variable = side.and_then(|side| variable_caret_anchor(cs, pos, side));
+    let (_, l) = variable.map(|(fi, l, _)| (fi, l)).or_else(|| caret_line(cs, pos))?;
     if !l.glyphs.iter().any(|g| g.rtl) {
         return None;
     }
-    let x = caret_x(l, pos);
-    let stops = caret_stops(l);
-    let side = |s: &&(usize, f64)| if left { s.1 < x - 0.01 } else { s.1 > x + 0.01 };
-    let pick = stops.iter().filter(side);
-    if left { pick.max_by(|a, b| a.1.total_cmp(&b.1)) } else { pick.min_by(|a, b| a.1.total_cmp(&b.1)) }.map(|s| s.0)
+    let x = variable.map_or_else(|| caret_x(l, pos), |(_, _, g)| variable_caret_x(l, g, side == Some(TextVariableSide::After)));
+    let bytes = caret_stops(l).into_iter().map(|(byte, x)| (CaretHit::from(byte), x));
+    let variables = l.glyphs.iter().filter(|g| g.text_variable && g.len > 0).flat_map(|g| {
+        [
+            (CaretHit { byte: g.byte, variable_side: Some(TextVariableSide::Before) }, variable_caret_x(l, g, false)),
+            (CaretHit { byte: g.byte + g.len, variable_side: Some(TextVariableSide::After) }, variable_caret_x(l, g, true)),
+        ]
+    });
+    bytes
+        .chain(variables)
+        .filter_map(|(hit, at)| {
+            let distance = if left { x - at } else { at - x };
+            (distance > 0.01).then_some((hit, distance))
+        })
+        .min_by(|(a, dx), (b, dy)| {
+            dx.total_cmp(dy)
+                .then(a.variable_side.is_none().cmp(&b.variable_side.is_none()))
+                .then_with(|| if left { b.byte.cmp(&a.byte) } else { a.byte.cmp(&b.byte) })
+        })
+        .map(|(hit, _)| hit)
 }
 
 /// Does the line at `pos` start (in text order) with right-to-left text?
 pub fn line_rtl(cs: &ComposedStory, pos: usize) -> bool {
-    caret_line(cs, pos).and_then(|(_, l)| l.glyphs.iter().find(|g| g.len > 0)).is_some_and(|g| g.rtl)
+    line_rtl_with_variable_side(cs, pos, None)
+}
+
+/// The direction of the caret's line when a marker boundary also touches another line.
+pub fn line_rtl_with_variable_side(cs: &ComposedStory, pos: usize, side: Option<TextVariableSide>) -> bool {
+    caret_line_with_variable_side(cs, pos, side).and_then(|(_, l)| l.glyphs.iter().find(|g| g.len > 0)).is_some_and(|g| g.rtl)
 }
 
 /// The line of frame `ft` closest to point `p` vertically (within its column), then horizontally

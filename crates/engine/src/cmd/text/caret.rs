@@ -430,11 +430,14 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
             // Lines with right-to-left text move as drawn; at a line's edge, or by words, a
             // right-to-left line's "left" is forward in the text.
             let left = dir == "left";
-            let visual = if word { None } else { compose::visual_step(&cs, pos, left) };
+            let visual = if word { None } else { compose::visual_step_with_variable_side(&cs, pos, variable_side, left) };
             match visual {
-                Some(p) => p,
+                Some(hit) => {
+                    picked_side = Some(hit.variable_side);
+                    hit.byte
+                }
                 None => {
-                    let forward = left == compose::line_rtl(&cs, pos);
+                    let forward = left == compose::line_rtl_with_variable_side(&cs, pos, variable_side);
                     match (forward, word) {
                         (true, true) => next_word(&text, pos),
                         (true, false) => next_char(&text, pos),
@@ -836,6 +839,14 @@ mod bidi_caret_tests {
             assert!((x - g.x).abs() < 0.01, "caret at {x} after clicking into the boundary at {}", g.x);
             let down = s.execute("text.move", &json!({"dir": "down"})).unwrap();
             assert_eq!(down["pos"], down_at(x), "ArrowDown follows the displayed column");
+            for (dir, sign) in [("left", -1.0), ("right", 1.0)] {
+                s.execute("text.placeCaret", &json!({"frame": fid.0, "point": [p.x, p.y]})).unwrap();
+                let step = s.execute("text.move", &json!({"dir": dir})).unwrap();
+                let byte = step["pos"].as_u64().unwrap() as usize;
+                let side = s.active().unwrap().selection.text_variable_side();
+                let (_, after, ..) = crate::compose::caret_with_variable_side(&cs, byte, side).unwrap();
+                assert!((after - x) * sign > 0.01, "Arrow {dir} moves from the displayed position {x}, got {after}");
+            }
         }
         s.execute("text.select", &json!({"story": sid.0, "anchor": shared, "focus": shared})).unwrap();
         assert_eq!(s.active().unwrap().selection.text_variable_side(), None);
