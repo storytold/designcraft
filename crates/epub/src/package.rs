@@ -5,6 +5,7 @@ use super::css::stylesheet_with;
 use super::fonts::font_file;
 use super::html::{Body, body_html};
 use super::markup::{EpubError, language_tag, story_markup, xml_attr, xml_text};
+use super::nav::tag_languages;
 use super::story_writer::{MAX_DEPTH, MAX_VARIABLE_BYTES, expand_variables, visible_table};
 use super::{BTreeMap, Block, Document, EpubOptions, reading_order};
 use designcraft_doc::{ENDNOTE_REF, FOOTNOTE_REF, Story};
@@ -175,7 +176,9 @@ pub fn export_fixed_epub(doc: &Document, pages: &[FixedPage], opts: &EpubOptions
         nav: craft_epub::Nav { kind: craft_epub::NavKind::PageList, heading: "Pages".into(), items: navigation },
         ncx: false,
     };
-    craft_epub::write(&book).map_err(|error| EpubError(error.to_string()))
+    let epub = craft_epub::write(&book).map_err(|error| EpubError(error.to_string()))?;
+    // The "Pages" heading is English; the numbers in the list have no language.
+    tag_languages(epub, lang, content_lang, "en", &BTreeMap::new())
 }
 
 /// Export the document as a reflowable EPUB 3.
@@ -193,7 +196,8 @@ pub fn export_epub(doc: &Document, opts: &EpubOptions) -> Result<Vec<u8>, EpubEr
     // The content states the language its text is in, and marks what differs from that; one
     // passed for the book goes in the metadata.
     let content_lang = text_lang.unwrap_or(lang);
-    let Body { html: body, images, toc, .. } = body_html(doc, true, opts.split.as_ref(), Some(content_lang), &|name, _, _| name.to_string());
+    let Body { html: body, images, toc, toc_languages, .. } =
+        body_html(doc, true, opts.split.as_ref(), Some(content_lang), &|name, _, _| name.to_string());
     let chapters: Vec<String> = split_chapters(&body)
         .into_iter()
         .map(|part| {
@@ -213,17 +217,32 @@ pub fn export_epub(doc: &Document, opts: &EpubOptions) -> Result<Vec<u8>, EpubEr
     }
     let chapters: Vec<String> =
         chapters.iter().enumerate().map(|(index, chapter)| link_across_chapters(chapter, &chapter_file(index), &files)).collect();
+    let mut links = BTreeMap::new();
     let nav_items = if toc.is_empty() {
         vec![craft_epub::NavItem { href: "content.xhtml".into(), label: title.clone(), level: 0 }]
     } else {
         toc.iter()
             .map(|(target, label, level)| {
                 let file = files.get(target).map_or("content.xhtml", String::as_str);
-                craft_epub::NavItem { href: format!("{file}#{target}"), label: label.clone(), level: *level }
+                let href = format!("{file}#{target}");
+                if let Some(tag) = toc_languages.get(target) {
+                    links.insert(href.clone(), tag.clone());
+                }
+                craft_epub::NavItem { href, label: label.clone(), level: *level }
             })
             .collect()
     };
     let heading = opts.toc_title.as_deref().filter(|value| !value.trim().is_empty()).unwrap_or(contents_title(&language));
+    // A default title is in the book's language, or English where there is none for it; one typed
+    // by the user counts as the content's.
+    let english = lang == "en" || lang.starts_with("en-");
+    let heading_lang = if heading == contents_title("en") && !english {
+        "en"
+    } else if heading == contents_title(&language) {
+        lang
+    } else {
+        content_lang
+    };
     let mut resources = Vec::new();
     let css = stylesheet_with(doc, &opts.generic_families, &opts.fonts);
     resources.push(craft_epub::Resource::new("css", "style.css", "text/css", css.into_bytes()));
@@ -244,7 +263,7 @@ pub fn export_epub(doc: &Document, opts: &EpubOptions) -> Result<Vec<u8>, EpubEr
         let (path, mime) = cover_file(cover);
         resources.push(craft_epub::Resource::new("cover-img", path, mime, Cow::Borrowed(cover.as_slice())).with_properties("cover-image").stored());
         let xhtml = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"{lang}\">\n<head><meta charset=\"utf-8\"/><title>{}</title><style>body{{margin:0;text-align:center}} img{{max-width:100%;max-height:100vh}}</style></head>\n<body epub:type=\"cover\"><img src=\"{}\" alt=\"{}\"/></body>\n</html>\n",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"{content_lang}\">\n<head><meta charset=\"utf-8\"/><title>{}</title><style>body{{margin:0;text-align:center}} img{{max-width:100%;max-height:100vh}}</style></head>\n<body epub:type=\"cover\"><img src=\"{}\" alt=\"{}\"/></body>\n</html>\n",
             xml_text(&title),
             path,
             xml_attr(&title)
@@ -260,7 +279,8 @@ pub fn export_epub(doc: &Document, opts: &EpubOptions) -> Result<Vec<u8>, EpubEr
         nav: craft_epub::Nav { kind: craft_epub::NavKind::Toc, heading: heading.to_owned(), items: nav_items },
         ncx: false,
     };
-    craft_epub::write(&book).map_err(|error| EpubError(error.to_string()))
+    let epub = craft_epub::write(&book).map_err(|error| EpubError(error.to_string()))?;
+    tag_languages(epub, lang, content_lang, heading_lang, &links)
 }
 
 fn cover_file(data: &[u8]) -> (&'static str, &'static str) {

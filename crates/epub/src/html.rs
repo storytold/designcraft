@@ -160,6 +160,8 @@ pub(crate) struct Body<'a> {
     pub(crate) images: BTreeMap<String, (&'a str, &'a [u8])>,
     /// Table of contents: (element id, label, level).
     pub(crate) toc: Vec<(String, String, u8)>,
+    /// The language of the label of each `toc` target that has one.
+    pub(crate) toc_languages: std::collections::BTreeMap<String, String>,
     /// Asset names of the images written without alt text.
     no_alt: Vec<String>,
 }
@@ -195,7 +197,8 @@ pub(crate) fn body_html<'a>(
         writer.split = split.clone();
     }
     let mut body = String::new();
-    let mut toc = toc_entries(doc, &order);
+    let mut toc_languages = std::collections::BTreeMap::new();
+    let mut toc = toc_entries(doc, &order, text_lang, &mut toc_languages);
     // `Document::item` searches every spread: one pre-order index for all the placed graphics.
     let items = item_index(doc, &order);
     for (k, b) in order.iter().enumerate() {
@@ -236,7 +239,7 @@ pub(crate) fn body_html<'a>(
         }
         body.push_str(&endnotes);
     }
-    Body { html: body, images: writer.images, toc, no_alt: writer.no_alt }
+    Body { html: body, images: writer.images, toc, toc_languages, no_alt: writer.no_alt }
 }
 
 /// Assets that HTML and reflowable EPUB export will read: placed graphics in reading order,

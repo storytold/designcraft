@@ -13,6 +13,4 @@ craft-mime = { workspace = true }
 craft-epub = { workspace = true }
 designcraft-doc = { workspace = true }
 designcraft-color = { workspace = true }
-
-[dev-dependencies]
 zip = { workspace = true }

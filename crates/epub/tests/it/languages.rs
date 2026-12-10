@@ -78,19 +78,38 @@ fn a_book_language_override_leaves_the_text_read_in_its_own_language() {
     let mut doc = Document::new(&NewDocument::default());
     add(&mut doc, 36.0, ENGLISH, "English: USA");
     add(&mut doc, 120.0, GERMAN, "German: 2006 Reform");
-    let opts = EpubOptions { language: "fr".into(), ..Default::default() };
+    let opts = EpubOptions { language: "fr".into(), cover: Some(vec![0x89, b'P', b'N', b'G']), ..Default::default() };
     let page = FixedPage { png: Vec::new(), width: 612.0, height: 792.0, text: GERMAN.into() };
 
     let reflowable = export_epub(&doc, &opts).unwrap();
     let fixed = export_fixed_epub(&doc, &[page], &opts).unwrap();
+    let fixed_copy = fixed.clone();
     for (epub, path) in [(reflowable, "OEBPS/content.xhtml"), (fixed, "OEBPS/page1.xhtml")] {
         let opf = package(epub.clone());
         assert!(opf.contains(">fr<"), "{opf}");
         let content = entry(epub, path);
         assert!(inherited(&content, GERMAN).starts_with("de"), "{content}");
     }
-    let content = entry(export_epub(&doc, &opts).unwrap(), "OEBPS/content.xhtml");
+    let epub = export_epub(&doc, &opts).unwrap();
+    let content = entry(epub.clone(), "OEBPS/content.xhtml");
     assert!(inherited(&content, ENGLISH).starts_with("en"), "{content}");
+
+    let cover = entry(epub.clone(), "OEBPS/cover.xhtml");
+    assert!(inherited(&cover, "<img").starts_with("de"), "{cover}");
+    // The entries are in their text's language, the default heading in the one it was picked for.
+    // (The long German label is cut short, so only its start is looked up.)
+    let nav = entry(epub.clone(), "OEBPS/nav.xhtml");
+    for (words, tag) in [(ENGLISH, "en"), ("Ein viel", "de"), ("Table des", "fr")] {
+        assert!(inherited(&nav, words).starts_with(tag), "{words}: {nav}");
+    }
+    assert!(epub[30..].starts_with(b"mimetypeapplication/epub+zip"), "the first entry stays as EPUB wants it");
+    let nav = entry(fixed_copy, "OEBPS/nav.xhtml");
+    assert!(inherited(&nav, "Pages").starts_with("en"), "{nav}");
+
+    // There is no contents title in Swahili, so the English one is written.
+    let opts = EpubOptions { language: "sw".into(), ..opts };
+    let nav = entry(export_epub(&doc, &opts).unwrap(), "OEBPS/nav.xhtml");
+    assert!(inherited(&nav, "Contents").starts_with("en"), "{nav}");
 }
 
 #[test]

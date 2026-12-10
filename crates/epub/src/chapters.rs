@@ -88,7 +88,13 @@ pub(crate) fn heading_level(tag: &str) -> Option<u8> {
 
 /// Table of contents entries (target, label, level): the `h1`–`h3` paragraphs of the stories in
 /// reading order, or, in a document without headings, each story's first paragraph (level 1).
-pub(crate) fn toc_entries(doc: &Document, order: &[Block]) -> Vec<(String, String, u8)> {
+/// `languages` gets the language of each target's label, `root` being that of text without one.
+pub(crate) fn toc_entries(
+    doc: &Document,
+    order: &[Block],
+    root: Option<&str>,
+    languages: &mut BTreeMap<String, String>,
+) -> Vec<(String, String, u8)> {
     let pc = para_classes(&doc.styles);
     let label = |t: &str| -> String { t.chars().filter(|c| !('\u{E000}'..='\u{E0FF}').contains(c)).take(80).collect::<String>().trim().to_string() };
     let mut headings = Vec::new();
@@ -101,9 +107,14 @@ pub(crate) fn toc_entries(doc: &Document, order: &[Block]) -> Vec<(String, Strin
         }
         let Some(st) = doc.story(*sid) else { continue };
         let spans = doc.visible_spans(st);
-        let first = st.para_ranges().into_iter().map(|r| label(&Document::visible_text(st, &spans, r))).find(|t| !t.is_empty()).unwrap_or_default();
-        if !first.is_empty() {
-            firsts.push((format!("s{k}"), first, 1));
+        let first =
+            st.para_ranges().into_iter().enumerate().map(|(pi, r)| (pi, label(&Document::visible_text(st, &spans, r)))).find(|(_, t)| !t.is_empty());
+        if let Some((pi, first)) = first {
+            let target = format!("s{k}");
+            if let Some(tag) = paragraph_language(doc, st, pi, root) {
+                languages.insert(target.clone(), tag);
+            }
+            firsts.push((target, first, 1));
         }
         for (pi, r) in st.para_ranges().iter().enumerate() {
             let Some(pf) = st.paras.get(pi) else { continue };
@@ -111,11 +122,33 @@ pub(crate) fn toc_entries(doc: &Document, order: &[Block]) -> Vec<(String, Strin
             let Some(level) = heading_level(tag).filter(|l| *l <= 3) else { continue };
             let text = label(&Document::visible_text(st, &spans, r.clone()));
             if !text.is_empty() {
-                headings.push((format!("s{k}-p{pi}"), text, level));
+                let target = format!("s{k}-p{pi}");
+                if let Some(tag) = paragraph_language(doc, st, pi, root) {
+                    languages.insert(target.clone(), tag);
+                }
+                headings.push((target, text, level));
             }
         }
     }
     if headings.is_empty() { firsts } else { headings }
+}
+
+/// The language most of the shown text of `st`'s paragraph `pi` is in.
+fn paragraph_language(doc: &Document, st: &Story, pi: usize, root: Option<&str>) -> Option<String> {
+    let para = st.para_ranges().get(pi)?.clone();
+    let base = doc.styles.resolve_para(st.paras.get(pi)?).1;
+    let outer = designcraft_doc::language_tag(&base.language).or(root);
+    let mut chars = BTreeMap::new();
+    for (r, f) in st.runs() {
+        let (start, end) = (r.start.max(para.start), r.end.min(para.end));
+        if start >= end || doc.hides_run(&base, f) {
+            continue;
+        }
+        if let Some(tag) = designcraft_doc::language_tag(&doc.styles.resolve_char(&base, f).language).or(outer) {
+            *chars.entry(tag).or_insert(0) += st.text.get(start..end).map_or(0, |t| t.chars().count());
+        }
+    }
+    chars.into_iter().max_by_key(|(_, n)| *n).map(|(tag, _)| tag.to_owned())
 }
 
 /// The table of contents as nested `li`/`ol` items (the content of the navigation's outer

@@ -23,6 +23,7 @@ mod css;
 mod fonts;
 mod html;
 mod markup;
+mod nav;
 mod package;
 mod story_writer;
 
