@@ -319,7 +319,13 @@ fn cluster_start(s: &str, i: usize) -> usize {
 /// The start of the character (grapheme cluster) before `i`.
 pub fn prev_char(s: &str, i: usize) -> usize {
     let i = i.min(s.len());
-    s[..i].graphemes(true).next_back().map(|g| i - g.len()).unwrap_or(0)
+    let Some(g) = s[..i].graphemes(true).next_back() else { return 0 };
+    let start = i - g.len();
+    // A story marker is one character of its own, whatever mark follows: stop between them.
+    match g.chars().next().filter(|&c| is_story_marker(c)) {
+        Some(c) if g.len() > c.len_utf8() => start + c.len_utf8(),
+        _ => start,
+    }
 }
 
 /// The start of the code point before `i`: what Backspace removes, so a mistyped Thai vowel or
@@ -881,7 +887,7 @@ mod sentence_selection_tests {
 mod thai_caret_tests {
     use serde_json::json;
 
-    use super::{next_char, next_word};
+    use super::{next_char, next_word, prev_char};
     use crate::Session;
 
     #[test]
@@ -921,6 +927,10 @@ mod thai_caret_tests {
         let at = "ก".len();
         assert_eq!(next_char(&text, at), at + marker.len_utf8());
         assert_eq!(next_word(&text, 0), "ก".len());
+        // Left steps back over the mark, then over the marker.
+        let end = "ก".len() + marker.len_utf8() + "\u{E33}".len();
+        assert_eq!(prev_char(&text, end), at + marker.len_utf8());
+        assert_eq!(prev_char(&text, at + marker.len_utf8()), at);
     }
 
     #[test]
