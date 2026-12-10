@@ -118,6 +118,12 @@ impl<'a> Ex<'a> {
             }
         }
         el.push(text_wrap_pref(&it.wrap));
+        let export_option = object_export_option(it);
+        if !matches!(it.content, Content::Graphic(_))
+            && let Some(x) = export_option.clone()
+        {
+            el.push(x);
+        }
         match &it.content {
             Content::Group { items } => {
                 for c in items {
@@ -137,6 +143,10 @@ impl<'a> Ex<'a> {
                             .attr("FittingOnEmptyFrame", names::fitting_out(g.auto_fit))
                             .attr("FittingAlignment", names::anchor_out(g.fit_align)),
                     );
+                }
+                // InDesign writes a graphic frame's export options after its fitting, before the image.
+                if let Some(x) = export_option {
+                    el.push(x);
                 }
                 if let Some(asset) = d.assets.get(&g.asset) {
                     let e = self.image_el(asset, g);
@@ -236,6 +246,7 @@ impl<'a> Ex<'a> {
                 }),
                 gradient_feather,
                 directional_feather,
+                ..Default::default()
             };
             el.push(crate::xml::from_craft(transparency.to_el(&uid(it.id.0))));
         }
@@ -319,7 +330,17 @@ impl<'a> Ex<'a> {
         {
             el.set("ActualPpi", pt(pw as f64 * 72.0 / g.size.0, ph as f64 * 72.0 / g.size.1));
         }
-        el.set("ItemTransform", affine_s(g.xf));
+        // A Bounding Box crop is written as InDesign records it: `GraphicBounds` are its box in
+        // the PDF page's user space (`Asset::pdf_recorded_box`), and the transform, clip and wrap
+        // map the graphic's rectangle onto that box, so reading the package back crops and places
+        // it the same. Other graphics are written from 0,0.
+        let content_crop = is_pdf && matches!(asset.pdf_crop, designcraft_doc::PdfCrop::ContentVisible | designcraft_doc::PdfCrop::ContentAll);
+        let recorded = asset.pdf_recorded_box.filter(|b| content_crop && b[2] > b[0] && b[3] > b[1] && g.size.0 > 0.0 && g.size.1 > 0.0);
+        let (bounds, inner) = match recorded {
+            Some(b) => (b, Affine::translate((b[0], b[1])) * Affine::scale_non_uniform((b[2] - b[0]) / g.size.0, (b[3] - b[1]) / g.size.1)),
+            None => ([0.0, 0.0, g.size.0, g.size.1], Affine::IDENTITY),
+        };
+        el.set("ItemTransform", affine_s(g.xf * inner.inverse()));
         // The swatch that colours a greyscale or bitmap image; written only when it exists.
         if !g.fill.is_none()
             && let Some(id) = self.swatch_ids.get(&g.fill.swatch)
@@ -344,13 +365,20 @@ impl<'a> Ex<'a> {
             c.children.push(Node::CData(base64_encode(&data)));
             props.push(c);
         }
-        props.push(El::new("GraphicBounds").attr("Left", "0").attr("Top", "0").attr("Right", num(g.size.0)).attr("Bottom", num(g.size.1)));
+        let [left, top, right, bottom] = bounds;
+        props.push(El::new("GraphicBounds").attr("Left", num(left)).attr("Top", num(top)).attr("Right", num(right)).attr("Bottom", num(bottom)));
         let mut el = with_props(el, props);
         if !g.wrap.is_default() {
-            el.push(text_wrap_pref(&g.wrap));
+            let mut wrap = g.wrap.clone();
+            if let Some(path) = &mut wrap.path {
+                path.transform(inner);
+            }
+            el.push(text_wrap_pref(&wrap));
         }
         if let Some(c) = &g.clip {
-            el.push(clipping_settings(c));
+            let mut c = (**c).clone();
+            c.path.transform(inner);
+            el.push(clipping_settings(&c));
         }
         if let Some(options) = &g.layer_options {
             el.push(self.layer_option_el(options));
@@ -394,6 +422,19 @@ impl<'a> Ex<'a> {
 }
 
 /// `rule_color` is the IDML reference of the column rule's swatch.
+/// An item's Object Export Options as InDesign writes them: typed-in alt text (`SourceCustom`,
+/// tagged from structure), or decorative (`SourceDecorativeImage`, an artifact). None for an item
+/// with neither, so its IDML is as before; InDesign takes its defaults for the other options.
+fn object_export_option(it: &Item) -> Option<El> {
+    let decorative = it.export_options.artifact;
+    if it.alt_text.is_empty() && !decorative {
+        return None;
+    }
+    let tag = if decorative { "TagArtifact" } else { "TagFromStructure" };
+    let (source, text) = if it.alt_text.is_empty() { ("SourceDecorativeImage", "$ID/") } else { ("SourceCustom", it.alt_text.as_str()) };
+    Some(El::new("ObjectExportOption").attr("AltTextSourceType", source).attr("CustomAltText", text).attr("ApplyTagType", tag))
+}
+
 /// `TextWrapPreference` of a page item or a placed graphic.
 fn text_wrap_pref(w: &designcraft_doc::TextWrap) -> El {
     let paths: Vec<_> = w.path.iter().filter(|p| !p.is_empty()).map(path_geometry_value).collect();
@@ -444,8 +485,9 @@ pub(super) fn text_frame_pref(o: &TextFrameOptions, rule_color: &str) -> El {
     )
 }
 
-/// `<ClippingPathSettings>` with the outline (graphic space is the image's inner space, whose
-/// `GraphicBounds` start at 0,0).
+/// `<ClippingPathSettings>` with the outline, in the image's inner space, where its
+/// `GraphicBounds` are: from 0,0, or a Bounding Box crop's box in the PDF page's user space, onto
+/// which the caller has mapped the outline.
 fn clipping_settings(c: &designcraft_doc::ClippingPath) -> El {
     let mut geometry = path_geometry(&c.path);
     geometry.name = "ClippingPathGeometry".into();
