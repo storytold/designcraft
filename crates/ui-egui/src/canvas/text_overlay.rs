@@ -1,5 +1,6 @@
 use super::caret;
 use super::frames::{item_canvas_xf, layer_color, path_screen};
+use super::hidden_marks::ScreenMark;
 use super::render::{display_key, screen_options};
 use super::{Affine, CanvasLayout, Color32, DesignApp, Document, Point, Pos2, Rect, Stroke, Xf, compose, pos2};
 use crate::{ScreenMode, theme::Tokens};
@@ -353,10 +354,19 @@ pub(super) fn inverse_under(mask: &[u8], under: &[u8], back: [u8; 3]) -> Vec<u8>
     out
 }
 
-/// View → Show Hidden Characters: ¶ paragraph ends, » tabs, · spaces, ¬ forced line breaks, # end of story.
-/// As InDesign, every table cell shows its own marks (an empty cell its #), and a table's
-/// paragraph return sits after the table's bottom right corner.
+/// View → Show Hidden Characters (the marks: [`compose::hidden`]). As InDesign, every table cell
+/// shows its own marks, and a table's paragraph end sits after the table's bottom right corner.
 pub(super) fn draw_hidden_characters(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
+    let paper = doc.resolve_color(designcraft_color::swatch::PAPER, 1.0).unwrap_or(designcraft_color::Color::WHITE).to_rgba8(1.0);
+    let paper = Color32::from_rgb(paper[0], paper[1], paper[2]);
+    for m in hidden_character_marks(app, xf, doc, layout) {
+        super::hidden_marks::paint(painter, &m, paper);
+    }
+}
+
+/// The hidden-character marks of every visible frame on a laid-out spread, on screen.
+pub(super) fn hidden_character_marks(app: &DesignApp, xf: &Xf, doc: &Document, layout: &CanvasLayout) -> Vec<ScreenMark> {
+    let mut out = Vec::new();
     for story in doc.stories.values() {
         let cs = app.session.cache.get(doc, story.id, None);
         for ft in &cs.frames {
@@ -368,14 +378,14 @@ pub(super) fn draw_hidden_characters(app: &DesignApp, painter: &egui::Painter, x
             let col = layer_color(doc, it);
             // Type on a path: each mark sits where its place on the line falls on the path.
             let path = compose::PathTextMap::new(it, ft);
-            for (p, mark, centered, ascent) in frame_hidden_marks(&story.text, ft) {
-                let p = path.as_ref().map_or(p, |map| map.to_path(p));
-                let size = (ascent * 0.75 * xf.zoom).clamp(6.0, 40.0) as f32;
-                let align = if centered { egui::Align2::CENTER_BOTTOM } else { egui::Align2::LEFT_BOTTOM };
-                painter.text(xf.to_screen(m * p), align, mark, egui::FontId::proportional(size), col);
-            }
+            let to = |x: f64, y: f64| {
+                let p = Point::new(x, y);
+                xf.to_screen(m * path.as_ref().map_or(p, |map| map.to_path(p)))
+            };
+            out.extend(compose::hidden::frame_marks(&story.text, ft).into_iter().map(|mark| ScreenMark::new(mark, col, to)));
         }
     }
+    out
 }
 
 /// Resolve a visible frame once for both the visibility check and painting, including its groups.
@@ -394,63 +404,6 @@ fn hidden_characters_frame(doc: &Document, frame: designcraft_doc::ItemId) -> Op
         }
     }
     Some((loc, item))
-}
-
-/// A frame's hidden-character marks in frame space (position at the baseline, mark, centered,
-/// the line's ascent): its lines' marks, then its tables' — each text cell's own marks (nested
-/// tables included) with its # where its text ends, and a table paragraph's ¶ after the last
-/// row's bottom right corner. A table's own glyph-less line has no marks: its ¶ is that one.
-pub(super) fn frame_hidden_marks(text: &str, ft: &compose::FrameText) -> Vec<(Point, &'static str, bool, f64)> {
-    let table_lines: Vec<usize> = ft.tables.iter().map(|t| t.line).collect();
-    let mut out: Vec<_> = ft
-        .lines
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !table_lines.contains(i))
-        .flat_map(|(_, l)| hidden_marks(text, l).into_iter().map(move |(x, mark, c)| (Point::new(x, l.baseline), mark, c, l.ascent)))
-        .collect();
-    for t in &ft.tables {
-        for c in t.cells.iter().filter(|c| c.graphic.is_none()) {
-            if let Some(cf) = c.text.frames.first() {
-                out.extend(frame_hidden_marks(&c.source, cf).into_iter().map(|(p, mark, centered, a)| (p + c.origin.to_vec2(), mark, centered, a)));
-            }
-        }
-        if t.last {
-            out.push((Point::new(t.rect.x1 + 1.0, t.rect.y1), "¶", false, 12.0));
-        }
-    }
-    out
-}
-
-/// The hidden-character marks on line `l` of a story with text `text`: frame-space x, mark, and
-/// whether the mark is centered on x (spaces) or starts at it.
-pub(super) fn hidden_marks(text: &str, l: &compose::Line) -> Vec<(f64, &'static str, bool)> {
-    let mut out = Vec::new();
-    for g in &l.glyphs {
-        if g.len == 0 {
-            continue;
-        }
-        let Some(ch) = text.get(g.byte..).and_then(|t| t.chars().next()) else { continue };
-        let mark = match ch {
-            ' ' => "·",
-            '\t' => "»",
-            '\u{2028}' => "¬",
-            '\u{A0}' => "°",
-            _ => continue,
-        };
-        if ch == ' ' {
-            out.push((g.x + g.adv / 2.0, mark, true));
-        } else {
-            out.push((g.x, mark, false));
-        }
-    }
-    if l.last_in_para {
-        // The spaces trimmed off the line's end sit past `end_x`; the paragraph mark follows them.
-        let end = l.glyphs.iter().filter(|g| g.len > 0 && !g.visible && g.x >= l.end_x - 1e-9).map(|g| g.x + g.adv).fold(l.end_x, f64::max);
-        let mark = if l.range.end >= text.len() { "#" } else { "¶" };
-        out.push((end + 1.0, mark, false));
-    }
-    out
 }
 
 /// Edit › Spelling › Dynamic Spelling: red squiggles under misspelled words (checked once per
