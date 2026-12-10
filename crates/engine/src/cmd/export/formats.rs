@@ -54,14 +54,19 @@ fn holds_xrefs(st: &designcraft_doc::Story, depth: usize) -> bool {
 }
 
 /// `d` with every cross-reference holding the page its destination is on now: the writers of
-/// story text don't compose, so they show the page the reference holds.
-fn with_xref_pages<'a>(d: &'a designcraft_doc::Document, cache: &designcraft_compose::Cache) -> Cow<'a, designcraft_doc::Document> {
+/// story text don't compose, so they show the page the reference holds. The pages are read in
+/// `source`, the document as laid out (`d` may have text frames rasterized away).
+fn with_xref_pages<'a>(
+    d: &'a designcraft_doc::Document,
+    source: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+) -> Cow<'a, designcraft_doc::Document> {
     let ids: Vec<designcraft_doc::StoryId> = d.stories.iter().filter(|(_, st)| holds_xrefs(st, 0)).map(|(id, _)| *id).collect();
     let mut out = Cow::Borrowed(d);
     if ids.is_empty() {
         return out;
     }
-    let index = cache.xref_index(d);
+    let index = cache.xref_index(source);
     for id in ids {
         let Some(st) = out.to_mut().story_mut(id) else { continue };
         each_story(st, 0, &mut |st| {
@@ -75,6 +80,17 @@ fn with_xref_pages<'a>(d: &'a designcraft_doc::Document, cache: &designcraft_com
         });
     }
     out
+}
+
+/// The document a story's text export reads: composed for page numbers only when the format
+/// writes them (tagged text doesn't) and story `sid` holds a cross-reference.
+fn story_export_doc<'a>(
+    d: &'a designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    sid: designcraft_doc::StoryId,
+    format: &str,
+) -> Cow<'a, designcraft_doc::Document> {
+    if format != "tagged" && d.stories.get(&sid).is_some_and(|st| holds_xrefs(st, 0)) { with_xref_pages(d, d, cache) } else { Cow::Borrowed(d) }
 }
 
 /// HTML and reflowable EPUB read embedded bytes only: every used linked asset gets its output
@@ -136,7 +152,7 @@ pub(super) fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
         language: str_param(p, "language").map(str::to_string),
         generic_families: generic_families(&st.doc),
     };
-    let paged = with_xref_pages(&st.doc, &s.cache);
+    let paged = with_xref_pages(&st.doc, &st.doc, &s.cache);
     let (doc, warnings) = eps_previews(&paged);
     let text = designcraft_epub::export_html(&doc, &opts);
     match str_param(p, "path") {
@@ -195,9 +211,7 @@ pub(super) fn has_story_target(s: &Session) -> std::result::Result<(), String> {
 pub(super) fn export_text(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "file.exportText";
     let sid = crate::cmd::text::validated_story_of(s, p, ID)?.ok_or_else(|| bad(ID, "edit text or select a text frame"))?;
-    let paged = with_xref_pages(&s.doc()?.doc, &s.cache);
-    let doc: &designcraft_doc::Document = &paged;
-    let story = doc.stories.get(&sid).ok_or_else(|| bad(ID, format!("no story {}", sid.0)))?;
+    let source = &s.doc()?.doc;
     let path = str_param(p, "path");
     let format = match str_param(p, "format") {
         Some(f @ ("rtf" | "tagged")) => f,
@@ -206,6 +220,9 @@ pub(super) fn export_text(s: &mut Session, p: &Value) -> Result<Value> {
         None if path.is_some_and(|x| craft_file_formats::detect(x, &[]) == Some(craft_file_formats::Format::Rtf)) => "rtf",
         None => "txt",
     };
+    let paged = story_export_doc(source, &s.cache, sid, format);
+    let doc: &designcraft_doc::Document = &paged;
+    let story = doc.stories.get(&sid).ok_or_else(|| bad(ID, format!("no story {}", sid.0)))?;
     let text = match format {
         "rtf" => designcraft_textimport::export::rtf(doc, story),
         "tagged" => designcraft_textimport::tagged::tagged_text(doc, story),
@@ -382,7 +399,7 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
             None => Ok(serde_json::json!({"base64": crate::cmd::base64_encode(&bytes), "bytes": bytes.len(), "pages": pages.len()})),
         };
     }
-    let paged = with_xref_pages(epub_doc, &s.cache);
+    let paged = with_xref_pages(epub_doc, &st.doc, &s.cache);
     let (epub_doc, eps_warnings) = eps_previews(&paged);
     warnings.extend(eps_warnings);
     let bytes = designcraft_epub::export_epub(&epub_doc, &opts).map_err(|e| crate::EngineError::Other(e.to_string()))?;
@@ -535,5 +552,26 @@ mod pptx_tests {
         s.execute("object.exportOptions", &json!({"ids": [r["id"]], "rasterize": true})).unwrap();
         let x = shapes(&mut s);
         assert!(x.contains("<p:pic>") && !x.contains("prst=\"ellipse\""), "{x}");
+    }
+}
+
+#[cfg(test)]
+mod story_export_tests {
+    use super::*;
+
+    /// Composing the document is only paid for when the story's export writes page numbers.
+    #[test]
+    fn story_export_composes_only_for_its_own_cross_references() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [36, 36, 380, 200], "content": "text", "text": "Anfang"})).unwrap();
+        let b = s.execute("frame.create", &json!({"rect": [36, 220, 380, 400], "content": "text", "caret": true})).unwrap();
+        let [a, b] = [a, b].map(|r| designcraft_doc::StoryId(r["story"].as_u64().unwrap()));
+        s.execute("xref.insert", &json!({"paragraph": "Anfang"})).unwrap();
+        let doc = &s.doc().unwrap().doc;
+        let composes = |sid, format| matches!(story_export_doc(doc, &s.cache, sid, format), Cow::Owned(_));
+        assert!(!composes(a, "txt"), "no cross-references");
+        assert!(!composes(b, "tagged"), "no page numbers written");
+        assert!(composes(b, "txt") && composes(b, "rtf"));
     }
 }

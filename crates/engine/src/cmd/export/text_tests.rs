@@ -581,6 +581,21 @@ fn exports_keep_cross_references_and_list_labels() {
     assert!(txt.contains("2.\tEins\r\nDazwischen\r\n3.\tZwei"), "{txt:?}");
 }
 
+/// The destination's page is read before rasterizing replaces its text frame with a picture.
+#[test]
+fn epub_keeps_the_page_of_a_rasterized_destination() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = s.execute("frame.create", &json!({"rect": [36, 36, 380, 200], "content": "text", "text": "Anfang"})).unwrap();
+    s.execute("frame.create", &json!({"rect": [36, 220, 380, 400], "content": "text", "caret": true})).unwrap();
+    s.execute("text.insert", &json!({"text": "Siehe ", "raw": true})).unwrap();
+    s.execute("xref.insert", &json!({"paragraph": "Anfang"})).unwrap();
+    s.execute("object.exportOptions", &json!({"ids": [a["id"]], "rasterize": true})).unwrap();
+    let mut z = unzip(s.execute("file.exportEpub", &json!({})).unwrap()["base64"].as_str().unwrap());
+    let epub = read(&mut z, "OEBPS/content.xhtml");
+    assert!(epub.contains("on page 1"), "{epub}");
+}
+
 /// A number the browser would write differently ("01." as "1.") stays text.
 #[test]
 fn html_keeps_a_leading_zero_number() {

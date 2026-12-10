@@ -157,6 +157,8 @@ struct TargetStory<'d> {
     /// Byte offset and name of each text anchor, by id.
     anchors: HashMap<u64, (usize, &'d str)>,
     ranges: Vec<Range<usize>>,
+    /// [`Document::visible_spans`], once a paragraph's text is asked for.
+    spans: OnceCell<Vec<Range<usize>>>,
     /// The count at each numbered paragraph, once one is asked for.
     numbers: OnceCell<Vec<Option<ListCounter>>>,
 }
@@ -182,7 +184,7 @@ impl<'d> XrefTargets<'d> {
         for ((pos, _), a) in st.text.match_indices(ANCHOR_MARK).zip(&st.anchors) {
             anchors.entry(a.id).or_insert((pos, a.name.as_str()));
         }
-        let t = Rc::new(TargetStory { st, anchors, ranges: st.para_ranges(), numbers: OnceCell::new() });
+        let t = Rc::new(TargetStory { st, anchors, ranges: st.para_ranges(), spans: OnceCell::new(), numbers: OnceCell::new() });
         self.stories.borrow_mut().insert(sid, t.clone());
         Some(t)
     }
@@ -218,8 +220,10 @@ impl<'d> XrefTargets<'d> {
             }
             _ => String::new(),
         };
+        // The paragraph as it shows: hidden conditional text and tracked deletions left out.
+        let spans = t.spans.get_or_init(|| self.doc.visible_spans(t.st));
         Some(XrefValues {
-            para: xref::clean(t.st.text.get(r)?),
+            para: xref::clean(&Document::visible_text(t.st, spans, r)),
             para_num,
             page: String::new(),
             anchor_name: anchor_name.to_string(),
@@ -236,7 +240,10 @@ impl<'d> XrefTargets<'d> {
         if let Some(t) = &x.text {
             let live = page.filter(|_| self.anchor(x.target).is_some());
             let page = live.or(x.page.as_deref()).unwrap_or("?");
-            let len = t.matches(xref::PAGE_NUM_BLOCK).count().saturating_mul(page.len()).saturating_add(t.len());
+            // The page numbers take the place of their blocks.
+            let blocks = t.matches(xref::PAGE_NUM_BLOCK).count();
+            let kept = t.len().saturating_sub(blocks.saturating_mul(xref::PAGE_NUM_BLOCK.len()));
+            let len = blocks.saturating_mul(page.len()).saturating_add(kept);
             return (len <= max).then(|| xref::expand_edited(t, page));
         }
         let Some(mut v) = self.values(x.target, starts) else { return Some("??".into()) };
@@ -263,6 +270,40 @@ mod tests {
         let mut left = 3;
         assert_eq!(within("four".into(), &mut left), "");
         assert_eq!(left, 3);
+    }
+
+    /// A paragraph reference leaves out the destination's hidden and tracked-deleted text.
+    #[test]
+    fn paragraph_references_leave_out_hidden_and_deleted_text() {
+        let mut doc = Document::new(&NewDocument::default());
+        let layer = doc.default_layer();
+        let (_, sid) = doc
+            .add_text_frame(
+                crate::SpreadRef::Doc(0),
+                designcraft_geom::Rect::new(0.0, 0.0, 100.0, 100.0),
+                layer,
+                "Ziel geheim alt hier",
+                Default::default(),
+            )
+            .unwrap();
+        doc.conditions.push(crate::Condition { name: "intern".into(), color: [0; 3], visible: false });
+        let st = doc.story_mut(sid).unwrap();
+        st.format_chars(5..12, |f| f.over.conditions = Some(vec!["intern".into()]));
+        st.format_chars(12..16, |f| f.over.change = Some(crate::ChangeMark::Deleted));
+        let id = st.insert_anchor(0, "Ziel");
+        let starts = doc.number_starts();
+        let values = XrefTargets::new(&doc).values(id, &|| &starts).unwrap();
+        assert_eq!(values.para, "Ziel hier");
+    }
+
+    /// Edited text is measured with its page numbers in place of the blocks, not beside them.
+    #[test]
+    fn edited_text_that_just_fits_is_kept() {
+        let doc = Document::new(&NewDocument::default());
+        let x = CrossRef { target: 0, format: String::new(), text: Some("<pageNum /><pageNum />".into()), page: Some("1".into()) };
+        let starts = doc.number_starts();
+        assert_eq!(XrefTargets::new(&doc).shown(&x, None, &|| &starts, 2).as_deref(), Some("11"));
+        assert!(XrefTargets::new(&doc).shown(&x, None, &|| &starts, 1).is_none());
     }
 
     /// Exports read a destination story once, however many references point into it.
