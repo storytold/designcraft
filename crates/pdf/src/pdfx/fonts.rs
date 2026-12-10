@@ -83,16 +83,62 @@ impl<'a> Type3Walk<'a> {
         (self.work <= self.limit).then_some(())
     }
 
-    /// `None` when the work limit is passed, as for the methods below.
+    /// Long names and dictionaries cost by the length: the file can have one read again for every
+    /// page. Ordinary ones are free. `None` when the work limit is passed, as for the methods below.
+    fn spend_bytes(&mut self, bytes: usize) -> Option<()> {
+        self.spend(bytes / MAX_NAME_BYTES)
+    }
+
+    fn name<'d>(&mut self, dict: &Dict<'d>, key: &[u8]) -> Option<Option<Name<'d>>> {
+        let name = dict.get::<Name<'d>>(key);
+        self.spend_bytes(name.as_ref().map_or(0, |n| n.len()))?;
+        Some(name)
+    }
+
+    fn dict<'d>(&mut self, dict: &Dict<'d>, key: &[u8]) -> Option<Option<Dict<'d>>> {
+        let found = dict.get::<Dict<'d>>(key);
+        self.spend_bytes(found.as_ref().map_or(0, |d| d.data().len()))?;
+        Some(found)
+    }
+
+    /// How to call a font in a message, if it is a Type 3 font.
+    fn type3_name(&mut self, font: &Dict<'_>, id: Option<ObjectIdentifier>) -> Option<Option<String>> {
+        self.spend_bytes(font.data().len())?;
+        if self.name(font, b"Subtype")?.as_deref() != Some(b"Type3") {
+            return Some(None);
+        }
+        let mut shown = match self.dict(font, b"FontDescriptor")? {
+            Some(descriptor) => self.name(&descriptor, b"FontName")?.and_then(|n| readable(&n)),
+            None => None,
+        };
+        for key in [b"Name".as_slice(), b"BaseFont"] {
+            if shown.is_none() {
+                shown = self.name(font, key)?.and_then(|n| readable(&n));
+            }
+        }
+        Some(Some(shown.unwrap_or_else(|| id.map_or_else(|| "(unnamed)".to_string(), |id| format!("(unnamed, object {})", id.obj_number)))))
+    }
+
     fn scope(&mut self, fonts: &Dict<'_>, x_objects: &Dict<'_>) -> Option<Scope> {
         let mut scope = Scope { fonts: Vec::new(), x_objects: Vec::new() };
+        let file = self.file;
         for key in fonts.keys() {
             self.spend(1)?;
+            self.spend_bytes(key.len())?;
             let id: Option<ObjectIdentifier> = fonts.get_ref(&*key).map(Into::into);
             let name = match id.and_then(|id| self.fonts.get(&id)) {
                 Some(done) => done.clone(),
                 None => {
-                    let name = fonts.get::<Dict<'_>>(&*key).and_then(|font| type3_name(&font, id));
+                    // An indirect font is looked up by its number alone, as a form is below, so what
+                    // is kept for it doesn't depend on which resources listed it first.
+                    let font = match id {
+                        Some(id) => file.xref().get::<Dict<'_>>(id),
+                        None => fonts.get::<Dict<'_>>(&*key),
+                    };
+                    let name = match font {
+                        Some(font) => self.type3_name(&font, id)?,
+                        None => None,
+                    };
                     if let Some(id) = id {
                         self.fonts.insert(id, name.clone());
                     }
@@ -103,6 +149,7 @@ impl<'a> Type3Walk<'a> {
         }
         for key in x_objects.keys() {
             self.spend(1)?;
+            self.spend_bytes(key.len())?;
             scope.x_objects.extend(x_objects.get_ref(&*key).map(ObjectIdentifier::from));
         }
         Some(scope)
@@ -116,15 +163,15 @@ impl<'a> Type3Walk<'a> {
             return Some(done.clone());
         }
         let file = self.file;
-        let stream = file.xref().get::<Stream<'_>>(id).filter(|s| s.dict().get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Form"));
-        let form = match stream {
-            Some(stream) => {
-                let res = stream.dict().get::<Dict<'_>>(b"Resources").unwrap_or_default();
-                let fonts = res.get::<Dict<'_>>(b"Font").unwrap_or_default();
-                Some(Rc::new(self.scope(&fonts, &res.get::<Dict<'_>>(b"XObject").unwrap_or_default())?))
-            }
-            None => None,
-        };
+        let mut form = None;
+        if let Some(stream) = file.xref().get::<Stream<'_>>(id)
+            && self.name(stream.dict(), b"Subtype")?.as_deref() == Some(b"Form")
+        {
+            let res = self.dict(stream.dict(), b"Resources")?.unwrap_or_default();
+            let fonts = self.dict(&res, b"Font")?.unwrap_or_default();
+            let x_objects = self.dict(&res, b"XObject")?.unwrap_or_default();
+            form = Some(Rc::new(self.scope(&fonts, &x_objects)?));
+        }
         self.forms.insert(id, form.clone());
         Some(form)
     }
@@ -155,18 +202,6 @@ impl<'a> Type3Walk<'a> {
         self.reached.insert(roots, names.clone());
         Some(names)
     }
-}
-
-/// How to call a font in a message, if it is a Type 3 font.
-fn type3_name(font: &Dict<'_>, id: Option<ObjectIdentifier>) -> Option<String> {
-    if font.get::<Name<'_>>(b"Subtype").as_deref() != Some(b"Type3") {
-        return None;
-    }
-    let described = font.get::<Dict<'_>>(b"FontDescriptor").and_then(|d| d.get::<Name<'_>>(b"FontName")).and_then(|n| readable(&n));
-    let name = described
-        .or_else(|| font.get::<Name<'_>>(b"Name").and_then(|n| readable(&n)))
-        .or_else(|| font.get::<Name<'_>>(b"BaseFont").and_then(|n| readable(&n)));
-    Some(name.unwrap_or_else(|| id.map_or_else(|| "(unnamed)".to_string(), |id| format!("(unnamed, object {})", id.obj_number))))
 }
 
 /// A name from the file without its subset tag or control characters, cut short. `None` if nothing is left.

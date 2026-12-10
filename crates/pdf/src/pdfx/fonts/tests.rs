@@ -411,3 +411,78 @@ fn type3_fonts_of_one_page_are_listed_in_name_order_and_the_rest_counted() {
     assert!(listed.len() == 10 && listed.is_sorted(), "{listed:?}");
     assert!(issues[10].starts_with("1 more Type 3 font isn't"), "{issues:?}");
 }
+
+#[test]
+fn type3_indirect_font_is_named_the_same_whoever_lists_it() {
+    // Form 5's resources, object 6, are also the descriptor of the font they list. Read on the way
+    // through them, the reader refuses the reference back; page 2 lists the font itself.
+    let bytes = type3_doc(
+        &["/XObject<</X 5 0 R>>", "/Font<</F 7 0 R>>"],
+        &[
+            stream("/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources 6 0 R", "BT ET"),
+            "<</Font<</F 7 0 R>>/FontName/Real>>".into(),
+            type3_dict("/FontDescriptor 6 0 R"),
+        ],
+    );
+    let issues = type3_issues(&bytes);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].contains("'Real'") && issues[0].contains("2 pages"), "{issues:?}");
+}
+
+#[test]
+fn type3_walk_counts_what_it_reads_again_and_again() {
+    // 40 pages inherit one resource dictionary, so a page or a font can make the walk read the same
+    // long thing over and over. Each case is built with it short and long, and walked within the
+    // same limit: only the long one runs out.
+    const PAGES: usize = 40;
+    // The number of the first object a case adds, after the catalog, page tree, pages and content.
+    let first = PAGES + 4;
+    let pdf = |resources: &str, extra: &[String]| {
+        let kids: Vec<String> = (0..PAGES).map(|i| format!("{} 0 R", i + 3)).collect();
+        let mut objects = vec![
+            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+            format!("<</Type/Pages/Kids[{}]/Count {PAGES}/Resources<<{resources}>>>>", kids.join(" ")),
+        ];
+        objects.extend((0..PAGES).map(|_| format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Contents {} 0 R>>", PAGES + 3)));
+        objects.push(stream("", "BT ET"));
+        objects.extend_from_slice(extra);
+        pdf_objects(&objects)
+    };
+    let name = |n: usize| format!("/{}", "#41".repeat(n));
+    let padding = |n: usize| format!("/Pad[{}]", "1 ".repeat(n / 2));
+    let font = |entries: &str| format!("/Font<</F<</Type/Font{entries}>>>>");
+    // 40 XObjects, each a form with `entries`.
+    let forms = |entries: &str, extra: String| {
+        let listed: String = (0..PAGES).map(|i| format!("/X{i} {} 0 R", first + 1 + i)).collect();
+        let mut objects = vec![extra];
+        objects.extend((0..PAGES).map(|_| stream(&format!("/Type/XObject/BBox[0 0 1 1]{entries}"), "")));
+        (format!("/XObject<<{listed}>>"), objects)
+    };
+    let cases: [(&str, &dyn Fn(usize) -> Vec<u8>); 10] = [
+        ("direct font's name", &|n| pdf(&font(&format!("/Subtype/Type3/Name{}", name(n))), &[])),
+        ("indirect name", &|n| pdf(&font(&format!("/Subtype/Type3/Name {first} 0 R")), &[name(n)])),
+        ("indirect base font", &|n| pdf(&font(&format!("/Subtype/Type3/BaseFont {first} 0 R")), &[name(n)])),
+        ("descriptor's font name", &|n| pdf(&font(&format!("/Subtype/Type3/FontDescriptor<</FontName {first} 0 R>>")), &[name(n)])),
+        ("font subtype", &|n| pdf(&font(&format!("/Subtype {first} 0 R")), &[name(n)])),
+        ("resource key", &|n| pdf(&format!("/Font<<{}<</Type/Font/Subtype/Type1>>>>", name(n)), &[])),
+        ("font dictionary", &|n| pdf(&font(&format!("/Subtype/Type3{}", padding(n))), &[])),
+        ("font descriptor", &|n| pdf(&font(&format!("/Subtype/Type3/FontDescriptor {first} 0 R")), &[format!("<<{}>>", padding(n))])),
+        ("XObject subtype", &|n| {
+            let (resources, objects) = forms(&format!("/Subtype {first} 0 R"), name(n));
+            pdf(&resources, &objects)
+        }),
+        ("form resources", &|n| {
+            let (resources, objects) = forms(&format!("/Subtype/Form/Resources {first} 0 R"), format!("<<{}>>", padding(n)));
+            pdf(&resources, &objects)
+        }),
+    ];
+    for (what, build) in cases {
+        let walked = |n| {
+            let file = craft_pdf::syntax::Pdf::new(build(n)).unwrap();
+            assert_eq!(file.pages().len(), PAGES, "{what}");
+            super::type3_fonts_within(&file, 5_000).is_some()
+        };
+        assert!(walked(2), "{what}: short");
+        assert!(!walked(100_000), "{what}: long");
+    }
+}
