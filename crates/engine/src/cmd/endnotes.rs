@@ -338,6 +338,58 @@ mod tests {
         s.execute("changes.acceptAll", &json!({})).unwrap();
         assert_eq!(note(&s), "Note");
         assert!(shown(&s).ends_with("\tNote"), "{:?}", shown(&s));
+
+        // The same for an endnote that starts with the separator, and for a space right before a return (which the
+        // frame shows as a space too): the deletion lands where it was made.
+        for (text, gone_at, after) in [("\tfoo", None, "\tfoo"), ("One \nTwo", Some("One "), "One\nTwo")] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 1})).unwrap();
+            let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha."})).unwrap();
+            s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+            let r = s.execute("endnote.insert", &json!({"text": text})).unwrap();
+            let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
+            let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+            let shown = s.doc().unwrap().doc.stories[&esid].text.clone();
+            let entry = shown.rfind(&text.replace('\n', " ")).unwrap();
+            // Without `gone_at`, the generated separator just before the entry; otherwise the endnote's own space.
+            let at = gone_at.map_or(entry - 1, |p| entry + p.len() - 1);
+            s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at + 1})).unwrap();
+            s.execute("text.delete", &json!({})).unwrap();
+            assert_eq!(s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text, after, "{text:?} in {shown:?}");
+        }
+    }
+
+    /// Changes typed into two endnotes with Track Changes on are kept in the endnotes, and Accept All (or Reject All)
+    /// resolves both, not only one.
+    #[test]
+    fn accept_and_reject_all_resolve_every_endnote() {
+        for accept in [true, false] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 1})).unwrap();
+            let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+            let mut notes = vec![];
+            for (at, text) in [(5, "cat"), (10, "sun")] {
+                s.execute("text.select", &json!({"story": a["story"], "anchor": at, "focus": at})).unwrap();
+                let r = s.execute("endnote.insert", &json!({"text": text})).unwrap();
+                notes.push((StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap()));
+            }
+            let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+            let shown = |s: &Session| s.doc().unwrap().doc.stories[&esid].text.clone();
+            s.execute("changes.track", &json!({"on": true})).unwrap();
+            for (old, new) in [("cat", "dog"), ("sun", "sky")] {
+                let at = shown(&s).find(old).unwrap();
+                s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at + old.len()})).unwrap();
+                s.execute("text.insert", &json!({"text": new})).unwrap();
+            }
+            s.execute(if accept { "changes.acceptAll" } else { "changes.rejectAll" }, &json!({})).unwrap();
+            let texts: Vec<String> =
+                notes.iter().map(|(sid, id)| s.doc().unwrap().doc.stories[sid].endnote(*id).unwrap().text.text.clone()).collect();
+            let want = if accept { ["dog", "sky"] } else { ["cat", "sun"] };
+            assert_eq!(texts, want, "accept {accept}");
+            for w in want {
+                assert!(shown(&s).contains(w), "accept {accept}: {:?}", shown(&s));
+            }
+        }
     }
 
     #[test]

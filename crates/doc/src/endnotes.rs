@@ -217,6 +217,15 @@ impl crate::Document {
         if listed.text != old.text {
             return;
         }
+        // An edit that changed endnote text itself (Accept All, `endnote.edit`) changes the frame only through it:
+        // that is not typing in the frame, and taking it again would apply it twice.
+        let notes_changed = self.stories.iter().any(|(id, st)| {
+            let was = before.stories.get(id).map_or(&[][..], |b| &b.endnotes[..]);
+            st.endnotes.len() != was.len() || st.endnotes.iter().zip(was).any(|(n, w)| !Arc::ptr_eq(n, w) && n.text.text != w.text.text)
+        });
+        if notes_changed {
+            return;
+        }
         // The one changed range: `old[p..old_end]` became `cur[p..new_end]`.
         let (a, b) = (old.text.as_bytes(), cur.text.as_bytes());
         let mut p = a.iter().zip(b).take_while(|(x, y)| x == y).count();

@@ -55,7 +55,7 @@ fn resolve(d: &mut Document, sel: &mut Selection, sid: StoryId, accept: bool) ->
         };
         (ranges(st, remove), ranges(st, keep).len())
     };
-    let n = removed.len() + keep_count;
+    let mut n = removed.len() + keep_count;
     if let Some(st) = d.story_mut(sid) {
         for r in &removed {
             st.delete(r.clone());
@@ -70,6 +70,23 @@ fn resolve(d: &mut Document, sel: &mut Selection, sid: StoryId, accept: bool) ->
     for r in removed {
         super::notes::follow_delete(sel, sid, r.clone());
         d.adjust_text_ranges(sid, r, 0);
+    }
+    // The story's endnotes keep their text apart from it; their changes (typed in the endnote frame with Track
+    // Changes on) resolve with the story's.
+    let marked: Vec<u64> = d
+        .story(sid)
+        .map_or_else(Vec::new, |st| st.endnotes.iter().filter(|e| e.text.runs().any(|(_, f)| f.over.change.is_some())).map(|e| e.id).collect());
+    for id in marked {
+        if let Some(note) = d.story_mut(sid).and_then(|st| st.endnote_mut(id)) {
+            let t = &mut note.text;
+            let removed = ranges(t, remove);
+            n += removed.len() + ranges(t, keep).len();
+            for r in removed {
+                t.delete(r);
+            }
+            let len = t.len();
+            t.format_chars(0..len, |f| f.over.change = None);
+        }
     }
     n
 }
