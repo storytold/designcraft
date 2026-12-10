@@ -8950,6 +8950,25 @@ mod nested_page_space_tests {
     }
 
     #[test]
+    fn the_size_typed_for_a_stroked_group_member_is_the_size_drawn() {
+        // (group rotation, member rotation): each leaves the member square to the page.
+        for (group, member) in [(0.0, 0.0), (0.0, 90.0), (30.0, -30.0), (30.0, 60.0)] {
+            let (mut s, a) = nested(false);
+            let g = s.doc().unwrap().doc.spreads[0].items[0].id.0;
+            s.execute("transform.scale", &json!({"ids": [g], "sx": 2.0, "sy": 1.0})).unwrap();
+            s.execute("transform.rotate", &json!({"ids": [g], "angle": group})).unwrap();
+            s.execute("transform.rotate", &json!({"ids": [a.0], "angle": member})).unwrap();
+            s.execute("object.stroke", &json!({"ids": [a.0], "weight": 10, "swatch": "[Black]"})).unwrap();
+            s.execute("transform.set", &json!({"ids": [a.0], "width": 300, "height": 120, "ref": 0})).unwrap();
+            let d = &s.doc().unwrap().doc;
+            let it = d.item(a).unwrap();
+            // The renderer strokes the path in the item's space (mitred corners) and draws that through its groups.
+            let drawn = (d.parent_xf(&d.find(a).unwrap()) * it.xf).transform_rect_bbox(it.path.bounds().unwrap().inflate(5.0, 5.0));
+            assert!((drawn.width() - 300.0).abs() < 1e-6 && (drawn.height() - 120.0).abs() < 1e-6, "group={group} member={member}: {drawn:?}");
+        }
+    }
+
+    #[test]
     fn inspect_reports_a_group_member_where_it_was_put() {
         for rotated_scaled in [false, true] {
             let (mut s, a) = nested(rotated_scaled);

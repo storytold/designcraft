@@ -353,7 +353,10 @@ impl Item {
         };
         // Arrowheads on open paths.
         let w = if self.path.is_closed() { w } else { w.max(self.stroke.extent() - self.stroke.weight) };
-        let [xx, yx, xy, yy, _, _] = outer.as_coeffs();
+        // The renderer strokes in item space, so a member's own scale (undoing its group's) counts too.
+        // Not under an unscaled, unturned container, where items keep the plain weight.
+        let m = if outer.as_coeffs()[..4] == [1.0, 0.0, 0.0, 1.0] { outer } else { outer * self.xf };
+        let [xx, yx, xy, yy, _, _] = m.as_coeffs();
         b.inflate(w * xx.hypot(xy), w * yx.hypot(yy))
     }
 
