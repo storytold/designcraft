@@ -129,6 +129,15 @@ pub(crate) fn flatten_ppi(id: &str, p: &Value) -> Result<Option<f64>> {
     })
 }
 
+/// How many placements of `d` have layer visibility overrides.
+fn layer_overrides(d: &designcraft_doc::Document) -> usize {
+    d.placed_items()
+        .into_iter()
+        .filter_map(|it| it.graphic())
+        .filter(|g| g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides))
+        .count()
+}
+
 /// The print PDF of `opts`' pages: the transparency flattener at `ppi` (if any), placed PDFs
 /// with hidden layers and soft effects as images, the PDF boxes of placed graphics, the PDF
 /// itself and its transparency blend space. Export PDF and File › Print add their view options
@@ -158,11 +167,9 @@ pub(crate) fn print_pdf(
     let doc: &designcraft_doc::Document = &boxed;
     let mut r = designcraft_pdf::export_pdf_with_report(doc, cache, opts).map_err(|e| EngineError::Other(e.to_string()))?;
     // Flattening and effect rasterization replace placements (and drop their layer choice), so
-    // inspect the source too. Placed PDFs drawn as vectors apply it and warn themselves.
-    if (fx_doc.is_some() || layered.is_some() || flattened.is_some())
-        && d.has_graphic_layer_visibility_overrides()
-        && !r.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING)
-    {
+    // warn when the exported document has fewer placements with one than the source. Placed
+    // PDFs still drawn as vectors apply their choice or warn themselves.
+    if layer_overrides(d) > layer_overrides(doc) && !r.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING) {
         r.warnings.push(designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING.into());
     }
     // Transparency Blend Space: the page group of pages with transparency. CMYK print output

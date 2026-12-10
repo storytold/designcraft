@@ -280,14 +280,14 @@ fn indesign_layers_missing_from_the_pdf_keep_the_defaults_and_warn() {
     painted(&report.bytes, &[true, false]);
 }
 
-/// Options that hide nothing and show no hidden layer keep the file's defaults, and say so.
+/// Options that change no layer's visibility keep the file's defaults: nothing to apply or warn of.
 #[test]
 fn indesign_options_that_hide_nothing_keep_the_defaults() {
     let mut doc = document(fixture(DEFAULT, "Hidden"), &[&[]]);
-    with_indesign_layers(&mut doc, &[("$ID/Shown", "", "true")]);
+    with_indesign_layers(&mut doc, &[("$ID/Shown", "true", "true"), ("$ID/Hidden", "false", "false")]);
     let report =
         export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
-    assert!(report.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING), "{:?}", report.warnings);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     painted(&report.bytes, &[true, false]);
 }
 
@@ -365,4 +365,16 @@ fn an_incomplete_choice_after_an_eligible_one_keeps_the_defaults() {
         export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
     assert!(report.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING), "{:?}", report.warnings);
     painted(&report.bytes, &[false, true, true, false]);
+}
+
+/// A placement with a layer choice of its own doesn't honour the options it kept from InDesign
+/// in plain PDF export: the file says so.
+#[test]
+fn indesign_options_under_a_choice_of_its_own_warn() {
+    let mut doc = document(fixture(DEFAULT, "Hidden"), &[&["Shown"]]);
+    with_indesign_layers(&mut doc, &[("$ID/Hidden", "false", "true")]);
+    let report =
+        export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
+    assert!(report.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING), "{:?}", report.warnings);
+    painted(&report.bytes, &[false, true]);
 }

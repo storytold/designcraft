@@ -165,13 +165,18 @@ impl Exporter<'_> {
 
     /// Draw a placed graphic, inside its clipping path when it has one. `hidden` is the
     /// placed PDF's layer choice: `None` keeps the file's defaults, `Some(&[])` shows every layer.
-    /// Retained IDML graphic-layer options are not applied when drawing, so they warn here.
+    /// Without a choice of its own, a placed PDF takes the layer visibility the placement kept
+    /// from import when the file has those layers; it warns when that choice is refused, when a
+    /// choice of its own overrides the kept options, and for view, export and print states,
+    /// which drawing never applies.
     pub(crate) fn graphic(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, hidden: Option<&[String]>) {
         // No layer choice of our own: apply the one the placement kept from InDesign, when the
         // placed PDF has those layers; otherwise keep the file's defaults and say so.
         // A choice of our own takes precedence, so the kept options aren't honoured: warn too.
         let imported = g.layer_options.as_ref();
-        let opts = imported.filter(|_| hidden.is_none());
+        // PDF/A-2b keeps its raster path for layer choices: archival validation was not extended
+        // to optional-content changes, so a choice kept from import isn't rewritten into the file.
+        let opts = imported.filter(|_| hidden.is_none() && self.opts.standard != Standard::PdfA2b);
         let kept = opts.and_then(designcraft_doc::GraphicLayerOptions::kept_layer_choice);
         let kept = kept.and_then(|(hide, named)| self.takes_kept_layers(g.asset, &hide, &named).then_some(hide));
         if imported.is_some_and(|o| o.has_visibility_overrides() && (hidden.is_some() || kept.is_none() || o.has_state_overrides())) {
@@ -199,11 +204,27 @@ impl Exporter<'_> {
     /// every layer it doesn't hide). The prepared choice is cached under the key
     /// `graphic_placed_pdf` looks up, so drawing it doesn't parse the PDF again. The cache is
     /// keyed by the hidden layers only, so each placement's named layers are checked even when
-    /// another placement already prepared the same choice.
-    fn takes_kept_layers(&mut self, asset: AssetId, hide: &[String], named: &[String]) -> bool {
+    /// another placement already prepared the same choice. The answer, a refusal too, is kept per
+    /// asset, hidden layers and named layers, so a placement drawn again doesn't parse the PDF again.
+    pub(super) fn takes_kept_layers(&mut self, asset: AssetId, hide: &[String], named: &[String]) -> bool {
+        let key = (asset, hide.to_vec(), named.to_vec());
+        if let Some(&taken) = self.kept_layers.get(&key) {
+            return taken;
+        }
+        let taken = self.prepare_kept_layers(asset, hide, named);
+        self.kept_layers.insert(key, taken);
+        taken
+    }
+
+    /// [`Self::takes_kept_layers`] without the memo: parses the PDF.
+    fn prepare_kept_layers(&mut self, asset: AssetId, hide: &[String], named: &[String]) -> bool {
         let Some((bytes, _, proxied)) = self.asset_output(asset) else { return false };
         if proxied || !bytes.starts_with(b"%PDF") {
             return false;
+        }
+        #[cfg(test)]
+        {
+            self.pdf_preparations += 2;
         }
         let prepare = |choice| crate::optional_content::prepare(&bytes, choice);
         let (Ok(all), Ok(defaults)) = (prepare(Some(named)), prepare(None)) else { return false };
@@ -213,6 +234,10 @@ impl Exporter<'_> {
         let request = (asset, Some(hide.to_vec()));
         if self.variants.contains_key(&request) {
             return true;
+        }
+        #[cfg(test)]
+        {
+            self.pdf_preparations += 1;
         }
         match prepare(Some(hide)) {
             Ok(variant) => {
