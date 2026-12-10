@@ -43,7 +43,7 @@ fn wait_for_worker(app: &mut crate::DesignApp) {
 fn stalled_worker(app: &mut crate::DesignApp) -> (std::sync::mpsc::Receiver<super::Job>, std::sync::mpsc::Sender<super::Found>) {
     let (tx, jobs) = std::sync::mpsc::sync_channel(1);
     let (done, rx) = std::sync::mpsc::channel();
-    app.preflight.worker.channels = Some((tx, rx));
+    app.preflight.worker.channels = Some(super::Channel { tx, rx, cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)) });
     (jobs, done)
 }
 
@@ -358,6 +358,36 @@ fn waiting_for_a_worker_that_ended_fails() {
     wait_for_worker(&mut app);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stopping_the_worker_discards_buffered_jobs() {
+    let (mut app, id) = overset_app();
+    let ctx = crate::test_window::context();
+    assert!(super::issues(&mut app, &ctx).is_some());
+
+    let (jobs, _done) = stalled_worker(&mut app);
+    let cancel = Arc::clone(&app.preflight.worker.channels.as_ref().unwrap().cancel);
+    assert!(!cancel.load(std::sync::atomic::Ordering::Acquire));
+    app.run("transform.move", json!({"ids": [id], "dx": 1.0, "dy": 0.0})).unwrap();
+    assert!(super::issues(&mut app, &ctx).is_some());
+    app.run("transform.move", json!({"ids": [id], "dx": -1.0, "dy": 0.0})).unwrap();
+    assert!(super::issues(&mut app, &ctx).is_some());
+    assert!(app.preflight.worker.waiting.is_some());
+
+    assert_eq!(app.run("preflight.live", json!({"on": false})).unwrap(), json!(false));
+    assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+    assert!(app.preflight.found.is_empty());
+    assert!(app.preflight.worker.waiting.is_none());
+    assert!(app.preflight.worker.in_flight.is_empty());
+    assert!(app.preflight.worker.channels.is_none());
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let live = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+    super::run_worker(ctx, jobs, done_tx, cancel, super::Alive(Arc::clone(&live)));
+    assert!(matches!(done_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
+    assert_eq!(live.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
 #[test]
 fn turning_live_preflight_off_stops_checks_and_clears_cached_issues() {
     let (mut app, id) = overset_app();
@@ -365,25 +395,8 @@ fn turning_live_preflight_off_stops_checks_and_clears_cached_issues() {
     assert_eq!(super::issues(&mut app, &ctx).unwrap().iter().filter(|i| i.severity == "error").count(), 1);
     assert_eq!(app.preflight.inline_checks, 1);
 
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let (jobs, _done) = stalled_worker(&mut app);
-        app.run("transform.move", json!({"ids": [id], "dx": 1.0, "dy": 0.0})).unwrap();
-        assert!(super::issues(&mut app, &ctx).is_some());
-        app.run("transform.move", json!({"ids": [id], "dx": -1.0, "dy": 0.0})).unwrap();
-        assert!(super::issues(&mut app, &ctx).is_some());
-        assert!(app.preflight.worker.waiting.is_some());
-        assert_eq!(app.run("preflight.live", json!({"on": false})).unwrap(), json!(false));
-        assert!(app.preflight.found.is_empty());
-        assert!(app.preflight.worker.waiting.is_none());
-        assert!(app.preflight.worker.in_flight.is_empty());
-        assert!(app.preflight.worker.channels.is_none());
-        assert!(jobs.try_recv().is_ok(), "previously queued job");
-        assert!(matches!(jobs.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
-    }
-    #[cfg(target_arch = "wasm32")]
     assert_eq!(app.run("preflight.live", json!({"on": false})).unwrap(), json!(false));
-
+    assert!(app.preflight.found.is_empty());
     assert_eq!(crate::menus::checked(&app, "preflight.live", &json!({})), Some(false));
     for _ in 0..3 {
         ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();

@@ -219,12 +219,23 @@ struct Job {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-type Channels = (std::sync::mpsc::SyncSender<Job>, std::sync::mpsc::Receiver<Found>);
+struct Channel {
+    tx: std::sync::mpsc::SyncSender<Job>,
+    rx: std::sync::mpsc::Receiver<Found>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Channel {
+    fn drop(&mut self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct Worker {
-    channels: Option<Channels>,
+    channels: Option<Channel>,
     /// The state last asked for.
     asked: Checked,
     /// The job for that state while the worker's queue is full. A newer state replaces it, so at
@@ -323,9 +334,9 @@ impl Worker {
 
     /// Queues the waiting job if the worker's queue has room.
     fn send_waiting(&mut self) {
-        let (Some(job), Some((tx, _))) = (self.waiting.take(), self.channels.as_ref()) else { return };
+        let (Some(job), Some(channel)) = (self.waiting.take(), self.channels.as_ref()) else { return };
         let of = job.of.clone();
-        match tx.try_send(job) {
+        match channel.tx.try_send(job) {
             Ok(()) => self.in_flight.push_back((of, Instant::now())),
             Err(std::sync::mpsc::TrySendError::Full(job)) => self.waiting = Some(job),
             Err(std::sync::mpsc::TrySendError::Disconnected(_)) => self.fail(),
@@ -334,10 +345,10 @@ impl Worker {
 
     /// The results the worker sent since the last poll, oldest first.
     fn poll(&mut self) -> Vec<Found> {
-        let Some((_, rx)) = self.channels.as_ref() else { return Vec::new() };
+        let Some(channel) = self.channels.as_ref() else { return Vec::new() };
         let mut latest = Vec::new();
         loop {
-            match rx.try_recv() {
+            match channel.rx.try_recv() {
                 Ok(found) => {
                     self.in_flight.pop_front();
                     latest.push(found);
@@ -357,7 +368,7 @@ impl Worker {
     /// Waits for the worker's next result.
     #[cfg(test)]
     fn wait(&mut self) -> Option<Found> {
-        let found = self.channels.as_ref()?.1.recv().ok()?;
+        let found = self.channels.as_ref()?.rx.recv().ok()?;
         self.in_flight.pop_front();
         self.send_waiting();
         Some(found)
@@ -383,36 +394,47 @@ impl Drop for Alive {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn(ctx: egui::Context, live: &Arc<std::sync::atomic::AtomicUsize>) -> Option<Channels> {
+fn spawn(ctx: egui::Context, live: &Arc<std::sync::atomic::AtomicUsize>) -> Option<Channel> {
     let (tx, jobs) = std::sync::mpsc::sync_channel::<Job>(1);
     let (done_tx, rx) = std::sync::mpsc::channel::<Found>();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancelled = Arc::clone(&cancel);
     live.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let alive = Alive(Arc::clone(live));
-    std::thread::Builder::new()
-        .name("designcraft-preflight".into())
-        .spawn(move || {
-            let _alive = alive;
-            let mut own = None;
-            // The linked files read and what they held, so a file is read once per new time.
-            let mut links = LinkListChecks::default();
-            loop {
-                let job = match jobs.recv_timeout(FORGET_AFTER) {
-                    Ok(job) => job,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        own = None;
-                        links = LinkListChecks::default();
-                        continue;
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                };
-                if done_tx.send(check(&mut own, &mut links, job)).is_err() {
-                    break;
-                }
-                ctx.request_repaint();
+    std::thread::Builder::new().name("designcraft-preflight".into()).spawn(move || run_worker(ctx, jobs, done_tx, cancelled, alive)).ok()?;
+    Some(Channel { tx, rx, cancel })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_worker(
+    ctx: egui::Context,
+    jobs: std::sync::mpsc::Receiver<Job>,
+    done_tx: std::sync::mpsc::Sender<Found>,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+    alive: Alive,
+) {
+    let _alive = alive;
+    let mut own = None;
+    // The linked files read and what they held, so a file is read once per new time.
+    let mut links = LinkListChecks::default();
+    loop {
+        let job = match jobs.recv_timeout(FORGET_AFTER) {
+            Ok(job) => job,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                own = None;
+                links = LinkListChecks::default();
+                continue;
             }
-        })
-        .ok()?;
-    Some((tx, rx))
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            break;
+        }
+        if done_tx.send(check(&mut own, &mut links, job)).is_err() {
+            break;
+        }
+        ctx.request_repaint();
+    }
 }
 
 /// Checks `job` with the worker's own compositions, `own`.
