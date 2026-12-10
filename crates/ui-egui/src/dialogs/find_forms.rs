@@ -491,12 +491,50 @@ fn special_menu_body(ui: &mut Ui, lang: &str, mode: SpecialPickerMode, picked: &
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GrepTail {
+    None,
+    Backslash,
+    Tilde,
+}
+
+/// Whether `head` ends in an unescaped GREP prefix (`\` or unpaired `~`) that would consume the
+/// start of a token inserted immediately after it.
+fn grep_tail(head: &str) -> GrepTail {
+    let mut state = GrepTail::None;
+    for c in head.chars() {
+        state = match (state, c) {
+            (GrepTail::Backslash, _) => GrepTail::None,
+            (GrepTail::Tilde, '\\') => GrepTail::Backslash,
+            (GrepTail::Tilde, _) => GrepTail::None,
+            (GrepTail::None, '\\') => GrepTail::Backslash,
+            (GrepTail::None, '~') => GrepTail::Tilde,
+            (GrepTail::None, _) => GrepTail::None,
+        };
+    }
+    state
+}
+
 /// Inserts a special-character `code` into `text` at byte `caret` (clamped to a char boundary), returning the byte
-/// offset right after the inserted token. In Text mode, an odd run of carets before a `^`-prefixed code is escaped
-/// first so a literal caret does not swallow the inserted token.
+/// offset right after the inserted token. Escapes a trailing dangling prefix (`^` in Text mode; `\` or unpaired `~`
+/// in GREP mode) so existing literal characters do not swallow the inserted token.
 fn insert_special_token(text: &mut String, caret: usize, code: &str, grep: bool) -> usize {
     let mut at = designcraft_doc::story::floor_char_boundary(text, caret.min(text.len()));
-    if !grep && code.starts_with('^') && text.get(..at).is_some_and(|head| head.chars().rev().take_while(|&c| c == '^').count() % 2 == 1) {
+    if grep {
+        match text.get(..at).map_or(GrepTail::None, grep_tail) {
+            GrepTail::Backslash => {
+                text.insert(at, '\\');
+                at += 1;
+            }
+            GrepTail::Tilde => {
+                if let Some(tilde_pos) = at.checked_sub(1).filter(|&i| text.is_char_boundary(i)) {
+                    text.insert(tilde_pos, '\\');
+                    at += 1;
+                }
+            }
+            GrepTail::None => {}
+        }
+    } else if code.starts_with('^') && text.get(..at).is_some_and(|head| head.chars().rev().take_while(|&c| c == '^').count() % 2 == 1) {
         text.insert(at, '^');
         at += 1;
     }
@@ -1188,15 +1226,29 @@ mod tests {
     /// picking inserts at the field's current caret position (with UTF-8 and literal-caret safety).
     #[test]
     fn find_change_special_picker_keyboard_escape_keeps_dialog_open_and_inserts_at_caret() {
-        let mut s = String::from("éx");
-        assert_eq!(insert_special_token(&mut s, 1, "^n", false), 2);
-        assert_eq!(s, "^néx");
-        let mut caret_text = String::from("a^");
-        assert_eq!(insert_special_token(&mut caret_text, 2, "^p", false), 5);
-        assert_eq!(caret_text, "a^^^p");
-        let mut grep_text = String::from("a^");
-        assert_eq!(insert_special_token(&mut grep_text, 2, r"\n", true), 4);
-        assert_eq!(grep_text, r"a^\n");
+        let token_cases: &[(&str, usize, &str, bool, &str, usize, Option<&str>)] = &[
+            ("éx", 1, "^n", false, "^néx", 2, None),
+            ("a^", 2, "^p", false, "a^^^p", 5, None),
+            ("a^", 2, r"\n", true, r"a^\n", 4, None),
+            ("", 0, "~m", true, "~m", 2, Some("\u{2003}")),
+            ("~", 1, "~m", true, r"\~~m", 4, Some("~\u{2003}")),
+            ("é~", 3, "~m", true, "é\\~~m", 6, Some("é~\u{2003}")),
+            ("~", 1, ".", true, r"\~.", 3, None),
+            ("~~", 2, "~m", true, "~~~m", 4, Some("\u{2011}\u{2003}")),
+            ("~~~", 3, "~m", true, r"~~\~~m", 6, Some("\u{2011}~\u{2003}")),
+            (r"\~", 2, "~m", true, r"\~~m", 4, Some("~\u{2003}")),
+            (r"a\", 2, r"\r", true, r"a\\\r", 5, Some("a\\\n")),
+            (r"~\", 2, "~m", true, r"~\\~m", 5, Some("~\\\u{2003}")),
+            (r"a\\", 3, "~m", true, r"a\\~m", 5, Some("a\\\u{2003}")),
+        ];
+        for &(seed, caret, code, grep, expected, expected_caret, decoded) in token_cases {
+            let mut buf = String::from(seed);
+            assert_eq!(insert_special_token(&mut buf, caret, code, grep), expected_caret, "caret for {seed:?} + {code:?}");
+            assert_eq!(buf, expected, "text for {seed:?} + {code:?}");
+            if let Some(lit) = decoded {
+                assert_eq!(designcraft_compose::grep::translate_literal_replacement(&buf), lit, "decoded for {seed:?} + {code:?}");
+            }
+        }
 
         let mut h = open(app_with_text(), "findChange", json!({}));
         kit::type_into(&mut h, "Find what:", 0, "ab");
@@ -1321,5 +1373,21 @@ mod tests {
         let story = st.doc.story(sid).unwrap();
         assert_eq!(story.text, "Keep \n End");
         assert_eq!(story.paras.len(), 2);
+
+        // 3. Picking a GREP token after a literal `~` in Change preserves both `~` and the picked token.
+        let (app, sid) = setup();
+        let mut h = open(app, "findChange", json!({"grep": true, "findFormat": {"charStyle": "Emph"}}));
+        kit::type_and_commit(&mut h, "Change to:", 0, "~");
+        kit::click(&mut h, BUTTON, "Insert Special Character for Change", 0);
+        let ws = h.get_by_role_and_label(Role::MenuItem, "White Space").rect().center();
+        kit::event(&mut h, egui::Event::PointerMoved(ws));
+        kit::steps(&mut h, 24);
+        kit::click(&mut h, MENU_ITEM, "Em Space (~m)", 0);
+        assert_eq!(kit::draft(&h).s("change"), r"\~~m");
+        kit::click(&mut h, BUTTON, "Change All", 0);
+        assert_eq!(kit::draft(&h).s("status"), "1 replacement(s) made");
+        let st = h.state().session.doc().unwrap();
+        st.doc.check().unwrap();
+        assert_eq!(st.doc.story(sid).unwrap().text, "Keep ~\u{2003} End");
     }
 }
