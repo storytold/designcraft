@@ -957,16 +957,23 @@ fn merge_axis(runs: &mut [(f64, f64, f64)]) -> Vec<(f64, f64, f64)> {
 }
 
 fn subtract_axis(guides: Vec<(f64, f64, f64)>, occ: &[(f64, f64, f64)]) -> Vec<(f64, f64, f64)> {
+    if occ.is_empty() {
+        return guides;
+    }
     let mut out = Vec::with_capacity(guides.len());
+    let mut j = 0;
     for (fixed, start, end) in guides {
-        let idx = occ.partition_point(|o| o.0.total_cmp(&fixed).is_lt());
+        while let Some(&(o_fixed, _, o_end)) = occ.get(j) {
+            match o_fixed.total_cmp(&fixed) {
+                std::cmp::Ordering::Less => j += 1,
+                std::cmp::Ordering::Equal if o_end <= start => j += 1,
+                _ => break,
+            }
+        }
         let mut cur = start;
-        for &(o_fixed, o_start, o_end) in &occ[idx..] {
+        while let Some(&(o_fixed, o_start, o_end)) = occ.get(j) {
             if o_fixed != fixed || o_start >= end {
                 break;
-            }
-            if o_end <= cur {
-                continue;
             }
             if o_start > cur {
                 out.push((fixed, cur, o_start));
@@ -975,6 +982,7 @@ fn subtract_axis(guides: Vec<(f64, f64, f64)>, occ: &[(f64, f64, f64)]) -> Vec<(
             if cur >= end {
                 break;
             }
+            j += 1;
         }
         if cur < end {
             out.push((fixed, cur, end));
@@ -1087,8 +1095,9 @@ fn fragment_strokes(
     // Shared edges have a single winner; retain the documented priority at crossings too.
     strokes.sort_by_key(|(_, priority)| *priority);
     if !gridlines.is_empty() {
-        coalesce_gridlines(&mut gridlines);
-        if !strokes.is_empty() {
+        if strokes.is_empty() {
+            coalesce_gridlines(&mut gridlines);
+        } else {
             let occluders: Vec<_> = strokes.iter().map(|(s, _)| (s.a, s.b)).collect();
             subtract_gridline_spans(&mut gridlines, &occluders);
         }

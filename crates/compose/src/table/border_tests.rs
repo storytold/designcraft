@@ -935,3 +935,49 @@ fn zero_height_row_emits_single_coincident_gridline_without_merging_across_gaps(
     let col1 = frag.cell(0, 1).unwrap().rect;
     assert!((top_h[0].1.x - col1.x0).abs() < 1e-6 && (top_h[1].0.x - col1.x1).abs() < 1e-6);
 }
+
+#[test]
+fn subtract_gridline_spans_preserves_disjoint_and_coincident_boundaries() {
+    // Alternating disjoint guides and touching occluders along one edge.
+    let mut guides = Vec::new();
+    let mut occluders = Vec::new();
+    for i in 0..64 {
+        let x0 = (i * 20) as f64;
+        guides.push((Point::new(x0, 0.0), Point::new(x0 + 10.0, 0.0)));
+        occluders.push((Point::new(x0 + 10.0, 0.0), Point::new(x0 + 20.0, 0.0)));
+    }
+    let expected = guides.clone();
+    subtract_gridline_spans(&mut guides, &occluders);
+    assert_eq!(guides, expected, "touching occluders must preserve every disjoint guide");
+
+    // Wide occluder spanning multiple disjoint guides, exact coincident removal,
+    // unrelated fixed coordinates before/after, and a distinct nearby line (5e-10).
+    let mut multi = vec![
+        (Point::new(0.0, -0.0), Point::new(10.0, -0.0)),
+        (Point::new(20.0, 0.0), Point::new(30.0, 0.0)),
+        (Point::new(40.0, 0.0), Point::new(50.0, 0.0)),
+        (Point::new(60.0, 0.0), Point::new(70.0, 0.0)),
+        (Point::new(0.0, 5e-10), Point::new(70.0, 5e-10)),
+        (Point::new(10.0, 10.0), Point::new(10.0, 110.0)),
+    ];
+    let occ = vec![
+        (Point::new(0.0, -5.0), Point::new(80.0, -5.0)),
+        (Point::new(5.0, 0.0), Point::new(45.0, 0.0)),
+        (Point::new(60.0, 0.0), Point::new(70.0, 0.0)),
+        (Point::new(0.0, 25.0), Point::new(80.0, 25.0)),
+        (Point::new(10.0, 20.0), Point::new(10.0, 40.0)),
+        (Point::new(10.0, 70.0), Point::new(10.0, 90.0)),
+    ];
+    subtract_gridline_spans(&mut multi, &occ);
+    assert_eq!(
+        multi,
+        vec![
+            (Point::new(0.0, 0.0), Point::new(5.0, 0.0)),
+            (Point::new(45.0, 0.0), Point::new(50.0, 0.0)),
+            (Point::new(0.0, 5e-10), Point::new(70.0, 5e-10)),
+            (Point::new(10.0, 10.0), Point::new(10.0, 20.0)),
+            (Point::new(10.0, 40.0), Point::new(10.0, 70.0)),
+            (Point::new(10.0, 90.0), Point::new(10.0, 110.0)),
+        ]
+    );
+}
