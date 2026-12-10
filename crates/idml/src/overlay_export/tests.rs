@@ -309,6 +309,41 @@ fn text_edits_after_generated_index_markers_are_patched() {
     }
 }
 
+/// The marker is a private use character, which a package may hold as ordinary text: it is in the
+/// part, unlike the generated markers, so it takes part in the edits.
+#[test]
+fn text_edits_in_a_story_that_itself_starts_with_the_marker_character_are_patched() {
+    let o = opened();
+    let (name, part) =
+        entries(&o.package).into_iter().find(|(n, b)| n.starts_with("Stories/") && String::from_utf8_lossy(b).contains("Another")).unwrap();
+    let marked = String::from_utf8(part).unwrap().replace("Another", &format!("{}Another", designcraft_doc::INDEX_MARK));
+    let mut stories = BTreeMap::new();
+    let package = {
+        let mut parts = super::parts::Parts::new();
+        parts.insert(name, marked.into_bytes());
+        super::parts::merge(&o.package, &parts).unwrap()
+    };
+    let imported = import_idml_report(&package, &|_| None).unwrap();
+    stories.extend(imported.story_ids);
+    let o = Opened { package, stories, doc: imported.document };
+    let doc = o.edited("Another", |s| s.insert(s.text.chars().count(), " More."));
+    let out = o.export(&doc).unwrap();
+    assert_carries(&out, &doc);
+}
+
+/// The package has nowhere to put text in front of a generated marker.
+#[test]
+fn typing_in_front_of_generated_index_markers_is_refused() {
+    let mut d = base();
+    let last = *d.stories.keys().last().unwrap();
+    let see =
+        designcraft_doc::IndexRef { topics: vec!["Spacing".into()], sort: vec![], range: designcraft_doc::index::IndexRange::See("Type".into()) };
+    Arc::make_mut(d.stories.get_mut(&last).unwrap()).insert_index_ref(3, see);
+    let o = Opened::of(&d);
+    let e = o.export(&o.edited("bold", |s| s.insert(0, "Yet "))).unwrap_err();
+    assert!(e.0.contains("cross-references"), "{e}");
+}
+
 /// Two stories whose text is `aa`, the second character in size 30, as they open.
 fn two_aa() -> Opened {
     let mut d = Document::new(&NewDocument { pages: 2, ..Default::default() });
@@ -363,9 +398,10 @@ fn with_padded_entry(package: &[u8], name: &str, padding: usize) -> Vec<u8> {
     out.finish().unwrap().into_inner()
 }
 
-/// The reader takes parts far larger than the patcher reads: the refusal says that is why.
+/// The reader takes parts far larger than the patcher reads: the refusal says that is why. Only
+/// the parts of changed stories have to be read.
 #[test]
-fn a_story_part_too_large_to_patch_is_refused_for_its_size() {
+fn only_a_changed_story_in_a_part_too_large_to_patch_is_refused_for_its_size() {
     let o = opened();
     let (name, _) =
         entries(&o.package).into_iter().find(|(n, b)| n.starts_with("Stories/") && String::from_utf8_lossy(b).contains("Another")).unwrap();
@@ -373,4 +409,18 @@ fn a_story_part_too_large_to_patch_is_refused_for_its_size() {
     let doc = o.edited("Another", |s| s.insert(0, "Yet "));
     let e = export_over_original(&doc, &package, &o.stories, &read).unwrap_err();
     assert!(e.0.contains("MiB"), "{e}");
+
+    let other = o.edited("bold", |s| replace_word(s, "first", "very first"));
+    let out = export_over_original(&other, &package, &o.stories, &read).unwrap();
+    assert_eq!(differing(&package, &out.bytes).len(), 1);
+    assert_carries(&out, &other);
+
+    // A story that is in no part: which story a skipped part holds is not known, so the size is
+    // only offered as a possible reason.
+    let mut stories = o.stories.clone();
+    let id = o.story_with("bold");
+    stories.retain(|_, held| *held != id);
+    stories.insert("nowhere".into(), id);
+    let e = export_over_original(&other, &package, &stories, &read).unwrap_err();
+    assert!(e.0.contains("nowhere") && e.0.contains("may be"), "{e}");
 }

@@ -80,11 +80,11 @@ pub(super) fn story_parts(package: &[u8], selfs: &BTreeSet<&str>) -> Result<BTre
             }
         }
     }
-    // A part this large is not read, so which story it holds is not known: say that, not that the
-    // story has no part.
+    // A part this large is not read, so which story it holds is not known: don't say that the story
+    // has no part, nor that its size is surely why.
     if let Some(missing) = selfs.iter().find(|name| !out.contains_key(**name)).filter(|_| too_large > 0) {
         return Err(NotKept(format!(
-            "story {missing} has no part that can be read to be patched; {too_large} story parts are larger than the {} MiB read",
+            "story {missing} was not found in the story parts read; it may be in one of {too_large} larger than the {} MiB read",
             MAX_PART >> 20
         )));
     }
