@@ -219,6 +219,12 @@ fn cmd_click_selects_the_object_behind_and_wraps() {
         assert_eq!(click(&mut t, &ctx(&d, &sel, &c, &l), p, cmd), set(want));
         sel = Selection::items(vec![want]);
     }
+    // Option+Cmd-click steps the other way, toward the front, and wraps to the back.
+    let up = Mods { cmd: true, alt: true, ..Default::default() };
+    for want in [back, middle, front, back] {
+        assert_eq!(click(&mut t, &ctx(&d, &sel, &c, &l), p, up), set(want));
+        sel = Selection::items(vec![want]);
+    }
     // Selected elsewhere: the next Cmd-click starts again from the front.
     let elsewhere = Selection::items(vec![ItemId(u64::MAX)]);
     assert_eq!(click(&mut t, &ctx(&d, &elsewhere, &c, &l), p, cmd), set(front));

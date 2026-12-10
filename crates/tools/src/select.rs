@@ -453,21 +453,23 @@ impl SelectionTool {
 }
 
 /// The object a Cmd-click at `p` selects: the one under the selected object in the stack under
-/// the pointer, or the frontmost when the selection is not one object in that stack.
-fn next_behind(cx: &ToolContext, p: Point) -> Option<ItemId> {
+/// the pointer, or with `in_front` (Option+Cmd-click) the one over it; the frontmost when the
+/// selection is not one object in that stack.
+fn next_behind(cx: &ToolContext, p: Point, in_front: bool) -> Option<ItemId> {
     let stack = cx.hits(p);
     let selected = match cx.selection.items.as_slice() {
         [id] => Some(cx.doc.top_level_of(*id).unwrap_or(*id)),
         _ => None,
     };
     match selected.and_then(|id| stack.iter().position(|x| *x == id)) {
+        Some(i) if in_front => stack.get((i + stack.len() - 1) % stack.len()).copied(),
         Some(i) => stack.get((i + 1) % stack.len()).copied(),
         None => stack.first().copied(),
     }
 }
 
 /// Whether a press with the Selection tool steps through the objects behind (see `next_behind`):
-/// Cmd (Ctrl on Windows and Linux) without Shift.
+/// Cmd (Ctrl on Windows and Linux) without Shift; with Option (Alt) too it steps toward the front.
 ///
 /// The rule for such a press:
 /// - What is drawn on the current selection takes it first, as without Cmd: a loaded text cursor
@@ -1136,9 +1138,10 @@ impl SelectionTool {
         }
         // Cmd-click (Ctrl-click on Windows and Linux) selects the next object down under the
         // pointer, wrapping from the bottom one back to the top, so objects hidden behind others
-        // can be picked on the canvas. A drag from there moves what it selected.
+        // can be picked on the canvas; Option+Cmd-click steps up instead. A drag from there moves
+        // what it selected.
         if steps_behind(self.direct, ev)
-            && let Some(id) = next_behind(cx, p)
+            && let Some(id) = next_behind(cx, p, ev.mods.alt)
         {
             self.drag = Drag::Pending { start: p, hit: true, content: false };
             // On one of several selected objects, step on release, so that a Cmd-drag still
