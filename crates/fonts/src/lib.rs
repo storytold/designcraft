@@ -158,8 +158,10 @@ pub struct ShapeContext<'a> {
     pub before: &'a str,
     pub after: &'a str,
     pub language: Option<&'a str>,
-    /// Give combining marks clusters of their own (when a style changes on a mark, e.g. a
-    /// coloured haraka), so each mark can take its own style while it is still shaped with its base.
+    /// Give every character a cluster of its own (`MonotoneCharacters`), so that when a style
+    /// changes on a mark (e.g. a coloured haraka) each glyph's own character can be found while
+    /// the text is still shaped with its marks. The shaper can still merge the clusters of marks
+    /// it reorders.
     pub split_marks: bool,
     /// Letters of joining scripts (Arabic and the like) don't join: each takes its isolated form
     /// and mandatory ligatures stay apart; marks are still placed. How InDesign's composers that

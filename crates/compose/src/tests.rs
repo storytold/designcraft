@@ -14345,13 +14345,21 @@ fn coloured_marks_only_paint() {
     let rtl_justified =
         ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::FullyJustified), ..Default::default() };
 
-    // Tracking: added once after each base-plus-marks unit, as in one style.
-    for text in ["x\u{0301}z x\u{0301}z", "بُسْمِ بِسْمِ"] {
+    // Tracking: added once after each base-plus-marks unit, as in one style. The Latin text is set
+    // in the bundled Source Sans 3 and always checked; the Arabic text needs a system font and is
+    // skipped where there is none.
+    for (text, bundled) in [("x\u{0301}z x\u{0301}z", true), ("بُسْمِ بِسْمِ", false)] {
         let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
         d.settings.glyph_fallback = true;
-        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.tracking = Some(100.0));
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.tracking = Some(100.0);
+            if bundled {
+                f.over.font_family = Some("Source Sans 3".into());
+            }
+        });
         let (_, plain) = layout(&d, sid);
         if plain.iter().any(|g| g.0 == 0) {
+            assert!(!bundled, "{text}: the bundled font draws every glyph: {plain:?}");
             continue;
         }
         colour_marks(&mut d, sid, text);
@@ -14406,17 +14414,23 @@ fn coloured_marks_only_paint() {
     // (tracking once per syllable).
     let colour =
         |d: &mut Document, sid: StoryId, r: std::ops::Range<usize>| d.story_mut(sid).unwrap().format_chars(r, |f| f.over.fill = Some("Cyan".into()));
-    for (text, tracking, kerning) in
-        [("ff\u{0301} z", None, Some(designcraft_doc::Kerning::Manual(100.0))), ("\u{0915}\u{093E} \u{0915}\u{093E}", Some(100.0), None)]
+    // The ligature text is set in the bundled Source Sans 3 and always checked; the Devanagari
+    // text needs a system font and is skipped where there is none.
+    for (text, tracking, kerning, bundled) in
+        [("ff\u{0301} z", None, Some(designcraft_doc::Kerning::Manual(100.0)), true), ("\u{0915}\u{093E} \u{0915}\u{093E}", Some(100.0), None, false)]
     {
         let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
         d.settings.glyph_fallback = true;
         d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
             f.over.tracking = tracking;
             f.over.kerning = kerning;
+            if bundled {
+                f.over.font_family = Some("Source Sans 3".into());
+            }
         });
         let (_, plain) = layout(&d, sid);
         if plain.iter().any(|g| g.0 == 0) {
+            assert!(!bundled, "{text}: the bundled font draws every glyph: {plain:?}");
             continue;
         }
         let last_word = text.rfind(' ').unwrap_or(0) + 1;
@@ -14425,24 +14439,27 @@ fn coloured_marks_only_paint() {
         close(&plain, &coloured, text);
     }
 
-    // Fatha typed before shadda: the shaper puts shadda first and merges their clusters; each
-    // mark still takes its own colour.
-    let text = "\u{0628}\u{064E}\u{0651}\u{0628}";
-    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
-    d.settings.glyph_fallback = true;
-    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("Noto Naskh Arabic".into()));
-    let shadda = text.find('\u{0651}').unwrap();
-    let mark_fills = |d: &Document| {
-        let cs = compose_story(d, sid, &ComposeOptions::default());
+    // Marks typed against their canonical order (an acute above before a dot below): the shaper
+    // reorders them and may merge their clusters; each mark still takes its own colour. Source
+    // Sans 3 is bundled and draws both marks as glyphs of their own, so this always runs.
+    let text = "x\u{0301}\u{0323}z";
+    let (acute, dot) = (1..3, 3..5);
+    let mark_fills = |at: std::ops::Range<usize>| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("Source Sans 3".into()));
+        colour(&mut d, sid, at);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
         let glyphs: Vec<_> = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).collect();
-        let fill_of = |c: char| glyphs.iter().find(|g| g.gid != 0 && g.gid == g.face.glyph_for(c)).map(|g| cs.styles[g.style as usize].fill.clone());
-        (fill_of('\u{0651}'), fill_of('\u{064E}'))
+        assert!(glyphs.iter().all(|g| g.gid != 0), "the fixture is set in Source Sans 3");
+        let fill_of = |c: char| {
+            let found: Vec<_> = glyphs.iter().filter(|g| g.gid == g.face.glyph_for(c)).collect();
+            assert_eq!(found.len(), 1, "Source Sans 3 draws {c:?} as a glyph of its own");
+            cs.styles[found[0].style as usize].fill.clone()
+        };
+        (fill_of('\u{0301}'), fill_of('\u{0323}'))
     };
-    // Only a face that draws the two marks as glyphs of their own can colour them apart.
-    if let (Some(_), Some(_)) = mark_fills(&d) {
-        colour(&mut d, sid, shadda..shadda + 2);
-        assert_eq!(mark_fills(&d), (Some("Cyan".to_string()), Some("[Black]".to_string())), "the shadda alone takes the colour");
-    }
+    assert_eq!(mark_fills(acute), ("Cyan".to_string(), "[Black]".to_string()), "the acute alone takes the colour");
+    assert_eq!(mark_fills(dot), ("[Black]".to_string(), "Cyan".to_string()), "the dot below alone takes the colour");
 
     // Two marks the shaper reorders over a capital, drawn with the face's substituted forms (an
     // accent above a capital): each one still takes its own colour.

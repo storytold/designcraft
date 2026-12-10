@@ -647,10 +647,10 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
         shape_run(db, &story.text, range, &first.props, first.env, &StyleRuns(&runs), sub, &mut glyphs);
         // A cluster (a ligature, a letter with its marks) that spans two styles would paint one
         // of them in the other's colour: shape those pieces apart instead.
-        // A base with its marks keeps its shaping when every style that starts inside it is
-        // painted by a glyph of the cluster, as a mark drawn by a glyph of its own is. A mark the
-        // shaper composed into its base's glyph (e and an acute into é) has no glyph to paint, so
-        // the pieces are shaped apart and the mark keeps its own style.
+        // The exception is a base with its marks where every style that starts inside the cluster
+        // is painted by a glyph of the cluster, as a mark drawn by a glyph of its own is: it keeps
+        // its shaping. A mark the shaper composed into its base's glyph (e and an acute into é)
+        // has no glyph to paint, so the pieces are shaped apart and the mark keeps its own style.
         let run = &glyphs[start..];
         let spans_cut = |k: usize| {
             let g = &run[k];
@@ -1105,7 +1105,7 @@ fn paint_bytes(
     glyph_for: impl Fn(char) -> u32,
     forms: impl Fn(&str) -> Vec<u32>,
 ) -> Vec<usize> {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{HashMap, HashSet, VecDeque};
     let starts = |g: &[ShapedGlyph]| {
         let mut s: Vec<usize> = g.iter().map(|g| g.cluster).collect();
         s.sort_unstable();
@@ -1142,17 +1142,18 @@ fn paint_bytes(
         })
         .collect();
     // The split glyphs of each layout unit, in order: a layout glyph only looks in its own unit.
-    let mut pools: HashMap<usize, Vec<usize>> = HashMap::new();
+    // Keyed by glyph id too, so a layout glyph takes the first split glyph with its id at once.
+    let mut pools: HashMap<(usize, u32), VecDeque<usize>> = HashMap::new();
     for (j, g) in split.iter().enumerate() {
         if let Some(unit) = unit_of(g.cluster) {
-            pools.entry(unit).or_default().push(j);
+            pools.entry((unit, g.gid)).or_default().push_back(j);
         }
     }
     layout
         .iter()
         .map(|g| {
             let unit = g.cluster..end_of(&layout_starts, g.cluster);
-            let found = pools.get_mut(&g.cluster).and_then(|pool| pool.iter().position(|&j| split[j].gid == g.gid).map(|k| pool.remove(k)));
+            let found = pools.get_mut(&(g.cluster, g.gid)).and_then(|pool| pool.pop_front());
             found.map_or(g.cluster, |j| own[j].clamp(unit.start, unit.end.saturating_sub(1).max(unit.start)))
         })
         .collect()
