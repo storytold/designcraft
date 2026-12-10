@@ -64,10 +64,10 @@ impl<'r> Importer<'r> {
     /// `TransparencySetting` into `fx`.
     pub(super) fn effects_in(&mut self, t: &El, fx: &mut Effects) {
         let settings = craft_idml::model::TransparencySetting::from_el(&crate::xml::to_craft(t));
-        self.effects_from_model(&settings, fx);
+        self.effects_from_model(&settings, t, fx);
     }
 
-    pub(super) fn effects_from_model(&mut self, settings: &craft_idml::model::TransparencySetting, fx: &mut Effects) {
+    pub(super) fn effects_from_model(&mut self, settings: &craft_idml::model::TransparencySetting, raw: &El, fx: &mut Effects) {
         if let Some(ds) = settings.drop_shadow.as_ref().filter(|ds| ds.mode.as_deref() == Some("Drop")) {
             let x = ds.x_offset.unwrap_or(4.95);
             let y = ds.y_offset.unwrap_or(4.95);
@@ -112,12 +112,13 @@ impl<'r> Importer<'r> {
         };
         if let Some(s) = settings.inner_shadow.as_ref().filter(|s| s.applied) {
             let def = InnerShadow::default();
+            // Resolve global light into the effect's angle before clearing the flag.
+            let angle = if s.use_global_light == Some(true) { self.settings.global_light } else { finite(s.angle).unwrap_or(def.angle) };
             fx.inner_shadow = InnerShadow {
                 on: true,
                 color: s.color.as_deref().filter(|c| !c.is_empty() && *c != "n").map_or(def.color, |c| self.swatch_ref(c)),
                 opacity: opacity(s.opacity, def.opacity),
-                angle: finite(s.angle).unwrap_or(def.angle),
-                // As the drop shadow: the file's angle, since the document's global light is not read.
+                angle,
                 global_light: false,
                 distance: len(s.distance, def.distance),
                 size: len(s.size, def.size),
@@ -158,11 +159,23 @@ impl<'r> Importer<'r> {
             if let Some(style) = b.style.as_deref().filter(|s| *s != "InnerBevel") {
                 self.warn_once(format!("Bevel and Emboss style `{style}` is not available; read as Inner Bevel"));
             }
+            // The renderer always screens highlights and multiplies shadows; warn when the file asks otherwise.
+            if let Some(bevel_el) = raw.find("BevelAndEmbossSetting") {
+                for (attr, kind, default) in [("HighlightBlendMode", "highlight", "Screen"), ("ShadowBlendMode", "shadow", "Multiply")] {
+                    if let Some(m) = bevel_el.prop(attr) {
+                        let m = m.trim();
+                        if !m.is_empty() && m != default {
+                            self.warn_once(format!("Bevel and Emboss {kind} blend mode `{m}` is not available; read as {default}"));
+                        }
+                    }
+                }
+            }
+            let angle = if b.use_global_light == Some(true) { self.settings.global_light } else { finite(b.angle).unwrap_or(def.angle) };
             fx.bevel = Bevel {
                 on: true,
                 size: len(b.size, def.size),
                 depth: len(b.depth, def.depth),
-                angle: finite(b.angle).unwrap_or(def.angle),
+                angle,
                 global_light: false,
                 highlight: b.highlight_color.as_deref().filter(|c| !c.is_empty() && *c != "n").map_or(def.highlight, |c| self.swatch_ref(c)),
                 highlight_opacity: opacity(b.highlight_opacity, def.highlight_opacity),

@@ -384,6 +384,9 @@ impl<'r> Importer<'r> {
                     if let Some(v) = e.get("BlendingSpace") {
                         self.settings.blend_space = if v == "RGB" { designcraft_doc::BlendSpace::Rgb } else { designcraft_doc::BlendSpace::Cmyk };
                     }
+                    if let Some(a) = e.num("GlobalLightAngle") {
+                        self.settings.global_light = a;
+                    }
                 }
                 TopKind::TextPreference => {
                     let a = &mut self.settings.advanced_type;

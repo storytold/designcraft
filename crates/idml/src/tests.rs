@@ -4857,6 +4857,21 @@ fn imports_shadows_glows_bevel_and_satin_with_indesign_defaults() {
     assert!(w.iter().any(|w| w.contains("Outer Glow") && w.contains("Precise")), "{w:?}");
     let w = warnings("Multiply", "Softer");
     assert!(!w.iter().any(|w| w.contains("Satin") || w.contains("Outer Glow")), "{w:?}");
+
+    // Non-default Bevel highlight/shadow blend modes warn; defaults (Screen / Multiply) do not.
+    let bevel_warnings = |hi: &str, sh: &str| {
+        let t = format!(
+            r#"<TransparencySetting><BevelAndEmbossSetting Applied="true" Style="InnerBevel" HighlightBlendMode="{hi}" ShadowBlendMode="{sh}"/></TransparencySetting>"#
+        );
+        let rep = import_idml_report(&feather_fixture_zip(&t), &|_| None).unwrap();
+        assert!(rep.document.spreads[0].items[0].effects.bevel.on);
+        rep.warnings
+    };
+    let w = bevel_warnings("Multiply", "Screen");
+    assert!(w.iter().any(|w| w.contains("Bevel") && w.contains("highlight") && w.contains("Multiply")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("Bevel") && w.contains("shadow") && w.contains("Screen")), "{w:?}");
+    let w = bevel_warnings("Screen", "Multiply");
+    assert!(!w.iter().any(|w| w.contains("Bevel")), "{w:?}");
 }
 
 #[test]
@@ -4883,6 +4898,59 @@ fn shadows_glows_bevel_and_satin_round_trip() {
     expected.bevel.angle = 45.0;
     expected.bevel.global_light = false;
     assert_eq!(back.spreads[0].items[0].effects, expected);
+}
+
+#[test]
+fn imports_global_light_for_inner_shadow_and_bevel() {
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+          <idPkg:Preferences src="Resources/Preferences.xml"/>
+          <idPkg:Spread src="Spreads/Spread_s.xml"/>
+        </Document>"#;
+    let prefs = r#"<idPkg:Preferences xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <TransparencyPreference BlendingSpace="RGB" GlobalLightAngle="45"/>
+        </idPkg:Preferences>"#;
+    let rect = |id: &str, inner: &str| {
+        format!(
+            r#"<Rectangle Self="{id}" ItemTransform="1 0 0 1 0 0">
+              <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+                <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/>
+                <PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+              </PathPointArray></GeometryPathType></PathGeometry></Properties>
+              <TransparencySetting>{inner}</TransparencySetting>
+            </Rectangle>"#
+        )
+    };
+    let spread = format!(
+        r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <Spread Self="s">
+            <Page Self="p" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
+            {}{}
+          </Spread>
+        </idPkg:Spread>"#,
+        rect(
+            "global",
+            r#"<InnerShadowSetting Applied="true" UseGlobalLight="true" Angle="120"/>
+               <BevelAndEmbossSetting Applied="true" UseGlobalLight="true" Angle="120"/>"#,
+        ),
+        rect(
+            "local",
+            r#"<InnerShadowSetting Applied="true" UseGlobalLight="false" Angle="120"/>
+               <BevelAndEmbossSetting Applied="true" UseGlobalLight="false" Angle="35"/>"#,
+        ),
+    );
+    let zip = zip_files(&[("designmap.xml", designmap), ("Resources/Preferences.xml", prefs), ("Spreads/Spread_s.xml", &spread)]);
+    let d = import_idml(&zip).unwrap();
+    assert_eq!(d.settings.global_light, 45.0);
+    let global_fx = &d.spreads[0].items[0].effects;
+    assert_eq!(global_fx.inner_shadow.angle, 45.0);
+    assert!(!global_fx.inner_shadow.global_light);
+    assert_eq!(global_fx.bevel.angle, 45.0);
+    assert!(!global_fx.bevel.global_light);
+    let local_fx = &d.spreads[0].items[1].effects;
+    assert_eq!(local_fx.inner_shadow.angle, 120.0);
+    assert!(!local_fx.inner_shadow.global_light);
+    assert_eq!(local_fx.bevel.angle, 35.0);
+    assert!(!local_fx.bevel.global_light);
 }
 
 #[test]
