@@ -339,39 +339,40 @@ impl DesignApp {
         {
             let fill = t.pasteboard;
             let ctx = ui.ctx().clone();
-            ctx.show_viewport_immediate(
-                second_window_viewport(),
-                egui::ViewportBuilder::default().with_title(title).with_inner_size([960.0, 720.0]),
-                |ui, class| {
-                    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill)).show(ui, |ui| {
+            let (size, at) = second_window_geometry(ctx.input(|i| i.viewport().monitor_size));
+            let mut second = egui::ViewportBuilder::default().with_title(title).with_inner_size(size);
+            if let Some(at) = at {
+                second = second.with_position(at);
+            }
+            ctx.show_viewport_immediate(second_window_viewport(), second, |ui, class| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill)).show(ui, |ui| {
+                    self.switch_pane(1);
+                    if self.view().is_none() {
+                        self.switch_pane(0);
+                        let v = self.view().copied();
                         self.switch_pane(1);
-                        if self.view().is_none() {
-                            self.switch_pane(0);
-                            let v = self.view().copied();
-                            self.switch_pane(1);
-                            if let (Some(mut v), Some(m)) = (v, self.view_mut()) {
-                                v.fitted = false;
-                                *m = v;
-                            }
+                        if let (Some(mut v), Some(m)) = (v, self.view_mut()) {
+                            v.fitted = false;
+                            *m = v;
                         }
-                        if ui.input(|i| i.pointer.any_pressed()) {
-                            self.focus_pane = 1;
-                        }
-                        canvas::show(self, ui);
-                    });
-                    // The window's own pass ends here: with nothing else focused in it, its canvas takes the keyboard
-                    // (Escape, Tab and the clipboard reach it), as the main window's does at the end of its pass. An
-                    // embedded viewport draws in the main window's pass, which takes the target there.
-                    if class != egui::ViewportClass::EmbeddedWindow {
-                        canvas::take_key_focus(self, ui.ctx());
                     }
-                    if ui.input(|i| i.viewport().close_requested()) {
-                        self.end_second_ime_viewport();
-                        self.second_window = false;
-                        self.focus_pane = 0;
+                    if ui.input(|i| i.pointer.any_pressed()) {
+                        self.focus_pane = 1;
                     }
-                },
-            );
+                    canvas::show(self, ui);
+                });
+                // The window's own pass ends here: with nothing else focused in it, its canvas takes the keyboard
+                // (Escape, Tab and the clipboard reach it), as the main window's does at the end of its pass. An
+                // embedded viewport draws in the main window's pass, which takes the target there.
+                if class != egui::ViewportClass::EmbeddedWindow {
+                    canvas::take_key_focus(self, ui.ctx());
+                }
+                if ui.input(|i| i.viewport().close_requested()) {
+                    self.end_second_ime_viewport();
+                    self.second_window = false;
+                    self.focus_pane = 0;
+                }
+            });
             self.switch_pane(self.focus_pane);
         } else if self.second_window {
             // The child viewport does not run this pass (Presentation, or no document for its
@@ -409,5 +410,47 @@ impl DesignApp {
             self.ui_frame_end(&ctx);
         }
         self.perf.frame_ms = now_ms() - t0;
+    }
+}
+
+/// A New Window's size and where to put it: 960 × 720 logical points, shrunk to about 90% of the current monitor's work
+/// area (the monitor less the room a taskbar or Dock keeps) when that is smaller, and centred on it. A 1280 × 800 screen
+/// at 150% therefore still shows the whole window.
+pub(crate) fn second_window_geometry(monitor: Option<egui::Vec2>) -> (egui::Vec2, Option<egui::Pos2>) {
+    /// The New Window's size when the monitor has room for it.
+    const WANT: egui::Vec2 = egui::vec2(960.0, 720.0);
+    /// The share of the work area the window may take.
+    const SHARE: f32 = 0.9;
+    /// The room a taskbar or Dock keeps at the monitor's bottom edge, which egui cannot see.
+    const TASKBAR: f32 = 48.0;
+    let Some(monitor) = monitor.filter(|m| m.x.is_finite() && m.y.is_finite() && m.x >= 1.0 && m.y >= 1.0) else {
+        // No monitor reported: the wanted size, where the platform puts it.
+        return (WANT, None);
+    };
+    let work = egui::vec2(monitor.x, (monitor.y - TASKBAR).max(1.0));
+    let size = egui::vec2(WANT.x.min((work.x * SHARE).floor()), WANT.y.min((work.y * SHARE).floor()));
+    let at = egui::pos2(((monitor.x - size.x) / 2.0).round().max(0.0), ((work.y - size.y) / 2.0).round().max(0.0));
+    (size, Some(at))
+}
+
+#[cfg(test)]
+mod second_window_geometry_tests {
+    use super::*;
+
+    /// New Window: 960 × 720 where the monitor has room; on a 1280 × 800 screen at 150% it shrinks to the work area and
+    /// is centred, so it never runs off the screen; an unknown monitor keeps the wanted size.
+    #[test]
+    fn the_second_window_fits_the_monitor_it_opens_on() {
+        let (size, at) = second_window_geometry(Some(egui::vec2(2560.0, 1440.0)));
+        assert_eq!((size, at), (egui::vec2(960.0, 720.0), Some(egui::pos2(800.0, 336.0))), "room to spare: as it was, centred");
+        let (size, at) = second_window_geometry(Some(egui::vec2(1280.0, 800.0)));
+        assert!(size.y <= (800.0 - 48.0) * 0.9 + 0.5 && size.x <= 960.0, "it fits the work area: {size:?}");
+        assert!(size.y < 720.0, "720 pt no longer fits an 800 pt screen less the taskbar: {size:?}");
+        let at = at.expect("a known monitor centres it");
+        assert!(
+            at.x >= 0.0 && at.y >= 0.0 && at.x + size.x <= 1280.0 && at.y + size.y <= 800.0 - 48.0 + 0.5,
+            "inside the work area: {at:?} {size:?}"
+        );
+        assert_eq!(second_window_geometry(None).0, egui::vec2(960.0, 720.0), "an unknown monitor keeps the wanted size");
     }
 }
