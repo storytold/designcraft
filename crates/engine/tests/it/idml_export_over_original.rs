@@ -169,12 +169,99 @@ fn updating_a_link_is_an_edit() {
     assert!(result["warnings"].to_string().contains("placed graphics"), "{result}");
 }
 
+/// The `<Contents>` element of the first graphic a package embeds.
+fn contents(package: &[u8]) -> String {
+    parts(package)
+        .iter()
+        .find_map(|(_, p)| {
+            let p = String::from_utf8_lossy(p);
+            let from = p.find("<Contents>")?;
+            let to = p[from..].find("</Contents>")? + from + "</Contents>".len();
+            Some(p[from..to].to_string())
+        })
+        .unwrap()
+}
+
+/// `linked`, a package that only links its files, with `embedded[n]` put into its `n`th graphic.
+/// With `bare`, its links are file names without a folder.
+fn mixed(linked: &[u8], embedded: &[Option<&str>], bare: bool) -> Vec<u8> {
+    let mut seen = 0;
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in parts(linked) {
+        let mut text = String::from_utf8(bytes).unwrap();
+        let images: Vec<usize> = text.match_indices("<Image ").map(|(at, _)| at).collect();
+        let first = seen;
+        seen += images.len();
+        // From the last one, so that an insertion doesn't move the ones still to come.
+        for (n, at) in images.into_iter().enumerate().rev() {
+            if let Some(Some(contents)) = embedded.get(first + n) {
+                let tag = text[at..].find('>').unwrap() + at + 1;
+                text.insert_str(tag, &format!("<Properties>{contents}</Properties>"));
+            }
+        }
+        if bare {
+            const URI: &str = "LinkResourceURI=\"";
+            let links: Vec<usize> = text.match_indices(URI).map(|(at, _)| at + URI.len()).collect();
+            for from in links.into_iter().rev() {
+                let to = from + text[from..].find('"').unwrap();
+                let slash = from + text[from..to].rfind('/').unwrap() + 1;
+                text.replace_range(from..slash, "");
+            }
+        }
+        // The package's first entry is its type, stored as it is.
+        let method = if name == "mimetype" { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
+        out.start_file(name, zip::write::SimpleFileOptions::default().compression_method(method)).unwrap();
+        std::io::Write::write_all(&mut out, text.as_bytes()).unwrap();
+    }
+    assert_eq!(seen, embedded.len());
+    out.finish().unwrap().into_inner()
+}
+
+/// A package, with and without its files embedded, of a story with `images` anchored in it in order.
+fn anchored_images(images: &[std::path::PathBuf]) -> (Vec<u8>, Vec<u8>) {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let frame = s.execute("frame.create", &json!({"rect": [72, 72, 500, 400], "content": "text", "text": "abcdef"})).unwrap();
+    s.execute("frame.create", &json!({"rect": [72, 420, 500, 480], "content": "text", "text": "A story with no graphics"})).unwrap();
+    for (n, image) in images.iter().enumerate() {
+        let placed = s.execute("file.place", &json!({"path": image, "x": 0, "y": 500, "width": 72})).unwrap();
+        s.execute("anchored.insert", &json!({"ids": [placed["id"]], "story": frame["story"], "pos": n * 4})).unwrap();
+    }
+    let package = |embed_images| designcraft_idml::export_idml_with(&s.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images });
+    (package(true), package(false))
+}
+
+impl Opened {
+    /// Opens `package` instead of the one made so far.
+    fn reopen(&mut self, package: Vec<u8>) {
+        std::fs::write(self.dir.join("in.idml"), &package).unwrap();
+        self.package = package;
+        self.session = Session::new();
+        self.session.execute("file.open", &json!({"path": self.dir.join("in.idml")})).unwrap();
+    }
+
+    /// The images the story's anchored graphics show, as their pixel sizes, in order.
+    fn anchored_sizes(&mut self) -> Vec<u32> {
+        let doc = &self.session.doc().unwrap().doc;
+        let story = doc.stories.values().find(|s| !s.objects.is_empty()).unwrap();
+        story.objects.iter().map(|o| doc.assets[&o.item.graphic().unwrap().asset].pixels.unwrap().0).collect()
+    }
+}
+
+/// Types into another story than the anchored one, and exports over the original.
+fn export_after_typing_elsewhere(o: &mut Opened) -> Value {
+    let doc = &o.session.doc().unwrap().doc;
+    let story = doc.stories.iter().filter(|(_, s)| s.objects.is_empty()).max_by_key(|(_, s)| s.text.len()).map(|(id, _)| id.0).unwrap();
+    o.session.execute("story.replaceRange", &json!({"story": story, "start": 0, "end": 0, "text": "Changed "})).unwrap();
+    o.export(json!({})).1
+}
+
 /// One image anchored in a story and placed in a table cell of it, one of the two holding the image
 /// itself and the other only linking the file: opening makes one graphic of the file of both.
 #[test]
 fn an_embedded_and_a_linked_copy_of_one_file_inside_a_story_stay_one_graphic() {
-    for embedded in [0, 1] {
-        let mut o = Opened::new(&format!("mixed-{embedded}"));
+    for (embedded, bare) in [(0, false), (1, false), (0, true), (1, true)] {
+        let mut o = Opened::new(&format!("mixed-{embedded}-{bare}"));
         let image = o.dir.join("logo.png");
         write_png(&image, 2);
         let mut s = Session::new();
@@ -188,41 +275,51 @@ fn an_embedded_and_a_linked_copy_of_one_file_inside_a_story_stay_one_graphic() {
 
         let package = |embed_images| designcraft_idml::export_idml_with(&s.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images });
         let (full, linked) = (package(true), package(false));
-        let contents = parts(&full)
-            .iter()
-            .find_map(|(_, p)| {
-                let p = String::from_utf8_lossy(p);
-                let from = p.find("<Contents>")?;
-                let to = p[from..].find("</Contents>")? + from + "</Contents>".len();
-                Some(p[from..to].to_string())
-            })
-            .unwrap();
-        let mut seen = 0;
-        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        for (name, bytes) in parts(&linked) {
-            let mut text = String::from_utf8(bytes).unwrap();
-            let images: Vec<usize> = text.match_indices("<Image ").map(|(at, _)| at).collect();
-            for at in images {
-                if seen == embedded {
-                    let tag = text[at..].find('>').unwrap() + at + 1;
-                    text.insert_str(tag, &format!("<Properties>{contents}</Properties>"));
-                }
-                seen += 1;
-            }
-            // The package's first entry is its type, stored as it is.
-            let method = if name == "mimetype" { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
-            out.start_file(name, zip::write::SimpleFileOptions::default().compression_method(method)).unwrap();
-            std::io::Write::write_all(&mut out, text.as_bytes()).unwrap();
-        }
-        assert_eq!(seen, 2);
-        o.package = out.finish().unwrap().into_inner();
-        std::fs::write(o.dir.join("in.idml"), &o.package).unwrap();
-        o.session = Session::new();
-        o.session.execute("file.open", &json!({"path": o.dir.join("in.idml")})).unwrap();
+        let contents = contents(&full);
+        let mut copies = [None; 2];
+        copies[embedded] = Some(contents.as_str());
+        o.reopen(mixed(&linked, &copies, bare));
         assert_eq!(o.session.doc().unwrap().doc.assets.len(), 1);
 
         o.type_into_a_story();
         let (_, result) = o.export(json!({}));
-        assert_eq!(result["original"], json!({"kept": true, "patchedStories": 1}), "{embedded}: {result}");
+        assert_eq!(result["original"], json!({"kept": true, "patchedStories": 1}), "{embedded} {bare}: {result}");
     }
+}
+
+/// Links that are bare file names tell the files apart only by what they hold: two different images
+/// stay two graphics when read again, and two copies of one stay one.
+#[test]
+fn images_linked_by_file_name_stay_apart_or_together_as_opened() {
+    let mut o = Opened::new("bare");
+    let images = ["a.png", "b.png", "c.png"].map(|name| o.dir.join(name));
+    for (image, side) in images.iter().zip([2, 40, 2]) {
+        write_png(image, side);
+    }
+    let (_, linked) = anchored_images(&images);
+    o.reopen(mixed(&linked, &[None; 3], true));
+    assert_eq!(o.session.doc().unwrap().doc.assets.len(), 2);
+    assert_eq!(o.anchored_sizes(), [2, 40, 2]);
+
+    let result = export_after_typing_elsewhere(&mut o);
+    assert_eq!(result["original"], json!({"kept": true, "patchedStories": 1}), "{result}");
+}
+
+/// Two different embedded images under one link, and a linked copy of the second: the copy is the
+/// second one when read again, not whichever has the link first.
+#[test]
+fn a_linked_copy_goes_with_the_embedded_image_it_copies() {
+    let mut o = Opened::new("copy");
+    let image = o.dir.join("logo.png");
+    let [first, second] = [2, 40].map(|side| {
+        write_png(&image, side);
+        contents(&anchored_images(std::slice::from_ref(&image)).0)
+    });
+    let (_, linked) = anchored_images(&[image.clone(), image.clone(), image.clone()]);
+    o.reopen(mixed(&linked, &[Some(&first), Some(&second), None], false));
+    assert_eq!(o.session.doc().unwrap().doc.assets.len(), 2);
+    assert_eq!(o.anchored_sizes(), [2, 40, 40]);
+
+    let result = export_after_typing_elsewhere(&mut o);
+    assert_eq!(result["original"], json!({"kept": true, "patchedStories": 1}), "{result}");
 }

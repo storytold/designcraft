@@ -84,14 +84,27 @@ pub fn export_idml_overlay(doc: &Document, source: &OpenedPackage) -> Result<(Ve
 
 /// A stand-in isn't the file's bytes, so reading again can keep apart what opening made one
 /// graphic of: a copy embedded in the package and a link to the same file. Points every use of the
-/// extra one (on pages, anchored, in table cells and notes) at the one `opened` has.
+/// extra one (on pages, anchored, in table cells and notes) at the one `opened` has: the one holding
+/// the same file, else, for a link with a path, the first under that link.
 fn merge_as_opened(read: &mut Document, opened: &Document) {
     let same = |a: &Asset, b: &Asset| (&a.link, a.page, a.pdf_crop, a.pdf_recorded_box) == (&b.link, b.page, b.pdf_crop, b.pdf_recorded_box);
-    let extra: HashMap<AssetId, AssetId> = read
-        .assets
-        .iter()
-        .filter(|(id, a)| !opened.assets.contains_key(id) && a.link.is_some())
-        .filter_map(|(id, a)| read.assets.iter().find(|(k, b)| opened.assets.contains_key(k) && same(a, b)).map(|(k, _)| (*id, *k)))
+    let (kept, new): (Vec<_>, Vec<_>) = read.assets.iter().partition(|(id, _)| opened.assets.contains_key(id));
+    if new.is_empty() {
+        return;
+    }
+    // An embedded copy holds the file's bytes and a linked one their stand-in.
+    let bytes = |a: &Asset| a.data.embedded_bytes().cloned().unwrap_or_default();
+    let stand_in = |a: &Asset| designcraft_idml::link_stand_in(&bytes(a));
+    let kept: Vec<_> = kept.into_iter().map(|(id, a)| (*id, a, stand_in(a))).collect();
+    let extra: HashMap<AssetId, AssetId> = new
+        .into_iter()
+        .filter_map(|(id, a)| {
+            let (data, stood) = (bytes(a), stand_in(a));
+            let mut alike = kept.iter().filter(|(_, b, _)| same(a, b));
+            let copy = alike.clone().find(|(_, b, b_stood)| *data == *b_stood || stood == *bytes(b));
+            let (k, ..) = copy.or_else(|| alike.next().filter(|_| a.link.is_some()))?;
+            Some((*id, *k))
+        })
         .collect();
     read.remap_assets(&extra);
     for id in extra.keys() {
