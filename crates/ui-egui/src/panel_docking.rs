@@ -1462,15 +1462,19 @@ impl DockPanels<String> for PanelContent<'_> {
         Some(rect.height())
     }
 
-    /// The Pages panel's own menu, before its tab strip: its page commands. The dock's own rows (Float, Dock Panel,
+    /// The Pages and Links panels' own menus, before the tab strip: page commands, or Edit Original, Edit With and Reveal
+    /// for the chosen link. The dock's own rows (Float, Dock Panel,
     /// Move Panel To, Close, Collapse to Icons) are in the group's menu at the end of the strip. Its button is the
     /// small control the group's menu button is: the header's room past it is the tab strip's, and at the standard
     /// size the strip was short of the least of Properties · Pages · Layers, so Layers went to the overflow menu.
     fn group_header(&mut self, panels: &[String], active: usize, ui: &mut egui::Ui, _: &mut BodyCx<'_>) {
         use craft_ui::contract::{Props as _, Remember as _, Show as _, ShowContainer as _};
-        if panels.get(active).map(String::as_str) != Some("pages") {
-            return;
-        }
+        // The Links panel's menu: Edit Original, Edit With and Reveal for the chosen graphic.
+        let links = match panels.get(active).map(String::as_str) {
+            Some("pages") => false,
+            Some("links") => true,
+            _ => return,
+        };
         /// What the app looked like as far as the menu's rows can change it: the journal's length, the page count and
         /// the dialog open.
         type Effect = (usize, Option<usize>, Option<String>);
@@ -1482,7 +1486,7 @@ impl DockPanels<String> for PanelContent<'_> {
             at: Option<Effect>,
         }
         static MENU: PanelArtwork = PanelArtwork("menu");
-        let label = crate::i18n::tr(&self.app.ui.language, "Pages Panel Menu").to_owned();
+        let label = crate::i18n::tr(&self.app.ui.language, if links { "Links Panel Menu" } else { "Pages Panel Menu" }).to_owned();
         let app = &mut *self.app;
         let effect = |app: &DesignApp| -> Effect {
             let pages = app.session.active().map(|d| d.doc.page_count());
@@ -1491,7 +1495,7 @@ impl DockPanels<String> for PanelContent<'_> {
         craft_ui::layout_components::Row::new().show(ui, |ui, cx| {
             let state = cx.memory::<Open>();
             let opener = craft_ui::buttons::IconButton::new(craft_ui::primitives::IconSpec::glyph(&MENU))
-                .id(egui::Id::unique("designcraft-pages-panel-menu"))
+                .id(egui::Id::unique(if links { "designcraft-links-panel-menu" } else { "designcraft-pages-panel-menu" }))
                 .size(craft_theme::ControlSize::Sm)
                 .label(label.clone())
                 .tooltip(label.clone())
@@ -1509,11 +1513,22 @@ impl DockPanels<String> for PanelContent<'_> {
                 state.at = None;
             }
             let mut open = state.open;
-            // The page commands' rows are the Pages panel's own; they come to the framework with that panel.
+            // The page commands' rows are the Pages panel's own; they come to the framework with that panel. A Links
+            // row that ran (opening a file changes nothing the effect sees) closes the menu itself.
+            let mut ran = false;
             let _ = craft_ui::menu::Menu::new(label.clone())
                 .open(Bind::bound(&mut open))
                 .opened_by(&opener, craft_ui::contract::Trigger::Click)
-                .show(ui, |ui, _| crate::panels::pages::panel_menu(app, ui));
+                .show(ui, |ui, _| {
+                    if links {
+                        ran = crate::panels::properties::links_panel_menu(app, ui);
+                    } else {
+                        crate::panels::pages::panel_menu(app, ui);
+                    }
+                });
+            if ran {
+                open = false;
+            }
             // Escape or a press outside closes it through the bound value.
             let state = cx.memory::<Open>();
             if !open {

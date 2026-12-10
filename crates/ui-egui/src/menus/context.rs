@@ -50,6 +50,9 @@ pub(super) const CONTEXT_OBJECT: &[&str] = &[
 /// Added once to the object menu when a graphic or text frame is selected.
 pub(super) const CONTEXT_FITTING: &[&str] = &["menu:Object/Fitting"];
 
+/// Added to the object menu, after Fitting, when a graphic frame is selected: its linked file.
+pub(super) const CONTEXT_GRAPHIC_FRAME: &[&str] = &["-", "ui:links.editOriginal", "menu:Edit/Edit With", "ui:links.reveal"];
+
 pub(super) const CONTEXT_OBJECT_TAIL: &[&str] = &["menu:Object/Content", "menu:Object/Effects"];
 
 /// Added to the object menu when a text frame is selected.
@@ -108,6 +111,9 @@ pub(super) fn context_entries(app: &DesignApp, kind: ContextMenu) -> Vec<&'stati
             let mut v = CONTEXT_OBJECT.to_vec();
             if graphic || text {
                 v.extend(CONTEXT_FITTING);
+            }
+            if graphic {
+                v.extend(CONTEXT_GRAPHIC_FRAME);
             }
             v.extend(CONTEXT_OBJECT_TAIL);
             if text {

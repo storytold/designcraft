@@ -481,7 +481,10 @@ fn files(ui: &mut Ui, d: &mut Dialog, lang: &str) {
         let recent = Range { default: 20.0, min: 0.0, max: f64::from(designcraft_engine::MAX_RECENT_FILES), step: 1.0 };
         number(ui, d, "recentFilesMax", &tr("Number of Recent Items to Display:"), recent, 0, None);
     });
-    group(ui, &tr("Links"), |ui| check(ui, d, "linkTextFiles", &tr("Create Links When Placing Text Files")));
+    group(ui, &tr("Links"), |ui| {
+        check(ui, d, "linkTextFiles", &tr("Create Links When Placing Text Files"));
+        check(ui, d, "autoUpdateLinks", &tr(crate::link_watch::AUTO_UPDATE_LINKS));
+    });
     group(ui, &tr("Saving"), |ui| {
         let save_format = d.s("saveFormat");
         choose_text(

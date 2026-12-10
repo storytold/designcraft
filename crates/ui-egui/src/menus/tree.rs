@@ -206,6 +206,11 @@ pub(super) fn menu_items(app: &DesignApp, ui: &mut egui::Ui, items: &[Item], pat
                     if sub == OPEN_RECENT {
                         recent_menu_items(app, ui, pick);
                     }
+                    if sub == crate::edit_original::EDIT_WITH_MENU
+                        && let Some((id, params)) = crate::edit_original::edit_with_rows(app, ui, &Value::Null)
+                    {
+                        *pick = Some(Pick::Run(id, params));
+                    }
                     hidden += menu_items(app, ui, children, &sub, pick);
                 });
             }

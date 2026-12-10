@@ -108,30 +108,26 @@ fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
             p[k] = v;
             p
         };
-        // A browser hands over the chosen files' bytes, not paths: they arrive through the inbox.
-        let browser = app.services.open_async.is_some();
         if link_button(app, ui, (kind, aid, "relink"), "Relink…", None, true).clicked {
-            if browser {
-                // A linked text story is read from its path, which a browser doesn't give: say so rather than ignore
-                // the click.
-                if is_text {
-                    app.status(crate::i18n::tr(&app.ui.language, "A linked text file can't be relinked in the browser"));
-                } else {
-                    app.request_files(&format!("relink:{aid}"));
-                }
+            // A linked text story is read from its path, which a browser doesn't give: say so rather than ignore the
+            // click.
+            if is_text && app.services.open_async.is_some() {
+                app.status(crate::i18n::tr(&app.ui.language, "A linked text file can't be relinked in the browser"));
             } else {
-                let target = with("path", Value::Null);
-                let asked = app.ask_open("relink", Bound::Document, move |app, path| {
-                    let _ = app.run("links.relink", crate::app::file_dialogs::with_path(&target, "path", path));
-                    Ok(Value::Null)
-                });
-                if let Err(e) = asked {
-                    app.status_error("Relink", e);
-                }
+                relink(app, with("path", Value::Null));
             }
         }
         if link_button(app, ui, (kind, aid, "go_to"), "Go To", None, true).clicked {
             let _ = app.run("links.goTo", target.clone());
+        }
+        // A placed graphic's file, in its own application (greyed when embedded or missing).
+        if !is_text {
+            let can = app.services.launch.is_some() && designcraft_engine::cmd::link_originals(&app.session, &target).is_ok();
+            if link_button(app, ui, ("asset", aid, "edit_original"), "Edit Original", None, can).clicked
+                && let Err(e) = app.run(crate::edit_original::EDIT_ORIGINAL, target.clone())
+            {
+                app.status(e);
+            }
         }
         let row = rows.iter().find(|r| r["asset"].as_u64() == Some(aid));
         let status = row.and_then(|r| r["status"].as_str()).unwrap_or("");
@@ -177,6 +173,66 @@ fn link_actions(app: &mut DesignApp, ui: &mut egui::Ui, rows: &[Value], chosen: 
             }
         }
     });
+}
+
+/// Relink…: asks for the file, then relinks `target` (`{asset}` or `{story}`) to it. A browser hands
+/// over the chosen file's bytes, not a path: they arrive through the inbox.
+pub fn relink(app: &mut DesignApp, target: Value) {
+    if app.services.open_async.is_some() {
+        match target["asset"].as_u64() {
+            Some(aid) => app.request_files(&format!("relink:{aid}")),
+            None => app.status(crate::i18n::tr(&app.ui.language, "A linked text file can't be relinked in the browser")),
+        }
+        return;
+    }
+    let asked = app.ask_open("relink", Bound::Document, move |app, path| {
+        let _ = app.run("links.relink", crate::app::file_dialogs::with_path(&target, "path", path));
+        Ok(Value::Null)
+    });
+    if let Err(e) = asked {
+        app.status_error("Relink", e);
+    }
+}
+
+/// The Links panel's own rows in its panel menu, as framework menu rows: Edit Original, Edit With
+/// and Reveal in Finder (Explorer, the file manager) for the chosen graphic (the selection's, when
+/// no row is chosen). Whether a row ran.
+pub fn links_panel_menu(app: &mut DesignApp, ui: &mut egui::Ui) -> bool {
+    use craft_ui::contract::{Props as _, Show as _};
+    use craft_ui::menu::{Menu, MenuItem};
+    let sel_key = egui::Id::unique("links_panel_sel").with(app.session.active().map(|st| st.uid));
+    let chosen: Option<u64> = ui.data(|d| d.get_temp(sel_key));
+    // A chosen linked text file is no graphic: the selection's graphic then.
+    let target = match chosen {
+        Some(aid) if app.session.active().is_some_and(|st| st.doc.assets.contains_key(&designcraft_doc::AssetId(aid))) => json!({"asset": aid}),
+        _ => Value::Null,
+    };
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::menus::row_label(crate::i18n::tr(&lang, s));
+    let can = app.services.launch.is_some() && designcraft_engine::cmd::link_originals(&app.session, &target).is_ok();
+    let mut picked: Option<(String, Value)> = None;
+    if MenuItem::new(tr("Edit Original")).enabled(can).show(ui).ran {
+        picked = Some((crate::edit_original::EDIT_ORIGINAL.into(), target.clone()));
+    }
+    let _ = Menu::submenu_row_enabled(ui, tr("Edit With"), can, |ui, _| {
+        if let Some(p) = crate::edit_original::edit_with_rows(app, ui, &target) {
+            picked = Some(p);
+        }
+        if MenuItem::new(tr("Other…")).show(ui).ran {
+            let mut p = if target.is_null() { json!({}) } else { target.clone() };
+            p["other"] = json!(true);
+            picked = Some((crate::edit_original::EDIT_WITH.into(), p));
+        }
+    });
+    craft_ui::display::Divider::horizontal().show(ui);
+    if MenuItem::new(tr(crate::reveal::LABEL)).enabled(crate::reveal::available_for(app, &target)).show(ui).ran {
+        picked = Some((crate::reveal::REVEAL.into(), target.clone()));
+    }
+    let Some((id, p)) = picked else { return false };
+    if let Err(e) = app.run(&id, p) {
+        app.status(e);
+    }
+    true
 }
 
 /// A small dim note ("Choose a link."), in the framework's faint text.
