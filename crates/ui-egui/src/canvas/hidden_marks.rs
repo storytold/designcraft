@@ -148,8 +148,14 @@ pub(super) fn paint(painter: &egui::Painter, m: &ScreenMark, paper: Color32) {
             }
         }
         MarkKind::StoryEnd => {
-            let (x, side) = (0.033 * s, 0.2 * s);
-            fill(vec![m.at(o, x, 0.0), m.at(o, x + side, 0.0), m.at(o, x + side, side), m.at(o, x, side)]);
+            // A number sign about cap height: two leaning stems crossed by two bars.
+            let (h, lean) = (0.66 * s, 0.06 * s);
+            for x in [0.17 * s, 0.35 * s] {
+                line(vec![m.at(o, x, 0.0), m.at(o, x + lean, h)]);
+            }
+            for (y, x) in [(0.23 * s, 0.07 * s), (0.45 * s, 0.10 * s)] {
+                line(vec![m.at(o, x, y), m.at(o, x + 0.42 * s, y)]);
+            }
         }
         MarkKind::Pin { letters } => {
             let bottom = m.at(o, 0.0, 0.77 * s);

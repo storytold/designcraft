@@ -27,7 +27,7 @@ pub enum MarkKind {
     /// A pilcrow; `letter` puts a box with that letter right above it (the break that ends the
     /// paragraph).
     Pilcrow { letter: Option<char> },
-    /// A small filled square.
+    /// A number sign (#).
     StoryEnd,
     /// A stem from the baseline to a box above the cap height listing each marker's letter.
     Pin { letters: String },
@@ -158,7 +158,7 @@ pub fn line_marks(text: &str, l: &Line) -> Vec<HiddenMark> {
 }
 
 /// A frame's marks in frame inner space: its lines' marks, then its tables'. Each text cell
-/// shows its own marks (nested tables included) with an end-of-story square where its text
+/// shows its own marks (nested tables included) with an end-of-story mark where its text
 /// ends, and a table paragraph's pilcrow sits after the last row's bottom right corner. A
 /// table's own glyph-less line has no marks: that pilcrow is its paragraph end.
 pub fn frame_marks(text: &str, ft: &FrameText) -> Vec<HiddenMark> {
