@@ -10,7 +10,7 @@ use designcraft_tools::{Action, CanvasLayout, Cursor, Mods, Overlay, PointerEven
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::{EngineError, HistoryEntry, Interaction, Result, Session, record_undo};
+use crate::{DocState, EngineError, HistoryEntry, Interaction, Result, Session};
 
 /// Something the UI should do in response to a tool or command.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -53,6 +53,14 @@ impl Default for ViewInfo {
     }
 }
 
+/// A tool-owned interaction that only previews non-undoable selection changes (such as
+/// `TypeTool`'s table-edge drag) and has not mutated the document.
+fn is_selection_interaction(st: &DocState) -> bool {
+    st.interaction.as_ref().is_some_and(|it| {
+        it.tool && Arc::ptr_eq(&it.doc, &st.doc) && it.preview.as_ref().is_some_and(|(cmd, _)| crate::find_command(cmd).is_some_and(|c| !c.undoable))
+    })
+}
+
 impl Session {
     pub fn tool_id(&self) -> &'static str {
         self.tool.id()
@@ -66,23 +74,92 @@ impl Session {
         if let Err(e) = self.end_composition() {
             log::warn!("ending the IME composition: {e}");
         }
+        self.settle_selection_gesture();
         self.tool = designcraft_tools::create(id);
+        self.tool_doc = self.active().map(|d| d.uid);
         self.temp_tool = None;
+        self.refused_gesture = false;
         if matches!(self.tool.id(), "selection" | "directSelection") {
             self.last_selection_tool = self.tool.id();
         }
         // Any other tool unloads the place cursor.
         if id != "placeGun" {
             self.loaded = None;
+            self.loaded_queue.clear();
         }
-        // Leaving the Type tool keeps the text frame selected.
-        if id != "type"
+        // Leaving a Type tool keeps the text frame selected; the Eyedropper keeps the text
+        // selection so clicking text or an image applies formatting or colour to it.
+        if !matches!(self.tool.id(), "type" | "verticalType" | "eyedropper")
             && let Some(st) = self.active_mut()
             && let Some(t) = st.selection.text.take()
             && let Some(f) = t.frame.or_else(|| st.doc.story(t.story).and_then(|s| s.frames.first().copied()))
         {
             st.selection.items = vec![f];
             st.selection.cells = None;
+        }
+    }
+
+    /// Notify the active tool when the active document changes so tools implementing
+    /// `Tool::clear_document_gesture` drop stale document-local press/drag state without
+    /// disturbing open document-mutating interactions or IME compositions.
+    pub(crate) fn sync_tool_doc(&mut self) {
+        let uid = self.active().map(|d| d.uid);
+        if self.tool_doc != uid {
+            let prev = self.tool_doc;
+            self.tool_doc = uid;
+            self.text_drag = false;
+            let mut settle = self.tool.clear_document_gesture();
+            if let Some(t) = self.temp_tool.as_deref_mut() {
+                settle |= t.clear_document_gesture();
+            }
+            if let Some(prev_uid) = prev {
+                let had_sel = self.docs.iter().any(|d| d.uid == prev_uid && is_selection_interaction(d));
+                if settle || had_sel {
+                    self.settle_selection_interaction_of(prev_uid);
+                    self.refused_gesture = false;
+                }
+            } else if settle {
+                self.refused_gesture = false;
+            }
+        }
+    }
+
+    fn settle_selection_interaction_of(&mut self, uid: u64) {
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
+            && is_selection_interaction(st)
+            && let Some(it) = st.interaction.take()
+            && let Some((c, p)) = it.preview
+        {
+            self.journal.push((c, p));
+        }
+    }
+
+    pub(crate) fn has_selection_interaction(&self) -> bool {
+        self.active().is_some_and(is_selection_interaction)
+    }
+
+    /// Settle an active selection-only tool gesture on the active document before a command mutates
+    /// the document or selection, or before a new press/tool switch starts, clearing tool-local
+    /// gesture state so later Drag/Escape events cannot revert edits or suppress undo.
+    pub(crate) fn settle_selection_gesture(&mut self) {
+        let Some(uid) = self.active().filter(|st| is_selection_interaction(st)).map(|st| st.uid) else {
+            return;
+        };
+        self.tool.clear_document_gesture();
+        if let Some(t) = self.temp_tool.as_deref_mut() {
+            t.clear_document_gesture();
+        }
+        self.settle_selection_interaction_of(uid);
+        self.refused_gesture = false;
+    }
+
+    /// Empty the place cursor (its graphic and the ones queued after it). Holding the place
+    /// cursor's tool, go back to the Selection tool: with nothing loaded, a click would only fail.
+    pub(crate) fn unload_place_cursor(&mut self) {
+        self.loaded = None;
+        self.loaded_queue.clear();
+        if self.tool_id() == "placeGun" {
+            self.set_tool("selection");
         }
     }
 
@@ -135,10 +212,12 @@ impl Session {
     }
 
     pub fn pointer(&mut self, ev: &PointerEvent, view: ViewInfo) -> Result<()> {
+        self.sync_tool_doc();
         // A press ends a composition, keeping its marked text as typed (like clicking away from
         // one in a native text view); the UI tells the system IME to drop it.
         if matches!(ev.kind, PointerKind::Down | PointerKind::DoubleClick) {
             self.end_composition()?;
+            self.settle_selection_gesture();
         }
         // Cmd held at a press: the gesture (press, drags, release) goes to the selection tool the
         // chosen tool borrows, which selects, moves or resizes without a tool change (#919).
@@ -166,6 +245,7 @@ impl Session {
     }
 
     pub fn tool_key(&mut self, key: ToolKey, mods: Mods, view: ViewInfo) -> Result<bool> {
+        self.sync_tool_doc();
         // Keys belong to the IME while it composes: nothing else (Escape's deselect) takes them.
         if self.tool.composing() {
             return Ok(true);
@@ -177,10 +257,12 @@ impl Session {
     }
 
     pub fn overlays(&mut self, view: ViewInfo) -> Vec<Overlay> {
+        self.sync_tool_doc();
         self.with_ctx(view, |s, cx| s.gesture_tool().overlays(cx)).unwrap_or_default()
     }
 
     pub fn cursor(&mut self, p: designcraft_geom::Point, mods: Mods, view: ViewInfo) -> Cursor {
+        self.sync_tool_doc();
         // Cmd held over the canvas shows the selection tool a press would borrow.
         if mods.cmd
             && self.temp_tool.is_none()
@@ -213,6 +295,7 @@ impl Session {
     /// IME marked text at the text caret (see `Tool::ime_preedit`; `active_chars` counts
     /// characters of `text`). It shows in place as a preview: no undo step, nothing journaled.
     pub fn tool_preedit(&mut self, text: &str, active_chars: Option<std::ops::Range<usize>>, view: ViewInfo) -> Result<()> {
+        self.sync_tool_doc();
         let actions = self.with_ctx(view, |s, cx| s.tool.ime_preedit(cx, text, active_chars)).unwrap_or_default();
         let r = self.run_actions(actions);
         if r.is_err() && self.tool.composing() {
@@ -229,6 +312,7 @@ impl Session {
     /// The IME committed `text`: it replaces the marked text as one `text.insert` (one undo step,
     /// one journaled command).
     pub fn tool_ime_commit(&mut self, text: &str, view: ViewInfo) -> Result<()> {
+        self.sync_tool_doc();
         let actions = self.with_ctx(view, |s, cx| s.tool.ime_commit(cx, text)).unwrap_or_default();
         self.run_actions(actions)
     }
@@ -259,10 +343,19 @@ impl Session {
         self.with_ctx(view, |s, cx| s.tool.ime_caret(cx)).flatten()
     }
 
+    /// The caret line (canvas space) at the moving end of the text selection, whatever the tool: what
+    /// the view keeps in sight as the caret moves. `None` with no text selection or an overset caret.
+    pub fn text_caret(&mut self, view: ViewInfo) -> Option<(designcraft_geom::Point, designcraft_geom::Point)> {
+        self.with_ctx(view, |_, cx| designcraft_tools::text_caret(cx)).flatten()
+    }
+
     pub fn run_actions(&mut self, actions: Vec<Action>) -> Result<()> {
         for a in actions {
             match a {
-                Action::Begin(label) => self.begin_interaction(&label)?,
+                Action::Begin(label) => self.begin_gesture(&label)?,
+                // A refused gesture leaves the open interaction alone until it ends.
+                Action::Preview(..) if self.refused_gesture => {}
+                Action::Commit | Action::Cancel if self.refused_gesture => self.refused_gesture = false,
                 Action::Preview(cmd, p) => self.preview(&cmd, p)?,
                 Action::Commit => self.commit_interaction()?,
                 Action::Cancel => self.cancel_interaction(),
@@ -278,10 +371,40 @@ impl Session {
         Ok(())
     }
 
+    /// Open an interaction (a dialog's preview) on the active document. Marked text of an IME
+    /// composition is kept as typed first. Fails while another interaction is open.
     pub fn begin_interaction(&mut self, label: &str) -> Result<()> {
+        self.end_composition()?;
+        self.open_interaction(label, false)
+    }
+
+    /// A tool's Begin. The tool's own gesture on this document that never got its end (a release
+    /// lost to a tool or document switch) is kept as its own undo step first. While another
+    /// interaction is open (a dialog's preview) the gesture is refused, and its previews, commit and
+    /// cancel are dropped.
+    fn begin_gesture(&mut self, label: &str) -> Result<()> {
+        if self.active().is_some_and(|st| st.interaction.as_ref().is_some_and(|it| it.tool)) {
+            self.commit_interaction()?;
+        }
+        let r = self.open_interaction(label, true);
+        self.refused_gesture = r.is_err();
+        r
+    }
+
+    fn open_interaction(&mut self, label: &str, tool: bool) -> Result<()> {
         let st = self.doc_mut()?;
-        st.interaction =
-            Some(Interaction { label: label.into(), doc: st.doc.clone(), selection: st.selection.clone(), preview: None, revision: st.revision });
+        // Replacing an open interaction would leave its preview in the document with no undo step.
+        if let Some(open) = &st.interaction {
+            return Err(EngineError::Other(format!("{} is in progress", open.label)));
+        }
+        st.interaction = Some(Interaction {
+            label: label.into(),
+            doc: st.doc.clone(),
+            selection: st.selection.clone(),
+            preview: None,
+            revision: st.revision,
+            tool,
+        });
         Ok(())
     }
 
@@ -291,9 +414,12 @@ impl Session {
         let Some(it) = st.interaction.clone() else { return Err(EngineError::Other("no interaction".into())) };
         st.doc = it.doc.clone();
         st.selection = it.selection.clone();
+        // A preview that fails or changes nothing shows the snapshot under the snapshot's
+        // revision, not under the revision of the preview before it.
+        st.revision = it.revision;
         // Not through `execute`: a preview is part of the gesture (an IME composition included),
         // not a command that ends it.
-        let r = self.guarded(cmd, |s| s.execute_unguarded(cmd, &params));
+        let r = self.guarded(cmd, |s| s.execute_unguarded(cmd, &params, crate::find_command(cmd)));
         if let Some(st) = self.active_mut()
             && let Some(i) = st.interaction.as_mut()
         {
@@ -310,7 +436,20 @@ impl Session {
         let st = self.doc_mut()?;
         let Some(it) = st.interaction.take() else { return Ok(()) };
         if !Arc::ptr_eq(&it.doc, &st.doc) {
-            record_undo(st, HistoryEntry { label: it.label, doc: it.doc, selection: it.selection });
+            // Previews skip the live caption refresh, so the committed change brings captions up
+            // to date here, in the same undo step, and auto-sizes the caption frames it changed.
+            if crate::cmd::captions::has_live(&st.doc) {
+                let mut d = (*st.doc).clone();
+                if crate::cmd::captions::refresh_live(&mut d) {
+                    let todo = crate::autosize::candidates(&d, Some(&st.doc));
+                    crate::autosize::fit(&mut d, todo);
+                    crate::cmd::captions::clamp_text_selection(&d, &mut st.selection);
+                    st.doc = Arc::new(d);
+                    st.bump_revision();
+                }
+            }
+            let entry = HistoryEntry { label: it.label, doc: it.doc, selection: it.selection };
+            self.record_undo_entry(entry);
         }
         if let Some((c, p)) = it.preview {
             self.journal.push((c, p));
