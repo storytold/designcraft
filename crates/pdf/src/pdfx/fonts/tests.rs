@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::{DEPTH_WARNING, FontScan, LIMIT_WARNING, unembedded_fonts};
@@ -545,4 +547,79 @@ fn type3_walk_looks_up_a_referenced_object_once() {
         assert!(few > 0, "{what}");
         assert_eq!(many - few, own * 30, "{what}: {few} then {many}");
     }
+}
+
+/// The most a unit of work may leave behind in the walk.
+const KEPT_PER_UNIT: usize = 640;
+
+impl super::Type3Walk<'_> {
+    /// The bytes held by everything the walk keeps: entries, the lists and the names in them, each
+    /// shared one counted once. Every field is named here, so a new one has to be counted too.
+    fn retained(&self) -> usize {
+        let Self { file: _, work: _, limit: _, reads: _, names, descriptors, resources, font_lists, x_object_lists, fonts, forms, reached } = self;
+        let mut strings: HashMap<*const u8, usize> = HashMap::new();
+        let mut lists: HashMap<*const u8, usize> = HashMap::new();
+        let mut keep = |name: &Rc<str>| {
+            strings.insert(name.as_ptr(), name.len());
+        };
+        let scopes = resources.values().map(|(_, s)| s).chain(forms.values().flatten());
+        for list in scopes.clone().map(|s| &s.fonts).chain(font_lists.values().map(|(_, l)| l)) {
+            list.iter().for_each(&mut keep);
+            lists.insert(list.as_ptr().cast(), size_of_val(&**list));
+        }
+        for list in scopes.map(|s| &s.x_objects).chain(x_object_lists.values().map(|(_, l)| l)) {
+            lists.insert(list.as_ptr().cast(), size_of_val(&**list));
+        }
+        names.values().filter_map(|n| n.shown.as_ref()).for_each(&mut keep);
+        descriptors.values().filter_map(|(_, d)| d.as_ref()).for_each(&mut keep);
+        fonts.values().flatten().for_each(&mut keep);
+        reached.values().flat_map(|set| set.iter()).for_each(&mut keep);
+        let entries = size_of_val_each(names)
+            + size_of_val_each(descriptors)
+            + size_of_val_each(resources)
+            + size_of_val_each(font_lists)
+            + size_of_val_each(x_object_lists)
+            + size_of_val_each(fonts)
+            + size_of_val_each(forms)
+            + reached.iter().map(|(roots, set)| size_of_val(&**roots) + set.len() * size_of::<Rc<str>>()).sum::<usize>();
+        entries + strings.values().sum::<usize>() + lists.values().sum::<usize>()
+    }
+}
+
+fn size_of_val_each<K, V>(map: &HashMap<K, V>) -> usize {
+    map.len() * size_of::<(K, V)>()
+}
+
+#[test]
+fn type3_walk_keeps_no_more_than_it_was_charged_for() {
+    // `n` pages' worth of references to long things: what is kept must go with the work spent, not
+    // with how long the things referred to are.
+    const N: usize = 30;
+    let build = |long: usize| {
+        let first = 4;
+        let name = format!("/{}", "n".repeat(600 * long));
+        let dictionary = format!("<</FontName {first} 0 R/Pad[{}]>>", "1 ".repeat(100 * long));
+        // Distinct objects that only refer on to the long ones, so each is looked up and kept.
+        let (aliases, fonts, forms) = (first + 2, first + 2 + 2 * N, first + 2 + 3 * N);
+        let mut objects = vec![name, dictionary];
+        objects.extend((0..N).map(|_| format!("{first} 0 R")));
+        objects.extend((0..N).map(|_| format!("{} 0 R", first + 1)));
+        objects.extend((0..N).map(|i| format!("<</Type/Font/Subtype/Type3/Name {} 0 R>>", aliases + i)));
+        objects.extend((0..N).map(|i| {
+            let font = format!("<</Type/Font/Subtype/Type3/FontDescriptor {} 0 R>>", aliases + N + i);
+            stream(&format!("/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources<</Font<</F{font}>>>>"), "")
+        }));
+        let listed = |kind: &str, at: usize| (0..N).map(|i| format!("/{kind}{i} {} 0 R", at + i)).collect::<String>();
+        type3_doc(&[&format!("/Font<<{}>>/XObject<<{}>>", listed("F", fonts), listed("X", forms))], &objects)
+    };
+    let kept = |long: usize| {
+        let file = craft_pdf::syntax::Pdf::new(build(long)).unwrap();
+        let mut walk = super::Type3Walk::new(&file, 1_000_000);
+        let found = walk.pages().expect("within the limit");
+        assert!(!found.is_empty());
+        let kept = walk.retained();
+        assert!(kept <= walk.work * KEPT_PER_UNIT, "{kept} bytes for {} units", walk.work);
+        kept
+    };
+    assert_eq!(kept(1), kept(100));
 }

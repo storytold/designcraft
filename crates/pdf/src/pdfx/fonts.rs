@@ -61,26 +61,52 @@ const MAX_NAME_BYTES: usize = 512;
 const MAX_NAME_CHARS: usize = 100;
 
 /// What one resource scope lists: the names of its Type 3 fonts, and its XObjects.
+#[derive(Clone)]
 struct Scope {
-    fonts: Vec<String>,
-    x_objects: Vec<ObjectIdentifier>,
+    fonts: Rc<[Rc<str>]>,
+    x_objects: Rc<[ObjectIdentifier]>,
 }
 
+/// What the walk needs of a name. The name itself may be as long as the file, so it isn't kept.
+#[derive(Clone)]
+struct Named {
+    bytes: usize,
+    type3: bool,
+    form: bool,
+    shown: Option<Rc<str>>,
+}
+
+impl Named {
+    fn of(name: Option<Name<'_>>) -> Self {
+        let name: &[u8] = name.as_deref().unwrap_or_default();
+        Self { bytes: name.len(), type3: name == b"Type3", form: name == b"Form", shown: readable(name).map(Into::into) }
+    }
+}
+
+/// What was got from referenced dictionaries, each with the length it is charged for.
+type Kept<T> = HashMap<ObjectIdentifier, (usize, T)>;
+
+// Everything the walk keeps costs at least one unit of work for each entry, and no entry holds more
+// than a shown name and a few words: the file may refer to long things many times, so no
+// dictionary or whole name is kept.
 struct Type3Walk<'a> {
     file: &'a craft_pdf::syntax::Pdf,
     work: usize,
     limit: usize,
-    // What referenced names and dictionaries hold. See `Type3Walk::name`.
-    names: HashMap<ObjectIdentifier, Option<Name<'a>>>,
-    dicts: HashMap<ObjectIdentifier, Option<Dict<'a>>>,
+    // What referenced objects hold. See `Type3Walk::name`.
+    names: HashMap<ObjectIdentifier, Named>,
+    descriptors: Kept<Option<Rc<str>>>,
+    resources: Kept<Scope>,
+    font_lists: Kept<Rc<[Rc<str>]>>,
+    x_object_lists: Kept<Rc<[ObjectIdentifier]>>,
     // Objects looked up. Tests count them, as what a lookup costs isn't seen in what it returns.
     #[cfg(test)]
     reads: usize,
     // Each font and XObject is read once. `None`: not a Type 3 font, or not a form.
-    fonts: HashMap<ObjectIdentifier, Option<String>>,
-    forms: HashMap<ObjectIdentifier, Option<Rc<Scope>>>,
+    fonts: HashMap<ObjectIdentifier, Option<Rc<str>>>,
+    forms: HashMap<ObjectIdentifier, Option<Scope>>,
     // The names reached from the XObjects a page lists, so pages listing the same ones walk them once.
-    reached: HashMap<Vec<ObjectIdentifier>, Rc<BTreeSet<String>>>,
+    reached: HashMap<Vec<ObjectIdentifier>, Rc<BTreeSet<Rc<str>>>>,
 }
 
 impl<'a> Type3Walk<'a> {
@@ -90,7 +116,10 @@ impl<'a> Type3Walk<'a> {
             work: 0,
             limit,
             names: HashMap::new(),
-            dicts: HashMap::new(),
+            descriptors: HashMap::new(),
+            resources: HashMap::new(),
+            font_lists: HashMap::new(),
+            x_object_lists: HashMap::new(),
             #[cfg(test)]
             reads: 0,
             fonts: HashMap::new(),
@@ -117,74 +146,73 @@ impl<'a> Type3Walk<'a> {
         self.spend(bytes / MAX_NAME_BYTES)
     }
 
-    /// The name under `key`. A referenced one is looked up once, by its number: finding it can
-    /// mean passing a long comment or a whole object of another kind, which what comes back
+    /// What the name under `key` says. A referenced one is looked up once, by its number: finding
+    /// it can mean passing a long comment or a whole object of another kind, which what comes back
     /// doesn't show, and the file can refer to it from every page.
-    fn name<'d>(&mut self, dict: &Dict<'d>, key: &[u8]) -> Option<Option<Name<'d>>>
-    where
-        'a: 'd,
-    {
-        let name: Option<Name<'d>> = match dict.get_ref(key).map(ObjectIdentifier::from) {
+    fn name(&mut self, dict: &Dict<'_>, key: &[u8]) -> Option<Named> {
+        let named = match dict.get_ref(key).map(ObjectIdentifier::from) {
             Some(id) => match self.names.get(&id) {
                 Some(done) => done.clone(),
                 None => {
                     self.count_read();
-                    let name = self.file.xref().get::<Name<'a>>(id);
-                    self.names.insert(id, name.clone());
-                    name
+                    let named = Named::of(self.file.xref().get::<Name<'_>>(id));
+                    self.spend(1)?;
+                    self.names.insert(id, named.clone());
+                    named
                 }
             },
-            None => dict.get::<Name<'d>>(key),
+            None => Named::of(dict.get::<Name<'_>>(key)),
         };
-        self.spend_bytes(name.as_ref().map_or(0, |n| n.len()))?;
-        Some(name)
+        self.spend_bytes(named.bytes)?;
+        Some(named)
     }
 
-    /// The dictionary under `key`, looked up as `name` does.
-    fn dict<'d>(&mut self, dict: &Dict<'d>, key: &[u8]) -> Option<Option<Dict<'d>>>
-    where
-        'a: 'd,
-    {
-        let found: Option<Dict<'d>> = match dict.get_ref(key).map(ObjectIdentifier::from) {
-            Some(id) => match self.dicts.get(&id) {
-                Some(done) => done.clone(),
-                None => {
-                    self.count_read();
-                    let found = self.file.xref().get::<Dict<'a>>(id);
-                    self.dicts.insert(id, found.clone());
-                    found
-                }
-            },
-            None => dict.get::<Dict<'d>>(key),
+    /// What `read` gets from the dictionary under `key`, an empty one if there is none. A referenced
+    /// one is read once, as `name` does, and what was got from it is kept in place of it.
+    fn read_dict<T: Clone>(
+        &mut self,
+        dict: &Dict<'_>,
+        key: &[u8],
+        kept: fn(&mut Self) -> &mut Kept<T>,
+        read: impl FnOnce(&mut Self, &Dict<'_>) -> Option<T>,
+    ) -> Option<T> {
+        let Some(id) = dict.get_ref(key).map(ObjectIdentifier::from) else {
+            let found = dict.get::<Dict<'_>>(key).unwrap_or_default();
+            self.spend_bytes(found.data().len())?;
+            return read(self, &found);
         };
-        self.spend_bytes(found.as_ref().map_or(0, |d| d.data().len()))?;
-        Some(found)
+        if let Some((bytes, value)) = kept(self).get(&id).cloned() {
+            self.spend_bytes(bytes)?;
+            return Some(value);
+        }
+        self.count_read();
+        let found = self.file.xref().get::<Dict<'_>>(id).unwrap_or_default();
+        self.spend_bytes(found.data().len())?;
+        let value = read(self, &found)?;
+        self.spend(1)?;
+        kept(self).insert(id, (found.data().len(), value.clone()));
+        Some(value)
     }
 
     /// How to call a font in a message, if it is a Type 3 font.
-    fn type3_name<'d>(&mut self, font: &Dict<'d>, id: Option<ObjectIdentifier>) -> Option<Option<String>>
-    where
-        'a: 'd,
-    {
+    fn type3_name(&mut self, font: &Dict<'_>, id: Option<ObjectIdentifier>) -> Option<Option<Rc<str>>> {
         self.spend_bytes(font.data().len())?;
-        if self.name(font, b"Subtype")?.as_deref() != Some(b"Type3") {
+        if !self.name(font, b"Subtype")?.type3 {
             return Some(None);
         }
-        let mut shown = match self.dict(font, b"FontDescriptor")? {
-            Some(descriptor) => self.name(&descriptor, b"FontName")?.and_then(|n| readable(&n)),
-            None => None,
-        };
+        let mut shown = self.read_dict(font, b"FontDescriptor", |w| &mut w.descriptors, |w, d| Some(w.name(d, b"FontName")?.shown))?;
         for key in [b"Name".as_slice(), b"BaseFont"] {
             if shown.is_none() {
-                shown = self.name(font, key)?.and_then(|n| readable(&n));
+                shown = self.name(font, key)?.shown;
             }
         }
-        Some(Some(shown.unwrap_or_else(|| id.map_or_else(|| "(unnamed)".to_string(), |id| format!("(unnamed, object {})", id.obj_number)))))
+        Some(Some(shown.unwrap_or_else(|| id.map_or_else(|| "(unnamed)".into(), |id| format!("(unnamed, object {})", id.obj_number).into()))))
     }
 
-    fn scope(&mut self, fonts: &Dict<'_>, x_objects: &Dict<'_>) -> Option<Scope> {
-        let mut scope = Scope { fonts: Vec::new(), x_objects: Vec::new() };
+    /// The names of the Type 3 fonts in a font resource dictionary.
+    fn font_names(&mut self, fonts: &Dict<'_>) -> Option<Rc<[Rc<str>]>> {
         let file = self.file;
+        let mut names = Vec::new();
         for key in fonts.keys() {
             self.spend(1)?;
             self.spend_bytes(key.len())?;
@@ -211,20 +239,26 @@ impl<'a> Type3Walk<'a> {
                     name
                 }
             };
-            scope.fonts.extend(name);
+            names.extend(name);
         }
+        Some(names.into())
+    }
+
+    /// The numbers in an XObject resource dictionary.
+    fn x_object_ids(&mut self, x_objects: &Dict<'_>) -> Option<Rc<[ObjectIdentifier]>> {
+        let mut ids = Vec::new();
         for key in x_objects.keys() {
             self.spend(1)?;
             self.spend_bytes(key.len())?;
-            scope.x_objects.extend(x_objects.get_ref(&*key).map(ObjectIdentifier::from));
+            ids.extend(x_objects.get_ref(&*key).map(ObjectIdentifier::from));
         }
-        Some(scope)
+        Some(ids.into())
     }
 
     /// What the XObject lists, if it is a form. It is looked up by its number alone: the reader refuses
     /// a reference back to an object it came through, so read from the form that lists it, what a
     /// form in a cycle seems to hold would depend on the way there.
-    fn form(&mut self, id: ObjectIdentifier) -> Option<Option<Rc<Scope>>> {
+    fn form(&mut self, id: ObjectIdentifier) -> Option<Option<Scope>> {
         if let Some(done) = self.forms.get(&id) {
             return Some(done.clone());
         }
@@ -232,12 +266,18 @@ impl<'a> Type3Walk<'a> {
         let mut form = None;
         self.count_read();
         if let Some(stream) = file.xref().get::<Stream<'_>>(id)
-            && self.name(stream.dict(), b"Subtype")?.as_deref() == Some(b"Form")
+            && self.name(stream.dict(), b"Subtype")?.form
         {
-            let res = self.dict(stream.dict(), b"Resources")?.unwrap_or_default();
-            let fonts = self.dict(&res, b"Font")?.unwrap_or_default();
-            let x_objects = self.dict(&res, b"XObject")?.unwrap_or_default();
-            form = Some(Rc::new(self.scope(&fonts, &x_objects)?));
+            form = Some(self.read_dict(
+                stream.dict(),
+                b"Resources",
+                |w| &mut w.resources,
+                |w, res| {
+                    let fonts = w.read_dict(res, b"Font", |w| &mut w.font_lists, Self::font_names)?;
+                    let x_objects = w.read_dict(res, b"XObject", |w| &mut w.x_object_lists, Self::x_object_ids)?;
+                    Some(Scope { fonts, x_objects })
+                },
+            )?);
         }
         self.forms.insert(id, form.clone());
         Some(form)
@@ -245,7 +285,7 @@ impl<'a> Type3Walk<'a> {
 
     /// The names in the forms among `roots` and in the forms those list, `MAX_DEPTH` forms deep.
     /// Breadth first, so each form counts at its shallowest depth, in whatever order they are listed.
-    fn reach(&mut self, mut roots: Vec<ObjectIdentifier>) -> Option<Rc<BTreeSet<String>>> {
+    fn reach(&mut self, mut roots: Vec<ObjectIdentifier>) -> Option<Rc<BTreeSet<Rc<str>>>> {
         roots.sort_by_key(|id| (id.obj_number, id.gen_number));
         roots.dedup();
         if let Some(done) = self.reached.get(&roots) {
@@ -273,15 +313,16 @@ impl<'a> Type3Walk<'a> {
     /// The walk over all pages, giving what `type3_fonts` returns.
     fn pages(&mut self) -> Option<Vec<(String, Vec<usize>)>> {
         let file = self.file;
-        let mut found: Vec<(String, Vec<usize>)> = Vec::new();
-        let mut index: HashMap<String, usize> = HashMap::new();
+        let mut found: Vec<(Rc<str>, Vec<usize>)> = Vec::new();
+        let mut index: HashMap<Rc<str>, usize> = HashMap::new();
         for (i, page) in file.pages().iter().enumerate() {
             self.spend(1)?;
             let res = page.resources();
-            let own = self.scope(&res.fonts, &res.x_objects)?;
-            let reached = self.reach(own.x_objects)?;
+            let fonts = self.font_names(&res.fonts)?;
+            let x_objects = self.x_object_ids(&res.x_objects)?;
+            let reached = self.reach(x_objects.to_vec())?;
             self.spend(reached.len())?;
-            let mut names: BTreeSet<String> = own.fonts.into_iter().collect();
+            let mut names: BTreeSet<Rc<str>> = fonts.iter().cloned().collect();
             names.extend(reached.iter().cloned());
             for name in names {
                 let at = *index.entry(name.clone()).or_insert_with(|| {
@@ -293,7 +334,7 @@ impl<'a> Type3Walk<'a> {
                 }
             }
         }
-        Some(found)
+        Some(found.into_iter().map(|(name, pages)| (name.to_string(), pages)).collect())
     }
 }
 
