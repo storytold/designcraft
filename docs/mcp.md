@@ -5,35 +5,104 @@ other agents drive DesignCraft: create documents, lay out frames and text, apply
 the result as PNG images. It speaks newline-delimited JSON-RPC 2.0 on stdin/stdout (protocol `2025-06-18`, also
 `2025-03-26` and `2024-11-05`); logs go to stderr. The implementation is the `designcraft-mcp` crate.
 
-## Agents in the open DesignCraft window
+## Set it up
 
-The ArtCraft Launcher has one switch for every Craft app: *Settings › AI agents › Let AI agents use Craft apps*.
-While it is on, the launcher adds one `ArtCraft` entry to Claude Desktop, Claude Code, Cursor and LM Studio and
-keeps a list of the apps agents may use. DesignCraft writes no MCP client configuration of its own.
+Install the CLI, then register it with your agent tool as a stdio MCP server. The MCP client starts the server
+itself; don't run `designcraft-cli mcp` in a terminal, where it would only wait for input. There are two setups:
+the agent works in the DesignCraft window you have open, or in a session of its own without a window.
 
-While that list names DesignCraft (and the suite's `AI-MCP` flag is on), the open DesignCraft window lets agents in:
+```sh
+cargo install --path apps/designcraft-cli --locked     # copies designcraft-cli into ~/.cargo/bin
+```
 
-- The window listens on loopback with a token and publishes where in its settings folder
-  (`agent-connection.json`, with the token in `agent-control.token` beside it, readable only by you). It stops,
-  and removes the file, when the switch turns off or the window closes. The port is the Control Port of
-  *Preferences › AI Agents* (0: any free port).
-- Plain `designcraft-cli mcp` reads that file before every tool call and works in the open window, so what the
-  agent does shows up live. It signs in with the challenge handshake: the window first proves it holds the token,
-  and the token itself never crosses the wire. A file a crashed window left behind names a port nothing serves,
-  and is ignored.
-- Agents in the window open and save files only inside the agent folders: the read and write folders of
-  *Preferences › AI Agents*, or `Documents/ArtCraft/Agents/DesignCraft` for an empty one. The `agent_folders`
-  tool says which. The agents cannot change these settings themselves.
-- With DesignCraft closed, *When DesignCraft Is Closed* decides: start it and wait until it lets agents in, work
-  headless with the agent folders, or answer with an error. `--when-closed launch|headless|error` overrides it for
-  one MCP server, and `--headless` never looks for the window. A session that went headless stays headless.
-- With the switch off, `designcraft-cli mcp` works headless, as before, with the folders its command line gives.
-  With `--automation-read-root` or `--automation-write-root` it is headless inside them whatever the switch says
-  ([below](#confining-file-access)).
+### In the open DesignCraft window
 
-*Preferences › AI Agents* shows whether agents can connect and on which port; it has no switch of its own. A
-window started with `designcraft --control PORT` keeps that channel for the whole run and doesn't take agents
-through the switch. A DesignCraft Nightly window never does.
+1. In DesignCraft, open *Preferences › AI Agents* and turn on **Let AI agents use this window** (it is off until you turn
+   it on). With the suite's AI-MCP flag on, that page doesn't show the setting: the ArtCraft Launcher's
+   *Settings › AI agents* switch lets agents in instead, so turn it on there for DesignCraft. The window then listens on loopback behind a token only you can read, and publishes where in its
+   settings folder (`agent-connection.json`, with the token in `agent-control.token` beside it). Turning it off,
+   or closing the window, stops it and removes the file. **Allow Agent Control** on the same page (on by default) must stay on; off keeps agents out. **Control Port** picks the port (0: any free port).
+2. Register `designcraft-cli mcp` by the absolute path of the installed binary, with `--automation-read-root` and
+   `--automation-write-root` set to a folder that holds the window's agent folders (by default
+   `Documents/ArtCraft/Agents/DesignCraft`, or a folder above it):
+
+```sh
+claude mcp add designcraft -- /absolute/install/root/bin/designcraft-cli mcp --automation-read-root ~/Documents/ArtCraft/Agents/DesignCraft --automation-write-root ~/Documents/ArtCraft/Agents/DesignCraft
+```
+
+```json
+{
+  "mcpServers": {
+    "designcraft": {
+      "command": "/absolute/install/root/bin/designcraft-cli",
+      "args": ["mcp",
+               "--automation-read-root", "/home/you/Documents/ArtCraft/Agents/DesignCraft",
+               "--automation-write-root", "/home/you/Documents/ArtCraft/Agents/DesignCraft"]
+    }
+  }
+}
+```
+
+The server uses the window only while its agent folders (*Preferences › AI Agents*) lie inside these roots: the
+window may read its read folder and read and write its write folder, so the read root must hold both and the write
+root the write folder. If you point the agent folders elsewhere, the session works headless inside the roots instead,
+and says so on stderr.
+
+Before every tool call the server reads `agent-connection.json` and works in the open window, so what the agent
+does shows up live; it signs in with a challenge handshake, so the token never crosses the wire, and a file a
+crashed window left behind is ignored. Agents in the window open and save files only inside the agent folders,
+by default `Documents/ArtCraft/Agents/DesignCraft` (the `agent_folders` tool says which), and can't change the agent settings
+themselves. With DesignCraft closed, the server does what *When DesignCraft Is Closed* in *Preferences › AI Agents*
+says (shown with the AI-MCP flag; by default it starts DesignCraft, when the app is installed beside the CLI, and waits
+for it): start it, work headless in those folders, or answer with an error. `--when-closed launch|headless|error`
+overrides that choice for one run; a headless session works inside the roots. While agents may not use the window (Let AI agents use this window off, or
+**Allow Agent Control** off), `designcraft-cli mcp` works headless inside the roots. Once a session works
+headless it stays headless, so documents don't move under the agent: turning the setting on or opening the window
+later doesn't move it, so restart the MCP server (reconnect it in your client) to work in the window. A window started with `designcraft --control PORT` keeps
+that channel for the whole run instead and takes no agents this way, and a DesignCraft Nightly window doesn't take agents.
+
+Without both roots, `designcraft-cli mcp` refuses to start and asks for both flags, whatever *Preferences › AI Agents*
+or the ArtCraft Launcher's switch says. If agents are shut out during a session, its calls answer with an error
+instead of working in a session without folders.
+
+### In the open window, by its agent port
+
+`designcraft-cli mcp --connect PORT` works in the window that takes agents on `PORT` (*Preferences › AI Agents ›
+Control Port*, set to a fixed port), inside the agent folders that window keeps them to, so it needs no roots of its
+own. It finds the window and its token as plain `mcp` does, and the window holds every call to its agent folders the
+same way. With `--automation-read-root` and `--automation-write-root` as well, the window's agent folders must lie
+inside them.
+
+```sh
+claude mcp add designcraft -- /absolute/install/root/bin/designcraft-cli mcp --connect 7979
+```
+
+It refuses to start, and says why, when no window takes agents on that port: agents may not use the window (Let
+AI agents use this window or **Allow Agent Control** off), the window takes them on another port, or the app on
+that port was started with `designcraft --control PORT`, which keeps agents inside no folders. It doesn't fall
+back to a headless session, and it doesn't look for the window again: if the window quits, calls answer with an
+error until you restart the MCP server.
+
+### Headless, confined to folders
+
+```json
+{
+  "mcpServers": {
+    "designcraft": {
+      "command": "designcraft-cli",
+      "args": ["mcp", "--headless",
+               "--automation-read-root", "/work/project",
+               "--automation-write-root", "/work/project/out"]
+    }
+  }
+}
+```
+
+The server runs its own in-process engine, without a window, whatever the app's settings say. A file a command opens by path must lie inside a read
+root, and one it writes inside a write root; each flag may be given more than once. Fixed paths that are not agent
+input, such as the installed fonts `file.package` copies, are not checked
+([Confining file access](#confining-file-access)). If the MCP client can't find `designcraft-cli` on `PATH`, put
+the absolute path to the installed binary in `command` ([below](#register-it)).
 
 ## Register it
 
@@ -66,39 +135,22 @@ installed binary in its registration instead of the bare name.
 
 ### Registering it by hand
 
-With the ArtCraft Launcher's switch on, the launcher's `ArtCraft` entry already reaches DesignCraft. To register
-the CLI yourself, use its name:
+Register the CLI by its name with the arguments from [Set it up](#set-it-up) (`mcp` with both roots for the open window, `mcp --connect PORT` for the window by its agent port, `mcp --headless` with both roots for a session of its own), for example from a command line:
 
 ```sh
-# The open window while the launcher's switch lets agents in (with DesignCraft closed: its
-# When DesignCraft Is Closed choice); headless while the switch is off
-claude mcp add designcraft -- designcraft-cli mcp
-
-# Always headless: an in-process engine, no window
-claude mcp add designcraft-headless -- designcraft-cli mcp --headless
+claude mcp add designcraft -- designcraft-cli mcp --headless --automation-read-root /work/project --automation-write-root /work/project/out
 ```
 
-`designcraft-cli mcp --connect 7979` (with `designcraft --control 7979`) still drives that window for one more
-release. It is deprecated: it prints a line saying so on stderr, and will be removed.
-
-Other MCP clients use the same command line, e.g. in a JSON config:
-
-```json
-{
-  "mcpServers": {
-    "designcraft": {
-      "command": "designcraft-cli",
-      "args": ["mcp"]
-    }
-  }
-}
-```
+`designcraft-cli mcp --connect PORT` takes no roots: it works inside the agent folders of the window that takes agents
+on that port ([above](#in-the-open-window-by-its-agent-port)), and refuses to start when no window keeps agents to
+folders there. A window started with `designcraft --control PORT` keeps agents inside none, so `mcp --connect`
+refuses it; `designcraft-cli script --connect` and `designcraft-cli app` still drive such a window from a terminal.
 
 If the client cannot find the CLI on PATH, substitute the absolute installed path
 (not a path under `target/`), for example:
 
 ```sh
-claude mcp add designcraft -- /absolute/install/root/bin/designcraft-cli mcp
+claude mcp add designcraft -- /absolute/install/root/bin/designcraft-cli mcp --headless --automation-read-root DIR --automation-write-root DIR
 ```
 
 ### From an installed release
@@ -113,11 +165,11 @@ The release packages ship `designcraft-cli` alongside the desktop app, so no bui
 
 ```sh
 # Windows (PowerShell), default install folder
-claude mcp add designcraft -- "$env:LOCALAPPDATA\Programs\ArtCraft\DesignCraft\designcraft-cli.exe" mcp
+claude mcp add designcraft -- "$env:LOCALAPPDATA\Programs\ArtCraft\DesignCraft\designcraft-cli.exe" mcp --headless --automation-read-root DIR --automation-write-root DIR
 # macOS, app installed in Applications
-claude mcp add designcraft -- "/Applications/DesignCraft.app/Contents/MacOS/designcraft-cli" mcp
+claude mcp add designcraft -- "/Applications/DesignCraft.app/Contents/MacOS/designcraft-cli" mcp --headless --automation-read-root DIR --automation-write-root DIR
 # Linux, or the separate CLI unzipped onto PATH
-claude mcp add designcraft -- designcraft-cli mcp
+claude mcp add designcraft -- designcraft-cli mcp --headless --automation-read-root DIR --automation-write-root DIR
 ```
 
 The bundled macOS CLI can also run headless jobs directly, without an MCP client or a window:
@@ -173,9 +225,10 @@ config works across the suite) keep the agent to the folders you give it:
   one inside any of the write roots written, so one session can read a project folder and a shared
   assets folder, or write to an output folder and a scratch folder, without widening a root to
   their common parent (which the roots don't grant). A folder given twice counts once.
-- Read and write access are separate. Give the same folder to both flags for both. A kind left out
-  grants none of its access: with only `--automation-read-root` nothing can be written to disk.
-  Without either flag nothing changes.
+- Read and write access are separate. Give the same folder to both flags for both. Without both
+  flags `mcp` refuses to start, whatever the window's agent settings are; only `mcp --connect PORT`
+  starts without them, inside the agent folders of the window that takes agents on that port
+  ([In the open window, by its agent port](#in-the-open-window-by-its-agent-port)).
 - A path is made absolute against the server's working directory, then its links are followed: a
   file (or folder) link that leads out of the roots is outside them. For a file that doesn't exist yet,
   its nearest existing folder's links are followed and the rest must be plain names, so `..` below a
@@ -193,14 +246,10 @@ config works across the suite) keep the agent to the folders you give it:
 - The roots must be existing folders; a missing one stops the server with an error. Each flag takes
   one folder per use (`--flag <dir>` or `--flag=<dir>`) and may be used again for more.
 
-The flags confine the in-process server, so `--connect` together with them is an error: the server
-would otherwise talk to an app that isn't confined. For the same reason plain `designcraft-cli mcp`
-with them is always headless, inside exactly the roots it was given: the open window runs its file
-commands in its own process, inside its agent folders
-([above](#agents-in-the-open-designcraft-window)), where the roots can't reach, and a kind the
-command leaves out is not filled with an agent folder. `--when-closed` together with them is an
-error. A window started with `designcraft --control` is not confined. `--sample` is the operator's own choice, is opened before the roots apply, and makes
-the session headless.
+With the flags a headless session works inside exactly the roots it
+was given, and the open window is used only while its agent folders lie inside them ([In the open DesignCraft
+window](#in-the-open-designcraft-window)); the window keeps its agents to those folders. A window started with `designcraft --control` is not confined. `--sample` is the operator's own
+choice, is opened before the roots apply, and makes the session headless.
 
 What the roots do not cover: commands that take no path still read and change the open document,
 and `inspect_document` returns it. The system font scan, the installed fonts that `file.package`
@@ -220,11 +269,7 @@ files it was given rather than guarding against other software on the computer.
 
 ## Modes
 
-Plain `mcp` works in the open window when it finds one ([above](#agents-in-the-open-designcraft-window)); the
-window there is the connected column, with the agent folders. Without a window it is headless while the switch is
-off, and with the switch on it follows *When DesignCraft Is Closed* (start it, headless, or an error).
-
-| | Headless (`mcp --headless`, or `mcp` without a window) | Connected (the open window, or `mcp --connect PORT`, deprecated) |
+| | Headless (`mcp --headless`, or `mcp` while agents may not use the window, Let AI agents use this window or Allow Agent Control off, or while its agent folders lie outside the roots) | Connected (`mcp` with Let AI agents use this window and Allow Agent Control both on and the window's agent folders inside the roots) |
 |---|---|---|
 | Engine | In-process `designcraft_engine::Session`, starts with an empty Letter document (`--sample` opens the sample magazine) | The app's session, through its loopback control channel ([control-protocol.md](control-protocol.md)) |
 | Rendering | `designcraft-render` (CPU) | The app's renderer |
@@ -316,7 +361,7 @@ Use `execute` with `object.fit` to fit a selected graphic frame (or pass `ids`):
 | `place_image` | Image from `path` or `base64` into `frame`, the selected frame, or a new frame at x, y, width |
 | `render_page` | Render a page → MCP image content (PNG, base64); optional `path` to also save it |
 | `export_png` | Write a page as PNG (or JPEG by extension) |
-| `screenshot` | Whole app window → image content (connected only; in the open window it comes back in the reply, through `--connect` it is captured to a temp file and read back) |
+| `screenshot` | Whole app window → image content (connected only; with `path` the PNG is also kept there; without it the image comes back in the reply, or, where the app can't send it inline, goes through a private temporary file that is read back and then removed, ignoring a failed removal) |
 | `agent_folders` | Where this session opens and saves files: `read_folder` and `write_folder`, or `unrestricted` for a session without folders |
 | `select_tool` | Activate a tool (`selection`, `type`, `rectangleFrame`, `line`, …) |
 | `pointer` | Mouse gesture events (`down`/`drag`/`up`/`move`/`doubleclick`) for the active tool, optional `tool` |
