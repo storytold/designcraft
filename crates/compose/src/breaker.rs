@@ -182,6 +182,12 @@ fn flex_cost(p: f64, sp: &Spacing) -> Option<f64> {
     Some(l * l * if p < desired { FLEX_SQUEEZE_WEIGHT } else { 1.0 })
 }
 
+/// [`flex_line_cost`] for a line the Paragraph Composer rates: `None` (the standard rating) when
+/// spacing is strict or the line is an emergency piece.
+fn flex_rating(sp: &Spacing, emergency: bool, d: f64, spaces: f64, forced: bool, feasible: &mut bool) -> Option<f64> {
+    if sp.flexible && !emergency { flex_line_cost(sp, d, spaces, forced, feasible) } else { None }
+}
+
 /// Paragraph Composer, flexible: the cost of a line `d` points short of its measure (negative:
 /// overfull) whose word spaces are `spaces` points wide at their natural width. A line whose spaces
 /// would be squeezed past [`FLEX_FLOOR`] stays only if letter spacing or glyph scaling can take
@@ -1052,7 +1058,7 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
             }
             // Flexible spacing: the line's cost from its word spacing alone (None: the standard
             // rating, for a line without word spaces or an emergency piece).
-            let flex = if sp.flexible && !it.emergency { flex_line_cost(sp, d, sn[b] - n.tn, forced, &mut feasible) } else { None };
+            let flex = flex_rating(sp, it.emergency, d, sn[b] - n.tn, forced, &mut feasible);
             if feasible && !forced {
                 keep.push(a);
             } else {
