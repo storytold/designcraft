@@ -3229,6 +3229,106 @@ fn vertical_justification_ends_the_columns_on_one_baseline() {
     }
 }
 
+/// A column whose last line Top leaves with its descenders past the frame's bottom edge holds a
+/// shorter column whose last line has a smaller descent: both end on the same baseline, so the
+/// shorter column's descenders don't hang past the frame.
+#[test]
+fn vertical_justification_ends_columns_with_different_descents_on_one_baseline() {
+    use designcraft_doc::VerticalJustification::{Bottom, Top};
+    use designcraft_doc::{CharAttrs, CharFormat};
+    let text = format!("gypsy{}x", designcraft_doc::story::COLUMN_BREAK);
+    let compose_with = |mode, height: f64| {
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, height), ParaAttrs::default());
+        let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+        o.columns = 2;
+        o.vertical_justification = mode;
+        o.inset = [0.0; 4];
+        let s = d.story_mut(sid).unwrap();
+        s.paras[0].chars = CharAttrs { size: Some(8.0), ..Default::default() };
+        s.format_chars(0..5, |f: &mut CharFormat| f.over.size = Some(30.0));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).into_iter().cloned().collect::<Vec<Line>>()
+    };
+    let tall = compose_with(Top, 200.0);
+    let first = tall.iter().find(|l| l.column == 0).unwrap();
+    let second = tall.iter().find(|l| l.column == 1).unwrap();
+    assert!(first.descent > second.descent + 1.0, "{tall:?}");
+    // A frame 3 pt short of the first column's descenders under Top.
+    let height = first.baseline + first.descent - 3.0;
+    {
+        let mode = Bottom;
+        let lines = compose_with(mode, height);
+        let base = |c: u32| lines.iter().filter(|l| l.column == c).map(|l| l.baseline).fold(f64::NEG_INFINITY, f64::max);
+        assert!(lines.iter().any(|l| l.column == 1), "{mode:?}: {lines:?}");
+        assert!((base(0) - base(1)).abs() < 1e-6, "{mode:?}: last baselines {} and {}", base(0), base(1));
+        let low = lines.iter().filter(|l| l.column == 1).map(|l| l.baseline + l.descent).fold(f64::NEG_INFINITY, f64::max);
+        assert!(low <= height + 1e-6, "{mode:?}: the shorter column's descenders end at {low}, frame bottom at {height}");
+    }
+}
+
+/// In a shaped frame, each split sub-column's last line keeps its descenders inside the outline,
+/// not only the last sub-column's: the lower left corner is cut off, and the first sub-column's
+/// last line is set where its descenders still clear the cut.
+#[test]
+fn vertical_justification_keeps_split_sub_column_descenders_inside_a_shaped_frame() {
+    use designcraft_doc::VerticalJustification::{Bottom, Justify};
+    use designcraft_geom::{Anchor, PathData, Point, SubPath};
+    let cfg = (2, 12.0, 0.0);
+    let pts = [(0.0, 0.0), (300.0, 0.0), (300.0, 300.0), (60.0, 300.0), (0.0, 240.0)];
+    for mode in [Bottom, Justify] {
+        let (mut d, sid, fid, s) = split_doc(1, 0, Rect::new(0.0, 0.0, 300.0, 300.0), cfg);
+        let it = d.item_mut(fid).unwrap();
+        it.path = PathData::single(SubPath { anchors: pts.iter().map(|&(x, y)| Anchor::corner(Point::new(x, y))).collect(), closed: true });
+        let o = &mut it.text_frame_mut().unwrap().options;
+        o.columns = 2;
+        o.vertical_justification = mode;
+        o.inset = [0.0; 4];
+        assert!(frame_specs(&d, sid)[0].outline.is_some());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        // The outline cuts the first sub-column's left side, so the sub-columns are told apart by their right edge.
+        let subs = sub_columns(ft.columns[0], cfg);
+        for (k, &(_, x1)) in subs.iter().enumerate() {
+            let lines: Vec<&Line> = ft.lines.iter().filter(|l| l.para == s && (l.x1 - x1).abs() < 1e-6).collect();
+            assert!(!lines.is_empty(), "{mode:?}: sub-column {k}");
+            let last = lines.iter().max_by(|a, b| a.baseline.total_cmp(&b.baseline)).unwrap();
+            let ink = last.baseline + last.descent;
+            // The cut edge runs from (0, 240) to (60, 300): at the bottom of the descenders it is at x = ink - 240.
+            assert!(ink < 240.0 || last.x0 >= ink - 240.0 - 1e-3, "{mode:?}: sub-column {k}: descenders end at {ink}, line starts at {}", last.x0);
+            assert!(ink <= 300.0 + 1e-6, "{mode:?}: sub-column {k}: descenders end at {ink}");
+        }
+    }
+}
+
+/// A shaped frame whose bottom inset is smaller than the descent: the last line's descenders are
+/// tested against the outline itself, so they reach into the outline's inset, as they reach into
+/// the bottom inset of a rectangular frame.
+#[test]
+fn vertical_justification_lets_descenders_reach_into_a_shaped_frames_small_inset() {
+    use designcraft_doc::VerticalJustification::{Bottom, Justify};
+    use designcraft_geom::{Anchor, PathData, Point, SubPath};
+    // Narrowing at a waist, full width again from 200 to 260 pt, then a point.
+    let pts = [(0.0, 0.0), (300.0, 0.0), (300.0, 100.0), (200.0, 150.0), (300.0, 200.0), (300.0, 260.0), (150.0, 300.0)];
+    let pts: Vec<(f64, f64)> = pts.iter().copied().chain([(0.0, 260.0), (0.0, 200.0), (100.0, 150.0), (0.0, 100.0)]).collect();
+    for mode in [Bottom, Justify] {
+        let (mut d, sid, fid) = doc_with("Typography\ngypsy", Rect::new(0.0, 0.0, 300.0, 300.0), ParaAttrs::default());
+        let it = d.item_mut(fid).unwrap();
+        it.path = PathData::single(SubPath { anchors: pts.iter().map(|&(x, y)| Anchor::corner(Point::new(x, y))).collect(), closed: true });
+        let o = &mut it.text_frame_mut().unwrap().options;
+        o.vertical_justification = mode;
+        o.inset = [1.0; 4];
+        assert!(frame_specs(&d, sid)[0].outline.is_some());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        let last = lines[lines.len() - 1];
+        assert!(last.descent > 2.0, "{last:?}");
+        // The outline narrows at 260 pt: the descenders reach below it, into the 1 pt inset, where
+        // a check against the inset outline would stop them above it.
+        let ink = last.baseline + last.descent;
+        assert!(ink > 260.0 && ink <= 261.0 + 1e-6, "{mode:?}: last baseline at {}, descenders end at {ink}", last.baseline);
+    }
+}
+
 /// In a shaped frame, Center and Bottom move every line until its slot reaches the outline at its
 /// baseline: an earlier line's descenders may cross the outline, as the last line's do under
 /// Center. A frame full width down to 20 pt and half width below it holds the first line's
