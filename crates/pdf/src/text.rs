@@ -265,8 +265,9 @@ impl Exporter<'_> {
                 let pi = self.doc.story(sid).map_or(0, |st| st.para_at(g0.byte.min(st.len())));
                 let first = gs.iter().map(|g| g.byte).min().unwrap_or(0);
                 let languages = self.story_languages(sid);
-                // A run in another language than its paragraph says so.
-                let language = g0.lang.filter(|l| Some(*l) != languages.para(pi));
+                // A run in another language than its paragraph says so. A list label does not:
+                // its glyphs carry the paragraph style's language, not the item's.
+                let language = g0.lang.filter(|l| !g0.list_label && Some(*l) != languages.para(pi));
                 let id = s.start_tagged(ContentTag::Span(SpanTag::empty().with_lang(language)));
                 self.run(s, cs, gs, baseline, story);
                 s.end_tagged();

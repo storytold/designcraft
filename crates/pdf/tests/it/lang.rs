@@ -64,6 +64,7 @@ fn list_items_say_their_language_over_labels_and_inside_other_language_items() {
     let items = |lang: &str| pdf.split("endobj").filter(|o| o.contains("/S/LI/") && o.contains(lang)).count();
     assert_eq!(items("/Lang(de-DE)"), 1, "the German item, label and all");
     assert_eq!(items("/Lang(en-US)"), 1, "the English item inside it");
+    assert!(!pdf.contains("/Lang(en-US)>>BDC"), "the German item's label inherits");
 }
 
 #[test]
