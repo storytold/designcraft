@@ -13587,7 +13587,8 @@ fn negative_last_line_indent_lets_several_words_reach_the_wider_measure() {
 
 /// The Single-line Composer with a positive last-line indent: a line whose text reaches the end
 /// only at the full measure ends at its last break opportunity (it broke as the narrower last
-/// line would, adding a line); a leading space is no break that leaves an empty line; and a
+/// line would, adding a line), within the hyphenation zone; a leading space is no break that
+/// leaves an empty line; and a
 /// last-line indent past the measure breaks at words as the Paragraph Composer does, not glyph
 /// by glyph.
 #[test]
@@ -13601,10 +13602,19 @@ fn single_line_composer_last_line_indent_keeps_full_lines() {
     let w = line_ends(single, ParaAttrs::default())[0];
     assert!(w > 150.0 && w < 199.0, "{w}");
     let para = |composer, indent| ParaAttrs { composer: Some(composer), last_line_indent: Some(indent), ..Default::default() };
-    let ends = line_ends(single, para(designcraft_doc::Composer::SingleLine, 60.0));
-    assert_eq!(ends.len(), 2, "{ends:?}");
-    assert!(ends[0] > 140.5, "the first line keeps the full measure: {ends:?}");
-    assert!(ends[1] <= 140.5, "the last line keeps its indent: {ends:?}");
+    // A trailing space is no break that leaves text for the last line (taking it set both lines
+    // as one past the indent).
+    for text in [single.to_string(), format!("{single} ")] {
+        let ends = line_ends(&text, para(designcraft_doc::Composer::SingleLine, 60.0));
+        assert_eq!(ends.len(), 2, "{text:?}: {ends:?}");
+        assert!(ends[0] > 140.5, "the first line keeps the full measure: {ends:?}");
+        assert!(ends[1] <= 140.5, "the last line keeps its indent: {ends:?}");
+    }
+    // The hyphenation zone applies as on overflow: the line ends before the last word, not
+    // hyphenated in it.
+    let (d, sid, _) = doc_with(single, rect, ParaAttrs { hyph_zone: Some(80.0), ..para(designcraft_doc::Composer::SingleLine, 60.0) });
+    let cs = compose_story(&d, sid, &Default::default());
+    assert!(all_lines(&cs).iter().all(|l| !l.hyphenated), "the zone breaks before the word");
 
     let unhyphenated = ParaAttrs { hyphenate: Some(false), ..para(designcraft_doc::Composer::SingleLine, 150.0) };
     let ends = line_ends(" Supercalifragilistic", unhyphenated);
@@ -13625,12 +13635,17 @@ fn last_line_right_indent_before_a_break_and_trailing_spaces() {
     let single = "A short line that fits the full measure";
     for brk in [story::FORCED_LINE_BREAK, story::COLUMN_BREAK] {
         for composer in [designcraft_doc::Composer::Paragraph, designcraft_doc::Composer::SingleLine] {
-            let para = ParaAttrs { composer: Some(composer), last_line_indent: Some(60.0), ..Default::default() };
-            let (d, sid, _) = doc_with(&format!("{single}{brk} "), rect, para);
-            let cs = compose_story(&d, sid, &Default::default());
-            let lines = all_lines(&cs);
-            assert_eq!(lines.len(), 2, "{brk:?} {composer:?}");
-            assert!(lines.last().unwrap().end_x <= 140.5, "{brk:?} {composer:?}: {}", lines.last().unwrap().end_x);
+            // Justified, the Paragraph Composer broke at the fill before the break, measured at
+            // the full width, and left the break on a line of its own.
+            for align in [Align::Left, Align::LeftJustified] {
+                let para = ParaAttrs { composer: Some(composer), last_line_indent: Some(60.0), align: Some(align), ..Default::default() };
+                let (d, sid, _) = doc_with(&format!("{single}{brk} "), rect, para);
+                let cs = compose_story(&d, sid, &Default::default());
+                let lines = all_lines(&cs);
+                let last = lines.last().unwrap().end_x;
+                assert_eq!(lines.len(), 2, "{brk:?} {composer:?} {align:?}");
+                assert!(last > 0.0 && last <= 140.5, "{brk:?} {composer:?} {align:?}: the last line holds text within its indent, ends at {last}");
+            }
         }
     }
 }

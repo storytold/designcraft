@@ -2155,7 +2155,7 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
             let mut hy = hyphenation_points(&story.text, &gl, pp, hyph_exceptions, &foreign_ranges(doc, story, prange.clone(), base_chars), korean);
             suppress_hyphens(&mut hy, &gl, suppressed_hyphens);
             let breaks = if pp.composer.single_line() || gl.iter().any(|g| g.ch == '\t') || gl.len() > 4000 {
-                let rtl = pp.direction == designcraft_doc::TextDirection::RightToLeft;
+                let rtl = lines_rtl(pp);
                 let tab = |j: usize, last: bool, x: f64, i: usize| {
                     let first = if j == 0 && !rtl { pp.first_line_indent } else { 0.0 };
                     let (ind, _) = with_last_line_indent((pp.left_indent + first, pp.right_indent), last, &spacing, rtl);

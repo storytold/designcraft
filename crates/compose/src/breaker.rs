@@ -958,7 +958,12 @@ fn kp_pass(input: PassInput<'_>) -> Option<Vec<Break>> {
         let it = items[b];
         let (is_break, pw, pp, flagged) = match it.kind {
             Kind::Penalty if it.p < INF => (true, it.w, it.p, it.flagged),
-            Kind::Glue if b > 0 && items[b - 1].kind == Kind::Box => (true, 0.0, 0.0, false),
+            // The fill before a forced break inside the text is not a break of its own: the break
+            // after it ends the same line with its hang and end elasticity, and (at the end of the
+            // text) its last-line measure.
+            Kind::Glue if b > 0 && items[b - 1].kind == Kind::Box && !(b + 2 < m && items[b + 1].kind == Kind::Penalty && items[b + 1].p <= -INF) => {
+                (true, 0.0, 0.0, false)
+            }
             _ => (false, 0.0, 0.0, false),
         };
         if !is_break {
@@ -1215,7 +1220,7 @@ pub fn greedy(
             {
                 // The text reaches the end only at the full measure (a positive last-line
                 // indent): this line is not the last, so it ends at its last break opportunity
-                // and leaves the rest to the last line. A last line with no break opportunity
+                // before text (as an overflow would end it) and leaves the rest to the last line. A last line with no break opportunity
                 // overruns its indent rather than split its word.
                 line_end = (p, h, false);
             }
@@ -1259,7 +1264,8 @@ struct GreedyLine {
 }
 
 /// Scans one line from `start` and returns where it ends, (end glyph, hyphenated, forced), and
-/// the last break opportunity it passed.
+/// the last break opportunity it passed that leaves text for another line, with the hyphenation
+/// zone applied as on overflow.
 fn greedy_line(
     text: &str,
     glyphs: &[Glyph],
@@ -1277,6 +1283,16 @@ fn greedy_line(
     let mut last_natural: Option<(usize, bool)> = None;
     let mut last_ok: Option<(usize, bool)> = None; // (break position = end glyph, hyphen)
     let mut last_space: Option<(usize, f64)> = None; // (break position, line width there)
+    // Where the line ends at `last_ok`: before the word when a hyphen would leave less than the
+    // hyphenation zone.
+    let zoned = |last_ok: Option<(usize, bool)>, last_space: Option<(usize, f64)>| match last_ok {
+        Some((_, true)) if !sp.justify && sp.hyph_zone > 0.0 && last_space.is_some_and(|(_, xs)| w - xs < sp.hyph_zone) => {
+            last_space.map(|s| (s.0, false))
+        }
+        ok => ok,
+    };
+    // The last break opportunity with text after it (`last_ok` as of the last box).
+    let mut leaving: Option<(usize, bool)> = None;
     // The last non-space word break (a CJK character boundary), as (break position, line
     // width there): the trailing word starts there, not at an earlier space.
     let mut last_word_break: Option<(usize, f64)> = None;
@@ -1307,6 +1323,7 @@ fn greedy_line(
             i += 1;
             continue;
         }
+        leaving = zoned(last_ok, last_space);
         let hang_r = right_hang(g, sp);
         let adv = if g.ch == '\t' { tab(line, last, x, i) } else { g.adv };
         let end_shrink = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only())[1];
@@ -1333,11 +1350,7 @@ fn greedy_line(
             && (last_ok.is_some() || glyphs.get(i - 1).is_none_or(|p| p.break_after != Some(false) && !p.no_break))
         {
             // Overflow: break at the last opportunity, else before this glyph.
-            brk = Some(match last_ok {
-                // Hyphenation zone: break before the word if that leaves little space.
-                Some((_, true)) if !sp.justify && sp.hyph_zone > 0.0 && last_space.is_some_and(|(_, xs)| w - xs < sp.hyph_zone) => {
-                    (last_space.map_or(i, |s| s.0), false, false)
-                }
+            brk = Some(match zoned(last_ok, last_space) {
                 Some((p, h)) => (p, h, false),
                 None => (emergency_split(glyphs, start, i), false, false),
             });
@@ -1377,7 +1390,7 @@ fn greedy_line(
         }
         i += 1;
     }
-    (brk.unwrap_or((n, false, true)), last_ok)
+    (brk.unwrap_or((n, false, true)), leaving)
 }
 
 /// Natural width of a broken line (with its inserted hyphen).
