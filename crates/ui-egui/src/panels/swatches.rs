@@ -478,8 +478,8 @@ mod framework {
     use craft_theme::Srgba;
     use craft_ui_widgets::buttons::{Button, IconButton, ToggleButton};
     use craft_ui_widgets::contract::{
-        ActivateOn, Bind, CollectionEvent, Common, Component, Cx, DropKind, DropOperation, DropPlace, Entry, Input, ListDrag, MeasureCx, NoValue,
-        Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, SelectMode, Show as _, ShowCollection as _,
+        ActivateOn, Bind, CollectionEvent, Common, Component, Cx, DropKind, DropOperation, DropPlace, Entry, Input, LeastHeight, ListDrag, MeasureCx,
+        NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, SelectMode, Show as _, ShowCollection as _,
         ShowContainer as _, Sizing, Trigger,
     };
     use craft_ui_widgets::display::{Divider, Elide, Icon, Shade, Text};
@@ -1404,8 +1404,14 @@ mod framework {
     /// steps). It fills a row given the native ramp's height, as the framework's own Color panel fills the room left
     /// under its channels.
     fn spectrum_pick(ui: &mut Ui, lang: &str, salt: &str) -> Option<[f32; 3]> {
-        let shown = Row::new().id_salt(("color-spectrum-row", salt.to_owned())).fill_width().least_height(SPECTRUM_HEIGHT).show(ui, |ui, _| {
-            ColorRamp::new(tr(lang, "Color spectrum").to_owned(), RampKind::Spectrum, Bind::given(RampPick::new(Srgba::rgb(0.0, 0.0, 0.0), false)))
+        let shown = Row::new().id_salt(("color-spectrum-row", salt.to_owned())).fill_width().least_height(LeastHeight::Points(SPECTRUM_HEIGHT)).show(
+            ui,
+            |ui, _| {
+                ColorRamp::new(
+                    tr(lang, "Color spectrum").to_owned(),
+                    RampKind::Spectrum,
+                    Bind::given(RampPick::new(Srgba::rgb(0.0, 0.0, 0.0), false)),
+                )
                 .boxes(false)
                 .id_salt(("color-spectrum", salt.to_owned()))
                 .sizing(Sizing::Fill)
@@ -1414,7 +1420,8 @@ mod framework {
                 .events
                 .committed()
                 .copied()
-        });
+            },
+        );
         let pick = shown.inner.flatten()?;
         Some([pick.color.r, pick.color.g, pick.color.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0))
     }

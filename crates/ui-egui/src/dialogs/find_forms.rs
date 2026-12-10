@@ -13,7 +13,7 @@ use craft_ui_panels::dialog::Dialog as FrameworkDialog;
 use craft_ui_panels::sections::{DialogRole, FooterButton, GroupBox};
 use craft_ui_widgets::buttons::{Button, IconButton};
 use craft_ui_widgets::choice::Segmented;
-use craft_ui_widgets::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft_ui_widgets::contract::{Bind, Entry, Gap, LeastHeight, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui_widgets::display::{Divider, Text};
 use craft_ui_widgets::form::{Field, FieldGroup, Help};
 use craft_ui_widgets::layout_components::{Row, Stack};
@@ -268,7 +268,7 @@ fn format_box(ui: &mut Ui, d: &mut Dialog, lang: &str, find: bool) {
     Stack::new().id_salt(("find_format_box", key)).fill_width().show(ui, |ui, _| {
         Text::new(tr(label)).show(ui);
         // A sunken box that lists what is specified, with the specify and clear buttons at its side.
-        Row::new().id_salt(("find_format_row", key)).fill_width().least_height(FORMAT_BOX_HEIGHT).show(ui, |ui, _| {
+        Row::new().id_salt(("find_format_row", key)).fill_width().least_height(LeastHeight::Points(FORMAT_BOX_HEIGHT)).show(ui, |ui, _| {
             Stack::new().id_salt(("find_format_summary", key)).surface(SurfaceKind::Sunken).pad(Pad::Regular).fill().show(ui, |ui, _| {
                 if !summary.is_empty() {
                     Text::new(summary.clone()).sizing(Sizing::FillWidth).show(ui);
