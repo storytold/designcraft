@@ -14319,6 +14319,237 @@ fn editing_a_paragraph_style_rebuilds_the_numbering_starts() {
     assert_eq!(cache.number_starts(&d).lists_in(sid).count(), 1);
 }
 
+/// Colouring combining marks (a GREP style on each haraka, say) only paints: every glyph keeps the
+/// place it has in one style, with tracking, kashida justification and a mojikumi gap, while each
+/// mark takes its own colour.
+#[test]
+fn coloured_marks_only_paint() {
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    let layout = |d: &Document, sid: StoryId| {
+        let cs = compose_story(d, sid, &ComposeOptions::default());
+        let gs: Vec<_> = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).map(|g| (g.gid, g.byte, g.len, g.x, g.y, g.adv)).collect();
+        (cs, gs)
+    };
+    let close = |a: &[(u32, usize, usize, f64, f64, f64)], b: &[(u32, usize, usize, f64, f64, f64)], what: &str| {
+        assert_eq!(a.len(), b.len(), "{what}: glyph count");
+        for (x, y) in a.iter().zip(b) {
+            assert_eq!((x.0, x.1, x.2), (y.0, y.1, y.2), "{what}");
+            assert!((x.3 - y.3).abs() < 1e-6 && (x.4 - y.4).abs() < 1e-6 && (x.5 - y.5).abs() < 1e-6, "{what}: {x:?} moved to {y:?}");
+        }
+    };
+    let colour_marks = |d: &mut Document, sid: StoryId, text: &str| {
+        for (i, c) in text.char_indices().filter(|&(_, c)| matches!(c as u32, 0x0300..=0x036F | 0x064B..=0x0652)) {
+            d.story_mut(sid).unwrap().format_chars(i..i + c.len_utf8(), |f| f.over.fill = Some("Cyan".into()));
+        }
+    };
+    let rtl_justified =
+        ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::FullyJustified), ..Default::default() };
+
+    // Tracking: added once after each base-plus-marks unit, as in one style. The Latin text is set
+    // in the bundled Source Sans 3 and always checked; the Arabic text needs a system font and is
+    // skipped where there is none.
+    for (text, bundled) in [("x\u{0301}z x\u{0301}z", true), ("بُسْمِ بِسْمِ", false)] {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        d.settings.glyph_fallback = true;
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.tracking = Some(100.0);
+            if bundled {
+                f.over.font_family = Some("Source Sans 3".into());
+            }
+        });
+        let (_, plain) = layout(&d, sid);
+        if plain.iter().any(|g| g.0 == 0) {
+            assert!(!bundled, "{text}: the bundled font draws every glyph: {plain:?}");
+            continue;
+        }
+        colour_marks(&mut d, sid, text);
+        let (cs, coloured) = layout(&d, sid);
+        close(&plain, &coloured, "tracking");
+        let marks = all_lines(&cs)
+            .iter()
+            .flat_map(|l| l.glyphs.iter())
+            .filter(|g| g.face.glyph_is_mark(g.gid))
+            .map(|g| cs.styles[g.style as usize].fill.clone())
+            .collect::<Vec<_>>();
+        assert!(!marks.is_empty() && marks.iter().all(|f| f == "Cyan"), "{text}: every mark takes its own colour: {marks:?}");
+    }
+
+    // Kashida: the line keeps its join sites between marked letters.
+    let text = "بُسْمِ بُسْمِ";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 180.0, 100.0), rtl_justified);
+    d.settings.glyph_fallback = true;
+    let (_, plain) = layout(&d, sid);
+    if !plain.iter().any(|g| g.0 == 0) {
+        colour_marks(&mut d, sid, text);
+        let (cs, coloured) = layout(&d, sid);
+        close(&plain, &coloured, "kashida");
+        let l = &cs.frames[0].lines[0];
+        assert!(l.glyphs.iter().any(|g| g.len == 0 && g.gid == g.face.glyph_for('\u{0640}')), "kashidas still inserted");
+    }
+
+    // Mojikumi: the gap after a base with marks stays.
+    let text = "A\u{0323}\u{0301}1";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs::default());
+    Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+        name: "Clusters".into(),
+        based_on: "SimpChineseDefault".into(),
+        overrides: vec![MojikumiAki {
+            target_class: 18,
+            side_class: 25,
+            after: true,
+            minimum: 1.0,
+            desired: 1.0,
+            maximum: 1.0,
+            ..Default::default()
+        }],
+    });
+    d.story_mut(sid).unwrap().paras[0].para.mojikumi = Some("MojikumiTable/Clusters".into());
+    let (_, plain) = layout(&d, sid);
+    colour_marks(&mut d, sid, text);
+    let (_, coloured) = layout(&d, sid);
+    close(&plain, &coloured, "mojikumi");
+
+    // A style change elsewhere in the segment keeps each unit whole: a ligature with a mark after
+    // it (manual kerning once per unit) and a Devanagari syllable with a spacing vowel sign
+    // (tracking once per syllable).
+    let colour =
+        |d: &mut Document, sid: StoryId, r: std::ops::Range<usize>| d.story_mut(sid).unwrap().format_chars(r, |f| f.over.fill = Some("Cyan".into()));
+    // The ligature text is set in the bundled Source Sans 3 and always checked; the Devanagari
+    // text needs a system font and is skipped where there is none.
+    for (text, tracking, kerning, bundled) in
+        [("ff\u{0301} z", None, Some(designcraft_doc::Kerning::Manual(100.0)), true), ("\u{0915}\u{093E} \u{0915}\u{093E}", Some(100.0), None, false)]
+    {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        d.settings.glyph_fallback = true;
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.tracking = tracking;
+            f.over.kerning = kerning;
+            if bundled {
+                f.over.font_family = Some("Source Sans 3".into());
+            }
+        });
+        let (_, plain) = layout(&d, sid);
+        if plain.iter().any(|g| g.0 == 0) {
+            assert!(!bundled, "{text}: the bundled font draws every glyph: {plain:?}");
+            continue;
+        }
+        let last_word = text.rfind(' ').unwrap_or(0) + 1;
+        colour(&mut d, sid, last_word..text.len());
+        let (_, coloured) = layout(&d, sid);
+        close(&plain, &coloured, text);
+    }
+
+    // Marks typed against their canonical order (an acute above before a dot below): the shaper
+    // reorders them and may merge their clusters; each mark still takes its own colour. Source
+    // Sans 3 is bundled and draws both marks as glyphs of their own, so this always runs.
+    let text = "x\u{0301}\u{0323}z";
+    let (acute, dot) = (1..3, 3..5);
+    let mark_fills = |at: std::ops::Range<usize>| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("Source Sans 3".into()));
+        colour(&mut d, sid, at);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let glyphs: Vec<_> = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).collect();
+        assert!(glyphs.iter().all(|g| g.gid != 0), "the fixture is set in Source Sans 3");
+        let fill_of = |c: char| {
+            let found: Vec<_> = glyphs.iter().filter(|g| g.gid == g.face.glyph_for(c)).collect();
+            assert_eq!(found.len(), 1, "Source Sans 3 draws {c:?} as a glyph of its own");
+            cs.styles[found[0].style as usize].fill.clone()
+        };
+        (fill_of('\u{0301}'), fill_of('\u{0323}'))
+    };
+    assert_eq!(mark_fills(acute), ("Cyan".to_string(), "[Black]".to_string()), "the acute alone takes the colour");
+    assert_eq!(mark_fills(dot), ("[Black]".to_string(), "Cyan".to_string()), "the dot below alone takes the colour");
+
+    // Two marks the shaper reorders over a capital, drawn with the face's substituted forms (an
+    // accent above a capital): each one still takes its own colour.
+    // Source Sans 3 substitutes these marks over a capital even without `case`; All Caps adds it.
+    let text = "X\u{0315}\u{0301}z";
+    for caps in [None, Some(designcraft_doc::Capitalization::AllCaps)] {
+        let marked = |at: std::ops::Range<usize>| {
+            let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+            d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+                f.over.font_family = Some("Source Sans 3".into());
+                f.over.capitalization = caps;
+            });
+            colour(&mut d, sid, at);
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let glyphs: Vec<_> = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).filter(|g| g.face.glyph_is_mark(g.gid)).collect();
+            glyphs.iter().filter(|g| cs.styles[g.style as usize].fill == "Cyan").map(|g| g.gid).collect::<Vec<_>>()
+        };
+        let (comma, acute) = (marked(1..3), marked(3..5));
+        assert!(comma.len() == 1 && acute.len() == 1 && comma != acute, "{caps:?}: each mark alone takes the colour: {comma:?} {acute:?}");
+    }
+
+    // Upright Latin in vertical text: the mark takes its own colour too.
+    let text = "\u{7E26}\u{66F8}x\u{0301}z";
+    let (mut d, sid, _) = doc_with(text, Rect::new(100.0, 100.0, 200.0, 400.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().vertical = true;
+    d.story_mut(sid).unwrap().paras[0].para.rotate_roman = Some(true);
+    let (_, plain) = layout(&d, sid);
+    colour_marks(&mut d, sid, text);
+    let (cs, coloured) = layout(&d, sid);
+    close(&plain, &coloured, "vertical");
+    let marks: Vec<_> = all_lines(&cs)
+        .iter()
+        .flat_map(|l| l.glyphs.iter())
+        .filter(|g| g.face.glyph_is_mark(g.gid))
+        .map(|g| cs.styles[g.style as usize].fill.clone())
+        .collect();
+    assert!(!marks.is_empty() && marks.iter().all(|f| f == "Cyan"), "vertical: {marks:?}");
+}
+
+/// A colour on a combining mark stays the mark's own, with the bundled Source Sans 3: a mark the
+/// font draws as a glyph of its own is painted in place, shaped with its base as in one style,
+/// and a mark the shaper composes with its base into one glyph (e and an acute into é) is not
+/// painted in its base's colour.
+#[test]
+fn a_coloured_mark_keeps_its_colour_with_or_without_a_glyph_of_its_own() {
+    let compose = |text: &str, coloured: Option<std::ops::Range<usize>>| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("Source Sans 3".into()));
+        if let Some(r) = coloured {
+            d.story_mut(sid).unwrap().format_chars(r, |f| f.over.fill = Some("Cyan".into()));
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs)
+            .iter()
+            .flat_map(|l| l.glyphs.iter())
+            .map(|g| (g.face.family.clone(), g.gid, g.byte, g.len, g.x, g.y, g.face.glyph_is_mark(g.gid), cs.styles[g.style as usize].fill.clone()))
+            .collect::<Vec<PaintedGlyph>>()
+    };
+    let acute = |text: &str| text.find('\u{0301}').map(|at| at..at + 2).unwrap();
+    let marks = |glyphs: &[PaintedGlyph]| glyphs.iter().filter(|g| g.6).count();
+
+    // A mark with a glyph of its own: the coloured text keeps every glyph of the one-style text
+    // in place, and only the mark takes the colour.
+    let text = "x\u{0301}z";
+    let plain = compose(text, None);
+    assert!(plain.iter().all(|g| g.0 == "Source Sans 3"), "the fixture is set in Source Sans 3: {plain:?}");
+    assert_eq!(marks(&plain), 1, "Source Sans 3 draws the acute over x as a glyph of its own: {plain:?}");
+    let coloured = compose(text, Some(acute(text)));
+    assert_eq!(coloured.len(), plain.len(), "{coloured:?}");
+    for (a, b) in plain.iter().zip(&coloured) {
+        assert_eq!((a.1, a.2, a.3), (b.1, b.2, b.3), "the mark stays shaped with its base");
+        assert!((a.4 - b.4).abs() < 1e-6 && (a.5 - b.5).abs() < 1e-6, "{a:?} moved to {b:?}");
+        assert_eq!(b.7, if b.6 { "Cyan" } else { "[Black]" }, "only the mark takes the colour: {coloured:?}");
+    }
+
+    // A mark the shaper composes with its base into one glyph: the acute still takes its colour
+    // and the base keeps its own.
+    let text = "e\u{0301}z";
+    let plain = compose(text, None);
+    assert!(plain.iter().all(|g| g.0 == "Source Sans 3"), "the fixture is set in Source Sans 3: {plain:?}");
+    assert!(marks(&plain) == 0 && plain.len() == 2, "Source Sans 3 composes e and the acute into one glyph: {plain:?}");
+    let coloured = compose(text, Some(acute(text)));
+    let cyan: Vec<_> = coloured.iter().filter(|g| g.7 == "Cyan").collect();
+    assert!(cyan.len() == 1 && cyan[0].6, "the acute alone takes the colour: {coloured:?}");
+    assert!(coloured.iter().any(|g| g.2 == 0 && g.3 > 0 && g.7 == "[Black]"), "the e keeps its colour: {coloured:?}");
+}
+
+/// Font family, glyph id, byte, length, x, y, whether the glyph is a mark, and fill.
+type PaintedGlyph = (String, u32, usize, usize, f64, f64, bool, String);
+
 #[test]
 fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
     use designcraft_doc::{AlphaOutline, AssetId, Content, ContourType, Graphic, Item, Shape};
