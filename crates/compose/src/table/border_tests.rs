@@ -770,11 +770,11 @@ fn unstroked_cell_boundaries_emit_coalesced_gridlines_only_where_no_stroke_draws
     assert!(!frag.strokes.is_empty());
     assert!(frag.gridlines.is_empty(), "bordered table needs no fallback gridlines");
 
-    // 2) Borderless via 0 pt weight, [None] swatch, or unresolved swatch emits 3 horizontal + 4 vertical coalesced lines.
+    // 2) Borderless via 0 pt weight, [None] swatch, or non-finite weight emits 3 horizontal + 4 vertical coalesced lines.
     for stroke in [
         CellStroke::none(),
         CellStroke { color: designcraft_color::swatch::NONE.into(), ..Default::default() },
-        CellStroke { color: "MissingSwatch".into(), ..Default::default() },
+        CellStroke { weight: f64::NAN, ..Default::default() },
     ] {
         let mut table = rule_table(2, 3, 0, 0);
         table.options.border = stroke.clone();
@@ -784,9 +784,7 @@ fn unstroked_cell_boundaries_emit_coalesced_gridlines_only_where_no_stroke_draws
             cell.stroke_defined = [true; 4];
         }
         let frag = &compose_table(table).frames[0].tables[0];
-        if stroke.color != "MissingSwatch" {
-            assert!(frag.strokes.is_empty(), "expected no visible strokes for {stroke:?}");
-        }
+        assert!(frag.strokes.is_empty(), "expected no visible strokes for {stroke:?}");
         assert_eq!(frag.gridlines.len(), 7, "2x3 table has 3 horizontal + 4 vertical coalesced gridlines: {:?}", frag.gridlines);
         assert_no_overlapping_gridlines(&frag.gridlines);
         let h_len: f64 = frag.gridlines.iter().filter(|(a, b)| a.y == b.y).map(|(a, b)| (b.x - a.x).abs()).sum();

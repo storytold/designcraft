@@ -5240,3 +5240,248 @@ fn nested_borderless_table_inside_bordered_cell_shows_offset_gridlines() {
     let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
     assert_eq!(table_gridline_segments(&mut app, window, col).len(), 6);
 }
+
+#[test]
+fn missing_swatch_table_gridlines_clear_when_swatch_is_created_without_clearing_cache() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let fid = app.run("frame.create", json!({"rect": [100, 100, 360, 300], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+    app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    {
+        let st = app.session.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sid = out_frame(doc, fid).text_frame().unwrap().story;
+        let story = doc.story_mut(sid).unwrap();
+        let tid = *story.tables.keys().next().unwrap();
+        let table = std::sync::Arc::make_mut(story.tables.get_mut(&tid).unwrap());
+        let missing = designcraft_doc::CellStroke { color: "PendingSwatch".into(), ..Default::default() };
+        table.options.border = missing.clone();
+        for c in &mut table.cells {
+            c.strokes = std::array::from_fn(|_| missing.clone());
+            c.border_overrides = [true; 4];
+            c.stroke_defined = [true; 4];
+        }
+        story.rev = story.rev.wrapping_add(1);
+        st.revision += 1;
+    }
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    let doc = app.session.doc().unwrap().doc.clone();
+    let it = out_frame(&doc, fid);
+    let sid = it.text_frame().unwrap().story;
+    let col = frames::layer_color(&doc, it);
+    let frag = &app.session.cache.get(&doc, sid, None).frames[0].tables[0];
+    let initial = frames::table_gridlines(&doc, &app.session.cache, it);
+    assert!(!initial.is_empty());
+    let h_len: f64 = initial.iter().filter(|(a, b)| (a.y - b.y).abs() < 1e-6).map(|(a, b)| (b.x - a.x).abs()).sum();
+    let v_len: f64 = initial.iter().filter(|(a, b)| (a.x - b.x).abs() < 1e-6).map(|(a, b)| (b.y - a.y).abs()).sum();
+    assert!((h_len - 3.0 * frag.rect.width()).abs() < 1e-6);
+    assert!((v_len - 3.0 * frag.rect.height()).abs() < 1e-6);
+    assert_eq!(table_gridline_segments(&mut app, window, col).len(), initial.len());
+
+    app.run("swatch.create", json!({"name": "PendingSwatch", "color": "#108080"})).unwrap();
+    let doc = app.session.doc().unwrap().doc.clone();
+    let it = out_frame(&doc, fid);
+    assert!(frames::table_gridlines(&doc, &app.session.cache, it).is_empty(), "creating missing swatch clears fallback gridlines");
+    assert!(table_gridline_segments(&mut app, window, col).is_empty());
+
+    app.run("edit.undo", json!({})).unwrap();
+    let doc = app.session.doc().unwrap().doc.clone();
+    let it = out_frame(&doc, fid);
+    assert_eq!(frames::table_gridlines(&doc, &app.session.cache, it).len(), initial.len(), "undoing swatch creation restores fallback gridlines");
+    assert_eq!(table_gridline_segments(&mut app, window, col).len(), initial.len());
+}
+
+#[test]
+fn overflowing_borderless_table_shows_gridlines_when_frame_is_offscreen_left() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let fid = app.run("frame.create", json!({"rect": [0, 100, 100, 300], "content": "text"})).unwrap()["id"].as_u64().unwrap();
+    let tid = app.run("table.insert", json!({"rows": 2, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    app.run("table.select", json!({"table": tid, "frame": fid, "what": "table"})).unwrap();
+    app.run("table.setCell", json!({"stroke": {"weight": 0}})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    {
+        let st = app.session.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sid = out_frame(doc, fid).text_frame().unwrap().story;
+        let story = doc.story_mut(sid).unwrap();
+        let table = std::sync::Arc::make_mut(story.tables.get_mut(&tid).unwrap());
+        for col in &mut table.columns {
+            col.width = 100.0;
+        }
+        story.rev = story.rev.wrapping_add(1);
+        st.revision += 1;
+    }
+
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = CanvasLayout::new(&doc, false);
+    let it = out_frame(&doc, fid);
+    let sid = it.text_frame().unwrap().story;
+    let col = frames::layer_color(&doc, it);
+    let (a, _) = item_canvas_xf(&doc, &layout, it.id).unwrap();
+    let frame = a.transform_rect_bbox(it.bounds());
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 300.0));
+    let xf = Xf { min: Pos2::ZERO, origin: Point::new(frame.x1 + 20.0, frame.y0 - 20.0), zoom: 1.0, rot: 0, pivot: window.center() };
+    let paint_at = |view_xf: Xf| {
+        let ctx = crate::test_window::context();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+            draw_frames(&app, &ui.painter_at(window), &view_xf, &doc, &layout);
+        });
+        out.textures_delta.clear();
+        let paths = out.shapes.iter().filter(|s| matches!(s.shape, egui::Shape::Path(_))).count();
+        let want = col.gamma_multiply(0.4);
+        let segs: Vec<_> = out
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == want => Some(points),
+                _ => None,
+            })
+            .collect();
+        (paths, segs)
+    };
+
+    let (paths, segs) = paint_at(xf);
+    assert_eq!(paths, 0, "the narrow text frame sits completely left of the viewport");
+    assert_eq!(segs.len(), 5, "3 horizontal + 2 overflowing column gridlines must still paint: {segs:?}");
+    for [q0, q1] in segs {
+        assert!(Rect::from_two_pos(q0, q1).expand(1.0).intersects(window));
+    }
+
+    let far = Xf { origin: Point::new(frame.x1 + 350.0, frame.y0 - 20.0), ..xf };
+    app.session.cache.clear();
+    let (_, far_segs) = paint_at(far);
+    assert!(far_segs.is_empty());
+    assert!(app.session.cache.composed_for(&doc, sid).is_none(), "offscreen table stories remain culled without composition");
+}
+
+#[test]
+fn anchored_text_frame_borderless_table_shows_gridlines_and_respects_visibility() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let fid = app.run("frame.create", json!({"rect": [100, 100, 460, 360], "content": "text", "text": "Host "})).unwrap()["id"].as_u64().unwrap();
+    let l2_id = app.run("layer.new", json!({"name": "AnchoredLayer"})).unwrap()["id"].as_u64().unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let (host_sid, inner_sid) = {
+        let st = app.session.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let inner_id = designcraft_doc::ItemId(doc.alloc());
+        let inner_sid = designcraft_doc::StoryId(doc.alloc());
+        let tid = doc.alloc();
+
+        let mut table = designcraft_doc::Table::new(tid, 2, 2, 0, 0, 120.0);
+        table.options.border = designcraft_doc::CellStroke::none();
+        for c in &mut table.cells {
+            c.strokes = std::array::from_fn(|_| designcraft_doc::CellStroke::none());
+            c.border_overrides = [true; 4];
+            c.stroke_defined = [true; 4];
+        }
+        let mut inner_story = designcraft_doc::Story::new(inner_sid);
+        inner_story.frames.push(inner_id);
+        inner_story.insert_table(0, table);
+        doc.stories.insert(inner_sid, std::sync::Arc::new(inner_story));
+
+        let mut inner = designcraft_doc::Item::new(
+            inner_id,
+            designcraft_doc::LayerId(l2_id),
+            designcraft_doc::Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(DRect::new(0.0, 0.0, 160.0, 120.0)),
+        );
+        inner.content = designcraft_doc::Content::Text(designcraft_doc::TextFrame { story: inner_sid, options: Default::default() });
+
+        let host_sid = out_frame(doc, fid).text_frame().unwrap().story;
+        let host_story = doc.story_mut(host_sid).unwrap();
+        let at = host_story.len();
+        host_story.insert_object(at, designcraft_doc::AnchoredObject::new(inner, designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 }));
+        host_story.rev = host_story.rev.wrapping_add(1);
+        st.revision += 1;
+        (host_sid, inner_sid)
+    };
+
+    let doc = app.session.doc().unwrap().doc.clone();
+    assert!(doc.story(host_sid).unwrap().tables.is_empty());
+    let host_it = out_frame(&doc, fid);
+    let host_cs = app.session.cache.get(&doc, host_sid, None);
+    let placed_obj = &host_cs.frames[0].objects[0];
+    let inner_col = frames::layer_color(&doc, &placed_obj.object.item);
+    let inner_cs = app.session.cache.get(&doc, inner_sid, None);
+    let inner_frag = &inner_cs.frames[0].tables[0];
+    let m = Affine::translate(placed_obj.origin.to_vec2()) * doc.text_xf(&placed_obj.object.item);
+    let expected: Vec<_> = inner_frag.gridlines.iter().map(|&(a, b)| (m * a, m * b)).collect();
+    assert_eq!(frames::table_gridlines(&doc, &app.session.cache, host_it), expected);
+
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    assert_eq!(table_gridline_segments(&mut app, window, inner_col).len(), 6);
+
+    // Hiding the anchored item suppresses its gridlines.
+    {
+        let st = app.session.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let host_story = doc.story_mut(host_sid).unwrap();
+        std::sync::Arc::make_mut(&mut host_story.objects[0]).item.hidden = true;
+        host_story.rev = host_story.rev.wrapping_add(1);
+        st.revision += 1;
+    }
+    let doc = app.session.doc().unwrap().doc.clone();
+    assert!(frames::table_gridlines(&doc, &app.session.cache, out_frame(&doc, fid)).is_empty());
+    assert!(table_gridline_segments(&mut app, window, inner_col).is_empty());
+
+    // Restoring item visibility brings them back, and hiding the anchored item's layer suppresses them again.
+    {
+        let st = app.session.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let host_story = doc.story_mut(host_sid).unwrap();
+        std::sync::Arc::make_mut(&mut host_story.objects[0]).item.hidden = false;
+        host_story.rev = host_story.rev.wrapping_add(1);
+        st.revision += 1;
+    }
+    assert_eq!(table_gridline_segments(&mut app, window, inner_col).len(), 6);
+    app.run("layer.set", json!({"id": l2_id, "visible": false})).unwrap();
+    let doc = app.session.doc().unwrap().doc.clone();
+    assert!(frames::table_gridlines(&doc, &app.session.cache, out_frame(&doc, fid)).is_empty());
+    assert!(table_gridline_segments(&mut app, window, inner_col).is_empty());
+}
+
+#[test]
+fn parent_page_borderless_table_shows_gridlines_on_document_page() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"facingPages": false})).unwrap();
+    app.run("layout.parents.edit", json!({"on": true, "parent": "A-Parent"})).unwrap();
+    let fid =
+        app.run("frame.create", json!({"spread": {"kind": "parent", "index": 0}, "rect": [100, 100, 360, 300], "content": "text"})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+    let tid = app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+    app.run("table.select", json!({"table": tid, "frame": fid, "what": "table"})).unwrap();
+    app.run("table.setCell", json!({"stroke": {"weight": 0}})).unwrap();
+    app.run("layout.parents.edit", json!({"on": false})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    let doc = app.session.doc().unwrap().doc.clone();
+    assert!(doc.spreads[0].items.is_empty());
+    let parent_item = out_frame(&doc, fid);
+    let col = frames::layer_color(&doc, parent_item);
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    assert_eq!(table_gridline_segments(&mut app, window, col).len(), 6, "parent borderless table shows gridlines on document page");
+
+    app.ui.frame_edges = false;
+    assert!(table_gridline_segments(&mut app, window, col).is_empty());
+    app.ui.frame_edges = true;
+    app.ui.screen_mode = ScreenMode::Preview;
+    assert!(table_gridline_segments(&mut app, window, col).is_empty());
+    app.ui.screen_mode = ScreenMode::Normal;
+
+    {
+        let st = app.session.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        doc.item_mut(designcraft_doc::ItemId(fid)).unwrap().hidden = true;
+        st.revision += 1;
+    }
+    assert!(table_gridline_segments(&mut app, window, col).is_empty(), "hidden parent item hides gridlines on document page");
+}

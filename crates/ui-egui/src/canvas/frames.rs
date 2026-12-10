@@ -59,26 +59,39 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
     for slot in &layout.slots {
         let Some(sp) = doc.spread(slot.spread) else { continue };
         let a = slot.xf;
+        let first_page = match slot.spread {
+            designcraft_doc::SpreadRef::Doc(si) => Some(doc.first_page_of_spread(si)),
+            designcraft_doc::SpreadRef::Parent(_) => None,
+        };
+        let grid_canvas = GridlineCanvas { painter, xf, doc, cache: &app.session.cache, spread_bounds: slot.bounds };
         // Parent items on document pages, and base parents' items on a parent spread: dotted edges.
         for pi in (0..sp.pages.len()).filter(|_| parent_items) {
+            let shown_on = match (slot.spread, first_page) {
+                (designcraft_doc::SpreadRef::Parent(p), _) => compose::ShownOn::Parent(p),
+                (_, Some(first)) => compose::ShownOn::Page(first + pi),
+                (_, None) => compose::ShownOn::Own,
+            };
             for shown in doc.shown_parent_items(slot.spread, pi) {
                 let it = shown.item;
                 let shifted = a * Affine::translate((shown.dx, 0.0));
-                if !in_view(xf, clip, shifted.transform_rect_bbox(it.bounds()), EDGE_MARGIN) {
-                    continue;
-                }
-                let col = doc.layer(it.layer).map(|l| c32(l.color)).unwrap_or(Color32::LIGHT_BLUE);
-                for poly in path_screen(it, xf, shifted) {
-                    for w in poly.windows(2) {
-                        dashed(painter, w[0], w[1], Stroke::new(hair(painter), col.gamma_multiply(0.8)), 2.0, 2.0);
+                if in_view(xf, clip, shifted.transform_rect_bbox(it.bounds()), EDGE_MARGIN) {
+                    let col = doc.layer(it.layer).map(|l| c32(l.color)).unwrap_or(Color32::LIGHT_BLUE);
+                    for poly in path_screen(it, xf, shifted) {
+                        for w in poly.windows(2) {
+                            dashed(painter, w[0], w[1], Stroke::new(hair(painter), col.gamma_multiply(0.8)), 2.0, 2.0);
+                        }
                     }
                 }
+                draw_item_table_gridlines(&grid_canvas, it, shifted, shown_on, 0);
             }
         }
         let seen: Vec<&std::sync::Arc<Item>> =
             sp.items.iter().filter(|it| reach(it, 0).is_none_or(|r| in_view(xf, clip, a.transform_rect_bbox(r), EDGE_MARGIN))).collect();
         for it in &seen {
-            draw_item_edges(painter, xf, doc, &app.session.cache, it, a, 0);
+            draw_item_edges(painter, xf, doc, &app.session.cache, it, a);
+        }
+        for it in &sp.items {
+            draw_item_table_gridlines(&grid_canvas, it, a, compose::ShownOn::Own, 0);
         }
         // Every overset frame, selected or not and inside groups too, shows its red mark at the
         // out port (InDesign shows it only on the selected frame; a report in Preflight is easy
@@ -134,8 +147,8 @@ fn reach(it: &Item, depth: usize) -> Option<DRect> {
     Some(it.xf.transform_rect_bbox(all.unwrap_or(DRect::ZERO)))
 }
 
-fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, cache: &compose::Cache, it: &Item, a: Affine, depth: usize) {
-    if depth > PORT_GROUP_DEPTH || it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
+fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, cache: &compose::Cache, it: &Item, a: Affine) {
+    if it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
         return;
     }
     let col = doc.layer(it.layer).map(|l| c32(l.color)).unwrap_or(Color32::LIGHT_BLUE);
@@ -145,7 +158,7 @@ fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, cache: &com
         && it.is_group()
     {
         for c in items {
-            draw_item_edges(painter, xf, doc, cache, c, a * it.xf, depth + 1);
+            draw_item_edges(painter, xf, doc, cache, c, a * it.xf);
         }
         return;
     }
@@ -164,21 +177,6 @@ fn draw_item_edges(painter: &egui::Painter, xf: &Xf, doc: &Document, cache: &com
         let stroke = Stroke::new(hair(painter), col.gamma_multiply(0.4));
         for (p0, p1) in guides {
             painter.line_segment([xf.to_screen(m * p0), xf.to_screen(m * p1)], stroke);
-        }
-    }
-    // Non-printing gridlines for table cell edges with no visible stroke (#3954).
-    let gridlines = table_gridlines(doc, cache, it);
-    if !gridlines.is_empty() {
-        let m = a * doc.text_xf(it);
-        let clip = painter.clip_rect();
-        let stroke = Stroke::new(hair(painter), col.gamma_multiply(0.4));
-        for (p0, p1) in gridlines {
-            let q0 = xf.to_screen(m * p0);
-            let q1 = xf.to_screen(m * p1);
-            if q0.x.is_finite() && q0.y.is_finite() && q1.x.is_finite() && q1.y.is_finite() && Rect::from_two_pos(q0, q1).expand(1.0).intersects(clip)
-            {
-                painter.line_segment([q0, q1], stroke);
-            }
         }
     }
     // Empty graphic frame: the X.
@@ -224,36 +222,248 @@ pub(super) fn column_guides(doc: &Document, cache: &compose::Cache, it: &Item) -
 
 const MAX_TABLE_GRIDLINE_DEPTH: usize = 16;
 
-fn collect_frame_table_gridlines(ft: &compose::FrameText, offset: designcraft_geom::Vec2, depth: usize, out: &mut Vec<(Point, Point)>) {
-    if depth > MAX_TABLE_GRIDLINE_DEPTH {
-        return;
-    }
-    for t in &ft.tables {
-        out.extend(t.gridlines.iter().map(|&(a, b)| (a + offset, b + offset)));
-        for c in t.cells.iter().filter(|c| c.graphic.is_none()) {
-            if let Some(cft) = c.text.frames.first() {
-                collect_frame_table_gridlines(cft, offset + c.origin.to_vec2(), depth + 1, out);
-            }
-        }
-    }
-    for n in &ft.notes {
-        if let Some(nft) = n.text.frames.first() {
-            collect_frame_table_gridlines(nft, offset + n.origin.to_vec2(), depth + 1, out);
-        }
+#[derive(Clone, Copy, Default)]
+struct TableHint {
+    any: bool,
+    max_width: f64,
+    anchored_overflow: bool,
+}
+
+impl TableHint {
+    fn merge(&mut self, other: Self) {
+        self.any |= other.any;
+        self.max_width = if self.max_width.is_finite() && other.max_width.is_finite() { self.max_width.max(other.max_width) } else { f64::INFINITY };
+        self.anchored_overflow |= other.anchored_overflow;
     }
 }
 
+fn anchor_pad(pos: &designcraft_doc::AnchorPosition, b: DRect) -> f64 {
+    let base = b.width().max(b.height()).max(0.0);
+    let extra = match pos {
+        designcraft_doc::AnchorPosition::Inline { y_offset } => y_offset.abs(),
+        designcraft_doc::AnchorPosition::AboveLine { space_before, space_after, .. } => space_before.abs() + space_after.abs(),
+        designcraft_doc::AnchorPosition::Custom { x_offset, y_offset, .. } => x_offset.abs() + y_offset.abs(),
+    };
+    base + extra
+}
+
+fn item_table_hint(doc: &Document, it: &Item, depth: usize, seen_stories: &mut Vec<designcraft_doc::StoryId>) -> TableHint {
+    if depth > MAX_TABLE_GRIDLINE_DEPTH || it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
+        return TableHint::default();
+    }
+    if it.is_group() {
+        let mut hint = TableHint::default();
+        for c in it.shown_children() {
+            hint.merge(item_table_hint(doc, c, depth + 1, seen_stories));
+        }
+        return hint;
+    }
+    let Some(tf) = it.text_frame().filter(|tf| tf.options.path.is_none()) else {
+        return TableHint::default();
+    };
+    if seen_stories.contains(&tf.story) {
+        return TableHint::default();
+    }
+    let Some(story) = doc.story(tf.story) else {
+        return TableHint::default();
+    };
+    if story.tables.is_empty() && story.notes.is_empty() && story.objects.is_empty() {
+        return TableHint::default();
+    }
+    seen_stories.push(tf.story);
+    let hint = story_table_hint_inner(doc, story, depth + 1, seen_stories);
+    seen_stories.pop();
+    hint
+}
+
+fn story_table_hint_inner(
+    doc: &Document,
+    story: &designcraft_doc::Story,
+    depth: usize,
+    seen_stories: &mut Vec<designcraft_doc::StoryId>,
+) -> TableHint {
+    if depth > MAX_TABLE_GRIDLINE_DEPTH {
+        return TableHint::default();
+    }
+    let mut hint = TableHint::default();
+    for t in story.tables.values() {
+        hint.any = true;
+        let w: f64 = t.columns.iter().map(|c| c.width).filter(|w| w.is_finite() && *w > 0.0).sum();
+        hint.max_width = if hint.max_width.is_finite() && w.is_finite() { hint.max_width.max(w) } else { f64::INFINITY };
+        for c in &t.cells {
+            hint.merge(story_table_hint_inner(doc, &c.text, depth + 1, seen_stories));
+        }
+    }
+    for n in &story.notes {
+        hint.merge(story_table_hint_inner(doc, &n.text, depth + 1, seen_stories));
+    }
+    for o in &story.objects {
+        let sub = item_table_hint(doc, &o.item, depth + 1, seen_stories);
+        if sub.any {
+            hint.any = true;
+            hint.anchored_overflow = true;
+            let pad = anchor_pad(&o.position, o.item.bounds()) + sub.max_width;
+            hint.max_width = if hint.max_width.is_finite() && pad.is_finite() { hint.max_width.max(pad) } else { f64::INFINITY };
+        }
+    }
+    hint
+}
+
+fn story_table_hint(doc: &Document, sid: designcraft_doc::StoryId, story: &designcraft_doc::Story) -> TableHint {
+    if story.tables.is_empty() && story.notes.is_empty() && story.objects.is_empty() {
+        return TableHint::default();
+    }
+    let mut seen = vec![sid];
+    story_table_hint_inner(doc, story, 0, &mut seen)
+}
+
+struct GridlineCollector<'a, F> {
+    doc: &'a Document,
+    cache: &'a compose::Cache,
+    visiting: Vec<designcraft_doc::ItemId>,
+    emit: F,
+}
+
+impl<F: FnMut(Color32, Point, Point)> GridlineCollector<'_, F> {
+    fn collect_frame(&mut self, ft: &compose::FrameText, frame_xf: Affine, col: Color32, depth: usize) {
+        if depth > MAX_TABLE_GRIDLINE_DEPTH {
+            return;
+        }
+        for t in &ft.tables {
+            for &(a, b) in &t.gridlines {
+                (self.emit)(col, frame_xf * a, frame_xf * b);
+            }
+            for s in &t.strokes {
+                if (!s.stroke.weight.is_finite() || self.doc.resolve_color(&s.stroke.color, s.stroke.tint).is_none())
+                    && s.a.x.is_finite()
+                    && s.a.y.is_finite()
+                    && s.b.x.is_finite()
+                    && s.b.y.is_finite()
+                    && s.a != s.b
+                {
+                    (self.emit)(col, frame_xf * s.a, frame_xf * s.b);
+                }
+            }
+            for c in t.cells.iter().filter(|c| c.graphic.is_none()) {
+                if let Some(cft) = c.text.frames.first() {
+                    self.collect_frame(cft, frame_xf * Affine::translate(c.origin.to_vec2()), col, depth + 1);
+                }
+            }
+        }
+        for n in &ft.notes {
+            if let Some(nft) = n.text.frames.first() {
+                self.collect_frame(nft, frame_xf * Affine::translate(n.origin.to_vec2()), col, depth + 1);
+            }
+        }
+        for o in &ft.objects {
+            self.collect_anchored(&o.object.item, frame_xf * Affine::translate(o.origin.to_vec2()), depth + 1);
+        }
+    }
+
+    fn collect_anchored(&mut self, it: &Item, parent_xf: Affine, depth: usize) {
+        if depth > MAX_TABLE_GRIDLINE_DEPTH || it.hidden || self.doc.layer(it.layer).is_some_and(|l| !l.visible) || self.visiting.contains(&it.id) {
+            return;
+        }
+        self.visiting.push(it.id);
+        if it.is_group() {
+            let next_xf = parent_xf * it.xf;
+            for c in it.shown_children() {
+                self.collect_anchored(c, next_xf, depth + 1);
+            }
+        } else if let Some(tf) = it.text_frame().filter(|tf| tf.options.path.is_none())
+            && self.doc.story(tf.story).is_some_and(|s| story_table_hint(self.doc, tf.story, s).any)
+        {
+            let cs = self.cache.get_on(self.doc, tf.story, compose::ShownOn::Own);
+            if let Some(ft) = cs.frame(it.id) {
+                self.collect_frame(ft, parent_xf * self.doc.text_xf(it), layer_color(self.doc, it), depth + 1);
+            }
+        }
+        self.visiting.pop();
+    }
+}
+
+struct GridlineCanvas<'a> {
+    painter: &'a egui::Painter,
+    xf: &'a Xf,
+    doc: &'a Document,
+    cache: &'a compose::Cache,
+    spread_bounds: DRect,
+}
+
+fn draw_item_table_gridlines(g: &GridlineCanvas<'_>, it: &Item, a: Affine, shown_on: compose::ShownOn, depth: usize) {
+    if depth > PORT_GROUP_DEPTH || it.hidden || g.doc.layer(it.layer).is_some_and(|l| !l.visible) {
+        return;
+    }
+    if it.is_group() {
+        let next_xf = a * it.xf;
+        for c in it.shown_children() {
+            draw_item_table_gridlines(g, c, next_xf, shown_on, depth + 1);
+        }
+        return;
+    }
+    let Some(tf) = it.text_frame().filter(|tf| tf.options.path.is_none()) else {
+        return;
+    };
+    let Some(story) = g.doc.story(tf.story) else {
+        return;
+    };
+    let hint = story_table_hint(g.doc, tf.story, story);
+    if !hint.any {
+        return;
+    }
+    let inner = it.inner_bounds();
+    let base = 36.0 + 0.25 * inner.width().max(inner.height()).max(0.0);
+    let pad = hint.max_width.max(base);
+    let clip = g.painter.clip_rect();
+    let frame_in_view = if pad.is_finite() {
+        let expanded = if hint.anchored_overflow {
+            inner.inflate(pad, pad)
+        } else if g.doc.frame_vertical(it) {
+            inner.inflate(36.0, pad)
+        } else {
+            inner.inflate(pad, 36.0)
+        };
+        in_view(g.xf, clip, (a * it.xf).transform_rect_bbox(expanded), EDGE_MARGIN)
+    } else {
+        true
+    };
+    if !frame_in_view && !(hint.anchored_overflow && in_view(g.xf, clip, g.spread_bounds, EDGE_MARGIN)) {
+        return;
+    }
+    let cs = g.cache.get_on(g.doc, tf.story, shown_on);
+    let Some(ft) = cs.frame(it.id) else {
+        return;
+    };
+    let hair_w = hair(g.painter);
+    let mut collector = GridlineCollector {
+        doc: g.doc,
+        cache: g.cache,
+        visiting: vec![it.id],
+        emit: |seg_col: Color32, p0: Point, p1: Point| {
+            let q0 = g.xf.to_screen(p0);
+            let q1 = g.xf.to_screen(p1);
+            if q0.x.is_finite() && q0.y.is_finite() && q1.x.is_finite() && q1.y.is_finite() && Rect::from_two_pos(q0, q1).expand(1.0).intersects(clip)
+            {
+                g.painter.line_segment([q0, q1], Stroke::new(hair_w, seg_col.gamma_multiply(0.4)));
+            }
+        },
+    };
+    collector.collect_frame(ft, a * g.doc.text_xf(it), layer_color(g.doc, it), 0);
+}
+
 /// Non-printing gridlines for table cell boundaries without visible strokes in text frame `it` (#3954).
+#[cfg(test)]
 pub(super) fn table_gridlines(doc: &Document, cache: &compose::Cache, it: &Item) -> Vec<(Point, Point)> {
     let Some(tf) = it.text_frame().filter(|tf| tf.options.path.is_none()) else { return vec![] };
     let Some(story) = doc.story(tf.story) else { return vec![] };
-    if story.tables.is_empty() && story.notes.iter().all(|n| n.text.tables.is_empty()) {
+    if !story_table_hint(doc, tf.story, story).any {
         return vec![];
     }
     let cs = cache.get(doc, tf.story, None);
     let Some(ft) = cs.frame(it.id) else { return vec![] };
     let mut out = Vec::new();
-    collect_frame_table_gridlines(ft, designcraft_geom::Vec2::ZERO, 0, &mut out);
+    let mut collector = GridlineCollector { doc, cache, visiting: vec![it.id], emit: |_, a, b| out.push((a, b)) };
+    collector.collect_frame(ft, Affine::IDENTITY, layer_color(doc, it), 0);
     out
 }
 

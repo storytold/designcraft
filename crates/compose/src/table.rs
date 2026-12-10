@@ -63,7 +63,7 @@ pub struct TableFrag {
     /// Repeated header and footer rows in the fragment, each with its top and bottom.
     pub repeated_rows: Vec<(usize, f64, f64)>,
     pub strokes: Vec<StrokeSeg>,
-    /// Non-printing cell boundaries where no visible border stroke is drawn (frame inner space).
+    /// Non-printing cell boundaries without a visible border stroke (`weight <= 0`, NaN, or `[None]` swatch), in frame inner space.
     pub gridlines: Vec<(Point, Point)>,
     /// Index of the fragment's (glyph-less) line in the frame's lines.
     pub line: usize,
@@ -547,7 +547,6 @@ pub(crate) fn place_table(
             }
             let relaid = relaid_for(cur, &frag_rows);
             emit(
-                doc,
                 table,
                 anchor,
                 pi,
@@ -587,7 +586,7 @@ pub(crate) fn place_table(
     }
     place_rows(body_end..nr, &mut y, false, &mut frag_rows);
     let relaid = relaid_for(cur, &frag_rows);
-    emit(doc, table, anchor, pi, &frag_rows, &heights, &colx, col.x0 + x_off, top, y, first_frag, true, (&layouts, &relaid), &owners, cur, col, out);
+    emit(table, anchor, pi, &frag_rows, &heights, &colx, col.x0 + x_off, top, y, first_frag, true, (&layouts, &relaid), &owners, cur, col, out);
     cur.last_baseline = Some(y);
     cur.last_descent = 0.0;
     cur.pending = o.space_after;
@@ -623,7 +622,6 @@ fn clip_overset(lay: &CellLayout, clip_height: f64) -> Arc<ComposedStory> {
 /// fragment's page (by cell index).
 #[allow(clippy::too_many_arguments)]
 fn emit(
-    doc: &Document,
     table: &Table,
     anchor: usize,
     pi: usize,
@@ -718,7 +716,7 @@ fn emit(
             });
         }
     }
-    let (strokes, gridlines) = fragment_strokes(doc, table, rows, heights, colx, (x0, bottom), owners);
+    let (strokes, gridlines) = fragment_strokes(table, rows, heights, colx, x0, bottom, owners);
     let ft = &mut out.frames[cur.fi];
     let line = ft.lines.len();
     let h = bottom - top;
@@ -919,10 +917,6 @@ fn push_boundary_stroke(
     *previous = Some(source);
 }
 
-fn stroke_draws(doc: &Document, s: &CellStroke) -> bool {
-    s.is_visible() && s.weight.is_finite() && doc.resolve_color(&s.color, s.tint).is_some()
-}
-
 fn push_gridline(gridlines: &mut Vec<(Point, Point)>, prev: &mut bool, a: Point, b: Point) {
     if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite() || a == b {
         *prev = false;
@@ -942,12 +936,12 @@ fn push_gridline(gridlines: &mut Vec<(Point, Point)>, prev: &mut bool, a: Point,
 /// Visit each displayed grid boundary once, including boundaries between repeated headers /
 /// footers and nonadjacent source body rows. Interior lines within a merged owner are omitted.
 fn fragment_strokes(
-    doc: &Document,
     table: &Table,
     rows: &[(usize, f64, bool)],
     heights: &[f64],
     colx: &[f64],
-    (x0, bottom): (f64, f64),
+    x0: f64,
+    bottom: f64,
     owners: &[(usize, usize)],
 ) -> (Vec<StrokeSeg>, Vec<(Point, Point)>) {
     let nc = table.ncols();
@@ -988,7 +982,7 @@ fn fragment_strokes(
             let (p0, p1) = (Point::new(a.min(b), y), Point::new(a.max(b), y));
             let edge = boundary_stroke(table, above, below, 2, 0, pattern);
             push_boundary_stroke(&mut strokes, &mut previous, p0, p1, edge);
-            if edge.is_none_or(|(s, _, _)| !stroke_draws(doc, s)) {
+            if edge.is_none_or(|(s, _, _)| !s.is_visible()) {
                 push_gridline(&mut gridlines, &mut prev_grid, p0, p1);
             } else {
                 prev_grid = false;
@@ -1017,7 +1011,7 @@ fn fragment_strokes(
             let (p0, p1) = (Point::new(x, y), Point::new(x, y + height));
             let edge = boundary_stroke(table, left, right, 3, 1, if body.contains(&r) { column_stroke } else { None });
             push_boundary_stroke(&mut strokes, &mut previous, p0, p1, edge);
-            if edge.is_none_or(|(s, _, _)| !stroke_draws(doc, s)) {
+            if edge.is_none_or(|(s, _, _)| !s.is_visible()) {
                 push_gridline(&mut gridlines, &mut prev_grid, p0, p1);
             } else {
                 prev_grid = false;
