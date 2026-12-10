@@ -3,7 +3,7 @@ use std::io::{Cursor, Read};
 use designcraft_doc::build::NewDocument;
 use designcraft_doc::geom::Rect;
 use designcraft_doc::vars::{TextVariable, VarKind, var_char};
-use designcraft_doc::{Article, ChangeMark, Document, ItemId, ParaFormat, SpreadRef, Story, StoryId, Table};
+use designcraft_doc::{Article, ChangeMark, Document, ExportTag, ItemId, ParaFormat, ParagraphStyle, SpreadRef, Story, StoryId, Table};
 use designcraft_epub::{EpubOptions, FixedPage, export_epub, export_fixed_epub};
 
 #[test]
@@ -110,6 +110,33 @@ fn a_book_language_override_leaves_the_text_read_in_its_own_language() {
     let opts = EpubOptions { language: "sw".into(), ..opts };
     let nav = entry(export_epub(&doc, &opts).unwrap(), "OEBPS/nav.xhtml");
     assert!(inherited(&nav, "Contents").starts_with("en"), "{nav}");
+}
+
+#[test]
+fn each_heading_of_a_story_gets_its_own_language_in_the_contents() {
+    let mut doc = Document::new(&NewDocument::default());
+    doc.styles_mut().paragraph.push(ParagraphStyle {
+        name: "Chapter".into(),
+        based_on: None,
+        next_style: None,
+        para: Default::default(),
+        chars: Default::default(),
+        shortcut: String::new(),
+    });
+    doc.styles_mut().export_tags.insert("p:Chapter".into(), ExportTag { tag: "h1".into(), ..Default::default() });
+    let headings = [("Erstes Kapitel", "German: 2006 Reform"), ("Second chapter", "English: USA"), ("Troisième", "French")];
+    let text = headings.map(|(words, _)| words).join("\n");
+    let (_, id) = add(&mut doc, 36.0, &text, "German: 2006 Reform");
+    let story = doc.story_mut(id).unwrap();
+    story.paras.iter_mut().for_each(|p| p.style = "Chapter".into());
+    for (words, language) in headings {
+        let at = text.find(words).unwrap();
+        story.format_chars(at..at + words.len(), |f| f.over.language = Some(language.into()));
+    }
+    let nav = entry(export_epub(&doc, &EpubOptions::default()).unwrap(), "OEBPS/nav.xhtml");
+    for ((words, _), tag) in headings.into_iter().zip(["de", "en", "fr"]) {
+        assert!(inherited(&nav, words).starts_with(tag), "{words}: {nav}");
+    }
 }
 
 #[test]

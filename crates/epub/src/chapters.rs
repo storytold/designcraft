@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use super::css::{export_mapping, para_classes};
 use super::html::Block;
 #[cfg(test)]
@@ -107,23 +109,25 @@ pub(crate) fn toc_entries(
         }
         let Some(st) = doc.story(*sid) else { continue };
         let spans = doc.visible_spans(st);
-        let first =
-            st.para_ranges().into_iter().enumerate().map(|(pi, r)| (pi, label(&Document::visible_text(st, &spans, r)))).find(|(_, t)| !t.is_empty());
+        // Once per story: finding them again for each entry would be quadratic.
+        let paras = st.para_ranges();
+        let runs: Vec<_> = st.runs().collect();
+        let first = paras.iter().enumerate().map(|(pi, r)| (pi, label(&Document::visible_text(st, &spans, r.clone())))).find(|(_, t)| !t.is_empty());
         if let Some((pi, first)) = first {
             let target = format!("s{k}");
-            if let Some(tag) = paragraph_language(doc, st, pi, root) {
+            if let Some(tag) = paragraph_language(doc, st, &paras, &runs, pi, root) {
                 languages.insert(target.clone(), tag);
             }
             firsts.push((target, first, 1));
         }
-        for (pi, r) in st.para_ranges().iter().enumerate() {
+        for (pi, r) in paras.iter().enumerate() {
             let Some(pf) = st.paras.get(pi) else { continue };
             let (tag, _) = export_mapping(&doc.styles, &pf.style, false, &pc);
             let Some(level) = heading_level(tag).filter(|l| *l <= 3) else { continue };
             let text = label(&Document::visible_text(st, &spans, r.clone()));
             if !text.is_empty() {
                 let target = format!("s{k}-p{pi}");
-                if let Some(tag) = paragraph_language(doc, st, pi, root) {
+                if let Some(tag) = paragraph_language(doc, st, &paras, &runs, pi, root) {
                     languages.insert(target.clone(), tag);
                 }
                 headings.push((target, text, level));
@@ -133,13 +137,22 @@ pub(crate) fn toc_entries(
     if headings.is_empty() { firsts } else { headings }
 }
 
-/// The language most of the shown text of `st`'s paragraph `pi` is in.
-fn paragraph_language(doc: &Document, st: &Story, pi: usize, root: Option<&str>) -> Option<String> {
-    let para = st.para_ranges().get(pi)?.clone();
+/// The language most of the shown text of `st`'s paragraph `pi` is in; `paras` and `runs` are
+/// the story's.
+fn paragraph_language(
+    doc: &Document,
+    st: &Story,
+    paras: &[Range<usize>],
+    runs: &[(Range<usize>, &story::CharFormat)],
+    pi: usize,
+    root: Option<&str>,
+) -> Option<String> {
+    let para = paras.get(pi)?;
     let base = doc.styles.resolve_para(st.paras.get(pi)?).1;
     let outer = designcraft_doc::language_tag(&base.language).or(root);
     let mut chars = BTreeMap::new();
-    for (r, f) in st.runs() {
+    let first = runs.partition_point(|(r, _)| r.end <= para.start);
+    for (r, f) in runs.iter().skip(first).take_while(|(r, _)| r.start < para.end) {
         let (start, end) = (r.start.max(para.start), r.end.min(para.end));
         if start >= end || doc.hides_run(&base, f) {
             continue;
