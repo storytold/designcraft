@@ -2,8 +2,9 @@ use std::io::{Cursor, Read};
 
 use designcraft_doc::build::NewDocument;
 use designcraft_doc::geom::Rect;
+use designcraft_doc::story::TABLE_ANCHOR;
 use designcraft_doc::vars::{TextVariable, VarKind, var_char};
-use designcraft_doc::{Article, ChangeMark, Document, ExportTag, ItemId, ParaFormat, ParagraphStyle, SpreadRef, Story, StoryId, Table};
+use designcraft_doc::{Article, ChangeMark, Document, ExportTag, ItemId, OBJECT_MARK, ParaFormat, ParagraphStyle, SpreadRef, Story, StoryId, Table};
 use designcraft_epub::{EpubOptions, FixedPage, export_epub, export_fixed_epub};
 
 #[test]
@@ -106,6 +107,11 @@ fn a_book_language_override_leaves_the_text_read_in_its_own_language() {
     let nav = entry(fixed_copy, "OEBPS/nav.xhtml");
     assert!(inherited(&nav, "Pages").starts_with("en"), "{nav}");
 
+    // A typed heading counts as the content's, even when it reads like the default.
+    let typed = EpubOptions { toc_title: Some("Table des matières".into()), ..opts.clone() };
+    let nav = entry(export_epub(&doc, &typed).unwrap(), "OEBPS/nav.xhtml");
+    assert!(inherited(&nav, "Table des").starts_with("de"), "{nav}");
+
     // There is no contents title in Swahili, so the English one is written.
     let opts = EpubOptions { language: "sw".into(), ..opts };
     let nav = entry(export_epub(&doc, &opts).unwrap(), "OEBPS/nav.xhtml");
@@ -137,6 +143,36 @@ fn each_heading_of_a_story_gets_its_own_language_in_the_contents() {
     for ((words, _), tag) in headings.into_iter().zip(["de", "en", "fr"]) {
         assert!(inherited(&nav, words).starts_with(tag), "{words}: {nav}");
     }
+}
+
+#[test]
+fn object_marks_do_not_count_as_text_in_any_language() {
+    let mut doc = Document::new(&NewDocument::default());
+    let text = format!("Title{}", OBJECT_MARK.to_string().repeat(200));
+    let (_, id) = add(&mut doc, 36.0, &text, "German: 2006 Reform");
+    doc.story_mut(id).unwrap().format_chars(0..5, |f| f.over.language = Some("English: USA".into()));
+    let opf = package(export_epub(&doc, &EpubOptions::default()).unwrap());
+    assert!(opf.contains(">en"), "{opf}");
+    // With the book mostly German, the entry is still read as English.
+    add(&mut doc, 120.0, GERMAN, "German: 2006 Reform");
+    let nav = entry(export_epub(&doc, &EpubOptions::default()).unwrap(), "OEBPS/nav.xhtml");
+    assert!(inherited(&nav, "Title").starts_with("en"), "{nav}");
+}
+
+#[test]
+fn a_paragraph_holding_only_a_table_does_not_count() {
+    let mut doc = Document::new(&NewDocument::default());
+    let (_, id) = add(&mut doc, 36.0, "", "German: 2006 Reform");
+    let mut table = Table::new(1, 1, 1, 0, 0, 200.0);
+    table.cells[0].text = Story::with_text(StoryId(0), "English", ParaFormat::default());
+    table.cells[0].text.format_chars(0..7, |f| f.over.language = Some("English: USA".into()));
+    let story = doc.story_mut(id).unwrap();
+    story.insert_table(0, table);
+    // More spaces beside the anchor than there are letters in the cell.
+    story.insert(TABLE_ANCHOR.len_utf8(), "        ");
+    story.format_chars(0..story.len(), |f| f.over.language = Some("German: 2006 Reform".into()));
+    let opf = package(export_epub(&doc, &EpubOptions::default()).unwrap());
+    assert!(opf.contains(">en"), "{opf}");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use super::chapters::{chapter_file, link_across_chapters, split_chapters};
+use super::chapters::{chapter_file, is_marker, link_across_chapters, split_chapters};
 use super::css::stylesheet_with;
 use super::fonts::font_file;
 use super::html::{Body, body_html};
@@ -8,6 +8,7 @@ use super::markup::{EpubError, language_tag, story_markup, xml_attr, xml_text};
 use super::nav::tag_languages;
 use super::story_writer::{MAX_DEPTH, MAX_VARIABLE_BYTES, expand_variables, visible_table};
 use super::{BTreeMap, Block, Document, EpubOptions, reading_order};
+use designcraft_doc::story::TABLE_ANCHOR;
 use designcraft_doc::{ENDNOTE_REF, FOOTNOTE_REF, Story};
 
 /// The table of contents' title in `language` (a BCP 47 tag or a language name's code), English
@@ -37,8 +38,12 @@ fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTre
     let (feet, ends) = (marks(FOOTNOTE_REF), marks(ENDNOTE_REF));
     for (para, format) in story.para_ranges().into_iter().zip(&story.paras) {
         let base = doc.styles.resolve_para(format).1;
+        let text = story.text.get(para.clone()).unwrap_or_default();
+        let table = visible_table(doc, story, format, &base, &para, text);
+        // The writer leaves out a paragraph that only holds a table's anchor and spaces.
+        let only_table = table.is_some() && text.chars().all(|c| c == TABLE_ANCHOR || c.is_whitespace());
         let first = runs.partition_point(|(r, _)| r.end <= para.start);
-        for (r, f) in runs.iter().skip(first).take_while(|(r, _)| r.start < para.end) {
+        for (r, f) in runs.iter().skip(first).take_while(|(r, _)| !only_table && r.start < para.end) {
             if doc.hides_run(&base, f) {
                 continue;
             }
@@ -58,9 +63,8 @@ fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTre
             }
             tally(doc, text.get(from..).unwrap_or_default(), tag, chars, left);
         }
-        let text = story.text.get(para.clone()).unwrap_or_default();
         if depth < MAX_DEPTH
-            && let Some(table) = visible_table(doc, story, format, &base, &para, text)
+            && let Some(table) = table
         {
             for cell in &table.cells {
                 count_languages(doc, &cell.text, depth + 1, chars, left);
@@ -73,9 +77,9 @@ fn count_languages(doc: &Document, story: &Story, depth: usize, chars: &mut BTre
 /// language, so the values are expanded even without a tag.
 fn tally(doc: &Document, text: &str, tag: Option<&'static str>, chars: &mut BTreeMap<&'static str, usize>, left: &mut usize) {
     let n = if text.chars().any(|c| designcraft_doc::vars::var_index(c).is_some()) {
-        expand_variables(doc, text, left).chars().count()
+        expand_variables(doc, text, left).chars().filter(|c| !is_marker(*c)).count()
     } else {
-        text.chars().count()
+        text.chars().filter(|c| !is_marker(*c)).count()
     };
     if n > 0
         && let Some(tag) = tag
@@ -232,16 +236,17 @@ pub fn export_epub(doc: &Document, opts: &EpubOptions) -> Result<Vec<u8>, EpubEr
             })
             .collect()
     };
-    let heading = opts.toc_title.as_deref().filter(|value| !value.trim().is_empty()).unwrap_or(contents_title(&language));
+    let typed = opts.toc_title.as_deref().filter(|value| !value.trim().is_empty());
+    let heading = typed.unwrap_or(contents_title(&language));
     // A default title is in the book's language, or English where there is none for it; one typed
     // by the user counts as the content's.
     let english = lang == "en" || lang.starts_with("en-");
-    let heading_lang = if heading == contents_title("en") && !english {
-        "en"
-    } else if heading == contents_title(&language) {
-        lang
-    } else {
+    let heading_lang = if typed.is_some() {
         content_lang
+    } else if heading == contents_title("en") && !english {
+        "en"
+    } else {
+        lang
     };
     let mut resources = Vec::new();
     let css = stylesheet_with(doc, &opts.generic_families, &opts.fonts);

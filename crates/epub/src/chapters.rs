@@ -88,6 +88,12 @@ pub(crate) fn heading_level(tag: &str) -> Option<u8> {
     tag.strip_prefix('h').and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=6).contains(n))
 }
 
+/// A private-use character standing for something other than text (an anchored object, a table, a
+/// note, a break).
+pub(crate) fn is_marker(c: char) -> bool {
+    ('\u{E000}'..='\u{E0FF}').contains(&c)
+}
+
 /// Table of contents entries (target, label, level): the `h1`–`h3` paragraphs of the stories in
 /// reading order, or, in a document without headings, each story's first paragraph (level 1).
 /// `languages` gets the language of each target's label, `root` being that of text without one.
@@ -98,7 +104,7 @@ pub(crate) fn toc_entries(
     languages: &mut BTreeMap<String, String>,
 ) -> Vec<(String, String, u8)> {
     let pc = para_classes(&doc.styles);
-    let label = |t: &str| -> String { t.chars().filter(|c| !('\u{E000}'..='\u{E0FF}').contains(c)).take(80).collect::<String>().trim().to_string() };
+    let label = |t: &str| -> String { t.chars().filter(|c| !is_marker(*c)).take(80).collect::<String>().trim().to_string() };
     let mut headings = Vec::new();
     let mut firsts = Vec::new();
     for (k, b) in order.iter().enumerate() {
@@ -158,7 +164,7 @@ fn paragraph_language(
             continue;
         }
         if let Some(tag) = designcraft_doc::language_tag(&doc.styles.resolve_char(&base, f).language).or(outer) {
-            *chars.entry(tag).or_insert(0) += st.text.get(start..end).map_or(0, |t| t.chars().count());
+            *chars.entry(tag).or_insert(0) += st.text.get(start..end).map_or(0, |t| t.chars().filter(|c| !is_marker(*c)).count());
         }
     }
     chars.into_iter().max_by_key(|(_, n)| *n).map(|(tag, _)| tag.to_owned())
