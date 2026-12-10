@@ -191,7 +191,9 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
                 f = f.help(Help::Text(help.clone().into()));
             }
             f.show(ui, |ui, _| {
-                find_text_field(ui, d, key, &tr(caption), lang, grep, find_field);
+                // With an empty Find what and a Find Format, `find.change` decodes Change to via Text metachars.
+                let field_grep = grep && (find_field || !find_formatted || !d.s("find").is_empty());
+                find_text_field(ui, d, key, &tr(caption), lang, field_grep, find_field);
             });
         }
         field(ui, &tr("Search:"), "scope", |ui| {
@@ -395,7 +397,7 @@ const GREP_OTHER: &[SpecialItem] = &[("Nonjoiner", "~j")];
 
 const GREP_WILDCARDS: &[SpecialItem] = &[
     ("Any Digit", r"\d"),
-    ("Any Letter", r"[\l\u]"),
+    ("Any Letter", r"\p{L}"),
     ("Any Character", "."),
     ("Any White Space", r"\s"),
     ("Any Horizontal White Space", r"\h"),
@@ -1207,6 +1209,11 @@ mod tests {
         {
             assert!(designcraft_compose::grep::Grep::new(code, Default::default()).is_ok(), "invalid GREP find token {code:?}");
         }
+        let any_letter = GREP_WILDCARDS.iter().find(|&&(label, _)| label == "Any Letter").map(|&(_, code)| code).unwrap();
+        let any_letter_re = designcraft_compose::grep::Grep::new(any_letter, Default::default()).unwrap();
+        let sample = "Azǅ中文5.";
+        let matched: Vec<&str> = any_letter_re.find_all(sample, usize::MAX).unwrap().into_iter().map(|r| &sample[r]).collect();
+        assert_eq!(matched, ["A", "z", "ǅ", "中", "文"]);
 
         for &(_, code) in
             GREP_TOP_SPECIALS.iter().chain(grep_special_groups(false).iter().flat_map(|(_, items)| items.iter())).chain(GREP_FOUND.iter())
@@ -1235,5 +1242,38 @@ mod tests {
             assert_ne!(out, code, "Text token {code:?} stayed raw");
             assert_eq!(s.execute("find.find", &json!({"find": code, "grep": false})).unwrap().as_array().map(Vec::len), Some(1), "find {code:?}");
         }
+    }
+
+    /// With empty Find what and a Find Format in GREP mode, `find.change` decodes Change to via Text metachars; the
+    /// Change picker follows that dialect and switches back to GREP (with Found groups) once Find what is nonempty.
+    #[test]
+    fn find_change_grep_empty_find_with_format_uses_text_change_picker() {
+        let mut app = kit::app(1, false);
+        let frame = app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "Keep X End"})).unwrap();
+        let sid = designcraft_doc::StoryId(frame["story"].as_u64().unwrap());
+        app.run("style.character.create", json!({"name": "Emph"})).unwrap();
+        app.run("find.change", json!({"find": "X", "change": "", "charStyle": "Emph"})).unwrap();
+
+        let mut h = open(app, "findChange", json!({"grep": true, "findFormat": {"charStyle": "Emph"}}));
+        kit::click(&mut h, BUTTON, "Insert Special Character for Change", 0);
+        assert!(h.query_by_role_and_label(Role::MenuItem, "Paragraph Return (^p)").is_some());
+        assert!(h.query_by_role_and_label(Role::MenuItem, r"Paragraph Return (\r)").is_none());
+        assert!(h.query_by_role_and_label(Role::MenuItem, "Found").is_none());
+        kit::click(&mut h, MENU_ITEM, "Paragraph Return (^p)", 0);
+        assert_eq!(kit::draft(&h).s("change"), "^p");
+
+        kit::click(&mut h, BUTTON, "Change All", 0);
+        assert_eq!(kit::draft(&h).s("status"), "1 replacement(s) made");
+        {
+            let st = h.state().session.doc().unwrap();
+            st.doc.check().unwrap();
+            assert_eq!(st.doc.story(sid).unwrap().text, "Keep \n End");
+        }
+
+        kit::type_and_commit(&mut h, "Find what:", 0, "End");
+        kit::click(&mut h, BUTTON, "Insert Special Character for Change", 0);
+        assert!(h.query_by_role_and_label(Role::MenuItem, r"Paragraph Return (\r)").is_some());
+        assert!(h.query_by_role_and_label(Role::MenuItem, "Found").is_some());
+        assert!(h.query_by_role_and_label(Role::MenuItem, "Paragraph Return (^p)").is_none());
     }
 }
