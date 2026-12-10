@@ -2105,11 +2105,7 @@ fn transform_set(s: &mut Session, p: &Value) -> Result<Value> {
         // The measured box (with Dimensions Include Stroke Weight, the stroke's outer edge) and
         // the geometry it pads.
         let geom = union_bounds(d, &ids);
-        let from = if with_stroke {
-            ids.iter().filter_map(|i| spread_bounds(d, *i, true)).reduce(|a, b| a.union(b)).unwrap_or(geom)
-        } else {
-            geom
-        };
+        let from = if with_stroke { ids.iter().filter_map(|i| spread_bounds(d, *i, true)).reduce(|a, b| a.union(b)).unwrap_or(geom) } else { geom };
         let pad = (geom.x0 - from.x0, geom.y0 - from.y0, from.x1 - geom.x1, from.y1 - geom.y1);
         let w = f64_or(p, "width", from.width()).max(0.01);
         let h = f64_or(p, "height", from.height()).max(0.01);
