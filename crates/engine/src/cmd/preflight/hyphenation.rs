@@ -6,14 +6,15 @@ use std::ops::Range;
 
 use designcraft_compose::hyphen;
 use designcraft_compose::shape::HIDDEN;
-use designcraft_doc::{CharFormat, CharProps, Document, ItemId, ParaProps, Story};
+use designcraft_doc::{CharFormat, CharProps, Document, FOOTNOTE_REF, ItemId, ParaProps, Story};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::Issue;
 
-/// By language without patterns: the first word found unhyphenated and the frame that shows it
-/// (`None`: a note's, a cell's or an unplaced story, which has no frame of its own).
-pub(super) type Found = BTreeMap<String, (Option<ItemId>, String)>;
+/// By language without patterns: the first word found unhyphenated, the frame that shows it
+/// (`None`: a note's, a cell's or an unplaced story, which has no frame of its own) and the
+/// language's name there. Keyed so that "Russian" and "ru" are one language.
+pub(super) type Found = BTreeMap<String, (Option<ItemId>, String, String)>;
 
 /// A story with the byte ranges of it that composition shows (conditional text that is switched
 /// off is not set) and its runs. Each is taken once per story, and only when a run asks for it.
@@ -31,6 +32,16 @@ impl<'a> StoryText<'a> {
 
     fn shown(&self) -> &[Range<usize>] {
         self.shown.get_or_init(|| self.d.visible_spans(self.story))
+    }
+
+    /// The texts of footnotes whose reference doesn't show, so composition doesn't set them.
+    pub(super) fn unshown_notes(&self) -> impl Iterator<Item = &'a Story> + '_ {
+        let anchors = self.story.text.match_indices(FOOTNOTE_REF);
+        self.story.notes.iter().zip(anchors).filter_map(|(note, (at, _))| {
+            let shown = self.shown();
+            let next = shown.get(shown.partition_point(|r| r.end <= at));
+            (!next.is_some_and(|r| r.start <= at)).then_some(&note.text)
+        })
     }
 
     /// The parts of the runs touching `range` that have No Break on, in order.
@@ -70,9 +81,15 @@ impl<'a> Paragraph<'a> {
     ) {
         let language = props.language.trim();
         let language = language.strip_prefix("$ID/").unwrap_or(language);
+        if props.no_break || is_no_language(language) || hyphen::Lang::for_language(&props.language).is_some() {
+            return;
+        }
+        let key = match designcraft_doc::language_tag(language) {
+            Some(tag) => designcraft_doc::language_subtag(tag).to_string(),
+            None => language.to_lowercase(),
+        };
         // One occurrence per language is enough; one with no frame to go to is replaced by one with.
-        let done = found.get(language).is_some_and(|(frame, _)| frame.is_some() || text.story.frames.is_empty());
-        if done || props.no_break || is_no_language(language) || hyphen::Lang::for_language(&props.language).is_some() {
+        if found.get(&key).is_some_and(|(frame, ..)| frame.is_some() || text.story.frames.is_empty()) {
             return;
         }
         let (range, para, base) = (self.range, self.props, self.base);
@@ -81,7 +98,7 @@ impl<'a> Paragraph<'a> {
         let Some(shown) = scan.text.get(word.text.clone()) else { return };
         // Overset text is in no frame.
         if let Some(&frame) = frames(word.source.clone()).first() {
-            found.insert(language.to_string(), (frame, shown.to_string()));
+            found.insert(key, (frame, shown.to_string(), language.to_string()));
         }
     }
 }
@@ -246,7 +263,7 @@ pub(super) fn issue(language: &str, word: &str, item: Option<u64>, page: Option<
 
 /// One issue per language in [`Found`].
 pub(super) fn report(d: &Document, found: Found, out: &mut Vec<Issue>) {
-    for (language, (item, word)) in found {
+    for (item, word, language) in found.into_values() {
         let page = item.and_then(|id| d.find(id).zip(d.item(id))).and_then(|(loc, it)| super::page_of(d, loc.spread, it, d.parent_xf(&loc)));
         out.push(issue(&language, &word, item.map(|i| i.0), page));
     }
@@ -299,6 +316,37 @@ mod tests {
     fn each_language_is_reported_once_per_document() {
         let found = warnings(&[("German", GERMAN), ("German", GERMAN), ("Klingon", GERMAN)], true);
         assert_eq!(found.len(), 2, "{found:?}");
+    }
+
+    #[test]
+    fn one_language_under_two_spellings_is_reported_once() {
+        for pair in [["Russian", "ru"], ["Klingon", "klingon"]] {
+            let found = warnings(&[(pair[0], GERMAN), (pair[1], GERMAN)], true);
+            assert_eq!(found.len(), 1, "{pair:?}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_note_whose_reference_is_hidden_is_not_quoted() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 300], "content": "text", "text": "ein"})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 3, "focus": 3})).unwrap();
+        s.execute("footnote.insert", &json!({"text": GERMAN})).unwrap();
+        s.execute("edit.selectAll", &json!({})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"language": "German"}})).unwrap();
+        s.execute("type.para", &json!({"hyphenate": true})).unwrap();
+        let count = |s: &mut Session| {
+            let report = s.execute("preflight.run", &json!({})).unwrap();
+            report["issues"].as_array().unwrap().iter().filter(|i| i["kind"] == "hyphenationUnavailable").count()
+        };
+        assert_eq!(count(&mut s), 1);
+        let end = 3 + designcraft_doc::FOOTNOTE_REF.len_utf8();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 3, "focus": end})).unwrap();
+        s.execute("condition.new", &json!({"name": "Hidden"})).unwrap();
+        s.execute("condition.apply", &json!({"name": "Hidden"})).unwrap();
+        s.execute("condition.options", &json!({"name": "Hidden", "visible": false})).unwrap();
+        assert_eq!(count(&mut s), 0);
     }
 
     #[test]

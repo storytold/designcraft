@@ -428,11 +428,15 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
         }
     }
     let mut unhyphenated = hyphenation::Found::new();
+    // Footnotes composition leaves out, filled when their story is walked, which is before them.
+    let mut unshown = std::collections::HashSet::new();
     // Nested note and cell text uses paragraph rules too.
     super::fonts::for_each_story(d, &mut |story| {
         let ranges = story.para_ranges();
         let runs: Vec<_> = story.runs().collect();
         let story_text = hyphenation::StoryText::new(d, story);
+        unshown.extend(story_text.unshown_notes().map(std::ptr::from_ref));
+        let set = !unshown.contains(&std::ptr::from_ref(story));
         // The byte ranges its frames show, asked for at the first warning that names a frame.
         let mut shown = None;
         for (pi, pf) in story.paras.iter().enumerate() {
@@ -468,7 +472,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
                 unsupported_typography
                     .insert(format!("Kinsoku priority `{}` is preserved, but push-in/push-out priority is not applied", para.kinsoku_type));
             }
-            let mut hyphenated = para.hyphenate.then(|| hyphenation::Paragraph::new(range, &para, &base));
+            let mut hyphenated = (set && para.hyphenate).then(|| hyphenation::Paragraph::new(range, &para, &base));
             // The runs this paragraph touches, found from the story's run list rather than by walking it again.
             let first_run = runs.partition_point(|(run, _)| run.end <= range.start);
             for (run, f) in runs.get(first_run..).unwrap_or_default().iter().take_while(|(run, _)| run.start < range.end) {
