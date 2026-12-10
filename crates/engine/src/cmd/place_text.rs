@@ -313,6 +313,7 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
     let mut following = 0;
     // How far the text had got when pages were last added, and how often in a row it got no further.
     let (mut reached, mut stalled) = (None, 0);
+    let mut capped = false;
     loop {
         let (overset, held, full, forced, rows) = fit(d, sid);
         let Some(at) = overset else { break };
@@ -359,7 +360,8 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
             break;
         }
         if added >= max_pages {
-            return Err(bad(cmd, format!("autoflow stopped after {max_pages} pages")));
+            capped = true;
+            break;
         }
         // Past the following pages, `page` is the document's last: autoflow adds pages at its end.
         let per_page = if vertical { 1 } else { d.page(page).map_or(1, |p| p.column_rects().len().max(1)) };
@@ -410,6 +412,11 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
             d.remove_item(f)?;
         }
         made.pop();
+    }
+    // Only an error when the text really fills them: one big first estimate can spend every page
+    // on text that no page can hold, and those pages are gone again by now.
+    if capped && added >= max_pages {
+        return Err(bad(cmd, format!("autoflow stopped after {max_pages} pages")));
     }
     Ok(added)
 }
@@ -748,15 +755,20 @@ mod reflow_tests {
 
     #[test]
     fn smart_text_reflow_adds_no_pages_for_a_graphic_no_page_can_hold() {
-        let mut s = Session::new();
-        s.execute("file.new", &json!({"pages": 1, "primaryTextFrame": true})).unwrap();
-        let sid = s.doc().unwrap().doc.settings.primary_story.expect("primary story");
-        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
-        s.execute("text.insert", &json!({"text": "Before\nAfter"})).unwrap();
-        let g = s.execute("frame.create", &json!({"rect": [0, 0, 100, 2000], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
-        s.execute("anchored.insert", &json!({"ids": [g], "story": sid.0, "pos": 7, "position": "inline"})).unwrap();
-        assert_eq!(pages_after_edits(&mut s), [1; 3]);
-        s.doc().unwrap().doc.check().unwrap();
+        // A long tail makes the first estimate ask for every page autoflow may add.
+        for tail in ["After".to_owned(), "word ".repeat(1000)] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 1, "primaryTextFrame": true})).unwrap();
+            let sid = s.doc().unwrap().doc.settings.primary_story.expect("primary story");
+            s.execute("prefs.set", &json!({"smartTextReflow": false})).unwrap();
+            s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+            s.execute("text.insert", &json!({"text": format!("Before\n{tail}")})).unwrap();
+            let g = s.execute("frame.create", &json!({"rect": [0, 0, 100, 2000], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+            s.execute("anchored.insert", &json!({"ids": [g], "story": sid.0, "pos": 7, "position": "inline"})).unwrap();
+            s.execute("prefs.set", &json!({"smartTextReflow": true})).unwrap();
+            assert_eq!(pages_after_edits(&mut s), [1; 3], "tail: {} bytes", tail.len());
+            s.doc().unwrap().doc.check().unwrap();
+        }
     }
 
     /// A table's rows move on while the story stays cut at the table itself: that is progress.
