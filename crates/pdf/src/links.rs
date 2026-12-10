@@ -364,9 +364,12 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
             continue;
         }
         let composed = cache.get(doc, *sid, None);
-        for (range, para) in st.para_ranges().into_iter().zip(&st.paras) {
+        let ranges = st.para_ranges();
+        // A track-deleted heading still has its text but no place in the table of contents.
+        let deleted = st.deleted_paras(&ranges);
+        for ((range, para), deleted) in ranges.into_iter().zip(&st.paras).zip(deleted) {
             let Some(e) = entries.get(para.style.as_str()) else { continue };
-            if headings >= MAX_TOC_ENTRIES || range.len() > MAX_TOC_LINE {
+            if deleted || headings >= MAX_TOC_ENTRIES || range.len() > MAX_TOC_LINE {
                 continue;
             }
             let Some(text) = st.text.get(range.clone()).map(designcraft_doc::toc_heading_text).filter(|t| !t.is_empty()) else { continue };
@@ -398,7 +401,7 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
     }));
     let title = usize::from(!toc.title.is_empty());
     for range in story.para_ranges().into_iter().skip(title).take(MAX_TOC_ENTRIES) {
-        if range.len() > MAX_TOC_LINE || !linked.overlapping(range.start, range.end).is_empty() {
+        if range.len() > MAX_TOC_LINE {
             continue;
         }
         let Some(written) = story.text.get(range.clone()) else { continue };
@@ -407,6 +410,10 @@ pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> T
         let Some(&page) = pages.last() else { continue };
         if pages.len() > 1 {
             pages.pop();
+        }
+        // The document's own link replaces ours, but the line still stands for its heading.
+        if !linked.overlapping(range.start, range.end).is_empty() {
+            continue;
         }
         out.links.push(Hyperlink {
             id: 0,

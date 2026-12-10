@@ -67,3 +67,36 @@ fn an_edited_line_is_not_linked() {
     s.execute("story.replaceRange", &json!({"story": toc.0, "start": at, "end": at + 1, "text": "X"})).unwrap();
     assert_eq!(destinations(&mut s, json!({})), [2]);
 }
+
+#[test]
+fn a_track_deleted_heading_takes_no_link() {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: false, ..NewDocument::default() });
+    let heading = ParagraphStyle { name: "Heading".into(), ..d.styles.paragraph[0].clone() };
+    d.styles_mut().paragraph.push(heading);
+    let layer = d.default_layer();
+    let mut first = None;
+    for spread in [1, 2] {
+        let rect = Rect::new(50.0, 50.0, 400.0, 200.0);
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(spread), rect, layer, "Body\nSummary\nBody", ParaFormat::default()).unwrap();
+        d.story_mut(sid).unwrap().paras[1].style = "Heading".into();
+        first.get_or_insert(sid);
+    }
+    let mut s = Session::new();
+    s.add_document(DocState::new(d, None));
+    s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1})).unwrap();
+    s.execute("changes.track", &json!({"on": true})).unwrap();
+    s.execute("text.select", &json!({"story": first.unwrap().0, "anchor": 5, "focus": 13})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    assert_eq!(destinations(&mut s, json!({})), [2]);
+}
+
+#[test]
+fn a_line_with_its_own_hyperlink_still_takes_its_heading() {
+    let mut s = session();
+    s.execute("toc.generate", &json!({"styles": ["Heading"], "page": 1, "pageNumbers": false})).unwrap();
+    let toc = s.doc().unwrap().doc.toc.as_ref().unwrap().story;
+    let at = s.doc().unwrap().doc.story(toc).unwrap().text.find("Summary").unwrap();
+    s.execute("text.select", &json!({"story": toc.0, "anchor": at, "focus": at + "Summary".len()})).unwrap();
+    s.execute("hyperlink.create", &json!({"page": 1})).unwrap();
+    assert_eq!(destinations(&mut s, json!({})), [0, 2]);
+}
