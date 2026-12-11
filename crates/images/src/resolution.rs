@@ -2,9 +2,11 @@
 //! it instead of assuming 72 ppi (#1991: a 600 px photo saved at 600 dpi places one inch wide).
 //! Delegates container resolution probes to `craft-image-codecs` (`file_resolution`, which reads
 //! JPEG Photoshop ResolutionInfo -> XMP -> EXIF -> JFIF, PNG eXIf, WebP EXIF, and classic TIFF;
-//! plus `exif_resolution`, `png_probe::pixels_per_meter`, and `bmp_probe::pixels_per_meter`),
-//! JPEG EXIF orientation to `craft-metadata`, and PSD `ResolutionInfo` to [`crate::psd`]. GIF and
-//! files without (usable) metadata report nothing and keep the pixel-is-a-point size.
+//! plus `exif_resolution`, `png_probe::pixels_per_meter`, and `bmp_probe::pixels_per_meter`) and
+//! PSD `ResolutionInfo` to [`crate::psd`]. JPEG EXIF orientation uses the shared strict APP1
+//! reader (`jpeg_probe::strict_exif_orientation`: `"Exif\0\0"` with complete segment bounds,
+//! before the first scan). GIF and files without (usable) metadata report nothing and keep the
+//! pixel-is-a-point size.
 
 /// Dots per inch in x and y, when the file carries usable resolution metadata.
 pub fn raster_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
@@ -25,10 +27,11 @@ pub fn raster_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
     Some(if (5..=8).contains(&orientation(bytes)) { (dpi.1, dpi.0) } else { dpi })
 }
 
-/// The EXIF/TIFF orientation (1–8) of `bytes`, or 1 when absent or unreadable.
-fn orientation(bytes: &[u8]) -> u16 {
+/// The EXIF/TIFF orientation (1–8) of `bytes`, or 1 when absent or unreadable. Decoding turns
+/// the pixels upright by it; a file embedded as it is still carries it.
+pub fn orientation(bytes: &[u8]) -> u16 {
     if bytes.starts_with(b"\xFF\xD8\xFF") {
-        return jpeg_orientation(bytes);
+        return craft_image_codecs::jpeg_probe::strict_exif_orientation(bytes);
     }
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return craft_image_codecs::png_probe::header(bytes).map_or(1, |(_, _, o)| o);
@@ -40,11 +43,6 @@ fn orientation(bytes: &[u8]) -> u16 {
         return craft_image_codecs::tiff_orientation(bytes);
     }
     1
-}
-
-/// EXIF orientation from a JPEG's first APP1 `"Exif\0\0"` segment before the first scan.
-fn jpeg_orientation(bytes: &[u8]) -> u16 {
-    craft_metadata::jpeg_segments(bytes).exif.as_deref().map_or(1, craft_image_codecs::exif_orientation)
 }
 
 /// PNG `pHYs` pixels-per-metre via the shared probe: meters -> dpi in `f64` (preserving exact

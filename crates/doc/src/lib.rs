@@ -26,13 +26,16 @@ pub mod flex;
 pub mod ids;
 pub mod index;
 pub mod item;
+pub mod items;
 pub mod mojikumi;
 pub mod notes;
+pub mod numbering;
 pub mod otf;
 pub mod page;
 pub mod ruby;
 pub mod selection;
 mod slice;
+pub mod stories;
 pub mod story;
 pub mod styles;
 mod swatch_refs;
@@ -49,8 +52,8 @@ pub use asset_data::{AssetData, LinkedSource, SourceKey, Unavailable, WeakAssetD
 pub use assets::{AssetIndex, find_same_asset, insert_asset, remap_story_assets, story_asset_refs};
 pub use attrs::*;
 pub use datamerge::{
-    DataField, DataFieldKind, DataMerge, DataSource, Delimiter, Fingerprint, MergeOptions, Placeholder, PlaceholderAnchor, PlaceholderRole,
-    SourceStatus,
+    DataField, DataFieldKind, DataMerge, DataSource, Delimiter, DelimiterOrigin, Fingerprint, MergeOptions, Placeholder, PlaceholderAnchor,
+    PlaceholderRole, SourceStatus,
 };
 pub use designcraft_color as color;
 pub use designcraft_geom as geom;
@@ -61,9 +64,14 @@ pub use flex::{FlexAlign, FlexDirection, FlexJustify, FlexLayout, FlexSize};
 pub use ids::*;
 pub use index::{INDEX_MARK, IndexRef};
 pub use item::*;
-pub use notes::{FOOTNOTE_REF, FOOTNOTE_TABLE, Footnote, FootnoteOptions};
+pub use items::{ItemFlags, ItemList};
+pub use notes::{
+    CustomMarks, FOOTNOTE_REF, FOOTNOTE_TABLE, Footnote, FootnoteOptions, MAX_CUSTOM_MARKS, MAX_MARK_CHARS, MAX_MARK_STYLE_CHARS, MarksAfter,
+    NoteMark,
+};
 pub use page::*;
 pub use selection::*;
+pub use stories::StoryMap;
 pub use story::*;
 pub use styles::*;
 pub use table::*;
@@ -502,7 +510,7 @@ fn is_origin(p: &[f64; 2]) -> bool {
     p[0] == 0.0 && p[1] == 0.0
 }
 
-/// The colours of new shapes (see [`DocSettings::new_object`]).
+/// The colours and stroke defaults of new shapes (see [`DocSettings::new_object`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NewObjectColors {
@@ -510,12 +518,126 @@ pub struct NewObjectColors {
     pub fill_tint: f32,
     pub stroke: String,
     pub stroke_tint: f32,
+    #[serde(skip_serializing_if = "is_default_stroke_weight")]
+    pub stroke_weight: f64,
+    #[serde(rename = "strokeType", skip_serializing_if = "is_default_stroke_type")]
+    pub stroke_type: StrokeType,
+    #[serde(skip_serializing_if = "is_default_stroke_align")]
+    pub stroke_align: StrokeAlign,
+    #[serde(skip_serializing_if = "is_default_cap")]
+    pub stroke_cap: Cap,
+    #[serde(skip_serializing_if = "is_default_join")]
+    pub stroke_join: Join,
+    #[serde(skip_serializing_if = "is_default_miter_limit")]
+    pub stroke_miter_limit: f64,
+    #[serde(skip_serializing_if = "is_default_arrowhead")]
+    pub stroke_start: Arrowhead,
+    #[serde(skip_serializing_if = "is_default_arrowhead")]
+    pub stroke_end: Arrowhead,
+    #[serde(skip_serializing_if = "is_default_gap_swatch")]
+    pub gap_swatch: String,
+    #[serde(skip_serializing_if = "is_one_f32")]
+    pub gap_tint: f32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gap_overprint: bool,
+}
+
+fn is_default_stroke_weight(w: &f64) -> bool {
+    *w == 1.0
+}
+
+fn is_default_stroke_type(t: &StrokeType) -> bool {
+    matches!(t, StrokeType::Solid)
+}
+
+fn is_default_stroke_align(a: &StrokeAlign) -> bool {
+    *a == StrokeAlign::Center
+}
+
+fn is_default_cap(c: &Cap) -> bool {
+    *c == Cap::Butt
+}
+
+fn is_default_join(j: &Join) -> bool {
+    *j == Join::Miter
+}
+
+fn is_default_miter_limit(m: &f64) -> bool {
+    *m == 4.0
+}
+
+fn is_default_arrowhead(a: &Arrowhead) -> bool {
+    *a == Arrowhead::None
+}
+
+fn is_default_gap_swatch(s: &str) -> bool {
+    s == designcraft_color::swatch::NONE
+}
+
+fn is_one_f32(v: &f32) -> bool {
+    *v == 1.0
 }
 
 impl Default for NewObjectColors {
-    /// No fill and a black stroke, as new documents have.
+    /// No fill and a 1 pt black stroke, as new documents have.
     fn default() -> Self {
-        NewObjectColors { fill: "[None]".into(), fill_tint: 1.0, stroke: "[Black]".into(), stroke_tint: 1.0 }
+        let s = Stroke::default();
+        NewObjectColors {
+            fill: "[None]".into(),
+            fill_tint: 1.0,
+            stroke: s.swatch,
+            stroke_tint: s.tint,
+            stroke_weight: s.weight,
+            stroke_type: s.kind,
+            stroke_align: s.align,
+            stroke_cap: s.cap,
+            stroke_join: s.join,
+            stroke_miter_limit: s.miter_limit,
+            stroke_start: s.start,
+            stroke_end: s.end,
+            gap_swatch: s.gap_swatch,
+            gap_tint: s.gap_tint,
+            gap_overprint: s.gap_overprint,
+        }
+    }
+}
+
+impl NewObjectColors {
+    /// The default stroke applied to newly drawn shapes and paths.
+    pub fn to_stroke(&self) -> Stroke {
+        Stroke {
+            swatch: self.stroke.clone(),
+            tint: self.stroke_tint,
+            weight: self.stroke_weight,
+            kind: self.stroke_type.clone(),
+            align: self.stroke_align,
+            cap: self.stroke_cap,
+            join: self.stroke_join,
+            miter_limit: self.stroke_miter_limit,
+            start: self.stroke_start,
+            end: self.stroke_end,
+            gap_swatch: self.gap_swatch.clone(),
+            gap_tint: self.gap_tint,
+            gap_overprint: self.gap_overprint,
+            ..Stroke::default()
+        }
+    }
+
+    /// Copy `s` into the stroke defaults for new shapes.
+    pub fn set_stroke(&mut self, s: &Stroke) {
+        self.stroke = s.swatch.clone();
+        self.stroke_tint = s.tint;
+        self.stroke_weight = s.weight;
+        self.stroke_type = s.kind.clone();
+        self.stroke_align = s.align;
+        self.stroke_cap = s.cap;
+        self.stroke_join = s.join;
+        self.stroke_miter_limit = s.miter_limit;
+        self.stroke_start = s.start;
+        self.stroke_end = s.end;
+        self.gap_swatch = s.gap_swatch.clone();
+        self.gap_tint = s.gap_tint;
+        self.gap_overprint = s.gap_overprint;
     }
 }
 
@@ -582,6 +704,15 @@ pub struct Layer {
     pub lock_guides: bool,
     #[serde(default)]
     pub suppress_wrap_when_hidden: bool,
+}
+
+impl Layer {
+    /// Do the objects on this layer wrap text? Those on a hidden layer too, unless the layer
+    /// suppresses their wrap (Layer Options › Suppress Text Wrap When Layer Is Hidden), as in
+    /// InDesign.
+    pub fn wraps_text(&self) -> bool {
+        self.visible || !self.suppress_wrap_when_hidden
+    }
 }
 
 fn yes() -> bool {
@@ -654,6 +785,15 @@ pub struct Asset {
     /// measured yet (`designcraft_render::shown_box` measures it when the graphic is drawn).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_box: Option<[f64; 4]>,
+    /// A Bounding Box crop's box as recorded when the PDF was placed: x0, y0, x1, y1 in the page's
+    /// user space (points, y up), which IDML writes as the graphic's `GraphicBounds` Left, Top,
+    /// Right and Bottom. A package read in gives the box its document recorded; placing or
+    /// relinking a file records the box measured on it, and updating a changed file keeps the box
+    /// while the new drawing fits in it. The placement's size and position were set against it, so
+    /// drawing takes it for the crop when it lies on the page and holds all the page draws
+    /// (`designcraft_render::shown_box`); a file that changed since is measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_recorded_box: Option<[f64; 4]>,
 }
 
 /// An asset's bytes for output ([`Asset::output_bytes`]) and what to tell the user about them.
@@ -858,7 +998,7 @@ pub struct Document {
     pub parents: Vec<Arc<Spread>>,
     /// Top of the list = frontmost layer (Layers panel order).
     pub layers: Vec<Layer>,
-    pub stories: BTreeMap<StoryId, Arc<Story>>,
+    pub stories: StoryMap,
     pub styles: Arc<Styles>,
     pub swatches: Vec<Swatch>,
     /// Swatches panel colour groups (folders), in panel order; swatches not in a group sit at
@@ -1388,6 +1528,37 @@ impl Document {
             if st.id != *sid {
                 return Err(DocError::Invalid(format!("story key {sid} != id {}", st.id)));
             }
+            // Caption references must be local, one-to-one, and target anchored text,
+            // including table cells, footnotes, and endnotes.
+            /// Validate one-to-one caption links within one text scope and its nested scopes.
+            fn check_captions(st: &Story, sid: StoryId) -> Result<()> {
+                let mut claimed_captions = std::collections::HashSet::new();
+                for obj in &st.objects {
+                    if let Some(caption) = obj.caption_id {
+                        if caption == obj.item.id || !matches!(obj.item.content, crate::Content::Graphic(_)) {
+                            return Err(DocError::Invalid(format!("invalid caption source {}", obj.item.id)));
+                        }
+                        let target = st
+                            .objects
+                            .iter()
+                            .find(|candidate| candidate.item.id == caption)
+                            .ok_or_else(|| DocError::Invalid(format!("caption {caption} not in story {sid}")))?;
+                        if !matches!(target.item.content, crate::Content::Text(_)) || !claimed_captions.insert(caption) {
+                            return Err(DocError::Invalid(format!("caption {caption} is not unique anchored text")));
+                        }
+                    }
+                }
+                for table in st.tables.values() {
+                    for cell in &table.cells {
+                        check_captions(&cell.text, sid)?;
+                    }
+                }
+                for note in st.notes.iter().chain(st.endnotes.iter()) {
+                    check_captions(&note.text, sid)?;
+                }
+                Ok(())
+            }
+            check_captions(st, *sid)?;
             for f in &st.frames {
                 let story = match frame_story.get(f) {
                     Some(story) => *story,
