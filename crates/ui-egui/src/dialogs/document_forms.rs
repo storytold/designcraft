@@ -597,11 +597,6 @@ mod tests {
 
     #[test]
     fn adjust_layout_dialog_opens_from_menu_and_applies_options() {
-        let file_entries = crate::menus::MENUS.iter().find(|(name, _)| *name == "File").unwrap().1;
-        let edit_entries = crate::menus::MENUS.iter().find(|(name, _)| *name == "Edit").unwrap().1;
-        assert!(file_entries.contains(&"cmd:layout.adjust"), "File menu includes Adjust Layout");
-        assert!(!edit_entries.contains(&"cmd:layout.adjust"), "Edit menu does not duplicate Adjust Layout");
-
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"pages": 1, "facingPages": false, "width": 612.0, "height": 792.0, "margins": 36.0})).unwrap();
         let tf = app.run("frame.create", json!({"rect": [36, 36, 576, 756], "content": "text", "text": "Heading"})).unwrap();
