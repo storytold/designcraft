@@ -681,12 +681,8 @@ mod framework {
             ui.data_mut(|d| d.insert_temp(sel_key, c));
         }
         ui.add_space(6.0);
-        if let Some(path) = rows
-            .iter()
-            .find(|r| r["asset"].as_u64().or_else(|| r["story"].as_u64()) == chosen)
-            .and_then(|r| r["path"].as_str())
-            .filter(|path| !path.is_empty())
-        {
+        let selected = chosen.and_then(|aid| rows.iter().find(|r| row_id(r) == Some(aid)));
+        if let Some(path) = selected.and_then(|r| r["path"].as_str()).filter(|path| !path.is_empty()) {
             // A selected link stays distinguishable even if two rows truncate to the same prefix: its whole path, wrapped
             // in the panel's width (measured there and shown at that width, so no room the flow around it leaves
             // unbounded lets it run past the panel's edge).
@@ -697,7 +693,44 @@ mod framework {
             shown.show_at(ui, sub(at, 0.0, 0.0, width, height));
             ui.add_space(6.0);
         }
+        if let Some(meta) = selected.and_then(|r| r.get("metadata")).and_then(Value::as_object) {
+            show_metadata(ui, meta, &tr);
+        }
         link_actions(app, ui, &rows, chosen);
+    }
+
+    /// Wrapped embedded metadata lines (EXIF/IPTC/XMP) for the selected link.
+    fn show_metadata(ui: &mut egui::Ui, meta: &serde_json::Map<String, Value>, tr: &impl Fn(&str) -> String) {
+        let mut lines = Vec::new();
+        for (key, label) in [
+            ("title", "Title"),
+            ("headline", "Headline"),
+            ("creator", "Creator"),
+            ("description", "Description"),
+            ("copyright", "Copyright"),
+            ("dateCreated", "Date Created"),
+        ] {
+            if let Some(val) = meta.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                lines.push(format!("{}: {val}", tr(label)));
+            }
+        }
+        if let Some(words) = meta.get("keywords").and_then(Value::as_array) {
+            let joined: Vec<&str> = words.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()).collect();
+            if !joined.is_empty() {
+                lines.push(format!("{}: {}", tr("Keywords"), joined.join(", ")));
+            }
+        }
+        if lines.is_empty() {
+            return;
+        }
+        let width = ui.available_width();
+        for line in lines {
+            let mut shown = Text::new(line).role(TypeRole::Caption).shade(Shade::Muted);
+            let height = shown.measure_in(ui, Proposal::Width(width)).y;
+            let at = block(ui, height);
+            shown.show_at(ui, sub(at, 0.0, 0.0, width, height));
+        }
+        ui.add_space(6.0);
     }
 
     pub(super) fn info_panel(app: &mut DesignApp, ui: &mut egui::Ui) {
@@ -1175,6 +1208,42 @@ mod ui223_links_tests {
             assert_last_command(h.state(), "links.goTo", json!({"asset": assets[1].0}));
             assert_eq!(h.state().session.active().unwrap().selection.items, vec![items[1]]);
         }
+    }
+
+    #[test]
+    fn ui_links_panel_shows_embedded_metadata_for_selected_asset() {
+        let (mut app, _, assets) = graphics();
+        {
+            let doc = Arc::make_mut(&mut app.session.doc_mut().unwrap().doc);
+            let meta_asset = Arc::make_mut(doc.assets.get_mut(&assets[0]).unwrap());
+            meta_asset.metadata = Some(designcraft_doc::ImageMetadata {
+                title: Some("Harbour Dawn".into()),
+                headline: Some("Morning Catch".into()),
+                creator: Some("Jane Doe".into()),
+                description: Some("Fishing boats at sunrise".into()),
+                copyright: Some("© 2026 Jane Doe".into()),
+                date_created: Some("2026-05-01T06:30:00".into()),
+                keywords: vec!["harbour".into(), "dawn".into()],
+            });
+        }
+        let mut h = harness(app);
+        assert!(h.query_by_label("Creator: Jane Doe").is_none(), "no metadata before a link is selected");
+
+        click(&mut h, "studio-a/photo.svg");
+        for expected in [
+            "Title: Harbour Dawn",
+            "Headline: Morning Catch",
+            "Creator: Jane Doe",
+            "Description: Fishing boats at sunrise",
+            "Copyright: © 2026 Jane Doe",
+            "Date Created: 2026-05-01T06:30:00",
+            "Keywords: harbour, dawn",
+        ] {
+            assert!(h.query_by_label(expected).is_some(), "expected `{expected}` in Links panel");
+        }
+
+        click(&mut h, "studio-b/photo.svg");
+        assert!(h.query_by_label("Creator: Jane Doe").is_none(), "selecting a link without metadata hides metadata lines");
     }
 }
 

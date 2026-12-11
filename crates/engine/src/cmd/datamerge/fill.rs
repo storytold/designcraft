@@ -628,15 +628,19 @@ fn add_image_asset(doc: &mut designcraft_doc::Document, image: LoadedImage, fiel
     let fresh = AssetId(doc.alloc());
     let name = image.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| field.to_string());
     let link = options.link_images.then(|| image.path.to_string_lossy().into_owned());
+    let raw = image.bytes.embedded_bytes().map_or(&[][..], |b| b.as_slice());
+    let mime = designcraft_render::image_mime(raw).to_string();
+    let metadata = designcraft_images::extract_metadata(raw);
     doc.add_asset(Asset {
         id: fresh,
         name,
-        mime: designcraft_render::image_mime(image.bytes.embedded_bytes().map_or(&[][..], |b| b.as_slice())).to_string(),
+        mime,
         link,
         // The cached buffer is shared with every other record naming this file, rather than
         // copied per record (#1595).
         data: image.bytes,
         pixels: Some(image.pixels),
+        metadata,
         ..Default::default()
     })
 }
