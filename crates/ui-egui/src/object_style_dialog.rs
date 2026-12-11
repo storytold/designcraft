@@ -363,7 +363,8 @@ fn settings(app: &DesignApp, d: &Dialog) -> Vec<String> {
         // Optical Margin Alignment when it is on, and Story Direction where it shows.
         let mut parts = Vec::new();
         if d.b("omOn") {
-            parts.push(format!("{} {} pt", tr("Optical Margin Alignment"), d.s("omSize")));
+            let size = d.n("omSize").unwrap_or(designcraft_doc::OpticalMargin::DEFAULT_SIZE);
+            parts.push(format!("{} {size} pt", tr("Optical Margin Alignment")));
         }
         // A style that sets no direction (null) shows none.
         if story_direction_shown(app, d) && d.fields.get("storyDirection").is_some_and(Value::is_string) {
@@ -1101,7 +1102,8 @@ mod tests {
         open_edit(&mut app, "Hung").unwrap();
         let d = app.ui.dialog.clone().unwrap();
         let lines = settings(&app, &d);
-        assert!(lines.iter().any(|l| l.contains("Optical Margin Alignment")), "{lines:?}");
+        // The size shows with the setting (a number field, not a text one).
+        assert!(lines.iter().any(|l| l.contains("Optical Margin Alignment 18 pt")), "{lines:?}");
         assert!(!lines.iter().any(|l| l.contains("Story Direction")), "{lines:?}");
     }
 
