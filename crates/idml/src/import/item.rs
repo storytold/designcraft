@@ -170,8 +170,6 @@ impl<'r> Importer<'r> {
         // own ParentStory is then an empty story (#3522). We read the TextPath here but don't
         // commit it yet; read_content will decide whether to use it based on whether the
         // frame's own ParentStory has text.
-        // Capture the TextPath's story ID for later comparison in read_content.
-        let _textpath_story_self = model_item.text_path().map(|tp| tp.parent_story().unwrap_or("n").to_string());
         if let Some(tp) = model_item.text_path() {
             let story_self = tp.parent_story().unwrap_or("n").to_string();
             if let Some(story) = self.story_ids.get(&story_self).copied() {
@@ -363,8 +361,8 @@ impl<'r> Importer<'r> {
                 // When body text wins over a DIFFERENT path story, path options should NOT be kept.
                 // If it's the SAME story (text on path), keep the path options.
                 let same_story = textpath_story_self.as_ref().map(|tps| tps == &story_self).unwrap_or(false);
-                let final_options = if path_from_textpath.is_some() && !same_story { TextFrameOptions { path: None, ..options } } else { options };
-                item.content = Content::Text(TextFrame { story, options: final_options });
+                let path = if same_story { path_from_textpath } else { None };
+                item.content = Content::Text(TextFrame { story, options: TextFrameOptions { path, ..options } });
                 self.ctx.threads.push((
                     id,
                     story_self,

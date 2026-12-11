@@ -5129,6 +5129,42 @@ fn text_frame_with_both_body_and_path_text_keeps_body() {
     assert!(warnings.iter().any(|w| w.contains("type on path") && w.contains("dropping path text")), "warns about dropped path text: {:?}", warnings);
 }
 
+/// A TextFrame whose TextPath child names the frame's own, non-empty story: the text is
+/// set along the path, not in the frame's rectangle, and the frame stays in the thread.
+#[test]
+fn text_frame_and_text_path_sharing_a_story_keep_the_path() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_text.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <TextFrame Self="f" ParentStory="text">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="300 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="text" PathAlignment="CenterPathAlignment" StartBracket="12" EndBracket="200"/>
+    </TextFrame>
+  </Spread>
+</idPkg:Spread>"#;
+    let text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="text"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along the curve</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let d = import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", spread), ("Stories/Story_text.xml", text)])).unwrap();
+    let item = &d.spreads[0].items[0];
+    let tf = item.text_frame().expect("the path is a text frame");
+    let pt = tf.options.path.as_ref().expect("the text follows the path");
+    assert!((pt.start - 12.0).abs() < 1e-6, "{pt:?}");
+    assert_eq!(d.stories[&tf.story].text, "Along the curve", "the shared story is kept");
+    assert!(d.stories[&tf.story].frames.contains(&item.id), "the frame is threaded into the shared story");
+}
+
 /// Based on Parent travels as the parent pages' `AppliedMaster`; a cycle in a file is broken on
 /// import with a warning.
 #[test]
