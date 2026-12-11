@@ -208,6 +208,7 @@ pub(crate) fn form(id: &str) -> Option<Form> {
         "print" => Some(super::export_forms::PRINT),
         "colorSettings" => Some(super::document_forms::COLOR_SETTINGS),
         "documentSetup" => Some(super::document_forms::DOCUMENT_SETUP),
+        "adjustLayout" => Some(super::document_forms::ADJUST_LAYOUT),
         "fileInfo" => Some(super::document_forms::FILE_INFO),
         "findChange" => Some(super::find_forms::FIND_CHANGE),
         "findFont" => Some(super::find_forms::FIND_FONT),

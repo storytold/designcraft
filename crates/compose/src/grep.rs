@@ -289,13 +289,11 @@ pub fn translate(pattern: &str) -> Result<String, GrepError> {
     Ok(out)
 }
 
-/// Rewrite a GREP change-to string into an expansion template: `$0`…`$9` are groups; `\r` `\n`
-/// `\t`, `~` codes, any other `$` and `\` + any other character are literal text.
-pub fn translate_replacement(s: &str) -> String {
+fn translate_replacement_inner(s: &str, expand_groups: bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut it = s.chars().peekable();
     let lit = |out: &mut String, c: char| {
-        if c == '$' {
+        if expand_groups && c == '$' {
             out.push_str("$$");
         } else {
             out.push(c);
@@ -318,7 +316,7 @@ pub fn translate_replacement(s: &str) -> String {
                 None => out.push('~'),
             },
             // `$1abc` is group 1 then "abc"; a `$` before anything but a digit is literal.
-            '$' => match it.peek().copied().filter(char::is_ascii_digit) {
+            '$' if expand_groups => match it.peek().copied().filter(char::is_ascii_digit) {
                 Some(d) => {
                     it.next();
                     out.push_str("${");
@@ -331,6 +329,18 @@ pub fn translate_replacement(s: &str) -> String {
         }
     }
     out
+}
+
+/// Rewrite a GREP change-to string into an expansion template: `$0`…`$9` are groups; `\r` `\n`
+/// `\t`, `~` codes, any other `$` and `\` + any other character are literal text.
+pub fn translate_replacement(s: &str) -> String {
+    translate_replacement_inner(s, true)
+}
+
+/// Decode a GREP change-to string directly to literal text (with no capture expansion, e.g. for
+/// a format-only GREP Find/Change with no search pattern).
+pub fn translate_literal_replacement(s: &str) -> String {
+    translate_replacement_inner(s, false)
 }
 
 /// Matching options.
@@ -606,5 +616,10 @@ mod tests {
         let t = std::time::Instant::now();
         assert!(g.find_all(&text, usize::MAX).is_err());
         assert!(t.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn literal_replacement_decodes_escapes_without_group_expansion() {
+        assert_eq!(translate_literal_replacement(r"$0$1~S\r\n\t\$\\~q\"), format!("$0$1\u{A0}\n{}\t$\\~q\\", story::FORCED_LINE_BREAK));
     }
 }

@@ -935,8 +935,13 @@ pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_pag
 pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, left_page: bool) -> Option<Exclusion> {
     let g = it.graphic()?;
     let shown = g.shown_bounds(it.inner_bounds())?;
-    let e = wrap_exclusion(&g.wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &g.wrap)), xf, inv, left_page);
-    Some(nothing_visible_wraps_nothing(doc, it, &g.wrap, e))
+    // A custom boundary of a graphic is in the graphic's own space (InDesign stores it there).
+    let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
+    if let Some(path) = &g.wrap.path {
+        wrap.to_mut().path = Some(path.transformed(g.xf));
+    }
+    let e = wrap_exclusion(&wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf, inv, left_page);
+    Some(nothing_visible_wraps_nothing(doc, it, &wrap, e))
 }
 
 /// Visual text-wrap boundary polylines for `it` in spread space (empty when `it.wrap.mode == None`
@@ -1652,7 +1657,7 @@ pub fn compose(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &Compo
     compose_with_db(doc, story, frames, opts, FontDb::global())
 }
 
-struct SubstitutionInput<'a, 's> {
+struct SubstitutionInput<'a, 's, 'd> {
     doc: &'a Document,
     story: &'a Story,
     range: Range<usize>,
@@ -1668,6 +1673,8 @@ struct SubstitutionInput<'a, 's> {
     endnote_start: &'a dyn Fn() -> u32,
     /// Where document-wide numbering starts (read only when a cross-reference needs them).
     starts: &'a dyn Fn() -> &'s designcraft_doc::numbering::NumberStarts,
+    /// The cross-reference destinations read so far in this composition.
+    targets: &'a designcraft_doc::generated::XrefTargets<'d>,
 }
 
 /// Endnote references, anchored-object marks and cross-reference marks in a stretch of story text.
@@ -1721,9 +1728,22 @@ impl MarkCounts {
     }
 }
 
-fn paragraph_substitution(input: SubstitutionInput<'_, '_>) -> SubstCtx {
-    let SubstitutionInput { doc, story, range: prange, props: pp, frame: cur_frame, opts, var_story, var_cache, notes, marks, endnote_start, starts } =
-        input;
+fn paragraph_substitution(input: SubstitutionInput<'_, '_, '_>) -> SubstCtx {
+    let SubstitutionInput {
+        doc,
+        story,
+        range: prange,
+        props: pp,
+        frame: cur_frame,
+        opts,
+        var_story,
+        var_cache,
+        notes,
+        marks,
+        endnote_start,
+        starts,
+        targets,
+    } = input;
     let var_values = if var_story {
         let page = opts.page.or_else(|| cur_frame.and_then(|f| f.page));
         // A parent page itself (not composed for one of the pages it applies to).
@@ -1764,7 +1784,7 @@ fn paragraph_substitution(input: SubstitutionInput<'_, '_>) -> SubstCtx {
         }
     }
     if !story.xrefs.is_empty() {
-        sub.xrefs = xref::texts_after(doc, story, prange.clone(), marks.xrefs, opts.xrefs.as_deref(), starts);
+        sub.xrefs = xref::texts_after(targets, story, prange.clone(), marks.xrefs, opts.xrefs.as_deref(), starts);
     }
     if notes.active() {
         notes.number_refs(doc, prange.clone(), cur_frame.and_then(|f| f.page), &mut sub);
@@ -3910,6 +3930,7 @@ fn compose_run(
     let hyph_exceptions = doc.hyphenation_exception_map();
     let mut list_counter = ListCounter::default();
     // Document-wide numbering starts: from the options, or built once when this story needs them.
+    let targets = designcraft_doc::generated::XrefTargets::new(doc);
     let starts_cell = std::cell::OnceCell::new();
     let starts = || -> &designcraft_doc::numbering::NumberStarts {
         starts_cell.get_or_init(|| opts.starts.clone().unwrap_or_else(|| Arc::new(doc.number_starts())))
@@ -4084,6 +4105,7 @@ fn compose_run(
             marks: marks_before.get(pi).copied().unwrap_or_default(),
             endnote_start: &|| starts().endnote(story.id),
             starts: &starts,
+            targets: &targets,
         });
         sub.page_names_from = page_relays.from.get(pi).cloned().unwrap_or_default();
         #[cfg(test)]
@@ -6720,6 +6742,15 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
 pub const MAX_DROP_CAP_LINES: u32 = 25;
 pub const MAX_DROP_CAP_CHARS: u32 = 150;
 
+/// The character-style ranges composition lays over paragraph `prange` of `text` under the
+/// text's own formatting: its drop cap's, nested and GREP styles, in application order (a later
+/// range wins where two set the same attribute). Nested line styles are left out: they follow
+/// the composed lines.
+pub fn paragraph_style_overlays(text: &str, prange: Range<usize>, pp: &ParaProps, vertical: bool) -> Vec<(Range<usize>, String)> {
+    let drop_end = drop_cap_end(text, prange.clone(), pp, vertical);
+    shape::style_overlays(text, prange, &pp.nested_styles, &pp.grep_styles, (drop_end, &pp.drop_cap_style))
+}
+
 /// Byte where paragraph `prange`'s drop cap ends: after its first `drop_cap_chars` characters
 /// (code points, as InDesign counts them, spaces included), extended to the end of the grapheme
 /// cluster they end in so a letter keeps its combining marks; all of them in a shorter paragraph.
@@ -7814,7 +7845,21 @@ pub fn highlight_quads(l: &Line, s: usize, e: usize, past_end: bool) -> Vec<[Poi
 /// Caret geometry for story byte `pos`: (frame index, x, baseline, ascent, descent).
 /// A stacked warichu row reports that row's baseline and em, not the parent line's.
 pub fn caret(cs: &ComposedStory, pos: usize) -> Option<(usize, f64, f64, f64, f64)> {
-    let (fi, l) = caret_line(cs, pos)?;
+    caret_held(cs, pos, false)
+}
+
+/// [`caret`], except that with `held` a caret at a soft line break stays on the line that ends
+/// there instead of moving to the start of the next one (End put it there).
+pub fn caret_held(cs: &ComposedStory, pos: usize, held: bool) -> Option<(usize, f64, f64, f64, f64)> {
+    let held_line = held
+        .then(|| {
+            cs.frames
+                .iter()
+                .enumerate()
+                .find_map(|(fi, ft)| ft.lines.iter().find(|l| l.range.end == pos && l.range.start < pos && !l.last_in_para).map(|l| (fi, l)))
+        })
+        .flatten();
+    let (fi, l) = held_line.or_else(|| caret_line(cs, pos))?;
     // In the drop cap the caret is as tall as it.
     if let Some(dc) = l.drop_cap
         && pos < dc.end

@@ -59,6 +59,25 @@ fn menu_bounds(h: &egui_kittest::Harness<'static, test_window::Window>, label: &
         .min_by(|a, b| a.area().total_cmp(&b.area()))
 }
 
+/// File ▸ Adjust Layout… in the menu bar opens the Adjust Layout dialog, and Edit does not list it. (The Properties panel's
+/// own Adjust Layout button is a button, not a menu row.)
+#[test]
+fn the_file_menu_adjust_layout_row_opens_the_dialog() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.ui.language = "en".into();
+    app.run("file.new", json!({})).unwrap();
+    let mut h = test_window::open_stepped(app, vec2(1440.0, 900.0), 1.0, 0.05);
+    let menu_row = |h: &egui_kittest::Harness<'static, test_window::Window>| {
+        h.query_all_by_label_contains("Adjust Layout").find(|node| node.accesskit_node().role() == Role::MenuItem).map(|node| node.rect())
+    };
+    open_menu(&mut h, "Edit");
+    assert!(menu_row(&h).is_none(), "Edit does not list Adjust Layout");
+    open_menu(&mut h, "File");
+    let rect = menu_row(&h).unwrap_or_else(|| panic!("File lists Adjust Layout…: {}", menus_seen(&h, "Adjust Layout")));
+    test_window::click_at(&mut h, rect.center());
+    assert_eq!(h.state().app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("adjustLayout"));
+}
+
 /// Successor of `oversized_edit_menu_scrolls_to_preferences`: in a window shorter than the Edit menu the menu stays inside the
 /// window, clicking in it does not dismiss it, its last row (Preferences…) is brought into view by scrolling, and a click on it opens
 /// Preferences.

@@ -348,6 +348,7 @@ mod image_content_cache_tests {
             image_conversions: 0,
             pdfs: HashMap::new(),
             variants: HashMap::new(),
+            kept_layers: HashMap::new(),
             has_optional_content: false,
             pdf_preparations: 0,
             layer_error: None,
@@ -412,6 +413,31 @@ mod image_content_cache_tests {
         surface.finish();
         page.finish();
         assert!(writer.finish().is_ok());
+    }
+    #[test]
+    fn a_refused_kept_layer_choice_is_not_prepared_again() {
+        let mut doc = Document::new(&Default::default());
+        let cache = Cache::new();
+        let opts = PdfOptions::default();
+        let content = "/OC /a BDC 0 0 1 rg 0 0 100 100 re f EMC";
+        let source = registration_tests::assemble(&[
+            "<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[5 0 R]>>>>".into(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Properties<</a 5 0 R>>>>/Contents 4 0 R>>".into(),
+            format!("<</Length {}>>\nstream\n{content}\nendstream", content.len()),
+            "<</Type/OCG/Name(Hidden)>>".into(),
+        ]);
+        let id = asset(&mut doc, source, "a.pdf");
+        let mut ex = exporter(&doc, &cache, &opts);
+        // The PDF has no layer called "Elsewhere": the choice is refused, whatever is drawn after it.
+        let (hide, named) = (vec!["Elsewhere".to_string()], vec!["Elsewhere".to_string()]);
+        assert!(!ex.takes_kept_layers(id, &hide, &named));
+        let first = ex.pdf_preparations;
+        assert!(first > 0);
+        for _ in 0..3 {
+            assert!(!ex.takes_kept_layers(id, &hide, &named));
+        }
+        assert_eq!(ex.pdf_preparations, first, "a refusal is remembered");
     }
     #[test]
     fn exact_bytes_reuse_conversion_under_real_hash_collisions() {

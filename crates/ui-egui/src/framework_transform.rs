@@ -724,10 +724,17 @@ fn unit_kind(unit: Unit) -> Option<UnitKind> {
 /// A length in points as the app writes and reads it in a document unit: `format_measure` and `parse_measure`, the
 /// spelling of every measurement field of the app (`3p6`, `2c4`, `12 pt + 1p`). Empty text is no value.
 #[derive(Clone)]
-struct MeasureCodec {
+pub(crate) struct MeasureCodec {
     unit: Unit,
     /// The value is derived (automatic leading): it shows in parentheses, as "(14.4 pt)".
     derived: bool,
+}
+
+impl MeasureCodec {
+    /// The codec of a length shown in `unit` as the app writes it.
+    pub(crate) fn new(unit: Unit) -> Self {
+        Self { unit, derived: false }
+    }
 }
 
 impl Codec for MeasureCodec {
