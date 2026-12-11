@@ -14,7 +14,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Generate Static Caption",
         ["Object", "Captions"],
         None,
-        "{text?: template (default \"{name}\"; variables {name} {path} {altText} {label} {ppi} {dimensions} {format}), position?: below|above|left|right, offset? (pt, 0), height? (pt, 24), style?: paragraph style, live?: bool (kept current as the source changes), ids?} → {ids}",
+        "{text?: template (default \"{name}\"; variables {name} {path} {altText} {label} {ppi} {dimensions} {format} {title} {creator} {author} {description} {headline} {copyright} {dateCreated} {keywords}), position?: below|above|left|right, offset? (pt, 0), height? (pt, 24), style?: paragraph style, live?: bool (kept current as the source changes), ids?} → {ids}",
         has_selection,
         caption
     )]
@@ -24,6 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
 fn variable(d: &Document, it: &Item, xf: designcraft_geom::Affine, name: &str) -> String {
     let g = it.graphic();
     let asset = g.and_then(|g| d.assets.get(&g.asset));
+    let meta = asset.and_then(|a| a.metadata.as_ref());
     match name {
         "name" => asset.map(|a| a.name.clone()).unwrap_or_default(),
         "path" => asset.and_then(|a| a.link.clone()).unwrap_or_default(),
@@ -40,6 +41,13 @@ fn variable(d: &Document, it: &Item, xf: designcraft_geom::Affine, name: &str) -
             }
             _ => String::new(),
         },
+        "title" => meta.and_then(|m| m.title.clone()).unwrap_or_default(),
+        "creator" | "author" => meta.and_then(|m| m.creator.clone()).unwrap_or_default(),
+        "description" => meta.and_then(|m| m.description.clone()).unwrap_or_default(),
+        "headline" => meta.and_then(|m| m.headline.clone()).unwrap_or_default(),
+        "copyright" => meta.and_then(|m| m.copyright.clone()).unwrap_or_default(),
+        "dateCreated" => meta.and_then(|m| m.date_created.clone()).unwrap_or_default(),
+        "keywords" => meta.map(|m| m.keywords.join(", ")).unwrap_or_default(),
         _ => String::new(),
     }
 }
@@ -297,5 +305,120 @@ mod tests {
         s.commit_interaction().unwrap();
         assert_eq!(s.doc().unwrap().doc.stories[&sid].text, "Photo: First");
         assert_caret_inside(&s, sid);
+    }
+
+    fn png_with_xmp(xmp: Option<&str>) -> Vec<u8> {
+        let base = designcraft_images::png_from_rgba(2, 2, vec![128; 16]).unwrap();
+        let Some(xmp) = xmp else { return base };
+        let mut data = b"XML:com.adobe.xmp\0\0\0\0\0".to_vec();
+        data.extend_from_slice(xmp.as_bytes());
+        let mut crc = 0xffff_ffffu32;
+        for &b in b"iTXt".iter().chain(&data) {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            }
+        }
+        let mut chunk = Vec::with_capacity(data.len() + 12);
+        chunk.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(b"iTXt");
+        chunk.extend_from_slice(&data);
+        chunk.extend_from_slice(&(!crc).to_be_bytes());
+        let split = base.len() - 12;
+        let mut out = Vec::with_capacity(base.len() + chunk.len());
+        out.extend_from_slice(&base[..split]);
+        out.extend_from_slice(&chunk);
+        out.extend_from_slice(&base[split..]);
+        out
+    }
+
+    fn xmp_packet(title: &str, headline: &str, creator: &str, desc: &str, rights: &str, date: &str, keywords: &[&str]) -> String {
+        let kw: String = keywords.iter().map(|k| format!("<rdf:li>{k}</rdf:li>")).collect();
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Headline="{headline}" photoshop:DateCreated="{date}"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">{title}</rdf:li></rdf:Alt></dc:title><dc:creator><rdf:Seq><rdf:li>{creator}</rdf:li></rdf:Seq></dc:creator><dc:description><rdf:Alt><rdf:li xml:lang="x-default">{desc}</rdf:li></rdf:Alt></dc:description><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">{rights}</rdf:li></rdf:Alt></dc:rights><dc:subject><rdf:Bag>{kw}</rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>"#
+        )
+    }
+
+    #[test]
+    fn embedded_image_metadata_drives_captions_links_list_relink_and_roundtrip() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let xmp1 = xmp_packet(
+            "Harbour Dawn",
+            "Morning Catch",
+            "Jane Doe",
+            "Boats at sunrise",
+            "© 2026 Jane Doe",
+            "2026-05-01T06:30:00",
+            &["harbour", "dawn"],
+        );
+        let img1 = png_with_xmp(Some(&xmp1));
+        let placed = s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(&img1), "name": "harbour.png"})).unwrap();
+        let id = placed["id"].as_u64().unwrap();
+        let aid = placed["asset"].as_u64().unwrap();
+
+        // Static caption resolves all embedded metadata fields and the {author} alias.
+        let stat = s
+            .execute(
+                "object.caption",
+                &json!({
+                    "ids": [id],
+                    "text": "{title} | {headline} | {creator}/{author} | {description} | {copyright} | {dateCreated} | {keywords}"
+                }),
+            )
+            .unwrap();
+        let stat_id = designcraft_doc::ItemId(stat["ids"][0].as_u64().unwrap());
+        let stat_story = s.doc().unwrap().doc.item(stat_id).unwrap().text_frame().unwrap().story;
+        assert_eq!(
+            s.doc().unwrap().doc.stories[&stat_story].text,
+            "Harbour Dawn | Morning Catch | Jane Doe/Jane Doe | Boats at sunrise | © 2026 Jane Doe | 2026-05-01T06:30:00 | harbour, dawn"
+        );
+
+        // links.list exposes the extracted metadata.
+        let links = s.execute("links.list", &json!({})).unwrap();
+        let row = links.as_array().unwrap().iter().find(|r| r["asset"] == aid).unwrap();
+        assert_eq!(row["metadata"]["title"], "Harbour Dawn");
+        assert_eq!(row["metadata"]["headline"], "Morning Catch");
+        assert_eq!(row["metadata"]["creator"], "Jane Doe");
+        assert_eq!(row["metadata"]["description"], "Boats at sunrise");
+        assert_eq!(row["metadata"]["copyright"], "© 2026 Jane Doe");
+        assert_eq!(row["metadata"]["dateCreated"], "2026-05-01T06:30:00");
+        assert_eq!(row["metadata"]["keywords"], json!(["harbour", "dawn"]));
+
+        // Live caption updates automatically when relinked and clears on an image without metadata.
+        let live = s.execute("object.caption", &json!({"ids": [id], "text": "{headline}: {creator} ({copyright})", "live": true})).unwrap();
+        let live_id = designcraft_doc::ItemId(live["ids"][0].as_u64().unwrap());
+        let live_text = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            d.stories[&d.item(live_id).unwrap().text_frame().unwrap().story].text.clone()
+        };
+        assert_eq!(live_text(&s), "Morning Catch: Jane Doe (© 2026 Jane Doe)");
+
+        let xmp2 = xmp_packet("Dusk", "Evening Return", "John Roe", "Quiet pier", "CC-BY", "2026-05-02T19:00:00", &[]);
+        let img2 = png_with_xmp(Some(&xmp2));
+        s.execute("links.relinkFiles", &json!({"asset": aid, "files": [{"name": "dusk.png", "base64": crate::cmd::base64_encode(&img2)}]})).unwrap();
+        assert_eq!(live_text(&s), "Evening Return: John Roe (CC-BY)");
+
+        // Native save + reopen preserves embedded metadata.
+        let saved = s.execute("file.serialize", &json!({})).unwrap();
+        let mut reopened = Session::new();
+        reopened.execute("file.openBytes", &json!({"name": "cap.designcraft", "base64": saved["base64"]})).unwrap();
+        let reopened_links = reopened.execute("links.list", &json!({})).unwrap();
+        let reopened_row = reopened_links.as_array().unwrap().iter().find(|r| r["asset"] == aid).unwrap();
+        assert_eq!(reopened_row["metadata"]["headline"], "Evening Return");
+        assert_eq!(reopened_row["metadata"]["creator"], "John Roe");
+
+        // Relinking to an image without metadata degrades gracefully to empty fields and omits metadata in links.list.
+        let plain = png_with_xmp(None);
+        s.execute("links.relinkFiles", &json!({"asset": aid, "files": [{"name": "plain.png", "base64": crate::cmd::base64_encode(&plain)}]}))
+            .unwrap();
+        assert_eq!(live_text(&s), ":  ()");
+        let plain_links = s.execute("links.list", &json!({})).unwrap();
+        let plain_row = plain_links.as_array().unwrap().iter().find(|r| r["asset"] == aid).unwrap();
+        assert!(plain_row.get("metadata").is_none());
+
+        // Undo restores the previous relink and live caption in one step.
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(live_text(&s), "Evening Return: John Roe (CC-BY)");
     }
 }

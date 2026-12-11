@@ -524,6 +524,7 @@ impl<'r> Importer<'r> {
             uri.as_deref().and_then(|p| p.rsplit(['/', '\\']).next()).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| "image".into());
         let fresh = AssetId(self.alloc());
         let link_path = uri.filter(|p| p.contains('/') || p.contains('\\'));
+        let metadata = if preview.is_some() { None } else { designcraft_images::extract_metadata(&data) };
         let mut asset = Asset {
             page,
             id: fresh,
@@ -535,6 +536,7 @@ impl<'r> Importer<'r> {
             pdf_crop,
             pdf_recorded_box,
             proxy,
+            metadata,
             ..Default::default()
         };
         if let Some((link, _, _, _)) = &read_from {
