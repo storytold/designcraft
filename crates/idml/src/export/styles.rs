@@ -452,8 +452,7 @@ fn push_story_preferences(el: &mut El, os: &designcraft_doc::ObjectStyle) {
         let mut pref = crate::xml::from_craft(
             craft_idml::model::StoryPreference {
                 optical_margin_alignment: om.on,
-                optical_margin_size: designcraft_doc::OpticalMargin::clamp_size(om.size)
-                    .unwrap_or(designcraft_doc::OpticalMargin::DEFAULT_SIZE),
+                optical_margin_size: designcraft_doc::OpticalMargin::clamp_size(om.size).unwrap_or(designcraft_doc::OpticalMargin::DEFAULT_SIZE),
                 vertical: false,
                 right_to_left: os.story_direction == Some(designcraft_doc::TextDirection::RightToLeft),
             }
