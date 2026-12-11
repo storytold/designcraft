@@ -1767,6 +1767,27 @@ mod adjust_tests {
     }
 
     #[test]
+    fn document_setup_without_adjust_layout_keeps_right_page_item_offset_when_facing_and_width_change() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": false, "width": 612, "height": 792})).unwrap();
+        let id =
+            designcraft_doc::ItemId(s.execute("frame.create", &json!({"spread": 2, "rect": [100, 100, 200, 200]})).unwrap()["id"].as_u64().unwrap());
+
+        s.execute("layout.documentSetup", &json!({"facingPages": true, "width": 400})).unwrap();
+
+        let d = &s.doc().unwrap().doc;
+        d.check().unwrap();
+        assert_eq!(d.page_of_item(id), Some(2));
+        let (si, pi) = d.page_loc(2).unwrap();
+        let page_x = d.spreads[si].pages[pi].x;
+        let b = d.item(id).unwrap().bounds();
+        assert!(
+            (b.x0 - (page_x + 100.0)).abs() < 1e-6 && (b.x1 - (page_x + 200.0)).abs() < 1e-6,
+            "frame keeps 100 pt from its page's left edge, got {b:?} on page at {page_x}"
+        );
+    }
+
+    #[test]
     fn adjust_layout_auto_margins_keeps_unchanged_mixed_size_inherited_page_and_items() {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 612, "height": 792, "margins": 36})).unwrap();

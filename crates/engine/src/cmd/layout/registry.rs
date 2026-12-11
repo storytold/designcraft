@@ -555,8 +555,13 @@ pub fn specs() -> Vec<CommandSpec> {
                             d.delete_pages(&(n..have).collect::<Vec<_>>())?;
                         }
                     }
-                    d.repaginate();
-                    let item_before = before_state.as_ref().map(|(before, _)| shift_page_boxes_for_repagination(d, before));
+                    // Adjust Layout repaginates first so it can move objects from their repaginated
+                    // pages; otherwise the pages are resized first and repaginated last, which keeps
+                    // each object at its distance from its page's left edge.
+                    let item_before = before_state.as_ref().map(|(before, _)| {
+                        d.repaginate();
+                        shift_page_boxes_for_repagination(d, before)
+                    });
                     // Pages with a liquid rule re-flow their objects (Adjust Layout aside).
                     let liquid_before: Vec<(usize, usize, designcraft_geom::Rect)> = if adjust {
                         vec![]
@@ -598,6 +603,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                     if let (Some((guide_before, assigned)), Some(item_before)) = (before_state, item_before) {
                         adjust_layout_repaginated(d, &item_before, &guide_before, &assigned);
+                    } else {
+                        d.repaginate();
                     }
                     for (si, pi, old) in liquid_before {
                         crate::cmd::liquid::apply(d, designcraft_doc::SpreadRef::Doc(si), pi, old);
