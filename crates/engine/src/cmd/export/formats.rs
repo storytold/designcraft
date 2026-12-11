@@ -245,21 +245,8 @@ fn page_text(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, 
         let cs = cache.get(d, st.id, None);
         let spans = d.visible_spans(st);
         for ft in &cs.frames {
-            if d.page_of_item(ft.frame) != Some(abs) {
-                continue;
-            }
-            // Pages render printing-only: a hidden or nonprinting frame or group around it, or a top-level item on a hidden or non-printable layer (members draw on its layer), isn't on the rendered page.
-            // Inside a multi-state object only the active state is drawn.
-            if d.find(ft.frame).is_some_and(|loc| {
-                (1..=loc.path.len()).any(|n| {
-                    d.item_at(&designcraft_doc::ItemLoc { spread: loc.spread, path: loc.path[..n].to_vec() }).is_some_and(|it| {
-                        it.hidden
-                            || it.nonprinting
-                            || n == 1 && d.layers.iter().any(|l| (!l.visible || !l.printable) && l.id == it.layer)
-                            || n < loc.path.len() && !it.states.is_empty() && loc.path[n] != it.active_state
-                    })
-                })
-            }) {
+            // Pages render printing-only.
+            if d.printed_page_of_item(ft.frame) != Some(abs) {
                 continue;
             }
             for l in &ft.lines {
@@ -360,7 +347,7 @@ pub(super) fn export_epub(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = designcraft_epub::EpubOptions {
         title: p.get("title").and_then(Value::as_str).map(str::to_string),
         author: p.get("author").and_then(Value::as_str).map(str::to_string),
-        language: p.get("language").and_then(Value::as_str).unwrap_or("en").to_string(),
+        language: p.get("language").and_then(Value::as_str).unwrap_or_default().to_string(),
         identifier: p.get("identifier").and_then(Value::as_str).map(str::to_string),
         cover,
         toc_title: p.get("tocTitle").and_then(Value::as_str).map(str::to_string),

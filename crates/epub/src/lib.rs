@@ -23,6 +23,7 @@ mod css;
 mod fonts;
 mod html;
 mod markup;
+mod nav;
 mod package;
 mod story_writer;
 
@@ -41,10 +42,12 @@ pub use markup::{EpubError, slug};
 pub use package::{FixedPage, contents_title, export_epub, export_fixed_epub};
 pub use story_writer::story_html;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct EpubOptions {
     pub title: Option<String>,
     pub author: Option<String>,
+    /// The book's language (BCP 47) in the package metadata; when empty, the one most of the text
+    /// is in. The content files state the latter either way, and mark text in another one.
     pub language: String,
     /// Stable identifier (urn:uuid:…); derived from the title when absent.
     pub identifier: Option<String>,
@@ -62,23 +65,6 @@ pub struct EpubOptions {
     pub toc_title: Option<String>,
     /// Split Document: where content files start; the document's setting when absent.
     pub split: Option<EpubSplit>,
-}
-
-impl Default for EpubOptions {
-    fn default() -> Self {
-        EpubOptions {
-            title: None,
-            author: None,
-            language: "en".into(),
-            identifier: None,
-            cover: None,
-            generic_families: BTreeMap::new(),
-            fonts: Vec::new(),
-            modified: None,
-            toc_title: None,
-            split: None,
-        }
-    }
 }
 
 impl std::fmt::Display for EpubError {

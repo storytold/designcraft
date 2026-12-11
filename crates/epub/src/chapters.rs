@@ -1,8 +1,11 @@
+use std::ops::Range;
+
 use super::css::{export_mapping, para_classes};
 use super::html::Block;
 #[cfg(test)]
 use super::markup::xml_text;
 use super::*;
+use designcraft_doc::XREF_MARK;
 use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, XrefTargets};
 
 /// Whether an EPUB chapter file starts before a paragraph of `style` (Split Document): never
@@ -87,12 +90,24 @@ pub(crate) fn heading_level(tag: &str) -> Option<u8> {
     tag.strip_prefix('h').and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=6).contains(n))
 }
 
+/// A private-use character standing for something other than text (an anchored object, a table, a
+/// note, a break).
+pub(crate) fn is_marker(c: char) -> bool {
+    ('\u{E000}'..='\u{E0FF}').contains(&c)
+}
+
 /// Table of contents entries (target, label, level): the `h1`–`h3` paragraphs of the stories in
 /// reading order, or, in a document without headings, each story's first paragraph (level 1).
-pub(crate) fn toc_entries(doc: &Document, order: &[Block]) -> Vec<(String, String, u8)> {
+/// `languages` gets the language of each target's label, `root` being that of text without one.
+pub(crate) fn toc_entries(
+    doc: &Document,
+    order: &[Block],
+    root: Option<&str>,
+    languages: &mut BTreeMap<String, String>,
+) -> Vec<(String, String, u8)> {
     let pc = para_classes(&doc.styles);
     let label = |t: &str| -> String {
-        let shown = t.chars().filter(|c| !('\u{E000}'..='\u{E0FF}').contains(c)).map(|c| if c == '\t' { ' ' } else { c });
+        let shown = t.chars().filter(|c| !is_marker(*c)).map(|c| if c == '\t' { ' ' } else { c });
         shown.take(80).collect::<String>().trim().to_string()
     };
     let starts = doc.number_starts();
@@ -108,7 +123,9 @@ pub(crate) fn toc_entries(doc: &Document, order: &[Block]) -> Vec<(String, Strin
         }
         let Some(st) = doc.story(*sid) else { continue };
         let spans = doc.visible_spans(st);
+        // Once per story: finding them again for each entry would be quadratic.
         let ranges = st.para_ranges();
+        let runs: Vec<_> = st.runs().collect();
         let mut labels = ListLabels::new(doc, st, &ranges);
         let xrefs = StoryXrefs::new(st);
         let mut first = true;
@@ -120,21 +137,72 @@ pub(crate) fn toc_entries(doc: &Document, order: &[Block]) -> Vec<(String, Strin
             if !first && level.is_none() {
                 continue;
             }
+            let budget = left;
             let text = xrefs.visible_text(&targets, &spans, r.clone(), &|| &starts, &mut left);
             if label(&text).is_empty() {
                 continue;
             }
             let text = label(&(number.unwrap_or_default() + &text));
+            // The same expansions the label shows, from the same budget, counted by language.
+            let language = || {
+                let mut left = budget;
+                paragraph_language(doc, st, &ranges, &runs, pi, root, &mut |pos| xrefs.shown(&targets, pos, &|| &starts, &mut left))
+            };
             if first {
-                firsts.push((format!("s{k}"), text.clone(), 1));
+                let target = format!("s{k}");
+                if let Some(tag) = language() {
+                    languages.insert(target.clone(), tag);
+                }
+                firsts.push((target, text.clone(), 1));
                 first = false;
             }
             if let Some(level) = level {
-                headings.push((format!("s{k}-p{pi}"), text, level));
+                let target = format!("s{k}-p{pi}");
+                if let Some(tag) = language() {
+                    languages.insert(target.clone(), tag);
+                }
+                headings.push((target, text, level));
             }
         }
     }
     if headings.is_empty() { firsts } else { headings }
+}
+
+/// The language most of the shown text of `st`'s paragraph `pi` is in; `paras` and `runs` are
+/// the story's. `shown` gives what the cross-reference marked at a byte offset shows, which counts
+/// in the language of its run.
+fn paragraph_language(
+    doc: &Document,
+    st: &Story,
+    paras: &[Range<usize>],
+    runs: &[(Range<usize>, &story::CharFormat)],
+    pi: usize,
+    root: Option<&str>,
+    shown: &mut dyn FnMut(usize) -> String,
+) -> Option<String> {
+    let para = paras.get(pi)?;
+    let base = doc.styles.resolve_para(st.paras.get(pi)?).1;
+    let outer = designcraft_doc::language_tag(&base.language).or(root);
+    let mut chars = BTreeMap::new();
+    let first = runs.partition_point(|(r, _)| r.end <= para.start);
+    for (r, f) in runs.iter().skip(first).take_while(|(r, _)| r.start < para.end) {
+        let (start, end) = (r.start.max(para.start), r.end.min(para.end));
+        if start >= end || doc.hides_run(&base, f) {
+            continue;
+        }
+        if let Some(tag) = designcraft_doc::language_tag(&doc.styles.resolve_char(&base, f).language).or(outer) {
+            let mut n = 0;
+            for (i, c) in st.text.get(start..end).unwrap_or_default().char_indices() {
+                if c == XREF_MARK {
+                    n += shown(start + i).chars().filter(|c| !is_marker(*c)).count();
+                } else if !is_marker(c) {
+                    n += 1;
+                }
+            }
+            *chars.entry(tag).or_insert(0) += n;
+        }
+    }
+    chars.into_iter().max_by_key(|(_, n)| *n).map(|(tag, _)| tag.to_owned())
 }
 
 /// The table of contents as nested `li`/`ol` items (the content of the navigation's outer
