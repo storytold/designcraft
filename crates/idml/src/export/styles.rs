@@ -155,28 +155,7 @@ impl<'a> Ex<'a> {
             if let Some(tf) = &os.text_frame {
                 el.push(text_frame_pref(tf, &self.sw(&tf.column_rule_color)));
             }
-            // Story Options: Optical Margin Alignment and its size (as a new story has them when
-            // the style doesn't set them), and Story Direction: `UnknownDirection` when the style
-            // sets none, as InDesign writes it. Object styles here set no orientation, so it is
-            // `Unknown` and InDesign leaves a vertical story vertical.
-            if os.story_direction.is_some() || os.optical_margin.is_some() {
-                let om = os.optical_margin.unwrap_or_default();
-                let mut pref = crate::xml::from_craft(
-                    craft_idml::model::StoryPreference {
-                        optical_margin_alignment: om.on,
-                        optical_margin_size: designcraft_doc::OpticalMargin::clamp_size(om.size)
-                            .unwrap_or(designcraft_doc::OpticalMargin::DEFAULT_SIZE),
-                        vertical: false,
-                        right_to_left: os.story_direction == Some(designcraft_doc::TextDirection::RightToLeft),
-                    }
-                    .to_el(),
-                );
-                pref.set("StoryOrientation", "Unknown");
-                if os.story_direction.is_none() {
-                    pref.set("StoryDirection", "UnknownDirection");
-                }
-                el.push(pref);
-            }
+            push_story_preferences(&mut el, os);
             // Effects: a style with effects sets the drop shadow and feather, never blending.
             let has_fx = os.effects.is_some();
             el.push(crate::xml::from_craft(craft_idml::model::object_style_effects_category_settings(has_fx, has_fx)));
@@ -460,5 +439,30 @@ impl<'a> Ex<'a> {
         el.set("GapTint", tint_value(s.gap_tint));
         el.set("OverprintStroke", bool_s(s.overprint));
         el.set("OverprintGap", bool_s(s.gap_overprint));
+    }
+}
+
+fn push_story_preferences(el: &mut El, os: &designcraft_doc::ObjectStyle) {
+    // Story Options: Optical Margin Alignment and its size (as a new story has them when
+    // the style doesn't set them), and Story Direction: `UnknownDirection` when the style
+    // sets none, as InDesign writes it. Object styles here set no orientation, so it is
+    // `Unknown` and InDesign leaves a vertical story vertical.
+    if os.story_direction.is_some() || os.optical_margin.is_some() {
+        let om = os.optical_margin.unwrap_or_default();
+        let mut pref = crate::xml::from_craft(
+            craft_idml::model::StoryPreference {
+                optical_margin_alignment: om.on,
+                optical_margin_size: designcraft_doc::OpticalMargin::clamp_size(om.size)
+                    .unwrap_or(designcraft_doc::OpticalMargin::DEFAULT_SIZE),
+                vertical: false,
+                right_to_left: os.story_direction == Some(designcraft_doc::TextDirection::RightToLeft),
+            }
+            .to_el(),
+        );
+        pref.set("StoryOrientation", "Unknown");
+        if os.story_direction.is_none() {
+            pref.set("StoryDirection", "UnknownDirection");
+        }
+        el.push(pref);
     }
 }
