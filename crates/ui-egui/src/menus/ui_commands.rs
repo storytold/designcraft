@@ -55,6 +55,12 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ),
     ("app.saveSwatches", "Save Swatches for Exchange…", None, "{path?} — write the colour swatches as .ase"),
     ("app.exportPng", "Export Page as PNG…", Some("Cmd+E"), "{}"),
+    (
+        "app.exportJxl",
+        "Export Page as JPEG XL…",
+        None,
+        "{path?, page?, spread?, spreads?, scale?, ppi?, bleed?} — lossless JPEG XL image of a page or spread",
+    ),
     ("app.exportIdml", "Export IDML…", None, "{path?} — InDesign Markup (IDML) package"),
     (
         "app.exportEpub",

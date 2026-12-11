@@ -973,11 +973,11 @@ impl PartialEq for AlphaOutline {
 }
 
 impl Asset {
-    /// A raster image (PNG, JPEG, GIF, WebP, TIFF, BMP, PSD), as opposed to a PDF, EPS or SVG.
+    /// A raster image (PNG, JPEG, GIF, WebP, TIFF, BMP, JPEG XL, PSD), as opposed to a PDF, EPS or SVG.
     pub fn is_raster(&self) -> bool {
         matches!(
             self.mime.as_str(),
-            "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/tiff" | "image/bmp" | "image/vnd.adobe.photoshop"
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/tiff" | "image/bmp" | "image/jxl" | "image/vnd.adobe.photoshop"
         )
     }
 }

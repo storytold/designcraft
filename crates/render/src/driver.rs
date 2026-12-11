@@ -208,6 +208,35 @@ impl Renderer {
         o.background = Some([255, 255, 255, 255]);
         Some(self.render(doc, cache, &[Placed { spread: SpreadRef::Doc(si), xf: Affine::translate(Vec2::ZERO) }], (w, h), view, &o))
     }
+
+    /// Render one document spread (0-based spread index) at `scale` px/pt, optionally including bleed.
+    pub fn render_spread(&mut self, doc: &Document, cache: &Cache, si: usize, scale: f64, bleed: bool, opts: &RenderOptions) -> Option<Rendered> {
+        let sp = doc.spreads.get(si)?;
+        if sp.pages.is_empty() {
+            return None;
+        }
+        let mut r = sp.bounds();
+        if bleed {
+            let b = doc.settings.bleed.map(|v| v.max(0.0));
+            let bleed_lr = |side: PageSide| if side == PageSide::Left { (b[3], b[2]) } else { (b[2], b[3]) };
+            let outer = sp.outer_page_indices();
+            let (l, _) = outer.and_then(|(l, _)| sp.pages.get(l)).map(|p| bleed_lr(p.side)).unwrap_or((b[2], b[3]));
+            let (_, rr) = outer.and_then(|(_, rr)| sp.pages.get(rr)).map(|p| bleed_lr(p.side)).unwrap_or((b[2], b[3]));
+            r = Rect::new(r.x0 - l, r.y0 - b[0], r.x1 + rr, r.y1 + b[1]);
+        }
+        let w = (r.width() * scale).round().max(1.0) as u32;
+        let h = (r.height() * scale).round().max(1.0) as u32;
+        if w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 > MAX_PAGE_PIXELS {
+            log::warn!("spread {si} at {scale} px/pt would be {w}×{h} pixels: too large to render");
+            return None;
+        }
+        let sx = w as f64 / r.width().max(1e-12);
+        let sy = h as f64 / r.height().max(1e-12);
+        let view = Affine::scale_non_uniform(sx, sy) * Affine::translate(-r.origin().to_vec2());
+        let mut o = opts.clone();
+        o.background = Some([255, 255, 255, 255]);
+        Some(self.render(doc, cache, &[Placed { spread: SpreadRef::Doc(si), xf: Affine::translate(Vec2::ZERO) }], (w, h), view, &o))
+    }
 }
 
 /// The canvas band spread `i` may paint in: up to halfway to the spreads stacked above and below

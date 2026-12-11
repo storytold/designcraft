@@ -2053,3 +2053,79 @@ fn reduced_tiff_opens_default_page_after_a_preview_and_counts_its_payloads() {
     let reduced = decode_rgba_reduced(&bytes, 1).expect("a preview-first layered TIFF decodes reduced");
     assert_eq!(reduced.dimensions(), (8, 6));
 }
+
+fn encode_jxl(w: u32, h: u32, layout: craft_image_codecs::ChannelLayout, data: Vec<u8>) -> Vec<u8> {
+    let img = craft_image_codecs::Image::from_u8(w, h, layout, data).unwrap();
+    craft_image_codecs::encode(&img, craft_image_codecs::Format::Jxl, &Default::default()).unwrap()
+}
+
+fn jxl_container(boxes: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let mut out = b"\0\0\0\x0cJXL \r\n\x87\n".to_vec();
+    for (kind, payload) in boxes {
+        let size = u32::try_from(8 + payload.len()).unwrap();
+        out.extend_from_slice(&size.to_be_bytes());
+        out.extend_from_slice(*kind);
+        out.extend_from_slice(payload);
+    }
+    out
+}
+
+#[test]
+fn jxl_decodes_rgb_rgba_gray_16bit_and_rejects_hostile_inputs() {
+    // Straight RGBA8 round-trip preserves colour and semi-transparent alpha.
+    let rgba_px = vec![
+        12, 34, 56, 255, 78, 90, 123, 128, 200, 10, 20, 0, //
+        5, 15, 25, 200, 40, 80, 160, 255, 250, 240, 230, 64,
+    ];
+    let jxl_rgba = encode_jxl(3, 2, craft_image_codecs::ChannelLayout::Rgba, rgba_px.clone());
+    assert!(is_jxl(&jxl_rgba));
+    assert_eq!(mime(&jxl_rgba), "image/jxl");
+    assert_eq!(pixel_size(&jxl_rgba), Some((3, 2)));
+    assert!(!too_large_to_decode(&jxl_rgba));
+    let decoded = decode_rgba(&jxl_rgba).expect("RGBA8 JXL decodes");
+    assert_eq!(decoded.dimensions(), (3, 2));
+    assert_eq!(decoded.as_raw(), &rgba_px);
+
+    // 16-bit RGB JXL decodes cleanly to display RGBA8.
+    let samples_16: Vec<u16> = [65535u16, 0, 32768].repeat(4);
+    let img16 = craft_image_codecs::Image::from_u16(2, 2, craft_image_codecs::ChannelLayout::Rgb, &samples_16).unwrap();
+    let jxl_16 = craft_image_codecs::encode(&img16, craft_image_codecs::Format::Jxl, &Default::default()).unwrap();
+    let dec16 = decode_rgba(&jxl_16).expect("RGB16 JXL decodes");
+    assert_eq!(dec16.dimensions(), (2, 2));
+    assert_eq!(dec16.get_pixel(0, 0).0[0], 255);
+    assert_eq!(dec16.get_pixel(0, 0).0[1], 0);
+    assert_eq!(dec16.get_pixel(0, 0).0[3], 255);
+
+    // Greyscale JXL decodes cleanly.
+    let jxl_gray = encode_jxl(2, 2, craft_image_codecs::ChannelLayout::Gray, vec![10, 80, 160, 240]);
+    let dec_gray = decode_rgba(&jxl_gray).expect("Gray8 JXL decodes");
+    assert_eq!(dec_gray.get_pixel(0, 0).0, [10, 10, 10, 255]);
+    assert_eq!(dec_gray.get_pixel(1, 1).0, [240, 240, 240, 255]);
+
+    // Hostile/malformed JXL inputs never panic and fail cleanly.
+    for bad in [
+        &b"\xFF\x0A"[..],
+        &b"\xFF\x0A\xFF\xFF\xFF\xFF"[..],
+        &b"\0\0\0\x0cJXL \r\n\x87\n"[..],
+        &b"\0\0\0\x0cJXL \r\n\x87\n\x00\x00\x00\x02Exif"[..],
+        &b"\0\0\0\x0cJXL \r\n\x87\n\xFF\xFF\xFF\xFFExif\0\0\0\0"[..],
+    ] {
+        assert!(decode_rgba(bad).is_none());
+        assert_eq!(raster_resolution(bad), None);
+    }
+}
+
+#[test]
+fn jxl_container_exif_resolution_and_orientation_swap() {
+    let codestream = encode_jxl(144, 72, craft_image_codecs::ChannelLayout::Rgb, vec![100u8; 144 * 72 * 3]);
+    let mut exif_box = 0u32.to_be_bytes().to_vec();
+    exif_box.extend_from_slice(&tiff_bytes_with_orientation((300, 1), (150, 1), 2, 6));
+    let container = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"Exif", &exif_box), (b"jxlc", &codestream)]);
+    assert!(is_jxl(&container));
+    assert_eq!(mime(&container), "image/jxl");
+    assert_eq!(orientation(&container), 6);
+    // Orientation 6 swaps horizontal (300) and vertical (150) DPI.
+    assert_eq!(raster_resolution(&container), Some((150.0, 300.0)));
+    let (nw, nh) = natural_size(&container).expect("container natural size");
+    assert!((nw - 144.0 * 72.0 / 150.0).abs() < 1e-6 && (nh - 72.0 * 72.0 / 300.0).abs() < 1e-6, "{nw} × {nh}");
+}

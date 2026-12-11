@@ -537,6 +537,7 @@ fn format_name(mime: &str) -> &'static str {
         "image/jpeg" => "JPEG",
         "image/gif" => "GIF",
         "image/tiff" => "TIFF",
+        "image/jxl" => "JPEG XL",
         "application/pdf" => "Adobe Portable Document Format (PDF)",
         "application/postscript" => "Encapsulated PostScript (EPS)",
         _ => "Portable Network Graphics (PNG)",

@@ -573,6 +573,15 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
                         page,
                     }),
                     Some(a) => {
+                        if a.mime == "image/jxl" {
+                            out.push(Issue {
+                                severity: "warning",
+                                kind: "jxlPdfConversion",
+                                message: format!("{}: JPEG XL image will be converted on PDF export (PDF does not support JPEG XL)", a.name),
+                                item: Some(it.id.0),
+                                page,
+                            });
+                        }
                         // Placed PDF and SVG pages export as vectors; `pixels` is only the preview's.
                         let vector = a.mime == "application/pdf" || a.mime == "image/svg+xml";
                         if let Some((pw, ph)) = a.pixels.filter(|_| !vector) {

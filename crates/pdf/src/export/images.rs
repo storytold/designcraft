@@ -78,7 +78,7 @@ pub(super) struct RasterMode {
 
 /// The ICC profile embedded in an image file, if it has one.
 pub(super) fn embedded_icc(data: &[u8]) -> Option<Vec<u8>> {
-    craft_image_codecs::embedded_icc(data).ok().flatten()
+    designcraft_images::embedded_icc(data)
 }
 
 /// Whether an ICC profile describes RGB (its colour space signature, header bytes 16 to 20).
@@ -263,7 +263,7 @@ pub(super) fn recompress(data: &[u8], mode: RasterMode) -> Option<Image> {
     {
         RECOMPRESS_DECODES.with(|n| n.set(n.get() + 1));
     }
-    let img = craft_image_codecs::decode(data).ok()?;
+    let img = designcraft_images::decode_image(data)?;
     let rgba = img.to_rgba8();
     if img.layout().has_alpha() && rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 255) {
         return None;

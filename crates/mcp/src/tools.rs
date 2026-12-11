@@ -227,7 +227,7 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "place_image",
             "Place image",
-            "Place an image (PNG, JPEG, WebP, GIF, TIFF, PDF, AI with PDF compatibility, EPS (TIFF preview or simple rectangles)) from a file `path` or `base64` data. \
+            "Place an image (PNG, JPEG, WebP, GIF, TIFF, JPEG XL, PDF, AI with PDF compatibility, EPS (TIFF preview or simple rectangles)) from a file `path` or `base64` data. \
              AI files without PDF compatibility are not supported. EPS files render their TIFF preview when present, or simple rectangle drawings (e.g. QR codes); other EPS files show a grey placeholder. \
              It goes into `frame` (or the selected empty/graphic frame), otherwise into a new frame at x, y (default: the page's top-left margin) with an optional width.",
             obj(
@@ -265,7 +265,7 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "export_png",
             "Export PNG",
-            "Export one page as a PNG (or JPEG if the path ends in .jpg) file. Returns the path and pixel size.",
+            "Export one page as a PNG (or JPEG for .jpg / lossless JPEG XL for .jxl) file. Returns the path and pixel size.",
             obj(
                 json!({"path": string("Destination file"), "page": {"type": "integer", "minimum": 0, "description": "Page index, 0-based: page 0 exports the first page (the same page is position 1 in file.exportPdf's pages; default 0; in the desktop app default = the current page)"}, "scale": num("Pixels per point (default 2)")}),
                 &["path"],

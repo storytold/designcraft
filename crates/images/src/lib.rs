@@ -40,8 +40,12 @@ pub fn is_svg(bytes: &[u8]) -> bool {
     file_format(bytes) == Some(craft_file_formats::Format::Svg)
 }
 
+pub fn is_jxl(bytes: &[u8]) -> bool {
+    craft_image_codecs::detect(bytes) == Some(craft_image_codecs::Format::Jxl)
+}
+
 pub fn file_format(bytes: &[u8]) -> Option<craft_file_formats::Format> {
-    craft_file_formats::detect("", bytes)
+    craft_file_formats::detect("", bytes).or_else(|| is_jxl(bytes).then_some(craft_file_formats::Format::Jxl))
 }
 
 /// MIME type of a placed graphic.
@@ -61,6 +65,7 @@ pub fn mime(bytes: &[u8]) -> &'static str {
         Some(craft_file_formats::Format::WebP) => "image/webp",
         Some(craft_file_formats::Format::Tiff) => "image/tiff",
         Some(craft_file_formats::Format::Bmp) => "image/bmp",
+        Some(craft_file_formats::Format::Jxl) => "image/jxl",
         _ => "application/octet-stream",
     }
 }
@@ -382,7 +387,16 @@ const MAX_RGBA_BYTES: u64 = 1 << 30;
 /// Whether a raster's header gives it more pixels than [`decode_rgba`] decodes.
 pub fn too_large_to_decode(bytes: &[u8]) -> bool {
     // `image` limits only its own output, which can be a quarter of the RGBA copy or less.
-    let dims = if is_psd(bytes) { pixel_size(bytes) } else { craft_image_codecs::probe_allocation_size(bytes).ok().or_else(|| pixel_size(bytes)) };
+    // JPEG XL has no header-only size probe in `craft-image-codecs`, and `pixel_size` falls back
+    // to a full decode bounded by `decode_options()`, so skip that fallback here to avoid decoding
+    // every valid JPEG XL image twice.
+    let dims = if is_psd(bytes) {
+        pixel_size(bytes)
+    } else if is_jxl(bytes) {
+        craft_image_codecs::probe_allocation_size(bytes).ok()
+    } else {
+        craft_image_codecs::probe_allocation_size(bytes).ok().or_else(|| pixel_size(bytes))
+    };
     dims.is_some_and(|(w, h)| over_rgba_budget(w, h))
 }
 
@@ -501,7 +515,18 @@ pub fn decode_bytes_per_pixel(bytes: &[u8]) -> usize {
 }
 
 fn decode_options() -> craft_image_codecs::DecodeOptions {
-    craft_image_codecs::DecodeOptions { limits: craft_image_codecs::Limits { max_alloc: MAX_RGBA_BYTES, ..Default::default() }, ..Default::default() }
+    craft_image_codecs::DecodeOptions {
+        limits: craft_image_codecs::Limits { max_pixels: MAX_RGBA_BYTES / 4, max_alloc: MAX_RGBA_BYTES, ..Default::default() },
+        ..Default::default()
+    }
+}
+
+/// Decoded raster image under DesignCraft's [`MAX_RGBA_BYTES`] pixel and allocation limits.
+pub fn decode_image(bytes: &[u8]) -> Option<craft_image_codecs::Image> {
+    if too_large_to_decode(bytes) {
+        return None;
+    }
+    craft_image_codecs::decode_with(bytes, &decode_options()).ok()
 }
 
 /// Convert the shared decoder's CMYK values to the app's ink raster without changing their
@@ -562,8 +587,15 @@ pub fn webp_icc_is_sane(bytes: &[u8]) -> bool {
     true
 }
 
-/// The ICC profile embedded in a PNG, JPEG, TIFF or WebP.
-pub(crate) fn embedded_icc(bytes: &[u8]) -> Option<Vec<u8>> {
+/// The ICC profile embedded in a raster (PNG, JPEG, TIFF, WebP, JPEG XL…), bounded by
+/// [`MAX_RGBA_BYTES`].
+pub fn embedded_icc(bytes: &[u8]) -> Option<Vec<u8>> {
+    if is_jxl(bytes) {
+        return decode_image(bytes).and_then(|img| img.icc);
+    }
+    if too_large_to_decode(bytes) {
+        return None;
+    }
     craft_image_codecs::embedded_icc(bytes).ok().flatten()
 }
 

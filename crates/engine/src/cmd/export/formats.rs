@@ -167,6 +167,61 @@ pub(super) fn export_text(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
+pub(super) fn export_jxl(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "file.exportJxl";
+    let st = s.doc()?;
+    let d = &st.doc;
+    let scale = match p.get("ppi") {
+        Some(v) if !v.is_null() => {
+            let ppi = v.as_f64().filter(|x| x.is_finite() && *x > 0.0).ok_or_else(|| bad(ID, "`ppi` must be a positive number"))?;
+            ppi / 72.0
+        }
+        _ => match p.get("scale") {
+            None | Some(Value::Null) => 2.0,
+            Some(v) => v.as_f64().filter(|x| x.is_finite() && *x > 0.0).ok_or_else(|| bad(ID, "`scale` must be a positive number"))?,
+        },
+    };
+    let bleed = p.get("bleed").and_then(Value::as_bool).unwrap_or(false);
+    let spreads = p.get("spreads").and_then(Value::as_bool).unwrap_or(false);
+    let opts = designcraft_render::RenderOptions { printing_only: true, rich_black: s.prefs.rich_black_output, ..Default::default() };
+    let mut r = designcraft_render::Renderer::new();
+    let img = if let Some(v) = p.get("spread").filter(|v| !v.is_null()) {
+        let si = v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(ID, "`spread` must be a non-negative integer"))?;
+        if si >= d.spreads.len() {
+            return Err(bad(ID, format!("no spread {si}")));
+        }
+        r.render_spread(d, &s.cache, si, scale, bleed, &opts).ok_or_else(|| bad(ID, "the spread could not be rendered"))?
+    } else {
+        let page = match p.get("page") {
+            None | Some(Value::Null) => 0usize,
+            Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(ID, "`page` must be a non-negative integer"))?,
+        };
+        if page >= d.page_count() {
+            return Err(bad(ID, format!("no page {page}")));
+        }
+        if spreads {
+            let (si, _) = d.page_loc(page).ok_or_else(|| bad(ID, format!("no page {page}")))?;
+            r.render_spread(d, &s.cache, si, scale, bleed, &opts).ok_or_else(|| bad(ID, "the spread could not be rendered"))?
+        } else {
+            r.render_page(d, &s.cache, page, scale, bleed, &opts).ok_or_else(|| bad(ID, "the page could not be rendered"))?
+        }
+    };
+    let bytes = img.to_jxl().map_err(|e| bad(ID, e))?;
+    match str_param(p, "path") {
+        Some(path) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::io::write_file(path, &bytes).map_err(EngineError::Other)?;
+            Ok(json!({"path": path, "bytes": bytes.len(), "width": img.width, "height": img.height}))
+        }
+        None => Ok(json!({
+            "base64": crate::cmd::file::base64_encode(&bytes),
+            "bytes": bytes.len(),
+            "width": img.width,
+            "height": img.height,
+        })),
+    }
+}
+
 /// Text of the frames on page `abs`, in line order (for fixed-layout pages).
 fn page_text(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, abs: usize) -> String {
     let mut out = String::new();
@@ -480,5 +535,94 @@ mod pptx_tests {
         s.execute("object.exportOptions", &json!({"ids": [r["id"]], "rasterize": true})).unwrap();
         let x = shapes(&mut s);
         assert!(x.contains("<p:pic>") && !x.contains("prst=\"ellipse\""), "{x}");
+    }
+
+    #[test]
+    fn jxl_place_links_preflight_export_and_batch_work_end_to_end() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 100, "height": 80, "title": "Deck"})).unwrap();
+        s.execute("frame.create", &json!({"rect": [10, 10, 90, 70]})).unwrap();
+
+        // 1. Export page 0 and facing spread 1 as lossless JPEG XL.
+        let page_jxl = s.execute("file.exportJxl", &json!({"page": 0, "scale": 1.0})).unwrap();
+        assert_eq!((page_jxl["width"].as_u64(), page_jxl["height"].as_u64()), (Some(100), Some(80)));
+        let page_bytes = crate::cmd::file::base64_decode(page_jxl["base64"].as_str().unwrap());
+        assert!(designcraft_images::is_jxl(&page_bytes));
+
+        let spread_jxl = s.execute("file.exportJxl", &json!({"spread": 1, "scale": 1.0})).unwrap();
+        assert_eq!((spread_jxl["width"].as_u64(), spread_jxl["height"].as_u64()), (Some(200), Some(80)));
+        let spread_bytes = crate::cmd::file::base64_decode(spread_jxl["base64"].as_str().unwrap());
+        assert!(designcraft_images::is_jxl(&spread_bytes));
+
+        // 2. Place a linked JXL file from disk, check Links (list, update, relink, unembed) and Preflight.
+        let dir = tempfile::tempdir().unwrap();
+        let img_a = dir.path().join("photo-a.jxl");
+        let img_b = dir.path().join("photo-b.jxl");
+        std::fs::write(&img_a, &page_bytes).unwrap();
+        std::fs::write(&img_b, &spread_bytes).unwrap();
+        let placed = s.execute("file.place", &json!({"path": img_a.to_str().unwrap(), "x": 10, "y": 10})).unwrap();
+        let aid = placed["asset"].as_u64().unwrap();
+        assert_eq!(s.doc().unwrap().doc.assets[&designcraft_doc::AssetId(aid)].mime, "image/jxl");
+        let links = s.execute("links.list", &json!({})).unwrap();
+        assert_eq!(links[0]["name"], "photo-a.jxl");
+        assert_eq!(links[0]["status"], "ok");
+        assert_eq!(links[0]["pixels"], json!([100, 80]));
+
+        // Preflight warns that placed JPEG XL images are converted on PDF export.
+        let pre = s.execute("preflight.run", &json!({})).unwrap();
+        assert!(
+            pre["issues"].as_array().unwrap().iter().any(|i| i["kind"] == "jxlPdfConversion" && i["severity"] == "warning"),
+            "expected jxlPdfConversion warning in {pre}"
+        );
+
+        // Relink to another JXL updates name and pixel dimensions cleanly.
+        s.execute("links.relink", &json!({"asset": aid, "path": img_b.to_str().unwrap()})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.assets[&designcraft_doc::AssetId(aid)].mime, "image/jxl");
+        let relinked = s.execute("links.list", &json!({})).unwrap();
+        assert_eq!(relinked[0]["name"], "photo-b.jxl");
+        assert_eq!(relinked[0]["pixels"], json!([200, 80]));
+
+        // Modifying the linked JXL on disk marks it modified; links.update reloads it.
+        std::fs::write(&img_b, &page_bytes).unwrap();
+        s.execute("links.update", &json!({"asset": aid})).unwrap();
+        let updated = s.execute("links.list", &json!({})).unwrap();
+        assert_eq!(updated[0]["status"], "ok");
+        assert_eq!(updated[0]["pixels"], json!([100, 80]));
+
+        // Embed then unembed (including an extensionless name, exercising the MIME->ext map) writes `.jxl`.
+        s.execute("links.embed", &json!({"asset": aid})).unwrap();
+        let unembed_dir = dir.path().join("out");
+        std::fs::create_dir_all(&unembed_dir).unwrap();
+        let un = s.execute("links.unembed", &json!({"asset": aid, "dir": unembed_dir.to_str().unwrap()})).unwrap();
+        assert!(un["path"].as_str().unwrap().ends_with(".jxl"), "{un}");
+        let embedded = s.execute("file.place", &json!({"base64": page_jxl["base64"], "name": "bare-jxl", "x": 10, "y": 10})).unwrap();
+        let un_bare = s.execute("links.unembed", &json!({"asset": embedded["asset"], "dir": unembed_dir.to_str().unwrap()})).unwrap();
+        assert!(un_bare["path"].as_str().unwrap().ends_with("bare-jxl.jxl"), "{un_bare}");
+
+        // PDF export succeeds with the placed JXL image.
+        let pdf = s.execute("file.exportPdf", &json!({"pages": "1"})).unwrap();
+        assert!(pdf["bytes"].as_u64().unwrap() > 0);
+
+        // edit.pasteImage accepts a JXL payload with .jxl name.
+        let pasted = s.execute("edit.pasteImage", &json!({"base64": page_jxl["base64"], "name": "clip.jxl"})).unwrap();
+        assert!(pasted["asset"].as_u64().is_some());
+
+        // Batch export supports format "jxl" for both pages and spreads.
+        let batch = s
+            .execute(
+                "file.exportBatch",
+                &json!({"job": {"versions": [
+                    {"name": "JXL Pages", "format": "jxl", "ppi": 72.0},
+                    {"name": "JXL Spreads", "format": "jxl", "ppi": 72.0, "spreads": true}
+                ]}}),
+            )
+            .unwrap();
+        let files = batch["files"].as_array().unwrap();
+        // 3 individual pages + 2 spreads (page 1 alone, facing pages 2-3 together).
+        assert_eq!(files.len(), 5, "{files:?}");
+        assert!(files.iter().all(|f| f["path"].as_str().unwrap().ends_with(".jxl")));
+        let spread_file = files.last().unwrap();
+        let bytes = crate::cmd::file::base64_decode(spread_file["base64"].as_str().unwrap());
+        assert_eq!(designcraft_images::pixel_size(&bytes), Some((200, 80)));
     }
 }
