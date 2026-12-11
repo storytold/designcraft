@@ -404,6 +404,37 @@ mod tests {
     }
 
     #[test]
+    fn a_table_in_a_deleted_paragraph_is_not_quoted() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 300], "content": "text", "text": "ein"})).unwrap();
+        let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 3, "focus": 3})).unwrap();
+        s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        s.edit(|d, _| {
+            let table = d.story_mut(sid).unwrap().tables.values_mut().next().unwrap();
+            let cell = &mut std::sync::Arc::make_mut(table).cells[0].text;
+            cell.insert(0, GERMAN);
+            cell.format_chars(0..cell.len(), |f| f.over.language = Some("German".into()));
+            cell.paras[0].para.hyphenate = Some(true);
+            Ok(())
+        })
+        .unwrap();
+        let count = |s: &mut Session| {
+            let report = s.execute("preflight.run", &json!({})).unwrap();
+            report["issues"].as_array().unwrap().iter().filter(|i| i["kind"] == "hyphenationUnavailable").count()
+        };
+        assert_eq!(count(&mut s), 1);
+        s.edit(|d, _| {
+            let host = d.story_mut(sid).unwrap();
+            host.format_chars(0..host.len(), |f| f.over.change = Some(designcraft_doc::ChangeMark::Deleted));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(count(&mut s), 0);
+    }
+
+    #[test]
     fn text_with_patterns_or_no_language_is_silent() {
         for language in ["German: 2006 Reform", "English: USA", "$ID/[No Language]"] {
             assert!(warnings(&[(language, GERMAN)], true).is_empty(), "{language}");

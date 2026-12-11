@@ -428,7 +428,8 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
         }
     }
     let mut unhyphenated = hyphenation::Found::new();
-    // Footnotes composition leaves out, filled when their story is walked, which is before them.
+    // Footnotes and cells composition leaves out, filled when their story is walked, which is
+    // before them.
     let mut unshown = std::collections::HashSet::new();
     // Nested note and cell text uses paragraph rules too.
     super::fonts::for_each_story(d, &mut |story| {
@@ -442,6 +443,10 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
             let held = story.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text));
             unshown.extend(held.chain(story.notes.iter().chain(&story.endnotes).map(|n| &n.text)).map(std::ptr::from_ref));
         }
+        // Composition skips paragraphs that tracked changes delete, with their tables.
+        let deleted = story.deleted_paras(&ranges);
+        let skipped = deleted.iter().enumerate().filter(|(_, gone)| **gone).filter_map(|(pi, _)| story.para_table(pi));
+        unshown.extend(skipped.flat_map(|t| t.cells.iter().map(|c| std::ptr::from_ref(&c.text))));
         // The byte ranges its frames show, asked for at the first warning that names a frame.
         let mut shown = None;
         for (pi, pf) in story.paras.iter().enumerate() {
