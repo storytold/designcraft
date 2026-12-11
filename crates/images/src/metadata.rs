@@ -4,8 +4,65 @@ use std::collections::HashSet;
 
 use designcraft_doc::ImageMetadata;
 
+const MAX_IPTC_DATASETS: usize = 4096;
+const MAX_IPTC_HEADLINE_BYTES: usize = 64 * 1024;
+
 fn non_empty(s: Option<String>) -> Option<String> {
     s.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+fn decode_iptc_text(data: &[u8], utf8: bool) -> Option<String> {
+    if data.len() > MAX_IPTC_HEADLINE_BYTES {
+        return None;
+    }
+    let decoded = match std::str::from_utf8(data) {
+        Ok(s) => s.to_owned(),
+        Err(_) if utf8 => String::from_utf8_lossy(data).into_owned(),
+        Err(_) => data.iter().map(|&c| char::from(c)).collect(),
+    };
+    let trimmed = decoded.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Bounded fallback for IPTC-IIM dataset `2:105` (Headline), which the pinned `craft-metadata`
+/// parser ignores. Preserves `1:90` (`ESC % G`) UTF-8 signalling with Latin-1 fallback.
+fn iptc_headline(bytes: &[u8]) -> Option<String> {
+    let mut utf8 = false;
+    let mut i = 0usize;
+    for _ in 0..MAX_IPTC_DATASETS {
+        let header = bytes.get(i..i.checked_add(5)?)?;
+        if header[0] != 0x1c {
+            break;
+        }
+        let (rec, ds) = (header[1], header[2]);
+        let raw_size = u16::from_be_bytes([header[3], header[4]]) as usize;
+        let mut at = i.checked_add(5)?;
+        let size = if raw_size & 0x8000 != 0 {
+            let n = raw_size & 0x7fff;
+            if n == 0 || n > 4 {
+                break;
+            }
+            let len_end = at.checked_add(n)?;
+            let len_bytes = bytes.get(at..len_end)?;
+            at = len_end;
+            len_bytes.iter().fold(0usize, |acc, &b| (acc << 8) | usize::from(b))
+        } else {
+            raw_size
+        };
+        let end = at.checked_add(size)?;
+        let data = bytes.get(at..end)?;
+        match (rec, ds) {
+            (1, 90) => utf8 = data == b"\x1b%G",
+            (2, 105) => {
+                if let Some(headline) = decode_iptc_text(data, utf8) {
+                    return Some(headline);
+                }
+            }
+            _ => {}
+        }
+        i = end;
+    }
+    None
 }
 
 /// Extract embedded EXIF, IPTC-IIM, and XMP descriptive metadata from image bytes
@@ -20,8 +77,11 @@ pub fn extract_metadata(bytes: &[u8]) -> Option<ImageMetadata> {
     }
     let m = craft_metadata::from_embedded(&embedded);
     let xmp = craft_metadata::embedded_xmp(&embedded).unwrap_or_else(|err| err.standard.map(|x| *x));
-    let headline =
-        xmp.as_ref().and_then(|x| x.properties.get("photoshop:Headline")).and_then(|vals| vals.iter().find_map(|v| non_empty(Some(v.clone()))));
+    let headline = xmp
+        .as_ref()
+        .and_then(|x| x.properties.get("photoshop:Headline"))
+        .and_then(|vals| vals.iter().find_map(|v| non_empty(Some(v.clone()))))
+        .or_else(|| embedded.iptc.as_deref().and_then(iptc_headline));
     let mut seen = HashSet::new();
     let keywords: Vec<String> = m
         .keywords
@@ -158,8 +218,9 @@ mod tests {
         iptc_ds(&mut iptc, 2, 5, b"IPTC Title");
         iptc_ds(&mut iptc, 2, 25, b"coastal");
         iptc_ds(&mut iptc, 2, 80, b"IPTC Author");
+        iptc_ds(&mut iptc, 2, 105, b"IPTC Headline");
 
-        // EXIF + IPTC only: IPTC fills Title and Keywords without clobbering EXIF Artist.
+        // EXIF + IPTC only: IPTC fills Title, Headline, and Keywords without clobbering EXIF Artist.
         let mut jpeg_exif_iptc = vec![0xff, 0xd8];
         jpeg_exif_iptc.extend_from_slice(&jpeg_segment(0xe1, &exif_payload));
         jpeg_exif_iptc.extend_from_slice(&app13_iptc(&iptc));
@@ -172,9 +233,9 @@ mod tests {
         assert_eq!(m.title.as_deref(), Some("IPTC Title"));
         assert_eq!(m.date_created.as_deref(), Some("2024-06-01T13:45:59"));
         assert_eq!(m.keywords, vec!["coastal"]);
-        assert_eq!(m.headline, None);
+        assert_eq!(m.headline.as_deref(), Some("IPTC Headline"));
 
-        // Adding XMP overrides user fields and supplies Headline.
+        // Adding XMP overrides user fields including Headline.
         let mut xmp_payload = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
         xmp_payload.extend_from_slice(SAMPLE_XMP.as_bytes());
         let mut jpeg_all = vec![0xff, 0xd8];
@@ -199,6 +260,42 @@ mod tests {
         jpeg_xmp_only.extend_from_slice(&[0xff, 0xd9]);
         let m = extract_metadata(&jpeg_xmp_only).expect("JPEG XMP-only metadata");
         assert_eq!(m.date_created.as_deref(), Some("2025-07-14T06:15:00+02:00"));
+    }
+
+    #[test]
+    fn extracts_iptc_only_headline_with_latin1_extended_and_malformed_bounds() {
+        let jpeg_with_iptc = |iptc: &[u8]| {
+            let mut out = vec![0xff, 0xd8];
+            out.extend_from_slice(&app13_iptc(iptc));
+            out.extend_from_slice(&[0xff, 0xd9]);
+            out
+        };
+
+        // IPTC-only JPEG with dataset 2:105 only.
+        let mut plain = Vec::new();
+        iptc_ds(&mut plain, 2, 105, b"News headline");
+        let m = extract_metadata(&jpeg_with_iptc(&plain)).expect("IPTC-only headline");
+        assert_eq!(m, ImageMetadata { headline: Some("News headline".into()), ..Default::default() });
+
+        // Latin-1 fallback when 1:90 UTF-8 marker is absent, trimming trailing NUL.
+        let mut latin1 = Vec::new();
+        iptc_ds(&mut latin1, 2, 105, b"Caf\xe9 Headline\0");
+        assert_eq!(extract_metadata(&jpeg_with_iptc(&latin1)).and_then(|m| m.headline).as_deref(), Some("Café Headline"));
+
+        // Extended-length IPTC dataset (size bit 15 set, 2-byte length).
+        let mut ext = vec![0x1c, 2, 105, 0x80, 0x02, 0x00, 0x04];
+        ext.extend_from_slice(b"News");
+        assert_eq!(extract_metadata(&jpeg_with_iptc(&ext)).and_then(|m| m.headline).as_deref(), Some("News"));
+
+        // Hostile / malformed / unbounded extended-length IPTC streams degrade safely to None.
+        for hostile in [
+            &[0x1c, 2, 105, 0x80, 0x00][..],
+            &[0x1c, 2, 105, 0x80, 0x05, 0, 0, 0, 0, 1],
+            &[0x1c, 2, 105, 0x80, 0x04, 0xff, 0xff, 0xff, 0xff],
+            &[0x1c, 2, 105, 0x00, 0x10, b'a', b'b'],
+        ] {
+            assert_eq!(iptc_headline(hostile), None);
+        }
     }
 
     #[test]
