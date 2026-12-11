@@ -1292,9 +1292,8 @@ mod paste_swatch_tests {
         assert_eq!(added, ["Highlight", "Shade"]);
     }
 
-    /// Text in a frame nested in groups comes along as deep as the swatch walk goes, and no
-    /// deeper: the frames whose text is read are the ones whose own swatches are, and nesting past
-    /// the limit is left alone instead of recursing without bound.
+    /// Paste brings text swatches along through nested groups and refuses to paste beyond
+    /// the existing nesting guard without changing the destination swatches.
     #[test]
     fn nested_frames_bring_their_text_swatches_down_to_the_walks_depth() {
         for (depth, comes) in [(5usize, true), (70, false)] {
@@ -1326,9 +1325,16 @@ mod paste_swatch_tests {
             s.execute("edit.copy", &json!({})).unwrap();
             s.execute("file.new", &json!({})).unwrap();
             let before = names(&s);
-            s.execute("edit.paste", &json!({})).unwrap();
+            let paste = s.execute("edit.paste", &json!({}));
+            if !comes {
+                let err = paste.expect_err("paste must refuse nesting beyond its limit");
+                assert!(err.to_string().contains("too deeply to copy"), "{err}");
+                assert_eq!(names(&s), before, "refused paste must not add swatches");
+                continue;
+            }
+            paste.unwrap();
             let added: Vec<String> = names(&s).into_iter().filter(|n| !before.contains(n)).collect();
-            assert_eq!(added.contains(&"Text Green".to_string()), comes, "{depth} groups deep: {added:?}");
+            assert!(added.iter().any(|name| name == "Text Green"), "{depth} groups deep: {added:?}");
         }
     }
 
@@ -1385,9 +1391,7 @@ mod paste_swatch_tests {
         let mut added: Vec<String> = dst.swatches.iter().map(|w| w.name.clone()).filter(|n| !before.contains(n)).collect();
         added.sort();
         assert_eq!(added, ["Cell Fill", "Cell Text", "Inner Text", "Note Text"]);
-        // Through the clipboard the table and the footnote come along too. (The clipboard keeps
-        // the stories of the frames it copies, not of a text frame anchored in one, so that
-        // frame's text doesn't reach the paste at all yet.)
+        // The clipboard also keeps the stories of anchored frames, so all four names must arrive.
         s.execute("selection.set", &json!({"ids": [host_id]})).unwrap();
         s.execute("edit.copy", &json!({})).unwrap();
         s.execute("file.new", &json!({})).unwrap();
@@ -1395,6 +1399,6 @@ mod paste_swatch_tests {
         s.execute("edit.paste", &json!({})).unwrap();
         let mut added: Vec<String> = names(&s).into_iter().filter(|n| !before.contains(n)).collect();
         added.sort();
-        assert_eq!(added, ["Cell Fill", "Cell Text", "Note Text"]);
+        assert_eq!(added, ["Cell Fill", "Cell Text", "Inner Text", "Note Text"]);
     }
 }
