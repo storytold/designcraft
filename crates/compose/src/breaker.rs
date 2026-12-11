@@ -1203,6 +1203,7 @@ pub fn greedy(
     // Where a line ending at `end` lets the next one start (past the spaces the break trims).
     let next_after = |end: usize| (end..n).find(|&i| !glyphs[i].is_space()).unwrap_or(n);
     let trailing_forced = glyphs.last().is_some_and(|g| g.ch == designcraft_doc::story::FORCED_LINE_BREAK);
+    let bound = if sp.last_line_indent != 0.0 && !trailing_forced { LastLineBound::new(glyphs, sp) } else { None };
     while start < n {
         let at = |start: usize, last: bool, width: f64| GreedyLine { start, line, last, width, hyphens, has_tabs };
         let (mut line_end, full_ok) = greedy_line(text, glyphs, hyph_after, sp, at(start, false, width(line).max(1.0)), &mut hy_cache, tab);
@@ -1211,8 +1212,11 @@ pub fn greedy(
             // The last line has its own measure: it is last when its text up to the paragraph
             // end fits that measure.
             let last_width = (width(line) - sp.last_line_indent).max(1.0);
-            let (last, _) = greedy_line(text, glyphs, hyph_after, sp, at(start, true, last_width), &mut hy_cache, tab);
-            if next_after(last.0) >= n {
+            // The scan is skipped where the rest of the text cannot fit that measure.
+            let may_end = bound.as_ref().is_none_or(|b| b.may_fit(start, last_width));
+            if let Some((last, _)) = may_end.then(|| greedy_line(text, glyphs, hyph_after, sp, at(start, true, last_width), &mut hy_cache, tab))
+                && next_after(last.0) >= n
+            {
                 line_end = last;
             } else if next_after(line_end.0) >= n
                 && let Some((p, h)) = full_ok
@@ -1249,6 +1253,64 @@ pub fn greedy(
         out.push(Break { start: n, end: n, next: n, hyphen: false, forced: true });
     }
     out
+}
+
+/// A lower bound on the width the text from a line's start to the paragraph's end is set at, for
+/// a paragraph in which an overflowing line always breaks (no tabs, no-break text or glyphs that
+/// forbid a break after them): [`greedy`] skips the last-line scan where it cannot reach the end.
+struct LastLineBound {
+    /// Prefix sums of each glyph's advance less every shrink and hang it could take.
+    least: Vec<f64>,
+    /// Prefix sums of twice each glyph's absolute advance and its end hang, which bound the
+    /// ragged overrun allowance.
+    span: Vec<f64>,
+    /// The last glyph that is neither a space nor a forced break: a scan that reaches the end
+    /// has measured it.
+    last_text: usize,
+}
+
+impl LastLineBound {
+    fn new(glyphs: &[Glyph], sp: &Spacing) -> Option<Self> {
+        let plain = |g: &Glyph| g.ch != '\t' && g.ch != designcraft_doc::story::RIGHT_INDENT_TAB && !g.no_break && g.break_after != Some(false);
+        if !glyphs.iter().all(plain) {
+            return None;
+        }
+        let last_text = glyphs.iter().rposition(|g| !g.is_space() && !is_forced(g.ch))?;
+        let (mut least, mut span) = (vec![0.0], vec![0.0]);
+        for (i, g) in glyphs[..=last_text].iter().enumerate() {
+            let shrinks = [
+                sp.box_elastic(g, glyphs.get(i + 1)).1.iter().map(|v| v.max(0.0)).sum::<f64>(),
+                if sp.justify { sp.space_elastic(g).1 } else { 0.0 },
+                crate::mojikumi::start_elastic(g, sp.justify, !sp.push_out_only())[1],
+                crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only())[1],
+            ];
+            let shrink: f64 = shrinks.iter().map(|v| v.max(0.0)).sum();
+            let hangs = hang_left(g, sp).abs() + g.moji.start.abs() + right_hang(g, sp).abs();
+            least.push(least[i] + g.adv - shrink - hangs);
+            span.push(span[i] + 2.0 * g.adv.abs() + right_hang(g, sp).abs());
+        }
+        Some(Self { least, span, last_text })
+    }
+
+    /// Whether the text from `start` to the paragraph's end may fit a line of width `w`. Its last
+    /// text glyph must pass the overflow check of [`greedy_line`], whose fit allowance is at most
+    /// [`FIT_EPS`] and 1% of the `span`.
+    fn may_fit(&self, start: usize, w: f64) -> bool {
+        if start >= self.last_text {
+            return true;
+        }
+        let end = self.last_text + 1;
+        let least = self.least[end] - self.least[start];
+        let allowance = FIT_EPS + 0.01 * (self.span[end] - self.span[start]);
+        // A NaN advance scans.
+        least.partial_cmp(&(w + allowance)) != Some(std::cmp::Ordering::Greater)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Glyphs [`greedy_line`] has scanned at the last-line measure on this thread.
+    pub(crate) static LAST_LINE_GLYPHS_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// One line for [`greedy`]: where it starts, its index, whether it is the paragraph's last line,
@@ -1389,6 +1451,10 @@ fn greedy_line(
             }
         }
         i += 1;
+    }
+    #[cfg(test)]
+    if last {
+        LAST_LINE_GLYPHS_SCANNED.with(|c| c.set(c.get() + (i + 1).min(n) - start));
     }
     (brk.unwrap_or((n, false, true)), leaving)
 }

@@ -13626,6 +13626,21 @@ fn single_line_composer_last_line_indent_keeps_full_lines() {
     }
 }
 
+/// A long negative last-line indent in a narrow frame: the Single-line Composer tried every line
+/// at the wide last-line measure, rescanning a long run that cannot reach the paragraph's end.
+#[test]
+fn single_line_composer_last_line_scan_stays_within_one_pass() {
+    let text = vec!["word"; 2000].join(" ");
+    let para = ParaAttrs { composer: Some(designcraft_doc::Composer::SingleLine), last_line_indent: Some(-400.0), ..Default::default() };
+    let (d, sid, _) = doc_with(&text, Rect::new(0.0, 0.0, 40.0, 1_000_000.0), para);
+    breaker::LAST_LINE_GLYPHS_SCANNED.with(|c| c.set(0));
+    let lines = all_lines(&compose_story(&d, sid, &Default::default())).len();
+    let scanned = breaker::LAST_LINE_GLYPHS_SCANNED.with(|c| c.get());
+    assert!(lines > 1000, "a word or so per line: {lines}");
+    assert!(scanned > 0, "the last lines are still tried at the last-line measure");
+    assert!(scanned < text.len(), "less than one pass over the paragraph: {scanned} glyphs scanned");
+}
+
 /// A forced break followed only by spaces ends the paragraph's text: the empty line after it is
 /// dropped, so the line before it is the last one in both composers. The Paragraph Composer
 /// measured it at the full width.
