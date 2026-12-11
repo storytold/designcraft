@@ -9,7 +9,7 @@ use craft_wordmodel::para::{InlineObject, NoteKind, Paragraph};
 use craft_wordmodel::props::{Align as WordAlign, CharProps as WordCharProps, NumRef, ParaProps as WordParaProps, Underline, VertAlign};
 use craft_wordmodel::section::NumFormat;
 use craft_wordmodel::styles::{StyleKind, StyleSheet};
-use designcraft_doc::story::{BASIC_PARAGRAPH, NO_CHAR_STYLE};
+use designcraft_doc::story::{BASIC_PARAGRAPH, CharRun, NO_CHAR_STYLE};
 use designcraft_doc::{CharAttrs, CharFormat, ListCounter, ListType, NumberStyle, ParaAttrs, ParaFormat, ParaProps, Story, StoryId, Table};
 
 use crate::{ImportError, Imported, ImportedStyle};
@@ -340,6 +340,98 @@ fn plain_blocks(blocks: &[std::sync::Arc<Block>]) -> String {
     out
 }
 
+/// A table cell's text in pieces, each with the character format of its run.
+type CellPieces = Vec<(String, CharFormat)>;
+
+fn push_piece(out: &mut CellPieces, text: &str, format: &CharFormat) {
+    if text.is_empty() {
+        return;
+    }
+    match out.last_mut() {
+        Some((s, f)) if f == format => s.push_str(text),
+        _ => out.push((text.to_string(), format.clone())),
+    }
+}
+
+/// A separator between a cell's paragraphs or rows: it takes the format of the piece before it.
+fn push_separator(out: &mut CellPieces, text: &str) {
+    let format = out.last().map_or_else(CharFormat::default, |(_, f)| f.clone());
+    push_piece(out, text, &format);
+}
+
+/// [`plain_blocks`], with the character format of each run kept.
+fn plain_pieces(blocks: &[std::sync::Arc<Block>], names: &HashMap<String, String>, out: &mut CellPieces) {
+    let mut first = true;
+    for block in blocks {
+        match block.as_ref() {
+            Block::Para(p) => {
+                if !first {
+                    push_separator(out, "\n");
+                }
+                first = false;
+                para_pieces(p, names, out);
+            }
+            Block::Table(t) => {
+                for row in &t.rows {
+                    if !first {
+                        push_separator(out, "\n");
+                    }
+                    first = false;
+                    for (i, cell) in row.cells.iter().enumerate() {
+                        if i > 0 {
+                            push_separator(out, "\t");
+                        }
+                        plain_pieces(&cell.blocks, names, out);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The text of `p` as [`Paragraph::final_text`] reads it (deletions left out, inline objects
+/// expanded, page and column breaks ending the line), in pieces of one character format each.
+fn para_pieces(p: &Paragraph, names: &HashMap<String, String>, out: &mut CellPieces) {
+    let runs: Vec<(std::ops::Range<usize>, &WordCharProps)> = p.run_ranges().collect();
+    let formats: Vec<CharFormat> = runs.iter().map(|(_, props)| char_format(props, names)).collect();
+    let is_break = |c: char| matches!(c, designcraft_doc::PAGE_BREAK | designcraft_doc::COLUMN_BREAK);
+    let mut run = 0usize;
+    let mut object_i = 0usize;
+    let mut buf = [0u8; 4];
+    for (at, c) in p.text.char_indices() {
+        while run < runs.len() && runs[run].0.end <= at {
+            run += 1;
+        }
+        let current = runs.get(run).filter(|(range, _)| range.start <= at).map(|(_, props)| (props, &formats[run]));
+        let deleted = current.is_some_and(|(props, _)| props.del.is_some());
+        let default = CharFormat::default();
+        let format = current.map_or(&default, |(_, f)| f);
+        if c == craft_wordmodel::para::OBJ {
+            if !deleted && let Some(object) = p.objects.get(object_i) {
+                push_piece(out, &object.plain_text().chars().map(|c| if is_break(c) { '\n' } else { c }).collect::<String>(), format);
+            }
+            object_i = object_i.saturating_add(1);
+        } else if !deleted {
+            push_piece(out, if is_break(c) { "\n" } else { c.encode_utf8(&mut buf) }, format);
+        }
+    }
+}
+
+/// Put the runs' character formats on a cell whose text was built from plain strings, from the
+/// same text in pieces. Only a layout that covers the text exactly is used.
+fn format_cell(text: &mut Story, pieces: &CellPieces) {
+    let mut runs: Vec<CharRun> = Vec::new();
+    for (s, format) in pieces {
+        match runs.last_mut() {
+            Some(last) if last.format == *format => last.len += s.len(),
+            _ => runs.push(CharRun { len: s.len(), format: format.clone() }),
+        }
+    }
+    if !runs.is_empty() && runs.iter().map(|r| r.len).sum::<usize>() == text.text.len() {
+        text.chars = runs;
+    }
+}
+
 fn word_text(c: char) -> char {
     use craft_wordmodel::para::{COLUMN_BREAK, LINE_BREAK, PAGE_BREAK};
     match c {
@@ -575,7 +667,17 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
                 let rows: Vec<Vec<String>> = table.rows.iter().map(|r| r.cells.iter().map(|c| plain_blocks(&c.blocks)).collect()).collect();
                 if !rows.is_empty() {
                     let id = st.tables.keys().next_back().copied().unwrap_or(0).saturating_add(1);
-                    let t = Table::from_strings(id, &rows, 300.0, &ParaFormat::default(), &CharFormat::default());
+                    let mut t = Table::from_strings(id, &rows, 300.0, &ParaFormat::default(), &CharFormat::default());
+                    // The same cells' runs, to put their character formats back.
+                    for (r, row) in table.rows.iter().enumerate() {
+                        for (c, cell) in row.cells.iter().enumerate() {
+                            let mut pieces = CellPieces::new();
+                            plain_pieces(&cell.blocks, ctx.names, &mut pieces);
+                            if let Some(target) = t.cell_mut(r, c) {
+                                format_cell(&mut target.text, &pieces);
+                            }
+                        }
+                    }
                     st.insert_table(st.len(), t);
                     first = st.text.ends_with('\n');
                     was_empty = false;
@@ -635,7 +737,9 @@ fn import_document(doc: &craft_wordmodel::Document) -> Imported {
     // Styles used in the body and in its footnotes, and on the footnotes' number marks.
     let stories = || std::iter::once(&story).chain(story.notes.iter().map(|n| &n.text));
     let used_p: HashSet<String> = stories().flat_map(|s| s.paras.iter().map(|p| p.style.clone())).collect();
-    let mut used_c: HashSet<String> = stories().flat_map(|s| s.runs().map(|(_, f)| f.style.clone())).collect();
+    let mut used_c: HashSet<String> = HashSet::new();
+    // Every story's runs, the cells of its tables (and of tables in notes) too.
+    story.for_each_text_mut(&mut |s| used_c.extend(s.runs().map(|(_, f)| f.style.clone())));
     used_c.extend(std::mem::take(&mut ctx.note_mark_styles));
     let keep = |list: &mut Vec<ImportedStyle>, used: &HashSet<String>| {
         let mut want = used.clone();

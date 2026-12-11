@@ -526,6 +526,42 @@ fn rasterized_link_stand_ins_add_only_the_link_to_tagged_pdf() {
     assert!(linked.contains("/Subtype/Link") && !plain.contains("/Subtype/Link"));
 }
 
+/// A stand-in is never drawn, so its graphic's imported layer choice must not make the export
+/// think the placement still applies it: the document then counts one placement less.
+#[test]
+fn stand_ins_carry_no_layer_choice_of_their_placed_graphic() {
+    for linked in [false, true] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 200, "height": 200})).unwrap();
+        let png = designcraft_render::Rendered { width: 40, height: 40, pixels: vec![90; 40 * 40 * 4] }.to_png();
+        let b = s.execute("frame.create", &json!({"rect": [20, 20, 120, 120]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": "a.png", "frame": b})).unwrap();
+        s.execute("object.textWrap", &json!({"ids": [b], "content": true, "mode": "boundingBox", "offset": 6})).unwrap();
+        if linked {
+            s.execute("hyperlink.create", &json!({"url": "https://example.com", "ids": [b]})).unwrap();
+        }
+        s.execute("object.feather", &json!({"ids": [b], "width": 14})).unwrap();
+        let layer = |name: &str, original: &str, current: &str| {
+            [("Name", name), ("OriginalVisibility", original), ("CurrentVisibility", current)]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let id = designcraft_doc::ItemId(b);
+        let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let item = d.item_mut(id).unwrap();
+        let designcraft_doc::Content::Graphic(g) = &mut item.content else { panic!("a placed graphic") };
+        g.layer_options = Some(designcraft_doc::GraphicLayerOptions { layers: vec![layer("A", "true", "false")], ..Default::default() });
+        let d = &s.doc().unwrap().doc;
+        let (copy, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+        assert_eq!(n, 1);
+        let copy = copy.unwrap();
+        let stand_in = copy.item(id).unwrap();
+        assert!(stand_in.nonprinting, "linked={linked}");
+        assert!(stand_in.graphic().is_some_and(|g| g.layer_options.is_none()), "linked={linked}");
+    }
+}
+
 #[test]
 fn rasterized_links_keep_exactly_one_wrapping_stand_in() {
     let (mut s, id) = linked_effect_frame();

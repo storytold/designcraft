@@ -158,6 +158,11 @@ pub struct ShapeContext<'a> {
     pub before: &'a str,
     pub after: &'a str,
     pub language: Option<&'a str>,
+    /// Give every character a cluster of its own (`MonotoneCharacters`), so that when a style
+    /// changes on a mark (e.g. a coloured haraka) each glyph's own character can be found while
+    /// the text is still shaped with its marks. The shaper can still merge the clusters of marks
+    /// it reorders.
+    pub split_marks: bool,
     /// Letters of joining scripts (Arabic and the like) don't join: each takes its isolated form
     /// and mandatory ligatures stay apart; marks are still placed. How InDesign's composers that
     /// aren't World-Ready set them.
@@ -186,6 +191,7 @@ pub fn shape_with_context(
             before: if r.start == 0 { context.before } else { &text[..r.start] },
             after: if r.end == text.len() { context.after } else { &text[r.end..] },
             language: context.language,
+            split_marks: context.split_marks,
             unjoined: context.unjoined,
         };
         let mut g = shape_dir(face, &text[r.clone()], features, &map, rtl, script, local);
@@ -283,6 +289,9 @@ fn shape_dir(
             buf.set_language(language);
         }
         buf.set_flags(harfrust::BufferFlags::PRODUCE_SAFE_TO_INSERT_TATWEEL);
+        if context.split_marks {
+            buf.set_cluster_level(harfrust::BufferClusterLevel::MonotoneCharacters);
+        }
         buf.guess_segment_properties();
         buf.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
         let gb = shaper.shape(buf, ShapeOptions::new().features(features));
@@ -340,6 +349,9 @@ pub fn shape_vertical(face: &FontFace, text: &str, features: &[Feature], map: im
         buf.set_post_context(context.after);
         if let Some(language) = context.language.and_then(|t| t.parse::<Language>().ok()) {
             buf.set_language(language);
+        }
+        if context.split_marks {
+            buf.set_cluster_level(harfrust::BufferClusterLevel::MonotoneCharacters);
         }
         buf.guess_segment_properties();
         buf.set_direction(Direction::TopToBottom);

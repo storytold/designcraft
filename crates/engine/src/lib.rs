@@ -12,6 +12,8 @@ pub mod asset_io;
 pub mod atomic;
 pub mod autosize;
 pub mod cmd;
+#[cfg(not(target_arch = "wasm32"))]
+mod disk_version;
 pub mod dtd;
 pub mod file_access;
 pub mod guard;
@@ -85,6 +87,9 @@ pub struct Interaction {
     pub preview: Option<(String, Value)>,
     /// The document's revision when the gesture began: a cancel puts it back.
     pub revision: u64,
+    /// A number no other interaction has had, also one begun later with the same label at the
+    /// same revision.
+    pub id: u64,
     /// A tool's gesture opened it, not a dialog's preview.
     pub tool: bool,
 }
@@ -95,6 +100,10 @@ pub struct DocState {
     pub selection: Selection,
     pub history: History,
     pub path: Option<String>,
+    /// Fingerprint of the exact bytes last read or written. Recovery states with
+    /// no verified baseline must use Save As rather than trusting the current disk contents.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) disk_version: Option<disk_version::DiskVersion>,
     /// Names the document state for caches keyed `(uid, revision)` (see
     /// [`DocState::bump_revision`]).
     pub revision: u64,
@@ -160,6 +169,12 @@ fn next_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+static NEXT_INTERACTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(crate) fn next_interaction() -> u64 {
+    NEXT_INTERACTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl DocState {
     /// Initialize saved/live document identity, revision, epoch, active default layer, empty history with limit 1,000 and the initial path.
     pub fn new(mut doc: Document, path: Option<String>) -> Self {
@@ -175,6 +190,8 @@ impl DocState {
             selection: Selection::default(),
             history: History { limit: 1000, ..Default::default() },
             path,
+            #[cfg(not(target_arch = "wasm32"))]
+            disk_version: None,
             revision,
             saved_revision: revision,
             active_layer,
@@ -202,6 +219,8 @@ impl DocState {
             selection: self.selection.clone(),
             history: History { limit: self.history.limit, ..Default::default() },
             path: self.path.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            disk_version: self.disk_version.clone(),
             revision: self.revision,
             saved_revision: self.saved_revision,
             saved_doc: self.saved_doc.clone(),
@@ -576,6 +595,10 @@ pub struct Session {
     pub(crate) text_unit: Option<designcraft_doc::TextSel>,
     /// Character formatting chosen at a bare caret, for the text typed there next.
     pub(crate) typing_format: Option<cmd::text::TypingFormat>,
+    /// Where End last put the caret at a soft line break, on the end of the line it was pressed on
+    /// (which is also the start of the next line): the caret, and the document revision after the
+    /// move. Any other move, selection change or edit makes it stale.
+    pub(crate) line_end_caret: Option<(designcraft_doc::TextSel, u64)>,
     /// The open Object Library (File › New / Open Library).
     pub library: Option<cmd::library::Library>,
     /// The open book (File › Open Book).
@@ -639,6 +662,7 @@ impl Session {
             text_drag: false,
             text_unit: None,
             typing_format: None,
+            line_end_caret: None,
             library: None,
             conveyor: Vec::new(),
             book: None,
@@ -681,6 +705,12 @@ impl Session {
 
     pub fn active(&self) -> Option<&DocState> {
         self.active.and_then(|i| self.docs.get(i))
+    }
+    /// Whether the caret `sel` is where End last put it at a soft line break, still on the line End
+    /// was pressed on (nothing has moved or changed since).
+    pub fn line_end_held(&self, sel: designcraft_doc::TextSel) -> bool {
+        let rev = self.active().map(|st| st.revision);
+        self.line_end_caret.is_some_and(|(c, r)| c == sel && Some(r) == rev)
     }
     pub fn active_mut(&mut self) -> Option<&mut DocState> {
         self.active.and_then(|i| self.docs.get_mut(i))

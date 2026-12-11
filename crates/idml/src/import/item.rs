@@ -165,10 +165,12 @@ impl<'r> Importer<'r> {
         if let Some(x) = self.with_style(e, "ObjectExportOption") {
             self.object_export_option(&x, &mut it, model_item.self_id().unwrap_or("an item"));
         }
-        // Type on a path.
-        if !matches!(&model_item.kind, craft_idml::model::ItemKind::TextFrame)
-            && let Some(tp) = model_item.text_path()
-        {
+        // Type on a path: a TextPath child holds the story. It may sit on a plain
+        // path (Polygon/GraphicLine) or on an item the converter wrote as a TextFrame, whose
+        // own ParentStory is then an empty story (#3522). The TextPath's story and path options
+        // are set as the item's content here; for a TextFrame, read_content then replaces them
+        // when the frame's own ParentStory has text.
+        if let Some(tp) = model_item.text_path() {
             let story_self = tp.parent_story().unwrap_or("n").to_string();
             if let Some(story) = self.story_ids.get(&story_self).copied() {
                 let options = TextFrameOptions {
@@ -185,14 +187,28 @@ impl<'r> Importer<'r> {
                     ..Default::default()
                 };
                 it.content = Content::Text(TextFrame { story, options });
-                self.ctx.threads.push((id, story_self, "n".into(), "n".into()));
+                // A plain path (Polygon/GraphicLine) never reaches the TextFrame arm of
+                // read_content, so its thread is pushed here. A TextFrame is threaded there,
+                // once it is known which story it keeps.
+                if tag != "TextFrame" {
+                    self.ctx.threads.push((
+                        id,
+                        story_self,
+                        model_item.previous_text_frame().unwrap_or("n").to_string(),
+                        model_item.next_text_frame().unwrap_or("n").to_string(),
+                    ));
+                }
             }
         }
         self.read_content(e, &model_item, tag, id, &mut it);
         // A text frame drawn as a slightly slanted rectangle carries the slant in its transform:
         // its text is set in the rectangle and slants with the frame, instead of being cut by
         // the sloped edges as in a shaped frame (#2615).
+        // Skip unslanting for path-text frames (TextPath): their glyphs follow the path, not a
+        // sheared rectangle.
         if tag == "TextFrame"
+            && let Some(tf) = it.text_frame_mut()
+            && tf.options.path.is_none()
             && let Some((rect, slant)) = unslant_text_frame_path(&it.path)
         {
             let back = slant.inverse();
@@ -247,18 +263,6 @@ impl<'r> Importer<'r> {
     fn read_content(&mut self, e: &El, model_item: &craft_idml::model::PageItem, tag: &str, id: ItemId, item: &mut Item) {
         match tag {
             "TextFrame" => {
-                let mut story_self = model_item.parent_story().unwrap_or("n").to_string();
-                let story = match self.story_ids.get(&story_self) {
-                    Some(s) => *s,
-                    None => {
-                        let sid = StoryId(self.alloc());
-                        self.stories.insert(sid, Story::new(sid));
-                        // Threaded by this key (an anchored frame isn't on a spread to find it by).
-                        story_self = format!("#orphan{}", sid.0);
-                        self.story_ids.insert(story_self.clone(), sid);
-                        sid
-                    }
-                };
                 // Options the frame doesn't set come from its object style chain.
                 let style_chain = self.object_style_chain(e);
                 let prefs: Vec<&El> = std::iter::once(e).chain(style_chain.iter()).filter_map(|s| s.find("TextFramePreference")).collect();
@@ -282,7 +286,65 @@ impl<'r> Importer<'r> {
                         });
                     }
                 }
-                item.content = Content::Text(TextFrame { story, options });
+                // Type on a path: the TextPath child (read above) set the story and path
+                // options. Use them only if the frame's own ParentStory is empty; if both have
+                // text, keep the body story (and its thread) and warn about the path text.
+                let mut use_path_story = false;
+                let mut path_from_textpath = None;
+                let mut story_self = model_item.parent_story().unwrap_or("n").to_string();
+                let textpath_story_self = model_item.text_path().map(|tp| tp.parent_story().unwrap_or("n").to_string());
+                if let Content::Text(tf) = &mut item.content
+                    && tf.options.path.is_some()
+                {
+                    // Whether the frame's own story has text comes from the story nodes read
+                    // before any story is parsed, so it doesn't depend on parse order (an anchored
+                    // frame is read while its host story is parsed, before a later story is).
+                    let frame_story_has_text = self.story_ids.get(&story_self).is_some_and(|sid| self.stories_with_text.contains(sid));
+                    let different_stories = textpath_story_self.as_ref().is_some_and(|tps| tps != &story_self);
+                    if !frame_story_has_text {
+                        use_path_story = true;
+                    } else if different_stories {
+                        self.warnings.push(format!(
+                            "IDML: TextFrame {} has both body text and type on path; keeping body text and dropping path text",
+                            model_item.self_id().unwrap_or("an item")
+                        ));
+                    }
+                    path_from_textpath = tf.options.path.take();
+                }
+                if use_path_story {
+                    // The frame takes the TextPath's story: its own empty story is left without a
+                    // frame, and dropped after threading.
+                    if let Some(&own) = self.story_ids.get(&story_self) {
+                        self.superseded_stories.push(own);
+                    }
+                    let path_story_self = textpath_story_self.clone().unwrap_or(story_self);
+                    if let Some(tf) = item.text_frame_mut() {
+                        tf.options = TextFrameOptions { path: path_from_textpath, ..options };
+                    }
+                    self.ctx.threads.push((
+                        id,
+                        path_story_self,
+                        model_item.previous_text_frame().unwrap_or("n").to_string(),
+                        model_item.next_text_frame().unwrap_or("n").to_string(),
+                    ));
+                    return;
+                }
+                let story = match self.story_ids.get(&story_self) {
+                    Some(s) => *s,
+                    None => {
+                        let sid = StoryId(self.alloc());
+                        self.stories.insert(sid, Story::new(sid));
+                        // Threaded by this key (an anchored frame isn't on a spread to find it by).
+                        story_self = format!("#orphan{}", sid.0);
+                        self.story_ids.insert(story_self.clone(), sid);
+                        sid
+                    }
+                };
+                // When body text wins over a DIFFERENT path story, path options should NOT be kept.
+                // If it's the SAME story (text on path), keep the path options.
+                let same_story = textpath_story_self.as_ref().map(|tps| tps == &story_self).unwrap_or(false);
+                let path = if same_story { path_from_textpath } else { None };
+                item.content = Content::Text(TextFrame { story, options: TextFrameOptions { path, ..options } });
                 self.ctx.threads.push((
                     id,
                     story_self,
@@ -368,9 +430,19 @@ impl<'r> Importer<'r> {
         let gxf = Affine::new(model.item_transform());
         let [l, t, r, b] = model.bounds();
         let size = ((r - l).abs(), (b - t).abs());
-        let wrap =
+        let wrap_el =
             if model.applied_object_style().is_some() { self.with_style(g, "TextWrapPreference") } else { g.find("TextWrapPreference").cloned() };
-        let wrap = wrap.map(|w| text_wrap(&w)).unwrap_or_default();
+        let mut wrap = wrap_el.as_ref().map(text_wrap).unwrap_or_default();
+        // The boundary InDesign stored (a contour it traced from the graphic's pixels or clipping
+        // path, which a missing link leaves nothing to trace) is in the graphic's own space, and
+        // stays there: the graphic's transform is applied where the wrap is composed, so whatever
+        // moves or scales the graphic moves the boundary with it.
+        if let Some(pg) = wrap_el.as_ref().and_then(|w| w.prop_el("PathGeometry")) {
+            match wrap_path_of(pg) {
+                Ok(p) => wrap.path = Some(p.transformed(Affine::translate((-l, -t)))),
+                Err(why) => log::warn!("IDML: custom text wrap boundary of {} dropped: {why}", model.self_id().unwrap_or("a graphic")),
+            }
+        }
         let clip = clipping_path(g, Affine::translate((-l, -t)));
         let uri = model.link().and_then(|link| link.uri()).map(uri_to_path);
         let graphic = |asset, size| {
@@ -420,9 +492,8 @@ impl<'r> Importer<'r> {
             // Every placement of a linked file with one page and crop (and recorded box) shares
             // one asset; read the file once.
             let key = (p.clone(), page, pdf_crop, pdf_recorded_box.map(|b| b.map(f64::to_bits)));
-            if let Some(id) = self.linked_assets.get(&key) {
-                let size = self.assets.get(id).and_then(|a| svg_viewbox_size(a.data.embedded_bytes()?)).unwrap_or(size);
-                return graphic(*id, size);
+            if let Some(&(id, svg_size)) = self.linked_assets.get(&key) {
+                return graphic(id, svg_size.unwrap_or(size));
             }
             if let Some(d) = (self.read_link)(p) {
                 data = d;
@@ -441,7 +512,8 @@ impl<'r> Importer<'r> {
         });
         // InDesign draws a viewBox-only SVG at one unit to the point: its GraphicBounds are the
         // art's bounds, which can overhang the viewBox, so they must not size the viewBox.
-        let size = svg_viewbox_size(&data).unwrap_or(size);
+        let svg_size = svg_viewbox_size(&data);
+        let size = svg_size.unwrap_or(size);
         let (mime, px) = if preview.is_some() { (None, None) } else { sniff_image(&data) };
         let mime = mime.map(str::to_string).unwrap_or_else(|| model.fallback_mime().to_owned());
         let pixels = px.or_else(|| {
@@ -452,24 +524,25 @@ impl<'r> Importer<'r> {
             uri.as_deref().and_then(|p| p.rsplit(['/', '\\']).next()).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| "image".into());
         let fresh = AssetId(self.alloc());
         let link_path = uri.filter(|p| p.contains('/') || p.contains('\\'));
-        let id = self.asset_index.insert_asset(
-            &mut self.assets,
-            Asset {
-                page,
-                id: fresh,
-                name,
-                mime,
-                link: link_path,
-                data: designcraft_doc::AssetData::embedded(preview.cloned().unwrap_or_else(|| Arc::new(data))),
-                pixels,
-                pdf_crop,
-                pdf_recorded_box,
-                proxy,
-                ..Default::default()
-            },
-        );
+        let mut asset = Asset {
+            page,
+            id: fresh,
+            name,
+            mime,
+            link: link_path,
+            data: designcraft_doc::AssetData::embedded(preview.cloned().unwrap_or_else(|| Arc::new(data))),
+            pixels,
+            pdf_crop,
+            pdf_recorded_box,
+            proxy,
+            ..Default::default()
+        };
+        if let Some((link, _, _, _)) = &read_from {
+            (self.link_asset)(link, &mut asset);
+        }
+        let id = self.asset_index.insert_asset(&mut self.assets, asset);
         if let Some(key) = read_from {
-            self.linked_assets.insert(key, id);
+            self.linked_assets.insert(key, (id, svg_size));
         }
         graphic(id, size)
     }
