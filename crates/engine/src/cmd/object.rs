@@ -101,7 +101,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Resize",
             [],
             None,
-            "{from: rect, to: rect, content?: bool (scale content), distribute?: bool (Live Distribute: objects keep their size, their centres spread with the bounds), ids?}",
+            "{from: rect, to: rect, content?: bool (scale content), distribute?: bool (Live Distribute: objects keep their size, their centres spread with the bounds), own?: bool (from and to are in each object's own space, before its rotation: a turned object resizes along its own axes), ids?}",
             has_selection,
             transform_resize
         ),
@@ -1209,6 +1209,12 @@ pub fn duplicate_from(dst: &mut Document, src: &Document, ids: &[ItemId], to: Sp
     duplicate_from_with_story_map(dst, src, ids, to, off).map(|(items, _)| items)
 }
 
+/// Deep-copy items `entries` `(id, target_spread, offset)` from `src` into `dst`, sharing one story-ID map
+/// so threaded stories and cross-references stay connected across spreads.
+pub fn duplicate_from_placed(dst: &mut Document, src: &Document, entries: &[(ItemId, SpreadRef, Vec2)]) -> Result<Vec<ItemId>> {
+    duplicate_placed_with_story_map(dst, src, entries).map(|(items, _)| items)
+}
+
 /// Copy items and retain the complete story-ID map, including stories in nested groups.
 pub(super) fn duplicate_from_with_story_map(
     dst: &mut Document,
@@ -1217,11 +1223,20 @@ pub(super) fn duplicate_from_with_story_map(
     to: SpreadRef,
     off: Vec2,
 ) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
+    let entries: Vec<_> = ids.iter().map(|&id| (id, to, off)).collect();
+    duplicate_placed_with_story_map(dst, src, &entries)
+}
+
+fn duplicate_placed_with_story_map(
+    dst: &mut Document,
+    src: &Document,
+    entries: &[(ItemId, SpreadRef, Vec2)],
+) -> Result<(Vec<ItemId>, HashMap<StoryId, StoryId>)> {
     let mut out = Vec::new();
     let mut story_map: HashMap<StoryId, StoryId> = HashMap::new();
     let mut item_ids = HashMap::new();
-    for id in ids {
-        let Some(it) = src.item(*id) else { continue };
+    for &(id, to, off) in entries {
+        let Some(it) = src.item(id) else { continue };
         let mut copy = it.clone();
         copy.xf = Affine::translate(off) * copy.xf;
         if !renumber_in(dst, src, &mut copy, &mut story_map, 0, true, &mut item_ids) {
@@ -1467,7 +1482,30 @@ fn renumber_anchored(
     depth: usize,
     ids: &mut HashMap<ItemId, ItemId>,
 ) -> bool {
-    renumber_anchored_in(dst, src, st, stories, depth, 0, ids)
+    let complete = renumber_anchored_in(dst, src, st, stories, depth, 0, ids);
+    if complete {
+        remap_copied_captions(st, ids, 0);
+    }
+    complete
+}
+
+/// Remap explicit captions after every anchored item in the bounded story copy has a fresh id.
+fn remap_copied_captions(st: &mut Story, ids: &HashMap<ItemId, ItemId>, level: usize) {
+    for o in &mut st.objects {
+        let obj = Arc::make_mut(o);
+        obj.caption_id = obj.caption_id.and_then(|id| ids.get(&id).copied());
+    }
+    if level >= MAX_COPY_DEPTH {
+        return;
+    }
+    for t in st.tables.values_mut() {
+        for c in &mut Arc::make_mut(t).cells {
+            remap_copied_captions(&mut c.text, ids, level + 1);
+        }
+    }
+    for n in st.notes.iter_mut().chain(st.endnotes.iter_mut()) {
+        remap_copied_captions(&mut Arc::make_mut(n).text, ids, level + 1);
+    }
 }
 
 /// [`renumber_anchored`] for a story `level` table cells and notes below the story copy.
@@ -1629,8 +1667,9 @@ fn transform_resize(s: &mut Session, p: &Value) -> Result<Value> {
     let distribute = bool_or(p, "distribute", false);
     let (sx, fx, tx) = resize_axis_transform(from.x0, from.x1, to.x0, to.x1);
     let (sy, fy, ty) = resize_axis_transform(from.y0, from.y1, to.y0, to.y1);
-    let m = Affine::translate((tx, ty)) * Affine::scale_non_uniform(sx, sy) * Affine::translate((-fx, -fy));
-    if !m.as_coeffs().iter().all(|v| v.is_finite()) {
+    let own = bool_or(p, "own", false);
+    let rect_map = Affine::translate((tx, ty)) * Affine::scale_non_uniform(sx, sy) * Affine::translate((-fx, -fy));
+    if !rect_map.as_coeffs().iter().all(|v| v.is_finite()) {
         return Err(bad("transform.resize", "the position and size must stay finite numbers"));
     }
     let strokes = s.prefs.scale_strokes;
@@ -1640,6 +1679,16 @@ fn transform_resize(s: &mut Session, p: &Value) -> Result<Value> {
             if it.locked {
                 continue;
             }
+            // In its own space the map applies before the object's transform. An object squashed
+            // flat has no own space to read `from` and `to` in: it is left alone.
+            let m = if own {
+                if it.xf.determinant().abs() <= 1e-12 {
+                    continue;
+                }
+                it.xf * rect_map * it.xf.inverse()
+            } else {
+                rect_map
+            };
             if distribute {
                 let c = it.bounds().center();
                 it.xf = Affine::translate(m * c - c) * it.xf;
@@ -1647,7 +1696,9 @@ fn transform_resize(s: &mut Session, p: &Value) -> Result<Value> {
                 scale_object(d, *id, m, (sx * sy).abs().sqrt(), strokes);
             } else if it.flex.is_some() {
                 resize_container(it, m);
-            } else if matches!(it.content, Content::Group { .. }) {
+            } else if it.is_group() || (!own && matches!(it.content, Content::Group { .. })) {
+                // A turned frame with pasted-in objects resizes its path below, as any frame:
+                // what is inside keeps its size.
                 it.xf = m * it.xf;
             } else {
                 // Resize the frame's path (in inner space); content keeps its size (InDesign's
@@ -5552,6 +5603,52 @@ mod reference_point_tests {
 mod again_tests {
     use super::*;
 
+    /// `own`: a turned frame resizes along its own axes: its path grows, its rotation stays.
+    #[test]
+    fn a_turned_frame_resizes_along_its_own_axes() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let id = ItemId(s.execute("frame.create", &json!({"rect": [100, 100, 200, 150]})).unwrap()["id"].as_u64().unwrap());
+        s.execute("transform.rotate", &json!({"angle": 30})).unwrap();
+        let before = s.doc().unwrap().doc.item(id).unwrap().clone();
+        let own = before.inner_bounds();
+        let wider = designcraft_geom::Rect::new(own.x0, own.y0, own.x0 + own.width() * 2.0, own.y1);
+        let r = |r: designcraft_geom::Rect| json!([r.x0, r.y0, r.x1, r.y1]);
+        s.execute("transform.resize", &json!({"from": r(own), "to": r(wider), "own": true})).unwrap();
+        let it = s.doc().unwrap().doc.item(id).unwrap().clone();
+        assert_eq!(it.xf, before.xf, "the rotation (and position) stay");
+        let b = it.inner_bounds();
+        assert!((b.width() - own.width() * 2.0).abs() < 1e-6 && (b.height() - own.height()).abs() < 1e-6, "{b:?}");
+        // The fixed side stays where it was on the spread.
+        let p = designcraft_geom::Point::new;
+        assert!(((it.xf * p(b.x0, b.y0)) - (before.xf * p(own.x0, own.y0))).hypot() < 1e-6);
+    }
+
+    /// `own` on a turned frame holding pasted-in objects: the frame resizes, they keep their size.
+    #[test]
+    fn a_turned_frame_with_pasted_in_objects_resizes_its_path_only() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let inside = s.execute("frame.create", &json!({"rect": [120, 110, 160, 140]})).unwrap()["id"].as_u64().unwrap();
+        let id = ItemId(s.execute("frame.create", &json!({"rect": [100, 100, 200, 150]})).unwrap()["id"].as_u64().unwrap());
+        s.execute("selection.set", &json!({"ids": [inside]})).unwrap();
+        s.execute("edit.cut", &json!({})).unwrap();
+        s.execute("selection.set", &json!({"ids": [id.0]})).unwrap();
+        s.execute("edit.pasteInto", &json!({})).unwrap();
+        s.execute("transform.rotate", &json!({"angle": 30})).unwrap();
+        let before = s.doc().unwrap().doc.item(id).unwrap().clone();
+        let child = |s: &Session| s.doc().unwrap().doc.item(id).unwrap().children().first().unwrap().bounds();
+        let child_before = child(&s);
+        let own = before.inner_bounds();
+        let wider = designcraft_geom::Rect::new(own.x0, own.y0, own.x0 + own.width() * 2.0, own.y1);
+        let r = |r: designcraft_geom::Rect| json!([r.x0, r.y0, r.x1, r.y1]);
+        s.execute("transform.resize", &json!({"from": r(own), "to": r(wider), "own": true})).unwrap();
+        let it = s.doc().unwrap().doc.item(id).unwrap().clone();
+        assert_eq!(it.xf, before.xf, "the frame's transform stays");
+        assert!((it.inner_bounds().width() - own.width() * 2.0).abs() < 1e-6, "{:?}", it.inner_bounds());
+        assert_eq!(child(&s), child_before, "the pasted-in object keeps its size and place");
+    }
+
     #[test]
     fn transform_again_sequence_and_clear() {
         let mut s = Session::new();
@@ -8613,7 +8710,7 @@ mod anchored_copy_tests {
         let inner_story = d.stories.get(&inner_sid).unwrap().clone();
         d.remove_item(inner).unwrap();
         d.stories.insert(inner_sid, inner_story);
-        d.story_mut(host_sid).unwrap().insert_object(0, AnchoredObject { item, position: Default::default() });
+        d.story_mut(host_sid).unwrap().insert_object(0, AnchoredObject { item, position: Default::default(), caption_id: None });
         d.check().unwrap();
         let src = d.clone();
         let copy = duplicate_from(&mut d, &src, &[host], SpreadRef::Doc(0), Vec2::new(10.0, 10.0)).unwrap();
@@ -8645,7 +8742,7 @@ mod anchored_copy_tests {
             let story = d.stories.get(&sid).unwrap().clone();
             d.remove_item(id).unwrap();
             d.stories.insert(sid, story);
-            d.story_mut(into).unwrap().insert_object(0, AnchoredObject { item, position: Default::default() });
+            d.story_mut(into).unwrap().insert_object(0, AnchoredObject { item, position: Default::default(), caption_id: None });
         }
         d.check().unwrap();
         let src = d.clone();

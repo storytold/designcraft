@@ -1,5 +1,7 @@
 use super::common::{device, tf, to_path};
-use super::images::{CMYK_FALLBACK_WARNING, ConvertedImage, RasterMode, cmyk_tiff, embedded_icc, jpeg, lossless, recompress};
+use super::images::{
+    CMYK_FALLBACK_WARNING, ConvertedImage, OrientedImage, RasterMode, cmyk_tiff, embedded_icc, jpeg, lossless, recompress, upright_placement,
+};
 use super::pipeline::{relabel_catalog_version, relabel_pdf_header};
 use super::*;
 
@@ -95,7 +97,7 @@ impl Exporter<'_> {
         self.asset_output(id).map(|(b, n, _)| (b, n))
     }
 
-    pub(super) fn load_image(&mut self, id: AssetId) -> Option<Image> {
+    pub(super) fn load_image(&mut self, id: AssetId) -> Option<OrientedImage> {
         if let Some(i) = self.images.get(&id) {
             return i.clone();
         }
@@ -131,7 +133,9 @@ impl Exporter<'_> {
         let mut warning = None;
         let mode = RasterMode::for_standard(self.opts.standard);
         let img = match fmt {
-            Some(craft_image_codecs::Format::Jpeg) => jpeg(data.clone().into(), || embedded_icc(&data), mode),
+            // Passed through, so it keeps its orientation.
+            Some(craft_image_codecs::Format::Jpeg) => jpeg(data.clone().into(), || embedded_icc(&data), mode)
+                .map(|image| OrientedImage { image, orientation: designcraft_images::orientation(&data) }),
             // A CMYK TIFF keeps its ink values (`image` decodes it to RGB, and 100% K would print
             // as four-colour black). PDF/A exports are RGB only.
             Some(craft_image_codecs::Format::Tiff) if !self.rgb_only && designcraft_images::is_cmyk_tiff(&data) => match cmyk_tiff(&data, mode) {
@@ -142,7 +146,7 @@ impl Exporter<'_> {
                     lossless(&data, fmt, mode)
                 }
             },
-            _ if self.opts.compress_images => recompress(&data, mode).or_else(|| lossless(&data, fmt, mode)),
+            _ if self.opts.compress_images => recompress(&data, mode).map(OrientedImage::upright).or_else(|| lossless(&data, fmt, mode)),
             _ => lossless(&data, fmt, mode),
         };
         if img.is_none() {
@@ -165,11 +169,24 @@ impl Exporter<'_> {
 
     /// Draw a placed graphic, inside its clipping path when it has one. `hidden` is the
     /// placed PDF's layer choice: `None` keeps the file's defaults, `Some(&[])` shows every layer.
-    /// Retained IDML graphic-layer options are not applied when drawing, so they warn here.
+    /// Without a choice of its own, a placed PDF takes the layer visibility the placement kept
+    /// from import when the file has those layers; it warns when that choice is refused, when a
+    /// choice of its own overrides the kept options, and for view, export and print states,
+    /// which drawing never applies.
     pub(crate) fn graphic(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, hidden: Option<&[String]>) {
-        if g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides) {
+        // No layer choice of our own: apply the one the placement kept from InDesign, when the
+        // placed PDF has those layers; otherwise keep the file's defaults and say so.
+        // A choice of our own takes precedence, so the kept options aren't honoured: warn too.
+        let imported = g.layer_options.as_ref();
+        // PDF/A-2b keeps its raster path for layer choices: archival validation was not extended
+        // to optional-content changes, so a choice kept from import isn't rewritten into the file.
+        let opts = imported.filter(|_| hidden.is_none() && self.opts.standard != Standard::PdfA2b);
+        let kept = opts.and_then(designcraft_doc::GraphicLayerOptions::kept_layer_choice);
+        let kept = kept.and_then(|(hide, named)| self.takes_kept_layers(g.asset, &hide, &named).then_some(hide));
+        if imported.is_some_and(|o| o.has_visibility_overrides() && (hidden.is_some() || kept.is_none() || o.has_state_overrides())) {
             self.warn(designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING);
         }
+        let hidden = hidden.or(kept.as_deref());
         match g.clip_region().map(|(region, even_odd)| (to_path(&region), even_odd)) {
             Some((Some(clip), even_odd)) => {
                 s.push_clip_path(&clip, if even_odd { &FillRule::EvenOdd } else { &FillRule::NonZero });
@@ -186,6 +203,55 @@ impl Exporter<'_> {
         }
     }
 
+    /// Whether the placed PDF takes the layer choice a placement kept from InDesign: every layer
+    /// it names is in the PDF, and every layer the PDF hides by default is named (a choice shows
+    /// every layer it doesn't hide). The prepared choice is cached under the key
+    /// `graphic_placed_pdf` looks up, so drawing it doesn't parse the PDF again. The cache is
+    /// keyed by the hidden layers only, so each placement's named layers are checked even when
+    /// another placement already prepared the same choice. The answer, a refusal too, is kept per
+    /// asset, hidden layers and named layers, so a placement drawn again doesn't parse the PDF again.
+    pub(super) fn takes_kept_layers(&mut self, asset: AssetId, hide: &[String], named: &[String]) -> bool {
+        let key = (asset, hide.to_vec(), named.to_vec());
+        if let Some(&taken) = self.kept_layers.get(&key) {
+            return taken;
+        }
+        let taken = self.prepare_kept_layers(asset, hide, named);
+        self.kept_layers.insert(key, taken);
+        taken
+    }
+
+    /// [`Self::takes_kept_layers`] without the memo: parses the PDF.
+    fn prepare_kept_layers(&mut self, asset: AssetId, hide: &[String], named: &[String]) -> bool {
+        let Some((bytes, _, proxied)) = self.asset_output(asset) else { return false };
+        if proxied || !bytes.starts_with(b"%PDF") {
+            return false;
+        }
+        #[cfg(test)]
+        {
+            self.pdf_preparations += 2;
+        }
+        let prepare = |choice| crate::optional_content::prepare(&bytes, choice);
+        let (Ok(all), Ok(defaults)) = (prepare(Some(named)), prepare(None)) else { return false };
+        if !defaults.hidden.iter().all(|id| all.hidden.contains(id)) {
+            return false;
+        }
+        let request = (asset, Some(hide.to_vec()));
+        if self.variants.contains_key(&request) {
+            return true;
+        }
+        #[cfg(test)]
+        {
+            self.pdf_preparations += 1;
+        }
+        match prepare(Some(hide)) {
+            Ok(variant) => {
+                self.variants.insert(request, variant);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     pub(super) fn graphic_unclipped(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, hidden: Option<&[String]>) {
         if self.graphic_media_placeholder(s, g) || self.graphic_placed_pdf(s, g, hidden) || self.graphic_placed_svg(s, g) {
             return;
@@ -194,9 +260,11 @@ impl Exporter<'_> {
             return;
         }
         let Some(img) = self.load_image(g.asset) else { return };
-        let Some(size) = Size::from_wh(g.size.0.max(1e-3) as f32, g.size.1.max(1e-3) as f32) else { return };
-        s.push_transform(&tf(g.xf));
-        s.draw_image(img, size);
+        // The frame holds the upright image, as the canvas shows it (#3212).
+        let ((w, h), upright) = upright_placement(img.orientation, (g.size.0.max(1e-3), g.size.1.max(1e-3)));
+        let Some(size) = Size::from_wh(w as f32, h as f32) else { return };
+        s.push_transform(&tf(g.xf * upright));
+        s.draw_image(img.image, size);
         s.pop();
     }
 

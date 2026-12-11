@@ -24,7 +24,7 @@ mod options;
 pub(crate) mod paragraph_forms;
 mod preferences;
 mod special_forms;
-mod style_cjk;
+pub(crate) mod style_cjk;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod successor_dialog_tests;
@@ -43,6 +43,47 @@ pub(crate) mod table_layout_kit;
 pub(crate) mod text_forms;
 pub use options::{open_color_group_options, open_layer_options, open_swatch_options};
 
+#[derive(Clone, Debug)]
+pub(crate) struct MovePagesSource {
+    uid: u64,
+    identity_epoch: u64,
+    removal_seq: u64,
+    page_order: Vec<designcraft_doc::PageId>,
+}
+
+impl MovePagesSource {
+    fn capture(st: &designcraft_engine::DocState) -> Self {
+        Self {
+            uid: st.uid,
+            identity_epoch: st.identity_epoch,
+            removal_seq: st.page_removal_seq,
+            page_order: st.doc.pages().map(|(_, _, p)| p.id).collect(),
+        }
+    }
+
+    fn matches(&self, st: &designcraft_engine::DocState) -> bool {
+        if st.uid != self.uid || st.identity_epoch != self.identity_epoch {
+            return false;
+        }
+        if st.page_removal_seq != self.removal_seq {
+            let survives = |id: &designcraft_doc::PageId| {
+                self.removal_seq >= st.page_removed_floor && st.page_removed_at.get(id).is_none_or(|&seq| seq <= self.removal_seq)
+            };
+            if !self.page_order.iter().all(survives) {
+                return false;
+            }
+        }
+        let mut cur = st.doc.pages();
+        for &id in &self.page_order {
+            let Some((_, _, pg)) = cur.next() else { return false };
+            if pg.id != id {
+                return false;
+            }
+        }
+        cur.next().is_none()
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Dialog {
     pub id: String,
@@ -59,9 +100,20 @@ pub struct Dialog {
     /// edit replaces them, so a dialog whose document holds other contents knows it was edited.
     #[serde(skip)]
     pub contents: Option<std::sync::Arc<designcraft_doc::Document>>,
+    /// The document `(uid, identity_epoch)` the dialog opened on, when confirmation must stay on it.
+    #[serde(skip)]
+    pub(crate) document: Option<(u64, u64)>,
+    /// Whether `fields["status"]` holds a new refusal to announce once through the polite live region.
+    #[serde(skip)]
+    pub(crate) announce_status: bool,
+    /// The document identity and page order when Move Pages… opened, so confirming after switching
+    /// documents or reordering pages rejects cleanly without touching another target.
+    #[serde(skip)]
+    pub(crate) move_pages_source: Option<MovePagesSource>,
 }
 
 impl Dialog {
+    /// Dialog `id` with the fields `params` gives (an object), over the dialog's defaults.
     pub fn new(id: &str, params: Value) -> Self {
         let mut fields = match params {
             Value::Object(m) => m,
@@ -71,6 +123,7 @@ impl Dialog {
             "newDocument" => crate::new_document::defaults(),
             "contactSheet" => json!({"columns": 3, "rows": 4, "gutter": "6pt", "margin": "36pt"}),
             "goToPage" => json!({"page": "1"}),
+            "applyParent" => json!({"parent": "", "pages": "1"}),
             "epubExport" => json!({"split": false, "mode": "style", "style": designcraft_doc::BASIC_PARAGRAPH, "coverImage": ""}),
             "qrCode" => json!({"type": "url", "content": "https://", "color": "[Black]"}),
             "insertTable" => json!({"bodyRows": 4, "columns": 4, "headerRows": 0, "footerRows": 0}),
@@ -112,6 +165,21 @@ impl Dialog {
             let sep = fields.get("separator").and_then(Value::as_str).unwrap_or("").to_string();
             fields.insert("separator".into(), json!(sep.replace('\t', "^t").replace('\u{2003}', "^m").replace('\u{2002}', "^>")));
             fields.entry("tab".to_string()).or_insert(json!("numbering"));
+            // Custom marks as rows (`mark.{i}.text`, `mark.{i}.charStyle`) and the Style menu's
+            // "Custom" entry; the built-in style stays for when Custom is left.
+            let base = fields.get("style").cloned().unwrap_or(json!("arabic"));
+            fields.insert("baseStyle".into(), base);
+            let custom = fields.remove("customMarks");
+            let marks = custom.as_ref().and_then(|c| c.get("marks")).and_then(Value::as_array).cloned().unwrap_or_default();
+            for (i, m) in marks.iter().enumerate() {
+                fields.insert(format!("mark.{i}.text"), m.get("text").cloned().unwrap_or(json!("")));
+                fields.insert(format!("mark.{i}.charStyle"), m.get("charStyle").cloned().unwrap_or(json!(designcraft_doc::NO_CHAR_STYLE)));
+            }
+            fields.insert("markCount".into(), json!(marks.len()));
+            fields.insert("marksAfter".into(), custom.as_ref().and_then(|c| c.get("after")).cloned().unwrap_or(json!("double")));
+            if !marks.is_empty() {
+                fields.insert("style".into(), json!(CUSTOM_MARKS));
+            }
         }
         if id == "paragraphStyleOptions" || id == "characterStyleOptions" {
             fields.entry("section".to_string()).or_insert(json!("general"));
@@ -119,12 +187,25 @@ impl Dialog {
         if id == "ruby" {
             fields.entry("section".to_string()).or_insert(json!("cjk.rubyPlacement"));
         }
-        Dialog { id: id.into(), fields, unit: Unit::Picas, vertical_unit: None, contents: None }
+        Dialog {
+            id: id.into(),
+            fields,
+            unit: Unit::Picas,
+            vertical_unit: None,
+            contents: None,
+            document: None,
+            announce_status: false,
+            move_pages_source: None,
+        }
     }
     /// Set a field and report a genuine Find domain/mode transition to the caller.
     pub(crate) fn set_field(&mut self, key: &str, value: Value) -> bool {
         let before =
             (self.id == "findChange" && matches!(key, "scope" | "story" | "objectMode")).then(|| (self.b("objectMode"), find_change_params(self)));
+        if self.id == "applyParent" && matches!(key, "parent" | "pages") && self.fields.get(key) != Some(&value) {
+            self.fields.remove("status");
+            self.announce_status = false;
+        }
         self.fields.insert(key.into(), value);
         before.is_some_and(|(object_mode, params)| {
             object_mode != self.b("objectMode") || !designcraft_engine::cmd::same_find_domain(&params, &find_change_params(self))
@@ -165,7 +246,13 @@ impl Dialog {
     }
     /// Commits the measure `points` to the field `k`: its text in the document's unit, and the exact points beside it.
     pub(crate) fn set_measure(&mut self, k: &str, points: f64) -> String {
-        let shown = designcraft_geom::format_measure(points, self.unit);
+        self.set_measure_in(k, points, self.unit)
+    }
+
+    /// [`set_measure`](Self::set_measure) in `unit`: the vertical ruler unit for a height field, which shows and reads
+    /// its own unit while the dialog is open.
+    pub(crate) fn set_measure_in(&mut self, k: &str, points: f64, unit: Unit) -> String {
+        let shown = designcraft_geom::format_measure(points, unit);
         self.fields.insert(k.into(), json!(shown));
         self.fields.insert(format!("_pt.{k}"), json!(points));
         shown
@@ -210,6 +297,102 @@ pub(crate) fn open_insert_pages(app: &mut DesignApp, abs: usize) {
     let abs = abs.min(st.doc.page_count().saturating_sub(1));
     let parent = st.doc.page(abs).and_then(|p| p.parent).map_or_else(String::new, |id| id.0.to_string());
     app.ui.dialog = Some(Dialog::new("insertPages", json!({"count": 1, "insert": "after", "page": abs, "parent": parent})));
+}
+
+/// The page Apply Parent to Pages… targets when opened from a menu without a clicked page:
+/// the selected page when in range, otherwise the page in view.
+pub(crate) fn apply_parent_target_page(app: &DesignApp) -> usize {
+    app.session
+        .active()
+        .and_then(|st| st.selection.page.filter(|&p| p < st.doc.page_count()))
+        .or_else(|| crate::canvas::current_page(app))
+        .unwrap_or(0)
+}
+
+/// The Apply Parent to Pages dialog for `ui.dialog.open`, bound to the document active when it opened.
+pub(crate) fn apply_parent_dialog(app: &DesignApp, fields: Value) -> Dialog {
+    let mut d = Dialog::new("applyParent", fields);
+    d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    d
+}
+
+/// The `"parent"` key shown in the Apply Parent selector (`""` for `[None]`, numeric id string for a parent).
+pub(crate) fn apply_parent_selected(d: &Dialog) -> String {
+    match d.fields.get("parent") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) if s.is_empty() || s == "[None]" => String::new(),
+        Some(Value::Number(n)) => n.as_u64().map_or_else(|| n.to_string(), |id| id.to_string()),
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+    }
+}
+
+/// The `"pages"` text of an Apply Parent dialog, shared by the form and confirmation so what the field displays is
+/// always what OK sends.
+pub(crate) fn apply_parent_pages_text(d: &Dialog) -> String {
+    match d.fields.get("pages") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+    }
+}
+
+fn apply_parent_confirm_parent(d: &Dialog) -> Value {
+    let key = apply_parent_selected(d);
+    if key.is_empty() {
+        Value::Null
+    } else if let Ok(id) = key.parse::<u64>() {
+        json!(id)
+    } else {
+        Value::String(key)
+    }
+}
+
+/// 0-based page indices as the 1-based range text To Pages takes: `[0, 1, 2, 4]` is `1-3, 5`.
+fn page_range_text(pages: &[usize]) -> String {
+    let mut sorted = pages.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let runs = sorted.chunk_by(|a, b| a.checked_add(1) == Some(*b));
+    let texts: Vec<String> = runs
+        .filter_map(|run| {
+            let (first, last) = (run.first()?.saturating_add(1), run.last()?.saturating_add(1));
+            Some(if first == last { first.to_string() } else { format!("{first}-{last}") })
+        })
+        .collect();
+    texts.join(", ")
+}
+
+/// Apply Parent to Pages…, prefilled with the 0-based page indices `pages` (shown 1-based in To Pages) and the selected
+/// parent, or else the first page's.
+pub(crate) fn open_apply_parent(app: &mut DesignApp, pages: &[usize]) {
+    let Some(st) = app.session.active() else { return };
+    let last = st.doc.page_count().saturating_sub(1);
+    let mut pages: Vec<usize> = pages.iter().map(|&p| p.min(last)).collect();
+    pages.sort_unstable();
+    let abs = pages.first().copied().unwrap_or(0);
+    let parent = crate::panels::pages::target_parent(app, &st.doc)
+        .or_else(|| match st.doc.page(abs) {
+            Some(page) => page.parent,
+            None => st.doc.parents.first().map(|p| p.id),
+        })
+        .map_or_else(String::new, |id| id.0.to_string());
+    let mut d = Dialog::new("applyParent", json!({"parent": parent, "pages": page_range_text(&pages)}));
+    d.document = Some((st.uid, st.identity_epoch));
+    app.ui.dialog = Some(d);
+}
+
+/// Move Pages…, bound to the active document identity and page order when the dialog opened.
+pub(crate) fn open_move_pages(app: &mut DesignApp, pages: Vec<usize>) {
+    let params = if pages.len() > 1 {
+        json!({"pages": pages})
+    } else {
+        let page = pages.first().copied().unwrap_or(0);
+        json!({"from": page, "to": page})
+    };
+    let mut dialog = Dialog::new("cmd:layout.pages.move", params);
+    dialog.move_pages_source = app.session.active().map(MovePagesSource::capture);
+    app.ui.dialog = Some(dialog);
 }
 
 /// Separators the Convert dialogs offer by name; anything else typed in the field is the
@@ -261,6 +444,10 @@ fn table_style_value(d: &Dialog) -> Value {
 
 /// Extract once when opened. Cancel is read-only; confirmation adds exactly these colours.
 pub(crate) fn open_color_theme(app: &mut DesignApp, params: Value) {
+    // The open dialog's preview goes first, so the theme is read from the selection it leaves.
+    if let Some(mut old) = app.ui.dialog.take() {
+        end_dialog_preview(app, &mut old);
+    }
     match app.run("color.extractTheme", params) {
         Ok(mut theme) => {
             theme["name"] = json!("Color Theme");
@@ -515,6 +702,808 @@ mod color_theme_tests {
         assert!(err.contains("changed after the dialog opened"), "{err}");
         let b = designcraft_doc::ItemId(b["id"].as_u64().unwrap());
         assert_eq!(app.session.doc().unwrap().doc.item(b).unwrap().text_frame().unwrap().options.columns, 1, "the new frame is unchanged");
+    }
+
+    /// Undo while the preview is shown acts on the document without the preview, and OK does not
+    /// put back the document from before the Undo.
+    #[test]
+    fn undo_during_a_text_frame_options_preview_is_kept() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let columns =
+            |app: &DesignApp, id: designcraft_doc::ItemId| app.session.doc().unwrap().doc.item(id).unwrap().text_frame().unwrap().options.columns;
+        let open = |app: &mut DesignApp| {
+            let mut d = Dialog::new("textFrameOptions", json!({}));
+            seed_text_frame_options(app, &mut d);
+            d.fields.insert("columns".into(), json!("3"));
+            d.fields.insert("preview".into(), json!(true));
+            text_frame_preview(app, &mut d);
+            app.ui.dialog = Some(d);
+        };
+        // Typing: the frames the dialog took are refused, and the Undo stays.
+        app.run("file.new", json!({})).unwrap();
+        let a = app.run("frame.create", json!({"rect": [36, 36, 300, 120], "content": "text", "text": "First"})).unwrap();
+        let b = app.run("frame.create", json!({"rect": [36, 200, 300, 300], "content": "text", "text": "Second", "caret": false})).unwrap();
+        let (a_id, b_id) = (designcraft_doc::ItemId(a["id"].as_u64().unwrap()), designcraft_doc::ItemId(b["id"].as_u64().unwrap()));
+        app.run("text.select", json!({"story": a["story"], "anchor": 1})).unwrap();
+        open(&mut app);
+        assert_eq!(columns(&app, a_id), 3, "previewed");
+        app.run("edit.undo", json!({})).unwrap();
+        let err = confirm(&mut app).unwrap_err().to_string();
+        assert!(err.contains("changed after the dialog opened"), "{err}");
+        assert!(app.session.doc().unwrap().doc.item(b_id).is_none(), "the Undo is kept");
+        assert_eq!(columns(&app, a_id), 1);
+        // A selected frame: OK applies the options to the document the Undo left.
+        app.ui.dialog = None;
+        let b = app.run("frame.create", json!({"rect": [36, 200, 300, 300], "content": "text", "text": "Second", "caret": false})).unwrap();
+        let b_id = designcraft_doc::ItemId(b["id"].as_u64().unwrap());
+        app.run("selection.set", json!({"ids": [a_id.0]})).unwrap();
+        open(&mut app);
+        app.run("edit.undo", json!({})).unwrap();
+        confirm(&mut app).unwrap();
+        assert!(app.session.doc().unwrap().interaction.is_none());
+        assert!(app.session.doc().unwrap().doc.item(b_id).is_none(), "the Undo is kept");
+        assert_eq!(columns(&app, a_id), 3);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(columns(&app, a_id), 1, "OK is one undo step");
+        assert!(app.session.doc().unwrap().doc.item(b_id).is_none());
+    }
+
+    /// Undo during a Create Guides preview is kept when the dialog is canceled.
+    #[test]
+    fn undo_during_a_create_guides_preview_is_kept() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let before = app.session.active().unwrap().doc.clone();
+        app.run("frame.create", json!({"rect": [36, 36, 300, 300]})).unwrap();
+        let mut d = Dialog::new(
+            "createGuides",
+            json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+        );
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        app.ui.dialog = Some(d);
+        app.run("edit.undo", json!({})).unwrap();
+        cancel(&mut app);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc, before, "the frame stays undone and the guides go");
+        assert!(st.interaction.is_none());
+    }
+
+    /// Undo run by a script during a Create Guides preview is kept when the dialog is canceled.
+    #[test]
+    fn undo_in_a_script_during_a_preview_is_kept() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let before = app.session.active().unwrap().doc.clone();
+        app.run("frame.create", json!({"rect": [36, 36, 300, 300]})).unwrap();
+        let mut d = Dialog::new(
+            "createGuides",
+            json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+        );
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        app.ui.dialog = Some(d);
+        app.run("script.run", json!({"text": "edit.undo"})).unwrap();
+        cancel(&mut app);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc, before, "the frame stays undone and the guides go");
+        assert!(st.interaction.is_none());
+    }
+
+    /// A script that fails before its Undo leaves the document as it was: the preview is shown
+    /// again on the next update, and Cancel puts back the document from before the preview.
+    #[test]
+    fn a_script_that_fails_before_its_undo_keeps_the_document() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [36, 36, 300, 300]})).unwrap();
+        let before = app.session.active().unwrap().doc.clone();
+        let mut d = Dialog::new(
+            "createGuides",
+            json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+        );
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        let previewed = app.session.active().unwrap().doc.clone();
+        app.ui.dialog = Some(d);
+        assert!(app.run("script.run", json!({"text": "nope.command\nedit.undo"})).is_err());
+        assert_eq!(app.session.active().unwrap().doc, before, "nothing was undone");
+        let mut d = app.ui.dialog.take().expect("the dialog is open");
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        app.ui.dialog = Some(d);
+        assert_eq!(app.session.active().unwrap().doc, previewed, "the preview is shown again");
+        cancel(&mut app);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc, before, "Cancel keeps the frame and takes the guides away");
+        assert!(st.interaction.is_none());
+    }
+
+    /// Undo in another document leaves a dialog's preview alone, and that document's own
+    /// interaction too: Cancel in the preview's document still puts that document back.
+    #[test]
+    fn undo_in_another_document_keeps_a_dialogs_preview() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let before = app.session.active().unwrap().doc.clone();
+        let mut d = Dialog::new(
+            "createGuides",
+            json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+        );
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        assert_ne!(app.session.active().unwrap().doc, before, "previewed");
+        app.ui.dialog = Some(d);
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [36, 36, 300, 300]})).unwrap();
+        app.session.begin_interaction("Move").unwrap();
+        app.run("edit.undo", json!({})).unwrap();
+        assert!(app.session.active().unwrap().interaction.is_some(), "the second document's own interaction stays");
+        app.session.cancel_interaction();
+        app.session.set_active(0);
+        cancel(&mut app);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc, before, "Cancel puts the first document back");
+        assert!(st.interaction.is_none());
+    }
+
+    /// OK, and Preview switched off, end a Create Guides preview in the document it is shown in
+    /// while another document is active, and leave that document's own interaction alone.
+    #[test]
+    fn a_create_guides_preview_ends_in_its_own_document() {
+        let open = |app: &mut DesignApp| {
+            app.run("file.new", json!({})).unwrap();
+            let before = app.session.active().unwrap().doc.clone();
+            let mut d = Dialog::new(
+                "createGuides",
+                json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+            );
+            layout_dialog_preview(app, &mut d, "layout.createGuides", "Create Guides");
+            assert_ne!(app.session.active().unwrap().doc, before, "previewed");
+            app.run("file.new", json!({})).unwrap();
+            (d, before)
+        };
+        // OK with the second document active.
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let (d, before) = open(&mut app);
+        app.ui.dialog = Some(d);
+        confirm(&mut app).unwrap();
+        let first = &app.session.documents()[0];
+        assert_eq!(first.doc, before, "the preview goes from the first document");
+        assert!(first.interaction.is_none());
+        // Preview off with the second document active and in a gesture of its own.
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let (mut d, before) = open(&mut app);
+        app.session.begin_interaction("Move").unwrap();
+        d.fields.insert("preview".into(), json!(false));
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        assert!(app.session.active().unwrap().interaction.is_some(), "the second document's own interaction stays");
+        let first = &app.session.documents()[0];
+        assert_eq!(first.doc, before, "the preview goes from the first document");
+        assert!(first.interaction.is_none());
+    }
+
+    /// A field changed while another document is active does not write the preview into that
+    /// document, or into its own interaction; the status line says why, and the preview follows
+    /// the field again once its document is active. Preview off there ends the preview in its own
+    /// document and clears the reason.
+    #[test]
+    fn a_preview_is_not_written_into_another_document() {
+        type Writer = fn(&mut DesignApp, &mut Dialog);
+        let guides: Writer = |app, d| layout_dialog_preview(app, d, "layout.createGuides", "Create Guides");
+        let cases: [(&str, Value, &str, Value, Writer); 4] = [
+            (
+                "createGuides",
+                json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+                "rows",
+                json!("3"),
+                guides,
+            ),
+            (STEP_AND_REPEAT, json!({"count": "2", "preview": true}), "count", json!("3"), step_and_repeat_preview),
+            ("textFrameOptions", json!({"columns": "2", "preview": true}), "columns", json!("3"), text_frame_preview),
+            ("hyphenation", json!({"hyphMinWord": 6, "preview": true}), "hyphMinWord", json!(8), hyphenation_preview),
+        ];
+        for (id, fields, key, value, write) in cases {
+            let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+            let frame = |app: &mut DesignApp| {
+                app.run("file.new", json!({})).unwrap();
+                let f = app.run("frame.create", json!({"rect": [36, 36, 300, 120], "content": "text", "text": "Text", "caret": false})).unwrap();
+                app.run("selection.set", json!({"ids": [f["id"]]})).unwrap();
+            };
+            frame(&mut app);
+            let mut d = Dialog::new(id, json!({}));
+            if id == "textFrameOptions" {
+                seed_text_frame_options(&app, &mut d);
+            }
+            let shown = fields[key].clone();
+            for (k, v) in fields.as_object().unwrap() {
+                d.fields.insert(k.clone(), v.clone());
+            }
+            let before = app.session.active().unwrap().doc.clone();
+            write(&mut app, &mut d);
+            let first = app.session.active().unwrap().doc.clone();
+            assert!(app.session.active().unwrap().interaction.is_some(), "{id}: previewed {:?}", d.fields.get("status"));
+            frame(&mut app);
+            app.session.begin_interaction("Move").unwrap();
+            let second = app.session.active().unwrap().doc.clone();
+            d.fields.insert(key.into(), value.clone());
+            write(&mut app, &mut d);
+            assert_eq!(app.session.active().unwrap().doc, second, "{id}: the second document is not changed");
+            assert_eq!(app.session.active().unwrap().interaction.as_ref().map(|it| it.label.as_str()), Some("Move"), "{id}: its interaction stays");
+            assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_IN_OTHER_DOCUMENT)), "{id}");
+            assert_eq!(app.session.documents()[0].doc, first, "{id}: the first document keeps its preview");
+            // The field goes back to the value shown before the first document is active again:
+            // the reason goes, and the preview stays as it is.
+            d.fields.insert(key.into(), shown);
+            app.session.cancel_interaction();
+            app.session.set_active(0);
+            write(&mut app, &mut d);
+            assert!(!d.fields.contains_key("status"), "{id}: {:?}", d.fields.get("status"));
+            assert_eq!(app.session.active().unwrap().doc, first, "{id}");
+            d.fields.insert(key.into(), value.clone());
+            write(&mut app, &mut d);
+            assert!(!d.fields.contains_key("status"), "{id}: {:?}", d.fields.get("status"));
+            assert_ne!(app.session.active().unwrap().doc, first, "{id}: the preview follows the field");
+            // Preview off with the second document active.
+            app.session.set_active(1);
+            write(&mut app, &mut d);
+            assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_IN_OTHER_DOCUMENT)), "{id}");
+            d.fields.insert("preview".into(), json!(false));
+            write(&mut app, &mut d);
+            assert!(!d.fields.contains_key("status"), "{id}: {:?}", d.fields.get("status"));
+            let first = &app.session.documents()[0];
+            assert_eq!(first.doc, before, "{id}: the preview goes from the first document");
+            assert!(first.interaction.is_none(), "{id}");
+        }
+    }
+
+    /// A Text Frame Options preview at a text caret stays in its document while another document
+    /// is active, also when that document has no frame the dialog could take.
+    #[test]
+    fn a_text_frame_options_preview_stays_while_another_document_is_active() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let a = app.run("frame.create", json!({"rect": [36, 36, 300, 120], "content": "text", "text": "First"})).unwrap();
+        app.run("text.select", json!({"story": a["story"], "anchor": 1})).unwrap();
+        let mut d = Dialog::new("textFrameOptions", json!({}));
+        seed_text_frame_options(&app, &mut d);
+        d.fields.insert("columns".into(), json!("2"));
+        d.fields.insert("preview".into(), json!(true));
+        text_frame_preview(&mut app, &mut d);
+        let previewed = app.session.active().unwrap().doc.clone();
+        app.run("file.new", json!({})).unwrap();
+        d.fields.insert("columns".into(), json!("3"));
+        text_frame_preview(&mut app, &mut d);
+        assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_IN_OTHER_DOCUMENT)));
+        let first = &app.session.documents()[0];
+        assert_eq!(first.doc, previewed, "the preview stays");
+        assert!(first.interaction.is_some());
+    }
+
+    /// OK in Create Guides waits while the active document has an interaction of its own: the
+    /// dialog stays open with the reason, and nothing changes in either document until it ends.
+    #[test]
+    fn create_guides_ok_waits_for_another_documents_interaction() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let before = app.session.active().unwrap().doc.clone();
+        let mut d = Dialog::new(
+            "createGuides",
+            json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+        );
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        let previewed = app.session.active().unwrap().doc.clone();
+        app.ui.dialog = Some(d);
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [36, 36, 300, 300]})).unwrap();
+        app.session.begin_interaction("Move").unwrap();
+        let second = app.session.active().unwrap().doc.clone();
+        let err = confirm(&mut app).unwrap_err();
+        assert_eq!(err, FINISH_OPEN_INTERACTION);
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert_eq!(d.fields.get("status"), Some(&json!(FINISH_OPEN_INTERACTION)));
+        assert_eq!(app.session.active().unwrap().doc, second, "no guides in the second document");
+        assert!(app.session.active().unwrap().interaction.is_some());
+        assert_eq!(app.session.documents()[0].doc, previewed, "the preview stays");
+        // Once the interaction ends, OK makes the guides in the active document.
+        app.session.cancel_interaction();
+        let second = app.session.active().unwrap().doc.clone();
+        confirm(&mut app).unwrap();
+        assert!(app.ui.dialog.is_none());
+        assert_ne!(app.session.active().unwrap().doc, second, "the guides are made");
+        let first = &app.session.documents()[0];
+        assert_eq!(first.doc, before, "the preview goes from the first document");
+        assert!(first.interaction.is_none());
+    }
+
+    /// OK refused for a value that does not parse keeps the preview's document: once the value is
+    /// fixed with another document active, the preview does not start in that document.
+    #[test]
+    fn a_refused_ok_keeps_the_previews_document() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let before = app.session.active().unwrap().doc.clone();
+        let mut d = Dialog::new(
+            "createGuides",
+            json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+        );
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        d.fields.insert("rowGutter".into(), json!("x"));
+        app.ui.dialog = Some(d);
+        assert!(confirm(&mut app).is_err());
+        let mut d = app.ui.dialog.take().expect("the dialog stays open");
+        assert_eq!(app.session.documents()[0].doc, before, "the preview goes while the value is refused");
+        app.run("file.new", json!({})).unwrap();
+        let second = app.session.active().unwrap().doc.clone();
+        d.fields.insert("rowGutter".into(), json!("0"));
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_IN_OTHER_DOCUMENT)));
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc, second, "no preview in the second document");
+        assert!(st.interaction.is_none());
+    }
+
+    /// A Hyphenation preview refused for its settings tries them again once OK's reason replaced
+    /// the refusal's on the status line, so the refusal's reason shows again.
+    #[test]
+    fn a_hyphenation_refusal_shows_again_after_ok_was_refused() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 120], "content": "text", "text": "Text", "caret": false})).unwrap();
+        app.run("selection.set", json!({"ids": [f["id"]]})).unwrap();
+        let mut d = Dialog::new("hyphenation", json!({"hyphMinWord": -1, "preview": true}));
+        hyphenation_preview(&mut app, &mut d);
+        let refused = d.fields.get("status").cloned().expect("the settings are refused");
+        app.session.begin_interaction("Move").unwrap();
+        app.ui.dialog = Some(d);
+        assert_eq!(confirm(&mut app).unwrap_err(), FINISH_OPEN_INTERACTION);
+        let mut d = app.ui.dialog.take().expect("the dialog stays open");
+        app.session.cancel_interaction();
+        hyphenation_preview(&mut app, &mut d);
+        assert_eq!(d.fields.get("status"), Some(&refused));
+    }
+
+    /// A script started in another document that makes the preview's document active and undoes
+    /// there acts on that document without the preview, and Cancel then keeps the undo.
+    #[test]
+    fn a_script_that_undoes_in_the_previews_document_ends_the_preview() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let empty = app.session.active().unwrap().doc.clone();
+        app.run("frame.create", json!({"rect": [36, 36, 300, 300]})).unwrap();
+        let mut d = Dialog::new(
+            "createGuides",
+            json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+        );
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        app.ui.dialog = Some(d);
+        app.run("file.new", json!({})).unwrap();
+        app.run("script.run", json!({"text": "file.activate {\"index\": 0}\nedit.undo"})).unwrap();
+        let first = &app.session.documents()[0];
+        assert_eq!(first.doc, empty, "Undo takes the frame away, not the preview");
+        assert!(first.interaction.is_none());
+        cancel(&mut app);
+        assert_eq!(app.session.documents()[0].doc, empty, "Cancel keeps the undo");
+    }
+
+    /// Effects opened in another document ends the open dialog's preview in its own document.
+    #[test]
+    fn opening_effects_ends_another_documents_preview() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let before = app.session.active().unwrap().doc.clone();
+        let mut d = Dialog::new(
+            "createGuides",
+            json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+        );
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        assert_ne!(app.session.active().unwrap().doc, before, "previewed");
+        app.ui.dialog = Some(d);
+        app.run("file.new", json!({})).unwrap();
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 300]})).unwrap();
+        app.run("selection.set", json!({"ids": [f["id"]]})).unwrap();
+        crate::effects_dialog::open(&mut app, "transparency").unwrap();
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some(crate::effects_dialog::ID));
+        let first = &app.session.documents()[0];
+        assert_eq!(first.doc, before, "the preview goes from the first document");
+        assert!(first.interaction.is_none());
+    }
+
+    /// Undo in the preview's document keeps that document as the preview's: the preview does not
+    /// start in another document made active before it is shown again, and starts again once its
+    /// own document is active. Preview off in the other document then lets the dialog go.
+    #[test]
+    fn undo_keeps_a_dialogs_preview_in_its_document() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let write = |app: &mut DesignApp| {
+            let mut d = app.ui.dialog.take().expect("the dialog is open");
+            layout_dialog_preview(app, &mut d, "layout.createGuides", "Create Guides");
+            app.ui.dialog = Some(d);
+        };
+        let status = |app: &DesignApp| app.ui.dialog.as_ref().and_then(|d| d.fields.get("status").cloned());
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [36, 36, 300, 300]})).unwrap();
+        app.run("frame.create", json!({"rect": [36, 320, 300, 500]})).unwrap();
+        app.ui.dialog = Some(Dialog::new(
+            "createGuides",
+            json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+        ));
+        write(&mut app);
+        assert!(app.session.active().unwrap().interaction.is_some(), "previewed");
+        app.run("edit.undo", json!({})).unwrap();
+        let undone = app.session.active().unwrap().doc.clone();
+        app.run("file.new", json!({})).unwrap();
+        let second = app.session.active().unwrap().doc.clone();
+        write(&mut app);
+        assert_eq!(app.session.active().unwrap().doc, second, "no preview in the second document");
+        assert!(app.session.active().unwrap().interaction.is_none());
+        assert_eq!(status(&app), Some(json!(PREVIEW_IN_OTHER_DOCUMENT)));
+        assert_eq!(app.session.documents()[0].doc, undone);
+        // Back in the first document the preview is shown again.
+        app.session.set_active(0);
+        write(&mut app);
+        assert_eq!(status(&app), None);
+        assert!(app.session.active().unwrap().interaction.is_some(), "the preview starts again");
+        assert_ne!(app.session.active().unwrap().doc, undone);
+        // A second Undo there, then Preview off in the second document.
+        app.run("edit.undo", json!({})).unwrap();
+        let undone = app.session.active().unwrap().doc.clone();
+        app.session.set_active(1);
+        write(&mut app);
+        assert_eq!(status(&app), Some(json!(PREVIEW_IN_OTHER_DOCUMENT)));
+        if let Some(d) = app.ui.dialog.as_mut() {
+            d.fields.insert("preview".into(), json!(false));
+        }
+        write(&mut app);
+        assert_eq!(status(&app), None);
+        assert!(!app.ui.dialog.as_ref().unwrap().fields.contains_key(PREVIEW_DOC));
+        assert_eq!(app.session.documents()[0].doc, undone);
+        assert!(app.session.documents().iter().all(|st| st.interaction.is_none()));
+    }
+
+    /// When the preview's document is closed, the next update starts the preview in the active
+    /// document instead of waiting for a document that is gone.
+    #[test]
+    fn a_preview_starts_again_after_its_document_closes() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let write = |app: &mut DesignApp| {
+            let mut d = app.ui.dialog.take().expect("the dialog is open");
+            layout_dialog_preview(app, &mut d, "layout.createGuides", "Create Guides");
+            app.ui.dialog = Some(d);
+        };
+        app.run("file.new", json!({})).unwrap();
+        app.run("frame.create", json!({"rect": [36, 36, 300, 300]})).unwrap();
+        app.ui.dialog = Some(Dialog::new(
+            "createGuides",
+            json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+        ));
+        write(&mut app);
+        app.run("edit.undo", json!({})).unwrap();
+        app.run("file.new", json!({})).unwrap();
+        let second = app.session.active().unwrap().doc.clone();
+        app.session.close_document(0);
+        assert_eq!(app.session.documents().len(), 1);
+        write(&mut app);
+        write(&mut app);
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!(d.fields.get("status"), None);
+        assert!(app.session.active().unwrap().interaction.is_some(), "the preview starts in the open document");
+        assert_ne!(app.session.active().unwrap().doc, second);
+    }
+
+    /// OK waits while a gesture begun in the preview's document has replaced the preview's
+    /// interaction, and Cancel leaves that gesture open.
+    #[test]
+    fn ok_waits_for_a_gesture_that_replaced_a_dialogs_preview() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let gesture = |app: &DesignApp| app.session.active().unwrap().interaction.as_ref().map(|it| it.label.clone());
+        app.run("file.new", json!({})).unwrap();
+        let mut d = Dialog::new(
+            "createGuides",
+            json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+        );
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        app.ui.dialog = Some(d);
+        // An open interaction refuses another, so the preview's ends before the gesture begins.
+        app.session.cancel_interaction();
+        app.session.begin_interaction("Move").unwrap();
+        assert_eq!(confirm(&mut app).unwrap_err(), FINISH_OPEN_INTERACTION);
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open");
+        assert_eq!(d.fields.get("status"), Some(&json!(FINISH_OPEN_INTERACTION)));
+        assert_eq!(gesture(&app).as_deref(), Some("Move"), "OK leaves the gesture open");
+        cancel(&mut app);
+        assert!(app.ui.dialog.is_none());
+        assert_eq!(gesture(&app).as_deref(), Some("Move"), "Cancel leaves the gesture open");
+    }
+
+    /// A preview does not start while a gesture is open in its document, before it is first shown
+    /// or after Undo ended it: the gesture stays, and the reason is on the status line until the
+    /// gesture ends.
+    #[test]
+    fn a_preview_does_not_replace_an_open_gesture() {
+        let fields = json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true});
+        for after_undo in [false, true] {
+            let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+            let write = |app: &mut DesignApp| {
+                let mut d = app.ui.dialog.take().expect("the dialog is open");
+                layout_dialog_preview(app, &mut d, "layout.createGuides", "Create Guides");
+                app.ui.dialog = Some(d);
+            };
+            let status = |app: &DesignApp| app.ui.dialog.as_ref().and_then(|d| d.fields.get("status").cloned());
+            app.run("file.new", json!({})).unwrap();
+            app.run("frame.create", json!({"rect": [36, 36, 300, 300]})).unwrap();
+            app.ui.dialog = Some(Dialog::new("createGuides", fields.clone()));
+            if after_undo {
+                write(&mut app);
+                app.run("edit.undo", json!({})).unwrap();
+            }
+            app.session.begin_interaction("Move").unwrap();
+            let moving = app.session.active().unwrap().doc.clone();
+            write(&mut app);
+            let st = app.session.active().unwrap();
+            assert_eq!(st.interaction.as_ref().map(|it| it.label.as_str()), Some("Move"), "after Undo {after_undo}: the gesture stays");
+            assert_eq!(st.doc, moving, "after Undo {after_undo}");
+            assert_eq!(status(&app), Some(json!(PREVIEW_REPLACED)), "after Undo {after_undo}");
+            app.session.cancel_interaction();
+            write(&mut app);
+            assert_eq!(status(&app), None, "after Undo {after_undo}");
+            assert_eq!(app.session.active().unwrap().interaction.as_ref().map(|it| it.label.as_str()), Some("Create Guides"));
+        }
+    }
+
+    /// Turning Preview off while another gesture waits clears the waiting reason, also when the
+    /// dialog never showed a preview; the gesture stays open.
+    #[test]
+    fn preview_off_clears_the_waiting_reason() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let fields = json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true});
+        app.run("file.new", json!({})).unwrap();
+        app.session.begin_interaction("Move").unwrap();
+        let mut d = Dialog::new("createGuides", fields);
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_REPLACED)));
+        d.fields.insert("preview".into(), json!(false));
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        assert_eq!(d.fields.get("status"), None);
+        assert_eq!(app.session.active().unwrap().interaction.as_ref().map(|it| it.label.as_str()), Some("Move"));
+    }
+
+    /// A Color Theme request in place of a previewing dialog takes that dialog's preview off.
+    #[test]
+    fn color_theme_request_ends_the_open_preview() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let fields = json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true});
+        app.run("file.new", json!({})).unwrap();
+        let mut d = Dialog::new("createGuides", fields);
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        app.ui.dialog = Some(d);
+        assert!(app.session.active().unwrap().interaction.is_some(), "the preview is shown");
+        open_color_theme(&mut app, json!({}));
+        assert!(app.session.active().unwrap().interaction.is_none(), "the preview is gone");
+    }
+
+    /// `effects.dialog` refuses with an error when there is no document or nothing is selected.
+    #[test]
+    fn effects_dialog_refusals_are_errors() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        assert!(crate::effects_dialog::open(&mut app, "transparency").is_err(), "no document");
+        app.run("file.new", json!({})).unwrap();
+        assert_eq!(crate::effects_dialog::open(&mut app, "transparency").unwrap_err(), "Select an object.");
+        assert!(app.ui.dialog.is_none());
+    }
+
+    /// A preview begun by a command after the dialog's preview was canceled is not the dialog's,
+    /// also with the dialog's label at the revision the dialog's began at: a field change is not
+    /// written into it, OK waits, and Cancel leaves it open.
+    #[test]
+    fn a_preview_with_the_dialogs_label_is_not_the_dialogs() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let fields = json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true});
+        app.run("file.new", json!({})).unwrap();
+        let mut d = Dialog::new("createGuides", fields.clone());
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        let began = app.session.active().unwrap().interaction.as_ref().unwrap().revision;
+        app.run("edit.cancelPreview", json!({})).unwrap();
+        let params = layout_dialog_params(&d).unwrap();
+        app.run("edit.preview", json!({"label": "Create Guides", "command": "layout.createGuides", "params": params})).unwrap();
+        let it = app.session.active().unwrap().interaction.as_ref().unwrap();
+        assert_eq!((it.label.as_str(), it.revision), ("Create Guides", began), "the same label and revision");
+        let other = app.session.active().unwrap().doc.clone();
+        d.fields.insert("rows".into(), json!("3"));
+        layout_dialog_preview(&mut app, &mut d, "layout.createGuides", "Create Guides");
+        assert_eq!(app.session.active().unwrap().doc, other, "nothing is written into the other preview");
+        assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_REPLACED)));
+        app.ui.dialog = Some(d);
+        assert_eq!(confirm(&mut app).unwrap_err(), FINISH_OPEN_INTERACTION);
+        cancel(&mut app);
+        assert!(app.ui.dialog.is_none());
+        assert_eq!(app.session.active().unwrap().doc, other, "Cancel leaves the other preview");
+        assert!(app.session.active().unwrap().interaction.is_some());
+    }
+
+    /// A field changed while a gesture begun in the preview's document has replaced the preview
+    /// is not written into that gesture; the status line says why. Once the gesture ends, Preview
+    /// is off and no other preview is written on the document the gesture left until it is on
+    /// again.
+    #[test]
+    fn a_preview_is_not_written_into_a_gesture_that_replaced_it() {
+        type Writer = fn(&mut DesignApp, &mut Dialog);
+        let guides: Writer = |app, d| layout_dialog_preview(app, d, "layout.createGuides", "Create Guides");
+        let cases: [(&str, Value, &str, Value, Writer); 4] = [
+            (
+                "createGuides",
+                json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true}),
+                "rows",
+                json!("3"),
+                guides,
+            ),
+            (STEP_AND_REPEAT, json!({"count": "2", "preview": true}), "count", json!("3"), step_and_repeat_preview),
+            ("textFrameOptions", json!({"columns": "2", "preview": true}), "columns", json!("3"), text_frame_preview),
+            ("hyphenation", json!({"hyphMinWord": 6, "preview": true}), "hyphMinWord", json!(8), hyphenation_preview),
+        ];
+        for (id, fields, key, value, write) in cases {
+            let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({})).unwrap();
+            let f = app.run("frame.create", json!({"rect": [36, 36, 300, 120], "content": "text", "text": "Text", "caret": false})).unwrap();
+            app.run("selection.set", json!({"ids": [f["id"]]})).unwrap();
+            let mut d = Dialog::new(id, json!({}));
+            if id == "textFrameOptions" {
+                seed_text_frame_options(&app, &mut d);
+            }
+            for (k, v) in fields.as_object().unwrap() {
+                d.fields.insert(k.clone(), v.clone());
+            }
+            write(&mut app, &mut d);
+            assert!(app.session.active().unwrap().interaction.is_some(), "{id}: previewed {:?}", d.fields.get("status"));
+            // An open interaction refuses another, so the preview's ends before the gesture begins.
+            app.session.cancel_interaction();
+            app.session.begin_interaction("Move").unwrap();
+            let moving = app.session.active().unwrap().doc.clone();
+            d.fields.insert(key.into(), value.clone());
+            write(&mut app, &mut d);
+            let st = app.session.active().unwrap();
+            assert_eq!(st.doc, moving, "{id}: nothing is written into the gesture");
+            assert_eq!(st.interaction.as_ref().map(|it| it.label.as_str()), Some("Move"), "{id}: the gesture stays");
+            assert!(st.interaction.as_ref().is_some_and(|it| it.preview.is_none()), "{id}: the gesture has no dialog preview");
+            assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_REPLACED)), "{id}");
+            // Once the gesture ends, Preview is off and no other preview starts on what it left.
+            app.session.cancel_interaction();
+            let ended = app.session.active().unwrap().doc.clone();
+            for _ in 0..2 {
+                write(&mut app, &mut d);
+                assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_ENDED)), "{id}");
+                assert_eq!(d.fields.get("preview"), Some(&json!(false)), "{id}");
+                let st = app.session.active().unwrap();
+                assert_eq!(st.doc, ended, "{id}: no other preview");
+                assert!(st.interaction.is_none(), "{id}");
+            }
+            end_dialog_preview(&mut app, &mut d);
+            assert_eq!(app.session.active().unwrap().doc, ended, "{id}: Cancel leaves the document as the gesture left it");
+            // Preview on again shows the preview on the document as it is now, and the reason goes.
+            d.fields.insert("preview".into(), json!(true));
+            write(&mut app, &mut d);
+            assert!(!d.fields.contains_key("status"), "{id}: {:?}", d.fields.get("status"));
+            assert!(app.session.active().unwrap().interaction.is_some(), "{id}: previewed again");
+        }
+    }
+
+    /// Preview turned off once a replacing gesture has ended is announced through the live region,
+    /// once, as the status line says it.
+    #[test]
+    fn the_preview_ended_status_is_announced() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        app.egui_ctx = Some(ctx.clone());
+        app.run("file.new", json!({})).unwrap();
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 120], "content": "text", "text": "Text", "caret": false})).unwrap();
+        app.run("selection.set", json!({"ids": [f["id"]]})).unwrap();
+        let mut d = Dialog::new("hyphenation", json!({}));
+        d.fields.insert("hyphMinWord".into(), json!(6));
+        d.fields.insert("preview".into(), json!(true));
+        hyphenation_preview(&mut app, &mut d);
+        assert!(app.session.active().unwrap().interaction.is_some(), "{:?}", d.fields.get("status"));
+        app.session.cancel_interaction();
+        app.session.begin_interaction("Move").unwrap();
+        d.fields.insert("hyphMinWord".into(), json!(8));
+        hyphenation_preview(&mut app, &mut d);
+        assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_REPLACED)));
+        assert!(!craft_ui::runtime::frame::take_output(&ctx).announcements.iter().any(|a| a == PREVIEW_ENDED), "nothing is announced yet");
+        app.session.cancel_interaction();
+        for _ in 0..2 {
+            hyphenation_preview(&mut app, &mut d);
+            assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_ENDED)));
+        }
+        let announced = craft_ui::runtime::frame::take_output(&ctx).announcements;
+        assert_eq!(announced.iter().filter(|a| a.as_str() == PREVIEW_ENDED).count(), 1, "{announced:?}");
+    }
+
+    /// A field that takes the preview off the page while Preview stays on (a value OK would
+    /// refuse, or every field back to the value shown) keeps the preview's document: with another
+    /// document active, the corrected field is not previewed there, and the preview starts again
+    /// once its own document is active.
+    #[test]
+    fn a_preview_taken_off_by_a_field_stays_with_its_document() {
+        for back_to_shown in [false, true] {
+            let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+            let frame = |app: &mut DesignApp| {
+                app.run("file.new", json!({})).unwrap();
+                let f = app.run("frame.create", json!({"rect": [36, 36, 300, 120], "content": "text", "text": "Text", "caret": false})).unwrap();
+                app.run("selection.set", json!({"ids": [f["id"]]})).unwrap();
+            };
+            frame(&mut app);
+            let mut d = Dialog::new("textFrameOptions", json!({}));
+            seed_text_frame_options(&app, &mut d);
+            let shown = d.fields.get("columns").cloned().unwrap_or_default();
+            d.fields.insert("columns".into(), json!("2"));
+            d.fields.insert("preview".into(), json!(true));
+            let before = app.session.active().unwrap().doc.clone();
+            text_frame_preview(&mut app, &mut d);
+            assert!(app.session.active().unwrap().interaction.is_some(), "{back_to_shown}: previewed {:?}", d.fields.get("status"));
+            d.fields.insert("columns".into(), if back_to_shown { shown } else { json!("two") });
+            text_frame_preview(&mut app, &mut d);
+            let first = &app.session.documents()[0];
+            assert_eq!(first.doc, before, "{back_to_shown}: the preview goes from the page");
+            assert!(first.interaction.is_none(), "{back_to_shown}");
+            frame(&mut app);
+            let second = app.session.active().unwrap().doc.clone();
+            d.fields.insert("columns".into(), json!("3"));
+            text_frame_preview(&mut app, &mut d);
+            let st = app.session.active().unwrap();
+            assert_eq!(st.doc, second, "{back_to_shown}: no preview in the second document");
+            assert!(st.interaction.is_none(), "{back_to_shown}");
+            assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_IN_OTHER_DOCUMENT)), "{back_to_shown}");
+            app.session.set_active(0);
+            text_frame_preview(&mut app, &mut d);
+            assert!(!d.fields.contains_key("status"), "{back_to_shown}: {:?}", d.fields.get("status"));
+            let st = app.session.active().unwrap();
+            assert!(st.interaction.is_some(), "{back_to_shown}: the preview starts again in the first document");
+            assert_ne!(st.doc, before, "{back_to_shown}");
+            assert_eq!(app.session.documents()[1].doc, second, "{back_to_shown}");
+        }
+    }
+
+    /// A Hyphenation preview of settings the paragraphs refuse keeps its document and its reason:
+    /// another document is not previewed, and back in the first document the reason shows again.
+    #[test]
+    fn a_refused_hyphenation_preview_shows_its_reason_again_in_its_document() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let frame = |app: &mut DesignApp| {
+            app.run("file.new", json!({})).unwrap();
+            let f = app.run("frame.create", json!({"rect": [36, 36, 300, 120], "content": "text", "text": "Text", "caret": false})).unwrap();
+            app.run("selection.set", json!({"ids": [f["id"]]})).unwrap();
+        };
+        frame(&mut app);
+        let before = app.session.active().unwrap().doc.clone();
+        let mut d = Dialog::new("hyphenation", json!({"hyphMinWord": "many", "preview": true}));
+        hyphenation_preview(&mut app, &mut d);
+        let refused = d.fields.get("status").cloned().expect("the reason shows");
+        assert_ne!(refused, json!(PREVIEW_IN_OTHER_DOCUMENT));
+        assert_eq!(app.session.active().unwrap().doc, before);
+        assert!(app.session.active().unwrap().interaction.is_none());
+        frame(&mut app);
+        let second = app.session.active().unwrap().doc.clone();
+        hyphenation_preview(&mut app, &mut d);
+        assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_IN_OTHER_DOCUMENT)));
+        assert_eq!(app.session.active().unwrap().doc, second, "no preview in the second document");
+        assert!(app.session.active().unwrap().interaction.is_none());
+        app.session.set_active(0);
+        hyphenation_preview(&mut app, &mut d);
+        assert_eq!(d.fields.get("status"), Some(&refused), "the reason shows again");
+        assert_eq!(app.session.active().unwrap().doc, before);
+        assert!(app.session.active().unwrap().interaction.is_none());
+    }
+
+    /// A dialog that names a preview but records no interaction does not own the interaction open
+    /// in that document: OK waits for it, and Cancel leaves it open.
+    #[test]
+    fn a_dialog_without_a_recorded_interaction_does_not_own_an_open_one() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let uid = app.session.active().unwrap().uid;
+        app.session.begin_interaction("Move").unwrap();
+        let gesture = |app: &DesignApp| app.session.active().unwrap().interaction.as_ref().map(|it| it.label.clone());
+        let fields = json!({"rows": "2", "columns": "2", "rowGutter": "0", "columnGutter": "0", "fitTo": "page", "preview": true, PREVIEWED: {}, PREVIEW_DOC: uid});
+        app.ui.dialog = Some(Dialog::new("createGuides", fields));
+        assert_eq!(confirm(&mut app).unwrap_err(), FINISH_OPEN_INTERACTION);
+        assert_eq!(gesture(&app).as_deref(), Some("Move"), "OK leaves the gesture open");
+        cancel(&mut app);
+        assert!(app.ui.dialog.is_none());
+        assert_eq!(gesture(&app).as_deref(), Some("Move"), "Cancel leaves the gesture open");
     }
 
     #[test]
@@ -868,10 +1857,14 @@ fn percent(t: f32) -> String {
 fn text_frame_preview(app: &mut DesignApp, d: &mut Dialog) {
     let shown = d.fields.get(PREVIEWED).cloned();
     if !d.b("preview") {
-        if shown.is_some() {
-            end_text_frame_preview(app, d);
+        if shown.is_some() || d.fields.contains_key(PREVIEW_DOC) {
+            end_dialog_preview(app, d);
             d.fields.remove("status");
         }
+        clear_preview_replaced(d);
+        return;
+    }
+    if preview_in_other_document(app, d) {
         return;
     }
     let params = match text_frame_params(app, d) {
@@ -879,7 +1872,7 @@ fn text_frame_preview(app: &mut DesignApp, d: &mut Dialog) {
         Err(e) => {
             // Values OK would refuse don't stay on the page: it goes back to how it was.
             if shown.is_some() {
-                end_text_frame_preview(app, d);
+                take_off_dialog_preview(app, d);
             }
             d.fields.insert("status".into(), json!(e));
             return;
@@ -891,7 +1884,7 @@ fn text_frame_preview(app: &mut DesignApp, d: &mut Dialog) {
     // Nothing edited (yet, or any more): the page as it was.
     if params.as_object().is_some_and(|m| m.keys().all(|k| k == "ids")) {
         if shown.is_some() {
-            end_text_frame_preview(app, d);
+            take_off_dialog_preview(app, d);
         }
         return;
     }
@@ -900,7 +1893,7 @@ fn text_frame_preview(app: &mut DesignApp, d: &mut Dialog) {
             d.fields.insert("status".into(), json!(e.to_string()));
             return;
         }
-        d.fields.insert(PREVIEW_DOC.into(), json!(app.session.active().map(|doc| doc.uid)));
+        record_preview_owner(app, d);
     }
     match app.session.preview("object.textFrameOptions", params.clone()) {
         Ok(()) => d.fields.remove("status"),
@@ -909,13 +1902,205 @@ fn text_frame_preview(app: &mut DesignApp, d: &mut Dialog) {
     d.fields.insert(PREVIEWED.into(), params);
 }
 
-/// The preview goes from the document it was shown in, also when another document is active now.
-fn end_text_frame_preview(app: &mut DesignApp, d: &mut Dialog) {
-    d.fields.remove(PREVIEWED);
-    match d.fields.remove(PREVIEW_DOC).as_ref().and_then(Value::as_u64) {
-        Some(uid) => app.session.cancel_interaction_of(uid),
-        None => app.session.cancel_interaction(),
+/// A dialog's preview goes from the document it was shown in, also when another document is
+/// active now. An interaction begun there since the preview, which replaced the preview's own,
+/// stays open.
+pub(crate) fn end_dialog_preview(app: &mut DesignApp, d: &mut Dialog) {
+    let uid = d.fields.get(PREVIEW_DOC).and_then(Value::as_u64).or_else(|| app.session.active().map(|st| st.uid));
+    // After Undo or Redo ended the preview, the document is still named but its interaction (if
+    // any) is not the preview's.
+    let ours = (d.fields.contains_key(PREVIEWED) || d.fields.contains_key(PREVIEW_INTERACTION))
+        && uid.is_some_and(|uid| app.session.documents().iter().any(|st| st.uid == uid && is_preview_interaction(st, d)));
+    for key in [PREVIEWED, PREVIEW_DOC, PREVIEW_INTERACTION] {
+        d.fields.remove(key);
     }
+    if ours && let Some(uid) = uid {
+        app.session.cancel_interaction_of(uid);
+    }
+}
+
+/// Takes a dialog's preview off the page while Preview stays on (a field OK would refuse, or every
+/// field back to the value shown). The dialog keeps the document the preview was shown in, so the
+/// next update shows the preview there again and not in another document made active meanwhile.
+fn take_off_dialog_preview(app: &mut DesignApp, d: &mut Dialog) {
+    let doc = d.fields.get(PREVIEW_DOC).cloned();
+    end_dialog_preview(app, d);
+    if let Some(doc) = doc {
+        d.fields.insert(PREVIEW_DOC.into(), doc);
+    }
+}
+
+/// Opens `d` in place of the open dialog, whose preview goes from the document it was shown in
+/// first, also when another document is active now.
+pub(crate) fn replace_dialog(app: &mut DesignApp, d: Dialog) {
+    if let Some(mut old) = app.ui.dialog.take() {
+        end_dialog_preview(app, &mut old);
+    }
+    app.ui.dialog = Some(d);
+}
+
+/// Ends the preview of the open dialog, if it has one, before another dialog reads the document
+/// to open in its place: the values shown are the document's own, not the preview's.
+pub(crate) fn end_open_dialog_preview(app: &mut DesignApp) {
+    if let Some(mut old) = app.ui.dialog.take() {
+        end_dialog_preview(app, &mut old);
+        app.ui.dialog = Some(old);
+    }
+}
+
+/// Records the document and the interaction a dialog's preview was just begun in.
+pub(crate) fn record_preview_owner(app: &DesignApp, d: &mut Dialog) {
+    let st = app.session.active();
+    d.fields.insert(PREVIEW_DOC.into(), json!(st.map(|st| st.uid)));
+    match st.and_then(|st| st.interaction.as_ref()) {
+        Some(it) => d.fields.insert(PREVIEW_INTERACTION.into(), json!(it.id)),
+        None => d.fields.remove(PREVIEW_INTERACTION),
+    };
+}
+
+/// Whether `st`'s open interaction is the one the dialog's preview was begun in, and not one that
+/// replaced it. A dialog that records no interaction does not own any open interaction.
+fn is_preview_interaction(st: &designcraft_engine::DocState, d: &Dialog) -> bool {
+    let Some(it) = st.interaction.as_ref() else { return false };
+    d.fields.get(PREVIEW_INTERACTION).and_then(Value::as_u64) == Some(it.id)
+}
+
+/// Whether the open dialog's preview owns the active document's open interaction, so that
+/// replacing the dialog ends it.
+pub(crate) fn open_dialog_owns_interaction(app: &DesignApp) -> bool {
+    let (Some(d), Some(st)) = (app.ui.dialog.as_ref(), app.session.active()) else { return false };
+    d.fields.get(PREVIEW_DOC).and_then(Value::as_u64) == Some(st.uid) && is_preview_interaction(st, d)
+}
+
+/// The status line while a dialog's preview is shown in a document that is not the active one.
+const PREVIEW_IN_OTHER_DOCUMENT: &str = "The preview is shown in another document. Switch back to that document to change it.";
+
+/// The status line when OK would make its change inside the active document's own interaction.
+const FINISH_OPEN_INTERACTION: &str = "Finish the action in progress in the active document before you click OK.";
+
+/// The status line while a gesture other than the preview's is open in the preview's document.
+const PREVIEW_REPLACED: &str = "Finish the action in progress in this document to update the preview.";
+
+/// Removes the status line that waited for another gesture to end, once Preview is turned off: no
+/// update waits any more. A dialog whose preview was never shown records no document, so this runs
+/// whether or not the dialog owns a preview. Validation errors and `PREVIEW_ENDED` stay.
+pub(crate) fn clear_preview_replaced(d: &mut Dialog) {
+    if d.fields.get("status").and_then(Value::as_str) == Some(PREVIEW_REPLACED) {
+        d.fields.remove("status");
+    }
+}
+
+/// The status line once a gesture that replaced the preview has ended.
+const PREVIEW_ENDED: &str = "The preview ended with the action in progress. Turn on Preview to show it again.";
+
+/// Refuses a preview update while the dialog's preview is shown in a document other than the
+/// active one (the update would be written into the active document), or while a gesture other
+/// than the preview's is open in its document (the update would be written into that gesture, or
+/// a new preview would replace it), with the reason on the status line. Once that document is
+/// active again, the reason goes. Once the gesture ends, Preview is turned off with the reason on
+/// the status line.
+pub(crate) fn preview_in_other_document(app: &DesignApp, d: &mut Dialog) -> bool {
+    let active = app.session.active().map(|st| st.uid);
+    // A closed document takes the preview with it: this update is skipped, and the next one starts
+    // the preview in the active document.
+    if d.fields.get(PREVIEW_DOC).and_then(Value::as_u64).is_some_and(|uid| app.session.documents().iter().all(|st| st.uid != uid)) {
+        for key in [PREVIEWED, PREVIEW_DOC, PREVIEW_INTERACTION] {
+            d.fields.remove(key);
+        }
+        if d.fields.get("status").and_then(Value::as_str) == Some(PREVIEW_IN_OTHER_DOCUMENT) {
+            d.fields.remove("status");
+        }
+        return true;
+    }
+    if d.fields.get(PREVIEW_DOC).and_then(Value::as_u64).is_none_or(|uid| Some(uid) == active) {
+        // A gesture open in the document, and not the preview's own: the update would be written
+        // into it, or a new preview would replace it.
+        let ours = |st: &designcraft_engine::DocState| {
+            (d.fields.contains_key(PREVIEWED) || d.fields.contains_key(PREVIEW_INTERACTION)) && is_preview_interaction(st, d)
+        };
+        if let Some(st) = app.session.active()
+            && st.interaction.is_some()
+            && !ours(st)
+        {
+            d.fields.insert("status".into(), json!(PREVIEW_REPLACED));
+            return true;
+        }
+        if let Some(st) = app.session.active()
+            && d.fields.contains_key(PREVIEWED)
+            && st.interaction.is_none()
+        {
+            // The gesture that replaced the preview has ended, and the preview with it. The
+            // dialog does not start another preview on the document that gesture left.
+            for key in [PREVIEWED, PREVIEW_DOC, PREVIEW_INTERACTION] {
+                d.fields.remove(key);
+            }
+            d.fields.insert("preview".into(), json!(false));
+            d.fields.insert("status".into(), json!(PREVIEW_ENDED));
+            // Preview turns off while focus is elsewhere (typically the canvas), so the status line
+            // is also announced through the live region.
+            if let Some(ctx) = &app.egui_ctx {
+                craft_ui::runtime::access::announce(ctx, PREVIEW_ENDED, craft_ui::runtime::access::Politeness::Polite);
+            }
+            return true;
+        }
+        if matches!(d.fields.get("status").and_then(Value::as_str), Some(PREVIEW_IN_OTHER_DOCUMENT | PREVIEW_REPLACED | PREVIEW_ENDED)) {
+            d.fields.remove("status");
+        }
+        return false;
+    }
+    d.fields.insert("status".into(), json!(PREVIEW_IN_OTHER_DOCUMENT));
+    true
+}
+
+/// Refuses OK in a previewing dialog while the active document has an interaction of its own
+/// (not the dialog's preview, also when it replaced the preview's), which the change would be
+/// made inside; the dialog stays open with the reason on the status line, and its preview stays.
+fn refuse_ok_during_interaction(app: &mut DesignApp, mut d: Dialog) -> Result<Dialog, String> {
+    let busy = app.session.active().is_some_and(|st| {
+        st.interaction.is_some()
+            && !(d.fields.contains_key(PREVIEWED)
+                && d.fields.get(PREVIEW_DOC).and_then(Value::as_u64) == Some(st.uid)
+                && is_preview_interaction(st, &d))
+    });
+    if !busy {
+        return Ok(d);
+    }
+    d.fields.insert("status".into(), json!(FINISH_OPEN_INTERACTION));
+    app.ui.dialog = Some(d);
+    Err(FINISH_OPEN_INTERACTION.into())
+}
+
+/// Whether command `id` runs Undo or Redo: `edit.undo`, `edit.redo`, or a script with one of them
+/// among its steps. A script that runs another script counts, since that script's text may come
+/// from an earlier step's result.
+pub(crate) fn runs_history(id: &str, params: &Value) -> bool {
+    match id {
+        "edit.undo" | "edit.redo" => true,
+        "script.run" => params
+            .get("text")
+            .and_then(Value::as_str)
+            .and_then(|t| designcraft_engine::script::parse(t).ok())
+            .is_some_and(|steps| steps.iter().any(|s| matches!(s.command.as_str(), "edit.undo" | "edit.redo" | "script.run"))),
+        _ => false,
+    }
+}
+
+/// Ends the open dialog's preview before Undo or Redo runs in the document it is shown in, so they
+/// act on the document without it and a later OK or Cancel does not put back the document from
+/// before them. The dialog keeps that document as its preview's, and shows its preview again on
+/// the document they leave once that document is active. A script ends the preview also when
+/// another document is active, since its steps can make the preview's document active first.
+pub(crate) fn end_preview_before_history(app: &mut DesignApp, id: &str) {
+    let Some(d) = app.ui.dialog.as_mut() else { return };
+    let Some(uid) = d.fields.get(PREVIEW_DOC).and_then(Value::as_u64) else { return };
+    let active = app.session.active().map(|st| st.uid);
+    let Some(st) = app.session.documents().iter().find(|st| st.uid == uid) else { return };
+    if !d.fields.contains_key(PREVIEWED) || (id != "script.run" && active != Some(uid)) || !is_preview_interaction(st, d) {
+        return;
+    }
+    d.fields.remove(PREVIEWED);
+    d.fields.remove(PREVIEW_INTERACTION);
+    app.session.cancel_interaction_of(uid);
 }
 
 /// Whether the user changed `key` from what the dialog showed.
@@ -957,9 +2142,10 @@ fn text_frame_baseline_grid(d: &Dialog, bad: &dyn Fn(&str) -> String) -> Result<
 
 fn confirm_text_frame_options(app: &mut DesignApp, d: &mut Dialog) -> Result<Value, String> {
     seed_text_frame_options(app, d);
-    // The preview goes; the options are set once, as one undo step.
+    // The preview goes from its document; the options are set once, as one undo step. The dialog
+    // keeps that document, so a refused value does not move the preview elsewhere.
     if d.fields.contains_key(PREVIEWED) {
-        end_text_frame_preview(app, d);
+        take_off_dialog_preview(app, d);
     }
     let p = text_frame_params(app, d)?;
     if p.keys().all(|k| k == "ids") {
@@ -1161,6 +2347,7 @@ pub fn frame_size_dialog(app: &DesignApp, params: Value) -> Dialog {
 /// spread being edited), as InDesign's do; "This page" narrows them to
 /// the page in view. The gutters are typed in the document's ruler unit.
 pub fn open_create_guides(app: &mut DesignApp) {
+    end_open_dialog_preview(app);
     let unit = doc_unit(app);
     let Some((spread, page)) = crate::canvas::current_spread_page(app) else { return };
     let gutter = json!(format_measure(12.0, unit));
@@ -1174,7 +2361,7 @@ pub fn open_create_guides(app: &mut DesignApp) {
             "where": target_description(app, spread, page)}),
     );
     d.unit = unit;
-    app.ui.dialog = Some(d);
+    replace_dialog(app, d);
 }
 
 /// "Page 4" / "Pages 4–5" / "Parent A-Parent": what a dialog's target choice refers to.
@@ -1195,6 +2382,7 @@ fn target_description(app: &DesignApp, spread: SpreadRef, page: usize) -> String
 /// Layout › Margins and Columns…: the margins and columns of the page in view (or of the parent
 /// spread while parents are edited), shown and typed in the document's ruler unit.
 pub fn open_margins_and_columns(app: &mut DesignApp) {
+    end_open_dialog_preview(app);
     let unit = doc_unit(app);
     let parent = crate::canvas::current_parent_page(app);
     let cur = crate::canvas::current_page(app).unwrap_or(0);
@@ -1230,7 +2418,7 @@ pub fn open_margins_and_columns(app: &mut DesignApp) {
     }
     let mut d = Dialog::new("marginsAndColumns", f);
     d.unit = unit;
-    app.ui.dialog = Some(d);
+    replace_dialog(app, d);
 }
 
 /// The margin fields of Margins and Columns: (key, label on a facing page, label on a single one).
@@ -1303,11 +2491,11 @@ fn layout_dialog_params(d: &Dialog) -> Result<Value, String> {
 fn layout_dialog_preview(app: &mut DesignApp, d: &mut Dialog, cmd: &str, label: &str) {
     let shown = d.fields.get(PREVIEWED).cloned();
     if !d.b("preview") {
-        if shown.is_some() {
-            app.session.cancel_interaction();
-            d.fields.remove(PREVIEWED);
+        if shown.is_some() || d.fields.contains_key(PREVIEW_DOC) {
+            end_dialog_preview(app, d);
             d.fields.remove("status");
         }
+        clear_preview_replaced(d);
         return;
     }
     let params = match layout_dialog_params(d) {
@@ -1317,7 +2505,7 @@ fn layout_dialog_preview(app: &mut DesignApp, d: &mut Dialog, cmd: &str, label: 
             return;
         }
     };
-    if shown.as_ref() == Some(&params) {
+    if preview_in_other_document(app, d) || shown.as_ref() == Some(&params) {
         return;
     }
     if shown.is_none()
@@ -1325,6 +2513,9 @@ fn layout_dialog_preview(app: &mut DesignApp, d: &mut Dialog, cmd: &str, label: 
     {
         d.fields.insert("status".into(), json!(e.to_string()));
         return;
+    }
+    if shown.is_none() {
+        record_preview_owner(app, d);
     }
     match app.session.preview(cmd, params.clone()) {
         Ok(()) => d.fields.remove("status"),
@@ -1677,6 +2868,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "goToRow" => crate::i18n::tr(&app.ui.language, "Go to Row"),
         "goToPage" => crate::i18n::tr(&app.ui.language, "Go to Page"),
         "insertPages" => crate::i18n::tr(&app.ui.language, "Insert Pages"),
+        "applyParent" => crate::i18n::tr(&app.ui.language, "Apply Parent to Pages"),
         "insertTable" => crate::i18n::tr(&app.ui.language, "Insert Table…").trim_end_matches('…').trim_end(),
         // The menu items' translations (every language has them), without the ellipsis.
         "convertTextToTable" => crate::i18n::tr(&app.ui.language, "Convert Text to Table…").trim_end_matches('…').trim_end(),
@@ -1722,6 +2914,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "closeDocument" => crate::i18n::tr(&app.ui.language, "Unsaved Changes"),
         "idmlLoss" => crate::i18n::tr(&app.ui.language, "Save as IDML"),
         "deletePages" => crate::i18n::tr(&app.ui.language, "Warning"),
+        "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Chapters Outside the Book's Folder"),
         "pagesPanelOptions" => crate::i18n::tr(&app.ui.language, "Panel Options"),
         "parentOptions" => crate::i18n::tr(&app.ui.language, "Parent Options"),
         "updateLink" => crate::i18n::tr(&app.ui.language, "Update Link"),
@@ -1761,6 +2954,7 @@ pub(crate) fn footer_labels(app: &DesignApp, d: &Dialog) -> (String, &'static st
         "colorTheme" => crate::i18n::tr(&app.ui.language, "Add to Swatches").to_string(),
         "closeDocument" => crate::i18n::tr(&app.ui.language, "  Save  ").to_string(),
         "updateLink" => crate::i18n::tr(&app.ui.language, "  Update  ").to_string(),
+        "bookOutsideFolder" => crate::i18n::tr(&app.ui.language, "Update Anyway").to_string(),
         "findFont" => crate::i18n::tr(&app.ui.language, "Replace All").to_string(),
         "newDocument" => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Create")),
         crate::export_batch_dialog::ID => format!("  {}  ", crate::i18n::tr(&app.ui.language, "Export…")),
@@ -1999,17 +3193,16 @@ pub fn cancel(app: &mut DesignApp) {
     if app.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange") {
         app.session.reset_find_scope();
     }
-    let d = app.ui.dialog.take();
+    let mut d = app.ui.dialog.take();
     if d.as_ref().is_some_and(|d| d.id == crate::shortcuts_dialog::DIALOG_ID) {
         let _ = crate::shortcuts_dialog::close(app, false);
     }
     crate::new_document::end_preview(app);
-    if d.as_ref().is_some_and(|d| d.fields.contains_key(PREVIEWED)) {
-        // Text Frame Options names the document its preview is in.
-        match d.as_ref().and_then(|d| d.fields.get(PREVIEW_DOC)).and_then(Value::as_u64) {
-            Some(uid) => app.session.cancel_interaction_of(uid),
-            None => app.session.cancel_interaction(),
-        }
+    if let Some(d) = d.as_mut()
+        && d.fields.contains_key(PREVIEWED)
+    {
+        // A previewing dialog names the document its preview is in.
+        end_dialog_preview(app, d);
     }
     app.cancel_pdf_import();
     if d.as_ref().is_some_and(|d| d.id == "idmlLoss")
@@ -2102,13 +3295,28 @@ fn format_summary(lang: &str, format: Option<&Value>) -> String {
 
 /// Apply the open dialog.
 pub fn confirm(app: &mut DesignApp) -> Result<Value, String> {
-    let Some(d) = app.ui.dialog.take() else { return Err("no dialog open".into()) };
+    let Some(mut d) = app.ui.dialog.take() else { return Err("no dialog open".into()) };
     if d.id == crate::shortcuts_dialog::DIALOG_ID {
         return crate::shortcuts_dialog::close(app, true).map(|()| Value::Null);
     }
+    if matches!(
+        d.id.as_str(),
+        "createGuides"
+            | "marginsAndColumns"
+            | "textFrameOptions"
+            | "hyphenation"
+            | "paragraphStyleOptions"
+            | "characterStyleOptions"
+            | CORNER_OPTIONS
+            | STEP_AND_REPEAT
+            | crate::effects_dialog::ID
+    ) {
+        d = refuse_ok_during_interaction(app, d)?;
+    }
     if matches!(d.id.as_str(), "paragraphStyleOptions" | "characterStyleOptions") && d.fields.contains_key(PREVIEWED) {
-        // Restore the original before the ordinary command commits one undoable edit.
-        app.session.cancel_interaction();
+        // Restore the original before the ordinary command commits one undoable edit. The dialog
+        // keeps the document the preview was shown in, so a refused value does not move it.
+        take_off_dialog_preview(app, &mut d);
     }
     if d.id != "pdfImport" || !d.b("async") {
         app.cancel_pdf_import();
@@ -2129,16 +3337,16 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             result
         }
         "createGuides" | "marginsAndColumns" => {
-            // The preview goes; the change is made once, as one undo step.
+            // The preview goes from its document; the change is made once, as one undo step. The
+            // dialog keeps that document, so a refused value does not move the preview elsewhere.
+            let mut d = d;
             if d.fields.contains_key(PREVIEWED) {
-                app.session.cancel_interaction();
+                take_off_dialog_preview(app, &mut d);
             }
             let cmd = if d.id == "createGuides" { "layout.createGuides" } else { "layout.marginsAndColumns" };
             let r = layout_dialog_params(&d).and_then(|p| app.run(cmd, p));
             if let Err(e) = &r {
                 // A value that does not parse, or a refused one, keeps the dialog open to be fixed.
-                let mut d = d.clone();
-                d.fields.remove(PREVIEWED);
                 d.fields.insert("status".into(), json!(e));
                 app.ui.dialog = Some(d);
             }
@@ -2148,9 +3356,20 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
         "frameSize" => {
             let x = d.fields.get("x").and_then(Value::as_f64).unwrap_or(0.0);
             let y = d.fields.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-            let w = d.m("width").unwrap_or(72.0);
             // In the units the dialog showed, not ones changed while it was open.
-            let h = d.m_in("height", d.vertical_unit.unwrap_or(d.unit)).unwrap_or(72.0);
+            let (w, h) = (d.m("width"), d.m_in("height", d.vertical_unit.unwrap_or(d.unit)));
+            let size = w.filter(|v| v.is_finite()).zip(h.filter(|v| v.is_finite()));
+            let Some((w, h)) = size else {
+                // A size that does not read as a measure keeps the dialog open to be fixed: a click never makes a
+                // default rectangle for text nobody meant (framework `crates/ui-panels/src/dialog/modal.rs`, where
+                // OK waits on a draft that does not parse).
+                let message = crate::i18n::tr(&app.ui.language, "Enter a valid width and height, e.g. 72 or 2 in.");
+                let mut held = d;
+                held.fields.insert("status".into(), json!(message));
+                held.announce_status = true;
+                app.ui.dialog = Some(held);
+                return Err(message.to_string());
+            };
             app.run(
                 "frame.create",
                 json!({"spread": d.fields.get("spread").cloned().unwrap_or(json!(0)), "shape": d.s("shape"), "content": d.s("content"), "rect": [x, y, x + w, y + h]}),
@@ -2364,9 +3583,11 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             app.run("type.para", json!({"attrs": attrs}))
         }
         "hyphenation" => {
-            // The preview goes; the edits are made once, as one undo step.
+            // The preview goes from its document; the edits are made once, as one undo step. The
+            // dialog keeps that document, so a refused value does not move the preview elsewhere.
+            let mut d = d;
             if d.fields.contains_key(PREVIEWED) {
-                app.session.cancel_interaction();
+                take_off_dialog_preview(app, &mut d);
             }
             let attrs = hyphenation_edits(&d);
             if attrs.is_empty() {
@@ -2375,8 +3596,6 @@ fn confirm_part2(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             app.run("type.para", json!({"attrs": attrs})).inspect_err(|e| {
                 // The dialog stays open, with the reason, to be corrected.
                 app.status(e.clone());
-                let mut d = d;
-                d.fields.remove(PREVIEWED);
                 d.fields.insert("status".into(), json!(e));
                 app.ui.dialog = Some(d);
             })
@@ -2637,14 +3856,22 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 params["pages"] = json!(pages);
             }
             let title = d.s("title");
-            // Without a title the document's name names the file, and the PDF's title comes from
-            // File Info.
+            // Without a title the file is named after the document — or, when the document has
+            // been exported under another name before (#2712), after that name unchanged — and
+            // the PDF's title comes from File Info.
             let doc_name = app.session.active().map(|st| st.doc.title.clone()).unwrap_or_default();
             if !title.is_empty() {
                 params["title"] = json!(title);
             }
-            let stem = if title.is_empty() { doc_name } else { title };
-            let name = if stem.is_empty() { "Export.pdf".to_string() } else { format!("{stem}.pdf") };
+            let name = if !title.is_empty() {
+                format!("{title}.pdf")
+            } else if let Some(remembered) = app.pdf_export_name() {
+                remembered.to_owned()
+            } else if doc_name.is_empty() {
+                "Export.pdf".to_string()
+            } else {
+                format!("{doc_name}.pdf")
+            };
             app.ask_save(&name, Bound::Document, move |app, path| crate::menus::export_pdf(app, &with_path(&params, "path", path)))
         }
         _ => confirm_part4(app, d),
@@ -2821,6 +4048,30 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             "window.newWorkspace",
             json!({"name": d.s("name"), "panelLocations": d.b("panelLocations"), "menuCustomization": d.b("menuCustomization")}),
         ),
+        "bookOutsideFolder" => match d.s("command").as_str() {
+            command @ ("book.paginate" | "book.syncStyles") => {
+                // The list was shown for one book: consent is not carried to another one opened
+                // meanwhile, even if it names the same paths.
+                let book = app.session.book.as_ref().map(|b| b.path.clone());
+                let mut changed = book.as_deref() != d.fields.get("book").and_then(Value::as_str);
+                if !changed {
+                    let current = app.run("book.outsideFolder", json!({"command": command}))?;
+                    changed = current.get("chapters") != d.fields.get("chapters");
+                }
+                if changed {
+                    // The dialog is already closed and the caller drops this result, so say it here.
+                    let why = crate::i18n::tr(&app.ui.language, "The chapters outside the book's folder changed. Start the update again.").to_string();
+                    app.status_error("Book", &why);
+                    return Err(why);
+                }
+                app.run(command, json!({"allowOutside": true}))
+            }
+            other => {
+                let why = format!("not a book update: {other}");
+                app.status_error("Book", &why);
+                Err(why)
+            }
+        },
         "deletePages" => {
             if d.b("dontShowAgain") {
                 app.ui.skip_delete_pages_warning = true;
@@ -2836,6 +4087,26 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 // A refused prefix or name: the dialog stays, with what was typed, saying why.
                 let mut d = d;
                 d.fields.insert("status".into(), json!(e));
+                app.ui.dialog = Some(d);
+            }
+            r
+        }
+        "applyParent" => {
+            let active = app.session.active().map(|st| (st.uid, st.identity_epoch));
+            let r = if active.is_none() && d.document.is_none() {
+                Err("no document open".into())
+            } else if active != d.document {
+                Err("Apply Parent to Pages: the document the dialog opened on is no longer active".into())
+            } else {
+                let parent = apply_parent_confirm_parent(&d);
+                let pages = Value::String(apply_parent_pages_text(&d));
+                app.run("layout.pages.applyParent", json!({"pages": pages, "parent": parent}))
+            };
+            if let Err(e) = &r {
+                // An invalid range or switched/reverted document keeps the dialog open with what was typed and why.
+                let mut d = d;
+                d.fields.insert("status".into(), json!(e));
+                d.announce_status = true;
                 app.ui.dialog = Some(d);
             }
             r
@@ -2938,6 +4209,42 @@ fn confirm_part5(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     }
 }
 
+/// Document Footnote Options' Apply: `footnote.options` with the dialog's settings and custom marks.
+fn confirm_footnote_options(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    let mut d = d;
+    drop_unusable_mark_styles(app, &mut d);
+    let pt = |k: &str| d.pt(k).map_or(Value::Null, |v| json!(v));
+    // Custom: the marks with text (none: back to the built-in style), and the built-in
+    // style kept underneath.
+    let custom = d.s("style") == CUSTOM_MARKS;
+    let marks = if custom { dialog_marks(&d) } else { Vec::new() };
+    let style = if custom { d.s("baseStyle") } else { d.s("style") };
+    let custom_marks =
+        if marks.is_empty() { Value::Null } else { json!({"marks": serde_json::to_value(&marks).unwrap_or_default(), "after": d.s("marksAfter")}) };
+    let mut p = json!({
+        "style": style, "startAt": d.n("startAt").unwrap_or(1.0).max(0.0) as u32, "restart": d.s("restart"),
+        "prefix": d.s("prefix"), "suffix": d.s("suffix"), "affixIn": d.s("affixIn"), "refPosition": d.s("refPosition"),
+        "refCharStyle": d.s("refCharStyle"), "paraStyle": d.s("paraStyle"),
+        "separator": d.s("separator").replace("^t", "\t").replace("^m", "\u{2003}").replace("^>", "\u{2002}"),
+        "spaceBefore": pt("spaceBefore"), "spaceBetween": pt("spaceBetween"), "firstBaseline": d.s("firstBaseline"),
+        "firstBaselineMin": pt("firstBaselineMin"), "spanColumns": d.b("spanColumns"),
+        "rule": {"on": d.b("rule.on"), "weight": pt("rule.weight"), "color": d.s("rule.color"), "width": pt("rule.width"),
+            "offset": pt("rule.offset"), "leftIndent": pt("rule.leftIndent")},
+    });
+    // Unparsable measures keep their current values.
+    if let Some(o) = p.as_object_mut() {
+        o.retain(|_, v| !v.is_null());
+    }
+    if let Some(r) = p.get_mut("rule").and_then(Value::as_object_mut) {
+        r.retain(|_, v| !v.is_null());
+    }
+    // After the measures: null clears the custom marks.
+    if let Some(o) = p.as_object_mut() {
+        o.insert("customMarks".into(), custom_marks);
+    }
+    app.run("footnote.options", p)
+}
+
 /// One slice of the dialogs' Apply; later slices take the ids this one doesn't.
 fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
     match d.id.as_str() {
@@ -2962,27 +4269,7 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             };
             app.run("xref.insert", params)
         }
-        "footnoteOptions" => {
-            let pt = |k: &str| d.pt(k).map_or(Value::Null, |v| json!(v));
-            let mut p = json!({
-                "style": d.s("style"), "startAt": d.n("startAt").unwrap_or(1.0).max(0.0) as u32, "restart": d.s("restart"),
-                "prefix": d.s("prefix"), "suffix": d.s("suffix"), "affixIn": d.s("affixIn"), "refPosition": d.s("refPosition"),
-                "refCharStyle": d.s("refCharStyle"), "paraStyle": d.s("paraStyle"),
-                "separator": d.s("separator").replace("^t", "\t").replace("^m", "\u{2003}").replace("^>", "\u{2002}"),
-                "spaceBefore": pt("spaceBefore"), "spaceBetween": pt("spaceBetween"), "firstBaseline": d.s("firstBaseline"),
-                "firstBaselineMin": pt("firstBaselineMin"), "spanColumns": d.b("spanColumns"),
-                "rule": {"on": d.b("rule.on"), "weight": pt("rule.weight"), "color": d.s("rule.color"), "width": pt("rule.width"),
-                    "offset": pt("rule.offset"), "leftIndent": pt("rule.leftIndent")},
-            });
-            // Unparsable measures keep their current values.
-            if let Some(o) = p.as_object_mut() {
-                o.retain(|_, v| !v.is_null());
-            }
-            if let Some(r) = p.get_mut("rule").and_then(Value::as_object_mut) {
-                r.retain(|_, v| !v.is_null());
-            }
-            app.run("footnote.options", p)
-        }
+        "footnoteOptions" => confirm_footnote_options(app, d),
         "alert" => Ok(Value::Null),
         crate::effects_dialog::ID => crate::effects_dialog::confirm(app, &d),
         crate::export_batch_dialog::ID => crate::export_batch_dialog::confirm(app, &d),
@@ -3019,30 +4306,30 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             result
         }
         CORNER_OPTIONS => {
-            // The preview goes; the corners change once, as one undo step.
-            if d.fields.contains_key(PREVIEWED) {
-                app.session.cancel_interaction();
-            }
+            // The preview goes from its document; the corners change once, as one undo step. The
+            // dialog keeps that document, so a refused value does not move the preview elsewhere.
             let mut d = d;
+            if d.fields.contains_key(PREVIEWED) {
+                take_off_dialog_preview(app, &mut d);
+            }
             seed_corner_options(app, &mut d);
             link_corners(&mut d);
             let r = corner_options_params(&d).and_then(|p| app.run("object.cornerOptions", p));
             if let Err(e) = &r {
-                d.fields.remove(PREVIEWED);
                 d.fields.insert("status".into(), json!(e));
                 app.ui.dialog = Some(d);
             }
             r
         }
         STEP_AND_REPEAT => {
-            // The preview goes; the copies are made once, as one undo step.
+            // The preview goes from its document; the copies are made once, as one undo step. The
+            // dialog keeps that document, so a refused value does not move the preview elsewhere.
+            let mut d = d;
             if d.fields.contains_key(PREVIEWED) {
-                app.session.cancel_interaction();
+                take_off_dialog_preview(app, &mut d);
             }
             let r = step_and_repeat_params(app, &d).and_then(|p| app.run("edit.stepAndRepeat", p));
             if let Err(e) = &r {
-                let mut d = d.clone();
-                d.fields.remove(PREVIEWED);
                 d.fields.insert("status".into(), json!(e));
                 app.ui.dialog = Some(d);
             }
@@ -3066,7 +4353,7 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 app.session.active().map(|st| st.doc.layouts().iter().map(|l| l.name.clone()).collect()).unwrap_or_default();
             let mut p = Map::new();
             let index_source = d.fields.get(INDEX_SOURCE).filter(|_| cid == INDEX_REFERENCE);
-            for f in command_fields(doc) {
+            for f in dialog_command_fields(cid, &d, doc) {
                 match d.fields.get(&f.key) {
                     Some(Value::String(v)) if cid == INDEX_REFERENCE && f.key == "topic" => {
                         // Let the engine take an unchanged prefill from the selection (a literal `>` is not a level separator).
@@ -3096,6 +4383,21 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             if cid == "layout.alternate.options" {
                 drop_unchanged_size(&d, &mut p);
             }
+            // Opened on a selected equation (not a form field): edit that one, not a new one.
+            if cid == "math.insert"
+                && let Some(id) = d.fields.get("id").filter(|v| v.is_u64())
+            {
+                p.insert("id".into(), id.clone());
+            }
+            // The LaTeX is always text, even when it reads as a number ("123") or `true`.
+            if cid == "math.insert"
+                && let Some(Value::String(v)) = d.fields.get("latex")
+                && !v.trim().is_empty()
+            {
+                p.insert("latex".into(), json!(v.trim()));
+            }
+            let move_pages_stale =
+                cid == "layout.pages.move" && d.move_pages_source.as_ref().is_some_and(|src| !app.session.active().is_some_and(|st| src.matches(st)));
             let r = if index_source.is_some() && index_source != index_reference_source(app).as_ref() {
                 Err(crate::i18n::tr(&app.ui.language, "The text selection changed. Reopen New Page Reference to use the current selection.").into())
             } else if index_source.is_some()
@@ -3103,6 +4405,8 @@ fn confirm_part6(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
                 && d.fields.get("topic").and_then(Value::as_str).is_some_and(|topic| topic.trim().is_empty())
             {
                 Err(crate::i18n::tr(&app.ui.language, "Enter a topic for this page reference.").into())
+            } else if move_pages_stale {
+                Err(crate::i18n::tr(&app.ui.language, "The document or its pages changed. Reopen Move Pages to move the current pages.").into())
             } else {
                 app.run(cid, Value::Object(p))
             };
@@ -3284,11 +4588,14 @@ fn fill_style_preview_fields(params: &mut Value, d: &Dialog, paragraph: bool) {
 fn style_options_preview(app: &mut DesignApp, d: &mut Dialog) {
     let shown = d.fields.get(PREVIEWED).cloned();
     if !d.b("preview") || d.b("new") {
-        if shown.is_some() {
-            app.session.cancel_interaction();
-            d.fields.remove(PREVIEWED);
+        if shown.is_some() || d.fields.contains_key(PREVIEW_DOC) {
+            end_dialog_preview(app, d);
             d.fields.remove("status");
         }
+        clear_preview_replaced(d);
+        return;
+    }
+    if preview_in_other_document(app, d) {
         return;
     }
     let paragraph = d.id == "paragraphStyleOptions";
@@ -3296,8 +4603,7 @@ fn style_options_preview(app: &mut DesignApp, d: &mut Dialog) {
     // line says why.
     if paragraph && let Err(e) = check_paragraph_style_justification(app, d) {
         if shown.is_some() {
-            app.session.cancel_interaction();
-            d.fields.remove(PREVIEWED);
+            take_off_dialog_preview(app, d);
         }
         d.fields.insert("status".into(), json!(e));
         return;
@@ -3325,6 +4631,9 @@ fn style_options_preview(app: &mut DesignApp, d: &mut Dialog) {
     {
         d.fields.insert("status".into(), json!(error.to_string()));
         return;
+    }
+    if shown.is_none() {
+        record_preview_owner(app, d);
     }
     let command = if paragraph { "style.paragraph.edit" } else { "style.character.edit" };
     match app.session.preview(command, params.clone()) {
@@ -3533,7 +4842,7 @@ impl CharFields<'_> {
 const RULES: [(&str, &str); 2] = [("ruleAbove", "Rule Above"), ("ruleBelow", "Rule Below")];
 
 /// The paragraph attributes of the Justification controls.
-pub const JUSTIFY_ATTRS: [&str; 14] = [
+pub const JUSTIFY_ATTRS: [&str; 15] = [
     "wordSpaceMin",
     "wordSpaceDesired",
     "wordSpaceMax",
@@ -3546,6 +4855,7 @@ pub const JUSTIFY_ATTRS: [&str; 14] = [
     "autoLeading",
     "singleWordJustify",
     "composer",
+    "worldReady",
     "kashidas",
     "koreanCharBreaks",
 ];
@@ -3631,14 +4941,25 @@ fn hyphenation_edits(d: &Dialog) -> Map<String, Value> {
 fn hyphenation_preview(app: &mut DesignApp, d: &mut Dialog) {
     let shown = d.fields.get(PREVIEWED).cloned();
     if !d.b("preview") {
-        if shown.is_some() {
-            app.session.cancel_interaction();
-            d.fields.remove(PREVIEWED);
+        if shown.is_some() || d.fields.contains_key(PREVIEW_DOC) {
+            end_dialog_preview(app, d);
+            if d.fields.get("status").and_then(Value::as_str) == Some(PREVIEW_IN_OTHER_DOCUMENT) {
+                d.fields.remove("status");
+            }
         }
+        clear_preview_replaced(d);
         return;
     }
     let params = json!({"attrs": hyphenation_edits(d)});
-    if shown.as_ref() == Some(&params) || d.fields.get(PREVIEW_FAILED) == Some(&params) {
+    if preview_in_other_document(app, d) || shown.as_ref() == Some(&params) {
+        return;
+    }
+    // Refused settings are tried again only once their reason is gone from the status line
+    // (another document's reason, or OK's, replaced it), so the reason shows again.
+    if d.fields.get(PREVIEW_FAILED) == Some(&params)
+        && d.fields.contains_key("status")
+        && d.fields.get("status") == d.fields.get(PREVIEW_FAILED_STATUS)
+    {
         return;
     }
     if shown.is_none()
@@ -3647,24 +4968,32 @@ fn hyphenation_preview(app: &mut DesignApp, d: &mut Dialog) {
         d.fields.insert("status".into(), json!(e.to_string()));
         return;
     }
+    if shown.is_none() {
+        record_preview_owner(app, d);
+    }
     match app.session.preview("type.para", params.clone()) {
         Ok(_) => {
             d.fields.remove("status");
             d.fields.remove(PREVIEW_FAILED);
+            d.fields.remove(PREVIEW_FAILED_STATUS);
             d.fields.insert(PREVIEWED.into(), params);
         }
         // Rejected settings: the paragraphs go back, and the reason shows until they change.
         Err(e) => {
-            app.session.cancel_interaction();
-            d.fields.remove(PREVIEWED);
+            take_off_dialog_preview(app, d);
             d.fields.insert("status".into(), json!(e.to_string()));
+            d.fields.insert(PREVIEW_FAILED_STATUS.into(), json!(e.to_string()));
             d.fields.insert(PREVIEW_FAILED.into(), params);
         }
     }
 }
 
-/// The hyphenation settings a preview was refused for (not tried again until they change).
+/// The hyphenation settings a preview was refused for (not tried again until they change, or until
+/// the status line no longer shows the reason they were refused with).
 const PREVIEW_FAILED: &str = "previewFailed";
+
+/// The reason the preview of [`PREVIEW_FAILED`]'s settings was refused with.
+const PREVIEW_FAILED_STATUS: &str = "previewFailedStatus";
 
 /// The rule fields edited in the dialog, as `type.para` attrs: `{ruleAbove?: {…}, ruleBelow?: {…}}`.
 fn rule_edits(d: &Dialog, prefix: &str) -> Map<String, Value> {
@@ -3697,6 +5026,83 @@ fn rule_types() -> Vec<designcraft_doc::StrokeType> {
     ]
 }
 
+/// The Style menu's entry for the marks the user defines (not a numbering style).
+pub(super) const CUSTOM_MARKS: &str = "custom";
+
+/// Custom marks in the Footnote Options dialog's fields, in order, the ones without text left
+/// out, each cut to [`MAX_MARK_CHARS`](designcraft_doc::MAX_MARK_CHARS) characters: the command
+/// takes no more, and the dialog has closed by then.
+pub(super) fn dialog_marks(d: &Dialog) -> Vec<designcraft_doc::NoteMark> {
+    let n = d.n("markCount").unwrap_or(0.0).clamp(0.0, designcraft_doc::MAX_CUSTOM_MARKS as f64) as usize;
+    (0..n)
+        .map(|i| {
+            let style = d.s(&format!("mark.{i}.charStyle"));
+            designcraft_doc::NoteMark {
+                text: d.s(&format!("mark.{i}.text")).chars().take(designcraft_doc::MAX_MARK_CHARS).collect(),
+                char_style: if style.is_empty() { designcraft_doc::NO_CHAR_STYLE.into() } else { style },
+            }
+        })
+        .filter(|m| !m.text.is_empty())
+        .collect()
+}
+
+/// The first footnotes' marks as they will read: from Start At, counting on as the footnotes do.
+pub(super) fn marks_preview(d: &Dialog) -> Vec<String> {
+    let after = serde_json::from_value(json!(d.s("marksAfter"))).unwrap_or_default();
+    let marks = designcraft_doc::CustomMarks { marks: dialog_marks(d), after };
+    let start = d.n("startAt").unwrap_or(1.0).max(0.0) as u32;
+    (0..8u32).filter_map(|k| marks.mark(start.saturating_add(k)).map(|(m, _)| m)).collect()
+}
+
+/// Marks whose character style is gone (deleted since), or has a name longer than a mark takes,
+/// show and save with none of their own: on the page they already have none, and
+/// `footnote.options` refuses such a style once the marks change, after the dialog has closed.
+pub(super) fn drop_unusable_mark_styles(app: &DesignApp, d: &mut Dialog) {
+    let n = d.n("markCount").unwrap_or(0.0).clamp(0.0, designcraft_doc::MAX_CUSTOM_MARKS as f64) as usize;
+    let Some(doc) = app.session.active().map(|st| &st.doc) else { return };
+    for i in 0..n {
+        let key = format!("mark.{i}.charStyle");
+        let style = d.s(&key);
+        if style.is_empty() || style == designcraft_doc::NO_CHAR_STYLE {
+            continue;
+        }
+        if style.chars().count() > designcraft_doc::MAX_MARK_STYLE_CHARS || doc.styles.char_style(&style).is_none() {
+            d.fields.insert(key, json!(designcraft_doc::NO_CHAR_STYLE));
+        }
+    }
+}
+
+/// Footnote Options › Custom › Add Mark: an empty row at the end (at most [`MAX_CUSTOM_MARKS`]).
+///
+/// [`MAX_CUSTOM_MARKS`]: designcraft_doc::MAX_CUSTOM_MARKS
+pub(super) fn add_mark_row(d: &mut Dialog) {
+    let n = d.n("markCount").unwrap_or(0.0).clamp(0.0, designcraft_doc::MAX_CUSTOM_MARKS as f64) as usize;
+    if n >= designcraft_doc::MAX_CUSTOM_MARKS {
+        return;
+    }
+    d.fields.insert(format!("mark.{n}.text"), json!(""));
+    d.fields.insert(format!("mark.{n}.charStyle"), json!(designcraft_doc::NO_CHAR_STYLE));
+    d.fields.insert("markCount".into(), json!(n + 1));
+}
+
+/// Footnote Options › Custom › −: row `r` goes and the later rows move up one.
+pub(super) fn remove_mark_row(d: &mut Dialog, r: usize) {
+    let n = d.n("markCount").unwrap_or(0.0).clamp(0.0, designcraft_doc::MAX_CUSTOM_MARKS as f64) as usize;
+    if r >= n {
+        return;
+    }
+    for i in r..n - 1 {
+        for f in ["text", "charStyle"] {
+            let next = d.fields.get(&format!("mark.{}.{f}", i + 1)).cloned().unwrap_or(Value::Null);
+            d.fields.insert(format!("mark.{i}.{f}"), next);
+        }
+    }
+    for f in ["text", "charStyle"] {
+        d.fields.remove(&format!("mark.{}.{f}", n - 1));
+    }
+    d.fields.insert("markCount".into(), json!(n - 1));
+}
+
 /// One parameter of a command, parsed from its params documentation
 /// (`{name, type?: a|b|c, count?, flag?: bool, …}`).
 #[derive(Clone, Debug, PartialEq)]
@@ -3710,25 +5116,30 @@ pub struct CommandField {
     pub hint: String,
 }
 
-/// Parameters of a command from its documentation string: the top-level keys of the first `{…}`.
-pub fn command_fields(doc: &str) -> Vec<CommandField> {
-    let Some(start) = doc.find('{') else { return vec![] };
+fn brace_span(doc: &str) -> Option<(usize, usize)> {
+    let start = doc.find('{')?;
     let mut depth = 0i32;
     let mut end = doc.len();
-    for (i, c) in doc[start..].char_indices() {
+    for (i, c) in doc.get(start..)?.char_indices() {
         match c {
             '{' | '[' | '(' => depth += 1,
             '}' | ']' | ')' => {
                 depth -= 1;
                 if depth == 0 {
-                    end = start + i;
+                    end = start.saturating_add(i);
                     break;
                 }
             }
             _ => {}
         }
     }
-    let body = &doc[start + 1..end];
+    Some((start, end))
+}
+
+/// Parameters of a command from its documentation string: the top-level keys of the first `{…}`.
+pub fn command_fields(doc: &str) -> Vec<CommandField> {
+    let Some((start, end)) = brace_span(doc) else { return vec![] };
+    let Some(body) = doc.get(start.saturating_add(1)..end) else { return vec![] };
     let mut parts = Vec::new();
     let (mut depth, mut from) = (0i32, 0usize);
     for (i, c) in body.char_indices() {
@@ -3778,6 +5189,21 @@ pub fn command_fields(doc: &str) -> Vec<CommandField> {
         });
     }
     out
+}
+
+/// Parameters of a `cmd:` dialog: uses the second `{…}` form when `layout.pages.move` is opened for a page group.
+pub(crate) fn dialog_command_fields(command: &str, d: &Dialog, doc: &str) -> Vec<CommandField> {
+    if command == "layout.pages.move"
+        && d.fields.contains_key("pages")
+        && let Some((_, first_end)) = brace_span(doc)
+        && let Some(rest) = doc.get(first_end.saturating_add(1)..)
+    {
+        let alt = command_fields(rest);
+        if !alt.is_empty() {
+            return alt;
+        }
+    }
+    command_fields(doc)
 }
 
 fn humanize(key: &str) -> String {
@@ -3931,10 +5357,14 @@ fn toc_params(app: &DesignApp, d: &Dialog) -> Value {
     p
 }
 
-/// The params a previewing dialog shows on the page (its interaction is open while it is set).
+/// The params a previewing dialog shows on the page. Its interaction is open while it is set, until
+/// a gesture replaces it: the field stays set then, so the update that finds the gesture over can
+/// turn Preview off.
 const PREVIEWED: &str = "_previewed";
-/// The uid of the document a Text Frame Options preview is shown in.
-const PREVIEW_DOC: &str = "_previewDoc";
+/// The uid of the document a previewing dialog's preview is shown in.
+pub(crate) const PREVIEW_DOC: &str = "_previewDoc";
+/// The id of the interaction a previewing dialog's preview was begun in.
+const PREVIEW_INTERACTION: &str = "_previewInteraction";
 
 /// `edit.stepAndRepeat`'s params from the dialog: whole counts, offsets in the ruler units
 /// (or any unit typed: "-0.75 in", "3p"). Empty fields are 1 copy and 1p0.
@@ -3965,11 +5395,14 @@ fn step_and_repeat_params(app: &DesignApp, d: &Dialog) -> Result<Value, String> 
 fn step_and_repeat_preview(app: &mut DesignApp, d: &mut Dialog) {
     let shown = d.fields.get(PREVIEWED).cloned();
     if !d.b("preview") {
-        if shown.is_some() {
-            app.session.cancel_interaction();
-            d.fields.remove(PREVIEWED);
+        if shown.is_some() || d.fields.contains_key(PREVIEW_DOC) {
+            end_dialog_preview(app, d);
             d.fields.remove("status");
         }
+        clear_preview_replaced(d);
+        return;
+    }
+    if preview_in_other_document(app, d) {
         return;
     }
     let params = match step_and_repeat_params(app, d) {
@@ -3987,6 +5420,9 @@ fn step_and_repeat_preview(app: &mut DesignApp, d: &mut Dialog) {
     {
         d.fields.insert("status".into(), json!(e.to_string()));
         return;
+    }
+    if shown.is_none() {
+        record_preview_owner(app, d);
     }
     match app.session.preview("edit.stepAndRepeat", params.clone()) {
         Ok(()) => d.fields.remove("status"),
@@ -4088,11 +5524,11 @@ fn corner_options_params(d: &Dialog) -> Result<Value, String> {
 fn corner_options_preview(app: &mut DesignApp, d: &mut Dialog) {
     let shown = d.fields.get(PREVIEWED).cloned();
     if !d.b("preview") {
-        if shown.is_some() {
-            app.session.cancel_interaction();
-            d.fields.remove(PREVIEWED);
+        if shown.is_some() || d.fields.contains_key(PREVIEW_DOC) {
+            end_dialog_preview(app, d);
             d.fields.remove("status");
         }
+        clear_preview_replaced(d);
         return;
     }
     let params = match corner_options_params(d) {
@@ -4102,7 +5538,7 @@ fn corner_options_preview(app: &mut DesignApp, d: &mut Dialog) {
             return;
         }
     };
-    if shown.as_ref() == Some(&params) {
+    if preview_in_other_document(app, d) || shown.as_ref() == Some(&params) {
         return;
     }
     if shown.is_none()
@@ -4110,6 +5546,9 @@ fn corner_options_preview(app: &mut DesignApp, d: &mut Dialog) {
     {
         d.fields.insert("status".into(), json!(e.to_string()));
         return;
+    }
+    if shown.is_none() {
+        record_preview_owner(app, d);
     }
     match app.session.preview("object.cornerOptions", params.clone()) {
         Ok(()) => d.fields.remove("status"),

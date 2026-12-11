@@ -80,13 +80,6 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
     })
 }
 
-/// Object number of the first page of a PDF (its page tree's first kid).
-fn first_page_ref(pdf: &[u8]) -> Option<usize> {
-    let s = String::from_utf8_lossy(pdf);
-    let i = s.find("/Kids[")? + 6;
-    s[i..].split_whitespace().next()?.parse().ok()
-}
-
 /// Every page sharing a spread with one of `pages` (0-based), for an export that puts whole
 /// spreads on a sheet. The pages come back in document order.
 fn with_their_spreads(s: &Session, pages: &[usize]) -> Vec<usize> {
@@ -108,6 +101,8 @@ pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = options(p, s.doc()?.doc.page_count())?;
     let warn_pages = opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(s, pages) } else { pages.to_vec() });
     r.warnings.extend(crate::cmd::preflight::overset_warnings(s, warn_pages.as_deref()));
+    // Characters drawn as the font's missing-glyph box are in the file as boxes (#3339).
+    r.warnings.extend(crate::cmd::preflight::missing_glyph_warnings(s, warn_pages.as_deref()));
     match str_param(p, "path") {
         Some(path) => {
             write_file(path, &r.bytes)?;
@@ -129,6 +124,95 @@ pub(crate) fn flatten_ppi(id: &str, p: &Value) -> Result<Option<f64>> {
     })
 }
 
+/// How many placements of `d` that its export still draws have layer visibility overrides: on
+/// document spreads, in groups, on the parent pages that show them, anchored in the stories of
+/// text frames that print, in the cells and notes of those stories, and graphic cells. A parent
+/// page's placement counts once for each page that shows it. Hidden and nonprinting items, the
+/// stories only they use, and a story no frame draws any more (its frame replaced by an image,
+/// as the transparency flattener and effect rasterization do) count nothing: nothing applies
+/// their choice.
+fn layer_overrides(d: &designcraft_doc::Document) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    let mut n: usize = d.spreads.iter().flat_map(|sp| &sp.items).map(|it| item_overrides(d, it, 0, &mut seen)).sum();
+    for (si, sp) in d.spreads.iter().enumerate() {
+        for pi in 0..sp.pages.len() {
+            for shown in d.shown_parent_items(designcraft_doc::SpreadRef::Doc(si), pi) {
+                n += item_overrides(d, shown.item, 0, &mut seen);
+            }
+        }
+    }
+    n
+}
+
+/// Whether the transparency flattener's images show a placement with layer overrides: one of
+/// the objects (or the parent items) they were rendered from has one. The renderer ignores the
+/// choice, so each image shows the placed PDF at its default layers, whether or not the copy
+/// still holds the placement (a threaded frame stays under its image, and so does everything the
+/// image covers below the object it replaced).
+fn flattened_overrides(d: &designcraft_doc::Document, regions: &[super::flatten::Covered]) -> bool {
+    use designcraft_doc::SpreadRef;
+    regions.iter().any(|c| {
+        let Some(sp) = d.spreads.get(c.spread) else { return false };
+        let reaches = |it: &designcraft_doc::Item, dx: f64| {
+            let b = it.bounds();
+            designcraft_geom::Rect::new(b.x0 + dx, b.y0, b.x1 + dx, b.y1).intersect(c.reach).area() > 0.0
+        };
+        let mut seen = std::collections::HashSet::new();
+        let own = sp.items.iter().take(c.items).any(|it| reaches(it, 0.0) && item_overrides(d, it, 0, &mut seen) > 0);
+        own || (0..sp.pages.len()).any(|pi| {
+            d.shown_parent_items(SpreadRef::Doc(c.spread), pi)
+                .iter()
+                .any(|shown| reaches(shown.item, shown.dx) && item_overrides(d, shown.item, 0, &mut seen) > 0)
+        })
+    })
+}
+
+fn graphic_chosen(g: &designcraft_doc::Graphic) -> bool {
+    g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
+}
+
+fn item_overrides(
+    d: &designcraft_doc::Document,
+    it: &designcraft_doc::Item,
+    depth: usize,
+    seen: &mut std::collections::HashSet<designcraft_doc::StoryId>,
+) -> usize {
+    if it.hidden || it.nonprinting || depth > MAX_OVERRIDE_DEPTH {
+        return 0;
+    }
+    let own = usize::from(it.graphic().is_some_and(graphic_chosen));
+    let inside: usize = it.children().iter().map(|child| item_overrides(d, child, depth + 1, seen)).sum();
+    let text = it.text_frame().map_or(0, |frame| {
+        if !seen.insert(frame.story) {
+            return 0;
+        }
+        d.story(frame.story).map_or(0, |st| story_overrides(d, st, depth + 1, seen))
+    });
+    own + inside + text
+}
+
+fn story_overrides(
+    d: &designcraft_doc::Document,
+    st: &designcraft_doc::Story,
+    depth: usize,
+    seen: &mut std::collections::HashSet<designcraft_doc::StoryId>,
+) -> usize {
+    if depth > MAX_OVERRIDE_DEPTH {
+        return 0;
+    }
+    let anchored: usize = st.objects.iter().map(|o| item_overrides(d, &o.item, depth + 1, seen)).sum();
+    let cells: usize = st
+        .tables
+        .values()
+        .flat_map(|t| &t.cells)
+        .map(|c| usize::from(c.graphic.as_ref().is_some_and(graphic_chosen)) + story_overrides(d, &c.text, depth + 1, seen))
+        .sum();
+    let notes: usize = st.notes.iter().chain(&st.endnotes).map(|n| story_overrides(d, &n.text, depth + 1, seen)).sum();
+    anchored + cells + notes
+}
+
+const MAX_OVERRIDE_DEPTH: usize = 64;
+
 /// The print PDF of `opts`' pages: the transparency flattener at `ppi` (if any), placed PDFs
 /// with hidden layers and soft effects as images, the PDF boxes of placed graphics, the PDF
 /// itself and its transparency blend space. Export PDF and File › Print add their view options
@@ -146,6 +230,7 @@ pub(crate) fn print_pdf(
         opts.flatten_dpi = ppi.unwrap_or(300.0) as f32;
     }
     let flattened = if x1a { None } else { ppi.map(|ppi| flatten(d, cache, ppi)) };
+    let covered: &[super::flatten::Covered] = flattened.as_ref().map_or(&[], |f| &f.2);
     let base: &designcraft_doc::Document = flattened.as_ref().map_or(d, |f| &f.0);
     let (layered, layer_count) = if opts.standard == Standard::PdfA2b { rasterize_layered(base)? } else { (None, 0) };
     let base2: &designcraft_doc::Document = layered.as_ref().unwrap_or(base);
@@ -157,8 +242,13 @@ pub(crate) fn print_pdf(
     let boxed = crate::cmd::interchange::with_pdf_boxes(doc);
     let doc: &designcraft_doc::Document = &boxed;
     let mut r = designcraft_pdf::export_pdf_with_report(doc, cache, opts).map_err(|e| EngineError::Other(e.to_string()))?;
-    // Flattening and effect rasterization replace placements, so inspect the source too.
-    if d.has_graphic_layer_visibility_overrides() && !r.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING) {
+    // Flattening and effect rasterization replace placements (and drop their layer choice), so
+    // warn when the exported document has fewer placements with one than the source. A flattened
+    // image also shows what it covers at the PDF's default layers, even where the copy keeps the
+    // placement under it. Placed PDFs still drawn as vectors apply their choice or warn themselves.
+    if (layer_overrides(d) > layer_overrides(doc) || flattened_overrides(d, covered))
+        && !r.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING)
+    {
         r.warnings.push(designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING.into());
     }
     // Transparency Blend Space: the page group of pages with transparency. CMYK print output
@@ -177,7 +267,7 @@ pub(crate) fn print_pdf(
     if layer_count > 0 {
         r.warnings.push(format!("{layer_count} placed PDF(s) with hidden layers exported as images"));
     }
-    if let Some((_, n)) = &flattened
+    if let Some((_, n, _)) = &flattened
         && *n > 0
     {
         r.warnings.push(format!("transparency flattened: {n} region(s) rasterised"));
@@ -200,7 +290,7 @@ pub(crate) fn pdf_report(doc: &designcraft_doc::Document, cache: &designcraft_co
     let spreads = designcraft_pdf::sheet_spreads(doc, &opts);
     let mut cat = cat;
     if let Some(dest) = dest
-        && let Some(first) = first_page_ref(&r.bytes)
+        && let Some(first) = designcraft_pdf::first_page_ref(&r.bytes)
     {
         cat.push_str(&format!("/OpenAction[{first} 0 R{dest}]"));
     }
@@ -750,5 +840,109 @@ mod overset_tests {
         let (x1a, _) = export(&mut s, json!({"standard": "x1a"}));
         let x1a_text = String::from_utf8_lossy(&x1a);
         assert!(!x1a_text.contains("/DefaultCMYK"), "PDF/X-1a must not carry ICCBased DefaultCMYK");
+    }
+}
+
+#[cfg(test)]
+mod missing_glyph_tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    fn boxes(s: &mut Session, params: serde_json::Value) -> Vec<String> {
+        let r = s.execute("file.exportPdf", &params).unwrap();
+        let ws = r["warnings"].as_array().cloned().unwrap_or_default();
+        ws.iter().filter_map(|w| w.as_str()).filter(|w| w.contains("missing-glyph")).map(str::to_owned).collect()
+    }
+
+    /// Hindi set in a font with no Devanagari exported as a page of boxes with `warnings` empty,
+    /// so a script could not tell anything was wrong; preflight listed the same characters (#3339).
+    #[test]
+    fn an_export_warns_about_characters_drawn_as_missing_glyph_boxes() {
+        // Some font has them, for when fallback fonts are on.
+        designcraft_fonts::FontDb::global().add_font(designcraft_fonts::testing::font_with("DC Test Export Glyph Helper", &['न', 'म']).unwrap());
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+        let id =
+            s.execute("frame.create", &json!({"rect": [20, 20, 280, 180], "content": "text", "text": "Hello नमन"})).unwrap()["id"].as_u64().unwrap();
+
+        let all = boxes(&mut s, json!({}));
+        assert_eq!(all.len(), 1, "{all:?}");
+        let w = &all[0];
+        assert!(w.contains("page 1") && w.contains(&format!("frame {id}")), "where: {w}");
+        assert!(w.contains('न') && w.contains('म') && !w.contains("Hello"), "which characters: {w}");
+
+        // Page 2 has no boxes on it.
+        assert!(boxes(&mut s, json!({"pages": [2]})).is_empty());
+
+        // Drawn from a fallback font, they are not boxes.
+        s.execute("document.preferences", &json!({"glyphFallback": true})).unwrap();
+        assert!(boxes(&mut s, json!({})).is_empty());
+    }
+
+    /// A nonprinting frame is not in the PDF, so its boxes aren't either (#3935 review).
+    #[test]
+    fn a_frame_the_pdf_leaves_out_is_not_reported() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 1, "facingPages": false, "margins": 0})).unwrap();
+        let id = s.execute("frame.create", &json!({"rect": [20, 20, 280, 180], "content": "text", "text": "नमन"})).unwrap()["id"].clone();
+        assert_eq!(boxes(&mut s, json!({})).len(), 1, "drawn, so reported");
+        s.execute("selection.set", &json!({"ids": [id]})).unwrap();
+        s.execute("object.attributes", &json!({"nonprinting": true})).unwrap();
+        let w = boxes(&mut s, json!({}));
+        assert!(w.is_empty(), "nonprinting: not in the PDF: {w:?}");
+    }
+
+    /// A frame anchored in text is drawn where its host frame is; `Document::find` has no anchored
+    /// frames, so its boxes went unreported (#3935 review).
+    #[test]
+    fn an_anchored_frame_is_reported_on_its_host_frames_page() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+        // Spread 1 is page 2: one page a spread.
+        let host = s.execute("frame.create", &json!({"spread": 1, "rect": [20, 20, 280, 180], "content": "text", "text": "Before after."})).unwrap();
+        let inner = s.execute("frame.create", &json!({"rect": [20, 20, 120, 60], "content": "text", "text": "नमन"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("anchored.insert", &json!({"ids": [inner], "story": host["story"], "pos": 7})).unwrap();
+        let w = boxes(&mut s, json!({}));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("page 2") && w[0].contains(&format!("frame {inner}")), "{}", w[0]);
+        assert!(boxes(&mut s, json!({"pages": [1]})).is_empty(), "page 1 has neither frame");
+    }
+
+    /// A parent frame's section marker is the section's text on each page that shows it. Checked
+    /// once with no page, it was the Latin placeholder, and a Hindi marker went unreported (#3935
+    /// review).
+    #[test]
+    fn a_parent_frame_is_checked_with_each_pages_text() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+        let marker = designcraft_doc::story::SECTION_MARKER.to_string();
+        s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [20, 20, 280, 60], "content": "text", "text": marker}))
+            .unwrap();
+        s.execute("layout.section", &json!({"page": 2, "marker": "नमन"})).unwrap();
+        let w = boxes(&mut s, json!({}));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("page 2") && !w[0].contains("page 1") && w[0].contains('न'), "only page 2's section is Hindi: {}", w[0]);
+
+        // Page 2 hides its parent's items, so its marker is not in the PDF (#3935 review).
+        std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).spreads[1]).pages[0].show_parent_items = false;
+        let w = boxes(&mut s, json!({}));
+        assert!(w.is_empty(), "{w:?}");
+    }
+
+    /// A frame anchored in a parent page's text is drawn on the pages that show that parent
+    /// page; its host's position on the parent spread named no page (#3935 review).
+    #[test]
+    fn a_frame_anchored_on_a_parent_page_is_reported_on_the_pages_that_show_it() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+        let parent = json!({"kind": "parent", "index": 0});
+        let host =
+            s.execute("frame.create", &json!({"spread": parent, "rect": [20, 20, 280, 180], "content": "text", "text": "Before after."})).unwrap();
+        let inner = s.execute("frame.create", &json!({"rect": [20, 20, 120, 60], "content": "text", "text": "नमन"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("anchored.insert", &json!({"ids": [inner], "story": host["story"], "pos": 7})).unwrap();
+        let w = boxes(&mut s, json!({}));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("pages 1, 2") && w[0].contains(&format!("frame {inner}")), "{}", w[0]);
     }
 }
