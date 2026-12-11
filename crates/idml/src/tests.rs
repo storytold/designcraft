@@ -3951,6 +3951,161 @@ fn list_numbering_format_expression_and_bullet_import_and_round_trip() {
     check(&import_idml(&export_idml(&d)).unwrap());
 }
 
+/// A bullet InDesign stores as a glyph of a symbol font (`GlyphWithFont`, a Webdings arrow) is
+/// the character that draws that glyph; without the font it is not left as `•` in a font that
+/// has no `•`, an empty box (#2620).
+#[test]
+fn glyph_with_font_bullet_maps_to_its_character_or_falls_back_to_the_text_font() {
+    let styles = STYLES.replace(
+        "    </ParagraphStyleGroup>",
+        r#"      <ParagraphStyle Self="ParagraphStyle/Arrow" Name="Arrow" BulletsAndNumberingListType="BulletList">
+        <Properties>
+          <BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="23"/>
+          <BulletsFont type="string">$ID/Webdings</BulletsFont>
+          <BulletsFontStyle type="string">Regular</BulletsFontStyle>
+        </Properties>
+      </ParagraphStyle>
+      <ParagraphStyle Self="ParagraphStyle/Arrow2" Name="Arrow2">
+        <Properties>
+          <BasedOn type="object">ParagraphStyle/Arrow</BasedOn>
+          <BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="24"/>
+        </Properties>
+      </ParagraphStyle>
+      <ParagraphStyle Self="ParagraphStyle/Arrow3" Name="Arrow3">
+        <Properties>
+          <BasedOn type="object">ParagraphStyle/Arrow</BasedOn>
+          <BulletsFont type="string">Arial</BulletsFont>
+        </Properties>
+      </ParagraphStyle>
+    </ParagraphStyleGroup>"#,
+    );
+    let bytes = zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", &styles),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ]);
+    let bullet = |d: &Document, name: &str| {
+        let (p, _) = d.styles.resolve_para_style(name);
+        (p.bullet_char, p.bullet_font, p.bullet_font_style)
+    };
+    let webdings = |c: &str| (c.to_string(), "Webdings".to_string(), "Regular".to_string());
+
+    // Webdings available: glyph 23 is drawn by `4`. The base names it as InDesign can, with
+    // its `$ID/` prefix, which Arrow2 inherits.
+    let asked = std::cell::RefCell::new(Vec::new());
+    let fonts = |family: &str, style: &str, gid: u32| {
+        asked.borrow_mut().push((family.to_string(), style.to_string(), gid));
+        match (family, gid) {
+            ("Webdings", 23) => Some('4'),
+            ("Webdings", 24) => Some('5'),
+            ("Arial", 23) => Some('x'),
+            _ => None,
+        }
+    };
+    let r = crate::import_idml_report_with_fonts(&bytes, &|_| None, &std::collections::HashMap::new(), &fonts).unwrap();
+    assert_eq!(bullet(&r.document, "Arrow"), webdings("4"));
+    // A style that names no bullet font inherits the font; its own glyph is drawn in it.
+    assert_eq!(bullet(&r.document, "Arrow2"), webdings("5"));
+    // A style that names a bullet font but no bullet character inherits the glyph, and InDesign
+    // draws that glyph in the font this style names.
+    assert_eq!(bullet(&r.document, "Arrow3"), ("x".to_string(), "Arial".to_string(), "Regular".to_string()));
+    assert_eq!(
+        asked.borrow().as_slice(),
+        [
+            ("Webdings".to_string(), "Regular".to_string(), 23),
+            ("Webdings".to_string(), "Regular".to_string(), 24),
+            ("Arial".to_string(), "Regular".to_string(), 23)
+        ],
+        "each glyph is asked once"
+    );
+    assert!(!r.warnings.iter().any(|w| w.contains("bullet")), "{:?}", r.warnings);
+
+    // No font of the file is available: `•` in the text font, and the report says so once.
+    let r = import_idml_report(&bytes, &|_| None).unwrap();
+    let text_font = ("\u{2022}".to_string(), String::new(), String::new());
+    assert_eq!(bullet(&r.document, "Arrow"), text_font);
+    assert_eq!(bullet(&r.document, "Arrow2"), text_font);
+    assert_eq!(bullet(&r.document, "Arrow3"), text_font);
+    let warned: Vec<&String> = r.warnings.iter().filter(|w| w.contains("bullet glyph 23 of Webdings Regular")).collect();
+    assert_eq!(warned.len(), 1, "{:?}", r.warnings);
+    let warned: Vec<&String> = r.warnings.iter().filter(|w| w.contains("bullet glyph 23 of Arial Regular")).collect();
+    assert_eq!(warned.len(), 1, "{:?}", r.warnings);
+
+    // Only the derived style's glyph is found: the base style falls back to the text font, but
+    // the derived one is drawn in the font its glyph was found in.
+    let only_second = |_: &str, _: &str, gid: u32| (gid == 24).then_some('5');
+    let r = crate::import_idml_report_with_fonts(&bytes, &|_| None, &std::collections::HashMap::new(), &only_second).unwrap();
+    assert_eq!(bullet(&r.document, "Arrow"), text_font);
+    assert_eq!(bullet(&r.document, "Arrow2"), webdings("5"));
+    assert_eq!(bullet(&r.document, "Arrow3"), text_font);
+}
+
+/// A style based on a glyph bullet whose own bullet is Unicode keeps the bullet font it inherits,
+/// even when the base's glyph can't be read and the base falls back to the text font. A glyph
+/// bullet whose font is the text font (`$ID/`) becomes `•` with a warning, not the base's
+/// character in the text font. The warnings are also kept per style (#2620).
+#[test]
+fn styles_based_on_a_glyph_bullet_keep_their_own_bullet_and_font() {
+    let styles = STYLES.replace(
+        "    </ParagraphStyleGroup>",
+        r#"      <ParagraphStyle Self="ParagraphStyle/Arrow" Name="Arrow" BulletsAndNumberingListType="BulletList">
+        <Properties>
+          <BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="23"/>
+          <BulletsFont type="string">Webdings</BulletsFont>
+          <BulletsFontStyle type="string">Regular</BulletsFontStyle>
+        </Properties>
+      </ParagraphStyle>
+      <ParagraphStyle Self="ParagraphStyle/Dingbat" Name="Dingbat">
+        <Properties>
+          <BasedOn type="object">ParagraphStyle/Arrow</BasedOn>
+          <BulletChar BulletCharacterType="UnicodeOnly" BulletCharacterValue="56"/>
+        </Properties>
+      </ParagraphStyle>
+      <ParagraphStyle Self="ParagraphStyle/Plain" Name="Plain">
+        <Properties>
+          <BasedOn type="object">ParagraphStyle/Arrow</BasedOn>
+          <BulletChar BulletCharacterType="GlyphWithFont" BulletCharacterValue="24"/>
+          <BulletsFont type="string">$ID/</BulletsFont>
+        </Properties>
+      </ParagraphStyle>
+    </ParagraphStyleGroup>"#,
+    );
+    let bytes = zip_files(&[
+        ("designmap.xml", DESIGNMAP),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", &styles),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ]);
+    let bullet = |d: &Document, name: &str| {
+        let (p, _) = d.styles.resolve_para_style(name);
+        (p.bullet_char, p.bullet_font, p.bullet_font_style)
+    };
+    let text_font = ("\u{2022}".to_string(), String::new(), String::new());
+    let dingbat = ("8".to_string(), "Webdings".to_string(), "Regular".to_string());
+
+    // Webdings available: the base resolves, the Unicode bullet is drawn in Webdings, and the
+    // glyph whose font is the text font is not the base's `4`.
+    let fonts = |family: &str, _: &str, gid: u32| (family == "Webdings" && gid == 23).then_some('4');
+    let r = crate::import_idml_report_with_fonts(&bytes, &|_| None, &std::collections::HashMap::new(), &fonts).unwrap();
+    assert_eq!(bullet(&r.document, "Dingbat"), dingbat);
+    assert_eq!(bullet(&r.document, "Plain"), text_font);
+    assert!(r.warnings.iter().any(|w| w.contains("bullet glyph 24")), "{:?}", r.warnings);
+    assert!(r.style_warnings.contains_key("Plain") && !r.style_warnings.contains_key("Arrow"), "{:?}", r.style_warnings);
+
+    // No fonts: the base falls back to the text font, the Unicode bullet based on it does not.
+    let r = import_idml_report(&bytes, &|_| None).unwrap();
+    assert_eq!(bullet(&r.document, "Arrow"), text_font);
+    assert_eq!(bullet(&r.document, "Dingbat"), dingbat);
+    assert!(r.style_warnings.contains_key("Arrow") && !r.style_warnings.contains_key("Dingbat"), "{:?}", r.style_warnings);
+}
+
 /// The items of a group, and those pasted into a frame, carry no ItemLayer in IDML: they sit on
 /// the group's or the frame's layer, not on the front layer (which may be hidden or locked and
 /// took their wrap and editing with it).
@@ -5019,6 +5174,274 @@ fn type_on_a_path_keeps_its_start_and_end_brackets() {
         assert!((pt.start - 30.0).abs() < 1e-6, "{pt:?}");
         assert_eq!(pt.end.map(|e| e.round()), end, "an end bracket at the path's end is no end bracket");
     }
+}
+
+/// A `.indd` whose text-on-path the converter writes as a `TextFrame` item (its own
+/// `ParentStory` an empty story) with the real text in a nested `TextPath` child: the text
+/// must survive import, not be dropped with the empty `ParentStory` (#3522).
+#[test]
+fn text_on_a_path_written_as_a_text_frame_keeps_its_text() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_empty.xml"/>
+  <idPkg:Story src="Stories/Story_text.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <TextFrame Self="f" ParentStory="empty">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="300 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="text" PathAlignment="CenterPathAlignment" StartBracket="12" EndBracket="200"/>
+    </TextFrame>
+  </Spread>
+</idPkg:Spread>"#;
+    let empty = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="empty"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"/>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="text"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along the curve</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let d = import_idml(&zip_files(&[
+        ("designmap.xml", designmap),
+        ("Spreads/Spread_s.xml", spread),
+        ("Stories/Story_empty.xml", empty),
+        ("Stories/Story_text.xml", text),
+    ]))
+    .unwrap();
+    let item = &d.spreads[0].items[0];
+    let tf = item.text_frame().expect("the path is a text frame");
+    let pt = tf.options.path.as_ref().expect("the text follows the path");
+    assert!((pt.start - 12.0).abs() < 1e-6, "{pt:?}");
+    assert_eq!(d.stories[&tf.story].text, "Along the curve", "the TextPath's story is kept, not the empty ParentStory");
+    assert!(d.stories[&tf.story].frames.contains(&item.id), "the frame is threaded into the path story");
+    assert!(d.stories.values().all(|s| !s.text.is_empty()), "the frame's empty own story is not left behind without a frame");
+}
+
+/// An anchored frame is read while its host story is parsed, before the frame's own empty
+/// story and the path story (listed after the host) are: the path text must still be used,
+/// without a warning that body text was dropped.
+#[test]
+fn anchored_text_on_a_path_listed_before_its_stories_keeps_its_text() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_host.xml"/>
+  <idPkg:Story src="Stories/Story_empty.xml"/>
+  <idPkg:Story src="Stories/Story_text.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <TextFrame Self="hostframe" ParentStory="host" ItemTransform="1 0 0 1 0 0">
+      <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/><PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+    </TextFrame>
+  </Spread>
+</idPkg:Spread>"#;
+    let host = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="host"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+      <Content>See </Content>
+      <TextFrame Self="inl" ParentStory="empty" ItemTransform="1 0 0 1 0 0">
+        <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+          <PathPointType Anchor="0 0"/><PathPointType Anchor="60 0"/>
+        </PathPointArray></GeometryPathType></PathGeometry></Properties>
+        <AnchoredObjectSetting AnchoredPosition="InlinePosition"/>
+        <TextPath Self="tp" ParentStory="text" PathAlignment="CenterPathAlignment" StartBracket="3"/>
+      </TextFrame>
+    </CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let empty = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="empty"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"/>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="text"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let r = import_idml_report(
+        &zip_files(&[
+            ("designmap.xml", designmap),
+            ("Spreads/Spread_s.xml", spread),
+            ("Stories/Story_host.xml", host),
+            ("Stories/Story_empty.xml", empty),
+            ("Stories/Story_text.xml", text),
+        ]),
+        &|_| None,
+    )
+    .unwrap();
+    let d = r.document;
+    d.check().unwrap();
+    let anchored = d.stories.values().flat_map(|s| s.objects.iter()).find(|o| o.item.text_frame().is_some()).expect("the anchored frame");
+    let tf = anchored.item.text_frame().unwrap();
+    let pt = tf.options.path.as_ref().expect("the anchored frame's text follows the path");
+    assert!((pt.start - 3.0).abs() < 1e-6, "{pt:?}");
+    assert_eq!(d.stories[&tf.story].text, "Along");
+    assert!(!r.warnings.iter().any(|w| w.contains("type on path")), "no false body-text warning: {:?}", r.warnings);
+}
+
+/// A TextFrame that has body text in its ParentStory AND a TextPath child: the body
+/// text is kept and the path text is dropped with a warning, rather than losing either
+/// silently.
+#[test]
+fn text_frame_with_both_body_and_path_text_keeps_body() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_body.xml"/>
+  <idPkg:Story src="Stories/Story_path.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <TextFrame Self="f" ParentStory="body">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="300 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="path" PathAlignment="CenterPathAlignment" StartBracket="12" EndBracket="200"/>
+    </TextFrame>
+  </Spread>
+</idPkg:Spread>"#;
+    let body = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="body"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Body text here</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let path_text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="path"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along the curve</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let imported = import_idml_report(
+        &zip_files(&[
+            ("designmap.xml", designmap),
+            ("Spreads/Spread_s.xml", spread),
+            ("Stories/Story_body.xml", body),
+            ("Stories/Story_path.xml", path_text),
+        ]),
+        &|_| None,
+    )
+    .unwrap();
+    let d = imported.document;
+    let warnings = imported.warnings;
+    // Body text should be kept
+    let item = &d.spreads[0].items[0];
+    let tf = item.text_frame().expect("the path is a text frame");
+    assert_eq!(d.stories[&tf.story].text, "Body text here", "body text is kept");
+    // ...and the frame is threaded into the body story.
+    assert!(d.stories[&tf.story].frames.contains(&item.id), "the frame is threaded into the body story");
+    // When body text is kept, the path options should NOT be present (path text was dropped)
+    assert!(tf.options.path.is_none(), "path options should not be kept when body text is kept");
+    // Warning should be in import report
+    assert!(warnings.iter().any(|w| w.contains("type on path") && w.contains("dropping path text")), "warns about dropped path text: {:?}", warnings);
+}
+
+/// A TextFrame whose own story holds only a table, with a TextPath child naming another story:
+/// the table is body content, so the frame keeps it and the path text is dropped with a warning.
+#[test]
+fn text_frame_with_only_a_table_and_a_text_path_keeps_the_table() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_body.xml"/>
+  <idPkg:Story src="Stories/Story_path.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <TextFrame Self="f" ParentStory="body">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="300 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="path" PathAlignment="CenterPathAlignment" StartBracket="12"/>
+    </TextFrame>
+  </Spread>
+</idPkg:Spread>"#;
+    let body = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="body"><ParagraphStyleRange><CharacterStyleRange><Table Self="tb" StartRowFillCount="1">
+    <Row Self="r0" Name="0"/><Column Self="c0" Name="0"/><Cell Self="ce" Name="0:0"/></Table></CharacterStyleRange></ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let path_text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="path"><ParagraphStyleRange><CharacterStyleRange><Content>Along</Content></CharacterStyleRange></ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let imported = import_idml_report(
+        &zip_files(&[
+            ("designmap.xml", designmap),
+            ("Spreads/Spread_s.xml", spread),
+            ("Stories/Story_body.xml", body),
+            ("Stories/Story_path.xml", path_text),
+        ]),
+        &|_| None,
+    )
+    .unwrap();
+    let d = imported.document;
+    let item = &d.spreads[0].items[0];
+    let tf = item.text_frame().expect("the frame is a text frame");
+    let story = &d.stories[&tf.story];
+    assert!(!story.tables.is_empty(), "the frame keeps its table");
+    assert!(story.frames.contains(&item.id), "the frame is threaded into the body story");
+    assert!(tf.options.path.is_none(), "the path text is dropped");
+    assert!(imported.warnings.iter().any(|w| w.contains("type on path") && w.contains("dropping path text")), "{:?}", imported.warnings);
+}
+
+/// A TextFrame whose TextPath child names the frame's own, non-empty story: the text is
+/// set along the path, not in the frame's rectangle, and the frame stays in the thread.
+#[test]
+fn text_frame_and_text_path_sharing_a_story_keep_the_path() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_text.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <TextFrame Self="f" ParentStory="text">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="300 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="text" PathAlignment="CenterPathAlignment" StartBracket="12" EndBracket="200"/>
+    </TextFrame>
+  </Spread>
+</idPkg:Spread>"#;
+    let text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="text"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along the curve</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let d = import_idml(&zip_files(&[("designmap.xml", designmap), ("Spreads/Spread_s.xml", spread), ("Stories/Story_text.xml", text)])).unwrap();
+    let item = &d.spreads[0].items[0];
+    let tf = item.text_frame().expect("the path is a text frame");
+    let pt = tf.options.path.as_ref().expect("the text follows the path");
+    assert!((pt.start - 12.0).abs() < 1e-6, "{pt:?}");
+    assert_eq!(d.stories[&tf.story].text, "Along the curve", "the shared story is kept");
+    assert!(d.stories[&tf.story].frames.contains(&item.id), "the frame is threaded into the shared story");
 }
 
 /// Based on Parent travels as the parent pages' `AppliedMaster`; a cycle in a file is broken on

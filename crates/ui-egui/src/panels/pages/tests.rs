@@ -1943,14 +1943,20 @@ mod framework_path {
         steps(&mut h, 4);
         assert_eq!(ids(&h), vec![orig[1], orig[2], orig[3], orig[0]]);
 
-        // 2. Narrow panel: final Tablet H column is clipped off-screen so earlier columns must not supply a trailing edge.
+        // 2. Narrow panel: final Tablet H column is clipped at the panel's edge so earlier columns must not supply a
+        // trailing edge. Accessibility bounds are clipped to their clip rect, so the clipped column reports a zero-width
+        // rect at that edge rather than one beyond it.
         let mut narrow_app = app_with(2, false);
         narrow_app.run("layout.createAlternate", json!({"name": "Tablet H", "width": 1024, "height": 768})).unwrap();
         let mut h = open(narrow_app, vec2(120.0, 520.0));
         let orig_narrow = ids(&h);
         let p1_rects = sorted_rects(&h, "Page 1");
         let p2_rects = sorted_rects(&h, "Page 2");
-        assert!(p2_rects.get(1).is_none_or(|r| r.max.x > 120.0), "expected final Tablet H column clipped off-screen: {p2_rects:?}");
+        assert_eq!(p2_rects.len(), 2, "both pages of Tablet H are laid out: {p2_rects:?}");
+        let clipped = p2_rects[1];
+        assert!(clipped.max.x <= 120.0, "the final Tablet H column is clipped at the panel edge: {p2_rects:?}");
+        assert!(clipped.width() < 1.0, "and it is clipped away to nothing, not fully visible: {p2_rects:?}");
+        assert!(p2_rects[0].width() > 1.0 && p2_rects[0].max.x <= 120.0, "the column before it is still shown: {p2_rects:?}");
 
         let from = p1_rects[0].center();
         let empty_below = egui::pos2(from.x, p2_rects[0].max.y + 40.0);
