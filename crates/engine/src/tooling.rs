@@ -403,6 +403,7 @@ impl Session {
             selection: st.selection.clone(),
             preview: None,
             revision: st.revision,
+            id: crate::next_interaction(),
             tool,
         });
         Ok(())
