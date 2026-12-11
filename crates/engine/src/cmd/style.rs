@@ -485,6 +485,16 @@ pub fn specs() -> Vec<CommandSpec> {
                         return Err(bad("swatch.move", format!("no color group `{g}`")));
                     }
                     let before = before.filter(|b| !names.contains(b));
+                    // A `before` that isn't where the swatches land is a mistake to report, not a move to the end.
+                    if let Some(b) = &before {
+                        let found = match &group {
+                            Some(g) => d.color_groups.iter().any(|x| x.name == *g && x.swatches.contains(b)),
+                            None => d.swatch(b).is_some(),
+                        };
+                        if !found {
+                            return Err(bad("swatch.move", format!("no swatch `{b}` to move before")));
+                        }
+                    }
                     for g in &mut d.color_groups {
                         g.swatches.retain(|w| !names.contains(w));
                     }

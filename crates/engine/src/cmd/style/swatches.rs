@@ -469,6 +469,7 @@ mod color_group_tests {
         assert_eq!(s.doc().unwrap().doc.color_groups[0].swatches, ["B", "A"], "Undo puts it back in the group");
         assert!(s.execute("swatch.move", &json!({"swatches": ["[Black]"], "before": "A"})).is_err(), "special swatches stay");
         assert!(s.execute("swatch.move", &json!({"swatches": ["C"], "group": "Nope"})).is_err());
+        assert!(s.execute("swatch.move", &json!({"swatches": ["C"], "before": "Nope"})).is_err(), "an unknown `before` is an error");
         // A name given twice moves once, and nothing lands above the special swatches.
         s.execute("swatch.move", &json!({"swatches": ["B", "B"], "group": "G"})).unwrap();
         assert_eq!(s.doc().unwrap().doc.color_groups[0].swatches, ["A", "B"]);
