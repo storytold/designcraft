@@ -526,7 +526,7 @@ impl DesignApp {
             if self.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange") {
                 self.session.reset_find_scope();
             }
-            self.ui.dialog = Some(dialogs::Dialog::new("alert", json!({"title": title, "file": file, "message": e})));
+            dialogs::replace_dialog(self, dialogs::Dialog::new("alert", json!({"title": title, "file": file, "message": e})));
         } else if let Ok(result) = &r {
             self.show_warnings("Import Warnings", &file, result);
         }
@@ -1366,6 +1366,39 @@ pub(crate) mod browser_import_tests {
         assert_eq!(dialog.fields["file"], "broken.doc");
         assert_eq!(dialog.fields["message"], err);
         assert!(app.ui.status.contains(&err), "status line keeps the error: {}", app.ui.status);
+    }
+
+    /// Replacing an open style-preview dialog with either the failed-discovery alert or
+    /// `importOptions` ends the preview interaction and restores the document's pre-preview state.
+    #[test]
+    fn place_with_options_ends_open_style_preview_on_error_and_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("broken.doc").to_string_lossy().to_string();
+        let rtf = dir.path().join("ok.rtf").to_string_lossy().to_string();
+        std::fs::write(&bad, b"\xD0\xCF\x11\xE0bad").unwrap();
+        std::fs::write(&rtf, br"{\rtf1 Hello}").unwrap();
+
+        for (path, expect_ok, expect_dialog) in [(&bad, false, "alert"), (&rtf, true, "importOptions")] {
+            let mut app = app();
+            app.run("style.paragraph.create", json!({"name": "Body", "chars": {"size": 10}})).unwrap();
+            app.session.begin_interaction("Edit Paragraph Style").unwrap();
+            app.session.preview("style.paragraph.edit", json!({"name": "Body", "chars": {"size": 24}})).unwrap();
+            let mut preview = dialogs::Dialog::new("paragraphStyleOptions", json!({"name": "Body", "preview": true, "_previewed": {}}));
+            dialogs::record_preview_owner(&app, &mut preview);
+            app.ui.dialog = Some(preview);
+            assert!(app.session.active().unwrap().interaction.is_some());
+            assert_eq!(app.session.active().unwrap().doc.styles.para("Body").unwrap().chars.size, Some(24.0));
+
+            let res = app.run("app.placeWithOptions", json!({"path": path}));
+            assert_eq!(res.is_ok(), expect_ok, "{path}: {res:?}");
+            assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some(expect_dialog));
+            assert!(app.session.active().unwrap().interaction.is_none(), "{path}: preview interaction must end");
+            assert_eq!(
+                app.session.active().unwrap().doc.styles.para("Body").unwrap().chars.size,
+                Some(10.0),
+                "{path}: preview edit must be reverted"
+            );
+        }
     }
 
     /// A PDF first in a native batch joins the cursor like the rest; the selected frame keeps its
