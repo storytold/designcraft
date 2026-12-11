@@ -93,7 +93,7 @@ pub(super) fn draw_text_selection(
         draw_inverse_highlight(app, painter, xf, doc, layout, ts.story, &runs);
     }
     if ts.is_caret()
-        && let Some((fi, x, bl, asc, desc)) = compose::caret(&cs, ts.focus)
+        && let Some((fi, x, bl, asc, desc)) = compose::caret_held(&cs, ts.focus, app.session.line_end_held(ts))
         && let Some(ft) = cs.frames.get(fi)
         && let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame))
     {
@@ -366,7 +366,10 @@ pub(super) fn draw_hidden_characters(app: &DesignApp, painter: &egui::Painter, x
             let a = slot.xf * doc.parent_xf(&loc);
             let m = a * doc.text_xf(it);
             let col = layer_color(doc, it);
+            // Type on a path: each mark sits where its place on the line falls on the path.
+            let path = compose::PathTextMap::new(it, ft);
             for (p, mark, centered, ascent) in frame_hidden_marks(&story.text, ft) {
+                let p = path.as_ref().map_or(p, |map| map.to_path(p));
                 let size = (ascent * 0.75 * xf.zoom).clamp(6.0, 40.0) as f32;
                 let align = if centered { egui::Align2::CENTER_BOTTOM } else { egui::Align2::LEFT_BOTTOM };
                 painter.text(xf.to_screen(m * p), align, mark, egui::FontId::proportional(size), col);
@@ -379,15 +382,17 @@ pub(super) fn draw_hidden_characters(app: &DesignApp, painter: &egui::Painter, x
 fn hidden_characters_frame(doc: &Document, frame: designcraft_doc::ItemId) -> Option<(designcraft_doc::ItemLoc, &designcraft_doc::Item)> {
     let loc = doc.find(frame)?;
     let spread = doc.spread(loc.spread)?;
-    let mut items = spread.items.as_slice();
-    for &index in &loc.path {
-        let item = items.get(index)?;
+    let (&first, rest) = loc.path.split_first()?;
+    let mut item = spread.items.get(first)?.as_ref();
+    if item.hidden || doc.layer(item.layer).is_some_and(|layer| !layer.visible) {
+        return None;
+    }
+    for &index in rest {
+        item = item.children().get(index)?.as_ref();
         if item.hidden || doc.layer(item.layer).is_some_and(|layer| !layer.visible) {
             return None;
         }
-        items = item.children();
     }
-    let item = doc.item_at(&loc)?;
     Some((loc, item))
 }
 

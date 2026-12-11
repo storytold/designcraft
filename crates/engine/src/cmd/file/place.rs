@@ -65,13 +65,21 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
                 .ok_or_else(|| bad("file.place", "`width` must be a finite number greater than zero"))
         })
         .transpose()?;
-    // Image Import Options: which page of a PDF (1-based).
-    if format == Some(craft_file_formats::Format::Pdf) {
+    // Image Import Options: which page of a PDF (1-based). A PDF compatible .ai is a PDF too.
+    let is_pdf =
+        format == Some(craft_file_formats::Format::Pdf) || (format == Some(craft_file_formats::Format::Illustrator) && bytes.starts_with(b"%PDF"));
+    if is_pdf {
         designcraft_render::check_pdf_input_size(bytes.len()).map_err(|e| bad("file.place", e.to_string()))?;
     }
     let pdf_page = match p.get("pdfPage").and_then(Value::as_u64) {
-        Some(n) if format == Some(craft_file_formats::Format::Pdf) => {
-            let count = designcraft_render::pdf_page_count(&bytes).unwrap_or(1);
+        Some(n) if is_pdf => {
+            // A PDF compatible .ai the reader can't open has no page count to report: say it is
+            // unreadable, as before pdfPage applied to .ai files, not "1 page(s)". Real PDFs keep their count of 1.
+            let count = match designcraft_render::pdf_page_count(&bytes) {
+                Some(count) => count,
+                None if format == Some(craft_file_formats::Format::Illustrator) => return Err(bad("file.place", "unsupported or corrupt image")),
+                None => 1,
+            };
             let invalid_page = || bad("file.place", format!("the PDF has {count} page(s)"));
             let one_based = usize::try_from(n).map_err(|_| invalid_page())?;
             if one_based == 0 || one_based > count {
@@ -92,7 +100,6 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     // and SVGs keep their exact size: rounding it to whole points would stretch them unevenly.
     let (nw, nh) = eps_size.or_else(|| designcraft_render::natural_size(&bytes, pdf_page as usize)).unwrap_or((pw as f64, ph as f64));
     // Image Import Options › Crop to: the graphic spans that box of the PDF page.
-    let is_pdf = format == Some(craft_file_formats::Format::Pdf);
     let pdf_crop = match str_param(p, "pdfCrop") {
         Some(k) if is_pdf => PdfCrop::from_name(k)
             .ok_or_else(|| bad("file.place", format!("unknown pdfCrop `{k}` (crop, art, trim, bleed, media, contentVisible, contentAll)")))?,
@@ -221,8 +228,18 @@ pub(crate) fn crop_pdf_from(a: &mut Asset, bytes: &[u8]) -> Option<(f64, f64)> {
     if !crops_pdf(a) || !designcraft_render::is_pdf(bytes) {
         return None;
     }
-    let (frac, size) = designcraft_render::pdf_crop_box(bytes, a.page as usize, a.pdf_crop)?;
+    let (frac, size) = designcraft_render::pdf_crop_box_recorded(bytes, a.page as usize, a.pdf_crop, a.pdf_recorded_box)?;
     a.pdf_box = Some(frac);
+    // A Bounding Box crop records the box it is drawn with, in the page's user space, as a package
+    // records it ([`Asset::pdf_recorded_box`]): a recorded box that was taken stays as it was, and
+    // otherwise the box measured replaces it. IDML export writes that box without reading the file
+    // again, so a link that is missing by then still gets the box it is drawn with.
+    if matches!(a.pdf_crop, PdfCrop::ContentVisible | PdfCrop::ContentAll)
+        && let Some(drawn) = designcraft_render::pdf_user_box(bytes, a.page as usize, frac)
+        && !a.pdf_recorded_box.is_some_and(|r| r.iter().zip(drawn).all(|(x, y)| (x - y).abs() < 1e-6))
+    {
+        a.pdf_recorded_box = Some(drawn);
+    }
     Some(size)
 }
 
@@ -719,8 +736,27 @@ pub(super) fn place_contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
 /// 1-based) grouped, top-left at x/y (default: the source position on the first page).
 fn place_layout_page(s: &mut Session, p: &Value, bytes: &[u8], format: Option<craft_file_formats::Format>) -> Result<Value> {
     const ID: &str = "file.place";
-    let src = if format == Some(craft_file_formats::Format::Idml) {
+    // The page's graphics link to the files the package names unless `embed`.
+    let embed = p.get("embed").and_then(Value::as_bool) == Some(true);
+    let src = if format == Some(craft_file_formats::Format::Idml) && embed {
         crate::cmd::interchange::import_idml_confined(bytes, str_param(p, "path").map(std::path::Path::new)).map_err(|e| bad(ID, e.to_string()))?
+    } else if format == Some(craft_file_formats::Format::Idml) {
+        let mut src = crate::cmd::interchange::import_idml_linking(bytes, str_param(p, "path").map(std::path::Path::new))
+            .map_err(|e| bad(ID, e.to_string()))?;
+        let dst_doc = document_of(s);
+        for asset in src.assets.values_mut() {
+            if asset.storage == designcraft_doc::Storage::Linked {
+                let a = std::sync::Arc::make_mut(asset);
+                a.link_relative = a
+                    .link
+                    .as_deref()
+                    .and_then(|link| dst_doc.as_deref().and_then(|d| crate::cmd::native_links::relative_to(d, std::path::Path::new(link))));
+                if let Some(source) = designcraft_doc::LinkedSource::of(a, dst_doc.as_deref()) {
+                    a.data = designcraft_doc::AssetData::linked_under(a.data.key(), source);
+                }
+            }
+        }
+        src
     } else {
         from_bytes(bytes)?
     };
@@ -1403,6 +1439,79 @@ mod layout_place_tests {
         assert!((bb.x0 - 100.0).abs() < 1e-6 && (bb.y0 - 100.0).abs() < 1e-6, "page top-left at 0,0: {bb:?}");
         assert!(d.stories.values().any(|st| st.text == "From page one"), "stories come along");
         assert!(b.execute("file.place", &json!({"base64": b64, "name": "src.idml", "layoutPage": 2})).is_err(), "page 2 is empty");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn place_an_idml_page_with_a_linked_graphic_adopts_the_link() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (pkg_dir, dst_dir) = (dir.path().join("pkg"), dir.path().join("dst"));
+        std::fs::create_dir_all(pkg_dir.join("Links")).unwrap();
+        std::fs::create_dir_all(dst_dir.join("Links")).unwrap();
+        let red_png = designcraft_render::Rendered { width: 20, height: 20, pixels: [210, 20, 20, 255].repeat(400) }.to_png();
+        let blue_png = designcraft_render::Rendered { width: 20, height: 20, pixels: [20, 20, 210, 255].repeat(400) }.to_png();
+        let photo = pkg_dir.join("Links").join("photo.png");
+        std::fs::write(&photo, &red_png).unwrap();
+        std::fs::write(dst_dir.join("Links").join("photo.png"), &blue_png).unwrap();
+
+        let mut src = Session::new();
+        src.execute("file.new", &json!({})).unwrap();
+        src.execute("file.place", &json!({"path": photo, "width": 40, "x": 10, "y": 10})).unwrap();
+        let idml = designcraft_idml::export_idml_with(&src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: false });
+        let idml_path = pkg_dir.join("src.idml");
+        std::fs::write(&idml_path, idml).unwrap();
+
+        let mut dst = Session::new();
+        dst.execute("file.new", &json!({})).unwrap();
+        let dst_path = dst_dir.join("out.designcraft");
+        dst.execute("file.saveAs", &json!({"path": dst_path})).unwrap();
+        let placed = dst.execute("file.place", &json!({"path": idml_path, "layoutPage": 1, "x": 50, "y": 50})).unwrap();
+        assert_eq!(placed["items"], 1);
+
+        let d = dst.doc().unwrap().doc.clone();
+        assert_eq!(d.assets.len(), 1);
+        let asset = d.assets.values().next().unwrap();
+        assert_eq!(asset.storage, designcraft_doc::Storage::Linked);
+        assert!(asset.data.embedded_bytes().is_none());
+        let expected_photo = std::path::absolute(&photo).unwrap();
+        assert_eq!(asset.link.as_deref(), expected_photo.to_str());
+        assert_eq!(asset.link_relative.as_deref(), Some("../pkg/Links/photo.png"), "relative link must be rebased to dst");
+        let list = dst.execute("links.list", &json!({})).unwrap();
+        assert_eq!(list[0]["storage"], "linked");
+        assert_eq!(list[0]["status"], "ok");
+
+        let mut renderer = designcraft_render::Renderer::new();
+        renderer.threads = 0;
+        let img = renderer.render_page(&d, &dst.cache, 0, 1.0, false, &Default::default()).unwrap();
+        let px = img.pixel(65, 65);
+        assert!(px[0] > 150 && px[2] < 80, "expected red linked graphic, got {px:?}");
+    }
+
+    #[test]
+    fn place_an_idml_page_with_embed_keeps_its_graphics_embedded() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join("Links")).unwrap();
+        let png = designcraft_render::Rendered { width: 20, height: 20, pixels: [210, 20, 20, 255].repeat(400) }.to_png();
+        let photo = dir.path().join("Links").join("photo.png");
+        std::fs::write(&photo, &png).unwrap();
+
+        let mut src = Session::new();
+        src.execute("file.new", &json!({})).unwrap();
+        src.execute("file.place", &json!({"path": photo, "width": 40, "x": 10, "y": 10})).unwrap();
+        let idml = designcraft_idml::export_idml_with(&src.doc().unwrap().doc, &designcraft_idml::ExportOptions { embed_images: false });
+        let idml_path = dir.path().join("src.idml");
+        std::fs::write(&idml_path, idml).unwrap();
+
+        let mut dst = Session::new();
+        dst.execute("file.new", &json!({})).unwrap();
+        let placed = dst.execute("file.place", &json!({"path": idml_path, "layoutPage": 1, "x": 50, "y": 50, "embed": true})).unwrap();
+        assert_eq!(placed["items"], 1);
+
+        let d = &dst.doc().unwrap().doc;
+        assert_eq!(d.assets.len(), 1);
+        let asset = d.assets.values().next().unwrap();
+        assert_eq!(asset.storage, designcraft_doc::Storage::Embedded, "embed: true keeps the page's graphic in the document");
+        assert_eq!(asset.data.embedded_bytes().map(|b| b.as_slice()), Some(png.as_slice()), "the file's bytes are embedded");
     }
 }
 
