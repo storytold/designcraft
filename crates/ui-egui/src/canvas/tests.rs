@@ -5414,6 +5414,23 @@ mod swatch_drop_tests {
         assert_eq!(after.fill, before.fill, "the fill stays");
     }
 
+    /// A rounded corner's outline is the rounded one, not the rectangle's: a drop on the arc, 12 pt from the square corner's
+    /// outline, is on the edge even where the stroke is none, so it colours the stroke.
+    #[test]
+    fn a_swatch_dropped_on_a_rounded_corners_arc_without_a_stroke_is_the_stroke() {
+        let (mut app, id) = app();
+        app.run("object.cornerOptions", json!({"ids": [id.0], "shape": "rounded", "size": 40})).unwrap();
+        app.run("object.stroke", json!({"ids": [id.0], "swatch": "[None]"})).unwrap();
+        app.run("selection.set", json!({"ids": []})).unwrap();
+        let mut h = harness(app);
+        let before = item(&h, id);
+        let to = on_screen(&h, Point::new(84.0, 84.0));
+        drag_swatch(&mut h, CYAN, to);
+        let after = item(&h, id);
+        assert_eq!(after.stroke.swatch, CYAN, "the stroke: the drop is on the rounded outline");
+        assert_eq!(after.fill, before.fill, "the fill stays");
+    }
+
     /// An arrowhead is painted past the path's end: a drop on it is the stroke.
     #[test]
     fn a_swatch_dropped_on_an_arrowhead_is_the_stroke() {

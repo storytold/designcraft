@@ -89,7 +89,9 @@ fn hits(doc: &designcraft_doc::Document, it: &Item, to_spread: designcraft_geom:
     let q = to_spread.inverse() * p;
     let parent = it.xf * q;
     let scale = to_spread.determinant().abs().sqrt().max(1e-9);
-    designcraft_doc::edit_hit(it, parent, tol / scale) || on_stroke(doc, it, q) || distance_to_outline(&(to_spread * it.path.to_bezpath()), p) <= tol
+    designcraft_doc::edit_hit(it, parent, tol / scale)
+        || on_stroke(doc, it, q)
+        || distance_to_outline(&(to_spread * designcraft_render::stroked_path(it)), p) <= tol
 }
 
 /// Whether `q` (the item's own space) is on `it`'s visible stroke: the bands the renderer paints, with the stroke's
@@ -113,7 +115,8 @@ fn on_edge(doc: &designcraft_doc::Document, it: &Item, to_spread: designcraft_ge
     if !it.path.is_closed() {
         return true;
     }
-    on_stroke(doc, it, to_spread.inverse() * p) || designcraft_geom::hit::distance_to_outline(&(to_spread * it.path.to_bezpath()), p) <= tol
+    on_stroke(doc, it, to_spread.inverse() * p)
+        || designcraft_geom::hit::distance_to_outline(&(to_spread * designcraft_render::stroked_path(it)), p) <= tol
 }
 
 /// The canvas as a target of swatches dragged from the Swatches panel.
