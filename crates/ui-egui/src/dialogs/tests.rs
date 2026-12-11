@@ -1597,6 +1597,26 @@ fn character_style_options_dialog_saves_edits() {
     assert_eq!(st.doc.styles.char_style(&name).unwrap().chars.tracking, Some(20.0));
 }
 
+/// The reason OK is refused shows in every Character Style Options section, not only General.
+#[test]
+fn character_style_options_show_why_ok_waits_in_every_section() {
+    use super::table_layout_kit as kit;
+    use egui_kittest::kittest::Queryable;
+    for section in ["general", "advanced", "openType"] {
+        let mut app = kit::app(1, false);
+        let name = app.session.execute("style.character.create", &json!({"name": "Key Term"})).unwrap()["name"].as_str().unwrap().to_string();
+        app.ui.dialog = Some(Dialog::new("characterStyleOptions", json!({"name": name, "section": section, "c.tracking": 20.0})));
+        app.session.begin_interaction("Move").unwrap();
+        assert_eq!(confirm(&mut app).unwrap_err(), FINISH_OPEN_INTERACTION, "{section}");
+        let mut h = kit::harness_sized(app, egui::vec2(1400.0, 900.0));
+        kit::steps(&mut h, 3);
+        assert_eq!(kit::draft(&h).s("section"), section);
+        assert!(h.query_by_label(FINISH_OPEN_INTERACTION).is_some(), "{section}: the reason shows");
+        h.state_mut().session.cancel_interaction();
+        cancel(h.state_mut());
+    }
+}
+
 #[test]
 fn delete_character_style_dialog_removes_the_style_and_reassigns_text() {
     let mut app = test_app();
