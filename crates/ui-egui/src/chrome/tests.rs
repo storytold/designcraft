@@ -340,11 +340,19 @@ fn status_bar_zoom_field_edits_by_typing_and_picks_from_presets() {
     assert!((h.state().app.view().unwrap().zoom - 0.125).abs() < 1e-6);
     assert_eq!(status_zoom_nodes(&h, "Zoom").1, "12.5%");
 
-    // Out-of-range values clamp cleanly to 5%..=4000%.
-    for (typed, expected_zoom, expected_text) in [("1", 0.05, "5%"), ("9999", 40.0, "4000%")] {
+    // Ratio input follows the shared zoom grammar (1/2 = 50%).
+    type_zoom(&mut h, "1/2", Key::Enter);
+    assert!((h.state().app.view().unwrap().zoom - 0.5).abs() < 1e-6);
+    assert_eq!(status_zoom_nodes(&h, "Zoom").1, "50%");
+
+    // Out-of-range values clamp cleanly to 5%..=4000% and report the invalid-zoom range message.
+    for (typed, expected_zoom, expected_text) in [("0", 0.05, "5%"), ("1", 0.05, "5%"), ("9999", 40.0, "4000%")] {
+        h.state_mut().app.status("");
         type_zoom(&mut h, typed, Key::Enter);
         assert!((h.state().app.view().unwrap().zoom - expected_zoom).abs() < 1e-6, "typed {typed}");
         assert_eq!(status_zoom_nodes(&h, "Zoom").1, expected_text);
+        let msg = &h.state().app.ui.status;
+        assert!(msg.contains("5.00%") && msg.contains("4,000.00%"), "typed {typed} must report range message, got {msg:?}");
     }
 
     // Invalid input and Escape leave the zoom untouched.
@@ -411,18 +419,37 @@ fn status_bar_zoom_field_keyboard_accessibility_and_document_isolation() {
     h.key_press(Key::Escape);
     h.run_steps(3);
 
-    // ArrowUp steps zoom up without nudging the selected frame on the canvas.
+    // ArrowUp steps along the zoom scheme's rungs (100% -> 125%, not a flat 1%) without nudging the selected frame.
     let (spin_rect, _, chevron_rect) = status_zoom_nodes(&h, "Zoom");
     click_in(&mut h, pos2((spin_rect.min.x + chevron_rect.min.x) * 0.5, spin_rect.center().y));
     h.key_press(Key::ArrowUp);
     h.run_steps(4);
-    assert!(h.state().app.view().unwrap().zoom > 1.0, "ArrowUp steps zoom up");
+    assert!((h.state().app.view().unwrap().zoom - 1.25).abs() < 1e-6, "ArrowUp steps to the 125% rung");
     assert_eq!(h.state().app.session.active().unwrap().doc.item(frame_id).unwrap().bounds(), frame_before);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(4);
+    assert!((h.state().app.view().unwrap().zoom - 1.0).abs() < 1e-6, "ArrowDown steps back to 100%");
 
-    // Tab moves focus out of the zoom field without trapping the keyboard.
+    // Tab with a typed draft rewrites it in zoom format and keeps focus without committing; Enter commits it.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text("075".into()));
+    h.run_steps(2);
     h.key_press(Key::Tab);
     h.run_steps(4);
+    assert!((h.state().app.view().unwrap().zoom - 1.0).abs() < 1e-6, "Tab rewrites the draft without applying it");
     let bar = status_bar_rect(&h);
+    assert!(
+        h.query_all_by(|n| n.is_focused() && n.role() == Role::SpinButton && n.label().as_deref() == Some("Zoom"))
+            .any(|n| bar.contains(n.rect().center())),
+        "Tab with a typed draft keeps focus on the zoom field"
+    );
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!((h.state().app.view().unwrap().zoom - 0.75).abs() < 1e-6, "Enter after Tab commits the rewritten draft");
+
+    // Tab with nothing typed moves focus out of the zoom field without trapping the keyboard.
+    h.key_press(Key::Tab);
+    h.run_steps(4);
     assert!(
         !h.query_all_by(|n| n.is_focused() && n.role() == Role::SpinButton && n.label().as_deref() == Some("Zoom"))
             .any(|n| bar.contains(n.rect().center())),

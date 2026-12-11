@@ -1,4 +1,14 @@
 use super::{CanvasLayout, DRect, DVec2, DesignApp, Document, Point, Pos2, Rect, SpreadRef, Value, View, Xf};
+use craft_behavior::ZoomScheme;
+use craft_behavior::canvas::zoom::ZoomFloor;
+use craft_behavior::kurbo::Size;
+
+/// DesignCraft's zoom range (5%–4000%) and rungs, shared by canvas view clamping and the status bar's `ZoomField`.
+pub const ZOOM_SCHEME: ZoomScheme = ZoomScheme::new(
+    &[0.05, 0.125, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 40.0],
+    ZoomFloor::Fixed(0.05),
+    40.0,
+);
 
 /// Fit the current spread (or page) in the canvas.
 pub fn fit(app: &mut DesignApp, rect: Rect, what: &str) {
@@ -39,8 +49,8 @@ pub fn fit(app: &mut DesignApp, rect: Rect, what: &str) {
 /// Zoom and scroll so canvas rectangle `b` fills the canvas `rect`.
 fn fit_bounds(app: &mut DesignApp, rect: Rect, b: DRect) {
     let pad = 40.0;
-    let zoom =
-        ((rect.width() as f64 - 2.0 * pad) / b.width().max(1e-6)).min((rect.height() as f64 - 2.0 * pad) / b.height().max(1e-6)).clamp(0.05, 40.0);
+    let zoom = ZOOM_SCHEME
+        .clamp(((rect.width() as f64 - 2.0 * pad) / b.width().max(1e-6)).min((rect.height() as f64 - 2.0 * pad) / b.height().max(1e-6)), Size::ZERO);
     let origin = Point::new(b.center().x - rect.width() as f64 / 2.0 / zoom, b.center().y - rect.height() as f64 / 2.0 / zoom);
     if let Some(v) = app.view_mut() {
         *v = View { zoom, origin, fitted: true, rotation: v.rotation };
@@ -355,7 +365,7 @@ pub(super) fn present_fit(app: &mut DesignApp, rect: Rect) {
     if b.width() <= 0.0 || b.height() <= 0.0 {
         return;
     }
-    let zoom = (rect.width() as f64 / b.width()).min(rect.height() as f64 / b.height()).clamp(0.05, 40.0);
+    let zoom = ZOOM_SCHEME.clamp((rect.width() as f64 / b.width()).min(rect.height() as f64 / b.height()), Size::ZERO);
     let origin = Point::new(b.center().x - rect.width() as f64 / 2.0 / zoom, b.center().y - rect.height() as f64 / 2.0 / zoom);
     if let Some(v) = app.view_mut() {
         v.zoom = zoom;
@@ -402,7 +412,7 @@ pub fn zoom_at(app: &mut DesignApp, screen: Pos2, factor: f64) {
     let xf = Xf::new(rect, v);
     let c = xf.to_canvas(screen);
     let screen = xf.unrotate(screen);
-    let nz = (v.zoom * factor).clamp(0.05, 40.0);
+    let nz = ZOOM_SCHEME.clamp(v.zoom * factor, Size::ZERO);
     v.zoom = nz;
     v.origin = Point::new(c.x - (screen.x - rect.min.x) as f64 / nz, c.y - (screen.y - rect.min.y) as f64 / nz);
 }

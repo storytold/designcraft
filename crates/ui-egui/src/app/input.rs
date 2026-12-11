@@ -46,6 +46,8 @@ impl DesignApp {
         // New Document's preset cards in the outline look with the preset's name in the strong body type, as the framework's
         // pattern shows them; the dialog's card grid reads the look back from these values.
         root.values.set(craft_ui::patterns::form_dialogs::PresetCardLook::OutlineStrong);
+        // DesignCraft's 5%–4000% zoom range and rungs, so shared zoom widgets (`ZoomField`) enforce the app's limits.
+        root.values.set(crate::canvas::ZOOM_SCHEME);
         root
     }
 

@@ -35,14 +35,11 @@ mod framework {
     use craft_ui_widgets::menu::{Menu, MenuItem};
     use craft_ui_widgets::pickers::Select;
     use craft_ui_widgets::primitives::IconSpec;
-    use craft_ui_widgets::runtime::env::UnitKind;
+    use craft_ui_widgets::runtime::env::Env;
     use craft_ui_widgets::style::{TypeRole, Variant};
     use craft_ui_widgets::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
-    use craft_ui_widgets::text::{NumberField, NumberPick};
+    use craft_ui_widgets::text::{ZoomField, ZoomScale};
 
-    /// Zoom percentage bounds, matching `canvas::view`'s `0.05..=40.0` clamp.
-    const ZOOM_MIN_PERCENT: f64 = 5.0;
-    const ZOOM_MAX_PERCENT: f64 = 4000.0;
     /// Zoom presets listed in the status bar's dropdown (percent).
     const ZOOM_PRESETS: &[f64] = &[5.0, 12.5, 25.0, 50.0, 75.0, 100.0, 200.0, 400.0, 800.0, 1600.0];
 
@@ -102,6 +99,7 @@ mod framework {
     /// What a pass of the status bar asks for.
     enum Ask {
         Zoom(f64),
+        Status(String),
         Page(usize),
         PageBox(usize),
         Preflight,
@@ -113,9 +111,16 @@ mod framework {
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
         let has_doc = app.session.active().is_some();
         let view_key = app.view_key();
-        let zoom = app.view().map(|v| v.zoom).unwrap_or(1.0);
+        let canvas_rect = app.canvas_rect.unwrap_or(egui::Rect::NOTHING);
+        let canvas_view =
+            app.view().map(|v| craft_behavior::CanvasView::new(canvas_rect, craft_behavior::kurbo::Point::new(v.origin.x, v.origin.y), v.zoom));
         let pages = app.session.active().map(|d| d.doc.page_count()).unwrap_or(1);
         let cur = crate::canvas::current_page(app).unwrap_or(0);
+        let doc_size = app
+            .session
+            .active()
+            .and_then(|d| d.doc.page(cur))
+            .map_or(craft_behavior::kurbo::Size::ZERO, |p| craft_behavior::kurbo::Size::new(p.width, p.height));
         let page_box = crate::canvas::page_box(app);
         let errors = if has_doc { panels::preflight_errors(app, ui.ctx()) } else { None };
         let status = app.ui.status.clone();
@@ -140,27 +145,24 @@ mod framework {
                     Text::new(status.clone()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
                     return;
                 }
-                let zoom_label = tr("Zoom");
-                let zoom_presets: Vec<Entry<NumberPick>> = ZOOM_PRESETS.iter().map(|&p| Entry::new(NumberPick::Number(p), format!("{p}%"))).collect();
-                let mut zoom_field = NumberField::new(zoom_label, Bind::given(Some(zoom * 100.0)))
-                    .id_salt("status_zoom")
-                    .unit_kind(UnitKind::Percent)
-                    .range(ZOOM_MIN_PERCENT..=ZOOM_MAX_PERCENT)
-                    .max_decimals(2)
-                    .presets(&zoom_presets)
-                    .select_on_focus()
-                    .sizing(Sizing::Content);
+                let mut zoom_field = ZoomField::new(tr("Zoom"), canvas_view, doc_size)
+                    .scale(ZoomScale::Points)
+                    .status_bar()
+                    .stepper(true)
+                    .clamp_out_of_range(true)
+                    .presets(ZOOM_PRESETS);
                 if let Some(key) = view_key {
                     zoom_field = zoom_field.edit_target(key);
                 }
-                let zoom_out = zoom_field.show(ui);
-                let next_zoom = match (zoom_out.edit.events.committed().copied(), zoom_out.preset) {
-                    (Some(Some(v)), _) if v.is_finite() && v > 0.0 => Some(v),
-                    (_, Some(NumberPick::Number(v))) if v.is_finite() && v > 0.0 => Some(v),
-                    _ => None,
-                };
-                if let Some(percent) = next_zoom {
-                    asks.push(Ask::Zoom((percent / 100.0).clamp(0.05, 40.0)));
+                let zoom_out = ui.push_id("status_zoom", |ui| zoom_field.show(ui)).inner;
+                if let Some(view) = zoom_out.view.committed()
+                    && view.zoom.is_finite()
+                    && view.zoom > 0.0
+                {
+                    asks.push(Ask::Zoom(view.zoom));
+                }
+                if let Some(invalid) = zoom_out.invalid_zoom {
+                    asks.push(Ask::Status(invalid.message(&Env::of(ui))));
                 }
                 Divider::vertical().show(ui);
                 let nav = |ui: &mut egui::Ui, glyph: &'static str, label: &str| {
@@ -223,6 +225,7 @@ mod framework {
                 Ask::Zoom(p) => {
                     let _ = app.run("view.zoom", json!({"zoom": p}));
                 }
+                Ask::Status(msg) => app.status(msg),
                 Ask::Page(i) => crate::canvas::go_to_page(app, i),
                 Ask::PageBox(i) => {
                     if let Some(b) = &page_box {
