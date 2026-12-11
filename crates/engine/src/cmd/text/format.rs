@@ -431,6 +431,12 @@ pub(crate) fn apply_char_attrs(d: &mut designcraft_doc::Document, targets: &[Tar
     }
 }
 
+/// `kinsoku: "default"` is the composer's default kinsoku rules as the paragraph's own choice, also over its
+/// style's set; `null` takes the paragraph's own choice away, as for every attribute.
+fn default_kinsoku(key: &str, value: &Value) -> bool {
+    key == "kinsoku" && value.as_str() == Some("default")
+}
+
 pub(crate) fn format_paras(s: &mut Session, attrs: &Value) -> Result<Value> {
     let empty = serde_json::Map::new();
     let obj = attrs.as_object().unwrap_or(&empty);
@@ -438,6 +444,10 @@ pub(crate) fn format_paras(s: &mut Session, attrs: &Value) -> Result<Value> {
     // over its resolved rule; this pass validates them.
     let mut a = ParaAttrs::default();
     for (k, v) in obj {
+        if default_kinsoku(k, v) {
+            a.kinsoku = Some(None);
+            continue;
+        }
         a.set_json_over(k, v, &designcraft_doc::ParaProps::default()).map_err(|e| bad("type.para", e))?;
     }
     crate::cmd::style::check_grep_styles("type.para", &a)?;
@@ -455,7 +465,7 @@ pub(crate) fn format_paras(s: &mut Session, attrs: &Value) -> Result<Value> {
                 st.format_paras(t.range.clone(), |p| {
                     let (current, _) = styles.resolve_para(p);
                     let mut a = a.clone();
-                    for (k, v) in obj {
+                    for (k, v) in obj.iter().filter(|(k, v)| !default_kinsoku(k, v)) {
                         let _ = a.set_json_over(k, v, &current);
                     }
                     p.para.merge(&a);
@@ -1620,5 +1630,43 @@ mod missing_font_tests {
                 assert_eq!(&s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["fontFamily"], family, "{name}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod default_kinsoku_tests {
+    use serde_json::{Value, json};
+
+    use crate::Session;
+
+    /// `kinsoku: "default"` gives the selected paragraphs the composer's default rules over their style's set, and
+    /// `null` gives the style's set back; a paragraph whose style has no set keeps the default rules either way.
+    #[test]
+    fn the_default_kinsoku_rules_replace_a_styles_set_and_null_gives_it_back() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let hard = serde_json::to_value(designcraft_doc::cjk::Kinsoku::named("HardKinsoku").unwrap()).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Body", "para": {"kinsoku": hard}})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "styled\nplain"})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        let set = |s: &mut Session, at: usize| {
+            s.execute("text.select", &json!({"story": sid, "anchor": at, "focus": at})).unwrap();
+            s.execute("type.selectionAttrs", &json!({})).unwrap()["para"]["kinsoku"]["name"].clone()
+        };
+        let (styled, plain) = (0, "styled\n".len());
+        s.execute("text.select", &json!({"story": sid, "anchor": styled, "focus": styled})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Body"})).unwrap();
+        assert_eq!(set(&mut s, styled), json!("HardKinsoku"), "the style's set");
+        for at in [styled, plain] {
+            s.execute("text.select", &json!({"story": sid, "anchor": at, "focus": at})).unwrap();
+            s.execute("type.para", &json!({"attrs": {"kinsoku": "default"}})).unwrap();
+            assert_eq!(set(&mut s, at), Value::Null, "the default rules at {at}");
+        }
+        s.execute("text.select", &json!({"story": sid, "anchor": styled, "focus": styled})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"kinsoku": null}})).unwrap();
+        assert_eq!(set(&mut s, styled), json!("HardKinsoku"), "the style's set again");
+        // Another name is no set: refused, and the paragraph keeps its own.
+        assert!(s.execute("type.para", &json!({"attrs": {"kinsoku": "HardKinsoku"}})).is_err());
+        assert_eq!(set(&mut s, styled), json!("HardKinsoku"));
     }
 }

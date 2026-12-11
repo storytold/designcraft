@@ -626,8 +626,9 @@ pub(crate) mod framework {
                 continue;
             };
             let value = match key {
-                // `null` is no set of the paragraph's own; a set goes by value, as the model keeps it.
-                "kinsoku" if picked == DEFAULT_RULES => Value::Null,
+                // The default rules are the paragraph's own choice, also over its style's set; a set goes by
+                // value, as the model keeps it.
+                "kinsoku" if picked == DEFAULT_RULES => json!("default"),
                 "kinsoku" => sets.iter().find(|k| k.name == picked).and_then(|k| serde_json::to_value(k).ok()).unwrap_or(Value::Null),
                 _ => json!(picked),
             };
