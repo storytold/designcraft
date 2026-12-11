@@ -71,6 +71,15 @@ impl Dispatcher {
         let text_of = text_of_press(&events, self.text_first && !active.typing);
         self.report_latin(input.keyboard_layout_is_latin());
         self.learn(&events, &text_of, platform);
+        let press_text: Vec<Option<String>> = text_of
+            .iter()
+            .map(|t| {
+                t.and_then(|j| match events.get(j) {
+                    Some(Event::Text(text)) => Some(text.clone()),
+                    _ => None,
+                })
+            })
+            .collect();
         let mut drop = vec![false; events.len()];
         // The web build sends both a clipboard key press and the clipboard event it causes. The press decides: its event
         // goes with it when it runs a command and stays otherwise.
@@ -79,9 +88,10 @@ impl Dispatcher {
         for (i, event) in events.into_iter().enumerate() {
             match &event {
                 Event::Key { pressed: true, repeat: false, .. } => {
-                    let input = key_input(&event, platform, input);
-                    let held = input.mods;
-                    if let Some(chord) = self.layout.resolve(&input) {
+                    let text = press_text.get(i).and_then(Option::as_deref).unwrap_or("");
+                    let key_in = self.layout.adjust(key_input(&event, platform, input), text);
+                    let held = key_in.mods;
+                    if let Some(chord) = self.layout.resolve(&key_in) {
                         let plain_clip = is_plain_clipboard(chord.key, chord.mods);
                         let keep = if active.typing { text_of[i].is_some() || plain_clip } else { plain_clip && causes[i].is_some() };
                         if keep {
@@ -91,7 +101,7 @@ impl Dispatcher {
                             kept.push((i, event));
                             continue;
                         }
-                        let hit = self.press(&input, false, now, keymap, active).filter(&mut accept);
+                        let hit = self.press(&key_in, false, now, keymap, active).filter(&mut accept);
                         if let Some(j) = causes[i] {
                             caused_taken[j] = Some(hit.is_some());
                         }
@@ -359,5 +369,50 @@ mod tests {
         d.report_latin(ForkInput(Some(false)).keyboard_layout_is_latin());
         d.dispatch_filtered(&mut typing("c"), &km, &Active::NONE, |_| true);
         assert!(!d.layout.is_latin());
+    }
+
+    /// On layouts where Shift+. types ':' and Shift+, types ';' (German QWERTZ, Estonian, Nordic),
+    /// Cmd/Ctrl+Shift+. and Cmd/Ctrl+Shift+, follow the physical Period and Comma keys to run the
+    /// font-size commands instead of colliding with Cmd+; / Cmd+Shift+; (guides).
+    #[test]
+    fn shifted_period_and_comma_shortcuts_follow_physical_keys_on_non_us_layouts() {
+        let catalog = || {
+            vec![
+                // UI commands precede engine commands in keys::build_catalog().
+                CommandDef::new("view.guides", "Show/Hide Guides", Scope::app()).with_default(Binding::parse("Cmd+;").unwrap()),
+                CommandDef::new("view.snapToGuides", "Snap to Guides", Scope::app()).with_default(Binding::parse("Cmd+Shift+;").unwrap()),
+                CommandDef::new("type.sizeUp", "Increase Point Size", Scope::app()).with_default(Binding::parse("Cmd+Shift+.").unwrap()),
+                CommandDef::new("type.sizeDown", "Decrease Point Size", Scope::app()).with_default(Binding::parse("Cmd+Shift+,").unwrap()),
+            ]
+        };
+        let typing = Active { typing: true, ..Active::NONE };
+        for platform in [Platform::Linux, Platform::Mac] {
+            let km = Keymap::new(catalog(), Scopes::new(), platform);
+            let cmd = Mods::CMD.to_egui(platform);
+            let cmd_shift = Mods { cmd: true, shift: true, ..Mods::NONE }.to_egui(platform);
+            let run = |key, physical, modifiers, active: &Active| {
+                let mut d = Dispatcher::new();
+                let mut input = InputState::default();
+                input.events = vec![Event::Key { key, physical_key: Some(physical), pressed: true, repeat: false, modifiers }];
+                let hits = d.dispatch_filtered(&mut input, &km, active, |_| true);
+                hits.into_iter().map(|h| h.command.id).collect::<Vec<_>>()
+            };
+            for active in [&Active::NONE, &typing] {
+                assert_eq!(
+                    run(EguiKey::Colon, EguiKey::Period, cmd_shift, active),
+                    ["type.sizeUp"],
+                    "{platform:?} typing={}: Shift+. (typing ':') must increase point size",
+                    active.typing
+                );
+                assert_eq!(
+                    run(EguiKey::Semicolon, EguiKey::Comma, cmd_shift, active),
+                    ["type.sizeDown"],
+                    "{platform:?} typing={}: Shift+, (typing ';') must decrease point size",
+                    active.typing
+                );
+            }
+            assert_eq!(run(EguiKey::Semicolon, EguiKey::Semicolon, cmd, &Active::NONE), ["view.guides"]);
+            assert_eq!(run(EguiKey::Colon, EguiKey::Semicolon, cmd_shift, &Active::NONE), ["view.snapToGuides"]);
+        }
     }
 }
