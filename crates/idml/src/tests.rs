@@ -5223,6 +5223,79 @@ fn text_on_a_path_written_as_a_text_frame_keeps_its_text() {
     let pt = tf.options.path.as_ref().expect("the text follows the path");
     assert!((pt.start - 12.0).abs() < 1e-6, "{pt:?}");
     assert_eq!(d.stories[&tf.story].text, "Along the curve", "the TextPath's story is kept, not the empty ParentStory");
+    assert!(d.stories[&tf.story].frames.contains(&item.id), "the frame is threaded into the path story");
+    assert!(d.stories.values().all(|s| !s.text.is_empty()), "the frame's empty own story is not left behind without a frame");
+}
+
+/// An anchored frame is read while its host story is parsed, before the frame's own empty
+/// story and the path story (listed after the host) are: the path text must still be used,
+/// without a warning that body text was dropped.
+#[test]
+fn anchored_text_on_a_path_listed_before_its_stories_keeps_its_text() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_host.xml"/>
+  <idPkg:Story src="Stories/Story_empty.xml"/>
+  <idPkg:Story src="Stories/Story_text.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <TextFrame Self="hostframe" ParentStory="host" ItemTransform="1 0 0 1 0 0">
+      <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/><PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+    </TextFrame>
+  </Spread>
+</idPkg:Spread>"#;
+    let host = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="host"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]">
+      <Content>See </Content>
+      <TextFrame Self="inl" ParentStory="empty" ItemTransform="1 0 0 1 0 0">
+        <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+          <PathPointType Anchor="0 0"/><PathPointType Anchor="60 0"/>
+        </PathPointArray></GeometryPathType></PathGeometry></Properties>
+        <AnchoredObjectSetting AnchoredPosition="InlinePosition"/>
+        <TextPath Self="tp" ParentStory="text" PathAlignment="CenterPathAlignment" StartBracket="3"/>
+      </TextFrame>
+    </CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let empty = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="empty"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"/>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="text"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+    <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>Along</Content></CharacterStyleRange>
+  </ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let r = import_idml_report(
+        &zip_files(&[
+            ("designmap.xml", designmap),
+            ("Spreads/Spread_s.xml", spread),
+            ("Stories/Story_host.xml", host),
+            ("Stories/Story_empty.xml", empty),
+            ("Stories/Story_text.xml", text),
+        ]),
+        &|_| None,
+    )
+    .unwrap();
+    let d = r.document;
+    d.check().unwrap();
+    let anchored = d.stories.values().flat_map(|s| s.objects.iter()).find(|o| o.item.text_frame().is_some()).expect("the anchored frame");
+    let tf = anchored.item.text_frame().unwrap();
+    let pt = tf.options.path.as_ref().expect("the anchored frame's text follows the path");
+    assert!((pt.start - 3.0).abs() < 1e-6, "{pt:?}");
+    assert_eq!(d.stories[&tf.story].text, "Along");
+    assert!(!r.warnings.iter().any(|w| w.contains("type on path")), "no false body-text warning: {:?}", r.warnings);
 }
 
 /// A TextFrame that has body text in its ParentStory AND a TextPath child: the body

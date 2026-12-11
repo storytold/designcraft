@@ -167,9 +167,9 @@ impl<'r> Importer<'r> {
         }
         // Type on a path: a TextPath child holds the story. It may sit on a plain
         // path (Polygon/GraphicLine) or on an item the converter wrote as a TextFrame, whose
-        // own ParentStory is then an empty story (#3522). We read the TextPath here but don't
-        // commit it yet; read_content will decide whether to use it based on whether the
-        // frame's own ParentStory has text.
+        // own ParentStory is then an empty story (#3522). The TextPath's story and path options
+        // are set as the item's content here; for a TextFrame, read_content then replaces them
+        // when the frame's own ParentStory has text.
         if let Some(tp) = model_item.text_path() {
             let story_self = tp.parent_story().unwrap_or("n").to_string();
             if let Some(story) = self.story_ids.get(&story_self).copied() {
@@ -186,15 +186,10 @@ impl<'r> Importer<'r> {
                     }),
                     ..Default::default()
                 };
-                // Stash the path story and options for read_content to use if the frame's own
-                // story is empty. We do NOT push a thread here for TextFrame because:
-                // - For TextFrame with TextPath, read_content decides: if body text exists, the
-                //   path story is dropped and no thread should exist; if no body text, the thread
-                //   is pushed in the use_path_story branch.
-                // For plain paths (Polygon/GraphicLine), the thread IS needed and is pushed here.
                 it.content = Content::Text(TextFrame { story, options });
-                // For plain paths (Polygon/GraphicLine), push the thread now since they don't go
-                // through the TextFrame branch in read_content.
+                // A plain path (Polygon/GraphicLine) never reaches the TextFrame arm of
+                // read_content, so its thread is pushed here. A TextFrame is threaded there,
+                // once it is known which story it keeps.
                 if tag != "TextFrame" {
                     self.ctx.threads.push((
                         id,
@@ -296,49 +291,36 @@ impl<'r> Importer<'r> {
                 // text, keep the body story (and its thread) and warn about the path text.
                 let mut use_path_story = false;
                 let mut path_from_textpath = None;
-                // story_self is needed for thread registration in both branches
                 let mut story_self = model_item.parent_story().unwrap_or("n").to_string();
-                // The TextPath's story ID was captured earlier when we read the TextPath child.
-                // If it matches the frame's ParentStory, it's the same story (text on path, not
-                // "both body and path text"). Only warn if they're DIFFERENT stories.
                 let textpath_story_self = model_item.text_path().map(|tp| tp.parent_story().unwrap_or("n").to_string());
                 if let Content::Text(tf) = &mut item.content
                     && tf.options.path.is_some()
                 {
-                    // Check if the frame's own ParentStory has any text content.
-                    // A story ID might be known (in story_ids) but not yet parsed (not in stories)
-                    // if it's a forward reference in the IDML. In that case we treat it as "has text"
-                    // because the text will appear when that story is parsed.
-                    let frame_story_has_text = self
-                        .story_ids
-                        .get(&story_self)
-                        .map(|&sid| {
-                            // If story is already parsed, check if it has text.
-                            // If not yet parsed (forward ref), assume it will have text.
-                            self.stories.get(&sid).map(|s| !s.text.is_empty()).unwrap_or(true)
-                        })
-                        .unwrap_or(false);
-                    // Are the TextPath story and the frame's ParentStory different stories?
-                    let different_stories = textpath_story_self.as_ref().map(|tps| tps != &story_self).unwrap_or(false);
+                    // Whether the frame's own story has text comes from the story nodes read
+                    // before any story is parsed, so it doesn't depend on parse order (an anchored
+                    // frame is read while its host story is parsed, before a later story is).
+                    let frame_story_has_text = self.story_ids.get(&story_self).is_some_and(|sid| self.stories_with_text.contains(sid));
+                    let different_stories = textpath_story_self.as_ref().is_some_and(|tps| tps != &story_self);
                     if !frame_story_has_text {
                         use_path_story = true;
                     } else if different_stories {
-                        // Only warn if they're actually different stories both containing text.
                         self.warnings.push(format!(
                             "IDML: TextFrame {} has both body text and type on path; keeping body text and dropping path text",
                             model_item.self_id().unwrap_or("an item")
                         ));
                     }
-                    // In either case, we want the path options from the TextPath
                     path_from_textpath = tf.options.path.take();
                 }
                 if use_path_story {
-                    // For path story, we need the TextPath's story_self for the thread
-                    let path_story_self = textpath_story_self.clone().unwrap_or(story_self.clone());
+                    // The frame takes the TextPath's story: its own empty story is left without a
+                    // frame, and dropped after threading.
+                    if let Some(&own) = self.story_ids.get(&story_self) {
+                        self.superseded_stories.push(own);
+                    }
+                    let path_story_self = textpath_story_self.clone().unwrap_or(story_self);
                     if let Some(tf) = item.text_frame_mut() {
                         tf.options = TextFrameOptions { path: path_from_textpath, ..options };
                     }
-                    // Register the path story thread before returning
                     self.ctx.threads.push((
                         id,
                         path_story_self,
