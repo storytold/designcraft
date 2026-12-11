@@ -23,7 +23,7 @@ done
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/../nightly-common.sh"
 . "$HERE/nightly-lib.sh"
-[[ "$(uname -s)" == Darwin && "$(uname -m)" == "$(mac_nightly_cpu "$ARCH")" ]] || {
+mac_nightly_native_runner "$ARCH" || {
   echo 'nightly packaging needs a native macOS runner for --arch aarch64 or x86_64' >&2
   exit 2
 }

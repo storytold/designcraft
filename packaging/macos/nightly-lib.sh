@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared checks for the Apple-silicon Nightly scripts (nightly.sh, nightly-sign.sh, nightly-verify.sh).
+# Shared checks for the macOS Nightly scripts (nightly.sh, nightly-sign.sh, nightly-verify.sh).
 # Stable packaging (package.sh, verify.sh) does not source this file. The text checks take tool output
 # as arguments, so packaging/macos/nightly_sign_tests.py runs them without macOS.
 
@@ -16,6 +16,14 @@ mac_nightly_cpu() {
     x86_64) echo x86_64 ;;
     *) return 1 ;;
   esac
+}
+
+# A translated shell reports x86_64 on Apple silicon. The Intel smoke needs an Intel host.
+mac_nightly_native_runner() {
+  local cpu
+  cpu="$(mac_nightly_cpu "$1")" || return 1
+  [[ "$(uname -s)" == Darwin && "$(uname -m)" == "$cpu" ]] || return 1
+  [[ "$cpu" != x86_64 || "$(/usr/sbin/sysctl -in sysctl.proc_translated)" != 1 ]]
 }
 
 # The exact prepared version from the feed asset name, or failure.

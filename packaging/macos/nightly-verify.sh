@@ -38,7 +38,7 @@ done
 VERSION="$(mac_nightly_version_from_asset "$(basename -- "$INPUT")")" || mac_nightly_die 'the input is not a prepared Nightly archive name'
 ARCH="${INPUT##*-macos-}"
 ARCH="${ARCH%-nightly.zip}"
-[[ "$(uname -s)" == Darwin && "$(uname -m)" == "$(mac_nightly_cpu "$ARCH")" ]] || mac_nightly_die 'use a Mac matching the nightly architecture'
+mac_nightly_native_runner "$ARCH" || mac_nightly_die 'use a Mac matching the nightly architecture'
 
 WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/designcraft-nightly-verify.XXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
