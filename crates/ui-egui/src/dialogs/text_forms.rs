@@ -18,7 +18,7 @@ use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, ItemSource, Mixed, Se
 use craft_theme::variant::Tone;
 use craft_ui_panels::sections::GroupBox;
 use craft_ui_widgets::choice::{Checkbox, Segmented};
-use craft_ui_widgets::contract::{Bind, Entry, Gap, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
+use craft_ui_widgets::contract::{Bind, Entry, Gap, LeastHeight, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::form::{Field, FieldGroup};
 use craft_ui_widgets::layout::empty_cell;
@@ -460,7 +460,7 @@ fn pick_list_at_least(ui: &mut Ui, salt: &str, label: &str, items: &[String], cu
     let mut selected = current.map_or_else(Selection::default, Selection::single);
     // The list sits in a well that keeps its room when the list is empty, so a list with nothing in it still shows where
     // its rows go.
-    Row::new().id_salt(("text_form_list_room", salt.to_owned())).fill_width().least_height(least).show(ui, |ui, _| {
+    Row::new().id_salt(("text_form_list_room", salt.to_owned())).fill_width().least_height(LeastHeight::Points(least)).show(ui, |ui, _| {
         Stack::new().id_salt(("text_form_list_well", salt.to_owned())).surface(SurfaceKind::Well).fill().show(ui, |ui, _| {
             let _shown = List::<usize>::new(label.to_owned())
                 .id_salt(("text_form_list", salt.to_owned()))

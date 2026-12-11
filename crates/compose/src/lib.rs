@@ -935,8 +935,13 @@ pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_pag
 pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, left_page: bool) -> Option<Exclusion> {
     let g = it.graphic()?;
     let shown = g.shown_bounds(it.inner_bounds())?;
-    let e = wrap_exclusion(&g.wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &g.wrap)), xf, inv, left_page);
-    Some(nothing_visible_wraps_nothing(doc, it, &g.wrap, e))
+    // A custom boundary of a graphic is in the graphic's own space (InDesign stores it there).
+    let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
+    if let Some(path) = &g.wrap.path {
+        wrap.to_mut().path = Some(path.transformed(g.xf));
+    }
+    let e = wrap_exclusion(&wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf, inv, left_page);
+    Some(nothing_visible_wraps_nothing(doc, it, &wrap, e))
 }
 
 /// Visual text-wrap boundary polylines for `it` in spread space (empty when `it.wrap.mode == None`
