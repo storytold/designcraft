@@ -65,7 +65,7 @@ fn copy_text(s: &mut Session) -> Result<Option<String>> {
 /// place. Nothing on spreads.
 fn text_source(doc: &designcraft_doc::Document, slice: &designcraft_doc::Story) -> designcraft_doc::Document {
     let mut d = doc.clone();
-    d.stories = doc.anchored_stories(slice);
+    d.stories = doc.anchored_stories(slice).into_iter().collect();
     let used: std::collections::HashSet<designcraft_doc::AssetId> =
         std::iter::once(slice).chain(d.stories.values().map(|st| &**st)).flat_map(designcraft_doc::story_asset_refs).collect();
     d.assets.retain(|id, _| used.contains(id));
@@ -98,7 +98,7 @@ fn adopt_text(d: &mut designcraft_doc::Document, slice: &mut designcraft_doc::St
 pub fn copied_objects_text(s: &Session) -> String {
     let Some(clip) = &s.clipboard else { return '\u{FFFC}'.to_string() };
     let mut stories = Vec::new();
-    for it in clip.spreads.first().map(|sp| sp.items.as_slice()).unwrap_or_default() {
+    for it in clip.spreads.first().into_iter().flat_map(|sp| sp.items.iter()) {
         it.walk(&mut |i| {
             if let Some(tf) = i.text_frame()
                 && !stories.contains(&tf.story)
@@ -120,8 +120,8 @@ fn is_objects_placeholder(s: &Session, text: &str) -> bool {
 /// Paste text at the insertion point: the formatted copy when the system clipboard still holds
 /// what was copied here (or `formatted` is forced), else plain text in the insertion format.
 /// With `formatted`, objects copied last paste as anchored objects when `text` is absent or their
-/// placeholder; other text was copied in another app since. Objects that can't be anchored (text
-/// frames, into a table cell) paste as their placeholder text.
+/// placeholder; other text was copied in another app since. Objects pasted into a table cell
+/// paste as their placeholder text.
 fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<Value> {
     let t = s.doc()?.selection.text.ok_or_else(|| super::bad("edit.paste", "no insertion point"))?;
     let clip = s.text_clipboard.clone();
@@ -131,7 +131,7 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
         && let Some(items) = s.clipboard.clone()
     {
         let list: Vec<designcraft_doc::Item> = items.spreads.first().map(|sp| sp.items.iter().map(|i| (**i).clone()).collect()).unwrap_or_default();
-        if !list.is_empty() && list.iter().all(|i| super::anchored::check_item(i).is_ok()) {
+        if !list.is_empty() {
             return s.edit(|d, sel| {
                 let st = d.story_mut(t.story).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
                 let r = t.range();
@@ -140,17 +140,16 @@ fn paste_text(s: &mut Session, text: Option<String>, formatted: bool) -> Result<
                 d.adjust_text_ranges(t.story, del, 0);
                 // Fresh ids, story and asset copies for every paste, as on the page.
                 let mut stories = std::collections::HashMap::new();
-                let fresh: Vec<designcraft_doc::Item> = list
-                    .iter()
-                    .map(|i| {
-                        let mut i = i.clone();
-                        super::object::renumber(d, &items, &mut i, &mut stories);
-                        if d.layer(i.layer).is_none() {
-                            i.layer = d.default_layer();
-                        }
-                        i
-                    })
-                    .collect();
+                let mut fresh = list.clone();
+                if !super::object::renumber_items(d, &items, &mut fresh, &mut stories) {
+                    return Err(designcraft_doc::DocError::Invalid("items nest too deeply to copy".into()).into());
+                }
+                for item in &mut fresh {
+                    if d.layer(item.layer).is_none() {
+                        item.layer = d.default_layer();
+                    }
+                }
+                super::object::retarget_copied_xrefs(d, &items, &stories);
                 let end = super::anchored::anchor_items(d, t.story, r.start, fresh, &Default::default())?;
                 sel.text = Some(designcraft_doc::TextSel { anchor: end, focus: end, ..t });
                 Ok(json!({"pos": end, "anchored": list.len()}))
@@ -273,29 +272,51 @@ fn strip_objects(st: &designcraft_doc::Story) -> designcraft_doc::Story {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, |s, _| {
-            let st = s.doc_mut()?;
-            let e = st.history.undo.pop().ok_or_else(|| super::bad("edit.undo", "nothing to undo"))?;
-            st.history.redo.push(HistoryEntry { label: e.label.clone(), doc: st.doc.clone(), selection: st.selection.clone() });
-            let mut doc = e.doc;
-            super::rulers::keep_zero_point(&st.doc, &mut doc);
-            st.doc = doc;
-            st.selection = e.selection;
-            st.bump_revision();
+            let (uid, label, undo_entry) = {
+                let st = s.doc_mut()?;
+                let last = st.history.undo.last().ok_or_else(|| super::bad("edit.undo", "nothing to undo"))?;
+                let mut doc = last.doc.clone();
+                super::rulers::keep_zero_point(&st.doc, &mut doc);
+                super::file::keep_title(&st.doc, &mut doc);
+                let Some(e) = st.history.undo.pop() else {
+                    return Err(super::bad("edit.undo", "nothing to undo"));
+                };
+                let label = e.label.clone();
+                let prev_doc = st.doc.clone();
+                st.history.redo.push(HistoryEntry { label: label.clone(), doc: prev_doc.clone(), selection: st.selection.clone() });
+                st.doc = doc;
+                st.record_removed_pages(&prev_doc);
+                st.selection = e.selection.clone();
+                st.bump_revision();
+                (st.uid, label, e)
+            };
+            s.guard_record_undo(uid, undo_entry);
             // Pending typing overrides belong to the current edit state, not a restored snapshot.
             s.typing_format = None;
-            Ok(json!({"undone": e.label}))
+            Ok(json!({"undone": label}))
         }),
         cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Shift+Z"), "{}", can_redo, |s, _| {
-            let st = s.doc_mut()?;
-            let e = st.history.redo.pop().ok_or_else(|| super::bad("edit.redo", "nothing to redo"))?;
-            st.history.undo.push(HistoryEntry { label: e.label.clone(), doc: st.doc.clone(), selection: st.selection.clone() });
-            let mut doc = e.doc;
-            super::rulers::keep_zero_point(&st.doc, &mut doc);
-            st.doc = doc;
-            st.selection = e.selection;
-            st.bump_revision();
+            let (uid, label, redo_entry) = {
+                let st = s.doc_mut()?;
+                let last = st.history.redo.last().ok_or_else(|| super::bad("edit.redo", "nothing to redo"))?;
+                let mut doc = last.doc.clone();
+                super::rulers::keep_zero_point(&st.doc, &mut doc);
+                super::file::keep_title(&st.doc, &mut doc);
+                let Some(e) = st.history.redo.pop() else {
+                    return Err(super::bad("edit.redo", "nothing to redo"));
+                };
+                let label = e.label.clone();
+                let prev_doc = st.doc.clone();
+                st.history.undo.push(HistoryEntry { label: label.clone(), doc: prev_doc.clone(), selection: st.selection.clone() });
+                st.doc = doc;
+                st.record_removed_pages(&prev_doc);
+                st.selection = e.selection.clone();
+                st.bump_revision();
+                (st.uid, label, e)
+            };
+            s.guard_record_redo(uid, redo_entry);
             s.typing_format = None;
-            Ok(json!({"redone": e.label}))
+            Ok(json!({"redone": label}))
         }),
         cmd!(noundo "selection.set", "Select", [], None, "{ids: [id], add?: bool, content?: bool, anchors?: [[id, subpath, index]] (Direct Selection: the selected anchor points; their paths are selected too)}", has_doc, |s, p| {
             let mut ids = ids_param(p, "ids").unwrap_or_default();
@@ -330,6 +351,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             st.selection.text = None;
             st.selection.cells = None;
+            st.selection.anchored = None;
             st.bump_revision();
             ok()
         }),
@@ -338,6 +360,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let st = s.doc_mut()?;
             st.selection.text = None;
             st.selection.cells = None;
+            st.selection.anchored = None;
             if let Some(i) = st.selection.items.iter().position(|x| *x == id) {
                 st.selection.items.remove(i);
                 // Its points go with it: arrow keys and Delete act on the selected points.
@@ -407,6 +430,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 if s.doc()?.selection.text.is_some() && p.get("ids").is_none() {
                     return super::text::delete_selection(s);
                 }
+                // A selected anchored object leaves the text.
+                if p.get("ids").is_none()
+                    && let Some(a) = s.doc()?.selection.anchored
+                {
+                    return super::anchored::delete(s, a);
+                }
                 if p.get("ids").is_none() && s.doc()?.selection.items.is_empty() && !s.doc()?.selection.guides.is_empty() {
                     return s.execute("guide.delete", &json!({}));
                 }
@@ -448,11 +477,15 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             copy_items(s)?;
             // The whole objects are on the clipboard, so the whole objects go, not just selected points.
-            if p.get("ids").is_none() {
+            let result = if p.get("ids").is_none() {
                 let ids: Vec<u64> = s.doc()?.selection.items.iter().map(|i| i.0).collect();
-                return s.execute("edit.clear", &json!({"ids": ids}));
-            }
-            s.execute("edit.clear", p)
+                s.execute("edit.clear", &json!({"ids": ids}))
+            } else {
+                s.execute("edit.clear", p)
+            }?;
+            // Only a successful object Cut replaces the earlier formatted text copy.
+            s.text_clipboard = None;
+            Ok(result)
         }),
         cmd!(
             "edit.pasteWithoutFormatting",
@@ -605,7 +638,7 @@ pub(crate) fn clip_doc(s: &Session) -> Result<designcraft_doc::Document> {
         });
     }
     if let Some(sp) = d.spreads.first_mut() {
-        Arc::make_mut(sp).items = items;
+        Arc::make_mut(sp).items = items.into();
     }
     // A text frame anchored in a copied frame's text (as IDML import makes them) is in its host's
     // story, not among the items: keep it, and the ones anchored in its text in turn, or the copy
@@ -666,6 +699,8 @@ fn graphic_alone(frame: &designcraft_doc::Item, g: &designcraft_doc::Graphic, pa
     it
 }
 
+#[cfg(test)]
+mod object_cut_clipboard_tests;
 #[cfg(test)]
 mod text_clipboard_tests;
 
@@ -873,7 +908,7 @@ mod paste_tests {
                 let story = d.stories.get(&sid).unwrap().clone();
                 d.remove_item(id).unwrap();
                 d.stories.insert(sid, story);
-                d.story_mut(into).unwrap().insert_object(0, AnchoredObject { item, position: Default::default() });
+                d.story_mut(into).unwrap().insert_object(0, AnchoredObject { item, position: Default::default(), caption_id: None });
                 sid
             };
             let inner = anchor_frame(d, host_sid, "Inner");
@@ -959,7 +994,7 @@ mod paste_tests {
             d.stories.insert(sid, story);
             let mut group = Item::new(ItemId(d.alloc()), layer, Shape::Group, Default::default());
             group.content = Content::Group { items: vec![Arc::new(child)] };
-            d.story_mut(host_sid).unwrap().insert_object(0, AnchoredObject { item: group, position: Default::default() });
+            d.story_mut(host_sid).unwrap().insert_object(0, AnchoredObject { item: group, position: Default::default(), caption_id: None });
             d.check().unwrap();
             Ok(())
         })

@@ -16,10 +16,9 @@ pub(super) fn flatten(d: &designcraft_doc::Document, cache: &designcraft_compose
     let mut rr = designcraft_render::Renderer::new();
     rr.threads = designcraft_render::default_threads();
     let k = ppi / 72.0;
-    let parent_transparent = |pid: Option<designcraft_doc::SpreadId>| {
-        pid.and_then(|id| d.parent_index(id))
-            .is_some_and(|pi| d.parent_chain(pi).iter().filter_map(|&i| d.parents.get(i)).any(|p| p.items.iter().any(|it| transparent(it))))
-    };
+    // Whether parent items showing on page `pi` of spread `si` (its parent's and that parent's
+    // bases', less hidden and overridden ones) involve transparency.
+    let parent_transparent = |si: usize, pi: usize| d.shown_parent_items(SpreadRef::Doc(si), pi).iter().any(|s| transparent(s.item));
     // An opaque image item showing `img` over `r`.
     let image_item =
         |out: &mut designcraft_doc::Document, r: designcraft_geom::Rect, img: designcraft_render::Rendered, layer: designcraft_doc::LayerId| {
@@ -31,7 +30,7 @@ pub(super) fn flatten(d: &designcraft_doc::Document, cache: &designcraft_compose
                     id: aid,
                     name: format!("flattened-{}.png", aid.0),
                     mime: "image/png".into(),
-                    data: std::sync::Arc::new(img.to_png()),
+                    data: designcraft_doc::AssetData::embedded(img.to_png()),
                     pixels: Some((w, h)),
                     ..Default::default()
                 }),
@@ -54,14 +53,20 @@ pub(super) fn flatten(d: &designcraft_doc::Document, cache: &designcraft_compose
             it
         };
     for (si, sp) in d.spreads.iter().enumerate() {
-        let whole = sp.pages.iter().any(|pg| pg.show_parent_items && parent_transparent(pg.parent));
+        let whole = (0..sp.pages.len()).any(|pi| parent_transparent(si, pi));
         if whole {
             // Parent items involve transparency: every page of the spread as one image.
             let first = d.first_page_of_spread(si);
-            let lid = out.default_layer();
+            // The page image must survive the PDF layer filter. Layers are listed top first, so
+            // this is the default (top) layer when it prints, else the top-most printing one.
+            // The spread's own items and parent items are all removed below, so the layer's
+            // stacking order can't change what composites. If nothing can print, leave the
+            // spread alone: the normal export pipeline already emits an empty page.
+            let Some(lid) = out.layers.iter().find(|layer| designcraft_pdf::layer_exported(layer)).map(|layer| layer.id) else { continue };
+            let opts = designcraft_render::RenderOptions { printing_only: true, ..Default::default() };
             let mut images = Vec::new();
             for (pi, pg) in sp.pages.iter().enumerate() {
-                if let Some(img) = rr.render_page(d, cache, first + pi, k, false, &Default::default()) {
+                if let Some(img) = rr.render_page(d, cache, first + pi, k, false, &opts) {
                     images.push((pg.bounds(), img));
                 }
             }
@@ -310,7 +315,7 @@ fn rasterize_where_with_links(
                 id: aid,
                 name: format!("effects-{}.png", id.0),
                 mime: "image/png".into(),
-                data: std::sync::Arc::new(img.to_png()),
+                data: designcraft_doc::AssetData::embedded(img.to_png()),
                 pixels: Some((w, h)),
                 ..Default::default()
             }),
@@ -426,7 +431,7 @@ pub(super) fn rasterize_layered(d: &designcraft_doc::Document) -> Result<(Option
         .filter(|it| it.has_pdf_layer_override())
         .filter_map(|it| {
             let g = it.graphic()?;
-            let a = d.assets.get(&g.asset).filter(|a| designcraft_render::is_pdf(&a.data))?;
+            let a = d.assets.get(&g.asset).filter(|a| a.output_bytes().is_ok_and(|o| designcraft_render::is_pdf(&o.bytes)))?;
             Some((it.id, g.clone(), a.clone(), it.pdf_hidden_layers.clone()))
         })
         .collect();
@@ -442,7 +447,8 @@ pub(super) fn rasterize_layered(d: &designcraft_doc::Document) -> Result<(Option
         let [l, t, r, b] = shown.unwrap_or([0.0, 0.0, 1.0, 1.0]);
         let page_side = (g.size.0 / (r - l)).max(g.size.1 / (b - t));
         let side = (page_side * 300.0 / 72.0).clamp(64.0, 8000.0) as u32;
-        let png = designcraft_render::pdf_page_png_options_checked(&a.data, a.page as usize, side, Some(&hidden), shown)
+        let bytes = a.output_bytes().map_err(|e| EngineError::Other(format!("{}: {e}", a.name)))?.bytes;
+        let png = designcraft_render::pdf_page_png_options_checked(&bytes, a.page as usize, side, Some(&hidden), shown)
             .map_err(|e| EngineError::Other(format!("{}: {e}", a.name)))?;
         let px = designcraft_render::image_size(&png);
         let aid = designcraft_doc::AssetId(out.alloc());
@@ -452,7 +458,7 @@ pub(super) fn rasterize_layered(d: &designcraft_doc::Document) -> Result<(Option
                 id: aid,
                 name: format!("{}.png", a.name),
                 mime: "image/png".into(),
-                data: std::sync::Arc::new(png),
+                data: designcraft_doc::AssetData::embedded(png),
                 pixels: px,
                 ..Default::default()
             }),
@@ -540,7 +546,7 @@ mod placed_layer_tests {
         let aid = d.item(id).unwrap().graphic().unwrap().asset;
         let asset = Arc::make_mut(d.assets.get_mut(&aid).unwrap());
         asset.mime = "image/png".into();
-        asset.data = Arc::new(designcraft_render::Rendered { width: 1, height: 1, pixels: vec![0, 0, 0, 0] }.to_png());
+        asset.data = designcraft_doc::AssetData::embedded(designcraft_render::Rendered { width: 1, height: 1, pixels: vec![0, 0, 0, 0] }.to_png());
         let (copy, count) = super::rasterize_layered(d).unwrap();
         assert_eq!(count, 0);
         assert!(copy.is_none());
@@ -553,6 +559,7 @@ mod placed_layer_tests {
         }
     }
 
+    /// Verify PDF layer selection survives flattening for this placement.
     fn check_choice(location: &str, all_on: bool) {
         let mut s = Session::new();
         s.execute("file.new", &json!({"width": 100, "height": 100, "pages": 1})).unwrap();
@@ -576,7 +583,7 @@ mod placed_layer_tests {
             if !matches!(location, "doc" | "parent") {
                 let item = (**d.spreads[0].items.iter().find(|it| it.id == id).unwrap()).clone();
                 Arc::make_mut(&mut d.spreads[0]).items.retain(|it| it.id != id);
-                let object = AnchoredObject { item, position: Default::default() };
+                let object = AnchoredObject { item, position: Default::default(), caption_id: None };
                 let story = d.story_mut(sid).unwrap();
                 match location {
                     "cell" => {

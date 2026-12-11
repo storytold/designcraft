@@ -2,8 +2,6 @@
 //! text insertion point (an anchored object) or as a frame. The LaTeX is kept as the object's
 //! alt text, so it can be edited and exports accessibly.
 
-use std::sync::Arc;
-
 use designcraft_doc::{Asset, AssetId, Content, Graphic, Item, ItemId, Shape};
 use designcraft_geom::{Affine, Rect, shapes};
 use serde_json::{Value, json};
@@ -14,7 +12,13 @@ use crate::{Result, Session};
 fn math_item(d: &mut designcraft_doc::Document, latex: &str, size: f64, lid: designcraft_doc::LayerId, at: (f64, f64)) -> Item {
     let (svg, (w, h)) = crate::math::to_svg(latex, size);
     let fresh = AssetId(d.alloc());
-    let aid = d.add_asset(Asset { id: fresh, name: "math.svg".into(), mime: "image/svg+xml".into(), data: Arc::new(svg), ..Default::default() });
+    let aid = d.add_asset(Asset {
+        id: fresh,
+        name: "math.svg".into(),
+        mime: "image/svg+xml".into(),
+        data: designcraft_doc::AssetData::embedded(svg),
+        ..Default::default()
+    });
     let id = ItemId(d.alloc());
     let r = Rect::new(at.0, at.1, at.0 + w, at.1 + h);
     let mut it = Item::new(id, lid, Shape::Rectangle, shapes::rectangle(r));
@@ -99,6 +103,8 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         let id = it.id;
         d.insert_item(spread, it, None)?;
         sel.items = vec![id];
+        sel.text = None;
+        sel.anchored = None;
         Ok(json!({"id": id.0}))
     })
 }
@@ -184,6 +190,24 @@ mod tests {
             let after = origin(&s, id);
             assert!((before.x - after.x).abs() < 1e-6 && (before.y - after.y).abs() < 1e-6, "{step}: {before:?} -> {after:?}");
         }
+    }
+
+    #[test]
+    fn equations_are_recognised_with_their_size() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("math.insert", &json!({"latex": r"\frac{a}{b}", "size": 30})).unwrap();
+        let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+        let f = s.execute("frame.create", &json!({"rect": [300, 300, 400, 400]})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(crate::math::equation(d, id), Some((r"\frac{a}{b}".to_string(), 30.0)));
+        assert_eq!(crate::math::equation(d, designcraft_doc::ItemId(f["id"].as_u64().unwrap())), None);
+        assert_eq!(crate::math::equation(d, designcraft_doc::ItemId(u64::MAX)), None);
+        // Below the minimum rule thickness the height is not linear in the size.
+        let r = s.execute("math.insert", &json!({"latex": r"\sqrt{x}", "size": 4})).unwrap();
+        let small = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+        let (_, size) = crate::math::equation(&s.doc().unwrap().doc, small).unwrap();
+        assert!((size - 4.0).abs() < 0.011, "{size}");
     }
 
     #[test]

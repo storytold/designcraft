@@ -1,6 +1,6 @@
 # DesignCraft architecture
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-12 · **Change:** minor (shared PDF writing) · **Target:** Adobe InDesign 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-15 · **Change:** minor (pull-request and main-branch quality gate; recovery writes on a background thread, streamed to disk) · **Target:** Adobe InDesign 2026
 
 How DesignCraft is built today. The design notes behind it are in `plan/architecture.md`
 (local, gitignored); this file describes what the code on `main` does. Agents: AGENTS.md has the
@@ -19,7 +19,7 @@ lines of Rust, 1,122 tests (2026-10-10). Pure Rust, no C dependencies by default
 | L1 | `doc` | the document model: spreads, pages, parents, layers, items, stories (text + run lists), tables, notes, styles of five kinds, swatches, sections, variables, CJK and Arabic attributes | 10.2k |
 | L1 | `fonts` | font database (bundled OFL fonts, system fonts, document fonts, optional craft-fonts), metrics, outlines (skrifa), shaping (harfrust), variable instances, font classification for menus | 3.5k |
 | L2 | `compose` | the text engine: style resolution, shaping, Knuth–Plass and single-line breaking, Liang hyphenation, justification, tabs, keeps, columns, span/split, baseline grid, vertical justification, wrap, threading, overset, anchored objects, footnotes, tables, bidi, CJK (ruby, warichu, kinsoku), caret and hit testing | 11.7k |
-| L2 | `images` | decoding placed graphics (PNG, JPEG, GIF, WebP, TIFF incl. CMYK, BMP, PSD composite, EPS preview) | 1.6k |
+| L2 | `images` | decoding placed graphics (PNG, JPEG, GIF, WebP, TIFF incl. CMYK, BMP, PSD composite, EPS preview) and reading the bitmap inside an embedded WMF | 1.6k |
 | L3 | `render` | document to pixels with vello_cpu (SIMD, multithreaded): items, composed text, images with mips, gradients, effects, damage regions, placed PDF via hayro | 3.5k |
 | L3 | `pdf` | PDF export through craft-pdf with Krilla: real text with subset fonts, CMYK and spot, bleed and marks, tagged PDF, links, forms, transitions, PDF/X-4 and PDF/A-2b | 5.0k |
 | L3 | `idml` | IDML import and export (designmap, spreads, parents, stories, styles, graphics, preferences; CJK and Arabic attributes) | 8.0k |
@@ -58,7 +58,9 @@ panels, zoom, dialogs) are `UI_COMMANDS` in `crates/ui-egui/src/menus/ui_command
 Tool gestures emit Begin/Preview/Commit commands so a drag is one undo step. Every journaled
 command is replayable as a script. Escaped panics during a command or an import/export become an
 error (`engine/src/guard.rs`), never a lost document; native recovery is written periodically
-into each running app's locked folder. Orderly native shutdown finalizes complete, current quit
+into each running app's locked folder, on a background thread and straight to disk, so an
+autosave of a catalogue with gigabytes of placed files no longer stops the window answering.
+Orderly native shutdown finalizes complete, current quit
 approvals and writes the remaining documents' latest recovery state, including clean-document
 cleanup after Undo. Unavailable or failed recovery is reported. The desktop opts into a pinned
 winit 0.30 patch that cancels AppKit termination and queues ordinary window close requests,
@@ -70,7 +72,16 @@ AppKit callback never runs the confirmation dialogs inside a modal termination l
 ## Composition and rendering
 
 The compose cache is keyed by story revision, frame geometry, style revision and font database
-revision; stories compose in parallel (rayon) on native targets. Composition produces per-frame
+revision; stories compose in parallel (rayon) on native targets. After an edit of a story's text
+or formatting, composing starts at the paragraph before the first changed one and stops at the
+first unchanged paragraph it reaches in the state it had before the edit; the lines above and
+below are copied from the composition before the edit (`crates/compose/src/reuse.rs`). An edit
+that moves lines into other frames composes on until a paragraph starts in the same frame and
+place as before, or to the story's end. A story is composed whole
+when it has footnotes, endnotes, tables, anchored objects, named lists, tracked deletions,
+balanced columns, vertical justification other than Top, column rules, type on a path, spanning
+or split paragraphs, or paragraph borders or shading, and when its layout goes back over a
+paragraph (keep options). Composition produces per-frame
 lines with positioned glyph runs, decorations, anchors and overset. The canvas renders on a
 background worker with vello_cpu into tiles; after an edit only frames whose composition changed
 are re-rendered and patched (damage regions, pixel-identical to a full render). The GPU (wgpu:
@@ -103,13 +114,15 @@ tools, headless or connected to the app. See [agents.md](agents.md), [mcp.md](mc
 
 `cargo xtask ci`: rustfmt, clippy `-D warnings`, tests, `assets` (every asset attributed in
 ASSETS.md), `layers`, `wasm`. Clean crates deny `unwrap`/`expect`/`panic!`/`todo!`/
-`unimplemented!`/`unreachable!`. CI on GitHub currently runs only the FreeBSD and Windows ARM64
-builds (on manifest changes), packaging lint and the release workflow; `xtask ci` runs locally.
+`unimplemented!`/`unreachable!`. [GitHub CI](../.github/workflows/ci.yml) runs this gate through
+the shared workflow on every pull request and push to `main`. The gate can also be run locally.
 
 ## Revision history
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-15 | trivial | Quality gates describe the existing shared CI workflow on every pull request and push to main |
+| 2026-10-27 | minor | Recovery writes off the interface thread, streamed to disk; a snapshot still being written when its document is saved, reverted or closed is cancelled |
 | 2026-10-12 | minor | Documented cancelable Dock Quit through the native event-loop boundary |
 | 2026-10-12 | minor | Documented orderly native exit recovery and the remaining cancelable Dock Quit gap |
 | 2026-10-10 | major | Created from the code on main (92649ff) and `plan/architecture.md` |

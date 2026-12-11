@@ -692,8 +692,8 @@ fn find_scope_children_error_atomically_and_parent_requests_stay_top_level() {
                     p["story"] = json!(sid.0);
                     p["scope"] = json!("selection");
                 }
-                // Document scope also covers table cells (#1624); an explicit story and footnotes stay top-level.
-                let in_cell = if explicit || note { 0 } else { child.matches("red").count() };
+                // Document scope also covers table cells (#1624) and footnotes; an explicit story stays top-level.
+                let in_cell = if explicit { 0 } else { child.matches("red").count() };
                 let changed = if in_cell > 0 { child.replace("red", "blue") } else { child.to_string() };
                 s.doc_mut().unwrap().selection = selection.clone();
                 assert_eq!(s.execute("find.find", &p).unwrap().as_array().unwrap().len(), 1 + in_cell);
@@ -958,4 +958,22 @@ fn change_takes_any_selection_find_next_made() {
         assert_eq!(s.execute("find.change", &found).unwrap()["count"], 1, "grep: {grep}");
         assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, if grep { "a<a>" } else { "ab" });
     }
+}
+
+/// Change All with a long change and many matches is refused before any copy of the change is
+/// made, not after the memory for all of them has gone.
+#[test]
+fn change_all_is_bounded_by_what_it_would_put_in() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let text = "x ".repeat(2048);
+    s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": text})).unwrap();
+    let huge = "y".repeat(40_000);
+    let e = s.execute("find.change", &json!({"find": "x", "change": huge})).unwrap_err().to_string();
+    assert!(e.contains("would put more than"), "{e}");
+    // GREP replacements are held to the same total while they are made.
+    let e = s.execute("find.change", &json!({"find": "x", "change": huge, "grep": true})).unwrap_err().to_string();
+    assert!(e.contains("would put more than"), "{e}");
+    let r = s.execute("find.change", &json!({"find": "x", "change": "yy"})).unwrap();
+    assert_eq!(r["count"], 2048);
 }
