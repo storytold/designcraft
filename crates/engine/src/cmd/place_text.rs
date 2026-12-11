@@ -315,6 +315,9 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
     // How far the text had got when pages were last added, and how often in a row it got no further.
     let (mut reached, mut stalled) = (None, 0);
     let mut capped = false;
+    // The most pages to add at once. It starts small, so text that fits on no page costs only a few,
+    // and doubles while the text gets further.
+    let mut batch = 3_usize;
     loop {
         let (overset, held, full, forced, rows) = fit(d, sid);
         let Some(at) = overset else { break };
@@ -356,7 +359,11 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         }
         // The pages added here are all alike: once several take nothing more, none will. More than
         // one try, as a Start Paragraph option can skip a page.
-        stalled = if reached.replace((at, rows)) == Some((at, rows)) { stalled + 1 } else { 0 };
+        let before = reached.replace((at, rows));
+        stalled = if before == Some((at, rows)) { stalled + 1 } else { 0 };
+        if before.is_some() && stalled == 0 {
+            batch = batch.saturating_mul(2);
+        }
         if stalled >= 3 {
             break;
         }
@@ -366,7 +373,7 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         }
         // Past the following pages, `page` is the document's last: autoflow adds pages at its end.
         let per_page = if vertical { 1 } else { d.page(page).map_or(1, |p| p.column_rects().len().max(1)) };
-        let pages = if stalled > 0 { 1 } else { want.div_ceil(per_page).clamp(1, max_pages - added) };
+        let pages = if stalled > 0 { 1 } else { want.div_ceil(per_page).clamp(1, batch.min(max_pages - added)) };
         new_pages.extend(add_flow_pages(d, page, pages, flow, prev, &mut made, cmd)?);
         added += pages;
     }
@@ -806,6 +813,12 @@ mod reflow_tests {
             s.execute("anchored.insert", &json!({"ids": [g], "story": sid.0, "pos": 7, "position": "inline"})).unwrap();
             s.execute("prefs.set", &json!({"smartTextReflow": true})).unwrap();
             assert_eq!(pages_after_edits(&mut s), [1; 3], "tail: {} bytes", tail.len());
+            // Each edit runs autoflow on a copy: the pages it tries and removes again must be few.
+            // Every page and frame it adds takes an id.
+            let mut d = s.doc().unwrap().doc.as_ref().clone();
+            let before = d.next_id;
+            super::autoflow(&mut d, sid, 500, "test", true).unwrap();
+            assert!(d.next_id - before < 40, "ids used by one edit: {}", d.next_id - before);
             s.doc().unwrap().doc.check().unwrap();
         }
     }
