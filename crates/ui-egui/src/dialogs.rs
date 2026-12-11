@@ -1199,6 +1199,36 @@ mod color_theme_tests {
         }
     }
 
+    /// Preview turned off once a replacing gesture has ended is announced through the live region,
+    /// once, as the status line says it.
+    #[test]
+    fn the_preview_ended_status_is_announced() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        app.egui_ctx = Some(ctx.clone());
+        app.run("file.new", json!({})).unwrap();
+        let f = app.run("frame.create", json!({"rect": [36, 36, 300, 120], "content": "text", "text": "Text", "caret": false})).unwrap();
+        app.run("selection.set", json!({"ids": [f["id"]]})).unwrap();
+        let mut d = Dialog::new("hyphenation", json!({}));
+        d.fields.insert("hyphMinWord".into(), json!(6));
+        d.fields.insert("preview".into(), json!(true));
+        hyphenation_preview(&mut app, &mut d);
+        assert!(app.session.active().unwrap().interaction.is_some(), "{:?}", d.fields.get("status"));
+        app.session.cancel_interaction();
+        app.session.begin_interaction("Move").unwrap();
+        d.fields.insert("hyphMinWord".into(), json!(8));
+        hyphenation_preview(&mut app, &mut d);
+        assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_REPLACED)));
+        assert!(!craft_ui::runtime::frame::take_output(&ctx).announcements.iter().any(|a| a == PREVIEW_ENDED), "nothing is announced yet");
+        app.session.cancel_interaction();
+        for _ in 0..2 {
+            hyphenation_preview(&mut app, &mut d);
+            assert_eq!(d.fields.get("status"), Some(&json!(PREVIEW_ENDED)));
+        }
+        let announced = craft_ui::runtime::frame::take_output(&ctx).announcements;
+        assert_eq!(announced.iter().filter(|a| a.as_str() == PREVIEW_ENDED).count(), 1, "{announced:?}");
+    }
+
     /// A field that takes the preview off the page while Preview stays on (a value OK would
     /// refuse, or every field back to the value shown) keeps the preview's document: with another
     /// document active, the corrected field is not previewed there, and the preview starts again
@@ -1823,6 +1853,11 @@ pub(crate) fn preview_in_other_document(app: &DesignApp, d: &mut Dialog) -> bool
             }
             d.fields.insert("preview".into(), json!(false));
             d.fields.insert("status".into(), json!(PREVIEW_ENDED));
+            // Preview turns off while focus is elsewhere (typically the canvas), so the status line
+            // is also announced through the live region.
+            if let Some(ctx) = &app.egui_ctx {
+                craft_ui::runtime::access::announce(ctx, PREVIEW_ENDED, craft_ui::runtime::access::Politeness::Polite);
+            }
             return true;
         }
         if matches!(d.fields.get("status").and_then(Value::as_str), Some(PREVIEW_IN_OTHER_DOCUMENT | PREVIEW_REPLACED | PREVIEW_ENDED)) {
