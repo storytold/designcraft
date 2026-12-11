@@ -1607,6 +1607,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-odf"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=3831038e8ce5495a268cd06ab309d0d48f7d7056#3831038e8ce5495a268cd06ab309d0d48f7d7056"
+dependencies = [
+ "aes",
+ "base64 0.23.1",
+ "craft-xml",
+ "craft-zip",
+ "flate2",
+ "getrandom 0.3.4",
+ "hmac 0.13.0",
+ "sha1",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "craft-ods"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=3831038e8ce5495a268cd06ab309d0d48f7d7056#3831038e8ce5495a268cd06ab309d0d48f7d7056"
+dependencies = [
+ "craft-odf",
+ "craft-sheet",
+ "craft-xml",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-offcrypto"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=3831038e8ce5495a268cd06ab309d0d48f7d7056#3831038e8ce5495a268cd06ab309d0d48f7d7056"
@@ -2629,6 +2658,7 @@ dependencies = [
  "craft-docx",
  "craft-file-formats",
  "craft-idml",
+ "craft-ods",
  "craft-rtf",
  "craft-wordmodel",
  "craft-xlsx",

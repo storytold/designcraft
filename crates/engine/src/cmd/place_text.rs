@@ -1010,4 +1010,72 @@ mod pdf_page_tests {
             s.execute("file.place", &json!({"base64": b64, "name": "a.docx", "styleConflicts": "autoRename", "rect": [72, 520, 300, 600]})).unwrap();
         assert_eq!(placed(&s, &r), georgia("Normal_wrd_1"));
     }
+
+    fn ods_package(files: &[(&str, &str)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            z.start_file("mimetype", stored).unwrap();
+            z.write_all(b"application/vnd.oasis.opendocument.spreadsheet").unwrap();
+            let o = zip::write::SimpleFileOptions::default();
+            for (name, body) in files {
+                z.start_file(*name, o).unwrap();
+                z.write_all(body.as_bytes()).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn place_ods_creates_table_with_repeats_and_merges_and_rejects_bad_files() {
+        const NS: &str = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0""#;
+        let content = format!(
+            r#"<office:document-content {NS}><office:body><office:spreadsheet>
+              <table:table table:name="Sheet1">
+                <table:table-row>
+                  <table:table-cell table:number-columns-spanned="2" office:value-type="string"><text:p>Q1</text:p></table:table-cell>
+                  <table:covered-table-cell/>
+                </table:table-row>
+                <table:table-row>
+                  <table:table-cell table:number-columns-repeated="2" office:value-type="float" office:value="42"/>
+                </table:table-row>
+              </table:table>
+            </office:spreadsheet></office:body></office:document-content>"#
+        );
+        let bytes = ods_package(&[("content.xml", &content)]);
+        let b64 = crate::cmd::base64_encode(&bytes);
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("file.place", &json!({"base64": b64, "name": "budget.ods"})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let st = d.story(designcraft_doc::StoryId(r["story"].as_u64().unwrap())).unwrap();
+        let t = st.tables.values().next().expect("placed table");
+        t.check().unwrap();
+        assert_eq!((t.nrows(), t.ncols()), (2, 2));
+        assert_eq!(t.cell(0, 0).unwrap().text.text, "Q1");
+        assert_eq!(t.cell(0, 0).unwrap().col_span, 2);
+        assert_eq!(t.cell(1, 0).unwrap().text.text, "42");
+        assert_eq!(t.cell(1, 1).unwrap().text.text, "42");
+
+        // Malformed `.ods` returns an error rather than falling back to plain text.
+        let bad = crate::cmd::base64_encode(b"not a zip");
+        assert!(s.execute("file.place", &json!({"base64": bad, "name": "broken.ods"})).is_err());
+
+        // Password-protected `.ods` returns a clear error.
+        let manifest = r#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">
+          <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/>
+          <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml">
+            <manifest:encryption-data manifest:checksum-type="SHA1/1K" manifest:checksum="AAAA">
+              <manifest:algorithm manifest:algorithm-name="http://www.w3.org/2001/04/xmlenc#aes256-cbc" manifest:initialisation-vector="AAAA"/>
+              <manifest:key-derivation manifest:key-derivation-name="PBKDF2" manifest:iteration-count="100000" manifest:salt="AAAA"/>
+            </manifest:encryption-data>
+          </manifest:file-entry>
+        </manifest:manifest>"#;
+        let encrypted = crate::cmd::base64_encode(&ods_package(&[("META-INF/manifest.xml", manifest), ("content.xml", "cipher")]));
+        let err = s.execute("file.place", &json!({"base64": encrypted, "name": "secret.ods"})).unwrap_err().to_string();
+        assert!(err.contains("password-protected"), "{err}");
+    }
 }

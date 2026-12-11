@@ -27,6 +27,7 @@ craft-svg = { git = "https://github.com/storytold/craft-libs", rev = "3831038e8c
 craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "3831038e8ce5495a268cd06ab309d0d48f7d7056", version = "=0.1.0" }
 craft-rtf = { git = "https://github.com/storytold/craft-libs", rev = "3831038e8ce5495a268cd06ab309d0d48f7d7056", version = "=0.1.0" }
 craft-xlsx = { git = "https://github.com/storytold/craft-libs", rev = "3831038e8ce5495a268cd06ab309d0d48f7d7056", version = "=0.1.0" }
+craft-ods = { git = "https://github.com/storytold/craft-libs", rev = "3831038e8ce5495a268cd06ab309d0d48f7d7056", version = "=0.1.0" }
 craft-docx = { git = "https://github.com/storytold/craft-libs", rev = "3831038e8ce5495a268cd06ab309d0d48f7d7056", version = "=0.1.0" }
 craft-wordmodel = { git = "https://github.com/storytold/craft-libs", rev = "3831038e8ce5495a268cd06ab309d0d48f7d7056", version = "=0.1.0" }
 craft-csv = { git = "https://github.com/storytold/craft-libs", rev = "3831038e8ce5495a268cd06ab309d0d48f7d7056", version = "=0.1.0" }

@@ -10,6 +10,7 @@
 
 mod docx;
 pub mod export;
+mod ods;
 mod rtf;
 pub mod tagged;
 mod xlsx;
@@ -62,21 +63,29 @@ impl std::fmt::Display for ImportError {
     }
 }
 
+fn is_ods_name(name: &str) -> bool {
+    std::path::Path::new(name).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("ods"))
+}
+
 /// Text files this crate reads, by extension.
 pub fn is_text_file(name: &str) -> bool {
-    matches!(
-        craft_file_formats::detect(name, &[]),
-        Some(
-            craft_file_formats::Format::PlainText
-                | craft_file_formats::Format::Docx
-                | craft_file_formats::Format::Rtf
-                | craft_file_formats::Format::Xlsx
+    is_ods_name(name)
+        || matches!(
+            craft_file_formats::detect(name, &[]),
+            Some(
+                craft_file_formats::Format::PlainText
+                    | craft_file_formats::Format::Docx
+                    | craft_file_formats::Format::Rtf
+                    | craft_file_formats::Format::Xlsx
+            )
         )
-    )
 }
 
 /// Import `bytes` (format from the file name, else sniffed).
 pub fn import(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
+    if is_ods_name(name) || (bytes.starts_with(b"PK") && craft_ods::is_ods(bytes)) {
+        return ods::import(bytes);
+    }
     match craft_file_formats::detect(name, bytes) {
         Some(craft_file_formats::Format::Xlsx) => return xlsx::import(bytes),
         Some(craft_file_formats::Format::Docx) => return docx::import(bytes),

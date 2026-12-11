@@ -26,6 +26,7 @@ const IMAGE_EXTS: &[&str] = &[
     "rtf",
     "md",
     "xlsx",
+    "ods",
     "idml",
     "designcraft",
 ];
