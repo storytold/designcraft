@@ -524,7 +524,7 @@ fn an_anchored_placement_in_a_rasterised_frame_still_warns_of_its_layer_choice()
         });
         let layer = d.default_layer();
         let (frame, story) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 80.0, 80.0), layer, "Body", Default::default()).unwrap();
-        d.story_mut(story).unwrap().insert_object(0, AnchoredObject { item, position: Default::default() });
+        d.story_mut(story).unwrap().insert_object(0, AnchoredObject { item, position: Default::default(), caption_id: None });
         let mut s = Session::new();
         s.add_document(crate::DocState::new(d, None));
         setup(&mut s, frame.0);
