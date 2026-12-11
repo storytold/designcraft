@@ -713,7 +713,10 @@ mod tests {
         assert!(place.len() > 1, "the place dialog keeps a filter for each kind of file");
         assert!(place.iter().any(|filter| filter.extensions.contains(&"png")));
         assert!(place.first().is_some_and(|filter| filter.extensions.contains(&"ods")), "ods is missing from the first Place filter");
-        assert!(place.iter().any(|filter| filter.extensions.contains(&"docx") && filter.extensions.contains(&"ods")));
+        assert!(
+            place.iter().find(|filter| filter.name.starts_with("Text")).is_some_and(|filter| filter.extensions.contains(&"ods")),
+            "ods is missing from the Text Place filter"
+        );
         let documents = open_filters("");
         for ext in ["designcraft", "idml", "indd", "indt"] {
             assert!(documents.first().is_some_and(|filter| filter.extensions.contains(&ext)), "{ext} is missing from the first Open filter");

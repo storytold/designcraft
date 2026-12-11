@@ -10,7 +10,7 @@ const MAX_COLLECTED_CELLS: u64 = 400_000;
 const MAX_CELLS: usize = 100_000;
 
 fn cell_display(cell: &craft_ods::Cell) -> String {
-    let text = if !cell.text.is_empty() {
+    let text = if cell.paragraphs > 0 {
         cell.text.clone()
     } else {
         match cell.value_type {
@@ -384,5 +384,27 @@ mod tests {
         let t = imp.story.tables.values().next().expect("a table");
         t.check().unwrap();
         assert_eq!(t.cell(0, 0).unwrap().text.text, "abc");
+    }
+
+    #[test]
+    fn empty_displayed_paragraph_hides_stored_value() {
+        let bytes = ods_with_tables(
+            r#"
+            <table:table table:name="Hidden">
+              <table:table-row>
+                <table:table-cell office:value-type="string"><text:p>Label</text:p></table:table-cell>
+                <table:table-cell office:value-type="float" office:value="3.5"><text:p/></table:table-cell>
+                <table:table-cell office:value-type="float" office:value="7"/>
+              </table:table-row>
+            </table:table>
+            "#,
+        );
+        let imp = import(&bytes).unwrap();
+        let t = imp.story.tables.values().next().expect("a table");
+        t.check().unwrap();
+        assert_eq!((t.nrows(), t.ncols()), (1, 3));
+        assert_eq!(t.cell(0, 0).unwrap().text.text, "Label");
+        assert_eq!(t.cell(0, 1).unwrap().text.text, "", "empty <text:p/> stays blank");
+        assert_eq!(t.cell(0, 2).unwrap().text.text, "7", "cell without <text:p> keeps typed fallback");
     }
 }
