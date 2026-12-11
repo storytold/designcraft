@@ -62,7 +62,7 @@ fn sheet_cells(
     Ok((cells, cut, warnings))
 }
 
-fn general(f: f64) -> String {
+pub(crate) fn general(f: f64) -> String {
     let r = format!("{f:.14e}").parse::<f64>().unwrap_or(f);
     let a = r.abs();
     if r == 0.0 {

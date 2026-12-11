@@ -23,11 +23,11 @@ Shortcuts on this page use Ctrl. On macOS, use Cmd instead of Ctrl.
 | Images   | png, jpg, jpeg, gif, webp, tif, tiff, bmp, psd, svg                             |
 | Vector   | pdf, ai, eps                                                                    |
 | Text     | txt, docx, rtf, md                                                              |
-| Table    | xlsx (placed as a table)                                                        |
+| Table    | xlsx, ods (placed as a table)                                                   |
 | Layout   | idml, designcraft (one page's objects, placed as a group)                       |
 | Media    | mp4, m4v, mov, webm, mp3, m4a, wav, ogg (placed in a media frame)               |
 
-The same dialog has separate filters for **Graphics**, **Text (Word, RTF, plain, Excel)** and **Video and sound**.
+The same dialog has separate filters for **Graphics**, **Text (Word, RTF, plain, Excel, ODS)** and **Video and sound**.
 
 ## Place a page of a PDF
 
