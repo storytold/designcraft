@@ -432,6 +432,10 @@ pub struct Session {
     pub(crate) text_unit: Option<designcraft_doc::TextSel>,
     /// Character formatting chosen at a bare caret, for the text typed there next.
     pub(crate) typing_format: Option<cmd::text::TypingFormat>,
+    /// Where End last put the caret at a soft line break, on the end of the line it was pressed on
+    /// (which is also the start of the next line): the caret, and the document revision after the
+    /// move. Any other move, selection change or edit makes it stale.
+    pub(crate) line_end_caret: Option<(designcraft_doc::TextSel, u64)>,
     /// The open Object Library (File › New / Open Library).
     pub library: Option<cmd::library::Library>,
     /// The open book (File › Open Book).
@@ -485,6 +489,7 @@ impl Session {
             text_drag: false,
             text_unit: None,
             typing_format: None,
+            line_end_caret: None,
             library: None,
             conveyor: Vec::new(),
             book: None,
