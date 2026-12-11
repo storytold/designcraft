@@ -6725,6 +6725,15 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
 pub const MAX_DROP_CAP_LINES: u32 = 25;
 pub const MAX_DROP_CAP_CHARS: u32 = 150;
 
+/// The character-style ranges composition lays over paragraph `prange` of `text` under the
+/// text's own formatting: its drop cap's, nested and GREP styles, in application order (a later
+/// range wins where two set the same attribute). Nested line styles are left out: they follow
+/// the composed lines.
+pub fn paragraph_style_overlays(text: &str, prange: Range<usize>, pp: &ParaProps, vertical: bool) -> Vec<(Range<usize>, String)> {
+    let drop_end = drop_cap_end(text, prange.clone(), pp, vertical);
+    shape::style_overlays(text, prange, &pp.nested_styles, &pp.grep_styles, (drop_end, &pp.drop_cap_style))
+}
+
 /// Byte where paragraph `prange`'s drop cap ends: after its first `drop_cap_chars` characters
 /// (code points, as InDesign counts them, spaces included), extended to the end of the grapheme
 /// cluster they end in so a letter keeps its combining marks; all of them in a shorter paragraph.
