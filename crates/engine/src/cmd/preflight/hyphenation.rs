@@ -350,6 +350,60 @@ mod tests {
     }
 
     #[test]
+    fn a_table_inside_a_hidden_note_is_not_quoted() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let frame = |s: &mut Session, y: u32, text: &str| {
+            let r = s.execute("frame.create", &json!({"rect": [72, y, 300, y + 100], "content": "text", "text": text})).unwrap();
+            designcraft_doc::StoryId(r["story"].as_u64().unwrap())
+        };
+        // Only import puts a table in a footnote, so its parts are made in frames and moved there.
+        let words = frame(&mut s, 400, GERMAN);
+        let table = frame(&mut s, 520, "");
+        s.execute("text.select", &json!({"story": table.0, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        let sid = frame(&mut s, 72, "ein");
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 3, "focus": 3})).unwrap();
+        s.execute("footnote.insert", &json!({"text": "ein"})).unwrap();
+        s.edit(|d, _| {
+            let mut cell = d.story(words).unwrap().clone();
+            cell.format_chars(0..cell.len(), |f| f.over.language = Some("German".into()));
+            cell.paras[0].para.hyphenate = Some(true);
+            cell.frames.clear();
+            let held = d.story(table).unwrap().clone();
+            let mut tables = held.tables.clone();
+            for t in tables.values_mut() {
+                let t = std::sync::Arc::make_mut(t);
+                cell.id = t.cells[0].text.id;
+                t.cells[0].text = cell.clone();
+            }
+            let note = &mut std::sync::Arc::make_mut(&mut d.story_mut(sid).unwrap().notes[0]).text;
+            note.text = held.text.clone();
+            note.paras = held.paras.clone();
+            note.tables = tables;
+            let words = d.story_mut(words).unwrap();
+            words.delete(0..words.len());
+            let table = d.story_mut(table).unwrap();
+            table.tables.clear();
+            table.delete(0..table.len());
+            Ok(())
+        })
+        .unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 3, "focus": 3})).unwrap();
+        let count = |s: &mut Session| {
+            let report = s.execute("preflight.run", &json!({})).unwrap();
+            report["issues"].as_array().unwrap().iter().filter(|i| i["kind"] == "hyphenationUnavailable").count()
+        };
+        assert_eq!(count(&mut s), 1);
+        let end = 3 + designcraft_doc::FOOTNOTE_REF.len_utf8();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 3, "focus": end})).unwrap();
+        s.execute("condition.new", &json!({"name": "Hidden"})).unwrap();
+        s.execute("condition.apply", &json!({"name": "Hidden"})).unwrap();
+        s.execute("condition.options", &json!({"name": "Hidden", "visible": false})).unwrap();
+        assert_eq!(count(&mut s), 0);
+    }
+
+    #[test]
     fn text_with_patterns_or_no_language_is_silent() {
         for language in ["German: 2006 Reform", "English: USA", "$ID/[No Language]"] {
             assert!(warnings(&[(language, GERMAN)], true).is_empty(), "{language}");

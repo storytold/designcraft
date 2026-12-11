@@ -437,6 +437,11 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
         let story_text = hyphenation::StoryText::new(d, story);
         unshown.extend(story_text.unshown_notes().map(std::ptr::from_ref));
         let set = !unshown.contains(&std::ptr::from_ref(story));
+        // What a left-out story holds (cells, notes) is left out with it.
+        if !set {
+            let held = story.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text));
+            unshown.extend(held.chain(story.notes.iter().chain(&story.endnotes).map(|n| &n.text)).map(std::ptr::from_ref));
+        }
         // The byte ranges its frames show, asked for at the first warning that names a frame.
         let mut shown = None;
         for (pi, pf) in story.paras.iter().enumerate() {
