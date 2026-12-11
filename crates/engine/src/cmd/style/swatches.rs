@@ -470,6 +470,11 @@ mod color_group_tests {
         assert!(s.execute("swatch.move", &json!({"swatches": ["[Black]"], "before": "A"})).is_err(), "special swatches stay");
         assert!(s.execute("swatch.move", &json!({"swatches": ["C"], "group": "Nope"})).is_err());
         assert!(s.execute("swatch.move", &json!({"swatches": ["C"], "before": "Nope"})).is_err(), "an unknown `before` is an error");
+        // A top-level move can't be anchored on a swatch that sits inside a colour group: nothing changes.
+        let (order, undo) = (s.doc().unwrap().doc.swatches.clone(), s.doc().unwrap().history.undo.len());
+        assert!(s.execute("swatch.move", &json!({"swatches": ["C"], "group": null, "before": "B"})).is_err(), "B is in G");
+        assert_eq!(s.doc().unwrap().doc.swatches, order, "the order is as it was");
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo, "no undo step");
         // A name given twice moves once, and nothing lands above the special swatches.
         s.execute("swatch.move", &json!({"swatches": ["B", "B"], "group": "G"})).unwrap();
         assert_eq!(s.doc().unwrap().doc.color_groups[0].swatches, ["A", "B"]);

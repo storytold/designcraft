@@ -489,7 +489,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     if let Some(b) = &before {
                         let found = match &group {
                             Some(g) => d.color_groups.iter().any(|x| x.name == *g && x.swatches.contains(b)),
-                            None => d.swatch(b).is_some(),
+                            // At the top level the anchor must be a loose swatch: one inside a group isn't beside the move.
+                            None => d.swatch(b).is_some() && !d.color_groups.iter().any(|x| x.swatches.contains(b)),
                         };
                         if !found {
                             return Err(bad("swatch.move", format!("no swatch `{b}` to move before")));
