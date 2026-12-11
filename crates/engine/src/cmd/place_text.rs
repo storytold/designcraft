@@ -1010,4 +1010,25 @@ mod pdf_page_tests {
             s.execute("file.place", &json!({"base64": b64, "name": "a.docx", "styleConflicts": "autoRename", "rect": [72, 520, 300, 600]})).unwrap();
         assert_eq!(placed(&s, &r), georgia("Normal_wrd_1"));
     }
+
+    #[test]
+    fn place_xls_workbook_as_table_and_reject_malformed() {
+        let book = craft_xls::testing::workbook(&[("Prices", vec![vec!["Item".into(), "Price".into()], vec!["Tea".into(), "3.5".into()]])]).unwrap();
+        let b64 = crate::cmd::base64_encode(&book);
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("file.place", &json!({"base64": b64, "name": "prices.xls"})).unwrap();
+        let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+        let st = s.doc().unwrap().doc.story(sid).unwrap();
+        let table = st.tables.values().next().expect("placed table");
+        assert_eq!((table.nrows(), table.ncols()), (2, 2));
+        assert_eq!(table.cell(0, 0).unwrap().text.text, "Item");
+        assert_eq!(table.cell(1, 1).unwrap().text.text, "3.5");
+
+        let stories_before = s.doc().unwrap().doc.stories.len();
+        let err =
+            s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(b"not an xls"), "name": "broken.xls"})).unwrap_err().to_string();
+        assert!(err.contains("can't read"), "unexpected error: {err}");
+        assert_eq!(s.doc().unwrap().doc.stories.len(), stories_before, "failed place leaves document unchanged");
+    }
 }

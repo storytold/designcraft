@@ -53,6 +53,7 @@ tempfile = { workspace = true }
 same-file = { workspace = true }
 
 [dev-dependencies]
+craft-xls = { workspace = true, features = ["test-support"] }
 designcraft-fonts = { workspace = true, features = ["testing"] }
 zip = { workspace = true }
 hayro-syntax = "0.7.2"

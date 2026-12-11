@@ -8,7 +8,7 @@ use designcraft_doc::{CharFormat, ParaFormat, Story, StoryId, Table};
 
 use crate::{ImportError, Imported};
 
-fn display(value: craft_xlsx::Value) -> String {
+pub(crate) fn display(value: craft_xlsx::Value) -> String {
     match value {
         craft_xlsx::Value::Empty => String::new(),
         craft_xlsx::Value::Number(n) => general(n),
@@ -151,15 +151,15 @@ pub fn records(bytes: &[u8], sheet: Option<&str>) -> Result<Vec<Vec<String>>, Im
     Ok(out)
 }
 
-pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
-    const MAX_TEXT_BYTES: usize = 64 << 20;
-    const MAX_COLLECTED_CELLS: usize = 400_000;
-    let (cells, cut, mut warnings) = sheet_cells(bytes, None, MAX_COLLECTED_CELLS, MAX_TEXT_BYTES)?;
+pub(crate) const MAX_PLACE_TEXT_BYTES: usize = 64 << 20;
+pub(crate) const MAX_PLACE_CELLS: usize = 400_000;
+
+pub(crate) fn table_from_cells(cells: Vec<(usize, usize, String)>, cut: bool, mut warnings: Vec<String>) -> Imported {
     if cut {
         warnings.push(format!(
             "the worksheet holds more than {} cells or {} MB of text: the rest was not read",
-            MAX_COLLECTED_CELLS,
-            MAX_TEXT_BYTES / (1 << 20)
+            MAX_PLACE_CELLS,
+            MAX_PLACE_TEXT_BYTES / (1 << 20)
         ));
     }
     if cells.is_empty() {
@@ -188,7 +188,12 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     let width = 72.0 * ncols_kept as f64;
     let table = Table::from_strings(1, &rows, width, &ParaFormat::default(), &CharFormat::default());
     story.insert_table(0, table);
-    Ok(Imported { story, para_styles: vec![], char_styles: vec![], warnings })
+    Imported { story, para_styles: vec![], char_styles: vec![], warnings }
+}
+
+pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
+    let (cells, cut, warnings) = sheet_cells(bytes, None, MAX_PLACE_CELLS, MAX_PLACE_TEXT_BYTES)?;
+    Ok(table_from_cells(cells, cut, warnings))
 }
 
 #[cfg(test)]
