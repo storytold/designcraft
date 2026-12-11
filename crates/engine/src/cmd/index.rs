@@ -334,6 +334,22 @@ mod tests {
     }
 
     #[test]
+    fn index_entry_skips_short_pages_for_a_tall_one() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 6, "facingPages": false})).unwrap();
+        s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Chapter.", "caret": true})).unwrap();
+        s.execute("index.addReference", &json!({"topic": "Giant"})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Index Level 1", "chars": {"size": 200}})).unwrap();
+        // Pages 2 to 5 are too short for the entry; page 6 holds it.
+        s.execute("layout.pageSize", &json!({"pages": [2, 3, 4, 5], "height": 250})).unwrap();
+        let r = s.execute("index.generate", &json!({"page": 1, "rect": [72, 72, 400, 80], "title": "", "sectionHeadings": false})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let frames = &d.story(StoryId(r["story"].as_u64().unwrap())).unwrap().frames;
+        assert_eq!((r["overset"].as_bool(), r["pagesAdded"].as_u64()), (Some(false), Some(0)), "{r}");
+        assert_eq!(d.page_of_item(*frames.last().unwrap()), Some(5), "the entry is set on the tall page");
+    }
+
+    #[test]
     fn index_text_no_page_can_hold_stays_overset_without_adding_pages() {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 1})).unwrap();

@@ -279,6 +279,11 @@ fn same_rect(a: Rect, b: Rect) -> bool {
     [a.x0 - b.x0, a.y0 - b.y0, a.x1 - b.x1, a.y1 - b.y1].iter().all(|v| v.abs() < 0.01)
 }
 
+/// Whether two sets of frame rectangles agree in count and in the width and height of each.
+fn same_shape(a: &[Rect], b: &[Rect]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| ((a.x1 - a.x0) - (b.x1 - b.x0)).abs() < 0.01 && ((a.y1 - a.y0) - (b.y1 - b.y0)).abs() < 0.01)
+}
+
 /// Thread new frames until the story fits: first into the columns after the last frame's column
 /// on its page (when it sits in one), then one frame per column on each page that follows it,
 /// whatever else the page holds, and on each page it adds at the end of the document, as InDesign
@@ -371,7 +376,15 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
         let Some(at) = overset else { break };
         idle = if cut.replace((at, rows)) == Some((at, rows)) { idle + 1 } else { 0 };
         if spare && idle >= 3 {
-            return Err(bad(cmd, "the rest of the text fits on no page"));
+            // Pages of one shape that took nothing more won't take it: look on, past them, for an
+            // existing page of another shape (a taller one), before giving up.
+            let tried = d.story(sid).and_then(|s| s.frames.last()).and_then(|f| d.page_of_item(*f)).unwrap_or(0);
+            let shape = flow_rects(d, dir, vertical, tried);
+            let other =
+                (following.max(tried + 1)..d.page_count()).find(|&to| free(d, tried, to) && !same_shape(&flow_rects(d, dir, vertical, to), &shape));
+            let Some(to) = other else { return Err(bad(cmd, "the rest of the text fits on no page")) };
+            following = to;
+            idle = 0;
         }
         let len = d.story(sid).map_or(0, |s| s.len());
         // Frames still needed at the rate the full ones are filled, plus one per frame the text
