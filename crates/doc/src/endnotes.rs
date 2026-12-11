@@ -155,6 +155,14 @@ impl crate::Document {
         self.endnote_text_spans(sid).1.into_iter().find(|(o, n, _)| (*o, *n) == (owner, id)).map(|(_, _, r)| r)
     }
 
+    /// Where each endnote's text is in the endnote frame's text, (story, endnote id, range), while the frame shows the
+    /// endnotes as they are; empty without an endnote frame, or when it doesn't.
+    pub fn endnote_frame_spans(&self) -> Vec<(StoryId, u64, std::ops::Range<usize>)> {
+        let Some(sid) = self.endnote_story else { return Vec::new() };
+        let (listed, spans) = self.endnote_text_spans(sid);
+        if self.stories.get(&sid).is_some_and(|st| st.text == listed.text) { spans } else { Vec::new() }
+    }
+
     /// [`Self::endnote_text`] and where each endnote's text is in it: (story, endnote id, range).
     fn endnote_text_spans(&self, id: StoryId) -> (Story, Vec<(StoryId, u64, std::ops::Range<usize>)>) {
         let mut spans = Vec::new();
@@ -252,10 +260,21 @@ impl crate::Document {
         let p = match caret.and_then(|c| c.checked_sub(nl)).filter(|q| places.contains(q)) {
             Some(q) => q,
             None => {
-                // No caret to tell: keep the edit only if it is in the same endnote wherever it was.
+                // No caret to tell (Find/Change leaves its text selected): keep the edit only if it leaves the endnote
+                // the same wherever it was. Places alike in the frame can differ in the endnote, where a space the
+                // frame shows may be a return: then the edit is dropped rather than risk the wrong one.
                 let Some(&q) = places.last() else { return };
-                let n = note_of(q);
-                if n.is_none() || places.iter().any(|&o| note_of(o) != n) {
+                let Some(n) = note_of(q) else { return };
+                let (owner, id, r) = &spans[n];
+                let Some(stored) = before.stories.get(owner).and_then(|st| st.endnote(*id)).map(|e| &e.text.text) else {
+                    return;
+                };
+                let after = |o: usize| {
+                    let rel = o - r.start;
+                    stored.get(..rel).zip(stored.get(rel + dl..)).map(|(a, b)| format!("{a}{}{b}", &cur.text[o..o + nl]))
+                };
+                let want = after(q);
+                if want.is_none() || places.iter().any(|&o| note_of(o) != Some(n) || after(o) != want) {
                     return;
                 }
                 q
