@@ -5,6 +5,7 @@ use super::html::Block;
 #[cfg(test)]
 use super::markup::xml_text;
 use super::*;
+use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, XrefTargets};
 
 /// Whether an EPUB chapter file starts before a paragraph of `style` (Split Document): never
 /// when it's off, before each paragraph of the one style it names, or before each paragraph of
@@ -104,7 +105,13 @@ pub(crate) fn toc_entries(
     languages: &mut BTreeMap<String, String>,
 ) -> Vec<(String, String, u8)> {
     let pc = para_classes(&doc.styles);
-    let label = |t: &str| -> String { t.chars().filter(|c| !is_marker(*c)).take(80).collect::<String>().trim().to_string() };
+    let label = |t: &str| -> String {
+        let shown = t.chars().filter(|c| !is_marker(*c)).map(|c| if c == '\t' { ' ' } else { c });
+        shown.take(80).collect::<String>().trim().to_string()
+    };
+    let starts = doc.number_starts();
+    let mut left = MAX_GENERATED_BYTES;
+    let targets = XrefTargets::new(doc);
     let mut headings = Vec::new();
     let mut firsts = Vec::new();
     for (k, b) in order.iter().enumerate() {
@@ -116,24 +123,35 @@ pub(crate) fn toc_entries(
         let Some(st) = doc.story(*sid) else { continue };
         let spans = doc.visible_spans(st);
         // Once per story: finding them again for each entry would be quadratic.
-        let paras = st.para_ranges();
+        let ranges = st.para_ranges();
         let runs: Vec<_> = st.runs().collect();
-        let first = paras.iter().enumerate().map(|(pi, r)| (pi, label(&Document::visible_text(st, &spans, r.clone())))).find(|(_, t)| !t.is_empty());
-        if let Some((pi, first)) = first {
-            let target = format!("s{k}");
-            if let Some(tag) = paragraph_language(doc, st, &paras, &runs, pi, root) {
-                languages.insert(target.clone(), tag);
-            }
-            firsts.push((target, first, 1));
-        }
-        for (pi, r) in paras.iter().enumerate() {
+        let mut labels = ListLabels::new(doc, st, &ranges);
+        let xrefs = StoryXrefs::new(st);
+        let mut first = true;
+        for (pi, r) in ranges.iter().enumerate() {
             let Some(pf) = st.paras.get(pi) else { continue };
             let (tag, _) = export_mapping(&doc.styles, &pf.style, false, &pc);
-            let Some(level) = heading_level(tag).filter(|l| *l <= 3) else { continue };
-            let text = label(&Document::visible_text(st, &spans, r.clone()));
-            if !text.is_empty() {
+            let level = heading_level(tag).filter(|l| *l <= 3);
+            let number = labels.next(pi, r, first || level.is_some(), &|| &starts);
+            if !first && level.is_none() {
+                continue;
+            }
+            let text = xrefs.visible_text(&targets, &spans, r.clone(), &|| &starts, &mut left);
+            if label(&text).is_empty() {
+                continue;
+            }
+            let text = label(&(number.unwrap_or_default() + &text));
+            if first {
+                let target = format!("s{k}");
+                if let Some(tag) = paragraph_language(doc, st, &ranges, &runs, pi, root) {
+                    languages.insert(target.clone(), tag);
+                }
+                firsts.push((target, text.clone(), 1));
+                first = false;
+            }
+            if let Some(level) = level {
                 let target = format!("s{k}-p{pi}");
-                if let Some(tag) = paragraph_language(doc, st, &paras, &runs, pi, root) {
+                if let Some(tag) = paragraph_language(doc, st, &ranges, &runs, pi, root) {
                     languages.insert(target.clone(), tag);
                 }
                 headings.push((target, text, level));

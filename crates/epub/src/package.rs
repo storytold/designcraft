@@ -6,8 +6,9 @@ use super::fonts::font_file;
 use super::html::{Body, body_html};
 use super::markup::{EpubError, language_tag, story_markup, xml_attr, xml_text};
 use super::nav::tag_languages;
-use super::story_writer::{MAX_DEPTH, MAX_VARIABLE_BYTES, expand_variables, visible_table};
+use super::story_writer::{MAX_DEPTH, expand_variables, visible_table};
 use super::{BTreeMap, Block, Document, EpubOptions, reading_order};
+use designcraft_doc::generated::MAX_GENERATED_BYTES;
 use designcraft_doc::story::TABLE_ANCHOR;
 use designcraft_doc::{ENDNOTE_REF, FOOTNOTE_REF, Story};
 
@@ -21,7 +22,7 @@ pub fn contents_title(language: &str) -> &'static str {
 /// none of it names one.
 fn text_language<'a>(doc: &Document, stories: impl Iterator<Item = &'a Story>) -> Option<&'static str> {
     let mut chars = BTreeMap::new();
-    let mut left = MAX_VARIABLE_BYTES;
+    let mut left = MAX_GENERATED_BYTES;
     for story in stories {
         count_languages(doc, story, 0, &mut chars, &mut left);
     }

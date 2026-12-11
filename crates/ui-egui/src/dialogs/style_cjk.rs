@@ -163,15 +163,32 @@ pub(super) fn kinsoku_sets(doc: &designcraft_doc::Document) -> Vec<Kinsoku> {
     sets
 }
 
-/// IDML's names for "no mojikumi set".
-fn mojikumi_value(v: &str) -> &str {
-    if matches!(v, "Nothing" | "None") { "" } else { v }
+/// The built-in mojikumi sets (`designcraft_doc::mojikumi::Rules`) and their labels.
+pub(crate) const BUILT_IN_MOJIKUMI: &[(&str, &str)] = &[
+    ("LineEndAllOneHalfEmEnum", "Half-Width Line-End Punctuation"),
+    ("LineEndAllOneEmEnum", "Full-Width Line-End Punctuation"),
+    ("SimpChineseDefault", "Simplified Chinese Punctuation"),
+    ("TradChineseDefault", "Traditional Chinese Punctuation"),
+];
+
+/// A paragraph's mojikumi value as the menu has it: IDML's names for "no mojikumi set" are the
+/// empty value, and its other names for a built-in set are that set.
+pub(super) fn mojikumi_value(v: &str) -> &str {
+    match v.trim_start_matches("$ID/") {
+        "Nothing" | "None" => "",
+        "kMojikumiDefaultName1" => "LineEndAllOneHalfEmEnum",
+        "kMojikumiDefaultName10" => "LineEndAllOneEmEnum",
+        name if BUILT_IN_MOJIKUMI.iter().any(|b| b.0 == name) => name,
+        _ => v,
+    }
 }
 
-/// The Mojikumi Set menu as (value, label): none (empty label), the document's sets, and the
-/// `current` value when it names a set the document doesn't define (kept as imported).
+/// The Mojikumi Set menu as (value, label): none (empty label), the built-in sets (labels to
+/// translate), the document's sets, and the `current` value when it names a set the document
+/// doesn't define (kept as imported).
 pub(super) fn mojikumi_sets(doc: &designcraft_doc::Document, current: &str) -> Vec<(String, String)> {
     let mut out = vec![(String::new(), String::new())];
+    out.extend(BUILT_IN_MOJIKUMI.iter().map(|(value, label)| ((*value).to_owned(), (*label).to_owned())));
     for t in &doc.styles.mojikumi_tables {
         let v = format!("MojikumiTable/{}", t.name);
         if !out.iter().any(|o| o.0 == v) {
@@ -183,6 +200,11 @@ pub(super) fn mojikumi_sets(doc: &designcraft_doc::Document, current: &str) -> V
         out.push((current.to_string(), current.trim_start_matches("MojikumiTable/").trim_start_matches("$ID/").to_string()));
     }
     out
+}
+
+/// Whether `value` is a built-in mojikumi set, whose label is translated.
+pub(super) fn mojikumi_built_in(value: &str) -> bool {
+    BUILT_IN_MOJIKUMI.iter().any(|b| b.0 == value)
 }
 
 #[cfg(test)]
@@ -200,6 +222,33 @@ mod tests {
         app.run("text.select", json!({"story": r["story"], "anchor": 0, "focus": 2})).unwrap();
         app.run("style.paragraph.apply", json!({"name": "Body"})).unwrap();
         app
+    }
+
+    /// The Mojikumi Set menu offers the built-in sets, each one the composer applies, before the
+    /// document's own; a paragraph that has one under IDML's other name shows it as that set.
+    #[test]
+    fn the_mojikumi_menu_offers_the_built_in_sets() {
+        let app = app_with_text();
+        let mut doc = (*app.session.active().unwrap().doc).clone();
+        doc.styles_mut().mojikumi_tables.push(designcraft_doc::cjk::MojikumiTable { name: "House".into(), ..Default::default() });
+        let menu = mojikumi_sets(&doc, "");
+        let built_in: Vec<_> = menu.iter().filter(|(v, _)| mojikumi_built_in(v)).collect();
+        // Every built-in set, in the order they are listed.
+        let listed: Vec<_> = built_in.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
+        assert_eq!(listed, BUILT_IN_MOJIKUMI, "{menu:?}");
+        for (value, label) in &built_in {
+            assert!(matches!(designcraft_doc::mojikumi::Rules::resolve(&doc.styles, value), Ok(Some(_))), "{value} is applied");
+            assert!(!label.is_empty() && label != value, "{value} has a name of its own");
+        }
+        let at = |value: &str| menu.iter().position(|(v, _)| v == value);
+        assert!(at("MojikumiTable/House") > at(built_in[built_in.len() - 1].0.as_str()), "the document's sets follow: {menu:?}");
+        assert_eq!(menu[0].0, "", "None first");
+        // The same set under the name an IDML file may give it is not a second entry.
+        let named = mojikumi_sets(&doc, "$ID/kMojikumiDefaultName1");
+        assert_eq!(named, menu);
+        assert!(mojikumi_built_in(mojikumi_value("$ID/kMojikumiDefaultName1")));
+        // A set the document doesn't define is kept, shown by its name.
+        assert_eq!(mojikumi_sets(&doc, "MojikumiTable/Gone").last().map(|(v, l)| (v.as_str(), l.as_str())), Some(("MojikumiTable/Gone", "Gone")));
     }
 
     /// The list model, not painted labels: the section list scrolls, so lower rows may be clipped.
