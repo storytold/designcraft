@@ -5357,6 +5357,57 @@ fn text_frame_with_both_body_and_path_text_keeps_body() {
     assert!(warnings.iter().any(|w| w.contains("type on path") && w.contains("dropping path text")), "warns about dropped path text: {:?}", warnings);
 }
 
+/// A TextFrame whose own story holds only a table, with a TextPath child naming another story:
+/// the table is body content, so the frame keeps it and the path text is dropped with a warning.
+#[test]
+fn text_frame_with_only_a_table_and_a_text_path_keeps_the_table() {
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+  <idPkg:Story src="Stories/Story_body.xml"/>
+  <idPkg:Story src="Stories/Story_path.xml"/>
+  <idPkg:Spread src="Spreads/Spread_s.xml"/>
+</Document>"#;
+    let spread = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Spread Self="s">
+    <Page Self="p" GeometricBounds="0 0 400 400" ItemTransform="1 0 0 1 0 0"/>
+    <TextFrame Self="f" ParentStory="body">
+      <Properties><PathGeometry><GeometryPathType PathOpen="true"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="300 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <TextPath Self="tp" ParentStory="path" PathAlignment="CenterPathAlignment" StartBracket="12"/>
+    </TextFrame>
+  </Spread>
+</idPkg:Spread>"#;
+    let body = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="body"><ParagraphStyleRange><CharacterStyleRange><Table Self="tb" StartRowFillCount="1">
+    <Row Self="r0" Name="0"/><Column Self="c0" Name="0"/><Cell Self="ce" Name="0:0"/></Table></CharacterStyleRange></ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let path_text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+  <Story Self="path"><ParagraphStyleRange><CharacterStyleRange><Content>Along</Content></CharacterStyleRange></ParagraphStyleRange></Story>
+</idPkg:Story>"#;
+    let imported = import_idml_report(
+        &zip_files(&[
+            ("designmap.xml", designmap),
+            ("Spreads/Spread_s.xml", spread),
+            ("Stories/Story_body.xml", body),
+            ("Stories/Story_path.xml", path_text),
+        ]),
+        &|_| None,
+    )
+    .unwrap();
+    let d = imported.document;
+    let item = &d.spreads[0].items[0];
+    let tf = item.text_frame().expect("the frame is a text frame");
+    let story = &d.stories[&tf.story];
+    assert!(!story.tables.is_empty(), "the frame keeps its table");
+    assert!(story.frames.contains(&item.id), "the frame is threaded into the body story");
+    assert!(tf.options.path.is_none(), "the path text is dropped");
+    assert!(imported.warnings.iter().any(|w| w.contains("type on path") && w.contains("dropping path text")), "{:?}", imported.warnings);
+}
+
 /// A TextFrame whose TextPath child names the frame's own, non-empty story: the text is
 /// set along the path, not in the frame's rectangle, and the frame stays in the thread.
 #[test]
