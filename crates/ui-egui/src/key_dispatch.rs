@@ -88,8 +88,11 @@ impl Dispatcher {
         for (i, event) in events.into_iter().enumerate() {
             match &event {
                 Event::Key { pressed: true, repeat: false, .. } => {
+                    let raw_in = key_input(&event, platform, input);
                     let text = press_text.get(i).and_then(Option::as_deref).unwrap_or("");
-                    let key_in = self.layout.adjust(key_input(&event, platform, input), text);
+                    // Layout::adjust maps Cmd chords on physical Period/Comma to Period/Comma unconditionally,
+                    // which would clobber layouts that place a letter there (e.g. Dvorak V on Period, W on Comma).
+                    let key_in = if raw_in.mods.cmd && raw_in.typed.is_some_and(Key::is_letter) { raw_in } else { self.layout.adjust(raw_in, text) };
                     let held = key_in.mods;
                     if let Some(chord) = self.layout.resolve(&key_in) {
                         let plain_clip = is_plain_clipboard(chord.key, chord.mods);
@@ -413,6 +416,63 @@ mod tests {
             }
             assert_eq!(run(EguiKey::Semicolon, EguiKey::Semicolon, cmd, &Active::NONE), ["view.guides"]);
             assert_eq!(run(EguiKey::Colon, EguiKey::Semicolon, cmd_shift, &Active::NONE), ["view.snapToGuides"]);
+        }
+    }
+
+    /// Layouts that place a letter on the physical Period or Comma key (such as Dvorak V on Period
+    /// and W on Comma) keep their logical letter shortcut and do not lose a following web Paste event.
+    #[test]
+    fn logical_letters_on_physical_period_and_comma_keep_letter_shortcuts_and_paste() {
+        for platform in [Platform::Linux, Platform::Mac] {
+            let cmd = Mods::CMD.to_egui(platform);
+            let cmd_shift = Mods { cmd: true, shift: true, ..Mods::NONE }.to_egui(platform);
+
+            // Bound Cmd/Ctrl+Shift+V runs pasteWithoutFormatting instead of type.sizeUp.
+            let km = Keymap::new(
+                vec![
+                    CommandDef::new("type.sizeUp", "Increase Point Size", Scope::app()).with_default(Binding::parse("Cmd+Shift+.").unwrap()),
+                    CommandDef::new("edit.pasteWithoutFormatting", "Paste without Formatting", Scope::app())
+                        .with_default(Binding::parse("Cmd+Shift+V").unwrap()),
+                    CommandDef::new("file.close", "Close", Scope::app()).with_default(Binding::parse("Cmd+W").unwrap()),
+                ],
+                Scopes::new(),
+                platform,
+            );
+            let mut d = Dispatcher::new();
+            let mut input = InputState::default();
+            input.events = vec![
+                Event::Key { key: EguiKey::V, physical_key: Some(EguiKey::Period), pressed: true, repeat: false, modifiers: cmd_shift },
+                Event::Paste("clip".into()),
+            ];
+            let hits: Vec<String> = d.dispatch_filtered(&mut input, &km, &Active::NONE, |_| true).into_iter().map(|h| h.command.id).collect();
+            assert_eq!(hits, ["edit.pasteWithoutFormatting"], "{platform:?}: logical V on physical Period must run Cmd/Ctrl+Shift+V");
+
+            // Plain Cmd/Ctrl+V on physical Period keeps its web Paste event intact.
+            let mut input = InputState::default();
+            let plain_v = Event::Key { key: EguiKey::V, physical_key: Some(EguiKey::Period), pressed: true, repeat: false, modifiers: cmd };
+            input.events = vec![plain_v.clone(), Event::Paste("clip".into())];
+            let hits = d.dispatch_filtered(&mut input, &km, &Active::NONE, |_| true);
+            assert!(hits.is_empty(), "{platform:?}: plain Cmd/Ctrl+V on physical Period must not fire a shortcut");
+            assert_eq!(input.events, [plain_v, Event::Paste("clip".into())]);
+
+            // Unbound Cmd/Ctrl+Shift+V on physical Period must not fall back to type.sizeUp or drop Paste.
+            let km_without_v = Keymap::new(
+                vec![CommandDef::new("type.sizeUp", "Increase Point Size", Scope::app()).with_default(Binding::parse("Cmd+Shift+.").unwrap())],
+                Scopes::new(),
+                platform,
+            );
+            let mut input = InputState::default();
+            let shift_v = Event::Key { key: EguiKey::V, physical_key: Some(EguiKey::Period), pressed: true, repeat: false, modifiers: cmd_shift };
+            input.events = vec![shift_v.clone(), Event::Paste("clip".into())];
+            let hits = d.dispatch_filtered(&mut input, &km_without_v, &Active::NONE, |_| true);
+            assert!(hits.is_empty(), "{platform:?}: unbound Cmd/Ctrl+Shift+V on physical Period must not run type.sizeUp");
+            assert_eq!(input.events, [shift_v, Event::Paste("clip".into())]);
+
+            // Logical W on physical Comma still runs Cmd/Ctrl+W.
+            let mut input = InputState::default();
+            input.events = vec![Event::Key { key: EguiKey::W, physical_key: Some(EguiKey::Comma), pressed: true, repeat: false, modifiers: cmd }];
+            let hits: Vec<String> = d.dispatch_filtered(&mut input, &km, &Active::NONE, |_| true).into_iter().map(|h| h.command.id).collect();
+            assert_eq!(hits, ["file.close"], "{platform:?}: logical W on physical Comma must run Cmd/Ctrl+W");
         }
     }
 }
