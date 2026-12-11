@@ -522,7 +522,7 @@ impl DesignApp {
     pub fn open_named_file(&mut self, cmd: &str, params: Value, file: String) -> Result<Value, String> {
         let r = self.run(cmd, params);
         if let Err(e) = &r {
-            let title = if cmd == "file.place" || cmd == "place.load" { "Can't Place the File" } else { "Can't Open the File" };
+            let title = if matches!(cmd, "file.place" | "place.load" | "place.styles") { "Can't Place the File" } else { "Can't Open the File" };
             if self.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange") {
                 self.session.reset_find_scope();
             }
@@ -1349,6 +1349,23 @@ pub(crate) mod browser_import_tests {
         app.run("app.placeWithOptions", json!({"path": path})).unwrap();
         assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("pdfImport"));
         assert!(app.session.doc().unwrap().doc.assets.is_empty(), "nothing is placed before the page is chosen");
+    }
+
+    /// Place with Import Options shows the "Can't Place the File" alert when style discovery fails
+    /// on an unreadable `.doc` (as `place_path` does), in addition to the status-line error.
+    #[test]
+    fn place_with_options_alerts_when_doc_style_discovery_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.doc").to_string_lossy().to_string();
+        std::fs::write(&path, b"\xD0\xCF\x11\xE0bad").unwrap();
+        let mut app = app();
+        let err = app.run("app.placeWithOptions", json!({"path": path})).unwrap_err();
+        let dialog = app.ui.dialog.as_ref().expect("failed style discovery must show an alert");
+        assert_eq!(dialog.id, "alert");
+        assert_eq!(dialog.fields["title"], "Can't Place the File");
+        assert_eq!(dialog.fields["file"], "broken.doc");
+        assert_eq!(dialog.fields["message"], err);
+        assert!(app.ui.status.contains(&err), "status line keeps the error: {}", app.ui.status);
     }
 
     /// A PDF first in a native batch joins the cursor like the rest; the selected frame keeps its

@@ -22,7 +22,7 @@ Shortcuts on this page use Ctrl. On macOS, use Cmd instead of Ctrl.
 |----------|---------------------------------------------------------------------------------|
 | Images   | png, jpg, jpeg, gif, webp, tif, tiff, bmp, psd, svg                             |
 | Vector   | pdf, ai, eps                                                                    |
-| Text     | txt, docx, doc, rtf, md                                                         |
+| Text     | txt, docx, rtf, md                                                              |
 | Table    | xlsx (placed as a table)                                                        |
 | Layout   | idml, designcraft (one page's objects, placed as a group)                       |
 | Media    | mp4, m4v, mov, webm, mp3, m4a, wav, ogg (placed in a media frame)               |
@@ -40,7 +40,7 @@ A PDF with one page is placed without this dialog.
 
 ## Place Word or RTF text with your styles
 
-**File**, then **Place with Import Options…** (Ctrl+Shift+D) opens an **Import Options** dialog for `.docx`, `.doc` and `.rtf` files, where you can map the file's styles to your document's styles before the text lands. For other file types it places the file straight away.
+**File**, then **Place with Import Options…** (Ctrl+Shift+D) opens an **Import Options** dialog for `.docx` and `.rtf` files, where you can map the file's styles to your document's styles before the text lands. For other file types it places the file straight away.
 
 ## If a file cannot be placed
 
