@@ -2152,4 +2152,47 @@ fn jxl_container_exif_resolution_uses_codestream_orientation_and_reads_brob() {
     assert_eq!(raster_resolution(&compressed), Some((300.0, 150.0)));
     let (bw, bh) = natural_size(&compressed).expect("brob container natural size");
     assert!((bw - nw).abs() < 1e-6 && (bh - nh).abs() < 1e-6, "{bw} × {bh}");
+
+    // Header-only JXL probing (no frame pixel data at all):
+    // Build a bare codestream header with raw 20000×12000 and codestream orientation 6 (90° CW).
+    let mut bits = Vec::new();
+    let push_bits = |bits: &mut Vec<u8>, mut v: u32, n: usize| {
+        for _ in 0..n {
+            bits.push((v & 1) as u8);
+            v >>= 1;
+        }
+    };
+    push_bits(&mut bits, 0, 1); // div8 = false
+    push_bits(&mut bits, 2, 2); // height selector = 18-bit (1 + u(18))
+    push_bits(&mut bits, 12000 - 1, 18); // raw_h = 12000
+    push_bits(&mut bits, 0, 3); // ratio = 0 (explicit width)
+    push_bits(&mut bits, 2, 2); // width selector = 18-bit
+    push_bits(&mut bits, 20000 - 1, 18); // raw_w = 20000
+    push_bits(&mut bits, 0, 1); // all_default = false
+    push_bits(&mut bits, 1, 1); // extra_fields = true
+    push_bits(&mut bits, 6 - 1, 3); // codestream orientation = 6
+    let mut header_only = vec![0xFF, 0x0A];
+    for chunk in bits.chunks(8) {
+        let mut byte = 0u8;
+        for (i, &b) in chunk.iter().enumerate() {
+            byte |= b << i;
+        }
+        header_only.push(byte);
+    }
+    // Split across two `jxlp` boxes to exercise partial-codestream container assembly.
+    let mut jxlp0 = 0u32.to_be_bytes().to_vec();
+    jxlp0.extend_from_slice(&header_only[..4]);
+    let mut jxlp1 = (1u32 | 0x8000_0000).to_be_bytes().to_vec();
+    jxlp1.extend_from_slice(&header_only[4..]);
+    let oriented_container = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"Exif", &exif_box), (b"jxlp", &jxlp0), (b"jxlp", &jxlp1)]);
+    // Orientation 6 transposes raw 20000×12000 -> 12000×20000 (240 Mpx <= 256 Mpx) and swaps DPI 300×150 -> 150×300,
+    // without decoding any pixels (there is no frame payload in `header_only`).
+    assert_eq!(pixel_size(&oriented_container), Some((12000, 20000)));
+    assert!(!too_large_to_decode(&oriented_container));
+    assert_eq!(raster_resolution(&oriented_container), Some((150.0, 300.0)));
+    assert_eq!(natural_size(&oriented_container), Some((12000.0 * 72.0 / 150.0, 20000.0 * 72.0 / 300.0)));
+
+    // Large-window Brotli `brob` stream (WBITS 1,000,001 = 0x11) is refused cleanly.
+    let bad_brob = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"brob", b"Exif\x11\0\0\0"), (b"jxlc", &codestream)]);
+    assert_eq!(raster_resolution(&bad_brob), None);
 }

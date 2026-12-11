@@ -709,5 +709,26 @@ mod pptx_tests {
         let back = designcraft_idml::import_idml(&idml).unwrap();
         assert_eq!(back.assets.len(), 2);
         assert!(back.assets.values().all(|a| a.mime == "image/jxl"), "expected image/jxl after IDML round-trip: {:?}", back.assets);
+
+        // 3. An anchored JXL graphic in a text frame triggers jxlPdfConversion while its host prints.
+        let mut s2 = Session::new();
+        s2.execute("file.new", &json!({"pages": 1, "width": 300, "height": 200})).unwrap();
+        let host = s2.execute("frame.create", &json!({"rect": [20, 20, 280, 180], "content": "text", "text": "Before after."})).unwrap();
+        let host_id = host["id"].as_u64().unwrap();
+        let placed = s2.execute("file.place", &json!({"base64": page_jxl["base64"], "name": "inline.jxl", "x": 20, "y": 20, "width": 40})).unwrap();
+        let placed_id = placed["id"].as_u64().unwrap();
+        let sid = s2.doc().unwrap().doc.item(designcraft_doc::ItemId(host_id)).unwrap().text_frame().unwrap().story;
+        s2.execute("anchored.insert", &json!({"ids": [placed_id], "story": sid.0, "pos": 7})).unwrap();
+        let pre_anchored = s2.execute("preflight.run", &json!({})).unwrap();
+        assert!(
+            pre_anchored["issues"].as_array().unwrap().iter().any(|i| i["kind"] == "jxlPdfConversion" && i["item"].as_u64() == Some(placed_id)),
+            "expected jxlPdfConversion warning for anchored JXL graphic in {pre_anchored}"
+        );
+        s2.execute("object.attributes", &json!({"ids": [host_id], "nonprinting": true})).unwrap();
+        let pre_nonprinting = s2.execute("preflight.run", &json!({})).unwrap();
+        assert!(
+            !pre_nonprinting["issues"].as_array().unwrap().iter().any(|i| i["kind"] == "jxlPdfConversion"),
+            "nonprinting host frame should suppress anchored jxlPdfConversion in {pre_nonprinting}"
+        );
     }
 }

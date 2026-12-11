@@ -10,6 +10,7 @@ pub use craft_svg::tree::usvg;
 pub mod colour;
 mod eps;
 mod jpeg;
+mod jxl;
 mod psd;
 mod resolution;
 mod tiff_reduced;
@@ -372,6 +373,9 @@ pub fn pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
         let header = craft_psd::header::Header::from_bytes(bytes).ok()?;
         return Some((header.width, header.height));
     }
+    if is_jxl(bytes) {
+        return jxl::probe_header(bytes).map(|h| (h.width, h.height));
+    }
     craft_image_codecs::probe_size(bytes)
         .ok()
         .or_else(|| craft_image_codecs::inspect_raster(bytes).ok().flatten().map(|image| (image.width, image.height)))
@@ -387,13 +391,8 @@ const MAX_RGBA_BYTES: u64 = 1 << 30;
 /// Whether a raster's header gives it more pixels than [`decode_rgba`] decodes.
 pub fn too_large_to_decode(bytes: &[u8]) -> bool {
     // `image` limits only its own output, which can be a quarter of the RGBA copy or less.
-    // JPEG XL has no header-only size probe in `craft-image-codecs`, and `pixel_size` falls back
-    // to a full decode bounded by `decode_options()`, so skip that fallback here to avoid decoding
-    // every valid JPEG XL image twice.
-    let dims = if is_psd(bytes) {
+    let dims = if is_psd(bytes) || is_jxl(bytes) {
         pixel_size(bytes)
-    } else if is_jxl(bytes) {
-        craft_image_codecs::probe_allocation_size(bytes).ok()
     } else {
         craft_image_codecs::probe_allocation_size(bytes).ok().or_else(|| pixel_size(bytes))
     };
