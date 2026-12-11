@@ -697,6 +697,12 @@ impl Session {
     pub fn active(&self) -> Option<&DocState> {
         self.active.and_then(|i| self.docs.get(i))
     }
+    /// Whether the caret `sel` is where End last put it at a soft line break, still on the line End
+    /// was pressed on (nothing has moved or changed since).
+    pub fn line_end_held(&self, sel: designcraft_doc::TextSel) -> bool {
+        let rev = self.active().map(|st| st.revision);
+        self.line_end_caret.is_some_and(|(c, r)| c == sel && Some(r) == rev)
+    }
     pub fn active_mut(&mut self) -> Option<&mut DocState> {
         self.active.and_then(|i| self.docs.get_mut(i))
     }

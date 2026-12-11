@@ -44,3 +44,28 @@ fn a_line_end_caret_is_forgotten_once_anything_else_happens() {
     s.execute("text.select", &json!({"story": sid, "anchor": first_end, "focus": first_end})).unwrap();
     assert_eq!(mv(&mut s, "lineStart"), first_end);
 }
+
+#[test]
+fn up_and_the_drawn_caret_stay_on_the_line_end_was_pressed_on() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let text = "supercalifragilisticexpialidocious".repeat(4);
+    let r = s.execute("frame.create", &json!({"rect": [72, 72, 120, 400], "content": "text", "text": text})).unwrap();
+    let sid = r["story"].as_u64().unwrap();
+    let mv = |s: &mut Session, dir: &str| s.execute("text.move", &json!({"dir": dir})).unwrap()["pos"].as_u64().unwrap() as usize;
+
+    s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+    let first_end = mv(&mut s, "lineEnd");
+    let sel = s.doc().unwrap().selection.text.unwrap();
+    assert!(s.line_end_held(sel));
+    // The caret is drawn on the first line, which has no line above it: Up stays, and the caret is
+    // on the first line's row, not the next one's.
+    let drawn = |s: &Session, held: bool| {
+        let st = s.doc().unwrap();
+        let cs = s.cache.get(&st.doc, designcraft_doc::StoryId(sid), None);
+        designcraft_compose::caret_held(&cs, first_end, held).unwrap().2
+    };
+    assert!(drawn(&s, true) < drawn(&s, false), "held, the caret is on the line above");
+    assert_eq!(mv(&mut s, "up"), first_end, "Up from the end of the first line has no line above");
+    assert!(!s.line_end_held(sel));
+}

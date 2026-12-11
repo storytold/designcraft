@@ -498,7 +498,7 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        "up" | "down" => vertical(&cs, pos, dir == "up").unwrap_or(pos),
+        "up" | "down" => vertical(&cs, pos, dir == "up", held).unwrap_or(pos),
         "lineStart" => line_of(&cs, pos, held).map(|l| l.0).unwrap_or(0),
         "lineEnd" => match line_end(&cs, &text, pos, held) {
             Some((p, ambiguous)) => {
@@ -555,12 +555,14 @@ fn line_end(cs: &compose::ComposedStory, text: &str, pos: usize, held: bool) -> 
     Some((end, true))
 }
 
-fn vertical(cs: &compose::ComposedStory, pos: usize, up: bool) -> Option<usize> {
-    let (fi, x, caret_y, _, _) = compose::caret(cs, pos)?;
+fn vertical(cs: &compose::ComposedStory, pos: usize, up: bool, held: bool) -> Option<usize> {
+    let (fi, x, caret_y, _, _) = compose::caret_held(cs, pos, held)?;
     let lines: Vec<(usize, &compose::Line)> = cs.frames.iter().enumerate().flat_map(|(i, f)| f.lines.iter().map(move |l| (i, l))).collect();
     // Match the line by the bytes it owns. A warichu caret sits on a small-line baseline, so it
     // does not equal the parent line's baseline.
-    let cur = lines.iter().position(|(i, l)| *i == fi && pos >= l.range.start && pos <= l.range.end && (pos < l.range.end || l.last_in_para))?;
+    let cur = held.then(|| lines.iter().position(|(i, l)| *i == fi && l.range.end == pos && l.range.start < pos)).flatten().or_else(|| {
+        lines.iter().position(|(i, l)| *i == fi && pos >= l.range.start && pos <= l.range.end && (pos < l.range.end || l.last_in_para))
+    })?;
     let (_, l) = lines.get(cur)?;
     if let Some(y) = compose::adjacent_row(l, x, caret_y, up)
         && let Some(p) = compose::hit(cs, fi, Point::new(x, y))

@@ -7819,7 +7819,21 @@ pub fn highlight_quads(l: &Line, s: usize, e: usize, past_end: bool) -> Vec<[Poi
 /// Caret geometry for story byte `pos`: (frame index, x, baseline, ascent, descent).
 /// A stacked warichu row reports that row's baseline and em, not the parent line's.
 pub fn caret(cs: &ComposedStory, pos: usize) -> Option<(usize, f64, f64, f64, f64)> {
-    let (fi, l) = caret_line(cs, pos)?;
+    caret_held(cs, pos, false)
+}
+
+/// [`caret`], except that with `held` a caret at a soft line break stays on the line that ends
+/// there instead of moving to the start of the next one (End put it there).
+pub fn caret_held(cs: &ComposedStory, pos: usize, held: bool) -> Option<(usize, f64, f64, f64, f64)> {
+    let held_line = held
+        .then(|| {
+            cs.frames
+                .iter()
+                .enumerate()
+                .find_map(|(fi, ft)| ft.lines.iter().find(|l| l.range.end == pos && l.range.start < pos && !l.last_in_para).map(|l| (fi, l)))
+        })
+        .flatten();
+    let (fi, l) = held_line.or_else(|| caret_line(cs, pos))?;
     // In the drop cap the caret is as tall as it.
     if let Some(dc) = l.drop_cap
         && pos < dc.end
