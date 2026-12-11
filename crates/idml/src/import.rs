@@ -41,6 +41,27 @@ pub(crate) use package::{percent_decode, uri_to_path};
 use text_attrs::mojikumi_row;
 use values::{nums, xmp_date};
 
+/// Whether a story holds a table, footnote, note or anchored item, which `Story::text` leaves
+/// out: a frame whose story holds only these still has body content.
+fn has_body_objects(nodes: &[craft_idml::model::TextNode]) -> bool {
+    use craft_idml::model::TextNode as Node;
+    let mut stack: Vec<&Node> = nodes.iter().collect();
+    while let Some(node) = stack.pop() {
+        match node {
+            Node::Table(_) | Node::Item(_) => return true,
+            Node::Paragraph(r) | Node::Character(r) => stack.extend(r.children.iter()),
+            Node::Container(c) => {
+                if matches!(c.name.as_str(), "Footnote" | "Note" | "EndnoteRange") {
+                    return true;
+                }
+                stack.extend(c.children.iter());
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn top_el(node: &TopLevelNode) -> El {
     crate::xml::from_craft(node.to_el())
 }
@@ -236,6 +257,12 @@ struct Importer<'r> {
     parent_layer: Option<LayerId>,
     stories: BTreeMap<StoryId, Story>,
     story_ids: HashMap<String, StoryId>,
+    /// Stories whose file holds text, known before any story is parsed (an anchored frame is
+    /// read while its host story is parsed, before a later story is).
+    stories_with_text: HashSet<StoryId>,
+    /// Empty own stories of frames that took their TextPath's story: dropped after threading
+    /// unless some frame still uses them.
+    superseded_stories: Vec<StoryId>,
     parents: Vec<Spread>,
     /// Things read but not kept as they were, for the import report.
     warnings: Vec<String>,
@@ -355,6 +382,8 @@ impl<'r> Importer<'r> {
             parent_layer: None,
             stories: BTreeMap::new(),
             story_ids: HashMap::new(),
+            stories_with_text: HashSet::new(),
+            superseded_stories: Vec::new(),
             parents: Vec::new(),
             warnings: Vec::new(),
             rotated_cells: 0,
@@ -611,6 +640,9 @@ impl<'r> Importer<'r> {
             if let Some(s) = source.values.self_id() {
                 self.story_ids.insert(s.to_string(), id);
             }
+            if !source.text(|a| text_attrs::ace_char(&a.code().to_string())).is_empty() || has_body_objects(&source.children) {
+                self.stories_with_text.insert(id);
+            }
             pending_stories.push((id, source.clone()));
         }
         for (id, source) in pending_stories {
@@ -689,6 +721,14 @@ impl<'r> Importer<'r> {
             );
         }
         self.link_threads();
+        // A frame that took its TextPath's story leaves its own empty story without a frame:
+        // drop it unless something else is set in it.
+        for sid in std::mem::take(&mut self.superseded_stories) {
+            if self.stories.get(&sid).is_some_and(|s| s.frames.is_empty() && s.text.is_empty()) {
+                self.stories.remove(&sid);
+                self.story_ids.retain(|_, v| *v != sid);
+            }
+        }
         Ok(())
     }
 
