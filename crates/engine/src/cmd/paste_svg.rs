@@ -71,6 +71,9 @@ struct GradientDef {
 struct PastedGradient {
     def: Arc<GradientDef>,
     at: GradientAt,
+    /// It uses what DesignCraft's gradients can't hold (a repeat or reflect spread, a radial
+    /// focal point, or a radial ellipse that is rotated or sheared), so it pastes approximately.
+    approximate: bool,
 }
 
 /// A path's fill or stroke as the SVG tree has it, where the shared scene keeps a gradient only
@@ -186,7 +189,7 @@ fn linear_end(m: usvg::Transform, g: &usvg::LinearGradient) -> Point {
 
 fn pasted_gradient(paint: &usvg::Paint, abs: usvg::Transform, defs: &mut GradientDefs) -> Option<Recovered> {
     use designcraft_color::GradientKind;
-    let (kind, base, at): (_, &usvg::BaseGradient, _) = match paint {
+    let (kind, base, at, approximate): (_, &usvg::BaseGradient, _, _) = match paint {
         usvg::Paint::LinearGradient(g) => {
             // Coincident endpoints leave the gradient no axis to ramp along: SVG paints it as the
             // last stop's colour, not as a ramp fitted to the object (SVG 2 §13.2.3).
@@ -199,20 +202,25 @@ fn pasted_gradient(paint: &usvg::Paint, abs: usvg::Transform, defs: &mut Gradien
                 return Some(Recovered::Solid { first: rgb(first), last: rgb(last), opacity: last.opacity().get() });
             }
             let m = abs.pre_concat(g.transform());
-            (GradientKind::Linear, g, GradientAt::Linear(mapped(m, g.x1(), g.y1()), linear_end(m, g)))
+            (GradientKind::Linear, g, GradientAt::Linear(mapped(m, g.x1(), g.y1()), linear_end(m, g)), false)
         }
         usvg::Paint::RadialGradient(g) => {
             // The circle's radius along each axis after the transforms (an ellipse, as an
-            // objectBoundingBox gradient on a box that isn't square).
+            // objectBoundingBox gradient on a box that isn't square): the transformed circle's
+            // extents, which are its radii when the ellipse is axis-aligned.
             let m = abs.pre_concat(g.transform());
+            let (sx, kx, ky, sy) = (f64::from(m.sx), f64::from(m.kx), f64::from(m.ky), f64::from(m.sy));
             let r = f64::from(g.r().get());
-            let rx = r * f64::from(m.sx).hypot(f64::from(m.ky));
-            let ry = r * f64::from(m.kx).hypot(f64::from(m.sy));
-            (GradientKind::Radial, g, GradientAt::Radial(mapped(m, g.cx(), g.cy()), rx, ry))
+            let (rx, ry) = (r * sx.hypot(kx), r * ky.hypot(sy));
+            // The ellipse is axis-aligned when the off-diagonal of M·Mᵀ is zero.
+            let tilted = (sx * ky + kx * sy).abs() > 1e-6 * (sx * sx + kx * kx + ky * ky + sy * sy);
+            let focal = g.fx() != g.cx() || g.fy() != g.cy() || g.fr().get() > 0.0;
+            (GradientKind::Radial, g, GradientAt::Radial(mapped(m, g.cx(), g.cy()), rx, ry), tilted || focal)
         }
         usvg::Paint::Color(_) | usvg::Paint::Pattern(_) => return None,
     };
-    Some(Recovered::Gradient(PastedGradient { def: defs.get(kind, base)?, at }))
+    let approximate = approximate || base.spread_method() != usvg::SpreadMethod::Pad;
+    Some(Recovered::Gradient(PastedGradient { def: defs.get(kind, base)?, at, approximate }))
 }
 
 /// The gradients of the paths [`SvgDocument::from_tree`] keeps, in the order it keeps them: it
@@ -247,6 +255,8 @@ struct StrokeStyle {
 #[derive(Default)]
 struct Notes {
     gradients: usize,
+    /// Gradients pasted as gradients without a feature DesignCraft's gradients lack.
+    approximate_gradients: usize,
     images: usize,
     /// Paths whose fill-opacity and stroke-opacity differ (one object opacity holds only one).
     mixed_opacity: usize,
@@ -266,6 +276,7 @@ fn paint(p: &SvgPaint, recovered: Option<Recovered>, notes: &mut Notes) -> Optio
                 }
                 // The tree's gradient, when it's this one (it starts with the scene's first colour).
                 Some(Recovered::Gradient(g)) if starts_with(&g.def.gradient, rgb) => {
+                    notes.approximate_gradients += usize::from(g.approximate);
                     Some(Paint { rgb, opacity: *opacity, gradient: Some(Box::new(g)) })
                 }
                 _ => {
@@ -477,7 +488,7 @@ fn gradient_swatch_for(d: &mut designcraft_doc::Document, known: &mut PasteSwatc
 /// A pasted fill's or stroke's swatch, gradient vector and radial ellipse proportions (in the
 /// item's space, which is the spread's: pasted items aren't transformed).
 fn paint_swatch(d: &mut designcraft_doc::Document, known: &mut PasteSwatches, p: Paint, shift: Affine) -> (String, Option<[f64; 4]>, Option<f64>) {
-    let Some(PastedGradient { def, at }) = p.gradient.map(|g| *g) else {
+    let Some(PastedGradient { def, at, .. }) = p.gradient.map(|g| *g) else {
         return (swatch_for(d, known, p.rgb), None, None);
     };
     let pt = |q: Point| shift * Point::new(q.x * designcraft_images::PT_PER_PX, q.y * designcraft_images::PT_PER_PX);
@@ -593,6 +604,12 @@ fn paste_svg(s: &mut Session, p: &Value) -> Result<Value> {
     let mut warnings = Vec::new();
     if notes.gradients > 0 {
         warnings.push(format!("{} gradient or pattern paint(s) pasted as their first colour", notes.gradients));
+    }
+    if notes.approximate_gradients > 0 {
+        warnings.push(format!(
+            "{} gradient(s) pasted without their repeat or reflect spread, focal point or rotated ellipse",
+            notes.approximate_gradients
+        ));
     }
     if notes.too_deep {
         warnings.push(format!("objects nested more than {MAX_DEPTH} groups deep left out"));
@@ -749,6 +766,29 @@ mod tests {
         assert!(near(v[0], b.center().x) && near(v[1], b.center().y) && near(v[2] - v[0], 15.0) && near(v[3], v[1]), "{v:?} on {b:?}");
         assert!(near(b.width(), 30.0), "{b:?}");
         assert_eq!(circle.fill.radial_aspect, Some(1.0), "a circle stays a circle");
+    }
+
+    /// A repeat spread, a focal point and a rotated ellipse aren't in DesignCraft's gradients:
+    /// they paste as gradients, and say what they lost. A rotated circle loses nothing.
+    #[test]
+    fn gradient_features_beyond_the_model_paste_with_a_warning() {
+        use designcraft_color::swatch::SwatchValue;
+        let mut s = session();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><defs>
+            <linearGradient id="a" x2="0.5" spreadMethod="repeat"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient>
+            <radialGradient id="b" fx="0.3"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/></radialGradient>
+            <radialGradient id="c" gradientUnits="userSpaceOnUse" cx="250" cy="50" r="40" gradientTransform="rotate(30 250 50) translate(250 50) scale(1 0.5) translate(-250 -50)"><stop offset="0" stop-color="#ff0"/><stop offset="1" stop-color="#000"/></radialGradient>
+            <radialGradient id="d" gradientUnits="userSpaceOnUse" cx="350" cy="50" r="40" gradientTransform="rotate(30 350 50)"><stop offset="0" stop-color="#0ff"/><stop offset="1" stop-color="#000"/></radialGradient></defs>
+            <rect width="100" height="100" fill="url(#a)"/><rect x="100" width="100" height="100" fill="url(#b)"/>
+            <rect x="200" width="100" height="100" fill="url(#c)"/><rect x="300" width="100" height="100" fill="url(#d)"/></svg>"##;
+        let r = s.execute("edit.pasteSvg", &json!({"svg": svg})).unwrap();
+        let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
+        assert!(warnings.len() == 1 && warnings[0].starts_with("3 gradient(s) pasted without"), "{r}");
+        let st = s.doc().unwrap();
+        for id in r["ids"].as_array().unwrap() {
+            let it = st.doc.item(ItemId(id.as_u64().unwrap())).unwrap();
+            assert!(matches!(st.doc.swatch(&it.fill.swatch).unwrap().value, SwatchValue::Gradient { .. }), "still a gradient: {r}");
+        }
     }
 
     /// SVG 2 §13.2.3: a linear gradient whose endpoints coincide paints its last stop's colour and
