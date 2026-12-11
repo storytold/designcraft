@@ -2115,17 +2115,41 @@ fn jxl_decodes_rgb_rgba_gray_16bit_and_rejects_hostile_inputs() {
     }
 }
 
+/// Minimal valid Brotli stream wrapping `payload` in a single uncompressed meta-block (RFC 7932).
+fn brotli_uncompressed(payload: &[u8]) -> Vec<u8> {
+    assert!(!payload.is_empty() && payload.len() <= 65536);
+    let mlen = (payload.len() - 1) as u32;
+    // WBITS=16 (bit 0 = 0), ISLAST=0 (bit 1 = 0), MNIBBLES=4 (bits 2..4 = 00),
+    // MLEN-1 (bits 4..20), ISUNCOMPRESSED=1 (bit 20 = 1), pad bits 21..24 = 0.
+    let header: u32 = (mlen << 4) | (1 << 20);
+    let mut out = Vec::with_capacity(payload.len() + 4);
+    out.extend_from_slice(&header.to_le_bytes()[..3]);
+    out.extend_from_slice(payload);
+    // Final empty meta-block: ISLAST=1, ISLASTEMPTY=1.
+    out.push(0x03);
+    out
+}
+
 #[test]
-fn jxl_container_exif_resolution_and_orientation_swap() {
+fn jxl_container_exif_resolution_uses_codestream_orientation_and_reads_brob() {
     let codestream = encode_jxl(144, 72, craft_image_codecs::ChannelLayout::Rgb, vec![100u8; 144 * 72 * 3]);
     let mut exif_box = 0u32.to_be_bytes().to_vec();
     exif_box.extend_from_slice(&tiff_bytes_with_orientation((300, 1), (150, 1), 2, 6));
-    let container = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"Exif", &exif_box), (b"jxlc", &codestream)]);
-    assert!(is_jxl(&container));
-    assert_eq!(mime(&container), "image/jxl");
-    assert_eq!(orientation(&container), 6);
-    // Orientation 6 swaps horizontal (300) and vertical (150) DPI.
-    assert_eq!(raster_resolution(&container), Some((150.0, 300.0)));
-    let (nw, nh) = natural_size(&container).expect("container natural size");
-    assert!((nw - 144.0 * 72.0 / 150.0).abs() < 1e-6 && (nh - 72.0 * 72.0 / 300.0).abs() < 1e-6, "{nw} × {nh}");
+
+    // Plain Exif box: codestream orientation is 1 (pixels stay 144×72), so EXIF orientation 6
+    // must not swap the DPI axes.
+    let plain = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"Exif", &exif_box), (b"jxlc", &codestream)]);
+    assert!(is_jxl(&plain));
+    assert_eq!(mime(&plain), "image/jxl");
+    assert_eq!(raster_resolution(&plain), Some((300.0, 150.0)));
+    let (nw, nh) = natural_size(&plain).expect("plain container natural size");
+    assert!((nw - 144.0 * 72.0 / 300.0).abs() < 1e-6 && (nh - 72.0 * 72.0 / 150.0).abs() < 1e-6, "{nw} × {nh}");
+
+    // Compressed `brob` Exif box: bounded decompression yields the same resolution and natural size.
+    let mut brob_payload = b"Exif".to_vec();
+    brob_payload.extend_from_slice(&brotli_uncompressed(&exif_box));
+    let compressed = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"brob", &brob_payload), (b"jxlc", &codestream)]);
+    assert_eq!(raster_resolution(&compressed), Some((300.0, 150.0)));
+    let (bw, bh) = natural_size(&compressed).expect("brob container natural size");
+    assert!((bw - nw).abs() < 1e-6 && (bh - nh).abs() < 1e-6, "{bw} × {bh}");
 }

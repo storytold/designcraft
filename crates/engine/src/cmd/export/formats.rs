@@ -209,8 +209,7 @@ pub(super) fn export_jxl(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = img.to_jxl().map_err(|e| bad(ID, e))?;
     match str_param(p, "path") {
         Some(path) => {
-            #[cfg(not(target_arch = "wasm32"))]
-            crate::io::write_file(path, &bytes).map_err(EngineError::Other)?;
+            write_file(path, &bytes)?;
             Ok(json!({"path": path, "bytes": bytes.len(), "width": img.width, "height": img.height}))
         }
         None => Ok(json!({
@@ -624,5 +623,91 @@ mod pptx_tests {
         let spread_file = files.last().unwrap();
         let bytes = crate::cmd::file::base64_decode(spread_file["base64"].as_str().unwrap());
         assert_eq!(designcraft_images::pixel_size(&bytes), Some((200, 80)));
+    }
+
+    #[test]
+    fn jxl_parent_page_preflight_and_idml_round_trip() {
+        let graphic = |asset| designcraft_doc::Graphic {
+            asset,
+            size: (100.0, 80.0),
+            xf: designcraft_geom::Affine::IDENTITY,
+            layer_options: None,
+            clip: None,
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            wrap: Default::default(),
+            fill: Default::default(),
+        };
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "width": 100, "height": 80})).unwrap();
+        let page_jxl = s.execute("file.exportJxl", &json!({"page": 0, "scale": 1.0})).unwrap();
+        let page_bytes = crate::cmd::file::base64_decode(page_jxl["base64"].as_str().unwrap());
+
+        // 1. A JXL graphic placed only on an applied parent page still triggers jxlPdfConversion.
+        {
+            let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let lid = doc.default_layer();
+            let aid = designcraft_doc::AssetId(doc.alloc());
+            doc.assets.insert(
+                aid,
+                std::sync::Arc::new(designcraft_doc::Asset {
+                    id: aid,
+                    name: "parent-logo.jxl".into(),
+                    mime: "image/jxl".into(),
+                    data: designcraft_doc::AssetData::embedded(page_bytes.clone()),
+                    pixels: Some((100, 80)),
+                    ..Default::default()
+                }),
+            );
+            let id = designcraft_doc::ItemId(doc.alloc());
+            let mut item = designcraft_doc::Item::new(
+                id,
+                lid,
+                designcraft_doc::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(10.0, 10.0, 60.0, 50.0)),
+            );
+            item.content = designcraft_doc::Content::Graphic(graphic(aid));
+            doc.insert_item(designcraft_doc::SpreadRef::Parent(0), item, None).unwrap();
+        }
+        let pre = s.execute("preflight.run", &json!({})).unwrap();
+        let jxl_issues: Vec<_> = pre["issues"].as_array().unwrap().iter().filter(|i| i["kind"] == "jxlPdfConversion").collect();
+        assert_eq!(jxl_issues.len(), 1, "expected one jxlPdfConversion warning for applied parent graphic in {pre}");
+
+        // 2. IDML export + re-import preserves image/jxl for both embedded and missing-linked JXL assets.
+        let mut d =
+            designcraft_doc::Document::new(&designcraft_doc::build::NewDocument { pages: 1, width: 100.0, height: 80.0, ..Default::default() });
+        let lid = d.default_layer();
+        for (name, data, link) in [
+            ("embedded.jxl", designcraft_doc::AssetData::embedded(page_bytes), None),
+            ("missing.jxl", designcraft_doc::AssetData::embedded(Vec::new()), Some("/nonexistent/missing.jxl".to_string())),
+        ] {
+            let aid = designcraft_doc::AssetId(d.alloc());
+            d.assets.insert(
+                aid,
+                std::sync::Arc::new(designcraft_doc::Asset {
+                    id: aid,
+                    name: name.into(),
+                    mime: "image/jxl".into(),
+                    link,
+                    data,
+                    pixels: Some((100, 80)),
+                    ..Default::default()
+                }),
+            );
+            let id = designcraft_doc::ItemId(d.alloc());
+            let mut item = designcraft_doc::Item::new(
+                id,
+                lid,
+                designcraft_doc::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(designcraft_geom::Rect::new(10.0, 10.0, 60.0, 50.0)),
+            );
+            item.content = designcraft_doc::Content::Graphic(graphic(aid));
+            d.insert_item(designcraft_doc::SpreadRef::Doc(0), item, None).unwrap();
+        }
+        let idml = designcraft_idml::export_idml(&d);
+        let back = designcraft_idml::import_idml(&idml).unwrap();
+        assert_eq!(back.assets.len(), 2);
+        assert!(back.assets.values().all(|a| a.mime == "image/jxl"), "expected image/jxl after IDML round-trip: {:?}", back.assets);
     }
 }

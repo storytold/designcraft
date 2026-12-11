@@ -587,14 +587,11 @@ pub fn webp_icc_is_sane(bytes: &[u8]) -> bool {
     true
 }
 
-/// The ICC profile embedded in a raster (PNG, JPEG, TIFF, WebP, JPEG XL…), bounded by
-/// [`MAX_RGBA_BYTES`].
+/// The ICC profile embedded in a raster (PNG, JPEG, TIFF, WebP, JPEG XL…).
+/// JPEG XL extraction runs through the bounded [`decode_image`] path (`MAX_RGBA_BYTES`).
 pub fn embedded_icc(bytes: &[u8]) -> Option<Vec<u8>> {
     if is_jxl(bytes) {
         return decode_image(bytes).and_then(|img| img.icc);
-    }
-    if too_large_to_decode(bytes) {
-        return None;
     }
     craft_image_codecs::embedded_icc(bytes).ok().flatten()
 }

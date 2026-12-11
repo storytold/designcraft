@@ -20,7 +20,7 @@ Shortcuts on this page use Ctrl. On macOS, use Cmd instead of Ctrl.
 
 | Kind     | Extensions                                                                      |
 |----------|---------------------------------------------------------------------------------|
-| Images   | png, jpg, jpeg, gif, webp, tif, tiff, bmp, jxl, psd, svg                        |
+| Images   | png, jpg, jpeg, gif, webp, tif, tiff, bmp, psd, svg                             |
 | Vector   | pdf, ai, eps                                                                    |
 | Text     | txt, docx, rtf, md                                                              |
 | Table    | xlsx (placed as a table)                                                        |

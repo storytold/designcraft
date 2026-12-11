@@ -574,13 +574,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
                     }),
                     Some(a) => {
                         if a.mime == "image/jxl" {
-                            out.push(Issue {
-                                severity: "warning",
-                                kind: "jxlPdfConversion",
-                                message: format!("{}: JPEG XL image will be converted on PDF export (PDF does not support JPEG XL)", a.name),
-                                item: Some(it.id.0),
-                                page,
-                            });
+                            out.push(jxl_pdf_issue(a, it.id, page));
                         }
                         // Placed PDF and SVG pages export as vectors; `pixels` is only the preview's.
                         let vector = a.mime == "application/pdf" || a.mime == "image/svg+xml";
@@ -612,6 +606,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
             }
         }
     }
+    check_parent_jxl_graphics(d, document, &mut out);
     // RGB swatches in use in a print document.
     if d.settings.intent == Intent::Print {
         for sw in &d.swatches {
@@ -638,6 +633,39 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
         });
     }
     out
+}
+
+fn jxl_pdf_issue(a: &designcraft_doc::Asset, item: designcraft_doc::ItemId, page: Option<usize>) -> Issue {
+    Issue {
+        severity: "warning",
+        kind: "jxlPdfConversion",
+        message: format!("{}: JPEG XL image will be converted on PDF export (PDF does not support JPEG XL)", a.name),
+        item: Some(item.0),
+        page,
+    }
+}
+
+/// JPEG XL graphics placed on applied parent pages are also exported to PDF and converted.
+fn check_parent_jxl_graphics(d: &Document, document: Option<&std::path::Path>, out: &mut Vec<Issue>) {
+    let mut seen = std::collections::HashSet::new();
+    for (si, sp) in d.spreads.iter().enumerate() {
+        let first = d.first_page_of_spread(si);
+        for pi in 0..sp.pages.len() {
+            let mut pending: Vec<&designcraft_doc::Item> = d.shown_parent_items(SpreadRef::Doc(si), pi).into_iter().map(|s| s.item).collect();
+            while let Some(it) = pending.pop() {
+                pending.extend(it.children().iter().rev().map(AsRef::as_ref));
+                if let Content::Graphic(g) = &it.content
+                    && let Some(a) = d.assets.get(&g.asset)
+                    && !a.data.is_empty()
+                    && !super::links::link_missing(a, document)
+                    && a.mime == "image/jxl"
+                    && seen.insert(it.id)
+                {
+                    out.push(jxl_pdf_issue(a, it.id, Some(first + pi)));
+                }
+            }
+        }
+    }
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {

@@ -451,9 +451,7 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
                                     v.quality = u8::try_from(q.clamp(1, 100)).unwrap_or(85);
                                 }
                             }
-                            if v.format == ExportFormat::Jxl {
-                                controls.check(ui, &tr("Spreads"), &mut v.spreads);
-                            }
+                            controls.check(ui, &tr("Spreads"), &mut v.spreads);
                         });
                     }
                 }

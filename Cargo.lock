@@ -2534,6 +2534,7 @@ dependencies = [
  "craft-file-formats",
  "craft-image-codecs",
  "craft-jpeg",
+ "craft-jxl",
  "craft-ps",
  "craft-psd",
  "craft-svg",

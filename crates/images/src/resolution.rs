@@ -13,6 +13,9 @@ pub fn raster_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
     if bytes.len() < 8 {
         return None;
     }
+    if crate::is_jxl(bytes) {
+        return jxl_resolution(bytes);
+    }
     let dpi = if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         && let Some(dpi) = png_resolution(bytes)
     {
@@ -21,8 +24,6 @@ pub fn raster_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
         bmp_resolution(bytes)
     } else if crate::is_psd(bytes) {
         crate::psd::resolution(bytes)
-    } else if let Some(exif) = jxl_exif_payload(bytes) {
-        craft_image_codecs::resolution::exif_resolution(exif).map(|(x, y)| (f64::from(x), f64::from(y)))
     } else {
         craft_image_codecs::resolution_probe::file_resolution(bytes).map(|(x, y)| (f64::from(x), f64::from(y)))
     }?;
@@ -44,57 +45,78 @@ pub fn orientation(bytes: &[u8]) -> u16 {
     if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
         return craft_image_codecs::tiff_orientation(bytes);
     }
-    if let Some(exif) = jxl_exif_payload(bytes) {
-        return craft_image_codecs::tiff_orientation(exif);
-    }
     1
 }
 
-/// TIFF payload of the first uncompressed `Exif` box in a JPEG XL ISOBMFF container.
-fn jxl_exif_payload(bytes: &[u8]) -> Option<&[u8]> {
-    const SIGNATURE: &[u8] = b"\0\0\0\x0cJXL \r\n\x87\n";
-    const MAX_BOXES: usize = 256;
-    if !bytes.starts_with(SIGNATURE) {
+/// Resolution (DPI) of a JPEG XL container's EXIF metadata (plain `Exif` or Brotli-compressed
+/// `brob` box), oriented by the codestream orientation `craft-jxl` applies to the pixels.
+fn jxl_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
+    if !jxl_has_exif_box(bytes) {
         return None;
+    }
+    let limits = craft_jxl::DecodeLimits {
+        max_pixels: crate::MAX_RGBA_BYTES / 4,
+        max_tracked_bytes: Some(crate::MAX_RGBA_BYTES),
+        max_input_bytes: usize::MAX,
+    };
+    let decoded = craft_jxl::decode(bytes, limits).ok()?;
+    let exif = decoded.metadata.exif.as_deref()?;
+    let dpi = craft_image_codecs::resolution::exif_resolution(exif).map(|(x, y)| (f64::from(x), f64::from(y)))?;
+    Some(if (5..=8).contains(&decoded.source_orientation) { (dpi.1, dpi.0) } else { dpi })
+}
+
+/// Whether a JPEG XL ISOBMFF container carries a plain or `brob`-compressed `Exif` box.
+fn jxl_has_exif_box(bytes: &[u8]) -> bool {
+    const SIGNATURE: &[u8] = b"\0\0\0\x0cJXL \r\n\x87\n";
+    const MAX_BOXES: usize = 4096;
+    if !bytes.starts_with(SIGNATURE) {
+        return false;
     }
     let mut pos = SIGNATURE.len();
     for _ in 0..MAX_BOXES {
-        let head = bytes.get(pos..pos.checked_add(8)?)?;
+        let Some(head) = bytes.get(pos..pos.saturating_add(8)).filter(|h| h.len() == 8) else {
+            break;
+        };
         let size32 = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
         let kind = &head[4..8];
         let (header_len, end) = match size32 {
             0 => (8usize, bytes.len()),
             1 => {
-                let ext = bytes.get(pos.checked_add(8)?..pos.checked_add(16)?)?;
+                let Some(ext) = bytes.get(pos.saturating_add(8)..pos.saturating_add(16)).filter(|e| e.len() == 8) else {
+                    break;
+                };
                 let size64 = u64::from_be_bytes([ext[0], ext[1], ext[2], ext[3], ext[4], ext[5], ext[6], ext[7]]);
-                let size = usize::try_from(size64).ok().filter(|&s| s >= 16)?;
-                let end = pos.checked_add(size)?;
-                if end > bytes.len() {
-                    return None;
-                }
+                let Some(size) = usize::try_from(size64).ok().filter(|&s| s >= 16) else {
+                    break;
+                };
+                let Some(end) = pos.checked_add(size).filter(|&e| e <= bytes.len()) else {
+                    break;
+                };
                 (16usize, end)
             }
-            2..=7 => return None,
+            2..=7 => break,
             n => {
-                let end = pos.checked_add(n as usize)?;
-                if end > bytes.len() {
-                    return None;
-                }
+                let Some(end) = pos.checked_add(n as usize).filter(|&e| e <= bytes.len()) else {
+                    break;
+                };
                 (8usize, end)
             }
         };
         if kind == b"Exif" {
-            let body = bytes.get(pos.checked_add(header_len)?..end)?;
-            let off_bytes = body.get(..4)?;
-            let off = u32::from_be_bytes([off_bytes[0], off_bytes[1], off_bytes[2], off_bytes[3]]) as usize;
-            return body.get(4usize.checked_add(off)?..);
+            return true;
         }
-        if end == bytes.len() {
+        if kind == b"brob"
+            && let Some(body) = bytes.get(pos.saturating_add(header_len)..end)
+            && body.get(..4) == Some(b"Exif")
+        {
+            return true;
+        }
+        if end <= pos || end == bytes.len() {
             break;
         }
         pos = end;
     }
-    None
+    false
 }
 
 /// PNG `pHYs` pixels-per-metre via the shared probe: meters -> dpi in `f64` (preserving exact

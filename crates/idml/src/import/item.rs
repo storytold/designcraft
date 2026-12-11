@@ -515,7 +515,13 @@ impl<'r> Importer<'r> {
         let svg_size = svg_viewbox_size(&data);
         let size = svg_size.unwrap_or(size);
         let (mime, px) = if preview.is_some() { (None, None) } else { sniff_image(&data) };
-        let mime = mime.map(str::to_string).unwrap_or_else(|| model.fallback_mime().to_owned());
+        let mime = mime.map(str::to_string).unwrap_or_else(|| {
+            if model.link().and_then(|l| l.format()).is_some_and(|f| f.contains("JPEG XL")) {
+                "image/jxl".to_owned()
+            } else {
+                model.fallback_mime().to_owned()
+            }
+        });
         let pixels = px.or_else(|| {
             let ppi = model.actual_ppi()?;
             (size.0 > 0.0).then(|| ((size.0 * ppi[0] / 72.0).round() as u32, (size.1 * ppi[1] / 72.0).round() as u32))
