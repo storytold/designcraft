@@ -413,6 +413,38 @@ fn autoflow_counts_a_break_and_the_start_option_it_meets_once() {
     assert!(d.next_id - ids < 2000, "{} ids", d.next_id - ids);
 }
 
+/// Placing a Word file's footnotes follows the placement's style choices, as its body does: a
+/// mapped style (Customize Style Import) is the document's style in the footnotes too, and Remove
+/// Styles and Formatting clears the footnotes' styles and formatting.
+#[test]
+fn word_footnotes_follow_style_mapping_and_remove_styles() {
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+           <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/></w:style></w:styles>"#
+    );
+    let document =
+        format!(r#"<w:document {W}><w:body><w:p><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p></w:body></w:document>"#);
+    let footnotes = format!(
+        r#"<w:footnotes {W}><w:footnote w:id="1"><w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>
+           <w:r><w:footnoteRef/></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>Note</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+    let b64 = super::super::file::base64_encode(&super::word_package_with_footnotes(&document, &styles, &footnotes));
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Notes"})).unwrap();
+    let note = |s: &Session, r: &Value| s.doc().unwrap().doc.story(StoryId(r["story"].as_u64().unwrap())).unwrap().notes[0].text.clone();
+
+    let r = s.execute("file.place", &json!({"base64": b64, "name": "a.docx", "styleMap": {"Footnote Text": "Notes"}})).unwrap();
+    assert_eq!(note(&s, &r).paras[0].style, "Notes", "the footnote takes the mapped style");
+    assert!(s.doc().unwrap().doc.styles.para("Footnote Text").is_none(), "a mapped style isn't imported");
+
+    let r = s.execute("file.place", &json!({"base64": b64, "name": "a.docx", "removeStyles": true, "rect": [72, 400, 300, 500]})).unwrap();
+    let n = note(&s, &r);
+    assert_eq!(n.paras[0].style, designcraft_doc::story::BASIC_PARAGRAPH, "Remove Styles clears the footnote's style");
+    assert_eq!(n.format_after(0).over.font_style, None, "and its local formatting");
+}
+
 /// A Word file with two numbered lists (numIds 1 and 2) and `body` in its document.
 fn numbered_word_file(body: &str) -> Vec<u8> {
     use std::io::Write;

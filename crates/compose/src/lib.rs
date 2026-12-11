@@ -935,8 +935,13 @@ pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_pag
 pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, left_page: bool) -> Option<Exclusion> {
     let g = it.graphic()?;
     let shown = g.shown_bounds(it.inner_bounds())?;
-    let e = wrap_exclusion(&g.wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &g.wrap)), xf, inv, left_page);
-    Some(nothing_visible_wraps_nothing(doc, it, &g.wrap, e))
+    // A custom boundary of a graphic is in the graphic's own space (InDesign stores it there).
+    let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
+    if let Some(path) = &g.wrap.path {
+        wrap.to_mut().path = Some(path.transformed(g.xf));
+    }
+    let e = wrap_exclusion(&wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf, inv, left_page);
+    Some(nothing_visible_wraps_nothing(doc, it, &wrap, e))
 }
 
 /// Visual text-wrap boundary polylines for `it` in spread space (empty when `it.wrap.mode == None`
@@ -7814,7 +7819,21 @@ pub fn highlight_quads(l: &Line, s: usize, e: usize, past_end: bool) -> Vec<[Poi
 /// Caret geometry for story byte `pos`: (frame index, x, baseline, ascent, descent).
 /// A stacked warichu row reports that row's baseline and em, not the parent line's.
 pub fn caret(cs: &ComposedStory, pos: usize) -> Option<(usize, f64, f64, f64, f64)> {
-    let (fi, l) = caret_line(cs, pos)?;
+    caret_held(cs, pos, false)
+}
+
+/// [`caret`], except that with `held` a caret at a soft line break stays on the line that ends
+/// there instead of moving to the start of the next one (End put it there).
+pub fn caret_held(cs: &ComposedStory, pos: usize, held: bool) -> Option<(usize, f64, f64, f64, f64)> {
+    let held_line = held
+        .then(|| {
+            cs.frames
+                .iter()
+                .enumerate()
+                .find_map(|(fi, ft)| ft.lines.iter().find(|l| l.range.end == pos && l.range.start < pos && !l.last_in_para).map(|l| (fi, l)))
+        })
+        .flatten();
+    let (fi, l) = held_line.or_else(|| caret_line(cs, pos))?;
     // In the drop cap the caret is as tall as it.
     if let Some(dc) = l.drop_cap
         && pos < dc.end
