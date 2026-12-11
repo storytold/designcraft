@@ -165,6 +165,11 @@ impl<'r> Importer<'r> {
             }
             it.wrap = tw;
         }
+        // Object Export Options: alt text, and whether the item is decorative (from the item, then
+        // its object style).
+        if let Some(x) = self.with_style(e, "ObjectExportOption") {
+            self.object_export_option(&x, &mut it, model_item.self_id().unwrap_or("an item"));
+        }
         // Type on a path.
         if !matches!(&model_item.kind, craft_idml::model::ItemKind::TextFrame)
             && let Some(tp) = model_item.text_path()
@@ -216,6 +221,32 @@ impl<'r> Importer<'r> {
             }
         }
         Some(it)
+    }
+
+    /// Alt text and decoration from an `ObjectExportOption`, as InDesign writes them. Typed-in
+    /// alt text (`SourceCustom`) is read; a decorative image (`SourceDecorativeImage`, or an
+    /// artifact in tagged PDF) is an artifact with none. InDesign works out alt text from an image's
+    /// XMP metadata when it exports, which DesignCraft doesn't: such an item gets none, and a
+    /// warning says so. `SourceXMLStructure`, InDesign's default, is no alt text of its own.
+    fn object_export_option(&mut self, x: &El, it: &mut Item, who: &str) {
+        let source = x.get("AltTextSourceType").unwrap_or_default();
+        let decorative = source == "SourceDecorativeImage" || x.get("ApplyTagType") == Some("TagArtifact");
+        if decorative {
+            it.export_options.artifact = true;
+        }
+        match source {
+            "SourceCustom" => {
+                if let Some(text) = idml_string(x.get("CustomAltText")) {
+                    it.alt_text = text.to_string();
+                }
+            }
+            "SourceXMPTitle" | "SourceXMPDescription" | "SourceXMPHeadline" | "SourceXMPOther" if !decorative => {
+                self.warnings.push(format!(
+                    "{who}: alt text from the image's metadata ({source}) is not read; it has none (Object › Object Export Options… sets it)"
+                ));
+            }
+            _ => {}
+        }
     }
 
     fn read_content(&mut self, e: &El, model_item: &craft_idml::model::PageItem, tag: &str, id: ItemId, item: &mut Item) {
@@ -301,12 +332,14 @@ impl<'r> Importer<'r> {
                 } else {
                     // Page items pasted into this frame (Paste Into).
                     let outer = self.parent_layer.replace(item.layer);
-                    let kids: Vec<Arc<Item>> = e
-                        .elements()
-                        .filter(|c| matches!(c.local(), "Rectangle" | "Oval" | "Polygon" | "GraphicLine" | "Group" | "TextFrame"))
-                        .filter_map(|c| self.item(c, Affine::IDENTITY))
-                        .map(Arc::new)
-                        .collect();
+                    // A plain loop: this recurses, and iterator adapters cost a debug build
+                    // several frames, each holding an `Item`, per level.
+                    let mut kids = Vec::new();
+                    for c in e.elements().filter(|c| matches!(c.local(), "Rectangle" | "Oval" | "Polygon" | "GraphicLine" | "Group" | "TextFrame")) {
+                        if let Some(k) = self.item(c, Affine::IDENTITY) {
+                            kids.push(Arc::new(k));
+                        }
+                    }
                     self.parent_layer = outer;
                     if !kids.is_empty() {
                         item.content = Content::Group { items: kids };
@@ -340,9 +373,19 @@ impl<'r> Importer<'r> {
         let gxf = Affine::new(model.item_transform());
         let [l, t, r, b] = model.bounds();
         let size = ((r - l).abs(), (b - t).abs());
-        let wrap =
+        let wrap_el =
             if model.applied_object_style().is_some() { self.with_style(g, "TextWrapPreference") } else { g.find("TextWrapPreference").cloned() };
-        let wrap = wrap.map(|w| text_wrap(&w)).unwrap_or_default();
+        let mut wrap = wrap_el.as_ref().map(text_wrap).unwrap_or_default();
+        // The boundary InDesign stored (a contour it traced from the graphic's pixels or clipping
+        // path, which a missing link leaves nothing to trace) is in the graphic's own space, and
+        // stays there: the graphic's transform is applied where the wrap is composed, so whatever
+        // moves or scales the graphic moves the boundary with it.
+        if let Some(pg) = wrap_el.as_ref().and_then(|w| w.prop_el("PathGeometry")) {
+            match wrap_path_of(pg) {
+                Ok(p) => wrap.path = Some(p.transformed(Affine::translate((-l, -t)))),
+                Err(why) => log::warn!("IDML: custom text wrap boundary of {} dropped: {why}", model.self_id().unwrap_or("a graphic")),
+            }
+        }
         let clip = clipping_path(g, Affine::translate((-l, -t)));
         let uri = model.link().and_then(|link| link.uri()).map(uri_to_path);
         let graphic = |asset, size| {
@@ -362,18 +405,36 @@ impl<'r> Importer<'r> {
             })
         };
         let mut data = model.contents().unwrap_or_default();
+        // An embedded WMF (a screenshot pasted from the Windows clipboard) is drawn as the bitmap
+        // it holds: nothing else reads WMF.
+        if designcraft_images::is_wmf(&data) {
+            let id = model.self_id().unwrap_or("(unnamed)");
+            match designcraft_images::wmf_bitmap(&data) {
+                Some(bitmap) => {
+                    if bitmap.partial {
+                        self.warnings.push(format!("graphic {id}: only one bitmap of the embedded WMF is shown; the rest of its drawing is dropped"));
+                    }
+                    data = bitmap.file;
+                }
+                None => self.warnings.push(format!("graphic {id}: embedded WMF draws no bitmap that can be shown")),
+            }
+        }
         let pdf_attribute = model.pdf_attribute();
         let page = pdf_attribute.as_ref().map(craft_idml::model::PdfAttribute::page_index).unwrap_or(0);
         // Where the box sits on the page needs the PDF parsed: the engine finds it after import.
         let pdf_crop =
             pdf_attribute.as_ref().and_then(craft_idml::model::PdfAttribute::crop).map_or(designcraft_doc::PdfCrop::Crop, names::pdf_crop_in);
+        // A Bounding Box crop's `GraphicBounds` are the box InDesign measured, in the page's user
+        // space: drawing takes them for the box when they still fit the file.
+        let content_crop = matches!(pdf_crop, designcraft_doc::PdfCrop::ContentVisible | designcraft_doc::PdfCrop::ContentAll);
+        let pdf_recorded_box = Some([l, t, r, b]).filter(|v| content_crop && v.iter().all(|x| x.is_finite()) && r > l && b > t);
         let mut read_from = None;
         if data.is_empty()
             && let Some(p) = &uri
         {
-            // Every placement of a linked file with one page and crop shares one asset; read the
-            // file once.
-            let key = (p.clone(), page, pdf_crop);
+            // Every placement of a linked file with one page and crop (and recorded box) shares
+            // one asset; read the file once.
+            let key = (p.clone(), page, pdf_crop, pdf_recorded_box.map(|b| b.map(f64::to_bits)));
             if let Some(id) = self.linked_assets.get(&key) {
                 let size = self.assets.get(id).and_then(|a| svg_viewbox_size(a.data.embedded_bytes()?)).unwrap_or(size);
                 return graphic(*id, size);
@@ -417,6 +478,7 @@ impl<'r> Importer<'r> {
                 data: designcraft_doc::AssetData::embedded(preview.cloned().unwrap_or_else(|| Arc::new(data))),
                 pixels,
                 pdf_crop,
+                pdf_recorded_box,
                 proxy,
                 ..Default::default()
             },
@@ -559,4 +621,9 @@ fn wrap_path_of(pg: &El) -> std::result::Result<PathData, &'static str> {
         return Err("no points");
     }
     Ok(path)
+}
+
+/// An IDML string attribute's value, with `$ID/` (InDesign's empty string) and "" as none.
+fn idml_string(v: Option<&str>) -> Option<&str> {
+    v.filter(|s| !s.is_empty() && *s != "$ID/")
 }

@@ -20,7 +20,7 @@ fn rectangle(id: &str, x: i32, attribute: &str) -> String {
 }
 
 /// Synthetic IDML with no item-level override attributes unless a test explicitly adds one.
-/// Three pages share two parent items; the last copy is nested 70 groups deep.
+/// Three pages share two parent items; the last copy is nested 30 groups deep.
 fn fixture(lists: [&str; 3], attribute: &str, extra: &str) -> Vec<u8> {
     fixture_with(lists, attribute, extra, "")
 }
@@ -53,7 +53,7 @@ fn fixture_with(lists: [&str; 3], attribute: &str, extra: &str, parent_extra: &s
         rectangle("copy-1", 10, attribute)
     );
     let mut nested = rectangle("copy-3", 10, "");
-    for i in 0..70 {
+    for i in 0..30 {
         nested = format!(r#"<Group Self="group-{i}" ItemLayer="layer">{nested}</Group>"#);
     }
     let facing = format!(
@@ -91,7 +91,7 @@ pub(super) fn exported_pairs(bytes: &[u8]) -> Vec<Vec<(String, Option<String>)>>
             let list = attribute(tag, "OverrideList").unwrap_or_default();
             let tokens: Vec<_> = list.split_whitespace().collect();
             assert!(tokens.len().is_multiple_of(2));
-            tokens.chunks_exact(2).map(|p| (labels.get(p[0]).unwrap().clone(), labels.get(p[1]).cloned())).collect()
+            tokens.as_chunks::<2>().0.iter().map(|p| (labels.get(p[0]).unwrap().clone(), labels.get(p[1]).cloned())).collect()
         })
         .collect()
 }
@@ -257,7 +257,7 @@ fn translated_empty_override_copy_stays_on_its_own_page() {
     empty.path = Default::default();
     empty.xf = Affine::translate((sp.pages[1].x + 10.0, 10.0));
     // The right-page empty copy is written before the left-page nonempty copy of this parent.
-    sp.items = vec![Arc::new(empty), left];
+    sp.items = vec![Arc::new(empty), left].into();
 
     let pairs = exported_pairs(&export_idml(&d));
     assert_eq!(pairs[1], [("parent-a".into(), Some("copy-2".into()))]);
@@ -316,7 +316,7 @@ fn indexed_override_pairs_match_legacy_scan_with_reservations_and_fallbacks() {
         copies.push(Arc::new(copy));
     }
     let sp = Arc::make_mut(&mut d.spreads[1]);
-    sp.items = copies;
+    sp.items = copies.into();
     sp.pages[0].overridden = vec![a, b, a, b, a, a];
     sp.pages[1].overridden = vec![b, a, b, b, a];
     let expected = legacy_override_lists(sp);

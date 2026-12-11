@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 craft-ui = { workspace = true }
+craft-i18n = { workspace = true }
 # The craft UI framework: the whole interface, on the desktop and in the browser.
 craft-ui-widgets = { workspace = true }
 craft-color-ui = { workspace = true }
@@ -55,6 +56,8 @@ designcraft-idml = { workspace = true }
 zip = { workspace = true }
 # Headless (offscreen wgpu) rendering of the whole window for UI screenshots: `examples/ui_shot.rs`.
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
+egui-wgpu = { version = "0.37", default-features = false }
+pollster = "1.0"
 designcraft-fonts = { workspace = true, features = ["testing"] }
 designcraft-engine = { workspace = true, features = ["testing"] }
 
@@ -68,3 +71,7 @@ toml = "1"
 craft-update = { workspace = true }
 craft-dialogs = { workspace = true }
 raw-window-handle = { workspace = true }
+# Agents in the open window: the ArtCraft Launcher's switch, the link host (control server, token,
+# connection file) and the Agents page of Preferences.
+craft-automation = { workspace = true, features = ["agents", "ui"] }
+craft-control = { workspace = true, features = ["agents"] }

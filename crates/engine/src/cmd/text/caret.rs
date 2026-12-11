@@ -1,3 +1,5 @@
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+
 use super::{
     CellAddr, Content, ItemId, Point, Result, Selection, Session, StoryId, TextSel, Value, bad, bool_or, compose, floor_char_boundary, id_param,
     json, ok, point_param, str_param,
@@ -299,11 +301,41 @@ pub(super) fn release(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// The end of the character at `i`: a whole grapheme cluster, so a Thai letter with its vowel
+/// and tone mark (กี่), a letter with a combining accent or an emoji sequence is passed over and
+/// deleted as one. The clusters are those of the whole text, so a caret that Backspace left inside
+/// one (between two regional indicators of a flag) deletes through the end of it. Only the text
+/// around `i` is looked at, so a long story costs no more than a short one.
 pub fn next_char(s: &str, i: usize) -> usize {
-    s[i.min(s.len())..].chars().next().map(|c| i + c.len_utf8()).unwrap_or(s.len())
+    let i = floor_char_boundary(s, i.min(s.len()));
+    // A story marker (page break, anchor, ...) is one character of its own, whatever mark follows.
+    if let Some(c) = s[i..].chars().next().filter(|&c| is_story_marker(c)) {
+        return i + c.len_utf8();
+    }
+    GraphemeCursor::new(i, s.len(), true).next_boundary(s, 0).ok().flatten().unwrap_or(s.len())
 }
 
+/// The start of the cluster that holds `i`: `i` itself when it is a boundary, else the one before.
+fn cluster_start(s: &str, i: usize) -> usize {
+    let mut cursor = GraphemeCursor::new(i, s.len(), true);
+    if cursor.is_boundary(s, 0).unwrap_or(true) { i } else { cursor.prev_boundary(s, 0).ok().flatten().unwrap_or(0) }
+}
+
+/// The start of the character (grapheme cluster) before `i`.
 pub fn prev_char(s: &str, i: usize) -> usize {
+    let i = i.min(s.len());
+    let Some(g) = s[..i].graphemes(true).next_back() else { return 0 };
+    let start = i - g.len();
+    // A story marker is one character of its own, whatever mark follows: stop between them.
+    match g.chars().next().filter(|&c| is_story_marker(c)) {
+        Some(c) if g.len() > c.len_utf8() => start + c.len_utf8(),
+        _ => start,
+    }
+}
+
+/// The start of the code point before `i`: what Backspace removes, so a mistyped Thai vowel or
+/// tone mark goes without its letter.
+pub fn prev_code_point(s: &str, i: usize) -> usize {
     s[..i.min(s.len())].chars().next_back().map(|c| i - c.len_utf8()).unwrap_or(0)
 }
 
@@ -311,27 +343,49 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '\'' || c == '’'
 }
 
+/// The private-use characters a story keeps its page breaks, anchors and other markers in.
+fn is_story_marker(c: char) -> bool {
+    ('\u{E000}'..='\u{E1FF}').contains(&c)
+}
+
+/// A leading prepend character (Arabic number signs and the like), which joins the cluster after it.
+fn is_prepend(c: char) -> bool {
+    matches!(c, '\u{600}'..='\u{605}' | '\u{6DD}' | '\u{70F}' | '\u{890}' | '\u{891}' | '\u{8E2}')
+}
+
+/// A cluster that is part of a word: one that starts with a word character (the marks after it,
+/// such as a Thai tone mark, go with it; a leading prepend character does not hide it). A comma or
+/// a story marker with a mark after it is not a word.
+fn is_word_cluster(g: &str) -> bool {
+    g.chars().find(|&c| !is_prepend(c)).is_some_and(is_word)
+}
+
+/// The end of the word at or after `i`. The clusters are those of the whole text, so a caret that
+/// Backspace left between a letter and its mark counts as inside that letter's word. Clusters are
+/// read one at a time from the one holding `i`, so the text before it is not segmented.
 pub fn next_word(s: &str, i: usize) -> usize {
-    let mut j = i;
+    let i = floor_char_boundary(s, i.min(s.len()));
+    let mut k = cluster_start(s, i);
+    let mut cursor = GraphemeCursor::new(k, s.len(), true);
     let mut seen = false;
-    for (k, c) in s[i..].char_indices() {
-        if is_word(c) {
+    while let Ok(Some(end)) = cursor.next_boundary(s, 0) {
+        if is_word_cluster(&s[k..end]) {
             seen = true;
         } else if seen {
-            return i + k;
+            return k.max(i);
         }
-        j = i + k + c.len_utf8();
+        k = end;
     }
-    j
+    s.len()
 }
 
 pub fn prev_word(s: &str, i: usize) -> usize {
     let mut seen = false;
-    for (k, c) in s[..i].char_indices().rev() {
-        if is_word(c) {
+    for (k, g) in s[..i].grapheme_indices(true).rev() {
+        if is_word_cluster(g) {
             seen = true;
         } else if seen {
-            return k + c.len_utf8();
+            return k + g.len();
         }
     }
     0
@@ -921,5 +975,110 @@ mod sentence_selection_tests {
         assert_eq!(para_bounds(s, 6), (5, 13));
         assert_eq!(para_bounds(s, 0), (0, 4));
         assert_eq!(para_bounds(s, s.len()), (s.len(), s.len()));
+    }
+}
+
+#[cfg(test)]
+mod thai_caret_tests {
+    use serde_json::json;
+
+    use super::{next_char, next_word, prev_char};
+    use crate::Session;
+
+    #[test]
+    fn next_char_ends_the_cluster_of_the_whole_text() {
+        // Backspace removed the second flag letter, leaving a caret between `A` and `C`, which now
+        // pair up: Delete takes the `C` alone, the rest of that pair, not the `C` and the `D` after it.
+        let text = "\u{1F1E6}\u{1F1E8}\u{1F1E9}";
+        let i = "\u{1F1E6}".len();
+        assert_eq!(next_char(text, i), "\u{1F1E6}\u{1F1E8}".len());
+        assert_eq!(next_char(text, 0), "\u{1F1E6}\u{1F1E8}".len());
+        assert_eq!(next_char("กี่ป", 0), "กี่".len());
+        assert_eq!(next_char("กี่", "กี่".len()), "กี่".len());
+    }
+
+    #[test]
+    fn a_long_story_is_not_segmented_from_its_start() {
+        // 200 000 Thai clusters before the caret: the helpers read only around it.
+        let head = "กี่".repeat(200_000);
+        let text = format!("{head}กี่ปี น้ำ");
+        let at = head.len();
+        for _ in 0..20 {
+            assert_eq!(next_char(&text, at), at + "กี่".len());
+            assert_eq!(next_word(&text, at + "ก".len()), at + "กี่ปี".len());
+        }
+        // A caret inside a flag run: the pair is found without reading the text before it.
+        let flags = format!("{head}\u{1F1E6}\u{1F1E8}\u{1F1E9}");
+        let i = head.len() + "\u{1F1E6}".len();
+        assert_eq!(next_char(&flags, i), head.len() + "\u{1F1E6}\u{1F1E8}".len());
+    }
+
+    #[test]
+    fn a_story_marker_is_one_character_even_before_a_mark() {
+        // A page break followed by a Thai vowel mark would otherwise form one cluster: Delete
+        // takes the marker alone, and the mark does not make a word of it.
+        let marker = designcraft_doc::PAGE_BREAK;
+        let text = format!("ก{marker}\u{E33}ข");
+        let at = "ก".len();
+        assert_eq!(next_char(&text, at), at + marker.len_utf8());
+        assert_eq!(next_word(&text, 0), "ก".len());
+        // Left steps back over the mark, then over the marker.
+        let end = "ก".len() + marker.len_utf8() + "\u{E33}".len();
+        assert_eq!(prev_char(&text, end), at + marker.len_utf8());
+        assert_eq!(prev_char(&text, at + marker.len_utf8()), at);
+    }
+
+    #[test]
+    fn punctuation_with_a_mark_does_not_join_the_words_around_it() {
+        let text = "foo,\u{E33}bar";
+        assert_eq!(next_word(text, 0), "foo".len());
+        assert_eq!(next_word(text, "foo".len()), text.len());
+        // A leading prepend character (U+0600) still belongs to the word it starts.
+        assert_eq!(next_word("\u{600}1 x", 0), "\u{600}1".len());
+    }
+
+    #[test]
+    fn next_word_from_inside_a_cluster_ends_the_current_word() {
+        // Backspace left the caret between the base letter and its vowel/tone marks: the word
+        // that letter belongs to ends at its own end, not at the end of the next word.
+        let text = "กี่ปี น้ำ";
+        let base = "ก".len();
+        assert_eq!(next_word(text, base), "กี่ปี".len());
+        assert_eq!(next_word(text, "กี".len()), "กี่ปี".len());
+        assert_eq!(next_word("กี่ น้ำ", base), "กี่".len());
+        assert_eq!(next_word(text, "กี่ปี น".len()), text.len());
+        assert_eq!(next_word(text, text.len()), text.len());
+    }
+
+    /// The caret steps over a Thai letter with its vowel and tone mark as one character, by
+    /// character and by word, and Delete removes all of it; Backspace removes only the last mark,
+    /// so a mistyped vowel or tone mark can be fixed without retyping its letter.
+    #[test]
+    fn thai_letters_with_their_marks_move_and_delete_as_one() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 500, 200], "content": "text", "text": "กี่ปี น้ำ"})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        let at = |s: &mut Session, pos: usize| {
+            s.execute("text.select", &json!({"story": sid, "anchor": pos})).unwrap();
+        };
+        let mv = |s: &mut Session, dir: &str, word: bool| {
+            s.execute("text.move", &json!({"dir": dir, "word": word})).unwrap()["pos"].as_u64().unwrap() as usize
+        };
+        let text = |s: &Session| s.doc().unwrap().doc.story(designcraft_doc::StoryId(sid)).unwrap().text.clone();
+        at(&mut s, 0);
+        assert_eq!(mv(&mut s, "right", false), "กี่".len());
+        assert_eq!(mv(&mut s, "right", false), "กี่ปี".len());
+        assert_eq!(mv(&mut s, "left", false), "กี่".len());
+        at(&mut s, 0);
+        assert_eq!(mv(&mut s, "right", true), "กี่ปี".len(), "the tone mark doesn't end the word");
+        at(&mut s, "กี่ปี น้ำ".len());
+        assert_eq!(mv(&mut s, "left", true), "กี่ปี ".len());
+        at(&mut s, 0);
+        s.execute("text.delete", &json!({"forward": true})).unwrap();
+        assert_eq!(text(&s), "ปี น้ำ");
+        at(&mut s, "ปี น้ำ".len());
+        s.execute("text.delete", &json!({})).unwrap();
+        assert_eq!(text(&s), "ปี น้");
     }
 }

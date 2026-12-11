@@ -761,7 +761,7 @@ pub(crate) mod form {
                 d.fields.insert("preview".into(), json!(on));
             }
             if let Some(status) = d.fields.get("status").and_then(Value::as_str) {
-                Text::new(status.to_owned()).shade(Shade::Muted).show(ui);
+                Text::new(tr(status)).shade(Shade::Muted).show(ui);
             }
         });
         // The page shows the draft while Preview is on: once per shown pass, never from a measuring one.

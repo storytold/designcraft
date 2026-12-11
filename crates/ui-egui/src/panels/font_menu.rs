@@ -921,6 +921,8 @@ pub(crate) mod framework {
         // A click on a control of the menu leaves the keyboard in the search, where typing goes on.
         let mut refocus = false;
         let before = st.query.clone();
+        let before_filters = (st.class, st.only_favs, st.only_recent, st.show_classes, st.show_samples);
+        let before_similar = st.similar.clone();
         Stack::new().id_salt("font_menu_header").fill_width().show(ui, |ui, _| {
             Line::new().id_salt("font_search").fill_width().show(ui, |ui, _| {
                 // Return picks the highlighted row instead of leaving the field.
@@ -1028,7 +1030,11 @@ pub(crate) mod framework {
                 });
             }
         });
+        let mut layout_changed = st.query != before
+            || (st.class, st.only_favs, st.only_recent, st.show_classes, st.show_samples) != before_filters
+            || st.similar != before_similar;
         if let Some(i) = asks.size {
+            layout_changed |= app.ui.font_preview_size != i;
             app.ui.font_preview_size = i;
         }
         if let Some(key) = asks.sample {
@@ -1184,6 +1190,7 @@ pub(crate) mod framework {
             }
         });
         refocus |= toggle_expand.is_some() || toggle_fav.is_some() || similar.is_some();
+        layout_changed |= toggle_expand.is_some() || similar.is_some() || (toggle_fav.is_some() && st.only_favs);
         if refocus {
             st.focus_search = true;
         }
@@ -1204,6 +1211,12 @@ pub(crate) mod framework {
         ui.data_mut(|d| d.insert_temp(state_id, st));
         if favs_changed {
             let _ = app.run("prefs.set", json!({ "favoriteFonts": favs }));
+        }
+        // Filter, search and row-height changes happen in the real pass after the popover's measuring
+        // pass already ran. Re-measure in a rerun pass so `font_menu_rows` does not stamp its new
+        // extent onto the stale transcript measured before the edit.
+        if layout_changed && pick.is_none() && !ui.is_sizing_pass() && !craft_ui_widgets::runtime::measure::active(ui.ctx()) {
+            craft_ui_widgets::runtime::frame::discard_pass(ui.ctx(), "font menu layout changed");
         }
         if let Some(p) = &pick {
             remember_recent(app, &p.family);

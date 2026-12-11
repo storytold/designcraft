@@ -185,7 +185,7 @@ impl<'r> Importer<'r> {
                 p.parent = None;
             }
         }
-        Spread { id, pages: out_pages, items, parent, allow_shuffle: model_spread.allow_shuffle() }
+        Spread { id, pages: out_pages, items: items.into(), parent, allow_shuffle: model_spread.allow_shuffle() }
     }
 
     /// Restore parent/copy links from complete page lists, keeping the first conflicting pair.

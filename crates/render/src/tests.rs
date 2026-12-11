@@ -111,6 +111,43 @@ fn to_png_survives_a_mismatched_buffer() {
     assert!(Rendered { width: 0, height: 0, pixels: vec![] }.to_png().len() < 1024);
 }
 
+/// Page PNG export must not leave a 1px fringe: `(width×scale).round()` can disagree with
+/// `scale` so the page edge lands between pixels and AA blends into transparent void (a grey line).
+#[test]
+fn page_png_export_has_no_edge_fringe_on_fractional_page_sizes() {
+    let mm = 72.0 / 25.4;
+    // A4 in mm → non-integer points; at scale 2 the rounded pixel size ≠ width*scale.
+    let mut d = Document::new(&NewDocument { width: 210.0 * mm, height: 297.0 * mm, facing_pages: false, ..Default::default() });
+    let page = d.spreads[0].pages[0].bounds();
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    let mut box_ = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(page));
+    box_.fill = Fill::swatch("C=0 M=100 Y=0 K=0");
+    d.insert_item(SpreadRef::Doc(0), box_, None).unwrap();
+    let cache = Cache::new();
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let img = r.render_page(&d, &cache, 0, 2.0, false, &RenderOptions::default()).unwrap();
+    let ink = |p: [u8; 4]| p[0] > 180 && p[1] < 80 && p[2] > 100;
+    let center = img.pixel(img.width / 2, img.height / 2);
+    let matches_center = |p: [u8; 4]| p[3] == 255 && p[..3].iter().zip(center[..3].iter()).all(|(a, b)| a.abs_diff(*b) <= 4);
+    // Interior and every border pixel must be solid ink — not a light AA fringe against void.
+    for (x, y) in [
+        (0, 0),
+        (img.width - 1, 0),
+        (0, img.height - 1),
+        (img.width - 1, img.height - 1),
+        (img.width / 2, 0),
+        (img.width / 2, img.height - 1),
+        (0, img.height / 2),
+        (img.width - 1, img.height / 2),
+        (img.width / 2, img.height / 2),
+    ] {
+        let p = img.pixel(x, y);
+        assert!(ink(p) && matches_center(p), "fringe at ({x},{y}): {p:?} size={}×{}", img.width, img.height);
+    }
+}
+
 #[test]
 fn to_png_parity_color_alpha_no_icc_no_phys_and_zero_guard() {
     let rendered = Rendered {
@@ -1051,4 +1088,66 @@ fn images_in_view_are_decoded_together_before_drawing() {
     assert!(on.len() == 1 && on[0] != me, "a scaled image whose stroke reaches the view is decoded ahead: {on:?}");
     assert!(decoded_on(&hidden).is_empty(), "a hidden image is not decoded");
     assert!(decoded_on(&outside).is_empty(), "an image out of view is not decoded");
+}
+
+/// Spreads stacked on the canvas: an item reaching above its page must not paint over the
+/// spread above (that spread is drawn first), only over its own pasteboard (#2406).
+#[test]
+fn an_item_above_its_page_stays_off_the_spread_above() {
+    let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..NewDocument::default() });
+    assert_eq!(d.spreads.len(), 2);
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    let mut box_ = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, -150.0, 300.0, 100.0)));
+    box_.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+    d.insert_item(SpreadRef::Doc(1), box_, None).unwrap();
+    let gap = 72.0;
+    let placed = [
+        Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY },
+        Placed { spread: SpreadRef::Doc(1), xf: Affine::translate(Vec2::new(0.0, 792.0 + gap)) },
+    ];
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let opts = RenderOptions { background: Some([128, 128, 128, 255]), ..RenderOptions::default() };
+    let img = r.render(&d, &Cache::new(), &placed, (612, 1700), Affine::IDENTITY, &opts);
+    // Spread 0's paper near its bottom edge stays paper.
+    assert_eq!(img.pixel(200, 770), [255, 255, 255, 255]);
+    // Spread 1's own page and the pasteboard just above it still show the box.
+    let on_page = img.pixel(200, 792 + 72 + 50);
+    assert!(on_page[0] < 80 && on_page[2] > 150, "{on_page:?}");
+    let on_pasteboard = img.pixel(200, 792 + 72 - 20);
+    assert!(on_pasteboard[0] < 80 && on_pasteboard[2] > 150, "{on_pasteboard:?}");
+}
+
+/// The same with facing pages: the lone right page and the lone left page that follows it touch
+/// at the spine (x = 0) without overlapping, and the band must still apply (#2406).
+#[test]
+fn an_item_above_its_page_stays_off_a_spread_that_touches_at_the_spine() {
+    let mut d = Document::new(&NewDocument { pages: 2, facing_pages: true, ..NewDocument::default() });
+    assert_eq!(d.spreads.len(), 2);
+    // Placed on the spine as the canvas does: spread 0 at canvas x 0..612, spread 1 at -612..0.
+    assert_eq!((d.spreads[0].spine_x(), d.spreads[1].spine_x()), (0.0, 612.0));
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    let mut box_ = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(100.0, -150.0, 800.0, 100.0)));
+    box_.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+    d.insert_item(SpreadRef::Doc(1), box_, None).unwrap();
+    let gap = 72.0;
+    let placed = [
+        Placed { spread: SpreadRef::Doc(0), xf: Affine::IDENTITY },
+        Placed { spread: SpreadRef::Doc(1), xf: Affine::translate(Vec2::new(-612.0, 792.0 + gap)) },
+    ];
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let opts = RenderOptions { background: Some([128, 128, 128, 255]), ..RenderOptions::default() };
+    // The view shifts the canvas so that x -612..612 is on screen.
+    let img = r.render(&d, &Cache::new(), &placed, (1224, 1700), Affine::translate(Vec2::new(612.0, 0.0)), &opts);
+    // Spread 0's paper near its bottom edge stays paper, also across the spine.
+    assert_eq!(img.pixel(612 + 100, 770), [255, 255, 255, 255]);
+    assert_eq!(img.pixel(612 - 100, 770), [128, 128, 128, 255]);
+    // Spread 1's own page and the pasteboard just above it still show the box.
+    let on_page = img.pixel(612 - 100, 792 + 72 + 50);
+    assert!(on_page[0] < 80 && on_page[2] > 150, "{on_page:?}");
+    let on_pasteboard = img.pixel(612 + 100, 792 + 72 - 20);
+    assert!(on_pasteboard[0] < 80 && on_pasteboard[2] > 150, "{on_pasteboard:?}");
 }

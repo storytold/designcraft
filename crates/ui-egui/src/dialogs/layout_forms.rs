@@ -58,7 +58,7 @@ fn margins_and_columns(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
                         let linked = d.b("link");
                         let out = link_toggle(tr("Make all settings the same"), Bind::given(linked)).id_salt("margins_link").show(ui);
                         let mut next = linked;
-                        for event in out.events {
+                        for event in &out.events {
                             event.apply(&mut next);
                         }
                         if next != linked {
@@ -129,7 +129,7 @@ fn create_guides(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
 fn preview_and_status(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, command: &str, label: &str) {
     layout_dialog_preview(app, d, command, label);
     if let Some(status) = d.fields.get("status").and_then(Value::as_str) {
-        Text::new(status.to_owned()).shade(Shade::Muted).show(ui);
+        Text::new(crate::i18n::tr(&app.ui.language, status).to_owned()).shade(Shade::Muted).show(ui);
     }
 }
 
