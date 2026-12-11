@@ -12,6 +12,7 @@ mod docx;
 pub mod export;
 mod rtf;
 pub mod tagged;
+mod xls;
 mod xlsx;
 
 /// Data-merge row cap (header not included). More than this is an error.
@@ -62,29 +63,37 @@ impl std::fmt::Display for ImportError {
     }
 }
 
+/// `craft_file_formats::Format::LegacyExcel` covers both `.xls` and `.xlsm`; only `.xls` is BIFF8.
+fn is_xls_extension(name: &str) -> bool {
+    name.rsplit(['/', '\\']).next().and_then(|file| file.rsplit_once('.')).is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xls"))
+}
+
 /// Text files this crate reads, by extension.
 pub fn is_text_file(name: &str) -> bool {
-    matches!(
-        craft_file_formats::detect(name, &[]),
-        Some(
-            craft_file_formats::Format::PlainText
-                | craft_file_formats::Format::Docx
-                | craft_file_formats::Format::Rtf
-                | craft_file_formats::Format::Xlsx
+    is_xls_extension(name)
+        || matches!(
+            craft_file_formats::detect(name, &[]),
+            Some(
+                craft_file_formats::Format::PlainText
+                    | craft_file_formats::Format::Docx
+                    | craft_file_formats::Format::Rtf
+                    | craft_file_formats::Format::Xlsx
+            )
         )
-    )
 }
 
 /// Import `bytes` (format from the file name, else sniffed).
 pub fn import(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
     match craft_file_formats::detect(name, bytes) {
         Some(craft_file_formats::Format::Xlsx) => return xlsx::import(bytes),
+        Some(craft_file_formats::Format::LegacyExcel) if is_xls_extension(name) => return xls::import(bytes),
         Some(craft_file_formats::Format::Docx) => return docx::import(bytes),
         Some(craft_file_formats::Format::Rtf) => return rtf::import(bytes),
         Some(craft_file_formats::Format::TaggedText) => return tagged::import(bytes),
         Some(craft_file_formats::Format::LegacyDoc) => {
             return Err(ImportError::Unsupported("legacy Word .doc (save it as .docx)".into()));
         }
+        None if craft_xls::is_xls(bytes) => return xls::import(bytes),
         _ => {}
     }
     Ok(plain(&tagged::decode(bytes)))
@@ -110,7 +119,20 @@ mod tests {
         assert_eq!(i.story.text, "One\nTwo\nThree");
         assert_eq!(i.story.paras.len(), 3);
         assert!(is_text_file("Report.DOCX") && !is_text_file("a.png"));
+        assert!(is_text_file("Budget.XLS") && !is_text_file("Macros.xlsm"));
         assert!(matches!(import("x.doc", b"\xD0\xCF"), Err(ImportError::Unsupported(_))));
+    }
+
+    #[test]
+    fn xls_dispatches_by_extension_and_sniffing() {
+        let book = craft_xls::testing::workbook(&[("Sheet1", vec![vec!["Item".into(), "4.5".into()]])]).unwrap();
+        for name in ["prices.xls", "PRICES.XLS", "prices"] {
+            let imp = import(name, &book).unwrap();
+            let table = imp.story.tables.values().next().expect("a table");
+            assert_eq!(table.cell(0, 0).unwrap().text.text, "Item");
+            assert_eq!(table.cell(0, 1).unwrap().text.text, "4.5");
+        }
+        assert!(matches!(import("broken.xls", b"not an xls"), Err(ImportError::Corrupt(_))));
     }
 
     #[test]

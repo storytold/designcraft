@@ -1617,7 +1617,7 @@ dependencies = [
  "craft-xml",
  "getrandom 0.3.4",
  "hmac 0.13.0",
- "sha1",
+ "sha1 0.11.0",
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "zeroize",
@@ -2145,6 +2145,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-xls"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=3831038e8ce5495a268cd06ab309d0d48f7d7056#3831038e8ce5495a268cd06ab309d0d48f7d7056"
+dependencies = [
+ "craft-cfb",
+ "craft-sheet",
+ "md-5 0.10.6",
+ "miniz_oxide 0.9.1",
+ "sha1 0.10.7",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-xlsx"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=3831038e8ce5495a268cd06ab309d0d48f7d7056#3831038e8ce5495a268cd06ab309d0d48f7d7056"
@@ -2418,6 +2431,7 @@ dependencies = [
  "craft-prepress",
  "craft-print",
  "craft-svg",
+ "craft-xls",
  "craft-xml",
  "designcraft-color",
  "designcraft-compose",
@@ -2631,6 +2645,7 @@ dependencies = [
  "craft-idml",
  "craft-rtf",
  "craft-wordmodel",
+ "craft-xls",
  "craft-xlsx",
  "designcraft-doc",
  "zip",
@@ -6957,6 +6972,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7523beb55eece201a2356bee0bbca0d1ab466c14c07703b2e0ee6d42cb0c2c"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
 ]
 
 [[package]]
