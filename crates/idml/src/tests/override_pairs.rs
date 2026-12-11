@@ -404,6 +404,54 @@ fn override_pairs_with_unread_item_kinds_link_the_other_pairs() {
 }
 
 #[test]
+fn parent_spread_pairs_resolve_when_the_base_parent_comes_later() {
+    // B-Derived is listed (and imported) before A-Base, the parent it is based on, and its page
+    // pairs A-Base's item with its own copy, one of them nested in a group.
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+      <Layer Self="layer" Name="Art"/>
+      <DocumentPreference PageWidth="200" PageHeight="200" FacingPages="false"/>
+      <idPkg:MasterSpread src="MasterSpreads/derived.xml"/>
+      <idPkg:MasterSpread src="MasterSpreads/base.xml"/>
+      <idPkg:Spread src="Spreads/spread.xml"/>
+    </Document>"#;
+    let derived = format!(
+        r#"<idPkg:MasterSpread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <MasterSpread Self="mb" Name="B-Derived" NamePrefix="B" BaseName="Derived">
+            <Page Self="derived-page" Name="B" AppliedMaster="ma" GeometricBounds="0 0 200 200"
+              OverrideList="base-a derived-copy-a base-b derived-copy-b"/>{}<Group Self="group" ItemLayer="layer">{}</Group>
+          </MasterSpread></idPkg:MasterSpread>"#,
+        rectangle("derived-copy-a", 10, ""),
+        rectangle("derived-copy-b", 60, "")
+    );
+    let base = format!(
+        r#"<idPkg:MasterSpread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <MasterSpread Self="ma" Name="A-Base" NamePrefix="A" BaseName="Base">
+            <Page Self="base-page" Name="A" GeometricBounds="0 0 200 200"/>{}{}
+          </MasterSpread></idPkg:MasterSpread>"#,
+        rectangle("base-a", 10, ""),
+        rectangle("base-b", 60, "")
+    );
+    let spread = r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+      <Spread Self="spread"><Page Self="page-1" Name="1" AppliedMaster="mb" GeometricBounds="0 0 200 200"/></Spread>
+    </idPkg:Spread>"#;
+    let bytes = zip_files(&[
+        ("designmap.xml", designmap),
+        ("MasterSpreads/derived.xml", &derived),
+        ("MasterSpreads/base.xml", &base),
+        ("Spreads/spread.xml", spread),
+    ]);
+    let report = import_idml_report(&bytes, &|_| None).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let d = &report.document;
+    let linked = items(d);
+    let (a, b) = (linked["base-a"].id, linked["base-b"].id);
+    assert_eq!(d.parents[0].parent.as_ref().and_then(|p| p.based_on), Some(d.parents[1].id));
+    assert_eq!(d.parents[0].pages[0].overridden, [a, b]);
+    assert_eq!(linked["derived-copy-a"].overrides, Some(a));
+    assert_eq!(linked["derived-copy-b"].overrides, Some(b));
+}
+
+#[test]
 fn override_pairs_import_twenty_thousand_copies() {
     let mut parents = String::new();
     let mut copies = String::new();

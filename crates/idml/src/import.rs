@@ -620,9 +620,14 @@ impl<'r> Importer<'r> {
             }
             master_ids.push(id);
         }
+        let first_parent = self.parents.len();
         for (m, id) in masters.iter().zip(master_ids) {
             let sp = self.spread_from_model(m, id, true);
             self.parents.push(sp);
+        }
+        // Then their override pairs, once every parent item is registered.
+        for (index, m) in masters.iter().enumerate() {
+            self.link_parent_page_overrides(first_parent + index, m);
         }
         for model_spread in top.iter().filter(|node| node.kind == TopKind::Spread).filter_map(TopLevelNode::spread) {
             let id = SpreadId(self.alloc());

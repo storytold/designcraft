@@ -160,7 +160,11 @@ impl<'r> Importer<'r> {
                 items.push(Arc::new(it));
             }
         }
-        self.link_page_overrides(&pages, &mut out_pages, &mut items);
+        // A parent spread's pairs may name items of a parent imported after it, so the import
+        // links them once every parent is read (link_parent_page_overrides).
+        if !master {
+            self.link_page_overrides(&pages, &mut out_pages, &mut items);
+        }
         let parent = if master {
             let prefix = model_spread.parent_prefix();
             let name = model_spread.base_name();
@@ -186,6 +190,24 @@ impl<'r> Importer<'r> {
             }
         }
         Spread { id, pages: out_pages, items: items.into(), parent, allow_shuffle: model_spread.allow_shuffle() }
+    }
+
+    /// Override pairs of the parent spread at `index` in `self.parents`, read from `model_spread`.
+    /// Run after every parent spread is imported, so a pair whose parent item is on a parent
+    /// read later (a base listed after the parent based on it) still resolves. The spread's own
+    /// items are taken out while linking, so they never count as parent items of its own pages.
+    pub(super) fn link_parent_page_overrides(&mut self, index: usize, model_spread: &craft_idml::model::Spread) {
+        let pages = self.page_rects(model_spread);
+        if pages.iter().all(|(_, p)| p.override_list().is_empty()) {
+            return;
+        }
+        let Some(sp) = self.parents.get_mut(index) else { return };
+        let mut out_pages = std::mem::take(&mut sp.pages);
+        let mut items: Vec<Arc<Item>> = std::mem::take(&mut sp.items).into_iter().collect();
+        self.link_page_overrides(&pages, &mut out_pages, &mut items);
+        let sp = &mut self.parents[index];
+        sp.pages = out_pages;
+        sp.items = items.into();
     }
 
     /// Restore parent/copy links from complete page lists, keeping the first conflicting pair.
