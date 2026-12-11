@@ -354,7 +354,7 @@ impl DesignApp {
                     (Some(outer), Some(inner)) => (outer.size() - inner.size()).max(egui::Vec2::ZERO),
                     _ => egui::Vec2::ZERO,
                 };
-                (v.outer_rect, frame, v.monitor_size)
+                (v.outer_rect, frame.max(least_frame()), v.monitor_size)
             });
             let second = second_window_builder(title, self.second_window_place.opening(parent, frame, monitor, edge_room()));
             ctx.show_viewport_immediate(second_window_viewport(), second, |ui, class| {
@@ -392,6 +392,8 @@ impl DesignApp {
             // title): its pass counter stops advancing, so treat it as gone and let the tracker
             // start a fresh context when the window is shown again.
             self.end_second_ime_viewport();
+            // Its native window is gone too, so when it shows again it is placed from where its parent and display are then.
+            self.second_window_place.closed();
         }
         story_editor::show(self, &ctx);
         dialogs::show_in(self, &ctx, ui.is_enabled());
@@ -450,6 +452,16 @@ fn edge_room() -> EdgeRoom {
     if cfg!(target_arch = "wasm32") { EdgeRoom::Nothing } else { EdgeRoom::PrimaryBottom(TASKBAR) }
 }
 
+/// The least decoration a New Window has around its content: a title bar. The main window's own decoration can't stand
+/// in for it where the main window draws its own title bar (Windows turns its decorations off) while the New Window keeps
+/// the system's, so at least this much is kept clear. A browser tab has no title bar.
+fn least_frame() -> egui::Vec2 {
+    if cfg!(target_arch = "wasm32") { egui::Vec2::ZERO } else { egui::vec2(0.0, TITLE_BAR) }
+}
+
+/// The height of a system title bar, at its tallest at 100% (Windows 11).
+const TITLE_BAR: f32 = 32.0;
+
 /// Where a New Window is: the size and the outer corner it opened with, worked out once, on the pass that shows it.
 ///
 /// `show_viewport_immediate` patches a changed builder into the window that is already open, so a place worked out from
@@ -498,8 +510,8 @@ fn second_window_builder(title: impl Into<String>, (size, at): (egui::Vec2, Opti
 ///
 /// The placement rule: egui reports a monitor's size and never its origin, so the monitor is taken to be the
 /// monitor-sized rectangle that holds the parent's centre ([`monitor_under`]). The window is centred on the parent and
-/// clamped into that rectangle's work area; where the rectangle cannot be trusted the window is still centred on the
-/// parent and left to the platform. Nothing assumes the parent is on the primary display: a display to the right, to the
+/// clamped into that rectangle's work area; where the rectangle cannot be trusted no position is sent and the platform
+/// places the window, as it does the main one, since an unclamped position can put the title bar off the screen. Nothing assumes the parent is on the primary display: a display to the right, to the
 /// left (negative x), above (negative y) or below is placed on itself, and the desktop origin only decides where the
 /// taskbar room of `room` applies.
 fn second_window_geometry(
@@ -535,9 +547,10 @@ fn second_window_geometry(
     let outer = size + frame.max(egui::Vec2::ZERO);
     let wanted = parent.center() - outer / 2.0;
     let Some(area) = area else {
-        // A display laid out off the grid the parent's rect implies: centre on the parent and let the platform place it,
-        // rather than clamp to a rectangle that may not be its monitor.
-        return (size, Some(wanted.round()));
+        // A display laid out off the grid the parent's rect implies: the platform places it, rather than a position that
+        // may not be on any monitor (egui-winit sends it straight to the window) or a clamp to a rectangle that may not be
+        // its monitor.
+        return (size, None);
     };
     let work_area = egui::Rect::from_min_max(area.min, egui::pos2(area.max.x, area.max.y - room));
     let at = egui::pos2(
@@ -692,15 +705,15 @@ mod second_window_geometry_tests {
     }
 
     /// New Window: a parent that no monitor-sized rectangle at the reported size holds — a display of another width,
-    /// offset from the grid the desktop origin starts — is still the anchor: the window is centred on it, and nothing is
-    /// clamped into a rectangle that may not be its monitor.
+    /// offset from the grid the desktop origin starts — gets no position: an unclamped one could put the title bar above
+    /// the screen, and a clamp could be into a rectangle that isn't its monitor, so the platform places it.
     #[test]
-    fn a_parent_off_the_grid_still_anchors_the_window() {
+    fn a_parent_off_the_grid_is_left_to_the_platform() {
         // The parent straddles the edge of every 2560 pt rectangle (x 2000-2800 on a 2560 pt monitor): the monitor cannot
-        // be worked out, so the place is the parent's centre and no more.
+        // be worked out.
         let parent = egui::Rect::from_min_size(egui::pos2(2000.0, 0.0), egui::vec2(800.0, 600.0));
         let (size, at) = second_window_geometry(Some(parent), egui::Vec2::ZERO, Some(egui::vec2(2560.0, 1440.0)), taskbar());
         assert_eq!(size, egui::vec2(960.0, 720.0), "the size still comes from the monitor");
-        assert_eq!(at, Some(egui::pos2(1920.0, -60.0)), "centred on the parent, unclamped: the platform still places it");
+        assert_eq!(at, None, "no position: the platform places it");
     }
 }
