@@ -1,5 +1,6 @@
-//! DOCX to DesignCraft story adapter. Package, XML, styles and numbering are read by craft-docx;
-//! this module maps the neutral Word model into the app's story and style model.
+//! Word (`.docx` and legacy `.doc`) to DesignCraft story adapter. Package/container, styles and
+//! numbering are read by `craft-docx` and `craft-doc-binary`; this module maps the neutral Word
+//! model into the app's story and style model.
 
 use std::collections::{HashMap, HashSet};
 
@@ -689,6 +690,16 @@ fn append_blocks(ctx: &mut ImportContext<'_>, blocks: &[std::sync::Arc<Block>], 
 
 pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     let doc = craft_docx::read(bytes).map_err(|e| ImportError::Corrupt(e.to_string()))?;
+    Ok(import_document(&doc))
+}
+
+pub fn import_doc(bytes: &[u8]) -> Result<Imported, ImportError> {
+    let doc = craft_doc_binary::read(bytes).map_err(|e| match e {
+        craft_doc_binary::DocbinError::PasswordRequired
+        | craft_doc_binary::DocbinError::WrongPassword
+        | craft_doc_binary::DocbinError::Encryption(_) => ImportError::Unsupported(e.to_string()),
+        _ => ImportError::Corrupt(e.to_string()),
+    })?;
     Ok(import_document(&doc))
 }
 

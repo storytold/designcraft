@@ -23,6 +23,7 @@ const IMAGE_EXTS: &[&str] = &[
     "ai",
     "txt",
     "docx",
+    "doc",
     "rtf",
     "md",
     "xlsx",
