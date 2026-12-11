@@ -257,9 +257,9 @@ fn export_after_typing_elsewhere(o: &mut Opened) -> Value {
 }
 
 /// One image anchored in a story and placed in a table cell of it, one of the two holding the image
-/// itself and the other only linking the file: opening makes one graphic of the file of both.
+/// itself and the other only linking the file: opening keeps an embedded and a linked graphic.
 #[test]
-fn an_embedded_and_a_linked_copy_of_one_file_inside_a_story_stay_one_graphic() {
+fn an_embedded_and_a_linked_copy_of_one_file_inside_a_story_stay_as_opened() {
     for (embedded, bare) in [(0, false), (1, false), (0, true), (1, true)] {
         let mut o = Opened::new(&format!("mixed-{embedded}-{bare}"));
         let image = o.dir.join("logo.png");
@@ -279,7 +279,7 @@ fn an_embedded_and_a_linked_copy_of_one_file_inside_a_story_stay_one_graphic() {
         let mut copies = [None; 2];
         copies[embedded] = Some(contents.as_str());
         o.reopen(mixed(&linked, &copies, bare));
-        assert_eq!(o.session.doc().unwrap().doc.assets.len(), 1);
+        assert_eq!(o.session.doc().unwrap().doc.assets.len(), 2);
 
         o.type_into_a_story();
         let (_, result) = o.export(json!({}));
@@ -287,8 +287,8 @@ fn an_embedded_and_a_linked_copy_of_one_file_inside_a_story_stay_one_graphic() {
     }
 }
 
-/// Links that are bare file names tell the files apart only by what they hold: two different images
-/// stay two graphics when read again, and two copies of one stay one.
+/// Links that are bare file names name no folder until the files are found: three files, two of
+/// them alike, stay three graphics when read again.
 #[test]
 fn images_linked_by_file_name_stay_apart_or_together_as_opened() {
     let mut o = Opened::new("bare");
@@ -298,17 +298,17 @@ fn images_linked_by_file_name_stay_apart_or_together_as_opened() {
     }
     let (_, linked) = anchored_images(&images);
     o.reopen(mixed(&linked, &[None; 3], true));
-    assert_eq!(o.session.doc().unwrap().doc.assets.len(), 2);
+    assert_eq!(o.session.doc().unwrap().doc.assets.len(), 3);
     assert_eq!(o.anchored_sizes(), [2, 40, 2]);
 
     let result = export_after_typing_elsewhere(&mut o);
     assert_eq!(result["original"], json!({"kept": true, "patchedStories": 1}), "{result}");
 }
 
-/// Two different embedded images under one link, and a linked copy of the second: the copy is the
-/// second one when read again, not whichever has the link first.
+/// Two different embedded images under one link, and a link to the file the second copies: the
+/// three stay apart, each showing its own image, when read again.
 #[test]
-fn a_linked_copy_goes_with_the_embedded_image_it_copies() {
+fn a_linked_copy_stays_apart_from_the_embedded_images_under_its_link() {
     let mut o = Opened::new("copy");
     let image = o.dir.join("logo.png");
     let [first, second] = [2, 40].map(|side| {
@@ -317,9 +317,41 @@ fn a_linked_copy_goes_with_the_embedded_image_it_copies() {
     });
     let (_, linked) = anchored_images(&[image.clone(), image.clone(), image.clone()]);
     o.reopen(mixed(&linked, &[Some(&first), Some(&second), None], false));
-    assert_eq!(o.session.doc().unwrap().doc.assets.len(), 2);
+    assert_eq!(o.session.doc().unwrap().doc.assets.len(), 3);
     assert_eq!(o.anchored_sizes(), [2, 40, 40]);
 
     let result = export_after_typing_elsewhere(&mut o);
     assert_eq!(result["original"], json!({"kept": true, "patchedStories": 1}), "{result}");
+}
+
+/// One file linked under two spellings inside a story: opening resolves both to the one file and
+/// makes one graphic of them, so reading the package again must too.
+#[test]
+fn two_spellings_of_one_link_inside_a_story_stay_one_graphic() {
+    let mut o = Opened::new("spellings");
+    let image = o.dir.join("logo.png");
+    let alias = o.dir.join("other.png");
+    write_png(&image, 2);
+    write_png(&alias, 2);
+    let (_, linked) = anchored_images(&[image.clone(), alias.clone()]);
+    std::fs::remove_file(&alias).unwrap();
+    // The second link names a folder that isn't there; the file is found beside the package.
+    o.reopen(relinked(&linked, "other.png", "elsewhere/logo.png"));
+    assert_eq!(o.session.doc().unwrap().doc.assets.len(), 1);
+
+    let result = export_after_typing_elsewhere(&mut o);
+    assert_eq!(result["original"], json!({"kept": true, "patchedStories": 1}), "{result}");
+}
+
+/// `package` with the link ending in `name` naming `uri_end` instead.
+fn relinked(package: &[u8], name: &str, uri_end: &str) -> Vec<u8> {
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (part, bytes) in parts(package) {
+        let text = String::from_utf8(bytes).unwrap().replace(&format!("/{name}\""), &format!("/{uri_end}\""));
+        // The package's first entry is its type, stored as it is.
+        let method = if part == "mimetype" { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
+        out.start_file(part, zip::write::SimpleFileOptions::default().compression_method(method)).unwrap();
+        std::io::Write::write_all(&mut out, text.as_bytes()).unwrap();
+    }
+    out.finish().unwrap().into_inner()
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use designcraft_doc::{Asset, AssetId, Document, StoryId};
 use designcraft_idml::ExportOptions;
 
-use super::{glyph_char, idml_bytes};
+use super::{ReadLinks, glyph_char, idml_bytes};
 use crate::Result;
 
 /// The largest package that is kept with a document.
@@ -24,8 +24,8 @@ pub struct OpenedPackage {
     stories: BTreeMap<String, StoryId>,
     /// The document as it opened. It shares its parts with the document being edited.
     opened: Document,
-    /// Each linked file opening read → its stand-in ([`designcraft_idml::link_stand_in`]).
-    read_links: HashMap<String, Vec<u8>>,
+    /// The linked files opening read.
+    read_links: ReadLinks,
     /// What opening showed for linked files it couldn't read (graphic `Self` → image).
     previews: HashMap<String, Arc<Vec<u8>>>,
 }
@@ -45,7 +45,7 @@ impl OpenedPackage {
         converter_warnings: Vec<String>,
         story_ids: &HashMap<String, StoryId>,
         opened: &Document,
-        read_links: HashMap<String, Vec<u8>>,
+        read_links: ReadLinks,
         previews: HashMap<String, Arc<Vec<u8>>>,
     ) -> Option<Arc<Self>> {
         (bytes.len() <= MAX_KEPT_BYTES).then(|| {
@@ -71,8 +71,16 @@ pub struct OverlayReport {
 /// the whole document is written by DesignCraft's IDML writer, and a warning names the cause.
 pub fn export_idml_overlay(doc: &Document, source: &OpenedPackage) -> Result<(Vec<u8>, OverlayReport)> {
     let import = |bytes: &[u8]| {
-        let read = |link: &str| source.read_links.get(link).cloned();
-        let mut imported = designcraft_idml::import_idml_report_with_fonts(bytes, &read, &source.previews, &glyph_char).map_err(|e| e.to_string())?;
+        let read = |link: &str| source.read_links.get(link).map(|(_, stand_in)| stand_in.clone());
+        // Opening names each file it read by its path before telling graphics apart, so two
+        // spellings of one file are one graphic and one name in two folders is two.
+        let name_file = |link: &str, asset: &mut Asset| {
+            if let Some((path, _)) = source.read_links.get(link) {
+                asset.set_link(Some(path.clone()), None);
+            }
+        };
+        let mut imported =
+            designcraft_idml::import_idml_linked(bytes, &read, &source.previews, &glyph_char, &name_file).map_err(|e| e.to_string())?;
         merge_as_opened(&mut imported.document, &source.opened);
         Ok(imported)
     };
@@ -83,7 +91,7 @@ pub fn export_idml_overlay(doc: &Document, source: &OpenedPackage) -> Result<(Ve
 }
 
 /// A stand-in isn't the file's bytes, so reading again can keep apart what opening made one
-/// graphic of: a copy embedded in the package and a link to the same file. Points every use of the
+/// graphic of: a copy embedded in the package and a link to a file that stayed embedded. Points every use of the
 /// extra one (on pages, anchored, in table cells and notes) at the one `opened` has: the one holding
 /// the same file, else, for a link with a path, the first under that link.
 fn merge_as_opened(read: &mut Document, opened: &Document) {
