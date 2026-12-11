@@ -316,7 +316,7 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
     let (mut reached, mut stalled) = (None, 0);
     let mut capped = false;
     // The most pages to add at once. It starts small, so text that fits on no page costs only a few,
-    // and doubles while the text gets further.
+    // and grows fourfold while the text gets further.
     let mut batch = 3_usize;
     loop {
         let (overset, held, full, forced, rows) = fit(d, sid);
@@ -362,7 +362,7 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         let before = reached.replace((at, rows));
         stalled = if before == Some((at, rows)) { stalled + 1 } else { 0 };
         if before.is_some() && stalled == 0 {
-            batch = batch.saturating_mul(2);
+            batch = batch.saturating_mul(4);
         }
         if stalled >= 3 {
             break;
