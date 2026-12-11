@@ -129,13 +129,26 @@ pub(crate) fn flatten_ppi(id: &str, p: &Value) -> Result<Option<f64>> {
     })
 }
 
-/// How many placements of `d` have layer visibility overrides.
+/// How many placements of `d` have layer visibility overrides. A parent page's placement counts
+/// once for each page that shows it, not for being on a parent spread: a page that hides its
+/// parent items (as the transparency flattener's whole-spread image does) draws none of them.
 fn layer_overrides(d: &designcraft_doc::Document) -> usize {
-    d.placed_items()
-        .into_iter()
-        .filter_map(|it| it.graphic())
-        .filter(|g| g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides))
-        .count()
+    let chosen = |it: &designcraft_doc::Item| {
+        it.graphic().is_some_and(|g| g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides))
+    };
+    let mut without_parents = d.clone();
+    for parent in &mut without_parents.parents {
+        std::sync::Arc::make_mut(parent).items.clear();
+    }
+    let mut n = without_parents.placed_items().into_iter().filter(|it| chosen(it)).count();
+    for (si, sp) in d.spreads.iter().enumerate() {
+        for pi in 0..sp.pages.len() {
+            for shown in d.shown_parent_items(designcraft_doc::SpreadRef::Doc(si), pi) {
+                shown.item.walk(&mut |it| n += usize::from(chosen(it)));
+            }
+        }
+    }
+    n
 }
 
 /// The print PDF of `opts`' pages: the transparency flattener at `ppi` (if any), placed PDFs

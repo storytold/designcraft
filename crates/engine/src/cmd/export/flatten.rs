@@ -387,6 +387,7 @@ fn link_stand_in(it: &designcraft_doc::Item, depth: usize) -> designcraft_doc::I
     c.form_field = None;
     c.button = None;
     c.media = None;
+    drop_layer_options(&mut c);
     if let Content::Group { items } = &it.content {
         c.content = Content::Group {
             items: if depth < MAX_STAND_IN_DEPTH {
@@ -417,7 +418,16 @@ fn wrap_stand_in(it: &designcraft_doc::Item, depth: usize) -> designcraft_doc::I
         Content::Group { .. } => Content::Group { items: Vec::new() },
         other => other.clone(),
     };
+    drop_layer_options(&mut c);
     c
+}
+
+/// A stand-in is never drawn, so its placed graphic carries no layer choice: the choice belongs
+/// to the image that replaced the object, and the export reports that it was not applied.
+fn drop_layer_options(c: &mut designcraft_doc::Item) {
+    if let designcraft_doc::Content::Graphic(g) = &mut c.content {
+        g.layer_options = None;
+    }
 }
 
 /// A copy of `d` where placed PDFs with Object Layer Options hidden layers are 300 ppi images.
