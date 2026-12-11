@@ -365,7 +365,8 @@ impl Exporter<'_> {
             && let Some(p) = &path
             && let Some(paint) = self.fill_paint(&it.fill, bp.bounding_box())
         {
-            self.fill_item_path(s, &it.fill, paint, p);
+            let opacity = if matches!(&it.content, Content::Text(_)) { it.fill.tint } else { 1.0 };
+            self.fill_item_path(s, &it.fill, paint, p, opacity);
         }
         s.pop();
         // The clip in page space, so the children keep their absolute transforms.
@@ -416,7 +417,8 @@ impl Exporter<'_> {
             && let Some(p) = path
             && let Some(paint) = self.fill_paint(&it.fill, bp.bounding_box())
         {
-            self.fill_item_path(s, &it.fill, paint, p);
+            let opacity = if matches!(&it.content, Content::Text(_)) { it.fill.tint } else { 1.0 };
+            self.fill_item_path(s, &it.fill, paint, p, opacity);
         }
         if frame_art {
             s.end_tagged();
