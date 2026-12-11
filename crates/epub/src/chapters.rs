@@ -5,6 +5,7 @@ use super::html::Block;
 #[cfg(test)]
 use super::markup::xml_text;
 use super::*;
+use designcraft_doc::XREF_MARK;
 use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, XrefTargets};
 
 /// Whether an EPUB chapter file starts before a paragraph of `style` (Split Document): never
@@ -136,14 +137,20 @@ pub(crate) fn toc_entries(
             if !first && level.is_none() {
                 continue;
             }
+            let budget = left;
             let text = xrefs.visible_text(&targets, &spans, r.clone(), &|| &starts, &mut left);
             if label(&text).is_empty() {
                 continue;
             }
             let text = label(&(number.unwrap_or_default() + &text));
+            // The same expansions the label shows, from the same budget, counted by language.
+            let language = || {
+                let mut left = budget;
+                paragraph_language(doc, st, &ranges, &runs, pi, root, &mut |pos| xrefs.shown(&targets, pos, &|| &starts, &mut left))
+            };
             if first {
                 let target = format!("s{k}");
-                if let Some(tag) = paragraph_language(doc, st, &ranges, &runs, pi, root) {
+                if let Some(tag) = language() {
                     languages.insert(target.clone(), tag);
                 }
                 firsts.push((target, text.clone(), 1));
@@ -151,7 +158,7 @@ pub(crate) fn toc_entries(
             }
             if let Some(level) = level {
                 let target = format!("s{k}-p{pi}");
-                if let Some(tag) = paragraph_language(doc, st, &ranges, &runs, pi, root) {
+                if let Some(tag) = language() {
                     languages.insert(target.clone(), tag);
                 }
                 headings.push((target, text, level));
@@ -162,7 +169,8 @@ pub(crate) fn toc_entries(
 }
 
 /// The language most of the shown text of `st`'s paragraph `pi` is in; `paras` and `runs` are
-/// the story's.
+/// the story's. `shown` gives what the cross-reference marked at a byte offset shows, which counts
+/// in the language of its run.
 fn paragraph_language(
     doc: &Document,
     st: &Story,
@@ -170,6 +178,7 @@ fn paragraph_language(
     runs: &[(Range<usize>, &story::CharFormat)],
     pi: usize,
     root: Option<&str>,
+    shown: &mut dyn FnMut(usize) -> String,
 ) -> Option<String> {
     let para = paras.get(pi)?;
     let base = doc.styles.resolve_para(st.paras.get(pi)?).1;
@@ -182,7 +191,15 @@ fn paragraph_language(
             continue;
         }
         if let Some(tag) = designcraft_doc::language_tag(&doc.styles.resolve_char(&base, f).language).or(outer) {
-            *chars.entry(tag).or_insert(0) += st.text.get(start..end).map_or(0, |t| t.chars().filter(|c| !is_marker(*c)).count());
+            let mut n = 0;
+            for (i, c) in st.text.get(start..end).unwrap_or_default().char_indices() {
+                if c == XREF_MARK {
+                    n += shown(start + i).chars().filter(|c| !is_marker(*c)).count();
+                } else if !is_marker(c) {
+                    n += 1;
+                }
+            }
+            *chars.entry(tag).or_insert(0) += n;
         }
     }
     chars.into_iter().max_by_key(|(_, n)| *n).map(|(tag, _)| tag.to_owned())

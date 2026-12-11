@@ -4,7 +4,9 @@ use designcraft_doc::build::NewDocument;
 use designcraft_doc::geom::Rect;
 use designcraft_doc::story::TABLE_ANCHOR;
 use designcraft_doc::vars::{TextVariable, VarKind, var_char};
-use designcraft_doc::{Article, ChangeMark, Document, ExportTag, ItemId, OBJECT_MARK, ParaFormat, ParagraphStyle, SpreadRef, Story, StoryId, Table};
+use designcraft_doc::{
+    Article, ChangeMark, CrossRef, Document, ExportTag, ItemId, OBJECT_MARK, ParaFormat, ParagraphStyle, SpreadRef, Story, StoryId, Table,
+};
 use designcraft_epub::{EpubOptions, FixedPage, export_epub, export_fixed_epub};
 
 #[test]
@@ -157,6 +159,20 @@ fn object_marks_do_not_count_as_text_in_any_language() {
     add(&mut doc, 120.0, GERMAN, "German: 2006 Reform");
     let nav = entry(export_epub(&doc, &EpubOptions::default()).unwrap(), "OEBPS/nav.xhtml");
     assert!(inherited(&nav, "Title").starts_with("en"), "{nav}");
+}
+
+#[test]
+fn a_cross_reference_in_a_heading_counts_in_its_own_language() {
+    let mut doc = Document::new(&NewDocument::default());
+    let (_, id) = add(&mut doc, 36.0, "Title", "English: USA");
+    let story = doc.story_mut(id).unwrap();
+    story.insert_xref(5, CrossRef { target: 0, format: String::new(), text: Some("Ein deutscher Verweis".into()), page: None });
+    story.format_chars(5..story.len(), |f| f.over.language = Some("German: 2006 Reform".into()));
+    // With the book mostly German, the entry shows more German than English words.
+    add(&mut doc, 120.0, GERMAN, "German: 2006 Reform");
+    let nav = entry(export_epub(&doc, &EpubOptions::default()).unwrap(), "OEBPS/nav.xhtml");
+    assert!(nav.contains("Ein deutscher Verweis"), "{nav}");
+    assert!(inherited(&nav, "Title").starts_with("de"), "{nav}");
 }
 
 #[test]
