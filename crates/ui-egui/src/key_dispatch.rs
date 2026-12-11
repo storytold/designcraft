@@ -71,15 +71,6 @@ impl Dispatcher {
         let text_of = text_of_press(&events, self.text_first && !active.typing);
         self.report_latin(input.keyboard_layout_is_latin());
         self.learn(&events, &text_of, platform);
-        let press_text: Vec<Option<String>> = text_of
-            .iter()
-            .map(|t| {
-                t.and_then(|j| match events.get(j) {
-                    Some(Event::Text(text)) => Some(text.clone()),
-                    _ => None,
-                })
-            })
-            .collect();
         let mut drop = vec![false; events.len()];
         // The web build sends both a clipboard key press and the clipboard event it causes. The press decides: its event
         // goes with it when it runs a command and stays otherwise.
@@ -89,10 +80,9 @@ impl Dispatcher {
             match &event {
                 Event::Key { pressed: true, repeat: false, .. } => {
                     let raw_in = key_input(&event, platform, input);
-                    let text = press_text.get(i).and_then(Option::as_deref).unwrap_or("");
-                    // Layout::adjust maps Cmd chords on physical Period/Comma to Period/Comma unconditionally,
-                    // which would clobber layouts that place a letter there (e.g. Dvorak V on Period, W on Comma).
-                    let key_in = if raw_in.mods.cmd && raw_in.typed.is_some_and(Key::is_letter) { raw_in } else { self.layout.adjust(raw_in, text) };
+                    // Only adjust Cmd non-letter chords (Period/Comma physical fallback for German/Estonian/Nordic);
+                    // leaves logical letters (Dvorak V/W) and plain symbol shortcuts (Dvorak '=' on CloseBracket) intact.
+                    let key_in = if raw_in.mods.cmd && !raw_in.typed.is_some_and(Key::is_letter) { self.layout.adjust(raw_in, "") } else { raw_in };
                     let held = key_in.mods;
                     if let Some(chord) = self.layout.resolve(&key_in) {
                         let plain_clip = is_plain_clipboard(chord.key, chord.mods);
@@ -474,5 +464,24 @@ mod tests {
             let hits: Vec<String> = d.dispatch_filtered(&mut input, &km, &Active::NONE, |_| true).into_iter().map(|h| h.command.id).collect();
             assert_eq!(hits, ["file.close"], "{platform:?}: logical W on physical Comma must run Cmd/Ctrl+W");
         }
+    }
+
+    /// Plain logical-symbol shortcuts (such as Dvorak '=' on physical CloseBracket for Add Anchor
+    /// Point Tool) stay matchable on a fresh dispatcher and are not rewritten by bracket fallback.
+    #[test]
+    fn plain_logical_equals_on_physical_close_bracket_matches_add_anchor_tool() {
+        let km = Keymap::new(
+            vec![CommandDef::new("tool.select.addAnchor", "Add Anchor Point Tool", Scope::app()).with_default(Binding::parse("=").unwrap())],
+            Scopes::new(),
+            Platform::Linux,
+        );
+        let mut d = Dispatcher::new();
+        let mut input = InputState::default();
+        input.events = vec![
+            Event::Key { key: EguiKey::Equals, physical_key: Some(EguiKey::CloseBracket), pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            Event::Text("=".into()),
+        ];
+        let hits: Vec<String> = d.dispatch_filtered(&mut input, &km, &Active::NONE, |_| true).into_iter().map(|h| h.command.id).collect();
+        assert_eq!(hits, ["tool.select.addAnchor"]);
     }
 }
