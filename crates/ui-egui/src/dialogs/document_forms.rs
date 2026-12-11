@@ -272,6 +272,8 @@ fn document_setup(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
 // ---------------------------------------------------------------------------------------------------------------------
 // Adjust Layout
 
+/// A font size limit field. Every edit is written to the draft as it is typed, so OK always sees
+/// what is on screen.
 fn font_limit_field(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, enabled: bool) {
     let shown = d.fields.get(key).and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_f64().map(|n| format!("{n}")))).unwrap_or_default();
     let out = TextField::new(label.to_owned(), Bind::given(shown.clone()))
@@ -280,13 +282,13 @@ fn font_limit_field(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, enabled
         .width_chars(8)
         .id_salt(("adjust_layout_font_limit", key))
         .show(ui);
-    if let Some(next) = out.events.committed().filter(|next| **next != shown) {
+    if let Some(next) = out.events.landed().filter(|next| **next != shown) {
         d.fields.insert(key.into(), Value::String(next.clone()));
     }
 }
 
 /// File › Adjust Layout…: Page Size, Margins (with auto-adjust), Bleed, and Options (Font Size
-/// scaling with min/max limits and Adjust locked content).
+/// scaling with min/max limits and locked content).
 fn adjust_layout(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
@@ -355,7 +357,7 @@ fn adjust_layout(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
         }
         GroupBox::new(tr("Margins"), None).id_salt("adjust_layout_margins_box").show(ui, |ui, _| {
             let was_auto = d.b("autoAdjustMargins");
-            check(ui, d, "autoAdjustMargins", &tr("Auto-adjust margins to page size changes"), true);
+            check(ui, d, "autoAdjustMargins", &tr("Scale margins with the page size"), true);
             let now_auto = d.b("autoAdjustMargins");
             if now_auto != was_auto {
                 if now_auto {
@@ -416,15 +418,15 @@ fn adjust_layout(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
             });
         });
         GroupBox::new(tr("Options"), None).id_salt("adjust_layout_options").show(ui, |ui, _| {
-            check(ui, d, "adjustFontSize", &tr("Adjust font size"), true);
+            check(ui, d, "adjustFontSize", &tr("Scale text with the page size"), true);
             let adj_font = d.b("adjustFontSize");
-            check(ui, d, "fontSizeLimits", &tr("Set font size limits"), adj_font);
+            check(ui, d, "fontSizeLimits", &tr("Limit scaled text sizes"), adj_font);
             let limits_on = adj_font && d.b("fontSizeLimits");
-            FieldGroup::new(tr("Set font size limits")).id_salt("adjust_layout_font_limits").show(ui, |ui, _| {
+            FieldGroup::new(tr("Limit scaled text sizes")).id_salt("adjust_layout_font_limits").show(ui, |ui, _| {
                 field(ui, &tr("Min:"), "minFontSize", |ui| font_limit_field(ui, d, "minFontSize", &tr("Min:"), limits_on));
                 field(ui, &tr("Max:"), "maxFontSize", |ui| font_limit_field(ui, d, "maxFontSize", &tr("Max:"), limits_on));
             });
-            check(ui, d, "adjustLockedContent", &tr("Adjust locked content"), true);
+            check(ui, d, "adjustLockedContent", &tr("Include locked objects and guides"), true);
         });
         // An error belongs to the input it was raised for: editing anything withdraws it.
         if d.fields.iter().any(|(k, v)| k != "error" && before.get(k) != Some(v)) {
@@ -613,9 +615,9 @@ mod tests {
         let _ = h.get_by_role_and_label(Role::Dialog, "Adjust Layout");
         kit::type_and_commit(&mut h, "Width:", 0, "306 pt");
         kit::type_and_commit(&mut h, "Height:", 0, "396 pt");
-        kit::click(&mut h, CHECK, "Auto-adjust margins to page size changes", 0);
-        kit::click(&mut h, CHECK, "Adjust font size", 0);
-        kit::click(&mut h, CHECK, "Set font size limits", 0);
+        kit::click(&mut h, CHECK, "Scale margins with the page size", 0);
+        kit::click(&mut h, CHECK, "Scale text with the page size", 0);
+        kit::click(&mut h, CHECK, "Limit scaled text sizes", 0);
         kit::type_and_commit(&mut h, "Min:", 0, "14");
         kit::type_and_commit(&mut h, "Max:", 0, "100");
         kit::click(&mut h, BUTTON, "OK", 0);
@@ -651,13 +653,13 @@ mod tests {
         let mut h = kit::harness(app);
 
         // Enable Auto-adjust without changing the page size: inside 400 pt must not clamp to 306 pt.
-        kit::click(&mut h, CHECK, "Auto-adjust margins to page size changes", 0);
+        kit::click(&mut h, CHECK, "Scale margins with the page size", 0);
         assert!(kit::draft(&h).b("autoAdjustMargins"));
         assert_eq!(kit::draft(&h).s("marginInside"), "400 pt");
         assert_eq!(kit::draft(&h).s("marginOutside"), "100 pt");
 
         // Disable Auto-adjust again and confirm: margins and frame stay untouched.
-        kit::click(&mut h, CHECK, "Auto-adjust margins to page size changes", 0);
+        kit::click(&mut h, CHECK, "Scale margins with the page size", 0);
         assert!(!kit::draft(&h).b("autoAdjustMargins"));
         kit::click(&mut h, BUTTON, "OK", 0);
         assert!(h.state().ui.dialog.is_none());
@@ -676,12 +678,12 @@ mod tests {
         crate::dialogs::open_adjust_layout(&mut app2);
         let mut h2 = kit::harness(app2);
         kit::type_and_commit(&mut h2, "Width:", 0, "306 pt");
-        kit::click(&mut h2, CHECK, "Auto-adjust margins to page size changes", 0);
+        kit::click(&mut h2, CHECK, "Scale margins with the page size", 0);
         assert_eq!(kit::draft(&h2).s("marginInside"), "200 pt");
         assert_eq!(kit::draft(&h2).s("marginOutside"), "50 pt");
 
         // Combined-fit validation still rejects explicit margins that leave no usable area.
-        kit::click(&mut h2, CHECK, "Auto-adjust margins to page size changes", 0);
+        kit::click(&mut h2, CHECK, "Scale margins with the page size", 0);
         kit::type_and_commit(&mut h2, "Width:", 0, "612 pt");
         kit::type_and_commit(&mut h2, "Left:", 0, "550 pt");
         kit::type_and_commit(&mut h2, "Right:", 0, "100 pt");
@@ -705,7 +707,7 @@ mod tests {
             crate::dialogs::open_adjust_layout(&mut app);
             let mut h = kit::harness(app);
             kit::type_and_commit(&mut h, "Bleed: Top", 0, "9 pt");
-            kit::click(&mut h, CHECK, "Adjust font size", 0);
+            kit::click(&mut h, CHECK, "Scale text with the page size", 0);
             kit::click(&mut h, BUTTON, "OK", 0);
             assert!(h.state().ui.dialog.is_none());
 
@@ -727,11 +729,11 @@ mod tests {
         crate::dialogs::open_adjust_layout(&mut app);
         let mut h = kit::harness(app);
         kit::type_and_commit(&mut h, "Width:", 0, "1224 pt");
-        kit::click(&mut h, CHECK, "Auto-adjust margins to page size changes", 0);
+        kit::click(&mut h, CHECK, "Scale margins with the page size", 0);
         assert!(kit::draft(&h).b("autoAdjustMargins"));
         assert_eq!(kit::draft(&h).s("marginInside"), "72 pt");
 
-        kit::click(&mut h, CHECK, "Auto-adjust margins to page size changes", 0);
+        kit::click(&mut h, CHECK, "Scale margins with the page size", 0);
         assert!(!kit::draft(&h).b("autoAdjustMargins"));
         assert_eq!(kit::draft(&h).s("marginInside"), "36 pt", "toggling auto-adjust off restores original margins");
 
@@ -873,9 +875,22 @@ mod tests {
         let mut h = kit::harness(app);
         assert!(kit::draft(&h).b("marginLinked"), "equal margins start linked");
         kit::type_and_commit(&mut h, "Width:", 0, "1224 pt");
-        kit::click(&mut h, CHECK, "Auto-adjust margins to page size changes", 0);
+        kit::click(&mut h, CHECK, "Scale margins with the page size", 0);
         assert_ne!(kit::draft(&h).s("marginTop"), kit::draft(&h).s("marginInside"), "the widths scaled, the heights did not");
         assert!(!kit::draft(&h).b("marginLinked"), "unequal margins are not linked");
+    }
+
+    #[test]
+    fn adjust_layout_dialog_font_limits_reach_the_draft_as_they_are_typed() {
+        let mut app = kit::app(1, false);
+        crate::dialogs::open_adjust_layout(&mut app);
+        let mut h = kit::harness(app);
+        kit::click(&mut h, CHECK, "Scale text with the page size", 0);
+        kit::click(&mut h, CHECK, "Limit scaled text sizes", 0);
+        kit::type_into(&mut h, "Min:", 0, "14");
+        assert_eq!(kit::draft(&h).s("minFontSize"), "14", "typed, not yet left");
+        kit::type_into(&mut h, "Max:", 0, "100");
+        assert_eq!(kit::draft(&h).s("maxFontSize"), "100");
     }
 
     #[test]

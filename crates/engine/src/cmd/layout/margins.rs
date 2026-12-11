@@ -73,24 +73,16 @@ fn page_for_x<'a>(pages: &[&'a PageBox], x: f64) -> Option<&'a PageBox> {
         .or_else(|| pages.iter().copied().min_by(|a, b| dist(a.bounds, x).total_cmp(&dist(b.bounds, x))))
 }
 
-/// Captures each eligible top-level item's page assignment from `before` page bounds/margin boxes
-/// before any page geometry or spread layout changes.
-pub(super) fn assign_items(
-    d: &designcraft_doc::Document,
-    before: &[PageBox],
-    adjust_locked_content: bool,
-) -> Vec<(designcraft_doc::PageId, designcraft_doc::ItemId)> {
-    let locked_layers: Vec<designcraft_doc::LayerId> =
-        if adjust_locked_content { Vec::new() } else { d.layers.iter().filter(|l| l.locked).map(|l| l.id).collect() };
+/// Captures each top-level item's page assignment from `before` page bounds before any page
+/// geometry or spread layout changes. Locked items are assigned too: they keep their place on
+/// their page while it moves.
+pub(super) fn assign_items(d: &designcraft_doc::Document, before: &[PageBox]) -> Vec<(designcraft_doc::PageId, designcraft_doc::ItemId)> {
     let (spread_order, by_spread) = group_pages_by_spread(before);
     let mut assigned = Vec::new();
     for r in spread_order {
         let Some(sp) = d.spread(r) else { continue };
         let Some(pages) = by_spread.get(&r) else { continue };
         for it in &sp.items {
-            if !(adjust_locked_content || (!it.locked && !locked_layers.contains(&it.layer))) {
-                continue;
-            }
             let c = it.bounds().center();
             // Pages share a spread side by side: prefer the page whose bounds contain the centre's x.
             if let Some(target) = page_for_x(pages, c.x) {
@@ -101,8 +93,8 @@ pub(super) fn assign_items(
     assigned
 }
 
-/// Shifts each page box's `margin` by the translation `Document::repaginate` already applied
-/// to its items (from `before` page origins to the current page origins in `d`).
+/// Shifts each page box's bounds and `margin` by the translation `Document::repaginate` already
+/// applied to its items (from `before` page origins to the current page origins in `d`).
 pub(super) fn shift_page_boxes_for_repagination(d: &designcraft_doc::Document, before: &[PageBox]) -> Vec<PageBox> {
     let cur_x: std::collections::HashMap<designcraft_doc::PageId, f64> =
         d.spread_refs().filter_map(|r| d.spread(r)).flat_map(|sp| sp.pages.iter().map(|pg| (pg.id, pg.x))).collect();
@@ -113,6 +105,7 @@ pub(super) fn shift_page_boxes_for_repagination(d: &designcraft_doc::Document, b
             if let Some(&cx) = cur_x.get(&pb.id) {
                 let dx = cx - pb.bounds.x0;
                 shifted.margin = designcraft_geom::Rect::new(pb.margin.x0 + dx, pb.margin.y0, pb.margin.x1 + dx, pb.margin.y1);
+                shifted.bounds = designcraft_geom::Rect::new(pb.bounds.x0 + dx, pb.bounds.y0, pb.bounds.x1 + dx, pb.bounds.y1);
             }
             shifted
         })
@@ -121,8 +114,14 @@ pub(super) fn shift_page_boxes_for_repagination(d: &designcraft_doc::Document, b
 
 /// Layout Adjustment with explicit options, deriving page assignments from `before`.
 pub(super) fn adjust_layout_with(d: &mut designcraft_doc::Document, before: &[PageBox], opts: AdjustOptions) {
-    let assigned = assign_items(d, before, opts.adjust_locked_content);
+    let assigned = assign_items(d, before);
     adjust_layout_assigned(d, before, &assigned, opts);
+}
+
+/// How far a page's origin moved between two of its boxes: what its locked content follows.
+fn origin_shift(old: &PageBox, new: &PageBox) -> designcraft_geom::Affine {
+    let (dx, dy) = (new.bounds.x0 - old.bounds.x0, new.bounds.y0 - old.bounds.y0);
+    if dx.is_finite() && dy.is_finite() { designcraft_geom::Affine::translate((dx, dy)) } else { designcraft_geom::Affine::IDENTITY }
 }
 
 /// Layout Adjustment using pre-captured page assignments so spread relayout or repagination
@@ -175,7 +174,8 @@ fn adjust_layout_impl(
         let page_sx = if old.width >= 1e-6 && new.width >= 1e-6 { new.width / old.width } else { 1.0 };
         let page_sy = if old.height >= 1e-6 && new.height >= 1e-6 { new.height / old.height } else { 1.0 };
         let font_scale = (page_sx * page_sy).sqrt();
-        if !margin_changed && !opts.adjust_font_size {
+        let shift = origin_shift(old, new);
+        if !margin_changed && !opts.adjust_font_size && shift == Affine::IDENTITY {
             continue;
         }
         let Some(ids) = assigned_by_page.get(&old.id) else { continue };
@@ -187,8 +187,16 @@ fn adjust_layout_impl(
             Affine::IDENTITY
         };
         for &id in ids {
-            if margin_changed && let Some(it) = d.item_mut(id) {
-                adjust_item(it, m, opts.adjust_locked_content, &locked_layers, 0);
+            let Some(it) = d.item_mut(id) else { continue };
+            if !opts.adjust_locked_content && (it.locked || locked_layers.contains(&it.layer)) {
+                // Locked content keeps its size and its place on the page, wherever the page goes.
+                if shift != Affine::IDENTITY {
+                    adjust_item(it, ItemMove { m: shift, shift }, true, &locked_layers, 0);
+                }
+                continue;
+            }
+            if margin_changed {
+                adjust_item(it, ItemMove { m, shift }, opts.adjust_locked_content, &locked_layers, 0);
             }
             if opts.adjust_font_size
                 && let Some(it) = d.item(id)
@@ -220,12 +228,26 @@ fn adjust_layout_impl(
         }
         expand_anchored_stories(d, story_filter, &locked_layers, &locked_stories, &mut story_scales);
         story_scales.retain(|_, scale| scale.is_finite() && (*scale - 1.0).abs() >= 1e-6);
-        if !story_scales.is_empty() {
-            let styles = d.styles.clone();
-            for (sid, scale) in story_scales {
-                if let Some(story) = d.story_mut(sid) {
-                    scale_story_fonts(story, &styles, scale, opts.font_limits, 0);
+        // The endnote frame's story is made again from the endnotes after every edit, so its own
+        // text can't keep a size. The endnotes are set in it: they take its frame's scale (none
+        // when that frame is locked or stays), whichever frames their references are in.
+        let endnote_scale = d.endnote_story.and_then(|sid| story_scales.remove(&sid));
+        let styles = d.styles.clone();
+        let fs = FontScaling { styles: &styles, limits: opts.font_limits, locked_ok: opts.adjust_locked_content, locked_layers: &locked_layers };
+        for (sid, scale) in story_scales {
+            if let Some(story) = d.story_mut(sid) {
+                scale_story_fonts(story, &fs, scale, None, 0);
+            }
+        }
+        if let Some(scale) = endnote_scale {
+            let shown_in = designcraft_doc::ParaFormat { style: d.endnote_options.para_style.clone(), ..Default::default() };
+            let with_endnotes: Vec<designcraft_doc::StoryId> = d.stories.values().filter(|st| !st.endnotes.is_empty()).map(|st| st.id).collect();
+            for sid in with_endnotes {
+                let Some(story) = d.story_mut(sid) else { continue };
+                for n in &mut story.endnotes {
+                    scale_story_fonts(&mut std::sync::Arc::make_mut(n).text, &fs, scale, Some(&shown_in), 1);
                 }
+                story.rev = story.rev.wrapping_add(1);
             }
         }
     }
@@ -253,6 +275,11 @@ fn adjust_guides(
         }
         Some((om, nm))
     };
+    // A locked guide keeps its distance from its page's edge: it moves only as far as the page.
+    let page_shift = |pid: designcraft_doc::PageId| -> Option<(f64, f64)> {
+        let (old, new) = (before_by_id.get(&pid)?, after_by_id.get(&pid)?);
+        Some((new.bounds.x0 - old.bounds.x0, new.bounds.y0 - old.bounds.y0))
+    };
     let spread_refs: Vec<designcraft_doc::SpreadRef> = d.spread_refs().collect();
     for r in spread_refs {
         let Some(sp) = d.spread_mut(r) else { continue };
@@ -263,14 +290,18 @@ fn adjust_guides(
                 if !g.position.is_finite() {
                     continue;
                 }
+                let vertical = g.orientation == designcraft_doc::Orientation::Vertical;
+                let owner = if g.spread && vertical { old_pages.and_then(|pages| page_for_x(pages, g.position)).map(|p| p.id) } else { Some(pg.id) };
                 if !locked_ok && (g.locked || g.layer.is_some_and(|l| locked_guide_layers.contains(&l))) {
+                    if let Some((dx, dy)) = owner.and_then(page_shift) {
+                        let next = g.position + if vertical { dx } else { dy };
+                        if next.is_finite() {
+                            g.position = next;
+                        }
+                    }
                     continue;
                 }
-                let pair = if g.spread && g.orientation == designcraft_doc::Orientation::Vertical {
-                    old_pages.and_then(|pages| page_for_x(pages, g.position)).and_then(|target| valid_pair(target.id))
-                } else {
-                    pg_pair
-                };
+                let pair = if g.spread && vertical { owner.and_then(valid_pair) } else { pg_pair };
                 let Some((om, nm)) = pair else { continue };
                 let next = match g.orientation {
                     designcraft_doc::Orientation::Vertical => nm.x0 + (nm.width() / om.width()) * (g.position - om.x0),
@@ -326,28 +357,35 @@ fn expand_anchored_stories(
     }
 }
 
-/// Transforms an item and any eligible nested group children in their own path spaces without
-/// scaling group transforms, so text frames inside groups scale fonts only once.
-fn adjust_item(
-    it: &mut designcraft_doc::Item,
+/// How an item moves: `m` maps it from its page's old margin box to the new one, `shift` moves it
+/// only as far as its page's origin (what locked group children follow).
+#[derive(Clone, Copy)]
+struct ItemMove {
     m: designcraft_geom::Affine,
-    locked_ok: bool,
-    locked_layers: &[designcraft_doc::LayerId],
-    depth: usize,
-) {
+    shift: designcraft_geom::Affine,
+}
+
+/// Transforms an item and any eligible nested group children in their own path spaces without
+/// scaling group transforms, so text frames inside groups scale fonts only once. Locked children
+/// (unless `locked_ok`) keep their size and their place on the page.
+fn adjust_item(it: &mut designcraft_doc::Item, mv: ItemMove, locked_ok: bool, locked_layers: &[designcraft_doc::LayerId], depth: usize) {
     if depth >= MAX_ADJUST_DEPTH {
         return;
     }
-    let inner = it.xf.inverse() * m * it.xf;
-    it.path.transform(inner);
+    let to_inner = |a: designcraft_geom::Affine| it.xf.inverse() * a * it.xf;
+    let inner = ItemMove { m: to_inner(mv.m), shift: to_inner(mv.shift) };
+    it.path.transform(inner.m);
     if let Some(w) = &mut it.wrap.path {
-        w.transform(inner);
+        w.transform(inner.m);
     }
     let ib = it.inner_bounds();
     match &mut it.content {
         designcraft_doc::Content::Group { items } => {
             for child in items {
                 if !locked_ok && (child.locked || locked_layers.contains(&child.layer)) {
+                    if inner.shift != designcraft_geom::Affine::IDENTITY {
+                        adjust_item(std::sync::Arc::make_mut(child), ItemMove { m: inner.shift, shift: inner.shift }, true, locked_layers, depth + 1);
+                    }
                     continue;
                 }
                 adjust_item(std::sync::Arc::make_mut(child), inner, locked_ok, locked_layers, depth + 1);
@@ -356,7 +394,7 @@ fn adjust_item(
         designcraft_doc::Content::Graphic(g) => {
             // Content keeps its size and moves its own origin with the frame; auto-fit refits.
             let origin = g.xf * designcraft_geom::Point::ZERO;
-            g.xf = designcraft_geom::Affine::translate((inner * origin) - origin) * g.xf;
+            g.xf = designcraft_geom::Affine::translate((inner.m * origin) - origin) * g.xf;
             if let Some(xf) = g.fitted(ib, g.auto_fit) {
                 g.xf = xf;
             }
@@ -448,91 +486,225 @@ fn collect_story_anchored_stories(
     }
 }
 
-/// Scales resolved character font sizes (and explicit point leading) across a story,
-/// including anchored tables, footnotes, and endnotes.
-fn scale_story_fonts(story: &mut designcraft_doc::Story, styles: &designcraft_doc::Styles, scale: f64, limits: Option<(f64, f64)>, depth: usize) {
+/// What font scaling needs besides the scale itself.
+struct FontScaling<'a> {
+    styles: &'a designcraft_doc::Styles,
+    limits: Option<(f64, f64)>,
+    /// Locked anchored objects change too.
+    locked_ok: bool,
+    locked_layers: &'a [designcraft_doc::LayerId],
+}
+
+/// `cur` times `scale`, within the limits and the type size range. A size already outside the
+/// limits is held, not pulled across them, so the text never moves against the direction of the
+/// scale.
+fn scaled_size(cur: f64, scale: f64, limits: Option<(f64, f64)>) -> f64 {
+    let mut next = cur * scale;
+    if let Some((min, max)) = limits {
+        next = next.clamp(min.min(cur), max.max(cur));
+    }
+    next.clamp(designcraft_doc::MIN_TYPE_SIZE, designcraft_doc::MAX_TYPE_SIZE)
+}
+
+/// Gives `fmt` the scaled size of the text it formats over `base` (and its point leading scaled
+/// alike), as a local size.
+fn scale_format(fs: &FontScaling<'_>, base: &designcraft_doc::CharProps, fmt: &mut designcraft_doc::CharFormat, scale: f64) {
+    let cp = fs.styles.resolve_char(base, fmt);
+    let cur = cp.size;
+    if !cur.is_finite() || cur <= 0.0 {
+        return;
+    }
+    let next = scaled_size(cur, scale, fs.limits);
+    fmt.over.size = Some(next);
+    if let designcraft_doc::Leading::Points(lead) = cp.leading {
+        let ratio = next / cur;
+        if ratio.is_finite() && ratio > 0.0 {
+            fmt.over.leading = Some(designcraft_doc::Leading::Points((lead * ratio).clamp(0.0, designcraft_doc::MAX_MEASURE)));
+        }
+    }
+}
+
+/// A paragraph as font scaling sees it: the bytes whose formats it scales, its resolved character
+/// defaults, and the drop cap, nested and GREP styles over it that set a size or a leading.
+struct ScaledPara {
+    start: usize,
+    end: usize,
+    chars: designcraft_doc::CharProps,
+    overlays: Vec<(std::ops::Range<usize>, String)>,
+}
+
+/// Scales resolved character font sizes (and explicit point leading) across a story, with the
+/// character styles composition lays over its text (drop caps, nested and GREP styles) and its
+/// list labels, and the anchored objects, tables and footnotes it holds. Endnotes are left to
+/// the endnote frame (see [`adjust_layout_impl`]). `shown_in` is the paragraph format the text is
+/// set in when that isn't its own (an endnote's, in the endnote frame).
+fn scale_story_fonts(
+    story: &mut designcraft_doc::Story,
+    fs: &FontScaling<'_>,
+    scale: f64,
+    shown_in: Option<&designcraft_doc::ParaFormat>,
+    depth: usize,
+) {
     if depth >= 32 || !scale.is_finite() || scale <= 0.0 || (scale - 1.0).abs() < 1e-6 {
         return;
     }
-    let scale_char = |para_chars: &designcraft_doc::CharProps, fmt: &mut designcraft_doc::CharFormat| {
-        let cp = styles.resolve_char(para_chars, fmt);
-        let cur = cp.size;
-        if !cur.is_finite() || cur <= 0.0 {
-            return;
-        }
-        let mut next = cur * scale;
-        if let Some((min, max)) = limits {
-            // A size already outside the limits is held, not pulled across them, so the text
-            // never moves against the direction of the scale.
-            next = next.clamp(min.min(cur), max.max(cur));
-        }
-        next = next.clamp(designcraft_doc::MIN_TYPE_SIZE, designcraft_doc::MAX_TYPE_SIZE);
-        fmt.over.size = Some(next);
-        if let designcraft_doc::Leading::Points(lead) = cp.leading {
-            let ratio = next / cur;
-            if ratio.is_finite() && ratio > 0.0 {
-                fmt.over.leading = Some(designcraft_doc::Leading::Points((lead * ratio).clamp(0.0, designcraft_doc::MAX_MEASURE)));
-            }
-        }
-    };
-    if story.text.is_empty() {
-        let (_, para_chars) = styles.resolve_para(story.paras.first().unwrap_or(&designcraft_doc::ParaFormat::default()));
-        if let Some(run) = story.chars.first_mut() {
-            scale_char(&para_chars, &mut run.format);
-            story.rev = story.rev.wrapping_add(1);
-        }
-    } else {
-        // One pass over the runs: each run is cut at paragraph ends and its pieces are scaled with
-        // their paragraph's resolved character defaults, so the cost stays linear in the story.
-        let no_para = designcraft_doc::ParaFormat::default();
-        let paras: Vec<(usize, usize, designcraft_doc::CharProps)> = story
-            .para_ranges()
-            .into_iter()
-            .enumerate()
-            .map(|(pi, r)| {
-                let (_, para_chars) = styles.resolve_para(story.paras.get(pi).unwrap_or(&no_para));
-                (r.start, (r.end + 1).min(story.text.len()), para_chars)
-            })
-            .collect();
-        let mut out: Vec<designcraft_doc::CharRun> = Vec::with_capacity(story.chars.len());
-        let (mut start, mut pi) = (0, 0);
-        for run in std::mem::take(&mut story.chars) {
-            let end = start + run.len;
-            if run.len == 0 {
-                push_run(&mut out, 0, run.format);
-                continue;
-            }
-            let mut pos = start;
-            while pos < end {
-                while pi < paras.len() && paras[pi].1 <= pos {
-                    pi += 1;
-                }
-                let mut format = run.format.clone();
-                let seg_end = match paras.get(pi) {
-                    Some((p_start, p_end, para_chars)) if *p_start <= pos => {
-                        scale_char(para_chars, &mut format);
-                        end.min(*p_end)
-                    }
-                    Some((p_start, _, _)) => end.min(*p_start),
-                    None => end,
-                };
-                push_run(&mut out, seg_end - pos, format);
-                pos = seg_end;
-            }
-            start = end;
-        }
-        story.chars = out;
-        story.rev = story.rev.wrapping_add(1);
-    }
+    scale_story_text(story, fs, scale, shown_in);
+    story.rev = story.rev.wrapping_add(1);
     for t in story.tables.values_mut() {
         let table = std::sync::Arc::make_mut(t);
+        // The table's grid grows or shrinks with its text.
+        for c in &mut table.columns {
+            c.width = (c.width * scale).clamp(0.0, designcraft_doc::MAX_MEASURE);
+        }
+        for r in &mut table.rows {
+            r.height = (r.height * scale).clamp(0.0, designcraft_doc::MAX_MEASURE);
+        }
         for cell in &mut table.cells {
-            scale_story_fonts(&mut cell.text, styles, scale, limits, depth + 1);
+            scale_story_fonts(&mut cell.text, fs, scale, None, depth + 1);
         }
     }
-    for n in story.notes.iter_mut().chain(story.endnotes.iter_mut()) {
-        let note = std::sync::Arc::make_mut(n);
-        scale_story_fonts(&mut note.text, styles, scale, limits, depth + 1);
+    for n in &mut story.notes {
+        scale_story_fonts(&mut std::sync::Arc::make_mut(n).text, fs, scale, None, depth + 1);
+    }
+    // Anchored objects scale from their top-left corner with the text they sit in; their own
+    // stories are scaled as stories of their own (`expand_anchored_stories`).
+    let m = designcraft_geom::Affine::scale(scale);
+    for obj in &mut story.objects {
+        let it = &obj.item;
+        if !fs.locked_ok && (it.locked || fs.locked_layers.contains(&it.layer)) {
+            continue;
+        }
+        let obj = std::sync::Arc::make_mut(obj);
+        adjust_item(&mut obj.item, ItemMove { m, shift: designcraft_geom::Affine::IDENTITY }, fs.locked_ok, fs.locked_layers, 0);
+    }
+}
+
+/// The character runs and list paragraphs of [`scale_story_fonts`].
+fn scale_story_text(story: &mut designcraft_doc::Story, fs: &FontScaling<'_>, scale: f64, shown_in: Option<&designcraft_doc::ParaFormat>) {
+    let styles = fs.styles;
+    let no_para = designcraft_doc::ParaFormat::default();
+    let para_format = |story: &designcraft_doc::Story, pi: usize| shown_in.or_else(|| story.paras.get(pi)).unwrap_or(&no_para).clone();
+    if story.text.is_empty() {
+        let (_, para_chars) = styles.resolve_para(&para_format(story, 0));
+        if let Some(run) = story.chars.first_mut() {
+            scale_format(fs, &para_chars, &mut run.format, scale);
+        }
+        return;
+    }
+    let len = story.text.len();
+    let ranges = story.para_ranges();
+    // A story that ends in a return ends in an empty paragraph, which has no text of its own: new
+    // typing there takes the format of that last return, so the return is scaled as that
+    // paragraph's text rather than as the end of the one before it.
+    let trailing_empty = ranges.len() > 1 && ranges.last().is_some_and(|r| r.is_empty());
+    let mut list_paras = Vec::new();
+    let paras: Vec<ScaledPara> = ranges
+        .iter()
+        .enumerate()
+        .map(|(pi, r)| {
+            let (pp, chars) = styles.resolve_para(&para_format(story, pi));
+            if shown_in.is_none() && pp.list_type != designcraft_doc::ListType::None {
+                list_paras.push((pi, chars.clone()));
+            }
+            let overlays = if r.is_empty() {
+                Vec::new()
+            } else {
+                designcraft_compose::paragraph_style_overlays(&story.text, r.clone(), &pp, story.vertical)
+                    .into_iter()
+                    .filter(|(_, name)| {
+                        let a = styles.char_style_attrs(name);
+                        a.size.is_some() || a.leading.is_some()
+                    })
+                    .collect()
+            };
+            let last = pi + 1 == ranges.len();
+            let start = if trailing_empty && last { r.start.saturating_sub(1) } else { r.start };
+            let end = if trailing_empty && pi + 2 == ranges.len() { r.end } else { (r.end + 1).min(len) };
+            ScaledPara { start, end, chars, overlays }
+        })
+        .collect();
+    // One pass over the runs: each run is cut at paragraph ends (and where a size-setting style
+    // starts or ends over it) and its pieces are scaled with their paragraph's resolved character
+    // defaults, so the cost stays linear in the story.
+    let mut out: Vec<designcraft_doc::CharRun> = Vec::with_capacity(story.chars.len());
+    let (mut start, mut pi) = (0, 0);
+    for run in std::mem::take(&mut story.chars) {
+        let end = start + run.len;
+        if run.len == 0 {
+            push_run(&mut out, 0, run.format);
+            continue;
+        }
+        let mut pos = start;
+        while pos < end {
+            while pi < paras.len() && paras[pi].end <= pos {
+                pi += 1;
+            }
+            match paras.get(pi) {
+                Some(p) if p.start <= pos => {
+                    let seg_end = end.min(p.end);
+                    scale_piece(fs, p, pos..seg_end, &run.format, scale, &mut out);
+                    pos = seg_end;
+                }
+                Some(p) => {
+                    let seg_end = end.min(p.start);
+                    push_run(&mut out, seg_end - pos, run.format.clone());
+                    pos = seg_end;
+                }
+                None => {
+                    push_run(&mut out, end - pos, run.format.clone());
+                    pos = end;
+                }
+            }
+        }
+        start = end;
+    }
+    story.chars = out;
+    // A list's bullet or number is set in its paragraph's character defaults (under the label's
+    // character style), not in the text's own sizes: the paragraph takes the scaled size.
+    for (pi, chars) in list_paras {
+        let Some(pf) = story.paras.get_mut(pi) else { continue };
+        if !chars.size.is_finite() || chars.size <= 0.0 {
+            continue;
+        }
+        let next = scaled_size(chars.size, scale, fs.limits);
+        pf.chars.size = Some(next);
+        if let designcraft_doc::Leading::Points(lead) = chars.leading {
+            let ratio = next / chars.size;
+            if ratio.is_finite() && ratio > 0.0 {
+                pf.chars.leading = Some(designcraft_doc::Leading::Points((lead * ratio).clamp(0.0, designcraft_doc::MAX_MEASURE)));
+            }
+        }
+    }
+}
+
+/// Scales the run piece `range` of paragraph `p`, cut where the styles over it change; each part
+/// is resolved over those styles, as composition resolves it, and keeps the size they give it.
+fn scale_piece(
+    fs: &FontScaling<'_>,
+    p: &ScaledPara,
+    range: std::ops::Range<usize>,
+    format: &designcraft_doc::CharFormat,
+    scale: f64,
+    out: &mut Vec<designcraft_doc::CharRun>,
+) {
+    if p.overlays.is_empty() {
+        let mut f = format.clone();
+        scale_format(fs, &p.chars, &mut f, scale);
+        push_run(out, range.end - range.start, f);
+        return;
+    }
+    let mut cuts: Vec<usize> = p.overlays.iter().flat_map(|(r, _)| [r.start, r.end]).filter(|&x| x > range.start && x < range.end).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut at = range.start;
+    for to in cuts.into_iter().chain(std::iter::once(range.end)) {
+        let base = p.overlays.iter().filter(|(r, _)| r.start <= at && at < r.end).fold(p.chars.clone(), |cp, (_, name)| {
+            fs.styles.resolve_char(&cp, &designcraft_doc::CharFormat { style: name.clone(), over: Default::default() })
+        });
+        let mut f = format.clone();
+        scale_format(fs, &base, &mut f, scale);
+        push_run(out, to - at, f);
+        at = to;
     }
 }
 
@@ -1181,7 +1353,8 @@ mod adjust_tests {
         let right = &d.spreads[1].pages[1];
         assert!((right.guides[0].position - 1824.0).abs() < 1e-6, "right vertical guide moves: {:?}", right.guides[0]);
         assert!((right.guides[1].position - 800.0).abs() < 1e-6, "right horizontal guide moves: {:?}", right.guides[1]);
-        assert!((right.guides[2].position - 800.0).abs() < 1e-6, "locked guide stays put: {:?}", right.guides[2]);
+        // The right page moved from 612 to 1224: the locked guide keeps its 188 pt from the page's edge.
+        assert!((right.guides[2].position - 1412.0).abs() < 1e-6, "locked guide keeps its place on its page: {:?}", right.guides[2]);
         assert!(
             (d.spreads[1].pages[0].guides[0].position - 1824.0).abs() < 1e-6,
             "spread vertical guide tracks its page across facing spread: {:?}",
@@ -1196,7 +1369,8 @@ mod adjust_tests {
         s.execute("layout.adjust", &json!({"width": 612, "height": 792, "autoAdjustMargins": true, "adjustLockedContent": true})).unwrap();
         let right2 = &s.doc().unwrap().doc.spreads[1].pages[1];
         assert!((right2.guides[0].position - 912.0).abs() < 1e-6);
-        assert!((right2.guides[2].position - 400.0).abs() < 1e-6, "locked guide scales when adjustLockedContent is true: {:?}", right2.guides[2]);
+        // From the margin box 1296..2376 to 648..1188.
+        assert!((right2.guides[2].position - 706.0).abs() < 1e-6, "locked guide scales when adjustLockedContent is true: {:?}", right2.guides[2]);
     }
 
     #[test]
@@ -1431,7 +1605,7 @@ mod adjust_tests {
         let (left_page_id, assigned_page) = {
             let d = &s.doc().unwrap().doc;
             let before = super::margin_boxes(d);
-            let assigned = super::assign_items(d, &before, false);
+            let assigned = super::assign_items(d, &before);
             let found = assigned.iter().find(|&&(_, item)| item == id).map(|&(pid, _)| pid);
             (d.spreads[1].pages[0].id, found)
         };
@@ -1695,5 +1869,155 @@ mod adjust_tests {
         assert_eq!((p1.margins.top, p1.margins.bottom, p1.margins.inside, p1.margins.outside), (36.0, 36.0, 72.0, 72.0));
         assert!((p1.margin_rect().height() - 128.0).abs() < 1e-6, "margin box keeps valid positive height: {:?}", p1.margin_rect());
         assert!(p1.local_margins, "divergent scaled page is marked local instead of overwritten by parent");
+    }
+
+    #[test]
+    fn adjust_layout_keeps_locked_items_and_guides_on_their_page_when_the_page_moves() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": true, "width": 612, "height": 792, "margins": 36})).unwrap();
+        // The right page of spread 1 spans 612..1224.
+        let locked =
+            designcraft_doc::ItemId(s.execute("frame.create", &json!({"spread": 1, "rect": [700, 100, 800, 200]})).unwrap()["id"].as_u64().unwrap());
+        s.execute("object.lock", &json!({"ids": [locked.0]})).unwrap();
+        let free = s.execute("frame.create", &json!({"spread": 1, "rect": [650, 300, 750, 400]})).unwrap()["id"].as_u64().unwrap();
+        let child =
+            designcraft_doc::ItemId(s.execute("frame.create", &json!({"spread": 1, "rect": [800, 300, 900, 400]})).unwrap()["id"].as_u64().unwrap());
+        s.execute("object.group", &json!({"ids": [free, child.0]})).unwrap();
+        s.edit(|d, _| {
+            d.item_mut(child).unwrap().locked = true;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("guide.add", &json!({"spread": 1, "page": 1, "orientation": "vertical", "position": 800})).unwrap();
+        s.edit(|d, _| {
+            std::sync::Arc::make_mut(&mut d.spreads[1]).pages[1].guides[0].locked = true;
+            Ok(())
+        })
+        .unwrap();
+
+        s.execute("layout.adjust", &json!({"width": 1224, "autoAdjustMargins": true})).unwrap();
+
+        let d = &s.doc().unwrap().doc;
+        let page = d.spreads[1].pages[1].bounds();
+        let (before, after) = (designcraft_geom::Rect::new(700.0, 100.0, 800.0, 200.0), d.item(locked).unwrap().bounds());
+        assert!((after.width() - before.width()).abs() < 1e-6 && (after.height() - before.height()).abs() < 1e-6, "keeps its size: {after:?}");
+        assert!(
+            (after.x0 - page.x0 - (before.x0 - 612.0)).abs() < 1e-6 && (after.y0 - before.y0).abs() < 1e-6,
+            "keeps its place on the moved page {page:?}: {after:?}"
+        );
+        let cb = d.item(child).unwrap().bounds();
+        assert!((cb.x0 - page.x0 - (800.0 - 612.0)).abs() < 1e-6 && (cb.width() - 100.0).abs() < 1e-6, "locked group child too: {cb:?}");
+        let g = d.spreads[1].pages[1].guides[0].position;
+        assert!((g - page.x0 - (800.0 - 612.0)).abs() < 1e-6, "locked guide too: {g}");
+    }
+
+    #[test]
+    fn adjust_layout_scales_endnotes_with_the_endnote_frame() {
+        let size_of = |s: &Session, needle: &str| {
+            let d = &s.doc().unwrap().doc;
+            let st = d.story(d.endnote_story.unwrap()).unwrap();
+            let at = st.text.find(needle).unwrap();
+            let (_, base) = d.styles.resolve_para(&st.paras[st.para_at(at)]);
+            d.styles.resolve_char(&base, st.char_format_of(at)).size
+        };
+        let setup = || {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 612, "height": 792, "margins": 36})).unwrap();
+            let a = s.execute("frame.create", &json!({"rect": [36, 36, 576, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+            s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+            let frame = s.execute("endnote.insert", &json!({"text": "First source."})).unwrap()["frame"].as_u64().unwrap();
+            (s, frame)
+        };
+
+        let (mut s, _) = setup();
+        let before = size_of(&s, "First source.");
+        s.execute("layout.adjust", &json!({"width": 1224, "height": 1584, "autoAdjustMargins": true, "adjustFontSize": true})).unwrap();
+        // The endnote frame's story is made again after the edit: the scaled size has to survive that.
+        assert!((size_of(&s, "First source.") - 2.0 * before).abs() < 1e-6, "endnote text scales with its frame");
+
+        let (mut s, frame) = setup();
+        s.execute("object.lock", &json!({"ids": [frame]})).unwrap();
+        s.execute("layout.adjust", &json!({"width": 1224, "height": 1584, "autoAdjustMargins": true, "adjustFontSize": true})).unwrap();
+        assert!((size_of(&s, "First source.") - before).abs() < 1e-6, "a locked endnote frame keeps its text size");
+    }
+
+    #[test]
+    fn adjust_layout_scales_grep_styled_text_from_its_styled_size() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 612, "height": 792, "margins": 36})).unwrap();
+        s.execute("style.character.create", &json!({"name": "Big", "chars": {"size": 20.0}})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 576, 300], "content": "text", "text": "Year 2026 ends"})).unwrap();
+        let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"grepStyles": [{"style": "Big", "pattern": "\\d+"}]}})).unwrap();
+
+        s.execute("layout.adjust", &json!({"width": 1224, "height": 1584, "adjustFontSize": true})).unwrap();
+
+        let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
+        st.check().unwrap();
+        assert_eq!(st.char_format_of(st.text.find("2026").unwrap()).over.size, Some(40.0), "the GREP style's 20 pt, doubled");
+        let (plain, digits) = (st.char_format_of(0).over.size.unwrap(), st.char_format_of(st.text.find("2026").unwrap()).over.size.unwrap());
+        assert!(digits > plain, "the styled digits stay larger than the text around them");
+    }
+
+    #[test]
+    fn adjust_layout_scales_list_labels_and_the_trailing_empty_paragraph() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 612, "height": 792, "margins": 36})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Small", "chars": {"size": 8.0}})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 576, 300], "content": "text", "text": "One\nTwo\n"})).unwrap();
+        let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 7})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"listType": "bullets"}})).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 8, "focus": 8})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": "Small"})).unwrap();
+        let resolved = |s: &Session| {
+            let d = &s.doc().unwrap().doc;
+            let st = d.story(sid).unwrap();
+            let base = |pi: usize| d.styles.resolve_para(&st.paras[pi]).1;
+            // The bullet is set in its paragraph's character defaults; new typing in the last,
+            // empty paragraph takes the format before it.
+            (base(0).size, d.styles.resolve_char(&base(2), st.char_format_at(st.text.len())).size)
+        };
+        let (label, typing) = resolved(&s);
+
+        s.execute("layout.adjust", &json!({"width": 1224, "height": 1584, "adjustFontSize": true})).unwrap();
+
+        let (label2, typing2) = resolved(&s);
+        assert!((label2 - 2.0 * label).abs() < 1e-6, "the bullet doubles: {label} -> {label2}");
+        assert!((typing2 - 2.0 * typing).abs() < 1e-6, "the empty last paragraph doubles its own size: {typing} -> {typing2}");
+        s.doc().unwrap().doc.story(sid).unwrap().check().unwrap();
+    }
+
+    #[test]
+    fn adjust_layout_scales_anchored_objects_and_tables_with_their_text() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": false, "width": 612, "height": 792, "margins": 36})).unwrap();
+        let host = s.execute("frame.create", &json!({"rect": [36, 36, 576, 500], "content": "text", "text": "Host text"})).unwrap();
+        let sid = designcraft_doc::StoryId(host["story"].as_u64().unwrap());
+        let boxed = designcraft_doc::ItemId(s.execute("frame.create", &json!({"rect": [0, 0, 50, 20]})).unwrap()["id"].as_u64().unwrap());
+        s.edit(|d, _| {
+            let item = d.item(boxed).unwrap().clone();
+            d.spread_mut(designcraft_doc::SpreadRef::Doc(0)).unwrap().items.retain(|i| i.id != boxed);
+            d.story_mut(sid).unwrap().insert_object(4, designcraft_doc::AnchoredObject::new(item, designcraft_doc::AnchorPosition::default()));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        let table = s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap()["table"].as_u64().unwrap();
+        let grid = |s: &Session| {
+            let st = s.doc().unwrap().doc.story(sid).unwrap().clone();
+            let t = &st.tables[&table];
+            (st.objects[0].size(), t.columns.iter().map(|c| c.width).collect::<Vec<_>>(), t.rows.iter().map(|r| r.height).collect::<Vec<_>>())
+        };
+        let (size, widths, heights) = grid(&s);
+
+        s.execute("layout.adjust", &json!({"width": 1224, "height": 1584, "adjustFontSize": true})).unwrap();
+
+        let (size2, widths2, heights2) = grid(&s);
+        assert!((size2.0 - 2.0 * size.0).abs() < 1e-6 && (size2.1 - 2.0 * size.1).abs() < 1e-6, "the anchored frame doubles: {size:?} -> {size2:?}");
+        assert!(widths.iter().zip(&widths2).all(|(a, b)| (b - 2.0 * a).abs() < 1e-6), "{widths:?} -> {widths2:?}");
+        assert!(heights.iter().zip(&heights2).all(|(a, b)| (b - 2.0 * a).abs() < 1e-6), "{heights:?} -> {heights2:?}");
+        s.doc().unwrap().doc.check().unwrap();
     }
 }

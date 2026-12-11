@@ -401,7 +401,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Margins and Columns…",
             ["Layout"],
             None,
-            "{pages?: [index] (default all), margins?: number|{top,bottom,inside,outside}, columns?, gutter?, adjustLayout?: bool (objects follow the margins), parent? (a parent's prefix, label or index)} — document pages take these as their own margins; with `parent` the parent's pages change instead (`pages` then indexes them), and so do the document pages without their own",
+            "{pages?: [index] (default all), margins?: number|{top,bottom,inside,outside}, columns?, gutter?, adjustLayout?: bool (unlocked objects and ruler guides follow the margins; locked items, items on locked layers and locked guides keep their size and their place on the page), parent? (a parent's prefix, label or index)} — document pages take these as their own margins; with `parent` the parent's pages change instead (`pages` then indexes them), and so do the document pages without their own",
             has_doc,
             |s, p| {
                 let pages: Option<Vec<usize>> =
@@ -455,7 +455,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Document Setup…",
             ["File"],
             Some("Cmd+Alt+P"),
-            "{width?, height?, pages?: count, startPage?: n, facingPages?, binding?: leftToRight|rightToLeft, intent?: print|web|mobile, margins?: n | {top, bottom, inside, outside} (every page and parent page), bleed?, slug?: n | [top, bottom, inside, outside], adjustLayout?: bool (unlocked objects and ruler guides follow the new page size and margins; locked items, items on locked layers and locked guides stay where they are)} → the document setup (margins: the first page's)",
+            "{width?, height?, pages?: count, startPage?: n, facingPages?, binding?: leftToRight|rightToLeft, intent?: print|web|mobile, margins?: n | {top, bottom, inside, outside} (every page and parent page), bleed?, slug?: n | [top, bottom, inside, outside], adjustLayout?: bool (unlocked objects and ruler guides follow the new page size and margins; locked items, items on locked layers and locked guides keep their size and their place on the page)} → the document setup (margins: the first page's)",
             has_doc,
             |s, p| {
                 const ID: &str = "layout.documentSetup";
@@ -474,7 +474,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 s.edit(|d, _| {
                     let before_state = adjust.then(|| {
                         let before = margin_boxes(d);
-                        let assigned = assign_items(d, &before, false);
+                        let assigned = assign_items(d, &before);
                         (before, assigned)
                     });
                     if let Some(f) = p.get("facingPages").and_then(Value::as_bool) {
@@ -608,7 +608,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 s.edit(|d, _| {
                     let before = margin_boxes(d);
-                    let assigned = assign_items(d, &before, adjust_locked_content);
+                    let assigned = assign_items(d, &before);
                     const PAGE_DIM_TOLERANCE: f64 = 1e-4;
                     let (old_w, old_h) = (d.settings.page_width, d.settings.page_height);
                     let new_w = w.unwrap_or(old_w);
