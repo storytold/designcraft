@@ -2135,7 +2135,7 @@ fn apply_nested_line_styles(input: NestedLineStyleInput<'_, '_, '_>) {
     {
         // Nested line styles: find where the first lines end in this column, restyle them, and
         // look again (the style changes the widths) until the lines settle.
-        let spacing = spacing_for(pp, base_chars.size, story, cjk);
+        let spacing = spacing_for(pp, base_chars.size, story, cjk, doc.settings.flexible_word_spacing);
         let mut lines: Vec<(std::ops::Range<usize>, String)> = Vec::new();
         for _ in 0..3 {
             // The same drop cap, spacing, hyphenation and breaker as the layout below.
@@ -3624,7 +3624,7 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
         hyphenation_points(&story.text, &glyphs, pp, hyph_exceptions, &foreign_ranges(doc, story, prange.clone(), base_chars), korean);
     suppress_hyphens(&mut hyph_after, &glyphs, suppressed_hyphens);
     let base_size = base_chars.size;
-    let spacing = spacing_for(pp, base_size, story, cjk);
+    let spacing = spacing_for(pp, base_size, story, cjk, doc.settings.flexible_word_spacing);
     // An empty line takes its height from its paragraph mark's character format, the one character
     // it holds: an empty paragraph's line, the line left once a drop cap that is the whole
     // paragraph is split off, and the line a trailing forced line break leaves.
@@ -4680,11 +4680,15 @@ fn optical_for(pp: &ParaProps, story: &Story) -> (bool, Option<f64>) {
 }
 
 /// Breaker parameters from the paragraph's settings; `cjk` says the paragraph has CJK text (so
-/// its 禁則 priority applies).
-fn spacing_for(pp: &ParaProps, base_size: f64, story: &Story, cjk: bool) -> Spacing {
+/// its 禁則 priority applies). `flexible`: the document lets justified lines squeeze word spaces
+/// below the Minimum (Preferences › Composition). Not for the Japanese composers: flexible
+/// spacing rates a line by its word spaces, and Japanese text mostly has none, so every line
+/// would rate alike and the composer's own preferences (push in or out first) would be lost.
+fn spacing_for(pp: &ParaProps, base_size: f64, story: &Story, cjk: bool, flexible: bool) -> Spacing {
     let (optical, optical_size) = optical_for(pp, story);
     Spacing {
         justify: pp.align.is_justified(),
+        flexible: flexible && pp.align.is_justified() && !pp.composer.japanese(),
         word_min: pp.word_space_min,
         word_desired: pp.word_space_desired,
         word_max: pp.word_space_max,
@@ -6581,7 +6585,10 @@ fn distribute(line: &[Glyph], spaces: &[usize], extra: f64, sp: &Spacing, add: &
             } else if stretch {
                 g.space * (sp.word_max - sp.word_desired).max(0.0)
             } else {
-                g.space * (sp.word_desired - sp.word_min).max(0.0)
+                // A flexible line was chosen for spacing down to the floor (see
+                // `breaker::FLEX_FLOOR`): its spaces may shrink that far, or it would overrun.
+                let floor = if sp.flexible { crate::breaker::FLEX_FLOOR } else { sp.word_min };
+                g.space * (sp.word_desired - floor).max(0.0)
             }
         })
         .collect();

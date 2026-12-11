@@ -523,6 +523,26 @@ fn composition(ui: &mut Ui, d: &mut Dialog, lang: &str) {
     if d.fields.contains_key("glyphFallback") {
         group(ui, &tr("Missing Glyphs"), |ui| check(ui, d, "glyphFallback", &tr("Draw Missing Glyphs from Fallback Fonts")));
     }
+    // Shown only when the dialog was opened with the setting: OK then leaves the document's setting as it was.
+    if d.fields.contains_key("flexibleWordSpacing") {
+        group(ui, &tr("Justification"), |ui| {
+            let held = d.s("flexibleWordSpacing");
+            choose_text(
+                ui,
+                d,
+                "flexibleWordSpacing",
+                &tr("Word Spacing below Minimum:"),
+                &held,
+                &[("false", "Never (strict)"), ("true", "When it avoids a very loose line (InDesign-compatible)")],
+                lang,
+            );
+            Text::new(tr(
+                "InDesign squeezes word spaces below the Minimum when the alternative is a much looser line. Choose InDesign-compatible to match line breaks in files from InDesign.",
+            ))
+            .role(TypeRole::Caption)
+            .show(ui);
+        });
+    }
 }
 
 /// Advanced Type: the superscript and subscript size and position, in percent.
@@ -767,6 +787,22 @@ mod tests {
         click(&mut h, Role::Button, "OK");
         assert!(h.state().ui.dialog.is_none());
         assert_eq!(h.state().session.prefs.scale_strokes, !before);
+    }
+
+    /// Composition › Word Spacing below Minimum shows the document's setting (strict for a new document), edits the draft
+    /// and sets the document's setting on OK.
+    #[test]
+    fn word_spacing_below_minimum_shows_the_documents_setting_and_ok_sets_it() {
+        let mut h = open(with_preferences("composition"));
+        let flexible = |h: &Window| h.state().session.doc().unwrap().doc.settings.flexible_word_spacing;
+        assert!(!flexible(&h), "a new document is strict");
+        assert_eq!(dialog(&h).s("flexibleWordSpacing"), "false");
+        pick(&mut h, "Word Spacing below Minimum:", "When it avoids a very loose line (InDesign-compatible)");
+        assert_eq!(dialog(&h).s("flexibleWordSpacing"), "true", "the draft holds the change");
+        assert!(!flexible(&h), "nothing is set before OK");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert!(flexible(&h));
     }
 
     /// The framework successor of `preferences_interface_sets_the_color_theme_and_tools_panel`'s checks, which keep
