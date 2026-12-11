@@ -104,12 +104,26 @@ pub fn import_idml_report_with_fonts(
     previews: &HashMap<String, Arc<Vec<u8>>>,
     glyph_char: GlyphChar<'_>,
 ) -> Result<Imported> {
+    import_idml_linked(bytes, read_link, previews, glyph_char, &|_, _| {})
+}
+
+/// [`import_idml_report_with_fonts`], passing each asset whose bytes came from `read_link`
+/// (together with the link string passed to `read_link`) to `link_asset` as it is imported, so the
+/// caller can move its bytes into linked storage instead of holding every linked file in memory at
+/// once.
+pub fn import_idml_linked(
+    bytes: &[u8],
+    read_link: &dyn Fn(&str) -> Option<Vec<u8>>,
+    previews: &HashMap<String, Arc<Vec<u8>>>,
+    glyph_char: GlyphChar<'_>,
+    link_asset: &dyn Fn(&str, &mut Asset),
+) -> Result<Imported> {
     let mut pkg = Package::open(bytes)?;
     let package = pkg.document()?;
     let root = package.root;
     let top = package.top;
     let mut warnings = package.warnings;
-    let mut im = Importer::new(read_link, previews, glyph_char);
+    let mut im = Importer::new(read_link, previews, glyph_char, link_asset);
     if let Some(m) = package.metadata {
         im.created = xmp_date(&m, "xmp:CreateDate");
         im.modified = xmp_date(&m, "xmp:ModifyDate");
@@ -165,6 +179,7 @@ struct Importer<'r> {
     read_link: &'r dyn Fn(&str) -> Option<Vec<u8>>,
     /// Graphic `Self` → stand-in image for a linked file that can't be read.
     previews: &'r HashMap<String, Arc<Vec<u8>>>,
+    link_asset: &'r dyn Fn(&str, &mut Asset),
     /// See [`import_idml_report_with_fonts`].
     glyph_char: GlyphChar<'r>,
     /// (family, style, glyph id) → the character `glyph_char` found, or the warning why there is
@@ -236,8 +251,9 @@ struct Importer<'r> {
     /// Content lookup for `assets`, so each placed graphic doesn't compare against every earlier one.
     asset_index: designcraft_doc::AssetIndex,
     /// Assets read from a link path at a page and crop (with a Bounding Box crop's recorded box,
-    /// as bits), so later placements of that path, page and crop reuse them unread.
-    linked_assets: HashMap<(String, u32, designcraft_doc::PdfCrop, Option<[u64; 4]>), AssetId>,
+    /// as bits), along with any SVG viewBox size sniffed from their bytes before linking, so
+    /// later placements of that path, page and crop reuse them unread.
+    linked_assets: HashMap<(String, u32, designcraft_doc::PdfCrop, Option<[u64; 4]>), (AssetId, Option<(f64, f64)>)>,
     ctx: ItemCtx,
     sections: Vec<Section>,
     footnote_options: designcraft_doc::FootnoteOptions,
@@ -283,7 +299,12 @@ struct Importer<'r> {
 }
 
 impl<'r> Importer<'r> {
-    fn new(read_link: &'r dyn Fn(&str) -> Option<Vec<u8>>, previews: &'r HashMap<String, Arc<Vec<u8>>>, glyph_char: GlyphChar<'r>) -> Self {
+    fn new(
+        read_link: &'r dyn Fn(&str) -> Option<Vec<u8>>,
+        previews: &'r HashMap<String, Arc<Vec<u8>>>,
+        glyph_char: GlyphChar<'r>,
+        link_asset: &'r dyn Fn(&str, &mut Asset),
+    ) -> Self {
         let specials: Vec<Swatch> = designcraft_color::default_swatches().into_iter().filter(|s| s.locked).collect();
         let mut swatch_names = HashMap::new();
         swatch_names.insert("Swatch/None".to_string(), swatch::NONE.to_string());
@@ -296,6 +317,7 @@ impl<'r> Importer<'r> {
         Importer {
             read_link,
             previews,
+            link_asset,
             glyph_char,
             glyph_chars: HashMap::new(),
             bullet_warned: HashSet::new(),
