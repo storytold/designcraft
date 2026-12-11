@@ -211,6 +211,10 @@ fn board_defs(
         // the rail's tools and the palette's rows show them, and the app's keymap dispatches them.
         let mut def = def.clone();
         def.defaults = keymap.bindings(&def.command);
+        if def.command.id == "app.insertPageBreak" {
+            // The board accepts only app-scoped definitions. The real binding stays text-scoped in the app keymap.
+            def.scope = craft_keymap::Scope::app();
+        }
         def.label = crate::i18n::tr(lang, &def.label).to_owned();
         if let Some(icon) = designcraft_tools::TOOL_GROUPS.iter().flat_map(|g| g.iter()).find(|t| Some(t.id) == tool).map(|t| t.icon) {
             def = def.with_icon(icon);
