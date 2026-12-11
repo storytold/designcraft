@@ -1,14 +1,14 @@
-//! Header-only JPEG XL probing: codestream dimensions, codestream orientation, and EXIF
-//! resolution (plain `Exif` and bounded `brob`-compressed `Exif` boxes) without decoding pixels.
+//! Header-only JPEG XL probing: codestream dimensions, codestream orientation, and EXIF/XMP
+//! resolution (plain `Exif`/`xml ` and bounded `brob`-compressed boxes) without decoding pixels.
 
 use std::borrow::Cow;
 use std::io::Read;
 
 const CONTAINER_SIGNATURE: &[u8] = b"\0\0\0\x0cJXL \r\n\x87\n";
 const MAX_BOXES: usize = 4096;
-/// Maximum decompressed size accepted for a `brob`-compressed `Exif` box (8 MiB, matching
-/// `craft-jxl`'s `BROB_CAP`).
-const EXIF_BROB_CAP: usize = 8 << 20;
+/// Maximum total decompressed size accepted across `brob`-compressed metadata boxes in one file
+/// (8 MiB, matching `craft-jxl`'s `BROB_CAP`).
+const METADATA_BROB_CAP: usize = 8 << 20;
 /// `SizeHeader` + `ImageMetadata` up through `orientation` takes at most 11 bytes (83 bits).
 const HEADER_PREFIX_BYTES: usize = 32;
 
@@ -48,31 +48,56 @@ pub(crate) fn probe_header(bytes: &[u8]) -> Option<Header> {
     if partial.is_empty() { None } else { parse_codestream_header(&partial) }
 }
 
-/// Resolution (DPI) from a JPEG XL container's `Exif` (or `brob`-compressed `Exif`) box,
-/// oriented by the codestream orientation `jxl-oxide` applies to rendered pixels.
+/// Resolution (DPI) from a JPEG XL container's EXIF and XMP (`Exif`, `xml `, or `brob`-compressed)
+/// boxes, oriented by the codestream orientation `jxl-oxide` applies to rendered pixels.
 pub(crate) fn resolution(bytes: &[u8]) -> Option<(f64, f64)> {
     let header = probe_header(bytes)?;
-    let exif = exif_payload(bytes)?;
-    let dpi = craft_image_codecs::resolution::exif_resolution(&exif).map(|(x, y)| (f64::from(x), f64::from(y)))?;
+    let (exif, xmp) = metadata_payloads(bytes);
+    let dpi = craft_image_codecs::resolution::resolution(exif.as_deref(), xmp.as_deref()).map(|(x, y)| (f64::from(x), f64::from(y)))?;
     Some(if (5..=8).contains(&header.orientation) { (dpi.1, dpi.0) } else { dpi })
 }
 
-/// TIFF payload of the first plain or `brob`-compressed `Exif` box in a JPEG XL container.
-fn exif_payload(bytes: &[u8]) -> Option<Cow<'_, [u8]>> {
+/// First plain or `brob`-compressed `Exif` (TIFF) and `xml ` (UTF-8 XMP) payloads in a JPEG XL
+/// container, sharing one [`METADATA_BROB_CAP`] decompression budget.
+fn metadata_payloads(bytes: &[u8]) -> (Option<Cow<'_, [u8]>>, Option<Cow<'_, str>>) {
     if !bytes.starts_with(CONTAINER_SIGNATURE) {
-        return None;
+        return (None, None);
     }
+    let mut exif: Option<Cow<'_, [u8]>> = None;
+    let mut xmp: Option<Cow<'_, str>> = None;
+    let mut brob_budget = METADATA_BROB_CAP;
     for (kind, body) in ContainerBoxes::new(bytes) {
-        if kind == b"Exif" {
-            return tiff_after_offset(body).map(Cow::Borrowed);
+        if exif.is_none() && kind == b"Exif" {
+            exif = tiff_after_offset(body).map(Cow::Borrowed);
+        } else if xmp.is_none() && kind == b"xml " {
+            xmp = std::str::from_utf8(body).ok().map(Cow::Borrowed);
+        } else if kind == b"brob"
+            && let Some(inner) = body.get(..4)
+            && let Some(compressed) = body.get(4..)
+        {
+            let want_exif = exif.is_none() && inner == b"Exif";
+            let want_xmp = xmp.is_none() && inner == b"xml ";
+            if (want_exif || want_xmp) && brob_budget > 0 {
+                match inflate_capped(compressed, brob_budget) {
+                    Ok(inflated) => {
+                        brob_budget = brob_budget.saturating_sub(inflated.len());
+                        if want_exif {
+                            exif = tiff_after_offset(&inflated).map(|s| Cow::Owned(s.to_vec()));
+                        } else if let Ok(text) = String::from_utf8(inflated) {
+                            xmp = Some(Cow::Owned(text));
+                        }
+                    }
+                    Err(spent) => {
+                        brob_budget = brob_budget.saturating_sub(spent);
+                    }
+                }
+            }
         }
-        if kind == b"brob" && body.get(..4) == Some(b"Exif") {
-            let compressed = body.get(4..)?;
-            let inflated = inflate_capped(compressed, EXIF_BROB_CAP)?;
-            return tiff_after_offset(&inflated).map(|s| Cow::Owned(s.to_vec()));
+        if exif.is_some() && xmp.is_some() {
+            break;
         }
     }
-    None
+    (exif, xmp)
 }
 
 /// Strip the 4-byte big-endian TIFF header offset that leads a JPEG XL `Exif` box body.
@@ -91,15 +116,19 @@ fn window_is_small(compressed: &[u8]) -> bool {
     !(wide && long_form == 0 && short_form == 1)
 }
 
-/// Inflate a Brotli stream into at most `cap` bytes; returns `None` on large window, error, or overflow.
-fn inflate_capped(compressed: &[u8], cap: usize) -> Option<Vec<u8>> {
+/// Inflate a Brotli stream into at most `cap` bytes; `Err(spent)` carries bytes produced before
+/// refusal (large window, stream error, or over `cap`) so the caller can charge its budget.
+fn inflate_capped(compressed: &[u8], cap: usize) -> Result<Vec<u8>, usize> {
     if !window_is_small(compressed) {
-        return None;
+        return Err(0);
     }
-    let limit = u64::try_from(cap).ok()?.checked_add(1)?;
+    let limit = u64::try_from(cap).ok().and_then(|c| c.checked_add(1)).ok_or(0usize)?;
     let mut out = Vec::new();
-    brotli_decompressor::Decompressor::new(compressed, 4096).take(limit).read_to_end(&mut out).ok()?;
-    (out.len() <= cap).then_some(out)
+    let read = brotli_decompressor::Decompressor::new(compressed, 4096).take(limit).read_to_end(&mut out);
+    if read.is_err() || out.len() > cap {
+        return Err(out.len());
+    }
+    Ok(out)
 }
 
 /// Bounded iterator over top-level ISOBMFF boxes after the 12-byte JPEG XL signature box.

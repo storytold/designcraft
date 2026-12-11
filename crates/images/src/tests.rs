@@ -2195,4 +2195,87 @@ fn jxl_container_exif_resolution_uses_codestream_orientation_and_reads_brob() {
     // Large-window Brotli `brob` stream (WBITS 1,000,001 = 0x11) is refused cleanly.
     let bad_brob = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"brob", b"Exif\x11\0\0\0"), (b"jxlc", &codestream)]);
     assert_eq!(raster_resolution(&bad_brob), None);
+
+    // XMP box (`xml ` and `brob(xml )`): resolves density and retains both EXIF and XMP on decode.
+    let xmp_xml = concat!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"<rdf:Description xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">"#,
+        r#"<tiff:XResolution>240/1</tiff:XResolution><tiff:YResolution>120/1</tiff:YResolution><tiff:ResolutionUnit>2</tiff:ResolutionUnit>"#,
+        r#"<dc:description>Sample caption</dc:description></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    );
+    let with_xmp = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"xml ", xmp_xml.as_bytes()), (b"jxlc", &codestream)]);
+    assert_eq!(raster_resolution(&with_xmp), Some((240.0, 120.0)));
+    let mut brob_xmp = b"xml ".to_vec();
+    brob_xmp.extend_from_slice(&brotli_uncompressed(xmp_xml.as_bytes()));
+    let with_brob_xmp_and_exif = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"Exif", &exif_box), (b"brob", &brob_xmp), (b"jxlc", &codestream)]);
+    assert_eq!(raster_resolution(&with_brob_xmp_and_exif), Some((240.0, 120.0)));
+    let decoded = decode_image(&with_brob_xmp_and_exif).expect("JXL with EXIF and XMP decodes");
+    assert!(decoded.meta.exif.is_some(), "EXIF retained on decoded JXL");
+    assert!(decoded.meta.xmp.as_deref().is_some_and(|x| x.contains("Sample caption")), "XMP retained on decoded JXL");
+}
+
+mod jxl_fuzz {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn exercise_jxl_import(bytes: &[u8]) {
+        let _ = is_jxl(bytes);
+        let _ = mime(bytes);
+        let _ = pixel_size(bytes);
+        let _ = too_large_to_decode(bytes);
+        let _ = raster_resolution(bytes);
+        let _ = natural_size(bytes);
+        let _ = embedded_icc(bytes);
+        let _ = decode_rgba(bytes);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(96))]
+
+        #[test]
+        fn fuzz_jxl_bare_codestream_never_panics(tail in proptest::collection::vec(any::<u8>(), 0..256)) {
+            let mut bytes = Vec::with_capacity(tail.len() + 2);
+            bytes.extend_from_slice(&[0xFF, 0x0A]);
+            bytes.extend_from_slice(&tail);
+            exercise_jxl_import(&bytes);
+        }
+
+        #[test]
+        fn fuzz_jxl_container_boxes_never_panics(
+            boxes in proptest::collection::vec(
+                (prop::sample::select(vec![*b"ftyp", *b"jxlc", *b"jxlp", *b"Exif", *b"xml ", *b"brob", *b"free"]),
+                 proptest::collection::vec(any::<u8>(), 0..96)),
+                0..8
+            )
+        ) {
+            let mut bytes = b"\0\0\0\x0cJXL \r\n\x87\n".to_vec();
+            for (kind, payload) in &boxes {
+                let size = u32::try_from(8 + payload.len()).unwrap_or(u32::MAX);
+                bytes.extend_from_slice(&size.to_be_bytes());
+                bytes.extend_from_slice(kind);
+                bytes.extend_from_slice(payload);
+            }
+            exercise_jxl_import(&bytes);
+        }
+
+        #[test]
+        fn fuzz_mutated_valid_jxl_never_panics(
+            mutations in proptest::collection::vec((0usize..256, any::<u8>()), 1..8),
+            truncate_at in proptest::option::of(0usize..256),
+        ) {
+            let codestream = encode_jxl(4, 3, craft_image_codecs::ChannelLayout::Rgba, vec![120u8; 4 * 3 * 4]);
+            let mut bytes = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"jxlc", &codestream)]);
+            for (idx, val) in mutations {
+                if !bytes.is_empty() {
+                    let pos = idx % bytes.len();
+                    bytes[pos] ^= val;
+                }
+            }
+            if let Some(len) = truncate_at {
+                bytes.truncate(len.min(bytes.len()));
+            }
+            exercise_jxl_import(&bytes);
+        }
+    }
 }
