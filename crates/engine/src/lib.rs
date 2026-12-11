@@ -595,6 +595,10 @@ pub struct Session {
     pub(crate) text_unit: Option<designcraft_doc::TextSel>,
     /// Character formatting chosen at a bare caret, for the text typed there next.
     pub(crate) typing_format: Option<cmd::text::TypingFormat>,
+    /// Where End last put the caret at a soft line break, on the end of the line it was pressed on
+    /// (which is also the start of the next line): the caret, and the document revision after the
+    /// move. Any other move, selection change or edit makes it stale.
+    pub(crate) line_end_caret: Option<(designcraft_doc::TextSel, u64)>,
     /// The open Object Library (File › New / Open Library).
     pub library: Option<cmd::library::Library>,
     /// The open book (File › Open Book).
@@ -658,6 +662,7 @@ impl Session {
             text_drag: false,
             text_unit: None,
             typing_format: None,
+            line_end_caret: None,
             library: None,
             conveyor: Vec::new(),
             book: None,
@@ -700,6 +705,12 @@ impl Session {
 
     pub fn active(&self) -> Option<&DocState> {
         self.active.and_then(|i| self.docs.get(i))
+    }
+    /// Whether the caret `sel` is where End last put it at a soft line break, still on the line End
+    /// was pressed on (nothing has moved or changed since).
+    pub fn line_end_held(&self, sel: designcraft_doc::TextSel) -> bool {
+        let rev = self.active().map(|st| st.revision);
+        self.line_end_caret.is_some_and(|(c, r)| c == sel && Some(r) == rev)
     }
     pub fn active_mut(&mut self) -> Option<&mut DocState> {
         self.active.and_then(|i| self.docs.get_mut(i))
