@@ -853,4 +853,54 @@ mod pdf_page_tests {
             s.execute("file.place", &json!({"base64": b64, "name": "a.docx", "styleConflicts": "autoRename", "rect": [72, 520, 300, 600]})).unwrap();
         assert_eq!(placed(&s, &r), georgia("Normal_wrd_1"));
     }
+
+    #[test]
+    fn legacy_doc_place_maps_styles_and_rejects_malformed_input() {
+        use craft_wordmodel::para::Paragraph;
+        use craft_wordmodel::props::{CharProps, ParaProps};
+        use craft_wordmodel::styles::{Style, StyleKind};
+        use craft_wordmodel::{Document, para_block};
+        use std::sync::Arc;
+
+        let mut doc = Document::new();
+        Arc::make_mut(&mut doc.styles).styles.push(Style {
+            id: "Body".into(),
+            name: "Body".into(),
+            kind: StyleKind::Paragraph,
+            based_on: Some("Normal".into()),
+            chr: CharProps { size: Some(10.0), ..Default::default() },
+            para: ParaProps::default(),
+            ..Default::default()
+        });
+        let h1 = doc.styles.styles.iter().find(|s| s.name == "Heading 1").map(|s| s.id.clone()).unwrap();
+        let mut p2 = Paragraph::with_text("Bold body", CharProps::default()).styled("Body");
+        p2.format(0, 4, &|c| c.bold = Some(true)).unwrap();
+        doc.body = vec![para_block(Paragraph::with_text("Head", CharProps::default()).styled(&h1)), para_block(p2)];
+        let bytes = craft_doc_binary::write(&doc).unwrap();
+        let b64 = crate::cmd::base64_encode(&bytes);
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Body", "chars": {"size": 9}})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Headline", "chars": {"size": 30}})).unwrap();
+
+        let info = s.execute("place.styles", &json!({"base64": b64, "name": "memo.doc"})).unwrap();
+        assert_eq!(info["conflicts"], json!(["Body"]));
+
+        let r = s
+            .execute("file.place", &json!({"base64": b64, "name": "memo.doc", "styleMap": {"Heading 1": "Headline"}, "styleConflicts": "autoRename"}))
+            .unwrap();
+        let d = &s.doc().unwrap().doc;
+        let st = d.story(designcraft_doc::StoryId(r["story"].as_u64().unwrap())).unwrap();
+        assert_eq!(st.text, "Head\nBold body");
+        assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Headline", "Body_wrd_1"]);
+        assert_eq!(st.format_after("Head\n".len()).over.font_style.as_deref(), Some("Bold"));
+        assert!(d.styles.para("Heading 1").is_none(), "mapped styles aren't imported");
+        assert_eq!(d.styles.para("Body").unwrap().chars.size, Some(9.0));
+
+        // Malformed .doc fails with a clear error rather than panicking.
+        let bad = crate::cmd::base64_encode(b"\xD0\xCF\x11\xE0bad");
+        let err = s.execute("file.place", &json!({"base64": bad, "name": "broken.doc"})).unwrap_err();
+        assert!(err.to_string().contains("can't read"), "{err}");
+    }
 }

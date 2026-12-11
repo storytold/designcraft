@@ -3,7 +3,7 @@ name = "designcraft-textimport"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "DesignCraft text import: plain text, Word (.docx) and RTF into stories"
+description = "DesignCraft text import: plain text, Word (.docx, .doc) and RTF into stories"
 
 [lints]
 workspace = true
@@ -13,6 +13,7 @@ designcraft-doc = { workspace = true }
 craft-rtf = { workspace = true }
 craft-xlsx = { workspace = true }
 craft-docx = { workspace = true }
+craft-doc-binary = { workspace = true }
 craft-wordmodel = { workspace = true }
 craft-idml = { workspace = true }
 craft-file-formats = { workspace = true }
