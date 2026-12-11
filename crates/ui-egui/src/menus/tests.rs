@@ -1,3 +1,4 @@
+use super::context::context_entries;
 use super::*;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -288,7 +289,8 @@ fn oversized_edit_menu_scrolls_to_preferences() {
     // (and the strips at its ends); it has no scroll bar track, which the egui menu's version of this test pressed.
     let in_view = |h: &egui_kittest::Harness<'_, DesignApp>| {
         let menu = shown_rect(h, Role::Menu, "Edit")?;
-        shown_rect(h, Role::MenuItem, "Preferences…").filter(|row| screen.contains_rect(*row) && menu.contains_rect(*row))
+        // AccessKit clips an off-screen row to an empty rect at the visible edge, which `contains_rect` accepts.
+        shown_rect(h, Role::MenuItem, "Preferences…").filter(|row| row.area() > 0.0 && screen.contains_rect(*row) && menu.contains_rect(*row))
     };
     assert!(in_view(&h).is_none(), "Preferences… starts out of view");
     for _ in 0..20 {
@@ -2725,7 +2727,7 @@ fn every_menu_entry_is_a_command() {
 #[test]
 fn context_menus_hold_commands_and_menu_bar_submenus() {
     let tree = menu_tree();
-    for entries in [CONTEXT_OBJECT, CONTEXT_GRAPHIC_FRAME, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT_FRAME, CONTEXT_TEXT, CONTEXT_CANVAS] {
+    for entries in [CONTEXT_OBJECT, CONTEXT_FITTING, CONTEXT_OBJECT_TAIL, CONTEXT_TEXT_FRAME, CONTEXT_TEXT, CONTEXT_CANVAS] {
         for path in entries.iter().filter_map(|e| e.strip_prefix("menu:")) {
             assert!(menu_bar_submenu(&tree, path).is_some(), "no menu bar submenu {path}");
         }
@@ -2778,6 +2780,90 @@ fn a_right_click_on_the_page_opens_the_canvas_menu_and_its_rows_run() {
     assert_eq!(doc.selection.items.len(), 2, "Select All ran");
     assert!(shown_rect(&h, Role::Menu, "View").is_none(), "running a row closed the menu");
     assert!(!crate::canvas::context_menu_open(&h.ctx), "the canvas takes the keys again");
+}
+
+#[test]
+fn frame_context_menus_share_the_existing_fitting_submenu() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let text = app.run("frame.create", json!({"rect": [36, 36, 200, 100], "content": "text", "caret": false})).unwrap()["id"].as_u64().unwrap();
+    let graphic = app.run("frame.create", json!({"rect": [236, 36, 400, 100]})).unwrap()["id"].as_u64().unwrap();
+    let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![200; 40 * 20 * 4] }.to_png();
+    app.run("file.place", json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": "a.png", "frame": graphic})).unwrap();
+    let mut expected = Vec::new();
+    walk(&[menu_bar_submenu(&menu_tree(), "Object/Fitting").unwrap()], &mut expected);
+    let graphic_only =
+        ["fit.fillFrameProportionally", "fit.contentProportionally", "fit.contentToFrame", "fit.centerContent", "object.clearFittingOptions"];
+    for (ids, has_text, has_graphic, first_is_graphic) in [
+        (json!([text]), true, false, false),
+        (json!([graphic]), false, true, true),
+        (json!([text, graphic]), true, true, false),
+        (json!([graphic, text]), true, true, true),
+    ] {
+        app.run("selection.set", json!({"ids": ids})).unwrap();
+        let entries = context_entries(&app, ContextMenu::Object);
+        assert_eq!(entries.iter().filter(|e| **e == "menu:Object/Fitting").count(), 1);
+        assert_eq!(entries.contains(&"cmd:type.fillWithPlaceholder"), has_text);
+        assert_eq!(entries.contains(&"cmd:object.textFrameOptions"), has_text);
+        let runs = context_parse(&entries);
+        let fitting: Vec<_> = runs
+            .iter()
+            .flat_map(|(_, items)| items)
+            .filter_map(|item| if let Item::Sub(name, children) = item { (name == "Fitting").then_some(children) } else { None })
+            .collect();
+        assert_eq!(fitting.len(), 1);
+        let fitting = fitting.first().unwrap();
+        let mut commands = Vec::new();
+        walk(fitting, &mut commands);
+        assert_eq!(commands, expected);
+        assert_eq!(commands.iter().filter(|(_, id, _)| id == "fit.frameToContent").count(), 1);
+        let fit = fitting.iter().find_map(|item| match item {
+            Item::Cmd { label, id, params, shortcut } if id == "fit.frameToContent" => Some((label.as_str(), params, *shortcut)),
+            _ => None,
+        });
+        assert_eq!(fit, Some(("Fit Frame to Content", &Value::Null, Some("Cmd+Alt+C"))));
+        assert_eq!(ui_label("fit.frameToContent"), Some(("Fit Frame to Content", Some("Cmd+Alt+C"))));
+        assert_eq!(shortcut_of(&app, "fit.frameToContent").as_deref(), Some("Cmd+Alt+C"));
+        assert!(menu_enabled(&app, "fit.frameToContent"));
+        assert_eq!(menu_enabled(&app, "app.fittingOptions"), first_is_graphic);
+        for id in graphic_only {
+            assert_eq!(menu_enabled(&app, id), has_graphic, "{id}");
+        }
+    }
+
+    app.run("selection.set", json!({"ids": [graphic, text]})).unwrap();
+    let doc = std::sync::Arc::make_mut(&mut app.session.doc_mut().unwrap().doc);
+    doc.item_mut(designcraft_doc::ItemId(graphic)).unwrap().locked = true;
+    assert!(menu_enabled(&app, "fit.frameToContent"));
+    assert!(!menu_enabled(&app, "app.fittingOptions"));
+    for id in graphic_only {
+        assert!(!menu_enabled(&app, id), "{id}");
+    }
+}
+
+#[test]
+fn context_menus_without_selected_frames_have_no_frame_actions() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let check = |app: &DesignApp| {
+        for kind in [ContextMenu::Object, ContextMenu::Canvas] {
+            let entries = context_entries(app, kind);
+            assert!(!entries.contains(&"menu:Object/Fitting"));
+            assert!(!entries.contains(&"cmd:type.fillWithPlaceholder"));
+            assert!(!entries.contains(&"cmd:object.textFrameOptions"));
+            let mut commands = Vec::new();
+            for (_, items) in context_parse(&entries) {
+                walk(&items, &mut commands);
+            }
+            assert!(!commands.iter().any(|(_, id, _)| id == "fit.frameToContent"));
+        }
+    };
+    check(&app); // No document.
+    app.run("file.new", json!({})).unwrap();
+    check(&app); // Empty selection.
+    app.run("frame.create", json!({"rect": [36, 36, 200, 100], "content": "unassigned"})).unwrap();
+    check(&app); // A selected shape without text or graphic content.
+    app.session.doc_mut().unwrap().selection.items = vec![designcraft_doc::ItemId(u64::MAX)];
+    check(&app); // A stale selection must not expose frame actions.
 }
 
 #[test]
@@ -3892,6 +3978,30 @@ fn powerpoint_export_embeds_fonts_only_when_asked() {
 }
 
 #[test]
+fn exports_show_their_warnings_as_imports_do() {
+    // Scripts read `warnings` from the result; someone exporting from the menus sees them in the
+    // status line and an alert, or not at all.
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    run_ui(&mut app, "app.exportPdf", &json!({"path": "/tmp/fits.pdf"})).unwrap().unwrap();
+    assert!(app.ui.dialog.is_none() && app.ui.status.is_empty(), "nothing to say: {}", app.ui.status);
+    let text = "First line is visible.\nSecond paragraph does not fit: this sentence carries a notice that must not vanish from the export without a warning.";
+    let frame = app.run("frame.create", json!({"rect": [36, 36, 300, 56], "content": "text", "text": text})).unwrap();
+    app.run("selection.set", json!({"ids": [frame["id"]]})).unwrap();
+    app.run("object.opacity", json!({"opacity": 1.0, "blend": "multiply"})).unwrap();
+    for (cmd, file, says) in [("app.exportPdf", "overset.pdf", "do not fit"), ("app.exportPptx", "blend.pptx", "blend modes")] {
+        app.ui.dialog = None;
+        app.status("");
+        let r = run_ui(&mut app, cmd, &json!({"path": format!("/tmp/{file}")})).unwrap().unwrap();
+        let alert = app.ui.dialog.as_ref().unwrap_or_else(|| panic!("{cmd} shows its warnings: {r}"));
+        assert_eq!((alert.id.as_str(), alert.s("title").as_str(), alert.s("file").as_str()), ("alert", "Export Warnings", file));
+        assert!(alert.s("message").contains(says), "{cmd}: {}", alert.s("message"));
+        assert!(app.ui.status.starts_with(file) && app.ui.status.contains(says), "{cmd}: {}", app.ui.status);
+    }
+}
+
+#[test]
 fn export_results_carry_an_empty_warnings_list_when_nothing_is_reported() {
     // The engine's export contract keeps `warnings` present and empty; a caller can then tell
     // "nothing to report" from "this command has no such field" without a second lookup.
@@ -4101,4 +4211,51 @@ fn window_menu_commands_restore_hidden_panels() {
     assert_eq!(app.ui.hidden_panels, 0);
     assert!(app.ui.control_bar);
     assert_eq!(checked(&app, "window.controlBar", &Value::Null), Some(true));
+}
+
+/// Type ▸ Insert Math Expression… with an equation selected edits that equation (#2559): the
+/// dialog starts with its LaTeX and size, and OK replaces it in place instead of adding another.
+#[test]
+fn insert_math_expression_edits_the_selected_equation() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let r = app.run("math.insert", json!({"latex": r"\frac{a}{b}", "size": 24, "x": 100, "y": 100})).unwrap();
+    let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+    let count = |app: &crate::DesignApp| app.session.active().unwrap().doc.all_items().len();
+    let before = count(&app);
+    activate(&mut app, "math.insert", &Value::Null);
+    let d = app.ui.dialog.as_mut().expect("the dialog opens");
+    assert_eq!(d.id, "cmd:math.insert");
+    assert_eq!(d.s("latex"), r"\frac{a}{b}", "it starts with the equation's LaTeX");
+    assert_eq!(d.s("size"), "24", "and its size");
+    d.fields.insert("latex".into(), json!(r"\sqrt{x}"));
+    // Through the real dialog, then OK.
+    let ctx = egui::Context::default();
+    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| {
+        app.logic(&ui.ctx().clone());
+        app.ui(ui);
+    });
+    out.textures_delta.clear();
+    assert!(app.ui.dialog.as_ref().is_some_and(|d| d.id == "cmd:math.insert"), "the dialog is still open");
+    crate::dialogs::confirm(&mut app).unwrap();
+    assert_eq!(count(&app), before, "no second equation");
+    let doc = &app.session.active().unwrap().doc;
+    let it = doc.item(id).unwrap();
+    assert_eq!(it.alt_text, r"\sqrt{x}");
+    let (_, (_, h24)) = designcraft_engine::math::to_svg(r"\sqrt{x}", 24.0);
+    assert!((it.graphic().unwrap().size.1 - h24).abs() < 1e-6, "the size is kept");
+}
+
+/// With anything but an equation selected, the menu item still inserts a new equation.
+#[test]
+fn insert_math_expression_inserts_beside_other_selections() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let r = app.run("frame.create", json!({"rect": [72, 72, 200, 200]})).unwrap();
+    let id = designcraft_doc::ItemId(r["id"].as_u64().unwrap());
+    app.run("selection.set", json!({"ids": [id.0]})).unwrap();
+    activate(&mut app, "math.insert", &Value::Null);
+    let d = app.ui.dialog.as_ref().expect("the dialog opens");
+    assert!(d.fields.get("id").is_none() && d.s("latex").is_empty());
 }

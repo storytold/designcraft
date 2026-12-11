@@ -1,4 +1,4 @@
-use super::export::{download_document, export_bytes, export_epub, export_idml, export_pdf, export_png, separations_view};
+use super::export::{download_document, export_bytes, export_epub, export_idml, export_pdf, export_pdf_named, export_png, separations_view};
 use super::invoke::guide_spread;
 use super::state::{is_window_control, menu_enabled, window_control_available};
 use super::tables::{CLASSIC_GROUPS, TYPOGRAPHY_GROUPS, workspace_open_panel};
@@ -61,7 +61,7 @@ pub(crate) enum LossyAnswer {
 pub(crate) type LossySave = Box<dyn FnOnce(&mut DesignApp, LossyAnswer) -> Result<Value, String>>;
 
 /// A save as IDML (`idml`) that would lose part of the active document (editorial notes,
-/// endnotes: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
+/// endnotes, hyphenation exceptions: `file.idmlLosses`) asks first, and `then` runs with the answer once it is given.
 /// Otherwise `then` runs now, as Save Anyway: there is nothing to lose, or the losses were
 /// accepted for this document with Don't ask again (this session only). The engine refuses such
 /// a save without `allowLoss`, so nothing is lost without this question (CodeRabbit on #1105).
@@ -74,7 +74,7 @@ pub(super) fn guard_idml_loss(
     if idml && !uid.is_some_and(|uid| app.idml_loss_accepted.contains(&uid)) {
         let mut lost = app.run("file.idmlLosses", json!({}))?;
         let count = |k: &str| lost.get(k).and_then(Value::as_u64).unwrap_or(0);
-        if count("editorialNotes") > 0 || count("endnotes") > 0 {
+        if count("editorialNotes") > 0 || count("endnotes") > 0 || count("hyphenationExceptions") > 0 {
             lost["uid"] = json!(uid);
             lost["dontAskAgain"] = json!(false);
             app.ui.dialog = Some(crate::dialogs::Dialog::new("idmlLoss", lost));
@@ -177,7 +177,9 @@ pub(crate) fn answer_idml_loss(app: &mut DesignApp, answer: LossyAnswer) -> Resu
 pub(crate) fn save_when_checked(app: &mut DesignApp, save: impl FnOnce(&mut DesignApp) -> Result<Value, String> + 'static) -> Result<Value, String> {
     let Some(st) = app.session.active().filter(|st| st.links.checking()) else { return save(app) };
     let (uid, remaining) = (st.uid, st.links.remaining());
-    app.waiting_save = Some(crate::WaitingSave { uid, save: Box::new(save) });
+    // An agent's save (its request, or a shortcut it queued) stays inside its folders when it runs later.
+    let roots = designcraft_engine::file_access::current();
+    app.waiting_save = Some(crate::WaitingSave { uid, roots, save: Box::new(save) });
     app.show_save_wait(remaining);
     Ok(json!({"waiting": true}))
 }
@@ -196,6 +198,25 @@ pub(crate) fn save_then(app: &mut DesignApp, after: impl FnOnce(&mut DesignApp) 
     save_as_dialog(app, ext, Box::new(after))
 }
 
+/// `app.agentSettings`: the agent settings of Preferences › AI Agents.
+#[cfg(not(target_arch = "wasm32"))]
+fn agent_settings(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    // Agent folders in force: an agent's request, or input it queued (clicks through Preferences).
+    // The agent settings choose those folders, so only the person changes them.
+    if p.as_object().is_some_and(|p| !p.is_empty()) && designcraft_engine::file_access::current().is_some() {
+        return Err("the agent settings choose the folders agents may use; only the person can change them, in Preferences › AI Agents".into());
+    }
+    match app.agents_mut() {
+        Some(agents) => agents.command(p),
+        None => Err("this window doesn't take agents: the ArtCraft Launcher lets agents into a Stable DesignCraft window".into()),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn agent_settings(_: &mut DesignApp, _: &Value) -> Result<Value, String> {
+    Err("agents work in the desktop app, not in the browser".into())
+}
+
 /// Run a UI command; `None` if `id` isn't one.
 pub fn run_ui(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
     let was_find = app.ui.dialog.as_ref().is_some_and(|d| d.id == "findChange");
@@ -207,6 +228,9 @@ pub fn run_ui(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value, 
 }
 
 fn run_ui_inner(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    if id == "app.agentSettings" {
+        return Some(agent_settings(app, p));
+    }
     if is_window_control(id) && !window_control_available(app, id) {
         return Some(Err("custom window controls are not available in this host".into()));
     }
@@ -303,10 +327,11 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Ok(Value::Null)
         }
         "app.placeWithOptions" => {
-            // Word/RTF Import Options: style mapping and conflicts before the text lands.
+            // Word/RTF Import Options: style mapping and conflicts before the text lands. Any other
+            // file is placed as File › Place does, so a multi-page PDF asks which page.
             let Some(path) = p.get("path").and_then(Value::as_str) else { return Some(rerun_with_path(app, "place", id, p, "path")) };
             if !matches!(craft_file_formats::detect(path, &[]), Some(craft_file_formats::Format::Docx | craft_file_formats::Format::Rtf)) {
-                return Some(app.place_file(json!({"path": path})));
+                return Some(app.place_path(path, false));
             }
             let info = match app.run("place.styles", json!({"path": path})) {
                 Ok(v) => v,
@@ -366,7 +391,9 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                     o.entry(k).or_insert(v);
                 }
             }
-            export_pdf(app, &q)
+            // The interactive export keeps its own naming: it neither reads nor writes the name
+            // a regular PDF export remembered (#2712).
+            export_pdf_named(app, &q, false)
         }
         "app.exportFixedEpub" => export_bytes(app, p, "epub", "file.exportFixedEpub"),
         "app.exportHtml" => export_bytes(app, p, "html", "file.exportHtml"),
@@ -466,10 +493,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Some(path) => app.run("table.placeGraphic", json!({"path": path})),
             None => rerun_with_path(app, "place", id, p, "path"),
         },
-        "effects.dialog" => {
-            crate::effects_dialog::open(app, p.get("page").and_then(Value::as_str).unwrap_or("transparency"));
-            Ok(Value::Null)
-        }
+        "effects.dialog" => crate::effects_dialog::open(app, p.get("page").and_then(Value::as_str).unwrap_or("transparency")).map(|()| Value::Null),
         "objectStyle.dialog" => match p.get("name").and_then(Value::as_str) {
             Some(n) => crate::object_style_dialog::open_edit(app, n).map(|()| Value::Null),
             None => {
@@ -1424,6 +1448,11 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
         if let Some(view) = app.views.get_mut(&k) {
             *view = v;
         }
+    }
+    // Presentation takes the whole screen: no menu bar, dock or window frame around it.
+    let entering = mode == ScreenMode::Presentation;
+    if entering != presenting {
+        app.pending_window_commands.push(egui::ViewportCommand::Fullscreen(entering));
     }
     app.ui.screen_mode = mode;
 }

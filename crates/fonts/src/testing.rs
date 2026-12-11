@@ -21,6 +21,18 @@ pub fn font_with_glyph(family: &str, chars: &[char], glyph: char) -> Option<Vec<
 /// paired with it (`('一', 'X')` draws 一 as X), so characters can have glyphs (and metrics) of
 /// their own. `None` if the bundled font can't be read or lacks a glyph asked for.
 pub fn font_mapping(family: &str, glyphs: &[(char, char)]) -> Option<Vec<u8>> {
+    font_mapping_encoded(family, glyphs, 10)
+}
+
+/// [`font_mapping`] as a symbol font (Webdings, Wingdings): its `cmap` subtable is the Windows
+/// symbol one (3,0), whose characters a font keeps at U+F020–U+F0FF and which a lookup of a
+/// byte (`4`) also reaches at U+F000 plus the byte.
+pub fn symbol_font_mapping(family: &str, glyphs: &[(char, char)]) -> Option<Vec<u8>> {
+    font_mapping_encoded(family, glyphs, 0)
+}
+
+/// [`font_mapping`] with its one `cmap` subtable under Windows encoding `encoding`.
+fn font_mapping_encoded(family: &str, glyphs: &[(char, char)], encoding: u16) -> Option<Vec<u8>> {
     let base = *crate::bundled().first()?;
     let base_cmap = skrifa::FontRef::new(base).ok()?.charmap();
     let mut map: Vec<(u32, u32)> = glyphs.iter().map(|(c, g)| Some((*c as u32, base_cmap.map(*g)?.to_u32()))).collect::<Option<_>>()?;
@@ -46,10 +58,10 @@ pub fn font_mapping(family: &str, glyphs: &[(char, char)]) -> Option<Vec<u8>> {
     strings.iter().for_each(|s| name.extend_from_slice(s));
     tables.push((*b"name", name));
 
-    // `cmap`: one format 12 subtable (Windows, full Unicode), one group per character.
+    // `cmap`: one format 12 subtable (Windows, `encoding`), one group per character.
     let sub_len = u32::try_from(16 + 12 * map.len()).ok()?;
     let mut cmap = Vec::new();
-    for v in [0u16, 1, 3, 10] {
+    for v in [0u16, 1, 3, encoding] {
         cmap.extend_from_slice(&v.to_be_bytes());
     }
     cmap.extend_from_slice(&12u32.to_be_bytes());
@@ -296,13 +308,28 @@ pub fn with_table_u16(mut font: Vec<u8>, tag: &[u8; 4], at: usize, value: u16) -
 
 /// `font` (a TrueType font) with an empty `.notdef`: glyph 0's `loca` entry starts where it ends,
 /// so the glyph has no outline. `None` if the font has no `head`/`loca` tables.
-pub fn with_empty_notdef(mut font: Vec<u8>) -> Option<Vec<u8>> {
+pub fn with_empty_notdef(font: Vec<u8>) -> Option<Vec<u8>> {
+    empty_outline(font, 0)
+}
+
+/// `font` with the glyph mapped from `c` left blank, preserving its ID and horizontal metrics.
+/// This makes two faces set identical glyph positions while painting different pixels.
+pub fn with_empty_glyph(font: Vec<u8>, c: char) -> Option<Vec<u8>> {
+    let gid = skrifa::FontRef::new(&font).ok()?.charmap().map(c)?.to_u32() as usize;
+    empty_outline(font, gid)
+}
+
+fn empty_outline(mut font: Vec<u8>, gid: usize) -> Option<Vec<u8>> {
     let (_, head, _) = table(&font, b"head")?;
     let long = font.get(head + 50..head + 52)? != [0, 0];
-    let (_, loca, _) = table(&font, b"loca")?;
+    let (_, loca, len) = table(&font, b"loca")?;
     let width = if long { 4 } else { 2 };
-    let end = font.get(loca + width..loca + 2 * width)?.to_vec();
-    font.get_mut(loca..loca + width)?.copy_from_slice(&end);
+    let at = gid.checked_mul(width)?;
+    if at.checked_add(2 * width)? > len {
+        return None;
+    }
+    let end = font.get(loca + at + width..loca + at + 2 * width)?.to_vec();
+    font.get_mut(loca + at..loca + at + width)?.copy_from_slice(&end);
     Some(font)
 }
 

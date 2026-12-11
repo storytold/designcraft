@@ -56,7 +56,7 @@ pub use export::{
 };
 pub use pdfx::{check_pdfx4, has_rgb_groups, make_pdfx4, pdfx_version};
 pub use pdfx1a::check_pdfx1a;
-pub use transitions::{add_blend_space, add_catalog_entries, add_page_entries, add_transitions};
+pub use transitions::{add_blend_space, add_catalog_entries, add_page_entries, add_transitions, first_page_ref};
 
 /// PDF standard to target.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -89,6 +89,16 @@ impl Standard {
     /// PDF/X: a CMYK output intent, trim boxes, no interpolation.
     pub fn is_pdfx(self) -> bool {
         matches!(self, Self::PdfX4 | Self::PdfX1a)
+    }
+
+    /// The standard's name as a warning says it.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::None => "PDF",
+            Self::PdfX4 => "PDF/X-4",
+            Self::PdfX1a => "PDF/X-1a",
+            Self::PdfA2b => "PDF/A-2b",
+        }
     }
 }
 

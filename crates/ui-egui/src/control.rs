@@ -17,11 +17,15 @@
 //!   real egui pointer input in screen points (reaches every widget: panels, flyouts, dialogs)
 //! - `ui.set {brightness?, panel?, dockTab?, rulers?, outline?, …}`
 //! - `ui.dialog.set {field, value}` / `ui.dialog.confirm` / `ui.dialog.cancel`
-//! - `ui.resize {width, height}`, `ui.focus`, `ui.screenshot {path?}`
+//! - `ui.resize {width, height}`, `ui.focus`, `ui.screenshot {path?, inline?}` (`inline`: the PNG in the reply as `pngBase64`)
 //! - `ui.render {path?, scale?}`: render the active artboard headlessly (PNG)
 //! - `app.open {path}` / `app.save {path?}` / `app.export {path, page?, scale?}` (PNG) / `app.quit`
+//! - `agent.folders`: the folders an agent's requests may open and save files in (`crate::agents`)
 
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
+
+use designcraft_engine::file_access::AutomationRoots;
 
 use designcraft_tools::{Mods, PointerEvent, PointerKind};
 use serde_json::{Value, json};
@@ -36,18 +40,73 @@ pub struct ControlRequest {
     pub method: String,
     pub params: Value,
     pub reply: Sender<ControlResponse>,
+    /// An agent's request through the ArtCraft Launcher's switch (`crate::agents`): what it may
+    /// do. `None` for the person's own channel (`--control`).
+    pub agent: Option<Arc<AgentScope>>,
 }
+
+/// What an agent's requests may do in the open window: the files they, and the input they queue
+/// while it is applied, read and write stay inside `roots` (the agent folders, checked as a
+/// headless agent session checks them).
+pub struct AgentScope {
+    pub roots: Arc<AutomationRoots>,
+    /// The `agent_folders` answer: the folders the requests may use.
+    pub folders: Value,
+}
+
+/// The control method `designcraft-cli mcp`'s `agent_folders` tool calls.
+pub const AGENT_FOLDERS_METHOD: &str = "agent.folders";
+
+/// The UI commands an agent's request may not run: the agent settings choose the agent folders.
+const NOT_FOR_AGENTS: &[&str] = &["app.agentSettings"];
 
 impl ControlRequest {
     pub fn new(method: impl Into<String>, params: Value) -> (Self, std::sync::mpsc::Receiver<ControlResponse>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        (Self { method: method.into(), params, reply: tx }, rx)
+        (Self { method: method.into(), params, reply: tx, agent: None }, rx)
     }
+
+    /// An agent's request answered on `reply`, which may do what `scope` allows.
+    pub fn for_agent(method: String, params: Value, reply: Sender<ControlResponse>, scope: Arc<AgentScope>) -> Self {
+        Self { method, params, reply, agent: Some(scope) }
+    }
+}
+
+/// The `agent_folders` answer on the person's own channel (`--control`), which isn't confined.
+fn unrestricted_folders() -> Value {
+    json!({
+        "read_folder": null,
+        "write_folder": null,
+        "unrestricted": true,
+        "note": "This channel was opened with --control: its file commands open and save wherever the user can.",
+    })
+}
+
+/// An agent's request that names a file to write or a command it may not run: `Err` says why.
+/// `ui.screenshot` writes its file after the frame, outside the request, so its path is checked
+/// here; the other methods' files go through the engine's checks while the request runs.
+fn agent_refuses(method: &str, p: &Value, scope: &AgentScope) -> Result<(), String> {
+    let command = p.get("command").or_else(|| p.get("id")).and_then(Value::as_str);
+    if matches!(method, "engine.execute" | "ui.menu.invoke" | "command")
+        && let Some(id) = command.filter(|id| NOT_FOR_AGENTS.contains(id))
+    {
+        return Err(format!("`{id}` changes what agents may do; only the person can run it, in Preferences"));
+    }
+    if method == "ui.screenshot"
+        && let Some(path) = p.get("path").and_then(Value::as_str)
+    {
+        scope.roots.check(path, designcraft_engine::file_access::Access::Write)?;
+    }
+    Ok(())
 }
 
 pub enum Outcome {
     Done(Value),
-    Screenshot { path: Option<String> },
+    /// A `ui.screenshot`, captured after the frame: written to `path`, or in the reply when `inline`.
+    Screenshot {
+        path: Option<String>,
+        inline: bool,
+    },
 }
 
 fn ok(v: Value) -> Outcome {
@@ -157,6 +216,14 @@ fn pointer_counts(p: &Value, drag: bool, pending: usize) -> Result<(u64, u64), S
 
 /// Handle one control request. Commands it runs leave the user's system clipboard alone.
 pub fn handle(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
+    if req.method == AGENT_FOLDERS_METHOD {
+        return ok(req.agent.as_ref().map_or_else(unrestricted_folders, |scope| scope.folders.clone()));
+    }
+    if let Some(scope) = &req.agent
+        && let Err(e) = agent_refuses(&req.method, &req.params, scope)
+    {
+        return err(e);
+    }
     app.install_clipboard_guard(ctx);
     let was = std::mem::replace(&mut app.in_control, true);
     let out = handle_request(app, ctx, req);
@@ -432,6 +499,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                     Err(e) => return err(e),
                 },
                 "contactSheet" => crate::dialogs::contact_sheet_dialog(app, fields),
+                "applyParent" => crate::dialogs::apply_parent_dialog(app, fields),
                 "fittingOptions" => {
                     let mut d = crate::dialogs::Dialog::new(id, fields);
                     d.unit = app.session.active().map_or(designcraft_geom::Unit::Picas, |s| s.doc.settings.horizontal_units);
@@ -464,7 +532,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
             ctx.request_repaint();
-            Outcome::Screenshot { path: s("path").map(str::to_string) }
+            Outcome::Screenshot { path: s("path").map(str::to_string), inline: p.get("inline").and_then(Value::as_bool).unwrap_or(false) }
         }
         "ui.render" => {
             let Some(st) = app.session.active() else { return err("no document") };
@@ -497,7 +565,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                 None => ok(json!({"width": img.width, "height": img.height, "pngBase64": designcraft_engine::cmd::base64_encode(&png)})),
             }
         }
-        "app.open" => wrap(app.run("file.open", json!({"path": s("path")}))),
+        "app.open" => wrap(app.open_scripted(s("path"))),
         "app.save" => wrap(app.run("file.save", json!({"path": s("path")}))),
         "app.export" => wrap(app.run("app.exportPng", p.clone())),
         "app.quit" => {
@@ -510,14 +578,17 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
     }
 }
 
-pub fn save_screenshot(app: &mut DesignApp, image: &egui::ColorImage, path: Option<&str>) -> Value {
+pub fn save_screenshot(app: &mut DesignApp, image: &egui::ColorImage, path: Option<&str>, inline: bool) -> Value {
     let [w, h] = image.size;
-    let Some(path) = path else {
+    if path.is_none() && !inline {
         return json!({"ok": true, "result": {"width": w, "height": h}});
-    };
+    }
     let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
     let img = designcraft_render::Rendered { width: w as u32, height: h as u32, pixels: rgba };
     let png = img.to_png();
+    let Some(path) = path else {
+        return json!({"ok": true, "result": {"width": w, "height": h, "pngBase64": designcraft_engine::cmd::base64_encode(&png)}});
+    };
     match app.services.write.as_mut() {
         Some(wr) => match wr(path, &png) {
             Ok(()) => json!({"ok": true, "result": {"path": path, "width": w, "height": h}}),
@@ -551,12 +622,14 @@ mod automation_contract_tests {
         let history = app.session.doc().unwrap().history.undo.len();
         app.session.begin_interaction("Style Options").unwrap();
         app.session.preview("style.paragraph.edit", json!({"name":designcraft_doc::BASIC_PARAGRAPH,"chars":{"size":24}})).unwrap();
-        app.ui.dialog = Some(crate::dialogs::Dialog::new(
+        let mut d = crate::dialogs::Dialog::new(
             "paragraphStyleOptions",
             json!({
                 "name":designcraft_doc::BASIC_PARAGRAPH,"preview":true,"_previewed":{"chars":{"size":24}}
             }),
-        ));
+        );
+        crate::dialogs::record_preview_owner(&app, &mut d);
+        app.ui.dialog = Some(d);
         assert_ne!(app.session.doc().unwrap().doc, before);
         let response = call(&mut app, &ctx, "ui.dialog.open", json!({"id":"characterStyleOptions","fields":{"new":true}}));
         assert_eq!(response["ok"], true);
@@ -596,6 +669,83 @@ mod automation_contract_tests {
         assert_eq!(response["ok"], true, "{response}");
         let d = app.ui.dialog.as_ref().unwrap();
         assert_eq!(d.unit, designcraft_geom::Unit::Inches);
+    }
+
+    #[test]
+    fn apply_parent_opened_over_the_control_channel_refuses_a_switched_document() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        let doc0_parent = app.session.documents()[0].doc.parents[0].id;
+        app.run("file.new", json!({"pages": 3, "facingPages": false})).unwrap();
+        let doc1_parent = app.session.documents()[1].doc.parents[0].id;
+        app.run("file.activate", json!({"index": 0})).unwrap();
+
+        let opened = call(&mut app, &ctx, "ui.dialog.open", json!({"id": "applyParent", "fields": {"parent": "", "pages": "all"}}));
+        assert_eq!(opened["ok"], true, "{opened}");
+
+        let switched = call(&mut app, &ctx, "engine.execute", json!({"command": "file.activate", "params": {"index": 1}}));
+        assert_eq!(switched["ok"], true, "{switched}");
+
+        let refused = call(&mut app, &ctx, "ui.dialog.confirm", json!({}));
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(app.session.documents()[1].doc.page(0).unwrap().parent, Some(doc1_parent));
+        assert_eq!(app.session.documents()[0].doc.page(0).unwrap().parent, Some(doc0_parent));
+        let d = app.ui.dialog.as_ref().expect("applyParent keeps draft open on refusal");
+        assert_eq!((d.id.as_str(), d.s("pages").as_str(), d.s("parent").as_str()), ("applyParent", "all", ""));
+        assert!(!d.s("status").is_empty());
+
+        let back = call(&mut app, &ctx, "engine.execute", json!({"command": "file.activate", "params": {"index": 0}}));
+        assert_eq!(back["ok"], true, "{back}");
+        let confirmed = call(&mut app, &ctx, "ui.dialog.confirm", json!({}));
+        assert_eq!(confirmed["ok"], true, "{confirmed}");
+        assert!(app.ui.dialog.is_none());
+        assert_eq!(app.session.documents()[0].doc.page(0).unwrap().parent, None);
+    }
+
+    #[test]
+    fn apply_parent_control_clears_status_on_set_and_matches_non_string_fields() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        app.run("layout.pages.insert", json!({"count": 2})).unwrap();
+        let doc_parent = app.session.doc().unwrap().doc.parents[0].id;
+
+        // ui.dialog.set clears stale refusal status.
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.open", json!({"id": "applyParent", "fields": {"parent": "", "pages": "2-9"}}))["ok"], true);
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({}))["ok"], false);
+        assert!(app.ui.dialog.as_ref().unwrap().fields.contains_key("status"));
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"field": "pages", "value": "2"}))["ok"], true);
+        assert!(!app.ui.dialog.as_ref().unwrap().fields.contains_key("status"));
+
+        // Non-string scalar `pages: 3` displays `"3"` and confirms `"3"` (page 3), while `[0, 1]` displays as JSON and refuses.
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.open", json!({"id": "applyParent", "fields": {"parent": null, "pages": 3}}))["ok"], true);
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!((crate::dialogs::apply_parent_selected(d).as_str(), crate::dialogs::apply_parent_pages_text(d).as_str()), ("", "3"));
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({}))["ok"], true);
+        let doc = &app.session.doc().unwrap().doc;
+        assert_eq!(
+            (doc.page(0).unwrap().parent, doc.page(1).unwrap().parent, doc.page(2).unwrap().parent),
+            (Some(doc_parent), Some(doc_parent), None)
+        );
+
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.open", json!({"id": "applyParent", "fields": {"parent": null, "pages": [0, 1]}}))["ok"], true);
+        assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({}))["ok"], false);
+        assert_eq!(app.session.doc().unwrap().doc.page(0).unwrap().parent, Some(doc_parent));
+    }
+    /// #3643: `app.open` opens a book file as File › Open does, in the Book panel, rather than
+    /// reading it as a document.
+    #[test]
+    fn app_open_opens_a_book_file_as_a_book() {
+        let mut app = app();
+        let ctx = crate::test_window::context();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Guide.dcbook").to_string_lossy().to_string();
+        app.run("book.new", json!({"path": path})).unwrap();
+        app.run("book.close", json!({})).unwrap();
+        let documents = app.session.documents().len();
+        let response = call(&mut app, &ctx, "app.open", json!({"path": path}));
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(app.session.book.as_ref().map(|b| b.path.as_str()), Some(path.as_str()));
+        assert_eq!(app.session.documents().len(), documents, "no document opened");
     }
     fn app() -> DesignApp {
         let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());

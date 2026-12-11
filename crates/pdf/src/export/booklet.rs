@@ -100,6 +100,8 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         cache,
         composed: HashMap::new(),
         opts: &pdf_opts,
+        // A booklet gets no form fields, so a field frame's text is the only thing showing it.
+        field_items: Default::default(),
         clip: Rect::ZERO,
         warnings,
         images: HashMap::new(),
@@ -109,6 +111,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         image_conversions: 0,
         pdfs: HashMap::new(),
         variants: HashMap::new(),
+        kept_layers: HashMap::new(),
         has_optional_content: false,
         #[cfg(test)]
         pdf_preparations: 0,
