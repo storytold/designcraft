@@ -79,13 +79,17 @@ fn front_item(doc: &designcraft_doc::Document, spread: designcraft_doc::SpreadRe
 /// miter join rounds a corner.
 fn hits(doc: &designcraft_doc::Document, it: &Item, to_spread: designcraft_geom::Affine, p: Point, tol: f64) -> bool {
     use designcraft_geom::hit::distance_to_outline;
-    // The item's own space, and its parent's: `edit_hit` takes the parent's and applies `it.xf` itself.
+    // A group is hit through the members the canvas shows, each by its own painted stroke and at its own scale: a hidden
+    // member doesn't block what is behind the group, and a member's outside stroke reaches as far as it does alone.
+    if it.is_group() && !it.has_nested_items() {
+        return it.shown_children().filter(|c| !c.hidden).any(|c| hits(doc, c, to_spread * c.xf, p, tol));
+    }
+    // The item's own space, and its parent's: `edit_hit` takes the parent's and applies `it.xf` itself, then measures
+    // the tolerance in the item's own space, so it is scaled by everything down to the item, `it.xf` included.
     let q = to_spread.inverse() * p;
     let parent = it.xf * q;
-    let parent_scale = (to_spread * it.xf.inverse()).determinant().abs().sqrt().max(1e-9);
-    designcraft_doc::edit_hit(it, parent, tol / parent_scale)
-        || on_stroke(doc, it, q)
-        || distance_to_outline(&(to_spread * it.path.to_bezpath()), p) <= tol
+    let scale = to_spread.determinant().abs().sqrt().max(1e-9);
+    designcraft_doc::edit_hit(it, parent, tol / scale) || on_stroke(doc, it, q) || distance_to_outline(&(to_spread * it.path.to_bezpath()), p) <= tol
 }
 
 /// Whether `q` (the item's own space) is on `it`'s visible stroke: the bands the renderer paints, with the stroke's
