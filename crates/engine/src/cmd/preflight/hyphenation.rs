@@ -192,7 +192,10 @@ fn breakable_words(source: &str, shown: &str, pieces: &[Piece], no_break: &[Rang
             let trimmed = w.trim_start_matches(apostrophe);
             let at = at.checked_add(w.len().saturating_sub(trimmed.len()))?;
             let w = trimmed.trim_end_matches(apostrophe);
-            if (!pp.hyph_capitalized && w.starts_with(char::is_uppercase)) || w.chars().filter(|&c| hyphenates(c)).count() < min {
+            if (!pp.hyph_capitalized && w.starts_with(char::is_uppercase))
+                || !w.chars().any(hyphenates)
+                || w.chars().filter(|c| c.is_alphabetic()).count() < min
+            {
                 return None;
             }
             // Addresses and the like are told by the story's text, hidden parts included.
@@ -247,7 +250,9 @@ fn hyphenates(c: char) -> bool {
     c.is_alphabetic()
         && matches!(c,
             'A'..='\u{024F}' | '\u{0370}'..='\u{058F}' | '\u{0900}'..='\u{0DFF}' | '\u{10A0}'..='\u{10FF}'
-            | '\u{1C90}'..='\u{1CBF}' | '\u{1E00}'..='\u{1FFF}' | '\u{2D00}'..='\u{2D2F}')
+            | '\u{1C80}'..='\u{1CBF}' | '\u{1D00}'..='\u{1FFF}' | '\u{2C60}'..='\u{2D2F}' | '\u{2DE0}'..='\u{2DFF}'
+            | '\u{A640}'..='\u{A69F}' | '\u{A720}'..='\u{A7FF}' | '\u{AB30}'..='\u{AB6F}' | '\u{FB00}'..='\u{FB17}'
+            | '\u{FF21}'..='\u{FF5A}' | '\u{10780}'..='\u{107BF}' | '\u{1DF00}'..='\u{1DFFF}')
 }
 
 pub(super) fn issue(language: &str, word: &str, item: Option<u64>, page: Option<usize>) -> Issue {
@@ -309,6 +314,15 @@ mod tests {
             assert_eq!(found.len(), 1, "{language}");
             let message = found[0]["message"].as_str().unwrap();
             assert!(message.contains(language.trim_start_matches("$ID/")) && message.contains("donaudampfschiff"), "{message}");
+        }
+    }
+
+    #[test]
+    fn extended_latin_letters_count_towards_a_word() {
+        // Latin Extended-D and Extended-C letters, which composition counts too.
+        for text in ["\u{A733}\u{A733}\u{A733}\u{A733}\u{A733}\u{A733}", "ab\u{A733}\u{2C65}cd"] {
+            let found = warnings(&[("Klingon", &format!("{text} und ein"))], true);
+            assert_eq!(found.len(), 1, "{text}: {found:?}");
         }
     }
 
