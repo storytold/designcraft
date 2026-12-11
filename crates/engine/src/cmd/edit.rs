@@ -282,8 +282,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     return Err(super::bad("edit.undo", "nothing to undo"));
                 };
                 let label = e.label.clone();
-                st.history.redo.push(HistoryEntry { label: label.clone(), doc: st.doc.clone(), selection: st.selection.clone() });
+                let prev_doc = st.doc.clone();
+                st.history.redo.push(HistoryEntry { label: label.clone(), doc: prev_doc.clone(), selection: st.selection.clone() });
                 st.doc = doc;
+                st.record_removed_pages(&prev_doc);
                 st.selection = e.selection.clone();
                 st.bump_revision();
                 (st.uid, label, e)
@@ -304,8 +306,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     return Err(super::bad("edit.redo", "nothing to redo"));
                 };
                 let label = e.label.clone();
-                st.history.undo.push(HistoryEntry { label: label.clone(), doc: st.doc.clone(), selection: st.selection.clone() });
+                let prev_doc = st.doc.clone();
+                st.history.undo.push(HistoryEntry { label: label.clone(), doc: prev_doc.clone(), selection: st.selection.clone() });
                 st.doc = doc;
+                st.record_removed_pages(&prev_doc);
                 st.selection = e.selection.clone();
                 st.bump_revision();
                 (st.uid, label, e)
@@ -904,7 +908,7 @@ mod paste_tests {
                 let story = d.stories.get(&sid).unwrap().clone();
                 d.remove_item(id).unwrap();
                 d.stories.insert(sid, story);
-                d.story_mut(into).unwrap().insert_object(0, AnchoredObject { item, position: Default::default() });
+                d.story_mut(into).unwrap().insert_object(0, AnchoredObject { item, position: Default::default(), caption_id: None });
                 sid
             };
             let inner = anchor_frame(d, host_sid, "Inner");
@@ -990,7 +994,7 @@ mod paste_tests {
             d.stories.insert(sid, story);
             let mut group = Item::new(ItemId(d.alloc()), layer, Shape::Group, Default::default());
             group.content = Content::Group { items: vec![Arc::new(child)] };
-            d.story_mut(host_sid).unwrap().insert_object(0, AnchoredObject { item: group, position: Default::default() });
+            d.story_mut(host_sid).unwrap().insert_object(0, AnchoredObject { item: group, position: Default::default(), caption_id: None });
             d.check().unwrap();
             Ok(())
         })

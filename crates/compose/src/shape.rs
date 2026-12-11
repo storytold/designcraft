@@ -186,6 +186,9 @@ pub struct SubstCtx {
     /// Footnote reference formatting: position and character style (`None` = the text's).
     pub note_position: designcraft_doc::Position,
     pub note_style: Option<String>,
+    /// The character style a reference's own mark adds on top of [`SubstCtx::note_style`]
+    /// (custom footnote marks), by story byte of the reference character.
+    pub note_mark_styles: HashMap<usize, String>,
     /// Cross-reference texts by story byte of the cross-reference mark.
     pub xrefs: HashMap<usize, String>,
     /// Anchored objects by story byte of their mark.
@@ -375,6 +378,8 @@ pub(crate) fn shape_para(input: ShapeInput<'_, '_>, table: &mut StyleTable<'_>) 
     ShapedPara { glyphs, range }
 }
 
+/// The pieces of a paragraph's text with their resolved styles (a footnote reference's custom
+/// mark in its own character style), and the ranges they cover.
 fn resolve_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>) -> (Vec<Piece>, Vec<std::ops::Range<usize>>) {
     let db = input.db;
     let styles = input.styles;
@@ -514,6 +519,23 @@ fn resolve_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>) -> (Ve
             if m.starts_with(designcraft_doc::ENDNOTE_REF) {
                 pieces.push(Piece { range: i..e, props: eprops.clone(), style: estyle, env: eenv, hidden: false, composite_note: false });
             } else {
+                // A custom mark's own character style, on top of the reference's.
+                let marked = sub.note_mark_styles.get(&i).map(|ms| {
+                    let mf = designcraft_doc::CharFormat {
+                        style: ms.clone(),
+                        over: designcraft_doc::CharAttrs { position: Some(sub.note_position), ..Default::default() },
+                    };
+                    let mprops = styles.resolve_char(&rprops, &mf);
+                    let mstyle = table.intern(db, &mprops);
+                    (mprops, mstyle)
+                });
+                let (rprops, rstyle, renv) = match marked {
+                    Some((mprops, mstyle)) => {
+                        let menv = table.env_for(auto_leading, mstyle);
+                        (mprops, mstyle, menv)
+                    }
+                    None => (rprops.clone(), rstyle, renv),
+                };
                 if styles.composite_font(&rprops.font_family).is_some() {
                     // Shaped entry by entry below, from the run's env: the composite font's own
                     // name is never an installed family, so `renv` would force glyph fallback.
@@ -625,8 +647,23 @@ fn shape_pieces(input: &ShapeInput<'_, '_>, table: &mut StyleTable<'_>, pieces: 
         shape_run(db, &story.text, range, &first.props, first.env, &StyleRuns(&runs), sub, &mut glyphs);
         // A cluster (a ligature, a letter with its marks) that spans two styles would paint one
         // of them in the other's colour: shape those pieces apart instead.
-        let spans_cut = |g: &Glyph| runs[1..].iter().any(|&(cut, _)| g.byte < cut && cut < g.byte + g.len);
-        if group.len() > 1 && glyphs[start..].iter().any(spans_cut) {
+        // The exception is a base with its marks where every style that starts inside the cluster
+        // is painted by a glyph of the cluster, as a mark drawn by a glyph of its own is: it keeps
+        // its shaping. A mark the shaper composed into its base's glyph (e and an acute into é)
+        // has no glyph to paint, so the pieces are shaped apart and the mark keeps its own style.
+        let run = &glyphs[start..];
+        let spans_cut = |k: usize| {
+            let g = &run[k];
+            let mut cuts = runs[1..].iter().filter(|&&(cut, _)| g.byte < cut && cut < g.byte + g.len).peekable();
+            if cuts.peek().is_none() {
+                return false;
+            }
+            let marks_only_after_first = story.text.get(g.byte..g.byte + g.len).is_some_and(|s| s.chars().skip(1).all(is_mark));
+            // The cluster's glyphs follow its first one, which owns its bytes.
+            let cluster = &run[k..k + run[k..].iter().take_while(|o| o.byte == g.byte).count()];
+            !(marks_only_after_first && cuts.all(|&(_, style)| cluster.iter().any(|o| o.style == style)))
+        };
+        if group.len() > 1 && (0..run.len()).any(spans_cut) {
             glyphs.truncate(start);
             for p in group {
                 shape_run(db, &story.text, p.range.clone(), &p.props, p.env, &StyleRuns(&[(p.range.start, p.style)]), sub, &mut glyphs);
@@ -1016,7 +1053,7 @@ fn shape_run_raw(
             }
             continue;
         }
-        let covered = c.is_whitespace() || c.is_control() || c == SOFT_HYPHEN || primary.covers(c);
+        let covered = c.is_whitespace() || c.is_control() || c == SOFT_HYPHEN || primary.covers(c) || hyphen_stand_in(&primary, c);
         let face = if covered || is_mark(c) { if is_mark(c) { seg_face.clone() } else { primary.clone() } } else { fallback(c) };
         if face.id() != seg_face.id() {
             flush(seg_start, i, &seg_face, out);
@@ -1028,10 +1065,10 @@ fn shape_run_raw(
 }
 
 type WordMap = HashMap<Box<str>, Arc<[ShapedGlyph]>>;
-type WordKey = (u32, bool, bool, String, Option<&'static str>);
+type WordKey = (u32, bool, bool, String, Option<&'static str>, bool);
 
-/// Shaped words (font units) by (face, vertical, caps, features, language), then text. Lookups
-/// take read locks and misses are shaped outside any lock, so parallel composition doesn't
+/// Shaped words (font units) by (face, vertical, caps, features, language, unjoined), then text.
+/// Lookups take read locks and misses are shaped outside any lock, so parallel composition doesn't
 /// serialize here.
 static WORD_CACHE: RwLock<Vec<(WordKey, Arc<RwLock<WordMap>>)>> = RwLock::new(Vec::new());
 const WORD_CACHE_MAX: usize = 50_000;
@@ -1052,9 +1089,80 @@ fn word_map(key: WordKey) -> Arc<RwLock<WordMap>> {
     m
 }
 
+/// Each glyph's own character (a byte of `src`), which picks its style, when a style changes
+/// inside a segment. `layout` is `src` shaped as in one style: its clusters stay the units that
+/// tracking, kashida sites and mojikumi see. `split` is the same text shaped with a cluster per
+/// character. Within each layout unit a glyph takes the character of the split glyph with the
+/// same id. A split cluster that still holds several characters (the shaper merges marks it
+/// reorders, such as fatha typed before shadda) is resolved by the glyph each character maps to,
+/// or else by the glyph `forms` shapes for the unit's base with that character alone (a mark the
+/// font substitutes, such as an accent above a capital). Glyphs with no match keep their unit's
+/// first character.
+fn paint_bytes(
+    src: &str,
+    layout: &[ShapedGlyph],
+    split: &[ShapedGlyph],
+    glyph_for: impl Fn(char) -> u32,
+    forms: impl Fn(&str) -> Vec<u32>,
+) -> Vec<usize> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    let starts = |g: &[ShapedGlyph]| {
+        let mut s: Vec<usize> = g.iter().map(|g| g.cluster).collect();
+        s.sort_unstable();
+        s.dedup();
+        s
+    };
+    // A cluster ends where the next one starts (found by binary search in the sorted starts).
+    let end_of = |starts: &[usize], at: usize| starts.get(starts.partition_point(|&s| s <= at)).copied().unwrap_or(src.len());
+    // The layout unit that holds byte `at`.
+    let layout_starts = starts(layout);
+    let unit_of = |at: usize| layout_starts[..layout_starts.partition_point(|&s| s <= at)].last().copied();
+    let split_starts = starts(split);
+    let mut claimed: HashSet<usize> = HashSet::new();
+    let own: Vec<usize> = split
+        .iter()
+        .map(|g| {
+            let chars = src.get(g.cluster..end_of(&split_starts, g.cluster)).unwrap_or("");
+            if chars.chars().nth(1).is_none() {
+                return g.cluster;
+            }
+            let base = unit_of(g.cluster).filter(|&u| u < g.cluster).and_then(|u| src.get(u..)).and_then(|t| t.chars().next());
+            let draws = |c: char| {
+                glyph_for(c) == g.gid
+                    || base.is_some_and(|b| {
+                        let alone: String = [b, c].iter().collect();
+                        forms(&alone).contains(&g.gid)
+                    })
+            };
+            let at = chars.char_indices().map(|(i, c)| (g.cluster + i, c)).find(|&(at, c)| !claimed.contains(&at) && draws(c));
+            at.map_or(g.cluster, |(at, _)| {
+                claimed.insert(at);
+                at
+            })
+        })
+        .collect();
+    // The split glyphs of each layout unit, in order: a layout glyph only looks in its own unit.
+    // Keyed by glyph id too, so a layout glyph takes the first split glyph with its id at once.
+    let mut pools: HashMap<(usize, u32), VecDeque<usize>> = HashMap::new();
+    for (j, g) in split.iter().enumerate() {
+        if let Some(unit) = unit_of(g.cluster) {
+            pools.entry((unit, g.gid)).or_default().push_back(j);
+        }
+    }
+    layout
+        .iter()
+        .map(|g| {
+            let unit = g.cluster..end_of(&layout_starts, g.cluster);
+            let found = pools.get_mut(&(g.cluster, g.gid)).and_then(|pool| pool.pop_front());
+            found.map_or(g.cluster, |j| own[j].clamp(unit.start, unit.end.saturating_sub(1).max(unit.start)))
+        })
+        .collect()
+}
+
 /// Shape `src` word by word through a cache (like a browser's word cache): the text is split
 /// after each U+0020 so repeated words are shaped once. Shaping does not cross word spaces in the
 /// scripts we lay out, and clusters stay byte offsets into `src`.
+#[allow(clippy::too_many_arguments)]
 fn shape_cached(
     face: &FontFace,
     src: &str,
@@ -1062,7 +1170,7 @@ fn shape_cached(
     lang: Option<&'static str>,
     caps: bool,
     vertical: bool,
-    (before, after): (&str, &str),
+    context: designcraft_fonts::ShapeContext<'_>,
 ) -> Vec<ShapedGlyph> {
     use designcraft_fonts::ShapeContext;
     let map = |c: char| if caps { c.to_uppercase().next().unwrap_or(c) } else { c };
@@ -1073,10 +1181,11 @@ fn shape_cached(
             designcraft_fonts::shape_with_context(face, s, feats, map, context)
         }
     };
-    if src.len() < 2 || !src.contains(' ') || src.chars().any(designcraft_fonts::is_rtl) {
-        return shape(src, ShapeContext { before, after, language: lang });
+    if context.split_marks || src.len() < 2 || !src.contains(' ') || src.chars().any(designcraft_fonts::is_rtl) {
+        return shape(src, context);
     }
-    let words = word_map((face.id(), vertical, caps, format!("{feats:?}"), lang));
+    let unjoined = context.unjoined;
+    let words = word_map((face.id(), vertical, caps, format!("{feats:?}"), lang, unjoined));
     let pieces: Vec<&str> = src.split_inclusive(' ').collect();
     let mut found: Vec<Option<Arc<[ShapedGlyph]>>> = {
         let r = words.read().unwrap_or_else(|e| e.into_inner());
@@ -1085,7 +1194,7 @@ fn shape_cached(
     let mut fresh: Vec<(Box<str>, Arc<[ShapedGlyph]>)> = Vec::new();
     for (k, f) in found.iter_mut().enumerate() {
         if f.is_none() {
-            let g: Arc<[ShapedGlyph]> = shape(pieces[k], ShapeContext { language: lang, ..Default::default() }).into();
+            let g: Arc<[ShapedGlyph]> = shape(pieces[k], ShapeContext { language: lang, unjoined, ..Default::default() }).into();
             fresh.push((pieces[k].into(), g.clone()));
             *f = Some(g);
         }
@@ -1154,6 +1263,9 @@ pub struct TypeEnv {
     pub adv: designcraft_doc::AdvancedType,
     /// Characters the font lacks are drawn from fallback fonts (else as its .notdef glyph).
     pub glyph_fallback: bool,
+    /// The paragraph isn't World-Ready: Arabic letters stand unjoined
+    /// ([`designcraft_fonts::ShapeContext::unjoined`]).
+    pub unjoined: bool,
 }
 
 /// The face and em box height a character `c` with `p` is shaped with: a composite font
@@ -1231,6 +1343,39 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
     }
 }
 
+/// A hyphen the face has no glyph of its own for (the non-breaking U+2011, U+2010) that it can draw
+/// as its hyphen-minus, as InDesign does.
+fn hyphen_stand_in(face: &FontFace, c: char) -> bool {
+    matches!(c, '\u{2010}' | '\u{2011}') && !face.covers(c) && face.covers('-')
+}
+
+/// `src` with the hyphens [`hyphen_stand_in`] draws as hyphen-minus replaced by it (one character for
+/// one, so a run keeps its kerning and spaces), and each character's start in `src` and in the result.
+fn with_stand_in_hyphens(face: &FontFace, src: &str) -> Option<(String, Vec<(usize, usize)>)> {
+    if !src.chars().any(|c| hyphen_stand_in(face, c)) {
+        return None;
+    }
+    let mut out = String::with_capacity(src.len());
+    let mut starts = Vec::with_capacity(src.len() + 1);
+    for (at, c) in src.char_indices() {
+        starts.push((at, out.len()));
+        out.push(if hyphen_stand_in(face, c) { '-' } else { c });
+    }
+    starts.push((src.len(), out.len()));
+    Some((out, starts))
+}
+
+/// A character start in `src` as its start in the stand-in text (`to_shaped`), or back.
+pub(crate) fn stand_in_offset(starts: Option<&[(usize, usize)]>, at: usize, to_shaped: bool) -> usize {
+    let Some(starts) = starts else { return at };
+    // Both columns rise strictly (one entry per character), so either can be searched.
+    let found = if to_shaped { starts.binary_search_by_key(&at, |(s, _)| *s) } else { starts.binary_search_by_key(&at, |(_, d)| *d) };
+    found.ok().map_or(at, |i| if to_shaped { starts[i].1 } else { starts[i].0 })
+}
+
+/// Shapes `range` of `text` in `face` into `out`: the story text, or `replacement` drawn in its place
+/// (generated text: a page number, a variable's value, a cross-reference). Hyphens the face lacks are
+/// shaped as its hyphen-minus ([`with_stand_in_hyphens`]); glyphs keep the original text and bytes.
 #[allow(clippy::too_many_arguments)]
 fn shape_segment(
     db: &ScopedFonts<'_>,
@@ -1252,8 +1397,11 @@ fn shape_segment(
         // The same for every character of the label: worked out once, not per character.
         let prefer_sans = designcraft_fonts::sans_by_name(&p.font_family).or_else(|| style_of_substitute(&face.family));
         for (at, c) in label.char_indices() {
-            let selected =
-                if face.covers(c) { face.clone() } else { db.fallback_for_styled(c, face.id(), lang, prefer_sans).unwrap_or_else(|| face.clone()) };
+            let selected = if face.covers(c) || hyphen_stand_in(face, c) {
+                face.clone()
+            } else {
+                db.fallback_for_styled(c, face.id(), lang, prefer_sans).unwrap_or_else(|| face.clone())
+            };
             if let Some((_, end, previous)) = segments.last_mut().filter(|(_, _, previous)| previous.id() == selected.id()) {
                 *end = at + c.len_utf8();
                 let _ = previous;
@@ -1299,27 +1447,71 @@ fn shape_segment(
     // Tate-chu-yoko is set across the line, so it stays horizontal.
     let mut shaped: Vec<ShapedGlyph> = Vec::new();
     let mut upright: Vec<bool> = Vec::new();
+    // A style that changes on a mark inside the segment (a coloured haraka): the segment is laid
+    // out as in one style, and each glyph takes the style of its own character. Other style
+    // changes fall between clusters, and each glyph takes its cluster's style.
+    let split_marks = replacement.is_none()
+        && styles.0.iter().any(|&(cut, style)| {
+            range.start < cut && cut < range.end && text.get(cut..).and_then(|t| t.chars().next()).is_some_and(is_mark) && styles.at(cut - 1) != style
+        });
+    let mut paint: Vec<usize> = Vec::new();
+    // Hyphens the face lacks are shaped as its hyphen-minus, in the run (kerning, spaces); orientation,
+    // clusters and so the glyphs' text stay the original characters'.
+    let stand_in = with_stand_in_hyphens(face, src);
+    let starts = stand_in.as_ref().map(|(_, s)| s.as_slice());
+    let shaping = stand_in.as_ref().map_or(src, |(s, _)| s.as_str());
     for (r, up) in upright_runs(src, vertical && !p.tate_chu_yoko, mode.rotate_roman) {
         let around = match replacement {
             None => (text.get(..range.start + r.start).unwrap_or(""), text.get(range.start + r.end..).unwrap_or("")),
             Some(_) => ("", ""),
         };
-        let g = shape_cached(face, &src[r.clone()], if up { &upright_feats } else { &feats }, lang, caps, up, around);
+        let sr = stand_in_offset(starts, r.start, true)..stand_in_offset(starts, r.end, true);
+        let context = designcraft_fonts::ShapeContext {
+            before: around.0,
+            after: around.1,
+            language: lang,
+            split_marks: false,
+            unjoined: auto_leading.unjoined,
+        };
+        let run_feats = if up { &upright_feats } else { &feats };
+        let g = shape_cached(face, &shaping[sr.clone()], run_feats, lang, caps, up, context);
+        if split_marks {
+            let split =
+                shape_cached(face, &shaping[sr.clone()], run_feats, lang, caps, up, designcraft_fonts::ShapeContext { split_marks: true, ..context });
+            let map = |c: char| if caps { c.to_uppercase().next().unwrap_or(c) } else { c };
+            let glyph_for = |c: char| face.glyph_for(map(c));
+            let forms = |s: &str| {
+                let alone = designcraft_fonts::ShapeContext { language: lang, unjoined: auto_leading.unjoined, ..Default::default() };
+                let g = if up {
+                    designcraft_fonts::shape_vertical(face, s, run_feats, map, alone)
+                } else {
+                    designcraft_fonts::shape_with_context(face, s, run_feats, map, alone)
+                };
+                g.into_iter().map(|g| g.gid).collect::<Vec<u32>>()
+            };
+            paint.extend(
+                paint_bytes(&shaping[sr.clone()], &g, &split, glyph_for, forms).into_iter().map(|b| stand_in_offset(starts, b + sr.start, false)),
+            );
+        }
         upright.extend(std::iter::repeat_n(up, g.len()));
-        shaped.extend(g.into_iter().map(|g| ShapedGlyph { cluster: g.cluster + r.start, ..g }));
+        shaped.extend(g.into_iter().map(|g| ShapedGlyph { cluster: stand_in_offset(starts, g.cluster + sr.start, false), ..g }));
     }
     // Upright glyphs fill the ideographic em box across the line.
     let (em_top, em_bottom) = face.em_box();
     let k_v = k * p.v_scale;
     let n = shaped.len();
     let fref = FaceRef::of(face);
+    let track_delta = tracking + manual;
+    let check_joins = track_delta != 0.0 && replacement.is_none() && p.positional_form != "Isolated";
     // Cluster starts (story bytes) in logical order: a cluster ends where the next one starts.
-    let mut starts: Vec<usize> = shaped.iter().map(|g| range.start + g.cluster).collect();
-    starts.sort_unstable();
-    starts.dedup();
-    let joined_on = replacement.is_none() && p.positional_form != "Isolated";
-    // No tracking between two Arabic letters that join: InDesign keeps a joined word together.
-    let tracked_at = |sg: &ShapedGlyph| !(joined_on && joins_after_cluster(text, &starts, range.start + sg.cluster, range.end));
+    let starts: Vec<usize> = if check_joins {
+        let mut starts: Vec<usize> = shaped.iter().map(|g| range.start + g.cluster).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        starts
+    } else {
+        Vec::new()
+    };
     for (gi, sg) in shaped.iter().enumerate() {
         let up = upright.get(gi).copied().unwrap_or(false);
         let (byte, len, ch) = if replacement.is_some() {
@@ -1354,12 +1546,15 @@ fn shape_segment(
         };
         let (ascent, descent) = if up { (em_top * k_v, -em_bottom * k_v) } else { (ascent, descent) };
         let body = adv;
-        let tracked = last_in_cluster && ch != SOFT_HYPHEN && tracked_at(sg);
         let mut track = 0.0;
         if ch == SOFT_HYPHEN {
             adv = 0.0;
-        } else if tracked {
-            track = tracking + manual;
+        } else if track_delta != 0.0
+            && last_in_cluster
+            // No tracking between two Arabic letters that join: InDesign keeps a joined word together.
+            && !(check_joins && joins_after_cluster(text, &starts, range.start + sg.cluster, range.end))
+        {
+            track = track_delta;
             adv += track;
         }
         let mark = face.glyph_is_mark(sg.gid);
@@ -1385,7 +1580,7 @@ fn shape_segment(
             cap,
             xh,
             size,
-            style: styles.at(byte),
+            style: styles.at(paint.get(gi).map_or(byte, |p| range.start + p)),
             no_break: p.no_break,
             locked_advance: p.jidori > 0,
             tcy: p.tate_chu_yoko.then_some([0.0; 3]),
@@ -1422,13 +1617,31 @@ fn shape_segment(
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static JOIN_LOOKUP_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_join_lookup_steps() -> usize {
+    JOIN_LOOKUP_STEPS.with(|n| n.replace(0))
+}
+
 /// Whether the cluster starting at byte `cl` of `text` (ending at the next of `starts`, or at
-/// `end`) ends in an Arabic letter that joins the letter after it (marks skipped).
+/// `end`) ends in an Arabic letter that joins the letter after it (marks skipped). `starts` must
+/// be sorted ascending.
 fn joins_after_cluster(text: &str, starts: &[usize], cl: usize, end: usize) -> bool {
-    let to = starts.iter().copied().find(|&s| s > cl).unwrap_or(end);
+    let i = starts.partition_point(|&s| {
+        #[cfg(test)]
+        JOIN_LOOKUP_STEPS.with(|n| n.set(n.get() + 1));
+        s <= cl
+    });
+    let to = starts.get(i).copied().unwrap_or(end);
     let Some(last) = text.get(..to).and_then(|t| t.chars().rev().find(|c| !is_mark(*c))) else { return false };
-    let next = text.get(to..).and_then(|t| t.chars().find(|c| !is_mark(*c)));
-    (last == '\u{0640}' || crate::joins_next(last)) && next.is_some_and(|c| c == '\u{0640}' || crate::joins_prev(c))
+    if !(last == '\u{0640}' || crate::joins_next(last)) {
+        return false;
+    }
+    text.get(to..).and_then(|t| t.chars().find(|c| !is_mark(*c))).is_some_and(|c| c == '\u{0640}' || crate::joins_prev(c))
 }
 
 /// `src` cut into runs set upright in vertical text (CJK, and with `rotate_roman` half-width
@@ -1608,7 +1821,7 @@ fn overlay_bands(overlays: &[(std::ops::Range<usize>, String)]) -> Vec<(usize, V
 
 #[cfg(test)]
 mod tests {
-    use super::overlay_bands;
+    use super::{joins_after_cluster, overlay_bands};
 
     /// The band sweep finds the same overlays, in the same order, as checking every overlay at
     /// each boundary.
@@ -1636,6 +1849,32 @@ mod tests {
         assert_eq!(bands.len(), n + 1);
         assert_eq!(bands[n / 2], (n / 2, vec![n / 2]));
         assert!(t.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn joins_after_cluster_finds_the_cluster_end_across_marks_and_boundaries() {
+        // beh + fatha, beh, dal, space, beh
+        let text = "ب\u{064E}بد ب";
+        let starts = [0, 4, 6, 8, 9];
+        assert!(joins_after_cluster(text, &starts, 0, text.len()));
+        assert!(joins_after_cluster(text, &starts, 4, text.len()));
+        assert!(!joins_after_cluster(text, &starts, 6, text.len()));
+        assert!(!joins_after_cluster(text, &starts, 8, text.len()));
+        assert!(!joins_after_cluster(text, &starts, 9, text.len()));
+
+        // Sub-segment ending before the next cluster still joins across the segment boundary.
+        let sub = "ب\u{064E}ب";
+        assert!(joins_after_cluster(sub, &[0], 0, 4));
+
+        // Tatweel joins on both sides.
+        let tatweel = "ب\u{0640}د";
+        let tatweel_starts = [0, 2, 4];
+        assert!(joins_after_cluster(tatweel, &tatweel_starts, 0, tatweel.len()));
+        assert!(joins_after_cluster(tatweel, &tatweel_starts, 2, tatweel.len()));
+        assert!(!joins_after_cluster(tatweel, &tatweel_starts, 4, tatweel.len()));
+
+        // Latin text does not join.
+        assert!(!joins_after_cluster("abc", &[0, 1, 2], 0, 3));
     }
 }
 

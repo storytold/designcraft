@@ -925,9 +925,10 @@ mod type_style_sdk_tests {
             }
             assert!(inside, "every actual option physically belongs to this unique real ListBox");
             let rect = row.rect();
-            // A virtualized lead/anchor may be kept alive offscreen. It is not a clickable row.
-            if view.contains(rect.center()) {
-                assert!(rect.is_finite() && rect.is_positive());
+            assert!(rect.is_finite());
+            // A virtualized lead/anchor may be kept alive offscreen; AccessKit clips it to an empty
+            // rect at the viewport edge. It is not a clickable row.
+            if rect.is_positive() && view.contains(rect.center()) {
                 rows.push(PopupOption {
                     position: node.position_in_set().expect("real SDK option ordinal"),
                     id: u128::from(node.id()),

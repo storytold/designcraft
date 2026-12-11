@@ -41,17 +41,23 @@ use std::ops::RangeInclusive;
 /// second call on the same context is not an error.
 #[cfg(test)]
 pub(crate) fn install(ctx: &egui::Context) {
-    install_with(ctx, craft_host::target::WindowChrome::Native);
+    install_with(ctx, craft_host::target::WindowChrome::Native, craft_host::target::Backend::default());
 }
 
 /// [`install`] for a main window whose frame is `chrome`: the app's own title bar (`Integrated`, decorations off) or the bar
 /// under the macOS traffic lights (`Inset`). The shell's title bar draws and moves the window by it.
-pub(crate) fn install_with(ctx: &egui::Context, chrome: craft_host::target::WindowChrome) {
+pub(crate) fn install_with(ctx: &egui::Context, chrome: craft_host::target::WindowChrome, backend: craft_host::target::Backend) {
     use craft_host::target::{ShellInfo, WindowChrome, WindowInfo, WindowKind};
     use craft_window_sdk::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
     // The running platform's window services, so floating dock panels open OS windows of their own where it allows.
-    let shell = ShellInfo::default().window(WindowInfo::new(WindowKind::Main).chrome(chrome));
-    let mut spec = craft_ui_widgets::InstallSpec::new(shell, std::sync::Arc::new(craft_window_sdk::system::SystemWindows));
+    let shell = ShellInfo::default().backend(backend).window(WindowInfo::new(WindowKind::Main).chrome(chrome));
+    #[cfg(not(test))]
+    let system = std::sync::Arc::new(craft_window_sdk::system::SystemWindows);
+    // Tests press buttons and keys through egui events alone, so the OS's own button and Cmd state says nothing about
+    // them: on macOS it reports the button up mid-drag, and the runtime's lost-release recovery ends the drag.
+    #[cfg(test)]
+    let system = std::sync::Arc::new(SyntheticInput);
+    let mut spec = craft_ui_widgets::InstallSpec::new(shell, system);
     if chrome == WindowChrome::Integrated {
         // Without an installed frame decision, `WindowHost::frame()` gives an integrated frame an empty caption
         // layout, hiding Minimize, Maximize/Restore and Close on Windows (#3826).
@@ -62,6 +68,40 @@ pub(crate) fn install_with(ctx: &egui::Context, chrome: craft_host::target::Wind
     match craft_ui_widgets::install(ctx, spec) {
         Ok(()) | Err(craft_ui_widgets::InstallError::AlreadyInstalled) => crate::panel_docking::note_runtime(ctx),
         Err(error) => log::warn!("the craft UI runtime was not installed; the interface takes no input: {error}"),
+    }
+}
+
+/// The running platform's window services for a test, except that the mouse buttons and Cmd held are unknown, as on a
+/// platform that doesn't tell: the test's own events are the only input. A test of the runtime's recovery from a release
+/// the window never received sets a known state with the framework's `FakeSystem` instead.
+#[cfg(test)]
+struct SyntheticInput;
+
+#[cfg(test)]
+impl craft_window_sdk::system::WindowSystem for SyntheticInput {
+    fn desktop_pointer(&self) -> Option<[f32; 2]> {
+        craft_window_sdk::system::WindowSystem::desktop_pointer(&craft_window_sdk::system::SystemWindows)
+    }
+
+    fn buttons_held(&self) -> Option<craft_window_sdk::system::HeldButtons> {
+        None
+    }
+
+    fn discard_marked_text(&self) -> bool {
+        craft_window_sdk::system::WindowSystem::discard_marked_text(&craft_window_sdk::system::SystemWindows)
+    }
+
+    fn command_held(&self) -> Option<bool> {
+        None
+    }
+
+    /// Never warps: the running platform's warp moves the real mouse pointer, and a test must leave the desktop alone.
+    fn warp_pointer(&self, _: [f32; 2]) -> bool {
+        false
+    }
+
+    fn monitors(&self) -> Vec<craft_behavior::Monitor> {
+        craft_window_sdk::system::WindowSystem::monitors(&craft_window_sdk::system::SystemWindows)
     }
 }
 
@@ -825,4 +865,24 @@ pub(crate) fn inspect(app: &DesignApp) -> Value {
     Value::Object(
         app.framework_fields.iter().map(|(key, rect)| (key.clone(), json!([rect.left(), rect.top(), rect.width(), rect.height()]))).collect(),
     )
+}
+
+#[cfg(test)]
+mod synthetic_input_tests {
+    use super::*;
+    use craft_window_sdk::system::{SystemWindows, WindowSystem};
+
+    /// The test windows' platform tells nothing about the mouse buttons or Cmd, never moves the OS pointer, and passes
+    /// the rest through to the running platform's services.
+    #[test]
+    fn synthetic_input_reports_no_buttons_or_command_and_forwards_the_rest() {
+        let system = SyntheticInput;
+        assert_eq!(system.buttons_held(), None, "a test's drags are its own events, never the OS's buttons");
+        assert_eq!(system.command_held(), None);
+        assert_eq!(system.desktop_pointer(), SystemWindows.desktop_pointer());
+        assert!(!system.warp_pointer([10.0, 20.0]), "a test never moves the OS pointer");
+        assert_eq!(system.monitors(), SystemWindows.monitors());
+        // The input method's answer is the running platform's; asked, never compared (it touches AppKit on the Mac).
+        let _ = system.discard_marked_text();
+    }
 }
