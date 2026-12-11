@@ -224,7 +224,7 @@ fn inspect_item(doc: &Document, it: &Item, opts: &RenderOptions, depth: usize, t
     if depth >= 64 || !supported(it.blend) {
         return false;
     }
-    *transparent |= it.opacity < 1.0 || it.blend != DcBlend::Normal || it.effects.any() || it.knockout;
+    *transparent |= it.opacity < 1.0 || it.fill.opacity < 1.0 || it.blend != DcBlend::Normal || it.effects.any() || it.knockout;
     if let Some(text) = it.text_frame()
         && let Some(story) = doc.story(text.story)
     {

@@ -1,11 +1,13 @@
 use super::{Deserialize, Point, Rect, Serialize};
 
-/// Fill: a swatch reference and tint (InDesign fills always go through swatches or unnamed colours).
+/// Fill: a swatch reference, tint and independent opacity (InDesign fills always go through swatches or unnamed colours).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Fill {
     pub swatch: String,
     pub tint: f32,
+    /// Opacity of the painted fill, separate from the tint applied to its swatch.
+    pub opacity: f32,
     /// Gradient angle (degrees) and length override for gradient swatches (`None` = fit to bounds).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gradient_angle: Option<f64>,
@@ -61,7 +63,14 @@ impl Fill {
     }
 
     pub fn none() -> Self {
-        Fill { swatch: designcraft_color::swatch::NONE.into(), tint: 1.0, gradient_angle: None, gradient_vector: None, overprint: false }
+        Fill {
+            swatch: designcraft_color::swatch::NONE.into(),
+            tint: 1.0,
+            opacity: 1.0,
+            gradient_angle: None,
+            gradient_vector: None,
+            overprint: false,
+        }
     }
     pub fn swatch(name: &str) -> Self {
         Fill { swatch: name.into(), ..Fill::none() }
@@ -358,6 +367,7 @@ impl Stroke {
         Fill {
             swatch: self.swatch.clone(),
             tint: self.tint,
+            opacity: 1.0,
             gradient_angle: self.gradient_angle,
             gradient_vector: self.gradient_vector,
             overprint: self.overprint,

@@ -1,4 +1,4 @@
-//! An IDML text-frame fill tint affects the background without fading its text.
+//! A text-frame fill opacity affects the background without fading its text.
 
 use designcraft_color::swatch;
 use designcraft_compose::Cache;
@@ -6,7 +6,7 @@ use designcraft_doc::{CharAttrs, Document, Fill, ParaFormat, SpreadRef, build::N
 use designcraft_geom::{Affine, Rect};
 use designcraft_render::{Placed, RenderOptions, Renderer};
 
-fn imported_tinted_text_frame() -> Document {
+fn tinted_text_frame() -> Document {
     let mut document = Document::new(&NewDocument { width: 120.0, height: 60.0, facing_pages: false, ..Default::default() });
     let (frame, _) = document
         .add_text_frame(
@@ -20,14 +20,13 @@ fn imported_tinted_text_frame() -> Document {
             },
         )
         .unwrap();
-    document.item_mut(frame).unwrap().fill = Fill { swatch: swatch::BLACK.into(), tint: 0.5, ..Fill::none() };
-
-    designcraft_idml::import_idml(&designcraft_idml::export_idml(&document)).unwrap()
+    document.item_mut(frame).unwrap().fill = Fill { swatch: swatch::BLACK.into(), tint: 0.5, opacity: 0.5, ..Fill::none() };
+    document
 }
 
 #[test]
-fn text_frame_fill_tint_changes_background_alpha_without_fading_text() {
-    let document = imported_tinted_text_frame();
+fn text_frame_fill_opacity_changes_background_without_fading_text() {
+    let document = tinted_text_frame();
     let mut renderer = Renderer::new();
     renderer.threads = 0;
     let rendered = renderer.render(
@@ -41,6 +40,7 @@ fn text_frame_fill_tint_changes_background_alpha_without_fading_text() {
 
     let background = rendered.pixel(100, 30);
     assert!((120..=136).contains(&background[3]), "50% text-frame fill should render at half alpha: {background:?}");
+    assert!((140..=170).contains(&background[0]), "swatch tint should independently colour the fill: {background:?}");
 
     let opaque_text_pixel = (12..48)
         .flat_map(|y| (12..60).map(move |x| (x, y)))

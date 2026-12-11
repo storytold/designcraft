@@ -12,26 +12,28 @@ fn draw_body_fill(ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, x
         return;
     }
     let doc = f.doc;
-    // Keep a text frame's background tint separate from item opacity so its glyphs stay opaque.
-    let fill_opacity = if matches!(&it.content, Content::Text(_)) { it.fill.tint.clamp(0.0, 1.0) } else { 1.0 };
-    let translucent_text_background = fill_opacity < 1.0;
-    if translucent_text_background {
-        ctx.set_transform(Affine::IDENTITY);
-        ctx.push_layer(None, None, Some(fill_opacity), None, None);
-    }
-    ctx.set_transform(f.view * xf);
+    let fill_opacity = it.fill.opacity.clamp(0.0, 1.0);
+    let translucent_fill = fill_opacity < 1.0;
     let op = overprints(f, &it.fill.swatch, it.fill.tint, it.fill.overprint);
+    if translucent_fill || op {
+        ctx.set_transform(Affine::IDENTITY);
+    }
     if op {
         ctx.push_layer(None, Some(BlendMode::new(Mix::Multiply, Compose::SrcOver)), None, None, None);
     }
+    if translucent_fill {
+        ctx.push_layer(None, None, Some(fill_opacity), None, None);
+    }
+    ctx.set_transform(f.view * xf);
     if set_fill_paint(ctx, doc, &it.fill, bp.bounding_box()) {
         ctx.fill_path(bp);
     }
     ctx.reset_paint_transform();
-    if op {
+    if translucent_fill {
+        ctx.set_transform(Affine::IDENTITY);
         ctx.pop_layer();
     }
-    if translucent_text_background {
+    if op {
         ctx.set_transform(Affine::IDENTITY);
         ctx.pop_layer();
     }

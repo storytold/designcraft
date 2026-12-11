@@ -91,6 +91,9 @@ impl<'r> Importer<'r> {
             if let Some(t) = fill_values.tint {
                 it.fill.tint = tint(Some(t)).unwrap_or(1.0);
             }
+            if let Some(opacity) = self.fill_opacity(e) {
+                it.fill.opacity = opacity;
+            }
             it.fill.overprint = fill_values.overprint == Some(true);
             if let Some(a) = model_item.gradient_fill_angle()
                 && a != 0.0

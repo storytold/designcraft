@@ -88,6 +88,28 @@ fn frames_take_corners_and_drop_shadow_from_their_object_style() {
 }
 
 #[test]
+fn fill_opacity_is_imported_separately_from_swatch_tint() {
+    let styles = r#"<ObjectStyle Self="ObjectStyle/FillOpacity" Name="FillOpacity">
+      <FillTransparencySetting><BlendingSetting Opacity="37"/></FillTransparencySetting>
+    </ObjectStyle>"#;
+    let d = fixture(
+        styles,
+        &[
+            (r#"AppliedObjectStyle="ObjectStyle/FillOpacity" FillTint="45""#, ""),
+            (
+                r#"AppliedObjectStyle="ObjectStyle/FillOpacity" FillTint="65""#,
+                r#"<FillTransparencySetting><BlendingSetting Opacity="82"/></FillTransparencySetting>"#,
+            ),
+            (r#"FillTint="25""#, ""),
+        ],
+    );
+    let fills: Vec<_> = d.spreads[0].items.iter().map(|item| (item.fill.tint, item.fill.opacity)).collect();
+    assert_eq!(fills[0], (0.45, 0.37));
+    assert_eq!(fills[1], (0.65, 0.82));
+    assert_eq!(fills[2], (0.25, 1.0));
+}
+
+#[test]
 fn values_resolve_through_the_based_on_chain_attribute_by_attribute() {
     let styles = format!(
         r#"{ROUND}
