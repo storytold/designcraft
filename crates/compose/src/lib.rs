@@ -7877,12 +7877,7 @@ pub fn caret_with_variable_side(cs: &ComposedStory, pos: usize, side: Option<Tex
 
 /// Caret geometry honoring both affinities. A current End action takes precedence over an old
 /// text-variable side only when it actually selects a line ending at this soft wrap.
-pub fn caret_with_affinity(
-    cs: &ComposedStory,
-    pos: usize,
-    side: Option<TextVariableSide>,
-    held: bool,
-) -> Option<(usize, f64, f64, f64, f64)> {
+pub fn caret_with_affinity(cs: &ComposedStory, pos: usize, side: Option<TextVariableSide>, held: bool) -> Option<(usize, f64, f64, f64, f64)> {
     let held_line = soft_wrap_held_line(cs, pos, held);
     let variable = side.filter(|_| held_line.is_none()).and_then(|side| variable_caret_anchor(cs, pos, side));
     let (fi, l) = held_line.or_else(|| variable.map(|(fi, l, _)| (fi, l))).or_else(|| caret_line(cs, pos))?;
