@@ -60,15 +60,14 @@ Kind: **F** feature · **U** UI/UX · **T** typography · **FF** file format · 
   `PDFAttribute` on export (#339), drag-drop open of IDML on the app icon (#211).
 - **Covered:** object styles now retain the anchored-object options flag and raw setting attributes
   as editable model data across synthetic IDML import, export and re-import (#2920). This does not
-  establish visual parity on real files.
+  establish visual parity on real files. Synthetic override-pair tests restore local copies,
+  including grouped copies, retain deleted overrides and legacy parent lists (warning-free, even
+  when even-length), and report unresolved or conflicting copies. Export writes `n` for deleted
+  copies, places translated empty copies on their own pages, and indexes candidates while
+  preserving page reservations and writer order.
 - **Evidence:** importer coverage is broad (styles, tables, footnotes, xrefs, index, CJK, Arabic,
-  verified in InDesign 2026 with synthetic files), but nothing is measured on real documents.
-- **Have:** synthetic IDML override-pair tests restore local copies, including grouped copies,
-  retain deleted overrides and legacy parent lists, and report unresolved or conflicting copies.
-  Legacy parent-only lists, including even-length lists, stay warning-free. Export writes `n`
-  for deleted copies, places translated empty copies on their own pages, and indexes candidates
-  while preserving page reservations and writer order; exact list equivalence has a regression.
-  Real-file round-trip and InDesign verification remain unmeasured here.
+  verified in InDesign 2026 with synthetic files). One 88-page real document was checked by hand
+  in InDesign 2026 (21.3) with every override linked, but no corpus measures real documents.
 - **Impact:** IDML is the main interchange format until INDD lands, and the only one that goes
   back to InDesign.
 - **Estimate:** 60–100 h (corpus, metric, fixes).

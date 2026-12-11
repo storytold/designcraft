@@ -38,14 +38,17 @@ DesignCraft aims at full Adobe InDesign parity — and to be better: faster, ope
 - **2026-11-19** · IDML override review fixes keep parent-only lists warning-free and assign
   translated empty copies to their own pages. Export indexes copies while preserving the
   original page reservations, writer order and spread-wide fallback pairs. Synthetic
-  regressions cover both fixes and exact list equivalence. An 88-page real file exports the
-  same lists as before and opens in InDesign 2026 (21.3) with every override linked.
+  regressions cover both fixes and exact list equivalence. One 88-page real file, checked by
+  hand, exports the same lists as before and opens in InDesign 2026 (21.3) with every override
+  linked; that is a single document, not a real-file corpus.
   No readiness percentage change.
 - **2026-11-19** · IDML import restores local copies' parent links from page `OverrideList` pairs,
   including copies inside groups and deleted overrides (`n`). Legacy lists keep their parent
   order and duplicates; unresolved copies and conflicting parents warn. Export writes `n` for
   a deleted override copy, matching InDesign's lists. Synthetic round trips
-  and a 20,000-pair import are covered; real-file and InDesign checks remain pending.
+  and a 20,000-pair import are covered. One 88-page real file was checked by hand in
+  InDesign 2026 (21.3): 83 of 83 overridden items link and no page differs from InDesign's own
+  IDML. A real-file corpus still measures nothing.
   No readiness percentage change.
 - **2026-11-17** · Estonian is available in the text Language menus and hyphenates through `hypher`'s `hyph-et` patterns (Enn Saar, MIT), including `et` and `et-EE` locale codes. No Estonian spelling dictionary or interface translation. No readiness percentage change.
 - **2026-11-15** · Story targets are checked before they are used: `story.setDirection`, `story.get`,

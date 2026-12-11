@@ -40,7 +40,8 @@ page reservations, writer order and spread-wide fallback; a regression compares 
 with the original scan.
 Unresolved copy ids keep the whole page's legacy behavior with a warning; conflicting parents
 keep the first pair with a warning. Synthetic import/export and 20,000-pair import regressions
-are in `crates/idml/src/tests/override_pairs.rs`; real-file and InDesign checks remain pending.
+are in `crates/idml/src/tests/override_pairs.rs`. One 88-page real file was checked by hand in
+InDesign 2026 (21.3) with every override linked; no real-file corpus test exists yet.
 
 IDML preserves stored page liquid rules and distinguishes liquid guides from ordinary ruler
 guides on document and parent pages. Guide positions, orientation, Fit to Page, lock state and
