@@ -8,11 +8,17 @@ pub(super) fn transparent(it: &designcraft_doc::Item) -> bool {
 /// Transparency Flattener: each object involving transparency becomes an opaque image of its
 /// area as it looks over what's beneath it (so the rest stays vector); spreads whose parent items
 /// involve transparency are rasterised whole. Works on a copy of the document made for export.
-/// Returns the copy and the number of rasterised regions.
-pub(super) fn flatten(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, ppi: f64) -> (designcraft_doc::Document, usize) {
+/// Returns the copy, the number of rasterised regions and, for each region drawn object by
+/// object, its [`Covered`] part of the source (the images show it as the renderer draws it).
+pub(super) fn flatten(
+    d: &designcraft_doc::Document,
+    cache: &designcraft_compose::Cache,
+    ppi: f64,
+) -> (designcraft_doc::Document, usize, Vec<Covered>) {
     use designcraft_doc::{Asset, AssetId, Content, Graphic, Item, ItemId, Shape, SpreadRef};
     let mut out = d.clone();
     let mut n = 0;
+    let mut covered = Vec::new();
     let mut rr = designcraft_render::Renderer::new();
     rr.threads = designcraft_render::default_threads();
     let k = ppi / 72.0;
@@ -109,6 +115,7 @@ pub(super) fn flatten(d: &designcraft_doc::Document, cache: &designcraft_compose
                 view,
                 &opts,
             );
+            covered.push(Covered { spread: si, items: idx + 1, reach });
             let new = image_item(&mut out, reach, img, it.layer);
             let osp = std::sync::Arc::make_mut(&mut out.spreads[si]);
             let Some(pos) = osp.items.iter().position(|x| x.id == it.id) else {
@@ -123,7 +130,15 @@ pub(super) fn flatten(d: &designcraft_doc::Document, cache: &designcraft_compose
             n += 1;
         }
     }
-    (out, n)
+    (out, n, covered)
+}
+
+/// A region of a spread that [`flatten`] rendered into an image: the first `items` of the spread's
+/// items and the parent items its pages show, as far as they reach into `reach`.
+pub(super) struct Covered {
+    pub(super) spread: usize,
+    pub(super) items: usize,
+    pub(super) reach: designcraft_geom::Rect,
 }
 
 /// A text frame in a story that runs through other frames (replacing it would reflow the story).
