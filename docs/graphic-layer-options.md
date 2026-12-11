@@ -12,14 +12,21 @@ flat representation. Invalid/cyclic parent indices, parents in closed subtrees a
 are emitted as top-level layers, retaining their scalar metadata without
 unbounded XML recursion.
 
-This is preservation, **not layer-aware rendering**. The current renderer and
-PDF exporter use the asset's composite/default appearance and do not apply
-these per-placement choices. Changed visibility and explicit view/export/print
-states produce an import warning, a persistent `unsupportedGraphicLayers`
-preflight issue, and a PDF export warning. Nested graphic cells, anchored
+This is preservation, and layer-aware only for placed PDFs in PDF export. The on-screen
+renderer uses the asset's composite/default appearance and does not apply these per-placement
+choices. PDF export applies a placement's changed layer visibility to a placed PDF drawn as
+vectors when the choice can be told by name and covers the file: every layer it names is in
+the PDF, every layer the PDF hides by default is named, no layer lacks a name, and layers of
+one name agree. Otherwise the file's defaults stay and the export warns, as it does when the
+placement has a layer choice of its own (which takes precedence) and for explicit
+view/export/print states, which drawing never applies. PDF/A-2b does not apply the choice.
+Changed visibility and explicit view/export/print states also produce an import warning and a
+persistent `unsupportedGraphicLayers` preflight issue, which does not tell whether export
+applies the choice. Nested graphic cells, anchored
 objects and parent items remain detectable after native reopening, including
-when spread items also produce warnings. PDF warnings inspect the source
-document so effect rasterization and transparency flattening cannot hide them.
+when spread items also produce warnings. Effect rasterization and transparency flattening
+replace placements and drop their choice, so export also warns when they leave fewer placements
+with overrides than the source document has.
 
 Native files containing these settings require format version 4. Earlier
 readers reject that version instead of loading and silently discarding the new
@@ -47,6 +54,6 @@ Persistent preflight warnings appeared in the 57 documents with overrides.
 The private source files, layer names, document paths and per-file logs remain
 outside this repository. Original INDD files were not opened by this check.
 
-Remaining work: apply visibility to PSD layers/PDF optional content, implement
+Remaining work: apply visibility to PSD layers and to on-screen rendering, implement
 layer-comp choices and a layer-options UI, and validate appearance against
 verified same-save reference PDFs. Gap 19 remains open.

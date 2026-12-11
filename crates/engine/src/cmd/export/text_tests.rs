@@ -92,6 +92,25 @@ fn epub_cover_and_fixed_layout() {
     assert!(p1.contains("width=612, height=792") && p1.contains("Page one words"), "{p1}");
 }
 
+/// Fixed-layout page text leaves out frames in a multi-state object's inactive states.
+#[test]
+fn fixed_epub_text_skips_inactive_states() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = s.execute("frame.create", &json!({"rect": [72, 72, 200, 100], "content": "text", "text": "Active words", "caret": false})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let b =
+        s.execute("frame.create", &json!({"rect": [72, 300, 200, 100], "content": "text", "text": "Inactive words", "caret": false})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+    s.execute("states.create", &json!({"ids": [a, b]})).unwrap();
+    let r = s.execute("file.exportFixedEpub", &json!({})).unwrap();
+    let mut z = unzip(r["base64"].as_str().unwrap());
+    let p1 = read(&mut z, "OEBPS/page1.xhtml");
+    assert!(p1.contains("Active words") && !p1.contains("Inactive words"), "{p1}");
+}
+
 /// #775: the fallback follows the font's class, and embedFonts packages the stylesheet's fonts
 /// (and reports those it can't).
 #[test]
@@ -324,6 +343,32 @@ fn flattener_rasterises_spreads_with_transparency() {
     assert_eq!(text.matches("/S/Transparency/CS/DeviceCMYK").count(), 1, "only the page with transparency");
 }
 
+/// The flattener rasterises a spread for the parent items that show on it: parent A's
+/// transparent item makes page 1 (using A) an image, but not page 2, whose parent B is based
+/// on A with Show Parent Items off on B's page.
+#[test]
+fn flattener_judges_the_parent_items_that_show() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 2, "facingPages": false})).unwrap();
+    s.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap();
+    let id = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [100, 100, 300, 300]})).unwrap()["id"].clone();
+    s.execute("object.fill", &json!({"swatch": "[Black]", "ids": [id]})).unwrap();
+    s.execute("object.opacity", &json!({"ids": [id], "opacity": 0.5})).unwrap();
+    s.execute("layout.parents.options", &json!({"parent": "B", "basedOn": "A"})).unwrap();
+    s.execute("layout.pages.applyParent", &json!({"pages": [1], "parent": "B"})).unwrap();
+    let flattened = |s: &mut Session| -> Vec<String> {
+        let r = s.execute("file.exportPdf", &json!({"flatten": "low"})).unwrap();
+        r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("flattened")).map(str::to_string).collect()
+    };
+    assert!(flattened(&mut s).iter().any(|w| w.contains("flattened: 2 ")), "both pages show A's item: {:?}", flattened(&mut s));
+    s.edit(|d, _| {
+        std::sync::Arc::make_mut(&mut d.parents[1]).pages[0].show_parent_items = false;
+        Ok(())
+    })
+    .unwrap();
+    assert!(flattened(&mut s).iter().any(|w| w.contains("flattened: 1 ")), "{:?}", flattened(&mut s));
+}
+
 #[test]
 fn objects_with_soft_effects_keep_their_text_wrap_in_pdf() {
     let mut s = Session::new();
@@ -479,6 +524,42 @@ fn rasterized_link_stand_ins_add_only_the_link_to_tagged_pdf() {
         assert_eq!(count(&linked, tag), count(&plain, tag), "{tag}");
     }
     assert!(linked.contains("/Subtype/Link") && !plain.contains("/Subtype/Link"));
+}
+
+/// A stand-in is never drawn, so its graphic's imported layer choice must not make the export
+/// think the placement still applies it: the document then counts one placement less.
+#[test]
+fn stand_ins_carry_no_layer_choice_of_their_placed_graphic() {
+    for linked in [false, true] {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 200, "height": 200})).unwrap();
+        let png = designcraft_render::Rendered { width: 40, height: 40, pixels: vec![90; 40 * 40 * 4] }.to_png();
+        let b = s.execute("frame.create", &json!({"rect": [20, 20, 120, 120]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": "a.png", "frame": b})).unwrap();
+        s.execute("object.textWrap", &json!({"ids": [b], "content": true, "mode": "boundingBox", "offset": 6})).unwrap();
+        if linked {
+            s.execute("hyperlink.create", &json!({"url": "https://example.com", "ids": [b]})).unwrap();
+        }
+        s.execute("object.feather", &json!({"ids": [b], "width": 14})).unwrap();
+        let layer = |name: &str, original: &str, current: &str| {
+            [("Name", name), ("OriginalVisibility", original), ("CurrentVisibility", current)]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let id = designcraft_doc::ItemId(b);
+        let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let item = d.item_mut(id).unwrap();
+        let designcraft_doc::Content::Graphic(g) = &mut item.content else { panic!("a placed graphic") };
+        g.layer_options = Some(designcraft_doc::GraphicLayerOptions { layers: vec![layer("A", "true", "false")], ..Default::default() });
+        let d = &s.doc().unwrap().doc;
+        let (copy, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+        assert_eq!(n, 1);
+        let copy = copy.unwrap();
+        let stand_in = copy.item(id).unwrap();
+        assert!(stand_in.nonprinting, "linked={linked}");
+        assert!(stand_in.graphic().is_some_and(|g| g.layer_options.is_none()), "linked={linked}");
+    }
 }
 
 #[test]

@@ -8,9 +8,10 @@
 //!   composition places them ([`neighbours`], [`compose_among`]). That composition doesn't
 //!   include obstacles from further stories, so two stories whose anchored objects wrap each
 //!   other's text don't depend on each other in a cycle.
-//! - **Its own story.** A custom or above-line anchored object wraps the lines of its own story
-//!   that come after the line holding its anchor; that line and the lines before it are never
-//!   wrapped by it (an inline object sits in its line and wraps none of its own story). The story
+//! - **Its own story.** An anchored object wraps the lines of its own story that come after the
+//!   line holding its anchor; that line and the lines before it are never wrapped by it. An inline
+//!   object lowered below its baseline (a negative Y offset) can reach into the lines after it: its
+//!   wrap keeps them clear, as the other positions' wraps do (#3729). The story
 //!   is composed again with the objects where the previous pass placed them until they stop
 //!   moving. An object's wrap can push the anchors of the objects after it, so a chain of n such
 //!   objects needs n + 1 more compositions: the k-th pass places the (k + 1)-th object where the
@@ -18,9 +19,10 @@
 //!   is composed at most that many more times (at least [`MIN_PASSES`]), and never more than
 //!   [`MAX_PASSES`].
 
-use designcraft_doc::{AnchorPosition, AnchoredObject, Document, Item, OBJECT_MARK, PageSide, SpreadRef, Story, StoryId, WrapMode};
+use designcraft_doc::{AnchoredObject, Document, Item, OBJECT_MARK, PageSide, SpreadRef, Story, StoryId};
 use designcraft_geom::Affine;
 
+use crate::reuse::{Reuse, Trace};
 use crate::{ComposeOptions, ComposedStory, Exclusion, FrameSpec};
 
 /// Most extra compositions of a story with its own anchored objects' wrap, however many objects
@@ -46,10 +48,13 @@ pub(crate) struct Obstacle<'a> {
     xf: Affine,
     /// Story byte of the anchor, for obstacles in their own story.
     anchor: Option<usize>,
+    /// Baseline of the line holding the anchor, for obstacles in their own story.
+    anchor_baseline: Option<f64>,
 }
 
+/// The wrap may be set on the frame or on its placed graphic (Direct Selection).
 fn wraps(o: &AnchoredObject) -> bool {
-    o.item.wrap.mode != WrapMode::None && !o.item.hidden
+    o.item.has_wrap() && !o.item.hidden
 }
 
 /// Does `story` have an anchored object whose wrap can push text?
@@ -96,7 +101,7 @@ fn story_spreads(doc: &Document, sid: StoryId) -> Vec<SpreadRef> {
 }
 
 /// The wrapping anchored objects `cs` (a composition of `story`) places. `own`: obstacles for the
-/// story itself (inline objects left out, anchors recorded).
+/// story itself (anchors recorded).
 pub(crate) fn obstacles<'a>(doc: &Document, story: &'a Story, cs: &ComposedStory, own: bool) -> Vec<Obstacle<'a>> {
     let mut out = Vec::new();
     if !has_wrapping_objects(story) {
@@ -106,16 +111,15 @@ pub(crate) fn obstacles<'a>(doc: &Document, story: &'a Story, cs: &ComposedStory
     for ft in cs.frames.iter().filter(|ft| !ft.objects.is_empty()) {
         let Some(loc) = doc.find(ft.frame) else { continue };
         let Some(frame) = doc.item_at(&loc) else { continue };
-        // Text that isn't shown pushes nothing aside.
-        if frame.hidden || doc.layer(frame.layer).is_some_and(|l| !l.visible) {
+        // A hidden frame's objects push nothing aside. A hidden layer's keep wrapping text unless
+        // the layer suppresses their wrap, like page items ([`crate::layer_wraps_text`]). A frame
+        // in a group is on the group's layer, as it is drawn ([`crate::shown_layer`]).
+        if frame.hidden || !crate::layer_wraps_text(doc, crate::shown_layer(doc, &loc).unwrap_or(frame.layer)) {
             continue;
         }
         let fxf = doc.parent_xf(&loc) * doc.text_xf(frame);
         for o in &ft.objects {
             let Some(obj) = story.objects.get(o.index).filter(|obj| wraps(obj)) else { continue };
-            if own && matches!(obj.position, AnchorPosition::Inline { .. }) {
-                continue;
-            }
             let xf = fxf * Affine::translate(o.origin.to_vec2());
             if !xf.transform_rect_bbox(obj.item.bounds()).is_finite() {
                 continue;
@@ -126,7 +130,8 @@ pub(crate) fn obstacles<'a>(doc: &Document, story: &'a Story, cs: &ComposedStory
             } else {
                 None
             };
-            out.push(Obstacle { spread: loc.spread, item: &obj.item, xf, anchor });
+            let anchor_baseline = anchor.and_then(|_| ft.lines.get(o.line)).map(|l| l.baseline);
+            out.push(Obstacle { spread: loc.spread, item: &obj.item, xf, anchor, anchor_baseline });
         }
     }
     out
@@ -152,11 +157,12 @@ pub(crate) fn exclusions(doc: &Document, specs: &[FrameSpec], obs: &[Obstacle]) 
         let a = spec.area;
         for ob in obs.iter().filter(|o| o.spread == loc.spread) {
             let mut found = Vec::new();
-            crate::wrap_obstacles(ob.item, ob.xf, inv, spec.id, &left, 0, &mut found);
+            crate::wrap_obstacles(doc, ob.item, ob.xf, inv, spec.id, &left, 0, &mut found);
             for mut e in found {
                 let r = e.rect;
                 if r.is_finite() && r.x0 < a.x1 && r.x1 > a.x0 && r.y0 < a.y1 && r.y1 > a.y0 {
                     e.after = ob.anchor;
+                    e.anchor_baseline = ob.anchor_baseline;
                     ex.push(e);
                 }
             }
@@ -192,7 +198,22 @@ fn settled(a: &[Vec<Exclusion>], b: &[Vec<Exclusion>]) -> bool {
 /// Compose story `sid` with the wrapping anchored objects of `others` (compositions of its
 /// [`neighbours`]) and of its own.
 pub(crate) fn compose_among(doc: &Document, sid: StoryId, opts: &ComposeOptions, others: &[&ComposedStory]) -> ComposedStory {
-    let Some(st) = doc.story(sid) else { return ComposedStory { story: sid, ..Default::default() } };
+    compose_among_traced(doc, sid, opts, others, None).0
+}
+
+/// [`compose_among`], also giving the trace for composing the story again after an edit, when
+/// the composition leaves one ([`crate::reuse`]). `before` is the story before an edit with its
+/// composition among the same `others` and that composition's trace: the paragraphs the edit
+/// cannot change are taken from it. A story with wrapping anchored objects of its own is
+/// composed whole and leaves no trace.
+pub(crate) fn compose_among_traced(
+    doc: &Document,
+    sid: StoryId,
+    opts: &ComposeOptions,
+    others: &[&ComposedStory],
+    before: Option<Reuse<'_>>,
+) -> (ComposedStory, Option<Trace>) {
+    let Some(st) = doc.story(sid) else { return (ComposedStory { story: sid, ..Default::default() }, None) };
     let mut specs = crate::frame_specs_placed(doc, sid, &opts.placed);
     if !others.is_empty() {
         let mut obs = Vec::new();
@@ -206,11 +227,11 @@ pub(crate) fn compose_among(doc: &Document, sid: StoryId, opts: &ComposeOptions,
             specs = with_exclusions(&specs, &added);
         }
     }
-    let mut out = crate::compose(doc, st, &specs, opts);
     if !has_wrapping_objects(st) {
-        return out;
+        return crate::compose_traced(doc, st, &specs, opts, before);
     }
-    let own = st.objects.iter().filter(|o| wraps(o) && !matches!(o.position, AnchorPosition::Inline { .. })).count();
+    let mut out = crate::compose(doc, st, &specs, opts);
+    let own = st.objects.iter().filter(|o| wraps(o)).count();
     let mut prev = vec![Vec::new(); specs.len()];
     for _ in 0..(own + 1).clamp(MIN_PASSES, MAX_PASSES) {
         let added = exclusions(doc, &specs, &obstacles(doc, st, &out, true));
@@ -220,5 +241,5 @@ pub(crate) fn compose_among(doc: &Document, sid: StoryId, opts: &ComposeOptions,
         out = crate::compose(doc, st, &with_exclusions(&specs, &added), opts);
         prev = added;
     }
-    out
+    (out, None)
 }
