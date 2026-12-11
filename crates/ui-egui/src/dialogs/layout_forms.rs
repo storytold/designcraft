@@ -58,7 +58,7 @@ fn margins_and_columns(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
                         let linked = d.b("link");
                         let out = link_toggle(tr("Make all settings the same"), Bind::given(linked)).id_salt("margins_link").show(ui);
                         let mut next = linked;
-                        for event in out.events {
+                        for event in &out.events {
                             event.apply(&mut next);
                         }
                         if next != linked {

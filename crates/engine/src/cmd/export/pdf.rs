@@ -124,6 +124,95 @@ pub(crate) fn flatten_ppi(id: &str, p: &Value) -> Result<Option<f64>> {
     })
 }
 
+/// How many placements of `d` that its export still draws have layer visibility overrides: on
+/// document spreads, in groups, on the parent pages that show them, anchored in the stories of
+/// text frames that print, in the cells and notes of those stories, and graphic cells. A parent
+/// page's placement counts once for each page that shows it. Hidden and nonprinting items, the
+/// stories only they use, and a story no frame draws any more (its frame replaced by an image,
+/// as the transparency flattener and effect rasterization do) count nothing: nothing applies
+/// their choice.
+fn layer_overrides(d: &designcraft_doc::Document) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    let mut n: usize = d.spreads.iter().flat_map(|sp| &sp.items).map(|it| item_overrides(d, it, 0, &mut seen)).sum();
+    for (si, sp) in d.spreads.iter().enumerate() {
+        for pi in 0..sp.pages.len() {
+            for shown in d.shown_parent_items(designcraft_doc::SpreadRef::Doc(si), pi) {
+                n += item_overrides(d, shown.item, 0, &mut seen);
+            }
+        }
+    }
+    n
+}
+
+/// Whether the transparency flattener's images show a placement with layer overrides: one of
+/// the objects (or the parent items) they were rendered from has one. The renderer ignores the
+/// choice, so each image shows the placed PDF at its default layers, whether or not the copy
+/// still holds the placement (a threaded frame stays under its image, and so does everything the
+/// image covers below the object it replaced).
+fn flattened_overrides(d: &designcraft_doc::Document, regions: &[super::flatten::Covered]) -> bool {
+    use designcraft_doc::SpreadRef;
+    regions.iter().any(|c| {
+        let Some(sp) = d.spreads.get(c.spread) else { return false };
+        let reaches = |it: &designcraft_doc::Item, dx: f64| {
+            let b = it.bounds();
+            designcraft_geom::Rect::new(b.x0 + dx, b.y0, b.x1 + dx, b.y1).intersect(c.reach).area() > 0.0
+        };
+        let mut seen = std::collections::HashSet::new();
+        let own = sp.items.iter().take(c.items).any(|it| reaches(it, 0.0) && item_overrides(d, it, 0, &mut seen) > 0);
+        own || (0..sp.pages.len()).any(|pi| {
+            d.shown_parent_items(SpreadRef::Doc(c.spread), pi)
+                .iter()
+                .any(|shown| reaches(shown.item, shown.dx) && item_overrides(d, shown.item, 0, &mut seen) > 0)
+        })
+    })
+}
+
+fn graphic_chosen(g: &designcraft_doc::Graphic) -> bool {
+    g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
+}
+
+fn item_overrides(
+    d: &designcraft_doc::Document,
+    it: &designcraft_doc::Item,
+    depth: usize,
+    seen: &mut std::collections::HashSet<designcraft_doc::StoryId>,
+) -> usize {
+    if it.hidden || it.nonprinting || depth > MAX_OVERRIDE_DEPTH {
+        return 0;
+    }
+    let own = usize::from(it.graphic().is_some_and(graphic_chosen));
+    let inside: usize = it.children().iter().map(|child| item_overrides(d, child, depth + 1, seen)).sum();
+    let text = it.text_frame().map_or(0, |frame| {
+        if !seen.insert(frame.story) {
+            return 0;
+        }
+        d.story(frame.story).map_or(0, |st| story_overrides(d, st, depth + 1, seen))
+    });
+    own + inside + text
+}
+
+fn story_overrides(
+    d: &designcraft_doc::Document,
+    st: &designcraft_doc::Story,
+    depth: usize,
+    seen: &mut std::collections::HashSet<designcraft_doc::StoryId>,
+) -> usize {
+    if depth > MAX_OVERRIDE_DEPTH {
+        return 0;
+    }
+    let anchored: usize = st.objects.iter().map(|o| item_overrides(d, &o.item, depth + 1, seen)).sum();
+    let cells: usize = st
+        .tables
+        .values()
+        .flat_map(|t| &t.cells)
+        .map(|c| usize::from(c.graphic.as_ref().is_some_and(graphic_chosen)) + story_overrides(d, &c.text, depth + 1, seen))
+        .sum();
+    let notes: usize = st.notes.iter().chain(&st.endnotes).map(|n| story_overrides(d, &n.text, depth + 1, seen)).sum();
+    anchored + cells + notes
+}
+
+const MAX_OVERRIDE_DEPTH: usize = 64;
+
 /// The print PDF of `opts`' pages: the transparency flattener at `ppi` (if any), placed PDFs
 /// with hidden layers and soft effects as images, the PDF boxes of placed graphics, the PDF
 /// itself and its transparency blend space. Export PDF and File › Print add their view options
@@ -141,6 +230,7 @@ pub(crate) fn print_pdf(
         opts.flatten_dpi = ppi.unwrap_or(300.0) as f32;
     }
     let flattened = if x1a { None } else { ppi.map(|ppi| flatten(d, cache, ppi)) };
+    let covered: &[super::flatten::Covered] = flattened.as_ref().map_or(&[], |f| &f.2);
     let base: &designcraft_doc::Document = flattened.as_ref().map_or(d, |f| &f.0);
     let (layered, layer_count) = if opts.standard == Standard::PdfA2b { rasterize_layered(base)? } else { (None, 0) };
     let base2: &designcraft_doc::Document = layered.as_ref().unwrap_or(base);
@@ -152,8 +242,13 @@ pub(crate) fn print_pdf(
     let boxed = crate::cmd::interchange::with_pdf_boxes(doc);
     let doc: &designcraft_doc::Document = &boxed;
     let mut r = designcraft_pdf::export_pdf_with_report(doc, cache, opts).map_err(|e| EngineError::Other(e.to_string()))?;
-    // Flattening and effect rasterization replace placements, so inspect the source too.
-    if d.has_graphic_layer_visibility_overrides() && !r.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING) {
+    // Flattening and effect rasterization replace placements (and drop their layer choice), so
+    // warn when the exported document has fewer placements with one than the source. A flattened
+    // image also shows what it covers at the PDF's default layers, even where the copy keeps the
+    // placement under it. Placed PDFs still drawn as vectors apply their choice or warn themselves.
+    if (layer_overrides(d) > layer_overrides(doc) || flattened_overrides(d, covered))
+        && !r.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING)
+    {
         r.warnings.push(designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING.into());
     }
     // Transparency Blend Space: the page group of pages with transparency. CMYK print output
@@ -172,7 +267,7 @@ pub(crate) fn print_pdf(
     if layer_count > 0 {
         r.warnings.push(format!("{layer_count} placed PDF(s) with hidden layers exported as images"));
     }
-    if let Some((_, n)) = &flattened
+    if let Some((_, n, _)) = &flattened
         && *n > 0
     {
         r.warnings.push(format!("transparency flattened: {n} region(s) rasterised"));

@@ -941,8 +941,13 @@ pub fn exclusion(doc: &Document, other: &Item, xf: Affine, inv: Affine, left_pag
 pub fn graphic_exclusion(doc: &Document, it: &Item, xf: Affine, inv: Affine, left_page: bool) -> Option<Exclusion> {
     let g = it.graphic()?;
     let shown = g.shown_bounds(it.inner_bounds())?;
-    let e = wrap_exclusion(&g.wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &g.wrap)), xf, inv, left_page);
-    Some(nothing_visible_wraps_nothing(doc, it, &g.wrap, e))
+    // A custom boundary of a graphic is in the graphic's own space (InDesign stores it there).
+    let mut wrap = std::borrow::Cow::Borrowed(&g.wrap);
+    if let Some(path) = &g.wrap.path {
+        wrap.to_mut().path = Some(path.transformed(g.xf));
+    }
+    let e = wrap_exclusion(&wrap, Some(xf.transform_rect_bbox(shown)), || Some(contour_path(doc, it, &wrap)), xf, inv, left_page);
+    Some(nothing_visible_wraps_nothing(doc, it, &wrap, e))
 }
 
 /// Visual text-wrap boundary polylines for `it` in spread space (empty when `it.wrap.mode == None`
@@ -7857,14 +7862,30 @@ pub fn highlight_quads(l: &Line, s: usize, e: usize, past_end: bool) -> Vec<[Poi
 /// Caret geometry for story byte `pos`: (frame index, x, baseline, ascent, descent).
 /// A stacked warichu row reports that row's baseline and em, not the parent line's.
 pub fn caret(cs: &ComposedStory, pos: usize) -> Option<(usize, f64, f64, f64, f64)> {
-    caret_with_variable_side(cs, pos, None)
+    caret_with_affinity(cs, pos, None, false)
 }
 
-/// Caret geometry with the visual side chosen by a pointer on a text variable. Adjacent
-/// markers can share a byte boundary even if their two carets draw at different positions.
+/// Caret geometry when End has left the caret on the line ending at a soft wrap.
+pub fn caret_held(cs: &ComposedStory, pos: usize, held: bool) -> Option<(usize, f64, f64, f64, f64)> {
+    caret_with_affinity(cs, pos, None, held)
+}
+
+/// Caret geometry with the visual side selected at a text-variable boundary.
 pub fn caret_with_variable_side(cs: &ComposedStory, pos: usize, side: Option<TextVariableSide>) -> Option<(usize, f64, f64, f64, f64)> {
-    let variable = side.and_then(|side| variable_caret_anchor(cs, pos, side));
-    let (fi, l) = variable.map(|(fi, l, _)| (fi, l)).or_else(|| caret_line(cs, pos))?;
+    caret_with_affinity(cs, pos, side, false)
+}
+
+/// Caret geometry honoring both affinities. A current End action takes precedence over an old
+/// text-variable side only when it actually selects a line ending at this soft wrap.
+pub fn caret_with_affinity(
+    cs: &ComposedStory,
+    pos: usize,
+    side: Option<TextVariableSide>,
+    held: bool,
+) -> Option<(usize, f64, f64, f64, f64)> {
+    let held_line = soft_wrap_held_line(cs, pos, held);
+    let variable = side.filter(|_| held_line.is_none()).and_then(|side| variable_caret_anchor(cs, pos, side));
+    let (fi, l) = held_line.or_else(|| variable.map(|(fi, l, _)| (fi, l))).or_else(|| caret_line(cs, pos))?;
     let x = variable.map_or_else(|| caret_x(l, pos), |(_, _, g)| variable_caret_x(l, g, side == Some(TextVariableSide::After)));
     // In the drop cap the caret is as tall as it.
     if let Some(dc) = l.drop_cap
@@ -7880,6 +7901,21 @@ pub fn caret_with_variable_side(cs: &ComposedStory, pos: usize, side: Option<Tex
     });
     let (bl, asc, desc) = metrics.unwrap_or((l.baseline, l.ascent, l.descent));
     Some((fi, x, bl, asc, desc))
+}
+
+fn soft_wrap_held_line(cs: &ComposedStory, pos: usize, held: bool) -> Option<(usize, &Line)> {
+    held.then(|| {
+        cs.frames
+            .iter()
+            .enumerate()
+            .find_map(|(fi, ft)| ft.lines.iter().find(|l| l.range.end == pos && l.range.start < pos && !l.last_in_para).map(|l| (fi, l)))
+    })
+    .flatten()
+}
+
+/// The frame and line of a caret, honoring a held soft wrap or a text-variable side.
+pub fn caret_line_with_affinity(cs: &ComposedStory, pos: usize, side: Option<TextVariableSide>, held: bool) -> Option<(usize, &Line)> {
+    soft_wrap_held_line(cs, pos, held).or_else(|| caret_line_with_variable_side(cs, pos, side))
 }
 
 fn variable_caret_anchor(cs: &ComposedStory, pos: usize, side: TextVariableSide) -> Option<(usize, &Line, &PlacedGlyph)> {

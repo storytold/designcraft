@@ -94,7 +94,7 @@ pub(super) fn draw_text_selection(
         draw_inverse_highlight(app, painter, xf, doc, layout, ts.story, &runs);
     }
     if ts.is_caret()
-        && let Some((fi, x, bl, asc, desc)) = compose::caret_with_variable_side(&cs, ts.focus, side)
+        && let Some((fi, x, bl, asc, desc)) = compose::caret_with_affinity(&cs, ts.focus, side, app.session.line_end_held(ts))
         && let Some(ft) = cs.frames.get(fi)
         && let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame))
     {
