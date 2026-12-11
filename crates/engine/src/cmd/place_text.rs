@@ -417,7 +417,8 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
             let mut probe = d.clone();
             let prev = *probe.story(sid).and_then(|s| s.frames.last()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
             // Where autoflow itself would add them: pages after the last frame may be of another size.
-            let page = probe.page_of_item(prev).unwrap_or(probe.page_count().saturating_sub(1));
+            let end = probe.page_count().saturating_sub(1);
+            let page = if primary { probe.page_of_item(prev).unwrap_or(end) } else { end };
             add_flow_pages(&mut probe, page, 3, flow, prev, &mut Vec::new(), cmd)?;
             let (overset, _, _, _, more_rows) = fit(&probe, sid);
             overset.is_none_or(|a| a > at || more_rows > rows)
