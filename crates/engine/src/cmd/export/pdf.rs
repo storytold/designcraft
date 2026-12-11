@@ -129,22 +129,53 @@ pub(crate) fn flatten_ppi(id: &str, p: &Value) -> Result<Option<f64>> {
     })
 }
 
-/// How many placements of `d` have layer visibility overrides. A parent page's placement counts
-/// once for each page that shows it, not for being on a parent spread: a page that hides its
-/// parent items (as the transparency flattener's whole-spread image does) draws none of them.
+/// How many placements of `d` that its export still draws have layer visibility overrides: on
+/// document spreads, in groups, on the parent pages that show them, anchored in the stories of
+/// text frames that print, in the cells and notes of those stories, and graphic cells. A parent
+/// page's placement counts once for each page that shows it. Hidden and nonprinting items, the
+/// stories only they use, and a story no frame draws any more (its frame replaced by an image,
+/// as the transparency flattener and effect rasterization do) count nothing: nothing applies
+/// their choice.
 fn layer_overrides(d: &designcraft_doc::Document) -> usize {
-    let chosen = |it: &designcraft_doc::Item| {
-        it.graphic().is_some_and(|g| g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides))
-    };
-    let mut without_parents = d.clone();
-    for parent in &mut without_parents.parents {
-        std::sync::Arc::make_mut(parent).items.clear();
+    use designcraft_doc::{Graphic, Item, Story, StoryId};
+    const MAX_DEPTH: usize = 64;
+    fn chosen(g: &Graphic) -> bool {
+        g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
     }
-    let mut n = without_parents.placed_items().into_iter().filter(|it| chosen(it)).count();
+    fn item(d: &designcraft_doc::Document, it: &Item, depth: usize, seen: &mut std::collections::HashSet<StoryId>) -> usize {
+        if it.hidden || it.nonprinting || depth > MAX_DEPTH {
+            return 0;
+        }
+        let own = usize::from(it.graphic().is_some_and(chosen));
+        let inside: usize = it.children().iter().map(|child| item(d, child, depth + 1, seen)).sum();
+        let text = it.text_frame().map_or(0, |frame| {
+            if !seen.insert(frame.story) {
+                return 0;
+            }
+            d.story(frame.story).map_or(0, |st| story(d, st, depth + 1, seen))
+        });
+        own + inside + text
+    }
+    fn story(d: &designcraft_doc::Document, st: &Story, depth: usize, seen: &mut std::collections::HashSet<StoryId>) -> usize {
+        if depth > MAX_DEPTH {
+            return 0;
+        }
+        let anchored: usize = st.objects.iter().map(|o| item(d, &o.item, depth + 1, seen)).sum();
+        let cells: usize = st
+            .tables
+            .values()
+            .flat_map(|t| &t.cells)
+            .map(|c| usize::from(c.graphic.as_ref().is_some_and(chosen)) + story(d, &c.text, depth + 1, seen))
+            .sum();
+        let notes: usize = st.notes.iter().chain(&st.endnotes).map(|n| story(d, &n.text, depth + 1, seen)).sum();
+        anchored + cells + notes
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut n: usize = d.spreads.iter().flat_map(|sp| &sp.items).map(|it| item(d, it, 0, &mut seen)).sum();
     for (si, sp) in d.spreads.iter().enumerate() {
         for pi in 0..sp.pages.len() {
             for shown in d.shown_parent_items(designcraft_doc::SpreadRef::Doc(si), pi) {
-                shown.item.walk(&mut |it| n += usize::from(chosen(it)));
+                n += item(d, shown.item, 0, &mut seen);
             }
         }
     }
