@@ -38,8 +38,32 @@ impl DesignApp {
         {
             p.entry("spread").or_insert(json!(spread));
         }
+        // `run` is the one entry point every action from the interface takes: the Print dialog, a
+        // menu, a shortcut, the palette, and the control channel an agent or MCP drives (the app
+        // drains it inside a frame). `craft_print::submit` on this thread would hold the window —
+        // and the print driver's own dialog, which needs this thread — for the whole spool (#3819).
+        // So a print from here always takes the background path, whoever asked and whatever the
+        // caller said: it answers `pending: true` and the job's id *before* anything is submitted,
+        // so even the control channel's reply is sent without waiting, and `poll_print` reports the
+        // outcome. Only a caller that drives the session directly (the CLI) waits for its own print.
+        let params = if id == "file.print" {
+            let mut params = if params.is_object() { params } else { json!({}) };
+            if let Some(o) = params.as_object_mut() {
+                o.insert("background".into(), json!(true));
+            }
+            params
+        } else {
+            params
+        };
         let r = self.session.execute(id, &params).map_err(|e| e.to_string());
         self.after_engine();
+        // A print sent on a thread of its own is watched until its answer is read, whoever started
+        // it: nothing else asks `file.printProgress`, and until it is read no print may start.
+        if id == "file.print"
+            && let Ok(answer) = &r
+        {
+            self.watch_print(answer, None);
+        }
         // Where a save or an open gave the document its file, that path is resolved once here, in
         // the I/O path that just ran (#2712): resolving can block on an unreachable share, and the
         // export-name proposal reads the cache alone rather than paying that on the UI thread. A

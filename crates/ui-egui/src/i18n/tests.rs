@@ -669,6 +669,8 @@ fn interface_strings() -> HashSet<&'static str> {
         "Relinked {count}",
         "Sent {count} page(s) to {printer}",
         "the default printer",
+        "Sending to the printer: the window closes when the spooler has the pages.",
+        "Quit before the print finished: the pages may not have reached the printer.",
         "{name}: import cancelled while a dialog is open; choose the file again",
         "{name}: {count} step(s) done",
     ]);

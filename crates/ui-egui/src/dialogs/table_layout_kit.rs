@@ -104,6 +104,15 @@ pub(crate) fn click(h: &mut Harness<'_, DesignApp>, roles: &[Role], label: &str,
     click_at(h, at);
 }
 
+/// [`click`] with no frame after the release: the pass that carries the click, for what that pass alone makes of it.
+pub(crate) fn press(h: &mut Harness<'_, DesignApp>, roles: &[Role], label: &str, nth: usize) {
+    let at = centre(h, roles, label, nth);
+    event(h, Event::PointerMoved(at));
+    for pressed in [true, false] {
+        event(h, Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+}
+
 /// Opens the picker named `label` and picks the entry named `choice`.
 pub(crate) fn pick(h: &mut Harness<'_, DesignApp>, label: &str, choice: &str) {
     click(h, &[Role::ComboBox], label, 0);

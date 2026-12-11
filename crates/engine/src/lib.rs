@@ -612,6 +612,10 @@ pub struct Session {
     /// polled): a file of the recorded size and time isn't read again, and one touched but not
     /// changed is read once.
     pub(crate) link_checks: cmd::LinkListChecks,
+    /// A print submission running on a thread of its own (`file.print {background: true}`), which
+    /// `file.printProgress` reports and forgets (#3819).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) print_job: Option<std::sync::Arc<cmd::PrintJob>>,
     /// Per-nesting-level history rollback logs while [`Session::guarded`] is active.
     pub(crate) guard_history: Vec<guard::GuardFrame>,
 }
@@ -623,6 +627,35 @@ impl Default for Session {
 }
 
 impl Session {
+    /// A print the spooler is still sending (`file.print {background: true}`): the window must not
+    /// be closed over it, or the in-process submission and the print driver's own dialog die with
+    /// the process (#3819).
+    pub fn print_in_flight(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.print_job.as_ref().is_some_and(|job| job.running())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
+    /// Wait up to `timeout` for a print the spooler is still sending to leave the process: `true`
+    /// when nothing is being sent any more. A quit waits here, so the pages are the spooler's before
+    /// the process goes (#3819).
+    pub fn wait_for_print(&self, timeout: std::time::Duration) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.print_job.as_ref().is_none_or(|job| job.wait(timeout))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = timeout;
+            true
+        }
+    }
+
     /// The name `file.new` gives the next document without a title (New Document shows it).
     pub fn next_untitled_title(&self) -> String {
         format!("Untitled-{}", self.untitled.saturating_add(1))
@@ -654,6 +687,8 @@ impl Session {
             recovery_owner: recovery::Owner::new(),
             text_clipboard: None,
             link_checks: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            print_job: None,
             guard_history: Vec::new(),
             ui_requests: vec![],
             loaded: None,
