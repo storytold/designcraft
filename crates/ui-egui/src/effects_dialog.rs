@@ -1123,7 +1123,7 @@ mod tests {
         /// While a tool's drag is open Effects does not open, no preview starts, and the reason is
         /// returned.
         #[test]
-        fn the_preview_shows_the_refusal_while_a_tool_drag_is_open() {
+        fn the_dialog_does_not_open_while_a_tool_drag_is_open() {
             use designcraft_tools::{PointerEvent, PointerKind};
             let (mut w, id) = window();
             let v = designcraft_engine::ViewInfo::at_zoom(1.0);
