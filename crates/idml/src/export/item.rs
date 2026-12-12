@@ -1,4 +1,4 @@
-use super::common::{affine_s, bool_s, color_percent, tint_value, uid, with_props};
+use super::common::{affine_s, append_fill_transparency, bool_s, color_percent, tint_value, uid, with_props};
 use super::{Affine, ColumnsKind, Content, El, Ex, Item, Node, OBJECT_BUILTINS, PathData, Shape, TextFrameOptions, base64_encode, names, num, pt};
 
 impl<'a> Ex<'a> {
@@ -96,6 +96,7 @@ impl<'a> Ex<'a> {
             props.push(path_geometry(&it.path));
         }
         let mut el = with_props(el, props);
+        append_fill_transparency(&mut el, it.fill.opacity);
         self.append_transparency(&mut el, it, os);
         if let Content::Text(t) = &it.content {
             el.push(text_frame_pref(&t.options, &self.sw(&t.options.column_rule_color)));

@@ -58,6 +58,12 @@ impl<'r> Importer<'r> {
         craft_idml::model::ObjectStyleStack::from_styles(&styles, reference, true).merged_child(&model, name).map(crate::xml::from_craft)
     }
 
+    pub(super) fn fill_opacity(&self, e: &El) -> Option<f32> {
+        let t = self.with_style(e, "FillTransparencySetting")?;
+        let settings = craft_idml::model::TransparencySetting::from_el(&crate::xml::to_craft(&t));
+        settings.opacity.map(|o| (o / 100.0).clamp(0.0, 1.0) as f32)
+    }
+
     /// Reads the drop shadow, feather, gradient feather and directional feather of a
     /// `TransparencySetting` into `fx`.
     pub(super) fn effects_in(&mut self, t: &El, fx: &mut Effects) {

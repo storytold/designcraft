@@ -271,6 +271,7 @@ impl Item {
     /// knockout)?
     pub fn involves_transparency(&self) -> bool {
         self.opacity < 1.0
+            || self.fill.opacity < 1.0
             || self.blend != Default::default()
             || self.effects.any()
             || self.knockout

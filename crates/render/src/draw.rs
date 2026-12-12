@@ -12,16 +12,29 @@ fn draw_body_fill(ctx: &mut RenderContext, f: &Frame, it: &Item, bp: &BezPath, x
         return;
     }
     let doc = f.doc;
-    ctx.set_transform(f.view * xf);
+    let fill_opacity = it.fill.opacity.clamp(0.0, 1.0);
+    let translucent_fill = fill_opacity < 1.0;
     let op = overprints(f, &it.fill.swatch, it.fill.tint, it.fill.overprint);
+    if translucent_fill || op {
+        ctx.set_transform(Affine::IDENTITY);
+    }
     if op {
         ctx.push_layer(None, Some(BlendMode::new(Mix::Multiply, Compose::SrcOver)), None, None, None);
     }
+    if translucent_fill {
+        ctx.push_layer(None, None, Some(fill_opacity), None, None);
+    }
+    ctx.set_transform(f.view * xf);
     if set_fill_paint(ctx, doc, &it.fill, bp.bounding_box()) {
         ctx.fill_path(bp);
     }
     ctx.reset_paint_transform();
+    if translucent_fill {
+        ctx.set_transform(Affine::IDENTITY);
+        ctx.pop_layer();
+    }
     if op {
+        ctx.set_transform(Affine::IDENTITY);
         ctx.pop_layer();
     }
 }
