@@ -34,10 +34,13 @@ mod table;
 mod text_attrs;
 mod values;
 
+pub use item::link_stand_in;
+
 use frame::margins_of_el;
 use package::Package;
 #[cfg(test)]
 pub(crate) use package::{percent_decode, uri_to_path};
+pub(crate) use text_attrs::ace_char;
 use text_attrs::mojikumi_row;
 use values::{nums, xmp_date};
 
@@ -173,6 +176,25 @@ pub fn import_idml_linked(
     warnings.extend(document.fix_parent_bases());
     document.check().map_err(|e| IdmlError::Invalid(e.to_string()))?;
     Ok(Imported { document, warnings, story_ids, style_warnings })
+}
+
+/// Whether the package says when its document was created. Import dates one that doesn't with
+/// the time it is read.
+pub(crate) fn states_creation_date(bytes: &[u8]) -> bool {
+    let Ok(mut package) = Package::open(bytes) else { return false };
+    package.document().ok().and_then(|d| d.metadata).is_some_and(|m| xmp_date(&m, "xmp:CreateDate").is_some())
+}
+
+/// The text and formats of one story as import reads them, without the rest of its document: style
+/// references resolve by name alone.
+pub(crate) fn story_of(source: craft_idml::model::Story) -> Story {
+    let (read_link, previews) = (|_: &str| None, HashMap::new());
+    // No fonts here: a bullet stored as a glyph reads as `•` in both of the patcher's readings,
+    // and the export is read back with the real import.
+    let mut importer = Importer::new(&read_link, &previews, &|_, _, _| None, &|_, _| {});
+    // No layers are read here, and an anchored item needs one.
+    importer.parent_layer = Some(LayerId(0));
+    importer.story_from_model(StoryId(1), source, ParaFormat::default())
 }
 
 struct ItemCtx {

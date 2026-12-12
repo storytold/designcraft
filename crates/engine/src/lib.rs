@@ -133,6 +133,8 @@ pub struct DocState {
     pub fonts: Option<Arc<FontScope>>,
     /// What the open found for its linked files, and their background check.
     pub links: cmd::native_links::OpenLinks,
+    /// The IDML package the document was opened from, which an IDML export is written over.
+    pub(crate) source: Option<Arc<cmd::interchange::OpenedPackage>>,
     /// Monotonic counter incremented when `edit.undo`/`edit.redo` removes page IDs from `doc`.
     pub page_removal_seq: u64,
     /// Minimum `page_removal_seq` still tracked exactly in [`Self::page_removed_at`] after pruning.
@@ -205,6 +207,7 @@ impl DocState {
             preview_record: None,
             fonts: None,
             links: Default::default(),
+            source: None,
             page_removal_seq: 0,
             page_removed_floor: 0,
             page_removed_at: Arc::new(std::collections::HashMap::new()),
@@ -235,6 +238,7 @@ impl DocState {
             preview_record: self.preview_record,
             fonts: self.fonts.clone(),
             links: self.links.clone(),
+            source: self.source.clone(),
             page_removal_seq: self.page_removal_seq,
             page_removed_floor: self.page_removed_floor,
             page_removed_at: Arc::clone(&self.page_removed_at),
