@@ -308,19 +308,18 @@ pub(super) fn link_statuses(app: &mut DesignApp, ctx: &egui::Context, doc: &Docu
         .collect()
 }
 
-/// View › Extras › Show Link Badge: every frame showing a linked file carries a badge on its top
-/// edge, near the left corner, in its layer's colour, as InDesign marks placed files. A modified
-/// link shows a warning and a missing one a stop instead, as in the Links panel. Returns each
-/// badge's screen centre, kind and colour.
-pub(super) fn link_badges(
+/// Collect visible link badges for a single spread `slot` whose centres lie inside `slot.pasteboard`.
+pub(super) fn slot_link_badges(
     doc: &Document,
-    layout: &CanvasLayout,
+    slot: &super::SpreadSlot,
     xf: &Xf,
     status: &std::collections::HashMap<u64, String>,
-) -> Vec<(Pos2, LinkBadge, Color32)> {
+    out: &mut Vec<(Pos2, LinkBadge, Color32)>,
+) {
     fn walk(
         doc: &Document,
         xf: &Xf,
+        pb: Rect,
         it: &Item,
         a: Affine,
         status: &std::collections::HashMap<u64, String>,
@@ -332,7 +331,7 @@ pub(super) fn link_badges(
         match &it.content {
             Content::Group { .. } => {
                 for c in it.shown_children() {
-                    walk(doc, xf, c, a * it.xf, status, out);
+                    walk(doc, xf, pb, c, a * it.xf, status, out);
                 }
             }
             Content::Graphic(g) => {
@@ -348,6 +347,9 @@ pub(super) fn link_badges(
                     return;
                 }
                 let at = if len > 0.0 { tl + (tr - tl) / len * 16.0f32.min(len / 2.0) } else { tl };
+                if !pb.contains(at) {
+                    return;
+                }
                 let badge = match status.get(&g.asset.0).map(String::as_str) {
                     Some("missing") => LinkBadge::Missing,
                     Some("modified") => LinkBadge::Modified,
@@ -358,37 +360,42 @@ pub(super) fn link_badges(
             _ => {}
         }
     }
+    let Some(sp) = doc.spread(slot.spread) else { return };
+    let pb = xf.rect(slot.pasteboard);
+    // Parent items shown on the pages (not those a page overrides), as draw_frames finds them.
+    for (pi, page) in sp.pages.iter().enumerate() {
+        let overridden = doc.overridden_parent_items(slot.spread, pi);
+        for (ppi, ppg) in doc.shown_parent_pages(slot.spread, pi) {
+            let Some(parent) = doc.parents.get(ppi) else { continue };
+            let Some(ppage) = parent.pages.get(ppg) else { continue };
+            let dx = page.x - ppage.x;
+            for it in &parent.items {
+                if (parent.pages.len() > 1 && parent.page_at_x(it.bounds().center().x) != Some(ppg)) || overridden.contains(&it.id) {
+                    continue;
+                }
+                walk(doc, xf, pb, it, slot.xf * Affine::translate((dx, 0.0)), status, out);
+            }
+        }
+    }
+    for it in &sp.items {
+        walk(doc, xf, pb, it, slot.xf, status, out);
+    }
+}
+
+/// View › Extras › Show Link Badge: every frame showing a linked file carries a badge on its top
+/// edge, near the left corner, in its layer's colour, as InDesign marks placed files. A modified
+/// link shows a warning and a missing one a stop instead, as in the Links panel. Returns each
+/// badge's screen centre, kind and colour.
+#[cfg(test)]
+pub(super) fn link_badges(
+    doc: &Document,
+    layout: &CanvasLayout,
+    xf: &Xf,
+    status: &std::collections::HashMap<u64, String>,
+) -> Vec<(Pos2, LinkBadge, Color32)> {
     let mut out = Vec::new();
     for slot in &layout.slots {
-        let Some(sp) = doc.spread(slot.spread) else { continue };
-        let pb = xf.rect(slot.pasteboard);
-        let start = out.len();
-        // Parent items shown on the pages (not those a page overrides), as draw_frames finds them.
-        for (pi, page) in sp.pages.iter().enumerate() {
-            let overridden = doc.overridden_parent_items(slot.spread, pi);
-            for (ppi, ppg) in doc.shown_parent_pages(slot.spread, pi) {
-                let Some(parent) = doc.parents.get(ppi) else { continue };
-                let Some(ppage) = parent.pages.get(ppg) else { continue };
-                let dx = page.x - ppage.x;
-                for it in &parent.items {
-                    if (parent.pages.len() > 1 && parent.page_at_x(it.bounds().center().x) != Some(ppg)) || overridden.contains(&it.id) {
-                        continue;
-                    }
-                    walk(doc, xf, it, slot.xf * Affine::translate((dx, 0.0)), status, &mut out);
-                }
-            }
-        }
-        for it in &sp.items {
-            walk(doc, xf, it, slot.xf, status, &mut out);
-        }
-        let mut i = start;
-        while i < out.len() {
-            if pb.contains(out[i].0) {
-                i += 1;
-            } else {
-                out.remove(i);
-            }
-        }
+        slot_link_badges(doc, slot, xf, status, &mut out);
     }
     out
 }

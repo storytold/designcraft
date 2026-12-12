@@ -56,15 +56,55 @@ const EXPAND_PAD: f64 = 18.0;
 /// margin, so large objects can be partly hidden while remaining selectable.
 pub const MIN_PASTEBOARD_OVERLAP: f64 = 12.0;
 
+const MAX_GROUP_DEPTH: usize = 64;
+
 fn finite_rect(r: Rect) -> Option<Rect> {
     (r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite()).then_some(r)
+}
+
+fn stroke_outset(it: &designcraft_doc::Item) -> f64 {
+    if it.stroke.is_none() {
+        return 0.0;
+    }
+    let w = match it.stroke.align {
+        designcraft_doc::StrokeAlign::Center => it.stroke.weight / 2.0,
+        designcraft_doc::StrokeAlign::Inside => 0.0,
+        designcraft_doc::StrokeAlign::Outside => it.stroke.weight,
+    };
+    let w = if it.path.is_closed() { w } else { w.max(it.stroke.extent() - it.stroke.weight) };
+    if w.is_finite() { w.max(0.0) } else { 0.0 }
+}
+
+/// Visible bounds of `it` in its parent's coordinates, walking into groups so child strokes are
+/// included alongside child geometry.
+pub fn item_visible_bounds(it: &designcraft_doc::Item) -> Option<Rect> {
+    if !it.is_group() {
+        return finite_rect(it.visible_bounds()).or_else(|| finite_rect(it.bounds()));
+    }
+    let mut stack: Vec<(&designcraft_doc::Item, Affine, usize)> = vec![(it, Affine::IDENTITY, 0)];
+    let mut out: Option<Rect> = None;
+    while let Some((cur, parent, depth)) = stack.pop() {
+        let xf = parent * cur.xf;
+        if cur.is_group() && depth < MAX_GROUP_DEPTH {
+            for c in cur.children() {
+                stack.push((c.as_ref(), xf, depth + 1));
+            }
+        } else if let Some(b) = cur.path.transformed(xf).bounds().and_then(finite_rect) {
+            let w = stroke_outset(cur);
+            let b = if w > 0.0 { b.inflate(w, w) } else { b };
+            if let Some(b) = finite_rect(b) {
+                out = Some(out.map_or(b, |u| u.union(b)));
+            }
+        }
+    }
+    out.or_else(|| finite_rect(it.bounds()))
 }
 
 /// Union of the bounds of every top-level item on `sp`, in spread coordinates.
 pub fn spread_item_bounds(sp: &Spread) -> Option<Rect> {
     let mut out: Option<Rect> = None;
     for it in &sp.items {
-        let Some(b) = finite_rect(it.visible_bounds()).or_else(|| finite_rect(it.bounds())) else {
+        let Some(b) = item_visible_bounds(it) else {
             continue;
         };
         out = Some(out.map_or(b, |u| u.union(b)));
@@ -75,28 +115,53 @@ pub fn spread_item_bounds(sp: &Spread) -> Option<Rect> {
 /// Canvas correction keeping at least `MIN_PASTEBOARD_OVERLAP` (or the object's size if smaller)
 /// inside `pb` on moved axes, so an object dragged into the margin stays selectable.
 pub fn clamp_to_pasteboard(pb: Rect, bounds: Rect, move_x: bool, move_y: bool) -> Vec2 {
-    if finite_rect(pb).is_none() || finite_rect(bounds).is_none() {
+    clamp_group_to_pasteboard(pb, &[bounds], move_x, move_y)
+}
+
+/// Shared canvas correction keeping at least `MIN_PASTEBOARD_OVERLAP` (or each object's size if
+/// smaller) of every selected item inside `pb` on moved axes, preserving relative positions.
+/// Falls back to clamping the union when the selected items together span wider/taller than `pb`.
+pub fn clamp_group_to_pasteboard(pb: Rect, items: &[Rect], move_x: bool, move_y: bool) -> Vec2 {
+    if finite_rect(pb).is_none() || items.is_empty() {
         return Vec2::ZERO;
     }
-    let mut dx = 0.0;
-    let mut dy = 0.0;
-    if move_x {
-        let kx = MIN_PASTEBOARD_OVERLAP.min(bounds.width()).max(0.0).min(pb.width().max(0.0));
-        if bounds.x1 < pb.x0 + kx {
-            dx = (pb.x0 + kx) - bounds.x1;
-        } else if bounds.x0 > pb.x1 - kx {
-            dx = (pb.x1 - kx) - bounds.x0;
+    let axis = |pb_lo: f64, pb_hi: f64, get: fn(Rect) -> (f64, f64)| -> f64 {
+        let pb_span = (pb_hi - pb_lo).max(0.0);
+        let mut lo = f64::NEG_INFINITY;
+        let mut hi = f64::INFINITY;
+        let mut union_lo = f64::INFINITY;
+        let mut union_hi = f64::NEG_INFINITY;
+        for &r in items {
+            if finite_rect(r).is_none() {
+                continue;
+            }
+            let (r0, r1) = get(r);
+            union_lo = union_lo.min(r0);
+            union_hi = union_hi.max(r1);
+            let keep = MIN_PASTEBOARD_OVERLAP.min((r1 - r0).max(0.0)).min(pb_span);
+            lo = lo.max((pb_lo + keep) - r1);
+            hi = hi.min((pb_hi - keep) - r0);
         }
-    }
-    if move_y {
-        let ky = MIN_PASTEBOARD_OVERLAP.min(bounds.height()).max(0.0).min(pb.height().max(0.0));
-        if bounds.y1 < pb.y0 + ky {
-            dy = (pb.y0 + ky) - bounds.y1;
-        } else if bounds.y0 > pb.y1 - ky {
-            dy = (pb.y1 - ky) - bounds.y0;
+        if !union_lo.is_finite() || !union_hi.is_finite() {
+            return 0.0;
         }
-    }
-    Vec2::new(if dx.is_finite() { dx } else { 0.0 }, if dy.is_finite() { dy } else { 0.0 })
+        let d = if lo <= hi {
+            0.0_f64.clamp(lo, hi)
+        } else {
+            let keep = MIN_PASTEBOARD_OVERLAP.min((union_hi - union_lo).max(0.0)).min(pb_span);
+            if union_hi < pb_lo + keep {
+                (pb_lo + keep) - union_hi
+            } else if union_lo > pb_hi - keep {
+                (pb_hi - keep) - union_lo
+            } else {
+                0.0
+            }
+        };
+        if d.is_finite() { d } else { 0.0 }
+    };
+    let dx = if move_x { axis(pb.x0, pb.x1, |r| (r.x0, r.x1)) } else { 0.0 };
+    let dy = if move_y { axis(pb.y0, pb.y1, |r| (r.y0, r.y1)) } else { 0.0 };
+    Vec2::new(dx, dy)
 }
 
 impl CanvasLayout {
@@ -329,5 +394,30 @@ mod tests {
         let clamped_tiny = tiny + clamp_to_pasteboard(pb, tiny, true, true);
         assert_eq!(clamped_tiny.x0, pb.x0);
         assert_eq!(clamped_tiny.x1, pb.x0 + 6.0);
+        // Multi-selection: clamping keeps each item selectable (not just their union).
+        let a = Rect::new(pb.x0 - 40.0, 100.0, pb.x0 - 20.0, 120.0);
+        let b = Rect::new(pb.x0 + 40.0, 100.0, pb.x0 + 60.0, 120.0);
+        let corr_group = clamp_group_to_pasteboard(pb, &[a, b], true, true);
+        assert_eq!((a + corr_group).x1, pb.x0 + MIN_PASTEBOARD_OVERLAP);
+        assert_eq!((b + corr_group).x0 - (a + corr_group).x0, b.x0 - a.x0);
+    }
+
+    #[test]
+    fn group_pasteboard_extents_include_child_strokes() {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let mut child = designcraft_doc::Item::new(
+            designcraft_doc::ItemId(d.alloc()),
+            lid,
+            designcraft_doc::Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(Rect::new(100.0, 1150.0, 200.0, 1250.0)),
+        );
+        child.stroke = designcraft_doc::Stroke { weight: 100.0, swatch: "Black".into(), ..Default::default() };
+        let mut group =
+            designcraft_doc::Item::new(designcraft_doc::ItemId(d.alloc()), lid, designcraft_doc::Shape::Group, designcraft_geom::PathData::default());
+        group.content = designcraft_doc::Content::Group { items: vec![std::sync::Arc::new(child)] };
+        d.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+        let b = spread_item_bounds(&d.spreads[0]).unwrap();
+        assert!(b.y1 >= 1300.0, "grouped child's centered 100 pt stroke must reach 1300, got {}", b.y1);
     }
 }

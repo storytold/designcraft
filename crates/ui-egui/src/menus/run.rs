@@ -1454,10 +1454,30 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
     if entering != presenting {
         app.pending_window_commands.push(egui::ViewportCommand::Fullscreen(entering));
     }
-    if app.ui.screen_mode != mode
-        && let Some(st) = app.session.active_mut()
-    {
-        st.refresh_pasteboards();
+    if app.ui.screen_mode != mode {
+        let anchor = app.session.active().and_then(|st| {
+            let layout = st.canvas_layout();
+            let slot = crate::canvas::current_slot(app, &layout).and_then(|i| layout.slots.get(i))?;
+            Some((slot.spread, slot.bounds.origin()))
+        });
+        let refreshed = app.session.active_mut().is_some_and(designcraft_engine::DocState::refresh_pasteboards);
+        if refreshed
+            && let Some((spread, old_pos)) = anchor
+            && let Some(new_pos) = app.session.active().and_then(|st| st.canvas_layout().slot(spread).map(|s| s.bounds.origin()))
+        {
+            let delta = new_pos - old_pos;
+            if (delta.x != 0.0 || delta.y != 0.0) && delta.x.is_finite() && delta.y.is_finite() {
+                if let Some(v) = app.view_mut() {
+                    v.origin += delta;
+                }
+                let active_key = app.view_key();
+                if let Some((pk, pv)) = app.ui.presentation_view.as_mut()
+                    && active_key == Some(*pk)
+                {
+                    pv.origin += delta;
+                }
+            }
+        }
     }
     app.ui.screen_mode = mode;
 }

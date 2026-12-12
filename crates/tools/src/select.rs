@@ -39,6 +39,7 @@ enum Drag {
         start: Point,
         origin_spread: SpreadRef,
         bounds0: Option<Rect>,
+        item_bounds0: Vec<Rect>,
         exclude: Vec<ItemId>,
         content: bool,
     },
@@ -231,6 +232,15 @@ fn spread_delta_to_canvas(xf: Affine, d: Vec2) -> Vec2 {
     (xf * Point::new(d.x, d.y)) - (xf * Point::ORIGIN)
 }
 
+/// True intersection of two rectangles, returning `None` when they are disjoint (unlike
+/// `kurbo::Rect::intersect`, which clamps disjoint bounds to zero area). Boundary touches and
+/// zero-width/zero-height lines inside `b` return `Some`.
+fn clip_rect(a: Rect, b: Rect) -> Option<Rect> {
+    let (x0, x1) = (a.x0.max(b.x0), a.x1.min(b.x1));
+    let (y0, y1) = (a.y0.max(b.y0), a.y1.min(b.y1));
+    (x0 <= x1 && y0 <= y1).then_some(Rect::new(x0, y0, x1, y1))
+}
+
 /// The anchor points inside `r` (canvas) of the unlocked, visible paths, groups' members included.
 fn anchors_in(cx: &ToolContext, r: Rect) -> Vec<(ItemId, usize, usize)> {
     fn walk_item(cx: &ToolContext, it: &Item, r: Rect, out: &mut Vec<(ItemId, usize, usize)>) {
@@ -255,10 +265,9 @@ fn anchors_in(cx: &ToolContext, r: Rect) -> Vec<(ItemId, usize, usize)> {
     }
     let mut out = Vec::new();
     for slot in &cx.layout.slots {
-        let clip = r.intersect(slot.pasteboard);
-        if clip.x0 > clip.x1 || clip.y0 > clip.y1 {
+        let Some(clip) = clip_rect(r, slot.pasteboard) else {
             continue;
-        }
+        };
         if let Some(sp) = cx.doc.spread(slot.spread) {
             for it in &sp.items {
                 walk_item(cx, it, clip, &mut out);
@@ -290,8 +299,10 @@ fn guides_crossing(cx: &ToolContext, r: Rect) -> Vec<Value> {
                     designcraft_doc::Orientation::Horizontal => Rect::new(span.x0, g.position, span.x1, g.position),
                     designcraft_doc::Orientation::Vertical => Rect::new(g.position, span.y0, g.position, span.y1),
                 };
-                let b = slot.xf.transform_rect_bbox(line).intersect(slot.pasteboard);
-                if b.x0 <= b.x1 && b.y0 <= b.y1 && b.x0 <= r.x1 && b.x1 >= r.x0 && b.y0 <= r.y1 && b.y1 >= r.y0 {
+                let Some(b) = clip_rect(slot.xf.transform_rect_bbox(line), slot.pasteboard) else {
+                    continue;
+                };
+                if b.x0 <= r.x1 && b.x1 >= r.x0 && b.y0 <= r.y1 && b.y1 >= r.y0 {
                     out.push(json!({"spread": slot.spread, "page": pi, "index": gi}));
                 }
             }
@@ -1211,7 +1222,7 @@ impl SelectionTool {
     }
 
     fn pointer_drag_move(&mut self, cx: &ToolContext, ev: &PointerEvent, drag: Drag) -> Vec<Action> {
-        let Drag::Move { start, origin_spread, bounds0, exclude, content } = drag else { return vec![] };
+        let Drag::Move { start, origin_spread, bounds0, item_bounds0, exclude, content } = drag else { return vec![] };
         let p = ev.pos;
 
         let mut d: Vec2 = p - start;
@@ -1295,11 +1306,16 @@ impl SelectionTool {
             let dt = landed - q0;
             (dt.x, dt.y)
         };
-        // Keep at least a small selectable part of the moved object inside its spread's pasteboard
+        // Keep at least a small selectable part of each moved object inside its spread's pasteboard
         // (horizontal edges, outer vertical edges, or a large object staying on its spread).
-        if !content && let (Some(b0), Some(slot)) = (b0s, cx.layout.slot(target)) {
-            let proposed = slot.xf.transform_rect_bbox(b0 + Vec2::new(dx, dy));
-            let corr = crate::layout::clamp_to_pasteboard(slot.pasteboard, proposed, !screen_x_locked, !screen_y_locked);
+        if !content && let Some(slot) = cx.layout.slot(target) {
+            let shift = Vec2::new(dx, dy);
+            let proposed: Vec<Rect> = if item_bounds0.is_empty() {
+                b0s.into_iter().map(|b0| slot.xf.transform_rect_bbox(b0 + shift)).collect()
+            } else {
+                item_bounds0.iter().map(|&b0| slot.xf.transform_rect_bbox(b0 + shift)).collect()
+            };
+            let corr = crate::layout::clamp_group_to_pasteboard(slot.pasteboard, &proposed, !screen_x_locked, !screen_y_locked);
             if corr != Vec2::ZERO {
                 let sc = slot.delta_to_spread(corr);
                 dx += sc.x;
@@ -1341,7 +1357,20 @@ impl SelectionTool {
                     let sr = cx.selection.items.first().and_then(|i| cx.doc.find(*i)).map(|l| l.spread).unwrap_or(SpreadRef::Doc(0));
                     let exclude = cx.selection.items.clone();
                     let bounds0 = if content { content_bounds(cx) } else { cx.selection_visible_bounds() };
-                    self.drag = Drag::Move { start, origin_spread: sr, bounds0, exclude: exclude.clone(), content };
+                    let item_bounds0 = if content {
+                        Vec::new()
+                    } else {
+                        exclude
+                            .iter()
+                            .filter_map(|&id| {
+                                let loc = cx.doc.find(id)?;
+                                let it = cx.doc.item(id)?;
+                                let b = crate::layout::item_visible_bounds(it)?;
+                                Some(cx.doc.parent_xf(&loc).transform_rect_bbox(b))
+                            })
+                            .collect()
+                    };
+                    self.drag = Drag::Move { start, origin_spread: sr, bounds0, item_bounds0, exclude: exclude.clone(), content };
                     let mut v = vec![];
                     // Dragging a content selection by its frame moves the frame: select it.
                     if !content && cx.selection.content {
@@ -1753,9 +1782,12 @@ impl Tool for SelectionTool {
                         for slot in &cx.layout.slots {
                             let Some(sp) = cx.doc.spread(slot.spread) else { continue };
                             for it in &sp.items {
-                                let b = slot.xf.transform_rect_bbox(it.bounds()).intersect(slot.pasteboard);
+                                let orig = slot.xf.transform_rect_bbox(it.bounds());
+                                let Some(b) = clip_rect(orig, slot.pasteboard) else { continue };
+                                let visible_x = orig.x0 == orig.x1 || b.x0 < b.x1;
+                                let visible_y = orig.y0 == orig.y1 || b.y0 < b.y1;
                                 let locked = it.locked || cx.doc.layer(it.layer).is_some_and(|l| l.locked || !l.visible);
-                                if !locked && !it.hidden && b.x0 < b.x1 && b.y0 < b.y1 && b.x0 < r.x1 && b.x1 > r.x0 && b.y0 < r.y1 && b.y1 > r.y0 {
+                                if !locked && !it.hidden && visible_x && visible_y && b.x0 < r.x1 && b.x1 > r.x0 && b.y0 < r.y1 && b.y1 > r.y0 {
                                     ids.push(Value::from(it.id.0));
                                 }
                             }

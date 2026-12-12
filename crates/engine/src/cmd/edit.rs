@@ -285,11 +285,17 @@ pub fn specs() -> Vec<CommandSpec> {
                 };
                 let label = e.label.clone();
                 let prev_doc = st.doc.clone();
-                st.history.redo.push(HistoryEntry { label: label.clone(), doc: prev_doc.clone(), selection: st.selection.clone() });
+                st.history.redo.push(HistoryEntry {
+                    label: label.clone(),
+                    doc: prev_doc.clone(),
+                    selection: st.selection.clone(),
+                    pasteboard_bounds: st.pasteboard_bounds.clone(),
+                });
                 st.doc = doc;
                 st.record_removed_pages(&prev_doc);
                 st.selection = e.selection.clone();
-                st.shrink_pasteboards();
+                st.remap_pasteboards(&prev_doc);
+                st.restore_pasteboards(&e.pasteboard_bounds);
                 st.bump_revision();
                 (st.uid, label, e)
             };
@@ -310,11 +316,17 @@ pub fn specs() -> Vec<CommandSpec> {
                 };
                 let label = e.label.clone();
                 let prev_doc = st.doc.clone();
-                st.history.undo.push(HistoryEntry { label: label.clone(), doc: prev_doc.clone(), selection: st.selection.clone() });
+                st.history.undo.push(HistoryEntry {
+                    label: label.clone(),
+                    doc: prev_doc.clone(),
+                    selection: st.selection.clone(),
+                    pasteboard_bounds: st.pasteboard_bounds.clone(),
+                });
                 st.doc = doc;
                 st.record_removed_pages(&prev_doc);
                 st.selection = e.selection.clone();
-                st.shrink_pasteboards();
+                st.remap_pasteboards(&prev_doc);
+                st.restore_pasteboards(&e.pasteboard_bounds);
                 st.bump_revision();
                 (st.uid, label, e)
             };

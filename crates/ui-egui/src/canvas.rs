@@ -33,9 +33,8 @@ use column_guides::{COLUMN_DRAG, ColumnDrag, column_guide_at, spread_x_across};
 #[cfg(test)]
 pub(crate) use frames::item_canvas_xf;
 #[cfg(test)]
-#[cfg(test)]
-use frames::{LinkBadge, frame_x, overset_frames, overset_marks, ported_frames, text_frames_in};
-use frames::{draw_frames, draw_link_badge, draw_selection, draw_text_wraps, link_badges, link_statuses};
+use frames::{LinkBadge, frame_x, link_badges, overset_frames, overset_marks, ported_frames, text_frames_in};
+use frames::{draw_frames, draw_link_badge, draw_selection, draw_text_wraps, link_statuses, slot_link_badges};
 use guides::{GUIDE_DRAG, GUIDE_PRESS, GuideDrag, GuidePress, guide_readout, guide_spot, moving_guides, readout_at};
 #[cfg(test)]
 use guides::{guide_at, guide_drag_delta, guide_measure};
@@ -270,8 +269,22 @@ fn draw_link_badges(app: &mut DesignApp, ctx: &egui::Context, painter: &egui::Pa
         return;
     }
     let status = link_statuses(app, ctx, doc);
-    for (c, badge, col) in link_badges(doc, layout, xf, &status) {
-        draw_link_badge(painter, c, badge, col);
+    let clip = painter.clip_rect();
+    let mut badges = Vec::new();
+    for slot in &layout.slots {
+        let slot_clip = xf.rect(slot.pasteboard).intersect(clip);
+        if !slot_clip.is_positive() {
+            continue;
+        }
+        badges.clear();
+        slot_link_badges(doc, slot, xf, &status, &mut badges);
+        if badges.is_empty() {
+            continue;
+        }
+        let slot_painter = painter.with_clip_rect(slot_clip);
+        for &(c, badge, col) in &badges {
+            draw_link_badge(&slot_painter, c, badge, col);
+        }
     }
 }
 

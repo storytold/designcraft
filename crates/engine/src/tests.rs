@@ -3122,4 +3122,34 @@ fn spread_pasteboards_enlarge_on_view_switch_and_shrink_when_distant_items_leave
     s.execute("selection.set", &json!({"ids": [pid]})).unwrap();
     s.execute("edit.clear", &json!({})).unwrap();
     assert_eq!(s.layout().slots[0].pasteboard, parent_base.slots[0].pasteboard);
+
+    // Undo after deleting an expanded distant item restores its enlarged pasteboard; redo shrinks it again.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, parent_grown.slots[0].pasteboard);
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, parent_base.slots[0].pasteboard);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, parent_grown.slots[0].pasteboard);
+
+    // Back on document spreads: undo moves the distant item back out and restores the enlarged
+    // pasteboard; a bleed-only documentSetup repagination must preserve that expanded pasteboard.
+    s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    let restored = s.layout();
+    assert_eq!(restored.slots[1].pasteboard, grown.slots[1].pasteboard);
+    let old_sp_id = s.doc().unwrap().doc.spreads[1].id;
+    s.execute("layout.documentSetup", &json!({"bleed": [9, 9, 9, 9]})).unwrap();
+    assert_ne!(s.doc().unwrap().doc.spreads[1].id, old_sp_id, "documentSetup repaginates spreads");
+    assert!(s.layout().slots[1].pasteboard.height() > base.slots[1].pasteboard.height(), "expanded pasteboard survives repagination");
+
+    // Activating another document while an interaction preview temporarily moves the distant item
+    // onto the page must not shrink the committed pasteboard snapshot when cancelled.
+    let expanded_before_preview = s.layout().slots[1].pasteboard;
+    s.begin_interaction("Move").unwrap();
+    s.preview("transform.move", json!({"ids": [id], "dx": 0, "dy": -700})).unwrap();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.set_active(0);
+    s.cancel_interaction();
+    assert_eq!(s.layout().slots[1].pasteboard, expanded_before_preview);
 }

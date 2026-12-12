@@ -745,6 +745,7 @@ mod application_flex_create_direction_wrap {
             label: after.docs[active].history.undo.last().unwrap().label.clone(),
             doc: after.docs[active].doc.clone(),
             selection: after.docs[active].selection.clone(),
+            pasteboard_bounds: after.docs[active].pasteboard_bounds.clone(),
         }];
         assert_eq!(format!("{now:?}"), format!("{expected_undo:?}"), "complete Undo state, including unrelated metadata and exact redo contents");
         h.state_mut().app.run("edit.redo", json!({})).unwrap();

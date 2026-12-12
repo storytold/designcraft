@@ -5147,3 +5147,49 @@ fn spreads_draw_pasteboard_borders_clip_edges_and_enlarge_after_view_switch() {
         "returning to Normal view enlarges spread 0's pasteboard for the overflowing item"
     );
 }
+
+/// Liquid vertical spread guides across an enlarged pasteboard at high zoom emit only dashes in
+/// view, and entering/exiting Presentation when an earlier spread enlarges preserves the viewed
+/// spread and saved view position.
+#[test]
+fn enlarged_pasteboard_clips_liquid_guide_dashes_and_preserves_viewed_spread_in_presentation() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 820, 300, 10000], "content": "unassigned"})).unwrap();
+    app.run("guide.add", json!({"spread": 0, "orientation": "vertical", "position": 200.0, "spreadGuide": true})).unwrap();
+    app.run("guide.liquid", json!({"spread": 0, "page": 0, "index": 0, "liquid": true})).unwrap();
+
+    // Navigate to spread 1 before entering Presentation; the refresh enlarges spread 0 and shifts
+    // spread 1 downward, but `current_spread` must stay on spread 1 and exiting Presentation must
+    // restore the spread-1-relative view.
+    let _ = canvas_shapes(&mut app);
+    show_spread(&mut app, SpreadRef::Doc(1));
+    let before_rel = {
+        let v = app.view().unwrap();
+        let slot1 = app.session.layout().slots[1];
+        v.origin - slot1.bounds.origin()
+    };
+    app.run("view.screenMode", json!({"mode": "presentation"})).unwrap();
+    assert_eq!(current_spread(&app), Some(SpreadRef::Doc(1)), "Presentation stays on spread 1 after refresh");
+    app.run("view.screenMode", json!({"mode": "normal"})).unwrap();
+    let after_rel = {
+        let v = app.view().unwrap();
+        let slot1 = app.session.layout().slots[1];
+        v.origin - slot1.bounds.origin()
+    };
+    assert!((after_rel.y - before_rel.y).abs() < 1e-6, "exiting Presentation preserves spread-1-relative view");
+
+    // At 40x zoom over a 400 px viewport, the vertical liquid guide across the enlarged ~10,000 pt
+    // pasteboard must emit only the dashes visible in the viewport (dozens, not tens of thousands).
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = app.session.layout();
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0));
+    let xf = Xf { min: Pos2::ZERO, origin: Point::new(195.0, 100.0), zoom: 40.0, rot: 0, pivot: window.center() };
+    let ctx = crate::test_window::context();
+    let t = Tokens::get(&ctx);
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+        draw_guides(&app, &ui.painter_at(window), &xf, &doc, &layout, &t, None);
+    });
+    out.textures_delta.clear();
+    assert!(out.shapes.len() < 200, "expected visible-only dashes, got {} shapes", out.shapes.len());
+}

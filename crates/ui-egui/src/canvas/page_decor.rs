@@ -7,7 +7,46 @@ use super::{
 };
 
 pub(super) fn dashed(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke, dash: f32, gap: f32) {
-    painter.extend(egui::Shape::dashed_line(&[a, b], stroke, dash, gap));
+    if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite()) {
+        return;
+    }
+    let delta = b - a;
+    let len = delta.length();
+    if !(len.is_finite() && len > 0.0) {
+        return;
+    }
+    let clip = painter.clip_rect().expand(stroke.width.max(1.0));
+    if !clip.is_positive() {
+        return;
+    }
+    // Slab-clip parametric t in [0, 1] against `clip` so huge pasteboards at high zoom only build
+    // dashes in view, then snap the start down to a whole dash+gap period to preserve phase.
+    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
+    for (o, d, lo, hi) in [(a.x, delta.x, clip.min.x, clip.max.x), (a.y, delta.y, clip.min.y, clip.max.y)] {
+        if d.abs() < 1e-6 {
+            if o < lo || o > hi {
+                return;
+            }
+        } else {
+            let (mut s0, mut s1) = ((lo - o) / d, (hi - o) / d);
+            if s0 > s1 {
+                std::mem::swap(&mut s0, &mut s1);
+            }
+            t0 = t0.max(s0);
+            t1 = t1.min(s1);
+            if t0 > t1 {
+                return;
+            }
+        }
+    }
+    let period = dash + gap;
+    let start_dist = if period.is_finite() && period > 0.0 { ((t0 * len) / period).floor().max(0.0) * period } else { t0 * len };
+    let end_dist = (t1 * len).min(len);
+    if end_dist <= start_dist {
+        return;
+    }
+    let dir = delta / len;
+    painter.extend(egui::Shape::dashed_line(&[a + dir * start_dist, a + dir * end_dist], stroke, dash, gap));
 }
 
 /// The hairline around each spread and at its spine, where its pages meet: one dark grey on any
@@ -217,8 +256,8 @@ fn draw_guide(cx: &GuideCtx, pr: DRect, g: &designcraft_doc::Guide, selected: bo
         Stroke::new(hair(painter), Color32::from_rgb(74, 227, 255))
     };
     if g.liquid {
-        // Liquid guides are dashed.
-        painter.extend(egui::Shape::dashed_line(&[pt(a), pt(bb)], stroke, 6.0, 3.0));
+        // Liquid guides are dashed (clipped to the visible rect inside `dashed`).
+        dashed(painter, pt(a), pt(bb), stroke, 6.0, 3.0);
     } else {
         painter.line_segment([pt(a), pt(bb)], stroke);
     }

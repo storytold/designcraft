@@ -401,6 +401,7 @@ impl Session {
             label: label.into(),
             doc: st.doc.clone(),
             selection: st.selection.clone(),
+            pasteboard_bounds: st.pasteboard_bounds.clone(),
             preview: None,
             revision: st.revision,
             id: crate::next_interaction(),
@@ -449,7 +450,9 @@ impl Session {
                     st.bump_revision();
                 }
             }
-            let entry = HistoryEntry { label: it.label, doc: it.doc, selection: it.selection };
+            let prev_doc = it.doc.clone();
+            let entry = HistoryEntry { label: it.label, doc: it.doc, selection: it.selection, pasteboard_bounds: it.pasteboard_bounds };
+            st.remap_pasteboards(&prev_doc);
             st.shrink_pasteboards();
             self.record_undo_entry(entry);
         }
@@ -469,6 +472,7 @@ impl Session {
             st.doc = it.doc;
             st.selection = it.selection;
             st.revision = it.revision;
+            st.restore_pasteboards(&it.pasteboard_bounds);
             if self.transforms.2 {
                 self.transforms.0.pop();
                 self.transforms.2 = false;
@@ -487,6 +491,7 @@ impl Session {
             st.doc = it.doc;
             st.selection = it.selection;
             st.revision = it.revision;
+            st.restore_pasteboards(&it.pasteboard_bounds);
         }
     }
 }

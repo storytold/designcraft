@@ -3510,3 +3510,74 @@ fn resize_handle_beats_overlapping_live_corner_widget_and_picks_closest_handle()
     let right_mid = at(108.0, 204.0);
     assert_eq!(t.cursor(&cx2, right_mid, Mods::default()), Cursor::ResizeH);
 }
+
+/// Marquee selection selects horizontal and vertical zero-thickness lines inside the pasteboard,
+/// while rejecting anchors on the pasteboard boundary for a disjoint marquee outside it and
+/// ignoring guides placed outside the spread's pasteboard.
+#[test]
+fn marquee_selects_lines_and_ignores_off_pasteboard_anchors_and_guides() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let h_line = ItemId(d.alloc());
+    d.insert_item(
+        SpreadRef::Doc(0),
+        Item::new(h_line, lid, designcraft_doc::Shape::GraphicLine, shapes::line(Point::new(100.0, 200.0), Point::new(240.0, 200.0))),
+        None,
+    )
+    .unwrap();
+    let v_line = ItemId(d.alloc());
+    d.insert_item(
+        SpreadRef::Doc(0),
+        Item::new(v_line, lid, designcraft_doc::Shape::GraphicLine, shapes::line(Point::new(170.0, 140.0), Point::new(170.0, 260.0))),
+        None,
+    )
+    .unwrap();
+    let layout = CanvasLayout::new(&d, false);
+    let pb = layout.slots[0].pasteboard;
+    // Small rect flush against the left pasteboard edge, plus a spread guide outside the right edge.
+    let edge_box = add_rect(&mut d, Rect::new(pb.x0, 100.0, pb.x0 + 20.0, 120.0));
+    std::sync::Arc::make_mut(&mut d.spreads[0]).pages[0].guides.push(designcraft_doc::Guide {
+        orientation: designcraft_doc::Orientation::Vertical,
+        position: pb.x1 + 200.0,
+        spread: true,
+        locked: false,
+        layer: None,
+        liquid: false,
+    });
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+
+    // Selection marquee over both horizontal and vertical lines selects both.
+    let mut sel = create("selection");
+    sel.pointer(&cx, &PointerEvent::new(PointerKind::Down, 120.0, 150.0));
+    sel.pointer(&cx, &PointerEvent::new(PointerKind::Drag, 220.0, 240.0));
+    let up = sel.pointer(&cx, &PointerEvent::new(PointerKind::Up, 220.0, 240.0));
+    let ids = match &up[..] {
+        [Action::Exec(cmd, p)] if cmd == "selection.set" => p["ids"].as_array().unwrap().clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(ids.contains(&serde_json::json!(h_line.0)), "horizontal line selected: {ids:?}");
+    assert!(ids.contains(&serde_json::json!(v_line.0)), "vertical line selected: {ids:?}");
+
+    // Direct-selection marquee strictly left of the pasteboard must not select anchors at `pb.x0`.
+    let mut direct = create("directSelection");
+    direct.pointer(&cx, &PointerEvent::new(PointerKind::Down, pb.x0 - 100.0, 80.0));
+    direct.pointer(&cx, &PointerEvent::new(PointerKind::Drag, pb.x0 - 50.0, 140.0));
+    let up_direct = direct.pointer(&cx, &PointerEvent::new(PointerKind::Up, pb.x0 - 50.0, 140.0));
+    match &up_direct[..] {
+        [Action::Exec(cmd, p)] if cmd == "selection.set" => {
+            assert!(p["ids"].as_array().unwrap().is_empty(), "must not hit edge box {edge_box:?}: {p}");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Marquee over blank canvas right of the pasteboard must not select the off-pasteboard guide.
+    let mut sel_g = create("selection");
+    sel_g.pointer(&cx, &PointerEvent::new(PointerKind::Down, pb.x1 + 150.0, 50.0));
+    sel_g.pointer(&cx, &PointerEvent::new(PointerKind::Drag, pb.x1 + 250.0, 250.0));
+    let up_g = sel_g.pointer(&cx, &PointerEvent::new(PointerKind::Up, pb.x1 + 250.0, 250.0));
+    assert!(
+        matches!(&up_g[..], [Action::Exec(cmd, p)] if cmd == "selection.set" && p["ids"].as_array().unwrap().is_empty()),
+        "off-pasteboard guide must not be selected: {up_g:?}"
+    );
+}
