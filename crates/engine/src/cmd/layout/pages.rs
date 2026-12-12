@@ -110,24 +110,26 @@ pub(super) fn resize_spread_page(
         q.x += offset;
     }
     let new: Vec<f64> = sp.pages.iter().map(|x| x.x).collect();
-    // Objects follow their page (outer pages take the pasteboard beside them).
-    let shifts: Vec<(f64, f64, f64)> = sp
-        .pages
-        .iter()
-        .enumerate()
-        .map(|(k, q)| {
-            let lo = if k == leftmost { f64::NEG_INFINITY } else { old[k] };
-            let hi = if k == rightmost { f64::INFINITY } else { old[k] + q.width - if k == pi { dw } else { 0.0 } };
-            (lo, hi, new[k] - old[k])
-        })
-        .collect();
+    // Objects follow their page: check finite page extents first (for overlapping imported pages),
+    // then fall back to outer pages for items on the pasteboard beside them.
+    let shifts: Vec<(f64, f64, f64)> =
+        sp.pages.iter().enumerate().map(|(k, q)| (old[k], old[k] + q.width - if k == pi { dw } else { 0.0 }, new[k] - old[k])).collect();
     for it in &mut sp.items {
         let cx = it.bounds().center().x;
-        if let Some((_, _, dx)) = shifts.iter().find(|(a, b, _)| cx >= *a && cx < *b)
-            && *dx != 0.0
+        let dx = shifts.iter().find(|(a, b, _)| cx >= *a && cx < *b).map(|(_, _, dx)| *dx).or_else(|| {
+            if cx < old[leftmost] {
+                Some(shifts[leftmost].2)
+            } else if cx >= shifts[rightmost].1 {
+                Some(shifts[rightmost].2)
+            } else {
+                None
+            }
+        });
+        if let Some(dx) = dx
+            && dx != 0.0
         {
             let it = std::sync::Arc::make_mut(it);
-            it.xf = designcraft_geom::Affine::translate((*dx, 0.0)) * it.xf;
+            it.xf = designcraft_geom::Affine::translate((dx, 0.0)) * it.xf;
         }
     }
     // Page guides move with their page.

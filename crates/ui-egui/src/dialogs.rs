@@ -353,7 +353,9 @@ pub(crate) fn parent_dialog(app: &DesignApp, id: &str, fields: Value) -> Dialog 
     let mut d = Dialog::new(id, fields);
     if let Some(st) = app.session.active() {
         d.document = Some((st.uid, st.identity_epoch));
-        d.unit = st.doc.settings.horizontal_units;
+        let units = d.fields.get("units").and_then(|v| serde_json::from_value::<Unit>(v.clone()).ok()).unwrap_or(st.doc.settings.horizontal_units);
+        d.unit = units;
+        d.fields.entry("units").or_insert_with(|| json!(units));
     }
     d
 }
@@ -2707,7 +2709,7 @@ const SETUP_EDGES: [&str; 4] = ["Top", "Bottom", "Inside", "Outside"];
 
 /// The units Document Setup shows its measures in (the document's horizontal units).
 fn setup_units(d: &Dialog) -> Unit {
-    d.fields.get("units").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(Unit::Picas)
+    d.fields.get("units").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(d.unit)
 }
 
 /// A Document Setup measure in points, read as every dialog reads its measures.

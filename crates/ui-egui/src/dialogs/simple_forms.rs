@@ -1311,6 +1311,22 @@ mod tests {
     }
 
     #[test]
+    fn parent_dialog_without_units_field_formats_orientation_in_document_units() {
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.language = "en".to_owned();
+        app.run("file.new", json!({"pages": 1, "units": "inches"})).unwrap();
+        app.ui.dialog = Some(crate::dialogs::parent_dialog(
+            &app,
+            "newParent",
+            json!({"prefix": "B", "name": "Cover", "pages": 1, "width": "8.5 in", "height": "11 in"}),
+        ));
+        let mut h = open(app);
+        click(&mut h, Role::RadioButton, "Landscape");
+        assert_eq!(dialog(&h).s("width"), "11 in");
+        assert_eq!(dialog(&h).s("height"), "8.5 in");
+    }
+
+    #[test]
     fn apply_parent_applies_range_and_none_in_one_undo_step_and_cancel_leaves_document() {
         let mut app = app_of(5);
         app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();

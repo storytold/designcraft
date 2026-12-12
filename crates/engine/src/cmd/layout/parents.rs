@@ -1034,4 +1034,33 @@ mod parent_base_tests {
         assert!((after_on_offset - before_on_offset).abs() < 1e-6, "on-page item keeps offset");
         assert!((after_pb_offset - before_pb_offset).abs() < 1e-6, "pasteboard item keeps offset: {after_pb_offset} vs {before_pb_offset}");
     }
+
+    #[test]
+    fn parent_resize_overlapping_pages_prefers_finite_page_over_outer_fallback() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": true})).unwrap();
+        let a_id = s.doc().unwrap().doc.parents[0].id.0;
+        // Overlapping imported-style pages: page 0 at [100, 200] listed before page 1 at [0, 300].
+        s.edit(|d, _| {
+            let sp = std::sync::Arc::make_mut(&mut d.parents[0]);
+            sp.pages[0].x = 100.0;
+            sp.pages[0].width = 100.0;
+            sp.pages[0].side = designcraft_doc::PageSide::Single;
+            sp.pages[1].x = 0.0;
+            sp.pages[1].width = 300.0;
+            sp.pages[1].side = designcraft_doc::PageSide::Single;
+            Ok(())
+        })
+        .unwrap();
+        let on_b = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [230.0, 40.0, 270.0, 100.0]})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let before_b_offset =
+            s.doc().unwrap().doc.item(designcraft_doc::ItemId(on_b)).unwrap().bounds().center().x - s.doc().unwrap().doc.parents[0].pages[1].x;
+
+        s.execute("layout.parentPageSize", &json!({"parent": a_id, "page": 0, "width": 150.0})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let after_b_offset = d.item(designcraft_doc::ItemId(on_b)).unwrap().bounds().center().x - d.parents[0].pages[1].x;
+        assert!((after_b_offset - before_b_offset).abs() < 1e-6, "item on B follows B, not A: {after_b_offset} vs {before_b_offset}");
+    }
 }
