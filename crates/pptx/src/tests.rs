@@ -52,7 +52,7 @@ fn shape_texts(slide: &str) -> Vec<String> {
 
 /// Every XML part parses.
 fn well_formed(z: &mut zip::ZipArchive<std::io::Cursor<Vec<u8>>>) {
-    let names: Vec<String> = z.file_names().map(str::to_string).collect();
+    let names: Vec<String> = z.file_names().map(|n| n.unwrap().into_owned()).collect();
     for n in names.iter().filter(|n| n.ends_with(".xml") || n.ends_with(".rels")) {
         let x = part(z, n);
         let mut r = quick_xml::Reader::from_str(&x);
@@ -121,6 +121,70 @@ fn shapes_keep_geometry_fill_stroke_and_effects() {
     assert!(s.contains("<a:alpha val=\"50000\"/>"));
     assert!(s.contains("<a:outerShdw"));
     assert!(s.contains("rot=\"1800000\""), "{s}");
+}
+
+/// A dashed table edge with no pattern of its own is written with the pattern a dashed frame
+/// gets (three weights on, two off), not PowerPoint's fixed `dash` preset, so it matches the
+/// PDF and the screen.
+#[test]
+fn a_dashed_table_edge_keeps_the_dash_pattern() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+    let mut t = designcraft_doc::Table::new(1, 1, 2, 0, 0, 200.0);
+    t.rows[0].height = 40.0;
+    t.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+    t.options.border.weight = 2.0;
+    t.options.border.kind = StrokeType::Dashed { pattern: vec![] };
+    d.story_mut(sid).unwrap().insert_table(0, t);
+    let mut z = export(&d, &PptxOptions::default());
+    let s = part(&mut z, "ppt/slides/slide1.xml");
+    assert!(s.contains("<a:tbl>"), "the table is exported as a table: {s}");
+    assert!(s.contains("<a:custDash><a:ds d=\"300000\" sp=\"200000\"/></a:custDash>"), "6 on, 4 off for a 2 pt edge: {s}");
+    assert!(!s.contains("<a:prstDash val=\"dash\"/>"), "{s}");
+}
+
+#[test]
+fn named_strokes_on_shapes_export_like_their_resolved_types() {
+    for kind in [
+        StrokeType::Dashed { pattern: vec![] },
+        StrokeType::Dashed { pattern: vec![7.0, 3.0, 2.0] },
+        StrokeType::Dotted,
+        StrokeType::ThickThin,
+        StrokeType::Wavy,
+    ] {
+        let mut d = Document::new(&NewDocument::default());
+        d.stroke_styles.push(designcraft_doc::StrokeStyleDef { name: "Outline".into(), kind: kind.clone() });
+        let id = rect_item(&mut d, Rect::new(72.0, 72.0, 172.0, 122.0), Shape::Rectangle);
+        edit(&mut d, id, |it| {
+            it.stroke = Stroke { swatch: "[Black]".into(), weight: 2.0, kind: StrokeType::Style { name: "Outline".into() }, ..Stroke::default() };
+        });
+        let named = export_pptx(&d, &Cache::new(), &PptxOptions::default()).unwrap();
+        edit(&mut d, id, |it| it.stroke.kind = kind.clone());
+        let direct = export_pptx(&d, &Cache::new(), &PptxOptions::default()).unwrap();
+        assert_eq!(part(&mut unzip(&named.bytes), "ppt/slides/slide1.xml"), part(&mut unzip(&direct.bytes), "ppt/slides/slide1.xml"), "{kind:?}");
+        assert_eq!(named.warnings, direct.warnings, "{kind:?}");
+    }
+}
+
+#[test]
+fn named_strokes_on_table_edges_export_like_their_resolved_types() {
+    for kind in [StrokeType::Dashed { pattern: vec![] }, StrokeType::Dashed { pattern: vec![7.0, 3.0, 2.0] }, StrokeType::Dotted, StrokeType::Wavy] {
+        let slide = |stroke_kind| {
+            let mut d = Document::new(&NewDocument::default());
+            d.stroke_styles.push(designcraft_doc::StrokeStyleDef { name: "Edge".into(), kind: kind.clone() });
+            let lid = d.default_layer();
+            let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(36.0, 36.0, 336.0, 300.0), lid, "", ParaFormat::default()).unwrap();
+            let mut table = designcraft_doc::Table::new(1, 1, 2, 0, 0, 200.0);
+            table.rows[0].height = 40.0;
+            table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+            table.options.border.weight = 2.0;
+            table.options.border.kind = stroke_kind;
+            d.story_mut(sid).unwrap().insert_table(0, table);
+            part(&mut export(&d, &PptxOptions::default()), "ppt/slides/slide1.xml")
+        };
+        assert_eq!(slide(StrokeType::Style { name: "Edge".into() }), slide(kind.clone()), "{kind:?}");
+    }
 }
 
 #[test]
@@ -202,7 +266,7 @@ fn pictures_are_cropped_to_their_frames() {
             name: "red.png".into(),
             mime: "image/png".into(),
             link: None,
-            data: Arc::new(png(200, 100)),
+            data: designcraft_doc::AssetData::embedded(png(200, 100)),
             pixels: Some((200, 100)),
             ..Default::default()
         }),
@@ -298,4 +362,36 @@ fn fonts_whose_licence_forbids_outline_embedding_are_not_embedded() {
             assert!(matches!(r, Err(crate::fonts::NoEmbed::Restricted)), "fsType {fs_type:#06x}");
         }
     }
+}
+
+/// Parent B based on A, used by the page: the slide holds A's item and B's, and leaves A's out
+/// once B's page overrides it or hides its parent's items. Only the page's first parent showed,
+/// without B's page's overrides.
+#[test]
+fn based_on_parent_items_follow_the_whole_chain() {
+    let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, ..NewDocument::default() });
+    let a = d.parents[0].id;
+    let b = d.add_parent("B", "Opening", 1, 12.0, designcraft_doc::Margins::uniform(36.0));
+    Arc::make_mut(&mut d.parents[1]).parent.as_mut().unwrap().based_on = Some(a);
+    d.apply_parent(&[0], Some(b)).unwrap();
+    let lid = d.default_layer();
+    let mut ids = Vec::new();
+    for (pi, r) in [(0, Rect::new(36.0, 36.0, 136.0, 136.0)), (1, Rect::new(200.0, 36.0, 300.0, 136.0))] {
+        let mut it = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(r));
+        it.fill = Fill::swatch("[Black]");
+        ids.push(it.id);
+        d.insert_item(SpreadRef::Parent(pi), it, None).unwrap();
+    }
+    // (A's item at 36 pt, B's at 200 pt) on the slide.
+    let shown = |d: &Document| {
+        let s = part(&mut export(d, &PptxOptions::default()), "ppt/slides/slide1.xml");
+        (s.contains("<a:off x=\"457200\" y=\"457200\"/>"), s.contains("<a:off x=\"2540000\" y=\"457200\"/>"))
+    };
+    assert_eq!(shown(&d), (true, true), "B and the A it is based on");
+    Arc::make_mut(&mut d.parents[1]).pages[0].overridden.push(ids[0]);
+    assert_eq!(shown(&d), (false, true), "B's page overrides A's item");
+    let page = &mut Arc::make_mut(&mut d.parents[1]).pages[0];
+    page.overridden.clear();
+    page.show_parent_items = false;
+    assert_eq!(shown(&d), (false, true), "B's page hides its parent's items");
 }

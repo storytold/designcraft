@@ -91,11 +91,18 @@ fn nested_and_item_rotations_are_combined_before_measuring_graphics() {
             mime: "image/svg+xml".into(),
             link: None,
             link_fingerprint: None,
-            data: Arc::new(br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="red"/></svg>"#.to_vec()),
+            link_relative: None,
+            link_hash: None,
+            storage: Default::default(),
+            proxy: None,
+            data: designcraft_doc::AssetData::embedded(
+                br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="red"/></svg>"#.to_vec(),
+            ),
             pixels: None,
             page: 0,
             pdf_crop: Default::default(),
             pdf_box: None,
+            pdf_recorded_box: None,
         }),
     );
     let image = ItemId(doc.alloc());

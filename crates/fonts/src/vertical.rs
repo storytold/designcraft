@@ -58,12 +58,12 @@ impl<'a> VMetrics<'a> {
 /// when the typo ascender and descender span exactly one em; else centred on half the cap height
 /// (OS/2 `sCapHeight`, else the `H` glyph's top); else 0.88 em above the baseline. The flag is
 /// false for that last fallback.
-pub(crate) fn em_box(face: &FontFace) -> ((f64, f64), bool) {
+pub(crate) fn em_box(face: &FontFace) -> ((f64, f64), EmBoxSource) {
     let upem = face.upem;
-    let fallback = ((upem * 0.88, upem * -0.12), false);
+    let fallback = ((upem * 0.88, upem * -0.12), EmBoxSource::Assumed);
     let Some(font) = face.skrifa() else { return fallback };
     if let Some(b) = base_em_box(&font, upem) {
-        return (b, true);
+        return (b, EmBoxSource::Ideographic);
     }
     // Latin fonts with a one-em typo box (DejaVu) still centre on the cap height.
     let cjk = face.menu_group().0 != crate::FontGroup::Western;
@@ -76,7 +76,19 @@ pub(crate) fn em_box(face: &FontFace) -> ((f64, f64), bool) {
         let cap = crate::fontdb::plausible(declared, upem).or_else(|| crate::fontdb::measured_top(&font, face.location(), &['H'], upem))?;
         Some((upem + cap) / 2.0)
     });
-    top.map_or(fallback, |top| ((top, top - upem), true))
+    let source = if typo_top.is_some() { EmBoxSource::Ideographic } else { EmBoxSource::CapHeight };
+    top.map_or(fallback, |top| ((top, top - upem), source))
+}
+
+/// Where a face's em box ([`em_box`]) comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EmBoxSource {
+    /// The font's own ideographic em box: `BASE`, or a CJK font's one-em typo ascender and descender.
+    Ideographic,
+    /// Centred on the cap height: a font with no ideographic em box.
+    CapHeight,
+    /// 0.88 em above the baseline: nothing in the font locates it.
+    Assumed,
 }
 
 /// The ideographic character face (ICF) box (top, bottom) in font units, y up: `BASE`

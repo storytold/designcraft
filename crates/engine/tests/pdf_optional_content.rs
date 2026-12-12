@@ -236,3 +236,145 @@ fn source_xref_stream_preserves_layer_states() {
     assert_eq!(catalog(&bytes), [("Hidden".into(), true), ("Shown".into(), false)]);
     painted(&bytes, &[true, false]);
 }
+
+fn with_indesign_layers(doc: &mut designcraft_doc::Document, layers: &[(&str, &str, &str)]) {
+    let spread = std::sync::Arc::make_mut(&mut doc.spreads[0]);
+    for item in &mut spread.items {
+        if let designcraft_doc::Content::Graphic(g) = &mut std::sync::Arc::make_mut(item).content {
+            g.layer_options = Some(designcraft_doc::GraphicLayerOptions {
+                layers: layers
+                    .iter()
+                    .map(|(name, original, current)| {
+                        [("Name", *name), ("OriginalVisibility", *original), ("CurrentVisibility", *current)]
+                            .into_iter()
+                            .map(|(k, v)| (k.to_string(), v.to_string()))
+                            .collect()
+                    })
+                    .collect(),
+                ..Default::default()
+            });
+        }
+    }
+}
+
+/// A layer the InDesign placement hides (Object Layer Options, kept from IDML or INDD) stays
+/// hidden in the PDF, as InDesign prints it; without this a hidden layer showed through.
+#[test]
+fn indesign_hidden_layers_are_applied_to_placed_pdfs() {
+    let mut doc = document(fixture(DEFAULT, "Hidden"), &[&[]]);
+    with_indesign_layers(&mut doc, &[("$ID/Shown", "true", "false"), ("$ID/Hidden", "false", "false")]);
+    let report =
+        export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::PdfX4, created: Some(0), ..Default::default() }).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    painted(&report.bytes, &[false, false]);
+}
+
+/// Layer names the placed PDF doesn't have keep the file's defaults and the warning.
+#[test]
+fn indesign_layers_missing_from_the_pdf_keep_the_defaults_and_warn() {
+    let mut doc = document(fixture(DEFAULT, "Hidden"), &[&[]]);
+    with_indesign_layers(&mut doc, &[("$ID/Elsewhere", "true", "false")]);
+    let report =
+        export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
+    assert!(report.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING), "{:?}", report.warnings);
+    painted(&report.bytes, &[true, false]);
+}
+
+/// Options that change no layer's visibility keep the file's defaults: nothing to apply or warn of.
+#[test]
+fn indesign_options_that_hide_nothing_keep_the_defaults() {
+    let mut doc = document(fixture(DEFAULT, "Hidden"), &[&[]]);
+    with_indesign_layers(&mut doc, &[("$ID/Shown", "true", "true"), ("$ID/Hidden", "false", "false")]);
+    let report =
+        export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    painted(&report.bytes, &[true, false]);
+}
+
+/// Showing a layer the file hides is a choice too: every layer is drawn.
+#[test]
+fn indesign_options_that_show_a_hidden_layer_draw_it() {
+    let mut doc = document(fixture(DEFAULT, "Hidden"), &[&[]]);
+    with_indesign_layers(&mut doc, &[("$ID/Hidden", "false", "true")]);
+    let report =
+        export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    painted(&report.bytes, &[true, true]);
+}
+
+/// A layer the file hides and the placement doesn't change, listed with no current visibility,
+/// stays hidden.
+#[test]
+fn indesign_layers_with_only_their_original_visibility_keep_it() {
+    let mut doc = document(fixture(DEFAULT, "Hidden"), &[&[]]);
+    let spread = std::sync::Arc::make_mut(&mut doc.spreads[0]);
+    for item in &mut spread.items {
+        if let designcraft_doc::Content::Graphic(g) = &mut std::sync::Arc::make_mut(item).content {
+            let layer = |kv: &[(&str, &str)]| kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            g.layer_options = Some(designcraft_doc::GraphicLayerOptions {
+                layers: vec![
+                    layer(&[("Name", "$ID/Shown"), ("OriginalVisibility", "true"), ("CurrentVisibility", "false")]),
+                    layer(&[("Name", "$ID/Hidden"), ("OriginalVisibility", "false")]),
+                ],
+                ..Default::default()
+            });
+        }
+    }
+    let report =
+        export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    painted(&report.bytes, &[false, false]);
+}
+
+/// A choice that would show layers it doesn't name (a layer the file hides but the options
+/// don't list, or a shown layer the PDF doesn't have) keeps the file's defaults and warns.
+#[test]
+fn indesign_choices_that_dont_cover_the_pdfs_hidden_layers_keep_the_defaults() {
+    for layers in [&[("$ID/Shown", "true", "false")][..], &[("$ID/Elsewhere", "false", "true")][..]] {
+        let mut doc = document(fixture(DEFAULT, "Hidden"), &[&[]]);
+        with_indesign_layers(&mut doc, layers);
+        let report =
+            export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
+        assert!(report.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING), "{layers:?}: {:?}", report.warnings);
+        painted(&report.bytes, &[true, false]);
+    }
+}
+
+/// Each placement's choice is checked on its own: an incomplete one hiding the same layers as
+/// an eligible placement before it keeps the file's defaults and warns, instead of drawing the
+/// variant prepared for the first.
+#[test]
+fn an_incomplete_choice_after_an_eligible_one_keeps_the_defaults() {
+    let mut doc = document(fixture(DEFAULT, "Hidden"), &[&[], &[]]);
+    let choices: [&[(&str, &str, &str)]; 2] = [&[("$ID/Shown", "true", "false"), ("$ID/Hidden", "false", "true")], &[("$ID/Shown", "true", "false")]];
+    let spread = std::sync::Arc::make_mut(&mut doc.spreads[0]);
+    let graphics = spread.items.iter_mut().filter_map(|item| match &mut std::sync::Arc::make_mut(item).content {
+        designcraft_doc::Content::Graphic(g) => Some(g),
+        _ => None,
+    });
+    for (g, layers) in graphics.zip(choices) {
+        let layers = layers.iter().map(|(name, original, current)| {
+            [("Name", *name), ("OriginalVisibility", *original), ("CurrentVisibility", *current)]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        });
+        g.layer_options = Some(designcraft_doc::GraphicLayerOptions { layers: layers.collect(), ..Default::default() });
+    }
+    let report =
+        export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
+    assert!(report.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING), "{:?}", report.warnings);
+    painted(&report.bytes, &[false, true, true, false]);
+}
+
+/// A placement with a layer choice of its own doesn't honour the options it kept from InDesign
+/// in plain PDF export: the file says so.
+#[test]
+fn indesign_options_under_a_choice_of_its_own_warn() {
+    let mut doc = document(fixture(DEFAULT, "Hidden"), &[&["Shown"]]);
+    with_indesign_layers(&mut doc, &[("$ID/Hidden", "false", "true")]);
+    let report =
+        export_pdf_with_report(&doc, &Cache::new(), &PdfOptions { standard: Standard::None, created: Some(0), ..Default::default() }).unwrap();
+    assert!(report.warnings.iter().any(|w| w == designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING), "{:?}", report.warnings);
+    painted(&report.bytes, &[false, true]);
+}
