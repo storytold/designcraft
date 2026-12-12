@@ -1151,3 +1151,33 @@ fn an_item_above_its_page_stays_off_a_spread_that_touches_at_the_spine() {
     let on_pasteboard = img.pixel(612 + 100, 792 + 72 - 20);
     assert!(on_pasteboard[0] < 80 && on_pasteboard[2] > 150, "{on_pasteboard:?}");
 }
+
+#[test]
+fn render_page_and_spread_to_jxl_round_trip_losslessly() {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: true, width: 100.0, height: 80.0, ..NewDocument::default() });
+    // Spread 1 holds facing pages 2 and 3 (width 200 × 80).
+    assert_eq!(d.spreads[1].pages.len(), 2);
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    let mut rect = Item::new(id, lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(Rect::new(110.0, 10.0, 190.0, 70.0)));
+    rect.fill = Fill::swatch("C=100 M=0 Y=0 K=0");
+    d.insert_item(SpreadRef::Doc(1), rect, None).unwrap();
+
+    let mut r = Renderer::new();
+    r.threads = 0;
+    let cache = Cache::new();
+    let spread_img = r.render_spread(&d, &cache, 1, 1.0, false, &RenderOptions::default()).expect("spread renders");
+    assert_eq!((spread_img.width, spread_img.height), (200, 80));
+    let jxl = spread_img.to_jxl().expect("spread encodes to lossless JXL");
+    assert!(designcraft_images::is_jxl(&jxl));
+    let decoded = designcraft_images::decode_rgba(&jxl).expect("exported JXL decodes");
+    assert_eq!(decoded.dimensions(), (200, 80));
+    // Left page is white paper; right page has the cyan fill.
+    assert_eq!(decoded.get_pixel(50, 40).0, spread_img.pixel(50, 40));
+    assert_eq!(decoded.get_pixel(150, 40).0, spread_img.pixel(150, 40));
+    assert_ne!(decoded.get_pixel(50, 40).0, decoded.get_pixel(150, 40).0);
+
+    // A 1×1 image cannot be encoded by zune-jpegxl: return an explicit Err instead of empty bytes.
+    let tiny = Rendered { width: 1, height: 1, pixels: vec![255, 0, 0, 255] };
+    assert!(tiny.to_jxl().is_err());
+}

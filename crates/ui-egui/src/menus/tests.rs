@@ -4259,3 +4259,23 @@ fn insert_math_expression_inserts_beside_other_selections() {
     let d = app.ui.dialog.as_ref().expect("the dialog opens");
     assert!(d.fields.get("id").is_none() && d.s("latex").is_empty());
 }
+
+#[test]
+fn export_jxl_and_export_png_with_jxl_path_write_valid_jpeg_xl() {
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
+    let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let sink = written.clone();
+    app.services.write = Some(Box::new(move |_, bytes: &[u8]| {
+        let mut guard = sink.lock().unwrap();
+        guard.clear();
+        guard.extend_from_slice(bytes);
+        Ok(())
+    }));
+    for (cmd, path) in [("app.exportJxl", "/tmp/page.jxl"), ("app.exportPng", "/tmp/page-via-export.jxl")] {
+        let r = run_ui(&mut app, cmd, &json!({"path": path, "scale": 1.0})).unwrap().unwrap();
+        assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(80), Some(60)), "{cmd}: {r}");
+        let bytes = written.lock().unwrap().clone();
+        assert!(bytes.starts_with(&[0xFF, 0x0A]) || bytes.starts_with(b"\0\0\0\x0cJXL \r\n\x87\n"), "{cmd}: not JXL");
+    }
+}

@@ -1,4 +1,4 @@
-use super::formats::{epub_split_param, export_epub, export_html, export_pptx, export_text, has_story_target, print_booklet};
+use super::formats::{epub_split_param, export_epub, export_html, export_jxl, export_pptx, export_text, has_story_target, print_booklet};
 use super::pdf::export_pdf;
 use super::{CommandSpec, Value, cmd, has_doc, json};
 
@@ -46,6 +46,9 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.exportPptx", "Export PowerPoint…", ["File"], None,
         "{path?, pages?: \"1-3,5\" | [1,3] (1-based positions; default all), lineBreaks?: keep|reflow (keep: DesignCraft's lines, spacing and leading; reflow: one box per frame, PowerPoint sets the lines), rasterize?: bool (default true: objects PowerPoint can't show — placed PDF/EPS, type on a path, some effects — go in as 300 ppi images), embedFonts?: bool (default false, as PowerPoint's own save does; true embeds the TrueType fonts whose licences allow it), title?, author?} — every page as a slide of editable shapes, pictures, text boxes and tables → {path, bytes, slides, warnings} (no path: {base64, …})",
         has_doc, export_pptx),
+        cmd!(noundo "file.exportJxl", "Export JPEG XL…", ["File"], None,
+        "{path?, page?: 0-based page index (default 0), spread?: 0-based spread index, spreads?: bool (export the whole spread containing page; default false), scale?: number (px/pt; default 2.0), ppi?: number (overrides scale), bleed?: bool (default false)} — lossless JPEG XL image of a page or spread → {path, bytes, width, height} (no path: {base64, bytes, width, height})",
+        has_doc, export_jxl),
         cmd!(noundo "file.exportText", "Export Text…", ["File"], None,
         "{path?, format?: \"txt\"|\"rtf\"|\"tagged\" (Tagged Text; default from the path, else txt), story?, frame?} — the story being edited or of the selected frame → {path, bytes} (no path: {text, bytes})",
         has_story_target, export_text),

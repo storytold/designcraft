@@ -2053,3 +2053,229 @@ fn reduced_tiff_opens_default_page_after_a_preview_and_counts_its_payloads() {
     let reduced = decode_rgba_reduced(&bytes, 1).expect("a preview-first layered TIFF decodes reduced");
     assert_eq!(reduced.dimensions(), (8, 6));
 }
+
+fn encode_jxl(w: u32, h: u32, layout: craft_image_codecs::ChannelLayout, data: Vec<u8>) -> Vec<u8> {
+    let img = craft_image_codecs::Image::from_u8(w, h, layout, data).unwrap();
+    craft_image_codecs::encode(&img, craft_image_codecs::Format::Jxl, &Default::default()).unwrap()
+}
+
+fn jxl_container(boxes: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let mut out = b"\0\0\0\x0cJXL \r\n\x87\n".to_vec();
+    for (kind, payload) in boxes {
+        let size = u32::try_from(8 + payload.len()).unwrap();
+        out.extend_from_slice(&size.to_be_bytes());
+        out.extend_from_slice(*kind);
+        out.extend_from_slice(payload);
+    }
+    out
+}
+
+#[test]
+fn jxl_decodes_rgb_rgba_gray_16bit_and_rejects_hostile_inputs() {
+    // Straight RGBA8 round-trip preserves colour and semi-transparent alpha.
+    let rgba_px = vec![
+        12, 34, 56, 255, 78, 90, 123, 128, 200, 10, 20, 0, //
+        5, 15, 25, 200, 40, 80, 160, 255, 250, 240, 230, 64,
+    ];
+    let jxl_rgba = encode_jxl(3, 2, craft_image_codecs::ChannelLayout::Rgba, rgba_px.clone());
+    assert!(is_jxl(&jxl_rgba));
+    assert_eq!(mime(&jxl_rgba), "image/jxl");
+    assert_eq!(pixel_size(&jxl_rgba), Some((3, 2)));
+    assert!(!too_large_to_decode(&jxl_rgba));
+    let decoded = decode_rgba(&jxl_rgba).expect("RGBA8 JXL decodes");
+    assert_eq!(decoded.dimensions(), (3, 2));
+    assert_eq!(decoded.as_raw(), &rgba_px);
+
+    // 16-bit RGB JXL decodes cleanly to display RGBA8.
+    let samples_16: Vec<u16> = [65535u16, 0, 32768].repeat(4);
+    let img16 = craft_image_codecs::Image::from_u16(2, 2, craft_image_codecs::ChannelLayout::Rgb, &samples_16).unwrap();
+    let jxl_16 = craft_image_codecs::encode(&img16, craft_image_codecs::Format::Jxl, &Default::default()).unwrap();
+    let dec16 = decode_rgba(&jxl_16).expect("RGB16 JXL decodes");
+    assert_eq!(dec16.dimensions(), (2, 2));
+    assert_eq!(dec16.get_pixel(0, 0).0[0], 255);
+    assert_eq!(dec16.get_pixel(0, 0).0[1], 0);
+    assert_eq!(dec16.get_pixel(0, 0).0[3], 255);
+
+    // Greyscale JXL decodes cleanly.
+    let jxl_gray = encode_jxl(2, 2, craft_image_codecs::ChannelLayout::Gray, vec![10, 80, 160, 240]);
+    let dec_gray = decode_rgba(&jxl_gray).expect("Gray8 JXL decodes");
+    assert_eq!(dec_gray.get_pixel(0, 0).0, [10, 10, 10, 255]);
+    assert_eq!(dec_gray.get_pixel(1, 1).0, [240, 240, 240, 255]);
+
+    // Hostile/malformed JXL inputs never panic and fail cleanly.
+    for bad in [
+        &b"\xFF\x0A"[..],
+        &b"\xFF\x0A\xFF\xFF\xFF\xFF"[..],
+        &b"\0\0\0\x0cJXL \r\n\x87\n"[..],
+        &b"\0\0\0\x0cJXL \r\n\x87\n\x00\x00\x00\x02Exif"[..],
+        &b"\0\0\0\x0cJXL \r\n\x87\n\xFF\xFF\xFF\xFFExif\0\0\0\0"[..],
+    ] {
+        assert!(decode_rgba(bad).is_none());
+        assert_eq!(raster_resolution(bad), None);
+    }
+}
+
+/// Minimal valid Brotli stream wrapping `payload` in a single uncompressed meta-block (RFC 7932).
+fn brotli_uncompressed(payload: &[u8]) -> Vec<u8> {
+    assert!(!payload.is_empty() && payload.len() <= 65536);
+    let mlen = (payload.len() - 1) as u32;
+    // WBITS=16 (bit 0 = 0), ISLAST=0 (bit 1 = 0), MNIBBLES=4 (bits 2..4 = 00),
+    // MLEN-1 (bits 4..20), ISUNCOMPRESSED=1 (bit 20 = 1), pad bits 21..24 = 0.
+    let header: u32 = (mlen << 4) | (1 << 20);
+    let mut out = Vec::with_capacity(payload.len() + 4);
+    out.extend_from_slice(&header.to_le_bytes()[..3]);
+    out.extend_from_slice(payload);
+    // Final empty meta-block: ISLAST=1, ISLASTEMPTY=1.
+    out.push(0x03);
+    out
+}
+
+#[test]
+fn jxl_container_exif_resolution_uses_codestream_orientation_and_reads_brob() {
+    let codestream = encode_jxl(144, 72, craft_image_codecs::ChannelLayout::Rgb, vec![100u8; 144 * 72 * 3]);
+    let mut exif_box = 0u32.to_be_bytes().to_vec();
+    exif_box.extend_from_slice(&tiff_bytes_with_orientation((300, 1), (150, 1), 2, 6));
+
+    // Plain Exif box: codestream orientation is 1 (pixels stay 144×72), so EXIF orientation 6
+    // must not swap the DPI axes.
+    let plain = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"Exif", &exif_box), (b"jxlc", &codestream)]);
+    assert!(is_jxl(&plain));
+    assert_eq!(mime(&plain), "image/jxl");
+    assert_eq!(raster_resolution(&plain), Some((300.0, 150.0)));
+    let (nw, nh) = natural_size(&plain).expect("plain container natural size");
+    assert!((nw - 144.0 * 72.0 / 300.0).abs() < 1e-6 && (nh - 72.0 * 72.0 / 150.0).abs() < 1e-6, "{nw} × {nh}");
+
+    // Compressed `brob` Exif box: bounded decompression yields the same resolution and natural size.
+    let mut brob_payload = b"Exif".to_vec();
+    brob_payload.extend_from_slice(&brotli_uncompressed(&exif_box));
+    let compressed = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"brob", &brob_payload), (b"jxlc", &codestream)]);
+    assert_eq!(raster_resolution(&compressed), Some((300.0, 150.0)));
+    let (bw, bh) = natural_size(&compressed).expect("brob container natural size");
+    assert!((bw - nw).abs() < 1e-6 && (bh - nh).abs() < 1e-6, "{bw} × {bh}");
+
+    // Header-only JXL probing (no frame pixel data at all):
+    // Build a bare codestream header with raw 20000×12000 and codestream orientation 6 (90° CW).
+    let mut bits = Vec::new();
+    let push_bits = |bits: &mut Vec<u8>, mut v: u32, n: usize| {
+        for _ in 0..n {
+            bits.push((v & 1) as u8);
+            v >>= 1;
+        }
+    };
+    push_bits(&mut bits, 0, 1); // div8 = false
+    push_bits(&mut bits, 2, 2); // height selector = 18-bit (1 + u(18))
+    push_bits(&mut bits, 12000 - 1, 18); // raw_h = 12000
+    push_bits(&mut bits, 0, 3); // ratio = 0 (explicit width)
+    push_bits(&mut bits, 2, 2); // width selector = 18-bit
+    push_bits(&mut bits, 20000 - 1, 18); // raw_w = 20000
+    push_bits(&mut bits, 0, 1); // all_default = false
+    push_bits(&mut bits, 1, 1); // extra_fields = true
+    push_bits(&mut bits, 6 - 1, 3); // codestream orientation = 6
+    let mut header_only = vec![0xFF, 0x0A];
+    for chunk in bits.chunks(8) {
+        let mut byte = 0u8;
+        for (i, &b) in chunk.iter().enumerate() {
+            byte |= b << i;
+        }
+        header_only.push(byte);
+    }
+    // Split across two `jxlp` boxes to exercise partial-codestream container assembly.
+    let mut jxlp0 = 0u32.to_be_bytes().to_vec();
+    jxlp0.extend_from_slice(&header_only[..4]);
+    let mut jxlp1 = (1u32 | 0x8000_0000).to_be_bytes().to_vec();
+    jxlp1.extend_from_slice(&header_only[4..]);
+    let oriented_container = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"Exif", &exif_box), (b"jxlp", &jxlp0), (b"jxlp", &jxlp1)]);
+    // Orientation 6 transposes raw 20000×12000 -> 12000×20000 (240 Mpx <= 256 Mpx) and swaps DPI 300×150 -> 150×300,
+    // without decoding any pixels (there is no frame payload in `header_only`).
+    assert_eq!(pixel_size(&oriented_container), Some((12000, 20000)));
+    assert!(!too_large_to_decode(&oriented_container));
+    assert_eq!(raster_resolution(&oriented_container), Some((150.0, 300.0)));
+    assert_eq!(natural_size(&oriented_container), Some((12000.0 * 72.0 / 150.0, 20000.0 * 72.0 / 300.0)));
+
+    // Large-window Brotli `brob` stream (WBITS 1,000,001 = 0x11) is refused cleanly.
+    let bad_brob = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"brob", b"Exif\x11\0\0\0"), (b"jxlc", &codestream)]);
+    assert_eq!(raster_resolution(&bad_brob), None);
+
+    // XMP box (`xml ` and `brob(xml )`): resolves density and retains both EXIF and XMP on decode.
+    let xmp_xml = concat!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"<rdf:Description xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">"#,
+        r#"<tiff:XResolution>240/1</tiff:XResolution><tiff:YResolution>120/1</tiff:YResolution><tiff:ResolutionUnit>2</tiff:ResolutionUnit>"#,
+        r#"<dc:description>Sample caption</dc:description></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    );
+    let with_xmp = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"xml ", xmp_xml.as_bytes()), (b"jxlc", &codestream)]);
+    assert_eq!(raster_resolution(&with_xmp), Some((240.0, 120.0)));
+    let mut brob_xmp = b"xml ".to_vec();
+    brob_xmp.extend_from_slice(&brotli_uncompressed(xmp_xml.as_bytes()));
+    let with_brob_xmp_and_exif = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"Exif", &exif_box), (b"brob", &brob_xmp), (b"jxlc", &codestream)]);
+    assert_eq!(raster_resolution(&with_brob_xmp_and_exif), Some((240.0, 120.0)));
+    let decoded = decode_image(&with_brob_xmp_and_exif).expect("JXL with EXIF and XMP decodes");
+    assert!(decoded.meta.exif.is_some(), "EXIF retained on decoded JXL");
+    assert!(decoded.meta.xmp.as_deref().is_some_and(|x| x.contains("Sample caption")), "XMP retained on decoded JXL");
+}
+
+mod jxl_fuzz {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn exercise_jxl_import(bytes: &[u8]) {
+        let _ = is_jxl(bytes);
+        let _ = mime(bytes);
+        let _ = pixel_size(bytes);
+        let _ = too_large_to_decode(bytes);
+        let _ = raster_resolution(bytes);
+        let _ = natural_size(bytes);
+        let _ = embedded_icc(bytes);
+        let _ = decode_rgba(bytes);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(96))]
+
+        #[test]
+        fn fuzz_jxl_bare_codestream_never_panics(tail in proptest::collection::vec(any::<u8>(), 0..256)) {
+            let mut bytes = Vec::with_capacity(tail.len() + 2);
+            bytes.extend_from_slice(&[0xFF, 0x0A]);
+            bytes.extend_from_slice(&tail);
+            exercise_jxl_import(&bytes);
+        }
+
+        #[test]
+        fn fuzz_jxl_container_boxes_never_panics(
+            boxes in proptest::collection::vec(
+                (prop::sample::select(vec![*b"ftyp", *b"jxlc", *b"jxlp", *b"Exif", *b"xml ", *b"brob", *b"free"]),
+                 proptest::collection::vec(any::<u8>(), 0..96)),
+                0..8
+            )
+        ) {
+            let mut bytes = b"\0\0\0\x0cJXL \r\n\x87\n".to_vec();
+            for (kind, payload) in &boxes {
+                let size = u32::try_from(8 + payload.len()).unwrap_or(u32::MAX);
+                bytes.extend_from_slice(&size.to_be_bytes());
+                bytes.extend_from_slice(kind);
+                bytes.extend_from_slice(payload);
+            }
+            exercise_jxl_import(&bytes);
+        }
+
+        #[test]
+        fn fuzz_mutated_valid_jxl_never_panics(
+            mutations in proptest::collection::vec((0usize..256, any::<u8>()), 1..8),
+            truncate_at in proptest::option::of(0usize..256),
+        ) {
+            let codestream = encode_jxl(4, 3, craft_image_codecs::ChannelLayout::Rgba, vec![120u8; 4 * 3 * 4]);
+            let mut bytes = jxl_container(&[(b"ftyp", b"jxl \0\0\0\0jxl "), (b"jxlc", &codestream)]);
+            for (idx, val) in mutations {
+                if !bytes.is_empty() {
+                    let pos = idx % bytes.len();
+                    bytes[pos] ^= val;
+                }
+            }
+            if let Some(len) = truncate_at {
+                bytes.truncate(len.min(bytes.len()));
+            }
+            exercise_jxl_import(&bytes);
+        }
+    }
+}

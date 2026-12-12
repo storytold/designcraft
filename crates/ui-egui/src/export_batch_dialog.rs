@@ -412,8 +412,8 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
         controls.scope(ui, ("export_version", version_generation, i), |ui| {
             controls.grid(ui, "export_version_line", VERSION_COLUMNS, |ui| {
                 controls.text(ui, &tr("Folder name"), &mut v.name, true);
-                let formats = [ExportFormat::Pdf, ExportFormat::Png, ExportFormat::Jpeg];
-                let names: Vec<String> = ["PDF", "PNG", "JPEG"].into_iter().map(str::to_string).collect();
+                let formats = [ExportFormat::Pdf, ExportFormat::Png, ExportFormat::Jpeg, ExportFormat::Jxl];
+                let names: Vec<String> = ["PDF", "PNG", "JPEG", "JPEG XL"].into_iter().map(str::to_string).collect();
                 let current = formats.iter().position(|f| *f == v.format).unwrap_or(0);
                 if let Some(at) = controls.choice(ui, &tr("Format"), current, &names, "") {
                     v.format = formats[at];
@@ -440,7 +440,7 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
                             }
                         }
                     }
-                    ExportFormat::Png | ExportFormat::Jpeg => {
+                    ExportFormat::Png | ExportFormat::Jpeg | ExportFormat::Jxl => {
                         // The resolution (and a JPEG's quality) fill the one cell the PDF settings fill.
                         controls.row(ui, "export_version_raster", false, |ui| {
                             controls.number(ui, &tr("Resolution"), &mut v.ppi, 36.0..=1200.0, false);
@@ -451,6 +451,7 @@ fn show_body(app: &mut DesignApp, ui: &mut egui::Ui, d: &mut Dialog) {
                                     v.quality = u8::try_from(q.clamp(1, 100)).unwrap_or(85);
                                 }
                             }
+                            controls.check(ui, &tr("Spreads"), &mut v.spreads);
                         });
                     }
                 }

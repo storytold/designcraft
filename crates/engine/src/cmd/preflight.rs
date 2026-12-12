@@ -603,6 +603,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
             }
         }
     }
+    check_printed_jxl_graphics(cache, d, document, &mut out);
     // RGB swatches in use in a print document.
     if d.settings.intent == Intent::Print {
         for sw in &d.swatches {
@@ -629,6 +630,37 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
         });
     }
     out
+}
+
+fn jxl_pdf_issue(a: &designcraft_doc::Asset, item: designcraft_doc::ItemId, page: Option<usize>) -> Issue {
+    Issue {
+        severity: "warning",
+        kind: "jxlPdfConversion",
+        message: format!("{}: JPEG XL image will be converted on PDF export (PDF does not support JPEG XL)", a.name),
+        item: Some(item.0),
+        page,
+    }
+}
+
+/// Every printed JPEG XL graphic — on document spreads, applied parent pages, anchored objects
+/// (including footnotes and table cells), and graphic table cells — is converted on PDF export.
+fn check_printed_jxl_graphics(cache: &Cache, d: &Document, document: Option<&std::path::Path>, out: &mut Vec<Issue>) {
+    white_overprint::walk_printed(cache, d, |node, page| {
+        let (item_id, asset_id) = match node {
+            white_overprint::Printed::Item(it) => match &it.content {
+                Content::Graphic(g) => (it.id, g.asset),
+                _ => return,
+            },
+            white_overprint::Printed::CellGraphic(host, g) => (host, g.asset),
+        };
+        if let Some(a) = d.assets.get(&asset_id)
+            && !a.data.is_empty()
+            && !super::links::link_missing(a, document)
+            && a.mime == "image/jxl"
+        {
+            out.push(jxl_pdf_issue(a, item_id, page));
+        }
+    });
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {

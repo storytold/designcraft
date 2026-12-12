@@ -17,6 +17,7 @@ const IMAGE_EXTS: &[&str] = &[
     "tif",
     "tiff",
     "bmp",
+    "jxl",
     "psd",
     "svg",
     "pdf",
@@ -30,7 +31,7 @@ const IMAGE_EXTS: &[&str] = &[
     "designcraft",
 ];
 /// Graphics a relink reads (the image and vector formats placing accepts).
-const GRAPHIC_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "psd", "svg", "pdf", "ai"];
+const GRAPHIC_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "jxl", "psd", "svg", "pdf", "ai"];
 const CANVAS_ID: &str = "designcraft_canvas";
 const LOADING_ID: &str = "designcraft_loading";
 

@@ -95,15 +95,18 @@ enum On {
     Page(Option<usize>),
 }
 
-/// The page items PDF export draws, as it draws them: on visible, printable layers, without the
-/// hidden and nonprinting ones and everything inside them, the parent pages' items on the pages
-/// that show them, and anchored objects in the frames that place them. Returns the white
-/// overprint issues of those items, and the page each text frame among them is first drawn on
-/// (the frames whose ruby and kenten print).
-pub(super) fn printed(cache: &Cache, d: &Document) -> (Vec<Issue>, BTreeMap<ItemId, Option<usize>>) {
-    let mut issues = Vec::new();
-    let mut frames = BTreeMap::new();
-    // A parent page's item shows on every page based on it: it is reported once, on the first.
+/// A page item or table graphic cell PDF export draws.
+pub(super) enum Printed<'a> {
+    Item(&'a Item),
+    CellGraphic(ItemId, &'a designcraft_doc::Graphic),
+}
+
+/// Walk every page item and graphic table cell PDF export draws, as it draws them: on visible,
+/// printable layers, without hidden or nonprinting ones and everything inside them, the parent
+/// pages' items on the pages that show them, and anchored objects and graphic cells in the frames
+/// that place them.
+pub(super) fn walk_printed(cache: &Cache, d: &Document, mut visit: impl FnMut(Printed<'_>, Option<usize>)) {
+    // A parent page's item shows on every page based on it: it is visited once, on the first.
     // This also stops an anchored object that would contain its own frame.
     let mut seen = HashSet::new();
     for (si, sp) in d.spreads.iter().enumerate() {
@@ -125,22 +128,44 @@ pub(super) fn printed(cache: &Cache, d: &Document) -> (Vec<Issue>, BTreeMap<Item
                 On::Spread(si, parent) => (page_of(d, SpreadRef::Doc(si), it, parent), On::Spread(si, parent * it.xf)),
                 On::Page(page) => (page, on),
             };
-            issues.extend(item_issue(d, it, page));
+            visit(Printed::Item(it), page);
             let children: Vec<_> = drawn_children(it).map(|c| (Node::Item(c.clone()), inside, composed)).collect();
             if let Content::Text(tf) = &it.content {
-                frames.entry(it.id).or_insert(page);
                 let cs = cache.get(d, tf.story, composed);
                 // The frame's anchored objects, and those in its footnotes and table cells.
                 let mut pending: Vec<_> = cs.frame(it.id).into_iter().collect();
                 while let Some(frame) = pending.pop() {
                     stack.extend(frame.objects.iter().map(|o| (Node::Anchored(o.object.clone()), On::Page(page), composed)));
                     pending.extend(frame.notes.iter().filter_map(|n| n.text.frames.first()));
-                    pending.extend(frame.tables.iter().flat_map(|t| &t.cells).filter_map(|c| c.text.frames.first()));
+                    for cell in frame.tables.iter().flat_map(|t| &t.cells) {
+                        if let Some(g) = &cell.graphic {
+                            visit(Printed::CellGraphic(it.id, g), page);
+                        }
+                        if let Some(cell_frame) = cell.text.frames.first() {
+                            pending.push(cell_frame);
+                        }
+                    }
                 }
             }
             stack.extend(children.into_iter().rev());
         }
     }
+}
+
+/// The page items PDF export draws, as it draws them: returns the white overprint issues of those
+/// items, and the page each text frame among them is first drawn on (the frames whose ruby and
+/// kenten print).
+pub(super) fn printed(cache: &Cache, d: &Document) -> (Vec<Issue>, BTreeMap<ItemId, Option<usize>>) {
+    let mut issues = Vec::new();
+    let mut frames = BTreeMap::new();
+    walk_printed(cache, d, |node, page| {
+        if let Printed::Item(it) = node {
+            issues.extend(item_issue(d, it, page));
+            if matches!(&it.content, Content::Text(_)) {
+                frames.entry(it.id).or_insert(page);
+            }
+        }
+    });
     (issues, frames)
 }
 

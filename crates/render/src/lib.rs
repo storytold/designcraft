@@ -129,6 +129,20 @@ impl Rendered {
             }
         }
     }
+    /// Lossless JPEG XL bytes (RGB when every pixel is opaque, RGBA otherwise).
+    pub fn to_jxl(&self) -> Result<Vec<u8>, String> {
+        let rgba =
+            self.straight_rgba_padded("JPEG XL encode").ok_or_else(|| format!("JPEG XL encode: invalid {}×{} image", self.width, self.height))?;
+        let opaque = rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+        let img = if opaque {
+            let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+            craft_image_codecs::Image::from_u8(self.width, self.height, craft_image_codecs::ChannelLayout::Rgb, rgb)
+        } else {
+            craft_image_codecs::Image::from_u8(self.width, self.height, craft_image_codecs::ChannelLayout::Rgba, rgba)
+        }
+        .map_err(|e| format!("JPEG XL encode: {e}"))?;
+        craft_image_codecs::encode(&img, craft_image_codecs::Format::Jxl, &Default::default()).map_err(|e| format!("JPEG XL encode: {e}"))
+    }
     /// Straight-alpha RGBA at (x, y).
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let i = ((y * self.width + x) * 4) as usize;

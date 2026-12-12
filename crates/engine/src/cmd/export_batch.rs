@@ -33,6 +33,7 @@ pub enum ExportFormat {
     Pdf,
     Png,
     Jpeg,
+    Jxl,
 }
 
 impl ExportFormat {
@@ -41,6 +42,7 @@ impl ExportFormat {
             ExportFormat::Pdf => "pdf",
             ExportFormat::Png => "png",
             ExportFormat::Jpeg => "jpg",
+            ExportFormat::Jxl => "jxl",
         }
     }
 }
@@ -122,7 +124,7 @@ pub struct ExportPreset {
 }
 
 /// The ready-made versions: a press PDF (crop and bleed marks, bleed), a PDF with bleed and no
-/// marks, a screen PDF, and PNG and JPEG images.
+/// marks, a screen PDF, and PNG, JPEG and JPEG XL images.
 pub fn version_templates() -> Vec<ExportVersion> {
     let pdf = ExportVersion::default();
     vec![
@@ -135,7 +137,8 @@ pub fn version_templates() -> Vec<ExportVersion> {
         ExportVersion { name: "PDF Bleed (no marks)".into(), bleed: true, ..pdf.clone() },
         ExportVersion { name: "PDF Screen".into(), compress_images: true, ..pdf.clone() },
         ExportVersion { name: "PNG".into(), format: ExportFormat::Png, ..pdf.clone() },
-        ExportVersion { name: "JPEG".into(), format: ExportFormat::Jpeg, ..pdf },
+        ExportVersion { name: "JPEG".into(), format: ExportFormat::Jpeg, ..pdf.clone() },
+        ExportVersion { name: "JPEG XL".into(), format: ExportFormat::Jxl, ..pdf },
     ]
 }
 
@@ -341,13 +344,32 @@ fn plan(s: &Session, job: &ExportJob, date: &str) -> Result<Vec<Planned>> {
                     out.push(Planned { path: format!("{folder}{file}"), version: vi, layout: layout.clone(), pages: pages.clone() });
                 }
             }
-            ExportFormat::Png | ExportFormat::Jpeg => {
+            ExportFormat::Png | ExportFormat::Jpeg | ExportFormat::Jxl => {
                 for (layout, pages) in &groups {
                     let base = name(layout);
-                    for &abs in pages {
-                        let stem = safe_name(&format!("{base} - {}", s.page_label(abs)));
-                        let file = unique(&mut taken, &stem, v.format.ext());
-                        out.push(Planned { path: format!("{folder}{file}"), version: vi, layout: layout.clone(), pages: vec![abs] });
+                    if v.spreads {
+                        let mut seen_spreads = Vec::new();
+                        for &abs in pages {
+                            let Some((si, _)) = d.page_loc(abs) else { continue };
+                            if seen_spreads.contains(&si) {
+                                continue;
+                            }
+                            seen_spreads.push(si);
+                            let first = d.first_page_of_spread(si);
+                            let count = d.spreads.get(si).map_or(0, |sp| sp.pages.len());
+                            let spread_pages: Vec<usize> = (first..first.saturating_add(count)).collect();
+                            let label =
+                                if count <= 1 { s.page_label(first) } else { format!("{}-{}", s.page_label(first), s.page_label(first + count - 1)) };
+                            let stem = safe_name(&format!("{base} - {label}"));
+                            let file = unique(&mut taken, &stem, v.format.ext());
+                            out.push(Planned { path: format!("{folder}{file}"), version: vi, layout: layout.clone(), pages: spread_pages });
+                        }
+                    } else {
+                        for &abs in pages {
+                            let stem = safe_name(&format!("{base} - {}", s.page_label(abs)));
+                            let file = unique(&mut taken, &stem, v.format.ext());
+                            out.push(Planned { path: format!("{folder}{file}"), version: vi, layout: layout.clone(), pages: vec![abs] });
+                        }
                     }
                 }
             }
@@ -381,17 +403,33 @@ fn render(s: &Session, v: &ExportVersion, f: &Planned) -> Result<(Vec<u8>, Vec<S
             let r = super::export::pdf_report(d, &s.cache, &pdf_params(v, &f.pages, &d.title))?;
             Ok((r.bytes, r.warnings))
         }
-        ExportFormat::Png | ExportFormat::Jpeg => {
+        ExportFormat::Png | ExportFormat::Jpeg | ExportFormat::Jxl => {
             let abs = f.pages.first().copied().ok_or_else(|| bad(ID, "no page"))?;
-            let page = d.page(abs).ok_or_else(|| bad(ID, format!("no page {}", abs.saturating_add(1))))?;
             let scale = v.ppi / 72.0;
-            if page.width * scale * page.height * scale > MAX_PIXELS {
-                return Err(bad(ID, format!("page {} at {} ppi is too large for an image; lower the resolution", s.page_label(abs), v.ppi)));
-            }
             let mut r = designcraft_render::Renderer::new();
             let opts = designcraft_render::RenderOptions { printing_only: true, rich_black: s.prefs.rich_black_output, ..Default::default() };
-            let img = r.render_page(d, &s.cache, abs, scale, false, &opts).ok_or_else(|| bad(ID, "the page couldn't be rendered"))?;
-            Ok((if v.format == ExportFormat::Png { img.to_png() } else { img.to_jpeg(v.quality) }, vec![]))
+            let img = if v.spreads {
+                let (si, _) = d.page_loc(abs).ok_or_else(|| bad(ID, format!("no page {}", abs.saturating_add(1))))?;
+                let sp = d.spreads.get(si).ok_or_else(|| bad(ID, format!("no spread {si}")))?;
+                let b = sp.bounds();
+                if b.width() * scale * b.height() * scale > MAX_PIXELS {
+                    return Err(bad(ID, format!("spread {} at {} ppi is too large for an image; lower the resolution", si.saturating_add(1), v.ppi)));
+                }
+                r.render_spread(d, &s.cache, si, scale, false, &opts).ok_or_else(|| bad(ID, "the spread couldn't be rendered"))?
+            } else {
+                let page = d.page(abs).ok_or_else(|| bad(ID, format!("no page {}", abs.saturating_add(1))))?;
+                if page.width * scale * page.height * scale > MAX_PIXELS {
+                    return Err(bad(ID, format!("page {} at {} ppi is too large for an image; lower the resolution", s.page_label(abs), v.ppi)));
+                }
+                r.render_page(d, &s.cache, abs, scale, false, &opts).ok_or_else(|| bad(ID, "the page couldn't be rendered"))?
+            };
+            let bytes = match v.format {
+                ExportFormat::Png => img.to_png(),
+                ExportFormat::Jpeg => img.to_jpeg(v.quality),
+                ExportFormat::Jxl => img.to_jxl().map_err(|e| bad(ID, e))?,
+                ExportFormat::Pdf => return Err(bad(ID, "unexpected PDF format in raster render")),
+            };
+            Ok((bytes, vec![]))
         }
     }
 }

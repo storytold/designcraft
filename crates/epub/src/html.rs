@@ -139,6 +139,7 @@ fn ext(mime: &str) -> &'static str {
         "image/jpeg" => "jpg",
         "image/gif" => "gif",
         "image/webp" => "webp",
+        "image/jxl" => "jxl",
         "image/svg+xml" => "svg",
         "video/mp4" => "mp4",
         "video/quicktime" => "mov",

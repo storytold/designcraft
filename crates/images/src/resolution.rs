@@ -13,6 +13,9 @@ pub fn raster_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
     if bytes.len() < 8 {
         return None;
     }
+    if crate::is_jxl(bytes) {
+        return crate::jxl::resolution(bytes);
+    }
     let dpi = if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         && let Some(dpi) = png_resolution(bytes)
     {

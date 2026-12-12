@@ -2246,3 +2246,24 @@ fn photos_with_an_exif_orientation_export_upright() {
         }
     }
 }
+
+#[test]
+fn placed_jxl_exports_to_pdf_lossless_compressed_and_pdfx4() {
+    let encode_jxl = |w: u32, h: u32, layout: craft_image_codecs::ChannelLayout, data: Vec<u8>| {
+        let img = craft_image_codecs::Image::from_u8(w, h, layout, data).unwrap();
+        craft_image_codecs::encode(&img, craft_image_codecs::Format::Jxl, &Default::default()).unwrap()
+    };
+    let opaque = encode_jxl(8, 6, craft_image_codecs::ChannelLayout::Rgb, [40u8, 120, 210].repeat(48));
+    let alpha = encode_jxl(8, 6, craft_image_codecs::ChannelLayout::Rgba, [220u8, 50, 40, 128].repeat(48));
+    for (label, bytes) in [("opaque", opaque), ("alpha", alpha)] {
+        let mut d = doc_with_text("x");
+        place(&mut d, bytes, (8, 6));
+        for (compress_images, standard) in [(false, Standard::None), (true, Standard::None), (false, Standard::PdfX4)] {
+            let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { compress_images, standard, ..Default::default() }).unwrap();
+            assert!(r.warnings.is_empty(), "{label} compress={compress_images} {standard:?}: {:?}", r.warnings);
+            let images = drawn_images(&r.bytes);
+            assert_eq!(images.len(), 1, "{label} compress={compress_images} {standard:?}");
+            assert_eq!(images[0].0.dimensions(), (8, 6));
+        }
+    }
+}
