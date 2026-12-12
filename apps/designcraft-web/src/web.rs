@@ -75,7 +75,8 @@ pub fn start() {
                         });
                     }
                     let inbox: Inbox = Inbox::default();
-                    let mut app = DesignApp::new(Session::new(), services(inbox.clone(), cc.egui_ctx.clone()));
+                    let mut app = DesignApp::new(Session::new(), services(inbox.clone(), cc.egui_ctx.clone()))
+                        .with_control(crate::api::install(cc.egui_ctx.clone()));
                     // The preferences saved by an earlier visit (as the desktop app reads prefs.json).
                     let stored = local_storage().and_then(|s| s.get_item(prefs_store::KEY).ok().flatten());
                     if let Some(prefs) = prefs_store::decode(stored.as_deref()) {

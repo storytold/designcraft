@@ -580,6 +580,8 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
 
 pub fn save_screenshot(app: &mut DesignApp, image: &egui::ColorImage, path: Option<&str>, inline: bool) -> Value {
     let [w, h] = image.size;
+    // The web build has no file system to write to: a call with no path comes back inline there, as `ui.render`'s does.
+    let inline = inline || cfg!(target_arch = "wasm32");
     if path.is_none() && !inline {
         return json!({"ok": true, "result": {"width": w, "height": h}});
     }
