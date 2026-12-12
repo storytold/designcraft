@@ -3679,7 +3679,8 @@ fn vertical_justification_with_an_extreme_grid_increment_stays_finite() {
     }
 
     // A grid whose first line is too far off to count the text area in its 0.7 pt steps: Bottom
-    // takes the room as it does without a grid.
+    // takes the room as it does without a grid, down to where the descenders meet the frame's
+    // bottom (no inset here).
     let mut area = Rect::ZERO;
     let (lines, _) = grid_doc("One", ParaAttrs { grid_align: Some(GridAlign::AllLines), ..Default::default() }, |d, sid| {
         let spec = frame_specs(d, sid).remove(0);
@@ -3689,7 +3690,7 @@ fn vertical_justification_with_an_extreme_grid_increment_stays_finite() {
         opts.vertical_justification = Bottom;
     });
     let b = lines[0].baseline;
-    assert!((b - area.y1).abs() < 1e-6, "Bottom with a far-off grid: baseline {b}, text area {area:?}");
+    assert!((b + desc - area.y1).abs() < 1e-6, "Bottom with a far-off grid: baseline {b}, text area {area:?}");
 }
 
 /// In a shaped frame that narrows and widens again, Align to Baseline Grid takes the grid step
