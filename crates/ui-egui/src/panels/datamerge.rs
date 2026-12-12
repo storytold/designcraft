@@ -229,7 +229,7 @@ mod framework {
     use crate::DesignApp;
     use crate::theme::Tokens;
     use craft_ui_widgets::contract::{Props as _, Show as _, ShowContainer as _, Sizing};
-    use craft_ui_widgets::display::{Divider, Picture, Shade, Text};
+    use craft_ui_widgets::display::{Divider, Elide, Picture, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::list::ThumbAspect;
     use craft_ui_widgets::style::TypeRole;
@@ -270,7 +270,7 @@ mod framework {
         let (mut select, mut jump) = (false, None);
         Stack::new().id_salt(("datamerge", document)).fill_width().show(ui, |ui, _| {
             match &source_name {
-                Some(name) => Text::new(name.clone()).role(TypeRole::BodyStrong).show(ui),
+                Some(name) => Text::new(name.clone()).role(TypeRole::BodyStrong).elide(Elide::Middle).sizing(Sizing::FillWidth).show(ui),
                 None => Text::new(tr(&lang, "No data source").to_owned()).shade(Shade::Muted).show(ui),
             };
             // Small buttons keep the three source actions on one row; it only wraps where even they do not fit.
@@ -301,8 +301,8 @@ mod framework {
                     })
                     .id_salt("kind")
                     .show(ui);
-                    Text::new(name.clone()).show(ui);
-                    Text::new(uses.to_string()).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+                    Text::new(name.clone()).elide(Elide::End).sizing(Sizing::FillWidth).show(ui);
+                    Text::new(uses.to_string()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                     let bind = kind == "image" || kind == "qr";
                     // The short caption shows; the action is named with the untouched field name.
                     let caption = tr(&lang, if bind { "Bind to frame" } else { "Insert field" });
@@ -1106,6 +1106,63 @@ mod ui223_datamerge_workflow_tests {
             assert_eq!(effects(&h), before, "querying inline rows/csv does not silently replace the linked source");
         }
         no_idle_replay(&mut h);
+    }
+
+    #[test]
+    fn tab_csv_and_long_field_names_keep_insert_buttons_inside_narrow_panel() {
+        use egui_kittest::kittest::NodeT;
+
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(None));
+        app.run("file.new", json!({"pages": 1, "facingPages": false})).unwrap();
+        let csv = b"Name\tPosition\tVeryLongColumnHeaderNameForNarrowPanel\nAda\tLead\tValue\n";
+        app.run("data.source.select", json!({"bytes": designcraft_engine::cmd::base64_encode(csv), "name": "CSV-Visitenkarten.csv"})).unwrap();
+        let mut h = fixture_width(app, 240.0);
+        let story = text_target(&mut h);
+
+        for name in ["Insert field: Name", "Insert field: Position", "Insert field: VeryLongColumnHeaderNameForNarrowPanel"] {
+            let btn = control(&h, "Button", name, 0);
+            assert!(btn.rect.left() >= 0.0 && btn.rect.right() <= 240.0, "{name} must stay inside narrow panel: {:?}", btn.rect);
+        }
+        assert!(control(&h, "Button", "Remove", 0).rect.right() <= 240.0, "Remove button must wrap inside narrow panel");
+        assert!(control(&h, "IconButton", "Next", 0).rect.right() <= 240.0, "Next button must wrap inside narrow panel");
+        assert!(control(&h, "IconButton", "Last", 0).rect.right() <= 240.0, "Last button must wrap inside narrow panel");
+
+        // Accessibility order keeps each field name ahead of its action button.
+        let ordered_labels: Vec<String> = h
+            .query_all(egui_kittest::kittest::By::new())
+            .filter_map(|n| {
+                let ak = n.accesskit_node();
+                ak.label().or_else(|| ak.value())
+            })
+            .filter(|l| {
+                matches!(
+                    l.as_str(),
+                    "Name"
+                        | "Position"
+                        | "VeryLongColumnHeaderNameForNarrowPanel"
+                        | "Insert field: Name"
+                        | "Insert field: Position"
+                        | "Insert field: VeryLongColumnHeaderNameForNarrowPanel"
+                )
+            })
+            .collect();
+        assert_eq!(
+            ordered_labels,
+            vec![
+                "Name",
+                "Insert field: Name",
+                "Position",
+                "Insert field: Position",
+                "VeryLongColumnHeaderNameForNarrowPanel",
+                "Insert field: VeryLongColumnHeaderNameForNarrowPanel",
+            ]
+        );
+
+        click(&mut h, "Button", "Insert field: Name");
+        let text = h.state().app.session.active().unwrap().doc.story(designcraft_doc::StoryId(story)).unwrap().text.clone();
+        assert_eq!(text, "<<Name>>");
+        h.check_accessibility();
     }
 }
 

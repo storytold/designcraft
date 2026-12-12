@@ -151,7 +151,7 @@ fn contact_sheet(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
     Stack::new().id_salt("contact_sheet").fill_width().show(ui, |ui, _| {
         let status = d.s("status");
         if !status.is_empty() {
-            line(ui, &status);
+            line(ui, &tr(&status));
         }
         line(ui, &tr("Place loaded images on new pages, in file order."));
         FieldGroup::new(tr("Place Contact Sheet")).id_salt("contact_sheet_fields").show(ui, |ui, _| {
@@ -194,7 +194,7 @@ fn pdf_import(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> 
         // The reason OK refused a page, which the native window kept to itself.
         let status = d.s("status");
         if !status.is_empty() {
-            line(ui, &status);
+            line(ui, &tr(&status));
         }
         FieldGroup::new(tr("Place PDF")).id_salt("pdf_import_fields").show(ui, |ui, _| {
             field(ui, &page_label, "page", |ui| {

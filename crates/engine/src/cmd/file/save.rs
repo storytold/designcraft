@@ -2,12 +2,19 @@
 use super::DocState;
 #[cfg(not(target_arch = "wasm32"))]
 use super::bytes::from_bytes;
-use super::bytes::{bytes_for_path, with_save_extension};
+use super::bytes::{bytes_for_path, title_from_path, with_save_extension};
 #[cfg(not(target_arch = "wasm32"))]
 use super::open::load_document_fonts;
 #[cfg(test)]
 use super::place::image_place_tests;
-use super::{Arc, EngineError, Result, Session, Value, bad, json, str_param};
+use super::{Arc, Document, EngineError, Result, Session, Value, bad, json, str_param};
+
+/// Undo and redo swap whole documents; the saved file's title stays as it is now.
+pub(crate) fn keep_title(now: &Document, to: &mut Arc<Document>) {
+    if to.title != now.title {
+        Arc::make_mut(to).title.clone_from(&now.title);
+    }
+}
 
 pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc_mut()?;
@@ -24,21 +31,33 @@ pub(super) fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     let linked = crate::cmd::native_links::for_destination(&st.doc, from, destination);
     let links_changed = linked.is_some();
     let mut saved = linked.unwrap_or_else(|| (*st.doc).clone());
+    let title_changed = title_from_path(destination).is_some_and(|title| {
+        if saved.title != title {
+            saved.title = title;
+            true
+        } else {
+            false
+        }
+    });
     crate::cmd::datamerge::refresh_relative_paths(&mut saved, destination);
     // Proxies the background job hasn't made yet are made here, on this thread: the save is
     // synchronous. The document keeps them.
     let proxied = crate::cmd::native_links::with_proxies(&saved, || false);
     let proxies_made = proxied.is_some();
     let saved = proxied.unwrap_or(saved);
-    let changed = links_changed || proxies_made || saved.data_merge != st.doc.data_merge;
+    let changed = links_changed || proxies_made || title_changed || saved.data_merge != st.doc.data_merge;
     let saved = if changed { Arc::new(saved) } else { st.doc.clone() };
     let mut warnings = crate::cmd::native_links::web_save_warnings(&saved);
     let allow_loss = p.get("allowLoss").and_then(Value::as_bool).unwrap_or(false);
     let (bytes, written) = bytes_for_path(&saved, &path, &s.cache, allow_loss)?;
     warnings.extend(written);
     #[cfg(not(target_arch = "wasm32"))]
-    crate::io::write_file(&path, &bytes).map_err(EngineError::Other)?;
+    let (disk_version, _) = s.write_document_disk_version(&path, &bytes)?;
     let st = s.doc_mut()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        st.disk_version = Some(disk_version);
+    }
     // Images saved as links let go of their bytes; linked files resolve against the new file.
     let doc = crate::cmd::native_links::after_save(&saved, destination).map_or(saved, Arc::new);
     if !Arc::ptr_eq(&doc, &st.doc) {
@@ -72,6 +91,9 @@ pub(super) fn file_save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let destination = std::path::Path::new(&path);
     let from = st.path.as_deref().map(std::path::Path::new);
     let mut copy = crate::cmd::native_links::for_destination(&st.doc, from, destination).unwrap_or_else(|| (*st.doc).clone());
+    if let Some(title) = title_from_path(destination) {
+        copy.title = title;
+    }
     crate::cmd::datamerge::refresh_relative_paths(&mut copy, destination);
     if embed {
         crate::cmd::native_links::embed_linked(&mut copy, "file.saveACopy")?;
@@ -84,7 +106,12 @@ pub(super) fn file_save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let (bytes, written) = bytes_for_path(&copy, &path, &s.cache, allow_loss)?;
     warnings.extend(written);
     #[cfg(not(target_arch = "wasm32"))]
-    crate::io::write_file(&path, &bytes).map_err(EngineError::Other)?;
+    {
+        let (disk_version, own) = s.write_document_disk_version(&path, &bytes)?;
+        if own {
+            s.doc_mut()?.disk_version = Some(disk_version);
+        }
+    }
     Ok(json!({"path": path, "bytes": bytes.len(), "warnings": warnings}))
 }
 
@@ -134,11 +161,15 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let bytes = crate::io::read_file(&path).map_err(EngineError::Other)?;
+        let disk_version = crate::disk_version::DiskVersion::read(&path, &bytes)?;
         let mut d = if craft_file_formats::detect(&path, &bytes) == Some(craft_file_formats::Format::Idml) {
             crate::cmd::interchange::import_idml_confined(&bytes, Some(std::path::Path::new(&path))).map_err(|e| EngineError::Other(e.to_string()))?
         } else {
             from_bytes(&bytes)?
         };
+        if let Some(title) = title_from_path(std::path::Path::new(&path)) {
+            d.title = title;
+        }
         // As opened again: the fonts beside it now (unchanged files are shared, not read again),
         // its linked files found again.
         let (fonts, _, _) = load_document_fonts(&mut d, &path);
@@ -147,12 +178,14 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
         let recovery_dir = s.recovery_dir.clone();
         let index = s.active_index().ok_or(EngineError::NoDocument)?;
         let mut fresh = DocState::new(d, Some(path.clone()));
+        fresh.disk_version = Some(disk_version);
         fresh.fonts = fonts;
         fresh.uid = uid;
         crate::cmd::native_links::start(&mut fresh, links);
         // A new state has a revision no state had before, so caches don't show the old document.
         crate::recovery::discard_document(s, index, recovery_dir.as_deref());
-        *s.doc_mut()? = fresh;
+        let old = std::mem::replace(s.doc_mut()?, fresh);
+        s.guard_save_removed_history(old.uid, old.history);
         Ok(json!({"path": path}))
     }
     #[cfg(target_arch = "wasm32")]

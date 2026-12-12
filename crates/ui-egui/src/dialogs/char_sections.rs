@@ -8,21 +8,32 @@ use super::frame_forms::{field, message};
 use super::{CharFields, Dialog};
 use crate::DesignApp;
 use craft_behavior::Mixed;
-use craft_ui_widgets::buttons::ToggleButton;
+use craft_ui_widgets::buttons::{Button, ToggleButton};
 use craft_ui_widgets::choice::{Checkbox, Segmented};
 use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft_ui_widgets::form::FieldGroup;
 use craft_ui_widgets::layout_components::{Row, Stack};
 use craft_ui_widgets::pickers::Select;
-use craft_ui_widgets::text::{NumberField, StepArrows, TextField};
+use craft_ui_widgets::runtime::env::UnitKind;
+use craft_ui_widgets::text::{NumberField, NumberPick, NumberValue, StepArrows, TextField, UnitPlacement};
 use egui::Ui;
 use serde_json::{Value, json};
 
-/// The entry of a sparse picker that unsets the attribute.
+/// The closed face of a sparse picker when the attribute is unset.
 const BLANK: &str = "\u{2014}";
+/// Preset choice ids for [`leading`].
+const LEADING_AUTO: u32 = 1;
+const LEADING_CLEAR: u32 = 2;
+/// Standard point presets offered by the Leading dropdown.
+const LEADING_PRESETS: &[f64] = &[6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 24.0, 36.0, 48.0, 60.0, 72.0];
 
 fn tr(lang: &str, s: &str) -> String {
     crate::i18n::tr(lang, s).to_string()
+}
+
+/// The open-menu label for unsetting an attribute in a sparse form (character style or Find/Change).
+fn sparse_clear_label(lang: &str) -> String {
+    format!("{BLANK} ({})", tr(lang, "Clear"))
 }
 
 /// A number attribute field: what it shows and how it reads.
@@ -34,6 +45,7 @@ struct Spec<'a> {
 }
 
 /// A number attribute; `make` is the value a number gives the attribute. An emptied field of a sparse form unsets it.
+/// Uses committed events only so an unfinished invalid edit (such as `12+`) never leaves its valid prefix in the draft.
 fn number(ui: &mut Ui, d: &mut Dialog, cf: &CharFields, key: &str, spec: Spec<'_>, make: impl Fn(f64) -> Value) {
     let Spec { label, shown, unit, range } = spec;
     let mut field = NumberField::new(label.to_owned(), Bind::given(shown))
@@ -43,10 +55,164 @@ fn number(ui: &mut Ui, d: &mut Dialog, cf: &CharFields, key: &str, spec: Spec<'_
     if let Some(unit) = unit {
         field = field.unit(unit);
     }
-    match field.show(ui).edit.events.landed().copied() {
+    match field.show(ui).edit.events.committed().copied() {
         Some(Some(n)) if n.is_finite() && Some(n) != shown => cf.set(d, key, make(n)),
         Some(None) if cf.sparse && shown.is_some() => cf.set(d, key, Value::Null),
         _ => {}
+    }
+}
+
+/// Leading value in a sparse form: unset (blank), `Auto`, or fixed points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SparseLeading {
+    Unset,
+    Auto,
+    Points(f64),
+}
+
+impl NumberValue for SparseLeading {
+    fn number(&self) -> Option<f64> {
+        match *self {
+            Self::Points(n) => Some(n),
+            Self::Unset | Self::Auto => None,
+        }
+    }
+
+    fn of_number(number: f64) -> Self {
+        Self::Points(number)
+    }
+
+    fn blank() -> Option<Self> {
+        Some(Self::Unset)
+    }
+
+    fn named(&self) -> Option<u32> {
+        match *self {
+            Self::Auto => Some(LEADING_AUTO),
+            Self::Unset | Self::Points(_) => None,
+        }
+    }
+
+    fn from_name(id: u32) -> Option<Self> {
+        match id {
+            LEADING_AUTO => Some(Self::Auto),
+            LEADING_CLEAR => Some(Self::Unset),
+            _ => None,
+        }
+    }
+}
+
+/// Leading value in a non-sparse form (paragraph style): `Auto` or fixed points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FixedLeading {
+    Auto,
+    Points(f64),
+}
+
+impl NumberValue for FixedLeading {
+    fn number(&self) -> Option<f64> {
+        match *self {
+            Self::Points(n) => Some(n),
+            Self::Auto => None,
+        }
+    }
+
+    fn of_number(number: f64) -> Self {
+        Self::Points(number)
+    }
+
+    fn blank() -> Option<Self> {
+        None
+    }
+
+    fn named(&self) -> Option<u32> {
+        match *self {
+            Self::Auto => Some(LEADING_AUTO),
+            Self::Points(_) => None,
+        }
+    }
+
+    fn from_name(id: u32) -> Option<Self> {
+        (id == LEADING_AUTO).then_some(Self::Auto)
+    }
+}
+
+/// Leading field: displays `Auto` (translated) for `Leading::Auto`, blank when unset in sparse forms,
+/// and offers presets (`— (Clear)` in sparse forms, `Auto`, and standard point sizes).
+fn leading(lang: &str, ui: &mut Ui, d: &mut Dialog, cf: &CharFields) {
+    let label = tr(lang, "Leading:");
+    let cur = cf.get(d, "leading");
+    let preset_rows = |clear_checked: Option<bool>| -> Vec<Entry<NumberPick>> {
+        let mut rows = Vec::with_capacity(LEADING_PRESETS.len() + 2);
+        if let Some(checked) = clear_checked {
+            rows.push(Entry::new(NumberPick::Choice(LEADING_CLEAR), sparse_clear_label(lang)).checked(checked));
+        }
+        rows.push(Entry::new(NumberPick::Choice(LEADING_AUTO), tr(lang, "Auto")));
+        rows.extend(LEADING_PRESETS.iter().map(|&v| Entry::new(NumberPick::Number(v), crate::widgets::NumKind::Points { decimals: 3 }.format(v))));
+        rows
+    };
+    if cf.sparse {
+        let current = match cur {
+            v if v["kind"] == "points" => v["value"].as_f64().filter(|n| n.is_finite()).map_or(SparseLeading::Unset, SparseLeading::Points),
+            v if v["kind"] == "auto" => SparseLeading::Auto,
+            _ => SparseLeading::Unset,
+        };
+        let rows = preset_rows(Some(current == SparseLeading::Unset));
+        let mut field = NumberField::named(label, Bind::given(current))
+            .id_salt(("char_number", "leading"))
+            .unit_kind(UnitKind::Points)
+            .range(0.0..=5000.0)
+            .step_arrows(StepArrows::Leading)
+            .presets(&rows);
+        if !matches!(current, SparseLeading::Points(_)) {
+            field = field.unit_placement(UnitPlacement::After);
+        }
+        let out = field.show(ui);
+        let next = out.edit.events.committed().copied().or_else(|| match out.preset {
+            Some(NumberPick::Choice(id)) => SparseLeading::from_name(id),
+            Some(NumberPick::Number(n)) => Some(SparseLeading::Points(n.clamp(0.0, 5000.0))),
+            _ => None,
+        });
+        if let Some(next) = next
+            && next != current
+        {
+            match next {
+                SparseLeading::Unset => cf.set(d, "leading", Value::Null),
+                SparseLeading::Auto => cf.set(d, "leading", json!({"kind": "auto"})),
+                SparseLeading::Points(n) if n.is_finite() => cf.set(d, "leading", json!({"kind": "points", "value": n})),
+                SparseLeading::Points(_) => {}
+            }
+        }
+    } else {
+        let current = match cur {
+            v if v["kind"] == "points" => v["value"].as_f64().filter(|n| n.is_finite()).map_or(FixedLeading::Auto, FixedLeading::Points),
+            _ => FixedLeading::Auto,
+        };
+        let rows = preset_rows(None);
+        let mut field = NumberField::named(label, Bind::given(current))
+            .id_salt(("char_number", "leading"))
+            .unit_kind(UnitKind::Points)
+            .range(0.0..=5000.0)
+            .step_arrows(StepArrows::Leading)
+            .presets(&rows);
+        if !matches!(current, FixedLeading::Points(_)) {
+            field = field.unit_placement(UnitPlacement::After);
+        }
+        let out = field.show(ui);
+        let next = out.edit.events.committed().copied().or_else(|| match out.preset {
+            Some(NumberPick::Choice(id)) => FixedLeading::from_name(id),
+            Some(NumberPick::Number(n)) => Some(FixedLeading::Points(n.clamp(0.0, 5000.0))),
+            _ => None,
+        });
+        if let Some(next) = next
+            && next != current
+        {
+            match next {
+                FixedLeading::Auto => cf.set(d, "leading", json!({"kind": "auto"})),
+                FixedLeading::Points(n) if n.is_finite() => cf.set(d, "leading", json!({"kind": "points", "value": n})),
+                FixedLeading::Points(_) => {}
+            }
+        }
     }
 }
 
@@ -57,12 +223,12 @@ fn scaled(ui: &mut Ui, d: &mut Dialog, cf: &CharFields, key: &str, label: &str, 
     number(ui, d, cf, key, Spec { label, shown, unit: Some(unit), range }, |n| json!(n / scale));
 }
 
-/// An attribute chosen from `options` (value, caption); a sparse form also has a blank entry.
-pub(super) fn choice(ui: &mut Ui, d: &mut Dialog, cf: &CharFields, key: &str, label: &str, options: &[(Value, String)]) {
+/// An attribute chosen from `options` (value, caption); a sparse form also has a clear entry.
+pub(super) fn choice(lang: &str, ui: &mut Ui, d: &mut Dialog, cf: &CharFields, (key, label): (&str, &str), options: &[(Value, String)]) {
     let current = cf.get(d, key);
     let mut entries: Vec<Entry<i32>> = Vec::new();
     if cf.sparse {
-        entries.push(Entry::new(-1, BLANK));
+        entries.push(Entry::new(-1, sparse_clear_label(lang)).closed_label(BLANK));
     }
     entries.extend(options.iter().enumerate().map(|(at, (_, caption))| Entry::new(at as i32, caption.clone())));
     let at = options.iter().position(|(value, _)| *value == current).map(|at| at as i32).or_else(|| (cf.sparse && current.is_null()).then_some(-1));
@@ -90,10 +256,18 @@ fn toggle(ui: &mut Ui, d: &mut Dialog, cf: &CharFields, key: &str, label: &str) 
 }
 
 /// A swatch attribute; `text_color` names the "" entry (the text's own colour).
-fn swatch(ui: &mut Ui, d: &mut Dialog, cf: &CharFields, doc: &designcraft_doc::Document, key: &str, label: &str, text_color: Option<String>) {
+fn swatch(
+    lang: &str,
+    ui: &mut Ui,
+    d: &mut Dialog,
+    cf: &CharFields,
+    doc: &designcraft_doc::Document,
+    (key, label): (&str, &str),
+    text_color: Option<String>,
+) {
     let mut options: Vec<(Value, String)> = text_color.map(|caption| (json!(""), caption)).into_iter().collect();
     options.extend(doc.swatches.iter().map(|w| (json!(w.name), w.name.clone())));
-    choice(ui, d, cf, key, label, &options);
+    choice(lang, ui, d, cf, (key, label), &options);
 }
 
 /// Basic Character Formats: font, size, leading, kerning, tracking, case, position and the underline, strikethrough,
@@ -124,18 +298,28 @@ pub(crate) fn basic(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharField
             field(ui, &tr(lang, "Font Family:"), "font_family", |ui| {
                 let mut entries: Vec<Entry<String>> = Vec::new();
                 if cf.sparse {
-                    entries.push(Entry::new(String::new(), BLANK));
+                    entries.push(Entry::new(String::new(), sparse_clear_label(lang)).closed_label(BLANK));
                 }
                 entries.extend(menu.iter().map(|f| Entry::new(f.family.clone(), f.label(english).to_owned())));
-                let out = Select::new(tr(lang, "Font Family:"), Bind::given(family.clone()), &entries)
-                    .searchable()
-                    .no_matches(tr(lang, "No fonts match"))
-                    .keeps_name(true)
-                    .id_salt("char_font_family")
-                    .show(ui);
-                if let Some(picked) = out.events.committed().cloned().filter(|picked| *picked != family) {
-                    cf.set(d, "fontFamily", if picked.is_empty() { Value::Null } else { json!(picked) });
-                }
+                Row::new().id_salt("char_font_family_row").show(ui, |ui, _| {
+                    let mut select = Select::new(tr(lang, "Font Family:"), Bind::given(family.clone()), &entries)
+                        .searchable()
+                        .no_matches(tr(lang, "No fonts match"))
+                        .keeps_name(true)
+                        .id_salt("char_font_family");
+                    if cf.sparse {
+                        select = select.search_kept(String::is_empty);
+                    }
+                    let out = select.show(ui);
+                    if let Some(picked) = out.events.committed().cloned().filter(|picked| *picked != family) {
+                        cf.set(d, "fontFamily", if picked.is_empty() { Value::Null } else { json!(picked) });
+                    }
+                    // Opening a virtualized font list reveals the selected family and scrolls row 0
+                    // (`— (Clear)`) out of view, so offer a direct Clear button while a family is set.
+                    if cf.sparse && !family.is_empty() && Button::new(tr(lang, "Clear")).id_salt("char_font_family_clear").show(ui).clicked() {
+                        cf.set(d, "fontFamily", Value::Null);
+                    }
+                });
             });
             field(ui, &tr(lang, "Font Style:"), "font_style", |ui| {
                 if cf.sparse && family.is_empty() {
@@ -148,7 +332,7 @@ pub(crate) fn basic(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharField
                     let _ = fonts.face(&family, &style);
                     let mut entries: Vec<Entry<String>> = Vec::new();
                     if cf.sparse {
-                        entries.push(Entry::new(String::new(), BLANK));
+                        entries.push(Entry::new(String::new(), sparse_clear_label(lang)).closed_label(BLANK));
                     }
                     entries.extend(fonts.styles(&family).into_iter().map(|s| Entry::new(s.clone(), s)));
                     let out = Select::new(tr(lang, "Font Style:"), Bind::given(style.clone()), &entries)
@@ -161,27 +345,14 @@ pub(crate) fn basic(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharField
                 }
             });
             field(ui, &tr(lang, "Size:"), "size", |ui| scaled(ui, d, cf, "size", &tr(lang, "Size:"), ("pt", 1.0), (0.1, 1296.0)));
-            field(ui, &tr(lang, "Leading:"), "leading", |ui| {
-                let shown = match cf.get(d, "leading") {
-                    v if v["kind"] == "points" => v["value"].as_f64(),
-                    _ => None,
-                };
-                number(
-                    ui,
-                    d,
-                    cf,
-                    "leading",
-                    Spec { label: &tr(lang, "Leading:"), shown, unit: Some("pt"), range: (0.0, 5000.0) },
-                    |n| json!({"kind": "points", "value": n}),
-                );
-            });
-            field(ui, &tr(lang, "Kerning:"), "kerning", |ui| choice(ui, d, cf, "kerning", &tr(lang, "Kerning:"), &kerning));
+            field(ui, &tr(lang, "Leading:"), "leading", |ui| leading(lang, ui, d, cf));
+            field(ui, &tr(lang, "Kerning:"), "kerning", |ui| choice(lang, ui, d, cf, ("kerning", &tr(lang, "Kerning:")), &kerning));
             field(ui, &tr(lang, "Tracking:"), "tracking", |ui| {
                 let shown = cf.get(d, "tracking").as_f64();
                 number(ui, d, cf, "tracking", Spec { label: &tr(lang, "Tracking:"), shown, unit: None, range: (-1000.0, 10000.0) }, |n| json!(n));
             });
-            field(ui, &tr(lang, "Case:"), "case", |ui| choice(ui, d, cf, "capitalization", &tr(lang, "Case:"), &cases));
-            field(ui, &tr(lang, "Position:"), "position", |ui| choice(ui, d, cf, "position", &tr(lang, "Position:"), &positions));
+            field(ui, &tr(lang, "Case:"), "case", |ui| choice(lang, ui, d, cf, ("capitalization", &tr(lang, "Case:")), &cases));
+            field(ui, &tr(lang, "Position:"), "position", |ui| choice(lang, ui, d, cf, ("position", &tr(lang, "Position:")), &positions));
         });
         for (key, caption) in [("underline", "Underline"), ("ligatures", "Ligatures"), ("strikethrough", "Strikethrough"), ("noBreak", "No Break")] {
             toggle(ui, d, cf, key, &tr(lang, caption));
@@ -207,9 +378,9 @@ pub(crate) fn advanced(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharFi
                 scaled(ui, d, cf, "baselineShift", &tr(lang, "Baseline Shift:"), ("pt", 1.0), (-5000.0, 5000.0))
             });
             field(ui, &tr(lang, "Skew:"), "skew", |ui| scaled(ui, d, cf, "skew", &tr(lang, "Skew:"), ("\u{b0}", 1.0), (-85.0, 85.0)));
-            field(ui, &tr(lang, "Language:"), "language", |ui| choice(ui, d, cf, "language", &tr(lang, "Language:"), &languages));
+            field(ui, &tr(lang, "Language:"), "language", |ui| choice(lang, ui, d, cf, ("language", &tr(lang, "Language:")), &languages));
             // Digits (World-Ready): Farsi draws 0-9 as Persian digits.
-            field(ui, &tr(lang, "Digits:"), "digits", |ui| choice(ui, d, cf, "digits", &tr(lang, "Digits:"), &digits));
+            field(ui, &tr(lang, "Digits:"), "digits", |ui| choice(lang, ui, d, cf, ("digits", &tr(lang, "Digits:")), &digits));
         });
     });
 }
@@ -227,7 +398,7 @@ pub(crate) fn color(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharField
         let stroke = d.s("colorTarget") == "stroke";
         let key = if stroke { "stroke" } else { "fill" };
         FieldGroup::new(tr(lang, "Character Color")).id_salt(("char_color_fields", key)).show(ui, |ui, _| {
-            field(ui, &tr(lang, "Color:"), "swatch", |ui| swatch(ui, d, cf, doc, key, &tr(lang, "Color:"), None));
+            field(ui, &tr(lang, "Color:"), "swatch", |ui| swatch(lang, ui, d, cf, doc, (key, &tr(lang, "Color:")), None));
             field(ui, &tr(lang, "Tint:"), "tint", |ui| {
                 scaled(ui, d, cf, if stroke { "strokeTint" } else { "fillTint" }, &tr(lang, "Tint:"), ("%", 100.0), (0.0, 100.0))
             });
@@ -297,7 +468,7 @@ pub(crate) fn line(app: &DesignApp, ui: &mut Ui, d: &mut Dialog, cf: &CharFields
                     scaled(ui, d, cf, &format!("{key}Offset"), &tr(lang, "Offset:"), ("pt", 1.0), (-800.0, 800.0))
                 });
                 field(ui, &tr(lang, "Color:"), "color", |ui| {
-                    swatch(ui, d, cf, doc, &format!("{key}Color"), &tr(lang, "Color:"), Some(tr(lang, "(Text Color)")))
+                    swatch(lang, ui, d, cf, doc, (&format!("{key}Color"), &tr(lang, "Color:")), Some(tr(lang, "(Text Color)")))
                 });
                 field(ui, &tr(lang, "Tint:"), "tint", |ui| scaled(ui, d, cf, &format!("{key}Tint"), &tr(lang, "Tint:"), ("%", 100.0), (0.0, 100.0)));
             });

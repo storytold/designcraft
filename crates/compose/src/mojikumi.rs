@@ -36,9 +36,21 @@ fn eligible(g: &Glyph) -> bool {
         && !matches!(g.ch, '\u{e000}'..='\u{e1ff}')
 }
 fn em(g: &Glyph) -> f64 {
+    // A tate-chu-yoko group's em: its glyphs may be narrowed to fit it.
+    if let Some([_, _, em]) = g.tcy {
+        return em;
+    }
     // Actual scaled em, including vertical and composite-font scaling.
     g.face.units_per_em() * if g.upright { g.sy } else { g.sx }
 }
+/// The character class a glyph is spaced as. A tate-chu-yoko group is one ideograph, whatever
+/// it holds (InDesign, observed: no aki between an ideograph and the digits of a group, and the
+/// aki an ideograph takes before roman text after one).
+fn spaced_as(g: &Glyph) -> i16 {
+    if g.tcy.is_some() { IDEOGRAPH } else { rules::class(g.rendered_char) }
+}
+/// The class of an ideograph ([`rules::class`]).
+const IDEOGRAPH: i16 = 12;
 
 pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
     let Ok(Some(table)) = Rules::resolve(styles, name) else { return };
@@ -48,8 +60,11 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
     let mut start = 0;
     while start < glyphs.len() {
         let byte = glyphs[start].byte;
+        // A tate-chu-yoko group is one cluster: [`crate::shape::collapse_tcy`] sets a run of
+        // marked glyphs as one group.
+        let tcy = glyphs[start].tcy.is_some();
         let mut end = start + 1;
-        while end < glyphs.len() && glyphs[end].byte == byte {
+        while end < glyphs.len() && (glyphs[end].byte == byte || (tcy && glyphs[end].tcy.is_some())) {
             end += 1;
         }
         clusters.push((start, end));
@@ -60,7 +75,7 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
         if !cluster.iter().any(eligible) {
             continue;
         }
-        let class = rules::class(cluster[0].rendered_char);
+        let class = spaced_as(&cluster[0]);
         let unit = em(&cluster[0]);
         let body: f64 = cluster.iter().map(|g| g.moji.body).sum();
         for g in cluster.iter_mut() {
@@ -89,7 +104,7 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
         if !glyphs[start].moji.active {
             continue;
         }
-        let class = rules::class(glyphs[start].rendered_char);
+        let class = spaced_as(&glyphs[start]);
         let unit = em(&glyphs[start]);
         let mut gap = Aki::default();
         if let Some(&(next, _)) = clusters.get(index + 1)
@@ -97,12 +112,7 @@ pub fn apply(glyphs: &mut [Glyph], styles: &Styles, name: &str) {
             && !glyphs[end - 1].moji.explicit_after
             && !glyphs[next].moji.explicit_before
         {
-            gap = table.pair_with_bodies(
-                class,
-                rules::class(glyphs[next].rendered_char),
-                glyphs[end - 1].moji.blank_after,
-                glyphs[next].moji.blank_before,
-            );
+            gap = table.pair_with_bodies(class, spaced_as(&glyphs[next]), glyphs[end - 1].moji.blank_after, glyphs[next].moji.blank_before);
         }
         let width: f64 = glyphs[start..end].iter().map(|g| g.adv).sum();
         let g = &mut glyphs[end - 1];

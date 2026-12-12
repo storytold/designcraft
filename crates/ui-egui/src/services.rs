@@ -85,8 +85,8 @@ pub struct Services {
     /// The pointer's place on the screen, asked when a file is dropped: a file dragged in from
     /// another application brings no pointer events with it (winit reports none during a drag on
     /// macOS), so without it a drop can't tell which frame it landed on. `None`: a drop without
-    /// pointer events fills no frame: an image loads the place cursor, and other files land in the
-    /// middle of the view (`canvas::drop_point`).
+    /// pointer events fills no frame. A single image dropped on the main window loads the place
+    /// cursor instead; other graphics use the middle of the view (`canvas::drop_point`).
     pub pointer: Option<PointerFn>,
     /// Documents the person opens (File › Open, Open Recent, a drop, the operating system) are
     /// read on a worker thread while the UI keeps running, with "Opening …" in the status line.
