@@ -1404,15 +1404,27 @@ impl Document {
     /// thread opens again (#2364). The story keeps its text; with no frame left it is unplaced,
     /// as Preflight reports it, rather than lost.
     pub fn drop_dangling_story_frames(&mut self) {
-        let owned_by = |d: &Self, frame: ItemId, story: StoryId| {
-            d.item(frame).or_else(|| d.anchored_item(frame)).and_then(Item::text_frame).is_some_and(|t| t.story == story)
-        };
-        // One pass per story: a hostile file can thread many missing ids into one story.
+        // Every item's text-frame story by id, built once so each threaded frame is a lookup, not
+        // a search of the document (a hostile file can thread very many ids): spread and parent
+        // items first, then anchored ones for ids not found there, the first of an id winning.
+        let mut frame_story: std::collections::HashMap<ItemId, Option<StoryId>> = std::collections::HashMap::new();
+        for sp in self.spreads.iter().chain(self.parents.iter()) {
+            for it in &sp.items {
+                it.walk(&mut |i| {
+                    frame_story.entry(i.id).or_insert_with(|| i.text_frame().map(|t| t.story));
+                });
+            }
+        }
+        let mut anchored: std::collections::HashMap<ItemId, Option<StoryId>> = std::collections::HashMap::new();
+        for (_, item) in self.anchored_items() {
+            anchored.entry(item.id).or_insert_with(|| item.text_frame().map(|t| t.story));
+        }
+        let owned_by = |frame: ItemId, story: StoryId| frame_story.get(&frame).or_else(|| anchored.get(&frame)).is_some_and(|s| *s == Some(story));
         let kept: Vec<(StoryId, Vec<ItemId>)> = self
             .stories
             .iter()
             .filter_map(|(sid, st)| {
-                let kept: Vec<ItemId> = st.frames.iter().copied().filter(|f| owned_by(self, *f, *sid)).collect();
+                let kept: Vec<ItemId> = st.frames.iter().copied().filter(|f| owned_by(*f, *sid)).collect();
                 (kept.len() < st.frames.len()).then_some((*sid, kept))
             })
             .collect();
