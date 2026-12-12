@@ -1,6 +1,6 @@
 # DesignCraft architecture
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-15 · **Change:** minor (pull-request and main-branch quality gate; recovery writes on a background thread, streamed to disk) · **Target:** Adobe InDesign 2026
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-15 · **Change:** minor (pull-request and main-branch quality gate; recovery writes on a background thread, streamed to disk; Pages-panel thumbnails off the interface thread) · **Target:** Adobe InDesign 2026
 
 How DesignCraft is built today. The design notes behind it are in `plan/architecture.md`
 (local, gitignored); this file describes what the code on `main` does. Agents: AGENTS.md has the
@@ -122,6 +122,7 @@ the shared workflow on every pull request and push to `main`. The gate can also 
 | Date | Change | Summary |
 |---|---|---|
 | 2026-11-15 | trivial | Quality gates describe the existing shared CI workflow on every pull request and push to main |
+| 2026-10-27 | minor | Pages-panel thumbnails are drawn on a background thread, for the rows on screen only |
 | 2026-10-27 | minor | Recovery writes off the interface thread, streamed to disk; a snapshot still being written when its document is saved, reverted or closed is cancelled |
 | 2026-10-12 | minor | Documented cancelable Dock Quit through the native event-loop boundary |
 | 2026-10-12 | minor | Documented orderly native exit recovery and the remaining cancelable Dock Quit gap |

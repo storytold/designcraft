@@ -16,6 +16,7 @@ mod hostile;
 mod index_sort;
 mod liquid_guides;
 mod object_styles;
+mod override_pairs;
 mod rtl_binding;
 mod spread_rotation;
 mod variables;
@@ -1309,7 +1310,7 @@ fn round_trips_overridden_parent_items() {
 /// #2896: InDesign reads a page's `OverrideList` two ids at a time, the parent item and then the
 /// item that overrides it; a list of parent items alone crashed InDesign when it opened the file.
 /// Each overridden parent item is paired with its local copy on that page, and one whose
-/// override was deleted with an id nothing else in the package uses.
+/// override was deleted with n in the copy slot, as InDesign writes it.
 #[test]
 fn override_lists_pair_each_parent_item_with_its_override() {
     // Page 1 on a spread of its own, pages 2 and 3 facing.
@@ -1319,7 +1320,8 @@ fn override_lists_pair_each_parent_item_with_its_override() {
     let px = d.parents[ppi].pages[ppage].x;
     let parent = |d: &mut Document, y: f64| {
         let id = designcraft_doc::ItemId(d.alloc());
-        let item = designcraft_doc::Item::new(id, lid, Shape::Rectangle, shapes::rectangle(Rect::new(px + 40.0, y, px + 200.0, y + 60.0)));
+        let mut item = designcraft_doc::Item::new(id, lid, Shape::Rectangle, shapes::rectangle(Rect::new(px + 40.0, y, px + 200.0, y + 60.0)));
+        item.name = format!("parent-{y}");
         d.insert_item(SpreadRef::Parent(ppi), item.clone(), None).unwrap();
         item
     };
@@ -1334,6 +1336,7 @@ fn override_lists_pair_each_parent_item_with_its_override() {
         copy.id = designcraft_doc::ItemId(d.alloc());
         copy.xf = designcraft_geom::Affine::translate((d.spreads[si].pages[pi].x - px, 0.0)) * copy.xf;
         copy.overrides = Some(kept.id);
+        copy.name = format!("copy-{}", si + pi + 1);
         copies[si + pi] = format!("u{:x}", copy.id.0);
         d.insert_item(SpreadRef::Doc(si), copy, None).unwrap();
         std::sync::Arc::make_mut(&mut d.spreads[si]).pages[pi].overridden.push(kept.id);
@@ -1362,10 +1365,8 @@ fn override_lists_pair_each_parent_item_with_its_override() {
         let e = element(&spreads, copy).unwrap_or_else(|| panic!("page {page}: {copy} is an item on the spread"));
         assert!(e.contains(&format!("OverriddenPageItem=\"{}\"", list[0])), "page {page}: {e}");
     }
-    // The deleted override's id is used nowhere else in the package.
-    let all = zip_text(&bytes, "");
-    let orphan = &lists[0][3];
-    assert_eq!(all.matches(orphan.as_str()).count(), 1, "{orphan} appears only in the list");
+    // A deleted override uses InDesign's sentinel, not an unresolved copy id.
+    assert_eq!(lists[0][3], "n");
 
     // Read back, each page lists its parent items, as before.
     let back = import_idml(&bytes).unwrap();
@@ -1373,6 +1374,7 @@ fn override_lists_pair_each_parent_item_with_its_override() {
     assert_eq!(back.spreads[0].pages[0].overridden, ids);
     assert_eq!(back.spreads[1].pages[0].overridden, ids[..1]);
     assert_eq!(back.spreads[1].pages[1].overridden, ids[..1]);
+    assert_eq!(override_pairs::exported_pairs(&export_idml(&back)), override_pairs::exported_pairs(&bytes), "parent/copy pairs survive reallocation");
 }
 
 /// #2896: a copy inside a group is paired on the page under its own centre, not the group's, and a

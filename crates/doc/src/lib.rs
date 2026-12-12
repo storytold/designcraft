@@ -23,6 +23,7 @@ mod edit;
 pub mod endnotes;
 pub mod file_info;
 pub mod flex;
+pub mod generated;
 pub mod ids;
 pub mod index;
 pub mod item;

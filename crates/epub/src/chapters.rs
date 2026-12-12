@@ -3,6 +3,7 @@ use super::html::Block;
 #[cfg(test)]
 use super::markup::xml_text;
 use super::*;
+use designcraft_doc::generated::{ListLabels, MAX_GENERATED_BYTES, StoryXrefs, XrefTargets};
 
 /// Whether an EPUB chapter file starts before a paragraph of `style` (Split Document): never
 /// when it's off, before each paragraph of the one style it names, or before each paragraph of
@@ -90,7 +91,13 @@ pub(crate) fn heading_level(tag: &str) -> Option<u8> {
 /// reading order, or, in a document without headings, each story's first paragraph (level 1).
 pub(crate) fn toc_entries(doc: &Document, order: &[Block]) -> Vec<(String, String, u8)> {
     let pc = para_classes(&doc.styles);
-    let label = |t: &str| -> String { t.chars().filter(|c| !('\u{E000}'..='\u{E0FF}').contains(c)).take(80).collect::<String>().trim().to_string() };
+    let label = |t: &str| -> String {
+        let shown = t.chars().filter(|c| !('\u{E000}'..='\u{E0FF}').contains(c)).map(|c| if c == '\t' { ' ' } else { c });
+        shown.take(80).collect::<String>().trim().to_string()
+    };
+    let starts = doc.number_starts();
+    let mut left = MAX_GENERATED_BYTES;
+    let targets = XrefTargets::new(doc);
     let mut headings = Vec::new();
     let mut firsts = Vec::new();
     for (k, b) in order.iter().enumerate() {
@@ -101,16 +108,28 @@ pub(crate) fn toc_entries(doc: &Document, order: &[Block]) -> Vec<(String, Strin
         }
         let Some(st) = doc.story(*sid) else { continue };
         let spans = doc.visible_spans(st);
-        let first = st.para_ranges().into_iter().map(|r| label(&Document::visible_text(st, &spans, r))).find(|t| !t.is_empty()).unwrap_or_default();
-        if !first.is_empty() {
-            firsts.push((format!("s{k}"), first, 1));
-        }
-        for (pi, r) in st.para_ranges().iter().enumerate() {
+        let ranges = st.para_ranges();
+        let mut labels = ListLabels::new(doc, st, &ranges);
+        let xrefs = StoryXrefs::new(st);
+        let mut first = true;
+        for (pi, r) in ranges.iter().enumerate() {
             let Some(pf) = st.paras.get(pi) else { continue };
             let (tag, _) = export_mapping(&doc.styles, &pf.style, false, &pc);
-            let Some(level) = heading_level(tag).filter(|l| *l <= 3) else { continue };
-            let text = label(&Document::visible_text(st, &spans, r.clone()));
-            if !text.is_empty() {
+            let level = heading_level(tag).filter(|l| *l <= 3);
+            let number = labels.next(pi, r, first || level.is_some(), &|| &starts);
+            if !first && level.is_none() {
+                continue;
+            }
+            let text = xrefs.visible_text(&targets, &spans, r.clone(), &|| &starts, &mut left);
+            if label(&text).is_empty() {
+                continue;
+            }
+            let text = label(&(number.unwrap_or_default() + &text));
+            if first {
+                firsts.push((format!("s{k}"), text.clone(), 1));
+                first = false;
+            }
+            if let Some(level) = level {
                 headings.push((format!("s{k}-p{pi}"), text, level));
             }
         }
