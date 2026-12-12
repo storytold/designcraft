@@ -329,7 +329,7 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
     let Some(&v) = app.view() else { return };
     let xf = Xf::new(rect, &v);
     let doc = st.doc.clone();
-    let mut layout = CanvasLayout::new(&doc, st.editing_parents);
+    let mut layout = st.canvas_layout();
     if presenting && let Some(cur) = current_slot(app, &layout) {
         layout.slots = layout.slots.get(cur).copied().into_iter().collect();
     }
@@ -369,6 +369,11 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         }
     }
     if !preview {
+        // Each spread (page or parent) is bounded by its own pasteboard, symbolised by a darker line.
+        let pb_stroke = Stroke::new(hair, t.pasteboard_border);
+        for slot in layout.slots.iter().filter(|slot| in_view(&xf, clip, slot.pasteboard, 2.0)) {
+            painter.rect_stroke(xf.rect(slot.pasteboard), 0.0, pb_stroke, StrokeKind::Middle);
+        }
         let drag = ui.data(|d| d.get_temp::<GuideDrag>(egui::Id::unique(GUIDE_DRAG)));
         let press = ui.data(|d| d.get_temp::<GuidePress>(egui::Id::unique(GUIDE_PRESS)));
         let moving = drag.as_ref().zip(press).and_then(|(g, press)| moving_guides(app, &xf, rect, g, press));

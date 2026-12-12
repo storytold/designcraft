@@ -1,6 +1,6 @@
 use super::rulers::ruler_pieces_of;
 use super::view::current_slot;
-use super::{CanvasLayout, DRect, DesignApp, Document, GuideSel, Overlay, Point, Pos2, Rect, SpreadRef, SpreadSlot, Xf, json, pos2};
+use super::{DRect, DesignApp, Document, GuideSel, Overlay, Point, Pos2, Rect, SpreadRef, SpreadSlot, Xf, json, pos2};
 
 pub(super) const GUIDE_DRAG: &str = "canvas_guide_drag";
 
@@ -53,7 +53,7 @@ pub(super) fn readout_at(p: Pos2, size: egui::Vec2, area: Rect) -> Pos2 {
 pub(super) fn guide_measure(app: &DesignApp, xf: &Xf, g: &GuideDrag) -> Option<(&'static str, f64, designcraft_geom::Unit)> {
     let p = g.at?;
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     // Measured where the guide is dropped (`guide_drag`): its snapped spot, on the spread under
     // the pointer, as the rulers measure that spread, not the one in the middle of the view.
     let (c, slot) = match guide_spot(app, xf, g) {
@@ -102,7 +102,7 @@ pub(super) struct GuideSpot {
 pub(super) fn guide_spot(app: &DesignApp, xf: &Xf, g: &GuideDrag) -> Option<GuideSpot> {
     let p = g.at?;
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     let (r, pointer) = layout.spread_at(xf.to_canvas(p))?;
     let spot = |sp: Point, marks: Vec<Overlay>| GuideSpot { spread: r, pointer, sp, screen: xf.to_screen(layout.to_canvas(r, sp)), marks };
     if g.mods.command || g.from.is_some_and(|(from, _, _)| from != r) {
@@ -195,26 +195,25 @@ pub(super) fn ruler_tick_of(doc: &Document, slot: &SpreadSlot, orientation: desi
 /// The guide under a screen point (within 3 px), as (spread, page, index, orientation).
 pub(super) fn guide_at(app: &DesignApp, xf: &Xf, p: Pos2) -> Option<(designcraft_doc::SpreadRef, usize, usize, designcraft_doc::Orientation)> {
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     let cp = xf.to_canvas(p);
     let tol = 3.0 / xf.zoom;
-    for slot in &layout.slots {
-        let sp = st.doc.spread(slot.spread)?;
-        let local = slot.to_spread(cp);
-        for (pi, pg) in sp.pages.iter().enumerate() {
-            let pr = if pg.guides.iter().any(|g| g.spread) { slot.xf.inverse().transform_rect_bbox(layout.pasteboard) } else { pg.bounds() };
-            for (gi, g) in pg.guides.iter().enumerate() {
-                if !g.editable_in(&st.doc) {
-                    continue;
-                }
-                let r = if g.spread { pr } else { pg.bounds() };
-                let hit = match g.orientation {
-                    designcraft_doc::Orientation::Horizontal => (local.y - g.position).abs() <= tol && local.x >= r.x0 && local.x <= r.x1,
-                    designcraft_doc::Orientation::Vertical => (local.x - g.position).abs() <= tol && local.y >= r.y0 - tol && local.y <= r.y1 + tol,
-                };
-                if hit && !g.locked {
-                    return Some((slot.spread, pi, gi, g.orientation));
-                }
+    let (sr, local) = layout.spread_containing(cp, tol)?;
+    let slot = layout.slot(sr)?;
+    let sp = st.doc.spread(sr)?;
+    let spread_pb = slot.xf.inverse().transform_rect_bbox(slot.pasteboard);
+    for (pi, pg) in sp.pages.iter().enumerate() {
+        for (gi, g) in pg.guides.iter().enumerate() {
+            if !g.editable_in(&st.doc) {
+                continue;
+            }
+            let r = if g.spread { spread_pb } else { pg.bounds() };
+            let hit = match g.orientation {
+                designcraft_doc::Orientation::Horizontal => (local.y - g.position).abs() <= tol && local.x >= r.x0 && local.x <= r.x1,
+                designcraft_doc::Orientation::Vertical => (local.x - g.position).abs() <= tol && local.y >= r.y0 - tol && local.y <= r.y1 + tol,
+            };
+            if hit && !g.locked {
+                return Some((sr, pi, gi, g.orientation));
             }
         }
     }
@@ -374,7 +373,7 @@ pub(super) fn guide_drag_delta(app: &DesignApp, xf: &Xf, g: &GuideDrag, origin: 
     }
     let sp = spot.sp;
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     let start = layout.slot(r)?.to_spread(xf.to_canvas(origin));
     let at = st.doc.spread(r)?.pages.get(pi)?.guides.get(gi)?.position;
     let (dx, dy) = match g.orientation {
@@ -408,7 +407,7 @@ pub(super) fn moving_guides(app: &DesignApp, xf: &Xf, rect: Rect, g: &GuideDrag,
 
 fn with_selection_ctx<T>(app: &DesignApp, xf: &Xf, f: impl FnOnce(&designcraft_tools::ToolContext<'_>) -> T) -> Option<T> {
     let st = app.session.active()?;
-    let layout = CanvasLayout::new(&st.doc, st.editing_parents);
+    let layout = st.canvas_layout();
     let vi = app.view_info();
     let cx = designcraft_tools::ToolContext {
         doc: &st.doc,

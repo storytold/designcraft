@@ -58,27 +58,32 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
     let parent_items = doc.parents.iter().any(|p| !p.items.is_empty());
     for slot in &layout.slots {
         let Some(sp) = doc.spread(slot.spread) else { continue };
+        let slot_clip = xf.rect(slot.pasteboard).intersect(clip);
+        if !slot_clip.is_positive() {
+            continue;
+        }
+        let painter = painter.with_clip_rect(slot_clip);
         let a = slot.xf;
         // Parent items on document pages, and base parents' items on a parent spread: dotted edges.
         for pi in (0..sp.pages.len()).filter(|_| parent_items) {
             for shown in doc.shown_parent_items(slot.spread, pi) {
                 let it = shown.item;
                 let shifted = a * Affine::translate((shown.dx, 0.0));
-                if !in_view(xf, clip, shifted.transform_rect_bbox(it.bounds()), EDGE_MARGIN) {
+                if !in_view(xf, slot_clip, shifted.transform_rect_bbox(it.bounds()), EDGE_MARGIN) {
                     continue;
                 }
                 let col = doc.layer(it.layer).map(|l| c32(l.color)).unwrap_or(Color32::LIGHT_BLUE);
                 for poly in path_screen(it, xf, shifted) {
                     for w in poly.windows(2) {
-                        dashed(painter, w[0], w[1], Stroke::new(hair(painter), col.gamma_multiply(0.8)), 2.0, 2.0);
+                        dashed(&painter, w[0], w[1], Stroke::new(hair(&painter), col.gamma_multiply(0.8)), 2.0, 2.0);
                     }
                 }
             }
         }
         let seen: Vec<&std::sync::Arc<Item>> =
-            sp.items.iter().filter(|it| reach(it, 0).is_none_or(|r| in_view(xf, clip, a.transform_rect_bbox(r), EDGE_MARGIN))).collect();
+            sp.items.iter().filter(|it| reach(it, 0).is_none_or(|r| in_view(xf, slot_clip, a.transform_rect_bbox(r), EDGE_MARGIN))).collect();
         for it in &seen {
-            draw_item_edges(painter, xf, doc, &app.session.cache, it, a);
+            draw_item_edges(&painter, xf, doc, &app.session.cache, it, a);
         }
         // Every overset frame, selected or not and inside groups too, shows its red mark at the
         // out port (InDesign shows it only on the selected frame; a report in Preflight is easy
@@ -87,7 +92,7 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
             let c = xf.to_screen(c);
             let s = designcraft_tools::thread::PORT_SIZE_PX as f32;
             painter.rect_filled(Rect::from_center_size(c, vec2(s, s)), 0.0, Color32::WHITE);
-            painter.rect_stroke(Rect::from_center_size(c, vec2(s, s)), 0.0, Stroke::new(hair(painter), layer_color(doc, it)), StrokeKind::Inside);
+            painter.rect_stroke(Rect::from_center_size(c, vec2(s, s)), 0.0, Stroke::new(hair(&painter), layer_color(doc, it)), StrokeKind::Inside);
             let red = Color32::from_rgb(230, 20, 20);
             painter.line_segment([c - vec2(2.5, 0.0), c + vec2(2.5, 0.0)], Stroke::new(1.5, red));
             painter.line_segment([c - vec2(0.0, 2.5), c + vec2(0.0, 2.5)], Stroke::new(1.5, red));
@@ -96,7 +101,7 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
         if app.ui.tagged_frames {
             for top in &sp.items {
                 top.walk(&mut |it: &Item| {
-                    if it.xml_tag.is_empty() || !in_view(xf, clip, (a * it.xf).transform_rect_bbox(it.inner_bounds()), EDGE_MARGIN) {
+                    if it.xml_tag.is_empty() || !in_view(xf, slot_clip, (a * it.xf).transform_rect_bbox(it.inner_bounds()), EDGE_MARGIN) {
                         return;
                     }
                     let Some(t) = doc.xml.tags.iter().find(|t| t.name == it.xml_tag) else { return };
@@ -356,6 +361,8 @@ pub(super) fn link_badges(
     let mut out = Vec::new();
     for slot in &layout.slots {
         let Some(sp) = doc.spread(slot.spread) else { continue };
+        let pb = xf.rect(slot.pasteboard);
+        let start = out.len();
         // Parent items shown on the pages (not those a page overrides), as draw_frames finds them.
         for (pi, page) in sp.pages.iter().enumerate() {
             let overridden = doc.overridden_parent_items(slot.spread, pi);
@@ -373,6 +380,14 @@ pub(super) fn link_badges(
         }
         for it in &sp.items {
             walk(doc, xf, it, slot.xf, status, &mut out);
+        }
+        let mut i = start;
+        while i < out.len() {
+            if pb.contains(out[i].0) {
+                i += 1;
+            } else {
+                out.remove(i);
+            }
         }
     }
     out
@@ -763,6 +778,10 @@ pub(super) fn draw_text_wraps(app: &DesignApp, painter: &egui::Painter, xf: &Xf,
     let stroke_w = hair(painter);
 
     for slot in &layout.slots {
+        let slot_clip = xf.rect(slot.pasteboard).intersect(clip);
+        if !slot_clip.is_positive() {
+            continue;
+        }
         let entries = if let Some(cached) = cache.spreads.get(&slot.spread) {
             if cached.is_empty() {
                 continue;
@@ -776,8 +795,8 @@ pub(super) fn draw_text_wraps(app: &DesignApp, painter: &egui::Painter, xf: &Xf,
                 cache.spreads.insert(slot.spread, std::sync::Arc::new(Vec::new()));
                 continue;
             }
-            let item_rough = sp.items.iter().any(|it| item_rough_in_view(doc, xf, clip, slot.xf, it, Affine::IDENTITY, 0));
-            let anchored_rough = spread_has_anchored && anchored_rough_in_view(app, doc, xf, clip, slot);
+            let item_rough = sp.items.iter().any(|it| item_rough_in_view(doc, xf, slot_clip, slot.xf, it, Affine::IDENTITY, 0));
+            let anchored_rough = spread_has_anchored && anchored_rough_in_view(app, doc, xf, slot_clip, slot);
             if !item_rough && !anchored_rough {
                 continue;
             }
@@ -793,6 +812,7 @@ pub(super) fn draw_text_wraps(app: &DesignApp, painter: &egui::Painter, xf: &Xf,
             arc
         };
 
+        let slot_painter = painter.with_clip_rect(slot_clip);
         for entry in entries.iter() {
             if let Some(sel_ids) = &selected_items {
                 let shown = match entry.owner {
@@ -803,14 +823,14 @@ pub(super) fn draw_text_wraps(app: &DesignApp, painter: &egui::Painter, xf: &Xf,
                     continue;
                 }
             }
-            if !in_view(xf, clip, slot.xf.transform_rect_bbox(entry.bounds), EDGE_MARGIN) {
+            if !in_view(xf, slot_clip, slot.xf.transform_rect_bbox(entry.bounds), EDGE_MARGIN) {
                 continue;
             }
             let stroke = Stroke::new(stroke_w, entry.color.gamma_multiply(0.65));
             for ring in &entry.rings {
                 let pts: Vec<Pos2> = ring.iter().map(|&p| xf.to_screen(slot.xf * p)).collect();
                 if pts.len() >= 2 && pts.iter().all(|q| q.x.is_finite() && q.y.is_finite()) {
-                    painter.add(egui::Shape::line(pts, stroke));
+                    slot_painter.add(egui::Shape::line(pts, stroke));
                 }
             }
         }

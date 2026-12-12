@@ -165,7 +165,7 @@ impl Session {
 
     pub fn layout(&self) -> CanvasLayout {
         match self.active() {
-            Some(st) => CanvasLayout::new(&st.doc, st.editing_parents),
+            Some(st) => st.canvas_layout(),
             None => CanvasLayout::default(),
         }
     }
@@ -175,7 +175,7 @@ impl Session {
         let doc = st.doc.clone();
         let sel = st.selection.clone();
         let layer = st.active_layer;
-        let layout = CanvasLayout::new(&doc, st.editing_parents);
+        let layout = st.canvas_layout();
         let cache = self.cache.clone();
         let cx = ToolContext {
             doc: &doc,
@@ -450,6 +450,7 @@ impl Session {
                 }
             }
             let entry = HistoryEntry { label: it.label, doc: it.doc, selection: it.selection };
+            st.shrink_pasteboards();
             self.record_undo_entry(entry);
         }
         if let Some((c, p)) = it.preview {

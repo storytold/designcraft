@@ -139,6 +139,27 @@ pub struct DocState {
     pub page_removed_floor: u64,
     /// Latest `page_removal_seq` at which each `PageId` was removed by undo/redo.
     pub page_removed_at: Arc<std::collections::HashMap<designcraft_doc::PageId, u64>>,
+    /// Snapshotted item bounds per spread (spread coordinates) from the last view entry: used to
+    /// enlarge a spread's pasteboard on view switch/open without jumping while dragging in margins.
+    pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
+    /// Incremented whenever [`Self::pasteboard_bounds`] changes, so canvas caches re-render.
+    pub pasteboard_revision: u64,
+}
+
+/// Union of top-level item bounds with each spread's page bounds for spreads that have items
+/// reaching past their pages (spread coordinates).
+fn snapshot_pasteboards(doc: &Document) -> std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect> {
+    let mut map = std::collections::HashMap::new();
+    for sp in doc.spreads.iter().chain(&doc.parents) {
+        if let Some(b) = designcraft_tools::layout::spread_item_bounds(sp) {
+            let base = sp.bounds();
+            let u = b.union(base);
+            if u != base {
+                map.insert(sp.id, u);
+            }
+        }
+    }
+    map
 }
 
 /// A document's font scope ([`designcraft_fonts::FontDb::load_document_fonts`]): its fonts are
@@ -181,6 +202,7 @@ impl DocState {
         // Alpha Channel contour outlines aren't saved: trace them for the document as opened.
         crate::cmd::alpha_wrap::sync(&mut doc);
         let active_layer = doc.working_layer();
+        let pasteboard_bounds = Arc::new(snapshot_pasteboards(&doc));
         let doc = Arc::new(doc);
         let revision = next_revision();
         let identity_epoch = NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -208,7 +230,59 @@ impl DocState {
             page_removal_seq: 0,
             page_removed_floor: 0,
             page_removed_at: Arc::new(std::collections::HashMap::new()),
+            pasteboard_bounds,
+            pasteboard_revision: 0,
         }
+    }
+
+    /// Canvas layout for the currently shown spreads (document or parent) using the snapshotted
+    /// pasteboard extents.
+    pub fn canvas_layout(&self) -> designcraft_tools::CanvasLayout {
+        self.canvas_layout_for(self.editing_parents)
+    }
+
+    /// Canvas layout for either parent spreads (`parents == true`) or document spreads.
+    pub fn canvas_layout_for(&self, parents: bool) -> designcraft_tools::CanvasLayout {
+        designcraft_tools::CanvasLayout::with_extents(&self.doc, parents, Some(&self.pasteboard_bounds))
+    }
+
+    /// Recompute each spread's pasteboard extent from the document's current items (called when
+    /// switching views and coming back so partly hidden margin objects become fully shown, and
+    /// removed ones let the pasteboard return to its base size).
+    pub fn refresh_pasteboards(&mut self) -> bool {
+        let next = snapshot_pasteboards(&self.doc);
+        if *self.pasteboard_bounds == next {
+            return false;
+        }
+        self.pasteboard_bounds = Arc::new(next);
+        self.pasteboard_revision = self.pasteboard_revision.wrapping_add(1);
+        true
+    }
+
+    /// Shrink any previously enlarged pasteboard back toward the spread's current items after an
+    /// object is moved back or deleted, without ever enlarging while staying in the same view.
+    pub fn shrink_pasteboards(&mut self) -> bool {
+        if self.pasteboard_bounds.is_empty() {
+            return false;
+        }
+        let mut next = std::collections::HashMap::new();
+        for sp in self.doc.spreads.iter().chain(&self.doc.parents) {
+            let Some(&old) = self.pasteboard_bounds.get(&sp.id) else { continue };
+            let Some(cur) = designcraft_tools::layout::spread_item_bounds(sp) else { continue };
+            let base = sp.bounds();
+            let old_u = old.union(base);
+            let cur_u = cur.union(base);
+            let shrunk = designcraft_geom::Rect::new(old_u.x0.max(cur_u.x0), old_u.y0.max(cur_u.y0), old_u.x1.min(cur_u.x1), old_u.y1.min(cur_u.y1));
+            if shrunk != base && shrunk.x0 <= shrunk.x1 && shrunk.y0 <= shrunk.y1 {
+                next.insert(sp.id, shrunk);
+            }
+        }
+        if *self.pasteboard_bounds == next {
+            return false;
+        }
+        self.pasteboard_bounds = Arc::new(next);
+        self.pasteboard_revision = self.pasteboard_revision.wrapping_add(1);
+        true
     }
 
     /// Clone all document state except undo/redo history so [`Session::guarded`] avoids copying up
@@ -238,6 +312,8 @@ impl DocState {
             page_removal_seq: self.page_removal_seq,
             page_removed_floor: self.page_removed_floor,
             page_removed_at: Arc::clone(&self.page_removed_at),
+            pasteboard_bounds: Arc::clone(&self.pasteboard_bounds),
+            pasteboard_revision: self.pasteboard_revision,
         }
     }
     /// The stories of the text selection, selected cells, and selected text frames, in target order without duplicates.
@@ -750,6 +826,9 @@ impl Session {
             self.stop_data_preview();
             self.unload_place_cursor();
             self.active = Some(i);
+            if let Some(st) = self.docs.get_mut(i) {
+                st.refresh_pasteboards();
+            }
             self.sync_tool_doc();
         }
     }
@@ -1177,6 +1256,9 @@ impl Session {
         }
         st.doc = Arc::new(doc);
         st.selection = sel;
+        if st.interaction.is_none() {
+            st.shrink_pasteboards();
+        }
         st.bump_revision();
         self.reset_find_scope();
         Ok(r)

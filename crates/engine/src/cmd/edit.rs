@@ -289,6 +289,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 st.doc = doc;
                 st.record_removed_pages(&prev_doc);
                 st.selection = e.selection.clone();
+                st.shrink_pasteboards();
                 st.bump_revision();
                 (st.uid, label, e)
             };
@@ -313,6 +314,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 st.doc = doc;
                 st.record_removed_pages(&prev_doc);
                 st.selection = e.selection.clone();
+                st.shrink_pasteboards();
                 st.bump_revision();
                 (st.uid, label, e)
             };

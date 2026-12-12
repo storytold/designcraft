@@ -3067,3 +3067,59 @@ fn multi_chunk_spread_runs_autosize_and_live_caption_passes() {
     s.execute("object.label", &json!({"ids": [src], "label": "Updated"})).unwrap();
     assert_eq!(s.doc().unwrap().doc.story(cap_story).unwrap().text, "Updated");
 }
+
+/// Per-spread pasteboards do not enlarge while moving objects in the margins, enlarge after
+/// switching to another view and coming back (for both document and parent spreads), and shrink
+/// back to a reasonable size when a far-away object is moved back or deleted (#4071).
+#[test]
+fn spread_pasteboards_enlarge_on_view_switch_and_shrink_when_distant_items_leave() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 3, "facingPages": false})).unwrap();
+    let base = s.layout();
+    assert_eq!(base.slots.len(), 3);
+    assert_eq!(base.slots[0].pasteboard.y1, base.slots[1].pasteboard.y0);
+    assert_eq!(base.slots[1].pasteboard.y1, base.slots[2].pasteboard.y0);
+
+    // Create a large object reaching past spread 1's bottom pasteboard margin.
+    let r = s.execute("frame.create", &json!({"spread": 1, "rect": [100, 820, 300, 1250], "content": "unassigned"})).unwrap();
+    let id = r["id"].as_u64().unwrap();
+    // Moving/creating in the margins does NOT enlarge the pasteboard in the current view.
+    let during = s.layout();
+    assert_eq!(during.slots[1].pasteboard, base.slots[1].pasteboard);
+    assert_eq!(during.slots[2].bounds, base.slots[2].bounds);
+
+    // Switching to another view (parents) and coming back enlarges spread 1's pasteboard.
+    s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+    // Parent spreads also have their own pasteboard and enlarge only after switching away and back.
+    let parent_base = s.layout();
+    assert!(!parent_base.slots.is_empty());
+    s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [100, 820, 300, 1200], "content": "unassigned"})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, parent_base.slots[0].pasteboard);
+    s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+
+    let grown = s.layout();
+    assert!(grown.slots[1].pasteboard.height() > base.slots[1].pasteboard.height());
+    assert!(grown.slots[2].bounds.y0 > base.slots[2].bounds.y0);
+    assert_eq!(grown.slots[1].pasteboard.y1, grown.slots[2].pasteboard.y0);
+
+    // Moving the distant object partway back shrinks spread 1's pasteboard smoothly while keeping
+    // the object inside it, and moving it back onto the page returns to the base size.
+    s.execute("transform.move", &json!({"ids": [id], "dx": 0, "dy": -200})).unwrap();
+    let partway = s.layout();
+    assert!(partway.slots[1].pasteboard.height() < grown.slots[1].pasteboard.height());
+    assert!(partway.slots[1].pasteboard.height() > base.slots[1].pasteboard.height());
+    s.execute("transform.move", &json!({"ids": [id], "dx": 0, "dy": -500})).unwrap();
+    let moved_back = s.layout();
+    assert_eq!(moved_back.slots[1].pasteboard, base.slots[1].pasteboard);
+    assert_eq!(moved_back.slots[2].bounds, base.slots[2].bounds);
+
+    // Switching back to parents shows the parent spread's enlarged pasteboard, and deleting its
+    // far-away item returns that parent pasteboard to its base size.
+    s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+    let parent_grown = s.layout();
+    assert!(parent_grown.slots[0].pasteboard.height() > parent_base.slots[0].pasteboard.height());
+    let pid = s.doc().unwrap().doc.parents[0].items[0].id.0;
+    s.execute("selection.set", &json!({"ids": [pid]})).unwrap();
+    s.execute("edit.clear", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, parent_base.slots[0].pasteboard);
+}

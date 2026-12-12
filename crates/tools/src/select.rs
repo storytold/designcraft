@@ -255,9 +255,13 @@ fn anchors_in(cx: &ToolContext, r: Rect) -> Vec<(ItemId, usize, usize)> {
     }
     let mut out = Vec::new();
     for slot in &cx.layout.slots {
+        let clip = r.intersect(slot.pasteboard);
+        if clip.x0 > clip.x1 || clip.y0 > clip.y1 {
+            continue;
+        }
         if let Some(sp) = cx.doc.spread(slot.spread) {
             for it in &sp.items {
-                walk_item(cx, it, r, &mut out);
+                walk_item(cx, it, clip, &mut out);
             }
         }
     }
@@ -273,25 +277,21 @@ fn guides_crossing(cx: &ToolContext, r: Rect) -> Vec<Value> {
     let mut out = Vec::new();
     for slot in &cx.layout.slots {
         let Some(sp) = cx.doc.spread(slot.spread) else { continue };
-        let pasteboard = slot.xf.inverse().transform_rect_bbox(cx.layout.pasteboard);
+        let pasteboard = slot.xf.inverse().transform_rect_bbox(slot.pasteboard);
         for (pi, pg) in sp.pages.iter().enumerate() {
             for (gi, g) in pg.guides.iter().enumerate() {
                 if !g.editable_in(cx.doc) {
                     continue;
                 }
-                // The line as the canvas draws it: a spread guide crosses the pasteboard (a
-                // vertical one the spread's height and a little), a page guide its page.
-                let span = match (g.spread, g.orientation) {
-                    (false, _) => pg.bounds(),
-                    (true, designcraft_doc::Orientation::Horizontal) => pasteboard,
-                    (true, designcraft_doc::Orientation::Vertical) => sp.bounds().inflate(0.0, 36.0),
-                };
+                // The line as the canvas draws it: a spread guide crosses its spread's pasteboard,
+                // a page guide its page.
+                let span = if g.spread { pasteboard } else { pg.bounds() };
                 let line = match g.orientation {
                     designcraft_doc::Orientation::Horizontal => Rect::new(span.x0, g.position, span.x1, g.position),
                     designcraft_doc::Orientation::Vertical => Rect::new(g.position, span.y0, g.position, span.y1),
                 };
-                let b = slot.xf.transform_rect_bbox(line);
-                if b.x0 <= r.x1 && b.x1 >= r.x0 && b.y0 <= r.y1 && b.y1 >= r.y0 {
+                let b = slot.xf.transform_rect_bbox(line).intersect(slot.pasteboard);
+                if b.x0 <= b.x1 && b.y0 <= b.y1 && b.x0 <= r.x1 && b.x1 >= r.x0 && b.y0 <= r.y1 && b.y1 >= r.y0 {
                     out.push(json!({"spread": slot.spread, "page": pi, "index": gi}));
                 }
             }
@@ -1289,12 +1289,23 @@ impl SelectionTool {
         }
         // Same spread: dx, dy are the origin spread translation. Crossing: the corner
         // conversion, so the reparented item lands on the snapped target point.
-        let (dx, dy) = if target == origin_spread {
+        let (mut dx, mut dy) = if target == origin_spread {
             (ds.x, ds.y)
         } else {
             let dt = landed - q0;
             (dt.x, dt.y)
         };
+        // Keep at least a small selectable part of the moved object inside its spread's pasteboard
+        // (horizontal edges, outer vertical edges, or a large object staying on its spread).
+        if !content && let (Some(b0), Some(slot)) = (b0s, cx.layout.slot(target)) {
+            let proposed = slot.xf.transform_rect_bbox(b0 + Vec2::new(dx, dy));
+            let corr = crate::layout::clamp_to_pasteboard(slot.pasteboard, proposed, !screen_x_locked, !screen_y_locked);
+            if corr != Vec2::ZERO {
+                let sc = slot.delta_to_spread(corr);
+                dx += sc.x;
+                dy += sc.y;
+            }
+        }
         if content {
             let ids: Vec<u64> = exclude.iter().map(|i| i.0).collect();
             return vec![Action::Preview("transform.move".into(), json!({"dx": dx, "dy": dy, "ids": ids, "content": true}))];
@@ -1737,14 +1748,14 @@ impl Tool for SelectionTool {
                                 return vec![Action::Exec("selection.set".into(), anchor_selection(cx, &points, ev.mods.shift))];
                             }
                         }
-                        // Items whose bounds intersect the marquee.
+                        // Items whose visible portion inside their spread's pasteboard intersects the marquee.
                         let mut ids: Vec<Value> = Vec::new();
                         for slot in &cx.layout.slots {
                             let Some(sp) = cx.doc.spread(slot.spread) else { continue };
                             for it in &sp.items {
-                                let b = slot.xf.transform_rect_bbox(it.bounds());
+                                let b = slot.xf.transform_rect_bbox(it.bounds()).intersect(slot.pasteboard);
                                 let locked = it.locked || cx.doc.layer(it.layer).is_some_and(|l| l.locked || !l.visible);
-                                if !locked && !it.hidden && b.x0 < r.x1 && b.x1 > r.x0 && b.y0 < r.y1 && b.y1 > r.y0 {
+                                if !locked && !it.hidden && b.x0 < b.x1 && b.y0 < b.y1 && b.x0 < r.x1 && b.x1 > r.x0 && b.y0 < r.y1 && b.y1 > r.y0 {
                                     ids.push(Value::from(it.id.0));
                                 }
                             }

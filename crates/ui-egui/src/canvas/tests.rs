@@ -676,8 +676,15 @@ fn finished_image_decodes_rerender_the_canvas_in_batches() {
 #[test]
 fn display_option_change_drops_the_render_in_flight() {
     let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
-    let shown =
-        crate::Shown { doc: (1, 2, 3, false), origin: Point::new(0.0, 0.0), zoom: 1.0, size: (10.0, 10.0), editing_parents: false, images: 0 };
+    let shown = crate::Shown {
+        doc: (1, 2, 3, false),
+        origin: Point::new(0.0, 0.0),
+        zoom: 1.0,
+        size: (10.0, 10.0),
+        editing_parents: false,
+        pasteboard_revision: 0,
+        images: 0,
+    };
     invalidate_on_display_change(&mut app);
     app.canvas.shown = Some(shown);
     app.canvas.pending = Some((7, shown));
@@ -5087,4 +5094,56 @@ fn type_tool_table_edge_hover_and_click_selects_tracks_with_arrow_cursor() {
     // Clicking top-left corner selects the whole table.
     click_at(&mut h, corner_pos);
     assert_eq!(h.state().app.session.doc().unwrap().selection.cells.unwrap().range, designcraft_doc::CellRange::new(0, 0, 2, 2));
+}
+
+/// Each spread draws its own darker pasteboard boundary in Normal mode (hidden in Preview), clips
+/// overflowing frame edges to its own pasteboard, and enlarges after switching views and returning
+/// (#4071).
+#[test]
+fn spreads_draw_pasteboard_borders_clip_edges_and_enlarge_after_view_switch() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"pages": 2, "facingPages": false})).unwrap();
+    app.run("frame.create", json!({"spread": 0, "rect": [100, 820, 300, 1200], "content": "text"})).unwrap();
+    app.run("edit.deselectAll", json!({})).unwrap();
+
+    // Normal mode draws one darker pasteboard border rect per visible spread, and clips spread 0's
+    // overflowing frame edges to spread 0's pasteboard.
+    let shapes = canvas_shapes(&mut app);
+    let border = Tokens::get(&crate::test_window::context()).pasteboard_border;
+    let pb_borders =
+        shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.stroke.color == border && r.fill == Color32::TRANSPARENT)).count();
+    assert_eq!(pb_borders, 2, "one pasteboard border per spread in Normal mode");
+
+    let base_y1 = app.session.layout().slots[0].pasteboard.y1;
+    let doc = app.session.doc().unwrap().doc.clone();
+    let layout = app.session.layout();
+    let canvas_rect = app.canvas_rect.unwrap();
+    let xf = Xf::new(canvas_rect, app.view().unwrap());
+    let divider_y = xf.to_screen(Point::new(0.0, base_y1)).y;
+    let ctx = crate::test_window::context();
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0));
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+        draw_frames(&app, &ui.painter_at(canvas_rect), &xf, &doc, &layout);
+    });
+    out.textures_delta.clear();
+    assert!(!out.shapes.is_empty(), "spread 0 frame edges must still draw inside its pasteboard");
+    assert!(
+        out.shapes.iter().all(|c| c.clip_rect.max.y <= divider_y + 0.5),
+        "spread 0 frame edges must be clipped at spread 0's pasteboard boundary"
+    );
+
+    // Switching to Preview hides pasteboard borders, and coming back to Normal shows spread 0's
+    // enlarged pasteboard covering the overflowing object.
+    app.run("view.screenMode", json!({"mode": "preview"})).unwrap();
+    let preview_shapes = canvas_shapes(&mut app);
+    let preview_borders = preview_shapes
+        .iter()
+        .filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.stroke.color == border && r.fill == Color32::TRANSPARENT))
+        .count();
+    assert_eq!(preview_borders, 0, "Preview mode hides pasteboard borders");
+    app.run("view.screenMode", json!({"mode": "normal"})).unwrap();
+    assert!(
+        app.session.layout().slots[0].pasteboard.y1 > base_y1,
+        "returning to Normal view enlarges spread 0's pasteboard for the overflowing item"
+    );
 }

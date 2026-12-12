@@ -357,12 +357,18 @@ pub(super) fn inverse_under(mask: &[u8], under: &[u8], back: [u8; 3]) -> Vec<u8>
 /// As InDesign, every table cell shows its own marks (an empty cell its #), and a table's
 /// paragraph return sits after the table's bottom right corner.
 pub(super) fn draw_hidden_characters(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
+    let clip = painter.clip_rect();
     for story in doc.stories.values() {
         let cs = app.session.cache.get(doc, story.id, None);
         for ft in &cs.frames {
             let Some((loc, it)) = hidden_characters_frame(doc, ft.frame) else { continue };
             // Parent editing and viewport culling can leave this spread off the canvas.
             let Some(slot) = layout.slot(loc.spread) else { continue };
+            let slot_clip = xf.rect(slot.pasteboard).intersect(clip);
+            if !slot_clip.is_positive() {
+                continue;
+            }
+            let painter = painter.with_clip_rect(slot_clip);
             let a = slot.xf * doc.parent_xf(&loc);
             let m = a * doc.text_xf(it);
             let col = layer_color(doc, it);
@@ -456,6 +462,7 @@ pub(super) fn hidden_marks(text: &str, l: &compose::Line) -> Vec<(f64, &'static 
 /// Edit › Spelling › Dynamic Spelling: red squiggles under misspelled words (checked once per
 /// story version).
 pub(super) fn draw_dynamic_spelling(app: &DesignApp, ctx: &egui::Context, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
+    let clip = painter.clip_rect();
     for story in doc.stories.values() {
         let key = egui::Id::unique(("dyn_spell", std::sync::Arc::as_ptr(story) as usize, doc.user_words.len()));
         let bad: std::sync::Arc<Vec<std::ops::Range<usize>>> = match ctx.data(|d| d.get_temp(key)) {
@@ -472,7 +479,14 @@ pub(super) fn draw_dynamic_spelling(app: &DesignApp, ctx: &egui::Context, painte
         let cs = app.session.cache.get(doc, story.id, None);
         let red = Stroke::new(1.0, Color32::from_rgb(230, 30, 30));
         for ft in &cs.frames {
-            let (Some((a, _)), Some(it)) = (item_canvas_xf(doc, layout, ft.frame), doc.item(ft.frame)) else { continue };
+            let (Some(loc), Some(it)) = (doc.find(ft.frame), doc.item(ft.frame)) else { continue };
+            let Some(slot) = layout.slot(loc.spread) else { continue };
+            let slot_clip = xf.rect(slot.pasteboard).intersect(clip);
+            if !slot_clip.is_positive() {
+                continue;
+            }
+            let painter = painter.with_clip_rect(slot_clip);
+            let a = slot.xf * doc.parent_xf(&loc);
             let m = a * doc.text_xf(it);
             for l in &ft.lines {
                 for r in bad.iter().filter(|r| r.start < l.range.end && r.end > l.range.start) {

@@ -992,7 +992,7 @@ fn run_ui_part3(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             // Turns the spread in the middle of the view (InDesign's Rotate Spread).
             let angle = p.get("angle").and_then(Value::as_i64).unwrap_or(90);
             let Some(st) = app.session.active() else { return Some(Err("no document".into())) };
-            let layout = designcraft_tools::CanvasLayout::new(&st.doc, st.editing_parents);
+            let layout = st.canvas_layout();
             let Some(slot) = crate::canvas::current_slot(app, &layout).and_then(|i| layout.slots.get(i).copied()) else {
                 return Some(Err("no spread".into()));
             };
@@ -1453,6 +1453,11 @@ fn set_screen_mode(app: &mut DesignApp, mode: ScreenMode) {
     let entering = mode == ScreenMode::Presentation;
     if entering != presenting {
         app.pending_window_commands.push(egui::ViewportCommand::Fullscreen(entering));
+    }
+    if app.ui.screen_mode != mode
+        && let Some(st) = app.session.active_mut()
+    {
+        st.refresh_pasteboards();
     }
     app.ui.screen_mode = mode;
 }
