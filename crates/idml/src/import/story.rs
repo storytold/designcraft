@@ -27,9 +27,13 @@ impl<'r> Importer<'r> {
             link_srcs: Vec::new(),
             index_refs: Vec::new(),
             objects: Vec::new(),
+            literal_marks: 0,
         };
         self.walk_story_nodes(&source.children, &mut b, &default_para, &CharAttrs::default(), &CharFormat::default(), None);
-        let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, link_srcs, .. } = b;
+        let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, link_srcs, literal_marks, .. } = b;
+        if literal_marks > 0 {
+            self.warnings.push(format!("{literal_marks} private-use character(s) that DesignCraft uses as text markers were left out of a story"));
+        }
         for (me, start, end) in link_srcs {
             // A cell's or a footnote's story is built under the `StoryId(0)` placeholder, so a
             // range recorded against it names no story of the document (noted in review).
@@ -160,7 +164,7 @@ impl<'r> Importer<'r> {
                 Node::PageReference(reference) => self.page_reference_node(reference, b, cf),
                 Node::TextVariable(values) => {
                     let text = self.text_variable_instance(values);
-                    b.push(&text, cf);
+                    b.push_literal(&text, cf);
                 }
                 Node::Item(_) | Node::Other(_) => self.object_node(node, b, pf, pchars, cf, brk),
             }
@@ -479,7 +483,7 @@ fn content_node(parts: &[craft_idml::model::ContentPart], b: &mut StoryBuilder, 
                     .filter(|c| *c != '\u{FEFF}')
                     .map(|c| if c == '\n' || c == '\r' || c == '\u{2029}' { st::FORCED_LINE_BREAK } else { c })
                     .collect();
-                b.push(&text, cf);
+                b.push_literal(&text, cf);
             }
             craft_idml::model::ContentPart::Ace(ace) => {
                 if let Some(ch) = ace_char(&ace.code().to_string()) {
@@ -489,6 +493,15 @@ fn content_node(parts: &[craft_idml::model::ContentPart], b: &mut StoryBuilder, 
             craft_idml::model::ContentPart::Pi { .. } => {}
         }
     }
+}
+
+/// A character that stands for something held outside the story text (a note, a table, an index
+/// reference...). Only the element that carries the payload may add it: written literally in
+/// `Content`, it would take the entry of the next real one.
+fn is_payload_mark(c: char) -> bool {
+    use designcraft_doc as doc;
+    [st::TABLE_ANCHOR, doc::FOOTNOTE_REF, doc::ENDNOTE_REF, doc::NOTE_MARK, doc::ANCHOR_MARK, doc::XREF_MARK, doc::INDEX_MARK, doc::OBJECT_MARK]
+        .contains(&c)
 }
 
 fn break_node(b: &mut StoryBuilder, pf: &ParaFormat, cf: &CharFormat, brk: Option<&str>) {
@@ -524,6 +537,8 @@ struct StoryBuilder {
     /// Text destinations (Self, name) and cross-reference sources (Self, format Self) in order.
     anchors: Vec<(String, String)>,
     index_refs: Vec<designcraft_doc::IndexRef>,
+    /// Marker characters found written in `Content` and left out.
+    literal_marks: usize,
     xrefs: Vec<XrefSource>,
     /// `HyperlinkTextSource` Self and the byte range of the text it wrapped (#1446).
     link_srcs: Vec<(String, usize, usize)>,
@@ -540,6 +555,13 @@ struct XrefSource {
 }
 
 impl StoryBuilder {
+    /// [`Self::push`] for text read from the file, which may hold our marker characters literally.
+    fn push_literal(&mut self, s: &str, f: &CharFormat) {
+        let kept: String = s.chars().filter(|&c| !is_payload_mark(c)).collect();
+        self.literal_marks += s.chars().count() - kept.chars().count();
+        self.push(&kept, f);
+    }
+
     /// A table gets an anchor paragraph of its own.
     fn push_table(&mut self, t: Table, pf: &ParaFormat, cf: &CharFormat) {
         let para_empty = self.text.rsplit('\n').next().is_none_or(str::is_empty);
