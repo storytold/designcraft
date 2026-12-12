@@ -62,6 +62,10 @@ pub use crate::table::{
 /// Character appearance shared by many glyphs (indexed from [`PlacedGlyph::style`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunStyle {
+    /// Effective requested font after overlays and composite/list-label selection, before
+    /// fallback chooses the glyph's actual face. Export diagnostics keep that distinction.
+    pub requested_family: String,
+    pub requested_style: String,
     pub fill: String,
     pub fill_tint: f32,
     pub stroke: String,
