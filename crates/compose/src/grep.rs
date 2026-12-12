@@ -410,13 +410,15 @@ impl Grep {
     }
 
     /// The first match starting at or after byte `start`, with its replacement: `template`
-    /// expanded as [`Self::replacements`] does.
-    pub fn replacement_at(&self, text: &str, start: usize, template: &str) -> Result<Option<(Range<usize>, String)>, GrepError> {
+    /// expanded as [`Self::replacements`] does, refused if it would pass `max_bytes`.
+    pub fn replacement_at(&self, text: &str, start: usize, template: &str, max_bytes: usize) -> Result<Option<(Range<usize>, String)>, GrepError> {
         if start > text.len() || !text.is_char_boundary(start) {
             return Ok(None);
         }
         let Some(caps) = self.re.captures_from_pos(text, start).map_err(run_err)? else { return Ok(None) };
-        Ok(caps.get(0).map(|m| (m.range(), fancy_regex::Expander::default().expansion(template, &caps))))
+        let Some(m) = caps.get(0) else { return Ok(None) };
+        let expanded = expand_within(&fancy_regex::Expander::default(), template, &caps, max_bytes, max_bytes)?;
+        Ok(Some((m.range(), expanded)))
     }
 
     /// Non-empty matches in `text`, at most `limit` of them: an empty match styles nothing, so it
@@ -465,12 +467,8 @@ impl Grep {
             }
             // Written into a buffer that refuses bytes past the budget, so an oversized
             // expansion is rejected before it is allocated.
-            let mut w = BoundedBuf { buf: Vec::new(), left: max_bytes.saturating_sub(bytes) };
-            if exp.write_expansion(&mut w, template, &caps).is_err() {
-                return Err(err(format!("the replacements would put more than {max_bytes} bytes in")));
-            }
-            bytes += w.buf.len();
-            let expanded = String::from_utf8(w.buf).map_err(|_| err("the replacement is not valid UTF-8".to_string()))?;
+            let expanded = expand_within(&exp, template, &caps, max_bytes.saturating_sub(bytes), max_bytes)?;
+            bytes += expanded.len();
             out.push((m.range(), expanded));
             if first_only {
                 break;
@@ -478,6 +476,22 @@ impl Grep {
         }
         Ok(out)
     }
+}
+
+/// `template` expanded for `caps`, refused as soon as it would pass `room` bytes so an oversized
+/// expansion is rejected before it is allocated.
+fn expand_within(
+    exp: &fancy_regex::Expander,
+    template: &str,
+    caps: &fancy_regex::Captures<'_, str>,
+    room: usize,
+    max_bytes: usize,
+) -> Result<String, GrepError> {
+    let mut w = BoundedBuf { buf: Vec::new(), left: room };
+    if exp.write_expansion(&mut w, template, caps).is_err() {
+        return Err(err(format!("the replacements would put more than {max_bytes} bytes in")));
+    }
+    String::from_utf8(w.buf).map_err(|_| err("the replacement is not valid UTF-8".to_string()))
 }
 
 /// A byte sink that fails a write that would pass its remaining budget (nothing is copied then).
@@ -579,6 +593,22 @@ mod tests {
         assert_eq!(g.replacements("aaaa", "xxxx", false, 16, |_| true).unwrap().len(), 4);
         assert_eq!(g.replacements("aaaa", "xxxx", false, 8, |m| m.start < 2).unwrap().len(), 2);
         assert_eq!(g.replacements("aaaa", "xxxx", true, 4, |m| m.start >= 2).unwrap(), [(2..3, "xxxx".to_string())]);
+    }
+
+    #[test]
+    fn replacement_at_and_overlapping_captures_are_bounded() {
+        let g = grep("abc");
+        assert_eq!(g.replacement_at("abc", 0, "$0$0", 6).unwrap(), Some((0..3, "abcabc".to_string())));
+        let e = g.replacement_at("abc", 0, "$0$0", 5).unwrap_err();
+        assert!(e.0.contains("would put more than"), "{e}");
+        assert_eq!(g.replacement_at("abc", 99, "$0", 6).unwrap(), None);
+
+        // Every position captures the rest of the text: quadratic output without a budget.
+        let g = grep(r"(?=(.*))");
+        let text = "x".repeat(2_000);
+        let e = g.replacements(&text, "$1", false, 100_000, |_| true).unwrap_err();
+        assert!(e.0.contains("would put more than"), "{e}");
+        assert_eq!(g.replacements("abc", "$1", false, 100_000, |_| true).unwrap().len(), 4);
     }
 
     #[test]
