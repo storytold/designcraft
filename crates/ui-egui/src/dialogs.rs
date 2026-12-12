@@ -132,6 +132,9 @@ impl Dialog {
             "insertXref" => json!({"linkTo": "paragraph", "style": "", "target": "", "format": ""}),
             "findChange" => json!({"find": "", "change": "", "grep": false, "caseSensitive": false, "wholeWord": false, "scope": "document"}),
             "documentSetup" => json!({}),
+            // As the menu item exported before it had options: single pages, fitted.
+            INTERACTIVE_PDF_EXPORT => json!({"range": "all", "pages": "", "spreads": false, "view": "fitPage", "pageLayout": "single",
+                "fullScreen": false, "flip": false, "seconds": "5", "bookmarksPanel": true, "media": true}),
             "pdfExport" => {
                 json!({
                     "preset": "Desktop Printing",
@@ -1602,6 +1605,127 @@ pub fn open_epub_export(app: &mut DesignApp) {
     app.ui.dialog = Some(Dialog::new("epubExport", fields));
 }
 
+/// File › Export PDF (Interactive)…: its options (pages, Export As Pages or Spreads, the view,
+/// the layout and the presentation), seeded from `p`, the command's own `file.exportPdf` options.
+/// OK asks where to save (#2756).
+pub fn open_interactive_pdf_export(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
+    // The command's other export options (`flatten`, `bleed`, `title`, …) are kept for OK, which
+    // overlays only the options the dialog shows.
+    let mut fields = json!({"base": if p.is_object() { p.clone() } else { json!({}) }});
+    // The options are for the document open now: OK exports that one, not whichever document is
+    // active by then.
+    if let Some(st) = app.session.active() {
+        fields["document"] = json!(st.uid);
+    }
+    for key in ["spreads", "view", "pageLayout", "fullScreen", "bookmarksPanel", "media"] {
+        if let Some(v) = p.get(key).filter(|v| !v.is_null()) {
+            fields[key] = v.clone();
+        }
+    }
+    if let Some(pages) = p.get("pages").filter(|v| !v.is_null()) {
+        // An empty list selects no page at all: the direct export refuses it (`NoPages`). As the
+        // dialog's empty range it would export every page instead, so it is refused here too.
+        if pages.as_array().is_some_and(Vec::is_empty) {
+            return Err(crate::i18n::tr(&app.ui.language, "nothing to export (no pages selected)").to_string());
+        }
+        fields["range"] = json!("range");
+        fields["pages"] = json!(match pages {
+            Value::String(s) => s.clone(),
+            Value::Array(a) => a.iter().map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_string)).collect::<Vec<_>>().join(","),
+            o => o.to_string(),
+        });
+    }
+    if let Some(secs) = p.get("advanceSeconds").filter(|v| !v.is_null()) {
+        // Seeded as given, even when it is not a positive number: OK then refuses it, saying why,
+        // rather than exporting without the flip that was asked for.
+        fields["flip"] = json!(true);
+        fields["seconds"] = json!(secs.as_str().map_or_else(|| secs.to_string(), str::to_string));
+    }
+    app.ui.dialog = Some(Dialog::new(INTERACTIVE_PDF_EXPORT, fields));
+    Ok(Value::Null)
+}
+
+/// The id of the Export to Interactive PDF dialog.
+pub(crate) const INTERACTIVE_PDF_EXPORT: &str = "interactivePdfExport";
+
+/// Export to Interactive PDF › OK: the `file.exportPdf` options of its fields, then the save
+/// dialog. A page range or flip time the export would refuse keeps the dialog open, saying why.
+fn confirm_interactive_pdf_export(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
+    // The options belong to the document the dialog opened in: export that one, as the save
+    // dialog then binds to it, rather than whichever document is active now.
+    if let Some(uid) = d.fields.get("document").and_then(Value::as_u64) {
+        let Some(index) = app.session.documents().iter().position(|st| st.uid == uid) else {
+            app.status(crate::i18n::tr(&app.ui.language, "Cancelled: the document the dialog was for has closed"));
+            return Ok(Value::Null);
+        };
+        if app.session.active().map(|st| st.uid) != Some(uid)
+            && let Err(e) = app.run("file.activate", json!({"index": index}))
+        {
+            app.status(e);
+            return Ok(Value::Null);
+        }
+    }
+    // The command's own options with the dialog's overlaid: an option the dialog does not show
+    // (`flatten`, `bleed`, `tagged`, `title`, …) reaches the export as the caller gave it.
+    let mut params = d.fields.get("base").filter(|b| b.is_object()).cloned().unwrap_or_else(|| json!({}));
+    if let Some(o) = params.as_object_mut() {
+        for key in ["path", "pages", "view", "pageLayout", "advanceSeconds"] {
+            o.remove(key);
+        }
+        for key in ["spreads", "fullScreen", "bookmarksPanel", "media"] {
+            o.insert(key.into(), json!(d.b(key)));
+        }
+        // Interactive PDF keeps transparency live, not the print flattener, unless the caller
+        // asked for flattening, as the command with a path does.
+        o.entry("flatten").or_insert(json!(false));
+    }
+    let pages = d.s("pages");
+    if d.s("range") == "range" {
+        // Range with nothing typed selects no page: without a `pages` option the export would
+        // write every page, so it is refused as a range of no pages is.
+        if pages.trim().is_empty() {
+            return refused(app, d, crate::i18n::tr(&app.ui.language, "nothing to export (no pages selected)").to_string());
+        }
+        // The export's own range rules: a browser runs the export before the dialog returns, so a
+        // range it would refuse must show here instead of closing the dialog with nothing written.
+        let count = app.session.active().map(|st| st.doc.page_count()).unwrap_or(0);
+        // `","` parses to no page at all rather than to an error, and the export then refuses it
+        // (`NoPages`): the dialog must refuse that too, or OK would close it with nothing written.
+        match designcraft_pdf::parse_page_range(&pages, count) {
+            Err(e) => return refused(app, d, e.to_string()),
+            Ok(selected) if selected.is_empty() => {
+                return refused(app, d, crate::i18n::tr(&app.ui.language, "nothing to export (no pages selected)").to_string());
+            }
+            Ok(_) => {}
+        }
+        params["pages"] = json!(pages);
+    }
+    for key in ["view", "pageLayout"] {
+        let v = d.s(key);
+        if !v.is_empty() && v != "default" {
+            params[key] = json!(v);
+        }
+    }
+    if d.b("flip") {
+        let Some(secs) = d.n("seconds").filter(|s| s.is_finite() && *s > 0.0) else {
+            let e = crate::i18n::tr(&app.ui.language, "Flip Pages Every: a number of seconds above 0").to_string();
+            return refused(app, d, e);
+        };
+        params["advanceSeconds"] = json!(secs);
+    }
+    // The interactive export's own save step, as the command takes it: the name proposed is
+    // `title`, else the document's.
+    crate::menus::export_interactive_pdf(app, &params)
+}
+
+/// Put `d` back with `message` in it, for a field the export would refuse: the dialog stays open
+/// to be corrected, and the message is what the person sees (`show` discards the error).
+fn refused(app: &mut DesignApp, mut d: Dialog, message: String) -> Result<Value, String> {
+    d.fields.insert("status".into(), json!(message.clone()));
+    app.ui.dialog = Some(d);
+    Err(message)
+}
+
 /// The Split Document setting the EPUB Export Options dialog's fields describe.
 fn epub_export_split(d: &Dialog) -> designcraft_doc::EpubSplit {
     use designcraft_doc::EpubSplit;
@@ -2929,6 +3053,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "pdfImport" => crate::i18n::tr(&app.ui.language, "Place PDF"),
         "pdfExport" => crate::i18n::tr(&app.ui.language, "Export PDF"),
         "epubExport" => crate::i18n::tr(&app.ui.language, "EPUB Export Options"),
+        INTERACTIVE_PDF_EXPORT => crate::i18n::tr(&app.ui.language, "Export to Interactive PDF"),
         "colorSettings" => crate::i18n::tr(&app.ui.language, "Color Settings"),
         "layerOptions" => crate::i18n::tr(&app.ui.language, "Object Layer Options"),
         "colorPicker" => crate::i18n::tr(&app.ui.language, "Color Picker"),
@@ -3834,6 +3959,7 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             let params = if cover.is_empty() { json!({}) } else { json!({"coverImage": cover}) };
             crate::menus::export_epub(app, &params)
         }
+        INTERACTIVE_PDF_EXPORT => confirm_interactive_pdf_export(app, d),
         "pdfExport" => {
             // Remember the last-used options; `pages` and `title` are per-job and not persisted.
             app.ui.pdf_export.preset = d.s("preset");

@@ -2091,6 +2091,7 @@ fn pdf_export_interactive_keeps_transparency_after_print_export() {
 
     // 2. Interactive PDF export must keep live transparency instead of inheriting "high".
     app.run("app.exportInteractivePdf", json!({})).unwrap();
+    confirm(&mut app).unwrap();
     app.settle_dialogs();
     assert_eq!(crate::menus::checked(&app, "app.flattener", &json!({"preset": "high"})), Some(true));
 
@@ -2111,11 +2112,13 @@ fn pdf_export_interactive_keeps_transparency_after_print_export() {
 
     // 4. Subsequent Interactive PDF export must still keep live transparency instead of inheriting "low".
     app.run("app.exportInteractivePdf", json!({})).unwrap();
+    confirm(&mut app).unwrap();
     app.settle_dialogs();
 
     // 5. Explicit global flattener via Edit › Transparency Flattener Presets must also not flatten Interactive PDF.
     app.run("app.flattener", json!({"preset": "low"})).unwrap();
     app.run("app.exportInteractivePdf", json!({})).unwrap();
+    confirm(&mut app).unwrap();
     app.settle_dialogs();
     assert_eq!(app.ui.flattener, "low", "interactive export should not clobber the global flattener");
 
@@ -3374,6 +3377,208 @@ fn parent_resize_exact_dialog_keeps_its_target_and_rejects_invalid_input() {
     assert!(confirm(&mut app).is_err());
     assert!(app.ui.dialog.is_some());
     assert!(std::sync::Arc::ptr_eq(&saved, &app.session.doc().unwrap().doc));
+}
+
+/// File › Export PDF (Interactive)… shows its options before it asks where to save, as Export
+/// PDF does, and Export As › Spreads puts each spread of a facing-pages document on one PDF page.
+/// It went straight to the save dialog and always wrote single pages (#2756).
+#[test]
+fn interactive_pdf_export_asks_for_options_and_exports_spreads() {
+    use super::table_layout_kit as kit;
+    use egui::accesskit::Role;
+    use std::sync::{Arc, Mutex};
+    let mut app = kit::app(4, true);
+    let written: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = written.clone();
+    app.services.write = Some(Box::new(move |_: &str, b: &[u8]| {
+        *sink.lock().unwrap() = b.to_vec();
+        Ok(())
+    }));
+    let dir = tempfile::tempdir().unwrap();
+    app.answer_dialogs(crate::app::file_dialogs::testing::answer_with(Some(dir.path().join("out.pdf").to_string_lossy().into_owned())));
+    // Pages, as before: four PDF pages.
+    crate::menus::activate(&mut app, "app.exportInteractivePdf", &Value::Null);
+    app.settle_dialogs();
+    assert!(written.lock().unwrap().is_empty(), "nothing is written before the options are confirmed");
+    assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("interactivePdfExport"));
+    let mut h = kit::harness(app);
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    h.state_mut().settle_dialogs();
+    assert!(h.state().ui.dialog.is_none());
+    let pages = std::mem::take(&mut *written.lock().unwrap());
+    assert_eq!(designcraft_render::pdf_page_count(&pages), Some(4), "pages by default");
+    // Spreads: page 1, pages 2 and 3 side by side, page 4.
+    kit::reopen(&mut h, "app.exportInteractivePdf");
+    kit::click(&mut h, &[Role::RadioButton], "Spreads", 0);
+    assert!(kit::draft(&h).b("spreads"));
+    kit::click(&mut h, &[Role::Button], "OK", 0);
+    h.state_mut().settle_dialogs();
+    let spreads = std::mem::take(&mut *written.lock().unwrap());
+    assert_eq!(designcraft_render::pdf_page_count(&spreads), Some(3), "one PDF page per spread");
+    let width = |i: usize| designcraft_render::pdf_page_box(&spreads, i, "trim").unwrap().2;
+    assert!((width(1) - 2.0 * width(0)).abs() < 0.5, "the middle spread is two pages wide: {} and {}", width(0), width(1));
+}
+
+/// Without a path, the command's options the dialog does not show reach the export as given: an
+/// explicit `flatten` still flattens, and `title` names the file the save dialog proposes, as they
+/// do with a path.
+#[test]
+fn interactive_pdf_export_dialog_keeps_the_callers_other_options() {
+    use std::sync::{Arc, Mutex};
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"title": "flyer"})).unwrap();
+    let png = make_checker_png_b64(400);
+    let blended = app.run("file.place", json!({"base64": png, "name": "blend.png", "x": 36, "y": 36, "width": 200})).unwrap()["id"].clone();
+    app.run("object.effects", json!({"ids": [blended], "blend": "Multiply"})).unwrap();
+    let writes: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let sink = writes.clone();
+    app.services.write = Some(Box::new(move |_: &str, bytes: &[u8]| {
+        sink.lock().unwrap().push(bytes.to_vec());
+        Ok(())
+    }));
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = asked.clone();
+    app.answer_dialogs(move |request| {
+        let craft_dialogs::Request::File(dialog) = request else { return craft_dialogs::Answer::Cancelled };
+        seen.lock().unwrap().push(dialog.file_name.clone().unwrap_or_default());
+        craft_dialogs::Answer::Saved { path: "/tmp/interactive-options-test.pdf".into(), filter: None }
+    });
+    app.run("app.exportInteractivePdf", json!({"flatten": "low", "title": "Requested"})).unwrap();
+    confirm(&mut app).unwrap();
+    app.settle_dialogs();
+    app.run("app.exportInteractivePdf", json!({})).unwrap();
+    confirm(&mut app).unwrap();
+    app.settle_dialogs();
+    assert_eq!(*asked.lock().unwrap(), ["Requested.pdf", "flyer.pdf"], "the title names the file, else the document");
+    let pdfs = writes.lock().unwrap();
+    assert_eq!(pdfs.len(), 2);
+    assert!(!String::from_utf8_lossy(&pdfs[0]).contains("/Width 400"), "an explicit flatten still flattens");
+    assert!(String::from_utf8_lossy(&pdfs[1]).contains("/Width 400"), "without one, transparency stays live");
+}
+
+/// Range with nothing typed selects no page: OK refuses it, saying why, rather than exporting
+/// every page, and so does a range seeded empty by the command.
+#[test]
+fn interactive_pdf_export_refuses_range_with_no_pages_typed() {
+    let mut app = test_app();
+    for seeded in [json!(""), json!([""]), json!("  ")] {
+        app.run("app.exportInteractivePdf", json!({"pages": seeded})).unwrap();
+        assert!(confirm(&mut app).is_err(), "{seeded}");
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!(d.id, INTERACTIVE_PDF_EXPORT, "{seeded}: still open");
+        assert_eq!(d.s("status"), "nothing to export (no pages selected)", "{seeded}");
+        cancel(&mut app);
+    }
+    app.run("app.exportInteractivePdf", json!({})).unwrap();
+    app.ui.dialog.as_mut().unwrap().fields.insert("range".into(), json!("range"));
+    assert!(confirm(&mut app).is_err());
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), "nothing to export (no pages selected)");
+    cancel(&mut app);
+}
+
+/// An `advanceSeconds` that is not a positive number is not dropped: the dialog opens with Flip
+/// Pages Every on and the value as given, and OK refuses it, saying why.
+#[test]
+fn interactive_pdf_export_refuses_a_bad_seeded_flip_time() {
+    let mut app = test_app();
+    for (bad, shown) in [(json!(0), "0"), (json!(-2), "-2"), (json!("soon"), "soon")] {
+        app.run("app.exportInteractivePdf", json!({"advanceSeconds": bad})).unwrap();
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!((d.b("flip"), d.s("seconds")), (true, shown.to_string()), "{bad}");
+        assert!(confirm(&mut app).is_err(), "{bad}");
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert!(d.s("status").contains("Flip Pages Every"), "{bad}: says why");
+        cancel(&mut app);
+    }
+}
+
+/// Export to Interactive PDF starts from the options the command was given, and a flip time
+/// that is not a positive number keeps the dialog open, saying why, without asking for a file.
+#[test]
+fn interactive_pdf_export_options_seed_and_refuse_a_bad_flip_time() {
+    let mut app = test_app();
+    app.run("app.exportInteractivePdf", json!({"spreads": true, "pages": "1", "advanceSeconds": 3})).unwrap();
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!((d.id.as_str(), d.b("spreads"), d.s("range"), d.s("pages")), (INTERACTIVE_PDF_EXPORT, true, "range".into(), "1".into()));
+    assert_eq!((d.b("flip"), d.s("seconds"), d.s("pageLayout")), (true, "3".into(), "single".into()));
+    for bad in ["0", "-2", "soon", "inf", "NaN"] {
+        app.ui.dialog.as_mut().unwrap().fields.insert("seconds".into(), json!(bad));
+        assert!(confirm(&mut app).is_err(), "{bad}");
+        let d = app.ui.dialog.as_ref().unwrap();
+        assert_eq!(d.id, INTERACTIVE_PDF_EXPORT, "{bad}: still open");
+        assert!(d.s("status").contains("Flip Pages Every"), "{bad}: says why");
+    }
+    cancel(&mut app);
+    app.run("app.exportInteractivePdf", json!({"pages": [2, 3], "bookmarksPanel": false})).unwrap();
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!((d.s("pages"), d.b("bookmarksPanel"), d.b("media")), ("2,3".to_string(), false, true));
+    cancel(&mut app);
+}
+
+/// A page range the export would refuse keeps Export to Interactive PDF open, saying why: a
+/// browser runs the export before the dialog returns, so a closed dialog would say nothing at all.
+#[test]
+fn interactive_pdf_export_refuses_a_bad_page_range() {
+    let mut app = test_app();
+    app.run("app.exportInteractivePdf", json!({"pages": "1-x"})).unwrap();
+    assert!(confirm(&mut app).is_err());
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!(d.id, INTERACTIVE_PDF_EXPORT);
+    assert_eq!(d.s("status"), "bad page range `1-x`");
+    // A page the document does not have is refused the same way.
+    app.ui.dialog.as_mut().unwrap().fields.insert("pages".into(), json!("9"));
+    assert!(confirm(&mut app).is_err());
+    assert_eq!(app.ui.dialog.as_ref().unwrap().s("status"), "page 9 does not exist");
+    // A range the export accepts goes on to ask where to save.
+    app.ui.dialog.as_mut().unwrap().fields.insert("pages".into(), json!("1"));
+    confirm(&mut app).unwrap();
+    assert!(app.ui.dialog.is_none());
+}
+
+/// A range of only commas parses to no page at all (not to an error), which the export refuses
+/// (`NoPages`). The dialog must refuse it too, rather than close with nothing written and no
+/// explanation; a range with the same stray commas around a page still exports that page.
+#[test]
+fn interactive_pdf_export_refuses_a_range_that_selects_no_page() {
+    let mut app = test_app();
+    app.run("app.exportInteractivePdf", json!({})).unwrap();
+    app.ui.dialog.as_mut().unwrap().fields.insert("range".into(), json!("range"));
+    app.ui.dialog.as_mut().unwrap().fields.insert("pages".into(), json!(","));
+    assert!(confirm(&mut app).is_err());
+    let d = app.ui.dialog.as_ref().unwrap();
+    assert_eq!(d.id, INTERACTIVE_PDF_EXPORT);
+    assert_eq!(d.s("status"), "nothing to export (no pages selected)");
+    app.ui.dialog.as_mut().unwrap().fields.insert("pages".into(), json!(",1,"));
+    confirm(&mut app).unwrap();
+    assert!(app.ui.dialog.is_none());
+}
+
+/// `{"pages": []}` selects no page. The direct export refuses it (`NoPages`); the dialog must not
+/// turn the empty list into an empty range, which would export every page.
+#[test]
+fn interactive_pdf_export_refuses_an_empty_page_selection() {
+    let mut app = test_app();
+    let e = app.run("app.exportInteractivePdf", json!({"pages": []})).unwrap_err();
+    assert_eq!(e, "nothing to export (no pages selected)");
+    assert!(app.ui.dialog.is_none(), "no dialog to confirm");
+}
+
+/// The options belong to the document the dialog opened in: OK exports that one, and says so when
+/// it has closed instead of exporting another document with its page range and layout.
+#[test]
+fn interactive_pdf_export_options_are_for_the_document_they_opened_in() {
+    let mut app = test_app();
+    let first = app.session.active().unwrap().uid;
+    app.run("app.exportInteractivePdf", json!({})).unwrap();
+    app.run("file.new", json!({"title": "second"})).unwrap();
+    assert_ne!(app.session.active().unwrap().uid, first);
+    confirm(&mut app).unwrap();
+    assert_eq!(app.session.active().unwrap().uid, first, "OK exports the document the dialog opened in");
+    app.run("app.exportInteractivePdf", json!({})).unwrap();
+    app.run("file.close", json!({"index": 0})).unwrap();
+    confirm(&mut app).unwrap();
+    assert!(app.ui.dialog.is_none());
+    assert!(app.ui.status.contains("has closed"), "{}", app.ui.status);
 }
 
 /// A rule as the dialog shows it: `current[which]` (the resolved rule, inherited values included)
