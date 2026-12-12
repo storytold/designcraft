@@ -121,14 +121,42 @@ fn options(s: &mut Session, p: &Value) -> Result<Value> {
     {
         check_marks(c, &s.doc()?.doc)?;
     }
+    let new_style = (next.para_style != cur.para_style).then(|| next.para_style.clone());
+    if let Some(name) = &new_style
+        && s.doc()?.doc.styles.para(name).is_none()
+    {
+        return Err(bad("footnote.options", format!("no paragraph style `{name}`")));
+    }
     let out = serde_json::to_value(&next).unwrap_or_default();
     if next != cur {
         s.edit(|d, _| {
+            if let Some(name) = &new_style {
+                restyle_notes(d, name);
+            }
             d.footnote_options = next;
             Ok(Value::Null)
         })?;
     }
     Ok(out)
+}
+
+/// Give every footnote, wherever it is (table cells too), paragraph style `name`. Overrides stay.
+fn restyle_notes(d: &mut Document, name: &str) {
+    // Only stories that can hold a footnote, so the others aren't copied.
+    let ids: Vec<StoryId> = d.stories.iter().filter(|(_, st)| !st.notes.is_empty() || !st.tables.is_empty()).map(|(id, _)| *id).collect();
+    for sid in ids {
+        let Some(story) = d.story_mut(sid) else { continue };
+        story.for_each_text_mut(&mut |st| {
+            let ids: Vec<u64> = st.notes.iter().map(|n| n.id).collect();
+            for id in ids {
+                let Some(note) = st.note_mut(id) else { continue };
+                for p in &mut note.text.paras {
+                    p.style = name.to_string();
+                }
+                note.text.rev = note.text.rev.wrapping_add(1);
+            }
+        });
+    }
 }
 
 /// Custom footnote marks a command may set: within the caps, each with text, and character styles
@@ -317,6 +345,39 @@ mod tests {
         assert!(s.doc().unwrap().doc.story(sid).unwrap().notes.is_empty());
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().notes.len(), 1);
+    }
+
+    /// Footnote Options' paragraph style formats every footnote, not only the ones inserted
+    /// after it is chosen; overrides on the footnote text stay.
+    #[test]
+    fn a_new_footnote_paragraph_style_restyles_existing_footnotes() {
+        let (mut s, sid) = session_with_text();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 16, "focus": 16})).unwrap();
+        let id = s.execute("footnote.insert", &json!({"text": "An existing note."})).unwrap()["id"].as_u64().unwrap();
+        s.edit(|d, _| {
+            let note = d.story_mut(sid).and_then(|st| st.note_mut(id)).ok_or(crate::EngineError::NoDocument)?;
+            note.text.format_chars(0..2, |f| f.over.language = Some("German: 2006 Reform".into()));
+            note.text.format_paras(0..1, |f| f.para.left_indent = Some(5.0));
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let height = |s: &mut Session| {
+            let b = s.execute("footnote.list", &json!({})).unwrap()[0]["bounds"].clone();
+            b[3].as_f64().unwrap() - b[1].as_f64().unwrap()
+        };
+        let before = s.doc().unwrap().doc.story(sid).unwrap().notes[0].text.clone();
+        let tall = height(&mut s);
+        s.execute("style.paragraph.create", &json!({"name": "Small", "chars": {"size": 6.0}})).unwrap();
+        s.execute("footnote.options", &json!({"paraStyle": "Small"})).unwrap();
+        let after = s.doc().unwrap().doc.story(sid).unwrap().notes[0].text.clone();
+        assert_eq!(after.paras[0].style, "Small");
+        assert_eq!(after.paras[0].para, before.paras[0].para, "paragraph overrides stay");
+        assert!(after.runs().map(|(r, f)| (r, f.over.clone())).eq(before.runs().map(|(r, f)| (r, f.over.clone()))), "character overrides stay");
+        assert!(height(&mut s) < tall, "the footnote is set in the smaller style");
+        // One undo step, and a style the document doesn't have changes nothing.
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().notes[0].text.paras, before.paras);
+        assert!(s.execute("footnote.options", &json!({"paraStyle": "Nope"})).is_err());
     }
 
     #[test]
