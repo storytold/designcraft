@@ -279,6 +279,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let last = st.history.undo.last().ok_or_else(|| super::bad("edit.undo", "nothing to undo"))?;
                 let mut doc = last.doc.clone();
                 super::rulers::keep_zero_point(&st.doc, &mut doc);
+                super::file::keep_font_scope(&st.doc, &mut doc);
                 super::file::keep_title(&st.doc, &mut doc);
                 let Some(e) = st.history.undo.pop() else {
                     return Err(super::bad("edit.undo", "nothing to undo"));
@@ -303,6 +304,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let last = st.history.redo.last().ok_or_else(|| super::bad("edit.redo", "nothing to redo"))?;
                 let mut doc = last.doc.clone();
                 super::rulers::keep_zero_point(&st.doc, &mut doc);
+                super::file::keep_font_scope(&st.doc, &mut doc);
                 super::file::keep_title(&st.doc, &mut doc);
                 let Some(e) = st.history.redo.pop() else {
                     return Err(super::bad("edit.redo", "nothing to redo"));
