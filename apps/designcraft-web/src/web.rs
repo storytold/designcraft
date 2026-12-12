@@ -89,7 +89,14 @@ pub fn start() {
                     if has_query_flag(&query(), "sample") {
                         let _ = app.run("file.newSample", serde_json::json!({}));
                     }
-                    Ok(Box::new(WebShell { app, inbox, read_errors: Default::default(), graphics: creator_graphics, prefs_sync, page_title: String::new() }))
+                    Ok(Box::new(WebShell {
+                        app,
+                        inbox,
+                        read_errors: Default::default(),
+                        graphics: creator_graphics,
+                        prefs_sync,
+                        page_title: String::new(),
+                    }))
                 }),
             )
             .await;
