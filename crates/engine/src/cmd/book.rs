@@ -324,6 +324,8 @@ fn paginate(s: &Session, p: &Value) -> Result<Value> {
         writable_chapter(s, path, "book.paginate")?;
         let mut d = load(path)?;
         start_at(&mut d, next);
+        // The new numbers can change which side a page is on.
+        d.repaginate();
         let pages = u32::try_from(d.page_count()).map_err(|_| bad("book.paginate", "too many pages for continuous numbering"))?;
         next = next.checked_add(pages).ok_or_else(|| bad("book.paginate", "too many pages for continuous numbering"))?;
         chapter = match d.settings.chapter_source {
@@ -737,6 +739,27 @@ mod tests {
         let mut t = Session::new();
         assert_eq!(t.execute("book.open", &json!({"path": p("book.dcbook")})).unwrap()["documents"], 2);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn paginating_puts_even_numbered_pages_on_the_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |n: &str| dir.path().join(n).to_string_lossy().to_string();
+        let mut s = Session::new();
+        for (name, pages) in [("a.designcraft", 3), ("b.designcraft", 2)] {
+            s.execute("file.new", &json!({"pages": pages, "facingPages": true})).unwrap();
+            s.execute("file.saveAs", &json!({"path": p(name)})).unwrap();
+            s.execute("file.close", &json!({})).unwrap();
+        }
+        s.execute("book.new", &json!({"path": p("book.dcbook")})).unwrap();
+        s.execute("book.add", &json!({"path": p("a.designcraft")})).unwrap();
+        s.execute("book.add", &json!({"path": p("b.designcraft")})).unwrap();
+        s.execute("book.paginate", &json!({})).unwrap();
+        let b = super::load(&p("b.designcraft")).unwrap();
+        let sides: Vec<_> = b.spreads.iter().flat_map(|sp| &sp.pages).map(|page| page.side).collect();
+        assert_eq!(sides, [designcraft_doc::PageSide::Left, designcraft_doc::PageSide::Right], "pages 4 and 5");
+        assert_eq!(b.spreads.len(), 1, "4 and 5 face each other");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

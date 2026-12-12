@@ -307,6 +307,15 @@ fn yes() -> bool {
 }
 
 impl Page {
+    /// Set the page's origin in its spread. Ruler guides are in spread coordinates, so the
+    /// vertical ones move along and keep their place on the page.
+    pub fn move_to(&mut self, x: f64) {
+        let dx = x - self.x;
+        for g in self.guides.iter_mut().filter(|g| g.orientation == Orientation::Vertical) {
+            g.position += dx;
+        }
+        self.x = x;
+    }
     pub fn bounds(&self) -> Rect {
         Rect::new(self.x, 0.0, self.x + self.width, self.height)
     }
@@ -486,19 +495,20 @@ impl Spread {
         })
     }
     /// Lay the pages out with no gaps from x = 0: left to right, or right to left for a
-    /// right-to-left bound pair (its first page is the right one).
+    /// right-to-left bound pair (its first page is the right one). Vertical ruler guides move
+    /// with their page ([`Page::move_to`]).
     pub fn relayout(&mut self) {
         let rtl = self.pages.len() == 2 && self.pages[0].side == PageSide::Right && self.pages[1].side == PageSide::Left;
         let mut x = 0.0;
         if rtl {
             for p in self.pages.iter_mut().rev() {
-                p.x = x;
+                p.move_to(x);
                 x += p.width;
             }
             return;
         }
         for p in &mut self.pages {
-            p.x = x;
+            p.move_to(x);
             x += p.width;
         }
     }

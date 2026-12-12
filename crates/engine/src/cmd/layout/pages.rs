@@ -107,7 +107,7 @@ pub(super) fn resize_spread_page(
     // Relayout resets the origin; retain prior edits and grow left pages away from the spine.
     let offset = origin - if left { dw } else { 0.0 };
     for q in &mut sp.pages {
-        q.x += offset;
+        q.move_to(q.x + offset);
     }
     let new: Vec<f64> = sp.pages.iter().map(|x| x.x).collect();
     // Objects follow their page.
@@ -120,15 +120,6 @@ pub(super) fn resize_spread_page(
         {
             let it = std::sync::Arc::make_mut(it);
             it.xf = designcraft_geom::Affine::translate((*dx, 0.0)) * it.xf;
-        }
-    }
-    // Page guides move with their page.
-    for (k, q) in sp.pages.iter_mut().enumerate() {
-        let dx = new[k] - old[k];
-        if dx != 0.0 {
-            for g in q.guides.iter_mut().filter(|g| g.orientation == designcraft_doc::Orientation::Vertical) {
-                g.position += dx;
-            }
         }
     }
     // Growing away from the anchor: the page's objects and guides keep their place
