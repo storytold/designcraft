@@ -12,16 +12,17 @@ use super::Form;
 use crate::DesignApp;
 use crate::dialogs::Dialog;
 use crate::framework_transform::MeasureCodec;
+use craft_behavior::Mixed;
 use craft_theme::variant::Tone;
 use craft_ui_panels::sections::GroupBox;
 use craft_ui_widgets::buttons::Button;
-use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup};
-use craft_ui_widgets::contract::{Bind, Entry, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup, Segmented};
+use craft_ui_widgets::contract::{Bind, Entry, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::form::{Field, FieldGroup, Help};
 use craft_ui_widgets::layout_components::{Row, Stack};
 use craft_ui_widgets::pickers::Select;
-use craft_ui_widgets::style::TypeRole;
+use craft_ui_widgets::style::{SurfaceKind, TypeRole};
 use craft_ui_widgets::text::{NumberField, StepArrows, TextField};
 use egui::Ui;
 use serde_json::{Value, json};
@@ -53,8 +54,10 @@ pub(crate) const INSERT_PAGES: Form = Form::new(insert_pages).width(440.0);
 pub(crate) const APPLY_PARENT: Form = Form::new(apply_parent).width(380.0);
 /// Panel Options of the Pages panel.
 pub(crate) const PAGES_PANEL_OPTIONS: Form = Form::new(pages_panel_options).width(380.0);
-/// Parent Options: prefix, name and Based on Parent.
-pub(crate) const PARENT_OPTIONS: Form = Form::new(parent_options).width(380.0);
+/// New Parent: prefix, name, Based on Parent, Number of Pages, Page Size and Orientation.
+pub(crate) const NEW_PARENT: Form = Form::new(parent_options).width(440.0);
+/// Parent Options: prefix, name, Based on Parent, Number of Pages, Page Size and Orientation.
+pub(crate) const PARENT_OPTIONS: Form = Form::new(parent_options).width(440.0);
 
 /// `s` in the interface language.
 fn tr(app: &DesignApp, s: &str) -> String {
@@ -395,9 +398,12 @@ fn pages_panel_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Opti
     None
 }
 
-/// As InDesign's: Prefix, Name, Based on Parent (Number of Pages is the parent spread's own).
+/// New Parent / Parent Options: Prefix, Name, Based on Parent, Number of Pages, Page Size and Orientation.
 fn parent_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
-    let (title, prefix, name, based) = (tr(app, "Parent Options"), tr(app, "Prefix:"), tr(app, "Name:"), tr(app, "Based on Parent:"));
+    let title = tr(app, if d.id == "newParent" { "New Parent" } else { "Parent Options" });
+    let (prefix, name, based, pages_label) = (tr(app, "Prefix:"), tr(app, "Name:"), tr(app, "Based on Parent:"), tr(app, "Number of Pages:"));
+    let (page_size, width_label, height_label, orientation_label) =
+        (tr(app, "Page Size:"), tr(app, "Width:"), tr(app, "Height:"), tr(app, "Orientation:"));
     let mut bases = vec![(String::new(), tr(app, "[None]"))];
     bases.extend(
         d.fields
@@ -407,14 +413,87 @@ fn parent_options(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bo
             .flatten()
             .filter_map(|b| Some((b.get(0)?.as_str()?.to_string(), b.get(1)?.as_str()?.to_string()))),
     );
+    let max_pages = designcraft_doc::build::MAX_SPREAD_PAGES as f64;
+    let pages_count = d.n("pages").unwrap_or(1.0).clamp(1.0, max_pages) as u32;
+    let w_opt = crate::dialogs::exact_measure(d, "width");
+    let h_opt = crate::dialogs::exact_measure(d, "height");
+    let presets: Vec<(String, String)> = designcraft_doc::build::PRESETS.iter().map(|p| (p.name.to_owned(), tr(app, p.name))).collect();
+    let current_preset = w_opt
+        .zip(h_opt)
+        .and_then(|(width, height)| {
+            designcraft_doc::build::PRESETS.iter().find(|p| {
+                ((p.width - width).abs() < 0.5 && (p.height - height).abs() < 0.5)
+                    || ((p.width - height).abs() < 0.5 && (p.height - width).abs() < 0.5)
+            })
+        })
+        .map_or_else(|| tr(app, "Custom"), |p| p.name.to_owned());
+    let orientations = crate::dialogs::document_forms::orientation_entries(&app.ui.language);
+    let orientation_value = match (w_opt, h_opt) {
+        (Some(w), Some(h)) => Mixed::Same(if h >= w { "portrait".to_owned() } else { "landscape".to_owned() }),
+        _ => Mixed::Mixed,
+    };
+    let before = (d.s("prefix"), d.s("name"), d.s("basedOn"), d.fields.get("pages").cloned(), d.s("width"), d.s("height"));
     Stack::new().id_salt("simple_parent_options").fill_width().show(ui, |ui, _| {
         FieldGroup::new(title.clone()).show(ui, |ui, _| {
             Field::new(prefix.clone()).id_salt("simple_parent_prefix").show(ui, |ui, _| text_field(ui, d, "prefix", prefix.clone()));
             Field::new(name.clone()).id_salt("simple_parent_name").show(ui, |ui, _| text_field(ui, d, "name", name.clone()));
             Field::new(based.clone()).id_salt("simple_parent_based").show(ui, |ui, _| choice(ui, d, "basedOn", based.clone(), &bases, true));
+            Field::new(pages_label.clone()).id_salt("simple_parent_pages").show(ui, |ui, _| {
+                let out = NumberField::new(pages_label.clone(), Bind::given(Some(f64::from(pages_count))))
+                    .id_salt("simple_parent_pages_field")
+                    .range(1.0..=max_pages)
+                    .step(1.0)
+                    .step_arrows(StepArrows::Leading)
+                    .snap_typed(true)
+                    .fixed_decimals(0)
+                    .commit_decimals(0)
+                    .show(ui);
+                if let Some(Some(next)) = out.edit.events.landed().filter(|next| next.is_some_and(f64::is_finite)) {
+                    let next = next.clamp(1.0, max_pages) as u32;
+                    if next != pages_count {
+                        d.fields.insert("pages".into(), json!(next));
+                    }
+                }
+            });
         });
+        Stack::new().id_salt("simple_parent_size_box").fill_width().surface(SurfaceKind::Frame).pad(Pad::Regular).show(ui, |ui, _| {
+            FieldGroup::new(page_size.clone()).id_salt("simple_parent_size").show(ui, |ui, _| {
+                Field::new(page_size.clone()).id_salt("simple_parent_preset").show(ui, |ui, _| {
+                    if let Some(next) = crate::dialogs::find_forms::picker(ui, "parent_preset", &page_size, &current_preset, &presets, false)
+                        && let Some(p) = designcraft_doc::build::PRESETS.iter().find(|p| p.name == next)
+                    {
+                        let (pw, ph) = if w_opt.zip(h_opt).is_some_and(|(w, h)| w > h) {
+                            (p.width.max(p.height), p.width.min(p.height))
+                        } else {
+                            (p.width, p.height)
+                        };
+                        crate::dialogs::set_exact_measure(d, "width", pw);
+                        crate::dialogs::set_exact_measure(d, "height", ph);
+                    }
+                });
+                Field::new(width_label.clone()).id_salt("simple_parent_width").show(ui, |ui, _| text_field(ui, d, "width", width_label.clone()));
+                Field::new(height_label.clone()).id_salt("simple_parent_height").show(ui, |ui, _| text_field(ui, d, "height", height_label.clone()));
+                Field::new(orientation_label.clone()).id_salt("simple_parent_orientation").show(ui, |ui, _| {
+                    let out = Segmented::new(orientation_label.clone(), Bind::given(orientation_value.clone()), &orientations)
+                        .id_salt("simple_parent_orientation_seg")
+                        .enabled(w_opt.is_some() && h_opt.is_some())
+                        .show(ui);
+                    if out.events.committed().is_some_and(|next| Mixed::Same(next.clone()) != orientation_value)
+                        && let (Some(w), Some(h)) = (w_opt, h_opt)
+                    {
+                        crate::dialogs::set_exact_measure(d, "width", h);
+                        crate::dialogs::set_exact_measure(d, "height", w);
+                    }
+                });
+            });
+        });
+        let after = (d.s("prefix"), d.s("name"), d.s("basedOn"), d.fields.get("pages").cloned(), d.s("width"), d.s("height"));
+        if after != before {
+            d.fields.remove("status");
+            d.announce_status = false;
+        }
         if let Some(message) = status(app, d) {
-            Text::new(message).show(ui);
+            Text::new(message).tone(Tone::Bad).sizing(Sizing::FillWidth).show(ui);
         }
     });
     None
@@ -638,6 +717,7 @@ mod tests {
             "insertPages",
             "applyParent",
             "pagesPanelOptions",
+            "newParent",
             "parentOptions",
         ] {
             assert!(super::super::form(id).is_some(), "{id} is registered with the host");
@@ -1116,6 +1196,77 @@ mod tests {
         assert!(!reason.is_empty() && shows(&h, &reason), "the reason shows: {reason:?}");
         let doc = &h.state().session.doc().unwrap().doc;
         assert_eq!(doc.parents[1].parent.as_ref().unwrap().prefix, "B", "nothing changed");
+    }
+
+    #[test]
+    fn new_parent_dialog_creates_parent_with_pages_preset_and_orientation() {
+        let mut app = app_of(2);
+        let a = app.session.doc().unwrap().doc.parents[0].id;
+        crate::menus::activate(&mut app, "layout.parents.new", &Value::Null);
+        assert_eq!(app.ui.dialog.as_ref().map(|d| d.id.as_str()), Some("newParent"));
+        let mut h = open(app);
+        assert_eq!((dialog(&h).s("prefix"), dialog(&h).s("name")), ("B".to_string(), "Parent".to_string()));
+        type_into(&mut h, Role::TextInput, "Prefix:", "CV");
+        type_into(&mut h, Role::TextInput, "Name:", "Cover");
+        pick(&mut h, "Based on Parent:", "A-Parent");
+        type_into(&mut h, Role::SpinButton, "Number of Pages:", "3");
+        key(&mut h, Key::Tab);
+        pick(&mut h, "Page Size:", "A4");
+        click(&mut h, Role::RadioButton, "Landscape");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+
+        let doc = &h.state().session.doc().unwrap().doc;
+        let sp = doc.parents.iter().find(|p| p.parent.as_ref().is_some_and(|i| i.label() == "CV-Cover")).expect("new parent created");
+        assert_eq!(sp.parent.as_ref().unwrap().based_on, Some(a));
+        assert_eq!(sp.pages.len(), 3);
+        let a4 = designcraft_doc::build::PRESETS.iter().find(|p| p.name == "A4").unwrap();
+        assert!((sp.pages[0].width - a4.height).abs() < 1e-3 && (sp.pages[0].height - a4.width).abs() < 1e-3);
+        assert_eq!(crate::panels::pages::selected_parent(h.state()), Some(sp.id));
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(h.state().session.doc().unwrap().doc.parents.len(), 1);
+    }
+
+    #[test]
+    fn parent_options_edits_page_count_size_and_orientation_and_preserves_mixed_sizes() {
+        let (app, _, b) = parent_dialog();
+        let mut h = open(app);
+        type_into(&mut h, Role::SpinButton, "Number of Pages:", "3");
+        key(&mut h, Key::Tab);
+        pick(&mut h, "Page Size:", "A5");
+        click(&mut h, Role::RadioButton, "Landscape");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+
+        let a5 = designcraft_doc::build::PRESETS.iter().find(|p| p.name == "A5").unwrap();
+        let sp = &h.state().session.doc().unwrap().doc.parents[1];
+        assert_eq!(sp.pages.len(), 3);
+        assert!((sp.pages[0].width - a5.height).abs() < 1e-3 && (sp.pages[0].height - a5.width).abs() < 1e-3);
+
+        // Give page 0 its own size: reopening Parent Options shows blank/mixed size, and renaming keeps mixed sizes.
+        h.state_mut().run("layout.parentPageSize", json!({"parent": b.0, "page": 0, "width": 200.0, "height": 400.0})).unwrap();
+        let doc = h.state().session.doc().unwrap().doc.clone();
+        crate::panels::pages::open_parent_options(h.state_mut(), &doc, b);
+        steps(&mut h, 3);
+        assert_eq!((dialog(&h).s("width"), dialog(&h).s("height")), (String::new(), String::new()));
+        assert!(h.get_by_role_and_label(Role::RadioButton, "Portrait").accesskit_node().is_disabled());
+        type_into(&mut h, Role::TextInput, "Name:", "Mixed");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        let sp = &h.state().session.doc().unwrap().doc.parents[1];
+        assert_eq!(sp.parent.as_ref().unwrap().name, "Mixed");
+        assert_eq!((sp.pages[0].width, sp.pages[0].height), (200.0, 400.0));
+        assert!((sp.pages[1].width - a5.height).abs() < 1e-3);
+
+        // Invalid width keeps the dialog open with a status message.
+        let doc = h.state().session.doc().unwrap().doc.clone();
+        crate::panels::pages::open_parent_options(h.state_mut(), &doc, b);
+        steps(&mut h, 3);
+        type_into(&mut h, Role::TextInput, "Width:", "nope");
+        click(&mut h, Role::Button, "OK");
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("parentOptions"));
+        assert!(!dialog(&h).s("status").is_empty());
     }
 
     #[test]
