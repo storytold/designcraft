@@ -152,7 +152,7 @@ impl<'r> Importer<'r> {
             if let Some(m) = settings.blend_mode.as_deref() {
                 it.blend = names::blend_in(m);
             }
-            self.effects_from_model(&settings, &mut it.effects);
+            self.effects_from_model(&settings, &t, &mut it.effects);
         }
         // Text wrap.
         if let Some(w) = self.with_style(e, "TextWrapPreference") {

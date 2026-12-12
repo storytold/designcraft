@@ -991,3 +991,50 @@ fn alternate_layouts_round_trip_through_idml() {
     let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc)).unwrap();
     assert!(back.sections.iter().all(|x| x.layout.is_none()));
 }
+
+/// A packed IDML whose rectangle has a feather and a satin opens with both, and both survive
+/// Save a Copy to IDML and opening that copy (#3760).
+#[test]
+fn feather_and_satin_on_one_item_survive_open_save_a_copy_and_reopen() {
+    use std::io::Write;
+    let designmap = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+<Spread Self="sp1" ItemTransform="1 0 0 1 0 0"><Page Self="p1" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
+<Rectangle Self="r1" ItemTransform="1 0 0 1 0 0">
+<Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+<PathPointType Anchor="20 20"/><PathPointType Anchor="20 120"/><PathPointType Anchor="120 120"/><PathPointType Anchor="120 20"/>
+</PathPointArray></GeometryPathType></PathGeometry></Properties>
+<TransparencySetting>
+<FeatherSetting Mode="Standard" Width="6" ChokeAmount="10" CornerType="Rounded"/>
+<SatinSetting Applied="true" Size="15" Distance="9" InvertEffect="true"/>
+</TransparencySetting>
+</Rectangle>
+</Spread>
+</Document>"#;
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    w.start_file("mimetype", stored).unwrap();
+    w.write_all(b"application/vnd.adobe.indesign-idml-package").unwrap();
+    w.start_file("designmap.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    w.write_all(designmap.as_bytes()).unwrap();
+    let package = w.finish().unwrap().into_inner();
+
+    let dir = std::env::temp_dir().join(format!("dc-idml-effects-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let packed = dir.join("Effects.idml");
+    std::fs::write(&packed, package).unwrap();
+    let copy = dir.join("Effects copy.idml");
+    let effects = |s: &Session| s.doc().unwrap().doc.spreads[0].items[0].effects.clone();
+
+    let mut s = Session::new();
+    s.execute("file.open", &json!({"path": packed.to_str().unwrap()})).unwrap();
+    let opened = effects(&s);
+    assert!(opened.feather > 0.0 && opened.satin.on && opened.satin.invert, "{opened:?}");
+    s.execute("file.saveACopy", &json!({"path": copy.to_str().unwrap()})).unwrap();
+
+    let mut t = Session::new();
+    t.execute("file.open", &json!({"path": copy.to_str().unwrap()})).unwrap();
+    assert_eq!(effects(&t), opened, "the copy reopens with the feather and the satin");
+    let _ = std::fs::remove_dir_all(dir);
+}
