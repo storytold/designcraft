@@ -35,7 +35,8 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
     if params.is_null()
         && let Some(page) = crate::effects_dialog::page_of_command(id)
     {
-        crate::effects_dialog::open(app, page);
+        // A refusal is on the status line, except with no document open.
+        let _ = crate::effects_dialog::open(app, page);
         return;
     }
     if params.is_null() && id == "swatch.addColorTheme" {
@@ -50,8 +51,16 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         crate::dialogs::open_document_setup(app);
         return;
     }
+    if params.is_null() && id == "layout.adjust" {
+        crate::dialogs::open_adjust_layout(app);
+        return;
+    }
     if params.is_null() && id == "file.info" {
         crate::dialogs::open_file_info(app);
+        return;
+    }
+    if params.is_null() && id == crate::dialogs::INDEX_REFERENCE {
+        crate::dialogs::open_index_reference(app);
         return;
     }
     if params.is_null() && id == "toc.generate" {
@@ -71,6 +80,11 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         crate::dialogs::open_insert_pages(app, cur);
         return;
     }
+    if params.is_null() && id == "layout.pages.applyParent" {
+        let cur = crate::dialogs::apply_parent_target_page(app);
+        crate::dialogs::open_apply_parent(app, &[cur]);
+        return;
+    }
     if params.is_null() && id == "layout.createGuides" {
         crate::dialogs::open_create_guides(app);
         return;
@@ -80,7 +94,11 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
         return;
     }
     if params.is_null() && id == "object.textFrameOptions" {
-        app.ui.dialog = Some(crate::dialogs::Dialog::new("textFrameOptions", json!({})));
+        crate::dialogs::replace_dialog(app, crate::dialogs::Dialog::new("textFrameOptions", json!({})));
+        return;
+    }
+    if params.is_null() && id == "table.goToRow" {
+        crate::dialogs::open_go_to_row(app);
         return;
     }
     // New Paragraph/Character Style…: the style options for the new style.
@@ -96,6 +114,18 @@ fn activate_inner(app: &mut DesignApp, id: &str, params: &Value) {
             crate::dialogs::open_style_options(app, para, &name);
             return;
         }
+    }
+    // Insert Math Expression… with one equation selected edits it: the dialog starts with its
+    // LaTeX and size, and OK replaces it in place.
+    if params.is_null()
+        && id == "math.insert"
+        && let Some(st) = app.session.active()
+        && st.selection.text.is_none()
+        && let [one] = st.selection.items[..]
+        && let Some((latex, size)) = designcraft_engine::math::equation(&st.doc, one)
+    {
+        app.ui.dialog = Some(crate::dialogs::Dialog::new("cmd:math.insert", json!({"id": one.0, "latex": latex, "size": size.to_string()})));
+        return;
     }
     if params.is_null()
         && ui_label(id).is_none()
@@ -146,6 +176,13 @@ pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, param
     if params.is_null() && ctx.text_edit_focused() && forward_to_text_edit(app, ctx, id) {
         return;
     }
+    // The menu bar takes ⇧⌘M before the window: with a field focused (Story Editor, Find/Change),
+    // a dialog or Quick Apply open, an input method composing or a context menu open, the
+    // character would land at the canvas caret behind it. The window's shortcuts stop for the
+    // same cases.
+    if params.is_null() && (ctx.text_edit_focused() || super::keys::keys_taken(app, ctx)) && TEXT_INSERTS.contains(&id) {
+        return;
+    }
     // The canvas text editor is not an egui TextEdit, so its clipboard events must pass through
     // egui for the desktop integration to read/write the macOS clipboard.
     if params.is_null() && app.session.wants_text() && matches!(id, "edit.copy" | "edit.cut" | "edit.paste") && forward_to_text_edit(app, ctx, id) {
@@ -161,6 +198,9 @@ pub fn activate_native(app: &mut DesignApp, ctx: &egui::Context, id: &str, param
     }
     activate(app, id, params);
 }
+
+/// Menu items that type a character at the canvas insertion point.
+const TEXT_INSERTS: [&str; 3] = ["app.insertCurrentPageNumber", "app.insertEmSpace", "app.insertEnSpace"];
 
 /// Zoom In/Out from a key: the pointer's position (`at`), so the zoom keeps the point under it
 /// when it is over the canvas. `None` for other commands or with no pointer in the window.

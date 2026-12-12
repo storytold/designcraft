@@ -19,7 +19,8 @@
 //! character and object styles (with `BasedOn` and style groups), fonts, document preferences
 //! (page size, facing pages, bleed/slug, margins and columns including dragged column positions,
 //! units, grids), ruler guides, layers, sections,
-//! parent (master) spreads and applied parents, spreads and pages, page items (`TextFrame`,
+//! parent (master) spreads and applied parents, page override pairs linking local copies to parent
+//! items (including grouped copies and deleted overrides), spreads and pages, page items (`TextFrame`,
 //! `Rectangle`, `Oval`, `Polygon`, `GraphicLine`, `Group`) with fill/stroke, corner options, text
 //! frame options (with column rules), text wrap, transparency (opacity, blend mode, drop shadow,
 //! feather, gradient feather, directional feather), images (embedded `Contents` or linked), stories with paragraph/character style ranges and local overrides, special
@@ -28,9 +29,8 @@
 //! ## TODO (ignored on import / not written on export)
 //! - Tables, footnotes, anchored/inline objects, notes, tracked changes, hyperlinks, index and
 //!   cross-reference markers, text variables, conditions, XML structure (`XML/*` parts).
-//! - Page-item overrides of parent items (only the page's `OverrideList` is read),
-//!   parent-of-parent page mapping beyond `AppliedMaster`, alternate layouts, liquid object constraints.
-//! - Nested/GREP/line styles, bullets & numbering details (bullet glyph, number format), OpenType
+//! - Parent-of-parent page mapping beyond `AppliedMaster`, alternate layouts, liquid object constraints.
+//! - Nested/GREP/line styles, bullets & numbering details (number format), OpenType
 //!   feature flags, paragraph borders, grid alignment, custom dashed stroke styles; column rule
 //!   stroke type and overprint.
 //! - Mixed inks, gradient stop opacity, gradient feather stops between the first and last, its
@@ -40,9 +40,13 @@
 //! - Placed PDFs: the page (`PageNumber`) and crop choice (`PDFCrop`) round-trip, and
 //!   `GraphicBounds` span the chosen box. Where that box sits on the page needs the PDF parsed,
 //!   which this crate doesn't do: the engine finds it after import (`file.openIdml`), and when the
-//!   PDF's data isn't available the page's crop box fills `GraphicBounds`. The content crops
-//!   (`CropContentVisibleLayers`, `CropContentAllLayers`) are the bounds of what the page draws:
-//!   its paths, text and images, each cut to the clip in force.
+//!   PDF's data isn't available the page's crop box fills `GraphicBounds`. For the content crops
+//!   (`CropContentVisibleLayers`, `CropContentAllLayers`), `GraphicBounds` are the box in the PDF
+//!   page's user space (x0, y0, x1, y1, y up), which can be larger than what the page draws:
+//!   import keeps it on the asset (`Asset::pdf_recorded_box`), and export writes it back with the
+//!   graphic's transform onto it. A content crop with no box recorded, or one that doesn't hold
+//!   the page's drawing, is the bounds of what the page draws: its paths, text and images, each
+//!   cut to the clip in force.
 //! - Unknown elements are ignored; nothing is preserved opaquely for round-trip yet.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -57,13 +61,51 @@ mod xml;
 #[cfg(test)]
 mod tests;
 
-pub use export::{ExportOptions, export_idml, export_idml_with};
-pub use import::{Imported, import_idml, import_idml_report, import_idml_report_with_previews, import_idml_with};
+pub use craft_idml::is_idml;
+pub use craft_idml::value::{base64_decode, base64_encode};
+pub use export::{ExportOptions, export_idml, export_idml_report, export_idml_with};
+pub use import::{
+    GlyphChar, Imported, import_idml, import_idml_linked, import_idml_report, import_idml_report_with_fonts, import_idml_report_with_previews,
+    import_idml_with,
+};
+
+/// What an IDML package can't keep of a document (see [`unwritten`]): a save that writes IDML
+/// loses it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unwritten {
+    /// Editorial notes (Type › Notes): not written at all.
+    pub editorial_notes: usize,
+    /// Endnotes: their text stays in the endnote frame as plain text, numbers included, but the
+    /// references and the notes themselves are gone.
+    pub endnotes: usize,
+    /// User hyphenation exceptions: not written at all, so the words they cover can break
+    /// differently when the package is opened again.
+    pub hyphenation_exceptions: usize,
+}
+
+impl Unwritten {
+    /// Nothing is lost.
+    pub fn is_empty(&self) -> bool {
+        *self == Unwritten::default()
+    }
+}
+
+/// What [`export_idml`] leaves out of `d`. Editorial notes and endnotes are anchored only in
+/// stories (not in table cells or footnotes), so the stories are all there is to count;
+/// hyphenation exceptions belong to the document.
+pub fn unwritten(d: &designcraft_doc::Document) -> Unwritten {
+    let all = Unwritten { hyphenation_exceptions: d.hyphenation_exceptions.len(), ..Unwritten::default() };
+    d.stories.values().fold(all, |u, st| Unwritten {
+        editorial_notes: u.editorial_notes.saturating_add(st.editorial.len()),
+        endnotes: u.endnotes.saturating_add(st.endnotes.len()),
+        ..u
+    })
+}
 
 /// The IDML package mimetype (content of the first, stored `mimetype` entry).
-pub const MIMETYPE: &str = "application/vnd.adobe.indesign-idml-package";
+pub const MIMETYPE: &str = craft_idml::MIMETYPE;
 /// The DOM version written to every part.
-pub const DOM_VERSION: &str = "16.0";
+pub const DOM_VERSION: &str = craft_idml::DOM_VERSION;
 
 #[derive(Debug, thiserror::Error)]
 pub enum IdmlError {
@@ -77,94 +119,18 @@ pub enum IdmlError {
 
 pub type Result<T> = std::result::Result<T, IdmlError>;
 
-/// Does `bytes` look like an IDML package (a ZIP whose first, stored entry is the IDML `mimetype`)?
-pub fn is_idml(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"PK\x03\x04") && bytes.get(30..38) == Some(b"mimetype") && {
-        let extra = bytes.get(28..30).map_or(0, |e| u16::from_le_bytes([e[0], e[1]]) as usize);
-        bytes.get(38 + extra..).is_some_and(|rest| rest.starts_with(MIMETYPE.as_bytes()))
-    }
-}
-
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-/// Base64 with line breaks every 76 characters (as embedded image `Contents` are written).
-pub(crate) fn base64_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4 + data.len() / 57);
-    for (i, c) in data.chunks(3).enumerate() {
-        if i > 0 && i % 19 == 0 {
-            out.push('\n');
-        }
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        out.push(B64[(n >> 18) as usize & 63] as char);
-        out.push(B64[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { B64[n as usize & 63] as char } else { '=' });
-    }
-    out
-}
-
-/// Lenient base64 decoding (whitespace and unknown characters are skipped).
-pub(crate) fn base64_decode(s: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(s.len() * 3 / 4);
-    let mut buf = 0u32;
-    let mut bits = 0;
-    for b in s.bytes() {
-        let v = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => continue,
-        } as u32;
-        buf = buf << 6 | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buf >> bits) as u8);
-        }
-    }
-    out
-}
-
-/// Sniff an image's MIME type and pixel size (PNG, JPEG, GIF, WebP, TIFF, PDF, EPS).
+/// MIME and size metadata for a placed image, delegated to the shared format registry and image
+/// boundary. The application keeps its EPS proxy pixel-size policy and types a PDF-compatible
+/// Illustrator file (one starting with `%PDF`) as `application/pdf`, overriding the registry's MIME.
 pub(crate) fn sniff_image(b: &[u8]) -> (Option<&'static str>, Option<(u32, u32)>) {
-    if designcraft_images::is_eps(b) {
-        return (Some("application/postscript"), designcraft_images::eps_pixel_size(b));
-    }
-    let be32 = |i: usize| b.get(i..i + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]));
-    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return (Some("image/png"), be32(16).zip(be32(20)));
-    }
-    if b.starts_with(&[0xFF, 0xD8]) {
-        let mut i = 2;
-        while i + 9 < b.len() {
-            if b[i] != 0xFF {
-                i += 1;
-                continue;
-            }
-            let m = b[i + 1];
-            let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
-            if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
-                let h = u16::from_be_bytes([b[i + 5], b[i + 6]]) as u32;
-                let w = u16::from_be_bytes([b[i + 7], b[i + 8]]) as u32;
-                return (Some("image/jpeg"), Some((w, h)));
-            }
-            i += 2 + len;
-        }
-        return (Some("image/jpeg"), None);
-    }
-    if b.starts_with(b"GIF8") && b.len() >= 10 {
-        return (Some("image/gif"), Some((u16::from_le_bytes([b[6], b[7]]) as u32, u16::from_le_bytes([b[8], b[9]]) as u32)));
-    }
-    if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
-        return (Some("image/webp"), None);
-    }
-    if b.starts_with(b"II*\0") || b.starts_with(b"MM\0*") {
-        return (Some("image/tiff"), None);
-    }
-    if b.starts_with(b"%PDF") {
-        return (Some("application/pdf"), None);
-    }
-    (None, None)
+    let Some(format) = craft_file_formats::detect("", b) else { return (None, None) };
+    let mime = if format == craft_file_formats::Format::Illustrator && b.starts_with(b"%PDF") { Some("application/pdf") } else { format.mime_type() };
+    let pixels = if format == craft_file_formats::Format::Eps {
+        designcraft_images::eps_pixel_size(b)
+    } else if mime.is_some_and(|mime| mime.starts_with("image/")) {
+        designcraft_images::pixel_size(b)
+    } else {
+        None
+    };
+    (mime, pixels)
 }
