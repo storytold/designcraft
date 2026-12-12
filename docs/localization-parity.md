@@ -71,6 +71,19 @@ partial catalog, not a new coverage measurement against current main: uncatalogu
 fall back to English. Preferences lists `Magyar`; interface selection does not enable the
 separate spelling and hyphenation work in #1484.
 
+The HU1 release follow-up covers 23 recent-file, menu, docking, Units and Separations captions
+in the shared `craft-i18n` catalog. The existing app-local Hungarian wording takes precedence;
+otherwise DesignCraft uses its shared app catalog, then common Hungarian, then English.
+The start-screen project link uses the translation lookup. On macOS, built-in Services, Hide and
+Show All keep their system title when there is no translation. Hide Others keeps its system title
+rather than borrowing the layers-panel translation.
+
+For the translated regression, set `CRAFT_I18N_DIR` to an absolute path to the catalog checkout
+containing the HU1 rows, and set `CRAFT_I18N_REQUIRED=1` and `DESIGNCRAFT_REQUIRE_HU_FOLLOWUP=1`.
+Run `cargo test -p designcraft-ui-egui --lib hungarian_followup_captions_reach_rendered_surfaces`
+and, on macOS, `cargo test -p designcraft predefined_titles_follow_hungarian_and_keep_system_fallback`.
+Without the optional checkout the rendered test exercises English fallback for the moved rows.
+
 The interface uses bundled **Source Sans 3 Regular** and **Source Sans 3 Semibold**; monospace
 labels use **JetBrains Mono Regular** (`assets/fonts/`, registered by `theme::font_definitions`).
 `hungarian_catalog_glyphs_exist_in_the_bundled_ui_fonts` checks the actual configured font

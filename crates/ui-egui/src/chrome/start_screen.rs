@@ -227,7 +227,7 @@ mod framework {
                                     [("DesignCraft page", "help.appPage"), ("GitHub", "help.github"), ("getartcraft.com", "help.website")]
                                 {
                                     let url = designcraft_engine::links::get(&id[5..]).unwrap_or_default();
-                                    if Link::new(text).url(url.to_string()).id_salt(id).show(ui).clicked() {
+                                    if Link::new(tr(text)).url(url.to_string()).id_salt(id).show(ui).clicked() {
                                         asks.push(Ask::Run(id, json!({})));
                                     }
                                 }
