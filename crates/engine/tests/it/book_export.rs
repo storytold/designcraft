@@ -1,0 +1,114 @@
+use designcraft_engine::cmd::base64_decode;
+use designcraft_engine::{Session, check_params};
+use serde_json::{Value, json};
+
+/// A book of two chapters, of 3 and 2 pages.
+fn book() -> (tempfile::TempDir, Session) {
+    let d = tempfile::Builder::new().prefix("dc-book-export-").tempdir().unwrap();
+    let mut s = Session::new();
+    s.execute("book.new", &json!({"path": d.path().join("book.dcbook").to_string_lossy()})).unwrap();
+    for (name, pages) in [("a.designcraft", 3), ("b.designcraft", 2)] {
+        let path = d.path().join(name).to_string_lossy().to_string();
+        s.execute("file.new", &json!({"pages": pages})).unwrap();
+        s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "Chapter"})).unwrap();
+        s.execute("file.saveAs", &json!({"path": path})).unwrap();
+        s.execute("file.close", &json!({})).unwrap();
+        s.execute("book.add", &json!({"path": path})).unwrap();
+    }
+    (d, s)
+}
+
+fn export(s: &mut Session, p: Value) -> (Value, Vec<u8>) {
+    let r = s.execute("book.exportPdf", &p).unwrap();
+    let bytes = base64_decode(r["base64"].as_str().unwrap());
+    (r, bytes)
+}
+
+fn first_size(pdf: &[u8]) -> (f64, f64) {
+    designcraft_render::pdf_page_sizes(pdf).unwrap()[0]
+}
+
+#[test]
+fn a_page_range_counts_through_the_whole_book() {
+    let (_d, mut s) = book();
+    let (r, pdf) = export(&mut s, json!({"pages": "3-4"}));
+    assert_eq!(r["pages"], 2);
+    assert_eq!(designcraft_render::pdf_page_count(&pdf), Some(2));
+    assert_eq!(export(&mut s, json!({"pages": [5]})).0["pages"], 1);
+}
+
+#[test]
+fn bleed_and_marks_enlarge_pages_and_keep_their_boxes_when_merged() {
+    let (_d, mut s) = book();
+    let plain = first_size(&export(&mut s, json!({})).1);
+    let (_, pdf) = export(&mut s, json!({"bleed": true, "marks": true}));
+    let marked = first_size(&pdf);
+    assert!(marked.0 > plain.0 && marked.1 > plain.1, "{marked:?} {plain:?}");
+    let parsed = hayro_syntax::Pdf::new(pdf).unwrap();
+    assert_eq!(parsed.pages().len(), 5);
+    for page in parsed.pages().iter() {
+        let rect = |key: &[u8]| page.raw().get::<hayro_syntax::object::Rect>(key).unwrap();
+        let (media, bleed, trim) = (rect(b"MediaBox"), rect(b"BleedBox"), rect(b"TrimBox"));
+        // The trim is the page as designed, inside its bleed, inside the sheet with the marks.
+        assert!((trim.width() - plain.0).abs() < 0.1 && (trim.height() - plain.1).abs() < 0.1, "{trim:?} {plain:?}");
+        assert!(bleed.x0 <= trim.x0 && bleed.y0 <= trim.y0 && bleed.x1 >= trim.x1 && bleed.y1 >= trim.y1, "{bleed:?} {trim:?}");
+        assert!(media.x0 <= bleed.x0 && media.y0 <= bleed.y0 && media.x1 >= bleed.x1 && media.y1 >= bleed.y1, "{media:?} {bleed:?}");
+        assert!(media.width() > trim.width() && media.height() > trim.height(), "{media:?} {trim:?}");
+    }
+}
+
+#[test]
+fn text_a_chapter_has_no_room_for_is_warned_about_with_its_file() {
+    let (d, mut s) = book();
+    let path = d.path().join("b.designcraft").to_string_lossy().to_string();
+    s.execute("file.open", &json!({"path": path})).unwrap();
+    s.execute("frame.create", &json!({"rect": [72, 300, 140, 320], "content": "text", "text": "far too much text ".repeat(40)})).unwrap();
+    s.execute("file.save", &json!({})).unwrap();
+    s.execute("file.close", &json!({})).unwrap();
+    let overset = |r: &Value| -> Vec<String> {
+        r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|w| w.contains("do not fit")).map(str::to_string).collect()
+    };
+    let merged = overset(&export(&mut s, json!({})).0);
+    assert!(merged.len() == 1 && merged[0].contains("b.designcraft"), "{merged:?}");
+    // Only for pages that are exported: the frame is on the first page of the second chapter.
+    assert_eq!(overset(&export(&mut s, json!({"pages": "4"})).0).len(), 1);
+    assert!(overset(&export(&mut s, json!({"pages": "1-3,5"})).0).is_empty());
+}
+
+#[test]
+fn a_standard_is_kept_for_one_chapter_and_refused_for_a_merge() {
+    let (d, mut s) = book();
+    let out = d.path().join("out.pdf");
+    let e = s.execute("book.exportPdf", &json!({"standard": "x4", "path": out.to_string_lossy()})).unwrap_err().to_string();
+    assert!(e.contains("standard"), "{e}");
+    assert!(!out.exists());
+    let (_, pdf) = export(&mut s, json!({"standard": "x4", "pages": "4-5"}));
+    assert!(String::from_utf8_lossy(&pdf).contains("/OutputIntents"));
+}
+
+#[test]
+fn options_that_cannot_be_honoured_are_errors() {
+    let (_d, mut s) = book();
+    for p in [
+        json!({"standard": "x9"}),
+        json!({"pages": "9"}),
+        json!({"pages": "5,1"}),
+        json!({"tagged": true}),
+        json!({"view": "fitPage"}),
+        json!({"author": "A. Writer"}),
+    ] {
+        assert!(s.execute("book.exportPdf", &p).is_err(), "{p}");
+    }
+}
+
+#[test]
+fn outside_callers_are_refused_unknown_keys() {
+    for p in [json!({"standart": "x4"}), json!({"bogus": 1}), json!({"crop": true}), json!({"pageInfo": true})] {
+        assert!(check_params("book.exportPdf", &p).is_err(), "{p}");
+    }
+    let documented = json!({"path": "a.pdf", "pages": "1", "bleed": true, "marks": {"crop": true}, "spreads": false,
+        "flatten": "high", "compressImages": false, "title": "T", "standard": "x4", "tagged": true, "media": false,
+        "author": "A", "created": 0, "view": "fitPage", "pageLayout": "single", "fullScreen": false,
+        "bookmarksPanel": false, "advanceSeconds": 0});
+    check_params("book.exportPdf", &documented).unwrap();
+}

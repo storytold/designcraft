@@ -3,7 +3,7 @@ use super::formats::write_file;
 use super::{EngineError, Marks, PdfOptions, Result, Session, Standard, Value, bad, json, str_param};
 
 /// The `pages` parameter: a range string ("1-3,5"), a list or a number of 1-based positions.
-pub(super) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Option<Vec<usize>>> {
+pub(crate) fn pages_param(id: &str, p: &Value, page_count: usize) -> Result<Option<Vec<usize>>> {
     Ok(match p.get("pages") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(designcraft_pdf::parse_page_range(s, page_count).map_err(|e| bad(id, e.to_string()))?),
@@ -82,9 +82,7 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
 
 /// Every page sharing a spread with one of `pages` (0-based), for an export that puts whole
 /// spreads on a sheet. The pages come back in document order.
-fn with_their_spreads(s: &Session, pages: &[usize]) -> Vec<usize> {
-    let Some(st) = s.active() else { return pages.to_vec() };
-    let d = &st.doc;
+fn with_their_spreads(d: &designcraft_doc::Document, pages: &[usize]) -> Vec<usize> {
     let spreads: std::collections::BTreeSet<usize> = pages.iter().filter_map(|p| d.page_loc(*p)).map(|(si, _)| si).collect();
     if spreads.is_empty() {
         return pages.to_vec();
@@ -92,16 +90,27 @@ fn with_their_spreads(s: &Session, pages: &[usize]) -> Vec<usize> {
     (0..d.page_count()).filter(|p| d.page_loc(*p).is_some_and(|(si, _)| spreads.contains(&si))).collect()
 }
 
+/// Text the pages exported with options `p` have no room for is not in the file: say so, as
+/// preflight does (#1465). A spread export puts the whole spread on the sheet, so choosing page 2
+/// exports page 3 as well and page 3's overset is as absent from the file as page 2's would be.
+/// The selection is widened to the spreads it touches before the warnings are collected (noted
+/// in review).
+pub(crate) fn unfit_text_warnings(d: &designcraft_doc::Document, cache: &designcraft_compose::Cache, p: &Value) -> Result<Vec<String>> {
+    Ok(crate::cmd::preflight::overset_warnings_in(d, cache, warned_pages(d, p)?.as_deref()))
+}
+
+/// The pages (0-based) whose problems an export with options `p` warns about, `None` for all:
+/// the selection widened to the spreads it touches when the export puts whole spreads on a sheet.
+fn warned_pages(d: &designcraft_doc::Document, p: &Value) -> Result<Option<Vec<usize>>> {
+    let opts = options(p, d.page_count())?;
+    Ok(opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(d, pages) } else { pages.to_vec() }))
+}
+
 pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
     let mut r = pdf_export(s, p)?;
-    // Text the pages have no room for is not in the file: say so, as preflight does (#1465).
-    // A spread export puts the whole spread on the sheet, so choosing page 2 exports page 3 as
-    // well and page 3's overset is as absent from the file as page 2's would be. The selection
-    // is widened to the spreads it touches before the warnings are collected (noted in review).
-    let opts = options(p, s.doc()?.doc.page_count())?;
-    let warn_pages = opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(s, pages) } else { pages.to_vec() });
-    r.warnings.extend(crate::cmd::preflight::overset_warnings(s, warn_pages.as_deref()));
+    r.warnings.extend(unfit_text_warnings(&s.doc()?.doc, &s.cache, p)?);
     // Characters drawn as the font's missing-glyph box are in the file as boxes (#3339).
+    let warn_pages = warned_pages(&s.doc()?.doc, p)?;
     r.warnings.extend(crate::cmd::preflight::missing_glyph_warnings(s, warn_pages.as_deref()));
     match str_param(p, "path") {
         Some(path) => {
