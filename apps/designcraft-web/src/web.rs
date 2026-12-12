@@ -89,7 +89,14 @@ pub fn start() {
                     if has_query_flag(&query(), "sample") {
                         let _ = app.run("file.newSample", serde_json::json!({}));
                     }
-                    Ok(Box::new(WebShell { app, inbox, read_errors: Default::default(), graphics: creator_graphics, prefs_sync }))
+                    Ok(Box::new(WebShell {
+                        app,
+                        inbox,
+                        read_errors: Default::default(),
+                        graphics: creator_graphics,
+                        prefs_sync,
+                        page_title: String::new(),
+                    }))
                 }),
             )
             .await;
@@ -365,6 +372,8 @@ struct WebShell {
     /// Why a dropped file couldn't be read, for the status bar (the read finishes outside a frame).
     read_errors: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     graphics: GraphicsState,
+    /// The page title last set (`document.title`), so it is written only when it changes.
+    page_title: String,
     /// Writes the preferences to local storage when they change.
     prefs_sync: PrefsSync,
 }
@@ -377,6 +386,15 @@ impl eframe::App for WebShell {
             self.app.status(error);
         }
         let _ = graphics.run_if_healthy(|| self.app.logic(ctx));
+        // eframe's web runner ignores `ViewportCommand::Title`: put the same window title on the
+        // page, which a host embedding it reads to tell which document a drop opened (#1356).
+        let title = self.app.window_title();
+        if title != self.page_title
+            && let Some(doc) = web_sys::window().and_then(|w| w.document())
+        {
+            doc.set_title(&title);
+            self.page_title = title;
+        }
         // Changed preferences go to local storage, so they survive a reload.
         let now = ctx.input(|i| i.time);
         if let Some(wait) = self.prefs_sync.wait(now) {
