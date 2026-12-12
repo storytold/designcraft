@@ -70,6 +70,7 @@ pub struct HistoryEntry {
     pub label: String,
     pub doc: Arc<Document>,
     pub selection: Selection,
+    pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -84,6 +85,7 @@ pub struct Interaction {
     pub label: String,
     pub doc: Arc<Document>,
     pub selection: Selection,
+    pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
     pub preview: Option<(String, Value)>,
     /// The document's revision when the gesture began: a cancel puts it back.
     pub revision: u64,
@@ -139,6 +141,27 @@ pub struct DocState {
     pub page_removed_floor: u64,
     /// Latest `page_removal_seq` at which each `PageId` was removed by undo/redo.
     pub page_removed_at: Arc<std::collections::HashMap<designcraft_doc::PageId, u64>>,
+    /// Snapshotted item bounds per spread (spread coordinates) from the last view entry: used to
+    /// enlarge a spread's pasteboard on view switch/open without jumping while dragging in margins.
+    pub pasteboard_bounds: Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>,
+    /// Incremented whenever [`Self::pasteboard_bounds`] changes, so canvas caches re-render.
+    pub pasteboard_revision: u64,
+}
+
+/// Union of top-level item bounds with each spread's page bounds for spreads that have items
+/// reaching past their pages (spread coordinates).
+fn snapshot_pasteboards(doc: &Document) -> std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect> {
+    let mut map = std::collections::HashMap::new();
+    for sp in doc.spreads.iter().chain(&doc.parents) {
+        if let Some(b) = designcraft_tools::layout::spread_item_bounds(sp) {
+            let base = sp.bounds();
+            let u = b.union(base);
+            if u != base {
+                map.insert(sp.id, u);
+            }
+        }
+    }
+    map
 }
 
 /// A document's font scope ([`designcraft_fonts::FontDb::load_document_fonts`]): its fonts are
@@ -181,6 +204,7 @@ impl DocState {
         // Alpha Channel contour outlines aren't saved: trace them for the document as opened.
         crate::cmd::alpha_wrap::sync(&mut doc);
         let active_layer = doc.working_layer();
+        let pasteboard_bounds = Arc::new(snapshot_pasteboards(&doc));
         let doc = Arc::new(doc);
         let revision = next_revision();
         let identity_epoch = NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -208,7 +232,115 @@ impl DocState {
             page_removal_seq: 0,
             page_removed_floor: 0,
             page_removed_at: Arc::new(std::collections::HashMap::new()),
+            pasteboard_bounds,
+            pasteboard_revision: 0,
         }
+    }
+
+    /// Canvas layout for the currently shown spreads (document or parent) using the snapshotted
+    /// pasteboard extents.
+    pub fn canvas_layout(&self) -> designcraft_tools::CanvasLayout {
+        self.canvas_layout_for(self.editing_parents)
+    }
+
+    /// Canvas layout for either parent spreads (`parents == true`) or document spreads.
+    pub fn canvas_layout_for(&self, parents: bool) -> designcraft_tools::CanvasLayout {
+        designcraft_tools::CanvasLayout::with_extents(&self.doc, parents, Some(&self.pasteboard_bounds))
+    }
+
+    /// Recompute each spread's pasteboard extent from the document's committed items (called when
+    /// switching views and coming back so partly hidden margin objects become fully shown, and
+    /// removed ones let the pasteboard return to its base size). Never snapshots an uncommitted
+    /// interaction preview.
+    pub fn refresh_pasteboards(&mut self) -> bool {
+        let committed = self.interaction.as_ref().map_or(&*self.doc, |it| &*it.doc);
+        let next = snapshot_pasteboards(committed);
+        if *self.pasteboard_bounds == next {
+            return false;
+        }
+        self.pasteboard_bounds = Arc::new(next);
+        self.pasteboard_revision = self.pasteboard_revision.wrapping_add(1);
+        true
+    }
+
+    /// Shrink any previously enlarged pasteboard back toward the spread's current items after an
+    /// object is moved back or deleted, without ever enlarging while staying in the same view.
+    pub fn shrink_pasteboards(&mut self) -> bool {
+        self.shrink_pasteboards_from(&self.pasteboard_bounds.clone())
+    }
+
+    /// Restore pasteboard extents across undo/redo or interaction cancellation: preserves any
+    /// extent that was already expanded in the current state or in `saved`, then shrinks to fit
+    /// the restored document's current items.
+    pub fn restore_pasteboards(&mut self, saved: &std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>) -> bool {
+        if self.pasteboard_bounds.is_empty() && saved.is_empty() {
+            return false;
+        }
+        let mut merged = (*self.pasteboard_bounds).clone();
+        for (&id, &rect) in saved {
+            merged.entry(id).and_modify(|u| *u = u.union(rect)).or_insert(rect);
+        }
+        self.shrink_pasteboards_from(&merged)
+    }
+
+    /// Transfer expanded pasteboard extents across repagination (`SpreadId` replacements) using
+    /// surviving `PageId`s so edits like bleed-only Document Setup keep expanded pasteboards intact.
+    pub fn remap_pasteboards(&mut self, prev_doc: &Document) {
+        if self.pasteboard_bounds.is_empty() {
+            return;
+        }
+        let current_ids: std::collections::HashSet<designcraft_doc::SpreadId> = self.doc.spreads.iter().map(|s| s.id).collect();
+        if prev_doc.spreads.iter().all(|s| !self.pasteboard_bounds.contains_key(&s.id) || current_ids.contains(&s.id)) {
+            return;
+        }
+        let mut page_to_new: std::collections::HashMap<designcraft_doc::PageId, (designcraft_doc::SpreadId, f64)> = std::collections::HashMap::new();
+        for sp in &self.doc.spreads {
+            for pg in &sp.pages {
+                page_to_new.insert(pg.id, (sp.id, pg.x));
+            }
+        }
+        let mut next = (*self.pasteboard_bounds).clone();
+        for old_sp in &prev_doc.spreads {
+            let Some(&old_rect) = self.pasteboard_bounds.get(&old_sp.id) else { continue };
+            if current_ids.contains(&old_sp.id) {
+                continue;
+            }
+            next.remove(&old_sp.id);
+            for old_pg in &old_sp.pages {
+                let Some(&(new_id, new_x)) = page_to_new.get(&old_pg.id) else { continue };
+                let dx = new_x - old_pg.x;
+                let shifted = if dx.is_finite() { old_rect + designcraft_geom::Vec2::new(dx, 0.0) } else { old_rect };
+                next.entry(new_id).and_modify(|u| *u = u.union(shifted)).or_insert(shifted);
+            }
+        }
+        if *self.pasteboard_bounds != next {
+            self.pasteboard_bounds = Arc::new(next);
+            self.pasteboard_revision = self.pasteboard_revision.wrapping_add(1);
+        }
+    }
+
+    fn shrink_pasteboards_from(&mut self, base_extents: &std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>) -> bool {
+        if base_extents.is_empty() && self.pasteboard_bounds.is_empty() {
+            return false;
+        }
+        let mut next = std::collections::HashMap::new();
+        for sp in self.doc.spreads.iter().chain(&self.doc.parents) {
+            let Some(&old) = base_extents.get(&sp.id) else { continue };
+            let Some(cur) = designcraft_tools::layout::spread_item_bounds(sp) else { continue };
+            let base = sp.bounds();
+            let old_u = old.union(base);
+            let cur_u = cur.union(base);
+            let shrunk = designcraft_geom::Rect::new(old_u.x0.max(cur_u.x0), old_u.y0.max(cur_u.y0), old_u.x1.min(cur_u.x1), old_u.y1.min(cur_u.y1));
+            if shrunk != base && shrunk.x0 <= shrunk.x1 && shrunk.y0 <= shrunk.y1 {
+                next.insert(sp.id, shrunk);
+            }
+        }
+        if *self.pasteboard_bounds == next {
+            return false;
+        }
+        self.pasteboard_bounds = Arc::new(next);
+        self.pasteboard_revision = self.pasteboard_revision.wrapping_add(1);
+        true
     }
 
     /// Clone all document state except undo/redo history so [`Session::guarded`] avoids copying up
@@ -238,6 +370,8 @@ impl DocState {
             page_removal_seq: self.page_removal_seq,
             page_removed_floor: self.page_removed_floor,
             page_removed_at: Arc::clone(&self.page_removed_at),
+            pasteboard_bounds: Arc::clone(&self.pasteboard_bounds),
+            pasteboard_revision: self.pasteboard_revision,
         }
     }
     /// The stories of the text selection, selected cells, and selected text frames, in target order without duplicates.
@@ -750,6 +884,9 @@ impl Session {
             self.stop_data_preview();
             self.unload_place_cursor();
             self.active = Some(i);
+            if let Some(st) = self.docs.get_mut(i) {
+                st.refresh_pasteboards();
+            }
             self.sync_tool_doc();
         }
     }
@@ -875,6 +1012,7 @@ impl Session {
         // Preview restoration can replace the document before a Find handler resolves bounds.
         self.discard_stale_find_scope();
         let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
+        let before_pb = self.active().map(|d| d.pasteboard_bounds.clone());
         // What an undoable command runs is part of its undo step.
         let nested = self.in_undo_step;
         self.in_undo_step = nested || spec.undoable;
@@ -885,7 +1023,7 @@ impl Session {
             Err(e) => {
                 // What it did before it failed can be undone too.
                 self.keep_guide_selection_valid(before.as_ref(), id);
-                self.record_undo_step(spec, before, nested);
+                self.record_undo_step(spec, before, before_pb, nested);
                 return Err(e);
             }
         };
@@ -926,7 +1064,7 @@ impl Session {
             }
             self.autosize_changed(spec, before.as_ref());
             self.keep_guide_selection_valid(before.as_ref(), id);
-            self.record_undo_step(spec, before, nested);
+            self.record_undo_step(spec, before, before_pb, nested);
         }
         if spec.journal {
             self.journal.push((id.to_string(), params.clone()));
@@ -1003,7 +1141,13 @@ impl Session {
     /// Record undo if the document changed (and we're not previewing an interaction), with the
     /// selection from before the command. A command run by an undoable one leaves the step to it:
     /// one command is one undo step.
-    fn record_undo_step(&mut self, spec: &CommandSpec, before: Option<(u64, Arc<Document>, Selection)>, nested: bool) {
+    fn record_undo_step(
+        &mut self,
+        spec: &CommandSpec,
+        before: Option<(u64, Arc<Document>, Selection)>,
+        before_pb: Option<Arc<std::collections::HashMap<designcraft_doc::SpreadId, designcraft_geom::Rect>>>,
+        nested: bool,
+    ) {
         if let (Some((uid, old, selection)), Some(st)) = (before, self.active())
             && st.uid == uid
             && !Arc::ptr_eq(&old, &st.doc)
@@ -1011,7 +1155,8 @@ impl Session {
             && spec.undoable
             && !nested
         {
-            let entry = HistoryEntry { label: spec.label.to_string(), doc: old, selection };
+            let pasteboard_bounds = before_pb.unwrap_or_else(|| st.pasteboard_bounds.clone());
+            let entry = HistoryEntry { label: spec.label.to_string(), doc: old, selection, pasteboard_bounds };
             self.record_undo_entry(entry);
         }
     }
@@ -1175,8 +1320,13 @@ impl Session {
         if doc.anchored_items_changed_since(&st.doc) && doc.fix_anchored_text_frames() > 0 {
             doc.sync_endnote_story();
         }
+        let prev_doc = st.doc.clone();
         st.doc = Arc::new(doc);
         st.selection = sel;
+        if st.interaction.is_none() {
+            st.remap_pasteboards(&prev_doc);
+            st.shrink_pasteboards();
+        }
         st.bump_revision();
         self.reset_find_scope();
         Ok(r)

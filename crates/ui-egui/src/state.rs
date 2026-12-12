@@ -591,6 +591,8 @@ pub struct Shown {
     pub doc: (u64, u64, u64, bool),
     /// Parent and document spreads have different canvas placement and content.
     pub editing_parents: bool,
+    /// Pasteboard layout revision: changes when a spread's pasteboard enlarges or shrinks.
+    pub pasteboard_revision: u64,
     /// Canvas point at the texture's top-left, zoom, and texture size in screen points.
     pub origin: Point,
     pub zoom: f64,

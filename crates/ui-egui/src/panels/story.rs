@@ -452,7 +452,12 @@ mod optical_margin_sdk_tests {
             assert!(now.revision > old.revision, "revision IDs are process-global, not a local +1 counter");
             expected.doc = Arc::new(doc);
             expected.revision = now.revision;
-            expected.history.undo.push(HistoryEntry { label: "Story Options".into(), doc: old.doc.clone(), selection: old.selection.clone() });
+            expected.history.undo.push(HistoryEntry {
+                label: "Story Options".into(),
+                doc: old.doc.clone(),
+                selection: old.selection.clone(),
+                pasteboard_bounds: old.pasteboard_bounds.clone(),
+            });
             expected.history.redo.clear();
             assert_eq!(format!("{now:?}"), format!("{expected:?}"));
             same_entries(&now.history.undo[..old.history.undo.len()], &old.history.undo);

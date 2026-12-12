@@ -244,16 +244,18 @@ impl ToolContext<'_> {
 
     /// The frontmost item under a canvas point: the first of [`Self::hits`].
     pub fn hit(&self, p: Point) -> Option<(SpreadRef, ItemId)> {
-        let (sr, sp) = self.layout.spread_at(p)?;
-        self.doc.hit_stack(sr, sp, self.tol(4.0)).next().map(|id| (sr, id))
+        let tol = self.tol(4.0);
+        let (sr, sp) = self.layout.spread_containing(p, tol)?;
+        self.doc.hit_stack(sr, sp, tol).next().map(|id| (sr, id))
     }
 
     /// The items under a point, frontmost first, on document and parent spreads alike: the
     /// stack [`Self::hit`] takes the first of ([`designcraft_doc::Document::hit_stack`]). Empty off
-    /// the spreads.
+    /// the spreads' pasteboards.
     pub fn hits(&self, p: Point) -> Vec<ItemId> {
-        let Some((sr, sp)) = self.layout.spread_at(p) else { return Vec::new() };
-        self.doc.hit_stack(sr, sp, self.tol(4.0)).collect()
+        let tol = self.tol(4.0);
+        let Some((sr, sp)) = self.layout.spread_containing(p, tol) else { return Vec::new() };
+        self.doc.hit_stack(sr, sp, tol).collect()
     }
 
     /// The frontmost text frame under `p`, looking inside groups. [`Self::hit`] stops at the
