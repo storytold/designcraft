@@ -37,12 +37,19 @@ pub(super) fn corners_in(levels: &[&El], prefix: &str) -> Option<[Corner; 4]> {
 impl<'r> Importer<'r> {
     /// An item's object style chain: its applied style, the styles that one is based on, then
     /// `[None]` (cycle-safe).
-    pub(super) fn object_style_chain(&self, e: &El) -> Vec<El> {
-        let model = crate::xml::to_craft(e);
-        let styles: Vec<_> = self.object_els.values().map(crate::xml::to_craft).collect();
-        let values = craft_idml::model::Values::of(&model);
-        let reference = values.get("AppliedObjectStyle");
-        craft_idml::model::ObjectStyleStack::from_styles(&styles, reference, true).styles().iter().cloned().map(crate::xml::from_craft).collect()
+    pub(super) fn object_style_chain(&mut self, e: &El) -> Vec<El> {
+        self.object_chain(e).into_iter().map(crate::xml::from_craft).collect()
+    }
+
+    /// The styles of item `e`'s object style chain, ending with `[None]`.
+    fn object_chain(&mut self, e: &El) -> Vec<craft_xml::El> {
+        let reference = e.get("AppliedObjectStyle");
+        let styles = &self.object_styles;
+        let chain = self.object_chains.entry(reference.map(str::to_owned)).or_insert_with(|| {
+            let stack = craft_idml::model::ObjectStyleStack::from_styles(styles, reference, true);
+            stack.styles().iter().filter_map(|link| styles.iter().position(|style| style.attr("Self") == link.attr("Self"))).collect()
+        });
+        chain.iter().filter_map(|at| styles.get(*at)).cloned().collect()
     }
 
     /// Object style `id` and the styles it is based on, nearest first (cycle-safe, at most 16).
@@ -50,12 +57,13 @@ impl<'r> Importer<'r> {
     /// chain: attributes and nested elements merge one by one, nearer levels winning. IDML writes on an
     /// item only the values that differ from its style. Effects whose category the applied style turns
     /// off (`ObjectStyle*EffectsCategorySettings`) come from the item alone.
-    pub(super) fn with_style(&self, e: &El, name: &str) -> Option<El> {
+    pub(super) fn with_style(&mut self, e: &El, name: &str) -> Option<El> {
         let model = crate::xml::to_craft(e);
-        let styles: Vec<_> = self.object_els.values().map(crate::xml::to_craft).collect();
-        let values = craft_idml::model::Values::of(&model);
-        let reference = values.get("AppliedObjectStyle");
-        craft_idml::model::ObjectStyleStack::from_styles(&styles, reference, true).merged_child(&model, name).map(crate::xml::from_craft)
+        // The chain alone resolves as it did among all the styles.
+        let chain = self.object_chain(e);
+        craft_idml::model::ObjectStyleStack::from_styles(&chain, e.get("AppliedObjectStyle"), true)
+            .merged_child(&model, name)
+            .map(crate::xml::from_craft)
     }
 
     /// Reads the drop shadow, feather, gradient feather and directional feather of a
@@ -107,12 +115,16 @@ impl<'r> Importer<'r> {
     /// BasedOn chain that has the setting. `None` when the style sets neither.
     pub(super) fn style_effects(&mut self, e: &El) -> Option<Effects> {
         let model = crate::xml::to_craft(e);
-        let mut styles: Vec<_> = self.object_els.values().map(crate::xml::to_craft).collect();
-        let reference = craft_idml::model::Values::of(&model).self_id().map(str::to_owned);
-        if !styles.iter().any(|style| craft_idml::model::Values::of(style).self_id() == reference.as_deref()) {
-            styles.push(model.clone());
-        }
-        let t = craft_idml::model::ObjectStyleStack::from_styles(&styles, reference.as_deref(), false).enabled_shadow_feather()?;
+        let reference = model.attr("Self");
+        // A style that isn't among the document's own is looked up alongside them.
+        let with_model;
+        let styles = if self.object_styles.iter().any(|style| style.attr("Self") == reference) {
+            self.object_styles.as_slice()
+        } else {
+            with_model = [self.object_styles.as_slice(), std::slice::from_ref(&model)].concat();
+            with_model.as_slice()
+        };
+        let t = craft_idml::model::ObjectStyleStack::from_styles(styles, reference, false).enabled_shadow_feather()?;
         let t = crate::xml::from_craft(t);
         let mut fx = Effects::default();
         self.effects_in(&t, &mut fx);

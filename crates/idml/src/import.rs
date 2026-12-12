@@ -246,8 +246,14 @@ struct Importer<'r> {
     object_names: HashMap<String, String>,
     cell_names: HashMap<String, String>,
     table_names: HashMap<String, String>,
-    /// Object style Self → element (attribute fallback for page items).
-    object_els: HashMap<String, El>,
+    /// The object style elements, one per `Self` (attribute fallback for page items). They are
+    /// kept in the form the object style lookups read, so that a lookup doesn't convert them.
+    object_styles: Vec<craft_xml::El>,
+    /// The style chain of each `AppliedObjectStyle` value looked up so far, with `[None]` last, as
+    /// places in `object_styles`. Many items share a style, and resolving a chain reads every
+    /// object style. A chain holds places, not styles, so that a style many others are based on
+    /// is kept once.
+    object_chains: HashMap<Option<String>, Vec<usize>>,
     /// Paragraph style Self → element (attribute fallback for partly overridden settings).
     para_els: HashMap<String, El>,
     layers: Vec<Layer>,
@@ -378,7 +384,8 @@ impl<'r> Importer<'r> {
             object_names: HashMap::new(),
             cell_names: HashMap::new(),
             table_names: HashMap::new(),
-            object_els: HashMap::new(),
+            object_styles: Vec::new(),
+            object_chains: HashMap::new(),
             para_els: HashMap::new(),
             layers: Vec::new(),
             layer_ids: HashMap::new(),

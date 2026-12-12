@@ -73,11 +73,21 @@ impl<'r> Importer<'r> {
             let n = names::style_name_in(CHAR_BUILTINS, e.get("Name").unwrap_or(""));
             self.char_names.insert(id.clone(), n);
         }
+        // Where each object style is in `object_styles`. A later style replaces an earlier one
+        // with the same `Self`, as it does in `object_names`.
+        let mut object_slots: HashMap<&str, usize> = HashMap::new();
         for (id, e) in &objects {
-            let values = craft_idml::model::ObjectStyleValues::from_el(&crate::xml::to_craft(e));
+            let style = crate::xml::to_craft(e);
+            let values = craft_idml::model::ObjectStyleValues::from_el(&style);
             let n = names::style_name_in(OBJECT_BUILTINS, values.name.as_deref().unwrap_or(""));
             self.object_names.insert(id.clone(), n);
-            self.object_els.insert(id.clone(), e.clone());
+            match object_slots.get(id.as_str()).and_then(|at| self.object_styles.get_mut(*at)) {
+                Some(slot) => *slot = style,
+                None => {
+                    object_slots.insert(id, self.object_styles.len());
+                    self.object_styles.push(style);
+                }
+            }
         }
         for (id, e) in &paras {
             self.para_els.insert(id.clone(), e.clone());
