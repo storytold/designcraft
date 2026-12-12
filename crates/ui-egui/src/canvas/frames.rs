@@ -56,22 +56,47 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
     // an object out of view adds no shapes and no work on its story.
     let clip = painter.clip_rect();
     let parent_items = doc.parents.iter().any(|p| !p.items.is_empty());
+    let mut table_hints = std::collections::HashMap::new();
+    let (mut next_spread, mut next_page) = (0usize, 0usize);
     for slot in &layout.slots {
         let Some(sp) = doc.spread(slot.spread) else { continue };
         let a = slot.xf;
+        let mut grid_canvas =
+            GridlineCanvas { painter, xf, doc, cache: &app.session.cache, spread_bounds: slot.bounds, hints: &mut table_hints, clips: Vec::new() };
         // Parent items on document pages, and base parents' items on a parent spread: dotted edges.
-        for pi in (0..sp.pages.len()).filter(|_| parent_items) {
-            for shown in doc.shown_parent_items(slot.spread, pi) {
-                let it = shown.item;
-                let shifted = a * Affine::translate((shown.dx, 0.0));
-                if !in_view(xf, clip, shifted.transform_rect_bbox(it.bounds()), EDGE_MARGIN) {
-                    continue;
-                }
-                let col = doc.layer(it.layer).map(|l| c32(l.color)).unwrap_or(Color32::LIGHT_BLUE);
-                for poly in path_screen(it, xf, shifted) {
-                    for w in poly.windows(2) {
-                        dashed(painter, w[0], w[1], Stroke::new(hair(painter), col.gamma_multiply(0.8)), 2.0, 2.0);
+        if parent_items {
+            let first_page = match slot.spread {
+                designcraft_doc::SpreadRef::Doc(si) => {
+                    if si < next_spread {
+                        next_spread = 0;
+                        next_page = 0;
                     }
+                    while next_spread < si {
+                        next_page += doc.spreads.get(next_spread).map_or(0, |s| s.pages.len());
+                        next_spread += 1;
+                    }
+                    Some(next_page)
+                }
+                designcraft_doc::SpreadRef::Parent(_) => None,
+            };
+            for pi in 0..sp.pages.len() {
+                let shown_on = match (slot.spread, first_page) {
+                    (designcraft_doc::SpreadRef::Parent(p), _) => compose::ShownOn::Parent(p),
+                    (_, Some(first)) => compose::ShownOn::Page(first + pi),
+                    (_, None) => compose::ShownOn::Own,
+                };
+                for shown in doc.shown_parent_items(slot.spread, pi) {
+                    let it = shown.item;
+                    let shifted = a * Affine::translate((shown.dx, 0.0));
+                    if in_view(xf, clip, shifted.transform_rect_bbox(it.bounds()), EDGE_MARGIN) {
+                        let col = doc.layer(it.layer).map(|l| c32(l.color)).unwrap_or(Color32::LIGHT_BLUE);
+                        for poly in path_screen(it, xf, shifted) {
+                            for w in poly.windows(2) {
+                                dashed(painter, w[0], w[1], Stroke::new(hair(painter), col.gamma_multiply(0.8)), 2.0, 2.0);
+                            }
+                        }
+                    }
+                    draw_item_table_gridlines(&mut grid_canvas, it, shifted, shown_on, 0);
                 }
             }
         }
@@ -79,6 +104,9 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
             sp.items.iter().filter(|it| reach(it, 0).is_none_or(|r| in_view(xf, clip, a.transform_rect_bbox(r), EDGE_MARGIN))).collect();
         for it in &seen {
             draw_item_edges(painter, xf, doc, &app.session.cache, it, a);
+        }
+        for it in &sp.items {
+            draw_item_table_gridlines(&mut grid_canvas, it, a, compose::ShownOn::Own, 0);
         }
         // Every overset frame, selected or not and inside groups too, shows its red mark at the
         // out port (InDesign shows it only on the selected frame; a report in Preflight is easy
@@ -204,6 +232,556 @@ pub(super) fn column_guides(doc: &Document, cache: &compose::Cache, it: &Item) -
         let [p0, p1, p2, p3] = [(area.x0, area.y0), (area.x1, area.y0), (area.x1, area.y1), (area.x0, area.y1)].map(|(x, y)| Point::new(x, y));
         out.extend([(p0, p1), (p1, p2), (p2, p3), (p3, p0)]);
     }
+    out
+}
+
+const MAX_TABLE_GRIDLINE_DEPTH: usize = 16;
+
+fn max_pad(a: f64, b: f64) -> f64 {
+    if a.is_finite() && b.is_finite() { a.max(b) } else { f64::INFINITY }
+}
+
+fn add_pad(a: f64, b: f64) -> f64 {
+    if a.is_finite() && b.is_finite() { a + b } else { f64::INFINITY }
+}
+
+#[derive(Clone, Copy, Default)]
+struct TableHint {
+    any: bool,
+    max_x: f64,
+    max_y: f64,
+    anchored_overflow: bool,
+}
+
+impl TableHint {
+    fn merge(&mut self, other: Self) {
+        self.any |= other.any;
+        self.max_x = max_pad(self.max_x, other.max_x);
+        self.max_y = max_pad(self.max_y, other.max_y);
+        self.anchored_overflow |= other.anchored_overflow;
+    }
+}
+
+fn anchor_pad(pos: &designcraft_doc::AnchorPosition, b: DRect) -> f64 {
+    let base = b.width().max(b.height()).max(0.0);
+    let extra = match pos {
+        designcraft_doc::AnchorPosition::Inline { y_offset } => y_offset.abs(),
+        designcraft_doc::AnchorPosition::AboveLine { space_before, space_after, .. } => space_before.abs() + space_after.abs(),
+        designcraft_doc::AnchorPosition::Custom { x_offset, y_offset, .. } => x_offset.abs() + y_offset.abs(),
+    };
+    base + extra
+}
+
+fn item_table_hint(doc: &Document, it: &Item, depth: usize, seen_stories: &mut Vec<designcraft_doc::StoryId>) -> TableHint {
+    if depth > MAX_TABLE_GRIDLINE_DEPTH || it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
+        return TableHint::default();
+    }
+    if it.is_group() {
+        let mut hint = TableHint::default();
+        for c in it.shown_children() {
+            hint.merge(item_table_hint(doc, c, depth + 1, seen_stories));
+        }
+        return hint;
+    }
+    if it.has_nested_items() {
+        let mut hint = TableHint::default();
+        for c in it.children() {
+            hint.merge(item_table_hint(doc, c, depth + 1, seen_stories));
+        }
+        return hint;
+    }
+    let Some(tf) = it.text_frame().filter(|tf| tf.options.path.is_none()) else {
+        return TableHint::default();
+    };
+    if seen_stories.contains(&tf.story) {
+        return TableHint::default();
+    }
+    let Some(story) = doc.story(tf.story) else {
+        return TableHint::default();
+    };
+    if story.tables.is_empty() && story.notes.is_empty() && story.objects.is_empty() {
+        return TableHint::default();
+    }
+    seen_stories.push(tf.story);
+    let hint = story_table_hint_inner(doc, story, depth + 1, seen_stories);
+    seen_stories.pop();
+    hint
+}
+
+fn story_table_hint_inner(
+    doc: &Document,
+    story: &designcraft_doc::Story,
+    depth: usize,
+    seen_stories: &mut Vec<designcraft_doc::StoryId>,
+) -> TableHint {
+    if depth > MAX_TABLE_GRIDLINE_DEPTH {
+        return TableHint::default();
+    }
+    let mut hint = TableHint::default();
+    let mut max_w = 0.0f64;
+    let mut total_neg_y = 0.0f64;
+    for t in story.tables.values() {
+        hint.any = true;
+        let w: f64 = t.columns.iter().map(|c| c.width).filter(|w| w.is_finite() && *w > 0.0).sum();
+        max_w = max_pad(max_w, w);
+        let neg_before = if t.options.space_before.is_finite() { (-t.options.space_before).max(0.0) } else { f64::INFINITY };
+        let neg_after = if t.options.space_after.is_finite() { (-t.options.space_after).max(0.0) } else { f64::INFINITY };
+        total_neg_y = add_pad(total_neg_y, add_pad(neg_before, neg_after));
+        for c in &t.cells {
+            hint.merge(story_table_hint_inner(doc, &c.text, depth + 1, seen_stories));
+        }
+    }
+    let mut max_indent = 0.0f64;
+    let mut neg_para_after = 0.0f64;
+    let mut any_aligned = false;
+    if !story.tables.is_empty() {
+        for (i, pf) in story.paras.iter().enumerate() {
+            if pf.table.is_none() {
+                continue;
+            }
+            let (pp, _) = doc.styles.resolve_para(pf);
+            any_aligned |= matches!(
+                pp.align,
+                designcraft_doc::Align::Center
+                    | designcraft_doc::Align::CenterJustified
+                    | designcraft_doc::Align::Right
+                    | designcraft_doc::Align::RightJustified
+            );
+            let indent = pp.left_indent.abs().max(pp.right_indent.abs());
+            max_indent = max_pad(max_indent, indent);
+            if let Some(prev) = i.checked_sub(1).and_then(|pi| story.paras.get(pi)) {
+                let (prev_pp, _) = doc.styles.resolve_para(prev);
+                let neg = if prev_pp.space_after.is_finite() { (-prev_pp.space_after).max(0.0) } else { f64::INFINITY };
+                neg_para_after = max_pad(neg_para_after, neg);
+            }
+        }
+        if any_aligned && story.frames.len() > 1 {
+            let max_measure = story
+                .frames
+                .iter()
+                .filter_map(|fid| doc.item(*fid).or_else(|| doc.anchored_item(*fid)))
+                .map(|it| {
+                    let b = it.inner_bounds();
+                    if story.vertical { b.height() } else { b.width() }
+                })
+                .filter(|m| m.is_finite() && *m > 0.0)
+                .fold(0.0f64, f64::max);
+            max_w = max_pad(max_w, max_measure);
+        }
+        hint.max_x = max_pad(hint.max_x, add_pad(max_w, max_indent));
+        hint.max_y = max_pad(hint.max_y, add_pad(total_neg_y, neg_para_after));
+    }
+    for n in &story.notes {
+        hint.merge(story_table_hint_inner(doc, &n.text, depth + 1, seen_stories));
+    }
+    for o in &story.objects {
+        let sub = item_table_hint(doc, &o.item, depth + 1, seen_stories);
+        if sub.any {
+            hint.any = true;
+            hint.anchored_overflow = true;
+            let apad = anchor_pad(&o.position, o.item.bounds());
+            hint.max_x = max_pad(hint.max_x, add_pad(apad, sub.max_x));
+            hint.max_y = max_pad(hint.max_y, add_pad(apad, sub.max_y));
+        }
+    }
+    hint
+}
+
+fn story_table_hint_cached(
+    doc: &Document,
+    sid: designcraft_doc::StoryId,
+    story: &designcraft_doc::Story,
+    hints: &mut std::collections::HashMap<designcraft_doc::StoryId, TableHint>,
+) -> TableHint {
+    if story.tables.is_empty() && story.notes.is_empty() && story.objects.is_empty() {
+        return TableHint::default();
+    }
+    if let Some(&cached) = hints.get(&sid) {
+        return cached;
+    }
+    let mut seen = vec![sid];
+    let hint = story_table_hint_inner(doc, story, 0, &mut seen);
+    hints.insert(sid, hint);
+    hint
+}
+
+fn item_has_tables_cached(
+    doc: &Document,
+    it: &Item,
+    hints: &mut std::collections::HashMap<designcraft_doc::StoryId, TableHint>,
+    depth: usize,
+) -> bool {
+    if depth > PORT_GROUP_DEPTH || it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
+        return false;
+    }
+    if it.is_group() {
+        return it.shown_children().any(|c| item_has_tables_cached(doc, c, hints, depth + 1));
+    }
+    if it.has_nested_items() {
+        return it.children().iter().any(|c| item_has_tables_cached(doc, c, hints, depth + 1));
+    }
+    let Some(tf) = it.text_frame().filter(|tf| tf.options.path.is_none()) else {
+        return false;
+    };
+    doc.story(tf.story).is_some_and(|s| story_table_hint_cached(doc, tf.story, s, hints).any)
+}
+
+#[derive(Clone)]
+struct ClipPoly {
+    bbox: DRect,
+    edges: Vec<(Point, Point)>,
+}
+
+fn clip_poly(it: &Item, clip_xf: Affine, zoom: f64) -> Option<ClipPoly> {
+    let mut bp = if it.corners.is_none() { it.path.to_bezpath() } else { designcraft_geom::corners::apply(&it.path, &it.corners) };
+    bp.apply_affine(clip_xf);
+    let mut edges = Vec::new();
+    let mut start: Option<Point> = None;
+    let mut cur: Option<Point> = None;
+    let mut bbox: Option<DRect> = None;
+    let mut push_edge = |a: Point, b: Point| {
+        if a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite() && a != b {
+            edges.push((a, b));
+            let r = DRect::from_points(a, b);
+            bbox = Some(bbox.map_or(r, |acc| acc.union(r)));
+        }
+    };
+    designcraft_geom::kurbo::flatten(&bp, 0.25 / zoom.max(0.01), |el| {
+        use designcraft_geom::PathEl::*;
+        match el {
+            MoveTo(p) => {
+                if let (Some(c), Some(s)) = (cur, start) {
+                    push_edge(c, s);
+                }
+                start = Some(p);
+                cur = Some(p);
+            }
+            LineTo(p) => {
+                if let Some(c) = cur {
+                    push_edge(c, p);
+                }
+                cur = Some(p);
+            }
+            ClosePath => {
+                if let (Some(c), Some(s)) = (cur, start) {
+                    push_edge(c, s);
+                }
+                cur = start;
+            }
+            _ => {}
+        }
+    });
+    if let (Some(c), Some(s)) = (cur, start) {
+        push_edge(c, s);
+    }
+    Some(ClipPoly { bbox: bbox?, edges })
+}
+
+fn clip_segment_to_poly(poly: &ClipPoly, a: Point, b: Point, out: &mut Vec<(Point, Point)>) {
+    if a.x.max(b.x) < poly.bbox.x0 - 1e-6
+        || a.x.min(b.x) > poly.bbox.x1 + 1e-6
+        || a.y.max(b.y) < poly.bbox.y0 - 1e-6
+        || a.y.min(b.y) > poly.bbox.y1 + 1e-6
+    {
+        return;
+    }
+    let d = b - a;
+    let len2 = d.hypot2();
+    let len = len2.sqrt();
+    if !len.is_finite() || len <= 0.0 {
+        return;
+    }
+    let tol = 1e-6 * len;
+    let mut w = 0i32;
+    let mut events: Vec<(f64, i32)> = Vec::new();
+    let mut kept: Vec<(f64, f64)> = Vec::new();
+    for &(ea, eb) in &poly.edges {
+        let s0 = d.x * (ea.y - a.y) - d.y * (ea.x - a.x);
+        let s1 = d.x * (eb.y - a.y) - d.y * (eb.x - a.x);
+        if s0.abs() <= tol && s1.abs() <= tol {
+            let t0 = ((ea - a).dot(d) / len2).clamp(0.0, 1.0);
+            let t1 = ((eb - a).dot(d) / len2).clamp(0.0, 1.0);
+            if (t1 - t0).abs() > 1e-9 {
+                kept.push((t0.min(t1), t0.max(t1)));
+            }
+        }
+        let delta = if s0 <= 0.0 && s1 > 0.0 {
+            1
+        } else if s0 > 0.0 && s1 <= 0.0 {
+            -1
+        } else {
+            continue;
+        };
+        let u = s0 / (s0 - s1);
+        let p = ea + (eb - ea) * u;
+        let t = (p - a).dot(d) / len2;
+        if t <= 1e-9 {
+            w += delta;
+        } else if t < 1.0 - 1e-9 {
+            events.push((t, delta));
+        }
+    }
+    events.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut i = 0;
+    let mut prev_t = 0.0;
+    while i < events.len() {
+        let t = events[i].0;
+        let mut delta = 0;
+        while i < events.len() && events[i].0 - t <= 1e-9 {
+            delta += events[i].1;
+            i += 1;
+        }
+        if w != 0 && t - prev_t > 1e-9 {
+            kept.push((prev_t, t));
+        }
+        w += delta;
+        prev_t = t;
+    }
+    if w != 0 && 1.0 - prev_t > 1e-9 {
+        kept.push((prev_t, 1.0));
+    }
+    kept.sort_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.total_cmp(&y.1)));
+    let mut run: Option<(f64, f64)> = None;
+    for (s, e) in kept {
+        match &mut run {
+            Some((_, end)) if s <= *end + 1e-7 => *end = end.max(e),
+            Some((rs, re)) => {
+                out.push((a + d * *rs, a + d * *re));
+                run = Some((s, e));
+            }
+            None => run = Some((s, e)),
+        }
+    }
+    if let Some((rs, re)) = run {
+        out.push((a + d * rs, a + d * re));
+    }
+}
+
+fn clip_segment(clips: &[ClipPoly], a: Point, b: Point, mut emit: impl FnMut(Point, Point)) {
+    if clips.is_empty() {
+        emit(a, b);
+        return;
+    }
+    let mut cur = vec![(a, b)];
+    let mut next = Vec::new();
+    for poly in clips {
+        next.clear();
+        for &(sa, sb) in &cur {
+            clip_segment_to_poly(poly, sa, sb, &mut next);
+        }
+        std::mem::swap(&mut cur, &mut next);
+        if cur.is_empty() {
+            return;
+        }
+    }
+    for (ca, cb) in cur {
+        emit(ca, cb);
+    }
+}
+
+struct GridlineCollector<'a, F> {
+    doc: &'a Document,
+    cache: &'a compose::Cache,
+    hints: &'a mut std::collections::HashMap<designcraft_doc::StoryId, TableHint>,
+    clips: Vec<ClipPoly>,
+    zoom: f64,
+    visiting: Vec<designcraft_doc::ItemId>,
+    emit: F,
+}
+
+impl<F: FnMut(Color32, Point, Point)> GridlineCollector<'_, F> {
+    fn emit_seg(col: Color32, clips: &[ClipPoly], emit: &mut F, a: Point, b: Point) {
+        clip_segment(clips, a, b, |ca, cb| emit(col, ca, cb));
+    }
+
+    fn collect_frame(&mut self, ft: &compose::FrameText, frame_xf: Affine, col: Color32, depth: usize) {
+        if depth > MAX_TABLE_GRIDLINE_DEPTH {
+            return;
+        }
+        for t in &ft.tables {
+            let has_fallback_stroke =
+                t.strokes.iter().any(|s| !s.stroke.weight.is_finite() || self.doc.resolve_color(&s.stroke.color, s.stroke.tint).is_none());
+            if has_fallback_stroke {
+                let mut segs = t.gridlines.clone();
+                let mut resolved = Vec::new();
+                for s in &t.strokes {
+                    if !s.stroke.weight.is_finite() || self.doc.resolve_color(&s.stroke.color, s.stroke.tint).is_none() {
+                        segs.push((s.a, s.b));
+                    } else {
+                        resolved.push((s.a, s.b));
+                    }
+                }
+                compose::coalesce_gridlines(&mut segs);
+                if !resolved.is_empty() {
+                    compose::subtract_gridline_spans(&mut segs, &resolved);
+                }
+                for (a, b) in segs {
+                    Self::emit_seg(col, &self.clips, &mut self.emit, frame_xf * a, frame_xf * b);
+                }
+            } else {
+                for &(a, b) in &t.gridlines {
+                    Self::emit_seg(col, &self.clips, &mut self.emit, frame_xf * a, frame_xf * b);
+                }
+            }
+            for c in t.cells.iter().filter(|c| c.graphic.is_none()) {
+                if let Some(cft) = c.text.frames.first() {
+                    self.collect_frame(cft, frame_xf * Affine::translate(c.origin.to_vec2()), col, depth + 1);
+                }
+            }
+        }
+        for n in &ft.notes {
+            if let Some(nft) = n.text.frames.first() {
+                self.collect_frame(nft, frame_xf * Affine::translate(n.origin.to_vec2()), col, depth + 1);
+            }
+        }
+        for o in &ft.objects {
+            self.collect_anchored(&o.object.item, frame_xf * Affine::translate(o.origin.to_vec2()), depth + 1);
+        }
+    }
+
+    fn collect_anchored(&mut self, it: &Item, parent_xf: Affine, depth: usize) {
+        if depth > MAX_TABLE_GRIDLINE_DEPTH || it.hidden || self.doc.layer(it.layer).is_some_and(|l| !l.visible) || self.visiting.contains(&it.id) {
+            return;
+        }
+        self.visiting.push(it.id);
+        if it.is_group() {
+            let next_xf = parent_xf * it.xf;
+            for c in it.shown_children() {
+                self.collect_anchored(c, next_xf, depth + 1);
+            }
+        } else if it.has_nested_items() {
+            let next_xf = parent_xf * it.xf;
+            if it.children().iter().any(|c| item_has_tables_cached(self.doc, c, self.hints, depth + 1))
+                && let Some(poly) = clip_poly(it, next_xf, self.zoom)
+            {
+                self.clips.push(poly);
+                for c in it.children() {
+                    self.collect_anchored(c, next_xf, depth + 1);
+                }
+                self.clips.pop();
+            }
+        } else if let Some(tf) = it.text_frame().filter(|tf| tf.options.path.is_none())
+            && self.doc.story(tf.story).is_some_and(|s| story_table_hint_cached(self.doc, tf.story, s, self.hints).any)
+        {
+            let cs = self.cache.get_on(self.doc, tf.story, compose::ShownOn::Own);
+            if let Some(ft) = cs.frame(it.id) {
+                self.collect_frame(ft, parent_xf * self.doc.text_xf(it), layer_color(self.doc, it), depth + 1);
+            }
+        }
+        self.visiting.pop();
+    }
+}
+
+struct GridlineCanvas<'a> {
+    painter: &'a egui::Painter,
+    xf: &'a Xf,
+    doc: &'a Document,
+    cache: &'a compose::Cache,
+    spread_bounds: DRect,
+    hints: &'a mut std::collections::HashMap<designcraft_doc::StoryId, TableHint>,
+    clips: Vec<ClipPoly>,
+}
+
+fn draw_item_table_gridlines(g: &mut GridlineCanvas<'_>, it: &Item, a: Affine, shown_on: compose::ShownOn, depth: usize) {
+    if depth > PORT_GROUP_DEPTH || it.hidden || g.doc.layer(it.layer).is_some_and(|l| !l.visible) {
+        return;
+    }
+    if it.is_group() {
+        let next_xf = a * it.xf;
+        for c in it.shown_children() {
+            draw_item_table_gridlines(g, c, next_xf, shown_on, depth + 1);
+        }
+        return;
+    }
+    if it.has_nested_items() {
+        let next_xf = a * it.xf;
+        if !in_view(g.xf, g.painter.clip_rect(), next_xf.transform_rect_bbox(it.inner_bounds()), EDGE_MARGIN)
+            || !it.children().iter().any(|c| item_has_tables_cached(g.doc, c, g.hints, depth + 1))
+        {
+            return;
+        }
+        let Some(poly) = clip_poly(it, next_xf, g.xf.zoom) else {
+            return;
+        };
+        g.clips.push(poly);
+        for c in it.children() {
+            draw_item_table_gridlines(g, c, next_xf, shown_on, depth + 1);
+        }
+        g.clips.pop();
+        return;
+    }
+    let Some(tf) = it.text_frame().filter(|tf| tf.options.path.is_none()) else {
+        return;
+    };
+    let Some(story) = g.doc.story(tf.story) else {
+        return;
+    };
+    let hint = story_table_hint_cached(g.doc, tf.story, story, g.hints);
+    if !hint.any {
+        return;
+    }
+    let inner = it.inner_bounds();
+    let base = 36.0 + 0.25 * inner.width().max(inner.height()).max(0.0);
+    let pad_x = max_pad(hint.max_x, base);
+    let pad_y = max_pad(hint.max_y, base);
+    let clip = g.painter.clip_rect();
+    let frame_in_view = if pad_x.is_finite() && pad_y.is_finite() {
+        let expanded = if hint.anchored_overflow {
+            let pad = pad_x.max(pad_y);
+            inner.inflate(pad, pad)
+        } else if g.doc.frame_vertical(it) {
+            inner.inflate(pad_y, pad_x)
+        } else {
+            inner.inflate(pad_x, pad_y)
+        };
+        in_view(g.xf, clip, (a * it.xf).transform_rect_bbox(expanded), EDGE_MARGIN)
+    } else {
+        true
+    };
+    if !frame_in_view && !(hint.anchored_overflow && in_view(g.xf, clip, g.spread_bounds, EDGE_MARGIN)) {
+        return;
+    }
+    let cs = g.cache.get_on(g.doc, tf.story, shown_on);
+    let Some(ft) = cs.frame(it.id) else {
+        return;
+    };
+    let (painter, xf, doc, cache) = (g.painter, g.xf, g.doc, g.cache);
+    let clips = g.clips.clone();
+    let hair_w = hair(painter);
+    let mut collector = GridlineCollector {
+        doc,
+        cache,
+        hints: g.hints,
+        clips,
+        zoom: xf.zoom,
+        visiting: vec![it.id],
+        emit: |seg_col: Color32, p0: Point, p1: Point| {
+            let q0 = xf.to_screen(p0);
+            let q1 = xf.to_screen(p1);
+            if q0.x.is_finite() && q0.y.is_finite() && q1.x.is_finite() && q1.y.is_finite() && Rect::from_two_pos(q0, q1).expand(1.0).intersects(clip)
+            {
+                painter.line_segment([q0, q1], Stroke::new(hair_w, seg_col.gamma_multiply(0.4)));
+            }
+        },
+    };
+    collector.collect_frame(ft, a * doc.text_xf(it), layer_color(doc, it), 0);
+}
+
+/// Non-printing gridlines for table cell boundaries without visible strokes in text frame `it` (#3954).
+#[cfg(test)]
+pub(super) fn table_gridlines(doc: &Document, cache: &compose::Cache, it: &Item) -> Vec<(Point, Point)> {
+    let Some(tf) = it.text_frame().filter(|tf| tf.options.path.is_none()) else { return vec![] };
+    let Some(story) = doc.story(tf.story) else { return vec![] };
+    let mut hints = std::collections::HashMap::new();
+    if !story_table_hint_cached(doc, tf.story, story, &mut hints).any {
+        return vec![];
+    }
+    let cs = cache.get(doc, tf.story, None);
+    let Some(ft) = cs.frame(it.id) else { return vec![] };
+    let mut out = Vec::new();
+    let mut collector =
+        GridlineCollector { doc, cache, hints: &mut hints, clips: Vec::new(), zoom: 1.0, visiting: vec![it.id], emit: |_, a, b| out.push((a, b)) };
+    collector.collect_frame(ft, Affine::IDENTITY, layer_color(doc, it), 0);
     out
 }
 
@@ -989,4 +1567,70 @@ fn rings_bounds(rings: &[Vec<Point>]) -> Option<DRect> {
     let mut pts = rings.iter().flatten();
     let &p0 = pts.next()?;
     Some(pts.fold(DRect::from_points(p0, p0), |r, &p| r.union_pt(p)))
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+
+    fn poly_from_pts(pts: &[(f64, f64)]) -> ClipPoly {
+        let mut edges = Vec::with_capacity(pts.len());
+        let mut bbox: Option<DRect> = None;
+        for w in pts.windows(2) {
+            let (a, b) = (Point::new(w[0].0, w[0].1), Point::new(w[1].0, w[1].1));
+            edges.push((a, b));
+            let r = DRect::from_points(a, b);
+            bbox = Some(bbox.map_or(r, |acc| acc.union(r)));
+        }
+        if let (Some(&first), Some(&last)) = (pts.first(), pts.last())
+            && first != last
+        {
+            let (a, b) = (Point::new(last.0, last.1), Point::new(first.0, first.1));
+            edges.push((a, b));
+            let r = DRect::from_points(a, b);
+            bbox = Some(bbox.map_or(r, |acc| acc.union(r)));
+        }
+        ClipPoly { bbox: bbox.unwrap(), edges }
+    }
+
+    #[test]
+    fn clip_sweep_handles_vertices_grazes_concave_spans_and_edges() {
+        let diamond = poly_from_pts(&[(5.0, 0.0), (10.0, 5.0), (5.0, 10.0), (0.0, 5.0)]);
+        let mut out = Vec::new();
+        clip_segment_to_poly(&diamond, Point::new(-5.0, 5.0), Point::new(15.0, 5.0), &mut out);
+        assert_eq!(out, vec![(Point::new(0.0, 5.0), Point::new(10.0, 5.0))]);
+
+        out.clear();
+        clip_segment_to_poly(&diamond, Point::new(-5.0, 0.0), Point::new(15.0, 0.0), &mut out);
+        assert!(out.is_empty(), "top vertex graze must emit nothing: {out:?}");
+
+        let concave = poly_from_pts(&[(0.0, 0.0), (3.0, 0.0), (3.0, 6.0), (7.0, 6.0), (7.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        out.clear();
+        clip_segment_to_poly(&concave, Point::new(-2.0, 3.0), Point::new(12.0, 3.0), &mut out);
+        assert_eq!(out, vec![(Point::new(0.0, 3.0), Point::new(3.0, 3.0)), (Point::new(7.0, 3.0), Point::new(10.0, 3.0))]);
+
+        let rect = poly_from_pts(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        for y in [0.0, 5.0, 10.0] {
+            out.clear();
+            clip_segment_to_poly(&rect, Point::new(-5.0, y), Point::new(15.0, y), &mut out);
+            assert_eq!(out, vec![(Point::new(0.0, y), Point::new(10.0, y))], "y={y}");
+        }
+        out.clear();
+        clip_segment_to_poly(&rect, Point::new(2.0, 5.0), Point::new(8.0, 5.0), &mut out);
+        assert_eq!(out, vec![(Point::new(2.0, 5.0), Point::new(8.0, 5.0))]);
+
+        let nearly_collinear = poly_from_pts(&[(0.0, -5e-7), (10.0, 5e-7), (10.0, 10.0), (0.0, 10.0)]);
+        out.clear();
+        clip_segment_to_poly(&nearly_collinear, Point::new(-5.0, 0.0), Point::new(20.0, 0.0), &mut out);
+        assert_eq!(out, vec![(Point::new(0.0, 0.0), Point::new(10.0, 0.0))]);
+
+        out.clear();
+        clip_segment_to_poly(&nearly_collinear, Point::new(6.0, 0.0), Point::new(20.0, 0.0), &mut out);
+        assert_eq!(out, vec![(Point::new(6.0, 0.0), Point::new(10.0, 0.0))]);
+
+        let zero_touch = poly_from_pts(&[(0.0, 0.0), (10.0, 5e-7), (10.0, 10.0), (0.0, 10.0)]);
+        out.clear();
+        clip_segment_to_poly(&zero_touch, Point::new(-5.0, 0.0), Point::new(20.0, 0.0), &mut out);
+        assert_eq!(out, vec![(Point::new(0.0, 0.0), Point::new(10.0, 0.0))]);
+    }
 }
