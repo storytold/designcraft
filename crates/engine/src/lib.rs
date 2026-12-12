@@ -1167,7 +1167,9 @@ impl Session {
         crate::cmd::flex::sync(&mut doc);
         crate::cmd::alpha_wrap::sync(&mut doc);
         // The generated endnote story first: it replaces its text, anchored frames pasted into it
-        // included. Formatting applied to endnote text in the frame goes into the endnotes first.
+        // included. Text typed and formatting applied to endnote text in the frame go into the endnotes first.
+        let caret = sel.text.filter(|t| Some(t.story) == doc.endnote_story && t.cell.is_none() && t.anchor == t.focus).map(|t| t.focus);
+        doc.keep_endnote_frame_text(&st.doc, caret);
         doc.keep_endnote_frame_formatting(&st.doc);
         doc.sync_endnote_story();
         // Text and frames copied or deleted: anchored items keep ids and stories of their own. The

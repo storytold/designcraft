@@ -1,7 +1,7 @@
 //! Type › Insert Endnote and Document Endnote Options. Endnote text lives with its reference;
 //! the endnote frame (made on a new last page with the first endnote) lists them all.
 
-use designcraft_doc::{ParaFormat, SpreadRef, StoryId};
+use designcraft_doc::{ParaFormat, SpreadRef, StoryId, TextSel};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, cmd, has_doc, has_text, ok};
@@ -129,10 +129,13 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             .insert_endnote(at, &text, ParaFormat { style, ..Default::default() })
             .ok_or_else(|| bad(ID, "the story's endnotes don't match its references"))?;
         d.adjust_text_ranges(ts.story, at..at, designcraft_doc::ENDNOTE_REF.len_utf8());
+        // The caret goes to the end of the new endnote's text in the endnote frame, as the frame will show it once this
+        // edit has generated it again; without a frame to show it, after the reference.
         let caret = at + designcraft_doc::ENDNOTE_REF.len_utf8();
-        if let Some(t) = &mut sel.text {
-            (t.anchor, t.focus) = (caret, caret);
-        }
+        sel.text = match (d.endnote_story, d.endnote_frame_span(ts.story, id)) {
+            (Some(esid), Some(r)) => Some(TextSel { story: esid, anchor: r.end, focus: r.end, frame: None, cell: None }),
+            _ => Some(TextSel { anchor: caret, focus: caret, ..ts }),
+        };
         Ok(json!({"story": ts.story.0, "id": id, "frame": frame}))
     })
 }
@@ -142,6 +145,7 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+    use designcraft_doc::StoryId;
 
     #[test]
     fn endnotes_number_through_the_document_and_fill_the_endnote_frame() {
@@ -240,6 +244,208 @@ mod tests {
         let note = &d.stories[&sid].endnote(r["id"].as_u64().unwrap()).unwrap().text;
         let style_of = |f: &designcraft_doc::CharFormat| serde_json::to_value(&f.over).unwrap()["fontStyle"].clone();
         assert_eq!(style_of(note.char_format_of(4)), json!("Italic"), "the endnote keeps its italic");
+    }
+
+    /// Insert Endnote puts the caret at the end of the new endnote's text in the endnote frame, and what is typed,
+    /// deleted or pasted there goes into the endnote, so the frame, generated again from the endnotes, keeps it (#3525).
+    /// An endnote of two paragraphs shows as one line, and an edit after its return lands after it. Edits to the
+    /// generated number, separator and heading, and text holding marks an endnote can't hold, are dropped. Undo takes
+    /// typing back out of the endnote.
+    #[test]
+    fn text_typed_in_the_endnote_frame_goes_into_the_endnote() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+        let body = a["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": body, "anchor": 5, "focus": 5})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "First"})).unwrap();
+        let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let note = |s: &Session| s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text.clone();
+        let shown = |s: &Session| s.doc().unwrap().doc.stories[&esid].text.clone();
+        let sel = s.doc().unwrap().selection.text.unwrap();
+        assert_eq!((sel.story, sel.anchor, sel.focus), (esid, shown(&s).len(), shown(&s).len()), "the caret ends the new endnote");
+        // Typed at the caret.
+        s.execute("text.insert", &json!({"text": " source"})).unwrap();
+        assert_eq!((note(&s).as_str(), shown(&s).as_str()), ("First source", "Endnotes\n1\tFirst source"));
+        // Replaced and deleted inside it.
+        let at = shown(&s).find("First").unwrap();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at + "First".len()})).unwrap();
+        s.execute("text.insert", &json!({"text": "Main"})).unwrap();
+        s.execute("text.delete", &json!({})).unwrap();
+        assert_eq!(note(&s), "Mai source");
+        // Typed into the number or the heading: dropped by the frame's rebuild, the endnote unchanged.
+        for at in [shown(&s).find('1').unwrap(), 2] {
+            s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at})).unwrap();
+            s.execute("text.insert", &json!({"text": "X"})).unwrap();
+            assert_eq!((note(&s).as_str(), shown(&s).as_str()), ("Mai source", "Endnotes\n1\tMai source"));
+        }
+        // An endnote holding a footnote reference or an anchored object isn't made by typing.
+        let end = shown(&s).len();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": end, "focus": end})).unwrap();
+        s.execute("text.insert", &json!({"text": format!("x{}", designcraft_doc::FOOTNOTE_REF)})).unwrap();
+        assert_eq!(note(&s), "Mai source");
+        // Two paragraphs show as one line; typed after the return, the text goes after it.
+        s.execute("endnote.edit", &json!({"story": sid.0, "id": id, "text": "One\nTwo"})).unwrap();
+        assert_eq!(shown(&s), "Endnotes\n1\tOne Two");
+        let at = shown(&s).find("Two").unwrap();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at})).unwrap();
+        s.execute("text.insert", &json!({"text": "and "})).unwrap();
+        assert_eq!((note(&s).as_str(), shown(&s).as_str()), ("One\nand Two", "Endnotes\n1\tOne and Two"));
+        // Undo takes it back out.
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!((note(&s).as_str(), shown(&s).as_str()), ("One\nTwo", "Endnotes\n1\tOne Two"));
+        // A second endnote goes in from the body again.
+        s.execute("text.select", &json!({"story": body, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("endnote.insert", &json!({"text": "Earlier"})).unwrap();
+        s.execute("text.insert", &json!({"text": "!"})).unwrap();
+        assert_eq!(shown(&s), "Endnotes\n1\tEarlier!\n2\tOne Two");
+    }
+
+    /// Where the endnote frame's text repeats, comparing it before and after an edit can't tell where the edit was; the
+    /// caret can. Deleting the generated "1\t" before an endnote that starts with "1\t" leaves the endnote alone, and
+    /// deleting the endnote's own "1\t" takes it out of the endnote. With Track Changes on, typing over endnote text in
+    /// the frame marks the old text deleted in the endnote too, so Accept All leaves only the new text.
+    #[test]
+    fn endnote_frame_edits_go_where_they_were_made() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "1\tText"})).unwrap();
+        let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        let note = |s: &Session| s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text.clone();
+        let shown = |s: &Session| s.doc().unwrap().doc.stories[&esid].text.clone();
+        let delete = |s: &mut Session, at: usize, len: usize| {
+            s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at + len})).unwrap();
+            s.execute("text.delete", &json!({})).unwrap();
+        };
+        let numbered = shown(&s);
+        let own = numbered.rfind("1\tText").unwrap();
+        assert!(numbered[..own].ends_with("1\t"), "the generated number comes right before: {numbered:?}");
+        // The generated number: dropped by the rebuild, the endnote unchanged.
+        delete(&mut s, own - 2, 2);
+        assert_eq!((note(&s).as_str(), shown(&s)), ("1\tText", numbered.clone()));
+        // The endnote's own "1\t": out of the endnote.
+        delete(&mut s, own, 2);
+        assert_eq!(note(&s), "Text");
+        // Typed over with Track Changes on: the replaced text is marked deleted in the endnote, not kept.
+        s.execute("changes.track", &json!({"on": true})).unwrap();
+        let at = shown(&s).rfind("Text").unwrap();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at + "Text".len()})).unwrap();
+        s.execute("text.insert", &json!({"text": "Note"})).unwrap();
+        s.execute("changes.acceptAll", &json!({})).unwrap();
+        assert_eq!(note(&s), "Note");
+        assert!(shown(&s).ends_with("\tNote"), "{:?}", shown(&s));
+
+        // The same for an endnote that starts with the separator, and for a space right before a return (which the
+        // frame shows as a space too): the deletion lands where it was made.
+        for (text, gone_at, after) in [("\tfoo", None, "\tfoo"), ("One \nTwo", Some("One "), "One\nTwo")] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 1})).unwrap();
+            let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha."})).unwrap();
+            s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+            let r = s.execute("endnote.insert", &json!({"text": text})).unwrap();
+            let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
+            let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+            let shown = s.doc().unwrap().doc.stories[&esid].text.clone();
+            let entry = shown.rfind(&text.replace('\n', " ")).unwrap();
+            // Without `gone_at`, the generated separator just before the entry; otherwise the endnote's own space.
+            let at = gone_at.map_or(entry - 1, |p| entry + p.len() - 1);
+            s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at + 1})).unwrap();
+            s.execute("text.delete", &json!({})).unwrap();
+            assert_eq!(s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text, after, "{text:?} in {shown:?}");
+        }
+    }
+
+    /// Changes typed into two endnotes with Track Changes on are kept in the endnotes, and Accept All (or Reject All)
+    /// resolves both, not only one.
+    #[test]
+    fn accept_and_reject_all_resolve_every_endnote() {
+        for accept in [true, false] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 1})).unwrap();
+            let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+            let mut notes = vec![];
+            for (at, text) in [(5, "cat"), (10, "sun")] {
+                s.execute("text.select", &json!({"story": a["story"], "anchor": at, "focus": at})).unwrap();
+                let r = s.execute("endnote.insert", &json!({"text": text})).unwrap();
+                notes.push((StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap()));
+            }
+            let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+            let shown = |s: &Session| s.doc().unwrap().doc.stories[&esid].text.clone();
+            s.execute("changes.track", &json!({"on": true})).unwrap();
+            for (old, new) in [("cat", "dog"), ("sun", "sky")] {
+                let at = shown(&s).find(old).unwrap();
+                s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at + old.len()})).unwrap();
+                s.execute("text.insert", &json!({"text": new})).unwrap();
+            }
+            s.execute(if accept { "changes.acceptAll" } else { "changes.rejectAll" }, &json!({})).unwrap();
+            let texts: Vec<String> =
+                notes.iter().map(|(sid, id)| s.doc().unwrap().doc.stories[sid].endnote(*id).unwrap().text.text.clone()).collect();
+            let want = if accept { ["dog", "sky"] } else { ["cat", "sun"] };
+            assert_eq!(texts, want, "accept {accept}");
+            for w in want {
+                assert!(shown(&s).contains(w), "accept {accept}: {:?}", shown(&s));
+            }
+        }
+    }
+
+    /// Find/Change in the endnote frame leaves its text selected, so no caret says where an edit was. In "One \nTwo",
+    /// shown as "One  Two", taking out one of the two spaces could be the space or the return: the endnote keeps its
+    /// return rather than lose it on a guess.
+    #[test]
+    fn find_change_in_the_endnote_frame_keeps_an_endnotes_returns() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha."})).unwrap();
+        s.execute("text.select", &json!({"story": a["story"], "anchor": 5, "focus": 5})).unwrap();
+        let r = s.execute("endnote.insert", &json!({"text": "One \nTwo"})).unwrap();
+        let (sid, id) = (StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap());
+        let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+        assert!(s.doc().unwrap().doc.stories[&esid].text.contains("One  Two"));
+        s.execute("find.change", &json!({"find": "One  ", "change": "One ", "scope": "story", "story": esid.0})).unwrap();
+        let note = s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text.clone();
+        assert!(note.contains('\n'), "the endnote lost its return: {note:?}");
+    }
+
+    /// Accept or Reject All counts each endnote change once (the endnote frame only shows it), and a caret in the
+    /// endnote frame moves past endnote text it takes out, also when only the endnotes' story is resolved.
+    #[test]
+    fn endnote_changes_resolve_once_and_keep_the_frame_caret() {
+        let session = || {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 1})).unwrap();
+            let a = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+            let mut notes = vec![];
+            for (at, text) in [(5, "Z"), (10, "tail")] {
+                s.execute("text.select", &json!({"story": a["story"], "anchor": at, "focus": at})).unwrap();
+                let r = s.execute("endnote.insert", &json!({"text": text})).unwrap();
+                notes.push((StoryId(r["story"].as_u64().unwrap()), r["id"].as_u64().unwrap()));
+            }
+            let esid = s.doc().unwrap().doc.endnote_story.unwrap();
+            s.execute("changes.track", &json!({"on": true})).unwrap();
+            let at = s.doc().unwrap().doc.stories[&esid].text.rfind('Z').unwrap();
+            s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at})).unwrap();
+            s.execute("text.insert", &json!({"text": "abc"})).unwrap();
+            s.execute("changes.track", &json!({"on": false})).unwrap();
+            (s, notes, esid)
+        };
+        let note = |s: &Session, (sid, id): (StoryId, u64)| s.doc().unwrap().doc.stories[&sid].endnote(id).unwrap().text.text.clone();
+        // One insertion, one change.
+        let (mut s, notes, _) = session();
+        assert_eq!(note(&s, notes[0]), "abcZ");
+        let r = s.execute("changes.acceptAll", &json!({})).unwrap();
+        assert_eq!((r["changes"].as_u64(), note(&s, notes[0]).as_str()), (Some(1), "abcZ"));
+        // Rejected from the endnotes' story with the caret before "tail": typing lands there.
+        let (mut s, notes, esid) = session();
+        let at = s.doc().unwrap().doc.stories[&esid].text.rfind("tail").unwrap();
+        s.execute("text.select", &json!({"story": esid.0, "anchor": at, "focus": at})).unwrap();
+        s.execute("changes.rejectAll", &json!({"story": notes[0].0.0})).unwrap();
+        assert_eq!(note(&s, notes[0]), "Z");
+        s.execute("text.insert", &json!({"text": "X"})).unwrap();
+        assert_eq!((note(&s, notes[0]).as_str(), note(&s, notes[1]).as_str()), ("Z", "Xtail"));
     }
 
     #[test]

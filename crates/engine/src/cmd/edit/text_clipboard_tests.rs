@@ -202,6 +202,9 @@ fn note_clipboard_session() -> (Session, designcraft_doc::StoryId) {
     let source = frame(&mut s, "aéz");
     s.execute("text.select", &json!({"story": source.0, "anchor": 1, "focus": 1})).unwrap();
     s.execute("endnote.insert", &json!({"text": "Citation A"})).unwrap();
+    // Insert Endnote leaves the caret in the new endnote: the editorial note goes after the reference.
+    let after_ref = 1 + designcraft_doc::ENDNOTE_REF.len_utf8();
+    s.execute("text.select", &json!({"story": source.0, "anchor": after_ref, "focus": after_ref})).unwrap();
     s.execute("note.new", &json!({"text": "Memo A", "author": "Ed"})).unwrap();
     assert_eq!(s.doc().unwrap().doc.story(source).unwrap().text, "a\u{E00F}\u{E010}éz");
     s.execute("text.select", &json!({"story": source.0, "anchor": 0, "focus": 10})).unwrap();
