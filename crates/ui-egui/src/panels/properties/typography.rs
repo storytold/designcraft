@@ -283,6 +283,7 @@ mod framework {
         Artwork, Letters, MenuRow, Number, Quantity, caption, check, choice, font_style_select, icon_button, icon_number, icon_toggle,
         letters_button, menu, number_field, swatch_select,
     };
+    use crate::panels::properties::text::SCALES;
     use crate::panels::properties::text::framework::{kerning_field, language_select};
     use craft_behavior::EditEvent;
     use craft_ui_widgets::buttons::IconButton;
@@ -396,6 +397,24 @@ mod framework {
         cell_label(ui, Some(cap), &tr("Kerning"));
         let id = cid(ui, "kerning");
         kerning_field(app, ui, Some(field), id, &c["kerning"]);
+        let scale_label_w = caption_width(app, ui, &["Horizontal Scale", "Vertical Scale"]);
+        let scales_beside = col - scale_label_w - 6.0 >= 96.0;
+        let b = block(ui, if scales_beside { row } else { 2.0 * row });
+        let width = if scales_beside { col } else { b.width().min(scale_label_w + 6.0 + 130.0) };
+        let label_w = scale_label_w.min((width - 46.0).max(0.0));
+        for (i, (key, name)) in [("hScale", "Horizontal Scale"), ("vScale", "Vertical Scale")].into_iter().enumerate() {
+            let offset = i as f32;
+            let (x, y) = if scales_beside { (offset * (col + 10.0), 0.0) } else { (0.0, offset * row) };
+            let (cap, field) = cells(b, x, y, width, label_w);
+            let label = tr(name);
+            cell_label(ui, Some(cap), &label);
+            let percent = c[key].as_f64().map(|scale| (scale * 1000.0).round() / 10.0);
+            let n = Number::new(&label, percent, Quantity::Percent).presets(SCALES).range(1.0, 1000.0);
+            let id = cid(ui, key);
+            if let Some(Some(v)) = number_field(ui, Some(field), id, n) {
+                let _ = app.run("type.char", json!({"attrs": {key: v / 100.0}}));
+            }
+        }
         // The text colour.
         if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
             let label_w = caption_width(app, ui, &["Color:"]);
