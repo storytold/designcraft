@@ -137,6 +137,10 @@ pub fn font_family_in(v: &str) -> Option<String> {
 }
 
 /// Built-in style names: (ours, IDML `Name`).
+/// The document label (a designmap `KeyValuePair`) that keeps nested footnotes whole: InDesign
+/// has no footnotes in footnotes, so its footnotes hold them written out (marks and forced line
+/// breaks), and DesignCraft puts them back from this label.
+pub const NESTED_FOOTNOTES_LABEL: &str = "designcraft.nestedFootnotes";
 /// The document label (a designmap `KeyValuePair`) that keeps custom footnote marks, which
 /// InDesign has no setting for: it keeps the label and shows its Symbols style instead. Its value
 /// is the marks' JSON with [`FOOTNOTE_MARKS_STYLE`] added.

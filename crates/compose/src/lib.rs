@@ -1350,6 +1350,9 @@ pub struct ComposeOptions {
     pub running: Option<std::sync::Arc<vars::RunningIndex>>,
     /// Generated text before the first paragraph (a footnote's number and separator).
     pub label: Option<String>,
+    /// Set when composing a footnote's own text: the numbers of the footnotes nested in it, by
+    /// id. Its references take these, and its nested notes aren't placed (they print under it).
+    pub note_numbers: Option<Arc<HashMap<u64, u32>>>,
     /// The character style part of the label takes on top of the paragraph's, and that part's
     /// byte range in the label (a custom footnote mark's own style, which the prefix, suffix and
     /// separator don't take).
@@ -3957,7 +3960,7 @@ fn compose_run(
     let mut page_relays = PageRelays::new(np, frames.len());
     let mut pi = 0;
     let var_story = vars::has_vars(story);
-    let mut notes = Notes::new(doc, story, || starts().footnote(story.id));
+    let mut notes = Notes::new(doc, story, opts, || starts().footnote(story.id));
     let mut note_snaps: Vec<(u32, Option<usize>, usize)> = Vec::with_capacity(np);
     let mut var_cache: std::collections::HashMap<(Option<usize>, bool), std::sync::Arc<Vec<String>>> = Default::default();
     // Column balancing above spanning paragraphs: settled and trial bottoms by band, the search
