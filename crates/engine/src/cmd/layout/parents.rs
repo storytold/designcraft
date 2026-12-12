@@ -242,6 +242,21 @@ pub(super) fn parent_options(s: &mut crate::Session, p: &Value) -> Result<Value>
         }
         if let Some(count) = pages {
             d.set_parent_page_count(id, count)?;
+            sel.items.retain(|i| d.item(*i).is_some());
+            if sel.items.is_empty() {
+                sel.content = false;
+            }
+            sel.anchors.retain(|(i, _, _)| d.item(*i).is_some());
+            sel.key = sel.key.filter(|i| d.item(*i).is_some());
+            sel.text = sel.text.filter(|t| d.story(t.story).is_some()).map(|mut t| {
+                if t.frame.is_some_and(|f| d.item(f).is_none()) {
+                    t.frame = None;
+                }
+                t
+            });
+            sel.cells = sel.cells.filter(|c| d.story(c.story).is_some());
+            sel.anchored = sel.anchored.filter(|a| d.story(a.story).is_some());
+            sel.guides.retain(|g| g.spread != designcraft_doc::SpreadRef::Parent(pi) || g.page < count);
             if sel.parent_page.is_some_and(|(sid, qi)| sid == id && qi >= count) {
                 sel.parent_page = Some((id, count - 1));
             }
@@ -959,5 +974,64 @@ mod parent_base_tests {
         let sp = &s.doc().unwrap().doc.parents[1];
         assert_eq!((sp.pages[0].width, sp.pages[0].height), (500.0, 200.0));
         assert!(sp.pages[1].width > sp.pages[1].height && sp.pages[1].width > sp.pages[0].width);
+    }
+
+    #[test]
+    fn parent_options_shrink_reconciles_deleted_object_and_text_selections() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": true})).unwrap();
+        let a_id = s.doc().unwrap().doc.parents[0].id.0;
+        let keep_id = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [40, 40, 200, 120]})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let drop_id = s
+            .execute(
+                "frame.create",
+                &json!({"spread": {"kind": "parent", "index": 0}, "rect": [660, 40, 820, 120], "content": "text", "text": "hello"}),
+            )
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let drop_story = s.doc().unwrap().doc.item(designcraft_doc::ItemId(drop_id)).unwrap().text_frame().unwrap().story;
+
+        // Selecting both a surviving and a dropped item keeps only the live one so transform.move succeeds.
+        s.execute("selection.set", &json!({"ids": [keep_id, drop_id]})).unwrap();
+        s.execute("layout.parents.options", &json!({"parent": a_id, "pages": 1})).unwrap();
+        assert_eq!(s.doc().unwrap().selection.items, vec![designcraft_doc::ItemId(keep_id)]);
+        s.execute("transform.move", &json!({"dx": 10.0, "dy": 5.0})).unwrap();
+
+        // A text caret in a deleted page's last-frame story is cleared when shrinking.
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.doc_mut().unwrap().selection.text =
+            Some(designcraft_doc::TextSel { story: drop_story, anchor: 0, focus: 0, frame: Some(designcraft_doc::ItemId(drop_id)), cell: None });
+        s.execute("layout.parents.options", &json!({"parent": a_id, "pages": 1})).unwrap();
+        assert!(s.doc().unwrap().selection.text.is_none(), "deleted story text selection must be cleared");
+    }
+
+    #[test]
+    fn parent_options_bulk_resize_keeps_pasteboard_items_aligned() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": true, "width": 612.0, "height": 792.0})).unwrap();
+        let a_id = s.doc().unwrap().doc.parents[0].id.0;
+        let on_page = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [20.0, 40.0, 80.0, 100.0]})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let pasteboard = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [-80.0, 40.0, -20.0, 100.0]})).unwrap()
+            ["id"]
+            .as_u64()
+            .unwrap();
+        let before_page_x = s.doc().unwrap().doc.parents[0].pages[0].x;
+        let before_pb_offset = s.doc().unwrap().doc.item(designcraft_doc::ItemId(pasteboard)).unwrap().bounds().center().x - before_page_x;
+        let before_on_offset = s.doc().unwrap().doc.item(designcraft_doc::ItemId(on_page)).unwrap().bounds().center().x - before_page_x;
+
+        s.execute("layout.parents.options", &json!({"parent": a_id, "width": 300.0})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let after_page_x = d.parents[0].pages[0].x;
+        assert!((after_page_x - 312.0).abs() < 1e-6, "left page shifts to keep spine: {after_page_x}");
+        let after_pb_offset = d.item(designcraft_doc::ItemId(pasteboard)).unwrap().bounds().center().x - after_page_x;
+        let after_on_offset = d.item(designcraft_doc::ItemId(on_page)).unwrap().bounds().center().x - after_page_x;
+        assert!((after_on_offset - before_on_offset).abs() < 1e-6, "on-page item keeps offset");
+        assert!((after_pb_offset - before_pb_offset).abs() < 1e-6, "pasteboard item keeps offset: {after_pb_offset} vs {before_pb_offset}");
     }
 }

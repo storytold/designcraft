@@ -1096,6 +1096,7 @@ pub(crate) fn open_new_parent(app: &mut DesignApp) {
         }),
     );
     d.unit = units;
+    d.document = Some((st.uid, st.identity_epoch));
     crate::dialogs::set_exact_measure(&mut d, "width", doc.settings.page_width);
     crate::dialogs::set_exact_measure(&mut d, "height", doc.settings.page_height);
     app.ui.dialog = Some(d);
@@ -1126,6 +1127,7 @@ pub(crate) fn open_parent_options(app: &mut DesignApp, doc: &designcraft_doc::Do
         }),
     );
     d.unit = units;
+    d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
     if let Some((w, h)) = uniform_size {
         crate::dialogs::set_exact_measure(&mut d, "width", w);
         crate::dialogs::set_exact_measure(&mut d, "height", h);

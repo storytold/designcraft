@@ -348,6 +348,27 @@ fn apply_parent_confirm_parent(d: &Dialog) -> Value {
     }
 }
 
+/// The New Parent or Parent Options dialog for `ui.dialog.open`, bound to the active document and its horizontal units.
+pub(crate) fn parent_dialog(app: &DesignApp, id: &str, fields: Value) -> Dialog {
+    let mut d = Dialog::new(id, fields);
+    if let Some(st) = app.session.active() {
+        d.document = Some((st.uid, st.identity_epoch));
+        d.unit = st.doc.settings.horizontal_units;
+    }
+    d
+}
+
+fn check_parent_dialog_document(app: &DesignApp, d: &Dialog, title: &str) -> Result<(), String> {
+    let active = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    if active.is_none() && d.document.is_none() {
+        Err("no document open".into())
+    } else if active != d.document {
+        Err(format!("{title}: the document the dialog opened on is no longer active"))
+    } else {
+        Ok(())
+    }
+}
+
 fn parent_dialog_pages(d: &Dialog) -> Result<u64, String> {
     let max = designcraft_doc::build::MAX_SPREAD_PAGES as f64;
     d.n("pages")
@@ -363,6 +384,7 @@ fn parent_dialog_dim(d: &Dialog, key: &str, label: &str) -> Result<f64, String> 
 }
 
 fn confirm_new_parent(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    check_parent_dialog_document(app, d, "New Parent")?;
     let base = d.s("basedOn").parse::<u64>().map_or(Value::Null, |id| json!(id));
     let pages = parent_dialog_pages(d)?;
     let width = parent_dialog_dim(d, "width", "Width")?;
@@ -385,6 +407,7 @@ fn confirm_new_parent(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> 
 }
 
 fn confirm_parent_options(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    check_parent_dialog_document(app, d, "Parent Options")?;
     let base = d.s("basedOn").parse::<u64>().map_or(Value::Null, |id| json!(id));
     let parent = d.fields.get("parent").cloned().unwrap_or(Value::Null);
     let mut p = json!({"parent": parent, "prefix": d.s("prefix"), "name": d.s("name"), "basedOn": base});

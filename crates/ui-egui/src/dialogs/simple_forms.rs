@@ -1270,6 +1270,47 @@ mod tests {
     }
 
     #[test]
+    fn parent_dialogs_refuse_switched_document_and_keep_draft() {
+        let mut app = DesignApp::new_for_panel_tests(designcraft_engine::Session::new(), crate::Services::default());
+        app.ui.language = "en".to_owned();
+        app.run("file.new", json!({"pages": 2, "facingPages": true})).unwrap();
+        let a_doc1 = app.session.doc().unwrap().doc.parents[0].id;
+        let doc1 = app.session.doc().unwrap().doc.clone();
+        crate::panels::pages::open_parent_options(&mut app, &doc1, a_doc1);
+        let mut h = open(app);
+        type_into(&mut h, Role::SpinButton, "Number of Pages:", "1");
+        key(&mut h, Key::Tab);
+
+        // Activate a second document with the same document-local parent ID and an item on page 1.
+        h.state_mut().run("file.new", json!({"pages": 2, "facingPages": true})).unwrap();
+        let doc2_item =
+            h.state_mut().run("frame.create", json!({"spread": {"kind": "parent", "index": 0}, "rect": [660, 40, 820, 120]})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        assert_eq!(h.state().session.doc().unwrap().doc.parents[0].id, a_doc1);
+
+        click(&mut h, Role::Button, "OK");
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("parentOptions"), "draft stays open on switched document");
+        assert!(!dialog(&h).s("status").is_empty());
+        let d2 = &h.state().session.doc().unwrap().doc;
+        assert_eq!(d2.parents[0].pages.len(), 2, "other document's parent was not shrunk");
+        assert!(d2.item(designcraft_doc::ItemId(doc2_item)).is_some(), "other document's parent item was not deleted");
+
+        // New Parent dialog also refuses confirmation after switching documents.
+        h.state_mut().ui.dialog = None;
+        h.state_mut().run("file.activate", json!({"index": 0})).unwrap();
+        crate::menus::activate(h.state_mut(), "layout.parents.new", &Value::Null);
+        steps(&mut h, 3);
+        type_into(&mut h, Role::TextInput, "Name:", "Cover");
+        h.state_mut().run("file.activate", json!({"index": 1})).unwrap();
+        click(&mut h, Role::Button, "OK");
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("newParent"), "newParent draft stays open on switched document");
+        assert_eq!(dialog(&h).s("name"), "Cover");
+        assert!(!dialog(&h).s("status").is_empty());
+        assert_eq!(h.state().session.doc().unwrap().doc.parents.len(), 1, "no parent created in the other document");
+    }
+
+    #[test]
     fn apply_parent_applies_range_and_none_in_one_undo_step_and_cancel_leaves_document() {
         let mut app = app_of(5);
         app.run("layout.parents.new", json!({"prefix": "B"})).unwrap();
