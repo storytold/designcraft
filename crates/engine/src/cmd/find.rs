@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
-use designcraft_compose::grep::{Grep, GrepOptions, translate_replacement};
+use designcraft_compose::grep::{Grep, GrepOptions, translate_literal_replacement, translate_replacement};
 use designcraft_doc::story::floor_char_boundary;
 use designcraft_doc::{CellAddr, Document, Selection, Story, StoryId, Styles, TextSel};
 use serde_json::{Value, json};
@@ -61,37 +61,85 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(query "find.find", "Find", ["Edit", "Find/Change"], None,
-            "{find, grep?: bool, caseSensitive?: bool, wholeWord?: bool, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} → matches [{story, start, end, text, cell?: {table, row, col}}] (document scope also searches table cells and footnotes; start/end then index the cell's or footnote's text; a footnote match has cell {table: 18446744073709551615, row: footnote id, col: 0})",
+            "{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \\r, \\n, \\t, ~ codes), grep?: bool, caseSensitive?: bool, wholeWord?: bool, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} → matches [{story, start, end, text, cell?: {table, row, col}}] (document scope also searches table cells and footnotes; start/end then index the cell's or footnote's text; a footnote match has cell {table: 18446744073709551615, row: footnote id, col: 0})",
             has_doc, find),
         cmd!(
             "find.change",
             "Change All",
             ["Edit", "Find/Change"],
             None,
-            "{find, change, grep?, caseSensitive?, wholeWord?, scope?, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs} → {count} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
+            "{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \\r, \\n, \\t, ~ codes), change (text metacharacters or GREP \\r, \\n, \\t, ~ codes, $0–$9), grep?, caseSensitive?, wholeWord?, scope?, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), first?: bool (change only the first match), found?: bool (Change: only the text Find Next found, while it is selected and still a match; it stays selected, and Find Next goes on after it in the same domain), attrs?: {character attributes applied to changed text}, charStyle?: a character style applied to it, paraStyle?: a paragraph style applied to its paragraphs} → {count} — attrs, charStyle and paraStyle are the Change Format: with one and an empty change, the found text stays and is only formatted; with no find, change is literal text",
             has_doc,
             change
         ),
-        cmd!(noundo "find.next", "Find Next", ["Edit"], Some("Cmd+Alt+F"), "{find, grep?, caseSensitive?, wholeWord?, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} — Selection starts at its original beginning; later calls advance within the scope", has_doc, find_next),
+        cmd!(noundo "find.next", "Find Next", ["Edit"], Some("Cmd+Alt+F"), "{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \\r, \\n, \\t, ~ codes), grep?, caseSensitive?, wholeWord?, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} — Selection starts at its original beginning; later calls advance within the scope", has_doc, find_next),
     ]
 }
 
-/// Translate text-search metacharacters (`^p`, `^t`…) to our story encoding.
+/// Translate text-search metacharacters (`^p`, `^n`, `^t`, `^^`…) to our story encoding in one pass.
 fn metachars(s: &str) -> String {
-    let pairs: &[(&str, &str)] = &[
-        ("^p", "\n"),
-        ("^t", "\t"),
-        ("^n", "\u{2028}"),
-        ("^#", "\u{E000}"),
-        ("^_", "\u{2014}"),
-        ("^=", "\u{2013}"),
-        ("^-", "\u{AD}"),
-        ("^s", "\u{A0}"),
-        ("^^", "^"),
-    ];
-    let mut out = s.to_string();
-    for (a, b) in pairs {
-        out = out.replace(a, b);
+    use designcraft_doc::story;
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '^' {
+            out.push(ch);
+            continue;
+        }
+        let Some(code) = chars.next() else {
+            out.push('^');
+            break;
+        };
+        let mapped = match code {
+            '^' => '^',
+            'p' => '\n',
+            'n' => story::FORCED_LINE_BREAK,
+            't' => '\t',
+            'y' => story::RIGHT_INDENT_TAB,
+            'i' => story::INDENT_HERE,
+            '#' | 'N' => story::PAGE_NUMBER,
+            'X' => story::NEXT_PAGE_NUMBER,
+            'V' => story::PREV_PAGE_NUMBER,
+            'x' => story::SECTION_MARKER,
+            'M' => story::COLUMN_BREAK,
+            'R' => story::FRAME_BREAK,
+            'P' => story::PAGE_BREAK,
+            'L' => story::ODD_PAGE_BREAK,
+            'E' => story::EVEN_PAGE_BREAK,
+            'k' => '\u{200B}',
+            'j' => '\u{200C}',
+            '_' => '\u{2014}',
+            '=' => '\u{2013}',
+            '-' => '\u{AD}',
+            '~' => '\u{2011}',
+            'S' | 's' => '\u{A0}',
+            'm' => '\u{2003}',
+            '>' => '\u{2002}',
+            'f' => '\u{2001}',
+            '|' => '\u{200A}',
+            '%' => '\u{2006}',
+            '<' => '\u{2009}',
+            '4' => '\u{2005}',
+            '3' => '\u{2004}',
+            '.' => '\u{2008}',
+            '/' => '\u{2007}',
+            '8' => '\u{2022}',
+            '2' => '\u{A9}',
+            'e' => '\u{2026}',
+            '7' => '\u{B6}',
+            'r' => '\u{AE}',
+            '6' => '\u{A7}',
+            'd' => '\u{2122}',
+            '{' => '\u{201C}',
+            '}' => '\u{201D}',
+            '[' => '\u{2018}',
+            ']' => '\u{2019}',
+            other => {
+                out.push('^');
+                other
+            }
+        };
+        out.push(mapped);
     }
     out
 }
@@ -322,10 +370,11 @@ impl Search {
             _ => {
                 let found = self.find_all(d, sid, cell, r, text, limit)?;
                 // Every match gets its own copy of the change: bounded before any is made.
-                if found.len().saturating_mul(rep.len()) > MAX_CHANGE_BYTES {
+                let per_match = if rep.contains(designcraft_doc::is_break_char) { normalized_break_len(rep, Some('\n')) } else { rep.len() };
+                if found.len().saturating_mul(per_match) > MAX_CHANGE_BYTES {
                     return Err(bad(
                         "find.change",
-                        format!("changing {} matches to {} bytes each would put more than {MAX_CHANGE_BYTES} bytes in", found.len(), rep.len()),
+                        format!("changing {} matches to {} bytes each would put more than {MAX_CHANGE_BYTES} bytes in", found.len(), per_match),
                     ));
                 }
                 Ok(found.into_iter().map(|m| (m, rep.to_string())).collect())
@@ -336,6 +385,37 @@ impl Search {
 
 /// The most text one Change All may put into a story: the matches times the change's length.
 const MAX_CHANGE_BYTES: usize = 64 << 20;
+
+/// Byte length of `text` after [`designcraft_doc::end_paragraphs_at_breaks`] with following char `next`.
+fn normalized_break_len(text: &str, next: Option<char>) -> usize {
+    let mut extra = 0usize;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if designcraft_doc::is_break_char(c) && chars.peek().copied().or(next) != Some('\n') {
+            extra += 1;
+        }
+    }
+    text.len().saturating_add(extra)
+}
+
+/// Refuse a sorted, non-overlapping batch of replacements for `story_text` whose post-normalization
+/// byte count would exceed `max_bytes`, before mutating the story.
+fn check_normalized_budget(story_text: &str, edits: &[(Range<usize>, String)], max_bytes: usize) -> Result<()> {
+    let mut total = 0usize;
+    let mut tail_start = story_text.len();
+    let mut tail_first = None;
+    for (range, new) in edits.iter().rev() {
+        let next = if range.end < tail_start { story_text.get(range.end..tail_start).and_then(|t| t.chars().next()) } else { tail_first };
+        let len = if new.contains(designcraft_doc::is_break_char) { normalized_break_len(new, next) } else { new.len() };
+        total = total.saturating_add(len);
+        if total > max_bytes {
+            return Err(bad("find.change", format!("the replacements would put more than {max_bytes} bytes in")));
+        }
+        tail_first = new.chars().next().or(next);
+        tail_start = range.start;
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Domain {
@@ -573,10 +653,15 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Array(out))
 }
 
-/// The change string: an expansion template (`$1`…) for GREP, else literal text.
-fn replacement(p: &Value) -> String {
+/// The change string: an expansion template (`$1`…) for GREP with a pattern, literal GREP escapes
+/// (`\r`, `\n`, `\t`, `~`…) for GREP with a Find Format alone, else Text metacharacters (`^p`…).
+fn replacement(p: &Value, has_pattern: bool) -> String {
     let c = str_param(p, "change").unwrap_or("");
-    if bool_or(p, "grep", false) { translate_replacement(c) } else { metachars(c) }
+    match (bool_or(p, "grep", false), has_pattern) {
+        (true, true) => translate_replacement(c),
+        (true, false) => translate_literal_replacement(c),
+        (false, _) => metachars(c),
+    }
 }
 
 /// Repair byte validity of a text selection once against the final story, without remapping valid offsets.
@@ -607,9 +692,9 @@ fn char_overrides(attrs: Option<&Value>) -> Result<designcraft_doc::CharAttrs> {
 fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let re = search(p)?;
     re.check(&s.doc()?.doc.styles)?;
-    // With no pattern (a Find Format alone), the change is literal text.
+    // With no pattern (a Find Format alone), there are no regex captures, so Change stays literal.
     let grep = bool_or(p, "grep", false) && re.re.is_some();
-    let rep = if re.re.is_some() { replacement(p) } else { metachars(str_param(p, "change").unwrap_or("")) };
+    let rep = replacement(p, re.re.is_some());
     let first_only = bool_or(p, "first", false);
     let attrs = p.get("attrs").cloned();
     let over = char_overrides(attrs.as_ref())?;
@@ -685,10 +770,17 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
             };
             edits.sort_by_key(|(range, _)| range.start);
             let Some(st) = d.text_story_mut(sid, cell) else { continue };
-            for (range, new) in edits.iter().rev() {
+            if !format_only {
+                check_normalized_budget(&st.text, &edits, MAX_CHANGE_BYTES)?;
+            }
+            for (range, new) in edits.iter_mut().rev() {
                 let changed = if format_only {
                     range.clone()
                 } else {
+                    // A column, frame or page break ends its paragraph (story.rs contract).
+                    if new.contains(designcraft_doc::is_break_char) {
+                        *new = designcraft_doc::end_paragraphs_at_breaks(new, st.text.get(range.end..).and_then(|t| t.chars().next()));
+                    }
                     st.replace(range.clone(), new);
                     range.start..range.start + new.len()
                 };

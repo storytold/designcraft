@@ -693,19 +693,20 @@ fn vertical_justification_stops_at_a_wrap_under_the_text() {
     }
 }
 
-/// Without a wrap, or beside one, Bottom still moves the text down to the text area's bottom.
+/// Without a wrap, or beside one, Bottom still moves the text down to the frame's bottom (no
+/// inset here, so the descenders end on the text area's bottom).
 #[test]
 fn vertical_justification_passes_wraps_that_do_not_stop_the_text() {
     use designcraft_doc::VerticalJustification::Bottom;
     // Wrap off: the number goes down over the bar.
     let (lines, area, wrap_top) = bar_chart_lines("42", Bottom, WrapMode::None, WrapSide::BothSides, Rect::new(0.0, 150.0, 60.0, 300.0));
     assert!(wrap_top.is_none());
-    assert!((lines[0].0 - area.y1).abs() < 1e-6, "{lines:?}, bottom {}", area.y1);
+    assert!((lines[0].0 + lines[0].1 - area.y1).abs() < 1e-6, "{lines:?}, bottom {}", area.y1);
     // A bar on the right half from the frame's top: the number is set beside it and goes down
     // beside it.
     let (lines, area, wrap_top) = bar_chart_lines("42", Bottom, WrapMode::BoundingBox, WrapSide::BothSides, Rect::new(30.0, 0.0, 60.0, 300.0));
     assert!(wrap_top.is_some());
-    assert!((lines[0].0 - area.y1).abs() < 1e-6, "{lines:?}, bottom {}", area.y1);
+    assert!((lines[0].0 + lines[0].1 - area.y1).abs() < 1e-6, "{lines:?}, bottom {}", area.y1);
 }
 
 /// A one-sided wrap in the second column leaves the first column's lines free to go down, as it
@@ -729,7 +730,7 @@ fn vertical_justification_passes_a_one_sided_wrap_in_another_column() {
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     let l = all_lines(&cs)[0];
     assert_eq!(l.column, 0);
-    assert!((l.baseline - 200.0).abs() < 1e-6, "baseline {}", l.baseline);
+    assert!((l.baseline + l.descent - 200.0).abs() < 1e-6, "baseline {}, descent {}", l.baseline, l.descent);
 }
 
 /// Beside a contour that widens further down, Bottom moves a line only as far as its band stays
@@ -842,7 +843,7 @@ fn vertical_justification_passes_an_anchored_object_that_moves_with_the_text() {
 }
 
 /// Justify keeps the first line in place, so a wrap between it and the next line does not stop
-/// the later lines from spreading down to the text area's bottom.
+/// the later lines from spreading down to the frame's bottom.
 #[test]
 fn vertical_justify_passes_a_wrap_under_the_first_line() {
     let (mut d, sid, fid) = doc_with("One\nTwo\nSix", Rect::new(0.0, 0.0, 300.0, 400.0), ParaAttrs::default());
@@ -865,7 +866,7 @@ fn vertical_justify_passes_a_wrap_under_the_first_line() {
         lines.iter().map(|l| l.baseline).collect::<Vec<_>>()
     );
     let last = lines[2];
-    assert!((last.baseline - 400.0).abs() < 1e-6, "{:?}", lines.iter().map(|l| l.baseline).collect::<Vec<_>>());
+    assert!((last.baseline + last.descent - 400.0).abs() < 1e-6, "{:?}", lines.iter().map(|l| l.baseline).collect::<Vec<_>>());
 }
 
 /// Justify moves each row by its own share of the space, so a wrap between the second and third
@@ -3448,7 +3449,8 @@ fn vertical_justification_counts_table_fragment_bottoms() {
 }
 
 /// Center, Bottom and Justify place the text between its first baseline (where Top sets it) and
-/// its last baseline: Bottom and Justify put the last baseline on the bottom inset, and Center
+/// its last baseline: Bottom and Justify put the last baseline on the bottom inset, or higher when
+/// the inset is smaller than the descent so the descenders stay inside the frame, and Center
 /// leaves as much room under the last baseline as above the first line (#1999).
 #[test]
 fn vertical_justification_measures_to_the_last_baseline() {
@@ -3485,15 +3487,21 @@ fn vertical_justification_measures_to_the_last_baseline() {
         assert!((center[1].0 - top[1].0 - shift).abs() < 1e-6, "{first:?}: Center moves every line alike");
         assert!((area.y1 - last(&center).0 - shift).abs() < 1e-6, "{first:?}: Center leaves equal room above and below: {center:?}");
 
-        // A bottom inset smaller than the descent: the last baseline still sits on the inset, and
-        // the descenders reach past the frame's edge.
+        // A bottom inset smaller than the descent: the last baseline stays above the inset, so the
+        // descenders end on the frame's bottom edge (300 pt).
         for inset in [0.0, 1.0] {
             for mode in [Bottom, Justify] {
                 let (area, lines) = compose_inset(mode, first, inset);
                 let (b, desc) = last(&lines);
                 assert!(desc > inset + 0.5);
-                assert!((b - area.y1).abs() < 1e-6, "{first:?} {mode:?} inset {inset}: last baseline at {b}, inset at {}", area.y1);
+                assert!(b < area.y1 - 0.5, "{first:?} {mode:?} inset {inset}: last baseline at {b}, inset at {}", area.y1);
+                assert!((b + desc - 300.0).abs() < 1e-6, "{first:?} {mode:?} inset {inset}: descenders end at {}, frame at 300", b + desc);
             }
+            // Center still leaves as much room under the last baseline as above the first line.
+            let (area, top) = compose_inset(Top, first, inset);
+            let (_, center) = compose_inset(Center, first, inset);
+            let shift = center[0].0 - top[0].0;
+            assert!((area.y1 - last(&center).0 - shift).abs() < 1e-6, "{first:?} Center inset {inset}: {center:?}");
         }
     }
 }
@@ -3533,7 +3541,7 @@ fn vertical_justification_keeps_earlier_descenders_inside() {
 
 /// With Align to Baseline Grid, Center and Bottom move the lines by whole grid steps, so every
 /// line stays on the grid: Bottom puts the last baseline on the lowest grid line above the bottom
-/// inset, and Center on the grid line nearest the centered place. Justify keeps the first and last
+/// inset that keeps its descenders inside the frame, and Center on the grid line nearest the centered place. Justify keeps the first and last
 /// lines on the grid and spreads the lines between them.
 #[test]
 fn vertical_justification_keeps_grid_aligned_lines_on_the_grid() {
@@ -3553,11 +3561,19 @@ fn vertical_justification_keeps_grid_aligned_lines_on_the_grid() {
     assert_eq!(top.len(), 3);
     assert!(top.iter().all(|&b| on_grid(b, grid)), "Top: {top:?}");
     assert!(!on_grid(area.y1, grid), "the bottom inset is between grid lines: {area:?}");
+    // The frame has no bottom inset, so the last line's descenders end above the text area's
+    // bottom.
+    let desc = grid_doc("Three", ParaAttrs::default(), |_, _| {}).0[0].descent;
+    assert!(desc > 1.0 && !on_grid(area.y1 - desc, grid), "descent {desc}");
 
     let (_, bottom, _) = compose_with(Bottom, GridAlign::AllLines);
     assert!(bottom.iter().all(|&b| on_grid(b, grid)), "Bottom keeps every line on the grid: {bottom:?}");
     let last = bottom[2];
-    assert!(last <= area.y1 + 1e-6 && last > area.y1 - inc, "Bottom: last baseline {last} on the lowest grid line above {}", area.y1);
+    assert!(
+        last + desc <= area.y1 + 1e-6 && last + desc > area.y1 - inc,
+        "Bottom: last baseline {last} on the lowest grid line that keeps the descenders above {}",
+        area.y1
+    );
     assert!((bottom[1] - bottom[0] - (top[1] - top[0])).abs() < 1e-6, "Bottom keeps the leading");
 
     let (_, center, _) = compose_with(Center, GridAlign::AllLines);
@@ -3570,7 +3586,7 @@ fn vertical_justification_keeps_grid_aligned_lines_on_the_grid() {
     let (_, justify, _) = compose_with(Justify, GridAlign::AllLines);
     assert!((justify[0] - top[0]).abs() < 1e-6, "Justify keeps the first baseline: {justify:?}");
     assert!(on_grid(justify[2], grid), "Justify keeps the last line on the grid: {justify:?}");
-    assert!(justify[2] <= area.y1 + 1e-6 && justify[2] > area.y1 - inc, "Justify: last baseline {} near {}", justify[2], area.y1);
+    assert!(justify[2] + desc <= area.y1 + 1e-6 && justify[2] + desc > area.y1 - inc, "Justify: last baseline {} near {}", justify[2], area.y1);
     assert!((justify[1] - justify[0] - (justify[2] - justify[1])).abs() < 1e-6, "Justify spreads the lines evenly: {justify:?}");
 
     // First lines only: each paragraph here is one line, so Bottom keeps every line on the grid.
@@ -3578,7 +3594,8 @@ fn vertical_justification_keeps_grid_aligned_lines_on_the_grid() {
     assert!(first_only.iter().all(|&b| on_grid(b, grid)), "Bottom, first lines only: {first_only:?}");
 
     // Justify with a paragraph that wraps: with all lines aligned the last line lands on the grid;
-    // with first lines only it is not a first line, so it goes down to the bottom inset.
+    // with first lines only it is not a first line, so its descenders go down to the frame's
+    // bottom.
     let wrapped = "The first line of this paragraph sits on the baseline grid, and the lines after it keep the leading they have.";
     let justify_wrapped = |align: GridAlign| {
         let (lines, _) = grid_doc(wrapped, ParaAttrs { grid_align: Some(align), ..Default::default() }, |d, sid| {
@@ -3590,15 +3607,19 @@ fn vertical_justification_keeps_grid_aligned_lines_on_the_grid() {
     let all = justify_wrapped(GridAlign::AllLines);
     assert!(all.len() >= 2, "the paragraph wraps: {all:?}");
     let last = all[all.len() - 1];
-    assert!(on_grid(last, grid) && last <= area.y1 + 1e-6 && last > area.y1 - inc, "Justify, all lines: last baseline {last}");
+    assert!(on_grid(last, grid) && last + desc <= area.y1 + 1e-6 && last + desc > area.y1 - inc, "Justify, all lines: last baseline {last}");
     let first_lines = justify_wrapped(GridAlign::FirstLineOnly);
     assert!(first_lines.len() >= 2, "the paragraph wraps: {first_lines:?}");
     let last = first_lines[first_lines.len() - 1];
-    assert!((last - area.y1).abs() < 1e-6 && !on_grid(last, grid), "Justify, first lines only: last baseline {last}, inset at {}", area.y1);
+    assert!(
+        (last + desc - area.y1).abs() < 1e-6 && !on_grid(last, grid),
+        "Justify, first lines only: last baseline {last}, frame bottom at {}",
+        area.y1
+    );
 
-    // Without grid alignment the last baseline goes down to the bottom inset.
+    // Without grid alignment the last line's descenders go down to the frame's bottom.
     let (_, free, _) = compose_with(Bottom, GridAlign::None);
-    assert!((free[2] - area.y1).abs() < 1e-6, "Bottom without the grid: {free:?}");
+    assert!((free[2] + desc - area.y1).abs() < 1e-6, "Bottom without the grid: {free:?}");
 }
 
 /// A grid increment too small for the room to be counted in steps, or too large to double, leaves
@@ -3609,6 +3630,7 @@ fn vertical_justification_with_an_extreme_grid_increment_stays_finite() {
     use designcraft_doc::VerticalJustification::{self, Bottom, Center, Justify, Top};
     // The grid starts at the line's natural baseline, so the line sits on it before it moves.
     let (natural, grid) = grid_doc("One", ParaAttrs { grid_align: Some(GridAlign::None), ..Default::default() }, |_, _| {});
+    let desc = natural[0].descent;
     let natural = natural[0].baseline;
     let start = natural - grid.0;
     let compose_with = |mode: VerticalJustification, inc: f64| {
@@ -3630,9 +3652,10 @@ fn vertical_justification_with_an_extreme_grid_increment_stays_finite() {
             assert!(b.is_finite() && b >= top - 1e-6 && b <= area.y1 + 1e-6, "{mode:?} with increment {inc:e}: baseline {b}, text area {area:?}");
         }
     }
-    // A step far smaller than the room: Bottom takes the room as it does without a grid.
+    // A step far smaller than the room: Bottom takes the room as it does without a grid, down to
+    // where the descenders meet the frame's bottom (no inset here).
     let (area, b) = compose_with(Bottom, 1e-310);
-    assert!((b - area.y1).abs() < 1e-6, "Bottom with a tiny increment: baseline {b}, text area {area:?}");
+    assert!((b + desc - area.y1).abs() < 1e-6, "Bottom with a tiny increment: baseline {b}, text area {area:?}");
     // A step far larger than the room: the line does not move.
     let (_, b) = compose_with(Center, 1e308);
     assert!((b - natural).abs() < 1e-6, "Center with a huge increment: baseline {b}, natural {natural}");
@@ -3656,7 +3679,8 @@ fn vertical_justification_with_an_extreme_grid_increment_stays_finite() {
     }
 
     // A grid whose first line is too far off to count the text area in its 0.7 pt steps: Bottom
-    // takes the room as it does without a grid.
+    // takes the room as it does without a grid, down to where the descenders meet the frame's
+    // bottom (no inset here).
     let mut area = Rect::ZERO;
     let (lines, _) = grid_doc("One", ParaAttrs { grid_align: Some(GridAlign::AllLines), ..Default::default() }, |d, sid| {
         let spec = frame_specs(d, sid).remove(0);
@@ -3666,7 +3690,7 @@ fn vertical_justification_with_an_extreme_grid_increment_stays_finite() {
         opts.vertical_justification = Bottom;
     });
     let b = lines[0].baseline;
-    assert!((b - area.y1).abs() < 1e-6, "Bottom with a far-off grid: baseline {b}, text area {area:?}");
+    assert!((b + desc - area.y1).abs() < 1e-6, "Bottom with a far-off grid: baseline {b}, text area {area:?}");
 }
 
 /// In a shaped frame that narrows and widens again, Align to Baseline Grid takes the grid step
@@ -3840,7 +3864,8 @@ fn a_shaped_frame_band_keeps_the_inside_on_its_side_of_a_corner() {
 
 /// In a shaped frame, Center, Bottom and Justify keep each moved line's slot inside the outline:
 /// a triangle that narrows downward holds the lines where their slots still fit, and one that
-/// widens downward lets Bottom put the last baseline on the frame's bottom.
+/// widens downward lets Bottom and Justify put the last line's descenders on the frame's bottom.
+/// The last line's descenders stay inside the outline where it narrows below them.
 #[test]
 fn vertical_justification_keeps_lines_inside_a_shaped_frame() {
     use designcraft_doc::VerticalJustification::{self, Bottom, Center, Justify};
@@ -3873,11 +3898,16 @@ fn vertical_justification_keeps_lines_inside_a_shaped_frame() {
             }
         }
     }
-    // Widening downward: moving down keeps every slot inside, so Bottom goes all the way.
+    // Widening downward: moving down keeps every slot inside, so Bottom and Justify go down until
+    // the last line's descenders reach the frame's bottom.
     let up = [Point::new(150.0, 0.0), Point::new(300.0, 300.0), Point::new(0.0, 300.0)];
-    let (area, lines) = compose_with(up, Bottom);
-    let last = lines[lines.len() - 1].baseline;
-    assert!((last - area.y1).abs() < 1e-6, "Bottom: last baseline at {last}, frame bottom at {}: {lines:?}", area.y1);
+    for mode in [Bottom, Justify] {
+        let (area, lines) = compose_with(up, mode);
+        let last = &lines[lines.len() - 1];
+        assert!(last.descent > 1.0 && last.baseline < area.y1 - 1.0, "{mode:?}: {lines:?}");
+        let ink = last.baseline + last.descent;
+        assert!(ink <= area.y1 + 1e-6 && ink > area.y1 - 1e-3, "{mode:?}: descenders end at {ink}, frame bottom at {}: {lines:?}", area.y1);
+    }
 
     // Narrowing at a waist, full width again from 200 to 260 pt, then a point: Bottom sets the
     // lines in the lower full-width part, past the waist.
@@ -3893,12 +3923,174 @@ fn vertical_justification_keeps_lines_inside_a_shaped_frame() {
     let lines = all_lines(&cs);
     let (first, last) = (lines[0], lines[lines.len() - 1]);
     assert!(first.baseline - first.ascent >= 200.0 - 1e-6, "Bottom: first line top at {}", first.baseline - first.ascent);
-    assert!((last.baseline - 260.0).abs() < 1e-3, "Bottom: last baseline at {}", last.baseline);
+    // The outline narrows below 260 pt, so the last line's descenders end there.
+    let ink = last.baseline + last.descent;
+    assert!(ink <= 260.0 + 1e-6 && ink > 260.0 - 1e-3, "Bottom: last baseline at {}, descenders end at {ink}", last.baseline);
+}
+
+/// The columns of a frame end on one baseline: a column whose last line Top already sets with
+/// its descenders past the frame's bottom edge doesn't leave a shorter column higher.
+#[test]
+fn vertical_justification_ends_the_columns_on_one_baseline() {
+    use designcraft_doc::VerticalJustification::{Bottom, Justify};
+    for mode in [Bottom, Justify] {
+        let (mut d, sid, fid) = doc_with(&["gypsy"; 7].join("\n"), Rect::new(0.0, 0.0, 300.0, 56.13), ParaAttrs::default());
+        let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+        o.columns = 2;
+        o.vertical_justification = mode;
+        o.inset = [0.0; 4];
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        let last_of = |c: u32| lines.iter().filter(|l| l.column == c).map(|l| l.baseline).fold(f64::NEG_INFINITY, f64::max);
+        assert!(lines.iter().any(|l| l.column == 1), "{mode:?}: {lines:?}");
+        assert!((last_of(0) - last_of(1)).abs() < 1e-6, "{mode:?}: last baselines {} and {}", last_of(0), last_of(1));
+    }
+}
+
+/// A column whose last line Top leaves with its descenders past the frame's bottom edge holds a
+/// shorter column whose last line has a smaller descent: both end on the same baseline, so the
+/// shorter column's descenders don't hang past the frame.
+#[test]
+fn vertical_justification_ends_columns_with_different_descents_on_one_baseline() {
+    use designcraft_doc::VerticalJustification::{Bottom, Top};
+    use designcraft_doc::{CharAttrs, CharFormat};
+    let text = format!("gypsy{}x", designcraft_doc::story::COLUMN_BREAK);
+    let compose_with = |mode, height: f64| {
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, height), ParaAttrs::default());
+        let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+        o.columns = 2;
+        o.vertical_justification = mode;
+        o.inset = [0.0; 4];
+        let s = d.story_mut(sid).unwrap();
+        s.paras[0].chars = CharAttrs { size: Some(8.0), ..Default::default() };
+        s.format_chars(0..5, |f: &mut CharFormat| f.over.size = Some(30.0));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).into_iter().cloned().collect::<Vec<Line>>()
+    };
+    let tall = compose_with(Top, 200.0);
+    let first = tall.iter().find(|l| l.column == 0).unwrap();
+    let second = tall.iter().find(|l| l.column == 1).unwrap();
+    assert!(first.descent > second.descent + 1.0, "{tall:?}");
+    // A frame 3 pt short of the first column's descenders under Top.
+    let height = first.baseline + first.descent - 3.0;
+    {
+        let mode = Bottom;
+        let lines = compose_with(mode, height);
+        let base = |c: u32| lines.iter().filter(|l| l.column == c).map(|l| l.baseline).fold(f64::NEG_INFINITY, f64::max);
+        assert!(lines.iter().any(|l| l.column == 1), "{mode:?}: {lines:?}");
+        assert!((base(0) - base(1)).abs() < 1e-6, "{mode:?}: last baselines {} and {}", base(0), base(1));
+        let low = lines.iter().filter(|l| l.column == 1).map(|l| l.baseline + l.descent).fold(f64::NEG_INFINITY, f64::max);
+        assert!(low <= height + 1e-6, "{mode:?}: the shorter column's descenders end at {low}, frame bottom at {height}");
+    }
+}
+
+/// A column whose last line Top leaves hanging a little past the frame's bottom edge holds another
+/// column's last baseline, but not further than its own ink reaches: a last line with larger
+/// descenders in the other column doesn't go lower than the held column's descenders.
+#[test]
+fn vertical_justification_does_not_pull_larger_descenders_past_the_held_columns_ink() {
+    use designcraft_doc::VerticalJustification::{Bottom, Top};
+    use designcraft_doc::{CharAttrs, CharFormat};
+    let small = ["gypsy"; 9].join("\n");
+    let text = format!("{small}{}gypsy", designcraft_doc::story::COLUMN_BREAK);
+    let compose_with = |mode, height: f64| {
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, height), ParaAttrs::default());
+        let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+        o.columns = 2;
+        o.vertical_justification = mode;
+        o.inset = [0.0; 4];
+        let s = d.story_mut(sid).unwrap();
+        s.paras[0].chars = CharAttrs { size: Some(8.0), ..Default::default() };
+        let start = small.len() + designcraft_doc::story::COLUMN_BREAK.len_utf8();
+        s.format_chars(start..start + 5, |f: &mut CharFormat| f.over.size = Some(30.0));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).into_iter().cloned().collect::<Vec<Line>>()
+    };
+    let ink_of = |lines: &[Line], c: u32| lines.iter().filter(|l| l.column == c).map(|l| l.baseline + l.descent).fold(f64::NEG_INFINITY, f64::max);
+    let tall = compose_with(Top, 300.0);
+    let first = tall.iter().rfind(|l| l.column == 0).unwrap();
+    let second = tall.iter().find(|l| l.column == 1).unwrap();
+    assert!(second.descent > first.descent + 1.0, "{tall:?}");
+    // The first column's last line hangs 2 pt past the frame's bottom edge under Top.
+    let height = first.baseline + first.descent - 2.0;
+    assert!(second.baseline + second.descent < height, "{tall:?}");
+    let lines = compose_with(Bottom, height);
+    assert!(lines.iter().any(|l| l.column == 1), "{lines:?}");
+    assert!(
+        ink_of(&lines, 1) <= ink_of(&lines, 0) + 1e-6,
+        "the larger descenders end at {}, the held column's at {}",
+        ink_of(&lines, 1),
+        ink_of(&lines, 0)
+    );
+}
+
+/// In a shaped frame, each split sub-column's last line keeps its descenders inside the outline,
+/// not only the last sub-column's: the lower left corner is cut off, and the first sub-column's
+/// last line is set where its descenders still clear the cut.
+#[test]
+fn vertical_justification_keeps_split_sub_column_descenders_inside_a_shaped_frame() {
+    use designcraft_doc::VerticalJustification::{Bottom, Justify};
+    use designcraft_geom::{Anchor, PathData, Point, SubPath};
+    let cfg = (2, 12.0, 0.0);
+    let pts = [(0.0, 0.0), (300.0, 0.0), (300.0, 300.0), (60.0, 300.0), (0.0, 240.0)];
+    for mode in [Bottom, Justify] {
+        let (mut d, sid, fid, s) = split_doc(1, 0, Rect::new(0.0, 0.0, 300.0, 300.0), cfg);
+        let it = d.item_mut(fid).unwrap();
+        it.path = PathData::single(SubPath { anchors: pts.iter().map(|&(x, y)| Anchor::corner(Point::new(x, y))).collect(), closed: true });
+        let o = &mut it.text_frame_mut().unwrap().options;
+        o.columns = 2;
+        o.vertical_justification = mode;
+        o.inset = [0.0; 4];
+        assert!(frame_specs(&d, sid)[0].outline.is_some());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        // The outline cuts the first sub-column's left side, so the sub-columns are told apart by their right edge.
+        let subs = sub_columns(ft.columns[0], cfg);
+        for (k, &(_, x1)) in subs.iter().enumerate() {
+            let lines: Vec<&Line> = ft.lines.iter().filter(|l| l.para == s && (l.x1 - x1).abs() < 1e-6).collect();
+            assert!(!lines.is_empty(), "{mode:?}: sub-column {k}");
+            let last = lines.iter().max_by(|a, b| a.baseline.total_cmp(&b.baseline)).unwrap();
+            let ink = last.baseline + last.descent;
+            // The cut edge runs from (0, 240) to (60, 300): at the bottom of the descenders it is at x = ink - 240.
+            assert!(ink < 240.0 || last.x0 >= ink - 240.0 - 1e-3, "{mode:?}: sub-column {k}: descenders end at {ink}, line starts at {}", last.x0);
+            assert!(ink <= 300.0 + 1e-6, "{mode:?}: sub-column {k}: descenders end at {ink}");
+        }
+    }
+}
+
+/// A shaped frame whose bottom inset is smaller than the descent: the last line's descenders are
+/// tested against the outline itself, so they reach into the outline's inset, as they reach into
+/// the bottom inset of a rectangular frame.
+#[test]
+fn vertical_justification_lets_descenders_reach_into_a_shaped_frames_small_inset() {
+    use designcraft_doc::VerticalJustification::{Bottom, Justify};
+    use designcraft_geom::{Anchor, PathData, Point, SubPath};
+    // Narrowing at a waist, full width again from 200 to 260 pt, then a point.
+    let pts = [(0.0, 0.0), (300.0, 0.0), (300.0, 100.0), (200.0, 150.0), (300.0, 200.0), (300.0, 260.0), (150.0, 300.0)];
+    let pts: Vec<(f64, f64)> = pts.iter().copied().chain([(0.0, 260.0), (0.0, 200.0), (100.0, 150.0), (0.0, 100.0)]).collect();
+    for mode in [Bottom, Justify] {
+        let (mut d, sid, fid) = doc_with("Typography\ngypsy", Rect::new(0.0, 0.0, 300.0, 300.0), ParaAttrs::default());
+        let it = d.item_mut(fid).unwrap();
+        it.path = PathData::single(SubPath { anchors: pts.iter().map(|&(x, y)| Anchor::corner(Point::new(x, y))).collect(), closed: true });
+        let o = &mut it.text_frame_mut().unwrap().options;
+        o.vertical_justification = mode;
+        o.inset = [1.0; 4];
+        assert!(frame_specs(&d, sid)[0].outline.is_some());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let lines = all_lines(&cs);
+        let last = lines[lines.len() - 1];
+        assert!(last.descent > 2.0, "{last:?}");
+        // The outline narrows at 260 pt: the descenders reach below it, into the 1 pt inset, where
+        // a check against the inset outline would stop them above it.
+        let ink = last.baseline + last.descent;
+        assert!(ink > 260.0 && ink <= 261.0 + 1e-6, "{mode:?}: last baseline at {}, descenders end at {ink}", last.baseline);
+    }
 }
 
 /// In a shaped frame, Center and Bottom move every line until its slot reaches the outline at its
-/// baseline: an earlier line's descenders may cross the outline, as the last line's do. A frame
-/// full width down to 20 pt and half width below it holds the first line's baseline at 20 pt.
+/// baseline: an earlier line's descenders may cross the outline, as the last line's do under
+/// Center. A frame full width down to 20 pt and half width below it holds the first line's
+/// baseline at 20 pt.
 #[test]
 fn vertical_justification_lets_earlier_descenders_cross_a_shaped_frame() {
     use designcraft_doc::VerticalJustification::{Bottom, Center};
@@ -3925,7 +4117,8 @@ fn vertical_justification_lets_earlier_descenders_cross_a_shaped_frame() {
 
 /// In a tall shaped frame, Bottom finds a band that the line fits in over less room than one step
 /// of an even scan: in a frame that is half width from 40 pt down, apart from a full-width band
-/// only 0.25 pt taller than the line at 1,800 pt, the line moves into that band.
+/// only 0.25 pt taller than the line with its descenders at 1,800 pt, the line moves into that
+/// band.
 #[test]
 fn vertical_justification_finds_a_narrow_band_in_a_tall_shaped_frame() {
     use designcraft_doc::VerticalJustification::{self, Bottom, Top};
@@ -3944,16 +4137,16 @@ fn vertical_justification_finds_a_narrow_band_in_a_tall_shaped_frame() {
         assert!(!cs.is_overset(), "{mode:?}");
         all_lines(&cs).into_iter().cloned().collect()
     };
-    let ascent = compose_with(&[], Top)[0].ascent;
-    assert!(ascent > 1.0, "ascent {ascent}");
-    let (y0, y1) = (1800.0, 1800.0 + ascent + 0.25);
+    let (ascent, descent) = compose_with(&[], Top).first().map(|l| (l.ascent, l.descent)).unwrap();
+    assert!(ascent > 1.0 && descent > 1.0, "ascent {ascent}, descent {descent}");
+    let (y0, y1) = (1800.0, 1800.0 + ascent + descent + 0.25);
     let pts =
         [(0.0, 0.0), (300.0, 0.0), (300.0, 40.0), (150.0, 40.0), (150.0, y0), (300.0, y0), (300.0, y1), (150.0, y1), (150.0, 2000.0), (0.0, 2000.0)];
     let lines = compose_with(&pts, Bottom);
     assert_eq!(lines.len(), 1, "{lines:?}");
     let l = &lines[0];
     assert!((l.x1 - 300.0).abs() < 1e-6, "slot {l:?}");
-    assert!(l.baseline - l.ascent >= y0 - 1e-6 && l.baseline <= y1 + 1e-6, "baseline at {}, band {y0}..{y1}", l.baseline);
+    assert!(l.baseline - l.ascent >= y0 - 1e-6 && l.baseline + l.descent <= y1 + 1e-6, "baseline at {}, band {y0}..{y1}", l.baseline);
 }
 
 /// In a shaped frame with a text wrap under the text, Center, Bottom and Justify keep the lines
@@ -3996,7 +4189,7 @@ fn vertical_justification_keeps_a_shaped_frame_and_a_wrap_under_the_text_togethe
         let last = lines[lines.len() - 1].baseline;
         assert!((last - 250.0).abs() < 1e-3, "{mode:?}: last baseline at {last}, wrap top at 250: {lines:?}");
         for (k, l) in lines.iter().enumerate() {
-            let bottom = if k + 1 == lines.len() { l.baseline } else { l.baseline + l.descent };
+            let bottom = l.baseline + l.descent;
             let top = l.baseline - l.ascent;
             for (x, y) in [(l.x0, top), (l.x1, top), (l.x0, bottom), (l.x1, bottom)] {
                 assert!((x - 150.0).abs() <= y / 2.0 + 1e-3, "{mode:?}: line {k} corner ({x}, {y}) outside the triangle: {lines:?}");
@@ -14318,6 +14511,237 @@ fn editing_a_paragraph_style_rebuilds_the_numbering_starts() {
     basic.para = ParaAttrs { list_name: Some("Steps".into()), ..numbered(designcraft_doc::NumberStyle::Arabic, "^#.") };
     assert_eq!(cache.number_starts(&d).lists_in(sid).count(), 1);
 }
+
+/// Colouring combining marks (a GREP style on each haraka, say) only paints: every glyph keeps the
+/// place it has in one style, with tracking, kashida justification and a mojikumi gap, while each
+/// mark takes its own colour.
+#[test]
+fn coloured_marks_only_paint() {
+    use designcraft_doc::cjk::{MojikumiAki, MojikumiTable};
+    let layout = |d: &Document, sid: StoryId| {
+        let cs = compose_story(d, sid, &ComposeOptions::default());
+        let gs: Vec<_> = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).map(|g| (g.gid, g.byte, g.len, g.x, g.y, g.adv)).collect();
+        (cs, gs)
+    };
+    let close = |a: &[(u32, usize, usize, f64, f64, f64)], b: &[(u32, usize, usize, f64, f64, f64)], what: &str| {
+        assert_eq!(a.len(), b.len(), "{what}: glyph count");
+        for (x, y) in a.iter().zip(b) {
+            assert_eq!((x.0, x.1, x.2), (y.0, y.1, y.2), "{what}");
+            assert!((x.3 - y.3).abs() < 1e-6 && (x.4 - y.4).abs() < 1e-6 && (x.5 - y.5).abs() < 1e-6, "{what}: {x:?} moved to {y:?}");
+        }
+    };
+    let colour_marks = |d: &mut Document, sid: StoryId, text: &str| {
+        for (i, c) in text.char_indices().filter(|&(_, c)| matches!(c as u32, 0x0300..=0x036F | 0x064B..=0x0652)) {
+            d.story_mut(sid).unwrap().format_chars(i..i + c.len_utf8(), |f| f.over.fill = Some("Cyan".into()));
+        }
+    };
+    let rtl_justified =
+        ParaAttrs { direction: Some(designcraft_doc::TextDirection::RightToLeft), align: Some(Align::FullyJustified), ..Default::default() };
+
+    // Tracking: added once after each base-plus-marks unit, as in one style. The Latin text is set
+    // in the bundled Source Sans 3 and always checked; the Arabic text needs a system font and is
+    // skipped where there is none.
+    for (text, bundled) in [("x\u{0301}z x\u{0301}z", true), ("بُسْمِ بِسْمِ", false)] {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        d.settings.glyph_fallback = true;
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.tracking = Some(100.0);
+            if bundled {
+                f.over.font_family = Some("Source Sans 3".into());
+            }
+        });
+        let (_, plain) = layout(&d, sid);
+        if plain.iter().any(|g| g.0 == 0) {
+            assert!(!bundled, "{text}: the bundled font draws every glyph: {plain:?}");
+            continue;
+        }
+        colour_marks(&mut d, sid, text);
+        let (cs, coloured) = layout(&d, sid);
+        close(&plain, &coloured, "tracking");
+        let marks = all_lines(&cs)
+            .iter()
+            .flat_map(|l| l.glyphs.iter())
+            .filter(|g| g.face.glyph_is_mark(g.gid))
+            .map(|g| cs.styles[g.style as usize].fill.clone())
+            .collect::<Vec<_>>();
+        assert!(!marks.is_empty() && marks.iter().all(|f| f == "Cyan"), "{text}: every mark takes its own colour: {marks:?}");
+    }
+
+    // Kashida: the line keeps its join sites between marked letters.
+    let text = "بُسْمِ بُسْمِ";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 180.0, 100.0), rtl_justified);
+    d.settings.glyph_fallback = true;
+    let (_, plain) = layout(&d, sid);
+    if !plain.iter().any(|g| g.0 == 0) {
+        colour_marks(&mut d, sid, text);
+        let (cs, coloured) = layout(&d, sid);
+        close(&plain, &coloured, "kashida");
+        let l = &cs.frames[0].lines[0];
+        assert!(l.glyphs.iter().any(|g| g.len == 0 && g.gid == g.face.glyph_for('\u{0640}')), "kashidas still inserted");
+    }
+
+    // Mojikumi: the gap after a base with marks stays.
+    let text = "A\u{0323}\u{0301}1";
+    let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs::default());
+    Arc::make_mut(&mut d.styles).mojikumi_tables.push(MojikumiTable {
+        name: "Clusters".into(),
+        based_on: "SimpChineseDefault".into(),
+        overrides: vec![MojikumiAki {
+            target_class: 18,
+            side_class: 25,
+            after: true,
+            minimum: 1.0,
+            desired: 1.0,
+            maximum: 1.0,
+            ..Default::default()
+        }],
+    });
+    d.story_mut(sid).unwrap().paras[0].para.mojikumi = Some("MojikumiTable/Clusters".into());
+    let (_, plain) = layout(&d, sid);
+    colour_marks(&mut d, sid, text);
+    let (_, coloured) = layout(&d, sid);
+    close(&plain, &coloured, "mojikumi");
+
+    // A style change elsewhere in the segment keeps each unit whole: a ligature with a mark after
+    // it (manual kerning once per unit) and a Devanagari syllable with a spacing vowel sign
+    // (tracking once per syllable).
+    let colour =
+        |d: &mut Document, sid: StoryId, r: std::ops::Range<usize>| d.story_mut(sid).unwrap().format_chars(r, |f| f.over.fill = Some("Cyan".into()));
+    // The ligature text is set in the bundled Source Sans 3 and always checked; the Devanagari
+    // text needs a system font and is skipped where there is none.
+    for (text, tracking, kerning, bundled) in
+        [("ff\u{0301} z", None, Some(designcraft_doc::Kerning::Manual(100.0)), true), ("\u{0915}\u{093E} \u{0915}\u{093E}", Some(100.0), None, false)]
+    {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        d.settings.glyph_fallback = true;
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+            f.over.tracking = tracking;
+            f.over.kerning = kerning;
+            if bundled {
+                f.over.font_family = Some("Source Sans 3".into());
+            }
+        });
+        let (_, plain) = layout(&d, sid);
+        if plain.iter().any(|g| g.0 == 0) {
+            assert!(!bundled, "{text}: the bundled font draws every glyph: {plain:?}");
+            continue;
+        }
+        let last_word = text.rfind(' ').unwrap_or(0) + 1;
+        colour(&mut d, sid, last_word..text.len());
+        let (_, coloured) = layout(&d, sid);
+        close(&plain, &coloured, text);
+    }
+
+    // Marks typed against their canonical order (an acute above before a dot below): the shaper
+    // reorders them and may merge their clusters; each mark still takes its own colour. Source
+    // Sans 3 is bundled and draws both marks as glyphs of their own, so this always runs.
+    let text = "x\u{0301}\u{0323}z";
+    let (acute, dot) = (1..3, 3..5);
+    let mark_fills = |at: std::ops::Range<usize>| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("Source Sans 3".into()));
+        colour(&mut d, sid, at);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let glyphs: Vec<_> = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).collect();
+        assert!(glyphs.iter().all(|g| g.gid != 0), "the fixture is set in Source Sans 3");
+        let fill_of = |c: char| {
+            let found: Vec<_> = glyphs.iter().filter(|g| g.gid == g.face.glyph_for(c)).collect();
+            assert_eq!(found.len(), 1, "Source Sans 3 draws {c:?} as a glyph of its own");
+            cs.styles[found[0].style as usize].fill.clone()
+        };
+        (fill_of('\u{0301}'), fill_of('\u{0323}'))
+    };
+    assert_eq!(mark_fills(acute), ("Cyan".to_string(), "[Black]".to_string()), "the acute alone takes the colour");
+    assert_eq!(mark_fills(dot), ("[Black]".to_string(), "Cyan".to_string()), "the dot below alone takes the colour");
+
+    // Two marks the shaper reorders over a capital, drawn with the face's substituted forms (an
+    // accent above a capital): each one still takes its own colour.
+    // Source Sans 3 substitutes these marks over a capital even without `case`; All Caps adds it.
+    let text = "X\u{0315}\u{0301}z";
+    for caps in [None, Some(designcraft_doc::Capitalization::AllCaps)] {
+        let marked = |at: std::ops::Range<usize>| {
+            let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+            d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+                f.over.font_family = Some("Source Sans 3".into());
+                f.over.capitalization = caps;
+            });
+            colour(&mut d, sid, at);
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            let glyphs: Vec<_> = all_lines(&cs).iter().flat_map(|l| l.glyphs.iter()).filter(|g| g.face.glyph_is_mark(g.gid)).collect();
+            glyphs.iter().filter(|g| cs.styles[g.style as usize].fill == "Cyan").map(|g| g.gid).collect::<Vec<_>>()
+        };
+        let (comma, acute) = (marked(1..3), marked(3..5));
+        assert!(comma.len() == 1 && acute.len() == 1 && comma != acute, "{caps:?}: each mark alone takes the colour: {comma:?} {acute:?}");
+    }
+
+    // Upright Latin in vertical text: the mark takes its own colour too.
+    let text = "\u{7E26}\u{66F8}x\u{0301}z";
+    let (mut d, sid, _) = doc_with(text, Rect::new(100.0, 100.0, 200.0, 400.0), ParaAttrs::default());
+    d.story_mut(sid).unwrap().vertical = true;
+    d.story_mut(sid).unwrap().paras[0].para.rotate_roman = Some(true);
+    let (_, plain) = layout(&d, sid);
+    colour_marks(&mut d, sid, text);
+    let (cs, coloured) = layout(&d, sid);
+    close(&plain, &coloured, "vertical");
+    let marks: Vec<_> = all_lines(&cs)
+        .iter()
+        .flat_map(|l| l.glyphs.iter())
+        .filter(|g| g.face.glyph_is_mark(g.gid))
+        .map(|g| cs.styles[g.style as usize].fill.clone())
+        .collect();
+    assert!(!marks.is_empty() && marks.iter().all(|f| f == "Cyan"), "vertical: {marks:?}");
+}
+
+/// A colour on a combining mark stays the mark's own, with the bundled Source Sans 3: a mark the
+/// font draws as a glyph of its own is painted in place, shaped with its base as in one style,
+/// and a mark the shaper composes with its base into one glyph (e and an acute into é) is not
+/// painted in its base's colour.
+#[test]
+fn a_coloured_mark_keeps_its_colour_with_or_without_a_glyph_of_its_own() {
+    let compose = |text: &str, coloured: Option<std::ops::Range<usize>>| {
+        let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, 300.0, 100.0), ParaAttrs::default());
+        d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.font_family = Some("Source Sans 3".into()));
+        if let Some(r) = coloured {
+            d.story_mut(sid).unwrap().format_chars(r, |f| f.over.fill = Some("Cyan".into()));
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs)
+            .iter()
+            .flat_map(|l| l.glyphs.iter())
+            .map(|g| (g.face.family.clone(), g.gid, g.byte, g.len, g.x, g.y, g.face.glyph_is_mark(g.gid), cs.styles[g.style as usize].fill.clone()))
+            .collect::<Vec<PaintedGlyph>>()
+    };
+    let acute = |text: &str| text.find('\u{0301}').map(|at| at..at + 2).unwrap();
+    let marks = |glyphs: &[PaintedGlyph]| glyphs.iter().filter(|g| g.6).count();
+
+    // A mark with a glyph of its own: the coloured text keeps every glyph of the one-style text
+    // in place, and only the mark takes the colour.
+    let text = "x\u{0301}z";
+    let plain = compose(text, None);
+    assert!(plain.iter().all(|g| g.0 == "Source Sans 3"), "the fixture is set in Source Sans 3: {plain:?}");
+    assert_eq!(marks(&plain), 1, "Source Sans 3 draws the acute over x as a glyph of its own: {plain:?}");
+    let coloured = compose(text, Some(acute(text)));
+    assert_eq!(coloured.len(), plain.len(), "{coloured:?}");
+    for (a, b) in plain.iter().zip(&coloured) {
+        assert_eq!((a.1, a.2, a.3), (b.1, b.2, b.3), "the mark stays shaped with its base");
+        assert!((a.4 - b.4).abs() < 1e-6 && (a.5 - b.5).abs() < 1e-6, "{a:?} moved to {b:?}");
+        assert_eq!(b.7, if b.6 { "Cyan" } else { "[Black]" }, "only the mark takes the colour: {coloured:?}");
+    }
+
+    // A mark the shaper composes with its base into one glyph: the acute still takes its colour
+    // and the base keeps its own.
+    let text = "e\u{0301}z";
+    let plain = compose(text, None);
+    assert!(plain.iter().all(|g| g.0 == "Source Sans 3"), "the fixture is set in Source Sans 3: {plain:?}");
+    assert!(marks(&plain) == 0 && plain.len() == 2, "Source Sans 3 composes e and the acute into one glyph: {plain:?}");
+    let coloured = compose(text, Some(acute(text)));
+    let cyan: Vec<_> = coloured.iter().filter(|g| g.7 == "Cyan").collect();
+    assert!(cyan.len() == 1 && cyan[0].6, "the acute alone takes the colour: {coloured:?}");
+    assert!(coloured.iter().any(|g| g.2 == 0 && g.3 > 0 && g.7 == "[Black]"), "the e keeps its colour: {coloured:?}");
+}
+
+/// Font family, glyph id, byte, length, x, y, whether the glyph is a mark, and fill.
+type PaintedGlyph = (String, u32, usize, usize, f64, f64, bool, String);
 
 #[test]
 fn wrap_outline_matches_exclusions_and_preserves_contours_and_clips() {
