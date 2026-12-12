@@ -1171,6 +1171,13 @@ impl TocEntry {
     }
 }
 
+/// A heading's text as a table of contents lists it: without markers, on one line.
+pub fn toc_heading_text(paragraph: &str) -> String {
+    let text: String =
+        paragraph.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).map(|c| if c == '\t' || c == '\u{2028}' { ' ' } else { c }).collect();
+    text.trim().to_string()
+}
+
 /// Where an entry's page number goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

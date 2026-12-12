@@ -1,8 +1,10 @@
 //! Interactive PDF: hyperlink annotations (frames and text ranges → URLs, e-mail, pages) and the
 //! bookmark outline.
 
+use std::collections::{HashMap, HashSet};
+
 use craft_pdf::write::backend as krilla;
-use designcraft_doc::{Bookmark, Document, HyperlinkDest, HyperlinkSource, ItemLoc, SpreadRef};
+use designcraft_doc::{Bookmark, Document, Hyperlink, HyperlinkDest, HyperlinkSource, ItemLoc, SpreadRef, TocPageNumber};
 use designcraft_geom::{Affine, Rect};
 use krilla::action::{Action, LinkAction};
 use krilla::annotation::{Annotation, LinkAnnotation, Target};
@@ -82,75 +84,155 @@ fn page_slots(doc: &Document, si: usize) -> impl Iterator<Item = Option<usize>> 
     std::iter::once(None).chain((0..pages).map(Some))
 }
 
+/// Ranges of text, looked up by the range they overlap without going through all of them: a
+/// threaded table of contents asks once for each of its lines, on each of its pages.
+struct Spans {
+    /// `(start, end, ordinal)`, by start.
+    by_start: Vec<(usize, usize, usize)>,
+    /// The furthest end among `by_start` up to and including each entry.
+    reach: Vec<usize>,
+}
+
+impl Spans {
+    fn new(ranges: impl Iterator<Item = std::ops::Range<usize>>) -> Self {
+        let mut by_start: Vec<_> = ranges.enumerate().map(|(i, r)| (r.start, r.end, i)).collect();
+        by_start.sort_unstable();
+        let reach = by_start
+            .iter()
+            .scan(0, |far, r| {
+                *far = r.1.max(*far);
+                Some(*far)
+            })
+            .collect();
+        Self { by_start, reach }
+    }
+
+    /// The ordinals of the ranges that end after `start` and start before `end`, in their order.
+    fn overlapping(&self, start: usize, end: usize) -> Vec<usize> {
+        let before = self.by_start.partition_point(|r| r.0 < end);
+        let mut found: Vec<usize> = self
+            .by_start
+            .iter()
+            .zip(&self.reach)
+            .take(before)
+            .rev()
+            .take_while(|(_, far)| **far > start)
+            .filter(|(r, _)| r.1 > start)
+            .map(|(r, _)| r.2)
+            .collect();
+        found.sort_unstable();
+        found
+    }
+}
+
+/// A story's lines as one sheet draws them.
+struct SheetLines {
+    /// Each frame shown: its transform to the spread, its composition and its index there.
+    frames: Vec<(Affine, std::sync::Arc<designcraft_compose::ComposedStory>, usize)>,
+    /// `(index into frames, index of the line in its frame)`.
+    lines: Vec<(usize, usize)>,
+    /// The text each of `lines` covers.
+    spans: Spans,
+}
+
+fn sheet_lines(doc: &Document, cache: &designcraft_compose::Cache, story: designcraft_doc::StoryId, si: usize) -> SheetLines {
+    let first = doc.first_page_of_spread(si);
+    let own = cache.get(doc, story, None);
+    let on_parent = own.frames.iter().any(|ft| doc.find(ft.frame).is_some_and(|l| matches!(l.spread, SpreadRef::Parent(_))));
+    let mut frames = Vec::new();
+    let mut lines = Vec::new();
+    let mut ranges = Vec::new();
+    for pi in page_slots(doc, si) {
+        // Text on a parent page is composed for each page that shows it (its page numbers).
+        let cs = match pi {
+            None => own.clone(),
+            Some(pi) if on_parent => cache.get(doc, story, Some(first + pi)),
+            Some(_) => continue,
+        };
+        for (index, ft) in cs.frames.iter().enumerate() {
+            let Some(it) = doc.item(ft.frame).or_else(|| doc.anchored_item(ft.frame)) else { continue };
+            let m: Affine = match doc.find(ft.frame) {
+                Some(loc) => {
+                    let Some(xf) = placed_on(doc, &loc, si, pi) else { continue };
+                    xf * doc.text_xf(it)
+                }
+                None => {
+                    if pi.is_some() {
+                        continue;
+                    }
+                    let Some(placement) = designcraft_compose::frame_placement_with(doc, story, ft.frame, &mut |host| cache.get(doc, host, None))
+                    else {
+                        continue;
+                    };
+                    if placement.spread != SpreadRef::Doc(si) {
+                        continue;
+                    }
+                    placement.xf * doc.text_xf(it)
+                }
+            };
+            for (l, line) in ft.lines.iter().enumerate() {
+                lines.push((frames.len(), l));
+                ranges.push(line.range.clone());
+            }
+            frames.push((m, cs.clone(), index));
+        }
+    }
+    let spans = Spans::new(ranges.into_iter());
+    SheetLines { frames, lines, spans }
+}
+
+/// What one sheet's links look up in each story, gathered once rather than for every link.
+#[derive(Default)]
+struct SheetText {
+    lines: HashMap<designcraft_doc::StoryId, SheetLines>,
+    /// Where each story's paragraphs end.
+    breaks: HashMap<designcraft_doc::StoryId, Vec<usize>>,
+}
+
+impl SheetText {
+    /// [`designcraft_doc::Story::para_at`], without reading the text again for every link.
+    fn para_at(&mut self, st: &designcraft_doc::Story, pos: usize) -> usize {
+        let breaks = self.breaks.entry(st.id).or_insert_with(|| st.text.match_indices('\n').map(|(i, _)| i).collect());
+        breaks.partition_point(|b| *b < pos)
+    }
+}
+
 /// Spread-space rectangles covered by a hyperlink source on spread `si`.
-fn source_rects(doc: &Document, cache: &designcraft_compose::Cache, src: &HyperlinkSource, si: usize) -> Vec<Rect> {
+fn source_rects(doc: &Document, cache: &designcraft_compose::Cache, src: &HyperlinkSource, si: usize, text: &mut SheetText) -> Vec<Rect> {
     match src {
         HyperlinkSource::Item { id } => {
             let (Some(loc), Some(it)) = (doc.find(*id), doc.item(*id)) else { return vec![] };
             page_slots(doc, si).filter_map(|pi| placed_on(doc, &loc, si, pi)).map(|xf| xf.transform_rect_bbox(it.bounds())).collect()
         }
         HyperlinkSource::Text { story, start, end } => {
-            let first = doc.first_page_of_spread(si);
-            let own = cache.get(doc, *story, None);
-            let on_parent = own.frames.iter().any(|ft| doc.find(ft.frame).is_some_and(|l| matches!(l.spread, SpreadRef::Parent(_))));
+            let sheet = text.lines.entry(*story).or_insert_with(|| sheet_lines(doc, cache, *story, si));
             let mut out = Vec::new();
-            for pi in page_slots(doc, si) {
-                // Text on a parent page is composed for each page that shows it (its page numbers).
-                let cs = match pi {
-                    None => own.clone(),
-                    Some(pi) if on_parent => cache.get(doc, *story, Some(first + pi)),
-                    Some(_) => continue,
-                };
-                for ft in &cs.frames {
-                    let Some(it) = doc.item(ft.frame).or_else(|| doc.anchored_item(ft.frame)) else { continue };
-                    let m: Affine = match doc.find(ft.frame) {
-                        Some(loc) => {
-                            let Some(xf) = placed_on(doc, &loc, si, pi) else { continue };
-                            xf * doc.text_xf(it)
-                        }
-                        None => {
-                            if pi.is_some() {
-                                continue;
-                            }
-                            let Some(placement) =
-                                designcraft_compose::frame_placement_with(doc, *story, ft.frame, &mut |host| cache.get(doc, host, None))
-                            else {
-                                continue;
-                            };
-                            if placement.spread != SpreadRef::Doc(si) {
-                                continue;
-                            }
-                            placement.xf * doc.text_xf(it)
-                        }
-                    };
-                    for l in &ft.lines {
-                        if l.range.end <= *start || l.range.start >= *end {
-                            continue;
-                        }
-                        // Every glyph the source's characters produced, not only the ones that own
-                        // their bytes: the glyphs of generated text — a cross-reference's — all point
-                        // at the one marker character, and only the first of them owns it, so asking
-                        // for owned bytes measured the first letter and nothing else (#1446).
-                        //
-                        // The bullet or number a paragraph's list adds is not the paragraph's text,
-                        // but the composer gives it the first character's offset and no length, so a
-                        // link starting at that character took the label in and the rectangle
-                        // covered text outside the link. So `list_label` glyphs are left out, and so are the zero-length glyphs that are not
-                        // generated text (kenten marks, ruby, kashidas, tab leaders, a cluster's later glyphs): they
-                        // sit over or inside text that is counted already (noted in review).
-                        for (x0, x1) in visual_link_spans(l.glyphs.iter().filter_map(|g| {
-                            // Decorative marks do not partition a text row. Generated cross-reference
-                            // glyphs do count even when only their first glyph owns the source byte.
-                            if g.list_label || (g.len == 0 && g.generated_text.is_none()) {
-                                return None;
-                            }
-                            let stacked = cs.styles.get(g.style as usize).is_some_and(|style| style.warichu);
-                            Some((link_row(stacked, g.y), g.x, g.x + g.adv, g.byte >= *start && g.byte < *end))
-                        })) {
-                            let r = Rect::new(x0, l.baseline - l.ascent, x1, l.baseline + l.descent);
-                            out.push(m.transform_rect_bbox(r));
-                        }
+            for at in sheet.spans.overlapping(*start, *end) {
+                let Some((f, l)) = sheet.lines.get(at) else { continue };
+                let Some((m, cs, i)) = sheet.frames.get(*f) else { continue };
+                let Some(l) = cs.frames.get(*i).and_then(|ft| ft.lines.get(*l)) else { continue };
+                // Every glyph the source's characters produced, not only the ones that own
+                // their bytes: the glyphs of generated text — a cross-reference's — all point
+                // at the one marker character, and only the first of them owns it, so asking
+                // for owned bytes measured the first letter and nothing else (#1446).
+                //
+                // The bullet or number a paragraph's list adds is not the paragraph's text,
+                // but the composer gives it the first character's offset and no length, so a
+                // link starting at that character took the label in and the rectangle
+                // covered text outside the link. So `list_label` glyphs are left out, and so are the zero-length glyphs that are not
+                // generated text (kenten marks, ruby, kashidas, tab leaders, a cluster's later glyphs): they
+                // sit over or inside text that is counted already (noted in review).
+                for (x0, x1) in visual_link_spans(l.glyphs.iter().filter_map(|g| {
+                    // Decorative marks do not partition a text row. Generated cross-reference
+                    // glyphs do count even when only their first glyph owns the source byte.
+                    if g.list_label || (g.len == 0 && g.generated_text.is_none()) {
+                        return None;
                     }
+                    let stacked = cs.styles.get(g.style as usize).is_some_and(|style| style.warichu);
+                    Some((link_row(stacked, g.y), g.x, g.x + g.adv, g.byte >= *start && g.byte < *end))
+                })) {
+                    let r = Rect::new(x0, l.baseline - l.ascent, x1, l.baseline + l.descent);
+                    out.push(m.transform_rect_bbox(r));
                 }
             }
             out
@@ -236,17 +318,144 @@ mod visual_link_tests {
     }
 }
 
+#[cfg(test)]
+mod span_tests {
+    use super::Spans;
+
+    #[test]
+    fn a_long_range_is_found_past_later_short_ones() {
+        let spans = Spans::new([12..14, 0..100, 20..22, 30..32].into_iter());
+        assert_eq!(spans.overlapping(31, 40), [1, 3]);
+        assert_eq!(spans.overlapping(13, 21), [0, 1, 2]);
+        assert!(spans.overlapping(100, 110).is_empty());
+    }
+}
+
+/// Longest heading or table of contents line that is matched, in bytes.
+const MAX_TOC_LINE: usize = 4096;
+/// Most headings and most lines of a table of contents that are looked at.
+const MAX_TOC_ENTRIES: usize = 10_000;
+
+/// The links from a table of contents' lines to their headings' pages. Not stored in the
+/// document: derived at export, so a table made before this has them too.
+#[derive(Default)]
+pub(crate) struct TocLinks {
+    links: Vec<Hyperlink>,
+    /// The spreads with a frame of the table of contents.
+    spreads: HashSet<usize>,
+}
+
+/// A line is linked when it reads as the table of contents would write it for a heading now,
+/// page number included: an edited or out-of-date line gets no link.
+pub(crate) fn toc_links(doc: &Document, cache: &designcraft_compose::Cache) -> TocLinks {
+    let mut out = TocLinks::default();
+    let Some((toc, story)) = doc.toc.as_ref().and_then(|t| Some((t, doc.story(t.story)?))) else { return out };
+    let mut entries = HashMap::new();
+    for e in &toc.entries {
+        entries.entry(e.style.as_str()).or_insert(e);
+    }
+    // Line as written → the pages of the headings that read so.
+    let mut lines: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut headings = 0;
+    // The page each heading's frame is on, found once for all the headings in it.
+    let mut frame_pages: HashMap<designcraft_doc::ItemId, Option<usize>> = HashMap::new();
+    for (sid, st) in &doc.stories {
+        if *sid == toc.story || !st.paras.iter().any(|p| entries.contains_key(p.style.as_str())) {
+            continue;
+        }
+        let composed = cache.get(doc, *sid, None);
+        let ranges = st.para_ranges();
+        // A track-deleted heading still has its text but no place in the table of contents.
+        let deleted = st.deleted_paras(&ranges);
+        for ((range, para), deleted) in ranges.into_iter().zip(&st.paras).zip(deleted) {
+            let Some(e) = entries.get(para.style.as_str()) else { continue };
+            if deleted || headings >= MAX_TOC_ENTRIES || range.len() > MAX_TOC_LINE {
+                continue;
+            }
+            let Some(text) = st.text.get(range.clone()).map(designcraft_doc::toc_heading_text).filter(|t| !t.is_empty()) else { continue };
+            let Some(frame) = composed.frames.iter().find(|f| f.range.contains(&range.start)) else { continue };
+            let page = *frame_pages.entry(frame.frame).or_insert_with(|| {
+                let (loc, item) = (doc.find(frame.frame)?, doc.item(frame.frame)?);
+                let SpreadRef::Doc(si) = loc.spread else { return None };
+                let spread = doc.spreads.get(si)?;
+                Some(doc.first_page_of_spread(si) + spread.page_at_x(item.bounds().center().x).unwrap_or(0))
+            });
+            let Some(abs) = page else { continue };
+            let separator = e.separator.as_deref().unwrap_or("\t");
+            let line = match e.page_number {
+                TocPageNumber::After if toc.page_numbers => format!("{text}{separator}{}", doc.page_name(abs)),
+                TocPageNumber::Before if toc.page_numbers => format!("{}{separator}{text}", doc.page_name(abs)),
+                _ => text,
+            };
+            lines.entry(line.trim().to_string()).or_default().push(abs);
+            headings += 1;
+        }
+    }
+    for pages in lines.values_mut() {
+        pages.sort_unstable_by(|a, b| b.cmp(a));
+    }
+    // A hyperlink the document already has on a line wins.
+    let linked = Spans::new(doc.hyperlinks.iter().filter_map(|h| match h.source {
+        HyperlinkSource::Text { story, start, end } if story == toc.story => Some(start..end),
+        _ => None,
+    }));
+    let title = usize::from(!toc.title.is_empty());
+    for range in story.para_ranges().into_iter().skip(title).take(MAX_TOC_ENTRIES) {
+        if range.len() > MAX_TOC_LINE {
+            continue;
+        }
+        let Some(written) = story.text.get(range.clone()) else { continue };
+        let Some(pages) = lines.get_mut(written.trim()) else { continue };
+        // Lines that read the same take their headings in page order.
+        let Some(&page) = pages.last() else { continue };
+        if pages.len() > 1 {
+            pages.pop();
+        }
+        // The document's own link replaces ours, but the line still stands for its heading.
+        if !linked.overlapping(range.start, range.end).is_empty() {
+            continue;
+        }
+        out.links.push(Hyperlink {
+            id: 0,
+            name: written.trim().replace('\t', " "),
+            source: HyperlinkSource::Text { story: toc.story, start: range.start, end: range.start + written.trim_end_matches('\n').len() },
+            dest: HyperlinkDest::Page(page),
+        });
+    }
+    out.spreads = story
+        .frames
+        .iter()
+        .filter_map(|f| match doc.find(*f)?.spread {
+            SpreadRef::Doc(s) => Some(s),
+            SpreadRef::Parent(_) => None,
+        })
+        .collect();
+    out
+}
+
 /// Link annotations for the sheet at `idx`; those on text come apart, with their paragraph.
-pub(crate) fn annotations(doc: &Document, cache: &designcraft_compose::Cache, sheets: &[Sheet], idx: usize) -> (Vec<Annotation>, Vec<StoryLink>) {
+pub(crate) fn annotations(
+    doc: &Document,
+    cache: &designcraft_compose::Cache,
+    sheets: &[Sheet],
+    idx: usize,
+    toc: &TocLinks,
+) -> (Vec<Annotation>, Vec<StoryLink>) {
     let sh = &sheets[idx];
     let mut out = Vec::new();
     let mut tagged = Vec::new();
-    for h in &doc.hyperlinks {
+    let mut text = SheetText::default();
+    let toc_links = if toc.spreads.contains(&sh.spread) { toc.links.as_slice() } else { &[] };
+    for h in doc.hyperlinks.iter().chain(toc_links) {
+        let rects = source_rects(doc, cache, &h.source, sh.spread, &mut text);
+        if rects.is_empty() {
+            continue;
+        }
         let para = match &h.source {
-            HyperlinkSource::Text { story, start, .. } => doc.story(*story).map(|st| (*story, st.para_at((*start).min(st.len())))),
+            HyperlinkSource::Text { story, start, .. } => doc.story(*story).map(|st| (*story, text.para_at(st, (*start).min(st.len())))),
             HyperlinkSource::Item { .. } => None,
         };
-        for r in source_rects(doc, cache, &h.source, sh.spread) {
+        for r in rects {
             let r = r.intersect(sh.bleed);
             if r.width() <= 0.0 || r.height() <= 0.0 {
                 continue;
@@ -324,7 +533,7 @@ pub(crate) fn annotations(doc: &Document, cache: &designcraft_compose::Cache, sh
             for ((pos, _), x) in st.text.match_indices(designcraft_doc::XREF_MARK).zip(&st.xrefs) {
                 let Some(i) = index.page_index(x.target).and_then(|p| sheet_of_page(doc, sheets, p)) else { continue };
                 let src = HyperlinkSource::Text { story: st.id, start: pos, end: pos + designcraft_doc::XREF_MARK.len_utf8() };
-                for r in source_rects(doc, cache, &src, sh.spread) {
+                for r in source_rects(doc, cache, &src, sh.spread, &mut text) {
                     let r = r.intersect(sh.bleed);
                     let rect = krilla::geom::Rect::from_ltrb(
                         (r.x0 - sh.media.x0) as f32,
@@ -336,7 +545,7 @@ pub(crate) fn annotations(doc: &Document, cache: &designcraft_compose::Cache, sh
                     let target = Target::Destination(XyzDestination::new(i, krilla::geom::Point::from_xy(0.0, 0.0)).into());
                     tagged.push((
                         Annotation::new_link(LinkAnnotation::new(rect, target), Some(format!("Cross-reference: {}", x.format))),
-                        (st.id, st.para_at(pos)),
+                        (st.id, text.para_at(st, pos)),
                     ));
                 }
             }
