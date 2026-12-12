@@ -432,8 +432,9 @@ pub fn cjk_features(app: &DesignApp) -> bool {
 /// Features): the explicit preference, else on for a right-to-left interface language.
 ///
 /// It shows paragraph direction in the Control panel, the Paragraph panel, Properties and
-/// Paragraph Style Options, binding in New Document, Document Setup and Properties, and the Table
-/// panel's direction, so right-to-left setup doesn't weigh on every interface. Like
+/// Paragraph Style Options, binding in New Document, Document Setup and Properties, the Table
+/// panel's direction, and Story Direction in the Story panel and Object Style Options › Story
+/// Options, so right-to-left setup doesn't weigh on every interface. Like
 /// [`cjk_features`] it hides interface only: the commands behind it run whatever it says. The
 /// Paragraph panel menu's direction items are shown either way, for the odd paragraph.
 pub fn rtl_features(app: &DesignApp) -> bool {

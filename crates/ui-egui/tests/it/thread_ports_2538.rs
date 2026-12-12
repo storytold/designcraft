@@ -40,6 +40,7 @@ fn thread_line_joins_the_port_squares() {
     }
     app.run("text.thread", json!({"from": ids[0], "to": ids[1]})).unwrap();
     app.run("selection.set", json!({"ids": ids})).unwrap();
+    assert_eq!(app.run("view.textThreads", json!({"on": true})).unwrap(), json!(true));
 
     let shapes = paint(&mut app);
     let mut flat = Vec::new();
