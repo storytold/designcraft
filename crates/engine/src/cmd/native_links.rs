@@ -12,9 +12,9 @@
 //! first whose hash is the recorded one is the file, and its time is kept with the asset; when
 //! none matches the link is Modified and the file's bytes are never used.
 //!
-//! Graphics placed from files link to them at once. The same thread makes their content hash
-//! and proxy ([`prepare`]), and hashes linked files that an open found by size and time and that
-//! have no hash yet. A save makes the proxies still missing ([`with_proxies`]), never a hash.
+//! Graphics placed from files link to them at once. The same thread makes their proxies and
+//! any deferred content hashes ([`prepare`]), and hashes linked files that an open found by size
+//! and time and that have no hash yet. A save makes missing proxies ([`with_proxies`]), never a hash.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -29,11 +29,11 @@ use crate::{DocState, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(noundo "links.progress", "Link Checks", [], None,
-    "{} — apply what the background checks of opened documents' linked files found (the UI calls this while `checking`) → {checking: the active document's files are still being checked, notice?: a message for the status line, given once}",
+    "{} — apply what the background checks of opened documents' linked files found (the UI calls this while `checking`) → {checking: the active document's files are still being checked, remaining: how many of them, notice?: a message for the status line, given once}",
     always, |s, _| {
         s.poll_link_checks();
-        let Ok(st) = s.doc_mut() else { return Ok(json!({"checking": false})) };
-        let mut out = json!({"checking": st.links.checking()});
+        let Ok(st) = s.doc_mut() else { return Ok(json!({"checking": false, "remaining": 0})) };
+        let mut out = json!({"checking": st.links.checking(), "remaining": st.links.remaining()});
         if let Some(notice) = st.links.take_notice() {
             out["notice"] = Value::String(notice);
         }
@@ -97,6 +97,14 @@ impl OpenLinks {
         self.job.is_some()
     }
 
+    /// How many files the background check has still to look at, the one it is on included.
+    pub fn remaining(&self) -> usize {
+        self.job.as_ref().map_or(0, |handle| {
+            let state = lock(&handle.0);
+            state.work.len().saturating_add(usize::from(state.busy))
+        })
+    }
+
     /// The status-line message about images that will be saved as links, once.
     pub fn take_notice(&mut self) -> Option<String> {
         self.notice.take()
@@ -113,8 +121,8 @@ enum Work {
     /// Compare the file at `source`'s path (the first of its candidates that has the size of the
     /// embedded `bytes`) with the embedded bytes of a document saved before linked storage.
     Migrate { asset: AssetId, key: SourceKey, bytes: Arc<Vec<u8>>, source: LinkedSource, page: u32 },
-    /// Hash the `bytes` of graphics just placed from a file, and make their proxy with `proxy`.
-    Prepare { key: SourceKey, bytes: Arc<Vec<u8>>, page: u32, proxy: bool },
+    /// Hash placed graphics that lack a `hash`, and make their proxy when requested.
+    Prepare { key: SourceKey, bytes: Arc<Vec<u8>>, hash: Option<String>, page: u32, proxy: bool },
 }
 
 /// What a [`Work`] found. `key` is the asset's bytes' key when the check started: a result for
@@ -144,12 +152,13 @@ enum Outcome {
     Prepared { key: SourceKey, hash: String, proxy: Option<designcraft_render::proxy::ProxyImage> },
 }
 
-/// A graphic placed from a file whose content hash and proxy are still to be made
-/// ([`super::links::give_placed`]); [`prepare`] has them made in the background.
+/// A graphic placed from a file with preparation left ([`super::links::give_placed`]);
+/// [`prepare`] makes the proxy and any deferred hash in the background.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) struct Pending {
     key: SourceKey,
     bytes: Arc<Vec<u8>>,
+    hash: Option<String>,
     page: u32,
     proxy: bool,
 }
@@ -157,7 +166,7 @@ pub(crate) struct Pending {
 impl Pending {
     /// The work for `a`, linked with `bytes` just read from its file. Video and sound get no proxy.
     pub(super) fn of(a: &Asset, bytes: Arc<Vec<u8>>) -> Self {
-        Pending { key: a.data.key(), bytes, page: a.page, proxy: !media(a) }
+        Pending { key: a.data.key(), bytes, hash: a.link_hash.clone(), page: a.page, proxy: !media(a) }
     }
 }
 
@@ -180,6 +189,8 @@ struct JobState {
     work: Vec<Work>,
     results: Vec<Outcome>,
     done: bool,
+    /// A piece of work taken from `work` is being done.
+    busy: bool,
 }
 
 impl Job {
@@ -353,7 +364,7 @@ pub(crate) fn prepare(st: &mut DocState, pending: Vec<Pending>) {
     {
         // Taken from the end: the first placed is made first, before checks still waiting.
         let work: Vec<Work> =
-            pending.into_iter().rev().map(|Pending { key, bytes, page, proxy }| Work::Prepare { key, bytes, page, proxy }).collect();
+            pending.into_iter().rev().map(|Pending { key, bytes, hash, page, proxy }| Work::Prepare { key, bytes, hash, page, proxy }).collect();
         let mut results = Vec::new();
         if let Some(handle) = &st.links.job {
             let mut state = lock(&handle.0);
@@ -383,6 +394,7 @@ fn run_all(job: &Job, roots: Option<&Arc<crate::file_access::AutomationRoots>>) 
                 let mut state = lock(job);
                 let next = state.work.pop();
                 state.done |= next.is_none();
+                state.busy = next.is_some();
                 next
             };
             let Some(work) = next else { break };
@@ -396,7 +408,11 @@ fn run_all(job: &Job, roots: Option<&Arc<crate::file_access::AutomationRoots>>) 
             job.changed.notify_all();
         }
     });
-    lock(job).done = true;
+    {
+        let mut state = lock(job);
+        state.done = true;
+        state.busy = false;
+    }
     job.changed.notify_all();
 }
 
@@ -454,8 +470,8 @@ fn check(work: Work, cancel: &AtomicBool) -> Option<Outcome> {
             let fingerprint = if super::links::settled(&before) { before } else { Fingerprint { size: len, mtime: super::links::UNVERIFIED_MTIME } };
             Some(Outcome::Confirmed { asset, key, path, fingerprint, hash, proxy })
         }
-        Work::Prepare { key, bytes, page, proxy } => {
-            let hash = hash_bytes(&bytes, cancel)?;
+        Work::Prepare { key, bytes, hash, page, proxy } => {
+            let hash = hash.or_else(|| hash_bytes(&bytes, cancel))?;
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
@@ -540,8 +556,13 @@ impl Session {
     /// saved as a link. Results wait while a gesture or a data-merge preview runs.
     pub fn poll_link_checks(&mut self) -> bool {
         let mut changed = false;
-        for st in &mut self.docs {
-            changed |= apply(st);
+        for i in 0..self.docs.len() {
+            let Some((results, done)) = take_pending_results(&mut self.docs[i]) else { continue };
+            if !results.is_empty() && !self.guard_history.is_empty() {
+                let uid = self.docs[i].uid;
+                self.guard_save_doc_history(uid);
+            }
+            changed |= apply(&mut self.docs[i], results, done);
         }
         if changed {
             designcraft_doc::asset_data::links_changed();
@@ -550,10 +571,10 @@ impl Session {
     }
 }
 
-fn apply(st: &mut DocState) -> bool {
-    let Some(job) = st.links.job.clone() else { return false };
+fn take_pending_results(st: &mut DocState) -> Option<(Vec<Outcome>, bool)> {
+    let job = st.links.job.clone()?;
     if st.interaction.is_some() || st.preview_stash.is_some() {
-        return false;
+        return None;
     }
     let (results, done) = {
         let mut state = lock(&job.0);
@@ -562,6 +583,10 @@ fn apply(st: &mut DocState) -> bool {
     if done {
         st.links.job = None;
     }
+    Some((results, done))
+}
+
+fn apply(st: &mut DocState, results: Vec<Outcome>, done: bool) -> bool {
     let document = st.path.as_deref().map(PathBuf::from);
     let clean = !st.is_dirty();
     let found = !results.is_empty();
