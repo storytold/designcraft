@@ -1126,6 +1126,15 @@ pub struct Hyperlink {
     pub name: String,
     pub source: HyperlinkSource,
     pub dest: HyperlinkDest,
+    /// IDML `Visible`: InDesign draws a box round the link. Kept for IDML only.
+    #[serde(default = "visible_when_unsaved")]
+    pub visible: bool,
+}
+
+/// A file saved before `visible` existed does not say what an imported link looked like, and
+/// IDML export wrote every link of it as visible, so it still does.
+fn visible_when_unsaved() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

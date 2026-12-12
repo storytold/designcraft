@@ -1976,7 +1976,7 @@ fn round_trips_page_item_and_text_hyperlinks() {
         ("Plate", S::Text { story: sid, start: at, end: at + "the plate".len() }, D::Page(1)),
     ] {
         let id = d.alloc();
-        d.hyperlinks.push(Hyperlink { id, name: name.into(), source, dest });
+        d.hyperlinks.push(Hyperlink { id, name: name.into(), source, dest, visible: false });
     }
     d.check().unwrap();
 
@@ -2015,6 +2015,29 @@ fn round_trips_page_item_and_text_hyperlinks() {
     assert!(repeated.is_empty(), "no Self is written twice, but these are: {repeated:?}");
     assert_eq!(text.matches("<HyperlinkPageItemSource").count(), 3, "one per link on the frame: {text}");
     assert_eq!(text.matches("<HyperlinkPageDestination").count(), 1, "one for the page, not one per link to it: {text}");
+
+    // `Visible="true"` has InDesign draw a box round the link, and none of these links asked for one.
+    let tags: Vec<&str> = text.split("<Hyperlink ").skip(1).filter_map(|t| t.split('>').next()).collect();
+    assert!(!tags.is_empty() && tags.iter().all(|t| t.contains(r#"Visible="false""#)), "{tags:?}");
+}
+
+/// `Visible="true"` has InDesign draw a box round a link. A file's own choice is kept, and a
+/// link that never asked for the box does not get one.
+#[test]
+fn hyperlink_visibility_survives_the_round_trip() {
+    use designcraft_doc::{Hyperlink, HyperlinkDest as D, HyperlinkSource as S};
+    let mut d = Document::new(&NewDocument::default());
+    let photo = designcraft_doc::ItemId(d.alloc());
+    let frame = designcraft_doc::Item::new(photo, d.default_layer(), Shape::Rectangle, shapes::rectangle(Rect::new(40.0, 40.0, 200.0, 120.0)));
+    d.insert_item(SpreadRef::Doc(0), frame, None).unwrap();
+    for (name, visible) in [("Boxed", true), ("Plain", false)] {
+        let id = d.alloc();
+        d.hyperlinks.push(Hyperlink { id, name: name.into(), source: S::Item { id: photo }, dest: D::Url("https://example.com".into()), visible });
+    }
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let mut got: Vec<(&str, bool)> = back.hyperlinks.iter().map(|h| (h.name.as_str(), h.visible)).collect();
+    got.sort_unstable();
+    assert_eq!(got, [("Boxed", true), ("Plain", false)]);
 }
 
 /// A link to an anchor whose text has been deleted names no element, so writing it put a
@@ -2036,7 +2059,7 @@ fn a_link_to_an_anchor_the_document_no_longer_has_is_not_written() {
     // An anchor id the document has never had, alongside a link that is fine.
     for (name, dest) in [("Dangling", D::Anchor(999_999)), ("Fine", D::Page(1))] {
         let id = d.alloc();
-        d.hyperlinks.push(Hyperlink { id, name: name.into(), source: S::Item { id: photo }, dest });
+        d.hyperlinks.push(Hyperlink { id, name: name.into(), source: S::Item { id: photo }, dest, visible: false });
     }
     assert!(d.find_anchor(999_999).is_none(), "the document really has no such anchor");
     d.check().unwrap();
@@ -2073,6 +2096,7 @@ fn a_hyperlink_across_a_paragraph_is_written_as_one_source_per_paragraph() {
         name: "Across".into(),
         source: S::Text { story: sid, start, end },
         dest: D::Url("https://example.com/".into()),
+        visible: false,
     });
     d.check().unwrap();
 
@@ -6922,4 +6946,11 @@ fn anchored_text_frames_with_unknown_stories_import_with_empty_ones() {
         assert!(shown.text.is_empty(), "{attrs}");
         assert_eq!(shown.frames, vec![frame.id], "{attrs}");
     }
+}
+
+#[test]
+fn hyperlink_visible_accepts_both_spellings_of_true() {
+    use crate::import::xsd_true;
+    assert!(xsd_true(Some("true")) && xsd_true(Some("1")) && xsd_true(Some(" 1 ")) && xsd_true(Some("true\n")));
+    assert!(!xsd_true(Some("false")) && !xsd_true(Some("0")) && !xsd_true(None));
 }
