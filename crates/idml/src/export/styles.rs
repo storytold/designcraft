@@ -1,4 +1,4 @@
-use super::common::{bool_s, color_percent, p, pkg_root, tint_value, with_props};
+use super::common::{append_fill_transparency, bool_s, color_percent, p, pkg_root, tint_value, with_props};
 use super::item::text_frame_pref;
 use super::story::with_list_tab;
 use super::{CHAR_BUILTINS, El, Ex, NO_PARA_ID, OBJECT_BUILTINS, PARA_BUILTINS, Rule, TOC_STYLE_ID, TOC_STYLE_NAME, document, names, num, st};
@@ -126,6 +126,7 @@ impl<'a> Ex<'a> {
             if let Some(f) = &os.fill {
                 el.set("FillColor", self.sw(&f.swatch));
                 el.set("FillTint", tint_value(f.tint));
+                append_fill_transparency(&mut el, f.opacity);
             }
             if let Some(s) = &os.stroke {
                 self.stroke_attrs(&mut el, s);

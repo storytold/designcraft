@@ -110,6 +110,42 @@ fn fill_opacity_is_imported_separately_from_swatch_tint() {
 }
 
 #[test]
+fn fill_opacity_round_trips_separately_from_text_and_stroke() {
+    let mut d = small_doc();
+    let frame = d.spreads[0].items[0].id;
+    let item = d.item_mut(frame).unwrap();
+    item.fill.opacity = 0.37;
+    item.opacity = 0.8;
+    item.stroke = designcraft_doc::Stroke { swatch: "Brand".into(), tint: 0.65, weight: 2.0, ..Default::default() };
+
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let item = &back.spreads[0].items[0];
+    assert!((item.fill.opacity - 0.37).abs() < 1e-6);
+    assert!((item.opacity - 0.8).abs() < 1e-6);
+    assert_eq!((item.stroke.swatch.as_str(), item.stroke.tint, item.stroke.weight), ("Brand", 0.65, 2.0));
+    assert!(back.stories.values().any(|story| {
+        story.text.starts_with("One\ttwo\nThree ") && story.chars.first().is_some_and(|run| run.format.over.fill.as_deref() == Some("Brand"))
+    }));
+}
+
+#[test]
+fn object_style_fill_opacity_round_trips() {
+    let mut d = small_doc();
+    std::sync::Arc::make_mut(&mut d.styles).object.push(designcraft_doc::ObjectStyle {
+        name: "Transparent fill".into(),
+        fill: Some(Fill { opacity: 0.37, ..Fill::swatch("Brand") }),
+        ..Default::default()
+    });
+
+    let bytes = export_idml(&d);
+    let styles = zip_text(&bytes, "Resources/Styles.xml");
+    assert!(styles.contains("FillTransparencySetting") && styles.contains("Opacity=\"37."), "{styles}");
+    let back = import_idml(&bytes).unwrap();
+    let fill = &back.styles.object_style("Transparent fill").unwrap().fill.as_ref().unwrap();
+    assert!((fill.opacity - 0.37).abs() < 1e-6);
+}
+
+#[test]
 fn values_resolve_through_the_based_on_chain_attribute_by_attribute() {
     let styles = format!(
         r#"{ROUND}
