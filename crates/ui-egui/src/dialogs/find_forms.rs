@@ -208,7 +208,15 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         });
     });
     Row::new().id_salt("find_options").show(ui, |ui, _| {
+        // The box shows the mode's default until it is changed, and goes on following the mode.
+        let unset = d.fields.get("caseSensitive").and_then(serde_json::Value::as_bool).is_none();
+        if unset {
+            d.fields.insert("caseSensitive".into(), json!(d.b("grep")));
+        }
         super::frame_forms::check(ui, d, "caseSensitive", &tr("Case sensitive"), true);
+        if unset && d.b("caseSensitive") == d.b("grep") {
+            d.fields.remove("caseSensitive");
+        }
         super::frame_forms::check(ui, d, "wholeWord", &tr("Whole word"), true);
     });
     format_box(ui, d, lang, true);
@@ -931,6 +939,27 @@ mod tests {
         let mut app = kit::app(1, false);
         app.run("frame.create", json!({"rect": [72, 72, 372, 372], "content": "text", "text": "Hello world"})).unwrap();
         app
+    }
+
+    /// GREP minds case until the box says otherwise; a text search does not.
+    #[test]
+    fn find_change_grep_is_case_sensitive_by_default() {
+        let mut h = open(app_with_text(), "findChange", json!({}));
+        kit::type_and_commit(&mut h, "Find what:", 0, "hello");
+        kit::click(&mut h, BUTTON, "Count", 0);
+        assert_eq!(kit::draft(&h).s("status"), "1 match(es)");
+        h.state_mut().ui.dialog.as_mut().unwrap().fields.insert("grep".into(), json!(true));
+        h.run();
+        kit::click(&mut h, BUTTON, "Count", 0);
+        assert_eq!(kit::draft(&h).s("status"), "0 match(es)");
+    }
+
+    /// A request that sends `caseSensitive: null` leaves the mode's default in charge, and the box says so.
+    #[test]
+    fn find_change_null_case_sensitive_shows_the_grep_default() {
+        let h = open(app_with_text(), "findChange", json!({"grep": true, "caseSensitive": null}));
+        let case = h.get_by_role_and_label(Role::CheckBox, "Case sensitive");
+        assert_eq!(case.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
     }
 
     /// Regression: Find/Change in the framework host runs the same find and change commands as the native window, and its

@@ -130,7 +130,7 @@ impl Dialog {
             "convertTextToTable" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph", "columns": 1}),
             "convertTableToText" => json!({"columnSeparator": "tab", "rowSeparator": "paragraph"}),
             "insertXref" => json!({"linkTo": "paragraph", "style": "", "target": "", "format": ""}),
-            "findChange" => json!({"find": "", "change": "", "grep": false, "caseSensitive": false, "wholeWord": false, "scope": "document"}),
+            "findChange" => json!({"find": "", "change": "", "grep": false, "wholeWord": false, "scope": "document"}),
             "documentSetup" => json!({}),
             "pdfExport" => {
                 json!({
@@ -3227,10 +3227,15 @@ pub fn cancel(app: &mut DesignApp) {
     }
 }
 
+/// Find/Change's Case Sensitive: until it is chosen, on for GREP and off for text.
+fn find_case_sensitive(d: &Dialog) -> bool {
+    d.fields.get("caseSensitive").and_then(Value::as_bool).unwrap_or_else(|| d.b("grep"))
+}
+
 fn find_change_params(d: &Dialog) -> Value {
     let mut p = json!({
         "find": d.s("find"), "change": d.s("change"), "grep": d.b("grep"),
-        "caseSensitive": d.b("caseSensitive"), "wholeWord": d.b("wholeWord"), "scope": d.s("scope"),
+        "caseSensitive": find_case_sensitive(d), "wholeWord": d.b("wholeWord"), "scope": d.s("scope"),
     });
     if let Some(story) = d.fields.get("story") {
         p["story"] = story.clone();

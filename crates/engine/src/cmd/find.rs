@@ -61,7 +61,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(query "find.find", "Find", ["Edit", "Find/Change"], None,
-            "{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \\r, \\n, \\t, ~ codes), grep?: bool, caseSensitive?: bool, wholeWord?: bool, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} → matches [{story, start, end, text, cell?: {table, row, col}}] (document scope also searches table cells and footnotes; start/end then index the cell's or footnote's text; a footnote match has cell {table: 18446744073709551615, row: footnote id, col: 0})",
+            "{find (text metacharacters ^p paragraph return, ^n forced line break, ^t tab, ^^ literal caret…; GREP escapes \\r, \\n, \\t, ~ codes), grep?: bool, caseSensitive?: bool (default: true with grep, else false), wholeWord?: bool, scope?: document|story|selection, story?, findFormat?: {charStyle?, paraStyle?, chars?: resolved character attributes} (Find Format: only text with it all through; with an empty find, each stretch of text with it), change?|first?|found?|attrs?|charStyle?|paraStyle?: ignored (find.change takes them; one request serves all three Find/Change commands)} → matches [{story, start, end, text, cell?: {table, row, col}}] (document scope also searches table cells and footnotes; start/end then index the cell's or footnote's text; a footnote match has cell {table: 18446744073709551615, row: footnote id, col: 0})",
             has_doc, find),
         cmd!(
             "find.change",
@@ -144,6 +144,11 @@ fn metachars(s: &str) -> String {
     out
 }
 
+/// `caseSensitive` as asked; unsaid, a GREP search minds case and a text search does not.
+fn case_sensitive(p: &Value) -> bool {
+    bool_or(p, "caseSensitive", bool_or(p, "grep", false))
+}
+
 /// The search pattern: GREP (in the documents' dialect, see `designcraft_compose::grep`) or
 /// literal text with metacharacters.
 fn build(p: &Value) -> Result<Grep> {
@@ -151,7 +156,7 @@ fn build(p: &Value) -> Result<Grep> {
     if f.is_empty() {
         return Err(bad("find", "empty search"));
     }
-    let opts = GrepOptions { case_insensitive: !bool_or(p, "caseSensitive", false), multi_line: true, whole_word: bool_or(p, "wholeWord", false) };
+    let opts = GrepOptions { case_insensitive: !case_sensitive(p), multi_line: true, whole_word: bool_or(p, "wholeWord", false) };
     let re = if bool_or(p, "grep", false) { Grep::new(f, opts) } else { Grep::literal(&metachars(f), opts) };
     re.map_err(|e| bad("find", e))
 }
@@ -457,7 +462,7 @@ impl Matcher {
         Self {
             find: str_param(p, "find").unwrap_or("").to_string(),
             grep: bool_or(p, "grep", false),
-            case_sensitive: bool_or(p, "caseSensitive", false),
+            case_sensitive: case_sensitive(p),
             whole_word: bool_or(p, "wholeWord", false),
             format: FindFormat::from_params(p).ok().flatten(),
         }
@@ -961,6 +966,20 @@ Three"}),
 Two
 Three"
         );
+    }
+
+    #[test]
+    fn grep_minds_case_unless_told_not_to_and_text_does_not() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("frame.create", &json!({"rect": [50, 50, 500, 200], "content": "text", "text": "und Haus"})).unwrap();
+        let mut count = |p: serde_json::Value| s.execute("find.find", &p).unwrap().as_array().unwrap().len();
+        assert_eq!(count(json!({"find": "[[:upper:]]\\w+", "grep": true})), 1);
+        assert_eq!(count(json!({"find": "haus", "grep": true})), 0);
+        assert_eq!(count(json!({"find": "haus", "grep": true, "caseSensitive": false})), 1);
+        assert_eq!(count(json!({"find": "(?i)haus", "grep": true})), 1);
+        assert_eq!(count(json!({"find": "haus"})), 1);
+        assert_eq!(count(json!({"find": "haus", "caseSensitive": true})), 0);
     }
 
     #[test]
