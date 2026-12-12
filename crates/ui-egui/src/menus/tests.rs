@@ -970,6 +970,41 @@ fn every_interface_language_is_selectable_persisted_and_keeps_document_data() {
     }
 }
 
+/// Checks that `app.language` gates Turkish (`tr`) on the same catalog-availability check as the
+/// Preferences picker and native menu: rejecting `tr` without altering the stored language when
+/// absent, and accepting and translating when embedded.
+#[test]
+fn turkish_app_language_gates_on_embedded_catalog() {
+    const SHARED_TSV: &str = "\tFile\tDosya\n";
+    const APP_TSV: &str = "count\tNumber:\tSayı:\n";
+    static EMBEDDED: &[(&str, &str, &str)] = &[("tr", SHARED_TSV, APP_TSV)];
+    static CATALOG: std::sync::OnceLock<crate::i18n::SharedCatalog> = std::sync::OnceLock::new();
+
+    crate::i18n::with_test_turkish_catalog(None, || {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        run_ui(&mut app, "app.language", &json!({"lang": "de"})).unwrap().unwrap();
+        assert_eq!(app.ui.language, "de");
+        assert!(!crate::i18n::picker_languages().iter().any(|(c, _)| *c == "tr"));
+        assert!(!crate::i18n::is_supported_language("tr"));
+        assert!(run_ui(&mut app, "app.language", &json!({"lang": "tr"})).unwrap().is_err());
+        assert_eq!(app.ui.language, "de");
+        assert_eq!(checked(&app, "app.language", &json!({"lang": "de"})), Some(true));
+        assert_eq!(checked(&app, "app.language", &json!({"lang": "tr"})), Some(false));
+    });
+
+    let catalog = CATALOG.get_or_init(|| crate::i18n::SharedCatalog::new(EMBEDDED, "tr"));
+    crate::i18n::with_test_turkish_catalog(Some(catalog), || {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        assert!(crate::i18n::picker_languages().iter().any(|(c, _)| *c == "tr"));
+        assert!(crate::i18n::is_supported_language("tr"));
+        assert_eq!(run_ui(&mut app, "app.language", &json!({"lang": "tr"})).unwrap().unwrap(), json!("tr"));
+        assert_eq!(app.ui.language, "tr");
+        assert_eq!(checked(&app, "app.language", &json!({"lang": "tr"})), Some(true));
+        assert_eq!(crate::i18n::tr(&app.ui.language, "File"), "Dosya");
+        assert_eq!(crate::i18n::tr_context(&app.ui.language, "Number:", "count"), "Sayı:");
+    });
+}
+
 #[test]
 fn arabic_dialog_and_language_switch_keep_finite_widget_geometry() {
     let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());

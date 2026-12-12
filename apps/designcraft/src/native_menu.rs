@@ -96,7 +96,7 @@ impl NativeMenu {
                 }
                 AppMenuItem::Language => {
                     let sub = Submenu::new(menu_title(app, "Language"), true);
-                    for (code, name) in designcraft_ui_egui::i18n::LANGUAGES {
+                    for (code, name) in designcraft_ui_egui::i18n::picker_languages() {
                         let id = format!("dc-language-{}", if code.is_empty() { "en" } else { code });
                         let params = serde_json::json!({ "lang": code });
                         let checked = menus::checked(app, "app.language", &params).unwrap_or(false);

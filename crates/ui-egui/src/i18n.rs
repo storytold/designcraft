@@ -42,12 +42,47 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("sv", "Svenska"),
 ];
 
+/// Interface languages backed solely by the shared `craft-i18n` catalog (`CRAFT_I18N_DIR`),
+/// offered in the picker once their catalog is embedded at build time.
+const SHARED_LANGUAGES: &[(&str, &str)] = &[("tr", "Türkçe")];
+
+fn shared_language_loaded(code: &str) -> bool {
+    code == "tr" && active_turkish_catalog().is_some()
+}
+
+/// Whether `code` is an accepted `app.language` value: built-in languages in [`LANGUAGES`] and
+/// `craft-i18n`-backed languages whose catalog is embedded in this build.
+pub fn is_supported_language(code: &str) -> bool {
+    LANGUAGES.iter().any(|(c, _)| *c == code) || SHARED_LANGUAGES.iter().any(|(c, _)| *c == code && shared_language_loaded(c))
+}
+
+/// Validates an `app.language` code against [`is_supported_language`], distinguishing an unknown
+/// code from a shared `craft-i18n` language whose catalog was not embedded in this build.
+pub(crate) fn validate_language(code: &str) -> Result<(), String> {
+    if is_supported_language(code) {
+        Ok(())
+    } else if SHARED_LANGUAGES.iter().any(|(c, _)| *c == code) {
+        Err(format!("language `{code}` is unavailable in this build (catalog not embedded)"))
+    } else {
+        Err(format!("unknown language `{code}`"))
+    }
+}
+
 /// The interface languages in the order the Preferences picker lists them: English first (the
 /// source language), then the rest by their own name with accents folded, so Čeština sits under
 /// C. Names in other scripts follow the Latin ones in code point order: Cyrillic, Arabic,
 /// Georgian, then the CJK languages.
 pub fn picker_languages() -> Vec<(&'static str, &'static str)> {
-    let mut rest: Vec<(&str, &str)> = LANGUAGES.iter().copied().filter(|(code, _)| !code.is_empty()).collect();
+    picker_languages_with(shared_language_loaded("tr"))
+}
+
+fn picker_languages_with(include_turkish: bool) -> Vec<(&'static str, &'static str)> {
+    let mut rest: Vec<(&str, &str)> = LANGUAGES
+        .iter()
+        .copied()
+        .filter(|(code, _)| !code.is_empty())
+        .chain(SHARED_LANGUAGES.iter().copied().filter(|(code, _)| include_turkish || *code != "tr"))
+        .collect();
     rest.sort_by_cached_key(|(_, name)| name_sort_key(name));
     std::iter::once(LANGUAGES[0]).chain(rest).collect()
 }
@@ -167,6 +202,79 @@ fn swedish_catalog() -> &'static SwedishCatalog {
     SWEDISH.get_or_init(|| SwedishCatalog::new(CRAFT_I18N_SV_APP, CRAFT_I18N_SV_SHARED))
 }
 
+/// Shared `craft-i18n`-only catalog for a language with no app-local Rust table.
+pub(crate) struct SharedCatalog {
+    inner: Option<(craft_i18n::I18n, craft_i18n::Lang)>,
+}
+
+impl SharedCatalog {
+    fn load(embedded: &'static craft_i18n::Embedded, code: &str) -> (Self, Vec<String>) {
+        let Some(pos) = embedded.iter().position(|(c, shared, app)| *c == code && (!shared.trim().is_empty() || !app.trim().is_empty())) else {
+            return (Self { inner: None }, Vec::new());
+        };
+        let (i18n, problems) = craft_i18n::I18n::new(&embedded[pos..=pos], &[code]);
+        let inner = i18n.from_code(code).filter(|lang| i18n.code(*lang) == code).map(|lang| (i18n, lang));
+        (Self { inner }, problems)
+    }
+
+    pub(crate) fn new(embedded: &'static craft_i18n::Embedded, code: &str) -> Self {
+        let (catalog, problems) = Self::load(embedded, code);
+        for problem in problems {
+            log::warn!("interface catalogs: {problem}");
+        }
+        catalog
+    }
+
+    fn is_loaded(&self) -> bool {
+        self.inner.is_some()
+    }
+
+    fn get<'a>(&'a self, s: &'a str) -> Option<&'a str> {
+        let (i18n, lang) = self.inner.as_ref()?;
+        i18n.get(*lang, "", s).filter(|text| !text.trim().is_empty())
+    }
+
+    fn get_context<'a>(&'a self, s: &'a str, context: &str) -> Option<&'a str> {
+        if context.is_empty() {
+            return self.get(s);
+        }
+        let (i18n, lang) = self.inner.as_ref()?;
+        i18n.get(*lang, context, s).filter(|text| !text.trim().is_empty())
+    }
+}
+
+fn turkish_catalog() -> &'static SharedCatalog {
+    static TURKISH: OnceLock<SharedCatalog> = OnceLock::new();
+    TURKISH.get_or_init(|| SharedCatalog::new(CRAFT_I18N, "tr"))
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_TURKISH_CATALOG: std::cell::Cell<Option<Option<&'static SharedCatalog>>> = const { std::cell::Cell::new(None) };
+}
+
+fn active_turkish_catalog() -> Option<&'static SharedCatalog> {
+    #[cfg(test)]
+    if let Some(override_cat) = TEST_TURKISH_CATALOG.with(std::cell::Cell::get) {
+        return override_cat.filter(|cat| cat.is_loaded());
+    }
+    let cat = turkish_catalog();
+    cat.is_loaded().then_some(cat)
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_turkish_catalog(catalog: Option<&'static SharedCatalog>, f: impl FnOnce()) {
+    struct Reset(Option<Option<&'static SharedCatalog>>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_TURKISH_CATALOG.with(|cell| cell.set(self.0));
+        }
+    }
+    let prev = TEST_TURKISH_CATALOG.with(|cell| cell.replace(Some(catalog)));
+    let _reset = Reset(prev);
+    f();
+}
+
 /// Looks up a label in lazily cached language tables, using the shared table where supported.
 /// Unknown languages and missing keys keep the source text; `tr` also handles blank entries.
 fn lookup<'a>(lang: &str, s: &'a str) -> &'a str {
@@ -222,6 +330,9 @@ fn lookup<'a>(lang: &str, s: &'a str) -> &'a str {
     if lang == "sv" {
         return swedish_catalog().get(s).unwrap_or(s);
     }
+    if lang == "tr" {
+        return active_turkish_catalog().and_then(|c| c.get(s)).unwrap_or(s);
+    }
     if lang == "uk" {
         return UKRAINIAN.get_or_init(|| uk::TABLE.iter().copied().collect()).get(s).copied().unwrap_or(s);
     }
@@ -245,6 +356,9 @@ const CONTEXT: &[(&str, &str, [&str; 5])] = &[
 pub fn tr_context<'a>(lang: &str, s: &'a str, context: &str) -> &'a str {
     if lang == "sv" {
         return swedish_catalog().get_context(s, context).unwrap_or_else(|| tr(lang, s));
+    }
+    if lang == "tr" {
+        return active_turkish_catalog().and_then(|c| c.get_context(s, context)).unwrap_or_else(|| tr(lang, s));
     }
     let contexts = match lang {
         "hu" => hu::CONTEXT,
@@ -445,6 +559,66 @@ fn name_sort_key(name: &str) -> String {
 }
 
 #[cfg(test)]
+mod turkish_tests {
+    use super::*;
+
+    #[test]
+    fn turkish_catalog_reads_only_tr_entry_and_gates_picker_and_support() {
+        const SHARED_TSV: &str = "\tFile\tDosya\n\tType\tTür\n";
+        const APP_TSV: &str = "\tType\tYazı\n\tAdjust Layout…\tDüzeni Ayarla…\ncount\tNumber:\tSayı:\n";
+        // Include an unrelated reserved locale entry to prove loading Turkish does not parse
+        // or report problems for other embedded locales in CRAFT_I18N.
+        static EMBEDDED: &[(&str, &str, &str)] = &[("en", "\tFile\tBad\n", ""), ("tr", SHARED_TSV, APP_TSV)];
+
+        let (catalog, problems) = SharedCatalog::load(EMBEDDED, "tr");
+        assert!(problems.is_empty(), "unrelated locale problems leaked: {problems:?}");
+        assert!(catalog.is_loaded());
+        // App catalog overrides shared common.tsv and adds app-specific keys.
+        assert_eq!(catalog.get("Type"), Some("Yazı"));
+        assert_eq!(catalog.get("Adjust Layout…"), Some("Düzeni Ayarla…"));
+        // Keys only in shared common.tsv resolve cleanly.
+        assert_eq!(catalog.get("File"), Some("Dosya"));
+        // Context-specific lookup works and empty context delegates to plain lookup.
+        assert_eq!(catalog.get_context("Number:", "count"), Some("Sayı:"));
+        assert_eq!(catalog.get_context("Type", ""), Some("Yazı"));
+        assert_eq!(catalog.get("Untranslated Label"), None);
+
+        // Without embedded catalogs (or with empty Turkish TSVs), Turkish reports unloaded.
+        let (empty, empty_problems) = SharedCatalog::load(&[], "tr");
+        assert!(empty_problems.is_empty());
+        assert!(!empty.is_loaded());
+        assert_eq!(empty.get("File"), None);
+        static BLANK_TR: &[(&str, &str, &str)] = &[("tr", "", "")];
+        assert!(!SharedCatalog::new(BLANK_TR, "tr").is_loaded());
+
+        assert!(!is_rtl("tr"));
+
+        // Catalog absent: both `is_supported_language` and `picker_languages` hide Turkish,
+        // and lookups fall back to English.
+        with_test_turkish_catalog(None, || {
+            assert!(!is_supported_language("tr"));
+            assert!(!picker_languages().contains(&("tr", "Türkçe")));
+            assert_eq!(tr("tr", "File"), "File");
+        });
+
+        // Catalog present: both `is_supported_language` and `picker_languages` expose Turkish,
+        // and lookups return the embedded translations.
+        static LOADED: OnceLock<SharedCatalog> = OnceLock::new();
+        let loaded = LOADED.get_or_init(|| SharedCatalog::new(EMBEDDED, "tr"));
+        with_test_turkish_catalog(Some(loaded), || {
+            assert!(is_supported_language("tr"));
+            let order = picker_languages();
+            assert!(order.contains(&("tr", "Türkçe")));
+            let pos = |code: &str| order.iter().position(|(c, _)| *c == code).unwrap_or(usize::MAX);
+            assert!(pos("sv") < pos("tr") && pos("tr") < pos("ru"));
+            assert_eq!(tr("tr", "File"), "Dosya");
+            assert_eq!(tr("tr", "Type"), "Yazı");
+            assert_eq!(tr_context("tr", "Number:", "count"), "Sayı:");
+        });
+    }
+}
+
+#[cfg(test)]
 mod picker_order_tests {
     use super::*;
 
@@ -452,7 +626,7 @@ mod picker_order_tests {
     fn picker_lists_english_first_then_names_alphabetically() {
         let order = picker_languages();
         assert_eq!(order.first(), Some(&("", "English")));
-        assert_eq!(order.len(), LANGUAGES.len());
+        assert_eq!(order.len(), LANGUAGES.len() + usize::from(active_turkish_catalog().is_some()));
         let keys: Vec<String> = order[1..].iter().map(|(_, name)| name_sort_key(name)).collect();
         assert!(keys.windows(2).all(|w| w[0] <= w[1]), "{keys:?}");
         let pos = |code: &str| order.iter().position(|(c, _)| *c == code).unwrap_or(usize::MAX);

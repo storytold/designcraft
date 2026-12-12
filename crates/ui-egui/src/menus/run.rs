@@ -470,8 +470,8 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
         }
         "app.language" => {
             let Some(v) = p.get("lang").and_then(Value::as_str) else { return Some(app.run("app.preferences", json!({}))) };
-            if !crate::i18n::LANGUAGES.iter().any(|(c, _)| *c == v) {
-                return Some(Err(format!("unknown language `{v}`")));
+            if let Err(err) = crate::i18n::validate_language(v) {
+                return Some(Err(err));
             }
             app.ui.language = v.to_string();
             Ok(json!(v))
