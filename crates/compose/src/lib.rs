@@ -7239,9 +7239,9 @@ fn rule_decos(doc: &Document, r: &designcraft_doc::Rule, rect: Rect, (color, tin
     out
 }
 
-/// The lowest last baseline of a column whose last line's descenders reach below `edge`, or
-/// negative infinity when no column's do.
-fn lowest_held_baseline(lines: &[Line], edge: f64) -> f64 {
+/// The lowest last baseline of a column whose last line's descenders reach below `edge`, with the
+/// lowest ink bottom among those columns, or negative infinity for both when no column's do.
+fn lowest_held_baseline(lines: &[Line], edge: f64) -> (f64, f64) {
     let mut ends = vec![(f64::NEG_INFINITY, 0.0f64); lines.iter().map(|l| l.column as usize + 1).max().unwrap_or(1)];
     for l in lines {
         let e = &mut ends[l.column as usize];
@@ -7251,7 +7251,8 @@ fn lowest_held_baseline(lines: &[Line], edge: f64) -> f64 {
             e.1 = e.1.max(l.descent.max(0.0));
         }
     }
-    ends.iter().filter(|&&(b, d)| b + d > edge + 1e-9).map(|e| e.0).fold(f64::NEG_INFINITY, f64::max)
+    let held = ends.iter().filter(|&&(b, d)| b + d > edge + 1e-9);
+    (held.clone().map(|e| e.0).fold(f64::NEG_INFINITY, f64::max), held.map(|e| e.0 + e.1).fold(f64::NEG_INFINITY, f64::max))
 }
 
 /// The bottom lines of the lines `idx` (in rows `rows`), by line: in each column, the lines no
@@ -7312,7 +7313,7 @@ fn vertical_justify(
     // with its descenders past it can't move down, and holds the last baseline of the other
     // columns no lower than its own, so the columns of a frame end on one baseline.
     let edge = f.area.y1 + if f.opts.inset[2].is_finite() { f.opts.inset[2] } else { 0.0 };
-    let held = lowest_held_baseline(&ft.lines, edge);
+    let (held, held_ink) = lowest_held_baseline(&ft.lines, edge);
     // Per column (or all lines together).
     let ncols = if spanned { 1 } else { ft.columns.len().max(1) as u32 };
     for c in 0..ncols {
@@ -7368,9 +7369,12 @@ fn vertical_justify(
             })
             .collect();
         let n = rows.last().copied().unwrap_or(0);
-        // The lowest the last row's ink may reach.
+        // The lowest the last row's ink may reach: on the held baseline, but no lower than the
+        // frame's edge or the ink the held column already hangs to, so larger descenders in another
+        // column don't go further past the edge than the held column's.
         let frame_bottom = if held.is_finite() {
-            held + idx.iter().zip(&rows).filter(|&(_, &k)| k == n).map(|(&i, _)| ft.lines[i].descent.max(0.0)).fold(0.0, f64::max)
+            let desc = idx.iter().zip(&rows).filter(|&(_, &k)| k == n).map(|(&i, _)| ft.lines[i].descent.max(0.0)).fold(0.0, f64::max);
+            (held + desc).min(edge.max(held_ink))
         } else {
             edge
         };

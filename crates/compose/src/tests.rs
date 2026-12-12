@@ -3984,6 +3984,46 @@ fn vertical_justification_ends_columns_with_different_descents_on_one_baseline()
     }
 }
 
+/// A column whose last line Top leaves hanging a little past the frame's bottom edge holds another
+/// column's last baseline, but not further than its own ink reaches: a last line with larger
+/// descenders in the other column doesn't go lower than the held column's descenders.
+#[test]
+fn vertical_justification_does_not_pull_larger_descenders_past_the_held_columns_ink() {
+    use designcraft_doc::VerticalJustification::{Bottom, Top};
+    use designcraft_doc::{CharAttrs, CharFormat};
+    let small = ["gypsy"; 9].join("\n");
+    let text = format!("{small}{}gypsy", designcraft_doc::story::COLUMN_BREAK);
+    let compose_with = |mode, height: f64| {
+        let (mut d, sid, fid) = doc_with(&text, Rect::new(0.0, 0.0, 300.0, height), ParaAttrs::default());
+        let o = &mut d.item_mut(fid).unwrap().text_frame_mut().unwrap().options;
+        o.columns = 2;
+        o.vertical_justification = mode;
+        o.inset = [0.0; 4];
+        let s = d.story_mut(sid).unwrap();
+        s.paras[0].chars = CharAttrs { size: Some(8.0), ..Default::default() };
+        let start = small.len() + designcraft_doc::story::COLUMN_BREAK.len_utf8();
+        s.format_chars(start..start + 5, |f: &mut CharFormat| f.over.size = Some(30.0));
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).into_iter().cloned().collect::<Vec<Line>>()
+    };
+    let ink_of = |lines: &[Line], c: u32| lines.iter().filter(|l| l.column == c).map(|l| l.baseline + l.descent).fold(f64::NEG_INFINITY, f64::max);
+    let tall = compose_with(Top, 300.0);
+    let first = tall.iter().rfind(|l| l.column == 0).unwrap();
+    let second = tall.iter().find(|l| l.column == 1).unwrap();
+    assert!(second.descent > first.descent + 1.0, "{tall:?}");
+    // The first column's last line hangs 2 pt past the frame's bottom edge under Top.
+    let height = first.baseline + first.descent - 2.0;
+    assert!(second.baseline + second.descent < height, "{tall:?}");
+    let lines = compose_with(Bottom, height);
+    assert!(lines.iter().any(|l| l.column == 1), "{lines:?}");
+    assert!(
+        ink_of(&lines, 1) <= ink_of(&lines, 0) + 1e-6,
+        "the larger descenders end at {}, the held column's at {}",
+        ink_of(&lines, 1),
+        ink_of(&lines, 0)
+    );
+}
+
 /// In a shaped frame, each split sub-column's last line keeps its descenders inside the outline,
 /// not only the last sub-column's: the lower left corner is cut off, and the first sub-column's
 /// last line is set where its descenders still clear the cut.
