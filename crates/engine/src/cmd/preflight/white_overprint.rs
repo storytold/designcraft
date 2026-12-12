@@ -129,9 +129,12 @@ pub(super) fn printed(cache: &Cache, d: &Document) -> (Vec<Issue>, BTreeMap<Item
             let children: Vec<_> = drawn_children(it).map(|c| (Node::Item(c.clone()), inside, composed)).collect();
             if let Content::Text(tf) = &it.content {
                 frames.entry(it.id).or_insert(page);
-                let cs = cache.get(d, tf.story, composed);
-                // The frame's anchored objects, and those in its footnotes and table cells.
-                let mut pending: Vec<_> = cs.frame(it.id).into_iter().collect();
+                // The frame's anchored objects, and those in its footnotes and table cells. A story
+                // with none of them has nothing to find in its composition, which is then not made
+                // here: composing every story again made this walk, and the reports built on it,
+                // cost a second composition of each story in a long book.
+                let cs = d.stories.get(&tf.story).filter(|st| has_anchored_content(st)).map(|_| cache.get(d, tf.story, composed));
+                let mut pending: Vec<_> = cs.iter().filter_map(|cs| cs.frame(it.id)).collect();
                 while let Some(frame) = pending.pop() {
                     stack.extend(frame.objects.iter().map(|o| (Node::Anchored(o.object.clone()), On::Page(page), composed)));
                     pending.extend(frame.notes.iter().filter_map(|n| n.text.frames.first()));
@@ -142,6 +145,12 @@ pub(super) fn printed(cache: &Cache, d: &Document) -> (Vec<Issue>, BTreeMap<Item
         }
     }
     (issues, frames)
+}
+
+/// Whether `story` has anchored objects, footnotes, endnotes or tables: the only things a frame of
+/// it can place that are drawn apart from its text.
+fn has_anchored_content(story: &Story) -> bool {
+    !(story.objects.is_empty() && story.notes.is_empty() && story.endnotes.is_empty() && story.tables.is_empty())
 }
 
 /// The byte ranges `story`'s frames show, for [`frames_showing`]: none for a story with no frame

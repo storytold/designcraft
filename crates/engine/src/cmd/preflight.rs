@@ -3,11 +3,12 @@
 //! text frames, white or [Paper] set to overprint; and, when asked for, total ink over a limit.
 
 use designcraft_compose::{Cache, ComposedStory};
-use designcraft_doc::{Content, Document, Intent, Item, SpreadRef};
+use designcraft_doc::{Content, Document, Intent, Item, ItemId, ItemLoc, ItemPath, SpreadRef};
 use designcraft_fonts::FaceRef;
 use designcraft_geom::Affine;
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use super::{CommandSpec, LinkListChecks, bad, cmd, has_doc};
 use crate::{Result, Session};
@@ -31,6 +32,64 @@ pub struct Issue {
 pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(query "preflight.run", "Preflight Document", ["Window", "Output", "Preflight"], None,
         "{minPpi?: 150, inkLimit?: percent (total ink; each spread is separated at 72 dpi as ink.separations does)} → issues [{severity, kind, message, item?, page?}]", has_doc, run)]
+}
+
+/// Where each item is, found by one walk of the document the first time one is asked about.
+/// `Document::find` scans every spread for each question, so a report that asks about each of a
+/// book's frames was quadratic in them. The first item with an id wins, as it does in `find`.
+struct Locator<'a> {
+    d: &'a Document,
+    at: std::cell::OnceCell<std::collections::HashMap<ItemId, ItemLoc>>,
+    /// The story each anchored item is in, found by one walk of the stories as `at` is.
+    owners: std::cell::OnceCell<std::collections::HashMap<ItemId, designcraft_doc::StoryId>>,
+}
+
+impl<'a> Locator<'a> {
+    fn new(d: &'a Document) -> Self {
+        Locator { d, at: std::cell::OnceCell::new(), owners: std::cell::OnceCell::new() }
+    }
+
+    fn find(&self, id: ItemId) -> Option<&ItemLoc> {
+        fn walk<'i>(
+            items: impl Iterator<Item = &'i Arc<Item>>,
+            spread: SpreadRef,
+            path: &mut ItemPath,
+            at: &mut std::collections::HashMap<ItemId, ItemLoc>,
+        ) {
+            for (i, it) in items.enumerate() {
+                path.push(i);
+                at.entry(it.id).or_insert_with(|| ItemLoc { spread, path: path.clone() });
+                walk(it.children().iter(), spread, path, at);
+                path.pop();
+            }
+        }
+        self.at
+            .get_or_init(|| {
+                let mut at = std::collections::HashMap::new();
+                for r in self.d.spread_refs() {
+                    if let Some(sp) = self.d.spread(r) {
+                        walk(sp.items.iter(), r, &mut Vec::new(), &mut at);
+                    }
+                }
+                at
+            })
+            .get(&id)
+    }
+
+    /// The top-level story `id`, an item anchored in text, is in. The first one wins, as in
+    /// [`Document::anchored_items`].
+    fn owner(&self, id: ItemId) -> Option<designcraft_doc::StoryId> {
+        self.owners
+            .get_or_init(|| {
+                let mut owners = std::collections::HashMap::new();
+                for (owner, it) in self.d.anchored_items() {
+                    owners.entry(it.id).or_insert(owner);
+                }
+                owners
+            })
+            .get(&id)
+            .copied()
+    }
 }
 
 fn page_of(d: &Document, sr: SpreadRef, it: &Item, parent: Affine) -> Option<usize> {
@@ -108,8 +167,9 @@ fn listed_chars(chars: &[char]) -> String {
 /// The document pages that draw `item`, an item on a parent page or in a group there: the pages
 /// based on its parent page that show parent items and don't override it. `None` for an item that
 /// is not on a parent page.
-fn parent_item_pages(d: &Document, item: designcraft_doc::ItemId) -> Option<Vec<usize>> {
-    let parent = parent_page_of(d, item)?;
+fn parent_item_pages(locs: &Locator, item: ItemId) -> Option<Vec<usize>> {
+    let d = locs.d;
+    let parent = parent_page_of(locs, item)?;
     let drawn = |page: &usize| {
         d.page_loc(*page).is_some_and(|(si, pi)| {
             d.shown_parent_items(SpreadRef::Doc(si), pi).iter().any(|shown| {
@@ -122,50 +182,56 @@ fn parent_item_pages(d: &Document, item: designcraft_doc::ItemId) -> Option<Vec<
     Some(pages_showing(d, parent).into_iter().filter(drawn).collect())
 }
 
-/// Characters an export draws as the font's missing-glyph box, the ones preflight lists as
-/// `missingGlyphs`, said in the export's warnings so a script sees them (#3339). `pages`: the
-/// pages the export has (0-based), `None` for all. Only frames the PDF draws are reported: one that
-/// is hidden or nonprinting (itself, a group around it or its layer), or on no exported page, puts
-/// no box in the file. A frame anchored in text is on the pages of the frame that holds it, and a
-/// frame on a parent page is checked on each page that shows it, as that page composes it.
-pub fn missing_glyph_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<String> {
-    type Found = Vec<(FaceRef, Vec<char>, designcraft_doc::ItemId, Vec<usize>)>;
-    // One report per frame, font and characters, with every page it is on.
-    fn add(found: &mut Found, face: FaceRef, chars: Vec<char>, item: designcraft_doc::ItemId, on: &[usize]) {
-        if on.is_empty() {
-            return;
-        }
-        match found.iter_mut().find(|(f, c, i, _)| *f == face && *c == chars && *i == item) {
-            Some((_, _, _, ps)) => {
-                ps.extend_from_slice(on);
-                ps.sort_unstable();
-                ps.dedup();
-            }
-            None => found.push((face, chars, item, on.to_vec())),
-        }
+/// [`parent_item_pages`] for `item`, or for the frame that holds it when it is anchored in text
+/// (`Document::find` has no anchored frames): an anchored frame is drawn with the page context of
+/// each page that draws its host, so a section marker or page number in it is that page's. `None`
+/// for a frame on a document page, or anchored in text there.
+fn drawn_parent_pages(locs: &Locator, cache: &Cache, item: ItemId) -> Option<Vec<usize>> {
+    match locs.find(item) {
+        Some(_) => parent_item_pages(locs, item),
+        None => parent_item_pages(locs, overset_location(locs, cache, item)?.0),
     }
-    let Some(st) = s.active() else { return vec![] };
-    let d = &st.doc;
-    let exported = |p: &usize| pages.is_none_or(|sel| sel.contains(p));
-    // The text frames PDF export draws, anchored ones included.
-    let (_, printed) = white_overprint::printed(&s.cache, d);
-    let mut found = Found::new();
-    for story in d.stories.values() {
-        let parents: Vec<_> = story.frames.iter().filter_map(|f| parent_item_pages(d, *f).map(|ps| (*f, ps))).collect();
+}
+
+/// A frame, a font and the characters it lacks, with every page the frame is on.
+type Found = Vec<(FaceRef, Vec<char>, ItemId, Vec<usize>)>;
+
+/// The missing-glyph reports of the stories seen so far, before the frames the PDF does not draw
+/// are taken out ([`MissingGlyphs::report`]).
+#[derive(Default)]
+struct MissingGlyphs {
+    seen: Found,
+}
+
+impl MissingGlyphs {
+    /// What `story` composes with missing glyphs, on the pages the export has.
+    fn visit(
+        &mut self,
+        cache: &Cache,
+        locs: &Locator,
+        story: &designcraft_doc::Story,
+        pages: Option<&[usize]>,
+        own: &dyn Fn() -> Arc<ComposedStory>,
+    ) {
+        let d = locs.d;
+        let exported = |p: &usize| pages.is_none_or(|sel| sel.contains(p));
+        let parents: Vec<_> = story.frames.iter().filter_map(|f| drawn_parent_pages(locs, cache, *f).map(|ps| (*f, ps))).collect();
         if parents.is_empty() {
             let mut missing = Vec::new();
-            missing_glyphs(&s.cache.get(d, story.id, None), None, 0, &mut missing);
-            for (face, chars, item) in missing.into_iter().filter(|(_, _, item)| printed.contains_key(item)) {
+            missing_glyphs(&own(), None, 0, &mut missing);
+            for (face, chars, item) in missing {
                 // `Document::find` has no anchored frames: they are found through their host, which
                 // can itself be on a parent page.
-                let on = match overset_location(d, &s.cache, item) {
-                    Some((host, _, ps)) => parent_item_pages(d, host).unwrap_or(ps),
+                let on = match overset_location(locs, cache, item) {
+                    Some((host, _, ps)) => parent_item_pages(locs, host).unwrap_or(ps),
                     None => vec![],
                 };
                 let on: Vec<usize> = on.into_iter().filter(exported).collect();
-                add(&mut found, face, chars, item, &on);
+                if !on.is_empty() {
+                    self.seen.push((face, chars, item, on));
+                }
             }
-            continue;
+            return;
         }
         // Each page composes its own copy: a page number or a section marker there is that
         // page's text, which can have characters the font lacks where the parent's has none.
@@ -174,27 +240,91 @@ pub fn missing_glyph_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<Strin
         showing.dedup();
         for page in showing {
             let mut missing = Vec::new();
-            missing_glyphs(&s.cache.get(d, story.id, Some(page)), None, 0, &mut missing);
+            missing_glyphs(&cache.get(d, story.id, Some(page)), None, 0, &mut missing);
             for (face, chars, item) in missing {
-                let on_page = parents.iter().any(|(f, ps)| *f == item && ps.contains(&page));
-                if on_page && printed.contains_key(&item) {
-                    add(&mut found, face, chars, item, &[page]);
+                if parents.iter().any(|(f, ps)| *f == item && ps.contains(&page)) {
+                    self.seen.push((face, chars, item, vec![page]));
                 }
             }
         }
     }
-    let mut out = Vec::new();
-    for (face, chars, item, shown) in found {
-        out.push(format!(
-            "{}: frame {} draws {} character(s) that {} {} lacks as missing-glyph boxes: {} (Preferences › Composition › Draw Missing Glyphs from Fallback Fonts draws them from other fonts)",
-            page_list(&shown),
-            item.0,
-            chars.len(),
-            face.family,
-            face.style,
-            listed_chars(&chars),
-        ));
+
+    /// One report per frame, font and characters, with every page it is on, for the frames PDF
+    /// export draws, anchored ones included. Which frames those are walks every frame's
+    /// composition, so it is worked out once at the end, and only when some frame has a missing
+    /// glyph: asked per story it made a long book's report quadratic in its frames.
+    fn report(self, cache: &Cache, d: &Document) -> Vec<String> {
+        if self.seen.is_empty() {
+            return vec![];
+        }
+        let printed = white_overprint::printed(cache, d).1;
+        let mut found = Found::new();
+        // Each frame's entries in `found`, so a report finds its frame without a scan of them all.
+        let mut of_frame: std::collections::HashMap<ItemId, Vec<usize>> = std::collections::HashMap::new();
+        for (face, chars, item, on) in self.seen.into_iter().filter(|(_, _, item, _)| printed.contains_key(item)) {
+            let entries = of_frame.entry(item).or_default();
+            match entries.iter().copied().find(|i| found[*i].0 == face && found[*i].1 == chars) {
+                Some(i) => {
+                    let ps = &mut found[i].3;
+                    ps.extend_from_slice(&on);
+                    ps.sort_unstable();
+                    ps.dedup();
+                }
+                None => {
+                    entries.push(found.len());
+                    found.push((face, chars, item, on));
+                }
+            }
+        }
+        found
+            .into_iter()
+            .map(|(face, chars, item, shown)| {
+                format!(
+                    "{}: frame {} draws {} character(s) that {} {} lacks as missing-glyph boxes: {} (Preferences › Composition › Draw Missing Glyphs from Fallback Fonts draws them from other fonts)",
+                    page_list(&shown),
+                    item.0,
+                    chars.len(),
+                    face.family,
+                    face.style,
+                    listed_chars(&chars),
+                )
+            })
+            .collect()
     }
+}
+
+/// Characters an export draws as the font's missing-glyph box, the ones preflight lists as
+/// `missingGlyphs`, said in the export's warnings so a script sees them (#3339). `pages`: the
+/// pages the export has (0-based), `None` for all. Only frames the PDF draws are reported: one that
+/// is hidden or nonprinting (itself, a group around it or its layer), or on no exported page, puts
+/// no box in the file. A frame anchored in text is on the pages of the frame that holds it, and a
+/// frame on a parent page is checked on each page that shows it, as that page composes it.
+pub fn missing_glyph_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<String> {
+    let Some(st) = s.active() else { return vec![] };
+    let locs = Locator::new(&st.doc);
+    let mut missing = MissingGlyphs::default();
+    for story in st.doc.stories.values() {
+        missing.visit(&s.cache, &locs, story, pages, &|| s.cache.get(&st.doc, story.id, None));
+    }
+    missing.report(&s.cache, &st.doc)
+}
+
+/// What an export's PDF leaves out or draws wrongly: [`overset_warnings`] then
+/// [`missing_glyph_warnings`], in one pass over the stories so each is composed once. Two passes
+/// find a story's composition evicted from the cache by the time the second asks, once the
+/// document has more stories than the cache holds, and compose it again.
+pub fn content_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<String> {
+    let Some(st) = s.active() else { return vec![] };
+    let locs = Locator::new(&st.doc);
+    let (mut out, mut missing) = (Vec::new(), MissingGlyphs::default());
+    for story in st.doc.stories.values() {
+        // The story's own composition, asked for by whichever check needs it first.
+        let composed = std::cell::OnceCell::new();
+        let own = || composed.get_or_init(|| s.cache.get(&st.doc, story.id, None)).clone();
+        overset_story(&s.cache, &locs, story, pages, &own, &mut out);
+        missing.visit(&s.cache, &locs, story, pages, &own);
+    }
+    out.extend(missing.report(&s.cache, &st.doc));
     out
 }
 
@@ -202,14 +332,15 @@ pub fn missing_glyph_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<Strin
 /// its centre is on, and every page it reaches (see [`pages_of`]).
 type Located = (designcraft_doc::ItemId, Option<usize>, Vec<usize>);
 
-fn overset_location(d: &Document, cache: &Cache, target: designcraft_doc::ItemId) -> Option<Located> {
+fn overset_location(locs: &Locator, cache: &Cache, target: designcraft_doc::ItemId) -> Option<Located> {
+    let d = locs.d;
     let at = |id: designcraft_doc::ItemId, loc: &designcraft_doc::ItemLoc| {
-        let it = d.item(id);
+        let it = d.item_at(loc);
         let xf = d.parent_xf(loc);
         (id, it.and_then(|it| page_of(d, loc.spread, it, xf)), it.map(|it| pages_of(d, loc.spread, it, xf)).unwrap_or_default())
     };
-    if let Some(loc) = d.find(target) {
-        return Some(at(target, &loc));
+    if let Some(loc) = locs.find(target) {
+        return Some(at(target, loc));
     }
     fn contains(root: &designcraft_compose::FrameText, target: designcraft_doc::ItemId) -> bool {
         let mut frames = vec![root];
@@ -230,15 +361,14 @@ fn overset_location(d: &Document, cache: &Cache, target: designcraft_doc::ItemId
     }
     let mut current = target;
     let mut seen = std::collections::HashSet::new();
-    let embedded = d.anchored_items();
     while seen.insert(current) {
-        let owner = embedded.iter().find_map(|(owner, it)| (it.id == current).then_some(*owner))?;
+        let owner = locs.owner(current)?;
         let cs = cache.get(d, owner, None);
         // Search each host frame separately, including objects in its notes and cells.
         let frame = cs.frames.iter().find(|f| contains(f, current))?;
         current = frame.frame;
-        if let Some(loc) = d.find(current) {
-            return Some(at(current, &loc));
+        if let Some(loc) = locs.find(current) {
+            return Some(at(current, loc));
         }
     }
     None
@@ -268,10 +398,10 @@ fn page_list(pages: &[usize]) -> String {
 }
 
 /// The parent spread and the page of it a frame sits on, or `None` for a frame on a document page.
-fn parent_page_of(d: &Document, target: designcraft_doc::ItemId) -> Option<(usize, usize)> {
-    let loc = d.find(target)?;
+fn parent_page_of(locs: &Locator, target: designcraft_doc::ItemId) -> Option<(usize, usize)> {
+    let (d, loc) = (locs.d, locs.find(target)?);
     let SpreadRef::Parent(pi) = loc.spread else { return None };
-    let bounds = d.parent_xf(&loc).transform_rect_bbox(d.item(target)?.bounds());
+    let bounds = d.parent_xf(loc).transform_rect_bbox(d.item_at(loc)?.bounds());
     Some((pi, d.spread(loc.spread)?.page_at_x(bounds.center().x).unwrap_or(0)))
 }
 
@@ -289,78 +419,93 @@ fn overset_chars(story: &designcraft_doc::Story, cs: &ComposedStory) -> usize {
 
 pub fn overset_warnings(s: &Session, pages: Option<&[usize]>) -> Vec<String> {
     let Some(st) = s.active() else { return vec![] };
-    let d = &st.doc;
+    let locs = Locator::new(&st.doc);
     let mut out = Vec::new();
-    for story in d.stories.values() {
-        let last = story.frames.last().copied();
-        // A story on a parent page is composed once per page that shows it: its page number
-        // markers and variables are that page's, so the same frame can fit on one page and
-        // overset on another, and a parent page no exported page uses puts nothing in the file
-        // to be missing. Composing it once with no page reported neither (noted in review).
-        if let Some(parent) = last.and_then(|f| parent_page_of(d, f)) {
-            let mut by_count: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
-            for page in pages_showing(d, parent) {
-                if pages.is_some_and(|sel| !sel.contains(&page)) {
-                    continue;
-                }
-                let cs = s.cache.get(d, story.id, Some(page));
-                let n = overset_chars(story, &cs);
-                if cs.is_overset() && n > 0 {
-                    by_count.entry(n).or_default().push(page);
-                }
-            }
-            let item = last.map_or(0, |f| f.0);
-            out.extend(
-                by_count.into_iter().map(|(n, ps)| {
-                    format!("{}: {n} character(s) of the story in frame {item} do not fit it and are not in the export", page_list(&ps))
-                }),
-            );
-            continue;
-        }
-        let cs = s.cache.get(d, story.id, None);
-        if !cs.is_overset() {
-            continue;
-        }
-        let n = overset_chars(story, &cs);
-        if n == 0 {
-            continue;
-        }
-        if story.frames.is_empty() {
-            out.push(format!("a story with no text frame: {n} character(s) of it are not in the export"));
-            continue;
-        }
-        let location = last.and_then(|f| overset_location(d, &s.cache, f));
-        let centre = location.as_ref().and_then(|(_, page, _)| *page);
-        let touched: &[usize] = location.as_ref().map(|(_, _, ps)| ps.as_slice()).unwrap_or_default();
-        // A sheet draws its spread's items without asking which page they are on, so a frame
-        // straddling two pages is drawn in part on both. Testing the centre page alone dropped
-        // the warning for a frame centred on a page the export leaves out while the part on an
-        // exported page went into the file (noted in review).
-        //
-        // The page named is one the export has: the centre page when that is exported, so an
-        // ordinary frame reads as before, otherwise the first exported page the frame reaches.
-        let page = match pages {
-            None => centre,
-            Some(sel) => {
-                let exported: Vec<usize> = touched.iter().copied().filter(|p| sel.contains(p)).collect();
-                match centre.filter(|p| sel.contains(p)).or_else(|| exported.first().copied()) {
-                    Some(p) => Some(p),
-                    // Nothing of this frame is on an exported page.
-                    None if centre.is_some() || !touched.is_empty() => continue,
-                    None => None,
-                }
-            }
-        };
-        let item = location.as_ref().map(|(item, _, _)| *item).or(last);
-        out.push(match (page, item) {
-            (Some(page), Some(item)) => {
-                format!("page {}: {n} character(s) of the story in frame {} do not fit it and are not in the export", page + 1, item.0)
-            }
-            (None, Some(item)) => format!("the story in frame {}: {n} character(s) do not fit and are not in the export", item.0),
-            _ => format!("{n} character(s) of a story do not fit their frame and are not in the export"),
-        });
+    for story in st.doc.stories.values() {
+        overset_story(&s.cache, &locs, story, pages, &|| s.cache.get(&st.doc, story.id, None), &mut out);
     }
     out
+}
+
+/// [`overset_warnings`] for one story.
+fn overset_story(
+    cache: &Cache,
+    locs: &Locator,
+    story: &designcraft_doc::Story,
+    pages: Option<&[usize]>,
+    own: &dyn Fn() -> Arc<ComposedStory>,
+    out: &mut Vec<String>,
+) {
+    let d = locs.d;
+    let last = story.frames.last().copied();
+    // A story on a parent page is composed once per page that shows it: its page number
+    // markers and variables are that page's, so the same frame can fit on one page and
+    // overset on another, and a parent page no exported page uses puts nothing in the file
+    // to be missing. Composing it once with no page reported neither (noted in review).
+    // Only the pages that draw the frame count: not one that hides its parent's items or
+    // overrides the frame, which has none of this text to be missing.
+    if let Some(drawn) = last.and_then(|f| parent_item_pages(locs, f)) {
+        let mut by_count: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+        for page in drawn {
+            if pages.is_some_and(|sel| !sel.contains(&page)) {
+                continue;
+            }
+            let cs = cache.get(d, story.id, Some(page));
+            let n = overset_chars(story, &cs);
+            if cs.is_overset() && n > 0 {
+                by_count.entry(n).or_default().push(page);
+            }
+        }
+        let item = last.map_or(0, |f| f.0);
+        out.extend(
+            by_count
+                .into_iter()
+                .map(|(n, ps)| format!("{}: {n} character(s) of the story in frame {item} do not fit it and are not in the export", page_list(&ps))),
+        );
+        return;
+    }
+    let cs = own();
+    if !cs.is_overset() {
+        return;
+    }
+    let n = overset_chars(story, &cs);
+    if n == 0 {
+        return;
+    }
+    if story.frames.is_empty() {
+        out.push(format!("a story with no text frame: {n} character(s) of it are not in the export"));
+        return;
+    }
+    let location = last.and_then(|f| overset_location(locs, cache, f));
+    let centre = location.as_ref().and_then(|(_, page, _)| *page);
+    let touched: &[usize] = location.as_ref().map(|(_, _, ps)| ps.as_slice()).unwrap_or_default();
+    // A sheet draws its spread's items without asking which page they are on, so a frame
+    // straddling two pages is drawn in part on both. Testing the centre page alone dropped
+    // the warning for a frame centred on a page the export leaves out while the part on an
+    // exported page went into the file (noted in review).
+    //
+    // The page named is one the export has: the centre page when that is exported, so an
+    // ordinary frame reads as before, otherwise the first exported page the frame reaches.
+    let page = match pages {
+        None => centre,
+        Some(sel) => {
+            let exported: Vec<usize> = touched.iter().copied().filter(|p| sel.contains(p)).collect();
+            match centre.filter(|p| sel.contains(p)).or_else(|| exported.first().copied()) {
+                Some(p) => Some(p),
+                // Nothing of this frame is on an exported page.
+                None if centre.is_some() || !touched.is_empty() => return,
+                None => None,
+            }
+        }
+    };
+    let item = location.as_ref().map(|(item, _, _)| *item).or(last);
+    out.push(match (page, item) {
+        (Some(page), Some(item)) => {
+            format!("page {}: {n} character(s) of the story in frame {} do not fit it and are not in the export", page + 1, item.0)
+        }
+        (None, Some(item)) => format!("the story in frame {}: {n} character(s) do not fit and are not in the export", item.0),
+        _ => format!("{n} character(s) of a story do not fit their frame and are not in the export"),
+    });
 }
 
 /// The active document's issues. Linked files are looked at as `links.list` looks at them, with
@@ -397,6 +542,7 @@ fn modified_link(d: &Document, it: &Item, page: Option<usize>, document: Option<
 
 pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::Path>, min_ppi: f64, links: &mut LinkListChecks) -> Vec<Issue> {
     let mut out = Vec::new();
+    let locs = Locator::new(d);
     // Stories: overset and fonts.
     let mut missing_fonts: Vec<String> = Vec::new();
     let mut unsupported_typography = std::collections::BTreeSet::new();
@@ -409,7 +555,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
         missing_glyphs(&cs, None, 0, &mut missing);
         if cs.is_overset() {
             let last = story.frames.last().copied();
-            let location = last.and_then(|f| overset_location(d, cache, f));
+            let location = last.and_then(|f| overset_location(&locs, cache, f));
             let n = story.text.get(cs.overset_at.unwrap_or(0)..).unwrap_or("").chars().count();
             let unplaced = story.frames.is_empty();
             out.push(Issue {

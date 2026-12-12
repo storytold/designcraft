@@ -92,17 +92,38 @@ pub(crate) fn with_their_spreads(s: &Session, pages: &[usize]) -> Vec<usize> {
     (0..d.page_count()).filter(|p| d.page_loc(*p).is_some_and(|(si, _)| spreads.contains(&si))).collect()
 }
 
-pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
-    let mut r = pdf_export(s, p)?;
+/// What the PDF that `pdf_export(s, p)` writes leaves out or draws wrongly, as preflight reports
+/// it. Export PDF and Print share it: the PDF a print job sends is the file Export PDF writes.
+pub(crate) fn content_warnings(s: &Session, p: &Value) -> Result<Vec<String>> {
     // Text the pages have no room for is not in the file: say so, as preflight does (#1465).
     // A spread export puts the whole spread on the sheet, so choosing page 2 exports page 3 as
     // well and page 3's overset is as absent from the file as page 2's would be. The selection
     // is widened to the spreads it touches before the warnings are collected (noted in review).
     let opts = options(p, s.doc()?.doc.page_count())?;
     let warn_pages = opts.pages.as_deref().map(|pages| if opts.spreads { with_their_spreads(s, pages) } else { pages.to_vec() });
-    r.warnings.extend(crate::cmd::preflight::overset_warnings(s, warn_pages.as_deref()));
-    // Characters drawn as the font's missing-glyph box are in the file as boxes (#3339).
-    r.warnings.extend(crate::cmd::preflight::missing_glyph_warnings(s, warn_pages.as_deref()));
+    Ok(crate::cmd::preflight::content_warnings(s, warn_pages.as_deref()))
+}
+
+/// Warnings an export or a print job lists before "and N more". A document with thousands of
+/// overset or glyph-poor frames otherwise returned (and the UI would show) a list of megabytes;
+/// the first lines say what is wrong and where it starts.
+const MAX_WARNINGS: usize = 200;
+
+/// `warnings` as an export returns them: all of them up to [`MAX_WARNINGS`], then one line saying
+/// how many more there are. Export PDF and Print share it, so the same document reports the same.
+pub(crate) fn capped(mut warnings: Vec<String>) -> Vec<String> {
+    if warnings.len() > MAX_WARNINGS {
+        let more = warnings.len() - MAX_WARNINGS;
+        warnings.truncate(MAX_WARNINGS);
+        warnings.push(format!("and {more} more warning{}", if more == 1 { "" } else { "s" }));
+    }
+    warnings
+}
+
+pub(super) fn export_pdf(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut r = pdf_export(s, p)?;
+    r.warnings.extend(content_warnings(s, p)?);
+    r.warnings = capped(std::mem::take(&mut r.warnings));
     match str_param(p, "path") {
         Some(path) => {
             write_file(path, &r.bytes)?;
@@ -768,6 +789,48 @@ mod overset_tests {
         assert!(w[0].starts_with("pages 10, 11, 12:"), "{}", w[0]);
     }
 
+    /// A page that hides its parent's items, or overrides the frame, does not draw the frame, so
+    /// its text is not missing from that page's export: only the pages that draw it are named
+    /// (review of the print warnings).
+    #[test]
+    fn a_parent_frame_is_not_reported_on_a_page_that_does_not_draw_it() {
+        let about = |r: &serde_json::Value| -> Vec<String> {
+            r["warnings"]
+                .as_array()
+                .map(|w| w.iter().filter_map(|w| w.as_str()).filter(|w| w.contains("not in the export")).map(str::to_string).collect())
+                .unwrap_or_default()
+        };
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 4, "facingPages": false, "margins": 0})).unwrap();
+        let text = "First line is visible.\nSecond paragraph does not fit: this sentence carries the legal notice and must not vanish from the PDF without a warning.";
+        let frame = s
+            .execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [20, 20, 280, 60], "content": "text", "text": text}))
+            .unwrap();
+        let id = frame["id"].as_u64().unwrap();
+        let w = about(&s.execute("file.exportPdf", &json!({})).unwrap());
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].starts_with("pages 1, 2, 3, 4:"), "all four draw it: {}", w[0]);
+
+        {
+            let d = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            // Page 2 hides its parent's items; page 3 overrides the frame.
+            std::sync::Arc::make_mut(&mut d.spreads[1]).pages[0].show_parent_items = false;
+            std::sync::Arc::make_mut(&mut d.spreads[2]).pages[0].overridden.push(designcraft_doc::ItemId(id));
+        }
+        let w = about(&s.execute("file.exportPdf", &json!({})).unwrap());
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].starts_with("pages 1, 4:") && w[0].contains(&format!("frame {id}")), "only pages 1 and 4 draw it: {}", w[0]);
+        // Print says the same.
+        let w = about(&s.execute("file.print", &json!({"dryRun": true})).unwrap());
+        assert!(w.len() == 1 && w[0].starts_with("pages 1, 4:"), "{w:?}");
+
+        // Pages 2 and 3 alone draw nothing of it.
+        let r = s.execute("file.exportPdf", &json!({"pages": [2, 3]})).unwrap();
+        assert!(about(&r).is_empty(), "{r}");
+        let r = s.execute("file.print", &json!({"dryRun": true, "pages": "2-3"})).unwrap();
+        assert!(about(&r).is_empty(), "{r}");
+    }
+
     /// A spread export puts the whole spread on the sheet, so choosing one page of it exports its
     /// partner too -- and that partner's overset is just as absent from the file. Reporting only
     /// the pages that were named left it unmentioned (noted in review of #1465).
@@ -944,5 +1007,55 @@ mod missing_glyph_tests {
         let w = boxes(&mut s, json!({}));
         assert_eq!(w.len(), 1, "{w:?}");
         assert!(w[0].contains("pages 1, 2") && w[0].contains(&format!("frame {inner}")), "{}", w[0]);
+    }
+
+    /// A frame anchored in a parent frame's text is drawn with the page context of the page that
+    /// shows the parent, so its section marker is that page's text. Checked with no page, it was
+    /// the Latin placeholder and page 2's Hindi marker went unreported (review of the print
+    /// warnings).
+    #[test]
+    fn a_frame_anchored_on_a_parent_page_is_checked_with_each_pages_text() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"width": 300, "height": 200, "pages": 2, "facingPages": false, "margins": 0})).unwrap();
+        let parent = json!({"kind": "parent", "index": 0});
+        let host =
+            s.execute("frame.create", &json!({"spread": parent, "rect": [20, 20, 280, 180], "content": "text", "text": "Before after."})).unwrap();
+        let marker = designcraft_doc::story::SECTION_MARKER.to_string();
+        let inner =
+            s.execute("frame.create", &json!({"rect": [20, 20, 120, 60], "content": "text", "text": marker})).unwrap()["id"].as_u64().unwrap();
+        s.execute("anchored.insert", &json!({"ids": [inner], "story": host["story"], "pos": 7})).unwrap();
+        s.execute("layout.section", &json!({"page": 2, "marker": "नमन"})).unwrap();
+
+        let w = boxes(&mut s, json!({}));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].starts_with("page 2:") && w[0].contains(&format!("frame {inner}")) && w[0].contains('न'),
+            "only page 2's marker is Hindi: {}",
+            w[0]
+        );
+        let w = boxes(&mut s, json!({"pages": [2]}));
+        assert_eq!(w.len(), 1, "page 2 alone: {w:?}");
+        assert!(boxes(&mut s, json!({"pages": [1]})).is_empty(), "page 1's marker is Latin");
+
+        // Page 2 hides its parent's items: its marker is not in the PDF.
+        std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).spreads[1]).pages[0].show_parent_items = false;
+        assert!(boxes(&mut s, json!({})).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod capped_tests {
+    use super::{MAX_WARNINGS, capped};
+
+    #[test]
+    fn the_line_after_the_cap_counts_what_is_left_in_the_singular_or_plural() {
+        let list = |n: usize| (0..n).map(|i| format!("w{i}")).collect::<Vec<_>>();
+        assert_eq!(capped(list(MAX_WARNINGS)), list(MAX_WARNINGS), "at the cap nothing is added");
+        for (extra, line) in [(1, "and 1 more warning"), (2, "and 2 more warnings")] {
+            let out = capped(list(MAX_WARNINGS + extra));
+            assert_eq!(out.len(), MAX_WARNINGS + 1);
+            assert_eq!(out[..MAX_WARNINGS], list(MAX_WARNINGS));
+            assert_eq!(out[MAX_WARNINGS], line);
+        }
     }
 }
