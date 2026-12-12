@@ -478,10 +478,11 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
     }
     // Not an error when the text left over fits on no page: one big first estimate can spend every
     // page on such text. Pages cut for parity are gone by now too, so `added` can't tell the two
-    // apart: try some more pages, as many as the stall limit above, on a copy.
+    // apart: try some more pages, as many as the stall limit above, on a copy. A `spare` trial
+    // that ends overset is an error either way: the pages it added are not kept for part of it.
     if capped
         && let (Some(at), _, _, _, rows) = fit(d, sid)
-        && {
+        && (spare || {
             let mut probe = d.clone();
             let prev = *probe.story(sid).and_then(|s| s.frames.last()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
             // Where autoflow itself would add them: pages after the last frame may be of another size.
@@ -490,7 +491,7 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
             add_flow_pages(&mut probe, page, 3, flow, prev, &mut Vec::new(), cmd)?;
             let (overset, _, _, _, more_rows) = fit(&probe, sid);
             overset.is_none_or(|a| a > at || more_rows > rows)
-        }
+        })
     {
         return Err(bad(cmd, format!("autoflow stopped after {max_pages} pages")));
     }
@@ -908,6 +909,28 @@ mod reflow_tests {
             let got = super::autoflow(&mut d, sid, max, "test", false);
             assert!(got.is_err(), "{brk:?}, limit {max}: {got:?}");
         }
+    }
+
+    /// A generated story whose pages run out while its last entry fits on none of them adds
+    /// nothing: the entries before it must not keep the pages they flowed onto. Plain autoflow
+    /// keeps them and leaves the entry overset.
+    #[test]
+    fn spare_flow_at_its_page_limit_with_an_unplaceable_entry_errs() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [72, 72, 300, 400], "content": "text"})).unwrap();
+        let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+        let words = "word ".repeat(400);
+        s.execute("text.insert", &json!({"text": format!("{words}\nEnd")})).unwrap();
+        let g = s.execute("frame.create", &json!({"rect": [0, 0, 100, 2000], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("anchored.insert", &json!({"ids": [g], "story": sid.0, "pos": words.len() + 1, "position": "inline"})).unwrap();
+        let d = s.doc().unwrap().doc.as_ref().clone();
+        let mut plain = d.clone();
+        assert!(super::thread_until_fit(&mut plain, sid, 3, "test", false, false).is_ok());
+        assert!(plain.page_count() > 1, "the entries before it flow onto added pages");
+        let mut spare = d;
+        let got = super::thread_until_fit(&mut spare, sid, 3, "test", false, true);
+        assert!(got.is_err(), "{got:?}, {} pages", spare.page_count());
     }
 
     /// A table's rows move on while the story stays cut at the table itself: that is progress.
