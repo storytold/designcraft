@@ -227,6 +227,9 @@ fn a_blocked_check_of_another_document_is_superseded() {
 #[test]
 fn a_check_of_an_older_state_keeps_the_current_compositions() {
     let (mut app, id) = overset_app();
+    // The app scans the installed fonts in the background, and the scan finishing replaces cached
+    // compositions: listing the families waits for it.
+    designcraft_fonts::FontDb::global().families();
     let (older, _) = Checked::new(&app).unwrap();
     let older_doc = Arc::clone(&app.session.active().unwrap().doc);
     app.run("transform.move", json!({"ids": [id], "dx": 1.0, "dy": 0.0})).unwrap();
