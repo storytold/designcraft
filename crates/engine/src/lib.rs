@@ -1175,6 +1175,16 @@ impl Session {
         if doc.anchored_items_changed_since(&st.doc) && doc.fix_anchored_text_frames() > 0 {
             doc.sync_endnote_story();
         }
+        // A variable may read text or formatting from a story other than the caret's.
+        if let Some((caret, _)) = sel.text_variable_caret
+            && (sel.text != Some(caret)
+                || doc.stories != st.doc.stories
+                || doc.text_variables != st.doc.text_variables
+                || st.doc.text_story(caret.story, caret.cell).map(|story| &story.text)
+                    != doc.text_story(caret.story, caret.cell).map(|story| &story.text))
+        {
+            sel.text_variable_caret = None;
+        }
         st.doc = Arc::new(doc);
         st.selection = sel;
         st.bump_revision();
