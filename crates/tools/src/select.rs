@@ -1009,9 +1009,11 @@ fn single_stroke_pad(cx: &ToolContext) -> (f64, f64) {
         return (0.0, 0.0);
     }
     let Some(id) = cx.selection.items.first() else { return (0.0, 0.0) };
-    let Some(it) = cx.doc.item(*id) else { return (0.0, 0.0) };
-    let path = it.bounds();
-    let vis = it.visible_bounds();
+    let Some(loc) = cx.doc.find(*id) else { return (0.0, 0.0) };
+    let Some(it) = cx.doc.item_at(&loc) else { return (0.0, 0.0) };
+    let outer = cx.doc.parent_xf(&loc);
+    let path = it.bounds_under(outer).unwrap_or(Rect::ZERO);
+    let vis = it.visible_bounds_under(outer);
     (positive_pad(vis.width() - path.width()), positive_pad(vis.height() - path.height()))
 }
 

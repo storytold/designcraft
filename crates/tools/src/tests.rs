@@ -775,6 +775,38 @@ fn shift_alt_resize_keeps_aspect_and_center() {
 }
 
 #[test]
+fn resizing_a_stroked_member_of_a_scaled_group_matches_its_rendered_width() {
+    // The group is 3 wide per local unit, so the child's 4 pt centred stroke draws 12 pt of extra width.
+    let mut doc = Document::new(&NewDocument::default());
+    let layer = doc.default_layer();
+    let mut child = Item::new(ItemId(doc.alloc()), layer, Shape::Rectangle, shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 50.0)));
+    child.stroke = designcraft_doc::Stroke { weight: 4.0, ..Default::default() };
+    let child_id = child.id;
+    let mut group = Item::new(ItemId(doc.alloc()), layer, Shape::Group, Default::default());
+    group.xf = designcraft_geom::Affine::translate((100.0, 100.0)) * designcraft_geom::Affine::scale_non_uniform(3.0, 1.0);
+    group.content = designcraft_doc::Content::Group { items: vec![std::sync::Arc::new(child)] };
+    doc.insert_item(SpreadRef::Doc(0), group, None).unwrap();
+    add_rect(&mut doc, Rect::new(400.0, 400.0, 600.0, 430.0));
+    let sel = Selection::items(vec![child_id]);
+    let cache = Cache::new();
+    let layout = CanvasLayout::new(&doc, false);
+    let cx = dims_ctx(&doc, &sel, &cache, &layout, false);
+    let mut t = create("selection");
+    // Right side handle of the 120 pt outline, dragged to 1 pt past a 200 pt rendered width.
+    let down = spread_pt(&layout, 220.0, 125.0);
+    let drag = spread_pt(&layout, 289.0, 125.0);
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, down.x, down.y));
+    let actions = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, drag.x, drag.y));
+    let params = match &actions[..] {
+        [Action::Preview(cmd, p)] if cmd == "transform.resize" => p,
+        other => panic!("{other:?}"),
+    };
+    let to = params["to"].as_array().unwrap();
+    let rendered = to[2].as_f64().unwrap() - to[0].as_f64().unwrap() + 12.0;
+    assert!((rendered - 200.0).abs() < 1e-4, "rendered width {rendered}, want the other item's 200");
+}
+
+#[test]
 fn line_length_keeps_the_crossed_guide() {
     // Diagonal from (100, 100) to (180, 140). Length is about 89.44, near a 92 side.
     // Endpoint y is 2 pt from the other item's top, so Y is a position snap and X is the length.

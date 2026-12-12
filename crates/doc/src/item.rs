@@ -316,7 +316,7 @@ impl Item {
     /// Bounds of the outline under `outer` (then this item's own transform). A group's are its
     /// children's outlines transformed by the full transform, which a rotated group's box of its
     /// children's boxes would overstate.
-    fn bounds_under(&self, outer: Affine) -> Option<Rect> {
+    pub fn bounds_under(&self, outer: Affine) -> Option<Rect> {
         let xf = outer * self.xf;
         if !self.is_group() {
             return self.path.transformed(xf).bounds();
@@ -336,7 +336,13 @@ impl Item {
 
     /// Visible bounds including stroke weight (approximate for inside/outside alignment).
     pub fn visible_bounds(&self) -> Rect {
-        let b = self.bounds();
+        self.visible_bounds_under(Affine::IDENTITY)
+    }
+
+    /// [`Self::visible_bounds`] with the item's container transform `outer` applied, to the
+    /// stroke too: a scaled group draws its members' strokes scaled.
+    pub fn visible_bounds_under(&self, outer: Affine) -> Rect {
+        let b = self.bounds_under(outer).unwrap_or(Rect::ZERO);
         if self.stroke.is_none() {
             return b;
         }
@@ -347,7 +353,11 @@ impl Item {
         };
         // Arrowheads on open paths.
         let w = if self.path.is_closed() { w } else { w.max(self.stroke.extent() - self.stroke.weight) };
-        b.inflate(w, w)
+        // The renderer strokes in item space, so a member's own scale (undoing its group's) counts too.
+        // Not under an unscaled, unturned container, where items keep the plain weight.
+        let m = if outer.as_coeffs()[..4] == [1.0, 0.0, 0.0, 1.0] { outer } else { outer * self.xf };
+        let [xx, yx, xy, yy, _, _] = m.as_coeffs();
+        b.inflate(w * xx.hypot(xy), w * yx.hypot(yy))
     }
 
     /// The text frame's text area (inner space): inside the part of a visible stroke that lies
