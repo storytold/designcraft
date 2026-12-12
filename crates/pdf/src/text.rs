@@ -29,6 +29,7 @@ use krilla::tagging::{Artifact, ArtifactType, ContentTag, SpanTag};
 use krilla::text::{Font, GlyphId, KrillaGlyph};
 
 use crate::export::{Exporter, ParaTag, solid_fill, tf, to_path};
+use crate::lang::StoryLanguages;
 
 impl Exporter<'_> {
     /// A text run's paint: solid, or a gradient spanning the frame's box (`area`, text space),
@@ -100,6 +101,13 @@ fn tagged_run_end(gs: &[PlacedGlyph], i: usize, j: usize, text: &str) -> usize {
     let mark =
         |k: usize| gs.get(k).filter(|g| !g.list_label).and_then(|g| text.get(g.byte..)).is_some_and(|t| t.starts_with(designcraft_doc::OBJECT_MARK));
     if mark(i) { i + 1 } else { (i + 1..j).find(|&k| gs.get(k).is_some_and(|g| g.list_label) || mark(k)).unwrap_or(j) }
+}
+
+/// A tagged run ends where the language changes.
+fn language_end(gs: &[PlacedGlyph], i: usize, j: usize) -> usize {
+    let language = |k: usize| gs.get(k).and_then(|g| g.lang);
+    let first = language(i);
+    (i + 1..j).find(|&k| language(k) != first).unwrap_or(j)
 }
 
 /// Clusters of several glyphs (a base and its marks, as in pointed Hebrew) map glyph by glyph
@@ -244,6 +252,11 @@ impl Exporter<'_> {
         }
     }
 
+    pub(crate) fn story_languages(&mut self, sid: designcraft_doc::StoryId) -> Arc<StoryLanguages> {
+        let doc = self.doc;
+        self.languages.entry(sid).or_insert_with(|| Arc::new(doc.story(sid).map(|st| StoryLanguages::new(doc, st)).unwrap_or_default())).clone()
+    }
+
     /// A glyph run, tagged under its paragraph while a story is being tagged.
     fn tagged_run(&mut self, s: &mut Surface, cs: &ComposedStory, gs: &[PlacedGlyph], baseline: f64, story: &str) {
         let Some(g0) = gs.first() else { return };
@@ -251,7 +264,11 @@ impl Exporter<'_> {
             Some(sid) => {
                 let pi = self.doc.story(sid).map_or(0, |st| st.para_at(g0.byte.min(st.len())));
                 let first = gs.iter().map(|g| g.byte).min().unwrap_or(0);
-                let id = s.start_tagged(ContentTag::Span(SpanTag::empty()));
+                let languages = self.story_languages(sid);
+                // A run in another language than its paragraph says so. A list label does not:
+                // its glyphs carry the paragraph style's language, not the item's.
+                let language = g0.lang.filter(|l| !g0.list_label && Some(*l) != languages.para(pi));
+                let id = s.start_tagged(ContentTag::Span(SpanTag::empty().with_lang(language)));
                 self.run(s, cs, gs, baseline, story);
                 s.end_tagged();
                 self.para_tags.entry((sid, pi)).or_default().push(ParaTag { first, id, list_label: g0.list_label });
@@ -283,7 +300,10 @@ impl Exporter<'_> {
                 continue;
             }
             let j = run_end(ft, gs, i);
-            let j = if self.tag_story.is_some() { tagged_run_end(gs, i, j, story) } else { j };
+            let j = match self.tag_story {
+                Some(_) => language_end(gs, i, tagged_run_end(gs, i, j, story)),
+                None => j,
+            };
             self.tagged_run(s, cs, &gs[i..j], l.baseline, story);
             i = j;
         }

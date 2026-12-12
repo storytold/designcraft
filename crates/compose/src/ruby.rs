@@ -649,6 +649,7 @@ pub(crate) fn annotate(
         for (r, off) in shaped.glyphs.iter().zip(offsets) {
             extra.push(PlacedGlyph {
                 list_label: false,
+                lang: first.lang,
                 rendered_char: r.ch,
                 face: shaped.face,
                 gid: r.gid,

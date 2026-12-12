@@ -1,0 +1,84 @@
+//! Tagged PDF export says which language its text is in.
+
+use designcraft_compose::Cache;
+use designcraft_doc::build::NewDocument;
+use designcraft_doc::{Document, ParaFormat, SpreadRef};
+use designcraft_geom::Rect;
+use designcraft_pdf::{PdfOptions, export_pdf};
+
+/// A mostly German story with one English paragraph and one French word, as a PDF with all
+/// whitespace removed, so that keys and values read as `/Lang(de-DE)`.
+fn squeezed(tagged: bool) -> String {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let text = "Das ist der erste Absatz mit dem Wort bonjour darin.\nThis one is English.\nUnd noch ein deutscher Absatz.";
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(50.0, 50.0, 500.0, 400.0), lid, text, ParaFormat::default()).unwrap();
+    let story = d.story_mut(sid).unwrap();
+    let mut set = |range: std::ops::Range<usize>, language: &str| story.format_chars(range, |f| f.over.language = Some(language.into()));
+    set(0..text.len(), "de-DE");
+    let word = text.find("bonjour").unwrap();
+    set(word..word + "bonjour".len(), "fr-FR");
+    let english = text.find("This").unwrap();
+    set(english..english + "This one is English.".len(), "en-US");
+    let bytes = export_pdf(&d, &Cache::new(), &PdfOptions { tagged, compress: false, ..PdfOptions::default() }).unwrap();
+    String::from_utf8_lossy(&bytes).chars().filter(|c| !c.is_ascii_whitespace()).collect()
+}
+
+#[test]
+fn tagged_export_marks_the_languages_of_the_document_its_paragraphs_and_runs() {
+    let pdf = squeezed(true);
+    let catalog = pdf.split("endobj").find(|object| object.contains("/Type/Catalog")).unwrap();
+    assert!(catalog.contains("/Lang(de-DE)"), "{catalog}");
+    let element = pdf.split("endobj").filter(|object| object.contains("/Type/StructElem") && object.contains("/Lang(en-US)")).count();
+    assert_eq!(element, 1, "the English paragraph");
+    // A marked-content property list ends where its sequence begins: `/MCID 1/Lang(fr-FR)>>BDC`.
+    assert!(pdf.contains("/Lang(fr-FR)>>BDC"), "the French word");
+    assert!(!pdf.contains("/Lang(de-DE)>>BDC"), "German runs inherit");
+}
+
+/// A tagged export of `d` with all whitespace removed.
+fn squeeze(d: &Document) -> String {
+    let bytes = export_pdf(d, &Cache::new(), &PdfOptions { tagged: true, compress: false, ..PdfOptions::default() }).unwrap();
+    String::from_utf8_lossy(&bytes).chars().filter(|c| !c.is_ascii_whitespace()).collect()
+}
+
+fn english(text: &str) -> (Document, designcraft_doc::StoryId) {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(50.0, 50.0, 500.0, 400.0), lid, text, ParaFormat::default()).unwrap();
+    d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.language = Some("en-US".into()));
+    (d, sid)
+}
+
+#[test]
+fn list_items_say_their_language_over_labels_and_inside_other_language_items() {
+    let text = "Ein deutscher Punkt\nAn English item inside the German one, long enough to be the document's language.";
+    let (mut d, sid) = english(text);
+    let story = d.story_mut(sid).unwrap();
+    story.format_chars(0..text.find('\n').unwrap(), |f| f.over.language = Some("de-DE".into()));
+    for (p, level) in story.paras.iter_mut().zip([1, 2]) {
+        p.para.list_type = Some(designcraft_doc::ListType::Numbers);
+        p.para.list_level = Some(level);
+    }
+    let pdf = squeeze(&d);
+    let items = |lang: &str| pdf.split("endobj").filter(|o| o.contains("/S/LI/") && o.contains(lang)).count();
+    assert_eq!(items("/Lang(de-DE)"), 1, "the German item, label and all");
+    assert_eq!(items("/Lang(en-US)"), 1, "the English item inside it");
+    assert!(!pdf.contains("/Lang(en-US)>>BDC"), "the German item's label inherits");
+}
+
+#[test]
+fn a_language_set_by_a_grep_style_marks_the_run() {
+    let (mut d, sid) = english("Say bonjour to the people in this English sentence.");
+    std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+        name: "French".into(),
+        based_on: None,
+        chars: designcraft_doc::CharAttrs { language: Some("fr-FR".into()), ..Default::default() },
+        shortcut: String::new(),
+    });
+    let story = d.story_mut(sid).unwrap();
+    // The style's language has to show through: no override on the text itself.
+    story.format_chars(0..story.len(), |f| f.over.language = None);
+    story.paras[0].para.grep_styles = Some(vec![designcraft_doc::GrepStyle { style: "French".into(), pattern: "bonjour".into() }]);
+    assert!(squeeze(&d).contains("/Lang(fr-FR)>>BDC"));
+}
