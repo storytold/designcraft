@@ -378,7 +378,11 @@ impl Search {
                 if found.len().saturating_mul(per_match) > max_bytes {
                     return Err(bad(
                         "find.change",
-                        format!("changing {} matches to {} bytes each would put more than {MAX_CHANGE_BYTES} bytes in", found.len(), per_match),
+                        format!(
+                            "changing {} matches to {} bytes each would put more than {max_bytes} bytes in the document, exceeding the remaining Change All budget",
+                            found.len(),
+                            per_match
+                        ),
                     ));
                 }
                 Ok(found.into_iter().map(|m| (m, rep.to_string())).collect())
@@ -957,7 +961,8 @@ mod object_find_tests {
         let big = "y".repeat(33 << 20);
         for grep in [false, true] {
             let e = s.execute("find.change", &json!({"find": "x", "change": big, "grep": grep})).unwrap_err().to_string();
-            assert!(e.contains("would put more than"), "grep={grep}: {e}");
+            let remaining = super::MAX_CHANGE_BYTES - big.len();
+            assert!(e.contains(&format!("would put more than {remaining} bytes")), "grep={grep}: {e}");
             let doc = &s.doc().unwrap().doc;
             assert_eq!(doc.story(a).unwrap().text, "x");
             assert_eq!(doc.story(b).unwrap().text, "x");
