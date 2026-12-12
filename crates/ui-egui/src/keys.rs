@@ -319,6 +319,11 @@ fn build_catalog() -> (Vec<CommandDef>, HashSet<&'static str>) {
             continue;
         }
         let id = b.command.id.as_str();
+        if id == "app.insertPageBreak"
+            && let Some(text) = Scope::new(TEXT_CONTEXT)
+        {
+            b.scope = text;
+        }
         if (b.label.starts_with("Show/Hide ") || TOGGLES.contains(&id)) && b.kind == CommandKind::Command {
             b.kind = CommandKind::Toggle;
         }
