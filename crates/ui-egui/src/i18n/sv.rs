@@ -1220,6 +1220,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("Page (1–{count}):", "Sida (1–{count}):"),
     ("Fonts in Document: {count}    Missing: {missing}", "Typsnitt i dokumentet: {count}    Saknas: {missing}"),
     ("Story Direction", "Artikelriktning"),
+    ("Paragraph Direction", "Styckeriktning"),
     ("Tate-Chu-Yoko", "Tate-chu-yoko"),
     ("Ruby…", "Ruby…"),
     ("Kenten", "Kenten"),
