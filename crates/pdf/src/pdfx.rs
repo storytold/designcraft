@@ -192,7 +192,20 @@ pub fn check_pdfx4(pdf: &[u8]) -> Vec<String> {
         issues.push("every page needs a trim box".into());
     }
     if text.contains("/Subtype/Type3") {
-        issues.push("Type 3 fonts aren't allowed".into());
+        // Says which font and page when the file can be read that far; the plain message otherwise.
+        let fonts = file.as_ref().and_then(fonts::type3_fonts).unwrap_or_default();
+        if fonts.is_empty() {
+            issues.push("Type 3 fonts aren't allowed".into());
+        }
+        for (name, pages) in fonts.iter().take(10) {
+            let count = if pages.len() > 1 { format!(", {} pages in all", pages.len()) } else { String::new() };
+            issues.push(format!("Type 3 font '{name}' isn't allowed (first listed on page {}{count})", pages.first().copied().unwrap_or(1)));
+        }
+        if fonts.len() > 10 {
+            let more = fonts.len() - 10;
+            let noun = if more == 1 { "font isn't" } else { "fonts aren't" };
+            issues.push(format!("{more} more Type 3 {noun} allowed"));
+        }
     }
     if let Some(f) = file.as_ref() {
         issues.extend(box_nesting(f));
