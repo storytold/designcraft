@@ -1769,6 +1769,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-proof"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=0be123b5f29cd203a2beba10277c8c539ce528b4#0be123b5f29cd203a2beba10277c8c539ce528b4"
+dependencies = [
+ "log",
+ "miniz_oxide 0.9.1",
+ "toml",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "craft-ps"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c#586aec6c0f366e59cda7bd91d6e6c5d09c9a0a0c"
@@ -2374,6 +2385,7 @@ dependencies = [
 name = "designcraft-compose"
 version = "0.22.0"
 dependencies = [
+ "craft-proof",
  "designcraft-color",
  "designcraft-doc",
  "designcraft-fonts",

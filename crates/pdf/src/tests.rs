@@ -76,6 +76,83 @@ fn exports_valid_pdf_with_one_page_per_page() {
     assert_eq!(pdf.pages().len(), 2);
 }
 
+// Keep the exported line-end behavior in a regression test before changing hyphenation providers:
+// the PDF text breaks where the composer ended each line, with a hyphen only after Latin text.
+// Punjabi's ਪੰਜਾਬੀ is a word the bundled patterns and craft-proof's akshara rules break differently.
+#[test]
+fn automatic_hyphenation_pdf_follows_composed_line_ends() {
+    let mut chars: Vec<_> = ["विद्यार्थी", "ਪੰਜਾਬੀ"].iter().flat_map(|s| s.chars()).collect();
+    chars.sort_unstable();
+    chars.dedup();
+    chars.push(' ');
+    let glyphs: Vec<_> = chars.into_iter().enumerate().map(|(i, c)| (c, (b'A' + i as u8) as char)).collect();
+    let font = designcraft_fonts::testing::font_mapping("DC Indic Test", &glyphs).unwrap();
+    designcraft_fonts::FontDb::global().add_font(font);
+    for composer in [designcraft_doc::Composer::SingleLine, designcraft_doc::Composer::Paragraph] {
+        for (language, word, width, visible_hyphen) in
+            [("English", "internationalization", 70.0, true), ("Hindi", "विद्यार्थी", 45.0, false), ("Punjabi", "ਪੰਜਾਬੀ", 30.0, false)]
+        {
+            let text = [word; 8].join(" ");
+            let mut d = Document::new(&NewDocument::default());
+            let lid = d.default_layer();
+            let para = designcraft_doc::ParaAttrs { composer: Some(composer), hyphenate: Some(true), ..Default::default() };
+            let (_, sid) = d
+                .add_text_frame(
+                    SpreadRef::Doc(0),
+                    Rect::new(36.0, 36.0, 36.0 + width, 700.0),
+                    lid,
+                    &text,
+                    ParaFormat { para, ..ParaFormat::default() },
+                )
+                .unwrap();
+            d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| {
+                f.over.language = Some(language.into());
+                if language != "English" {
+                    f.over.font_family = Some("DC Indic Test".into());
+                }
+            });
+            let cache = Cache::new();
+            let composed = cache.get(&d, sid, None);
+            let lines: Vec<_> = composed.frames.iter().flat_map(|f| &f.lines).collect();
+            let automatic_breaks = lines.iter().filter(|line| line.hyphenated).count();
+            assert!(automatic_breaks > 0, "{language}, {composer:?}: fixture must use automatic breaks");
+            // Each composed line's characters (no spaces are drawn), with a hyphen at a visible break.
+            let composed_lines: Vec<String> = lines
+                .iter()
+                .map(|line| {
+                    let mut s: String = text[line.range.clone()].chars().filter(|c| !c.is_whitespace()).collect();
+                    if line.hyphenated && visible_hyphen {
+                        s.push('-');
+                    }
+                    s
+                })
+                .collect();
+            for tagged in [false, true] {
+                let bytes = export_pdf(&d, &cache, &PdfOptions { tagged, ..PdfOptions::default() }).unwrap();
+                let extracted = extract_text(&bytes).concat();
+                assert!(!extracted.is_empty(), "{language}, {composer:?}, {tagged}: no PDF text");
+                assert_eq!(extracted.replace('-', ""), word.repeat(8), "{language}, {composer:?}, {tagged}: altered PDF text");
+                assert_eq!(
+                    extracted.matches('-').count(),
+                    if visible_hyphen { automatic_breaks } else { 0 },
+                    "{language}, {composer:?}, {tagged}: {extracted:?}"
+                );
+                // The PDF's lines, by glyph baseline: an Indian-script break draws no hyphen, so only
+                // where the text moves to the next line shows where the word was broken.
+                let mut pdf_lines: Vec<(f64, String)> = Vec::new();
+                for (glyph, at) in drawn(&bytes).0 {
+                    match pdf_lines.last_mut() {
+                        Some((y, s)) if (*y - at.y).abs() < 0.5 => s.push_str(&glyph),
+                        _ => pdf_lines.push((at.y, glyph)),
+                    }
+                }
+                let pdf_lines: Vec<String> = pdf_lines.into_iter().map(|(_, s)| s).collect();
+                assert_eq!(pdf_lines, composed_lines, "{language}, {composer:?}, {tagged}: PDF line ends differ from the composed ones");
+            }
+        }
+    }
+}
+
 #[test]
 fn discretionary_hyphen_pdf_text_follows_visible_breaks() {
     let text = "Wir möchten uns ganz besonders herzlich bei folgenden Personen bedanken, die auf unterschied\u{ad}lichste Weise zur Entstehung dieses Lehrbuches beigetragen haben:";
