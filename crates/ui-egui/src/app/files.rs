@@ -1278,9 +1278,10 @@ pub(crate) mod browser_import_tests {
     /// host embedding the web build can tell which file a drop opened. It goes out once per change.
     #[test]
     fn the_window_title_follows_a_dropped_document_and_its_changes() {
+        let name = crate::channel::name();
         let mut app = DesignApp::new(Session::new(), Services { inbox: Some(Inbox::default()), ..Default::default() });
         let ctx = egui::Context::default();
-        assert_eq!(sent_titles(&mut app, &ctx), ["DesignCraft"]);
+        assert_eq!(sent_titles(&mut app, &ctx), [name]);
         assert!(sent_titles(&mut app, &ctx).is_empty(), "an unchanged title is not sent again");
 
         let mut s = Session::new();
@@ -1288,21 +1289,21 @@ pub(crate) mod browser_import_tests {
         let bytes = designcraft_engine::cmd::base64_decode(s.execute("file.serialize", &json!({})).unwrap()["base64"].as_str().unwrap());
         let request = app.import_request("drop");
         deliver(&mut app, request, "Brochure.designcraft", bytes);
-        assert_eq!(sent_titles(&mut app, &ctx), ["Brochure — DesignCraft"]);
+        assert_eq!(sent_titles(&mut app, &ctx), [format!("Brochure — {name}")]);
 
         app.run("frame.create", json!({"rect": [36, 36, 136, 136]})).unwrap();
-        assert_eq!(sent_titles(&mut app, &ctx), ["Brochure • — DesignCraft"]);
+        assert_eq!(sent_titles(&mut app, &ctx), [format!("Brochure • — {name}")]);
         assert!(sent_titles(&mut app, &ctx).is_empty());
 
         // Save As under another name renames it and clears the mark.
         let dir = std::env::temp_dir().join(format!("designcraft-title-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         app.run("file.saveAs", json!({"path": dir.join("Spring issue.designcraft")})).unwrap();
-        assert_eq!(sent_titles(&mut app, &ctx), ["Spring issue.designcraft — DesignCraft"]);
+        assert_eq!(sent_titles(&mut app, &ctx), [format!("Spring issue.designcraft — {name}")]);
         let _ = std::fs::remove_dir_all(&dir);
 
         app.run("file.close", json!({})).unwrap();
-        assert_eq!(sent_titles(&mut app, &ctx), ["DesignCraft"]);
+        assert_eq!(sent_titles(&mut app, &ctx), [name]);
     }
 
     /// X11 window titles are C strings (a NUL panicked there in a sibling app): a title sent with a
@@ -1311,7 +1312,7 @@ pub(crate) mod browser_import_tests {
     fn the_window_title_drops_nul_characters() {
         let mut app = app();
         app.run("file.new", json!({"title": "Q3\u{0}issue"})).unwrap();
-        assert_eq!(app.window_title(), "Q3issue — DesignCraft");
+        assert_eq!(app.window_title(), format!("Q3issue — {}", crate::channel::name()));
     }
 
     fn png(v: u8) -> Vec<u8> {

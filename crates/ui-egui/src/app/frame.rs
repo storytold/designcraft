@@ -63,16 +63,18 @@ impl DesignApp {
         self.flush_window_commands(ctx);
     }
 
-    /// The window's title: `<document> — DesignCraft`, with ` •` after the name while it has
-    /// unsaved changes, or `DesignCraft` with none open. The desktop shows it where the system
+    /// The window's title: `<document> — DesignCraft` (the channel's name, [`crate::channel::name`],
+    /// as the window opens with), with ` •` after the name while it has unsaved changes, or the name
+    /// alone with none open. The desktop shows it where the system
     /// lists windows (taskbar, window switcher); a host embedding the web build reads it to tell
     /// which document a drop opened and whether it is saved (#1356).
     pub fn window_title(&self) -> String {
-        let Some(d) = self.session.active() else { return "DesignCraft".into() };
+        let app = crate::channel::name();
+        let Some(d) = self.session.active() else { return app.into() };
         let mut name = d.title();
         // X11 window titles are C strings: a NUL from a file name or title would not reach the window.
         name.retain(|c| c != '\0');
-        format!("{name}{} — DesignCraft", if d.is_dirty() { " •" } else { "" })
+        format!("{name}{} — {app}", if d.is_dirty() { " •" } else { "" })
     }
 
     /// Send the window title when it changed: a viewport command schedules a repaint, so sending
