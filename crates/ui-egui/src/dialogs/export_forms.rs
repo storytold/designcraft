@@ -5,7 +5,7 @@
 use super::find_forms::picker;
 use super::frame_forms::{captioned, check, field, select, text, text_chars};
 use super::framework::Form;
-use super::{Bound, Dialog, PDF_EXPORT_PRESETS, apply_pdf_preset, set_epub_cover};
+use super::{Bound, Dialog, PDF_EXPORT_PRESETS, apply_pdf_preset, output_preview, pdf_export_job_params, print_params, set_epub_cover};
 use crate::DesignApp;
 use craft_theme::variant::Tone;
 use craft_ui_panels::sections::{GroupBox, HeaderStrength, Section};
@@ -19,11 +19,11 @@ use egui::Ui;
 use serde_json::{Value, json};
 
 /// Export PDF.
-pub(crate) const PDF_EXPORT: Form = Form::new(pdf_export);
+pub(crate) const PDF_EXPORT: Form = Form::new(pdf_export_with_preview);
 /// EPUB Export Options.
 pub(crate) const EPUB_EXPORT: Form = Form::new(epub_export);
 /// Print.
-pub(crate) const PRINT: Form = Form::new(print);
+pub(crate) const PRINT: Form = Form::new(print_with_preview);
 
 /// How many characters wide a printer's mark measure (weight, offset) asks to be.
 const MARK_CHARS: u16 = 8;
@@ -34,6 +34,20 @@ fn note(ui: &mut Ui, text: &str) {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Export PDF
+
+fn pdf_export_with_preview(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    output_preview::beside(app, ui, d, pdf_export_job_params, |app, ui, d| {
+        pdf_export(app, ui, d);
+    });
+    None
+}
+
+fn print_with_preview(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
+    output_preview::beside(app, ui, d, print_params, |app, ui, d| {
+        print(app, ui, d);
+    });
+    None
+}
 
 /// Export PDF: General, Compression, Marks and Bleeds, Advanced and Transparency Flattener. Picking a preset fills the
 /// dependent fields; editing any other control flips the preset back to Custom.
@@ -304,6 +318,21 @@ mod tests {
         drop(got);
         let kept = &h.state().ui.pdf_export;
         assert_eq!((kept.standard.as_str(), kept.tagged), ("x4", false));
+    }
+
+    /// Print and Export PDF show the sheet that will come out, and paging through it changes no setting.
+    #[test]
+    fn print_and_pdf_export_show_a_preview_that_pages_through() {
+        for open in [crate::dialogs::open_print, crate::dialogs::open_pdf_export] {
+            let mut app = kit::app(3, false);
+            open(&mut app);
+            let preset = app.ui.dialog.as_ref().unwrap().s("preset");
+            let mut h = kit::harness(app);
+            let _ = h.get_by_label("Sheet 1 of 3");
+            kit::click(&mut h, BUTTON, "Next Sheet", 0);
+            let _ = h.get_by_label("Sheet 2 of 3");
+            assert_eq!(kit::draft(&h).s("preset"), preset);
+        }
     }
 
     /// Regression: EPUB Export Options keeps Split Document and its mode in the same fields, Choose… puts the picked image

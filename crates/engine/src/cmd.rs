@@ -44,6 +44,7 @@ mod media;
 mod notes;
 mod object;
 pub use object::text_frame_options_frames;
+mod output_preview;
 mod overrides;
 mod package;
 pub mod params;
