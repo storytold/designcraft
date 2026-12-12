@@ -419,6 +419,7 @@ pub use layout::chapter_numbering;
 pub use paste_image::{IMAGE_EXTENSIONS, MAX_PASTED_PIXELS, PASTED_IMAGE_NAME, check_pasted_base64, check_pasted_size, pasted_pixels, pasted_png};
 pub use paste_svg::is_svg_markup;
 pub(crate) use place_text::autoflow as place_text_autoflow;
+use place_text::fill_and_flow;
 
 /// Test-only commands: scaffolding the engine's own tests need, never in a shipped build or in another
 /// crate's tests (this module is `#[cfg(test)]`, and `cfg(test)` is not set for a dependency build).

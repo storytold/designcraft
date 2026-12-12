@@ -128,6 +128,25 @@ fn autoflow_keeps_the_frame_the_user_drew() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn autoflow_keeps_to_the_layer_of_the_last_frame() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter", "pages": 1, "margins": 54})).unwrap();
+    let below = s.doc().unwrap().doc.default_layer();
+    // A hidden, locked layer on top; the frame is drawn on the one below, and so is the rest.
+    let top = s.execute("layer.new", &json!({"name": "Dieline"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("layer.activate", &json!({"id": below.0})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [100, 100, 400, 300], "content": "text", "caret": true})).unwrap();
+    let sid = StoryId(r["story"].as_u64().unwrap());
+    let text = vec!["Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(12); 30].join("\n");
+    s.execute("text.insert", &json!({"text": text, "raw": true})).unwrap();
+    s.execute("layer.set", &json!({"id": top, "visible": false, "locked": true})).unwrap();
+    let mut d = (*s.doc().unwrap().doc).clone();
+    assert!(autoflow(&mut d, sid, 50, "text.thread", false).unwrap() > 0);
+    assert_ne!(below, d.default_layer());
+    assert!(d.story(sid).unwrap().frames.iter().all(|f| d.item(*f).unwrap().layer == below));
+}
+
 /// A facing-pages document with two columns, its inside margin wider than the outside one, so
 /// left and right pages have their columns in different places. A graphic frame sits on the
 /// page `marker` (0-based). Returns the session and the marker's id.
