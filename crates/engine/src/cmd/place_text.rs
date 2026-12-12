@@ -384,7 +384,9 @@ fn thread_until_fit(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str,
                 (following.max(tried + 1)..d.page_count()).find(|&to| free(d, tried, to) && !same_shape(&flow_rects(d, dir, vertical, to), &shape));
             let Some(to) = other else { return Err(bad(cmd, "the rest of the text fits on no page")) };
             following = to;
-            idle = 0;
+            // A new shape starts the stall count over: what the pages before it took says nothing
+            // of this one, and a stale count would end the trial as a success with those pages.
+            (idle, reached, stalled) = (0, None, 0);
         }
         let len = d.story(sid).map_or(0, |s| s.len());
         // Frames still needed at the rate the full ones are filled, plus one per frame the text

@@ -350,6 +350,27 @@ mod tests {
     }
 
     #[test]
+    fn index_text_no_page_can_hold_after_earlier_entries_filled_pages_adds_nothing() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": false})).unwrap();
+        s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Chapter.", "caret": true})).unwrap();
+        for i in 0..40 {
+            s.execute("index.addReference", &json!({"topic": format!("Term {i:02}")})).unwrap();
+        }
+        s.execute("index.addReference", &json!({"topic": "Zed > Giant"})).unwrap();
+        s.execute("style.paragraph.create", &json!({"name": "Index Level 2", "chars": {"size": 1296}})).unwrap();
+        // Page 2 holds something else, so pages are added after page 1; page 3 is a taller page
+        // that nothing else is on, and the last entry fits on none of them.
+        s.execute("frame.create", &json!({"spread": 1, "rect": [72, 72, 200, 200], "content": "unassigned"})).unwrap();
+        s.execute("layout.pageSize", &json!({"pages": [3], "height": 1000})).unwrap();
+        s.execute("edit.deselectAll", &json!({})).unwrap();
+        let pages = s.doc().unwrap().doc.page_count();
+        let r = s.execute("index.generate", &json!({"page": 1, "rect": [72, 72, 400, 80], "title": "", "sectionHeadings": false})).unwrap();
+        assert_eq!((r["overset"].as_bool(), r["pagesAdded"].as_u64()), (Some(true), Some(0)), "{r}");
+        assert_eq!(s.doc().unwrap().doc.page_count(), pages);
+    }
+
+    #[test]
     fn index_text_no_page_can_hold_stays_overset_without_adding_pages() {
         let mut s = Session::new();
         s.execute("file.new", &json!({"pages": 1})).unwrap();
