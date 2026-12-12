@@ -1,6 +1,7 @@
 //! Live preflight (the Preflight panel and the status-bar indicator): overset text, missing
 //! fonts and glyphs, missing or low-resolution graphics, RGB content in print documents, empty
-//! text frames, white or [Paper] set to overprint; and, when asked for, total ink over a limit.
+//! text frames, white or [Paper] set to overprint, hyphenation asked for in a language with no
+//! patterns; and, when asked for, total ink over a limit.
 
 use designcraft_compose::{Cache, ComposedStory};
 use designcraft_doc::{Content, Document, Intent, Item, SpreadRef};
@@ -12,6 +13,7 @@ use serde_json::{Value, json};
 use super::{CommandSpec, LinkListChecks, bad, cmd, has_doc};
 use crate::{Result, Session};
 
+mod hyphenation;
 mod ink_limit;
 mod white_overprint;
 
@@ -425,10 +427,27 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
             });
         }
     }
+    let mut unhyphenated = hyphenation::Found::new();
+    // Footnotes and cells composition leaves out, filled when their story is walked, which is
+    // before them.
+    let mut unshown = std::collections::HashSet::new();
     // Nested note and cell text uses paragraph rules too.
     super::fonts::for_each_story(d, &mut |story| {
         let ranges = story.para_ranges();
-        // The byte ranges its frames show, asked for at the first white ruby or kenten.
+        let runs: Vec<_> = story.runs().collect();
+        let story_text = hyphenation::StoryText::new(d, story);
+        unshown.extend(story_text.unshown_notes().map(std::ptr::from_ref));
+        let set = !unshown.contains(&std::ptr::from_ref(story));
+        // What a left-out story holds (cells, notes) is left out with it.
+        if !set {
+            let held = story.tables.values().flat_map(|t| t.cells.iter().map(|c| &c.text));
+            unshown.extend(held.chain(story.notes.iter().chain(&story.endnotes).map(|n| &n.text)).map(std::ptr::from_ref));
+        }
+        // Composition skips paragraphs that tracked changes delete, with their tables.
+        let deleted = story.deleted_paras(&ranges);
+        let skipped = deleted.iter().enumerate().filter(|(_, gone)| **gone).filter_map(|(pi, _)| story.para_table(pi));
+        unshown.extend(skipped.flat_map(|t| t.cells.iter().map(|c| std::ptr::from_ref(&c.text))));
+        // The byte ranges its frames show, asked for at the first warning that names a frame.
         let mut shown = None;
         for (pi, pf) in story.paras.iter().enumerate() {
             let (para, base) = d.styles.resolve_para(pf);
@@ -463,8 +482,17 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
                 unsupported_typography
                     .insert(format!("Kinsoku priority `{}` is preserved, but push-in/push-out priority is not applied", para.kinsoku_type));
             }
-            for (run, f) in story.runs().filter(|(run, _)| run.start < range.end && run.end > range.start) {
+            let mut hyphenated = (set && para.hyphenate).then(|| hyphenation::Paragraph::new(range, &para, &base));
+            // The runs this paragraph touches, found from the story's run list rather than by walking it again.
+            let first_run = runs.partition_point(|(run, _)| run.end <= range.start);
+            for (run, f) in runs.get(first_run..).unwrap_or_default().iter().take_while(|(run, _)| run.start < range.end) {
                 let props = d.styles.resolve_char(&base, f);
+                if let Some(p) = &mut hyphenated {
+                    p.check(&mut unhyphenated, &story_text, &props, run.start.max(range.start)..run.end.min(range.end), &mut |at| {
+                        let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
+                        white_overprint::frames_showing(story, shown, at)
+                    });
+                }
                 let white = white_overprint::adornments(d, &props);
                 if !white.is_empty() {
                     let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
@@ -517,6 +545,7 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
     for message in unsupported_typography {
         out.push(Issue { severity: "warning", kind: "unsupportedTypography", message, item: None, page: None });
     }
+    hyphenation::report(d, unhyphenated, &mut out);
     let (white_items, printed_frames) = white_overprint::printed(cache, d);
     for (item, parts) in white_text {
         // A frame PDF export leaves out (hidden, nonprinting, on a hidden or nonprintable layer,

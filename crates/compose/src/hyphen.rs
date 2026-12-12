@@ -160,6 +160,40 @@ fn is_indic_joiner(c: char) -> bool {
     )
 }
 
+/// The whitespace-delimited token of `text` around the bytes `word`: what [`keep_whole`] judges.
+pub fn token_around(text: &str, word: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let before = text.get(..word.start).and_then(|t| t.char_indices().rev().find(|(_, c)| c.is_whitespace()));
+    let start = before.map_or(0, |(i, c)| i.saturating_add(c.len_utf8()));
+    let end = text.get(word.end..).and_then(|t| t.find(char::is_whitespace)).map_or(text.len(), |i| word.end.saturating_add(i));
+    start..end
+}
+
+/// A character of the words hyphenation looks at.
+pub fn is_letter(c: char) -> bool {
+    c.is_alphabetic() || matches!(c, '\'' | '’')
+}
+
+/// Where the word that starts at item `i` ends. `item(k)` is the `k`th set glyph or character as
+/// `(character, continues the cluster before it, no_break)`, `None` past the last.
+/// `None`: no word starts at `i`.
+pub fn word_end(i: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) -> Option<usize> {
+    let (c, continues, no_break) = item(i)?;
+    if !is_letter(c) || continues || no_break {
+        return None;
+    }
+    let mut j = i.saturating_add(1);
+    while item(j).is_some_and(|(c, continues, no_break)| (is_letter(c) || continues || c == crate::shape::SOFT_HYPHEN) && !no_break) {
+        j = j.saturating_add(1);
+    }
+    Some(j)
+}
+
+/// Whether the word `i..j` has a discretionary hyphen in it or right before it, which replaces
+/// automatic hyphenation.
+pub fn discretionary(i: usize, j: usize, item: impl Fn(usize) -> Option<(char, bool, bool)>) -> bool {
+    (i.saturating_sub(1)..j).any(|k| item(k).is_some_and(|(c, ..)| c == crate::shape::SOFT_HYPHEN))
+}
+
 /// Unrestricted break points of one lowercase core (letters and `'` only, no leading/trailing `'`).
 fn core_breaks(core: &[char], lang: Lang) -> (Vec<usize>, Source) {
     let n = core.len();
