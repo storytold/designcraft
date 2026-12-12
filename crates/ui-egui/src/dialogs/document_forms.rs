@@ -133,6 +133,14 @@ impl Glyph for AppIcon {
 static PORTRAIT: AppIcon = AppIcon("orient-portrait");
 static LANDSCAPE: AppIcon = AppIcon("orient-landscape");
 
+/// The Portrait / Landscape segmented entries, with their standard orientation icons.
+pub(super) fn orientation_entries(lang: &str) -> [Entry<String>; 2] {
+    [
+        Entry::new("portrait".to_owned(), crate::i18n::tr(lang, "Portrait").to_owned()).icon(IconSpec::glyph(&PORTRAIT)),
+        Entry::new("landscape".to_owned(), crate::i18n::tr(lang, "Landscape").to_owned()).icon(IconSpec::glyph(&LANDSCAPE)),
+    ]
+}
+
 /// Bleed and Slug as InDesign lays them out: the row's name, the four edges and the link between them.
 const BLEED_COLUMNS: &[ColumnWidth] = &[
     ColumnWidth::Content,

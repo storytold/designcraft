@@ -500,6 +500,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
                 },
                 "contactSheet" => crate::dialogs::contact_sheet_dialog(app, fields),
                 "applyParent" => crate::dialogs::apply_parent_dialog(app, fields),
+                "newParent" | "parentOptions" => crate::dialogs::parent_dialog(app, id, fields),
                 "fittingOptions" => {
                     let mut d = crate::dialogs::Dialog::new(id, fields);
                     d.unit = app.session.active().map_or(designcraft_geom::Unit::Picas, |s| s.doc.settings.horizontal_units);

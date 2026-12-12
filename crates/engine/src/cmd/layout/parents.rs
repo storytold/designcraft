@@ -66,16 +66,136 @@ pub(super) fn parent_name_param(cmd: &str, p: &Value) -> Result<Option<String>> 
     Ok(Some(s.to_string()))
 }
 
-/// Layout › Pages › Parent Options: prefix, name and Based on Parent. A base that would make a
-/// cycle is refused.
+/// A parent spread page count parameter: a whole number from 1 to `MAX_SPREAD_PAGES`.
+pub(super) fn parent_pages_param(cmd: &str, p: &Value) -> Result<Option<usize>> {
+    let Some(v) = p.get("pages").filter(|v| !v.is_null()) else { return Ok(None) };
+    let max = designcraft_doc::build::MAX_SPREAD_PAGES;
+    let n = v
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| (1..=max).contains(n))
+        .ok_or_else(|| bad(cmd, format!("`pages` must be a whole number from 1 to {max}")))?;
+    Ok(Some(n))
+}
+
+/// A page dimension parameter (`width` or `height`) in points: finite, `0 < size ≤ 216 in`.
+fn parent_dim_param(cmd: &str, p: &Value, key: &str) -> Result<Option<f64>> {
+    let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+    let x = v
+        .as_f64()
+        .filter(|x| x.is_finite() && *x > 0.0 && *x <= 15552.0)
+        .ok_or_else(|| bad(cmd, format!("{key}: page size out of range (0 < size ≤ 216 in)")))?;
+    Ok(Some(x))
+}
+
+/// A named page-size preset from `PRESETS` (case-insensitive).
+fn parent_preset_param(cmd: &str, p: &Value) -> Result<Option<(f64, f64)>> {
+    let Some(v) = p.get("preset").filter(|v| !v.is_null()) else { return Ok(None) };
+    let name = v.as_str().ok_or_else(|| bad(cmd, "`preset` is text"))?.trim();
+    let pr = designcraft_doc::build::PRESETS
+        .iter()
+        .find(|pr| pr.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| bad(cmd, format!("unknown preset `{name}`")))?;
+    Ok(Some((pr.width, pr.height)))
+}
+
+/// An orientation parameter (`"portrait"` or `"landscape"`). Returns `Some(true)` for landscape.
+fn parent_orientation_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
+    let Some(v) = p.get("orientation").filter(|v| !v.is_null()) else { return Ok(None) };
+    let s = v.as_str().ok_or_else(|| bad(cmd, "`orientation` must be \"portrait\" or \"landscape\""))?;
+    if s.eq_ignore_ascii_case("portrait") {
+        Ok(Some(false))
+    } else if s.eq_ignore_ascii_case("landscape") {
+        Ok(Some(true))
+    } else {
+        Err(bad(cmd, "`orientation` must be \"portrait\" or \"landscape\""))
+    }
+}
+
+/// Layout › Pages › New Parent: prefix, name, Based on Parent, Number of Pages, Page Size and Orientation.
+pub(super) fn new_parent(s: &mut crate::Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "layout.parents.new";
+    let name = parent_name_param(CMD, p)?.unwrap_or_else(|| "Parent".into());
+    let prefix = parent_prefix_param(CMD, p)?;
+    let pages = parent_pages_param(CMD, p)?;
+    let preset = parent_preset_param(CMD, p)?;
+    let width = parent_dim_param(CMD, p, "width")?;
+    let height = parent_dim_param(CMD, p, "height")?;
+    let orientation = parent_orientation_param(CMD, p)?;
+    let base = parent_ref(CMD, &s.doc()?.doc, p.get("basedOn"))?.flatten();
+    s.edit(|d, _| {
+        let prefix = prefix.unwrap_or_else(|| d.next_parent_prefix());
+        let label = designcraft_doc::ParentInfo { prefix: prefix.clone(), name: name.clone(), based_on: None }.label();
+        if parent_label_taken(d, &label, None) {
+            return Err(bad(CMD, format!("a parent named {label} exists")));
+        }
+        let (mut w, mut h) = preset.unwrap_or((d.settings.page_width, d.settings.page_height));
+        if let Some(x) = width {
+            w = x;
+        }
+        if let Some(y) = height {
+            h = y;
+        }
+        if let Some(landscape) = orientation {
+            (w, h) = if landscape { (w.max(h), w.min(h)) } else { (w.min(h), w.max(h)) };
+        }
+        let count = pages.unwrap_or(if d.settings.facing_pages { 2 } else { 1 });
+        let src = d.page(0).cloned();
+        let (columns, margins) = src
+            .as_ref()
+            .map_or_else(|| (designcraft_doc::Columns::default(), designcraft_doc::Margins::uniform(36.0)), |p| (p.columns.clone(), p.margins));
+        let id = d.add_parent_with_pages(&prefix, &name, count, (w, h), columns, margins);
+        // Dragged column guides carry over to the parent pages they still fit, mirrored
+        // on the parent page across the spine from the first page.
+        if let (Some(src), Some(sp)) = (&src, d.parents.iter_mut().find(|x| x.id == id)) {
+            for pg in &mut std::sync::Arc::make_mut(sp).pages {
+                let columns = pg.columns_from(src);
+                if columns.valid_positions(pg.margin_rect().width()).is_some() {
+                    pg.columns.positions = columns.positions;
+                }
+            }
+        }
+        if let Some(info) = d.parents.iter_mut().find(|x| x.id == id).map(std::sync::Arc::make_mut).and_then(|x| x.parent.as_mut()) {
+            info.based_on = base;
+        }
+        Ok(json!({"id": id.0, "prefix": prefix}))
+    })
+}
+
+/// Target `(width, height)` for parent page `pg` given optional preset/width/height/orientation.
+fn resolved_parent_page_size(
+    pg: &designcraft_doc::Page,
+    preset: Option<(f64, f64)>,
+    width: Option<f64>,
+    height: Option<f64>,
+    orientation: Option<bool>,
+) -> (Option<f64>, Option<f64>) {
+    let mut w = width.or(preset.map(|p| p.0));
+    let mut h = height.or(preset.map(|p| p.1));
+    if let Some(landscape) = orientation {
+        let ew = w.unwrap_or(pg.width);
+        let eh = h.unwrap_or(pg.height);
+        (w, h) = if landscape { (Some(ew.max(eh)), Some(ew.min(eh))) } else { (Some(ew.min(eh)), Some(ew.max(eh))) };
+    }
+    (w, h)
+}
+
+/// Layout › Pages › Parent Options: prefix, name, Based on Parent, Number of Pages, Page Size and Orientation.
+/// A base that would make a cycle is refused.
 pub(super) fn parent_options(s: &mut crate::Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layout.parents.options";
     let prefix = parent_prefix_param(CMD, p)?;
     let name = parent_name_param(CMD, p)?;
+    let pages = parent_pages_param(CMD, p)?;
+    let preset = parent_preset_param(CMD, p)?;
+    let width = parent_dim_param(CMD, p, "width")?;
+    let height = parent_dim_param(CMD, p, "height")?;
+    let orientation = parent_orientation_param(CMD, p)?;
     let d = &s.doc()?.doc;
     let Some(Some(id)) = parent_ref(CMD, d, p.get("parent"))? else { return Err(bad(CMD, "`parent` names the parent to change")) };
     let pi = d.parent_index(id).ok_or_else(|| bad(CMD, format!("no parent with id {}", id.0)))?;
-    let info = d.parents.get(pi).and_then(|x| x.parent.clone()).ok_or_else(|| bad(CMD, "no such parent"))?;
+    let sp = d.parents.get(pi).ok_or_else(|| bad(CMD, "no such parent"))?;
+    let info = sp.parent.clone().ok_or_else(|| bad(CMD, "no such parent"))?;
     let base = match parent_ref(CMD, d, p.get("basedOn"))? {
         Some(b) => b,
         None => info.based_on,
@@ -101,15 +221,63 @@ pub(super) fn parent_options(s: &mut crate::Session, p: &Value) -> Result<Value>
         "name": new.name,
         "basedOn": base.and_then(|b| d.parent_index(b)).and_then(|i| label(d, i)),
     });
-    if new == info {
+    let pages_changed = pages.is_some_and(|n| n != sp.pages.len());
+    let has_size_param = preset.is_some() || width.is_some() || height.is_some() || orientation.is_some();
+    let size_changed = has_size_param
+        && sp.pages.iter().any(|pg| {
+            let (tw, th) = resolved_parent_page_size(pg, preset, width, height, orientation);
+            tw.is_some_and(|w| (pg.width - w).abs() > 1e-6) || th.is_some_and(|h| (pg.height - h).abs() > 1e-6)
+        });
+    if new == info && !pages_changed && !size_changed {
         return Ok(out);
     }
-    if parent_label_taken(d, &new.label(), Some(pi)) {
+    if new != info && parent_label_taken(d, &new.label(), Some(pi)) {
         return Err(bad(CMD, format!("a parent named {} exists", new.label())));
     }
-    s.edit(|d, _| {
-        let info = d.parents.get_mut(pi).map(std::sync::Arc::make_mut).and_then(|x| x.parent.as_mut()).ok_or_else(|| bad(CMD, "no such parent"))?;
-        *info = new;
+    s.edit(|d, sel| {
+        if let Some(cur) = d.parents.get_mut(pi).map(std::sync::Arc::make_mut).and_then(|x| x.parent.as_mut()) {
+            *cur = new;
+        } else {
+            return Err(bad(CMD, "no such parent"));
+        }
+        if let Some(count) = pages {
+            d.set_parent_page_count(id, count)?;
+            sel.items.retain(|i| d.item(*i).is_some());
+            if sel.items.is_empty() {
+                sel.content = false;
+            }
+            sel.anchors.retain(|(i, _, _)| d.item(*i).is_some());
+            sel.key = sel.key.filter(|i| d.item(*i).is_some());
+            sel.text = sel.text.filter(|t| d.story(t.story).is_some()).map(|mut t| {
+                if t.frame.is_some_and(|f| d.item(f).is_none()) {
+                    t.frame = None;
+                }
+                t
+            });
+            sel.cells = sel.cells.filter(|c| d.story(c.story).is_some());
+            sel.anchored = sel.anchored.filter(|a| d.story(a.story).is_some());
+            sel.guides.retain(|g| g.spread != designcraft_doc::SpreadRef::Parent(pi) || g.page < count);
+            if sel.parent_page.is_some_and(|(sid, qi)| sid == id && qi >= count) {
+                sel.parent_page = Some((id, count - 1));
+            }
+        }
+        if has_size_param {
+            let mut resized = false;
+            let n = d.parents.get(pi).map_or(0, |x| x.pages.len());
+            for qi in 0..n {
+                let Some(pg) = d.parents.get(pi).and_then(|x| x.pages.get(qi)) else { continue };
+                let (tw, th) = resolved_parent_page_size(pg, preset, width, height, orientation);
+                let rw = tw.filter(|w| (pg.width - *w).abs() > 1e-6);
+                let rh = th.filter(|h| (pg.height - *h).abs() > 1e-6);
+                if rw.is_some() || rh.is_some() {
+                    super::pages::resize_spread_page(d, designcraft_doc::SpreadRef::Parent(pi), qi, rw, rh, 0);
+                    resized = true;
+                }
+            }
+            if resized {
+                d.sync_parent_margins();
+            }
+        }
         Ok(out)
     })
 }
@@ -705,5 +873,194 @@ mod parent_base_tests {
         let d = &s.doc().unwrap().doc;
         assert_eq!(d.parents[0].parent.as_ref().unwrap().based_on, None);
         assert_eq!(d.parents[1].parent.as_ref().unwrap().based_on, Some(a));
+    }
+
+    #[test]
+    fn new_parent_accepts_page_count_preset_custom_size_and_orientation() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": true})).unwrap();
+
+        let cover = s
+            .execute("layout.parents.new", &json!({"prefix": "C", "name": "Cover", "pages": 3, "preset": "A4", "orientation": "landscape"}))
+            .unwrap();
+        let cover_id = designcraft_doc::SpreadId(cover["id"].as_u64().unwrap());
+        let d = &s.doc().unwrap().doc;
+        let sp = &d.parents[d.parent_index(cover_id).unwrap()];
+        assert_eq!(sp.pages.len(), 3);
+        assert_eq!(
+            sp.pages.iter().map(|p| p.side).collect::<Vec<_>>(),
+            vec![designcraft_doc::PageSide::Left, designcraft_doc::PageSide::Right, designcraft_doc::PageSide::Right]
+        );
+        let a4 = designcraft_doc::build::PRESETS.iter().find(|p| p.name == "A4").unwrap();
+        for (i, pg) in sp.pages.iter().enumerate() {
+            assert!(pg.width > pg.height, "landscape page {i}");
+            assert!((pg.width - a4.height).abs() < 1e-6 && (pg.height - a4.width).abs() < 1e-6);
+        }
+        assert!((sp.pages[1].x - sp.pages[0].width).abs() < 1e-6);
+        assert!((sp.pages[2].x - (sp.pages[0].width + sp.pages[1].width)).abs() < 1e-6);
+
+        let spine = s.execute("layout.parents.new", &json!({"prefix": "S", "name": "Spine", "pages": 1, "width": 36.0, "height": 792.0})).unwrap();
+        let spine_id = designcraft_doc::SpreadId(spine["id"].as_u64().unwrap());
+        let d = &s.doc().unwrap().doc;
+        let sp = &d.parents[d.parent_index(spine_id).unwrap()];
+        assert_eq!(sp.pages.len(), 1);
+        assert_eq!(sp.pages[0].side, designcraft_doc::PageSide::Single);
+        assert_eq!((sp.pages[0].width, sp.pages[0].height), (36.0, 792.0));
+
+        let undo = s.doc().unwrap().history.undo.len();
+        let parent_count = s.doc().unwrap().doc.parents.len();
+        for bad in [
+            json!({"pages": 0}),
+            json!({"pages": 11}),
+            json!({"pages": 1.5}),
+            json!({"pages": "2"}),
+            json!({"preset": "NoSuchPreset"}),
+            json!({"width": 0}),
+            json!({"width": -10}),
+            json!({"height": 20000}),
+            json!({"width": "wide"}),
+            json!({"orientation": "diagonal"}),
+        ] {
+            assert!(s.execute("layout.parents.new", &bad).is_err(), "{bad}");
+            assert_eq!(s.doc().unwrap().history.undo.len(), undo, "{bad}");
+            assert_eq!(s.doc().unwrap().doc.parents.len(), parent_count, "{bad}");
+        }
+    }
+
+    #[test]
+    fn parent_options_changes_page_count_size_and_orientation_in_one_undo_step() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": true})).unwrap();
+        let b_id = designcraft_doc::SpreadId(s.execute("layout.parents.new", &json!({"prefix": "B"})).unwrap()["id"].as_u64().unwrap());
+        let left_item = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 1}, "rect": [40, 40, 200, 120]})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let right_item = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 1}, "rect": [660, 40, 820, 120]})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        s.execute("layout.selectParentPage", &json!({"parent": b_id.0, "page": 1})).unwrap();
+
+        let undo_before = s.doc().unwrap().history.undo.len();
+        s.execute("layout.parents.options", &json!({"parent": b_id.0, "pages": 1, "preset": "A5", "orientation": "landscape"})).unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo_before + 1);
+        assert_eq!(s.doc().unwrap().selection.parent_page, Some((b_id, 0)), "selection clamped to surviving page");
+
+        let a5 = designcraft_doc::build::PRESETS.iter().find(|p| p.name == "A5").unwrap();
+        let d = &s.doc().unwrap().doc;
+        let sp = &d.parents[1];
+        assert_eq!(sp.pages.len(), 1);
+        assert_eq!(sp.pages[0].side, designcraft_doc::PageSide::Single);
+        assert!((sp.pages[0].width - a5.height).abs() < 1e-6 && (sp.pages[0].height - a5.width).abs() < 1e-6);
+        assert!(d.item(designcraft_doc::ItemId(left_item)).is_some(), "surviving page keeps its item");
+        assert!(d.item(designcraft_doc::ItemId(right_item)).is_none(), "removed page item is deleted");
+
+        // No-op with identical values adds no undo entry.
+        let undo_after = s.doc().unwrap().history.undo.len();
+        s.execute("layout.parents.options", &json!({"parent": b_id.0, "pages": 1, "orientation": "landscape"})).unwrap();
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo_after);
+
+        // One undo step restores both pages, their items and original size.
+        s.execute("edit.undo", &json!({})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.parents[1].pages.len(), 2);
+        assert!(d.item(designcraft_doc::ItemId(left_item)).is_some());
+        assert!(d.item(designcraft_doc::ItemId(right_item)).is_some());
+
+        // Growing to 3 pages and flipping orientation per-page on mixed sizes keeps distinct sizes.
+        s.execute("layout.parents.options", &json!({"parent": b_id.0, "pages": 3})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.parents[1].pages.len(), 3);
+        s.execute("layout.parentPageSize", &json!({"parent": b_id.0, "page": 0, "width": 200.0, "height": 500.0})).unwrap();
+        s.execute("layout.parents.options", &json!({"parent": b_id.0, "orientation": "landscape"})).unwrap();
+        let sp = &s.doc().unwrap().doc.parents[1];
+        assert_eq!((sp.pages[0].width, sp.pages[0].height), (500.0, 200.0));
+        assert!(sp.pages[1].width > sp.pages[1].height && sp.pages[1].width > sp.pages[0].width);
+    }
+
+    #[test]
+    fn parent_options_shrink_reconciles_deleted_object_and_text_selections() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": true})).unwrap();
+        let a_id = s.doc().unwrap().doc.parents[0].id.0;
+        let keep_id = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [40, 40, 200, 120]})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let drop_id = s
+            .execute(
+                "frame.create",
+                &json!({"spread": {"kind": "parent", "index": 0}, "rect": [660, 40, 820, 120], "content": "text", "text": "hello"}),
+            )
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let drop_story = s.doc().unwrap().doc.item(designcraft_doc::ItemId(drop_id)).unwrap().text_frame().unwrap().story;
+
+        // Selecting both a surviving and a dropped item keeps only the live one so transform.move succeeds.
+        s.execute("selection.set", &json!({"ids": [keep_id, drop_id]})).unwrap();
+        s.execute("layout.parents.options", &json!({"parent": a_id, "pages": 1})).unwrap();
+        assert_eq!(s.doc().unwrap().selection.items, vec![designcraft_doc::ItemId(keep_id)]);
+        s.execute("transform.move", &json!({"dx": 10.0, "dy": 5.0})).unwrap();
+
+        // A text caret in a deleted page's last-frame story is cleared when shrinking.
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.doc_mut().unwrap().selection.text =
+            Some(designcraft_doc::TextSel { story: drop_story, anchor: 0, focus: 0, frame: Some(designcraft_doc::ItemId(drop_id)), cell: None });
+        s.execute("layout.parents.options", &json!({"parent": a_id, "pages": 1})).unwrap();
+        assert!(s.doc().unwrap().selection.text.is_none(), "deleted story text selection must be cleared");
+    }
+
+    #[test]
+    fn parent_options_bulk_resize_keeps_pasteboard_items_aligned() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": true, "width": 612.0, "height": 792.0})).unwrap();
+        let a_id = s.doc().unwrap().doc.parents[0].id.0;
+        let on_page = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [20.0, 40.0, 80.0, 100.0]})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let pasteboard = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [-80.0, 40.0, -20.0, 100.0]})).unwrap()
+            ["id"]
+            .as_u64()
+            .unwrap();
+        let before_page_x = s.doc().unwrap().doc.parents[0].pages[0].x;
+        let before_pb_offset = s.doc().unwrap().doc.item(designcraft_doc::ItemId(pasteboard)).unwrap().bounds().center().x - before_page_x;
+        let before_on_offset = s.doc().unwrap().doc.item(designcraft_doc::ItemId(on_page)).unwrap().bounds().center().x - before_page_x;
+
+        s.execute("layout.parents.options", &json!({"parent": a_id, "width": 300.0})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let after_page_x = d.parents[0].pages[0].x;
+        assert!((after_page_x - 312.0).abs() < 1e-6, "left page shifts to keep spine: {after_page_x}");
+        let after_pb_offset = d.item(designcraft_doc::ItemId(pasteboard)).unwrap().bounds().center().x - after_page_x;
+        let after_on_offset = d.item(designcraft_doc::ItemId(on_page)).unwrap().bounds().center().x - after_page_x;
+        assert!((after_on_offset - before_on_offset).abs() < 1e-6, "on-page item keeps offset");
+        assert!((after_pb_offset - before_pb_offset).abs() < 1e-6, "pasteboard item keeps offset: {after_pb_offset} vs {before_pb_offset}");
+    }
+
+    #[test]
+    fn parent_resize_overlapping_pages_prefers_finite_page_over_outer_fallback() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": true})).unwrap();
+        let a_id = s.doc().unwrap().doc.parents[0].id.0;
+        // Overlapping imported-style pages: page 0 at [100, 200] listed before page 1 at [0, 300].
+        s.edit(|d, _| {
+            let sp = std::sync::Arc::make_mut(&mut d.parents[0]);
+            sp.pages[0].x = 100.0;
+            sp.pages[0].width = 100.0;
+            sp.pages[0].side = designcraft_doc::PageSide::Single;
+            sp.pages[1].x = 0.0;
+            sp.pages[1].width = 300.0;
+            sp.pages[1].side = designcraft_doc::PageSide::Single;
+            Ok(())
+        })
+        .unwrap();
+        let on_b = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [230.0, 40.0, 270.0, 100.0]})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let before_b_offset =
+            s.doc().unwrap().doc.item(designcraft_doc::ItemId(on_b)).unwrap().bounds().center().x - s.doc().unwrap().doc.parents[0].pages[1].x;
+
+        s.execute("layout.parentPageSize", &json!({"parent": a_id, "page": 0, "width": 150.0})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let after_b_offset = d.item(designcraft_doc::ItemId(on_b)).unwrap().bounds().center().x - d.parents[0].pages[1].x;
+        assert!((after_b_offset - before_b_offset).abs() < 1e-6, "item on B follows B, not A: {after_b_offset} vs {before_b_offset}");
     }
 }

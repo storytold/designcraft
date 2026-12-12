@@ -1076,12 +1076,44 @@ pub(crate) fn open_layout_options(app: &mut DesignApp, doc: &designcraft_doc::Do
     ));
 }
 
-/// Parent Options… for parent `id`: prefix, name and Based on Parent.
+/// New Parent… dialog: next free prefix, Name, Based on Parent, Number of Pages and Page Size.
+pub(crate) fn open_new_parent(app: &mut DesignApp) {
+    let Some(st) = app.session.active() else { return };
+    let doc = &st.doc;
+    let units = doc.settings.horizontal_units;
+    let bases: Vec<serde_json::Value> =
+        doc.parents.iter().filter_map(|p| p.parent.as_ref().map(|i| json!([p.id.0.to_string(), i.label()]))).collect();
+    let pages = if doc.settings.facing_pages { 2 } else { 1 };
+    let mut d = crate::dialogs::Dialog::new(
+        "newParent",
+        json!({
+            "prefix": doc.next_parent_prefix(),
+            "name": "Parent",
+            "basedOn": "",
+            "bases": bases,
+            "pages": pages,
+            "units": units,
+        }),
+    );
+    d.unit = units;
+    d.document = Some((st.uid, st.identity_epoch));
+    crate::dialogs::set_exact_measure(&mut d, "width", doc.settings.page_width);
+    crate::dialogs::set_exact_measure(&mut d, "height", doc.settings.page_height);
+    app.ui.dialog = Some(d);
+}
+
+/// Parent Options… for parent `id`: prefix, name, Based on Parent, Number of Pages and Page Size.
 pub(crate) fn open_parent_options(app: &mut DesignApp, doc: &designcraft_doc::Document, id: SpreadId) {
-    let Some(info) = doc.parent_index(id).and_then(|i| doc.parents.get(i)).and_then(|p| p.parent.as_ref()) else { return };
+    let Some(sp) = doc.parent_index(id).and_then(|i| doc.parents.get(i)) else { return };
+    let Some(info) = sp.parent.as_ref() else { return };
+    let units = doc.settings.horizontal_units;
     let bases: Vec<serde_json::Value> =
         doc.parents.iter().filter(|p| p.id != id).filter_map(|p| p.parent.as_ref().map(|i| json!([p.id.0.to_string(), i.label()]))).collect();
-    app.ui.dialog = Some(crate::dialogs::Dialog::new(
+    let pages = sp.pages.len().max(1);
+    let uniform_size = sp.pages.first().and_then(|p0| {
+        sp.pages.iter().all(|p| (p.width - p0.width).abs() < 0.01 && (p.height - p0.height).abs() < 0.01).then_some((p0.width, p0.height))
+    });
+    let mut d = crate::dialogs::Dialog::new(
         "parentOptions",
         json!({
             "parent": id.0,
@@ -1089,8 +1121,27 @@ pub(crate) fn open_parent_options(app: &mut DesignApp, doc: &designcraft_doc::Do
             "name": info.name,
             "basedOn": info.based_on.map(|b| b.0.to_string()).unwrap_or_default(),
             "bases": bases,
+            "pages": pages,
+            "pagesShown": pages,
+            "units": units,
         }),
-    ));
+    );
+    d.unit = units;
+    d.document = app.session.active().map(|st| (st.uid, st.identity_epoch));
+    if let Some((w, h)) = uniform_size {
+        crate::dialogs::set_exact_measure(&mut d, "width", w);
+        crate::dialogs::set_exact_measure(&mut d, "height", h);
+    } else {
+        d.fields.insert("width".into(), json!(""));
+        d.fields.insert("height".into(), json!(""));
+    }
+    if let Some(w) = d.fields.get("width").cloned() {
+        d.fields.insert("widthShown".into(), w);
+    }
+    if let Some(h) = d.fields.get("height").cloned() {
+        d.fields.insert("heightShown".into(), h);
+    }
+    app.ui.dialog = Some(d);
 }
 
 /// The parent selected in the parents list, when it belongs to the active document.
