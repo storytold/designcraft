@@ -4322,3 +4322,31 @@ fn control_bar_dock_command_workspaces_preferences_and_control_channel() {
     assert_eq!(call(&mut app, "ui.set", json!({"controlBarDock": "side"}))["ok"], json!(false));
     assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
 }
+
+#[test]
+fn ui_set_preserves_control_bar_dock_error_when_combined_with_close_panel() {
+    use crate::ControlBarDock;
+    let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let call = |app: &mut crate::DesignApp, params: Value| {
+        let (req, _) = crate::control::ControlRequest::new("ui.set", params);
+        match crate::control::handle(app, &ctx, &req) {
+            crate::control::Outcome::Done(v) => v,
+            crate::control::Outcome::Screenshot { .. } => panic!("unexpected screenshot"),
+        }
+    };
+
+    assert_eq!(call(&mut app, json!({"controlBarDock": "bottom", "panel": "properties"}))["ok"], json!(true));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+    assert_eq!(app.ui.docking_opened.as_deref(), Some("properties"));
+
+    // Invalid controlBarDock must fail the combined request and not let closePanel overwrite it with ok:true.
+    assert_eq!(call(&mut app, json!({"controlBarDock": "left", "closePanel": true}))["ok"], json!(false));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Bottom);
+    assert_eq!(app.ui.docking_opened.as_deref(), Some("properties"));
+
+    // Valid combined request still updates both the dock and closes the opened panel.
+    assert_eq!(call(&mut app, json!({"controlBarDock": "top", "closePanel": true}))["ok"], json!(true));
+    assert_eq!(app.ui.control_bar_dock, ControlBarDock::Top);
+    assert!(app.ui.docking_opened.is_none());
+}

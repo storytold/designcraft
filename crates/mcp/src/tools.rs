@@ -412,7 +412,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "Set UI state",
             &app_only(
                 "Change UI state: panel to open or close, brightness, status text, rulers/guides/frameEdges/baselineGrid/documentGrid/textThreads/linkBadge, \
-                 Control bar, dock expanded, screenMode, zoom, page (1-based), fit (page|spread).",
+                 Control bar (and dock position: top|bottom), dock expanded, screenMode, zoom, page (1-based), fit (page|spread).",
             ),
             obj(
                 json!({
@@ -423,6 +423,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "linkBadge": boolean("Show the badge on linked graphics' frames (View › Extras › Show/Hide Link Badge)"),
                     "status": string("Status bar text"),
                     "controlBar": boolean("Show the Control bar"),
+                    "controlBarDock": {"type": "string", "enum": ["top", "bottom"], "description": "Dock the Control bar at the top or bottom of the window"},
                     "closePanel": boolean("Close the panel that is showing"),
                     "dockExpanded": boolean("Expand the panel dock (false: icons only)"),
                     "screenMode": {"type": "string", "enum": ["normal", "preview", "bleed", "slug", "presentation"]},

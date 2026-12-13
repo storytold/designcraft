@@ -308,14 +308,14 @@ fn control_click(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest)
     ok(Value::Null)
 }
 
-fn control_ui_set(app: &mut DesignApp, p: &Value) -> Outcome {
+fn control_ui_set(app: &mut DesignApp, p: &Value) -> Result<Value, String> {
     let s = |k: &str| p.get(k).and_then(Value::as_str);
-    let mut r = Ok(Value::Null);
+    let mut r = Value::Null;
     if let Some(b) = s("brightness") {
-        r = app.run("window.brightness", json!({"brightness": b}));
+        r = app.run("window.brightness", json!({"brightness": b}))?;
     }
     if let Some(pn) = s("panel") {
-        r = app.run("window.panel", json!({"panel": pn}));
+        r = app.run("window.panel", json!({"panel": pn}))?;
     }
     if let Some(st) = s("status") {
         app.ui.status = st.to_string();
@@ -340,35 +340,36 @@ fn control_ui_set(app: &mut DesignApp, p: &Value) -> Outcome {
                 _ => app.ui.text_threads,
             };
             if cur != want {
-                r = app.run(flag, json!({}));
+                r = app.run(flag, json!({}))?;
             }
         }
     }
     if let Some(m) = s("screenMode") {
-        r = app.run("view.screenMode", json!({"mode": m}));
+        r = app.run("view.screenMode", json!({"mode": m}))?;
     }
     if let Some(z) = p.get("zoom").and_then(Value::as_f64) {
-        r = app.run("view.zoom", json!({"zoom": z}));
+        r = app.run("view.zoom", json!({"zoom": z}))?;
     }
     if let Some(pg) = p.get("page").and_then(Value::as_u64) {
         crate::canvas::go_to_page(app, (pg as usize).saturating_sub(1));
     }
     if let Some(f) = s("fit") {
-        r = app.run(if f == "page" { "view.fitPage" } else { "view.fitSpread" }, json!({}));
+        r = app.run(if f == "page" { "view.fitPage" } else { "view.fitSpread" }, json!({}))?;
     }
     if let Some(v) = p.get("controlBar").and_then(Value::as_bool) {
         app.ui.control_bar = v;
     }
     if let Some(dock) = p.get("controlBarDock").filter(|v| !v.is_null()) {
-        r = app.run("window.controlBarDock", json!({"dock": dock}));
+        r = app.run("window.controlBarDock", json!({"dock": dock}))?;
     }
     if p.get("closePanel").is_some() {
-        r = crate::panel_docking::close_visible(app).map(|_| Value::Null);
+        crate::panel_docking::close_visible(app)?;
+        r = Value::Null;
     }
     if let Some(v) = p.get("dockExpanded").and_then(Value::as_bool) {
-        r = crate::panel_docking::set_iconic(app, !v);
+        r = crate::panel_docking::set_iconic(app, !v)?;
     }
-    wrap(r)
+    Ok(r)
 }
 
 fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
@@ -476,7 +477,7 @@ fn handle_request(app: &mut DesignApp, ctx: &egui::Context, req: &ControlRequest
             ctx.request_repaint();
             ok(Value::Null)
         }
-        "ui.set" => control_ui_set(app, p),
+        "ui.set" => wrap(control_ui_set(app, p)),
         "ui.dialog.set" => match app.ui.dialog.as_mut() {
             Some(d) => {
                 let Some(f) = s("field") else { return err("missing `field`") };
