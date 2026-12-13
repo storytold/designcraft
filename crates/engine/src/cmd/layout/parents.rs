@@ -263,6 +263,8 @@ pub(super) fn parent_options(s: &mut crate::Session, p: &Value) -> Result<Value>
         }
         if has_size_param {
             let mut resized = false;
+            let sr = designcraft_doc::SpreadRef::Parent(pi);
+            let item_pages = super::pages::spread_item_pages(d, sr);
             let n = d.parents.get(pi).map_or(0, |x| x.pages.len());
             for qi in 0..n {
                 let Some(pg) = d.parents.get(pi).and_then(|x| x.pages.get(qi)) else { continue };
@@ -270,7 +272,7 @@ pub(super) fn parent_options(s: &mut crate::Session, p: &Value) -> Result<Value>
                 let rw = tw.filter(|w| (pg.width - *w).abs() > 1e-6);
                 let rh = th.filter(|h| (pg.height - *h).abs() > 1e-6);
                 if rw.is_some() || rh.is_some() {
-                    super::pages::resize_spread_page(d, designcraft_doc::SpreadRef::Parent(pi), qi, rw, rh, 0);
+                    super::pages::resize_spread_page_with_owners(d, sr, qi, (rw, rh), 0, &item_pages);
                     resized = true;
                 }
             }
@@ -1099,5 +1101,73 @@ mod parent_base_tests {
         let after_offset = after_cx - d.parents[0].pages[1].x;
         assert!((after_cx - 100.0).abs() < 1e-6, "gap item moves with page 1: {after_cx}");
         assert!((after_offset - before_offset).abs() < 1e-6, "gap item keeps offset to page 1: {after_offset} vs {before_offset}");
+    }
+
+    #[test]
+    fn parent_options_bulk_resize_preserves_item_ownership_across_pages() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": true})).unwrap();
+        let a_id = s.doc().unwrap().doc.parents[0].id.0;
+        s.execute("layout.parents.options", &json!({"parent": a_id, "pages": 3})).unwrap();
+        s.edit(|d, _| {
+            let sp = std::sync::Arc::make_mut(&mut d.parents[0]);
+            for (pg, (x, w)) in sp.pages.iter_mut().zip([(0.0, 300.0), (300.0, 50.0), (350.0, 50.0)]) {
+                pg.x = x;
+                pg.width = w;
+                pg.side = designcraft_doc::PageSide::Single;
+                pg.liquid = designcraft_doc::LiquidRule::Off;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let on_p0 = s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [265.0, 40.0, 285.0, 100.0]})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let right_pb =
+            s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [440.0, 40.0, 460.0, 100.0]})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+
+        s.execute("layout.parents.options", &json!({"parent": a_id, "width": 150.0})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let xs: Vec<f64> = d.parents[0].pages.iter().map(|pg| pg.x).collect();
+        assert_eq!(xs, vec![0.0, 150.0, 300.0]);
+        let p0_cx = d.item(designcraft_doc::ItemId(on_p0)).unwrap().bounds().center().x;
+        let pb_cx = d.item(designcraft_doc::ItemId(right_pb)).unwrap().bounds().center().x;
+        assert!((p0_cx - 275.0).abs() < 1e-6, "page 0 item must stay at 275: {p0_cx}");
+        assert!((pb_cx - 400.0).abs() < 1e-6, "right pasteboard item must keep offset to page 2: {pb_cx}");
+
+        // Liquid rules on later pages must not capture items owned by earlier pages after earlier pages shrink.
+        let mut s2 = crate::Session::new();
+        s2.execute("file.new", &json!({"pages": 2, "facingPages": true})).unwrap();
+        let b_id = s2.doc().unwrap().doc.parents[0].id.0;
+        s2.edit(|d, _| {
+            let sp = std::sync::Arc::make_mut(&mut d.parents[0]);
+            sp.pages[0].x = 0.0;
+            sp.pages[0].width = 300.0;
+            sp.pages[0].side = designcraft_doc::PageSide::Single;
+            sp.pages[0].liquid = designcraft_doc::LiquidRule::Off;
+            sp.pages[1].x = 300.0;
+            sp.pages[1].width = 300.0;
+            sp.pages[1].side = designcraft_doc::PageSide::Single;
+            sp.pages[1].liquid = designcraft_doc::LiquidRule::ReCenter;
+            Ok(())
+        })
+        .unwrap();
+        let on_first =
+            s2.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [240.0, 40.0, 260.0, 100.0]})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        let on_second = s2.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [440.0, 40.0, 460.0, 100.0]})).unwrap()
+            ["id"]
+            .as_u64()
+            .unwrap();
+
+        s2.execute("layout.parents.options", &json!({"parent": b_id, "width": 150.0})).unwrap();
+        let d2 = &s2.doc().unwrap().doc;
+        let first_cx = d2.item(designcraft_doc::ItemId(on_first)).unwrap().bounds().center().x;
+        let second_cx = d2.item(designcraft_doc::ItemId(on_second)).unwrap().bounds().center().x;
+        assert!((first_cx - 250.0).abs() < 1e-6, "page 0 item must not reflow under page 1 liquid rule: {first_cx}");
+        assert!((second_cx - 225.0).abs() < 1e-6, "page 1 item should re-center at 225: {second_cx}");
     }
 }
