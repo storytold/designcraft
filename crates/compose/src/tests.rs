@@ -1594,6 +1594,75 @@ fn bottom_aligned_table_stops_above_stationary_anchored_wrap() {
     assert!(tb.rect.y0 > 30.0, "table {:?} stayed near top instead of sitting above stationary wrap", tb.rect);
 }
 
+/// An anchor-relative object with `keep_within_column` stops moving once clamped at the column
+/// bottom, so a Bottom-aligned table after its anchor stops above the clamped wrap while still
+/// moving down past any space left above it.
+#[test]
+fn bottom_aligned_table_respects_keep_within_column_anchored_wrap() {
+    use designcraft_doc::anchored::AnchorRelative as R;
+    use designcraft_doc::{StartParagraph, VerticalJustification::Bottom};
+    let run = |obj_h: f64, y_offset: f64| {
+        let (mut d, sid, fid) = doc_with("Anchor", Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = Bottom;
+        let lid = d.default_layer();
+        let (fid2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(250.0, 0.0, 450.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+        d.thread(fid, fid2).unwrap();
+        let mut anchored = designcraft_doc::Item::new(
+            ItemId(d.alloc()),
+            lid,
+            designcraft_doc::Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 120.0, obj_h)),
+        );
+        anchored.wrap.mode = WrapMode::BoundingBox;
+        anchored.wrap.side = WrapSide::BothSides;
+        let pos = designcraft_doc::AnchorPosition::Custom {
+            x_relative: R::TextFrame,
+            y_relative: R::Anchor,
+            x_offset: 0.0,
+            y_offset,
+            object_point: 0,
+            ref_point: 0,
+            keep_within_column: true,
+            spine_relative: false,
+        };
+        let mut table = designcraft_doc::Table::new(95, 1, 1, 0, 0, 100.0);
+        table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        table.rows[0].height = 20.0;
+        {
+            let st = d.story_mut(sid).unwrap();
+            st.insert_object(st.len(), designcraft_doc::AnchoredObject::new(anchored, pos));
+            st.insert_table(st.len(), table);
+            st.paras[2].para.start_paragraph = Some(StartParagraph::NextFrame);
+        }
+        let mut side = designcraft_doc::Item::new(
+            ItemId(d.alloc()),
+            lid,
+            designcraft_doc::Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(Rect::new(150.0, 0.0, 200.0, 20.0)),
+        );
+        side.wrap.mode = WrapMode::BoundingBox;
+        side.wrap.side = WrapSide::BothSides;
+        d.insert_item(SpreadRef::Doc(0), side, None).unwrap();
+
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        let ft = cs.frame(fid).unwrap();
+        (ft.objects[0].origin.y, ft.tables[0].rect)
+    };
+
+    // Case 1: 30 pt object with y_offset=100 stays clamped at y=70..100; 20 pt table stops above y=70.
+    let (pinned_y, pinned_tb) = run(30.0, 100.0);
+    assert!((pinned_y - 70.0).abs() < 1e-3, "expected clamped object at y=70, got {pinned_y}");
+    assert!(pinned_tb.y1 <= 70.0 + 1e-3, "table {:?} overlapped pinned object at y=70..100", pinned_tb);
+    assert!(pinned_tb.y0 > 30.0, "table {:?} stayed near top instead of sitting above pinned wrap", pinned_tb);
+
+    // Case 2: 20 pt object with y_offset=25 moves with anchor until clamped at y=80..100; table clears
+    // the initial wrap position (~y=37..57) and stops above y=80.
+    let (clamped_y, moved_tb) = run(20.0, 25.0);
+    assert!((clamped_y - 80.0).abs() < 1e-3, "expected clamped object at y=80, got {clamped_y}");
+    assert!(moved_tb.y1 > 65.0 && moved_tb.y1 <= 80.0 + 1e-3, "table {:?} failed to advance above y=80 clamp", moved_tb);
+}
+
 /// A gutter-only wrap in a multi-column frame misses individual physical columns yet still
 /// intersects a spanning paragraph, so wrap-aware Bottom alignment must reflow around it.
 #[test]

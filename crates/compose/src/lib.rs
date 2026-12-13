@@ -8038,20 +8038,41 @@ fn tables_match_target(trial_ft: &FrameText, t: &ColTarget<'_>, t_last_para: &mu
     t_tables == t.table_frags.len()
 }
 
-fn exclusion_moves_with_col(ft: &FrameText, col_idx: usize, spanned: bool, anchors: &[usize], e: &Exclusion) -> bool {
+/// Returns `None` when `e` belongs to an unclamped own-story anchored object moving freely with
+/// this column (skipped during Bottom/Center validation, matching `wrap_rooms`), or `Some(shift_y)`
+/// giving the candidate vertical displacement from `e`'s previous-pass position (`0.0` for fixed
+/// exclusions, `cand_y - prev_y` for `keep_within_column` anchor-relative objects).
+fn exclusion_fixed_shift_y(f: &FrameSpec, ft: &FrameText, col_idx: usize, spanned: bool, anchors: &[usize], e: &Exclusion) -> Option<f64> {
     let Some(after) = e.after else {
-        return false;
+        return Some(0.0);
     };
-    ft.objects.iter().any(|o| {
-        anchors.get(o.index) == Some(&after)
-            && ft.lines.get(o.line).is_some_and(|l| spanned || l.column as usize == col_idx)
-            && matches!(
-                &o.object.position,
-                designcraft_doc::AnchorPosition::Inline { .. }
-                    | designcraft_doc::AnchorPosition::AboveLine { .. }
-                    | designcraft_doc::AnchorPosition::Custom { y_relative: designcraft_doc::anchored::AnchorRelative::Anchor, .. }
-            )
-    })
+    let Some(o) = ft
+        .objects
+        .iter()
+        .find(|o| anchors.get(o.index) == Some(&after) && ft.lines.get(o.line).is_some_and(|l| spanned || l.column as usize == col_idx))
+    else {
+        return Some(0.0);
+    };
+    match &o.object.position {
+        designcraft_doc::AnchorPosition::Inline { .. } | designcraft_doc::AnchorPosition::AboveLine { .. } => None,
+        designcraft_doc::AnchorPosition::Custom { y_relative, keep_within_column, y_offset, object_point, .. }
+            if *y_relative == designcraft_doc::anchored::AnchorRelative::Anchor =>
+        {
+            if !keep_within_column {
+                return None;
+            }
+            let l = ft.lines.get(o.line)?;
+            let col = ft.columns.get(l.column as usize).copied().unwrap_or(f.area);
+            let h = o.size.1;
+            let ofy = [0.0, 0.5, 1.0][(*object_point / 3).min(2) as usize];
+            let (lo, hi) = (col.y0, (col.y1 - h).max(col.y0));
+            let place = |b: f64| b + y_offset - h * ofy;
+            let cand_y = place(l.baseline).clamp(lo, hi);
+            let prev_y = e.anchor_baseline.map_or(cand_y, |b| place(b).clamp(lo, hi));
+            Some(if cand_y.is_finite() && prev_y.is_finite() { cand_y - prev_y } else { 0.0 })
+        }
+        designcraft_doc::AnchorPosition::Custom { .. } => Some(0.0),
+    }
 }
 
 fn table_overlaps_fixed_wrap(ctx: &EvalCtx<'_, '_>, f: &FrameSpec, ft: &FrameText, tb: &TableFrag) -> bool {
@@ -8071,16 +8092,17 @@ fn table_overlaps_fixed_wrap(ctx: &EvalCtx<'_, '_>, f: &FrameSpec, ft: &FrameTex
     };
     f.exclusions
         .iter()
-        .filter(|e| !exclusion_moves_with_col(ft, ctx.target.col_idx, ctx.target.spanned, ctx.anchors, e) && e.wraps_line(tb.anchor))
-        .any(|ex| {
-            let r = ex.rect;
+        .filter(|e| e.wraps_line(tb.anchor))
+        .filter_map(|e| exclusion_fixed_shift_y(f, ft, ctx.target.col_idx, ctx.target.spanned, ctx.anchors, e).map(|dy| (e, dy)))
+        .any(|(ex, shift_y)| {
+            let r = Rect { y0: ex.rect.y0 + shift_y, y1: ex.rect.y1 + shift_y, ..ex.rect };
             let overlaps_y = r.y0 < tb.rect.y1 - EPS && r.y1 > tb.rect.y0 + EPS;
             match ex.mode {
                 WrapMode::None => false,
                 WrapMode::JumpToNextColumn => tb.rect.y1 > r.y0 + EPS && r.x0 < col.x1 && r.x1 > col.x0,
                 WrapMode::JumpObject => overlaps_y && r.x0 < col.x1 && r.x1 > col.x0,
                 WrapMode::BoundingBox | WrapMode::Contour if overlaps_y => match &ex.contour {
-                    Some(c) => c.band_spans(tb.rect.y0, tb.rect.y1).into_iter().any(|x| sided(ex, x).is_some_and(meets)),
+                    Some(c) => c.band_spans(tb.rect.y0 - shift_y, tb.rect.y1 - shift_y).into_iter().any(|x| sided(ex, x).is_some_and(meets)),
                     None => sided(ex, (r.x0, r.x1)).is_some_and(meets),
                 },
                 WrapMode::BoundingBox | WrapMode::Contour => false,
@@ -8380,10 +8402,10 @@ fn find_max_wrap_vj_shift(
     let (col_y0, col_height, ascent_pad) = bounds;
     let clear_below = |s: f64| {
         f.outline.is_none()
-            && !f
-                .exclusions
-                .iter()
-                .any(|e| !exclusion_moves_with_col(ctx.init_ft, ctx.target.col_idx, ctx.target.spanned, ctx.anchors, e) && e.rect.y1 > col_y0 + s)
+            && !f.exclusions.iter().any(|e| {
+                exclusion_fixed_shift_y(f, ctx.init_ft, ctx.target.col_idx, ctx.target.spanned, ctx.anchors, e)
+                    .is_some_and(|dy| e.rect.y1.max(e.rect.y1 + dy) > col_y0 + s)
+            })
     };
     let (mut best_s, mut best_m) = (0.0_f64, m0);
     for _ in 0..4 {
@@ -8402,8 +8424,13 @@ fn find_max_wrap_vj_shift(
         return (best_s, best_m);
     }
     let mut scan: Vec<f64> = (0..=32).map(|j| col_height * (j as f64 / 32.0)).collect();
-    for e in f.exclusions.iter().filter(|e| !exclusion_moves_with_col(ctx.init_ft, ctx.target.col_idx, ctx.target.spanned, ctx.anchors, e)).take(32) {
-        let bottom = e.rect.y1 - col_y0;
+    for (e, dy) in f
+        .exclusions
+        .iter()
+        .filter_map(|e| exclusion_fixed_shift_y(f, ctx.init_ft, ctx.target.col_idx, ctx.target.spanned, ctx.anchors, e).map(|dy| (e, dy)))
+        .take(32)
+    {
+        let bottom = e.rect.y1 + dy - col_y0;
         if bottom.is_finite() {
             scan.push(bottom.clamp(0.0, col_height));
             scan.push((bottom + 1e-3).clamp(0.0, col_height));
