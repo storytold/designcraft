@@ -470,6 +470,75 @@ impl Cache {
         }
     }
 
+    /// Compositions held (current and previous ones, each once however many places hold it).
+    pub fn len(&self) -> usize {
+        self.held().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The memory the held compositions' lines and glyphs take, roughly: enough to compare
+    /// before and after a release, not an exact accounting.
+    pub fn approx_bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.held()
+            .iter()
+            .map(|c| {
+                let lines = c.frames.iter().flat_map(|f| &f.lines);
+                lines.map(|l| size_of::<crate::Line>() + l.glyphs.len() * size_of::<crate::PlacedGlyph>()).sum::<usize>()
+            })
+            .sum()
+    }
+
+    fn held(&self) -> Vec<Arc<ComposedStory>> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let g = self.map.lock().unwrap_or_else(PoisonError::into_inner);
+        let p = self.previous.lock().unwrap_or_else(PoisonError::into_inner);
+        for c in g.0.values().map(|e| &e.out).chain(p.values().map(|(_, c)| c)) {
+            if seen.insert(Arc::as_ptr(c)) {
+                out.push(c.clone());
+            }
+        }
+        out
+    }
+
+    /// Let go of what only closed or replaced documents needed: entries (and the previous
+    /// compositions) composed from a story that no document in `live` holds. `live` is every state
+    /// something can still ask about: each open document's current state, its saved state, its
+    /// undo and redo states. Stories are matched by allocation, not id: ids repeat across
+    /// documents, and an entry is only ever valid for the very story allocation it holds. A
+    /// dropped entry costs a later composition and is never wrong. The index caches hold no
+    /// compositions, so they stay, except numbering, which holds spreads and styles.
+    pub fn retain_live<'a>(&self, live: impl IntoIterator<Item = &'a Document>) {
+        let mut stories = HashSet::new();
+        let mut styles = HashSet::new();
+        for doc in live {
+            styles.insert(Arc::as_ptr(&doc.styles));
+            stories.extend(doc.stories.iter().map(|(_, st)| Arc::as_ptr(st) as usize));
+        }
+        // What is dropped is freed after the locks are released.
+        let (_dead, _dead_previous) = {
+            let mut g = self.map.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut p = self.previous.lock().unwrap_or_else(PoisonError::into_inner);
+            let (keep, dead): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut g.0).into_iter().partition(|(_, e)| stories.contains(&(Arc::as_ptr(&e._keep.0) as usize)));
+            g.0 = keep.into_iter().collect();
+            // A previous composition is the state before the latest edit, which a live undo state
+            // holds: its first signature value is that story's address.
+            let (keep, dead_previous): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut *p).into_iter().partition(|(_, (sig, _))| sig.first().is_some_and(|s| stories.contains(s)));
+            *p = keep.into_iter().collect();
+            (dead, dead_previous)
+        };
+        let mut starts = self.starts.lock().unwrap_or_else(PoisonError::into_inner);
+        if starts.as_ref().is_some_and(|e| !styles.contains(&Arc::as_ptr(&e.styles))) {
+            *starts = None;
+        }
+    }
+
     pub fn clear(&self) {
         self.map.lock().unwrap_or_else(PoisonError::into_inner).0.clear();
         *self.running.lock().unwrap_or_else(PoisonError::into_inner) = None;

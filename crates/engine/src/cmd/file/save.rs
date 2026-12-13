@@ -186,6 +186,7 @@ pub(super) fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
         crate::recovery::discard_document(s, index, recovery_dir.as_deref());
         let old = std::mem::replace(s.doc_mut()?, fresh);
         s.guard_save_removed_history(old.uid, old.history);
+        s.release_cache();
         Ok(json!({"path": path}))
     }
     #[cfg(target_arch = "wasm32")]

@@ -803,8 +803,39 @@ impl Session {
                 // Retire this document generation's cache. In-flight render jobs may still
                 // own it, but must not repopulate the idle session's cache after closing.
                 self.cache = Arc::new(Cache::new());
+            } else {
+                self.release_cache();
             }
         }
+    }
+
+    /// Drop the compositions that no open document can use any more (after one is closed or
+    /// replaced): the cache is shared by all documents and would hold them until the last
+    /// document closes.
+    ///
+    /// A render or export job that started before this holds the session's `Arc<Cache>` and a
+    /// snapshot of the document it draws. If it composes after the release it can add entries
+    /// (one per key, and one `previous` per story id) for that snapshot's stories, which keep the
+    /// snapshot's story, styles and items alive. They go at the next release that finds the
+    /// snapshot unreachable from an open document (any close, revert or New Document preview
+    /// end), when the key's next composition replaces them, or when the last document closes and
+    /// the session gets a new cache. Nothing releases them in between: Save As and edits don't
+    /// call this, as they leave the stories of the live states in place.
+    pub(crate) fn release_cache(&self) {
+        let mut seen = std::collections::HashSet::new();
+        let mut live: Vec<&Document> = Vec::new();
+        for d in &self.docs {
+            let states = [Some(&d.doc), Some(&d.saved_doc), d.preview_stash.as_ref(), d.interaction.as_ref().map(|i| &i.doc)];
+            let history = d.history.undo.iter().chain(&d.history.redo).map(|h| &h.doc);
+            // Smart Text Reflow's holds compare story inputs ([`Cache::inputs_of`], no composition),
+            // so they never need an entry; they are kept anyway as states the document can return to.
+            for doc in states.into_iter().flatten().chain(history).chain(&d.reflow_holds) {
+                if seen.insert(Arc::as_ptr(doc)) {
+                    live.push(doc);
+                }
+            }
+        }
+        self.cache.retain_live(live);
     }
 
     /// Run a command by id. Edits push one undo step (unless inside an interaction).
