@@ -6,9 +6,12 @@
 //! `cancel`, so the commands, the document and its undo steps are the ones the native windows produced. The native
 //! bodies stay in `dialogs.rs` for the browser build.
 
+use designcraft_geom::Unit;
+
 use super::Form;
 use crate::DesignApp;
 use crate::dialogs::Dialog;
+use crate::framework_transform::MeasureCodec;
 use craft_theme::variant::Tone;
 use craft_ui_panels::sections::GroupBox;
 use craft_ui_widgets::buttons::Button;
@@ -67,6 +70,24 @@ fn check(ui: &mut Ui, d: &mut Dialog, key: &str, label: String, enabled: bool) {
     }
     if on != d.b(key) {
         d.fields.insert(key.into(), json!(on));
+    }
+}
+
+/// A measure field over the draft field `key`, named `label`, shown and typed in `unit` as the rest of the app writes a
+/// length ("3p6", "2 mm", "0.4375 in*2"): what it commits is the measure in points, written back into the draft. A text
+/// that does not read as a measure commits nothing and keeps its draft, which the framework marks invalid, so the host's
+/// OK waits for a value (the rule of a form dialog's OK, `crates/ui-panels/src/dialog/modal.rs`).
+fn measure_field(ui: &mut Ui, d: &mut Dialog, key: &str, label: String, unit: Unit) {
+    let shown = d.m_in(key, unit).filter(|v| v.is_finite());
+    let out = TextField::with_codec(label, Bind::given(shown), MeasureCodec::new(unit)).id_salt(("simple_measure", key)).show(ui);
+    match out.events.committed().copied() {
+        Some(Some(points)) if points.is_finite() && Some(points) != shown => {
+            d.set_measure_in(key, points, unit);
+        }
+        Some(None) if shown.is_some() => {
+            d.fields.insert(key.into(), json!(""));
+        }
+        _ => {}
     }
 }
 
@@ -228,9 +249,16 @@ fn new_workspace(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<boo
 
 fn frame_size(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
     let (title, width, height) = (tr(app, "Rectangle"), tr(app, "Width"), tr(app, "Height"));
-    FieldGroup::new(title).show(ui, |ui, _| {
-        Field::new(width.clone()).id_salt("simple_frame_width").show(ui, |ui, _| text_field(ui, d, "width", width.clone()));
-        Field::new(height.clone()).id_salt("simple_frame_height").show(ui, |ui, _| text_field(ui, d, "height", height.clone()));
+    // The units the dialog showed when it opened: the width in the horizontal ruler unit, the height in the vertical one.
+    let (horizontal, vertical) = (d.unit, d.vertical_unit.unwrap_or(d.unit));
+    Stack::new().id_salt("simple_frame_size").fill_width().show(ui, |ui, _| {
+        FieldGroup::new(title.clone()).show(ui, |ui, _| {
+            Field::new(width.clone()).id_salt("simple_frame_width").show(ui, |ui, _| measure_field(ui, d, "width", width.clone(), horizontal));
+            Field::new(height.clone()).id_salt("simple_frame_height").show(ui, |ui, _| measure_field(ui, d, "height", height.clone(), vertical));
+        });
+        if let Some(message) = status(app, d) {
+            Text::new(message).shade(Shade::Muted).show(ui);
+        }
     });
     None
 }
@@ -575,6 +603,11 @@ mod tests {
         steps(h, 3);
     }
 
+    /// Whether the first control of `role` named `label` is disabled.
+    fn disabled(h: &Window, role: Role, label: &str) -> bool {
+        h.query_all_by_role_and_label(role, label).next().unwrap_or_else(|| panic!("no {role:?} named {label}")).accesskit_node().is_disabled()
+    }
+
     fn dialog(h: &Window) -> &Dialog {
         h.state().ui.dialog.as_ref().expect("the dialog is open")
     }
@@ -832,8 +865,14 @@ mod tests {
         let mut h = open(app);
         assert_eq!(dialog(&h).s("width"), format_measure(72.0, Unit::Inches));
         type_into(&mut h, Role::TextInput, "Width", "2");
+        key(&mut h, Key::Tab);
         type_into(&mut h, Role::TextInput, "Height", "50");
-        assert_eq!((dialog(&h).s("width"), dialog(&h).s("height")), ("2".to_string(), "50".to_string()));
+        key(&mut h, Key::Tab);
+        // Each field keeps the measure it committed, in the unit it shows: a bare 2 in the width is 2 inches, a bare 50 in
+        // the height is 50 millimetres.
+        let (shown_w, shown_h) = (dialog(&h).m_in("width", Unit::Inches), dialog(&h).m_in("height", Unit::Millimeters));
+        assert!(shown_w.is_some_and(|w| (w - 144.0).abs() < 0.01), "the width reads in inches: {shown_w:?}");
+        assert!(shown_h.is_some_and(|mm| (mm - 50.0 / 25.4 * 72.0).abs() < 0.01), "the height reads in millimetres: {shown_h:?}");
         click(&mut h, Role::Button, "OK");
         assert!(h.state().ui.dialog.is_none());
         let after = &h.state().session.doc().unwrap().doc;
@@ -841,6 +880,53 @@ mod tests {
         assert_eq!(added.len(), 1, "one frame");
         let b = added[0].bounds();
         assert!((b.width() - 144.0).abs() < 0.01 && (b.height() - 50.0 / 25.4 * 72.0).abs() < 0.01, "2 in by 50 mm: {b:?}");
+    }
+
+    /// The Rectangle dialog a frame-tool click opens, over a one-page document in the ruler unit the app opens in.
+    fn frame_size_dialog_app() -> DesignApp {
+        let mut app = app_of(1);
+        app.session.ui_requests.push(designcraft_engine::UiRequest::Dialog {
+            id: "frameSize".into(),
+            params: json!({"spread": 0, "shape": "rectangle", "content": "graphic", "x": 36.0, "y": 36.0, "width": 72.0, "height": 72.0}),
+        });
+        app.after_engine();
+        app
+    }
+
+    /// The Width and Height of the Rectangle dialog are measures, as every other measurement field of the app is: a draft
+    /// that does not read as one keeps OK disabled (the framework's rule for a form dialog's draft,
+    /// `crates/ui-panels/src/dialog/modal.rs`) and is never a default rectangle, and a draft that reads as one still makes
+    /// the frame it names.
+    #[test]
+    fn rectangle_ok_waits_while_a_size_does_not_parse() {
+        let mut h = open(frame_size_dialog_app());
+        let items = |h: &Window| h.state().session.doc().unwrap().doc.spreads[0].items.len();
+        let before = items(&h);
+        let width = dialog(&h).s("width");
+        type_into(&mut h, Role::TextInput, "Width", "abc");
+        assert!(disabled(&h, Role::Button, "OK"), "OK waits while `abc` is no width");
+        click(&mut h, Role::Button, "OK");
+        assert_eq!(h.state().ui.dialog.as_ref().map(|d| d.id.as_str()), Some("frameSize"), "a refused draft keeps the dialog open");
+        assert_eq!(items(&h), before, "no frame is made for `abc`");
+        assert_eq!(dialog(&h).s("width"), width, "the refused draft leaves the width it was given");
+        assert!(!disabled(&h, Role::Button, "OK"), "leaving `abc` puts the width back, so OK answers again");
+        // A draft that reads as a measure is the measure in points, in the unit the dialog showed, and OK makes the frame
+        // it names.
+        let ids: Vec<_> = h.state().session.doc().unwrap().doc.spreads[0].items.iter().map(|i| i.id).collect();
+        let unit = dialog(&h).unit;
+        type_into(&mut h, Role::TextInput, "Width", "2in");
+        key(&mut h, Key::Tab);
+        type_into(&mut h, Role::TextInput, "Height", "1in");
+        key(&mut h, Key::Tab);
+        assert_eq!((dialog(&h).s("width"), dialog(&h).s("height")), (format_measure(144.0, unit), format_measure(72.0, unit)));
+        assert!(!disabled(&h, Role::Button, "OK"), "two sizes that read as measures answer OK");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        let after = &h.state().session.doc().unwrap().doc;
+        let added: Vec<_> = after.spreads[0].items.iter().filter(|i| !ids.contains(&i.id)).collect();
+        assert_eq!(added.len(), 1, "one frame");
+        let b = added[0].bounds();
+        assert!((b.width() - 144.0).abs() < 0.01 && (b.height() - 72.0).abs() < 0.01, "2 in by 1 in: {b:?}");
     }
 
     fn table_app() -> DesignApp {

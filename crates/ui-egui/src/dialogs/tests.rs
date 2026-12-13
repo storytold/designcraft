@@ -1597,6 +1597,26 @@ fn character_style_options_dialog_saves_edits() {
     assert_eq!(st.doc.styles.char_style(&name).unwrap().chars.tracking, Some(20.0));
 }
 
+/// The reason OK is refused shows in every Character Style Options section, not only General.
+#[test]
+fn character_style_options_show_why_ok_waits_in_every_section() {
+    use super::table_layout_kit as kit;
+    use egui_kittest::kittest::Queryable;
+    for section in ["general", "advanced", "openType"] {
+        let mut app = kit::app(1, false);
+        let name = app.session.execute("style.character.create", &json!({"name": "Key Term"})).unwrap()["name"].as_str().unwrap().to_string();
+        app.ui.dialog = Some(Dialog::new("characterStyleOptions", json!({"name": name, "section": section, "c.tracking": 20.0})));
+        app.session.begin_interaction("Move").unwrap();
+        assert_eq!(confirm(&mut app).unwrap_err(), FINISH_OPEN_INTERACTION, "{section}");
+        let mut h = kit::harness_sized(app, egui::vec2(1400.0, 900.0));
+        kit::steps(&mut h, 3);
+        assert_eq!(kit::draft(&h).s("section"), section);
+        assert!(h.query_by_label(FINISH_OPEN_INTERACTION).is_some(), "{section}: the reason shows");
+        h.state_mut().session.cancel_interaction();
+        cancel(h.state_mut());
+    }
+}
+
 #[test]
 fn delete_character_style_dialog_removes_the_style_and_reassigns_text() {
     let mut app = test_app();
@@ -3277,6 +3297,34 @@ fn frame_size_dialog_keeps_its_units_while_open() {
     assert_eq!(added.len(), 1, "one frame");
     let b = added[0].bounds();
     assert!((b.width() - 144.0).abs() < 0.01 && (b.height() - 216.0).abs() < 0.01, "{b:?}");
+}
+
+/// A size that does not read as a measure is refused rather than replaced by a 72 pt default: the click makes no frame,
+/// the dialog says why and stays open to be fixed. The framework's OK waits on the same draft while it is typed
+/// (`rectangle_ok_waits_while_a_size_does_not_parse`, simple_forms); this is the path the control channel takes.
+#[test]
+fn frame_size_confirm_refuses_a_size_that_does_not_parse() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let before = app.session.doc().unwrap().doc.clone();
+    for (field, value) in [("width", "abc"), ("height", "12+")] {
+        let mut d = frame_size_dialog(&app, json!({"width": 72.0, "height": 72.0}));
+        d.fields.insert(field.into(), json!(value));
+        app.ui.dialog = Some(d);
+        assert!(confirm(&mut app).is_err(), "{value:?} is no {field}");
+        let d = app.ui.dialog.as_ref().expect("the dialog stays open to be fixed");
+        assert_eq!(d.id, "frameSize");
+        assert!(d.s("status").contains("valid width and height"), "the status says what to enter: {:?}", d.s("status"));
+        assert_eq!(app.session.doc().unwrap().doc, before, "no frame is made for {value:?}");
+    }
+    // A size that does read as a measure still makes the frame, in the unit the dialog showed.
+    app.ui.dialog = Some(frame_size_dialog(&app, json!({"width": 72.0, "height": 72.0})));
+    confirm(&mut app).unwrap();
+    let after = &app.session.doc().unwrap().doc;
+    let added: Vec<_> = after.spreads[0].items.iter().filter(|i| !before.spreads[0].items.iter().any(|b| b.id == i.id)).collect();
+    assert_eq!(added.len(), 1, "one frame");
+    let b = added[0].bounds();
+    assert!((b.width() - 72.0).abs() < 0.01 && (b.height() - 72.0).abs() < 0.01, "{b:?}");
 }
 
 /// A layout the generic layout form picks reaches the command by its name, even a name that reads as a number: a layout
