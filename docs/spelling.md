@@ -49,8 +49,8 @@ normalized or inserted.
 Builds contain no Khmer dictionaries for now. They never report Khmer as checked without them: the
 panel says the text was not checked, and `spelling.status` reports availability. `craft-khmer` refuses
 `CRAFT_KHMER_DIR`, with no bypass, until maintainers sign off on the data's licence classification and the
-policy for trained models and converted configuration; see [PROVENANCE.md](https://github.com/storytold/craft-libs/blob/f39bff38ee9fb1bf080e5cc3646794d39c36ba21/crates/khmer/PROVENANCE.md).
-[`crates/khmer/DATA.md`](https://github.com/storytold/craft-libs/blob/f39bff38ee9fb1bf080e5cc3646794d39c36ba21/crates/khmer/DATA.md) in craft-libs describes the build for after that approval.
+policy for trained models and converted configuration; see [PROVENANCE.md](https://github.com/storytold/craft-libs/blob/5c47d460923dbc8683eb7a82a1f81416a2dc416d/crates/khmer/PROVENANCE.md).
+[`crates/khmer/DATA.md`](https://github.com/storytold/craft-libs/blob/5c47d460923dbc8683eb7a82a1f81416a2dc416d/crates/khmer/DATA.md) in craft-libs describes the build for after that approval.
 
 SBBIC identifies its internal work, the SEAlang frequency lists and SIL NRSI's khmerlbdict as the data's
 sources; their MIT notices are in `NOTICE`. The tagger was trained on internal documents that SBBIC has
