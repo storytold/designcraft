@@ -192,14 +192,22 @@ pub(crate) fn mojikumi_menu(language: &str, doc: &designcraft_doc::Document, cur
 }
 
 /// The Kinsoku Set menu: no kinsoku, the built-in sets, then every other named set the document's
-/// paragraph styles and paragraphs use (the model keeps each set by value, not in a list).
+/// paragraph styles and paragraphs use (the model keeps each set by value, not in a list). A set the
+/// document has under a built-in set's name is that name's set: the document's rules come before the
+/// built-in ones.
 pub(crate) fn kinsoku_sets(doc: &designcraft_doc::Document) -> Vec<Kinsoku> {
     let mut sets = vec![Kinsoku::default()];
     sets.extend(BUILT_IN_KINSOKU.iter().filter_map(|(name, _)| Kinsoku::named(name)));
     let used = doc.styles.paragraph.iter().map(|s| &s.para.kinsoku).chain(doc.stories.values().flat_map(|s| s.paras.iter().map(|p| &p.para.kinsoku)));
+    let mut seen = std::collections::HashSet::new();
     for k in used.flatten().flatten() {
-        if !k.name.is_empty() && !sets.iter().any(|s| s.name == k.name) {
-            sets.push(k.clone());
+        // The first set of a name is the one listed.
+        if k.name.is_empty() || !seen.insert(k.name.as_str()) {
+            continue;
+        }
+        match sets.iter_mut().find(|s| s.name == k.name) {
+            Some(built_in) => *built_in = k.clone(),
+            None => sets.push(k.clone()),
         }
     }
     sets

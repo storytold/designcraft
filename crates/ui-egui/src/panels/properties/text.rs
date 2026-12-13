@@ -616,14 +616,13 @@ pub(crate) mod framework {
                 sets
             }
         };
-        // The selected paragraphs' own set is offered too: one used only in a table cell or a note is not in the
-        // document's list.
-        let own = serde_json::from_value::<designcraft_doc::cjk::Kinsoku>(p["kinsoku"].clone())
-            .ok()
-            .filter(|own| !own.name.is_empty() && !catalog.iter().any(|k| k.name == own.name));
-        let sets = || catalog.iter().chain(own.iter());
+        // The selected paragraphs' own set is the set of its name here: one used only in a table cell or a note is
+        // not in the document's list, and picking the name shown keeps the paragraphs' rules.
+        let own = serde_json::from_value::<designcraft_doc::cjk::Kinsoku>(p["kinsoku"].clone()).ok().filter(|own| !own.name.is_empty());
+        let set = |name: &str| own.iter().chain(catalog.iter()).find(|k| k.name == name);
         let mut kinsoku = vec![(DEFAULT_RULES.to_owned(), tr("Default Rules"))];
-        kinsoku.extend(sets().map(|k| (k.name.clone(), kinsoku_label(&lang, &k.name))));
+        let unlisted = own.iter().filter(|own| !catalog.iter().any(|k| k.name == own.name));
+        kinsoku.extend(catalog.iter().chain(unlisted).map(|k| (k.name.clone(), kinsoku_label(&lang, &k.name))));
         let mojikumi = mojikumi_value(p["mojikumi"].as_str().unwrap_or_default()).to_owned();
         let rows = [
             ("kinsoku", "Kinsoku Set:", p["kinsoku"]["name"].as_str().unwrap_or(DEFAULT_RULES).to_owned(), kinsoku),
@@ -650,7 +649,7 @@ pub(crate) mod framework {
                 // The default rules are the paragraph's own choice, also over its style's set; a set goes by
                 // value, as the model keeps it.
                 "kinsoku" if picked == DEFAULT_RULES => json!("default"),
-                "kinsoku" => sets().find(|k| k.name == picked).and_then(|k| serde_json::to_value(k).ok()).unwrap_or(Value::Null),
+                "kinsoku" => set(&picked).and_then(|k| serde_json::to_value(k).ok()).unwrap_or(Value::Null),
                 _ => json!(picked),
             };
             if let Err(e) = app.run("type.para", json!({"attrs": {key: value}})) {

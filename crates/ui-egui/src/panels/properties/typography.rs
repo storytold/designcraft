@@ -900,6 +900,35 @@ mod framework_tests {
         assert_eq!(text_attrs(&mut h)["para"]["kinsoku"]["name"], "LateRules");
     }
 
+    /// A set the document has under a built-in set's name is the set its label picks: the document's rules, not the
+    /// built-in ones, reach another paragraph, and a table cell's own rules stay the cell's when its label is picked.
+    #[test]
+    fn a_built_in_names_label_picks_the_documents_set_of_that_name() {
+        let own_rules = |h: &mut Window| text_attrs(h)["para"]["kinsoku"].clone();
+        let mut app = document();
+        let (_, story) = text_frame(&mut app, "漢字、仮名。\n二段落目。");
+        app.run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+        let second = "漢字、仮名。\n".len();
+        app.run("text.select", json!({"story": story, "anchor": second, "focus": second})).expect("the second paragraph");
+        app.run("type.para", json!({"attrs": {"kinsoku": {"name": "HardKinsoku", "noStart": "X"}}})).expect("the document's set");
+        let documents = app.session.execute("type.selectionAttrs", &json!({})).expect("attrs")["para"]["kinsoku"].clone();
+        app.run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).expect("the first paragraph");
+        let mut h = open(app, crate::panels::properties::paragraph_panel);
+        pick(&mut h, "Kinsoku Set", "Hard Kinsoku");
+        assert_eq!(own_rules(&mut h), documents, "the document's rules, not the built-in set's");
+        // A cell's set of that name with rules of its own.
+        let app = h.state_mut();
+        let table = app.run("table.insert", json!({"rows": 1, "cols": 1})).expect("a table");
+        app.run("table.setCell", json!({"row": 0, "col": 0, "text": "漢字"})).expect("the cell's text");
+        app.run("table.select", json!({"story": table["story"], "table": table["table"], "rows": [0, 0], "cols": [0, 0]})).expect("the cell");
+        app.run("type.para", json!({"attrs": {"kinsoku": {"name": "HardKinsoku", "noStart": "Y"}}})).expect("the cell's set");
+        steps(&mut h, 2);
+        let cells = own_rules(&mut h);
+        assert_ne!(cells, documents);
+        pick(&mut h, "Kinsoku Set", "Hard Kinsoku");
+        assert_eq!(own_rules(&mut h), cells, "the cell keeps its rules");
+    }
+
     #[test]
     fn hyphenate_is_a_framework_check_box_on_the_paragraph_panel() {
         let mut app = document();
