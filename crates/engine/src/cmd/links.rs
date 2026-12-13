@@ -118,15 +118,71 @@ fn story_param(p: &Value) -> Option<StoryId> {
     p.get("story").and_then(Value::as_u64).map(StoryId)
 }
 
-/// FNV-1a (64-bit) of `bytes`, in hex: a linked text file's fingerprint.
-pub(crate) fn fnv_hex(bytes: &[u8]) -> String {
-    let h = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3));
-    format!("{h:016x}")
+/// Streaming FNV-1a (64-bit) writer so large stories and tables hash without buffering JSON.
+struct FnvWriter(u64);
+
+impl FnvWriter {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn finish(self) -> String {
+        format!("{:016x}", self.0)
+    }
 }
 
-/// Fingerprint of a story's text and formatting (edits made in the layout change it).
+impl std::io::Write for FnvWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// FNV-1a (64-bit) of `bytes`, in hex: a linked text file's fingerprint.
+pub(crate) fn fnv_hex(bytes: &[u8]) -> String {
+    let mut w = FnvWriter::new();
+    w.update(bytes);
+    w.finish()
+}
+
+fn story_hash_v1(st: &Story) -> String {
+    let mut w = FnvWriter::new();
+    if serde_json::to_writer(&mut w, &(&st.text, &st.paras, &st.chars)).is_err() {
+        return fnv_hex(&[]);
+    }
+    w.finish()
+}
+
+fn story_hash_v2(st: &Story) -> String {
+    let mut w = FnvWriter::new();
+    if serde_json::to_writer(&mut w, &(&st.text, &st.paras, &st.chars, &st.tables)).is_err() {
+        return fnv_hex(&[]);
+    }
+    w.finish()
+}
+
+/// Fingerprint of a story's text, formatting and tables (edits made in the layout change it).
 pub(crate) fn story_hash(st: &Story) -> String {
-    fnv_hex(serde_json::to_string(&(&st.text, &st.paras, &st.chars)).unwrap_or_default().as_bytes())
+    format!("v2:{}", story_hash_v2(st))
+}
+
+/// Whether `st` was edited in the layout since `stored` was recorded (legacy unprefixed hashes
+/// stay compatible for documents saved before tables were included).
+fn story_edited(st: &Story, stored: &str) -> bool {
+    match stored.strip_prefix("v2:") {
+        Some(hex) => story_hash_v2(st) != hex,
+        None => story_hash_v1(st) != stored,
+    }
 }
 
 /// Frames (graphic content) showing an asset, top-level or in groups.
@@ -790,7 +846,7 @@ fn list(
             None if why.is_some() => "missing",
             None => "checking",
         };
-        Some(json!({"story": st.id.0, "name": file_name(&l.path), "path": l.path, "status": status, "refused": why, "edited": story_hash(st) != l.story_hash, "uses": uses}))
+        Some(json!({"story": st.id.0, "name": file_name(&l.path), "path": l.path, "status": status, "refused": why, "edited": story_edited(st, &l.story_hash), "uses": uses}))
     });
     let used = d.used_assets();
     d.assets
@@ -890,7 +946,7 @@ fn read_text(path: impl AsRef<Path>) -> Result<(Vec<u8>, Fingerprint)> {
 
 /// Import a linked text file again; a warning says when edits made in the layout were replaced.
 fn reimport(d: &mut Document, sid: StoryId, path: &str, bytes: &[u8], before: Fingerprint) -> Result<Vec<String>> {
-    let edited = d.story(sid).is_some_and(|st| st.file_link.as_ref().is_some_and(|l| story_hash(st) != l.story_hash));
+    let edited = d.story(sid).is_some_and(|st| st.file_link.as_ref().is_some_and(|l| story_edited(st, &l.story_hash)));
     let mut warnings = super::place_text::reimport(d, sid, path, bytes, Some(before))?;
     if edited {
         warnings.insert(0, format!("{}: edits made to story {} in the layout were replaced by the file's text", file_name(path), sid.0));
@@ -2224,6 +2280,76 @@ mod text_link_tests {
         crate::cmd::native_links::wait(&mut s);
         assert!(r["warnings"][0].as_str().unwrap().contains("not linked"), "{r}");
         assert!(s.doc().unwrap().doc.story(StoryId(sid)).unwrap().file_link.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn linked_ods_table_edits_are_detected_and_legacy_hashes_stay_compatible() {
+        use std::io::Write;
+        fn ods_cell(value: &str) -> Vec<u8> {
+            const NS: &str = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0""#;
+            let content = format!(
+                r#"<office:document-content {NS}><office:body><office:spreadsheet><table:table table:name="Sheet1"><table:table-row><table:table-cell office:value-type="string"><text:p>{value}</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"#
+            );
+            let mut buf = std::io::Cursor::new(Vec::new());
+            {
+                let mut z = zip::ZipWriter::new(&mut buf);
+                let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+                z.start_file("mimetype", stored).unwrap();
+                z.write_all(b"application/vnd.oasis.opendocument.spreadsheet").unwrap();
+                z.start_file("content.xml", zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(content.as_bytes()).unwrap();
+                z.finish().unwrap();
+            }
+            buf.into_inner()
+        }
+
+        let dir = std::env::temp_dir().join(format!("dc-ods-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prices.ods");
+        std::fs::write(&path, ods_cell("1")).unwrap();
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "link": true})).unwrap();
+        let sid = StoryId(r["story"].as_u64().unwrap());
+        let tid = *story(&s, sid).tables.keys().next().expect("placed table");
+        assert_eq!(text_rows(&mut s)[0]["edited"], false);
+
+        // Editing a cell's text flags the linked story as edited in both links.list and preview.
+        s.execute("table.setCell", &json!({"story": sid.0, "table": tid, "row": 0, "col": 0, "text": "2"})).unwrap();
+        assert_eq!(text_rows(&mut s)[0]["edited"], true);
+        let preview = super::preview_document_links(&s.doc().unwrap().doc, &s.cache, None);
+        assert!(preview.iter().any(|row| row["story"] == sid.0 && row["edited"] == true), "{preview:?}");
+
+        // Undo clears the edited state; formatting-only cell edits are detected too.
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(text_rows(&mut s)[0]["edited"], false);
+        s.execute("table.setCell", &json!({"story": sid.0, "table": tid, "row": 0, "col": 0, "fill": "[Black]"})).unwrap();
+        assert_eq!(text_rows(&mut s)[0]["edited"], true);
+
+        // Updating after source changes warns that layout edits were replaced and resets edited.
+        std::fs::write(&path, ods_cell("3")).unwrap();
+        let r = s.execute("links.update", &json!({"story": sid.0})).unwrap();
+        assert_eq!(r["updated"], 1);
+        let w = r["warnings"][0].as_str().unwrap();
+        assert!(w.contains("prices.ods") && w.contains("replaced"), "{w}");
+        assert_eq!(story(&s, sid).tables[&tid].cell(0, 0).unwrap().text.text, "3");
+        assert_eq!(text_rows(&mut s)[0]["edited"], false);
+
+        // A legacy unprefixed v1 fingerprint stored in an older document is not falsely flagged.
+        let st = story(&s, sid);
+        let legacy = super::fnv_hex(serde_json::to_string(&(&st.text, &st.paras, &st.chars)).unwrap().as_bytes());
+        s.edit(|d, _| {
+            if let Some(link) = d.story_mut(sid).and_then(|st| st.file_link.as_mut()) {
+                link.story_hash = legacy;
+            }
+            Ok(json!({}))
+        })
+        .unwrap();
+        assert_eq!(text_rows(&mut s)[0]["edited"], false);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
