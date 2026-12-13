@@ -41,6 +41,27 @@ pub(crate) use package::{percent_decode, uri_to_path};
 use text_attrs::mojikumi_row;
 use values::{nums, xmp_date};
 
+/// Whether a story holds a table, footnote, note or anchored item, which `Story::text` leaves
+/// out: a frame whose story holds only these still has body content.
+fn has_body_objects(nodes: &[craft_idml::model::TextNode]) -> bool {
+    use craft_idml::model::TextNode as Node;
+    let mut stack: Vec<&Node> = nodes.iter().collect();
+    while let Some(node) = stack.pop() {
+        match node {
+            Node::Table(_) | Node::Item(_) => return true,
+            Node::Paragraph(r) | Node::Character(r) => stack.extend(r.children.iter()),
+            Node::Container(c) => {
+                if matches!(c.name.as_str(), "Footnote" | "Note" | "EndnoteRange") {
+                    return true;
+                }
+                stack.extend(c.children.iter());
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn top_el(node: &TopLevelNode) -> El {
     crate::xml::from_craft(node.to_el())
 }
@@ -236,6 +257,12 @@ struct Importer<'r> {
     parent_layer: Option<LayerId>,
     stories: BTreeMap<StoryId, Story>,
     story_ids: HashMap<String, StoryId>,
+    /// Stories whose file holds text, known before any story is parsed (an anchored frame is
+    /// read while its host story is parsed, before a later story is).
+    stories_with_text: HashSet<StoryId>,
+    /// Empty own stories of frames that took their TextPath's story: dropped after threading
+    /// unless some frame still uses them.
+    superseded_stories: Vec<StoryId>,
     parents: Vec<Spread>,
     /// Things read but not kept as they were, for the import report.
     warnings: Vec<String>,
@@ -247,6 +274,9 @@ struct Importer<'r> {
     spreads: Vec<Spread>,
     page_index: HashMap<String, usize>,
     item_ids: HashMap<String, ItemId>,
+    /// Self ids of page items of a kind the importer does not read (buttons, EPS text, ...), so
+    /// an `OverrideList` slot naming one is told apart from an id that names nothing.
+    unread_item_ids: HashSet<String>,
     assets: BTreeMap<AssetId, Arc<Asset>>,
     /// Content lookup for `assets`, so each placed graphic doesn't compare against every earlier one.
     asset_index: designcraft_doc::AssetIndex,
@@ -355,6 +385,8 @@ impl<'r> Importer<'r> {
             parent_layer: None,
             stories: BTreeMap::new(),
             story_ids: HashMap::new(),
+            stories_with_text: HashSet::new(),
+            superseded_stories: Vec::new(),
             parents: Vec::new(),
             warnings: Vec::new(),
             rotated_cells: 0,
@@ -362,6 +394,7 @@ impl<'r> Importer<'r> {
             spreads: Vec::new(),
             page_index: HashMap::new(),
             item_ids: HashMap::new(),
+            unread_item_ids: HashSet::new(),
             assets: BTreeMap::new(),
             asset_index: designcraft_doc::AssetIndex::new(),
             linked_assets: HashMap::new(),
@@ -522,21 +555,9 @@ impl<'r> Importer<'r> {
         Ok(())
     }
 
-    /// Read the package's parts into the document: preferences, graphics and styles, the footnote
-    /// options (with the custom marks a document label keeps), layers, then spreads and stories.
-    fn run(&mut self, root: &craft_idml::model::Values, top: &[TopLevelNode]) -> Result<()> {
-        self.read_preferences(top);
-        self.read_composite_fonts(top);
-        self.read_cjk_tables(top)?;
-        self.graphics(top);
-        self.styles(top);
-        if let Some(e) = top_els_of(top, TopKind::FootnoteOption).next() {
-            self.footnote_option(&e);
-        }
-        self.footnote_marks_label(root);
-        if let Some(e) = top_els_of(top, TopKind::EpubExportPreference).next() {
-            self.epub_split(&e);
-        }
+    /// Read the layers. IDML lists them back to front; the document keeps them front to back, and
+    /// a document without any gets one.
+    fn read_layers(&mut self, top: &[TopLevelNode]) {
         for e in top_els_of(top, TopKind::Layer) {
             let id = LayerId(self.alloc());
             let color = match e.prop_el("LayerColor") {
@@ -578,6 +599,24 @@ impl<'r> Importer<'r> {
                 suppress_wrap_when_hidden: false,
             });
         }
+    }
+
+    /// Read the package's parts into the document: preferences, graphics and styles, the footnote
+    /// options (with the custom marks a document label keeps), layers, then spreads and stories.
+    fn run(&mut self, root: &craft_idml::model::Values, top: &[TopLevelNode]) -> Result<()> {
+        self.read_preferences(top);
+        self.read_composite_fonts(top);
+        self.read_cjk_tables(top)?;
+        self.graphics(top);
+        self.styles(top);
+        if let Some(e) = top_els_of(top, TopKind::FootnoteOption).next() {
+            self.footnote_option(&e);
+        }
+        self.footnote_marks_label(root);
+        if let Some(e) = top_els_of(top, TopKind::EpubExportPreference).next() {
+            self.epub_split(&e);
+        }
+        self.read_layers(top);
         for e in top_els_of(top, TopKind::CrossReferenceFormat) {
             self.xref_format(&e);
         }
@@ -611,6 +650,9 @@ impl<'r> Importer<'r> {
             if let Some(s) = source.values.self_id() {
                 self.story_ids.insert(s.to_string(), id);
             }
+            if !source.text(|a| text_attrs::ace_char(&a.code().to_string())).is_empty() || has_body_objects(&source.children) {
+                self.stories_with_text.insert(id);
+            }
             pending_stories.push((id, source.clone()));
         }
         for (id, source) in pending_stories {
@@ -638,9 +680,14 @@ impl<'r> Importer<'r> {
             }
             master_ids.push(id);
         }
+        let first_parent = self.parents.len();
         for (m, id) in masters.iter().zip(master_ids) {
             let sp = self.spread_from_model(m, id, true);
             self.parents.push(sp);
+        }
+        // Then their override pairs, once every parent item is registered.
+        for (index, m) in masters.iter().enumerate() {
+            self.link_parent_page_overrides(first_parent + index, m);
         }
         for model_spread in top.iter().filter(|node| node.kind == TopKind::Spread).filter_map(TopLevelNode::spread) {
             let id = SpreadId(self.alloc());
@@ -689,6 +736,14 @@ impl<'r> Importer<'r> {
             );
         }
         self.link_threads();
+        // A frame that took its TextPath's story leaves its own empty story without a frame:
+        // drop it unless something else is set in it.
+        for sid in std::mem::take(&mut self.superseded_stories) {
+            if self.stories.get(&sid).is_some_and(|s| s.frames.is_empty() && s.text.is_empty()) {
+                self.stories.remove(&sid);
+                self.story_ids.retain(|_, v| *v != sid);
+            }
+        }
         Ok(())
     }
 

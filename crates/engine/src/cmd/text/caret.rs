@@ -190,7 +190,7 @@ fn text_composition(cs: std::sync::Arc<compose::ComposedStory>, cell: Option<Cel
 /// The composed line holding the character at byte `pos`, or an empty line's return if it has one.
 fn line_at(cs: &compose::ComposedStory, text: &str, pos: usize) -> Option<(usize, usize)> {
     let lines = || cs.frames.iter().flat_map(|f| f.lines.iter());
-    let (a, e) = lines().find(|l| l.range.contains(&pos)).map(|l| (l.range.start, l.range.end)).or_else(|| line_of(cs, pos))?;
+    let (a, e) = lines().find(|l| l.range.contains(&pos)).map(|l| (l.range.start, l.range.end)).or_else(|| line_of(cs, pos, false))?;
     Some(if a == e && text.as_bytes().get(e) == Some(&b'\n') { (a, e + 1) } else { (a, e) })
 }
 
@@ -454,6 +454,7 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = str_param(p, "dir").unwrap_or("right").to_string();
     let extend = bool_or(p, "extend", false);
     let word = bool_or(p, "word", false);
+    let last_end = s.line_end_caret.take();
     let st = s.doc()?;
     let t = st.selection.text.ok_or_else(|| bad("text.move", "no caret"))?;
     let story = st.doc.text_story(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
@@ -461,6 +462,9 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     // In a cell, lines come from the cell's own composition.
     let cs = text_composition(s.cache.get(&st.doc, t.story, None), t.cell);
     let pos = t.focus.min(text.len());
+    // End put the caret at a soft line break and nothing has changed since: the caret stays on the
+    // line End was pressed on, not the next line it is drawn on.
+    let held = last_end.is_some_and(|(sel, rev)| sel == t && rev == st.revision);
     // Vertical lines run top to bottom and follow each other right to left: Down and Up move along
     // the line (Right and Left of horizontal text), Left and Right to the next and previous line.
     let vertical_text = compose::caret(&cs, pos).and_then(|(fi, ..)| cs.frames.get(fi)).is_some_and(|f| f.vertical);
@@ -471,6 +475,7 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
         (true, "right") => "up",
         (_, d) => d,
     };
+    let mut at_break = false;
     let collapse_to = |left: bool| if left { t.range().start } else { t.range().end };
     let new = match dir {
         "left" if !extend && !t.is_caret() => collapse_to(true),
@@ -493,9 +498,15 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        "up" | "down" => vertical(&cs, pos, dir == "up").unwrap_or(pos),
-        "lineStart" => line_of(&cs, pos).map(|l| l.0).unwrap_or(0),
-        "lineEnd" => line_of(&cs, pos).map(|l| l.1).unwrap_or(text.len()),
+        "up" | "down" => vertical(&cs, pos, dir == "up", held).unwrap_or(pos),
+        "lineStart" => line_of(&cs, pos, held).map(|l| l.0).unwrap_or(0),
+        "lineEnd" => match line_end(&cs, &text, pos, held) {
+            Some((p, ambiguous)) => {
+                at_break = ambiguous;
+                p
+            }
+            None => text.len(),
+        },
         "storyStart" => 0,
         "storyEnd" => text.len(),
         other => return Err(bad("text.move", format!("unknown dir `{other}`"))),
@@ -506,19 +517,52 @@ pub(super) fn move_caret(s: &mut Session, p: &Value) -> Result<Value> {
     // Moving the caret leaves the selected cells, so typing inserts at the caret.
     stm.selection.cells = None;
     stm.bump_revision();
+    let rev = stm.revision;
+    let caret = stm.selection.text.filter(|_| at_break);
+    s.line_end_caret = caret.map(|c| (c, rev));
     Ok(json!({"pos": new}))
 }
 
-fn line_of(cs: &compose::ComposedStory, pos: usize) -> Option<(usize, usize)> {
-    cs.frames.iter().flat_map(|f| f.lines.iter()).find(|l| pos >= l.range.start && pos <= l.range.end).map(|l| (l.range.start, l.range.end))
+/// The line the caret at `pos` is on. At a soft wrap, where one line ends and the next starts at
+/// `pos`, the caret is drawn on the next line (only a paragraph's last line owns its end), unless
+/// `held`: End put it there, so it stays on the line End was pressed on.
+fn caret_line_of(cs: &compose::ComposedStory, pos: usize, held: bool) -> Option<&compose::Line> {
+    let lines = || cs.frames.iter().flat_map(|f| f.lines.iter());
+    held.then(|| lines().find(|l| l.range.end == pos && l.range.start < pos))
+        .flatten()
+        .or_else(|| lines().find(|l| pos >= l.range.start && (pos < l.range.end || (pos == l.range.end && l.last_in_para))))
+        .or_else(|| lines().find(|l| pos >= l.range.start && pos <= l.range.end))
 }
 
-fn vertical(cs: &compose::ComposedStory, pos: usize, up: bool) -> Option<usize> {
-    let (fi, x, caret_y, _, _) = compose::caret(cs, pos)?;
+fn line_of(cs: &compose::ComposedStory, pos: usize, held: bool) -> Option<(usize, usize)> {
+    caret_line_of(cs, pos, held).map(|l| (l.range.start, l.range.end))
+}
+
+/// Where End puts the caret, and whether that is a soft line break, where the caret is also the
+/// start of the next line: the end of the line's text. A line that wraps ends before the spaces the
+/// break trimmed, or after its last character when it has none (a long word, CJK text, a break after
+/// a hyphen).
+fn line_end(cs: &compose::ComposedStory, text: &str, pos: usize, held: bool) -> Option<(usize, bool)> {
+    let l = caret_line_of(cs, pos, held)?;
+    let (start, end) = (l.range.start, l.range.end);
+    if l.last_in_para {
+        return Some((end, false));
+    }
+    let trimmed = start + text.get(start..end)?.trim_end_matches(char::is_whitespace).len();
+    if trimmed > start && trimmed < end {
+        return Some((trimmed, false));
+    }
+    Some((end, true))
+}
+
+fn vertical(cs: &compose::ComposedStory, pos: usize, up: bool, held: bool) -> Option<usize> {
+    let (fi, x, caret_y, _, _) = compose::caret_held(cs, pos, held)?;
     let lines: Vec<(usize, &compose::Line)> = cs.frames.iter().enumerate().flat_map(|(i, f)| f.lines.iter().map(move |l| (i, l))).collect();
     // Match the line by the bytes it owns. A warichu caret sits on a small-line baseline, so it
     // does not equal the parent line's baseline.
-    let cur = lines.iter().position(|(i, l)| *i == fi && pos >= l.range.start && pos <= l.range.end && (pos < l.range.end || l.last_in_para))?;
+    let cur = held.then(|| lines.iter().position(|(i, l)| *i == fi && l.range.end == pos && l.range.start < pos)).flatten().or_else(|| {
+        lines.iter().position(|(i, l)| *i == fi && pos >= l.range.start && pos <= l.range.end && (pos < l.range.end || l.last_in_para))
+    })?;
     let (_, l) = lines.get(cur)?;
     if let Some(y) = compose::adjacent_row(l, x, caret_y, up)
         && let Some(p) = compose::hit(cs, fi, Point::new(x, y))
