@@ -11,6 +11,17 @@ fn reserve_command_text(st: &mut designcraft_doc::Story, additional: usize) -> R
     st.text.try_reserve_exact(additional).map_err(|e| crate::EngineError::Other(format!("could not reserve text insertion: {e}")))
 }
 
+/// The position a note reference just before `at` gives text typed there: a footnote reference's from Document Footnote
+/// Options (`footnote`), an endnote reference's superscript, as they are drawn. Text typed directly after a reference
+/// is raised like it; after a space, or before the reference, it is not.
+fn note_ref_before(st: &designcraft_doc::Story, at: usize, footnote: designcraft_doc::Position) -> Option<designcraft_doc::Position> {
+    match st.text.get(..at)?.chars().next_back()? {
+        designcraft_doc::FOOTNOTE_REF => Some(footnote),
+        designcraft_doc::ENDNOTE_REF => Some(designcraft_doc::Position::Superscript),
+        _ => None,
+    }
+}
+
 pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let text = crate::cmd::text_param(p, "text");
     // Tab in a table cell moves to the next cell (Shift-Tab: `table.prevCell`). Footnote text is
@@ -25,8 +36,11 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     let tracking = s.doc()?.doc.settings.track_changes;
     let autocorrect = (s.prefs.autocorrect && !tracking && !raw).then(|| s.prefs.autocorrect_list.clone());
     let typing = typing_format(s).cloned();
+    // A position chosen for the typing wins over the one a note reference before the caret gives.
+    let chosen_position = typing.as_ref().is_some_and(super::format::TypingFormat::sets_position);
     let result = s.edit(|d, sel| {
         let t = sel.text.ok_or_else(|| bad("text.insert", "no insertion point"))?;
+        let footnote_position = d.footnote_options.ref_position;
         let st = d.text_story_mut(t.story, t.cell).ok_or(designcraft_doc::DocError::NoStory(t.story))?;
         let r = t.range();
         let mut r = r.start.min(st.len())..r.end.min(st.len());
@@ -91,6 +105,9 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(f) = &typing {
                 apply_typing_format(&mut fmt, f);
             }
+            if let Some(p) = note_ref_before(st, at, footnote_position).filter(|_| !chosen_position) {
+                fmt.over.position = Some(p);
+            }
             fmt.over.change = Some(designcraft_doc::ChangeMark::Inserted);
             st.insert_with(at, &text, fmt);
             let pos = at + text.len() - trail;
@@ -105,11 +122,17 @@ pub(super) fn insert(s: &mut Session, p: &Value) -> Result<Value> {
         let a = floor_char_boundary(&st.text, r.start.min(st.len()));
         let b = floor_char_boundary(&st.text, r.end.min(st.len())).max(a);
         reserve_command_text(st, text.len().saturating_sub(b - a))?;
+        let raised = note_ref_before(st, r.start, footnote_position).filter(|_| !chosen_position);
         st.replace(r.clone(), &text);
         if let Some(f) = &typing
             && !text.is_empty()
         {
             st.format_chars(r.start..r.start + text.len(), |fmt| apply_typing_format(fmt, f));
+        }
+        if let Some(p) = raised
+            && !text.is_empty()
+        {
+            st.format_chars(r.start..r.start + text.len(), |fmt| fmt.over.position = Some(p));
         }
         let pos = r.start + text.len() - trail;
         sel.text = Some(TextSel { anchor: pos, focus: pos, ..t });
@@ -812,5 +835,61 @@ mod placeholder_tests {
         assert!(!text.contains(".O") && !text.contains(".L"), "sentences are spaced: {text}");
         assert!(st["overset"].is_null(), "nothing overset: {}", st["overset"]);
         assert!(text.len() > 1500, "the frame is filled: {}", text.len());
+    }
+}
+
+#[cfg(test)]
+mod note_reference_tests {
+    use designcraft_doc::{Position, StoryId};
+    use serde_json::json;
+
+    use crate::Session;
+
+    /// Text typed directly after a footnote's or endnote's reference is raised like the reference, and stays raised as
+    /// typing goes on; typed after the space that follows, or before the reference, it is not. A position chosen for the
+    /// typing wins. The reference's character style is not taken.
+    #[test]
+    fn text_typed_directly_after_a_note_reference_is_raised_like_it() {
+        for (insert, mark) in [("footnote.insert", designcraft_doc::FOOTNOTE_REF), ("endnote.insert", designcraft_doc::ENDNOTE_REF)] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 1})).unwrap();
+            let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Alpha beta."})).unwrap();
+            let sid = StoryId(r["story"].as_u64().unwrap());
+            s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 5})).unwrap();
+            s.execute(insert, &json!({"text": "Note."})).unwrap();
+            let text = |s: &Session| s.doc().unwrap().doc.stories[&sid].text.clone();
+            let position = |s: &Session, what: &str| {
+                let st = &s.doc().unwrap().doc.stories[&sid];
+                let at = st.text.find(what).unwrap_or_else(|| panic!("{insert}: no {what:?} in {:?}", st.text));
+                st.format_after(at + what.len() - 1).over.position.unwrap_or_default()
+            };
+            let type_at = |s: &mut Session, at: usize, what: &str| {
+                s.execute("text.select", &json!({"story": sid.0, "anchor": at, "focus": at})).unwrap();
+                s.execute("text.insert", &json!({"text": what, "raw": true})).unwrap();
+            };
+            let after_ref = text(&s).find(mark).unwrap() + mark.len_utf8();
+            // Directly after the reference: raised, and still raised as typing goes on.
+            type_at(&mut s, after_ref, ",");
+            s.execute("text.insert", &json!({"text": "ab", "raw": true})).unwrap();
+            assert_eq!(position(&s, ","), Position::Superscript, "{insert}: the comma");
+            assert_eq!(position(&s, ",ab"), Position::Superscript, "{insert}: typing goes on raised");
+            // After the space that follows: normal.
+            let after_space = text(&s).find(" beta").unwrap() + 1;
+            type_at(&mut s, after_space, "Q");
+            assert_eq!(position(&s, "Q"), Position::Normal, "{insert}: after the space");
+            // Before the reference: normal.
+            let before_ref = text(&s).find(mark).unwrap();
+            type_at(&mut s, before_ref, "Z");
+            assert_eq!(position(&s, "Z"), Position::Normal, "{insert}: before the reference");
+            // A position chosen for the typing wins.
+            let after_ref = text(&s).find(mark).unwrap() + mark.len_utf8();
+            s.execute("text.select", &json!({"story": sid.0, "anchor": after_ref, "focus": after_ref})).unwrap();
+            s.execute("type.char", &json!({"position": "subscript"})).unwrap();
+            s.execute("text.insert", &json!({"text": "S", "raw": true})).unwrap();
+            assert_eq!(position(&s, "S"), Position::Subscript, "{insert}: the chosen position");
+            // Only the position: no character style comes with it.
+            let st = &s.doc().unwrap().doc.stories[&sid];
+            assert_eq!(st.format_after(st.text.find(',').unwrap()).style, st.format_after(0).style, "{insert}: no reference style");
+        }
     }
 }

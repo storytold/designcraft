@@ -84,6 +84,13 @@ pub(crate) struct TypingFormat {
     cleared: Vec<String>,
 }
 
+impl TypingFormat {
+    /// The typing sets or clears the position (superscript, subscript…) itself.
+    pub(super) fn sets_position(&self) -> bool {
+        self.attrs.position.is_some() || self.cleared.iter().any(|k| k == "position")
+    }
+}
+
 /// The typing format for the active document's caret, if it was chosen at this caret.
 pub(super) fn typing_format(s: &Session) -> Option<&TypingFormat> {
     let st = s.active()?;
