@@ -1237,6 +1237,277 @@ fn bottom_aligned_text_with_side_wrap_stays_on_baseline_grid() {
     );
 }
 
+/// Auto-size measures a tall trial frame via `content_height`; a Bottom-aligned frame with a
+/// top Jump Object wrap must retain the wrap clearance in `content_height` so height-only
+/// auto-size does not shrink the frame until the line goes overset.
+#[test]
+fn bottom_aligned_jump_object_wrap_keeps_clearance_in_content_height() {
+    use designcraft_doc::VerticalJustification::Bottom;
+    let tall = Rect::new(0.0, 0.0, 200.0, 10_000.0);
+    let wrap = Rect::new(0.0, 0.0, 200.0, 60.0);
+    let (mut d, sid, fid) = doc_with("Short line.", tall, ParaAttrs::default());
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = Bottom;
+    let lid = d.default_layer();
+    let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(wrap));
+    it.wrap.mode = WrapMode::JumpObject;
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let h = cs.frame(fid).unwrap().content_height;
+    assert!(h > wrap.y1, "content_height {h} lost mandatory Jump Object clearance {}", wrap.y1);
+
+    // Resizing the frame to the measured content_height must still fit the line below the wrap.
+    d.item_mut(fid).unwrap().path = designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 200.0, h));
+    let resized = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!resized.is_overset(), "frame resized to content_height {h} went overset");
+}
+
+/// A Top-aligned shaped frame with a spanning paragraph preserves the band-top outline clamp so
+/// an outline notch strictly above the band top does not narrow the following line's slot.
+#[test]
+fn unshifted_band_below_spanning_para_preserves_outline_clamp() {
+    use designcraft_doc::{Leading, SpanColumns};
+    use designcraft_geom::{PathData, Point, SubPath};
+    let (mut d, sid, fid) = doc_with("Span\nBody line", Rect::new(0.0, 0.0, 200.0, 200.0), ParaAttrs::default());
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.gutter = 10.0;
+    {
+        let st = d.story_mut(sid).unwrap();
+        st.paras[0].para.span_columns = Some(SpanColumns::Span(0));
+        st.paras[1].chars.leading = Some(Leading::Points(8.0));
+    }
+    // First measure the spanning paragraph's band top in a plain rectangular frame.
+    let plain = compose_story(&d, sid, &ComposeOptions::default());
+    let plain_lines = all_lines(&plain);
+    assert!(plain_lines.len() >= 2);
+    let band_top = plain_lines[0].baseline + plain_lines[0].descent;
+    let body_top = plain_lines[1].baseline - plain_lines[1].ascent;
+    assert!(body_top < band_top - 0.5, "expected tight-leading body line ascent ({body_top}) above band_top ({band_top})");
+
+    // Cut a left-edge notch strictly above `band_top` (ending at `band_top - 0.25`) that reaches
+    // below `body_top`. Without the band-top clamp, the notch narrows column 0's body line.
+    let notch_y = band_top - 0.25;
+    let notch_x = 40.0;
+    assert!(notch_y > body_top);
+    let outline = PathData::single(SubPath::polyline(
+        &[
+            Point::new(notch_x, 0.0),
+            Point::new(200.0, 0.0),
+            Point::new(200.0, 200.0),
+            Point::new(0.0, 200.0),
+            Point::new(0.0, notch_y),
+            Point::new(notch_x, notch_y),
+        ],
+        true,
+    ));
+    d.item_mut(fid).unwrap().path = outline;
+
+    let shaped = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!shaped.is_overset());
+    let body = shaped.frame(fid).unwrap().lines.iter().find(|l| l.para == 1).unwrap();
+    assert!(body.x0 < 1.0, "notch above band_top ({band_top}) narrowed unshifted band line: x0={} (notch_x={notch_x})", body.x0);
+}
+
+/// An unbalanced two-column Bottom-aligned frame with a wrap in column 0 and a spanning footnote
+/// referenced in column 1 must keep both paragraphs fitting above the spanning footnote.
+#[test]
+fn bottom_aligned_column_with_wrap_respects_later_spanning_footnote() {
+    use designcraft_doc::{StartParagraph, VerticalJustification::Bottom};
+    let frame = Rect::new(0.0, 0.0, 300.0, 120.0);
+    let (mut d, sid, fid) = doc_with("Column one.\nColumn two.", frame, ParaAttrs::default());
+    {
+        let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
+        tf.options.columns = 2;
+        tf.options.balance_columns = false;
+        tf.options.vertical_justification = Bottom;
+    }
+    d.footnote_options.span_columns = true;
+    d.footnote_options.space_before = 20.0;
+    {
+        let st = d.story_mut(sid).unwrap();
+        st.paras[1].para.start_paragraph = Some(StartParagraph::NextColumn);
+        st.insert_note(st.len(), "Spanning footnote text.", ParaFormat::default());
+    }
+    // Side wrap in column 0 so column 0 enters wrap-aware VJ trials.
+    let lid = d.default_layer();
+    let mut it = designcraft_doc::Item::new(
+        ItemId(d.alloc()),
+        lid,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 30.0)),
+    );
+    it.wrap.mode = WrapMode::BoundingBox;
+    it.wrap.side = WrapSide::BothSides;
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "later spanning footnote caused text to go overset");
+    let ft = cs.frame(fid).unwrap();
+    assert_eq!(ft.notes.len(), 1);
+    let limit = ft.notes[0].rect.y0 - d.footnote_options.space_before;
+    assert!(ft.lines.iter().any(|l| l.column == 0 && l.para == 0));
+    assert!(ft.lines.iter().any(|l| l.column == 1 && l.para == 1));
+    assert!(ft.lines.iter().all(|l| l.baseline + l.descent <= limit + 0.01), "lines crossed spanning footnote limit {limit}: {:?}", ft.lines);
+}
+
+/// A split table spanning two threaded frames must not lose rows when the first frame is
+/// Bottom-aligned with a wrap.
+#[test]
+fn bottom_aligned_split_table_preserves_row_coverage_across_threaded_frames() {
+    use designcraft_doc::VerticalJustification::Bottom;
+    let (mut d, sid, fid1) = doc_with("", Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs::default());
+    d.item_mut(fid1).unwrap().text_frame_mut().unwrap().options.vertical_justification = Bottom;
+    let (fid2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 140.0, 200.0, 240.0), d.default_layer(), "", ParaFormat::default()).unwrap();
+    d.thread(fid1, fid2).unwrap();
+    let mut table = designcraft_doc::Table::new(91, 4, 1, 0, 0, 180.0);
+    for row in &mut table.rows {
+        row.mode = designcraft_doc::RowHeightMode::Exactly;
+        row.height = 50.0;
+    }
+    d.story_mut(sid).unwrap().insert_table(0, table);
+    // Qualifying wrap above y=50 in frame 1.
+    let lid = d.default_layer();
+    let mut it = designcraft_doc::Item::new(
+        ItemId(d.alloc()),
+        lid,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 40.0)),
+    );
+    it.wrap.mode = WrapMode::BoundingBox;
+    it.wrap.side = WrapSide::BothSides;
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset(), "Bottom shift reduced table row coverage and overset a row");
+    let rows: Vec<usize> = cs.frames.iter().flat_map(|f| &f.tables).flat_map(|t| &t.rows).map(|&(r, _, _)| r).collect();
+    assert_eq!(rows, vec![0, 1, 2, 3]);
+}
+
+/// A Bottom-aligned table stops above an overlapping lower side wrap, while still moving to the
+/// unwrapped Bottom position when a wrap clears the moved table rectangle.
+#[test]
+fn bottom_aligned_table_clears_fixed_side_wrap() {
+    use designcraft_doc::VerticalJustification::Bottom;
+    let run = |wrap: Option<Rect>| {
+        let (mut d, sid, fid) = doc_with("", Rect::new(0.0, 0.0, 160.0, 100.0), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = Bottom;
+        let mut table = designcraft_doc::Table::new(92, 1, 1, 0, 0, 100.0);
+        table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        table.rows[0].height = 20.0;
+        d.story_mut(sid).unwrap().insert_table(0, table);
+        if let Some(wrap) = wrap {
+            let lid = d.default_layer();
+            let mut it =
+                designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(wrap));
+            it.wrap.mode = WrapMode::BoundingBox;
+            it.wrap.side = WrapSide::BothSides;
+            d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        cs.frame(fid).unwrap().tables[0].rect
+    };
+
+    let unwrapped = run(None);
+    assert!(unwrapped.y1 > 75.0, "expected unwrapped Bottom table near frame bottom, got {:?}", unwrapped);
+
+    // Overlapping lower side wrap at y=70..95 stops the 20 pt table at y=50..70.
+    let blocked = run(Some(Rect::new(0.0, 70.0, 50.0, 95.0)));
+    assert!(blocked.y1 <= 70.0 + 1e-3, "table {:?} overlapped side wrap at y=70..95", blocked);
+    assert!(blocked.y0 > 40.0, "table {:?} failed to shift down above the wrap", blocked);
+
+    // Top side wrap at y=0..30 clears the moved table rectangle, matching unwrapped Bottom.
+    let clear = run(Some(Rect::new(0.0, 0.0, 50.0, 30.0)));
+    assert!((clear.y1 - unwrapped.y1).abs() < 1e-3, "table {:?} diverged from unwrapped Bottom {:?}", clear, unwrapped);
+}
+
+/// Center vertical justification with a baseline grid and an unconstrained side wrap scores
+/// candidates against the unquantized usable bottom (y=95), matching legacy grid centering (y=60)
+/// rather than tying against the lowest grid baseline (y=80) and picking y=40.
+#[test]
+fn center_aligned_grid_scores_against_unquantized_usable_bottom() {
+    use designcraft_doc::{GridAlign, VerticalJustification::Center};
+    let run = |with_wrap: bool| {
+        let (mut d, sid, fid) =
+            doc_with("Hi", Rect::new(0.0, 0.0, 200.0, 95.0), ParaAttrs { grid_align: Some(GridAlign::AllLines), ..Default::default() });
+        {
+            let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
+            tf.options.vertical_justification = Center;
+            tf.options.baseline_grid = Some(designcraft_doc::FrameBaselineGrid::new(0.0, 20.0));
+        }
+        if with_wrap {
+            let lid = d.default_layer();
+            let mut it = designcraft_doc::Item::new(
+                ItemId(d.alloc()),
+                lid,
+                designcraft_doc::Shape::Rectangle,
+                designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 40.0, 5.0)),
+            );
+            it.wrap.mode = WrapMode::BoundingBox;
+            it.wrap.side = WrapSide::BothSides;
+            d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        cs.frame(fid).unwrap().lines[0].baseline
+    };
+
+    let without_wrap = run(false);
+    let with_wrap = run(true);
+    assert!((without_wrap - 60.0).abs() < 1e-3, "unexpected baseline without wrap: {without_wrap}");
+    assert!((with_wrap - without_wrap).abs() < 1e-3, "Center grid baseline {with_wrap} diverged from legacy {without_wrap}");
+}
+
+/// When a story has many wrapped Bottom-aligned threaded frames and reaches the per-story trial
+/// work cap, early frames still reflow beside their wraps and unresolved later frames fall back
+/// cleanly to legacy alignment rather than remaining at Top.
+#[test]
+fn wrap_vj_budget_cap_falls_back_to_legacy_alignment_for_remaining_frames() {
+    use designcraft_doc::{StartParagraph, VerticalJustification::Bottom};
+    let n = 80usize;
+    let text = (0..n).map(|i| format!("Frame {i} line")).collect::<Vec<_>>().join("\n");
+    let frame0 = Rect::new(0.0, 0.0, 160.0, 120.0);
+    let (mut d, sid, first_fid) = doc_with(&text, frame0, ParaAttrs::default());
+    let lid = d.default_layer();
+    let add_wrap = |d: &mut Document, x: f64| {
+        let mut it = designcraft_doc::Item::new(
+            ItemId(d.alloc()),
+            lid,
+            designcraft_doc::Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(Rect::new(x, 80.0, x + 40.0, 120.0)),
+        );
+        it.wrap.mode = WrapMode::BoundingBox;
+        it.wrap.side = WrapSide::BothSides;
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    };
+    d.item_mut(first_fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = Bottom;
+    add_wrap(&mut d, 0.0);
+    let mut prev = first_fid;
+    let mut last_fid = first_fid;
+    for i in 1..n {
+        let x = i as f64 * 200.0;
+        let (fid, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(x, 0.0, x + 160.0, 120.0), lid, "", ParaFormat::default()).unwrap();
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = Bottom;
+        d.thread(prev, fid).unwrap();
+        add_wrap(&mut d, x);
+        prev = fid;
+        last_fid = fid;
+    }
+    for p in d.story_mut(sid).unwrap().paras.iter_mut().skip(1) {
+        p.para.start_paragraph = Some(StartParagraph::NextFrame);
+    }
+
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    // Early frame reflows beside its lower-left wrap down to the frame bottom.
+    let first = &cs.frame(first_fid).unwrap().lines[0];
+    assert!(first.x0 >= 40.0 - 1e-3 && (first.baseline + first.descent - 120.0).abs() < 1e-3, "first frame did not reflow: {first:?}");
+    // Later frame past the work cap falls back to legacy Bottom alignment (stopped at wrap top y=80, not stuck at Top).
+    let last = &cs.frame(last_fid).unwrap().lines[0];
+    assert!((last.baseline - 80.0).abs() < 1e-3, "unresolved frame after trial cap did not receive legacy Bottom alignment above wrap: {last:?}");
+}
+
 /// An Alpha Channel contour counts only where the graphic's clipping path shows the image: here
 /// the visible pixels are in the right half and the clipping path shows the left half, so the
 /// image wraps nothing; inverted, the clipping path shows the right half and the image wraps.
