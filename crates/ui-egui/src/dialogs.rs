@@ -1823,6 +1823,19 @@ fn seed_text_frame_options(app: &DesignApp, d: &mut Dialog) {
         m.insert("inset".into(), json!(format_measure(o.inset[0], units)));
     }
     d.fields.insert("_shaped".into(), json!(shaped));
+    // Footnotes: the frame's own options, or the document's while it has none.
+    if let Value::Object(m) = &mut shown {
+        let doc = app.session.active().map(|s| s.doc.footnote_options.clone()).unwrap_or_default();
+        let f = o.footnotes.unwrap_or(designcraft_doc::FrameFootnotes {
+            span_columns: doc.span_columns,
+            min_spacing: doc.space_before,
+            space_between: doc.space_between,
+        });
+        m.insert("frameFootnotes".into(), json!(o.footnotes.is_some()));
+        m.insert("footnoteSpan".into(), json!(f.span_columns));
+        m.insert("footnoteMinSpacing".into(), json!(format_measure(f.min_spacing, units)));
+        m.insert("footnoteSpaceBetween".into(), json!(format_measure(f.space_between, units)));
+    }
     if let Some(targets) = typing_frame_ids(app) {
         d.fields.entry("_targets").or_insert(targets);
         if let Some(epoch) = app.session.active().map(|doc| doc.identity_epoch) {
@@ -2216,6 +2229,32 @@ fn text_frame_baseline_grid(d: &Dialog, bad: &dyn Fn(&str) -> String) -> Result<
     Ok(Some(Value::Object(g)))
 }
 
+/// The frame's own footnote options of Text Frame Options: `None` if nothing about them was edited, else off (null) or
+/// the fields the user changed (all of them when they are turned on, since they show the document's).
+fn text_frame_footnotes(d: &Dialog, bad: &dyn Fn(&str) -> String) -> Result<Option<Value>, String> {
+    let keys = ["frameFootnotes", "footnoteSpan", "footnoteMinSpacing", "footnoteSpaceBetween"];
+    if !keys.iter().any(|k| edited(d, k)) {
+        return Ok(None);
+    }
+    if !d.b("frameFootnotes") {
+        return Ok(Some(Value::Null));
+    }
+    let all = edited(d, "frameFootnotes");
+    let mut f = Map::new();
+    if all || edited(d, "footnoteSpan") {
+        f.insert("spanColumns".into(), json!(d.b("footnoteSpan")));
+    }
+    for (key, param, what) in [
+        ("footnoteMinSpacing", "minSpacing", "the space before the first footnote is not a measure"),
+        ("footnoteSpaceBetween", "spaceBetween", "the space between footnotes is not a measure"),
+    ] {
+        if all || edited(d, key) {
+            f.insert(param.into(), json!(d.m(key).filter(|v| *v >= 0.0).ok_or_else(|| bad(what))?));
+        }
+    }
+    Ok(Some(Value::Object(f)))
+}
+
 fn confirm_text_frame_options(app: &mut DesignApp, d: &mut Dialog) -> Result<Value, String> {
     seed_text_frame_options(app, d);
     // The preview goes from its document; the options are set once, as one undo step. The dialog
@@ -2228,6 +2267,18 @@ fn confirm_text_frame_options(app: &mut DesignApp, d: &mut Dialog) -> Result<Val
         return Ok(Value::Null);
     }
     app.run("object.textFrameOptions", Value::Object(p))
+}
+
+/// The settings a frame can keep instead of the document's, into `p`: the custom baseline grid and the footnote options,
+/// each off or the fields the user changed (all of them when it is turned on, since it shows the document's).
+fn own_frame_settings(d: &Dialog, bad: &dyn Fn(&str) -> String, p: &mut Map<String, Value>) -> Result<(), String> {
+    if let Some(grid) = text_frame_baseline_grid(d, bad)? {
+        p.insert("baselineGrid".into(), grid);
+    }
+    if let Some(footnotes) = text_frame_footnotes(d, bad)? {
+        p.insert("footnotes".into(), footnotes);
+    }
+    Ok(())
 }
 
 /// The `object.textFrameOptions` params of what the dialog changed.
@@ -2312,11 +2363,7 @@ fn text_frame_params(app: &DesignApp, d: &Dialog) -> Result<Map<String, Value>, 
             p.insert(key.into(), json!(d.m(key).filter(|v| *v >= 0.0).ok_or_else(|| bad(what))?));
         }
     }
-    // The custom baseline grid: off, or the fields the user changed (all of them when it is
-    // turned on, since it shows the document grid's).
-    if let Some(grid) = text_frame_baseline_grid(d, &bad)? {
-        p.insert("baselineGrid".into(), grid);
-    }
+    own_frame_settings(d, &bad, &mut p)?;
     if edited(d, "paragraphSpacingLimit") {
         p.insert(
             "paragraphSpacingLimit".into(),

@@ -714,7 +714,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Text Frame Options…",
             ["Object"],
             Some("Cmd+B"),
-            "{columns? (1..40), gutter? (pt, 0..15552), inset?: number|[t,l,b,r] (pt, each 0..15552; a list has four sides, null keeps that side), verticalJustification?: top|center|bottom|justify, paragraphSpacingLimit? (pt: Justify adds at most this between paragraphs, the rest between lines), columnsKind?: fixedNumber|fixedWidth|flexibleWidth, columnWidth? (pt, Fixed Width), firstBaseline?: ascent|capHeight|leading|xHeight|emboxHeight|fixed, firstBaselineMin? (pt), autoSize?: off|heightOnly|widthOnly|heightAndWidth|heightAndWidthProportionally, autoSizeReference?: topLeft|topCenter|topRight|leftCenter|center|rightCenter|bottomLeft|bottomCenter|bottomRight (the point that stays put), useMinimumHeight?: bool, minimumHeight? (pt), useMinimumWidth?: bool, minimumWidth? (pt), noLineBreaks?: bool, ignoreWrap?, balanceColumns?, columnRule?: bool, columnRuleWeight? (pt), columnRuleColor? (swatch name), columnRuleTint? (0..1), columnRuleOffset? (pt, horizontal), columnRuleTopInset? (pt), columnRuleBottomInset? (pt), baselineGrid?: {start? (pt), increment? (pt), relativeTo?: page|margin|frame|inset} (the frame's custom baseline grid; fields not given keep the frame's, or come from the document grid; null turns it off), vertical?: bool (sets the story direction of the frames' stories, as Type ▸ Story Direction), ids? (without ids or selected objects: the frame showing the text caret, or every frame holding part of the selected text)}",
+            "{columns? (1..40), gutter? (pt, 0..15552), inset?: number|[t,l,b,r] (pt, each 0..15552; a list has four sides, null keeps that side), verticalJustification?: top|center|bottom|justify, paragraphSpacingLimit? (pt: Justify adds at most this between paragraphs, the rest between lines), columnsKind?: fixedNumber|fixedWidth|flexibleWidth, columnWidth? (pt, Fixed Width), firstBaseline?: ascent|capHeight|leading|xHeight|emboxHeight|fixed, firstBaselineMin? (pt), autoSize?: off|heightOnly|widthOnly|heightAndWidth|heightAndWidthProportionally, autoSizeReference?: topLeft|topCenter|topRight|leftCenter|center|rightCenter|bottomLeft|bottomCenter|bottomRight (the point that stays put), useMinimumHeight?: bool, minimumHeight? (pt), useMinimumWidth?: bool, minimumWidth? (pt), noLineBreaks?: bool, ignoreWrap?, balanceColumns?, columnRule?: bool, columnRuleWeight? (pt), columnRuleColor? (swatch name), columnRuleTint? (0..1), columnRuleOffset? (pt, horizontal), columnRuleTopInset? (pt), columnRuleBottomInset? (pt), baselineGrid?: {start? (pt), increment? (pt), relativeTo?: page|margin|frame|inset} (the frame's custom baseline grid; fields not given keep the frame's, or come from the document grid; null turns it off), footnotes?: {spanColumns?: bool, minSpacing? (pt), spaceBetween? (pt)} (the frame's own footnote options; fields not given keep the frame's, or come from the document's footnote options; null turns them off), vertical?: bool (sets the story direction of the frames' stories, as Type ▸ Story Direction), ids? (without ids or selected objects: the frame showing the text caret, or every frame holding part of the selected text)}",
             has_selection_or_text,
             text_frame_options
         ),
@@ -3118,6 +3118,36 @@ fn has_selection_or_text(s: &Session) -> std::result::Result<(), String> {
     has_selection(s)
 }
 
+/// A frame's own footnote options in `object.textFrameOptions`' `footnotes`: absent leaves them,
+/// `null` turns them off (the frame follows the document's), and an object turns them on with the
+/// values it gives (`spanColumns`, `minSpacing`, `spaceBetween`); the others keep the frame's own,
+/// or the document's for a frame that had none.
+type FrameFootnotesParam = Option<Option<(Option<bool>, Option<f64>, Option<f64>)>>;
+
+fn frame_footnotes_param(p: &Value) -> Result<FrameFootnotesParam> {
+    const ID: &str = "object.textFrameOptions";
+    match p.get("footnotes") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::Object(f)) => {
+            let space = |key: &str| match f.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(v) => match v.as_f64() {
+                    Some(x) if x.is_finite() && (0.0..=15552.0).contains(&x) => Ok(Some(x)),
+                    _ => Err(bad(ID, format!("footnotes.{key} must be a number of points from 0 to 15552, not {v}"))),
+                },
+            };
+            let span = match f.get("spanColumns") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(b)) => Some(*b),
+                Some(v) => return Err(bad(ID, format!("footnotes.spanColumns must be true or false, not {v}"))),
+            };
+            Ok(Some(Some((span, space("minSpacing")?, space("spaceBetween")?))))
+        }
+        Some(v) => Err(bad(ID, format!("footnotes must be an object or null, not {v}"))),
+    }
+}
+
 fn text_frame_options(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "object.textFrameOptions";
     let st = s.doc()?;
@@ -3233,6 +3263,12 @@ fn text_frame_options(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(c)) if st.doc.swatch(c).is_some() => Some(c.clone()),
         Some(v) => return Err(bad(ID, format!("no swatch {v}"))),
     };
+    let footnotes = frame_footnotes_param(p)?;
+    // A frame that turns its own footnote options on starts from the document's.
+    let doc_footnotes = {
+        let f = &st.doc.footnote_options;
+        designcraft_doc::FrameFootnotes { span_columns: f.span_columns, min_spacing: f.space_before, space_between: f.space_between }
+    };
     let (before, revision) = (Arc::clone(&st.doc), st.revision);
     let find = s.find_context.take();
     let p = p.clone();
@@ -3316,6 +3352,16 @@ fn text_frame_options(s: &mut Session, p: &Value) -> Result<Value> {
                 o.column_rule_bottom_inset = v;
             }
             apply_custom_frame_grid(o, custom_grid, doc_grid);
+            if let Some(f) = footnotes {
+                o.footnotes = f.map(|(span, min, between)| {
+                    let base = o.footnotes.unwrap_or(doc_footnotes);
+                    designcraft_doc::FrameFootnotes {
+                        span_columns: span.unwrap_or(base.span_columns),
+                        min_spacing: min.unwrap_or(base.min_spacing),
+                        space_between: between.unwrap_or(base.space_between),
+                    }
+                });
+            }
             // Fixed Width columns set the frame's width: n columns, the gutters between them and
             // the left and right insets.
             let fixed_width = o.columns_kind == designcraft_doc::ColumnsKind::FixedWidth && o.column_width > 0.0;
@@ -8542,6 +8588,39 @@ mod frame_baseline_grid_tests {
         assert_eq!(grid(&s).map(|g| g.relative_to), Some(FrameGridRelative::TopMargin));
         s.execute("object.textFrameOptions", &json!({"ids": [id.0], "baselineGrid": null})).unwrap();
         assert_eq!(grid(&s), None);
+    }
+
+    /// A frame's own footnote options: turned on, they start from the document's footnote options and
+    /// take the values given; later calls keep the frame's for the values they leave out; null turns
+    /// them off, and values out of range are refused.
+    #[test]
+    fn text_frame_options_set_a_frames_own_footnote_options() {
+        use designcraft_doc::FrameFootnotes;
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [36, 36, 300, 300], "content": "text", "text": "Hello"})).unwrap();
+        let id = ItemId(r["id"].as_u64().unwrap());
+        let own = |s: &Session| s.doc().unwrap().doc.item(id).and_then(|i| i.text_frame()).and_then(|t| t.options.footnotes);
+        let doc = s.doc().unwrap().doc.footnote_options.clone();
+        assert_eq!(own(&s), None, "a new frame follows the document");
+        s.execute("object.textFrameOptions", &json!({"ids": [id.0], "footnotes": {"spanColumns": !doc.span_columns}})).unwrap();
+        assert_eq!(
+            own(&s),
+            Some(FrameFootnotes { span_columns: !doc.span_columns, min_spacing: doc.space_before, space_between: doc.space_between }),
+            "the values not given come from the document"
+        );
+        s.execute("object.textFrameOptions", &json!({"ids": [id.0], "footnotes": {"minSpacing": 20, "spaceBetween": 4}})).unwrap();
+        assert_eq!(
+            own(&s),
+            Some(FrameFootnotes { span_columns: !doc.span_columns, min_spacing: 20.0, space_between: 4.0 }),
+            "the frame keeps its span"
+        );
+        for bad in [json!({"minSpacing": -1}), json!({"spaceBetween": f64::MAX}), json!({"spanColumns": "yes"}), json!(true)] {
+            assert!(s.execute("object.textFrameOptions", &json!({"ids": [id.0], "footnotes": bad})).is_err(), "{bad}");
+        }
+        assert_eq!(own(&s).map(|f| f.min_spacing), Some(20.0), "a refused call changes nothing");
+        s.execute("object.textFrameOptions", &json!({"ids": [id.0], "footnotes": null})).unwrap();
+        assert_eq!(own(&s), None, "null turns the frame's own options off");
     }
 
     /// A negative or huge inset or gutter, an inset list that isn't four sides, a column count
