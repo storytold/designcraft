@@ -125,42 +125,60 @@ pub fn clamp_group_to_pasteboard(pb: Rect, items: &[Rect], move_x: bool, move_y:
     if finite_rect(pb).is_none() || items.is_empty() {
         return Vec2::ZERO;
     }
-    let axis = |pb_lo: f64, pb_hi: f64, get: fn(Rect) -> (f64, f64)| -> f64 {
-        let pb_span = (pb_hi - pb_lo).max(0.0);
+    clamp_pairs(items.iter().map(|&r| (pb, r)), move_x, move_y)
+}
+
+/// Shared correction keeping at least `MIN_PASTEBOARD_OVERLAP` (or each object's size if smaller)
+/// of every `(pasteboard, item_bounds)` pair inside its own pasteboard on moved axes.
+pub fn clamp_items_to_pasteboards(items: &[(Rect, Rect)], move_x: bool, move_y: bool) -> Vec2 {
+    if items.is_empty() {
+        return Vec2::ZERO;
+    }
+    clamp_pairs(items.iter().copied(), move_x, move_y)
+}
+
+fn clamp_pairs(pairs: impl Iterator<Item = (Rect, Rect)> + Clone, move_x: bool, move_y: bool) -> Vec2 {
+    let axis = |get: fn(Rect) -> (f64, f64)| -> f64 {
         let mut lo = f64::NEG_INFINITY;
         let mut hi = f64::INFINITY;
-        let mut union_lo = f64::INFINITY;
-        let mut union_hi = f64::NEG_INFINITY;
-        for &r in items {
-            if finite_rect(r).is_none() {
+        let mut min_lo = f64::INFINITY;
+        let mut max_hi = f64::NEG_INFINITY;
+        let mut any = false;
+        for (pb, r) in pairs.clone() {
+            if finite_rect(pb).is_none() || finite_rect(r).is_none() {
                 continue;
             }
-            let (r0, r1) = get(r);
-            union_lo = union_lo.min(r0);
-            union_hi = union_hi.max(r1);
+            let (a, b) = get(pb);
+            let (pb_lo, pb_hi) = (a.min(b), a.max(b));
+            let (c, d) = get(r);
+            let (r0, r1) = (c.min(d), c.max(d));
+            let pb_span = (pb_hi - pb_lo).max(0.0);
             let keep = MIN_PASTEBOARD_OVERLAP.min((r1 - r0).max(0.0)).min(pb_span);
-            lo = lo.max((pb_lo + keep) - r1);
-            hi = hi.min((pb_hi - keep) - r0);
+            let item_lo = (pb_lo + keep) - r1;
+            let item_hi = (pb_hi - keep) - r0;
+            if !item_lo.is_finite() || !item_hi.is_finite() {
+                continue;
+            }
+            lo = lo.max(item_lo);
+            hi = hi.min(item_hi);
+            min_lo = min_lo.min(item_lo);
+            max_hi = max_hi.max(item_hi);
+            any = true;
         }
-        if !union_lo.is_finite() || !union_hi.is_finite() {
+        if !any {
             return 0.0;
         }
-        let d = if lo <= hi {
+        let d = if lo.is_finite() && hi.is_finite() && lo <= hi {
             0.0_f64.clamp(lo, hi)
+        } else if min_lo.is_finite() && max_hi.is_finite() && min_lo <= max_hi {
+            0.0_f64.clamp(min_lo, max_hi)
         } else {
-            let keep = MIN_PASTEBOARD_OVERLAP.min((union_hi - union_lo).max(0.0)).min(pb_span);
-            if union_hi < pb_lo + keep {
-                (pb_lo + keep) - union_hi
-            } else if union_lo > pb_hi - keep {
-                (pb_hi - keep) - union_lo
-            } else {
-                0.0
-            }
+            0.0
         };
         if d.is_finite() { d } else { 0.0 }
     };
-    let dx = if move_x { axis(pb.x0, pb.x1, |r| (r.x0, r.x1)) } else { 0.0 };
-    let dy = if move_y { axis(pb.y0, pb.y1, |r| (r.y0, r.y1)) } else { 0.0 };
+    let dx = if move_x { axis(|r| (r.x0, r.x1)) } else { 0.0 };
+    let dy = if move_y { axis(|r| (r.y0, r.y1)) } else { 0.0 };
     Vec2::new(dx, dy)
 }
 

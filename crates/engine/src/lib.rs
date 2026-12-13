@@ -927,6 +927,7 @@ impl Session {
             recovery::discard_document(self, i, recovery_dir.as_deref());
         }
         if i < self.docs.len() {
+            let prev_uid = self.active().map(|d| d.uid);
             // A background document's closing leaves the active document's place cursor alone.
             if self.active == Some(i) {
                 self.unload_place_cursor();
@@ -935,6 +936,11 @@ impl Session {
             let removed = self.docs.remove(i);
             self.guard_save_removed_history(removed.uid, removed.history);
             self.active = if self.docs.is_empty() { None } else { Some(i.min(self.docs.len() - 1)) };
+            if self.active().is_some_and(|d| Some(d.uid) != prev_uid)
+                && let Some(st) = self.active_mut()
+            {
+                st.refresh_pasteboards();
+            }
             self.sync_tool_doc();
             if self.docs.is_empty() {
                 // Retire this document generation's cache. In-flight render jobs may still
@@ -1122,6 +1128,9 @@ impl Session {
                     let mut d = (*st.doc).clone();
                     if autosize::fit(&mut d, todo) {
                         st.doc = Arc::new(d);
+                        if st.interaction.is_none() {
+                            st.shrink_pasteboards();
+                        }
                         st.bump_revision();
                     }
                 }
@@ -1259,7 +1268,10 @@ impl Session {
             }
         }
         if let Some(st) = self.active_mut() {
+            let prev_doc = st.doc.clone();
             st.doc = Arc::new(d);
+            st.remap_pasteboards(&prev_doc);
+            st.shrink_pasteboards();
             st.bump_revision();
         }
     }

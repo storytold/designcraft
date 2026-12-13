@@ -3153,3 +3153,71 @@ fn spread_pasteboards_enlarge_on_view_switch_and_shrink_when_distant_items_leave
     s.cancel_interaction();
     assert_eq!(s.layout().slots[1].pasteboard, expanded_before_preview);
 }
+
+#[test]
+fn closing_document_refreshes_newly_active_pasteboard() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let base_a = s.layout().slots[0].pasteboard;
+    s.execute("frame.create", &json!({"rect": [100, 900, 200, 1200], "content": "unassigned"})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, base_a);
+
+    // Open B, create C with a distant item, then close B in background: C stays active and unrefreshed.
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let base_c = s.layout().slots[0].pasteboard;
+    s.execute("frame.create", &json!({"rect": [100, 900, 200, 1200], "content": "unassigned"})).unwrap();
+    s.close_document(1);
+    assert_eq!(s.active_index(), Some(1));
+    assert_eq!(s.layout().slots[0].pasteboard, base_c, "background close must not refresh active doc");
+
+    // Closing active C returns to A and refreshes A's pasteboard.
+    s.close_document(1);
+    assert_eq!(s.active_index(), Some(0));
+    assert!(s.layout().slots[0].pasteboard.height() > base_a.height(), "returning to A via close must enlarge pasteboard");
+
+    // Closing index 0 when active switches index 0 to the next doc (same index, different uid) and refreshes it.
+    s.execute("file.new", &json!({"pages": 1})).unwrap();
+    let base_next = s.layout().slots[0].pasteboard;
+    s.execute("frame.create", &json!({"rect": [100, 900, 200, 1200], "content": "unassigned"})).unwrap();
+    s.set_active(0);
+    s.close_document(0);
+    assert_eq!(s.active_index(), Some(0));
+    assert!(s.layout().slots[0].pasteboard.height() > base_next.height());
+}
+
+#[test]
+fn autosize_shrink_updates_pasteboard_and_skips_previews() {
+    let mut s = session();
+    let base_pb = s.layout().slots[0].pasteboard;
+    let long_text = "Line\n".repeat(40);
+    let tf = s.execute("frame.create", &json!({"rect": [50, 700, 180, 760], "content": "text", "text": long_text})).unwrap();
+    let tf_id = designcraft_doc::ItemId(tf["id"].as_u64().unwrap());
+    let sid = s.doc().unwrap().doc.item(tf_id).unwrap().text_frame().unwrap().story;
+    s.execute("object.textFrameOptions", &json!({"ids": [tf_id.0], "autoSize": "heightOnly"})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, base_pb);
+
+    // Switch view and back to enlarge the pasteboard around the auto-sized tall frame.
+    s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+    s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+    let grown_pb = s.layout().slots[0].pasteboard;
+    assert!(grown_pb.height() > base_pb.height());
+
+    // A preview interaction that shrinks text must not shrink the pasteboard until committed.
+    let len = s.doc().unwrap().doc.story(sid).unwrap().text.len();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": len})).unwrap();
+    s.begin_interaction("Edit").unwrap();
+    s.preview("text.insert", json!({"text": "Hi"})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, grown_pb);
+    s.cancel_interaction();
+    assert_eq!(s.layout().slots[0].pasteboard, grown_pb);
+
+    // Replacing the story with short text shrinks the heightOnly frame and updates the pasteboard immediately.
+    let len = s.doc().unwrap().doc.story(sid).unwrap().text.len();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": len})).unwrap();
+    s.execute("text.insert", &json!({"text": "Hi"})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, base_pb, "pasteboard must shrink after autosize_changed");
+
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, grown_pb);
+}

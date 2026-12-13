@@ -39,7 +39,7 @@ enum Drag {
         start: Point,
         origin_spread: SpreadRef,
         bounds0: Option<Rect>,
-        item_bounds0: Vec<Rect>,
+        item_bounds0: Vec<(SpreadRef, bool, Rect)>,
         exclude: Vec<ItemId>,
         content: bool,
     },
@@ -1253,6 +1253,27 @@ impl SelectionTool {
         let q0 = b0s.map_or(Point::ORIGIN, |b| Point::new(b.x0, b.y0));
         // Same corner conversion transform.move already uses when the spread changes.
         let mut landed = cx.layout.to_spread(target, cx.layout.to_canvas(origin_spread, q0 + ds));
+        let target_pointer = cx.layout.to_spread(target, p);
+        let copying = ev.mods.alt && !content;
+        let snap_at = |rect: Rect, xe: [bool; 3], ye: [bool; 3]| {
+            crate::snap::snap(
+                cx,
+                SnapRequest {
+                    spread: target,
+                    gesture: Gesture::Move,
+                    rect,
+                    x_edges: xe,
+                    y_edges: ye,
+                    exclude: &exclude,
+                    exclude_guides: &[],
+                    copying,
+                    lengths: [None, None],
+                    angle: None,
+                    radius: 0.0,
+                    pointer: target_pointer,
+                },
+            )
+        };
         // Command suspends snapping. A Shift-locked spread axis is not offered.
         if !ev.mods.cmd
             && cx.snap.any()
@@ -1264,23 +1285,7 @@ impl SelectionTool {
                 let shift = landed - q0;
                 Rect::new(b0.x0 + shift.x, b0.y0 + shift.y, b0.x1 + shift.x, b0.y1 + shift.y)
             };
-            let hit = crate::snap::snap(
-                cx,
-                SnapRequest {
-                    spread: target,
-                    gesture: Gesture::Move,
-                    rect: proposed,
-                    x_edges,
-                    y_edges,
-                    exclude: &exclude,
-                    exclude_guides: &[],
-                    copying: ev.mods.alt && !content,
-                    lengths: [None, None],
-                    angle: None,
-                    radius: 0.0,
-                    pointer: cx.layout.to_spread(target, p),
-                },
-            );
+            let hit = snap_at(proposed, x_edges, y_edges);
             if target == origin_spread {
                 if x_edges != [false, false, false] && hit.delta.x.is_finite() {
                     ds.x += hit.delta.x;
@@ -1306,20 +1311,37 @@ impl SelectionTool {
             let dt = landed - q0;
             (dt.x, dt.y)
         };
-        // Keep at least a small selectable part of each moved object inside its spread's pasteboard
-        // (horizontal edges, outer vertical edges, or a large object staying on its spread).
-        if !content && let Some(slot) = cx.layout.slot(target) {
+        // Keep at least a small selectable part of each moved object inside its destination spread's
+        // pasteboard (horizontal edges, outer vertical edges, or a large object staying on its spread).
+        if !content && !item_bounds0.is_empty() {
             let shift = Vec2::new(dx, dy);
-            let proposed: Vec<Rect> = if item_bounds0.is_empty() {
-                b0s.into_iter().map(|b0| slot.xf.transform_rect_bbox(b0 + shift)).collect()
-            } else {
-                item_bounds0.iter().map(|&b0| slot.xf.transform_rect_bbox(b0 + shift)).collect()
-            };
-            let corr = crate::layout::clamp_group_to_pasteboard(slot.pasteboard, &proposed, !screen_x_locked, !screen_y_locked);
-            if corr != Vec2::ZERO {
-                let sc = slot.delta_to_spread(corr);
+            let pairs: Vec<(Rect, Rect)> = item_bounds0
+                .iter()
+                .filter_map(|&(item_spread, top_level, b0)| {
+                    let dest = if target != origin_spread && (ev.mods.alt || top_level) { target } else { item_spread };
+                    let slot = cx.layout.slot(dest)?;
+                    let pb = slot.xf.inverse().transform_rect_bbox(slot.pasteboard);
+                    Some((pb, b0 + shift))
+                })
+                .collect();
+            let sc = crate::layout::clamp_items_to_pasteboards(&pairs, !spread_x_locked, !spread_y_locked);
+            if sc != Vec2::ZERO {
                 dx += sc.x;
                 dy += sc.y;
+                if !self.guides.is_empty() {
+                    let xe = if sc.x != 0.0 { [false; 3] } else { x_edges };
+                    let ye = if sc.y != 0.0 { [false; 3] } else { y_edges };
+                    if (xe == [false; 3] && ye == [false; 3]) || b0s.is_none() {
+                        self.guides.clear();
+                    } else if let Some(b0) = b0s {
+                        let resnap = snap_at(b0 + Vec2::new(dx, dy), xe, ye);
+                        if resnap.delta.x.abs() <= 1e-6 && resnap.delta.y.abs() <= 1e-6 {
+                            self.guides = resnap.guides;
+                        } else {
+                            self.guides.clear();
+                        }
+                    }
+                }
             }
         }
         if content {
@@ -1365,8 +1387,11 @@ impl SelectionTool {
                             .filter_map(|&id| {
                                 let loc = cx.doc.find(id)?;
                                 let it = cx.doc.item(id)?;
+                                if it.locked {
+                                    return None;
+                                }
                                 let b = crate::layout::item_visible_bounds(it)?;
-                                Some(cx.doc.parent_xf(&loc).transform_rect_bbox(b))
+                                Some((loc.spread, loc.path.len() == 1, cx.doc.parent_xf(&loc).transform_rect_bbox(b)))
                             })
                             .collect()
                     };
@@ -1782,7 +1807,7 @@ impl Tool for SelectionTool {
                         for slot in &cx.layout.slots {
                             let Some(sp) = cx.doc.spread(slot.spread) else { continue };
                             for it in &sp.items {
-                                let orig = slot.xf.transform_rect_bbox(it.bounds());
+                                let orig = slot.xf.transform_rect_bbox(crate::layout::item_visible_bounds(it).unwrap_or_else(|| it.bounds()));
                                 let Some(b) = clip_rect(orig, slot.pasteboard) else { continue };
                                 let visible_x = orig.x0 == orig.x1 || b.x0 < b.x1;
                                 let visible_y = orig.y0 == orig.y1 || b.y0 < b.y1;

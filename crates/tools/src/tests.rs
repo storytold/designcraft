@@ -3581,3 +3581,145 @@ fn marquee_selects_lines_and_ignores_off_pasteboard_anchors_and_guides() {
         "off-pasteboard guide must not be selected: {up_g:?}"
     );
 }
+
+#[test]
+fn multi_spread_move_clamps_each_item_to_its_own_pasteboard_and_skips_locked() {
+    let mut d = Document::new(&NewDocument { pages: 2, facing_pages: false, ..Default::default() });
+    std::sync::Arc::make_mut(&mut d.spreads[1]).pages[0].height = 1000.0;
+    let a = add_rect(&mut d, Rect::new(100.0, 100.0, 120.0, 120.0));
+    let lid = d.default_layer();
+    let b = ItemId(d.alloc());
+    d.insert_item(SpreadRef::Doc(1), Item::new(b, lid, Shape::Rectangle, shapes::rectangle(Rect::new(100.0, 950.0, 120.0, 970.0))), None).unwrap();
+
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let pb0 = l.xf(SpreadRef::Doc(0)).inverse().transform_rect_bbox(l.slots[0].pasteboard);
+    let pb1 = l.xf(SpreadRef::Doc(1)).inverse().transform_rect_bbox(l.slots[1].pasteboard);
+    assert!(950.0 > pb0.y1 && 970.0 < pb1.y1);
+
+    // Dragging on spread 0 with b on taller spread 1 must not clamp b against spread 0's pasteboard.
+    let s_ab = Selection::items(vec![a, b]);
+    let cx_ab = ctx(&d, &s_ab, &c, &l);
+    let p0 = l.to_canvas(SpreadRef::Doc(0), Point::new(110.0, 110.0));
+    let mut t = create("selection");
+    t.pointer(&cx_ab, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let drag_ok = t.pointer(&cx_ab, &PointerEvent::new(PointerKind::Drag, p0.x, p0.y + 10.0));
+    let Some(Action::Preview(cmd, p)) = drag_ok.last() else { panic!("{drag_ok:?}") };
+    assert_eq!(cmd, "transform.move");
+    assert!(p.get("toSpread").is_none());
+    assert!((p["dy"].as_f64().unwrap() - 10.0).abs() < 1e-6, "dy must not falsely clamp to spread 0: {p}");
+
+    // Dragging further down past spread 1's bottom pasteboard edge still clamps b to spread 1's pasteboard.
+    let drag_clamped = t.pointer(&cx_ab, &PointerEvent::new(PointerKind::Drag, p0.x, p0.y + 150.0));
+    let Some(Action::Preview(_, p)) = drag_clamped.last() else { panic!("{drag_clamped:?}") };
+    let want_dy = (pb1.y1 - crate::layout::MIN_PASTEBOARD_OVERLAP) - 950.0;
+    assert!((p["dy"].as_f64().unwrap() - want_dy).abs() < 1e-6, "expected dy={want_dy}, got {p}");
+
+    // Locked items stay stationary in transform.move and must not restrict unlocked items' drag.
+    let locked_edge = ItemId(d.alloc());
+    let mut locked_item = Item::new(locked_edge, lid, Shape::Rectangle, shapes::rectangle(Rect::new(pb0.x1 - 20.0, 100.0, pb0.x1, 120.0)));
+    locked_item.locked = true;
+    d.insert_item(SpreadRef::Doc(0), locked_item, None).unwrap();
+    let s_locked = Selection::items(vec![a, locked_edge]);
+    let cx_locked = ctx(&d, &s_locked, &c, &l);
+    let mut t2 = create("selection");
+    t2.pointer(&cx_locked, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let drag_locked = t2.pointer(&cx_locked, &PointerEvent::new(PointerKind::Drag, p0.x + 100.0, p0.y));
+    let Some(Action::Preview(_, p)) = drag_locked.last() else { panic!("{drag_locked:?}") };
+    assert!((p["dx"].as_f64().unwrap() - 100.0).abs() < 1e-6, "locked item must not clamp unlocked drag: {p}");
+}
+
+#[test]
+fn pasteboard_clamp_clears_invalidated_snap_guides_and_keeps_valid_axis() {
+    let mut d = Document::new(&NewDocument { pages: 1, ..Default::default() });
+    let l0 = CanvasLayout::new(&d, false);
+    let pb = l0.xf(SpreadRef::Doc(0)).inverse().transform_rect_bbox(l0.slots[0].pasteboard);
+    let r1 = add_rect(&mut d, Rect::new(pb.x1 - 130.0, 200.0, pb.x1 - 110.0, 220.0));
+    let r2 = add_rect(&mut d, Rect::new(pb.x1 - 50.0, 200.0, pb.x1 - 30.0, 220.0));
+    let _target_x = add_rect(&mut d, Rect::new(pb.x1 - 30.0, 300.0, pb.x1 - 10.0, 320.0));
+    let _target_y = add_rect(&mut d, Rect::new(100.0, 240.0, 140.0, 260.0));
+
+    let s = Selection::items(vec![r1, r2]);
+    let (c, l) = (Cache::new(), CanvasLayout::new(&d, false));
+    let mut cx = dims_ctx(&d, &s, &c, &l, true);
+    cx.snap.smart_dimensions = false;
+    cx.snap.smart_spacing = false;
+    let p0 = l.to_canvas(SpreadRef::Doc(0), Point::new(pb.x1 - 120.0, 210.0));
+
+    // X snaps to target_x at dx=+100, then pasteboard clamp pulls back by -62 -> dx=+38; X guide is cleared.
+    let mut t = create("selection");
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let drag_x = t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x + 99.0, p0.y));
+    let Some(Action::Preview(_, px)) = drag_x.last() else { panic!("{drag_x:?}") };
+    assert!((px["dx"].as_f64().unwrap() - 38.0).abs() < 1e-6, "got {px}");
+    assert!(t.overlays(&cx).is_empty(), "invalidated X guide must be cleared: {:?}", t.overlays(&cx));
+
+    // When Y also snaps to target_y (dy=+40, uncorrected by clamp), only the invalidated X guide is dropped.
+    let mut t2 = create("selection");
+    t2.pointer(&cx, &PointerEvent::new(PointerKind::Down, p0.x, p0.y));
+    let drag_xy = t2.pointer(&cx, &PointerEvent::new(PointerKind::Drag, p0.x + 99.0, p0.y + 41.0));
+    let Some(Action::Preview(_, pxy)) = drag_xy.last() else { panic!("{drag_xy:?}") };
+    assert!((pxy["dx"].as_f64().unwrap() - 38.0).abs() < 1e-6, "got {pxy}");
+    assert!((pxy["dy"].as_f64().unwrap() - 40.0).abs() < 1e-6, "got {pxy}");
+    let overlays = t2.overlays(&cx);
+    let guides: Vec<_> = overlays
+        .iter()
+        .filter_map(|o| match o {
+            Overlay::Guide { a, b } => Some((*a, *b)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(guides.len(), 1, "expected only valid horizontal Y guide, got {guides:?}");
+    let y_canvas = l.to_canvas(SpreadRef::Doc(0), Point::new(0.0, 240.0)).y;
+    assert!(
+        (guides[0].0.y - y_canvas).abs() < 1e-4 && (guides[0].1.y - y_canvas).abs() < 1e-4,
+        "expected horizontal guide at y={y_canvas}, got {guides:?}"
+    );
+}
+
+#[test]
+fn marquee_selects_stroke_visible_inside_pasteboard() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let l0 = CanvasLayout::new(&d, false);
+    let pb = l0.xf(SpreadRef::Doc(0)).inverse().transform_rect_bbox(l0.slots[0].pasteboard);
+
+    let h_line = ItemId(d.alloc());
+    let mut line_item = Item::new(h_line, lid, Shape::GraphicLine, shapes::line(Point::new(100.0, pb.y0 - 38.0), Point::new(240.0, pb.y0 - 38.0)));
+    line_item.stroke = Stroke { weight: 100.0, swatch: "Black".into(), ..Default::default() };
+    d.insert_item(SpreadRef::Doc(0), line_item, None).unwrap();
+
+    let mut child = Item::new(ItemId(d.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(300.0, pb.y0 - 60.0, 380.0, pb.y0 - 40.0)));
+    child.stroke = Stroke { weight: 100.0, swatch: "Black".into(), ..Default::default() };
+    let grp = ItemId(d.alloc());
+    let mut group_item = Item::new(grp, lid, Shape::Group, designcraft_geom::PathData::default());
+    group_item.content = designcraft_doc::Content::Group { items: vec![Arc::new(child)] };
+    d.insert_item(SpreadRef::Doc(0), group_item, None).unwrap();
+
+    let (s, c, l) = (Selection::default(), Cache::new(), CanvasLayout::new(&d, false));
+    let cx = ctx(&d, &s, &c, &l);
+    let pt = |x, y| l.to_canvas(SpreadRef::Doc(0), Point::new(x, y));
+
+    // Marquee over the visible 10–12 pt stroke strips inside the top pasteboard edge selects both.
+    let mut t = create("selection");
+    let (a, b) = (pt(80.0, pb.y0 + 1.0), pt(400.0, pb.y0 + 15.0));
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Down, a.x, a.y));
+    t.pointer(&cx, &PointerEvent::new(PointerKind::Drag, b.x, b.y));
+    let up = t.pointer(&cx, &PointerEvent::new(PointerKind::Up, b.x, b.y));
+    let ids = match &up[..] {
+        [Action::Exec(cmd, p)] if cmd == "selection.set" => p["ids"].as_array().unwrap().clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(ids.contains(&serde_json::json!(h_line.0)), "stroke-visible line selected: {ids:?}");
+    assert!(ids.contains(&serde_json::json!(grp.0)), "stroke-visible group selected: {ids:?}");
+
+    // Marquee strictly above the pasteboard boundary rejects both clipped strokes.
+    let mut t2 = create("selection");
+    let (oa, ob) = (pt(80.0, pb.y0 - 30.0), pt(400.0, pb.y0 - 5.0));
+    t2.pointer(&cx, &PointerEvent::new(PointerKind::Down, oa.x, oa.y));
+    t2.pointer(&cx, &PointerEvent::new(PointerKind::Drag, ob.x, ob.y));
+    let up2 = t2.pointer(&cx, &PointerEvent::new(PointerKind::Up, ob.x, ob.y));
+    assert!(
+        matches!(&up2[..], [Action::Exec(cmd, p)] if cmd == "selection.set" && p["ids"].as_array().unwrap().is_empty()),
+        "off-pasteboard stroke strip must not be selected: {up2:?}"
+    );
+}
