@@ -14,6 +14,25 @@ use crate::Result;
 /// The largest package that is kept with a document.
 const MAX_KEPT_BYTES: usize = 256 << 20;
 
+#[cfg(test)]
+thread_local! {
+    /// A smaller limit for the current test thread, so tests needn't build a 256 MiB package.
+    static TEST_MAX_KEPT_BYTES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn set_max_kept_bytes_for_test(limit: Option<usize>) {
+    TEST_MAX_KEPT_BYTES.with(|l| l.set(limit));
+}
+
+fn max_kept_bytes() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = TEST_MAX_KEPT_BYTES.with(std::cell::Cell::get) {
+        return limit;
+    }
+    MAX_KEPT_BYTES
+}
+
 /// The most original-package bytes a session keeps across all its open documents.
 const SESSION_BUDGET_BYTES: usize = 512 << 20;
 
@@ -91,6 +110,22 @@ impl NotKept {
     }
 }
 
+/// A document whose original package was not kept: why, and what its export still has to say
+/// about how it opened. Only a count is held, never the package or the converter's messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unkept {
+    why: NotKept,
+    /// For a document converted from an InDesign file, how many warnings the converter gave.
+    converter_warnings: Option<usize>,
+}
+
+impl Unkept {
+    /// Said when the document opens.
+    pub(super) fn open_warning(self) -> String {
+        self.why.open_warning()
+    }
+}
+
 /// The IDML package a document was opened from, as it was opened, with the document it gave and
 /// what reading it again needs. Linked files are not read again: they may have changed or gone
 /// since, which is no change of the document.
@@ -127,11 +162,12 @@ impl OpenedPackage {
         opened: &Document,
         read_links: ReadLinks,
         previews: HashMap<String, Arc<Vec<u8>>>,
-    ) -> std::result::Result<Arc<Self>, NotKept> {
-        if bytes.len() > MAX_KEPT_BYTES {
-            return Err(NotKept::TooLarge);
+    ) -> std::result::Result<Arc<Self>, Unkept> {
+        let unkept = |why| Unkept { why, converter_warnings: indd_warnings.as_ref().map(Vec::len) };
+        if bytes.len() > max_kept_bytes() {
+            return Err(unkept(NotKept::TooLarge));
         }
-        let reservation = budget.reserve(bytes.len()).ok_or(NotKept::BudgetFull)?;
+        let reservation = budget.reserve(bytes.len()).ok_or_else(|| unkept(NotKept::BudgetFull))?;
         let stories = story_ids.iter().map(|(name, id)| (name.clone(), *id)).collect();
         let opened = opened.clone();
         let (from_indd, converter_warnings) = (indd_warnings.is_some(), indd_warnings.unwrap_or_default());
@@ -214,9 +250,10 @@ pub(super) fn rewrite(doc: &Document, source: &OpenedPackage, opts: &ExportOptio
 }
 
 /// `doc` written by DesignCraft's IDML writer because its original package was not kept.
-pub(super) fn rewrite_not_kept(doc: &Document, why: NotKept, opts: &ExportOptions) -> Result<(Vec<u8>, OverlayReport)> {
+pub(super) fn rewrite_not_kept(doc: &Document, unkept: Unkept, opts: &ExportOptions) -> Result<(Vec<u8>, OverlayReport)> {
     let (bytes, written) = idml_bytes(doc, opts)?;
-    let mut warnings = vec![rebuilt_warning(&format!("it was not kept because {}, so the export is rebuilt rather than patched", why.reason()))];
+    let mut warnings = conversion_notice(unkept.converter_warnings);
+    warnings.push(rebuilt_warning(&format!("it was not kept because {}, so the export is rebuilt rather than patched", unkept.why.reason())));
     warnings.extend(written);
     Ok((bytes, OverlayReport { kept: false, patched_stories: 0, warnings }))
 }
@@ -229,12 +266,16 @@ fn rebuilt_warning(cause: &str) -> String {
 
 /// What every export of a document opened this way has to say.
 fn notices(source: &OpenedPackage) -> Vec<String> {
-    if !source.from_indd {
+    conversion_notice(source.from_indd.then_some(source.converter_warnings.len()))
+}
+
+/// The notice for a document converted from an InDesign file (`converted` warnings), if it was.
+fn conversion_notice(converted: Option<usize>) -> Vec<String> {
+    let Some(converted) = converted else {
         return Vec::new();
-    }
+    };
     let mut notice =
         "this document was converted from an InDesign file: the IDML comes from that conversion, and the InDesign file is not changed".to_string();
-    let converted = source.converter_warnings.len();
     if converted > 0 {
         notice.push_str(&format!(" ({converted} conversion warning(s) from opening it still apply)"));
     }

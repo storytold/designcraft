@@ -135,8 +135,9 @@ pub struct DocState {
     pub links: cmd::native_links::OpenLinks,
     /// The IDML package the document was opened from, which an IDML export is written over.
     pub(crate) source: Option<Arc<cmd::interchange::OpenedPackage>>,
-    /// Why `source` is `None` for a document opened from a package, so its IDML export can say so.
-    pub(crate) source_not_kept: Option<cmd::interchange::NotKept>,
+    /// Why `source` is `None` for a document opened from a package, and how it opened, so its IDML
+    /// export can say so.
+    pub(crate) source_not_kept: Option<cmd::interchange::Unkept>,
     /// Monotonic counter incremented when `edit.undo`/`edit.redo` removes page IDs from `doc`.
     pub page_removal_seq: u64,
     /// Minimum `page_removal_seq` still tracked exactly in [`Self::page_removed_at`] after pruning.

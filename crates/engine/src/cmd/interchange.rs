@@ -16,7 +16,7 @@ use crate::{DocState, EngineError, Result, Session};
 
 mod overlay;
 
-pub use overlay::{NotKept, OpenedPackage, OverlayReport, PackageBudget, export_idml_overlay};
+pub use overlay::{OpenedPackage, OverlayReport, PackageBudget, Unkept, export_idml_overlay};
 
 /// Each linked file an open read, by the link that named it → the file it was and its stand-in
 /// ([`designcraft_idml::link_stand_in`]).
@@ -49,8 +49,8 @@ fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
             };
             (bytes, report.warnings, Some(json!({"kept": report.kept, "patchedStories": report.patched_stories})))
         }
-        (None, Some(why)) => {
-            let (bytes, report) = overlay::rewrite_not_kept(doc, why, &opts)?;
+        (None, Some(unkept)) => {
+            let (bytes, report) = overlay::rewrite_not_kept(doc, unkept, &opts)?;
             (bytes, report.warnings, Some(json!({"kept": false, "patchedStories": 0})))
         }
         (None, None) => {
@@ -764,7 +764,20 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     } else {
         bytes
     };
-    // Only the converter has spoken so far.
+    open_converted(s, bytes, from_indd, warnings, previews, package, title)
+}
+
+/// Opens the IDML `bytes` as a new document: those the converter wrote when `from_indd` (then
+/// `warnings` are its warnings, which are all that has spoken so far), or the file itself.
+fn open_converted(
+    s: &mut Session,
+    bytes: Vec<u8>,
+    from_indd: bool,
+    mut warnings: Vec<String>,
+    previews: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
+    package: Option<&std::path::Path>,
+    title: String,
+) -> Result<Value> {
     let converter_warnings = warnings.clone();
     let mut read_links = std::collections::HashMap::new();
     let (mut d, import_warnings, story_ids) = import_report_with_previews(&bytes, package, &previews, &mut read_links)?;
@@ -781,9 +794,9 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     let (source, source_not_kept) =
         match OpenedPackage::keep(&s.package_budget, bytes, from_indd.then_some(converter_warnings), &story_ids, &d, read_links, previews) {
             Ok(package) => (Some(package), None),
-            Err(why) => {
-                warnings.push(why.open_warning());
-                (None, Some(why))
+            Err(unkept) => {
+                warnings.push(unkept.open_warning());
+                (None, Some(unkept))
             }
         };
     let warning_items: Vec<Value> = warnings.iter().map(|w| warning_item(&d, &story_ids, w).map_or(Value::Null, |i| json!(i.0))).collect();
@@ -915,6 +928,133 @@ mod tests {
         }
         s.close_document(0);
         assert_eq!(s.package_budget.held(), 0, "released once, never below zero");
+    }
+
+    /// A converted InDesign file whose package isn't kept (over the per-package limit, or the
+    /// session budget is full) still says on export that it came through conversion, and how many
+    /// converter warnings still apply, in the words a kept package uses.
+    #[test]
+    fn export_of_an_unkept_converted_package_keeps_the_conversion_notice() {
+        let mut sample = Session::new();
+        sample.execute("file.newSample", &json!({})).unwrap();
+        let doc = sample.doc().unwrap().doc.as_ref().clone();
+        let package = designcraft_idml::export_idml(&doc);
+        let opts = designcraft_idml::ExportOptions::default();
+        let keep = |budget: &Arc<PackageBudget>, bytes: Vec<u8>, converter: Option<Vec<String>>| {
+            OpenedPackage::keep(budget, bytes, converter, &Default::default(), &doc, Default::default(), Default::default())
+        };
+        let notices_of = |converter: Option<Vec<String>>| {
+            let kept = keep(&PackageBudget::new(package.len()), package.clone(), converter).expect("fits");
+            overlay::rewrite(&doc, &kept, &opts, "x").unwrap().1.warnings
+        };
+        let conversion_lines =
+            |warnings: &[String]| warnings.iter().filter(|w| w.contains("converted from an InDesign file")).cloned().collect::<Vec<_>>();
+        let two = || Some(vec!["a".to_string(), "b".to_string()]);
+        for converter in [two(), Some(Vec::new()), None] {
+            let want = conversion_lines(&notices_of(converter.clone()));
+            assert_eq!(want.len(), usize::from(converter.is_some()));
+            let tiny = PackageBudget::new(package.len() - 1);
+            let Err(budget_full) = keep(&tiny, package.clone(), converter.clone()) else { panic!("budget is full") };
+            overlay::set_max_kept_bytes_for_test(Some(1024));
+            let too_large = keep(&PackageBudget::session(), vec![0; 1025], converter.clone());
+            overlay::set_max_kept_bytes_for_test(None);
+            let Err(too_large) = too_large else { panic!("too large") };
+            for why in [budget_full, too_large] {
+                let (_, report) = overlay::rewrite_not_kept(&doc, why, &opts).unwrap();
+                assert_eq!(conversion_lines(&report.warnings), want, "{:?}", report.warnings);
+                assert!(report.warnings.iter().any(|w| w.contains("not kept because")), "{:?}", report.warnings);
+            }
+            assert_eq!(tiny.held(), 0);
+        }
+        assert!(conversion_lines(&notices_of(two())).iter().all(|w| w.contains("(2 conversion warning(s) from opening it still apply)")));
+    }
+
+    /// What opening does after conversion, with a stand-in for the converter: the package is kept
+    /// or not, and what is kept or said at export is the same for a kept and an unkept package.
+    #[test]
+    fn opening_converted_bytes_keeps_the_conversion_notice_whether_or_not_the_package_is() {
+        let mut sample = Session::new();
+        sample.execute("file.newSample", &json!({})).unwrap();
+        let package = designcraft_idml::export_idml(&sample.doc().unwrap().doc);
+        let size = package.len();
+        let two = || vec!["first".to_string(), "second".to_string()];
+        let notice = |tail: &str| {
+            format!(
+                "this document was converted from an InDesign file: the IDML comes from that conversion, and the InDesign file is not changed{tail}"
+            )
+        };
+        let rebuilt = |why: &str| {
+            format!(
+                "the original IDML package is not preserved (it was not kept because {why}, so the export is rebuilt rather than patched). DesignCraft wrote a new package: whatever the original holds that DesignCraft doesn't import is not in it"
+            )
+        };
+        let kept_rebuilt = "the original IDML package is not preserved (a new package was asked for). DesignCraft wrote a new package: whatever the original holds that DesignCraft doesn't import is not in it";
+        // (bytes, budget, from_indd, converter warnings, kept, export warnings)
+        let cases: Vec<(&str, Vec<u8>, usize, bool, Vec<String>, bool, Vec<String>)> = vec![
+            ("kept", package.clone(), size, true, two(), true, vec![notice(" (2 conversion warning(s) from opening it still apply)")]),
+            (
+                "budget full",
+                package.clone(),
+                size - 1,
+                true,
+                two(),
+                false,
+                vec![notice(" (2 conversion warning(s) from opening it still apply)"), rebuilt("too many large documents are open")],
+            ),
+            (
+                "too large",
+                package.clone(),
+                size * 4,
+                true,
+                two(),
+                false,
+                vec![notice(" (2 conversion warning(s) from opening it still apply)"), rebuilt("it is too large")],
+            ),
+            ("no warnings, kept", package.clone(), size, true, vec![], true, vec![notice("")]),
+            (
+                "no warnings, budget full",
+                package.clone(),
+                size - 1,
+                true,
+                vec![],
+                false,
+                vec![notice(""), rebuilt("too many large documents are open")],
+            ),
+            ("plain idml, kept", package.clone(), size, false, vec![], true, vec![]),
+            ("plain idml, budget full", package.clone(), size - 1, false, vec![], false, vec![rebuilt("too many large documents are open")]),
+        ];
+        for (name, bytes, budget, from_indd, converter, kept, want) in cases {
+            let mut s = Session::new();
+            s.package_budget = PackageBudget::new(budget);
+            // The limit is the package's own size less one for the case that is over it.
+            overlay::set_max_kept_bytes_for_test((name == "too large").then_some(size - 1));
+            let opened = open_converted(&mut s, bytes, from_indd, converter, Default::default(), None, String::new());
+            overlay::set_max_kept_bytes_for_test(None);
+            let opened = opened.unwrap();
+            let st = &s.docs[opened["index"].as_u64().unwrap() as usize];
+            assert_eq!((st.source.is_some(), st.source_not_kept.is_none()), (kept, kept), "{name}");
+            // A document opened this way exports over a package only when that package was kept.
+            let out = s.execute("file.exportIdml", &json!({"rewrite": true})).unwrap();
+            let strings = |v: &Value| {
+                v.get("warnings").map_or(vec![], |w| w.as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect::<Vec<_>>())
+            };
+            let warnings = strings(&out);
+            let mut want = want;
+            if kept {
+                want.push(kept_rebuilt.to_string());
+            }
+            // Unkept documents say why before the writer's own warnings, which this sample has none of.
+            assert_eq!(warnings, want, "{name}");
+            let again = s.execute("file.exportIdml", &json!({"rewrite": true})).unwrap();
+            assert_eq!(strings(&again), warnings, "{name}: a second export says the same");
+            if kept {
+                let plain = s.execute("file.exportIdml", &json!({})).unwrap();
+                assert_eq!(plain["original"]["kept"], json!(true), "{name}");
+                let said = strings(&plain);
+                assert_eq!(said, want[..want.len() - 1], "{name}");
+            }
+            drop(s);
+        }
     }
 
     fn linked_idml(link: &str, embed_images: bool) -> Result<(Vec<u8>, Vec<u8>)> {
