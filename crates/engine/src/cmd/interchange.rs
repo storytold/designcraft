@@ -16,7 +16,7 @@ use crate::{DocState, EngineError, Result, Session};
 
 mod overlay;
 
-pub use overlay::{OpenedPackage, OverlayReport, export_idml_overlay};
+pub use overlay::{NotKept, OpenedPackage, OverlayReport, PackageBudget, export_idml_overlay};
 
 /// Each linked file an open read, by the link that named it → the file it was and its stand-in
 /// ([`designcraft_idml::link_stand_in`]).
@@ -40,8 +40,8 @@ fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
     // `file.serialize` and the saves write it).
     let doc = st.preview_stash.as_deref().unwrap_or(st.doc.as_ref());
     let rewrite = p.get("rewrite").and_then(Value::as_bool).unwrap_or(false);
-    let (bytes, warnings, original) = match st.source.as_deref() {
-        Some(source) => {
+    let (bytes, warnings, original) = match (st.source.as_deref(), st.source_not_kept) {
+        (Some(source), _) => {
             let (bytes, report) = match (rewrite, opts.embed_images) {
                 (false, true) => export_idml_overlay(doc, source)?,
                 (true, _) => overlay::rewrite(doc, source, &opts, "a new package was asked for")?,
@@ -49,7 +49,11 @@ fn export_idml(s: &mut Session, p: &Value) -> Result<Value> {
             };
             (bytes, report.warnings, Some(json!({"kept": report.kept, "patchedStories": report.patched_stories})))
         }
-        None => {
+        (None, Some(why)) => {
+            let (bytes, report) = overlay::rewrite_not_kept(doc, why, &opts)?;
+            (bytes, report.warnings, Some(json!({"kept": false, "patchedStories": 0})))
+        }
+        (None, None) => {
             let (bytes, warnings) = idml_bytes(doc, &opts)?;
             (bytes, warnings, None)
         }
@@ -774,10 +778,14 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     };
     warnings.extend(font_warnings);
     warnings.extend(super::style::grep_style_warnings(&d));
-    let source = OpenedPackage::keep(bytes, from_indd, converter_warnings, &story_ids, &d, read_links, previews);
-    if source.is_none() {
-        warnings.push("the original package is too large to keep with the document".to_string());
-    }
+    let (source, source_not_kept) =
+        match OpenedPackage::keep(&s.package_budget, bytes, from_indd.then_some(converter_warnings), &story_ids, &d, read_links, previews) {
+            Ok(package) => (Some(package), None),
+            Err(why) => {
+                warnings.push(why.open_warning());
+                (None, Some(why))
+            }
+        };
     let warning_items: Vec<Value> = warnings.iter().map(|w| warning_item(&d, &story_ids, w).map_or(Value::Null, |i| json!(i.0))).collect();
     // Saving IDML (Preferences › File Handling): an opened .idml file is the document's file, and
     // Save writes IDML back to it. Anything else starts unsaved, so neither a converted .indd nor a
@@ -791,6 +799,7 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
     let mut st = DocState::new(d, path);
     st.fonts = fonts;
     st.source = source;
+    st.source_not_kept = source_not_kept;
     let i = s.add_document(st);
     Ok(json!({"index": i, "documentFonts": faces, "warnings": warnings, "warningItems": warning_items}))
 }
@@ -849,6 +858,63 @@ mod tests {
         let back = designcraft_idml::import_idml(&crate::cmd::base64_decode(&b64)).unwrap();
         assert!(back.stories.values().all(|st| !st.text.contains("filled-record")), "the preview's fill isn't exported");
         assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "filled-record", "the preview stays on screen");
+    }
+
+    /// Opened packages share one session budget: one that doesn't fit isn't kept (the document
+    /// opens, and its export is rebuilt and says so), and closing a document gives its share back.
+    #[test]
+    fn original_packages_share_a_session_budget_that_closing_releases() {
+        let mut sample = Session::new();
+        sample.execute("file.newSample", &json!({})).unwrap();
+        let package = designcraft_idml::export_idml(&sample.doc().unwrap().doc);
+        let size = package.len();
+        let open = |s: &mut Session| s.execute("file.openIdml", &json!({"base64": base64_encode(&package), "name": "a.idml"})).unwrap();
+        let kept = |s: &Session, i: usize| s.docs[i].source.is_some();
+
+        let mut s = Session::new();
+        s.package_budget = PackageBudget::new(size + size / 2);
+        let opened: Vec<Value> = (0..3).map(|_| open(&mut s)).collect();
+        assert!(kept(&s, 0) && !kept(&s, 1) && !kept(&s, 2), "only the first fits");
+        assert_eq!(s.package_budget.held(), size);
+        assert!(opened[0]["warnings"].as_array().unwrap().is_empty(), "{:?}", opened[0]["warnings"]);
+        assert!(opened[1]["warnings"].to_string().contains("too many large documents are open"), "{:?}", opened[1]["warnings"]);
+
+        // A state copied for a guarded command shares the package: no second share is taken or given.
+        let copy = s.docs[0].clone_without_history();
+        assert_eq!(s.package_budget.held(), size);
+        drop(copy);
+        assert_eq!(s.package_budget.held(), size);
+
+        // The document whose package wasn't kept still exports a valid package, and says why.
+        s.active = Some(1);
+        let out = s.execute("file.exportIdml", &json!({})).unwrap();
+        let warnings = out["warnings"].to_string();
+        assert!(
+            warnings.contains("not kept because too many large documents are open") && warnings.contains("rebuilt rather than patched"),
+            "{warnings}"
+        );
+        assert_eq!(out["original"]["kept"], json!(false));
+        designcraft_idml::import_idml(&crate::cmd::base64_decode(out["base64"].as_str().unwrap())).unwrap();
+        // The one that was kept exports over its package, with no such warning.
+        s.active = Some(0);
+        let out = s.execute("file.exportIdml", &json!({})).unwrap();
+        assert_eq!(out["original"]["kept"], json!(true));
+        assert!(out.get("warnings").is_none(), "{out}");
+
+        // Closing the first gives its share back, and a document opened next is kept.
+        s.close_document(0);
+        assert_eq!(s.package_budget.held(), 0);
+        open(&mut s);
+        let last = s.docs.len() - 1;
+        assert!(kept(&s, last));
+        assert_eq!(s.package_budget.held(), size);
+
+        // Closing everything, and closing what is already gone, leaves nothing held.
+        while !s.docs.is_empty() {
+            s.close_document(0);
+        }
+        s.close_document(0);
+        assert_eq!(s.package_budget.held(), 0, "released once, never below zero");
     }
 
     fn linked_idml(link: &str, embed_images: bool) -> Result<(Vec<u8>, Vec<u8>)> {

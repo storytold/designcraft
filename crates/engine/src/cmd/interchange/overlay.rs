@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use designcraft_doc::{Asset, AssetId, Document, StoryId};
 use designcraft_idml::ExportOptions;
@@ -12,6 +13,83 @@ use crate::Result;
 
 /// The largest package that is kept with a document.
 const MAX_KEPT_BYTES: usize = 256 << 20;
+
+/// The most original-package bytes a session keeps across all its open documents.
+const SESSION_BUDGET_BYTES: usize = 512 << 20;
+
+/// What a session may spend on the original packages of its open documents. A package takes its
+/// share when it is kept and gives it back when the last handle to it drops (the document closes,
+/// or is replaced), so the count can neither be released twice nor leak.
+#[derive(Debug)]
+pub struct PackageBudget {
+    limit: usize,
+    held: AtomicUsize,
+}
+
+impl PackageBudget {
+    pub(crate) fn new(limit: usize) -> Arc<Self> {
+        Arc::new(PackageBudget { limit, held: AtomicUsize::new(0) })
+    }
+
+    /// The session's budget.
+    pub(crate) fn session() -> Arc<Self> {
+        Self::new(SESSION_BUDGET_BYTES)
+    }
+
+    /// Bytes of kept packages right now.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.held.load(Ordering::Acquire)
+    }
+
+    fn reserve(self: &Arc<Self>, bytes: usize) -> Option<Reservation> {
+        let mut held = self.held.load(Ordering::Acquire);
+        loop {
+            let total = held.checked_add(bytes).filter(|total| *total <= self.limit)?;
+            match self.held.compare_exchange_weak(held, total, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => break,
+                Err(now) => held = now,
+            }
+        }
+        Some(Reservation { budget: Arc::clone(self), bytes })
+    }
+}
+
+/// A share of a [`PackageBudget`], given back on drop.
+#[derive(Debug)]
+struct Reservation {
+    budget: Arc<PackageBudget>,
+    bytes: usize,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.budget.held.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
+/// Why a document's original package was not kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotKept {
+    /// The package alone is over the per-package limit.
+    TooLarge,
+    /// Keeping it would take the session over its budget for original packages.
+    BudgetFull,
+}
+
+impl NotKept {
+    fn reason(self) -> &'static str {
+        match self {
+            NotKept::TooLarge => "it is too large",
+            NotKept::BudgetFull => "too many large documents are open",
+        }
+    }
+
+    /// Said when the document opens.
+    pub(super) fn open_warning(self) -> String {
+        format!("the original package was not kept with the document because {}; exporting IDML will rebuild it rather than patch it", self.reason())
+    }
+}
 
 /// The IDML package a document was opened from, as it was opened, with the document it gave and
 /// what reading it again needs. Linked files are not read again: they may have changed or gone
@@ -28,6 +106,8 @@ pub struct OpenedPackage {
     read_links: ReadLinks,
     /// What opening showed for linked files it couldn't read (graphic `Self` → image).
     previews: HashMap<String, Arc<Vec<u8>>>,
+    /// The share of the session's budget the package holds.
+    _reservation: Reservation,
 }
 
 impl std::fmt::Debug for OpenedPackage {
@@ -37,22 +117,25 @@ impl std::fmt::Debug for OpenedPackage {
 }
 
 impl OpenedPackage {
-    /// `bytes` are the IDML package (the converted one for an InDesign file). `None` when they are
-    /// too large to keep.
+    /// `bytes` are the IDML package (the converted one for an InDesign file, whose conversion
+    /// warnings are `indd_warnings`). Not kept when they are too large, or when `budget` can't take them on top of the packages already kept.
     pub(super) fn keep(
+        budget: &Arc<PackageBudget>,
         bytes: Vec<u8>,
-        from_indd: bool,
-        converter_warnings: Vec<String>,
+        indd_warnings: Option<Vec<String>>,
         story_ids: &HashMap<String, StoryId>,
         opened: &Document,
         read_links: ReadLinks,
         previews: HashMap<String, Arc<Vec<u8>>>,
-    ) -> Option<Arc<Self>> {
-        (bytes.len() <= MAX_KEPT_BYTES).then(|| {
-            let stories = story_ids.iter().map(|(name, id)| (name.clone(), *id)).collect();
-            let opened = opened.clone();
-            Arc::new(OpenedPackage { bytes, from_indd, converter_warnings, stories, opened, read_links, previews })
-        })
+    ) -> std::result::Result<Arc<Self>, NotKept> {
+        if bytes.len() > MAX_KEPT_BYTES {
+            return Err(NotKept::TooLarge);
+        }
+        let reservation = budget.reserve(bytes.len()).ok_or(NotKept::BudgetFull)?;
+        let stories = story_ids.iter().map(|(name, id)| (name.clone(), *id)).collect();
+        let opened = opened.clone();
+        let (from_indd, converter_warnings) = (indd_warnings.is_some(), indd_warnings.unwrap_or_default());
+        Ok(Arc::new(OpenedPackage { bytes, from_indd, converter_warnings, stories, opened, read_links, previews, _reservation: reservation }))
     }
 }
 
@@ -125,11 +208,23 @@ fn merge_as_opened(read: &mut Document, opened: &Document) {
 pub(super) fn rewrite(doc: &Document, source: &OpenedPackage, opts: &ExportOptions, cause: &str) -> Result<(Vec<u8>, OverlayReport)> {
     let (bytes, written) = idml_bytes(doc, opts)?;
     let mut warnings = notices(source);
-    warnings.push(format!(
-        "the original IDML package is not preserved ({cause}). DesignCraft wrote a new package: whatever the original holds that DesignCraft doesn't import is not in it"
-    ));
+    warnings.push(rebuilt_warning(cause));
     warnings.extend(written);
     Ok((bytes, OverlayReport { kept: false, patched_stories: 0, warnings }))
+}
+
+/// `doc` written by DesignCraft's IDML writer because its original package was not kept.
+pub(super) fn rewrite_not_kept(doc: &Document, why: NotKept, opts: &ExportOptions) -> Result<(Vec<u8>, OverlayReport)> {
+    let (bytes, written) = idml_bytes(doc, opts)?;
+    let mut warnings = vec![rebuilt_warning(&format!("it was not kept because {}, so the export is rebuilt rather than patched", why.reason()))];
+    warnings.extend(written);
+    Ok((bytes, OverlayReport { kept: false, patched_stories: 0, warnings }))
+}
+
+fn rebuilt_warning(cause: &str) -> String {
+    format!(
+        "the original IDML package is not preserved ({cause}). DesignCraft wrote a new package: whatever the original holds that DesignCraft doesn't import is not in it"
+    )
 }
 
 /// What every export of a document opened this way has to say.
