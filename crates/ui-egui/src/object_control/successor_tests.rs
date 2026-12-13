@@ -83,14 +83,22 @@ fn a_narrow_window_scrolls_the_control_bar_to_the_alignment_controls() {
             .map(|n| n.rect())
             .max_by(|a, b| a.right().total_cmp(&b.right()))
     };
-    let before = align(&h).expect("the alignment buttons are in the Control bar");
+    let align_group = |h: &egui_kittest::Harness<'static, test_window::Window>| {
+        h.ctx.read_response(egui::Id::unique(("object_control", "align"))).expect("the align group").rect
+    };
+    // The layout, not the accessibility tree: AccessKit clips off-screen bounds to the bar.
+    let before = align_group(&h);
     assert!(before.right() > window.right(), "the bar overflows at the minimum width: {before:?}");
     // The wheel over the bar, between its two rows (the window's menu and tab bars are above the Control bar).
     let over = egui::pos2(700.0, bar(&h).center().y);
     wheel(&mut h, over, vec2(-500.0, 0.0));
     h.run_steps(6);
-    let after = align(&h).unwrap();
-    assert!(after.left() < before.left() && after.right() <= window.right() + 1.0, "scrolling reaches the last group: {before:?} -> {after:?}");
+    let after_group = align_group(&h);
+    let after = align(&h).expect("the alignment buttons are in the Control bar");
+    assert!(
+        after.width() > 0.0 && after_group.left() < before.left() && after.right() <= window.right() + 1.0 && bar(&h).contains_rect(after),
+        "scrolling reaches the last group: {before:?} -> {after_group:?} (button {after:?})"
+    );
 }
 
 const VJUST_LABELS: [(designcraft_doc::VerticalJustification, &str); 4] = [

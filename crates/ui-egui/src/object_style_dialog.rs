@@ -340,7 +340,7 @@ mod framework {
     use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource, Selection, SelectionChange};
     use craft_ui_widgets::choice::Checkbox;
     use craft_ui_widgets::contract::{
-        ActivateOn, Bind, CollectionEvent, ColumnSpec, Entry, Gap, Pad, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _,
+        ActivateOn, Bind, CollectionEvent, ColumnSpec, Entry, Gap, LeastHeight, Pad, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _,
         ShowContainer as _, Sizing,
     };
     use craft_ui_widgets::display::{Shade, Text};
@@ -537,7 +537,7 @@ mod framework {
                 // the room takes only its content's height there.
                 Text::new(tr("Style Settings:")).role(TypeRole::BodyStrong).show(ui);
                 Stack::new().id_salt("os_style_settings_room").fill_width().room_height(SETTINGS_ROOM).show(ui, |ui, _| {
-                    Row::new().id_salt("os_style_settings_line").fill_width().least_height(SETTINGS_ROOM).show(ui, |ui, _| {
+                    Row::new().id_salt("os_style_settings_line").fill_width().least_height(LeastHeight::Points(SETTINGS_ROOM)).show(ui, |ui, _| {
                         let settings_box = Stack::new().id_salt("os_style_settings").surface(SurfaceKind::Sunken).pad(Pad::Control);
                         settings_box.scroll(Scroll::vertical()).fill().show(ui, |ui, _| {
                             if lines.is_empty() {
