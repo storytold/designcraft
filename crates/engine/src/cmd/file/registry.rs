@@ -148,7 +148,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Image Grid",
             [],
             None,
-            "{spread?, rect: [x0,y0,x1,y1], columns?: 1, rows?: 1, gutter?: 6} — place queued images in row order",
+            "{spread?, rect: [x0,y0,x1,y1], columns?: 1, rows?: 1, gutter?: 6, columnGutter?, rowGutter?} — place queued images in row order",
             has_doc,
             place_grid
         ),
@@ -157,7 +157,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Contact Sheet",
             ["File"],
             None,
-            "{columns?: 3, rows?: 4, gutter?: 6, margin?: 36} — place all loaded images on new pages",
+            "{columns?: 3, rows?: 4, gutter?: 6, columnGutter?, rowGutter?, margin?: 36} — place all loaded images on new pages",
             has_doc,
             place_contact_sheet
         ),

@@ -93,6 +93,79 @@ fn a_short_place_cursor_drag_places_the_frame_it_previews() {
     }
 }
 
+/// Dragging with several images loaded lets arrow keys add rows and columns and Cmd/Ctrl+arrow
+/// keys adjust column and row gaps; the previewed grid matches the placed frames on release.
+#[test]
+fn place_cursor_grid_drag_adjusts_rows_columns_and_spacing_in_canvas() {
+    let mut app = DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({})).unwrap();
+    let files: Vec<_> = (0..4)
+        .map(|i| {
+            let png = designcraft_render::Rendered { width: 40, height: 20, pixels: vec![50 + i * 40; 40 * 20 * 4] }.to_png();
+            json!({"base64": designcraft_engine::cmd::base64_encode(&png), "name": format!("{i}.png")})
+        })
+        .collect();
+    app.run("place.load", json!({"files": files})).unwrap();
+    let mut h = crate::test_window::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut DesignApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(6);
+    let (from, to, slot) = {
+        let app = h.state();
+        let layout = CanvasLayout::new(&app.session.doc().unwrap().doc, false);
+        let xf = Xf::new(app.canvas_rect.unwrap(), app.view().unwrap());
+        (xf.to_screen(layout.slots[0].xf * Point::new(100.0, 100.0)), xf.to_screen(layout.slots[0].xf * Point::new(300.0, 300.0)), layout.slots[0].xf)
+    };
+    let send_key = |h: &mut egui_kittest::Harness<'_, DesignApp>, key: egui::Key, modifiers: egui::Modifiers| {
+        h.event(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+        h.event(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
+        h.run_steps(1);
+    };
+    h.hover_at(from);
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(2);
+    // Add one column and one row (2x2 grid), then widen column gap and narrow row gap with Cmd/Ctrl.
+    send_key(&mut h, egui::Key::ArrowRight, egui::Modifiers::NONE);
+    send_key(&mut h, egui::Key::ArrowUp, egui::Modifiers::NONE);
+    for _ in 0..4 {
+        send_key(&mut h, egui::Key::ArrowRight, egui::Modifiers::COMMAND);
+    }
+    for _ in 0..2 {
+        send_key(&mut h, egui::Key::ArrowDown, egui::Modifiers::COMMAND);
+    }
+    let vi = h.state().view_info();
+    let preview: Vec<_> = h
+        .state_mut()
+        .session
+        .overlays(vi)
+        .into_iter()
+        .filter_map(|o| match o {
+            designcraft_tools::Overlay::Marquee(r) => Some(slot.inverse().transform_rect_bbox(r)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(preview.len(), 4, "expected 2x2 grid preview");
+    assert!(preview[1].x0 - preview[0].x1 > preview[2].y0 - preview[0].y1, "column gap widened beyond row gap");
+
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    let items = &h.state().session.doc().unwrap().doc.spreads[0].items;
+    assert_eq!(items.len(), 4);
+    for (item, shown) in items.iter().zip(&preview) {
+        let placed = item.bounds();
+        for (a, b) in [(placed.x0, shown.x0), (placed.y0, shown.y0), (placed.x1, shown.x1), (placed.y1, shown.y1)] {
+            assert!((a - b).abs() < 0.01, "placed {placed:?}, previewed {shown:?}");
+        }
+    }
+}
+
 #[test]
 fn a_press_after_a_drag_is_not_a_double_click() {
     let (delay, dist) = (0.3, 6.0);
