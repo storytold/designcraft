@@ -600,17 +600,30 @@ pub(crate) mod framework {
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
         let translated = |options: &[(&str, &str)]| options.iter().map(|(value, shown)| ((*value).to_owned(), tr(shown))).collect::<Vec<_>>();
-        let mut sets = kinsoku_sets(&doc);
+        // The document's sets are collected once per document revision: collecting walks every paragraph, and the
+        // panel is drawn on every frame.
+        let revision = app.session.active().map(|st| (st.uid, st.identity_epoch, st.revision));
+        let cache = egui::Id::unique("composition-kinsoku-sets");
+        type Catalog = ((u64, u64, u64), std::sync::Arc<Vec<designcraft_doc::cjk::Kinsoku>>);
+        let cached: Option<Catalog> = ui.data(|d| d.get_temp(cache));
+        let catalog = match (cached, revision) {
+            (Some((at, sets)), Some(now)) if at == now => sets,
+            (_, now) => {
+                let sets = std::sync::Arc::new(kinsoku_sets(&doc));
+                if let Some(now) = now {
+                    ui.data_mut(|d| d.insert_temp::<Catalog>(cache, (now, sets.clone())));
+                }
+                sets
+            }
+        };
         // The selected paragraphs' own set is offered too: one used only in a table cell or a note is not in the
         // document's list.
-        if let Ok(own) = serde_json::from_value::<designcraft_doc::cjk::Kinsoku>(p["kinsoku"].clone())
-            && !own.name.is_empty()
-            && !sets.iter().any(|k| k.name == own.name)
-        {
-            sets.push(own);
-        }
+        let own = serde_json::from_value::<designcraft_doc::cjk::Kinsoku>(p["kinsoku"].clone())
+            .ok()
+            .filter(|own| !own.name.is_empty() && !catalog.iter().any(|k| k.name == own.name));
+        let sets = || catalog.iter().chain(own.iter());
         let mut kinsoku = vec![(DEFAULT_RULES.to_owned(), tr("Default Rules"))];
-        kinsoku.extend(sets.iter().map(|k| (k.name.clone(), kinsoku_label(&lang, &k.name))));
+        kinsoku.extend(sets().map(|k| (k.name.clone(), kinsoku_label(&lang, &k.name))));
         let mojikumi = mojikumi_value(p["mojikumi"].as_str().unwrap_or_default()).to_owned();
         let rows = [
             ("kinsoku", "Kinsoku Set:", p["kinsoku"]["name"].as_str().unwrap_or(DEFAULT_RULES).to_owned(), kinsoku),
@@ -637,7 +650,7 @@ pub(crate) mod framework {
                 // The default rules are the paragraph's own choice, also over its style's set; a set goes by
                 // value, as the model keeps it.
                 "kinsoku" if picked == DEFAULT_RULES => json!("default"),
-                "kinsoku" => sets.iter().find(|k| k.name == picked).and_then(|k| serde_json::to_value(k).ok()).unwrap_or(Value::Null),
+                "kinsoku" => sets().find(|k| k.name == picked).and_then(|k| serde_json::to_value(k).ok()).unwrap_or(Value::Null),
                 _ => json!(picked),
             };
             if let Err(e) = app.run("type.para", json!({"attrs": {key: value}})) {

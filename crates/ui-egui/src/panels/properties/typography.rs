@@ -879,6 +879,27 @@ mod framework_tests {
         assert_eq!(text_attrs(&mut h)["para"]["kinsoku"]["noStart"], "、。", "the set goes by value");
     }
 
+    /// The Kinsoku Set menu follows the document: a set another paragraph gets while the panel is open is listed.
+    #[test]
+    fn the_kinsoku_set_menu_lists_a_set_the_document_gets_while_the_panel_is_open() {
+        let mut app = document();
+        let (_, story) = text_frame(&mut app, "漢字、仮名。\n二段落目。");
+        app.run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+        let mut h = open(app, crate::panels::properties::paragraph_panel);
+        click(&mut h, Role::ComboBox, "Kinsoku Set");
+        assert!(h.query_all_by_label("LateRules").next().is_none(), "not in the document yet");
+        h.key_press(egui::Key::Escape);
+        steps(&mut h, 2);
+        let second = "漢字、仮名。\n".len();
+        let app = h.state_mut();
+        app.run("text.select", json!({"story": story, "anchor": second, "focus": second})).expect("the second paragraph");
+        app.run("type.para", json!({"attrs": {"kinsoku": {"name": "LateRules", "noStart": "。"}}})).expect("its set");
+        app.run("text.select", json!({"story": story, "anchor": 0, "focus": 0})).expect("the first paragraph");
+        steps(&mut h, 2);
+        pick(&mut h, "Kinsoku Set", "LateRules");
+        assert_eq!(text_attrs(&mut h)["para"]["kinsoku"]["name"], "LateRules");
+    }
+
     #[test]
     fn hyphenate_is_a_framework_check_box_on_the_paragraph_panel() {
         let mut app = document();
