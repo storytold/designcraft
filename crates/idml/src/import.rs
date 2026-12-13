@@ -23,6 +23,7 @@ use crate::{IdmlError, Result, sniff_image};
 mod document;
 mod frame;
 mod item;
+mod nesting;
 mod object_style;
 mod package;
 mod spread;
@@ -39,6 +40,27 @@ use package::Package;
 pub(crate) use package::{percent_decode, uri_to_path};
 use text_attrs::mojikumi_row;
 use values::{nums, xmp_date};
+
+/// Whether a story holds a table, footnote, note or anchored item, which `Story::text` leaves
+/// out: a frame whose story holds only these still has body content.
+fn has_body_objects(nodes: &[craft_idml::model::TextNode]) -> bool {
+    use craft_idml::model::TextNode as Node;
+    let mut stack: Vec<&Node> = nodes.iter().collect();
+    while let Some(node) = stack.pop() {
+        match node {
+            Node::Table(_) | Node::Item(_) => return true,
+            Node::Paragraph(r) | Node::Character(r) => stack.extend(r.children.iter()),
+            Node::Container(c) => {
+                if matches!(c.name.as_str(), "Footnote" | "Note" | "EndnoteRange") {
+                    return true;
+                }
+                stack.extend(c.children.iter());
+            }
+            _ => {}
+        }
+    }
+    false
+}
 
 fn top_el(node: &TopLevelNode) -> El {
     crate::xml::from_craft(node.to_el())
@@ -70,6 +92,9 @@ pub struct Imported {
     /// Each story's IDML `Self` → its id in `document`, so a warning that names a story can
     /// point at it.
     pub story_ids: HashMap<String, StoryId>,
+    /// Paragraph style name → the lines of `warnings` its own definition gave (its bullet glyph
+    /// could not be read), so a caller that takes only some styles reports only theirs.
+    pub style_warnings: HashMap<String, Vec<String>>,
 }
 
 /// Import with a custom reader for linked files, reporting the problems that did not stop it.
@@ -85,12 +110,41 @@ pub fn import_idml_report_with_previews(
     read_link: &dyn Fn(&str) -> Option<Vec<u8>>,
     previews: &HashMap<String, Arc<Vec<u8>>>,
 ) -> Result<Imported> {
+    import_idml_report_with_fonts(bytes, read_link, previews, &|_, _, _| None)
+}
+
+/// Finds the character that draws a glyph: (font family, font style, glyph id) → character.
+pub type GlyphChar<'a> = &'a dyn Fn(&str, &str, u32) -> Option<char>;
+
+/// [`import_idml_report_with_previews`], with `glyph_char` to turn a bullet InDesign stores as
+/// a glyph of a font (`GlyphWithFont`, a Webdings arrow) into the character that draws it (#2620).
+/// This crate reads no fonts, so without it such a bullet is drawn as `•` in the text font.
+pub fn import_idml_report_with_fonts(
+    bytes: &[u8],
+    read_link: &dyn Fn(&str) -> Option<Vec<u8>>,
+    previews: &HashMap<String, Arc<Vec<u8>>>,
+    glyph_char: GlyphChar<'_>,
+) -> Result<Imported> {
+    import_idml_linked(bytes, read_link, previews, glyph_char, &|_, _| {})
+}
+
+/// [`import_idml_report_with_fonts`], passing each asset whose bytes came from `read_link`
+/// (together with the link string passed to `read_link`) to `link_asset` as it is imported, so the
+/// caller can move its bytes into linked storage instead of holding every linked file in memory at
+/// once.
+pub fn import_idml_linked(
+    bytes: &[u8],
+    read_link: &dyn Fn(&str) -> Option<Vec<u8>>,
+    previews: &HashMap<String, Arc<Vec<u8>>>,
+    glyph_char: GlyphChar<'_>,
+    link_asset: &dyn Fn(&str, &mut Asset),
+) -> Result<Imported> {
     let mut pkg = Package::open(bytes)?;
     let package = pkg.document()?;
     let root = package.root;
     let top = package.top;
     let mut warnings = package.warnings;
-    let mut im = Importer::new(read_link, previews);
+    let mut im = Importer::new(read_link, previews, glyph_char, link_asset);
     if let Some(m) = package.metadata {
         im.created = xmp_date(&m, "xmp:CreateDate");
         im.modified = xmp_date(&m, "xmp:ModifyDate");
@@ -107,6 +161,7 @@ pub fn import_idml_report_with_previews(
     }
     warnings.append(&mut im.warnings);
     let story_ids = im.story_ids.clone();
+    let style_warnings = std::mem::take(&mut im.style_warnings);
     // `finish` resolves what needs the whole document (hyperlinks, #1446) and so reports its own
     // warnings; it is called after this append, so they come back with the document.
     let (mut document, finishing) = im.finish(&root).map_err(|e| match e {
@@ -117,7 +172,7 @@ pub fn import_idml_report_with_previews(
     warnings.extend(finishing);
     warnings.extend(document.fix_parent_bases());
     document.check().map_err(|e| IdmlError::Invalid(e.to_string()))?;
-    Ok(Imported { document, warnings, story_ids })
+    Ok(Imported { document, warnings, story_ids, style_warnings })
 }
 
 struct ItemCtx {
@@ -145,6 +200,19 @@ struct Importer<'r> {
     read_link: &'r dyn Fn(&str) -> Option<Vec<u8>>,
     /// Graphic `Self` → stand-in image for a linked file that can't be read.
     previews: &'r HashMap<String, Arc<Vec<u8>>>,
+    link_asset: &'r dyn Fn(&str, &mut Asset),
+    /// See [`import_idml_report_with_fonts`].
+    glyph_char: GlyphChar<'r>,
+    /// (family, style, glyph id) → the character `glyph_char` found, or the warning why there is
+    /// none, so a font's `cmap` is searched once and not for every paragraph.
+    glyph_chars: HashMap<(String, String, u32), std::result::Result<char, String>>,
+    /// The bullet glyphs warned about, with no style named taken as Regular, so one glyph is
+    /// warned about once; how many there were, for the cap on those lines.
+    bullet_warned: HashSet<(String, String, u32)>,
+    /// The warning of the last bullet glyph that could not be read, for `style_warnings`.
+    bullet_warning: Option<String>,
+    /// See [`Imported::style_warnings`].
+    style_warnings: HashMap<String, Vec<String>>,
     next_id: u64,
     /// Cells every table in this import has reserved. One table is capped, but a file chooses
     /// how many tables it has, so the cap has to be document-wide as well (noted in review).
@@ -189,6 +257,12 @@ struct Importer<'r> {
     parent_layer: Option<LayerId>,
     stories: BTreeMap<StoryId, Story>,
     story_ids: HashMap<String, StoryId>,
+    /// Stories whose file holds text, known before any story is parsed (an anchored frame is
+    /// read while its host story is parsed, before a later story is).
+    stories_with_text: HashSet<StoryId>,
+    /// Empty own stories of frames that took their TextPath's story: dropped after threading
+    /// unless some frame still uses them.
+    superseded_stories: Vec<StoryId>,
     parents: Vec<Spread>,
     /// Things read but not kept as they were, for the import report.
     warnings: Vec<String>,
@@ -200,12 +274,16 @@ struct Importer<'r> {
     spreads: Vec<Spread>,
     page_index: HashMap<String, usize>,
     item_ids: HashMap<String, ItemId>,
+    /// Self ids of page items of a kind the importer does not read (buttons, EPS text, ...), so
+    /// an `OverrideList` slot naming one is told apart from an id that names nothing.
+    unread_item_ids: HashSet<String>,
     assets: BTreeMap<AssetId, Arc<Asset>>,
     /// Content lookup for `assets`, so each placed graphic doesn't compare against every earlier one.
     asset_index: designcraft_doc::AssetIndex,
-    /// Assets read from a link path at a page and crop, so later placements of that path, page
-    /// and crop reuse them unread.
-    linked_assets: HashMap<(String, u32, designcraft_doc::PdfCrop), AssetId>,
+    /// Assets read from a link path at a page and crop (with a Bounding Box crop's recorded box,
+    /// as bits), along with any SVG viewBox size sniffed from their bytes before linking, so
+    /// later placements of that path, page and crop reuse them unread.
+    linked_assets: HashMap<(String, u32, designcraft_doc::PdfCrop, Option<[u64; 4]>), (AssetId, Option<(f64, f64)>)>,
     ctx: ItemCtx,
     sections: Vec<Section>,
     footnote_options: designcraft_doc::FootnoteOptions,
@@ -251,7 +329,12 @@ struct Importer<'r> {
 }
 
 impl<'r> Importer<'r> {
-    fn new(read_link: &'r dyn Fn(&str) -> Option<Vec<u8>>, previews: &'r HashMap<String, Arc<Vec<u8>>>) -> Self {
+    fn new(
+        read_link: &'r dyn Fn(&str) -> Option<Vec<u8>>,
+        previews: &'r HashMap<String, Arc<Vec<u8>>>,
+        glyph_char: GlyphChar<'r>,
+        link_asset: &'r dyn Fn(&str, &mut Asset),
+    ) -> Self {
         let specials: Vec<Swatch> = designcraft_color::default_swatches().into_iter().filter(|s| s.locked).collect();
         let mut swatch_names = HashMap::new();
         swatch_names.insert("Swatch/None".to_string(), swatch::NONE.to_string());
@@ -264,6 +347,12 @@ impl<'r> Importer<'r> {
         Importer {
             read_link,
             previews,
+            link_asset,
+            glyph_char,
+            glyph_chars: HashMap::new(),
+            bullet_warned: HashSet::new(),
+            bullet_warning: None,
+            style_warnings: HashMap::new(),
             next_id: 0,
             table_cells: 0,
             table_warnings: 0,
@@ -296,6 +385,8 @@ impl<'r> Importer<'r> {
             parent_layer: None,
             stories: BTreeMap::new(),
             story_ids: HashMap::new(),
+            stories_with_text: HashSet::new(),
+            superseded_stories: Vec::new(),
             parents: Vec::new(),
             warnings: Vec::new(),
             rotated_cells: 0,
@@ -303,6 +394,7 @@ impl<'r> Importer<'r> {
             spreads: Vec::new(),
             page_index: HashMap::new(),
             item_ids: HashMap::new(),
+            unread_item_ids: HashSet::new(),
             assets: BTreeMap::new(),
             asset_index: designcraft_doc::AssetIndex::new(),
             linked_assets: HashMap::new(),
@@ -463,18 +555,9 @@ impl<'r> Importer<'r> {
         Ok(())
     }
 
-    fn run(&mut self, _root: &craft_idml::model::Values, top: &[TopLevelNode]) -> Result<()> {
-        self.read_preferences(top);
-        self.read_composite_fonts(top);
-        self.read_cjk_tables(top)?;
-        self.graphics(top);
-        self.styles(top);
-        if let Some(e) = top_els_of(top, TopKind::FootnoteOption).next() {
-            self.footnote_option(&e);
-        }
-        if let Some(e) = top_els_of(top, TopKind::EpubExportPreference).next() {
-            self.epub_split(&e);
-        }
+    /// Read the layers. IDML lists them back to front; the document keeps them front to back, and
+    /// a document without any gets one.
+    fn read_layers(&mut self, top: &[TopLevelNode]) {
         for e in top_els_of(top, TopKind::Layer) {
             let id = LayerId(self.alloc());
             let color = match e.prop_el("LayerColor") {
@@ -516,6 +599,24 @@ impl<'r> Importer<'r> {
                 suppress_wrap_when_hidden: false,
             });
         }
+    }
+
+    /// Read the package's parts into the document: preferences, graphics and styles, the footnote
+    /// options (with the custom marks a document label keeps), layers, then spreads and stories.
+    fn run(&mut self, root: &craft_idml::model::Values, top: &[TopLevelNode]) -> Result<()> {
+        self.read_preferences(top);
+        self.read_composite_fonts(top);
+        self.read_cjk_tables(top)?;
+        self.graphics(top);
+        self.styles(top);
+        if let Some(e) = top_els_of(top, TopKind::FootnoteOption).next() {
+            self.footnote_option(&e);
+        }
+        self.footnote_marks_label(root);
+        if let Some(e) = top_els_of(top, TopKind::EpubExportPreference).next() {
+            self.epub_split(&e);
+        }
+        self.read_layers(top);
         for e in top_els_of(top, TopKind::CrossReferenceFormat) {
             self.xref_format(&e);
         }
@@ -549,6 +650,9 @@ impl<'r> Importer<'r> {
             if let Some(s) = source.values.self_id() {
                 self.story_ids.insert(s.to_string(), id);
             }
+            if !source.text(|a| text_attrs::ace_char(&a.code().to_string())).is_empty() || has_body_objects(&source.children) {
+                self.stories_with_text.insert(id);
+            }
             pending_stories.push((id, source.clone()));
         }
         for (id, source) in pending_stories {
@@ -576,9 +680,14 @@ impl<'r> Importer<'r> {
             }
             master_ids.push(id);
         }
+        let first_parent = self.parents.len();
         for (m, id) in masters.iter().zip(master_ids) {
             let sp = self.spread_from_model(m, id, true);
             self.parents.push(sp);
+        }
+        // Then their override pairs, once every parent item is registered.
+        for (index, m) in masters.iter().enumerate() {
+            self.link_parent_page_overrides(first_parent + index, m);
         }
         for model_spread in top.iter().filter(|node| node.kind == TopKind::Spread).filter_map(TopLevelNode::spread) {
             let id = SpreadId(self.alloc());
@@ -627,6 +736,14 @@ impl<'r> Importer<'r> {
             );
         }
         self.link_threads();
+        // A frame that took its TextPath's story leaves its own empty story without a frame:
+        // drop it unless something else is set in it.
+        for sid in std::mem::take(&mut self.superseded_stories) {
+            if self.stories.get(&sid).is_some_and(|s| s.frames.is_empty() && s.text.is_empty()) {
+                self.stories.remove(&sid);
+                self.story_ids.retain(|_, v| *v != sid);
+            }
+        }
         Ok(())
     }
 

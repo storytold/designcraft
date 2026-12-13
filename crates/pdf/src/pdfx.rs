@@ -14,7 +14,7 @@ use craft_pdf::write::WriteError;
 use craft_pdf::write::backend as krilla;
 use craft_pdf::write::print::{self, PrintColor};
 
-use crate::transitions::{find, int_after, object, rfind};
+use crate::transitions::{Xref, find, int_after, object, rfind};
 
 mod fonts;
 
@@ -89,9 +89,10 @@ pub fn make_pdfx4(pdf: &[u8], date: Option<i64>) -> Option<Vec<u8>> {
     let prev = int_after(&trailer, "startxref")?;
     let info = int_after(&trailer, "/Info").map(|i| format!("/Info {i} 0 R")).unwrap_or_default();
     let id = trailer.find("/ID").and_then(|i| trailer.get(i..)?.find(']').and_then(|j| trailer.get(i..i + j + 1)).map(str::to_string));
-    let cat = String::from_utf8_lossy(pdf.get(object(pdf, root)?)?).to_string();
+    let xref = Xref::read(pdf)?;
+    let cat = String::from_utf8_lossy(pdf.get(object(pdf, &xref, root)?)?).to_string();
     let meta = int_after(&cat, "/Metadata")?;
-    let body = pdf.get(object(pdf, meta)?)?;
+    let body = pdf.get(object(pdf, &xref, meta)?)?;
     let s0 = find(body, b"stream", 0)? + b"stream".len();
     let s0 = s0 + body.get(s0..)?.iter().take_while(|c| **c == b'\r' || **c == b'\n').count();
     let s1 = rfind(body, b"endstream")?;
@@ -262,9 +263,13 @@ fn is_rect(page: &craft_pdf::syntax::object::Dict<'_>, key: &[u8]) -> bool {
 }
 
 /// The document information's `GTS_PDFXVersion` (`PDF/X-4`, `PDF/X-1:2003`, …), read as an
-/// object; `None` when the file can't be read or doesn't name one.
-pub fn pdfx_version(pdf: &[u8]) -> Option<String> {
-    info_text(pdf, &craft_pdf::syntax::Pdf::new(pdf.to_vec()).ok()?, b"GTS_PDFXVersion")
+/// object. Returns `Ok(None)` for a readable PDF with no declaration, and an error for an unreadable PDF.
+pub fn pdfx_version(pdf: &[u8]) -> Result<Option<String>, &'static str> {
+    let file = craft_pdf::syntax::Pdf::new(pdf.to_vec()).map_err(|_| "invalid or unreadable PDF")?;
+    if file.pages().is_empty() {
+        return Err("invalid PDF: no readable pages");
+    }
+    Ok(info_text(pdf, &file, b"GTS_PDFXVersion"))
 }
 
 /// The XMP namespaces the PDF/X-4 check reads, by URI, with the prefixes it names them by.

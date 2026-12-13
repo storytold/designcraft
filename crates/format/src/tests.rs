@@ -241,6 +241,30 @@ fn save_v1(doc: &Document) -> Vec<u8> {
     z.finish().unwrap().into_inner()
 }
 
+#[test]
+fn older_native_document_without_anchored_style_options_still_loads() {
+    let mut d = Document::new(&NewDocument::default());
+    d.styles_mut().object.push(designcraft_doc::ObjectStyle {
+        name: "Legacy anchored style".into(),
+        anchored_options: Some(designcraft_doc::AnchoredObjectStyleOptions { enabled: Some(true), settings: Some(Default::default()) }),
+        ..Default::default()
+    });
+    let mut json = serde_json::to_value(&d).unwrap();
+    let object_styles = json["styles"]["object"].as_array_mut().unwrap();
+    let legacy_style = object_styles.iter_mut().find(|style| style["name"] == "Legacy anchored style").unwrap();
+    assert!(legacy_style.as_object_mut().unwrap().remove("anchoredOptions").is_some());
+
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    archive.start_file("meta.json", zip::write::SimpleFileOptions::default()).unwrap();
+    archive.write_all(br#"{"format":"designcraft","version":4}"#).unwrap();
+    archive.start_file("document.json", zip::write::SimpleFileOptions::default()).unwrap();
+    archive.write_all(&serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let opened = load(&archive.finish().unwrap().into_inner()).unwrap();
+    let style = opened.styles.object_style("Legacy anchored style").unwrap();
+    assert_eq!(style.anchored_options, None, "an older document defaults the added optional field");
+}
+
 fn para_style(name: &str, based_on: Option<&str>, keep_all_lines: Option<bool>) -> designcraft_doc::ParagraphStyle {
     designcraft_doc::ParagraphStyle {
         name: name.into(),
@@ -886,6 +910,41 @@ fn duplicate_ids_at_the_top_of_the_range_do_not_overflow() {
     d.renumber_duplicate_items();
     assert_eq!(all_item_ids(&d), vec![u64::MAX, u64::MAX]);
     assert!(d.check().is_err());
+}
+
+/// #2364: a story whose thread names a frame the document no longer holds (deleted while the
+/// story kept its id) made the whole file refuse to open. It opens; the story keeps its text,
+/// unplaced, and the other stories are untouched.
+#[test]
+fn a_story_whose_frame_is_gone_opens_with_its_text_unplaced() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (gone, back_cover) =
+        d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 200.0, 200.0), lid, "Back Cover", ParaFormat::default()).unwrap();
+    let (kept, spine) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 210.0, 200.0, 400.0), lid, "Spine", ParaFormat::default()).unwrap();
+    // The frame leaves the spread, but its story still threads it.
+    Arc::make_mut(&mut d.spreads[0]).items.retain(|i| i.id != gone);
+    assert!(d.check().is_err(), "the file's state");
+    let back = load(&save(&d).unwrap()).unwrap();
+    back.check().unwrap();
+    assert!(back.stories[&back_cover].frames.is_empty());
+    assert_eq!(back.stories[&back_cover].text, "Back Cover");
+    assert_eq!(back.stories[&spine].frames, vec![kept]);
+    assert_eq!(back.stories[&spine].text, "Spine");
+}
+
+/// A thread that names another story's frame drops it; that frame stays in its own story.
+#[test]
+fn a_frame_threaded_into_another_story_stays_with_its_own() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (a, sa) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 10.0, 200.0, 200.0), lid, "first", ParaFormat::default()).unwrap();
+    let (b, sb) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(10.0, 210.0, 200.0, 400.0), lid, "second", ParaFormat::default()).unwrap();
+    d.story_mut(sa).unwrap().frames.push(b);
+    let back = load(&save(&d).unwrap()).unwrap();
+    back.check().unwrap();
+    assert_eq!(back.stories[&sa].frames, vec![a]);
+    assert_eq!(back.stories[&sb].frames, vec![b]);
 }
 
 fn zip_version(bytes: &[u8]) -> u32 {

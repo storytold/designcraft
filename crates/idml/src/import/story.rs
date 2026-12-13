@@ -126,6 +126,8 @@ impl<'r> Importer<'r> {
         CharFormat { style, over }
     }
 
+    // `walk_story_nodes` recurses, and a debug build reserves stack for every arm's locals in a
+    // function's frame, so each arm that needs more than a few is a method of its own.
     fn walk_story_nodes(
         &mut self,
         nodes: &[craft_idml::model::TextNode],
@@ -135,229 +137,251 @@ impl<'r> Importer<'r> {
         cf: &CharFormat,
         brk: Option<&str>,
     ) {
+        use craft_idml::model::TextNode as Node;
         for node in nodes {
-            if let craft_idml::model::TextNode::ProcessingInstruction { target, data } = node {
-                if target == "ACE"
-                    && let Some(ch) = ace_char(data)
-                {
-                    b.push(&ch.to_string(), cf);
-                }
-                continue;
-            }
-            let c = crate::xml::from_craft(node.to_el());
             match node {
-                craft_idml::model::TextNode::Paragraph(range) => {
-                    let style = range.paragraph_style().map(|r| self.para_style_ref(r)).unwrap_or_else(|| pf.style.clone());
-                    let para = self.para_attrs(&c);
-                    let mut chars = self.char_attrs(&c);
-                    // A paragraph range inside a tracked change is part of that change.
-                    chars.change = chars.change.or(cf.over.change);
-                    let npf = ParaFormat { style, para, chars: CharAttrs::default(), table: None };
-                    if b.fresh
-                        && let Some(last) = b.paras.last_mut()
+                Node::ProcessingInstruction { target, data } => {
+                    if target == "ACE"
+                        && let Some(ch) = ace_char(data)
                     {
-                        *last = npf.clone();
-                    }
-                    // Text and markers outside any character range (a destination or a
-                    // cross-reference source at paragraph level) take the paragraph's format.
-                    let pcf = CharFormat { style: st::NO_CHAR_STYLE.into(), over: chars.clone() };
-                    self.walk_story_nodes(&range.children, b, &npf, &chars, &pcf, None);
-                }
-                craft_idml::model::TextNode::Character(range) => {
-                    let ncf = self.range_format(range.character_style(), &c, pchars, cf);
-                    let bt = range.paragraph_break_type();
-                    b.last = ncf.clone();
-                    self.walk_story_nodes(&range.children, b, pf, pchars, &ncf, bt);
-                }
-                craft_idml::model::TextNode::Content(parts) => {
-                    for part in parts {
-                        match part {
-                            craft_idml::model::ContentPart::Text(text) => {
-                                let text: String = text
-                                    .chars()
-                                    .filter(|c| *c != '\u{FEFF}')
-                                    .map(|c| if c == '\n' || c == '\r' || c == '\u{2029}' { st::FORCED_LINE_BREAK } else { c })
-                                    .collect();
-                                b.push(&text, cf);
-                            }
-                            craft_idml::model::ContentPart::Ace(ace) => {
-                                if let Some(ch) = ace_char(&ace.code().to_string()) {
-                                    b.push(&ch.to_string(), cf);
-                                }
-                            }
-                            craft_idml::model::ContentPart::Pi { .. } => {}
-                        }
-                    }
-                }
-                craft_idml::model::TextNode::Break => {
-                    // A column, frame or page break ends its paragraph like a return does.
-                    if let Some(t) = brk {
-                        let ch = match t {
-                            "NextColumn" => st::COLUMN_BREAK,
-                            "NextFrame" => st::FRAME_BREAK,
-                            "NextOddPage" => st::ODD_PAGE_BREAK,
-                            "NextEvenPage" => st::EVEN_PAGE_BREAK,
-                            _ => st::PAGE_BREAK,
-                        };
                         b.push(&ch.to_string(), cf);
                     }
-                    b.push("\n", cf);
-                    b.paras.push(pf.clone());
-                    b.fresh = true;
                 }
-                craft_idml::model::TextNode::Table(_) => {
-                    // `None` once the file-wide cell budget is spent: the table is not read
-                    // at all rather than kept as a 1 x 1 (noted in review).
-                    if let Some(t) = self.table(&c) {
-                        b.push_table(t, pf, cf);
-                    }
-                }
-                craft_idml::model::TextNode::Container(container) => {
-                    let container_el = crate::xml::from_craft(container.to_el());
-                    match container.kind() {
-                        craft_idml::model::ContainerKind::HyperlinkTextSource => {
-                            let start = b.text.len();
-                            self.walk_story_nodes(&container.children, b, pf, pchars, cf, brk);
-                            if b.text.len() > start {
-                                b.link_srcs.push((container.self_id().unwrap_or("").to_string(), start, b.text.len()));
-                            }
-                        }
-                        craft_idml::model::ContainerKind::Footnote => {
-                            let mut note = self.story(StoryId(0), &container_el);
-                            let sep = self.footnote_options.separator.clone();
-                            if !sep.is_empty() && note.text.starts_with(&sep) {
-                                note.delete(0..sep.len());
-                            }
-                            b.notes.push(note);
-                            let mut rcf = cf.clone();
-                            rcf.over.position = None;
-                            b.push(&designcraft_doc::FOOTNOTE_REF.to_string(), &rcf);
-                        }
-                        craft_idml::model::ContainerKind::Change => {
-                            let mut ncf = cf.clone();
-                            match container.change_kind() {
-                                Some(craft_idml::model::TrackedChangeKind::Deleted) => ncf.over.change = Some(designcraft_doc::ChangeMark::Deleted),
-                                Some(craft_idml::model::TrackedChangeKind::Inserted) => ncf.over.change = Some(designcraft_doc::ChangeMark::Inserted),
-                                _ => {}
-                            }
-                            self.walk_story_nodes(&container.children, b, pf, pchars, &ncf, brk);
-                        }
-                        craft_idml::model::ContainerKind::XMLElement => self.walk_story_nodes(&container.children, b, pf, pchars, cf, brk),
-                        craft_idml::model::ContainerKind::CrossReferenceSource => {
-                            let page_variables: Vec<_> = self.xref_page_vars.iter().cloned().collect();
-                            let saved = craft_idml::model::SavedCrossReference::from_container(container, &page_variables);
-                            let mut text = String::new();
-                            let mut page = None;
-                            for part in saved.parts {
-                                match part {
-                                    craft_idml::model::SavedCrossReferencePart::Text(value) => text.push_str(&value),
-                                    craft_idml::model::SavedCrossReferencePart::PageNumber { result_text } => {
-                                        text.push_str(designcraft_doc::xref::PAGE_NUM_BLOCK);
-                                        if page.is_none() {
-                                            page = result_text;
-                                        }
-                                    }
-                                }
-                            }
-                            b.xrefs.push(XrefSource {
-                                me: saved.self_id.unwrap_or_default(),
-                                format: saved.applied_format.unwrap_or_default(),
-                                text,
-                                page,
-                            });
-                            let f = saved.character_range.map_or_else(
-                                || cf.clone(),
-                                |range| {
-                                    let style = range.character_style().map(str::to_owned);
-                                    let el = crate::xml::from_craft(craft_idml::model::TextNode::Character(range).to_el());
-                                    self.range_format(style.as_deref(), &el, pchars, cf)
-                                },
-                            );
-                            b.push(&designcraft_doc::XREF_MARK.to_string(), &f);
-                        }
-                        craft_idml::model::ContainerKind::Note | craft_idml::model::ContainerKind::EndnoteRange => {}
-                    }
-                }
-                craft_idml::model::TextNode::Anchor(anchor) => {
+                Node::Paragraph(range) => self.paragraph_node(node, range, b, pf, cf),
+                Node::Character(range) => self.character_node(node, range, b, pf, pchars, cf),
+                Node::Content(parts) => content_node(parts, b, cf),
+                Node::Break => break_node(b, pf, cf, brk),
+                Node::Table(_) => self.table_node(node, b, pf, cf),
+                Node::Container(container) => self.container_node(container, b, pf, pchars, cf, brk),
+                Node::Anchor(anchor) => {
                     b.anchors.push((anchor.self_id().unwrap_or("").to_string(), anchor.label().unwrap_or("Anchor").to_string()));
                     b.push(&designcraft_doc::ANCHOR_MARK.to_string(), cf);
                 }
-                craft_idml::model::TextNode::PageReference(reference) => {
-                    use designcraft_doc::index::IndexRange as R;
-                    let topic = reference.referenced_topic().and_then(|r| self.index_topics.get(r)).cloned().unwrap_or_default();
-                    let range = match reference.reference_type() {
-                        Some("ToEndOfStory" | "ToEndOfDocument" | "ToEndOfSection") => R::ToEndOfStory,
-                        Some("ForNextNParagraphs") => R::NextParagraphs(reference.limit().unwrap_or(1.0).max(1.0) as u32),
-                        Some("SuppressPageNumbers") => R::SuppressPageRange,
-                        _ => R::CurrentPage,
-                    };
-                    b.index_refs.push(designcraft_doc::IndexRef { topics: topic.path, sort: topic.sort, range });
-                    b.push(&designcraft_doc::INDEX_MARK.to_string(), cf);
-                }
-                craft_idml::model::TextNode::TextVariable(values) => {
+                Node::PageReference(reference) => self.page_reference_node(reference, b, cf),
+                Node::TextVariable(values) => {
                     let text = self.text_variable_instance(values);
                     b.push(&text, cf);
                 }
-                craft_idml::model::TextNode::Item(_) | craft_idml::model::TextNode::Other(_) => match c.local() {
-                    // Anchored page items, including groups containing text frames.
-                    "Rectangle" | "Oval" | "Polygon" | "GraphicLine" | "Group" | "TextFrame" => {
-                        if let Some(item) = self.item(&c, designcraft_geom::Affine::IDENTITY) {
-                            use designcraft_doc::anchored::AnchorAlign as A;
-                            // Each setting the item leaves unset comes from its object style chain,
-                            // then from the IDML defaults.
-                            let style_chain = self.object_style_chain(&c);
-                            let levels: Vec<&El> = std::iter::once(&c).chain(style_chain.iter()).collect();
-                            let model_levels: Vec<_> = levels.iter().map(|level| crate::xml::to_craft(level)).collect();
-                            let model_refs: Vec<_> = model_levels.iter().collect();
-                            let anchored = craft_idml::model::AnchoredObjectValues::from_elements(&model_refs);
-                            let position = match anchored.position.as_str() {
-                                "AboveLine" => designcraft_doc::AnchorPosition::AboveLine {
-                                    align: match anchored.horizontal_alignment.as_str() {
-                                        "CenterAlign" => A::Center,
-                                        "RightAlign" => A::Right,
-                                        _ => A::Left,
-                                    },
-                                    space_before: anchored.space_above,
-                                    space_after: anchored.y_offset,
-                                },
-                                "Anchored" => {
-                                    let col = match anchored.horizontal_alignment.as_str() {
-                                        "CenterAlign" => 1,
-                                        "RightAlign" => 2,
-                                        _ => 0,
-                                    };
-                                    let row = match anchored.vertical_alignment.as_str() {
-                                        "CenterAlign" => 1,
-                                        "BottomAlign" => 2,
-                                        _ => 0,
-                                    };
-                                    designcraft_doc::AnchorPosition::Custom {
-                                        x_relative: names::anchor_rel_in(&anchored.horizontal_reference),
-                                        y_relative: names::anchor_rel_in(&anchored.vertical_reference),
-                                        // IDML measures a left-aligned object's X offset leftwards.
-                                        x_offset: if col == 0 { 0.0 - anchored.x_offset } else { anchored.x_offset },
-                                        y_offset: anchored.y_offset,
-                                        object_point: names::anchor_in(&anchored.anchor_point),
-                                        ref_point: row * 3 + col,
-                                        keep_within_column: anchored.pin_position,
-                                        spine_relative: anchored.spine_relative,
-                                    }
-                                }
-                                _ => designcraft_doc::AnchorPosition::Inline { y_offset: anchored.y_offset },
+                Node::Item(_) | Node::Other(_) => self.object_node(node, b, pf, pchars, cf, brk),
+            }
+        }
+    }
+
+    fn paragraph_node(
+        &mut self,
+        node: &craft_idml::model::TextNode,
+        range: &craft_idml::model::Range,
+        b: &mut StoryBuilder,
+        pf: &ParaFormat,
+        cf: &CharFormat,
+    ) {
+        let c = crate::xml::from_craft(node.to_el());
+        let style = range.paragraph_style().map(|r| self.para_style_ref(r)).unwrap_or_else(|| pf.style.clone());
+        let para = self.para_attrs(&c);
+        let mut chars = self.char_attrs(&c);
+        // A paragraph range inside a tracked change is part of that change.
+        chars.change = chars.change.or(cf.over.change);
+        let npf = ParaFormat { style, para, chars: CharAttrs::default(), table: None };
+        if b.fresh
+            && let Some(last) = b.paras.last_mut()
+        {
+            *last = npf.clone();
+        }
+        // Text and markers outside any character range (a destination or a
+        // cross-reference source at paragraph level) take the paragraph's format.
+        let pcf = CharFormat { style: st::NO_CHAR_STYLE.into(), over: chars.clone() };
+        self.walk_story_nodes(&range.children, b, &npf, &chars, &pcf, None);
+    }
+
+    fn character_node(
+        &mut self,
+        node: &craft_idml::model::TextNode,
+        range: &craft_idml::model::Range,
+        b: &mut StoryBuilder,
+        pf: &ParaFormat,
+        pchars: &CharAttrs,
+        cf: &CharFormat,
+    ) {
+        let c = crate::xml::from_craft(node.to_el());
+        let ncf = self.range_format(range.character_style(), &c, pchars, cf);
+        let bt = range.paragraph_break_type();
+        b.last = ncf.clone();
+        self.walk_story_nodes(&range.children, b, pf, pchars, &ncf, bt);
+    }
+
+    fn table_node(&mut self, node: &craft_idml::model::TextNode, b: &mut StoryBuilder, pf: &ParaFormat, cf: &CharFormat) {
+        // `None` once the file-wide cell budget is spent: the table is not read at all rather
+        // than kept as a 1 x 1 (noted in review).
+        if let Some(t) = self.table(&crate::xml::from_craft(node.to_el())) {
+            b.push_table(t, pf, cf);
+        }
+    }
+
+    fn container_node(
+        &mut self,
+        container: &craft_idml::model::Container,
+        b: &mut StoryBuilder,
+        pf: &ParaFormat,
+        pchars: &CharAttrs,
+        cf: &CharFormat,
+        brk: Option<&str>,
+    ) {
+        match container.kind() {
+            craft_idml::model::ContainerKind::HyperlinkTextSource => {
+                let start = b.text.len();
+                self.walk_story_nodes(&container.children, b, pf, pchars, cf, brk);
+                if b.text.len() > start {
+                    b.link_srcs.push((container.self_id().unwrap_or("").to_string(), start, b.text.len()));
+                }
+            }
+            craft_idml::model::ContainerKind::Footnote => self.footnote_node(container, b, cf),
+            craft_idml::model::ContainerKind::Change => self.change_node(container, b, pf, pchars, cf, brk),
+            craft_idml::model::ContainerKind::XMLElement => self.walk_story_nodes(&container.children, b, pf, pchars, cf, brk),
+            craft_idml::model::ContainerKind::CrossReferenceSource => self.cross_reference_node(container, b, pchars, cf),
+            craft_idml::model::ContainerKind::Note | craft_idml::model::ContainerKind::EndnoteRange => {}
+        }
+    }
+
+    fn footnote_node(&mut self, container: &craft_idml::model::Container, b: &mut StoryBuilder, cf: &CharFormat) {
+        let container_el = crate::xml::from_craft(container.to_el());
+        let mut note = self.story(StoryId(0), &container_el);
+        let sep = self.footnote_options.separator.clone();
+        if !sep.is_empty() && note.text.starts_with(&sep) {
+            note.delete(0..sep.len());
+        }
+        b.notes.push(note);
+        let mut rcf = cf.clone();
+        rcf.over.position = None;
+        b.push(&designcraft_doc::FOOTNOTE_REF.to_string(), &rcf);
+    }
+
+    fn change_node(
+        &mut self,
+        container: &craft_idml::model::Container,
+        b: &mut StoryBuilder,
+        pf: &ParaFormat,
+        pchars: &CharAttrs,
+        cf: &CharFormat,
+        brk: Option<&str>,
+    ) {
+        let mut ncf = cf.clone();
+        match container.change_kind() {
+            Some(craft_idml::model::TrackedChangeKind::Deleted) => ncf.over.change = Some(designcraft_doc::ChangeMark::Deleted),
+            Some(craft_idml::model::TrackedChangeKind::Inserted) => ncf.over.change = Some(designcraft_doc::ChangeMark::Inserted),
+            _ => {}
+        }
+        self.walk_story_nodes(&container.children, b, pf, pchars, &ncf, brk);
+    }
+
+    fn cross_reference_node(&mut self, container: &craft_idml::model::Container, b: &mut StoryBuilder, pchars: &CharAttrs, cf: &CharFormat) {
+        let page_variables: Vec<_> = self.xref_page_vars.iter().cloned().collect();
+        let saved = craft_idml::model::SavedCrossReference::from_container(container, &page_variables);
+        let mut text = String::new();
+        let mut page = None;
+        for part in saved.parts {
+            match part {
+                craft_idml::model::SavedCrossReferencePart::Text(value) => text.push_str(&value),
+                craft_idml::model::SavedCrossReferencePart::PageNumber { result_text } => {
+                    text.push_str(designcraft_doc::xref::PAGE_NUM_BLOCK);
+                    if page.is_none() {
+                        page = result_text;
+                    }
+                }
+            }
+        }
+        b.xrefs.push(XrefSource { me: saved.self_id.unwrap_or_default(), format: saved.applied_format.unwrap_or_default(), text, page });
+        let f = saved.character_range.map_or_else(
+            || cf.clone(),
+            |range| {
+                let style = range.character_style().map(str::to_owned);
+                let el = crate::xml::from_craft(craft_idml::model::TextNode::Character(range).to_el());
+                self.range_format(style.as_deref(), &el, pchars, cf)
+            },
+        );
+        b.push(&designcraft_doc::XREF_MARK.to_string(), &f);
+    }
+
+    fn page_reference_node(&mut self, reference: &craft_idml::model::PageReference, b: &mut StoryBuilder, cf: &CharFormat) {
+        use designcraft_doc::index::IndexRange as R;
+        let topic = reference.referenced_topic().and_then(|r| self.index_topics.get(r)).cloned().unwrap_or_default();
+        let range = match reference.reference_type() {
+            Some("ToEndOfStory" | "ToEndOfDocument" | "ToEndOfSection") => R::ToEndOfStory,
+            Some("ForNextNParagraphs") => R::NextParagraphs(reference.limit().unwrap_or(1.0).max(1.0) as u32),
+            Some("SuppressPageNumbers") => R::SuppressPageRange,
+            _ => R::CurrentPage,
+        };
+        b.index_refs.push(designcraft_doc::IndexRef { topics: topic.path, sort: topic.sort, range });
+        b.push(&designcraft_doc::INDEX_MARK.to_string(), cf);
+    }
+
+    /// An anchored page item, or an element the model doesn't type, whose text is still read.
+    fn object_node(
+        &mut self,
+        node: &craft_idml::model::TextNode,
+        b: &mut StoryBuilder,
+        pf: &ParaFormat,
+        pchars: &CharAttrs,
+        cf: &CharFormat,
+        brk: Option<&str>,
+    ) {
+        let c = crate::xml::from_craft(node.to_el());
+        match c.local() {
+            // Anchored page items, including groups containing text frames.
+            "Rectangle" | "Oval" | "Polygon" | "GraphicLine" | "Group" | "TextFrame" => {
+                if let Some(item) = self.item(&c, designcraft_geom::Affine::IDENTITY) {
+                    use designcraft_doc::anchored::AnchorAlign as A;
+                    // Each setting the item leaves unset comes from its object style chain,
+                    // then from the IDML defaults.
+                    let style_chain = self.object_style_chain(&c);
+                    let levels: Vec<&El> = std::iter::once(&c).chain(style_chain.iter()).collect();
+                    let model_levels: Vec<_> = levels.iter().map(|level| crate::xml::to_craft(level)).collect();
+                    let model_refs: Vec<_> = model_levels.iter().collect();
+                    let anchored = craft_idml::model::AnchoredObjectValues::from_elements(&model_refs);
+                    let position = match anchored.position.as_str() {
+                        "AboveLine" => designcraft_doc::AnchorPosition::AboveLine {
+                            align: match anchored.horizontal_alignment.as_str() {
+                                "CenterAlign" => A::Center,
+                                "RightAlign" => A::Right,
+                                _ => A::Left,
+                            },
+                            space_before: anchored.space_above,
+                            space_after: anchored.y_offset,
+                        },
+                        "Anchored" => {
+                            let col = match anchored.horizontal_alignment.as_str() {
+                                "CenterAlign" => 1,
+                                "RightAlign" => 2,
+                                _ => 0,
                             };
-                            b.objects.push(designcraft_doc::AnchoredObject::new(item, position));
-                            b.push(&designcraft_doc::OBJECT_MARK.to_string(), cf);
+                            let row = match anchored.vertical_alignment.as_str() {
+                                "CenterAlign" => 1,
+                                "BottomAlign" => 2,
+                                _ => 0,
+                            };
+                            designcraft_doc::AnchorPosition::Custom {
+                                x_relative: names::anchor_rel_in(&anchored.horizontal_reference),
+                                y_relative: names::anchor_rel_in(&anchored.vertical_reference),
+                                // IDML measures a left-aligned object's X offset leftwards.
+                                x_offset: if col == 0 { 0.0 - anchored.x_offset } else { anchored.x_offset },
+                                y_offset: anchored.y_offset,
+                                object_point: names::anchor_in(&anchored.anchor_point),
+                                ref_point: row * 3 + col,
+                                keep_within_column: anchored.pin_position,
+                                spine_relative: anchored.spine_relative,
+                            }
                         }
-                    }
-                    "Properties" | "Note" | "StoryPreference" | "InCopyExportOption" => {}
-                    _ => {
-                        if let craft_idml::model::TextNode::Other(other) = node {
-                            let nested = craft_idml::model::Story::from_el(other);
-                            self.walk_story_nodes(&nested.children, b, pf, pchars, cf, brk);
-                        }
-                    }
-                },
-                craft_idml::model::TextNode::ProcessingInstruction { .. } => {}
+                        _ => designcraft_doc::AnchorPosition::Inline { y_offset: anchored.y_offset },
+                    };
+                    b.objects.push(designcraft_doc::AnchoredObject::new(item, position));
+                    b.push(&designcraft_doc::OBJECT_MARK.to_string(), cf);
+                }
+            }
+            "Properties" | "Note" | "StoryPreference" | "InCopyExportOption" => {}
+            _ => {
+                if let craft_idml::model::TextNode::Other(other) = node {
+                    let nested = craft_idml::model::Story::from_el(other);
+                    self.walk_story_nodes(&nested.children, b, pf, pchars, cf, brk);
+                }
             }
         }
     }
@@ -444,6 +468,44 @@ impl<'r> Importer<'r> {
             clear_story_drop_cap_styles(&self.styles, story, 0);
         }
     }
+}
+
+fn content_node(parts: &[craft_idml::model::ContentPart], b: &mut StoryBuilder, cf: &CharFormat) {
+    for part in parts {
+        match part {
+            craft_idml::model::ContentPart::Text(text) => {
+                let text: String = text
+                    .chars()
+                    .filter(|c| *c != '\u{FEFF}')
+                    .map(|c| if c == '\n' || c == '\r' || c == '\u{2029}' { st::FORCED_LINE_BREAK } else { c })
+                    .collect();
+                b.push(&text, cf);
+            }
+            craft_idml::model::ContentPart::Ace(ace) => {
+                if let Some(ch) = ace_char(&ace.code().to_string()) {
+                    b.push(&ch.to_string(), cf);
+                }
+            }
+            craft_idml::model::ContentPart::Pi { .. } => {}
+        }
+    }
+}
+
+fn break_node(b: &mut StoryBuilder, pf: &ParaFormat, cf: &CharFormat, brk: Option<&str>) {
+    // A column, frame or page break ends its paragraph like a return does.
+    if let Some(t) = brk {
+        let ch = match t {
+            "NextColumn" => st::COLUMN_BREAK,
+            "NextFrame" => st::FRAME_BREAK,
+            "NextOddPage" => st::ODD_PAGE_BREAK,
+            "NextEvenPage" => st::EVEN_PAGE_BREAK,
+            _ => st::PAGE_BREAK,
+        };
+        b.push(&ch.to_string(), cf);
+    }
+    b.push("\n", cf);
+    b.paras.push(pf.clone());
+    b.fresh = true;
 }
 
 struct StoryBuilder {

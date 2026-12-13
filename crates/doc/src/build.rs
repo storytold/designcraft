@@ -694,6 +694,108 @@ impl Document {
         Ok(())
     }
 
+    /// Whether [`Self::move_pages`] can reorder a multi-page selection in this document.
+    /// Multi-page moves flatten to single-page spreads and repaginate, which is unsupported when
+    /// any multi-page spread has `allow_shuffle == false`.
+    pub fn supports_multi_page_move(&self) -> bool {
+        !self.spreads.iter().any(|sp| !sp.allow_shuffle && sp.pages.len() > 1)
+    }
+
+    /// Move distinct absolute `pages` (preserving their order relative to one another) to the gap
+    /// before `insert_at` (`0..=page_count()`; items travel with their pages).
+    pub fn move_pages(&mut self, pages: &[usize], insert_at: usize) -> Result<()> {
+        let n = self.page_count();
+        if insert_at > n {
+            return Err(DocError::NoPage(insert_at));
+        }
+        let mut moving = Vec::with_capacity(pages.len());
+        for &p in pages {
+            if p >= n {
+                return Err(DocError::NoPage(p));
+            }
+            moving.push(p);
+        }
+        moving.sort_unstable();
+        moving.dedup();
+        let (Some(&first), Some(&last)) = (moving.first(), moving.last()) else {
+            return Ok(());
+        };
+        if last.saturating_sub(first).saturating_add(1) == moving.len() && (first..=last.saturating_add(1)).contains(&insert_at) {
+            return Ok(());
+        }
+        if !self.supports_multi_page_move() {
+            return Err(DocError::Invalid("moving pages with a non-shuffling multi-page spread is not supported".into()));
+        }
+        let dest = insert_at.saturating_sub(moving.partition_point(|&m| m < insert_at));
+        let facing = self.settings.facing_pages;
+        self.settings.facing_pages = false;
+        self.repaginate();
+        if self.spreads.len() != n {
+            self.settings.facing_pages = facing;
+            self.repaginate();
+            return Err(DocError::Invalid("cannot reorder spreads while page count differs from spread count".into()));
+        }
+        let mut taken = Vec::with_capacity(moving.len());
+        let mut remaining = Vec::with_capacity(n.saturating_sub(moving.len()));
+        for (i, sp) in self.spreads.drain(..).enumerate() {
+            if moving.binary_search(&i).is_ok() {
+                taken.push(sp);
+            } else {
+                remaining.push(sp);
+            }
+        }
+        let tail = remaining.split_off(dest.min(remaining.len()));
+        self.spreads = remaining;
+        self.spreads.extend(taken);
+        self.spreads.extend(tail);
+        let k = moving.len();
+        let new_pos_of = |i: usize| match moving.binary_search(&i) {
+            Ok(pos) => dest.saturating_add(pos),
+            Err(before) => {
+                let rem_idx = i.saturating_sub(before);
+                if rem_idx < dest { rem_idx } else { rem_idx.saturating_add(k) }
+            }
+        };
+        let mut sections = std::mem::take(&mut self.sections);
+        sections.sort_by_key(|s| s.start);
+        let had_zero = sections.first().is_some_and(|s| s.start == 0);
+        // Each section anchors within its own pre-move span `start..end`:
+        // - its original start if that page stays behind,
+        // - otherwise the first staying page still inside this section,
+        // - otherwise (all pages of the section moved) its moved start page.
+        // Disjoint spans mapped through the bijection `new_pos_of` yield distinct starts in `0..n`,
+        // so moving an entire numbered section preserves every section's numbering metadata.
+        let starts: Vec<usize> = sections.iter().map(|s| s.start).collect();
+        for (idx, sec) in sections.iter_mut().enumerate() {
+            let Some(&start) = starts.get(idx) else {
+                continue;
+            };
+            if start >= n {
+                continue;
+            }
+            let end = starts.get(idx.saturating_add(1)..).and_then(|rest| rest.iter().copied().find(|&next| next > start)).unwrap_or(n).min(n);
+            let anchor = if moving.binary_search(&start).is_err() {
+                start
+            } else if let Some(stay) = (start..end).find(|i| moving.binary_search(i).is_err()) {
+                stay
+            } else {
+                start
+            };
+            sec.start = new_pos_of(anchor);
+        }
+        if had_zero
+            && !sections.iter().any(|s| s.start == 0)
+            && let Some(first) = sections.first_mut()
+        {
+            first.start = 0;
+        }
+        sections.sort_by_key(|s| s.start);
+        self.sections = settle_sections(sections, n);
+        self.settings.facing_pages = facing;
+        self.repaginate();
+        Ok(())
+    }
+
     /// Move absolute page `abs` (with the objects on it) to the end of spread `to`, which stops
     /// shuffling (Layout › Pages: spreads of up to 10 pages).
     pub fn page_to_spread(&mut self, abs: usize, to: usize) -> Result<()> {

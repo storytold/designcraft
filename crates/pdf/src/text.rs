@@ -28,7 +28,7 @@ use krilla::surface::Surface;
 use krilla::tagging::{Artifact, ArtifactType, ContentTag, SpanTag};
 use krilla::text::{Font, GlyphId, KrillaGlyph};
 
-use crate::export::{Exporter, solid_fill, tf, to_path};
+use crate::export::{Exporter, ParaTag, solid_fill, tf, to_path};
 
 impl Exporter<'_> {
     /// A text run's paint: solid, or a gradient spanning the frame's box (`area`, text space),
@@ -89,12 +89,17 @@ fn run_end(ft: &FrameText, gs: &[PlacedGlyph], i: usize) -> usize {
     j
 }
 
-/// End of the run `i..j` of `gs` (glyphs of `text`) while tagging: an anchored object's mark is a
-/// run of its own, so the story of a text frame anchored there can go between the text before
-/// and after it in the structure tree.
+/// End of the run `i..j` of `gs` (glyphs of `text`) while tagging: list labels stay in runs of
+/// their own (for `Lbl`), and an anchored object's mark is a run of its own so the story of a
+/// text frame anchored there can go between the text before and after it in the structure tree.
 fn tagged_run_end(gs: &[PlacedGlyph], i: usize, j: usize, text: &str) -> usize {
-    let mark = |k: usize| gs.get(k).and_then(|g| text.get(g.byte..)).is_some_and(|t| t.starts_with(designcraft_doc::OBJECT_MARK));
-    if mark(i) { i + 1 } else { (i + 1..j).find(|&k| mark(k)).unwrap_or(j) }
+    let Some(first) = gs.get(i) else { return j };
+    if first.list_label {
+        return (i + 1..j).find(|&k| gs.get(k).is_some_and(|g| !g.list_label)).unwrap_or(j);
+    }
+    let mark =
+        |k: usize| gs.get(k).filter(|g| !g.list_label).and_then(|g| text.get(g.byte..)).is_some_and(|t| t.starts_with(designcraft_doc::OBJECT_MARK));
+    if mark(i) { i + 1 } else { (i + 1..j).find(|&k| gs.get(k).is_some_and(|g| g.list_label) || mark(k)).unwrap_or(j) }
 }
 
 /// Clusters of several glyphs (a base and its marks, as in pointed Hebrew) map glyph by glyph
@@ -241,14 +246,15 @@ impl Exporter<'_> {
 
     /// A glyph run, tagged under its paragraph while a story is being tagged.
     fn tagged_run(&mut self, s: &mut Surface, cs: &ComposedStory, gs: &[PlacedGlyph], baseline: f64, story: &str) {
+        let Some(g0) = gs.first() else { return };
         match self.tag_story {
             Some(sid) => {
-                let pi = self.doc.story(sid).map_or(0, |st| st.para_at(gs[0].byte.min(st.len())));
+                let pi = self.doc.story(sid).map_or(0, |st| st.para_at(g0.byte.min(st.len())));
                 let first = gs.iter().map(|g| g.byte).min().unwrap_or(0);
                 let id = s.start_tagged(ContentTag::Span(SpanTag::empty()));
                 self.run(s, cs, gs, baseline, story);
                 s.end_tagged();
-                self.para_tags.entry((sid, pi)).or_default().push((first, id));
+                self.para_tags.entry((sid, pi)).or_default().push(ParaTag { first, id, list_label: g0.list_label });
             }
             None => self.run(s, cs, gs, baseline, story),
         }
@@ -662,7 +668,12 @@ impl Exporter<'_> {
         let start = order.first().and_then(|&i| glyphs.get(i)).map_or(0.0, |g| (g.x - g0.x) / hs);
         s.push_transform(&tf(origin));
         s.set_fill(fill.map(paint_fill));
-        s.set_stroke(stroke.map(|paint| Stroke { paint, width: stroke_weight as f32, ..Default::default() }));
+        s.set_stroke(stroke.map(|paint| Stroke {
+            paint,
+            width: stroke_weight as f32,
+            line_join: krilla::paint::LineJoin::Round,
+            ..Default::default()
+        }));
         s.draw_glyphs(Point::from_xy(start as f32, 0.0), &kg, font, &text, size as f32, false);
         s.set_fill(None);
         s.set_stroke(None);
@@ -682,7 +693,12 @@ impl Exporter<'_> {
         let Some(p) = to_path(outlines) else { return };
         s.push_transform(&tf(origin));
         s.set_fill(fill.map(paint_fill));
-        s.set_stroke(stroke.map(|paint| Stroke { paint, width: stroke_weight as f32, ..Default::default() }));
+        s.set_stroke(stroke.map(|paint| Stroke {
+            paint,
+            width: stroke_weight as f32,
+            line_join: krilla::paint::LineJoin::Round,
+            ..Default::default()
+        }));
         s.draw_path(&p);
         s.set_fill(None);
         s.set_stroke(None);

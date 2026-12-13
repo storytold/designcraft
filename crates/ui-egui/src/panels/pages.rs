@@ -1,18 +1,20 @@
 //! Pages panel: parents at the top, document spreads with live thumbnails below.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
-use designcraft_doc::{SpreadId, SpreadRef};
+use designcraft_doc::{Document, PageId, SpreadId, SpreadRef};
+use designcraft_render::{RenderOptions, Rendered};
 use egui::Color32;
 use serde_json::json;
 
 use crate::DesignApp;
 
-/// What a thumbnail shows: a document page (absolute index) or a whole parent spread.
+/// What a thumbnail shows: a document page (by its stable id, so a move, insert or delete keeps
+/// the picture with the page) or a whole parent spread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ThumbOf {
-    Page(usize),
+    Page(PageId),
     Parent(SpreadId),
 }
 
@@ -22,9 +24,19 @@ type ThumbKey = (u64, ThumbOf, u32);
 /// The newest thumbnail of each page and parent, with the document revision it shows.
 static THUMBS: Mutex<Option<HashMap<ThumbKey, Thumb>>> = Mutex::new(None);
 
-/// A rendered thumbnail: the document revision, and, when it drew images still decoding in the
-/// background, the image generation and time (s) it was rendered at.
-type Thumb = (u64, Option<(u64, f64)>, egui::TextureHandle);
+/// A rendered thumbnail: the document revision, when it drew images still decoding in the
+/// background the image generation and time (s) it was rendered at, and its texture. `None` records
+/// a spread that can't be drawn, so it isn't retried every frame.
+type Thumb = (u64, Option<(u64, f64)>, Option<egui::TextureHandle>);
+
+/// Thumbnails the background worker is drawing ([`begin`] reserves a slot).
+#[cfg(not(target_arch = "wasm32"))]
+static PENDING: Mutex<Option<HashSet<ThumbKey>>> = Mutex::new(None);
+
+/// Thumbnails drawn at once; the rest wait for later frames, so scrolling never queues a whole
+/// document.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_IN_FLIGHT: usize = 4;
 
 /// How soon (s) a thumbnail drawn with images still decoding is rendered again once more have
 /// finished: a page of photos decoding one after another re-renders a few times, not once each.
@@ -55,10 +67,11 @@ thread_local! {
     static THUMB_RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The thumbnail of `of`, `h` points high. A thumbnail of an older revision stays on screen until
-/// the document has been unchanged for [`THUMB_QUIET_SECS`]; after that, at most
-/// [`THUMB_REFRESHES_PER_FRAME`] of them are drawn again per frame.
-fn thumb(app: &mut DesignApp, ctx: &egui::Context, of: ThumbOf, h: f32) -> Option<egui::TextureHandle> {
+/// The thumbnail of `of`, `h` points high, or `None` until one is ready. A thumbnail of an older
+/// revision stays on screen until the document has been unchanged for [`THUMB_QUIET_SECS`]; after
+/// that, at most [`THUMB_REFRESHES_PER_FRAME`] of them are drawn again per frame, on a background
+/// thread so the panel never waits for pixels.
+fn thumb(app: &DesignApp, ctx: &egui::Context, of: ThumbOf, h: f32) -> Option<egui::TextureHandle> {
     let st = app.session.active()?;
     let key = (st.uid, of, h.round() as u32);
     let clock_id = egui::Id::unique("pages_thumb_clock");
@@ -75,20 +88,21 @@ fn thumb(app: &mut DesignApp, ctx: &egui::Context, of: ThumbOf, h: f32) -> Optio
     if now < clock.changed_at {
         clock.changed_at = now;
     }
+    let mut older = None;
     let mut g = THUMBS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let map = g.get_or_insert_with(HashMap::new);
     if changed {
         // Drop the thumbnails of pages and parents the document no longer has.
-        let pages = st.doc.page_count();
+        let pages: HashSet<PageId> = st.doc.pages().map(|(_, _, page)| page.id).collect();
         map.retain(|k, _| {
             k.0 != st.uid
                 || match k.1 {
-                    ThumbOf::Page(abs) => abs < pages,
+                    ThumbOf::Page(id) => pages.contains(&id),
                     ThumbOf::Parent(id) => st.doc.parent_index(id).is_some(),
                 }
         });
     }
-    if let Some((rev, pending, t)) = map.get(&key) {
+    if let Some((rev, pending, tex)) = map.get(&key) {
         if *rev == st.revision {
             // Images it drew as decoding have finished since: draw it again, in batches.
             let stale = pending.and_then(|(images, at)| (images != designcraft_render::images::generation()).then_some(at + THUMB_IMAGES_SECS - now));
@@ -99,7 +113,7 @@ fn thumb(app: &mut DesignApp, ctx: &egui::Context, of: ThumbOf, h: f32) -> Optio
                         ctx.request_repaint_after(after);
                     }
                     ctx.data_mut(|d| d.insert_temp(clock_id, clock));
-                    return Some(t.clone());
+                    return tex.clone();
                 }
             }
         }
@@ -107,43 +121,244 @@ fn thumb(app: &mut DesignApp, ctx: &egui::Context, of: ThumbOf, h: f32) -> Optio
         if wait > 0.0 || clock.refreshed >= THUMB_REFRESHES_PER_FRAME {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.max(0.0)));
             ctx.data_mut(|d| d.insert_temp(clock_id, clock));
-            return Some(t.clone());
+            return tex.clone();
         }
         clock.refreshed += 1;
+        older = tex.clone();
     }
+    drop(g);
     ctx.data_mut(|d| d.insert_temp(clock_id, clock));
     #[cfg(test)]
     THUMB_RENDERS.with(|n| n.set(n.get() + 1));
-    let px = h as f64 * ctx.pixels_per_point() as f64;
-    let mut r = designcraft_render::Renderer::new();
-    r.threads = 0;
-    // Thumbnails don't wait for decodes: images still decoding are drawn when they finish.
-    let opts = designcraft_render::RenderOptions { printing_only: true, defer_images: true, ..Default::default() };
+    let px = (h as f64 * ctx.pixels_per_point() as f64).max(1.0);
     let images = designcraft_render::images::generation();
+    // Background: the panel keeps showing the previous revision instead of waiting for pixels.
+    #[cfg(not(target_arch = "wasm32"))]
+    if !inline() {
+        if begin(key) {
+            worker::submit(
+                ctx,
+                worker::Job {
+                    key,
+                    rev: st.revision,
+                    images,
+                    at: now,
+                    doc: std::sync::Arc::clone(&st.doc),
+                    cache: std::sync::Arc::clone(&app.session.cache),
+                    px,
+                },
+            );
+        }
+        return older;
+    }
+    store(ctx, Finished { key, rev: st.revision, images, at: now, drawn: draw_inline(&st.doc, &app.session.cache, key.1, px) });
+    THUMBS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|m| m.get(&key)).and_then(|(_, _, tex)| tex.clone())
+}
+
+/// Thumbnails are drawn on a background thread. The tests and the web build draw them inline, so
+/// a frame stays deterministic (and wasm has no threads); `DESIGNCRAFT_SYNC_RENDER` does the same
+/// in a debugging session, like the canvas.
+#[cfg(not(target_arch = "wasm32"))]
+fn inline() -> bool {
+    cfg!(any(test, target_arch = "wasm32")) || std::env::var_os("DESIGNCRAFT_SYNC_RENDER").is_some()
+}
+
+/// A drawn thumbnail: its pixels, its texture name, and whether it drew images still decoding.
+struct Drawn {
+    img: Rendered,
+    name: String,
+    images_pending: bool,
+}
+
+/// Draw thumbnail `of` at `px` device pixels high.
+fn draw(r: &mut designcraft_render::Renderer, doc: &Document, cache: &designcraft_compose::Cache, of: ThumbOf, px: f64) -> Option<Drawn> {
+    // Thumbnails don't wait for decodes: images still decoding are drawn when they finish.
+    let opts = RenderOptions { printing_only: true, defer_images: true, ..Default::default() };
     let (img, name) = match of {
-        ThumbOf::Page(abs) => {
-            let page = st.doc.page(abs)?;
-            let img = r.render_page(&st.doc, &app.session.cache, abs, px / page.height.max(1e-6), false, &opts)?;
-            (img, format!("thumb{abs}"))
+        ThumbOf::Page(id) => {
+            // The cache follows the page's id; rendering still needs where it is now.
+            let abs = doc.pages().find(|(_, _, page)| page.id == id).map(|(abs, _, _)| abs)?;
+            let page = doc.page(abs)?;
+            let img = r.render_page(doc, cache, abs, px / page.height.max(1e-6), false, &opts)?;
+            (img, format!("thumb{}", id.0))
         }
         ThumbOf::Parent(id) => {
-            let i = st.doc.parent_index(id)?;
-            let b = st.doc.parents.get(i)?.bounds();
+            let i = doc.parent_index(id)?;
+            let b = doc.parents.get(i)?.bounds();
             if !(b.width() > 0.0 && b.height() > 0.0) {
                 return None;
             }
             let scale = (px / b.height()).min(MAX_THUMB_W / b.width());
             let (w, h) = ((b.width() * scale).round().max(1.0) as u32, (b.height() * scale).round().max(1.0) as u32);
             let view = designcraft_geom::Affine::scale(scale) * designcraft_geom::Affine::translate(-b.origin().to_vec2());
-            let o = designcraft_render::RenderOptions { background: Some([255, 255, 255, 255]), ..opts };
+            let o = RenderOptions { background: Some([255, 255, 255, 255]), ..opts };
             let placed = [designcraft_render::Placed { spread: SpreadRef::Parent(i), xf: designcraft_geom::Affine::IDENTITY }];
-            (r.render(&st.doc, &app.session.cache, &placed, (w, h), view, &o), format!("thumbp{}", id.0))
+            (r.render(doc, cache, &placed, (w, h), view, &o), format!("thumbp{}", id.0))
         }
     };
-    let ci = egui::ColorImage::from_rgba_premultiplied([img.width as usize, img.height as usize], &img.pixels);
-    let tex = crate::widgets::load_texture(ctx, format!("{name}_{}", h.round()), ci, egui::TextureOptions::LINEAR);
-    map.insert(key, (st.revision, r.images_pending().then_some((images, now)), tex.clone()));
-    Some(tex)
+    Some(Drawn { img, name, images_pending: r.images_pending() })
+}
+
+thread_local! {
+    /// Drawing inline reuses one renderer (its glyph and image caches make the next thumbnail
+    /// cheap) rather than building one per thumbnail.
+    static INLINE_RENDERER: std::cell::RefCell<Option<designcraft_render::Renderer>> = const { std::cell::RefCell::new(None) };
+}
+
+fn draw_inline(doc: &Document, cache: &designcraft_compose::Cache, of: ThumbOf, px: f64) -> Option<Drawn> {
+    INLINE_RENDERER.with(|cell| {
+        let mut g = cell.borrow_mut();
+        let r = g.get_or_insert_with(|| {
+            let mut r = designcraft_render::Renderer::new();
+            r.threads = 0;
+            r
+        });
+        draw(r, doc, cache, of, px)
+    })
+}
+
+/// A thumbnail drawn for `key` at document revision `rev`, with the image generation and time it
+/// started from.
+struct Finished {
+    key: ThumbKey,
+    rev: u64,
+    images: u64,
+    at: f64,
+    drawn: Option<Drawn>,
+}
+
+/// Upload a finished thumbnail under its key (or remember that it can't be drawn).
+fn store(ctx: &egui::Context, done: Finished) {
+    let Finished { key, rev, images, at, drawn } = done;
+    let (tex, pending) = match drawn {
+        Some(Drawn { img, name, images_pending }) => {
+            let ci = egui::ColorImage::from_rgba_premultiplied([img.width as usize, img.height as usize], &img.pixels);
+            let tex = crate::widgets::load_texture(ctx, format!("{name}_{}", key.2), ci, egui::TextureOptions::LINEAR);
+            (Some(tex), images_pending.then_some((images, at)))
+        }
+        None => (None, None),
+    };
+    let mut g = THUMBS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    g.get_or_insert_with(HashMap::new).insert(key, (rev, pending, tex));
+}
+
+/// Reserve a background slot for `key`: false when it is already being drawn or the slots are
+/// full (a later frame tries again).
+#[cfg(not(target_arch = "wasm32"))]
+fn begin(key: ThumbKey) -> bool {
+    let mut g = PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let set = g.get_or_insert_with(HashSet::new);
+    set.len() < MAX_IN_FLIGHT && set.insert(key)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ended(key: ThumbKey) {
+    let mut g = PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(set) = g.as_mut() {
+        set.remove(&key);
+    }
+}
+
+/// Background thumbnail rendering: one thread with its own renderer, so the Pages panel never
+/// blocks the interface.
+#[cfg(not(target_arch = "wasm32"))]
+mod worker {
+    use std::sync::mpsc::{Receiver, Sender};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use super::{Document, Drawn, Finished, ThumbKey, draw, ended, store};
+
+    pub(super) struct Job {
+        pub key: ThumbKey,
+        pub rev: u64,
+        pub images: u64,
+        pub at: f64,
+        pub doc: Arc<Document>,
+        pub cache: Arc<designcraft_compose::Cache>,
+        pub px: f64,
+    }
+
+    struct Worker {
+        jobs: Sender<Job>,
+        done: Mutex<Receiver<Finished>>,
+    }
+
+    static WORKER: OnceLock<Option<Worker>> = OnceLock::new();
+
+    fn worker(ctx: &egui::Context) -> Option<&'static Worker> {
+        WORKER
+            .get_or_init(|| {
+                let (jobs, job_rx) = std::sync::mpsc::channel::<Job>();
+                let (result_tx, result_rx) = std::sync::mpsc::channel::<Finished>();
+                let ctx = ctx.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("designcraft-thumbs".into())
+                    .spawn(move || serve(job_rx, result_tx, |r, job| draw(r, &job.doc, &job.cache, job.key.1, job.px), || ctx.request_repaint()));
+                if spawned.is_err() {
+                    return None;
+                }
+                Some(Worker { jobs, done: Mutex::new(result_rx) })
+            })
+            .as_ref()
+    }
+
+    /// Draw every queued job and send each result. A panic on one row must not end this loop: its
+    /// slot would never be freed, and after four the panel would draw no thumbnail at all again.
+    /// The drawing and the wake-up are parameters so a test can drive the real loop.
+    pub(super) fn serve(
+        job_rx: Receiver<Job>,
+        result_tx: Sender<Finished>,
+        mut draw: impl FnMut(&mut designcraft_render::Renderer, &Job) -> Option<Drawn>,
+        repaint: impl Fn(),
+    ) {
+        let mut r = designcraft_render::Renderer::new();
+        r.threads = 0;
+        while let Ok(job) = job_rx.recv() {
+            let (drawn, panicked) = contained(|| draw(&mut r, &job));
+            if panicked {
+                // Its caches may be inconsistent after a panic: start clean.
+                r = designcraft_render::Renderer::new();
+                r.threads = 0;
+            }
+            if result_tx.send(Finished { key: job.key, rev: job.rev, images: job.images, at: job.at, drawn }).is_err() {
+                break;
+            }
+            repaint();
+        }
+    }
+
+    /// Queue a thumbnail (the caller reserved its slot with [`begin`](super::begin)).
+    pub(super) fn submit(ctx: &egui::Context, job: Job) {
+        let Some(w) = worker(ctx) else {
+            ended(job.key);
+            return;
+        };
+        if let Err(e) = w.jobs.send(job) {
+            ended(e.0.key);
+        }
+    }
+
+    /// A draw that panics (a renderer bug on one document) is contained: the row is left undrawn
+    /// with `None`, which frees its slot, and the worker draws the next one.
+    pub(super) fn contained<T>(draw: impl FnOnce() -> Option<T>) -> (Option<T>, bool) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(draw)) {
+            Ok(drawn) => (drawn, false),
+            Err(_) => (None, true),
+        }
+    }
+
+    /// Upload finished thumbnails, on the interface thread.
+    pub(super) fn poll(ctx: &egui::Context) {
+        if WORKER.get().is_none() {
+            return;
+        }
+        let Some(w) = worker(ctx) else { return };
+        let done = w.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while let Ok(finished) = done.try_recv() {
+            ended(finished.key);
+            store(ctx, finished);
+        }
+    }
 }
 
 /// Thumbnail sizes of the Pages panel (Panel Options › Size), InDesign's six.
@@ -263,10 +478,10 @@ impl Default for PanelOptions {
 /// What is being dragged in the Pages panel.
 #[derive(Clone, Debug, PartialEq)]
 enum PageDrag {
-    /// A document page (absolute index).
-    Page(usize),
-    /// A parent (`None` = [None]).
-    Parent(Option<SpreadId>),
+    /// Document pages (sorted, deduplicated 0-based absolute indices).
+    Pages(Vec<usize>),
+    /// A parent (`None` = [None]) and the page indices that were selected when the drag started.
+    Parent { parent: Option<SpreadId>, pages: Vec<usize> },
 }
 
 /// The footer: page count and buttons, always at the panel's bottom.
@@ -372,6 +587,8 @@ struct Plan {
     /// The current page and its spread.
     cur: usize,
     cur_spread: Option<usize>,
+    /// Document pages currently selected in the Pages panel (0-based absolute indices).
+    selected_pages: Vec<usize>,
     /// The parent (index in `doc.parents`) the canvas shows while parents are edited.
     cur_parent: Option<usize>,
     /// Outside Edit Parents, the parent clicked in the list (the panel menu acts on it).
@@ -450,6 +667,7 @@ impl Plan {
         let pages_h = (space - parents_h).max(ROW_H);
         let cur = crate::canvas::current_page(app).unwrap_or(0);
         let cur_spread = doc.page_loc(cur).map(|l| l.0);
+        let selected_pages = selected_pages(app, doc, cur, editing_parents);
         let tallest = doc.spreads.iter().flat_map(|sp| sp.pages.iter().map(|p| p.height)).fold(doc.settings.page_height, f64::max).max(1.0);
         let th = opts.page_size.page_h();
         // Extra Small has no room for a thumbnail; Show Thumbnails off draws blank pages.
@@ -471,6 +689,7 @@ impl Plan {
             pages_h,
             cur,
             cur_spread,
+            selected_pages,
             cur_parent,
             selected_parent,
             tallest,
@@ -488,44 +707,319 @@ impl Plan {
     }
 }
 
-/// A page or a parent dropped on a page: what was dragged, the page it landed on and whether the drop copies (Alt).
-type PageDrop = (PageDrag, usize, bool);
+fn page_id_at(doc: &designcraft_doc::Document, abs: usize) -> Option<designcraft_doc::PageId> {
+    doc.page(abs).map(|p| p.id)
+}
 
-/// Applies a drop on a page: pages reorder (Alt copies a page that is a spread of its own to where it is dropped, in one
-/// undo step; a page from a larger spread moves as usual), parents apply.
-fn apply_drop(app: &mut DesignApp, doc: &designcraft_doc::Document, drop: Option<PageDrop>) {
-    match drop {
-        Some((PageDrag::Page(from), to, alt)) => {
-            let copy = doc.page_loc(from).and_then(|(si, _)| (alt && doc.spreads.get(si).is_some_and(|s| s.pages.len() == 1)).then_some(si));
-            if let Some(si) = copy {
-                let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "to": to}));
-            } else if from != to {
-                let _ = app.run("layout.pages.move", json!({"from": from, "to": to}));
+fn page_index_of(doc: &designcraft_doc::Document, id: designcraft_doc::PageId) -> Option<usize> {
+    doc.pages().find(|(_, _, p)| p.id == id).map(|(abs, _, _)| abs)
+}
+
+fn page_survives(st: &designcraft_engine::DocState, removal_seq: u64, id: designcraft_doc::PageId) -> bool {
+    removal_seq >= st.page_removed_floor && st.page_removed_at.get(&id).is_none_or(|&seq| seq <= removal_seq)
+}
+
+/// Drops stale selection entries once the active document, identity epoch, or selected page IDs leave the live document.
+pub(crate) fn reconcile_selection(app: &mut DesignApp) {
+    let Some(st) = app.session.active() else {
+        app.ui.pages_selection = None;
+        return;
+    };
+    let Some(sel) = app.ui.pages_selection.as_mut() else {
+        return;
+    };
+    if sel.uid != st.uid || sel.identity_epoch != st.identity_epoch {
+        app.ui.pages_selection = None;
+        return;
+    }
+    if sel.pages.is_empty() {
+        sel.anchor = None;
+        sel.removal_seq = st.page_removal_seq;
+        sel.checked_revision = st.revision;
+        return;
+    }
+    if sel.checked_revision == st.revision && sel.removal_seq == st.page_removal_seq {
+        return;
+    }
+    let live: std::collections::HashSet<designcraft_doc::PageId> = st.doc.pages().map(|(_, _, p)| p.id).collect();
+    let seq = sel.removal_seq;
+    sel.pages.retain(|id| live.contains(id) && page_survives(st, seq, *id));
+    if sel.anchor.is_some_and(|id| !live.contains(&id) || !page_survives(st, seq, id)) {
+        sel.anchor = None;
+    }
+    if sel.pages.is_empty() {
+        app.ui.pages_selection = None;
+    } else {
+        sel.removal_seq = st.page_removal_seq;
+        sel.checked_revision = st.revision;
+    }
+}
+
+/// Explicit document-page selection for the active document:
+/// - `Some(vec![])` when explicitly cleared (toggling off the last selected page or picking a parent),
+/// - `Some(indices)` (sorted, deduplicated) when at least one selected page still exists,
+/// - `None` when there is no selection for this document or every selected page was deleted.
+pub(super) fn explicit_selection(app: &DesignApp, doc: &designcraft_doc::Document) -> Option<Vec<usize>> {
+    let st = app.session.active()?;
+    let sel = app.ui.pages_selection.as_ref().filter(|s| s.uid == st.uid && s.identity_epoch == st.identity_epoch)?;
+    if sel.pages.is_empty() {
+        return Some(Vec::new());
+    }
+    let wanted: std::collections::HashSet<designcraft_doc::PageId> =
+        sel.pages.iter().copied().filter(|&id| page_survives(st, sel.removal_seq, id)).collect();
+    if wanted.is_empty() {
+        return None;
+    }
+    let indices: Vec<usize> = doc.pages().filter_map(|(abs, _, p)| wanted.contains(&p.id).then_some(abs)).collect();
+    if indices.is_empty() { None } else { Some(indices) }
+}
+
+/// Selected 0-based page indices in the Pages panel; falls back to `[cur]` when no explicit
+/// selection is active (unless editing parents).
+pub(super) fn selected_pages(app: &DesignApp, doc: &designcraft_doc::Document, cur: usize, editing_parents: bool) -> Vec<usize> {
+    if let Some(indices) = explicit_selection(app, doc) {
+        return indices;
+    }
+    if !editing_parents && cur < doc.page_count() { vec![cur] } else { Vec::new() }
+}
+
+fn live_selection_ids(
+    app: &DesignApp,
+    doc: &designcraft_doc::Document,
+    st: &designcraft_engine::DocState,
+    cur: usize,
+    editing_parents: bool,
+) -> Vec<designcraft_doc::PageId> {
+    if let Some(sel) = app.ui.pages_selection.as_ref().filter(|s| s.uid == st.uid && s.identity_epoch == st.identity_epoch) {
+        if sel.pages.is_empty() {
+            return Vec::new();
+        }
+        let wanted: std::collections::HashSet<designcraft_doc::PageId> =
+            sel.pages.iter().copied().filter(|&id| page_survives(st, sel.removal_seq, id)).collect();
+        if !wanted.is_empty() {
+            let live: Vec<_> = doc.pages().filter_map(|(_, _, p)| wanted.contains(&p.id).then_some(p.id)).collect();
+            if !live.is_empty() {
+                return live;
             }
         }
-        Some((PageDrag::Parent(parent), to, _)) => {
-            let _ = app.run("layout.pages.applyParent", json!({"pages": [to], "parent": parent.map(|id| id.0)}));
+    }
+    if !editing_parents { page_id_at(doc, cur).into_iter().collect() } else { Vec::new() }
+}
+
+fn resolve_anchor(
+    app: &DesignApp,
+    doc: &designcraft_doc::Document,
+    st: &designcraft_engine::DocState,
+    cur: usize,
+    editing_parents: bool,
+) -> Option<usize> {
+    if let Some(sel) = app.ui.pages_selection.as_ref().filter(|s| s.uid == st.uid && s.identity_epoch == st.identity_epoch) {
+        if sel.pages.is_empty() {
+            return None;
+        }
+        if let Some(idx) = sel.anchor.filter(|&id| page_survives(st, sel.removal_seq, id)).and_then(|id| page_index_of(doc, id)) {
+            return Some(idx);
+        }
+        let wanted: std::collections::HashSet<designcraft_doc::PageId> =
+            sel.pages.iter().copied().filter(|&id| page_survives(st, sel.removal_seq, id)).collect();
+        if !wanted.is_empty() && doc.pages().any(|(_, _, p)| wanted.contains(&p.id)) {
+            return None;
+        }
+    }
+    (!editing_parents && cur < doc.page_count()).then_some(cur)
+}
+
+pub(super) fn select_single_page(app: &mut DesignApp, doc: &designcraft_doc::Document, abs: usize) {
+    let Some((uid, identity_epoch, removal_seq, checked_revision)) =
+        app.session.active().map(|st| (st.uid, st.identity_epoch, st.page_removal_seq, st.revision))
+    else {
+        return;
+    };
+    let Some(id) = page_id_at(doc, abs) else { return };
+    app.ui.pages_selection =
+        Some(crate::state::PagesSelection { uid, identity_epoch, removal_seq, checked_revision, pages: vec![id], anchor: Some(id) });
+}
+
+pub(super) fn select_page_range(app: &mut DesignApp, doc: &designcraft_doc::Document, cur: usize, abs: usize, additive: bool, editing_parents: bool) {
+    let Some(clicked_id) = page_id_at(doc, abs) else { return };
+    let (uid, identity_epoch, removal_seq, checked_revision, pages, anchor) = {
+        let Some(st) = app.session.active() else { return };
+        let anchor_abs = resolve_anchor(app, doc, st, cur, editing_parents).unwrap_or(abs);
+        let (lo, hi) = (anchor_abs.min(abs), anchor_abs.max(abs));
+        let range_ids: Vec<_> = (lo..=hi).filter_map(|i| page_id_at(doc, i)).collect();
+        let pages = if additive {
+            let mut out = live_selection_ids(app, doc, st, cur, editing_parents);
+            let mut seen: std::collections::HashSet<designcraft_doc::PageId> = out.iter().copied().collect();
+            for id in range_ids {
+                if seen.insert(id) {
+                    out.push(id);
+                }
+            }
+            out
+        } else {
+            range_ids
+        };
+        let anchor = page_id_at(doc, anchor_abs).or(Some(clicked_id));
+        (st.uid, st.identity_epoch, st.page_removal_seq, st.revision, pages, anchor)
+    };
+    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, removal_seq, checked_revision, pages, anchor });
+}
+
+pub(super) fn toggle_page_selection(app: &mut DesignApp, doc: &designcraft_doc::Document, cur: usize, abs: usize, editing_parents: bool) {
+    let Some(id) = page_id_at(doc, abs) else { return };
+    let (uid, identity_epoch, removal_seq, checked_revision, pages, anchor) = {
+        let Some(st) = app.session.active() else { return };
+        let mut pages = live_selection_ids(app, doc, st, cur, editing_parents);
+        match pages.iter().position(|held| *held == id) {
+            Some(pos) => {
+                pages.remove(pos);
+            }
+            None => {
+                pages.push(id);
+            }
+        }
+        let anchor = if pages.is_empty() { None } else { Some(id) };
+        (st.uid, st.identity_epoch, st.page_removal_seq, st.revision, pages, anchor)
+    };
+    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, removal_seq, checked_revision, pages, anchor });
+}
+
+pub(super) fn select_spread_pages(
+    app: &mut DesignApp,
+    doc: &designcraft_doc::Document,
+    (first, len): (usize, usize),
+    (shift, cmd): (bool, bool),
+    (cur, editing_parents): (usize, bool),
+) {
+    if len == 0 {
+        return;
+    }
+    let last = first.saturating_add(len).saturating_sub(1);
+    let (uid, identity_epoch, removal_seq, checked_revision, pages, anchor) = {
+        let Some(st) = app.session.active() else { return };
+        if shift {
+            let anchor_abs = resolve_anchor(app, doc, st, cur, editing_parents).unwrap_or(first);
+            let (lo, hi) = (anchor_abs.min(first), anchor_abs.max(last));
+            let range_ids: Vec<_> = (lo..=hi).filter_map(|i| page_id_at(doc, i)).collect();
+            let pages = if cmd {
+                let mut out = live_selection_ids(app, doc, st, cur, editing_parents);
+                for id in range_ids {
+                    if !out.contains(&id) {
+                        out.push(id);
+                    }
+                }
+                out
+            } else {
+                range_ids
+            };
+            let anchor = page_id_at(doc, anchor_abs);
+            (st.uid, st.identity_epoch, st.page_removal_seq, st.revision, pages, anchor)
+        } else {
+            let spread_ids: Vec<_> = (first..=last).filter_map(|i| page_id_at(doc, i)).collect();
+            if cmd {
+                let mut out = live_selection_ids(app, doc, st, cur, editing_parents);
+                let all_in = !spread_ids.is_empty() && spread_ids.iter().all(|id| out.contains(id));
+                if all_in {
+                    out.retain(|id| !spread_ids.contains(id));
+                } else {
+                    for id in &spread_ids {
+                        if !out.contains(id) {
+                            out.push(*id);
+                        }
+                    }
+                }
+                let anchor = if out.is_empty() { None } else { spread_ids.first().copied() };
+                (st.uid, st.identity_epoch, st.page_removal_seq, st.revision, out, anchor)
+            } else {
+                let anchor = spread_ids.first().copied();
+                (st.uid, st.identity_epoch, st.page_removal_seq, st.revision, spread_ids, anchor)
+            }
+        }
+    };
+    app.ui.pages_selection = Some(crate::state::PagesSelection { uid, identity_epoch, removal_seq, checked_revision, pages, anchor });
+}
+
+/// Whether moving `pages` to slot `insert_at` (`0..=page_count`) leaves the page order unchanged.
+pub(super) fn is_noop_move(pages: &[usize], insert_at: usize) -> bool {
+    let mut sorted = pages.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let (Some(&first), Some(&last)) = (sorted.first(), sorted.last()) else {
+        return true;
+    };
+    let contiguous = last.saturating_sub(first).saturating_add(1) == sorted.len();
+    contiguous && insert_at >= first && insert_at <= last.saturating_add(1)
+}
+
+/// A resolved drop in the Pages panel: either reordering/copying page(s) to an insertion slot
+/// (`0..=page_count`), or applying a parent to a target page.
+enum PageDrop {
+    Reorder { pages: Vec<usize>, insert_at: usize, copy: bool },
+    ApplyParent { parent: Option<SpreadId>, pages: Vec<usize>, target: usize },
+}
+
+/// Applies a resolved drop: pages reorder to `insert_at` (Alt copies a page that is a spread of its own there, in one
+/// undo step; non-copyable Alt-drags are rejected by the drop targets), parents apply.
+fn apply_drop(app: &mut DesignApp, doc: &designcraft_doc::Document, drop: Option<PageDrop>) {
+    match drop {
+        Some(PageDrop::Reorder { pages, insert_at, copy }) => match pages.as_slice() {
+            [from] => {
+                let from = *from;
+                let copy_si = copy
+                    .then(|| doc.page_loc(from).and_then(|(si, _)| (doc.spreads.get(si).is_some_and(|s| s.pages.len() == 1)).then_some(si)))
+                    .flatten();
+                if let Some(si) = copy_si {
+                    if insert_at == doc.page_count() {
+                        let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "atEnd": true}));
+                    } else if doc.supports_multi_page_move() {
+                        let _ = app.run("layout.pages.duplicateSpread", json!({"spread": si, "to": insert_at}));
+                    }
+                } else if !copy && doc.supports_multi_page_move() && !is_noop_move(&pages, insert_at) {
+                    let to = insert_at.saturating_sub(usize::from(from < insert_at));
+                    let _ = app.run("layout.pages.move", json!({"from": from, "to": to}));
+                }
+            }
+            [] => {}
+            _ if !copy && doc.supports_multi_page_move() && !is_noop_move(&pages, insert_at) => {
+                let _ = app.run("layout.pages.move", json!({"pages": pages, "before": insert_at}));
+            }
+            _ => {}
+        },
+        Some(PageDrop::ApplyParent { parent, pages, target }) => {
+            let target_pages = if pages.len() > 1 && pages.contains(&target) { pages } else { vec![target] };
+            let _ = app.run("layout.pages.applyParent", json!({"pages": target_pages, "parent": parent.map(|id| id.0)}));
         }
         None => {}
     }
 }
 
 pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
+    reconcile_selection(app);
     let Some(st) = app.session.active() else { return };
+    // Thumbnails the background thread finished since the last frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    if !inline() {
+        worker::poll(ui.ctx());
+    }
     let doc = st.doc.clone();
     let plan = Plan::new(app, ui, &doc, st.uid, st.editing_parents);
     framework::show(app, ui, &doc, &plan);
 }
 
-/// The panel menu's page commands, acting on the current page and its spread.
+/// The panel menu's page commands, acting on the selected pages (or the current page; Delete stays disabled when selection was explicitly cleared).
 pub fn panel_menu(app: &mut DesignApp, ui: &mut egui::Ui) {
+    reconcile_selection(app);
     let Some(st) = app.session.active() else { return };
     let doc = st.doc.clone();
     let cur = crate::canvas::current_page(app).unwrap_or(0);
-    let Some((si, _)) = doc.page_loc(cur) else { return };
+    let explicit = explicit_selection(app, &doc);
+    let explicit_empty = explicit.as_ref().is_some_and(Vec::is_empty);
+    let selected = explicit.unwrap_or_else(|| if !st.editing_parents && cur < doc.page_count() { vec![cur] } else { Vec::new() });
+    let lead = selected.first().copied().unwrap_or(cur);
+    let Some((si, _)) = doc.page_loc(lead).or_else(|| doc.page_loc(cur)) else { return };
     let layouts = doc.layouts();
     // The dock's menu button opens a framework menu: its rows are `MenuItem`s.
-    framework::panel_menu(app, ui, &doc, &layouts, cur, si);
+    framework::panel_menu(app, ui, (&doc, &layouts), &selected, (lead, si), !explicit_empty);
 }
 
 /// Panel Options…, with the panel's current options.
@@ -605,9 +1099,26 @@ pub(crate) fn selected_parent(app: &DesignApp) -> Option<SpreadId> {
     app.ui.pages_selected_parent.filter(|(u, _)| *u == uid).map(|(_, id)| id)
 }
 
-/// Select parent `id` (None: none) of the active document in the parents list.
+/// Clear all explicitly selected document pages (recording an empty selection so actions do not fall back to `cur`).
+pub(super) fn clear_page_selection(app: &mut DesignApp) {
+    if let Some((uid, identity_epoch, removal_seq, checked_revision)) =
+        app.session.active().map(|st| (st.uid, st.identity_epoch, st.page_removal_seq, st.revision))
+    {
+        app.ui.pages_selection =
+            Some(crate::state::PagesSelection { uid, identity_epoch, removal_seq, checked_revision, pages: Vec::new(), anchor: None });
+    }
+}
+
+/// Select parent `id` (None: none) of the active document in the parents list, clearing page selection when picking a named parent.
 pub(crate) fn select_parent(app: &mut DesignApp, id: Option<SpreadId>) {
-    app.ui.pages_selected_parent = id.zip(app.session.active().map(|st| st.uid)).map(|(id, uid)| (uid, id));
+    if let Some(uid) = app.session.active().map(|st| st.uid) {
+        app.ui.pages_selected_parent = id.map(|id| (uid, id));
+        if id.is_some() {
+            clear_page_selection(app);
+        }
+    } else {
+        app.ui.pages_selected_parent = None;
+    }
 }
 
 /// The parent the panel menu's parent commands act on: the one selected in the list, or the one
@@ -670,18 +1181,15 @@ impl ParentAction {
 #[derive(Clone)]
 enum Act {
     InsertPages(usize),
-    MovePages(usize),
+    MovePages(Vec<usize>),
     DuplicateSpread {
-        si: usize,
+        spreads: Vec<usize>,
         at_end: bool,
     },
     DeletePages(Vec<usize>),
     NewParent,
     Parent(ParentAction, SpreadId),
-    ApplyParent {
-        page: usize,
-        parent: Option<SpreadId>,
-    },
+    ApplyParent(Vec<usize>),
     /// A command on a page's parent items: Override All, Remove All Local Overrides, Detach All.
     PageCommand {
         id: &'static str,
@@ -712,22 +1220,30 @@ impl Act {
             Act::InsertPages(page) => {
                 crate::dialogs::open_insert_pages(app, page);
             }
-            Act::MovePages(page) => {
-                app.ui.dialog = Some(crate::dialogs::Dialog::new("cmd:layout.pages.move", json!({"from": page, "to": page})));
+            Act::MovePages(pages) => {
+                crate::dialogs::open_move_pages(app, pages);
             }
-            Act::DuplicateSpread { si, at_end } => {
-                let params = if at_end { json!({"spread": si, "atEnd": true}) } else { json!({"spread": si}) };
+            Act::DuplicateSpread { spreads, at_end } => {
+                let params = match spreads.as_slice() {
+                    [si] if at_end => json!({"spread": si, "atEnd": true}),
+                    [si] => json!({"spread": si}),
+                    [] => return,
+                    _ if at_end => json!({"spreads": spreads, "atEnd": true}),
+                    _ => json!({"spreads": spreads}),
+                };
                 let _ = app.run("layout.pages.duplicateSpread", params);
             }
             Act::DeletePages(pages) => {
-                let _ = crate::dialogs::delete_pages(app, pages);
+                if !pages.is_empty() {
+                    let _ = crate::dialogs::delete_pages(app, pages);
+                }
             }
             Act::NewParent => {
                 crate::menus::activate(app, "layout.parents.new", &serde_json::Value::Null);
             }
             Act::Parent(action, id) => action.run(app, doc, id),
-            Act::ApplyParent { page, parent } => {
-                let _ = app.run("layout.pages.applyParent", json!({"pages": [page], "parent": parent.map(|id| id.0)}));
+            Act::ApplyParent(pages) => {
+                crate::dialogs::open_apply_parent(app, &pages);
             }
             Act::PageCommand { id, page } => {
                 let _ = app.run(id, json!({"page": page}));
@@ -801,11 +1317,12 @@ impl MenuEntry {
 }
 
 /// The entries of the menu on the panel's empty part, as InDesign's: the commands that need no page.
-fn empty_entries(lang: &str, cur: usize) -> Vec<MenuEntry> {
+fn empty_entries(lang: &str, selected: &[usize], cur: usize) -> Vec<MenuEntry> {
     let tr = |label: &str| crate::i18n::tr(lang, label).to_owned();
+    let move_pages = if selected.is_empty() { vec![cur] } else { selected.to_vec() };
     vec![
         MenuEntry::item(tr("Insert Pages…"), Act::InsertPages(cur)),
-        MenuEntry::item(tr("Move Pages…"), Act::MovePages(cur)),
+        MenuEntry::item(tr("Move Pages…"), Act::MovePages(move_pages)),
         MenuEntry::Sep,
         MenuEntry::item(tr("Panel Options…"), Act::PanelOptions),
     ]
@@ -854,30 +1371,52 @@ fn parent_entries(lang: &str, doc: &designcraft_doc::Document, target: Option<Sp
 }
 
 /// The entries of the menu of page `abs` in spread `si`, in InDesign's order: pages, parents, layouts and numbering,
-/// shuffling.
-fn page_entries(app: &DesignApp, doc: &designcraft_doc::Document, layouts: &[designcraft_doc::LayoutRange], abs: usize, si: usize) -> Vec<MenuEntry> {
+/// shuffling. `apply_parent_pages` are the 0-based pages Apply Parent to Pages… opens with when they differ from the
+/// pages the other entries act on (the panel menu without a Pages panel selection).
+fn page_entries(
+    app: &DesignApp,
+    (doc, layouts): (&designcraft_doc::Document, &[designcraft_doc::LayoutRange]),
+    selected: &[usize],
+    (abs, si): (usize, usize),
+    allow_delete: bool,
+    apply_parent_pages: Option<Vec<usize>>,
+) -> Vec<MenuEntry> {
     let lang = app.ui.language.as_str();
     let tr = |label: &str| crate::i18n::tr(lang, label).to_owned();
+    let multi = selected.len() > 1 && selected.contains(&abs);
+    let target_pages = if multi { selected.to_vec() } else { vec![abs] };
+    let delete_pages = if allow_delete { target_pages.clone() } else { Vec::new() };
     let pages_in_spread = doc.spreads.get(si).map_or(1, |sp| sp.pages.len());
+    let mut target_spreads: Vec<usize> =
+        if multi { target_pages.iter().filter_map(|&p| doc.page_loc(p).map(|(s, _)| s)).collect() } else { vec![si] };
+    target_spreads.sort_unstable();
+    target_spreads.dedup();
+    if target_spreads.is_empty() {
+        target_spreads.push(si);
+    }
+    let multi_spreads = target_spreads.len() > 1;
     let mut entries = vec![
         MenuEntry::item(tr("Insert Pages…"), Act::InsertPages(abs)),
-        MenuEntry::item(tr("Move Pages…"), Act::MovePages(abs)),
-        MenuEntry::item(tr("Duplicate Spread"), Act::DuplicateSpread { si, at_end: false }),
-        MenuEntry::item(tr("Duplicate Spread at End of Document"), Act::DuplicateSpread { si, at_end: true }),
-        MenuEntry::item(tr("Delete Page"), Act::DeletePages(vec![abs])),
+        MenuEntry::item(tr("Move Pages…"), Act::MovePages(target_pages.clone())),
+        MenuEntry::item(
+            if multi_spreads { tr("Duplicate Spreads") } else { tr("Duplicate Spread") },
+            Act::DuplicateSpread { spreads: target_spreads.clone(), at_end: false },
+        ),
+        MenuEntry::item(
+            if multi_spreads { tr("Duplicate Spreads at End of Document") } else { tr("Duplicate Spread at End of Document") },
+            Act::DuplicateSpread { spreads: target_spreads, at_end: true },
+        ),
+        MenuEntry::item(if multi { tr("Delete Pages") } else { tr("Delete Page") }, Act::DeletePages(delete_pages)).enabled(allow_delete),
     ];
     if pages_in_spread > 1 {
         let first = doc.first_page_of_spread(si);
-        entries.push(MenuEntry::item(tr("Delete Spread"), Act::DeletePages((first..first.saturating_add(pages_in_spread)).collect())));
+        let spread_pages = if allow_delete { (first..first.saturating_add(pages_in_spread)).collect() } else { Vec::new() };
+        entries.push(MenuEntry::item(tr("Delete Spread"), Act::DeletePages(spread_pages)).enabled(allow_delete));
     }
     entries.push(MenuEntry::Sep);
     entries.extend(parent_entries(lang, doc, target_parent(app, doc), true));
-    let mut apply = vec![MenuEntry::item(tr("[None]"), Act::ApplyParent { page: abs, parent: None })];
-    for pp in &doc.parents {
-        let label = pp.parent.as_ref().map(|i| i.label()).unwrap_or_default();
-        apply.push(MenuEntry::item(label, Act::ApplyParent { page: abs, parent: Some(pp.id) }));
-    }
-    entries.push(MenuEntry::Sub { label: tr("Apply Parent to Pages"), enabled: true, items: apply });
+    let apply_parent_pages = apply_parent_pages.unwrap_or_else(|| target_pages.clone());
+    entries.push(MenuEntry::item(tr("Apply Parent to Pages…"), Act::ApplyParent(apply_parent_pages)));
     entries.push(MenuEntry::item(tr("Override All Parent Page Items"), Act::PageCommand { id: "layout.overrideParentItems", page: abs }));
     entries.push(MenuEntry::Sub {
         label: tr("Parent Pages"),
@@ -1395,7 +1934,10 @@ mod pages_footer_workflow_tests {
         event(&mut h, Event::PointerMoved(from + vec2(10.0, 0.0)));
         idle(&mut h, 2);
         assert!(
-            matches!(craft_ui_widgets::runtime::drag::active::<PageDrag>(&h.ctx).as_deref(), Some(PageDrag::Page(1))),
+            matches!(
+                craft_ui_widgets::runtime::drag::active::<PageDrag>(&h.ctx).as_deref(),
+                Some(PageDrag::Pages(pages)) if pages.as_slice() == [1]
+            ),
             "actual app thumbnail drag source"
         );
         for n in 1..=5 {

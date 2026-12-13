@@ -14,9 +14,11 @@ mod psd;
 mod resolution;
 mod tiff_reduced;
 mod tone;
+mod wmf;
 pub use craft_ps::read::is_eps;
 pub use eps::{bounding_box as eps_bounding_box, eps_pixel_size, eps_png, eps_proxy, eps_size};
 pub use tone::{Tone, is_bitmap, tone};
+pub use wmf::{WmfBitmap, is_wmf, wmf_bitmap};
 
 /// CSS pixels (SVG user units) → points.
 pub const PT_PER_PX: f64 = 0.75;
@@ -45,6 +47,8 @@ pub fn file_format(bytes: &[u8]) -> Option<craft_file_formats::Format> {
 /// MIME type of a placed graphic.
 pub fn mime(bytes: &[u8]) -> &'static str {
     match file_format(bytes) {
+        // A PDF-compatible Illustrator file is a PDF: placing it uses the PDF crop choices.
+        Some(craft_file_formats::Format::Illustrator) if bytes.starts_with(b"%PDF") => "application/pdf",
         Some(craft_file_formats::Format::Eps | craft_file_formats::Format::PostScript | craft_file_formats::Format::Illustrator) => {
             "application/postscript"
         }
@@ -319,7 +323,7 @@ pub fn svg_tree(bytes: &[u8]) -> Option<usvg::Tree> {
     craft_svg::tree::parse(&xml, &limits, &options).ok()
 }
 
-pub use resolution::raster_resolution;
+pub use resolution::{orientation, raster_resolution};
 
 /// Natural size of a placed graphic in points: rasters at their embedded resolution when sane
 /// (one pixel per point, 72 ppi, without usable metadata), PSDs likewise, SVGs from their
