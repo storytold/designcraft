@@ -333,6 +333,199 @@ mod tests {
         assert!(frames.iter().all(|f| d.page(d.page_of_item(*f).unwrap()).unwrap().id != other));
     }
 
+    /// What a long index made of a parent with boxes.
+    #[derive(Debug)]
+    struct Outcome {
+        /// Pages the index added.
+        added: usize,
+        /// Some of it is set on the pages that were there.
+        used_existing: bool,
+        /// Lines of text whose extent meets a parent item drawn behind their page.
+        overlaps: usize,
+        /// The parent items each added page shows.
+        items_on_added: Vec<usize>,
+    }
+
+    /// The document a long index is made in.
+    #[derive(Clone, Copy)]
+    struct Setup {
+        facing: bool,
+        /// Empty pages after page 2, which the index starts on.
+        empty_after: usize,
+        /// The parent's boxes are on a hidden layer.
+        hidden_layer: bool,
+    }
+
+    const SINGLE: Setup = Setup { facing: false, empty_after: 6, hidden_layer: false };
+    const FACING: Setup = Setup { facing: true, ..SINGLE };
+
+    /// A chapter page, page 2 and `empty_after` empty pages after it, all of one parent with a box
+    /// at each of `boxes`, then a long index generated on page 2. `edit` changes the document
+    /// first. The overlaps are found from the composed lines and what each page draws of its
+    /// parent, not from autoflow.
+    fn long_index_over_parent_boxes(setup: Setup, boxes: &[[f64; 4]], edit: impl FnOnce(&mut Document)) -> Outcome {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 1, "facingPages": setup.facing})).unwrap();
+        s.execute("frame.create", &json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Chapter.", "caret": true})).unwrap();
+        for i in 0..130 {
+            s.execute("index.addReference", &json!({"topic": format!("Term {i}")})).unwrap();
+        }
+        s.execute("layout.pages.insert", &json!({"count": setup.empty_after + 1})).unwrap();
+        let below = s.doc().unwrap().doc.default_layer();
+        let bg = s.execute("layer.new", &json!({"name": "Background"})).unwrap()["id"].as_u64().unwrap();
+        for rect in boxes {
+            s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": rect, "content": "unassigned"})).unwrap();
+        }
+        s.execute("layer.activate", &json!({"id": below.0})).unwrap();
+        s.execute("layer.set", &json!({"id": bg, "visible": !setup.hidden_layer})).unwrap();
+        s.execute("edit.deselectAll", &json!({})).unwrap();
+        s.edit(|d, _| {
+            edit(d);
+            Ok(())
+        })
+        .unwrap();
+        let before: Vec<_> = (0..s.doc().unwrap().doc.page_count()).map(|p| s.doc().unwrap().doc.page(p).unwrap().id).collect();
+        let r = s.execute("index.generate", &json!({"page": 2})).unwrap();
+        assert_eq!(r["overset"], false, "{r}");
+        let sid = StoryId(r["story"].as_u64().unwrap());
+        let d = &s.doc().unwrap().doc;
+        // Page 2 holds the index frame it began on; the pages after it are what is in question.
+        let used_existing = d.story(sid).unwrap().frames.iter().any(|f| before[2..].contains(&d.page(d.page_of_item(*f).unwrap()).unwrap().id));
+        // What the renderer draws: not hidden items, on visible layers.
+        let drawn = |si: usize, pi: usize| {
+            d.shown_parent_items(SpreadRef::Doc(si), pi)
+                .into_iter()
+                .filter(|p| !p.item.hidden && d.layer(p.item.layer).is_some_and(|l| l.visible))
+                .collect::<Vec<_>>()
+        };
+        let mut overlaps = 0;
+        for ft in &designcraft_compose::compose_story(d, sid, &Default::default()).frames {
+            let (si, pi) = d.page_loc(d.page_of_item(ft.frame).unwrap()).unwrap();
+            let shown = drawn(si, pi);
+            for line in ft.lines.iter().filter(|l| !l.range.is_empty()) {
+                let (x0, x1) = (line.x0, line.end_x.max(line.x0));
+                let (y0, y1) = (line.baseline - line.ascent, line.baseline + line.descent);
+                overlaps += usize::from(shown.iter().any(|p| {
+                    let b = p.item.bounds();
+                    b.x0 + p.dx < x1 && x0 < b.x1 + p.dx && b.y0 < y1 && y0 < b.y1
+                }));
+            }
+        }
+        let items_on_added = (0..d.page_count())
+            .filter(|p| !before.contains(&d.page(*p).unwrap().id))
+            .map(|p| {
+                let (si, pi) = d.page_loc(p).unwrap();
+                drawn(si, pi).len()
+            })
+            .collect();
+        Outcome { added: r["pagesAdded"].as_u64().unwrap() as usize, used_existing, overlaps, items_on_added }
+    }
+
+    fn page_mut(d: &mut Document, page: usize) -> &mut designcraft_doc::Page {
+        let (si, pi) = d.page_loc(page).unwrap();
+        &mut std::sync::Arc::make_mut(&mut d.spreads[si]).pages[pi]
+    }
+
+    fn hide_parent_items_on_page_2(d: &mut Document) {
+        page_mut(d, 1).show_parent_items = false;
+    }
+
+    const LIVE_BOX: [f64; 4] = [40.0, 100.0, 300.0, 200.0];
+    /// Above and below the live area, like a running head and a folio.
+    const HEAD: [f64; 4] = [100.0, 10.0, 300.0, 30.0];
+    const FOLIO: [f64; 4] = [100.0, 772.0, 300.0, 788.0];
+    /// The same two on the right page of a facing parent.
+    const HEAD_RIGHT: [f64; 4] = [712.0, 10.0, 912.0, 30.0];
+    const FOLIO_RIGHT: [f64; 4] = [712.0, 772.0, 912.0, 788.0];
+
+    #[test]
+    fn a_long_index_uses_existing_pages_under_a_head_in_the_margin() {
+        let o = long_index_over_parent_boxes(SINGLE, &[HEAD], |_| {});
+        assert!(o.added == 0 && o.used_existing && o.overlaps == 0, "{o:?}");
+    }
+
+    #[test]
+    fn a_long_index_adds_no_pages_under_a_box_every_page_shows() {
+        // The index's own page shows it too, and so would a page added: nothing to gain.
+        let o = long_index_over_parent_boxes(SINGLE, &[LIVE_BOX], |_| {});
+        assert!(o.added == 0 && o.used_existing, "{o:?}");
+    }
+
+    #[test]
+    fn a_long_index_stays_clear_of_a_parent_box_its_own_page_hides() {
+        // Page 2 hides parent items and the pages after it take that over.
+        let o = long_index_over_parent_boxes(SINGLE, &[LIVE_BOX], hide_parent_items_on_page_2);
+        assert!(o.added > 0 && !o.used_existing && o.overlaps == 0, "{o:?}");
+        assert!(o.items_on_added.iter().all(|n| *n == 0), "{o:?}");
+    }
+
+    #[test]
+    fn a_long_index_keeps_folios_and_heads_on_pages_it_adds_after_a_page_that_hides_them() {
+        // Front matter: the page the index starts on hides parent items, nothing in the live area
+        // is behind the pages after it, and the pages it adds show their folio and running head.
+        for (setup, boxes) in [
+            (Setup { empty_after: 0, ..SINGLE }, vec![HEAD, FOLIO]),
+            (Setup { empty_after: 0, ..FACING }, vec![HEAD, FOLIO, HEAD_RIGHT, FOLIO_RIGHT]),
+        ] {
+            let o = long_index_over_parent_boxes(setup, &boxes, hide_parent_items_on_page_2);
+            assert!(o.added > 0 && o.overlaps == 0, "{o:?}");
+            assert!(o.items_on_added.iter().all(|n| *n == 2), "{o:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_index_hides_the_box_on_added_pages_but_keeps_the_folio() {
+        let o = long_index_over_parent_boxes(Setup { empty_after: 0, ..SINGLE }, &[LIVE_BOX, FOLIO], hide_parent_items_on_page_2);
+        assert!(o.added > 0 && o.overlaps == 0, "{o:?}");
+        assert!(o.items_on_added.iter().all(|n| *n == 0), "{o:?}");
+    }
+
+    #[test]
+    fn a_long_index_ignores_a_box_on_a_hidden_layer() {
+        // Nothing is drawn there, so pages are no better for it: the ones that are there are used.
+        let setup = Setup { hidden_layer: true, ..SINGLE };
+        let o = long_index_over_parent_boxes(setup, &[LIVE_BOX], hide_parent_items_on_page_2);
+        assert!(o.added == 0 && o.used_existing && o.overlaps == 0, "{o:?}");
+    }
+
+    #[test]
+    fn a_long_index_uses_pages_that_override_the_box_its_own_page_shows() {
+        let o = long_index_over_parent_boxes(SINGLE, &[LIVE_BOX], |d| {
+            let id = d.parents[0].items[0].id;
+            for p in 2..d.page_count() {
+                page_mut(d, p).overridden.push(id);
+            }
+        });
+        assert!(o.added == 0 && o.used_existing, "{o:?}");
+    }
+
+    #[test]
+    fn a_long_index_still_uses_pages_after_a_page_that_overrides_the_box() {
+        // Pages the index adds don't take overrides (the local copy they stand for stays on the
+        // page), so adding pages would only show the box again: the pages that are there are used.
+        let o = long_index_over_parent_boxes(SINGLE, &[LIVE_BOX], |d| {
+            let id = d.parents[0].items[0].id;
+            page_mut(d, 1).overridden.push(id);
+        });
+        assert!(o.added == 0 && o.used_existing, "{o:?}");
+    }
+
+    /// Letter pages are 612 wide: of a facing parent's two pages, the left one has a box at x 40
+    /// and the right one a different box at x 652.
+    const MIRRORED: [[f64; 4]; 2] = [LIVE_BOX, [652.0, 100.0, 900.0, 200.0]];
+
+    #[test]
+    fn a_long_index_uses_pages_that_show_the_mirrored_boxes_a_new_page_would() {
+        let o = long_index_over_parent_boxes(FACING, &MIRRORED, |_| {});
+        assert!(o.added == 0 && o.used_existing, "{o:?}");
+    }
+
+    #[test]
+    fn a_long_index_stays_clear_of_mirrored_boxes_its_own_page_hides() {
+        let o = long_index_over_parent_boxes(FACING, &MIRRORED, hide_parent_items_on_page_2);
+        assert!(o.added > 0 && !o.used_existing && o.overlaps == 0, "{o:?}");
+    }
+
     #[test]
     fn index_entry_skips_short_pages_for_a_tall_one() {
         let mut s = Session::new();
