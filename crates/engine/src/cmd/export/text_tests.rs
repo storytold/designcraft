@@ -575,3 +575,111 @@ fn rasterized_links_keep_exactly_one_wrapping_stand_in() {
     assert_eq!(copy.item(id).unwrap().wrap, before);
     assert_ne!(before.mode, designcraft_doc::WrapMode::None);
 }
+
+/// HTML, EPUB and Text Only carry the text composition generates: cross-references (with their
+/// page), list numbers and bullets.
+#[test]
+fn exports_keep_cross_references_and_list_labels() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Kap", "para": {"listType": "numbers", "numberExpression": "Kapitel ^#: "}})).unwrap();
+    s.execute("style.exportTag", &json!({"style": "Kap", "tag": "h1"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Punkt", "para": {"listType": "bullets"}})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Schritt", "para": {"listType": "numbers"}})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 380, 500], "content": "text", "caret": true})).unwrap();
+    let sid = r["story"].as_u64().unwrap();
+    s.execute("text.insert", &json!({"text": "Anfang\nSiehe ", "raw": true})).unwrap();
+    s.execute("xref.insert", &json!({"paragraph": "Anfang"})).unwrap();
+    s.execute("text.insert", &json!({"text": ".\nApfel\nBirne\nEins\nDazwischen\nZwei", "raw": true})).unwrap();
+    let text = s.doc().unwrap().doc.story(designcraft_doc::StoryId(sid)).unwrap().text.clone();
+    for (word, style) in [("Anfang", "Kap"), ("Apfel", "Punkt"), ("Birne", "Punkt"), ("Eins", "Schritt"), ("Zwei", "Schritt")] {
+        let at = text.find(word).unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": at, "focus": at})).unwrap();
+        s.execute("style.paragraph.apply", &json!({"name": style})).unwrap();
+    }
+    let mut z = unzip(s.execute("file.exportEpub", &json!({})).unwrap()["base64"].as_str().unwrap());
+    let epub = read(&mut z, "OEBPS/content.xhtml");
+    let nav = read(&mut z, "OEBPS/nav.xhtml");
+    let css = read(&mut z, "OEBPS/style.css");
+    let html = s.execute("file.exportHtml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    for out in [&epub, &html] {
+        assert!(out.contains(">Kapitel 1: Anfang</h1>"), "{out}");
+        assert!(out.contains("Siehe \u{201c}Kapitel 1: Anfang\u{201d} on page 1."), "{out}");
+        assert!(out.contains("<ul>\n<li class=\"punkt\">Apfel</li>\n<li class=\"punkt\">Birne</li>\n</ul>"), "{out}");
+        // The default list carries on from the heading, and past the paragraph between the items.
+        assert!(out.contains("<ol>\n<li class=\"schritt\" value=\"2\">Eins</li>\n</ol>"), "{out}");
+        assert!(out.contains("<ol>\n<li class=\"schritt\" value=\"3\">Zwei</li>\n</ol>"), "{out}");
+    }
+    assert!(nav.contains("Kapitel 1: Anfang"), "{nav}");
+    assert!(css.contains("li.punkt"), "{css}");
+    let txt = s.execute("file.exportText", &json!({"story": sid})).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(txt.starts_with("Kapitel 1: Anfang\r\nSiehe \u{201c}Kapitel 1: Anfang\u{201d} on page 1.\r\n\u{2022}\tApfel"), "{txt:?}");
+    assert!(txt.contains("2.\tEins\r\nDazwischen\r\n3.\tZwei"), "{txt:?}");
+}
+
+/// The destination's page is read before rasterizing replaces its text frame with a picture.
+#[test]
+fn epub_keeps_the_page_of_a_rasterized_destination() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let a = s.execute("frame.create", &json!({"rect": [36, 36, 380, 200], "content": "text", "text": "Anfang"})).unwrap();
+    s.execute("frame.create", &json!({"rect": [36, 220, 380, 400], "content": "text", "caret": true})).unwrap();
+    s.execute("text.insert", &json!({"text": "Siehe ", "raw": true})).unwrap();
+    s.execute("xref.insert", &json!({"paragraph": "Anfang"})).unwrap();
+    s.execute("object.exportOptions", &json!({"ids": [a["id"]], "rasterize": true})).unwrap();
+    let mut z = unzip(s.execute("file.exportEpub", &json!({})).unwrap()["base64"].as_str().unwrap());
+    let epub = read(&mut z, "OEBPS/content.xhtml");
+    assert!(epub.contains("on page 1"), "{epub}");
+}
+
+/// A number the browser would write differently ("01." as "1.") stays text.
+#[test]
+fn html_keeps_a_leading_zero_number() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Nr", "para": {"listType": "numbers", "numberStyle": "arabicLeadingZero"}})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 380, 500], "content": "text", "text": "Eins"})).unwrap();
+    s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 0})).unwrap();
+    s.execute("style.paragraph.apply", &json!({"name": "Nr"})).unwrap();
+    let html = s.execute("file.exportHtml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(html.contains(">01.\tEins</li>") && html.contains("<ol style=\"list-style:none\">"), "{html}");
+}
+
+/// A list paragraph whose text is all hidden by a condition keeps its bullet or number on the
+/// page, so every text export writes the label and the following items count on from it.
+#[test]
+fn exports_keep_the_label_of_an_all_hidden_list_paragraph() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = s.execute("frame.create", &json!({"rect": [36, 36, 380, 500], "content": "text", "text": "Eins\nGeheim\nDrei"})).unwrap();
+    let sid = designcraft_doc::StoryId(r["story"].as_u64().unwrap());
+    s.execute("style.paragraph.create", &json!({"name": "Schritt", "para": {"listType": "numbers"}})).unwrap();
+    let all = s.doc().unwrap().doc.story(sid).unwrap().text.len();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": all})).unwrap();
+    s.execute("style.paragraph.apply", &json!({"name": "Schritt"})).unwrap();
+    s.execute("condition.new", &json!({"name": "Secret", "visible": false})).unwrap();
+    s.execute("text.select", &json!({"story": sid.0, "anchor": 5, "focus": 11})).unwrap();
+    s.execute("condition.apply", &json!({"name": "Secret"})).unwrap();
+
+    let page: Vec<String> = designcraft_compose::compose_story(&s.doc().unwrap().doc, sid, &Default::default())
+        .frames
+        .iter()
+        .flat_map(|f| &f.lines)
+        // Hidden text stays in the line as zero-width place-holders.
+        .map(|l| l.glyphs.iter().filter(|g| g.adv > 0.0).map(|g| g.rendered_char).collect())
+        .collect();
+    assert!(page.len() == 3 && page[1].starts_with("2.") && !page[1].contains('G') && page[2].starts_with("3."), "{page:?}");
+
+    let mut export = |id: &str, p: serde_json::Value| s.execute(id, &p).unwrap()["text"].as_str().unwrap().to_string();
+    let text = export("file.exportText", json!({"story": sid.0}));
+    let rtf = export("file.exportText", json!({"story": sid.0, "format": "rtf"}));
+    let html = export("file.exportHtml", json!({}));
+    for out in [&text, &rtf] {
+        assert!(out.contains("2.") && out.contains("3.") && !out.contains("Geheim"), "{out}");
+    }
+    // The browser draws the numbers: three items, none left out.
+    assert!(html.matches("<li ").count() == 3 && !html.contains("Geheim"), "{html}");
+    let mut z = unzip(s.execute("file.exportEpub", &json!({})).unwrap()["base64"].as_str().unwrap());
+    let epub = read(&mut z, "OEBPS/content.xhtml");
+    assert!(epub.matches("<li ").count() == 3 && !epub.contains("Geheim"), "{epub}");
+}
