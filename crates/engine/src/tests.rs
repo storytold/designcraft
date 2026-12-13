@@ -3221,3 +3221,39 @@ fn autosize_shrink_updates_pasteboard_and_skips_previews() {
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(s.layout().slots[0].pasteboard, grown_pb);
 }
+
+#[test]
+fn transform_resize_on_autosize_frame_defers_pasteboard_shrink() {
+    let mut s = session();
+    let base_pb = s.layout().slots[0].pasteboard;
+    let prose = "Word ".repeat(160);
+    let tf = s.execute("frame.create", &json!({"rect": [50, 700, 180, 760], "content": "text", "text": prose})).unwrap();
+    let tf_id = designcraft_doc::ItemId(tf["id"].as_u64().unwrap());
+    s.execute("object.textFrameOptions", &json!({"ids": [tf_id.0], "autoSize": "heightOnly", "autoSizeReference": "topLeft"})).unwrap();
+
+    // Refresh pasteboards via view switch so the tall auto-sized frame expands the pasteboard.
+    s.execute("layout.parents.edit", &json!({"on": true})).unwrap();
+    s.execute("layout.parents.edit", &json!({"on": false})).unwrap();
+    let grown_pb = s.layout().slots[0].pasteboard;
+    assert!(grown_pb.height() > base_pb.height());
+
+    // Temporarily shortening the frame via transform.resize at the same width: autosize restores
+    // the text-driven height, so the pasteboard must retain its pre-command expansion.
+    let b = s.doc().unwrap().doc.item(tf_id).unwrap().bounds();
+    s.execute("transform.resize", &json!({"ids": [tf_id.0], "from": [b.x0, b.y0, b.x1, b.y1], "to": [b.x0, b.y0, b.x1, 760.0]})).unwrap();
+    let after_same_w = s.doc().unwrap().doc.item(tf_id).unwrap().bounds();
+    assert!((after_same_w.y1 - b.y1).abs() < 1.0, "autosize must restore tall frame height");
+    assert_eq!(s.layout().slots[0].pasteboard, grown_pb, "intermediate resize must not discard needed pasteboard expansion");
+
+    // Widening the frame lets the text wrap into fewer lines so the final frame is genuinely
+    // shorter, and the pasteboard must shrink to match it.
+    s.execute("transform.resize", &json!({"ids": [tf_id.0], "from": [after_same_w.x0, after_same_w.y0, after_same_w.x1, after_same_w.y1], "to": [after_same_w.x0, after_same_w.y0, after_same_w.x0 + 480.0, 760.0]}))
+        .unwrap();
+    let after_wide = s.doc().unwrap().doc.item(tf_id).unwrap().bounds();
+    assert!(after_wide.height() < after_same_w.height(), "widened frame must end up shorter");
+    assert!(s.layout().slots[0].pasteboard.height() < grown_pb.height(), "genuinely shorter final frame must shrink pasteboard");
+
+    // Undo restores the pre-command expanded pasteboard.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.layout().slots[0].pasteboard, grown_pb);
+}

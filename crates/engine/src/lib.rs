@@ -1028,6 +1028,7 @@ impl Session {
             Ok(r) => r,
             Err(e) => {
                 // What it did before it failed can be undone too.
+                self.finish_pasteboards(spec, before.as_ref(), nested);
                 self.keep_guide_selection_valid(before.as_ref(), id);
                 self.record_undo_step(spec, before, before_pb, nested);
                 return Err(e);
@@ -1069,6 +1070,7 @@ impl Session {
                 }
             }
             self.autosize_changed(spec, before.as_ref());
+            self.finish_pasteboards(spec, before.as_ref(), nested);
             self.keep_guide_selection_valid(before.as_ref(), id);
             self.record_undo_step(spec, before, before_pb, nested);
         }
@@ -1128,13 +1130,25 @@ impl Session {
                     let mut d = (*st.doc).clone();
                     if autosize::fit(&mut d, todo) {
                         st.doc = Arc::new(d);
-                        if st.interaction.is_none() {
-                            st.shrink_pasteboards();
-                        }
                         st.bump_revision();
                     }
                 }
             }
+        }
+    }
+
+    /// Shrink snapshotted pasteboards once an undoable command and its post-edit passes finish, so
+    /// intermediate edits cannot discard expansions a later pass (such as auto-size) still needs.
+    fn finish_pasteboards(&mut self, spec: &CommandSpec, before: Option<&(u64, Arc<Document>, Selection)>, nested: bool) {
+        if spec.undoable
+            && !nested
+            && let Some((uid, old, _)) = before
+            && let Some(st) = self.active_mut()
+            && st.uid == *uid
+            && st.interaction.is_none()
+            && !Arc::ptr_eq(old, &st.doc)
+        {
+            st.shrink_pasteboards();
         }
     }
 
@@ -1271,7 +1285,6 @@ impl Session {
             let prev_doc = st.doc.clone();
             st.doc = Arc::new(d);
             st.remap_pasteboards(&prev_doc);
-            st.shrink_pasteboards();
             st.bump_revision();
         }
     }
@@ -1306,6 +1319,7 @@ impl Session {
 
     /// Mutate the active document (copy-on-write) and bump the revision.
     pub fn edit<T>(&mut self, f: impl FnOnce(&mut Document, &mut Selection) -> Result<T>) -> Result<T> {
+        let defer_shrink = self.in_undo_step;
         let st = self.doc_mut()?;
         let mut doc = (*st.doc).clone();
         let mut sel = st.selection.clone();
@@ -1337,7 +1351,9 @@ impl Session {
         st.selection = sel;
         if st.interaction.is_none() {
             st.remap_pasteboards(&prev_doc);
-            st.shrink_pasteboards();
+            if !defer_shrink {
+                st.shrink_pasteboards();
+            }
         }
         st.bump_revision();
         self.reset_find_scope();
