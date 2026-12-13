@@ -49,6 +49,7 @@ use input::{press_count, release_clicks};
 #[cfg(test)]
 use page_decor::{MAX_BASELINES, baseline_grid_lines};
 use page_decor::{dashed, draw_flattener_preview, draw_guides, shown_area};
+pub(crate) use place_cursor::announce_loaded_cursor;
 use render::render_texture;
 pub use render::{DisplayKey, color_at};
 #[cfg(test)]
@@ -321,6 +322,11 @@ pub fn show(app: &mut DesignApp, ui: &mut egui::Ui) {
         }
         handle_input(app, ui, &resp, rect);
         view::follow_caret(app, ui.ctx(), rect);
+    }
+    if let Some(status) = place_cursor::loaded_cursor_status(app) {
+        ui.ctx().accesskit_node_builder(resp.id, |node| {
+            node.set_label(status);
+        });
     }
     if bars {
         scrollbars(app, ui, outer, screen, rect, &t);

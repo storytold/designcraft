@@ -720,3 +720,85 @@ fn loaded_text_preview_handles_unicode_markers_and_tables() {
     assert_eq!(super::loaded_text_preview("book.xlsx", &table_story), "Cell A");
     assert_eq!(super::loaded_text_preview("empty.txt", &Story::new(StoryId(1))), "empty.txt");
 }
+
+#[test]
+fn place_text_drop_rejects_locked_group_ancestor_but_allows_unlocked_group() {
+    use designcraft_doc::{Content, ItemId};
+    use designcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter"})).unwrap();
+    let v = crate::ViewInfo::at_zoom(1.0);
+
+    let locked_tf = ItemId(
+        s.execute("frame.create", &json!({"rect": [50, 50, 200, 150], "content": "text", "text": "Keep me"})).unwrap()["id"].as_u64().unwrap(),
+    );
+    let sibling1 = ItemId(s.execute("frame.create", &json!({"rect": [220, 50, 260, 90]})).unwrap()["id"].as_u64().unwrap());
+    let locked_group = ItemId(s.execute("object.group", &json!({"ids": [locked_tf.0, sibling1.0]})).unwrap()["id"].as_u64().unwrap());
+    s.execute("object.lock", &json!({"ids": [locked_group.0]})).unwrap();
+    assert!(!s.doc().unwrap().doc.item(locked_tf).unwrap().locked, "child itself stays unlocked");
+
+    let open_tf =
+        ItemId(s.execute("frame.create", &json!({"rect": [50, 220, 200, 320], "content": "text", "text": "Old"})).unwrap()["id"].as_u64().unwrap());
+    let sibling2 = ItemId(s.execute("frame.create", &json!({"rect": [220, 220, 260, 260]})).unwrap()["id"].as_u64().unwrap());
+    let _open_group = s.execute("object.group", &json!({"ids": [open_tf.0, sibling2.0]})).unwrap();
+    s.execute("edit.deselectAll", &json!({})).unwrap();
+
+    s.execute("file.place", &json!({"base64": crate::cmd::base64_encode(b"Replacement"), "name": "new.txt", "loadCursor": true})).unwrap();
+
+    // Direct command and canvas click on the text frame inside the locked group both fail without advancing.
+    assert!(s.execute("place.drop", &json!({"frame": locked_tf.0})).is_err());
+    let p_locked = s.layout().to_canvas(SpreadRef::Doc(0), designcraft_geom::Point::new(100.0, 100.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, p_locked.x, p_locked.y), v).unwrap();
+    assert!(s.pointer(&PointerEvent::new(PointerKind::Up, p_locked.x, p_locked.y), v).is_err());
+    assert!(s.loaded.is_some(), "cursor stays loaded after locked-ancestor rejection");
+    let Content::Text(tf) = &s.doc().unwrap().doc.item(locked_tf).unwrap().content else { panic!("expected text") };
+    assert_eq!(s.doc().unwrap().doc.story(tf.story).unwrap().text, "Keep me");
+
+    // Clicking the text frame inside an unlocked group succeeds and advances the cursor.
+    let p_open = s.layout().to_canvas(SpreadRef::Doc(0), designcraft_geom::Point::new(100.0, 270.0));
+    s.pointer(&PointerEvent::new(PointerKind::Down, p_open.x, p_open.y), v).unwrap();
+    s.pointer(&PointerEvent::new(PointerKind::Up, p_open.x, p_open.y), v).unwrap();
+    assert!(s.loaded.is_none(), "cursor advances after placing into unlocked group");
+    let Content::Text(tf) = &s.doc().unwrap().doc.item(open_tf).unwrap().content else { panic!("expected text") };
+    assert_eq!(s.doc().unwrap().doc.story(tf.story).unwrap().text, "Replacement");
+}
+
+#[test]
+fn place_text_drop_drops_deleted_style_map_destination_and_keeps_valid_ones() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"preset": "Letter"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "Headline"})).unwrap();
+    s.execute("style.paragraph.create", &json!({"name": "KeepBody"})).unwrap();
+
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let styles = format!(
+        r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style>
+        <w:style w:type="paragraph" w:styleId="Body"><w:name w:val="Body"/></w:style></w:styles>"#
+    );
+    let doc = format!(
+        r#"<w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Heading</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Body"/></w:pPr><w:r><w:t>Copy</w:t></w:r></w:p></w:body></w:document>"#
+    );
+    let docx_b64 = crate::cmd::base64_encode(&super::word_package(&doc, &styles));
+    s.execute(
+        "file.place",
+        &json!({
+            "base64": docx_b64,
+            "name": "doc.docx",
+            "loadCursor": true,
+            "styleMap": {"Title": "Headline", "Body": "KeepBody"}
+        }),
+    )
+    .unwrap();
+
+    // Delete one mapped destination while the text waits in the cursor.
+    s.execute("style.paragraph.delete", &json!({"name": "Headline"})).unwrap();
+    let drop_res = s.execute("place.drop", &json!({"rect": [36, 36, 260, 200]})).unwrap();
+    let sid = StoryId(drop_res["story"].as_u64().unwrap());
+    let d = &s.doc().unwrap().doc;
+    let st = d.story(sid).unwrap();
+    assert!(d.styles.para("Title").is_some(), "dropped mapping imports Title instead of referencing deleted Headline");
+    assert!(d.styles.para("Headline").is_none());
+    assert_eq!(st.paras.iter().map(|p| p.style.as_str()).collect::<Vec<_>>(), ["Title", "KeepBody"]);
+}

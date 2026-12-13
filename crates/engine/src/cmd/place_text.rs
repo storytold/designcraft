@@ -608,6 +608,26 @@ pub(crate) enum TextTarget {
     NewFrame { spread: SpreadRef, layer: designcraft_doc::LayerId, rect: Rect },
 }
 
+/// Whether `id`, any ancestor group containing it, or any of their layers is locked.
+pub(crate) fn item_locked(d: &Document, id: designcraft_doc::ItemId) -> bool {
+    let Some(loc) = d.find(id) else { return false };
+    let Some((&first, rest)) = loc.path.split_first() else { return false };
+    let Some(top) = d.spread(loc.spread).and_then(|sp| sp.items.get(first)) else { return false };
+    let locked = |it: &designcraft_doc::Item| it.locked || d.layer(it.layer).is_some_and(|l| l.locked);
+    if locked(top) {
+        return true;
+    }
+    let mut items = top.children();
+    for &i in rest {
+        let Some(it) = items.get(i) else { break };
+        if locked(it) {
+            return true;
+        }
+        items = it.children();
+    }
+    false
+}
+
 /// Place a prepared `LoadedText` at `target`.
 pub(crate) fn drop_loaded_text(
     d: &mut Document,
@@ -617,15 +637,12 @@ pub(crate) fn drop_loaded_text(
     autoflow_on: bool,
     command: &str,
 ) -> Result<(designcraft_doc::ItemId, StoryId, usize, bool)> {
-    let mut imp = text.imported.clone();
     let conflict = Conflict::parse(&text.style_conflicts, command)?;
-    let map = map_styles(d, &mut imp, &text.style_map, conflict);
-    add_styles(d, &imp, conflict);
     let fid = match target {
         TextTarget::Frame(f) => {
             let it = d.item(f).ok_or_else(|| bad(command, "no such frame"))?;
             if command != "file.place" {
-                if it.locked {
+                if item_locked(d, f) {
                     return Err(bad(command, "the frame is locked"));
                 }
                 if !(matches!(it.content, Content::Text(_)) || (matches!(it.content, Content::Unassigned) && it.path.encloses_area())) {
@@ -636,6 +653,16 @@ pub(crate) fn drop_loaded_text(
         }
         TextTarget::NewFrame { spread, layer, rect } => d.add_text_frame(spread, rect, layer, "", ParaFormat::default())?.0,
     };
+    let mut imp = text.imported.clone();
+    // A mapping to a style removed while the text waited in the cursor is dropped, matching reimport.
+    let valid_map: std::collections::HashMap<String, String> = text
+        .style_map
+        .iter()
+        .filter(|(_, to)| d.styles.para(to).is_some() || d.styles.char_style(to).is_some())
+        .map(|(from, to)| (from.clone(), to.clone()))
+        .collect();
+    let map = map_styles(d, &mut imp, &valid_map, conflict);
+    add_styles(d, &imp, conflict);
     // Empty frames become text frames.
     let sid = match d.item(fid).map(|i| i.content.clone()) {
         Some(Content::Text(t)) => t.story,

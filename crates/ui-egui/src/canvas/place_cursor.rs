@@ -20,6 +20,10 @@ pub(super) fn draw_loaded_count(app: &DesignApp, painter: &egui::Painter, badge:
 
 /// The loaded place cursor's text preview card: an opaque panel card hanging from the pointer with
 /// a corner text badge, an optional item count "(N)", and the clipped snippet of the loaded text.
+///
+/// The card itself is a non-focusable pointer-following painter overlay; its accessible name and
+/// queue state are exposed on the canvas AccessKit node in [`super::show`] and announced via the
+/// polite live region on `place.cycle`, `place.skip`, and `place.cancel`.
 pub(super) fn draw_loaded_text_preview(app: &DesignApp, painter: &egui::Painter, p: Pos2, loaded: &designcraft_engine::LoadedText, t: &Tokens) {
     let r = Rect::from_min_size(p + vec2(2.0, 2.0), TEXT_PREVIEW_SIZE);
     painter.rect_filled(r, 2.0, t.panel);
@@ -41,6 +45,27 @@ pub(super) fn draw_loaded_text_preview(app: &DesignApp, painter: &egui::Painter,
             painter.with_clip_rect(text_rect).galley(text_rect.min, galley, t.text);
         }
     }
+}
+
+/// Accessible label and queue position for the currently loaded place-cursor item, if any.
+pub(super) fn loaded_cursor_status(app: &DesignApp) -> Option<String> {
+    let loaded = app.session.loaded.as_ref()?;
+    let lang = &app.ui.language;
+    let remaining = app.session.loaded_queue.len().saturating_add(1);
+    let name = app.session.active().map(|st| loaded.name(&st.doc)).unwrap_or("");
+    let kind = match loaded {
+        designcraft_engine::LoadedPlace::Graphic(_) => crate::i18n::tr(lang, "Image"),
+        designcraft_engine::LoadedPlace::Text(_) => crate::i18n::tr(lang, "Text"),
+    };
+    let label = if name.is_empty() { kind } else { name };
+    Some(format!("{}: {label} (1/{remaining})", crate::i18n::tr(lang, "Loaded for placement")))
+}
+
+/// Announce the active place-cursor item (or cancellation when emptied) through the polite live region.
+pub(crate) fn announce_loaded_cursor(app: &DesignApp) {
+    let Some(ctx) = &app.egui_ctx else { return };
+    let message = loaded_cursor_status(app).unwrap_or_else(|| crate::i18n::tr(&app.ui.language, "Placement cancelled").to_string());
+    craft_ui::runtime::access::announce(ctx, message, craft_ui::runtime::access::Politeness::Polite);
 }
 
 /// The count the loaded place cursor shows, as InDesign's "(6)": only when more than one item
@@ -131,5 +156,64 @@ mod tests {
         }
         assert!(texts.iter().any(|s| s.contains("First paragraph snippet")), "{texts:?}");
         assert!(texts.iter().any(|s| s == "(2)"), "{texts:?}");
+    }
+
+    /// Cycling and skipping loaded text announce the current file and remaining count through the
+    /// live region, and expose the active item on the canvas AccessKit node.
+    #[test]
+    fn place_cycle_and_skip_announce_loaded_text_and_update_canvas_label() {
+        let mut app = crate::DesignApp::new(designcraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({})).unwrap();
+        let files = json!([
+            {"base64": designcraft_engine::cmd::base64_encode(b"Alpha"), "name": "alpha.txt"},
+            {"base64": designcraft_engine::cmd::base64_encode(b"Beta"), "name": "beta.txt"}
+        ]);
+        app.run("place.load", json!({"files": files})).unwrap();
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.egui_ctx = Some(ctx.clone());
+
+        let run_canvas = |app: &mut crate::DesignApp, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| crate::canvas::show(app, ui));
+                crate::canvas::take_key_focus(app, ui.ctx());
+            });
+            out.textures_delta.clear();
+            let announcements = craft_ui::runtime::frame::take_output(&ctx).announcements;
+            let labels: Vec<String> =
+                out.platform_output.accesskit_update.into_iter().flat_map(|u| u.nodes).filter_map(|(_, n)| n.label().map(str::to_string)).collect();
+            (announcements, labels)
+        };
+
+        // Initial pass exposes the loaded item on the canvas AccessKit node and focuses the canvas.
+        let (_, labels) = run_canvas(&mut app, vec![]);
+        assert!(labels.iter().any(|l| l.contains("alpha.txt") && l.contains("1/2")), "{labels:?}");
+
+        // ArrowRight cycles to beta.txt and announces it via the live region.
+        let (announced, labels) = run_canvas(
+            &mut app,
+            vec![egui::Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        );
+        assert!(announced.iter().any(|a| a.contains("beta.txt") && a.contains("1/2")), "{announced:?}");
+        assert!(labels.iter().any(|l| l.contains("beta.txt") && l.contains("1/2")), "{labels:?}");
+
+        // Escape skips beta.txt, advancing to alpha.txt (1/1), and announces it.
+        let (announced, labels) = run_canvas(
+            &mut app,
+            vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        );
+        assert!(announced.iter().any(|a| a.contains("alpha.txt") && a.contains("1/1")), "{announced:?}");
+        assert!(labels.iter().any(|l| l.contains("alpha.txt") && l.contains("1/1")), "{labels:?}");
+
+        // Direct command place.skip on the last item announces cancellation.
+        app.run("place.skip", json!({})).unwrap();
+        let announced = craft_ui::runtime::frame::take_output(&ctx).announcements;
+        assert!(announced.iter().any(|a| a == "Placement cancelled"), "{announced:?}");
     }
 }

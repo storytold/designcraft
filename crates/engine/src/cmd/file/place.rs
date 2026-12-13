@@ -634,7 +634,7 @@ pub(super) fn place_drop(s: &mut Session, p: &Value) -> Result<Value> {
                 let d = &s.doc()?.doc;
                 if let Some(fid) = frame {
                     let it = d.item(fid).ok_or_else(|| bad("place.drop", "no such frame"))?;
-                    if it.locked {
+                    if crate::cmd::place_text::item_locked(d, fid) {
                         return Err(bad("place.drop", "the frame is locked"));
                     }
                     if !(matches!(it.content, Content::Text(_)) || (matches!(it.content, Content::Unassigned) && it.path.encloses_area())) {
