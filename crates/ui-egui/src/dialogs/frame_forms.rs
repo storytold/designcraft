@@ -13,7 +13,7 @@ use craft_behavior::{Anchor9, EditEvent, Mixed};
 use craft_ui_panels::sections::GroupBox;
 use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::Checkbox;
-use craft_ui_widgets::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _};
+use craft_ui_widgets::contract::{Bind, Entry, Gap, LeastHeight, Props as _, Show as _, ShowContainer as _};
 use craft_ui_widgets::display::{Divider, Shade, Text};
 use craft_ui_widgets::form::{Field, FieldGroup};
 use craft_ui_widgets::layout_components::{Row, Stack};
@@ -197,7 +197,7 @@ fn text_frame_body(app: &DesignApp, ui: &mut Ui, d: &mut Dialog) {
     let tallest = egui::Id::unique(("text_frame_options_page_height", d.b("_shaped")));
     let held: f32 = ui.data(|data| data.get_temp(tallest)).unwrap_or(0.0);
     let least = if d.b("_shaped") { TEXT_FRAME_PAGE_HEIGHT + 30.0 } else { TEXT_FRAME_PAGE_HEIGHT };
-    Row::new().id_salt("frame_options_layout").fill_width().gap(Gap::Section).least_height(held.max(least)).show(ui, |ui, _| {
+    Row::new().id_salt("frame_options_layout").fill_width().gap(Gap::Section).least_height(LeastHeight::Points(held.max(least))).show(ui, |ui, _| {
         Stack::new().id_salt("frame_options_sections").show(ui, |ui, _| {
             if let Some(next) = super::framework::section_list(ui, "frame_options_sections", tr("Text Frame Options"), &sections, &d.s("section")) {
                 d.fields.insert("section".into(), json!(next));

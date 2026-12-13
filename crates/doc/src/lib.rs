@@ -23,6 +23,7 @@ mod edit;
 pub mod endnotes;
 pub mod file_info;
 pub mod flex;
+pub mod generated;
 pub mod ids;
 pub mod index;
 pub mod item;
@@ -1396,6 +1397,42 @@ impl Document {
 
     pub fn resolve_color(&self, swatch: &str, tint: f32) -> Option<designcraft_color::Color> {
         designcraft_color::swatch::resolve(&self.swatches, swatch, tint)
+    }
+
+    /// Drop from each story's thread the frames that aren't a text frame of that story: a frame
+    /// deleted while its story kept its id, or one another story owns. A file holding such a
+    /// thread opens again (#2364). The story keeps its text; with no frame left it is unplaced,
+    /// as Preflight reports it, rather than lost.
+    pub fn drop_dangling_story_frames(&mut self) {
+        // Every item's text-frame story by id, built once so each threaded frame is a lookup, not
+        // a search of the document (a hostile file can thread very many ids): spread and parent
+        // items first, then anchored ones for ids not found there, the first of an id winning.
+        let mut frame_story: std::collections::HashMap<ItemId, Option<StoryId>> = std::collections::HashMap::new();
+        for sp in self.spreads.iter().chain(self.parents.iter()) {
+            for it in &sp.items {
+                it.walk(&mut |i| {
+                    frame_story.entry(i.id).or_insert_with(|| i.text_frame().map(|t| t.story));
+                });
+            }
+        }
+        let mut anchored: std::collections::HashMap<ItemId, Option<StoryId>> = std::collections::HashMap::new();
+        for (_, item) in self.anchored_items() {
+            anchored.entry(item.id).or_insert_with(|| item.text_frame().map(|t| t.story));
+        }
+        let owned_by = |frame: ItemId, story: StoryId| frame_story.get(&frame).or_else(|| anchored.get(&frame)).is_some_and(|s| *s == Some(story));
+        let kept: Vec<(StoryId, Vec<ItemId>)> = self
+            .stories
+            .iter()
+            .filter_map(|(sid, st)| {
+                let kept: Vec<ItemId> = st.frames.iter().copied().filter(|f| owned_by(*f, *sid)).collect();
+                (kept.len() < st.frames.len()).then_some((*sid, kept))
+            })
+            .collect();
+        for (sid, frames) in kept {
+            if let Some(st) = self.story_mut(sid) {
+                st.frames = frames;
+            }
+        }
     }
 
     /// Give items that reuse an earlier item's id (spreads, then parents, then items anchored in

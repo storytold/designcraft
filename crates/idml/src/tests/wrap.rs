@@ -113,6 +113,48 @@ fn wrap_on_a_placed_graphic_follows_its_crop_and_round_trips() {
     assert!(full.x1 - full.x0 > 300.0 && full.baseline < image.y1, "{:?} vs {image:?}", (full.x0, full.x1, full.baseline));
 }
 
+/// A wrap set on a placed graphic stores its boundary (the contour InDesign traced, which a missing
+/// link leaves nothing to trace again) in the graphic's own space: it is kept there, text runs to it
+/// through the graphic's transform (so moving or scaling the graphic moves the boundary with it),
+/// and it comes back from an export. Measured in InDesign 2026 on a Photoshop image whose opaque part
+/// is smaller than its frame: lines stopped at the stored contour, 14 pt before the frame's edge,
+/// where DesignCraft let them run on to the frame.
+#[test]
+fn a_placed_graphics_stored_wrap_boundary_is_read_in_graphic_space() {
+    use designcraft_doc::WrapSide;
+    // In graphic space (60 x 60, drawn 1.6667 times as large from (160, 150)): x 10 to 40, y 10 to 60.
+    let pref = format!(
+        r#"<TextWrapPreference Inverse="false" ApplyToMasterPageOnly="false" TextWrapSide="BothSides" TextWrapMode="Contour">{}<ContourOption ContourType="SameAsClipping" IncludeInsideEdges="false"/></TextWrapPreference>"#,
+        rect_path(10.0, 10.0, 40.0, 60.0).replace("</Properties>", r#"<TextWrapOffset Top="0" Left="0" Bottom="0" Right="0"/></Properties>"#)
+    );
+    let mut d = wrap_doc(&wrap_pref("None", 0.0), &pref);
+    let b = d.spreads[0].items[1].graphic().unwrap().wrap.path.as_ref().expect("the stored boundary is kept").bounds().unwrap();
+    assert!([b.x0 - 10.0, b.y0 - 10.0, b.x1 - 40.0, b.y1 - 60.0].iter().all(|v| v.abs() < 0.01), "kept in graphic space: {b:?}");
+    // Text keeps to it through the graphic's transform, not to the frame (160 to 260).
+    let want = [160.0 + 10.0 * 1.6667, 150.0 + 10.0 * 1.6667, 160.0 + 40.0 * 1.6667, 150.0 + 60.0 * 1.6667];
+    let sid = *d.stories.keys().next().unwrap();
+    let exclusion = |d: &Document| {
+        let specs = designcraft_compose::frame_specs(d, sid);
+        let [ex] = specs[0].exclusions.as_slice() else { panic!("{:?}", specs[0].exclusions) };
+        (ex.rect, ex.side)
+    };
+    let (r, side) = exclusion(&d);
+    assert!((r.x0 - want[0]).abs() < 0.05 && (r.x1 - want[2]).abs() < 0.05 && (r.y0 - want[1]).abs() < 0.05, "{r:?}");
+    assert_eq!(side, WrapSide::BothSides);
+    // It survives an export.
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let wb =
+        back.spreads[0].items.iter().find_map(|i| i.graphic()).unwrap().wrap.path.clone().expect("the boundary is written back").bounds().unwrap();
+    assert!([wb.x0 - b.x0, wb.y0 - b.y0, wb.x1 - b.x1, wb.y1 - b.y1].iter().all(|v| v.abs() < 0.01), "{wb:?} vs {b:?}");
+    // Moving the graphic (as fitting does) moves the boundary with it.
+    let sp = std::sync::Arc::make_mut(&mut d.spreads[0]);
+    if let designcraft_doc::Content::Graphic(g) = &mut std::sync::Arc::make_mut(&mut sp.items[1]).content {
+        g.xf = designcraft_geom::Affine::translate((30.0, 20.0)) * g.xf;
+    }
+    let (moved, _) = exclusion(&d);
+    assert!((moved.x0 - r.x0 - 30.0).abs() < 0.05 && (moved.y0 - r.y0 - 20.0).abs() < 0.05, "{moved:?} vs {r:?}");
+}
+
 #[test]
 fn contour_wrap_on_a_placed_graphic_follows_its_shown_part_on_one_side() {
     use designcraft_doc::{ContourType, WrapSide};

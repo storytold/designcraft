@@ -1,4 +1,4 @@
-use super::export::{download_document, export_bytes, export_epub, export_idml, export_pdf, export_png, separations_view};
+use super::export::{download_document, export_bytes, export_epub, export_idml, export_pdf, export_pdf_named, export_png, separations_view};
 use super::invoke::guide_spread;
 use super::state::{is_window_control, menu_enabled, window_control_available};
 use super::tables::{CLASSIC_GROUPS, TYPOGRAPHY_GROUPS, workspace_open_panel};
@@ -391,7 +391,9 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                     o.entry(k).or_insert(v);
                 }
             }
-            export_pdf(app, &q)
+            // The interactive export keeps its own naming: it neither reads nor writes the name
+            // a regular PDF export remembered (#2712).
+            export_pdf_named(app, &q, false)
         }
         "app.exportFixedEpub" => export_bytes(app, p, "epub", "file.exportFixedEpub"),
         "app.exportHtml" => export_bytes(app, p, "html", "file.exportHtml"),
@@ -491,10 +493,7 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             Some(path) => app.run("table.placeGraphic", json!({"path": path})),
             None => rerun_with_path(app, "place", id, p, "path"),
         },
-        "effects.dialog" => {
-            crate::effects_dialog::open(app, p.get("page").and_then(Value::as_str).unwrap_or("transparency"));
-            Ok(Value::Null)
-        }
+        "effects.dialog" => crate::effects_dialog::open(app, p.get("page").and_then(Value::as_str).unwrap_or("transparency")).map(|()| Value::Null),
         "objectStyle.dialog" => match p.get("name").and_then(Value::as_str) {
             Some(n) => crate::object_style_dialog::open_edit(app, n).map(|()| Value::Null),
             None => {

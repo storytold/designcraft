@@ -9,7 +9,16 @@ use egui_kittest::kittest::Queryable as _;
 
 use crate::dialogs::table_layout_kit as kit;
 
+/// The first row’s unclipped cell rectangles, requested only by this test harness.
+#[derive(Clone, Default)]
+pub(super) struct LayoutSample(pub(super) Vec<egui::Rect>);
+
+pub(super) fn layout_sample_id() -> egui::Id {
+    egui::Id::unique("credits_test_layout_sample")
+}
+
 fn view(_app: &mut crate::DesignApp, ui: &mut egui::Ui) {
+    ui.data_mut(|d| d.insert_temp(layout_sample_id(), LayoutSample::default()));
     let _ = super::contributors_framework(ui, "en");
 }
 
@@ -26,6 +35,14 @@ fn table(width: f32) -> egui_kittest::Harness<'static, crate::DesignApp> {
 fn headers(h: &egui_kittest::Harness<'static, crate::DesignApp>) -> Vec<egui::Rect> {
     let mut cells: Vec<egui::Rect> = h.query_all_by_role(Role::ColumnHeader).map(|n| n.rect()).collect();
     cells.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+    cells
+}
+
+/// Layout widths and displayed header bounds answer different questions: off-screen header bounds are clipped.
+fn layout_cells(h: &egui_kittest::Harness<'static, crate::DesignApp>) -> Vec<egui::Rect> {
+    let LayoutSample(cells) = h.ctx.data(|d| d.get_temp(layout_sample_id())).expect("the test view captures the laid-out row");
+    assert_eq!(cells.len(), super::SortKey::ALL.len(), "the probe captured every column");
+    assert!(cells.iter().all(|r| r.width().is_finite() && r.width() > 0.0), "invalid layout: {cells:?}");
     cells
 }
 
@@ -46,11 +63,23 @@ fn every_framework_column_can_be_dragged_at_its_right_edge_and_stays_there() {
     assert!(columns >= 3, "the table has its columns: {columns}");
     for dragged in 0..columns {
         let mut h = table(1100.0);
-        let opened = headers(&h);
-        drag_edge(&mut h, opened[dragged], 30.0);
+        let opened = layout_cells(&h);
+        let shown = headers(&h);
+        assert_eq!(shown.len(), opened.len());
+        // Press the same actual right-edge handle; require its initial position is visible.
+        assert!((shown[dragged].right() - opened[dragged].right()).abs() < 1.0, "resize handle for {dragged} is clipped");
+        drag_edge(&mut h, shown[dragged], 30.0);
         kit::steps(&mut h, 4);
-        let after = headers(&h);
-        assert_eq!(after.len(), opened.len());
+        let after = layout_cells(&h);
+        let after_shown = headers(&h);
+        assert_eq!(after_shown.len(), shown.len());
+        assert!(after_shown[dragged].width() > 0.0, "resized column is still visible");
+        if dragged == 0 {
+            let last = columns - 1;
+            assert!(after_shown[last].right() < after[last].right() - 2.0, "the rightmost header is now clipped");
+        }
+        kit::steps(&mut h, 5);
+        assert_eq!(after, layout_cells(&h), "released widths and positions persist");
         let width = |cells: &[egui::Rect], at: usize| cells[at].width();
         assert!(
             (width(&after, dragged) - (width(&opened, dragged) + 30.0)).abs() < 2.0,
@@ -99,13 +128,16 @@ fn the_framework_table_keeps_a_dragged_width_in_a_narrower_window() {
 #[test]
 fn scrolling_the_framework_table_sideways_keeps_dragged_widths() {
     let mut h = table(700.0);
-    let opened = headers(&h);
-    drag_edge(&mut h, opened[0], 100.0);
+    let opened = layout_cells(&h);
+    let opened_shown = headers(&h);
+    drag_edge(&mut h, opened_shown[0], 100.0);
     kit::steps(&mut h, 3);
-    let dragged = headers(&h);
+    let dragged = layout_cells(&h);
+    let dragged_shown = headers(&h);
     assert!((dragged[0].width() - opened[0].width() - 100.0).abs() < 3.0, "the drag took: {dragged:?}");
-    for delta in [-13.3, -27.77, 41.1, 0.6] {
-        kit::event(&mut h, egui::Event::PointerMoved(dragged[0].center()));
+    let mut previous_left = dragged[0].left();
+    for (step, delta) in [-13.3, -27.77, 41.1, 0.6].into_iter().enumerate() {
+        kit::event(&mut h, egui::Event::PointerMoved(dragged_shown[0].center()));
         kit::event(
             &mut h,
             egui::Event::MouseWheel {
@@ -117,8 +149,20 @@ fn scrolling_the_framework_table_sideways_keeps_dragged_widths() {
             },
         );
         kit::steps(&mut h, 3);
-        let scrolled = headers(&h);
-        assert!((scrolled[0].width() - dragged[0].width()).abs() < 2.0, "scrolled {delta}: {scrolled:?}");
+        let scrolled = layout_cells(&h);
+        let shown = headers(&h);
+        assert_eq!(shown.len(), scrolled.len());
+        for (now, before) in scrolled.iter().zip(&dragged) {
+            assert!((now.width() - before.width()).abs() < 2.0, "layout width changed on wheel {delta}: {now:?} vs {before:?}");
+        }
+        assert!(shown[0].width() > 0.0, "first column is still visible");
+        if step == 0 {
+            assert!(scrolled[0].left() < previous_left - 1.0, "first wheel input did not scroll the cells");
+            assert!(shown[0].width() < dragged_shown[0].width() - 2.0, "expected viewport clipping");
+        } else if step == 2 {
+            assert!(scrolled[0].left() > previous_left + 1.0, "reverse wheel input did not scroll cells back");
+        }
+        previous_left = scrolled[0].left();
     }
 }
 
