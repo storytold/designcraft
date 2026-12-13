@@ -79,21 +79,11 @@ pub(super) fn resize_spread_page(
     let Some(sp) = d.spread_mut(sr) else { return };
     let origin = sp.bounds().x0;
     let old: Vec<f64> = sp.pages.iter().map(|x| x.x).collect();
-    let old_bounds = sp.pages[pi].bounds();
-    // The page's own objects (outer pages take the pasteboard beside them).
-    let Some((leftmost, rightmost)) = sp.outer_page_indices() else { return };
-    let (lo, hi) = (if pi == leftmost { f64::NEG_INFINITY } else { old_bounds.x0 }, if pi == rightmost { f64::INFINITY } else { old_bounds.x1 });
-    let own: Vec<usize> = sp
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(_, it)| {
-            let c = it.bounds().center().x;
-            c >= lo && c < hi
-        })
-        .map(|(i, _)| i)
-        .collect();
-    let pg = &mut sp.pages[pi];
+    let Some(old_bounds) = sp.pages.get(pi).map(designcraft_doc::Page::bounds) else { return };
+    // Assign each object to its owning page before relayout, matching `Spread::page_at_x`
+    // (finite page extents first, then outer pasteboard pages).
+    let item_pages: Vec<Option<usize>> = sp.items.iter().map(|it| sp.page_at_x(it.bounds().center().x)).collect();
+    let Some(pg) = sp.pages.get_mut(pi) else { return };
     let dw = w.map_or(0.0, |w| w - pg.width);
     let dh = h.map_or(0.0, |h| h - pg.height);
     if let Some(w) = w {
@@ -110,22 +100,9 @@ pub(super) fn resize_spread_page(
         q.x += offset;
     }
     let new: Vec<f64> = sp.pages.iter().map(|x| x.x).collect();
-    // Objects follow their page: check finite page extents first (for overlapping imported pages),
-    // then fall back to outer pages for items on the pasteboard beside them.
-    let shifts: Vec<(f64, f64, f64)> =
-        sp.pages.iter().enumerate().map(|(k, q)| (old[k], old[k] + q.width - if k == pi { dw } else { 0.0 }, new[k] - old[k])).collect();
-    for it in &mut sp.items {
-        let cx = it.bounds().center().x;
-        let dx = shifts.iter().find(|(a, b, _)| cx >= *a && cx < *b).map(|(_, _, dx)| *dx).or_else(|| {
-            if cx < old[leftmost] {
-                Some(shifts[leftmost].2)
-            } else if cx >= shifts[rightmost].1 {
-                Some(shifts[rightmost].2)
-            } else {
-                None
-            }
-        });
-        if let Some(dx) = dx
+    // Objects follow their owning page.
+    for (it, &owner) in sp.items.iter_mut().zip(&item_pages) {
+        if let Some(dx) = owner.and_then(|k| Some(*new.get(k)? - *old.get(k)?))
             && dx != 0.0
         {
             let it = std::sync::Arc::make_mut(it);
@@ -145,18 +122,20 @@ pub(super) fn resize_spread_page(
     // relative to it.
     let shift = designcraft_geom::Vec2::new(fx * dw, fy * dh);
     if shift != designcraft_geom::Vec2::ZERO {
-        for i in &own {
-            if let Some(it) = sp.items.get_mut(*i) {
+        for (it, &owner) in sp.items.iter_mut().zip(&item_pages) {
+            if owner == Some(pi) {
                 let it = std::sync::Arc::make_mut(it);
                 it.xf = designcraft_geom::Affine::translate(shift) * it.xf;
             }
         }
-        for g in &mut sp.pages[pi].guides {
-            g.position += if g.orientation == designcraft_doc::Orientation::Vertical { shift.x } else { shift.y };
+        if let Some(pg) = sp.pages.get_mut(pi) {
+            for g in &mut pg.guides {
+                g.position += if g.orientation == designcraft_doc::Orientation::Vertical { shift.x } else { shift.y };
+            }
         }
     }
     // Liquid rules: objects were carried along with the page's left edge (and the anchor).
-    let moved = old_bounds + designcraft_geom::Vec2::new(new[pi] - old[pi], 0.0) + shift;
+    let moved = old_bounds + designcraft_geom::Vec2::new(new.get(pi).copied().unwrap_or(0.0) - old.get(pi).copied().unwrap_or(0.0), 0.0) + shift;
     crate::cmd::liquid::apply(d, sr, pi, moved);
 }
 

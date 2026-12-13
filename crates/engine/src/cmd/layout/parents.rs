@@ -1063,4 +1063,41 @@ mod parent_base_tests {
         let after_b_offset = d.item(designcraft_doc::ItemId(on_b)).unwrap().bounds().center().x - d.parents[0].pages[1].x;
         assert!((after_b_offset - before_b_offset).abs() < 1e-6, "item on B follows B, not A: {after_b_offset} vs {before_b_offset}");
     }
+
+    #[test]
+    fn parent_options_bulk_resize_moves_pasteboard_item_in_page_gap() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": true})).unwrap();
+        let a_id = s.doc().unwrap().doc.parents[0].id.0;
+        // Imported non-facing parent pages with a gap: page 0 at [0, 100], page 1 at [200, 300].
+        s.edit(|d, _| {
+            let sp = std::sync::Arc::make_mut(&mut d.parents[0]);
+            sp.pages[0].x = 0.0;
+            sp.pages[0].width = 100.0;
+            sp.pages[0].side = designcraft_doc::PageSide::Single;
+            sp.pages[0].liquid = designcraft_doc::LiquidRule::Off;
+            sp.pages[1].x = 200.0;
+            sp.pages[1].width = 100.0;
+            sp.pages[1].side = designcraft_doc::PageSide::Single;
+            sp.pages[1].liquid = designcraft_doc::LiquidRule::Off;
+            Ok(())
+        })
+        .unwrap();
+        let in_gap =
+            s.execute("frame.create", &json!({"spread": {"kind": "parent", "index": 0}, "rect": [130.0, 40.0, 170.0, 100.0]})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.parents[0].page_at_x(150.0), Some(1));
+        let before_offset = d.item(designcraft_doc::ItemId(in_gap)).unwrap().bounds().center().x - d.parents[0].pages[1].x;
+
+        s.execute("layout.parents.options", &json!({"parent": a_id, "width": 150.0})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert!((d.parents[0].pages[0].x - 0.0).abs() < 1e-6);
+        assert!((d.parents[0].pages[1].x - 150.0).abs() < 1e-6);
+        let after_cx = d.item(designcraft_doc::ItemId(in_gap)).unwrap().bounds().center().x;
+        let after_offset = after_cx - d.parents[0].pages[1].x;
+        assert!((after_cx - 100.0).abs() < 1e-6, "gap item moves with page 1: {after_cx}");
+        assert!((after_offset - before_offset).abs() < 1e-6, "gap item keeps offset to page 1: {after_offset} vs {before_offset}");
+    }
 }
