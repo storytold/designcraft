@@ -163,9 +163,89 @@ fn story_hash_v1(st: &Story) -> String {
     w.finish()
 }
 
+const MAX_STORY_HASH_DEPTH: usize = 32;
+
+/// Serializes a story's content, formatting, and nested tables without `rev` counters so
+/// restoring a cell's text/formatting yields the original fingerprint.
+struct HashStory<'a>(&'a Story, usize);
+
+impl serde::Serialize for HashStory<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        let st = self.0;
+        let tables = (self.1 < MAX_STORY_HASH_DEPTH).then(|| HashTables(&st.tables, self.1 + 1));
+        (&st.text, &st.paras, &st.chars, st.direction, st.vertical, &st.optical_margin, tables).serialize(s)
+    }
+}
+
+struct HashTables<'a>(&'a std::collections::BTreeMap<u64, Arc<designcraft_doc::Table>>, usize);
+
+impl serde::Serialize for HashTables<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = s.serialize_map(Some(self.0.len()))?;
+        for (id, table) in self.0 {
+            map.serialize_entry(id, &HashTable(table, self.1))?;
+        }
+        map.end()
+    }
+}
+
+struct HashTable<'a>(&'a designcraft_doc::Table, usize);
+
+impl serde::Serialize for HashTable<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        let designcraft_doc::Table { id, rows, columns, cells, options, style } = self.0;
+        (id, rows, columns, HashCells(cells, self.1), options, style).serialize(s)
+    }
+}
+
+struct HashCells<'a>(&'a [designcraft_doc::Cell], usize);
+
+impl serde::Serialize for HashCells<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = s.serialize_seq(Some(self.0.len()))?;
+        for cell in self.0 {
+            seq.serialize_element(&HashCell(cell, self.1))?;
+        }
+        seq.end()
+    }
+}
+
+struct HashCell<'a>(&'a designcraft_doc::Cell, usize);
+
+impl serde::Serialize for HashCell<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        let designcraft_doc::Cell {
+            row_span,
+            col_span,
+            text,
+            fill,
+            fill_tint,
+            insets,
+            vj,
+            first_baseline,
+            first_baseline_min,
+            rotation,
+            strokes,
+            border_overrides,
+            stroke_defined,
+            stroke_priorities,
+            style,
+            graphic,
+            diagonal,
+        } = self.0;
+        (
+            (row_span, col_span, HashStory(text, self.1), fill, fill_tint, insets, vj, first_baseline, first_baseline_min),
+            (rotation, strokes, border_overrides, stroke_defined, stroke_priorities, style, graphic, diagonal),
+        )
+            .serialize(s)
+    }
+}
+
 fn story_hash_v2(st: &Story) -> String {
     let mut w = FnvWriter::new();
-    if serde_json::to_writer(&mut w, &(&st.text, &st.paras, &st.chars, &st.tables)).is_err() {
+    if serde_json::to_writer(&mut w, &HashStory(st, 0)).is_err() {
         return fnv_hex(&[]);
     }
     w.finish()
@@ -2323,7 +2403,14 @@ mod text_link_tests {
         let preview = super::preview_document_links(&s.doc().unwrap().doc, &s.cache, None);
         assert!(preview.iter().any(|row| row["story"] == sid.0 && row["edited"] == true), "{preview:?}");
 
-        // Undo clears the edited state; formatting-only cell edits are detected too.
+        // Restoring the original text without Undo bumps cell.text.rev, yet clears edited.
+        s.execute("table.setCell", &json!({"story": sid.0, "table": tid, "row": 0, "col": 0, "text": "1"})).unwrap();
+        assert!(story(&s, sid).tables[&tid].cell(0, 0).unwrap().text.rev > 0);
+        assert_eq!(text_rows(&mut s)[0]["edited"], false);
+
+        // Formatting-only cell edits are detected too, and Undo clears them.
+        s.execute("table.setCell", &json!({"story": sid.0, "table": tid, "row": 0, "col": 0, "fill": "[Black]"})).unwrap();
+        assert_eq!(text_rows(&mut s)[0]["edited"], true);
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(text_rows(&mut s)[0]["edited"], false);
         s.execute("table.setCell", &json!({"story": sid.0, "table": tid, "row": 0, "col": 0, "fill": "[Black]"})).unwrap();
