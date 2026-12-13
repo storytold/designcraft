@@ -1508,6 +1508,203 @@ fn wrap_vj_budget_cap_falls_back_to_legacy_alignment_for_remaining_frames() {
     assert!((last.baseline - 80.0).abs() < 1e-3, "unresolved frame after trial cap did not receive legacy Bottom alignment above wrap: {last:?}");
 }
 
+/// A custom wrap path in `BoundingBox` mode still resolves a `Contour` and must trigger wrap-aware
+/// reflow even when its bounding box spans the full column height.
+#[test]
+fn bottom_aligned_reflows_around_full_height_custom_path_in_bounding_box_mode() {
+    use designcraft_doc::VerticalJustification::Bottom;
+    use designcraft_geom::{PathData, Point, SubPath};
+    let frame = Rect::new(0.0, 0.0, 200.0, 100.0);
+    let (mut d, sid, fid) = doc_with("Short", frame, ParaAttrs::default());
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = Bottom;
+    let lid = d.default_layer();
+    let mut it = designcraft_doc::Item::new(
+        ItemId(d.alloc()),
+        lid,
+        designcraft_doc::Shape::Polygon,
+        designcraft_geom::shapes::rectangle(Rect::new(80.0, 0.0, 200.0, 100.0)),
+    );
+    it.wrap.mode = WrapMode::BoundingBox;
+    it.wrap.side = WrapSide::BothSides;
+    it.wrap.path = Some(PathData::single(SubPath::polyline(
+        &[Point::new(160.0, 0.0), Point::new(200.0, 0.0), Point::new(200.0, 100.0), Point::new(80.0, 100.0)],
+        true,
+    )));
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let lines = all_lines(&cs);
+    assert_eq!(lines.len(), 1);
+    let l = lines[0];
+    assert!((l.baseline + l.descent - 100.0).abs() < 1e-3, "expected text at bottom of frame, got {l:?}");
+    assert!(l.x1 < 90.0, "expected text narrowed into bottom slot (< 90, vs ~150 at top), got {l:?}");
+}
+
+/// A Bottom-aligned table stops above a frame-relative stationary anchored object wrap anchored in
+/// an earlier paragraph.
+#[test]
+fn bottom_aligned_table_stops_above_stationary_anchored_wrap() {
+    use designcraft_doc::VerticalJustification::Bottom;
+    use designcraft_doc::anchored::AnchorRelative as R;
+    let (mut d, sid, fid) = doc_with("Anchor", Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs::default());
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = Bottom;
+    let lid = d.default_layer();
+    let mut anchored = designcraft_doc::Item::new(
+        ItemId(d.alloc()),
+        lid,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 120.0, 30.0)),
+    );
+    anchored.wrap.mode = WrapMode::BoundingBox;
+    anchored.wrap.side = WrapSide::BothSides;
+    let pos = designcraft_doc::AnchorPosition::Custom {
+        x_relative: R::TextFrame,
+        y_relative: R::TextFrame,
+        x_offset: 0.0,
+        y_offset: 70.0,
+        object_point: 0,
+        ref_point: 0,
+        keep_within_column: false,
+        spine_relative: false,
+    };
+    let mut table = designcraft_doc::Table::new(93, 1, 1, 0, 0, 100.0);
+    table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+    table.rows[0].height = 20.0;
+    {
+        let st = d.story_mut(sid).unwrap();
+        st.insert_object(st.len(), designcraft_doc::AnchoredObject::new(anchored, pos));
+        st.insert_table(st.len(), table);
+    }
+    // Separate top side wrap enabling wrap-aware VJ trials without touching the anchor or table.
+    let mut side = designcraft_doc::Item::new(
+        ItemId(d.alloc()),
+        lid,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(150.0, 0.0, 200.0, 20.0)),
+    );
+    side.wrap.mode = WrapMode::BoundingBox;
+    side.wrap.side = WrapSide::BothSides;
+    d.insert_item(SpreadRef::Doc(0), side, None).unwrap();
+
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let tb = &cs.frame(fid).unwrap().tables[0];
+    assert!(tb.rect.y1 <= 70.0 + 1e-3, "table {:?} overlapped stationary anchored wrap at y=70..100", tb.rect);
+    assert!(tb.rect.y0 > 30.0, "table {:?} stayed near top instead of sitting above stationary wrap", tb.rect);
+}
+
+/// A gutter-only wrap in a multi-column frame misses individual physical columns yet still
+/// intersects a spanning paragraph, so wrap-aware Bottom alignment must reflow around it.
+#[test]
+fn bottom_aligned_spanning_paragraph_reflows_around_gutter_wrap() {
+    use designcraft_doc::{SpanColumns, VerticalJustification::Bottom};
+    let (mut d, sid, fid) =
+        doc_with("Short", Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs { span_columns: Some(SpanColumns::Span(0)), ..Default::default() });
+    {
+        let tf = d.item_mut(fid).unwrap().text_frame_mut().unwrap();
+        tf.options.columns = 2;
+        tf.options.gutter = 10.0;
+        tf.options.vertical_justification = Bottom;
+    }
+    let lid = d.default_layer();
+    let mut it = designcraft_doc::Item::new(
+        ItemId(d.alloc()),
+        lid,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(96.0, 70.0, 104.0, 100.0)),
+    );
+    it.wrap.mode = WrapMode::BoundingBox;
+    it.wrap.side = WrapSide::BothSides;
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let l = &cs.frame(fid).unwrap().lines[0];
+    assert!((l.baseline + l.descent - 100.0).abs() < 1e-3, "spanning line stopped above gutter wrap: {l:?}");
+    assert!(l.x1 <= 96.0 + 1e-6 || l.x0 >= 104.0 - 1e-6, "spanning line overlapped gutter wrap: {l:?}");
+}
+
+/// Wrap-VJ trials reuse prepared layout-independent story data (such as `MarkCounts`) across
+/// trial evaluations on long threaded stories instead of rescanning the full story per trial.
+#[test]
+fn wrap_vj_trials_reuse_story_prep_on_long_threaded_story() {
+    use designcraft_doc::{StartParagraph, VerticalJustification::Bottom};
+    let mut text = String::from("Frame zero");
+    for i in 0..300 {
+        text.push_str(&format!("\nTrailing paragraph {i}."));
+    }
+    let (mut d, sid, fid1) = doc_with(&text, Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs::default());
+    let lid = d.default_layer();
+    d.item_mut(fid1).unwrap().text_frame_mut().unwrap().options.vertical_justification = Bottom;
+    let (fid2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(250.0, 0.0, 500.0, 20_000.0), lid, "", ParaFormat::default()).unwrap();
+    d.thread(fid1, fid2).unwrap();
+    let mut wrap = designcraft_doc::Item::new(
+        ItemId(d.alloc()),
+        lid,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(0.0, 60.0, 80.0, 100.0)),
+    );
+    wrap.wrap.mode = WrapMode::BoundingBox;
+    wrap.wrap.side = WrapSide::BothSides;
+    d.insert_item(SpreadRef::Doc(0), wrap, None).unwrap();
+    let mark_pos = d.story(sid).unwrap().para_ranges()[1].start;
+    let mut marker_item = designcraft_doc::Item::new(
+        ItemId(d.alloc()),
+        lid,
+        designcraft_doc::Shape::Rectangle,
+        designcraft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 6.0, 6.0)),
+    );
+    marker_item.wrap.mode = WrapMode::None;
+    {
+        let st = d.story_mut(sid).unwrap();
+        st.paras[1].para.start_paragraph = Some(StartParagraph::NextFrame);
+        st.insert_object(mark_pos, designcraft_doc::AnchoredObject::new(marker_item, designcraft_doc::AnchorPosition::Inline { y_offset: 0.0 }));
+    }
+
+    MARK_BYTES_SCANNED.with(|n| n.set(0));
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let scanned = MARK_BYTES_SCANNED.with(std::cell::Cell::get);
+    let story_len = d.story(sid).unwrap().text.len();
+
+    assert!(!cs.is_overset());
+    let first = &cs.frame(fid1).unwrap().lines[0];
+    assert!(first.x0 >= 80.0 - 1e-6 && (first.baseline + first.descent - 100.0).abs() < 1e-3, "frame 0 did not reflow: {first:?}");
+    assert!(scanned > 0 && scanned <= story_len, "expected single mark scan <= {story_len} bytes, scanned {scanned}");
+}
+
+/// Center-aligned placement searches both sides of a blocked midpoint rather than discarding the
+/// upper interval when the exact midpoint collides with a wrap.
+#[test]
+fn center_aligned_table_searches_both_sides_of_blocked_midpoint() {
+    use designcraft_doc::VerticalJustification::Center;
+    let run = |wrap: Rect| {
+        let (mut d, sid, fid) = doc_with("", Rect::new(0.0, 0.0, 200.0, 100.0), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = Center;
+        let mut table = designcraft_doc::Table::new(94, 1, 1, 0, 0, 100.0);
+        table.rows[0].mode = designcraft_doc::RowHeightMode::Exactly;
+        table.rows[0].height = 20.0;
+        d.story_mut(sid).unwrap().insert_table(0, table);
+        let lid = d.default_layer();
+        let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(wrap));
+        it.wrap.mode = WrapMode::BoundingBox;
+        it.wrap.side = WrapSide::BothSides;
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        cs.frame(fid).unwrap().tables[0].rect
+    };
+
+    // With the trailing empty paragraph after the table, ideal Center puts the 20 pt table at
+    // y=32.8..52.8. Wrap at y=35..38 blocks midpoint; y=38..58 is better centered than y=15..35.
+    let below = run(Rect::new(0.0, 35.0, 120.0, 38.0));
+    assert!(below.y0 >= 38.0 - 1e-3 && below.y1 <= 59.0, "expected table below wrap at y=38..58, got {below:?}");
+
+    // Mirror: wrap at y=45..48 blocks midpoint; y=25..45 is better centered than y=48..68.
+    let above = run(Rect::new(0.0, 45.0, 120.0, 48.0));
+    assert!(above.y1 <= 45.0 + 1e-3 && above.y0 >= 24.0, "expected table above wrap at y=25..45, got {above:?}");
+}
+
 /// An Alpha Channel contour counts only where the graphic's clipping path shows the image: here
 /// the visible pixels are in the right half and the clipping path shows the left half, so the
 /// image wraps nothing; inverted, the clipping path shows the right half and the image wraps.
