@@ -51,6 +51,7 @@ pub struct Imported {
 #[derive(Debug, PartialEq)]
 pub enum ImportError {
     Unsupported(String),
+    TooLarge(String),
     Corrupt(String),
 }
 
@@ -58,6 +59,7 @@ impl std::fmt::Display for ImportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ImportError::Unsupported(s) => write!(f, "unsupported text file: {s}"),
+            ImportError::TooLarge(s) => write!(f, "file is too large: {s}"),
             ImportError::Corrupt(s) => write!(f, "can't read the file: {s}"),
         }
     }

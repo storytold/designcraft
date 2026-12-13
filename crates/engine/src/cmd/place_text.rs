@@ -1060,9 +1060,27 @@ mod pdf_page_tests {
         assert_eq!(t.cell(1, 0).unwrap().text.text, "42");
         assert_eq!(t.cell(1, 1).unwrap().text.text, "42");
 
-        // Malformed `.ods` returns an error rather than falling back to plain text.
+        // Malformed `.ods` returns an unreadable-file error rather than falling back to plain text.
         let bad = crate::cmd::base64_encode(b"not a zip");
-        assert!(s.execute("file.place", &json!({"base64": bad, "name": "broken.ods"})).is_err());
+        let bad_err = s.execute("file.place", &json!({"base64": bad, "name": "broken.ods"})).unwrap_err().to_string();
+        assert!(bad_err.contains("can't read the file"), "{bad_err}");
+        assert!(!bad_err.contains("too large"), "{bad_err}");
+
+        // A valid sheet over the reader's cell cap returns a distinct size-limit error, not corrupt.
+        let oversized_content = format!(
+            r#"<office:document-content {NS}><office:body><office:spreadsheet>
+              <table:table table:name="Large">
+                <table:table-row table:number-rows-repeated="401">
+                  <table:table-cell table:number-columns-repeated="1000" office:value-type="float" office:value="1"/>
+                </table:table-row>
+              </table:table>
+            </office:spreadsheet></office:body></office:document-content>"#
+        );
+        let oversized = crate::cmd::base64_encode(&ods_package(&[("content.xml", &oversized_content)]));
+        let limit_err = s.execute("file.place", &json!({"base64": oversized, "name": "large.ods"})).unwrap_err().to_string();
+        assert!(limit_err.contains("too large"), "{limit_err}");
+        assert!(limit_err.contains("smaller sheet"), "{limit_err}");
+        assert!(!limit_err.contains("can't read the file"), "{limit_err}");
 
         // Password-protected `.ods` returns a clear error.
         let manifest = r#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">

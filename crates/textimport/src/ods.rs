@@ -106,6 +106,7 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     };
     let workbook = craft_ods::read(bytes, &options).map_err(|e| match e {
         craft_ods::Error::Encrypted => ImportError::Unsupported(e.to_string()),
+        craft_ods::Error::TooLarge(detail) => ImportError::TooLarge(format!("{detail}; place a smaller sheet")),
         other => ImportError::Corrupt(other.to_string()),
     })?;
     let mut warnings = Vec::new();
@@ -406,5 +407,27 @@ mod tests {
         assert_eq!(t.cell(0, 0).unwrap().text.text, "Label");
         assert_eq!(t.cell(0, 1).unwrap().text.text, "", "empty <text:p/> stays blank");
         assert_eq!(t.cell(0, 2).unwrap().text.text, "7", "cell without <text:p> keeps typed fallback");
+    }
+
+    #[test]
+    fn oversized_sheet_returns_too_large_error_distinct_from_corrupt() {
+        let oversized = ods_with_tables(
+            r#"
+            <table:table table:name="Large">
+              <table:table-row table:number-rows-repeated="401">
+                <table:table-cell table:number-columns-repeated="1000" office:value-type="float" office:value="1"/>
+              </table:table-row>
+            </table:table>
+            "#,
+        );
+        match crate::import("large.ods", &oversized) {
+            Err(err @ ImportError::TooLarge(_)) => {
+                let msg = err.to_string();
+                assert!(msg.contains("too large"), "{msg}");
+                assert!(msg.contains("smaller sheet"), "{msg}");
+                assert!(!msg.contains("can't read the file"), "{msg}");
+            }
+            other => panic!("expected TooLarge error for oversized ods, got {other:?}"),
+        }
     }
 }
