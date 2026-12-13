@@ -600,7 +600,15 @@ pub(crate) mod framework {
         let lang = app.ui.language.clone();
         let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
         let translated = |options: &[(&str, &str)]| options.iter().map(|(value, shown)| ((*value).to_owned(), tr(shown))).collect::<Vec<_>>();
-        let sets = kinsoku_sets(&doc);
+        let mut sets = kinsoku_sets(&doc);
+        // The selected paragraphs' own set is offered too: one used only in a table cell or a note is not in the
+        // document's list.
+        if let Ok(own) = serde_json::from_value::<designcraft_doc::cjk::Kinsoku>(p["kinsoku"].clone())
+            && !own.name.is_empty()
+            && !sets.iter().any(|k| k.name == own.name)
+        {
+            sets.push(own);
+        }
         let mut kinsoku = vec![(DEFAULT_RULES.to_owned(), tr("Default Rules"))];
         kinsoku.extend(sets.iter().map(|k| (k.name.clone(), kinsoku_label(&lang, &k.name))));
         let mojikumi = mojikumi_value(p["mojikumi"].as_str().unwrap_or_default()).to_owned();

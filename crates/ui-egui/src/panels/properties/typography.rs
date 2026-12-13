@@ -859,6 +859,26 @@ mod framework_tests {
         }
     }
 
+    /// A kinsoku set only a table cell's paragraph has is in the cell's Kinsoku Set menu, so picking it again after
+    /// another set gives it back.
+    #[test]
+    fn a_kinsoku_set_only_a_table_cell_uses_is_in_that_cells_menu() {
+        let mut app = document();
+        app.run("frame.create", json!({"rect": [72, 72, 400, 400], "content": "text", "caret": true})).expect("a text frame");
+        let table = app.run("table.insert", json!({"rows": 1, "cols": 1})).expect("a table");
+        app.run("table.setCell", json!({"row": 0, "col": 0, "text": "漢字、仮名。"})).expect("the cell's text");
+        app.run("table.select", json!({"story": table["story"], "table": table["table"], "rows": [0, 0], "cols": [0, 0]})).expect("the cell");
+        app.run("type.para", json!({"attrs": {"kinsoku": {"name": "CellRules", "noStart": "、。"}}})).expect("the cell's set");
+        app.run("prefs.set", json!({"cjkFeatures": true})).expect("the preference");
+        let mut h = open(app, crate::panels::properties::paragraph_panel);
+        assert_eq!(text_attrs(&mut h)["para"]["kinsoku"]["name"], "CellRules");
+        click(&mut h, Role::ComboBox, "Kinsoku Set");
+        assert!(h.query_all_by_label("Hard Kinsoku").next().is_some(), "the built-in sets stay");
+        let at = h.query_all_by_label("CellRules").last().expect("the cell's own set is listed").rect().center();
+        click_at(&mut h, at);
+        assert_eq!(text_attrs(&mut h)["para"]["kinsoku"]["noStart"], "、。", "the set goes by value");
+    }
+
     #[test]
     fn hyphenate_is_a_framework_check_box_on_the_paragraph_panel() {
         let mut app = document();
