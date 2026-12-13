@@ -11,7 +11,7 @@ use craft_theme::variant::Tone;
 use craft_ui_panels::sections::{GroupBox, HeaderStrength, Section};
 use craft_ui_widgets::buttons::Button;
 use craft_ui_widgets::choice::{Checkbox, Radio, RadioGroup};
-use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui_widgets::contract::{Bind, Politeness, Props as _, Show as _, ShowContainer as _, Sizing, announce};
 use craft_ui_widgets::display::{Shade, Text};
 use craft_ui_widgets::form::FieldGroup;
 use craft_ui_widgets::layout_components::{Row, Stack};
@@ -263,8 +263,17 @@ fn print(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool> {
         });
         check(ui, d, "reverseOrder", &tr("Reverse Order"), true);
         check(ui, d, "spreads", &tr("Spreads"), true);
-        if d.b("spreads") && d.s("sequence") != "all" {
-            d.fields.insert("sequence".into(), json!("all"));
+        if d.b("spreads") != spreads {
+            if d.b("spreads") {
+                let prev_sequence = d.s("sequence");
+                if prev_sequence != "all" {
+                    d.fields.insert("sequence".into(), json!("all"));
+                    if !prev_sequence.is_empty() {
+                        announce(ui.ctx(), tr("Sequence reset to All for spreads"), Politeness::Polite);
+                    }
+                }
+            }
+            ui.ctx().request_repaint();
         }
         GroupBox::new(tr("Setup"), None).id_salt("print_setup").show(ui, |ui, _| {
             FieldGroup::new(tr("Setup")).id_salt("print_setup_fields").show(ui, |ui, _| {
@@ -489,8 +498,27 @@ mod tests {
         assert!(!d.s("status").is_empty());
     }
 
-    /// Regression (#4097): enabling Spreads disables Sequence, resets it to All, and reports
-    /// the printed sheet count rather than the underlying single-page count.
+    /// Clicks the control named `label` of `role` and collects all live-region announcements emitted during the click
+    /// and its settle frames.
+    fn click_announcements(h: &mut egui_kittest::Harness<'_, DesignApp>, role: Role, label: &str) -> Vec<String> {
+        let _ = craft_ui::runtime::frame::take_output(&h.ctx);
+        let at = h.get_by_role_and_label(role, label).rect().center();
+        let mut out = Vec::new();
+        kit::event(h, egui::Event::PointerMoved(at));
+        out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        for pressed in [true, false] {
+            kit::event(h, egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        }
+        for _ in 0..3 {
+            kit::steps(h, 1);
+            out.extend(craft_ui::runtime::frame::take_output(&h.ctx).announcements);
+        }
+        out
+    }
+
+    /// Regression (#4097): enabling Spreads disables Sequence, resets it to All with a live-region
+    /// announcement, and reports the printed sheet count rather than the underlying single-page count.
     #[test]
     fn print_spreads_disables_sequence_and_reports_sheet_count() {
         let mut app = kit::app(4, true);
@@ -511,7 +539,10 @@ mod tests {
         kit::pick(&mut h, "Sequence:", "Odd Pages");
         assert_eq!(kit::draft(&h).s("sequence"), "odd");
 
-        kit::click(&mut h, CHECK, "Spreads", 0);
+        let announced = click_announcements(&mut h, Role::CheckBox, "Spreads");
+        assert_eq!(announced, vec!["Sequence reset to All for spreads".to_owned()], "resetting Sequence away from focus must be announced once");
+        kit::steps(&mut h, 1);
+        assert!(craft_ui::runtime::frame::take_output(&h.ctx).announcements.is_empty(), "later renders must not re-announce");
         assert!(kit::disabled(&h, &[Role::ComboBox], "Sequence:", 0), "Sequence must be disabled while Spreads is on");
         assert_eq!(kit::draft(&h).s("sequence"), "all");
         let params = crate::dialogs::print_params(kit::draft(&h));
@@ -525,7 +556,11 @@ mod tests {
             assert_eq!(res["pages"], 3, "4 facing pages print as 3 spreads");
         }
 
-        kit::click(&mut h, CHECK, "Spreads", 0);
+        let uncheck_announced = click_announcements(&mut h, Role::CheckBox, "Spreads");
+        assert!(uncheck_announced.is_empty(), "unchecking Spreads must not announce a reset");
         assert!(!kit::disabled(&h, &[Role::ComboBox], "Sequence:", 0), "Sequence is active again when Spreads is off");
+
+        let noop_announced = click_announcements(&mut h, Role::CheckBox, "Spreads");
+        assert!(noop_announced.is_empty(), "enabling Spreads when Sequence is already All must not announce a reset");
     }
 }
