@@ -4805,11 +4805,104 @@ fn gradient_and_directional_feathers_round_trip() {
 }
 
 #[test]
+fn drop_shadow_without_blend_mode_keeps_normal_for_legacy_exports_and_multiply_for_indesign() {
+    use designcraft_color::BlendMode;
+    use designcraft_doc::{DropShadow, Effects, Item, ItemId, ObjectStyle};
+    use std::io::Read;
+
+    // 1. Legacy DesignCraft export: real export_idml package with DropShadowSetting/@BlendMode
+    // stripped (as earlier DesignCraft versions wrote it, with DesignCraft's metadata.xml lacking
+    // xmp:CreatorTool). Reopening must keep Normal so existing documents do not change appearance.
+    let mut doc = Document::new(&NewDocument::default());
+    let lid = doc.default_layer();
+    let shadow = Effects { drop_shadow: DropShadow { on: true, size: 6.0, ..Default::default() }, ..Default::default() };
+    doc.styles_mut().object.push(ObjectStyle { name: "LegacyShadow".into(), effects: Some(shadow.clone()), ..Default::default() });
+    let mut it = Item::new(ItemId(doc.alloc()), lid, Shape::Rectangle, shapes::rectangle(Rect::new(20.0, 20.0, 120.0, 100.0)));
+    it.effects = shadow;
+    doc.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    let exported = export_idml(&doc);
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&exported)).unwrap();
+    let mut stripped_parts: Vec<(String, String)> = Vec::new();
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).unwrap();
+        let name = f.name().unwrap().into_owned();
+        if name == "mimetype" {
+            continue;
+        }
+        let mut text = String::new();
+        f.read_to_string(&mut text).unwrap();
+        let text = text.replace(r#" BlendMode="Multiply""#, "").replace(r#" BlendMode="Normal""#, "");
+        stripped_parts.push((name, text));
+    }
+    let refs: Vec<(&str, &str)> = stripped_parts.iter().map(|(n, c)| (n.as_str(), c.as_str())).collect();
+    let legacy = import_idml(&zip_files(&refs)).unwrap();
+    assert_eq!(legacy.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Normal, "legacy DesignCraft item drop shadow stays Normal");
+    let legacy_style = legacy.styles.object.iter().find(|s| s.name == "LegacyShadow").unwrap().effects.as_ref().unwrap();
+    assert_eq!(legacy_style.drop_shadow.mode, BlendMode::Normal, "legacy DesignCraft style drop shadow stays Normal");
+    // Re-saving makes Normal explicit and keeps it on reopen.
+    let legacy_reopened = import_idml(&export_idml(&legacy)).unwrap();
+    assert_eq!(legacy_reopened.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Normal);
+
+    // 2. InDesign file omitting DropShadowSetting/@BlendMode (both element and attribute forms of
+    // xmp:CreatorTool): defaults to Multiply on items and object styles, while explicit Normal is
+    // still honored and Multiply survives re-export + reopen.
+    let designmap = r#"<Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Self="d">
+          <idPkg:Styles src="Resources/Styles.xml"/>
+          <idPkg:Spread src="Spreads/Spread_s.xml"/>
+        </Document>"#;
+    let styles = r#"<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <RootObjectStyleGroup Self="ro">
+            <ObjectStyle Self="ObjectStyle/InDesignShadow" Name="InDesignShadow">
+              <TransparencySetting><DropShadowSetting Mode="Drop" Size="4"/></TransparencySetting>
+              <ObjectStyleObjectEffectsCategorySettings EnableDropShadow="true"/>
+            </ObjectStyle>
+          </RootObjectStyleGroup>
+        </idPkg:Styles>"#;
+    let spread = r#"<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+          <Spread Self="s">
+            <Page Self="p" GeometricBounds="0 0 200 200" ItemTransform="1 0 0 1 0 0"/>
+            <Rectangle Self="a" ItemTransform="1 0 0 1 0 0">
+              <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+                <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/>
+                <PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+              </PathPointArray></GeometryPathType></PathGeometry></Properties>
+              <TransparencySetting><DropShadowSetting Mode="Drop" Size="4"/></TransparencySetting>
+            </Rectangle>
+            <Rectangle Self="b" ItemTransform="1 0 0 1 0 0">
+              <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+                <PathPointType Anchor="0 0"/><PathPointType Anchor="0 100"/>
+                <PathPointType Anchor="100 100"/><PathPointType Anchor="100 0"/>
+              </PathPointArray></GeometryPathType></PathGeometry></Properties>
+              <TransparencySetting><DropShadowSetting Mode="Drop" Size="4" BlendMode="Normal"/></TransparencySetting>
+            </Rectangle>
+          </Spread>
+        </idPkg:Spread>"#;
+    for xmp in [
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"><xmp:CreatorTool>Adobe InDesign 20.5 (Macintosh)</xmp:CreatorTool></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="Adobe InDesign 20.5 (Windows)"/></rdf:RDF></x:xmpmeta>"#,
+    ] {
+        let indd = import_idml(&zip_files(&[
+            ("designmap.xml", designmap),
+            ("META-INF/metadata.xml", xmp),
+            ("Resources/Styles.xml", styles),
+            ("Spreads/Spread_s.xml", spread),
+        ]))
+        .unwrap();
+        assert_eq!(indd.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Multiply, "InDesign omits its default Multiply");
+        assert_eq!(indd.spreads[0].items[1].effects.drop_shadow.mode, BlendMode::Normal, "explicit Normal overrides InDesign default");
+        let style = indd.styles.object.iter().find(|s| s.name == "InDesignShadow").unwrap().effects.as_ref().unwrap();
+        assert_eq!(style.drop_shadow.mode, BlendMode::Multiply, "InDesign object style omits its default Multiply");
+        let reopened = import_idml(&export_idml(&indd)).unwrap();
+        assert_eq!(reopened.spreads[0].items[0].effects.drop_shadow.mode, BlendMode::Multiply);
+        assert_eq!(reopened.spreads[0].items[1].effects.drop_shadow.mode, BlendMode::Normal);
+    }
+}
+
+#[test]
 fn imports_shadows_glows_bevel_and_satin_with_indesign_defaults() {
     // Each setting as InDesign writes it: only the values that differ from its defaults.
     let d = feather_fixture(
         r#"<TransparencySetting>
-             <DropShadowSetting Mode="Drop" Size="4"/>
              <InnerShadowSetting Applied="true" Size="8" Distance="7"/>
              <OuterGlowSetting Applied="true" EffectColor="n" Spread="43" Size="22.677"/>
              <InnerGlowSetting Applied="true" Size="15" Spread="25" Source="CenterSourced"/>
@@ -4819,7 +4912,6 @@ fn imports_shadows_glows_bevel_and_satin_with_indesign_defaults() {
     );
     let fx = &d.spreads[0].items[0].effects;
     let def = designcraft_doc::Effects::default();
-    assert_eq!(fx.drop_shadow.mode, designcraft_color::BlendMode::Multiply, "InDesign leaves out its default Multiply");
     assert!(fx.inner_shadow.on && fx.outer_glow.on && fx.inner_glow.on && fx.bevel.on && fx.satin.on, "{fx:?}");
     assert!(fx.outer_glow.size > def.outer_glow.size && fx.outer_glow.spread > def.outer_glow.spread, "{:?}", fx.outer_glow);
     assert_eq!(fx.outer_glow.color, def.outer_glow.color);
@@ -5468,7 +5560,7 @@ fn object_style_effects_import_by_category_and_based_on() {
     let base = fx("Base").unwrap();
     assert!(base.drop_shadow.on && base.drop_shadow.size == 9.0 && (base.drop_shadow.distance - 5.0).abs() < 1e-9);
     assert_eq!(base.feather, 0.0, "EnableFeather=false");
-    assert_eq!(base.drop_shadow.mode, designcraft_color::BlendMode::Multiply, "no BlendMode: InDesign's default, Multiply");
+    assert_eq!(base.drop_shadow.mode, designcraft_color::BlendMode::Normal, "no BlendMode: Normal, as earlier exports rendered");
     let child = fx("Child").unwrap();
     assert_eq!((child.drop_shadow.size, child.feather), (9.0, 6.0), "settings from the BasedOn style");
     assert!(fx("Off").is_none());

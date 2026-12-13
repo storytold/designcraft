@@ -113,6 +113,9 @@ pub fn import_idml_report_with_fonts(
     if let Some(m) = package.metadata {
         im.created = xmp_date(&m, "xmp:CreateDate");
         im.modified = xmp_date(&m, "xmp:ModifyDate");
+        im.indesign_creator = craft_idml::value::xmp_value(&m, "xmp:CreatorTool")
+            .or_else(|| craft_idml::value::xmp_value(&m, "xap:CreatorTool"))
+            .is_some_and(|v| v.contains("InDesign"));
     }
     im.run(&root, &top)?;
     if im.repaired_tab_lists > 0 {
@@ -277,6 +280,8 @@ struct Importer<'r> {
     /// Creation and modification times (Unix seconds) from the package metadata.
     created: Option<i64>,
     modified: Option<i64>,
+    /// Whether `META-INF/metadata.xml` names InDesign as `CreatorTool`.
+    indesign_creator: bool,
     /// Tab lists [`TabStop::sanitized_list`] had to repair (an import warning).
     repaired_tab_lists: usize,
     toc: Option<designcraft_doc::Toc>,
@@ -364,6 +369,7 @@ impl<'r> Importer<'r> {
             xref_page_vars: HashSet::new(),
             created: None,
             modified: None,
+            indesign_creator: false,
             repaired_tab_lists: 0,
             toc: None,
         }

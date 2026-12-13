@@ -81,8 +81,12 @@ impl<'r> Importer<'r> {
                 size: ds.size.unwrap_or(def.size),
                 spread: ds.spread.unwrap_or(def.spread),
                 global_light: false,
-                // InDesign leaves out its default, Multiply.
-                mode: ds.blend_mode.as_deref().map_or(def.mode, names::blend_in),
+                // InDesign leaves out its default, Multiply; earlier DesignCraft exports omit the
+                // attribute (and write no xmp:CreatorTool) for shadows that rendered as Normal.
+                mode: ds
+                    .blend_mode
+                    .as_deref()
+                    .map_or(if self.indesign_creator { def.mode } else { designcraft_color::BlendMode::Normal }, names::blend_in),
             };
         }
         if let Some(f) = settings.feather.as_ref().filter(|f| f.mode.as_deref().is_some_and(|m| m != "None")) {
