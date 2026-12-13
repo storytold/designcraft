@@ -437,22 +437,28 @@ struct Crop {
 }
 
 /// Copy the overlap of a tile at byte column `ox`, row `oy` into the cropped plane, keeping every
-/// `step`th pixel of every `step`th row.
+/// `step`th pixel of every `step`th row. Only the kept pixels are visited, so a layer read at a
+/// lower resolution costs what it yields, however large it is: a huge layer of flat tiles stores
+/// no bytes, so nothing else bounds the pixels it spans.
 fn copy(out: &mut [u8], c: &Crop, (ox, oy): (usize, usize), at: impl Fn(usize, usize) -> u8) {
-    let row = c.w.div_ceil(c.step) * c.bps;
+    let step = c.step.max(1);
+    let row = c.w.div_ceil(step) * c.bps;
     let (bx0, bx1) = (c.x0 * c.bps, (c.x0 + c.w) * c.bps);
-    for y in oy.max(c.y0)..(oy + TILE).min(c.y0 + c.h) {
-        if !(y - c.y0).is_multiple_of(c.step) {
-            continue;
-        }
-        let out_row = (y - c.y0) / c.step * row;
-        for x in ox.max(bx0)..(ox + TILE).min(bx1) {
-            let px = x / c.bps - c.x0;
-            if !px.is_multiple_of(c.step) {
-                continue;
-            }
-            if let Some(b) = out.get_mut(out_row + px / c.step * c.bps + x % c.bps) {
-                *b = at(x - ox, y - oy);
+    // The first kept row or pixel at or after `v`, counting from `origin`.
+    let kept_from = |v: usize, origin: usize| origin + v.saturating_sub(origin).div_ceil(step) * step;
+    let (lo, hi) = (ox.max(bx0), (ox + TILE).min(bx1));
+    let first_pixel = kept_from(lo / c.bps.max(1), c.x0);
+    for y in (kept_from(oy.max(c.y0), c.y0)..(oy + TILE).min(c.y0 + c.h)).step_by(step) {
+        let out_row = (y - c.y0) / step * row;
+        for px in (first_pixel..hi.div_ceil(c.bps.max(1))).step_by(step) {
+            for byte in 0..c.bps {
+                let x = px * c.bps + byte;
+                if x < lo || x >= hi {
+                    continue;
+                }
+                if let Some(b) = out.get_mut(out_row + (px - c.x0) / step * c.bps + byte) {
+                    *b = at(x - ox, y - oy);
+                }
             }
         }
     }
@@ -463,6 +469,78 @@ mod tests {
     use super::*;
     use crate::model::Kind;
     use crate::synth::{self, F, Method, tag};
+
+    /// The plane [`copy`] made before it skipped to the kept pixels: every pixel of the overlap
+    /// visited, the kept ones written.
+    fn copy_every_pixel(out: &mut [u8], c: &Crop, (ox, oy): (usize, usize), at: impl Fn(usize, usize) -> u8) {
+        let row = c.w.div_ceil(c.step) * c.bps;
+        let (bx0, bx1) = (c.x0 * c.bps, (c.x0 + c.w) * c.bps);
+        for y in oy.max(c.y0)..(oy + TILE).min(c.y0 + c.h) {
+            if !(y - c.y0).is_multiple_of(c.step) {
+                continue;
+            }
+            for x in ox.max(bx0)..(ox + TILE).min(bx1) {
+                let px = x / c.bps - c.x0;
+                if px.is_multiple_of(c.step) {
+                    out[(y - c.y0) / c.step * row + px / c.step * c.bps + x % c.bps] = at(x - ox, y - oy);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tile_read_at_a_lower_resolution_keeps_the_same_pixels() {
+        let value = |x: usize, y: usize| (x * 7 + y * 13) as u8;
+        for bps in [1, 2] {
+            for step in [1, 2, 3, 16, 300] {
+                for (x0, y0, w, h) in [(0, 0, 256, 256), (5, 9, 700, 300), (130, 250, 90, 600), (0, 0, 1, 1)] {
+                    let c = Crop { bps, x0, y0, w, h, step };
+                    let size = c.w.div_ceil(step) * bps * c.h.div_ceil(step);
+                    let (mut fast, mut slow) = (vec![0u8; size], vec![0u8; size]);
+                    for tile in [(0, 0), (256, 0), (0, 256), (512, 256), (768, 512)] {
+                        copy(&mut fast, &c, tile, value);
+                        copy_every_pixel(&mut slow, &c, tile, value);
+                    }
+                    assert_eq!(fast, slow, "bps {bps} step {step} crop {:?}", (x0, y0, w, h));
+                }
+            }
+        }
+    }
+
+    /// A grey layer of `across` × `down` flat (state 2) tiles: no stored bytes, any size.
+    fn flat_layer(across: usize, down: usize) -> Vec<u8> {
+        let bitmap = vec![
+            (tag(b"Frmt"), F::Enum(6, 0)),
+            (tag(b"BmpW"), F::I32((across * TILE) as i32)),
+            (tag(b"BmpH"), F::I32((down * TILE) as i32)),
+            (tag(&super::tag(b"TWi", 1)), F::I32(across as i32)),
+            (tag(&super::tag(b"THi", 1)), F::I32(down as i32)),
+            (tag(&super::tag(b"Sta", 1)), F::U8s(vec![2; across * down])),
+        ];
+        let doc = synth::stream(&[(tag(b"Bitm"), F::Obj(tag(b"DyBm"), bitmap))]);
+        synth::container(&[("doc.dat", &doc, Method::Zlib)], None)
+    }
+
+    #[test]
+    fn a_huge_layer_of_flat_tiles_costs_what_its_lower_resolution_yields() {
+        // 4 million tiles of 256 × 256: half a million pixels square, read at 1/256 of that.
+        let (across, down) = (2048, 2048);
+        let bytes = flat_layer(across, down);
+        let mut archive = crate::Archive::open(&bytes, crate::Limits::default()).unwrap();
+        let doc = archive.read("doc.dat").unwrap();
+        let s = stream::parse(&doc).unwrap();
+        let bitmap = s.objects.iter().position(|o| o.class == Tag::of(b"DyBm")).unwrap();
+        let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+        let (w, h) = ((across * TILE) as u32, (down * TILE) as u32);
+        let started = std::time::Instant::now();
+        let image = decode_within(&mut r, bitmap, (0, 0, w, h), Affine::IDENTITY, (across * down) as u64).unwrap().unwrap();
+        let took = started.elapsed();
+        assert_eq!((image.width as usize, image.height as usize), (across, down));
+        let Pixels::Rgba8(pixels) = &image.pixels else { panic!() };
+        assert!(pixels.chunks(4).all(|p| p == [255, 255, 255, 255]));
+        // (About 0.2 s; visiting every row of every tile took 16 s on the same machine.)
+        assert!(took.as_secs() < 5, "{took:?}");
+    }
 
     #[test]
     fn heif_originals_are_recognised_by_their_brand() {

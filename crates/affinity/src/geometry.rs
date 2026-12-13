@@ -17,7 +17,12 @@ struct OutlineBudget {
     visits: usize,
     work: usize,
     failed: bool,
+    /// Whether what the document's other outlines left, not one outline's own limits, bounds this one.
+    document: bool,
 }
+
+/// The warning when an outline would take more than the document's outlines may still use.
+const DOCUMENT_LIMIT: &str = "outlines beyond the geometry one document may hold (left out)";
 
 impl OutlineBudget {
     fn fail(&mut self, r: &mut Reader, warning: &'static str) -> Option<()> {
@@ -30,7 +35,7 @@ impl OutlineBudget {
 
     fn spend(&mut self, r: &mut Reader, work: usize) -> Option<()> {
         if work > self.work {
-            return self.fail(r, "compound outlines exceeding the geometry work limit");
+            return self.fail(r, if self.document { DOCUMENT_LIMIT } else { "compound outlines exceeding the geometry work limit" });
         }
         self.work -= work;
         Some(())
@@ -47,9 +52,18 @@ impl OutlineBudget {
 
 /// The node-space outline of a curve, shape or compound node, and whether it fills even-odd.
 /// Instances (master-page or symbol copies) take the geometry of their master.
+///
+/// What it takes comes out of the document's geometry budget: many nodes can share one large
+/// curve, and each expands and keeps all of it.
 pub(crate) fn outline(r: &mut Reader, id: ObjId, class: Tag, world: Affine) -> Option<(Path, bool)> {
-    let mut budget = OutlineBudget { active: Vec::new(), visits: MAX_OUTLINE_VISITS, work: MAX_NODES, failed: false };
-    bounded_outline(r, id, class, world, &mut budget)
+    let available = r.budget.geometry;
+    let (work, visits) = (MAX_NODES.min(available), MAX_OUTLINE_VISITS.min(available));
+    let document = work < MAX_NODES || visits < MAX_OUTLINE_VISITS;
+    let mut budget = OutlineBudget { active: Vec::new(), visits, work, failed: false, document };
+    let result = bounded_outline(r, id, class, world, &mut budget);
+    let used = (work - budget.work).saturating_add(visits - budget.visits);
+    r.budget.geometry = available.saturating_sub(used);
+    result
 }
 
 fn bounded_outline(r: &mut Reader, id: ObjId, class: Tag, world: Affine, budget: &mut OutlineBudget) -> Option<(Path, bool)> {
@@ -60,7 +74,8 @@ fn bounded_outline(r: &mut Reader, id: ObjId, class: Tag, world: Affine, budget:
         budget.fail(r, "compound outlines nested deeper than 128 levels")?;
     }
     if budget.visits == 0 {
-        budget.fail(r, "compound outlines exceeding the operand visit limit")?;
+        let warning = if budget.document { DOCUMENT_LIMIT } else { "compound outlines exceeding the operand visit limit" };
+        budget.fail(r, warning)?;
     }
     budget.visits -= 1;
     budget.active.push(id);
@@ -253,4 +268,47 @@ fn corner_radii(fields: Vec<&Value>) -> Option<Vec<(usize, f64)>> {
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::synth::{self, F, Method, tag};
+
+    /// Many nodes sharing one large outline each pay for expanding it, out of one budget for the
+    /// whole document: a document can't multiply its geometry by linking one curve many times.
+    #[test]
+    fn outlines_share_one_budget_for_the_whole_document() {
+        let star = F::Def(
+            100,
+            vec![Tag::of(b"ShpN")],
+            vec![
+                (tag(b"ShpB"), F::F64s(vec![0.0, 0.0, 10.0, 20.0])),
+                (tag(b"Shpe"), F::Def(101, vec![tag(b"ShSt")], vec![(tag(b"Pnts"), F::I32(100))])),
+            ],
+        );
+        let data = synth::stream(&[(tag(b"Defs"), F::Shared(vec![star]))]);
+        let bytes = synth::container(&[("doc.dat", &data, Method::Zlib)], None);
+        let mut archive = crate::Archive::open(&bytes, crate::Limits::default()).unwrap();
+        let doc = archive.read("doc.dat").unwrap();
+        let s = crate::stream::parse(&doc).unwrap();
+        let node = s.objects.iter().position(|o| o.class == Tag::of(b"ShpN")).unwrap();
+        let mut r = Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+        let outline = |r: &mut Reader| super::outline(r, node, Tag::of(b"ShpN"), Affine::IDENTITY);
+
+        let (path, _) = outline(&mut r).unwrap();
+        let cost = crate::model::Budget::FULL.geometry - r.budget.geometry;
+        assert!(cost > path.subpaths[0].segments.len(), "an outline pays at least for its segments ({cost})");
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+
+        // Room for three more copies, not four.
+        r.budget.geometry = 3 * cost + cost / 2;
+        for _ in 0..3 {
+            assert!(outline(&mut r).is_some());
+        }
+        assert!(outline(&mut r).is_none(), "the fourth copy is over the document's budget");
+        assert!(r.warnings.contains_key(DOCUMENT_LIMIT), "{:?}", r.warnings);
+        assert!(outline(&mut r).is_none());
+    }
 }

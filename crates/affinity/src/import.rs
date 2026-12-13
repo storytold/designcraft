@@ -209,8 +209,9 @@ impl Builder {
             self.doc.settings.page_width = p.width;
             self.doc.settings.page_height = p.height;
         }
-        // The new document's own layer goes when every object came in on an Affinity layer.
-        let used = |d: &Document, id: LayerId| d.spreads.iter().any(|s| s.items.iter().any(|i| i.layer == id));
+        // The new document's own layer goes when every object, on pages and parents alike, came in
+        // on an Affinity layer.
+        let used = |d: &Document, id: LayerId| d.spreads.iter().chain(&d.parents).any(|s| s.items.iter().any(|i| i.layer == id));
         if self.doc.layers.len() > 1 && !used(&self.doc, default_layer) {
             self.doc.layers.retain(|l| l.id != default_layer);
         }
@@ -326,10 +327,13 @@ impl Builder {
     /// A node directly on a spread: Affinity layers become document layers, their content items.
     fn top_level(&mut self, node: &Node, xf: Affine, default_layer: LayerId, out: &mut Vec<Item>) {
         let node = &*self.overlaid(node);
+        // A layer with anything that applies to it as a whole (effects too) becomes a group, which
+        // can carry it; a plain one becomes a document layer.
         let plain = node.opacity >= 1.0
             && matches!(node.blend, model::Blend::Normal | model::Blend::PassThrough)
             && node.mask.is_none()
-            && node.pixel_mask.is_none();
+            && node.pixel_mask.is_none()
+            && node.effects.is_empty();
         if matches!(node.kind, Kind::Layer) && plain {
             let layer = self.layer(&node.name);
             for child in &node.children {

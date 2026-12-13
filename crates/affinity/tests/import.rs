@@ -880,3 +880,100 @@ fn master_pages_of_embedded_documents_are_left_out() {
     }
     assert!(names.iter().any(|n| n == "Page box"), "{names:?}");
 }
+
+/// A spot colour that names itself as its own equivalent.
+fn self_spot(id: u32) -> F {
+    F::Obj(tag(b"FilS"), vec![(tag(b"Colr"), F::Def(id, vec![tag(b"Pant")], vec![(tag(b"srgb"), F::Ref(id)), (tag(b"base"), F::Ref(id))]))])
+}
+
+#[test]
+fn a_spot_colour_defined_by_itself_is_left_out_not_a_crash() {
+    let mut node = rectangle(10, (0.0, 0.0), (50.0, 50.0));
+    if let F::Def(_, _, fields) = &mut node {
+        fields.retain(|(t, _)| *t != tag(b"BFil"));
+        fields.push((tag(b"BFil"), self_spot(40)));
+    }
+    let imported = designcraft_affinity::import(&canvas_with(vec![node], None)).unwrap();
+    assert!(imported.warnings.iter().any(|w| w.starts_with("spot colours defined by themselves")), "{:?}", imported.warnings);
+    assert!(imported.document.spreads[0].items.iter().any(|i| i.name == "Magenta box"), "the object still comes in");
+}
+
+#[test]
+fn master_objects_off_the_affinity_layers_keep_the_documents_own_layer() {
+    // Every page object is on an Affinity layer, but the master's box is not: it comes in on the
+    // new document's own layer, which must stay.
+    let master_page = F::Obj(tag(b"PagR"), vec![(tag(b"rctp"), F::F64s(vec![0.0, 0.0, 100.0, 150.0]))]);
+    let master = F::Def(
+        7,
+        vec![tag(b"Sprd")],
+        vec![
+            (tag(b"SpMd"), F::Obj(tag(b"SpMd"), vec![(tag(b"PagR"), F::Shared(vec![master_page]))])),
+            (tag(b"Chld"), F::Shared(vec![rectangle(30, (10.0, 10.0), (20.0, 20.0))])),
+        ],
+    );
+    let instance = F::Def(
+        5,
+        vec![tag(b"MPIN")],
+        vec![
+            (tag(b"SLnk"), F::Obj(tag(b"ILSN"), vec![(tag(b"ILOb"), F::Shared(vec![master, F::Ref(5)]))])),
+            (tag(b"PgOf"), F::U32(0)),
+            (tag(b"MPOf"), F::U32(0)),
+            (tag(b"PgCt"), F::U32(1)),
+        ],
+    );
+    let layer = F::Def(
+        3,
+        vec![tag(b"Scop")],
+        vec![(tag(b"Desc"), F::Str("Text".into())), (tag(b"Chld"), F::Shared(vec![rectangle(10, (50.0, 50.0), (10.0, 10.0))]))],
+    );
+    let page = F::Obj(tag(b"PagR"), vec![(tag(b"rctp"), F::F64s(vec![0.0, 0.0, 100.0, 150.0]))]);
+    let spread = F::Def(
+        2,
+        vec![tag(b"Sprd")],
+        vec![(tag(b"SpMd"), F::Obj(tag(b"SpMd"), vec![(tag(b"PagR"), F::Shared(vec![page]))])), (tag(b"Chld"), F::Shared(vec![instance, layer]))],
+    );
+    let data = stream(vec![(
+        tag(b"DocR"),
+        F::Def(1, vec![tag(b"DocN")], vec![(tag(b"Chld"), F::Shared(vec![spread])), (tag(b"MpCh"), F::Shared(vec![F::Ref(7)]))]),
+    )]);
+    let imported = designcraft_affinity::import(&synth::container(&[("doc.dat", &data, Method::Zstd)], None)).unwrap();
+    let d = &imported.document;
+    d.check().unwrap();
+    let parent = &d.parents[0];
+    assert_eq!(parent.items.len(), 1);
+    assert!(d.layers.iter().any(|l| l.id == parent.items[0].layer), "the master's box has its layer");
+    assert!(d.layers.iter().any(|l| l.id == d.spreads[0].items[0].layer && l.name == "Text"));
+}
+
+#[test]
+fn a_layer_with_effects_becomes_a_group_that_keeps_them() {
+    let shadow = F::Obj(
+        tag(b"Shad"),
+        vec![
+            (tag(b"Enab"), F::Bool(true)),
+            (tag(b"Opac"), F::F64(0.5)),
+            (tag(b"Radi"), F::F64(2.0)),
+            (tag(b"Offs"), F::F64(10.0)),
+            (tag(b"Angl"), F::F64(std::f64::consts::FRAC_PI_2)),
+            (
+                tag(b"Colr"),
+                F::Obj(tag(b"RGBA"), vec![(tag(b"_col"), F::Struct([0.0f32, 0.0, 0.0, 1.0].iter().flat_map(|v| v.to_le_bytes()).collect()))]),
+            ),
+        ],
+    );
+    let layer = F::Def(
+        3,
+        vec![tag(b"Scop")],
+        vec![
+            (tag(b"Desc"), F::Str("Shadowed".into())),
+            (tag(b"Chld"), F::Shared(vec![rectangle(10, (0.0, 0.0), (50.0, 50.0))])),
+            (tag(b"FiEf"), F::Shared(vec![shadow])),
+        ],
+    );
+    let imported = designcraft_affinity::import(&canvas_with(vec![layer], None)).unwrap();
+    let d = &imported.document;
+    let group = d.spreads[0].items.iter().find(|i| i.name == "Shadowed").expect("the layer is a group");
+    assert!(group.effects.drop_shadow.on, "the layer's shadow is kept");
+    let Content::Group { items } = &group.content else { panic!("{:?}", group.content) };
+    assert_eq!(items[0].name, "Magenta box");
+}

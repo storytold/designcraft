@@ -155,7 +155,10 @@ pub(crate) fn story_runs(r: &mut Reader, story: ObjId, world: Affine) -> (Vec<Te
     let mut first_align = None;
     let mut total = 0usize;
     let mut placeholders = false;
-    let mut attribute_budget = Some(MAX_ATTRIBUTE_BYTES);
+    // A story's attributes come out of what the document's other stories left: many text nodes
+    // can share one story, and each keeps its own copy of the attributes.
+    let attributes_left = r.budget.attributes;
+    let mut attribute_budget = Some(MAX_ATTRIBUTE_BYTES.min(attributes_left));
     for block in s.objs(story, b"Blok") {
         let Some(glyphs) = s.obj(block, b"Glyp") else {
             r.warn("a text block without readable characters (left out)");
@@ -261,6 +264,9 @@ pub(crate) fn story_runs(r: &mut Reader, story: ObjId, world: Affine) -> (Vec<Te
         }
     }
     r.budget.chars = r.budget.chars.saturating_sub(total);
+    let story_limit = MAX_ATTRIBUTE_BYTES.min(attributes_left);
+    let attributes_used = story_limit - attribute_budget.unwrap_or(0).min(story_limit);
+    r.budget.attributes = attributes_left.saturating_sub(attributes_used);
     if placeholders {
         r.warn("text fields such as page numbers (left out of the text)");
     }
@@ -549,5 +555,50 @@ fn text_scale(r: &mut Reader, id: ObjId) -> Affine {
             Affine::IDENTITY
         }
         None => Affine::IDENTITY,
+    }
+}
+
+/// The integration tests' text documents, for the tests below.
+#[cfg(test)]
+#[path = "../tests/support/text_fixture.rs"]
+mod text_fixture;
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::text_fixture::{IDENTITY, attrs, block, document, run, utf8};
+    use super::*;
+    use crate::model::Affine;
+    use crate::stream::Tag;
+
+    /// Text nodes sharing one story each keep their own copy of its attributes, so the stories of a
+    /// document share one attribute budget: one per story alone would let a document multiply it.
+    #[test]
+    fn stories_share_one_attribute_budget_for_the_whole_document() {
+        let name = "A".repeat(200);
+        let bytes = document(vec![block(utf8("Hello"), vec![run(5, Some(attrs(&name, &name, 400, false, 12.0)))], &[0])], false, 72.0, IDENTITY);
+        let mut archive = crate::Archive::open(&bytes, crate::Limits::default()).unwrap();
+        let doc = archive.read("doc.dat").unwrap();
+        let s = crate::stream::parse(&doc).unwrap();
+        let story = s.objects.iter().position(|o| o.class == Tag::of(b"Stry")).unwrap();
+        let mut r = crate::model::Reader::new(&s, &mut archive, Affine::IDENTITY, 0);
+
+        let (runs, _) = story_runs(&mut r, story, Affine::IDENTITY);
+        assert_eq!(runs[0].family, name);
+        let cost = crate::model::Budget::FULL.attributes - r.budget.attributes;
+        assert!(cost >= 2 * name.len(), "a story pays for its font names ({cost})");
+
+        // Room for the story twice, not three times.
+        r.budget.attributes = 2 * cost + cost / 2;
+        for _ in 0..2 {
+            let (runs, _) = story_runs(&mut r, story, Affine::IDENTITY);
+            assert_eq!(runs[0].family, name);
+        }
+        assert!(r.warnings.keys().all(|w| !w.starts_with("text attribute budget exceeded")), "{:?}", r.warnings);
+        let (runs, _) = story_runs(&mut r, story, Affine::IDENTITY);
+        assert_eq!(runs[0].text, "Hello", "the characters stay");
+        assert!(runs[0].family.is_empty(), "the third copy's font names are over the document's budget");
+        assert!(r.warnings.keys().any(|w| w.starts_with("text attribute budget exceeded")), "{:?}", r.warnings);
+        assert_eq!(r.budget.attributes, 0);
     }
 }

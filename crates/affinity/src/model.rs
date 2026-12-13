@@ -478,6 +478,12 @@ const MAX_EMBED_DEPTH: usize = 4;
 const MAX_DOCUMENT_CHARS: usize = 16 << 20;
 /// Table cells of all tables together (each becomes a text object with its edge lines).
 const MAX_DOCUMENT_CELLS: usize = 1 << 18;
+/// Outline work of all outlines together, counted as [`crate::geometry`] counts it per outline
+/// (curve nodes, contours and operand visits; one outline may take 4 million).
+const MAX_DOCUMENT_GEOMETRY: usize = 32 << 20;
+/// Bytes of text attributes (font names, features, gradient stops) kept for all stories together;
+/// one story may keep 16 MiB.
+const MAX_DOCUMENT_ATTRIBUTE_BYTES: usize = 64 << 20;
 
 /// What a whole read may still use. Shared objects can be linked from many layers, and embedded
 /// documents are read with what their embedding document left, so linking or embedding the
@@ -492,10 +498,21 @@ pub(crate) struct Budget {
     pub(crate) chars: usize,
     /// Table cells ([`MAX_DOCUMENT_CELLS`] in all).
     pub(crate) cells: usize,
+    /// Outline work ([`MAX_DOCUMENT_GEOMETRY`] in all).
+    pub(crate) geometry: usize,
+    /// Bytes of text attributes ([`MAX_DOCUMENT_ATTRIBUTE_BYTES`] in all).
+    pub(crate) attributes: usize,
 }
 
 impl Budget {
-    pub(crate) const FULL: Budget = Budget { nodes: MAX_NODES, pixels: MAX_LAYER_PIXELS, chars: MAX_DOCUMENT_CHARS, cells: MAX_DOCUMENT_CELLS };
+    pub(crate) const FULL: Budget = Budget {
+        nodes: MAX_NODES,
+        pixels: MAX_LAYER_PIXELS,
+        chars: MAX_DOCUMENT_CHARS,
+        cells: MAX_DOCUMENT_CELLS,
+        geometry: MAX_DOCUMENT_GEOMETRY,
+        attributes: MAX_DOCUMENT_ATTRIBUTE_BYTES,
+    };
 }
 
 /// Read a document: archive, `doc.dat` and the model.
