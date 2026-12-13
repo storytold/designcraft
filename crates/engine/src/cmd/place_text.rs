@@ -3,7 +3,7 @@
 //! until the whole story fits (InDesign's Shift-click with a loaded text cursor).
 
 use designcraft_doc::{
-    CharacterStyle, Content, Document, ParaFormat, ParagraphStyle, SpreadRef, Story, StoryId, TextDirection, TextFileLink, TextSel,
+    CharacterStyle, Content, Document, ParaFormat, ParagraphStyle, SpreadRef, StartParagraph, Story, StoryId, TextDirection, TextFileLink, TextSel,
 };
 use designcraft_geom::Rect;
 use serde_json::{Value, json};
@@ -79,16 +79,19 @@ fn map_styles(
             s.based_on = Some(b.clone());
         }
     }
-    let n = imp.story.len();
-    imp.story.format_paras(0..n, |p| {
-        if let Some(m) = rename.get(&p.style) {
-            p.style = m.clone();
-        }
-    });
-    imp.story.format_chars(0..n, |f| {
-        if let Some(m) = rename.get(&f.style) {
-            f.style = m.clone();
-        }
+    // The story and every text inside it (table cells, footnotes).
+    imp.story.for_each_text_mut(&mut |s| {
+        let n = s.len();
+        s.format_paras(0..n, |p| {
+            if let Some(m) = rename.get(&p.style) {
+                p.style = m.clone();
+            }
+        });
+        s.format_chars(0..n, |f| {
+            if let Some(m) = rename.get(&f.style) {
+                f.style = m.clone();
+            }
+        });
     });
     rename
 }
@@ -126,11 +129,14 @@ fn add_styles(d: &mut Document, imp: &designcraft_textimport::Imported, conflict
     }
 }
 
-/// "Remove styles and formatting": every paragraph [Basic Paragraph], no local formatting.
+/// "Remove styles and formatting": every paragraph [Basic Paragraph], no local formatting, in the
+/// footnotes and table cells too.
 fn strip(story: &mut Story) {
-    let n = story.len();
-    story.format_paras(0..n, |p| *p = ParaFormat { table: p.table, ..Default::default() });
-    story.format_chars(0..n, |f| *f = Default::default());
+    story.for_each_text_mut(&mut |s| {
+        let n = s.len();
+        s.format_paras(0..n, |p| *p = ParaFormat { table: p.table, ..Default::default() });
+        s.format_chars(0..n, |f| *f = Default::default());
+    });
 }
 
 /// The story's whole text replaced by the import's (its frames stay).
@@ -197,21 +203,62 @@ pub(crate) fn reimport(
     Ok(imp.warnings)
 }
 
-/// Is the story overset in its frames, and how much text do its full frames hold (bytes, frames)?
+/// Is the story overset in its frames, how much text do its full frames hold (bytes, frames), and
+/// how many frames does the overset text start on its own (breaks, Start Paragraph options)?
+/// Last, how many table rows are set: they move on while the story stays cut at their table.
 /// A frame a column, frame or page break ends early is left out: it says nothing about how much
-/// a frame holds.
-fn fit(d: &Document, sid: StoryId) -> (Option<usize>, usize, usize) {
+/// a frame holds. So is one a Start Paragraph option ends early (#1209).
+fn fit(d: &Document, sid: StoryId) -> (Option<usize>, usize, usize, usize, usize) {
     let cs = designcraft_compose::compose_story(d, sid, &Default::default());
-    let text = d.story(sid).map_or("", |s| s.text.as_str());
+    let Some(story) = d.story(sid) else { return (cs.overset_at, 0, 0, 0, 0) };
+    let text = story.text.as_str();
+    let ranges = story.para_ranges();
+    let deleted = designcraft_compose::deleted_paras(story, &ranges);
+    let placed = |p: usize| !deleted.get(p).copied().unwrap_or(false);
+    let starts = |p: usize| placed(p) && story.paras.get(p).is_some_and(|pf| d.styles.resolve_para(pf).0.start_paragraph != StartParagraph::Anywhere);
+    // A frame's range stops before the paragraph's return; composing skips deleted paragraphs.
+    let moved_on = |end: usize| {
+        let next = if text.as_bytes().get(end) == Some(&b'\n') { end.saturating_add(1) } else { end };
+        next.checked_sub(1).is_some_and(|i| text.as_bytes().get(i) == Some(&b'\n'))
+            && (story.para_at(next)..story.paras.len()).find(|&p| placed(p)).is_some_and(starts)
+    };
     let (mut held, mut full) = (0, 0);
     for f in &cs.frames {
         let Some(shown) = text.get(f.range.clone()) else { continue };
-        if !shown.is_empty() && !shown.chars().any(designcraft_doc::is_break_char) {
+        if !shown.is_empty() && !shown.chars().any(designcraft_doc::is_break_char) && !moved_on(f.range.end) {
             held += shown.len();
             full += 1;
         }
     }
-    (cs.overset_at, held, full)
+    let forced = cs.overset_at.map_or(0, |at| {
+        let first = story.para_at(at);
+        // The paragraph the overset text starts with counts when it starts there.
+        let from = if at.checked_sub(1).is_none_or(|i| text.as_bytes().get(i) == Some(&b'\n')) { first } else { first.saturating_add(1) };
+        // Once per paragraph: after a break, its start option only fixes odd or even page parity.
+        let sent = (from..ranges.len())
+            .filter(|&p| starts(p) || (placed(p) && designcraft_compose::previous_visible_break(d, story, &ranges, &deleted, p).is_some()))
+            .count();
+        // A break inside a paragraph moves the rest of it.
+        let inside: usize = (first..ranges.len())
+            .filter(|&p| placed(p))
+            .filter_map(|p| Some((p, ranges.get(p)?.clone())))
+            .map(|(p, r)| {
+                let Some(t) = text.get(r.clone()) else { return 0 };
+                let last = t.char_indices().next_back().map(|(i, _)| i);
+                t.char_indices()
+                    .filter(|&(i, c)| {
+                        designcraft_doc::is_break_char(c)
+                            && Some(i) != last
+                            && r.start.saturating_add(i) >= at
+                            && designcraft_compose::visible_break(d, story, p, r.start.saturating_add(i)).is_some()
+                    })
+                    .count()
+            })
+            .sum();
+        sent.saturating_add(inside)
+    });
+    let rows = cs.frames.iter().flat_map(|f| &f.tables).map(|t| t.rows.len()).sum();
+    (cs.overset_at, held, full, forced, rows)
 }
 
 /// The frames autoflow sets on a page: one per column inside the margins, in the order a story
@@ -233,11 +280,13 @@ fn same_rect(a: Rect, b: Rect) -> bool {
 }
 
 /// Thread new frames until the story fits: first into the columns after the last frame's column
-/// on its page (when it sits in one), then one frame per column on each page it adds. With
-/// `primary` (Smart Text Reflow of the primary text frame), each added page gets one frame on the
-/// live area with the page's columns instead. Empty frames it made at the end of the thread are
-/// removed again, except the first on a page it didn't add; a page it added that holds only such
-/// a frame goes with it. Returns pages added.
+/// on its page (when it sits in one), then one frame per column on each page that follows it,
+/// whatever else the page holds, and on each page it adds at the end of the document, as InDesign
+/// does. With `primary` (Smart Text Reflow of the primary text frame), pages are added right after
+/// the last frame's page, each with one frame on the live area with the page's columns instead.
+/// Empty frames it made at the end of the thread are removed again; a page it added that holds
+/// only such a frame goes with it. Returns pages added.
+/// Text no page can hold (a table row or inline graphic taller than the column) stays overset.
 /// A story on a parent spread doesn't autoflow: its frames thread only on that parent. Errors
 /// name `cmd`, the command that autoflows.
 pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &str, primary: bool) -> Result<usize> {
@@ -248,17 +297,27 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
     let (dir, story_vertical) = d.story(sid).map(|s| (s.direction, s.vertical)).ok_or_else(|| bad(cmd, "no such story"))?;
     // One frame per page: on the live area, its columns those of the page.
     let vertical = story_vertical || primary;
+    let flow = Flow { dir, vertical, primary };
     let mut added = 0;
     let mut made = Vec::new();
     let mut new_pages = Vec::new();
     let mut first = true;
+    // The next page of the document autoflow may set frames on; it only moves forward.
+    let mut following = 0;
+    // How far the text had got when pages were last added, and how often in a row it got no further.
+    let (mut reached, mut stalled) = (None, 0);
+    let mut capped = false;
+    // The most pages to add at once. It starts small, so text that fits on no page costs only a few,
+    // and grows fourfold while the text gets further.
+    let mut batch = 3_usize;
     loop {
-        let (overset, held, full) = fit(d, sid);
+        let (overset, held, full, forced, rows) = fit(d, sid);
         let Some(at) = overset else { break };
         let len = d.story(sid).map_or(0, |s| s.len());
-        // Frames still needed at the rate the full ones are filled (at least one); with no full
-        // frame to go by yet, one more.
-        let want = held.checked_div(full).map_or(1, |per_frame| len.saturating_sub(at).div_ceil(per_frame.max(1))).max(1);
+        // Frames still needed at the rate the full ones are filled, plus one per frame the text
+        // starts on its own (at least one); with neither to go by yet, one more.
+        let rate = held.checked_div(full).map_or(0, |per_frame| len.saturating_sub(at).div_ceil(per_frame.max(1)));
+        let want = rate.saturating_add(forced).max(1);
         let last = *d.story(sid).and_then(|s| s.frames.last()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
         let page = d.page_of_item(last).unwrap_or(d.page_count().saturating_sub(1));
         let layer = d.default_layer();
@@ -267,32 +326,47 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
             let rects = flow_rects(d, dir, vertical, page);
             let next = d.item(last).and_then(|it| rects.iter().position(|r| same_rect(*r, it.bounds()))).map_or(rects.len(), |k| k + 1);
             if let (Some(rest), Some((si, _))) = (rects.get(next..).filter(|r| !r.is_empty()), d.page_loc(page)) {
-                for r in rest.iter().take(want) {
+                // Whole pages: an estimate that stops inside one would leave its later columns out
+                // of the thread for good. The cleanup below takes the frames the text doesn't reach.
+                for r in rest {
                     prev = add_flow_frame(d, si, *r, layer, prev)?;
                     made.push(prev);
                 }
                 continue;
             }
         }
-        if added >= max_pages {
-            return Err(bad(cmd, format!("autoflow stopped after {max_pages} pages")));
-        }
-        let per_page = if vertical { 1 } else { d.page(page).map_or(1, |p| p.column_rects().len().max(1)) };
-        let pages = want.div_ceil(per_page).clamp(1, max_pages - added);
-        let parent = d.page_loc(page).and_then(|(si, pi)| d.spreads[si].pages[pi].parent);
-        new_pages.extend(d.insert_pages(Some(page), pages, parent)?);
-        for pg in page + 1..=page + pages {
-            let (si, pi) = d.page_loc(pg).ok_or_else(|| bad(cmd, "page insert failed"))?;
-            let columns = d.spreads[si].pages[pi].columns.clone();
-            for r in flow_rects(d, dir, vertical, pg) {
-                prev = add_flow_frame(d, si, r, layer, prev)?;
-                made.push(prev);
-                if primary && let Some(tf) = d.item_mut(prev).and_then(|it| it.text_frame_mut()) {
-                    tf.options.columns = columns.count.max(1);
-                    tf.options.gutter = columns.gutter;
+        following = following.max(page + 1);
+        if !primary && following < d.page_count() {
+            let mut left = want;
+            while left > 0 && following < d.page_count() {
+                let Some((si, _)) = d.page_loc(following) else { break };
+                for r in flow_rects(d, dir, vertical, following) {
+                    prev = add_flow_frame(d, si, r, layer, prev)?;
+                    made.push(prev);
+                    left = left.saturating_sub(1);
                 }
+                following += 1;
             }
+            continue;
         }
+        // The pages added here are all alike: once several take nothing more, none will. More than
+        // one try, as a Start Paragraph option can skip a page.
+        let before = reached.replace((at, rows));
+        stalled = if before == Some((at, rows)) { stalled + 1 } else { 0 };
+        if before.is_some() && stalled == 0 {
+            batch = batch.saturating_mul(4);
+        }
+        if stalled >= 3 {
+            break;
+        }
+        if added >= max_pages {
+            capped = true;
+            break;
+        }
+        // Past the following pages, `page` is the document's last: autoflow adds pages at its end.
+        let per_page = if vertical { 1 } else { d.page(page).map_or(1, |p| p.column_rects().len().max(1)) };
+        let pages = if stalled > 0 { 1 } else { want.div_ceil(per_page).clamp(1, batch.min(max_pages - added)) };
+        new_pages.extend(add_flow_pages(d, page, pages, flow, prev, &mut made, cmd)?);
         added += pages;
     }
     let cs = designcraft_compose::compose_story(d, sid, &Default::default());
@@ -304,22 +378,87 @@ pub(crate) fn autoflow(d: &mut Document, sid: StoryId, max_pages: usize, cmd: &s
         }
         let page = d.page_of_item(f);
         if d.page_of_item(*before) != page {
-            // The first frame on its page: the estimate added more pages than the text needs.
-            // Drop the page too when autoflow added it and the frame is all it holds.
-            let Some(pg) = page.filter(|pg| d.page(*pg).is_some_and(|p| new_pages.contains(&p.id))) else { break };
-            let alone = d.spreads.iter().flat_map(|sp| sp.items.iter()).all(|it| it.id == f || d.page_of_item(it.id) != Some(pg));
-            if !alone {
-                break;
+            // The first frame on its page: the estimate asked for more pages than the text needs.
+            // Drop the page too when autoflow added it and the frame is all it holds; a page the
+            // document had keeps whatever else is on it.
+            match page.filter(|pg| d.page(*pg).is_some_and(|p| new_pages.contains(&p.id))) {
+                Some(pg) => {
+                    let alone = d.spreads.iter().flat_map(|sp| sp.items.iter()).all(|it| it.id == f || d.page_of_item(it.id) != Some(pg));
+                    if !alone {
+                        break;
+                    }
+                    d.remove_item(f)?;
+                    d.delete_pages(&[pg])?;
+                    added = added.saturating_sub(1);
+                }
+                None => {
+                    d.remove_item(f)?;
+                }
             }
-            d.remove_item(f)?;
-            d.delete_pages(&[pg])?;
-            added = added.saturating_sub(1);
         } else {
             d.remove_item(f)?;
         }
         made.pop();
     }
+    // Not an error when the text left over fits on no page: one big first estimate can spend every
+    // page on such text. Pages cut for parity are gone by now too, so `added` can't tell the two
+    // apart: try some more pages, as many as the stall limit above, on a copy.
+    if capped
+        && let (Some(at), _, _, _, rows) = fit(d, sid)
+        && {
+            let mut probe = d.clone();
+            let prev = *probe.story(sid).and_then(|s| s.frames.last()).ok_or_else(|| bad(cmd, "the story has no frame"))?;
+            // Where autoflow itself would add them: pages after the last frame may be of another size.
+            let end = probe.page_count().saturating_sub(1);
+            let page = if primary { probe.page_of_item(prev).unwrap_or(end) } else { end };
+            add_flow_pages(&mut probe, page, 3, flow, prev, &mut Vec::new(), cmd)?;
+            let (overset, _, _, _, more_rows) = fit(&probe, sid);
+            overset.is_none_or(|a| a > at || more_rows > rows)
+        }
+    {
+        return Err(bad(cmd, format!("autoflow stopped after {max_pages} pages")));
+    }
     Ok(added)
+}
+
+/// How autoflow sets the frames of a page.
+#[derive(Clone, Copy)]
+struct Flow {
+    dir: TextDirection,
+    /// One frame on the live area, not one per column.
+    vertical: bool,
+    /// The frames take the page's columns.
+    primary: bool,
+}
+
+/// Insert `pages` pages after `page`, each with the frames autoflow sets on a page, threaded
+/// after `prev` and listed in `made`. Returns the new pages.
+fn add_flow_pages(
+    d: &mut Document,
+    page: usize,
+    pages: usize,
+    flow: Flow,
+    mut prev: designcraft_doc::ItemId,
+    made: &mut Vec<designcraft_doc::ItemId>,
+    cmd: &str,
+) -> Result<Vec<designcraft_doc::PageId>> {
+    let Flow { dir, vertical, primary } = flow;
+    let layer = d.default_layer();
+    let parent = d.page_loc(page).and_then(|(si, pi)| d.spreads[si].pages[pi].parent);
+    let new = d.insert_pages(Some(page), pages, parent)?;
+    for pg in page + 1..=page + pages {
+        let (si, pi) = d.page_loc(pg).ok_or_else(|| bad(cmd, "page insert failed"))?;
+        let columns = d.spreads[si].pages[pi].columns.clone();
+        for r in flow_rects(d, dir, vertical, pg) {
+            prev = add_flow_frame(d, si, r, layer, prev)?;
+            made.push(prev);
+            if primary && let Some(tf) = d.item_mut(prev).and_then(|it| it.text_frame_mut()) {
+                tf.options.columns = columns.count.max(1);
+                tf.options.gutter = columns.gutter;
+            }
+        }
+    }
+    Ok(new)
 }
 
 fn add_flow_frame(
@@ -390,6 +529,8 @@ pub(super) fn place_text(
             if blank && let (Some(first), Some(p)) = (imp.story.paras.first(), story.paras.get_mut(p0)) {
                 *p = ParaFormat { table: p.table, ..first.clone() };
             }
+            let ins_len = end.saturating_sub(r.start);
+            d.adjust_text_ranges(t.story, r, ins_len);
             sel.text = Some(TextSel { anchor: end, focus: end, ..t });
             if link.is_some() {
                 warnings.push("not linked: a linked text file fills a whole story, not an insertion point".into());
@@ -424,6 +565,7 @@ pub(super) fn place_text(
                 }
                 None => return Err(bad("file.place", "no such frame")),
             };
+            d.prune_story_text_ranges(sid);
             let story = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
             fill(story, &imp.story);
             story.file_link = link.as_deref().map(|path| text_link(path, bytes, before, map.clone(), conflict, remove, story));
@@ -436,184 +578,50 @@ pub(super) fn place_text(
     })
 }
 
+/// A minimal Word package for tests: the document and its styles, with the content types and
+/// relationships that tell a reader where those parts are.
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn place_text_file_with_autoflow() {
-        let dir = std::env::temp_dir().join(format!("dc-place-text-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("long.txt");
-        let para = "The quick brown fox jumps over the lazy dog, again and again, to fill the page. ".repeat(12);
-        std::fs::write(&path, vec![para.as_str(); 60].join("\n")).unwrap();
-        let mut s = Session::new();
-        s.execute("file.new", &json!({"pages": 1})).unwrap();
-        let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "autoflow": true})).unwrap();
-        assert!(r["pagesAdded"].as_u64().unwrap() >= 2, "{r}");
-        assert_eq!(r["overset"], false);
-        let d = &s.doc().unwrap().doc;
-        let sid = StoryId(r["story"].as_u64().unwrap());
-        assert_eq!(d.story(sid).unwrap().frames.len(), d.page_count());
-        assert_eq!(d.story(sid).unwrap().paras.len(), 60);
-        // Into the insertion point of another frame.
-        let fr = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "Start  end"})).unwrap();
-        let sid2 = fr["story"].as_u64().unwrap();
-        s.execute("text.select", &json!({"story": sid2, "anchor": 6, "focus": 6})).unwrap();
-        let small = dir.join("small.rtf");
-        std::fs::write(&small, br"{\rtf1 {\b middle}}").unwrap();
-        s.execute("file.place", &json!({"path": small.to_string_lossy()})).unwrap();
-        let st = s.doc().unwrap().doc.story(StoryId(sid2)).unwrap().clone();
-        assert_eq!(st.text, "Start middle end");
-        assert_eq!(st.format_after(6).over.font_style.as_deref(), Some("Bold"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn autoflow_sets_one_frame_per_column() {
-        // Regression (#625): autoflow set one frame across the margins, over the gutter.
-        let dir = std::env::temp_dir().join(format!("dc-place-columns-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("long.txt");
-        let para = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(12);
-        std::fs::write(&path, vec![para.as_str(); 40].join("\n")).unwrap();
-        for binding in ["leftToRight", "rightToLeft"] {
-            let mut s = Session::new();
-            s.execute("file.new", &json!({"preset": "Letter", "pages": 1, "columns": 2, "gutter": 18, "margins": 54})).unwrap();
-            s.execute("layout.documentSetup", &json!({"binding": binding})).unwrap();
-            let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "page": 1, "autoflow": true})).unwrap();
-            assert_eq!(r["overset"], false, "{r}");
-            let d = &s.doc().unwrap().doc;
-            let frames = &d.story(StoryId(r["story"].as_u64().unwrap())).unwrap().frames;
-            assert!(d.page_count() >= 3, "{binding}: {r}");
-            // Two frames on every page but maybe the last, in column order, each on its column.
-            assert!(frames.len() > 2 * (d.page_count() - 1), "{binding}: {} frames", frames.len());
-            for (i, f) in frames.iter().enumerate() {
-                let page = d.page_of_item(*f).unwrap();
-                assert_eq!(page, i / 2, "{binding}: frame {i}");
-                let mut cols = d.page(page).unwrap().column_rects();
-                if binding == "rightToLeft" {
-                    cols.reverse();
-                }
-                assert_eq!(d.item(*f).unwrap().bounds(), cols[i % 2], "{binding}: frame {i}");
-            }
-        }
-        // One column: one frame on the live area per page, as before.
-        let mut s = Session::new();
-        s.execute("file.new", &json!({"preset": "Letter", "pages": 1, "margins": 54})).unwrap();
-        let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "page": 1, "autoflow": true})).unwrap();
-        let d = &s.doc().unwrap().doc;
-        let frames = &d.story(StoryId(r["story"].as_u64().unwrap())).unwrap().frames;
-        assert_eq!(frames.len(), d.page_count());
-        for f in frames {
-            assert_eq!(d.item(*f).unwrap().bounds(), d.page(d.page_of_item(*f).unwrap()).unwrap().margin_rect());
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Autoflow follows dragged column guides: one frame per dragged column, on the first page and
-    /// on every page it adds.
-    #[test]
-    fn autoflow_sets_frames_on_dragged_columns() {
-        let dir = std::env::temp_dir().join(format!("dc-place-dragged-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("long.txt");
-        std::fs::write(&path, vec!["Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(12); 40].join("\n")).unwrap();
-        let mut s = Session::new();
-        s.execute("file.new", &json!({"preset": "Letter", "pages": 1, "columns": 2, "gutter": 18, "margins": 54})).unwrap();
-        // The margin box is 504 pt wide; the gutter is dragged left. There is no command for
-        // dragging a column guide yet, so set what an import would leave, on the parent.
-        let dragged = designcraft_doc::Columns { count: 2, gutter: 18.0, positions: Some(vec![0.0, 150.0, 170.0, 504.0]) };
-        s.edit(|d, _| {
-            for pg in &mut std::sync::Arc::make_mut(&mut d.parents[0]).pages {
-                pg.columns = dragged.clone();
-            }
-            d.sync_parent_margins();
-            Ok(())
-        })
-        .unwrap();
-        let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "page": 1, "autoflow": true})).unwrap();
-        assert_eq!(r["overset"], false, "{r}");
-        let d = &s.doc().unwrap().doc;
-        assert!(d.page_count() >= 3, "{r}");
-        let frames = &d.story(StoryId(r["story"].as_u64().unwrap())).unwrap().frames;
-        assert!(frames.len() > 2 * (d.page_count() - 1), "{} frames", frames.len());
-        for (i, f) in frames.iter().enumerate() {
-            let page = d.page_of_item(*f).unwrap();
-            assert_eq!(page, i / 2, "frame {i}");
-            let m = d.page(page).unwrap().margin_rect();
-            let (x0, x1) = [(0.0, 150.0), (170.0, 504.0)][i % 2];
-            assert_eq!(d.item(*f).unwrap().bounds(), Rect::new(m.x0 + x0, m.y0, m.x0 + x1, m.y1), "frame {i}");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn autoflow_keeps_the_frame_the_user_drew() {
-        let dir = std::env::temp_dir().join(format!("dc-place-drawn-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("long.txt");
-        std::fs::write(&path, vec!["Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(12); 30].join("\n")).unwrap();
-        let mut s = Session::new();
-        s.execute("file.new", &json!({"preset": "Letter", "pages": 1, "columns": 2, "gutter": 18, "margins": 54})).unwrap();
-        let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "rect": [100, 100, 400, 300], "autoflow": true})).unwrap();
-        assert_eq!(r["overset"], false, "{r}");
-        let d = &s.doc().unwrap().doc;
-        let frames = &d.story(StoryId(r["story"].as_u64().unwrap())).unwrap().frames;
-        assert_eq!(d.item(frames[0]).unwrap().bounds(), Rect::new(100.0, 100.0, 400.0, 300.0));
-        let cols = d.page(1).unwrap().column_rects();
-        assert_eq!(d.page_of_item(frames[1]), Some(1));
-        assert_eq!(d.item(frames[1]).unwrap().bounds(), cols[0]);
-        assert_eq!(d.item(frames[2]).unwrap().bounds(), cols[1]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn autoflow_adds_only_the_pages_breaks_ask_for() {
-        // Regression (#262): a frame a break ends early made autoflow take it for a frame that
-        // holds a few characters, and add a page per few characters left (33 for this text).
-        let dir = std::env::temp_dir().join(format!("dc-place-breaks-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        for (name, rtf, pages) in [
-            ("lead.rtf", r"{\rtf1 \page\par A Short Heading\par First short paragraph.\par Second short paragraph.\par}", 2),
-            ("each.rtf", r"{\rtf1 One\par\page\par Two\par\page\par Three\par\page\par Four\par}", 4),
-        ] {
-            let path = dir.join(name);
-            std::fs::write(&path, rtf).unwrap();
-            let mut s = Session::new();
-            s.execute("file.new", &json!({"pages": 1})).unwrap();
-            let r = s.execute("file.place", &json!({"path": path.to_string_lossy(), "autoflow": true})).unwrap();
-            assert_eq!(r["overset"], false, "{name}: {r}");
-            let d = &s.doc().unwrap().doc;
-            assert_eq!(d.page_count(), pages, "{name}: {r}");
-            assert_eq!(d.story(StoryId(r["story"].as_u64().unwrap())).unwrap().frames.len(), pages, "{name}");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn autoflow_adds_the_pages_odd_and_even_page_breaks_ask_for() {
-        // From page 1, an odd page break needs pages 2 and 3 (2 stays empty), an even one page 2.
-        // A frame such a break ends early holds few characters; taken for a full frame, it made
-        // autoflow add a page per few characters left.
-        use designcraft_doc::{EVEN_PAGE_BREAK, ODD_PAGE_BREAK, build::NewDocument};
-        for (brk, added) in [(ODD_PAGE_BREAK, 2), (EVEN_PAGE_BREAK, 1)] {
-            let mut d = Document::new(&NewDocument { pages: 1, facing_pages: false, primary_text_frame: true, ..Default::default() });
-            let sid = d.settings.primary_story.unwrap();
-            d.story_mut(sid).unwrap().insert(
-                0,
-                &format!(
-                    "a{brk}
-{}",
-                    "word ".repeat(200)
-                ),
-            );
-            assert_eq!(autoflow(&mut d, sid, 50, "file.place", false).unwrap(), added, "{brk:?}");
-            assert_eq!(d.page_count(), added + 1, "{brk:?}");
-            assert_eq!(designcraft_compose::compose_story(&d, sid, &Default::default()).overset_at, None, "{brk:?}");
-        }
-    }
+pub(crate) fn word_package(document: &str, styles: &str) -> Vec<u8> {
+    word_package_with_footnotes(document, styles, "")
 }
+
+/// [`word_package`] with a footnotes part, when `footnotes` isn't empty.
+#[cfg(test)]
+pub(crate) fn word_package_with_footnotes(document: &str, styles: &str, footnotes: &str) -> Vec<u8> {
+    use std::io::Write;
+    const CONTENT_TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#;
+    const ROOT_RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    const DOCUMENT_RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
+    // The footnotes part, and what points to it, only when there are footnotes.
+    let (types, rels) = if footnotes.is_empty() {
+        (CONTENT_TYPES.to_owned(), DOCUMENT_RELS.to_owned())
+    } else {
+        (
+            CONTENT_TYPES.replace("</Types>", r#"<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/></Types>"#),
+            DOCUMENT_RELS.replace("</Relationships>", r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>"#),
+        )
+    };
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default();
+    for (n, c) in [
+        ("[Content_Types].xml", types.as_str()),
+        ("_rels/.rels", ROOT_RELS),
+        ("word/_rels/document.xml.rels", rels.as_str()),
+        ("word/document.xml", document),
+        ("word/styles.xml", styles),
+        ("word/footnotes.xml", footnotes),
+    ] {
+        if c.is_empty() {
+            continue;
+        }
+        w.start_file(n, o).unwrap();
+        w.write_all(c.as_bytes()).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod place_pdf_tests {
@@ -747,6 +755,97 @@ mod reflow_tests {
         assert_eq!(s.doc().unwrap().doc.page_count(), 1);
     }
 
+    /// A primary story whose rows are `rows`, as a table, with Smart Text Reflow off until it is one.
+    fn primary_table(rows: &str) -> (Session, designcraft_doc::StoryId) {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"preset": "A4", "pages": 1, "primaryTextFrame": true})).unwrap();
+        let sid = s.doc().unwrap().doc.settings.primary_story.expect("primary story");
+        s.execute("prefs.set", &json!({"smartTextReflow": false})).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("text.insert", &json!({"text": rows})).unwrap();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": rows.len()})).unwrap();
+        s.execute("table.convertFromText", &json!({})).unwrap();
+        s.execute("prefs.set", &json!({"smartTextReflow": true})).unwrap();
+        (s, sid)
+    }
+
+    /// Edits that leave the story as it is: each one runs Smart Text Reflow again.
+    fn pages_after_edits(s: &mut Session) -> [usize; 3] {
+        [(); 3].map(|()| {
+            s.execute("frame.create", &json!({"rect": [0, 0, 20, 20], "content": "unassigned"})).unwrap();
+            s.doc().unwrap().doc.page_count()
+        })
+    }
+
+    #[test]
+    fn smart_text_reflow_adds_no_pages_for_a_row_no_page_can_hold() {
+        let tall = "word ".repeat(1500);
+        for header in [false, true] {
+            let (mut s, sid) = primary_table(&format!("Head\tB\n{tall}\tshort\nAfter\trow"));
+            if header {
+                let table = *s.doc().unwrap().doc.story(sid).unwrap().tables.keys().next().unwrap();
+                s.execute("table.convertRowsToHeader", &json!({"story": sid.0, "table": table, "row": 0})).unwrap();
+            }
+            assert_eq!(pages_after_edits(&mut s), [1; 3], "header: {header}");
+            let d = &s.doc().unwrap().doc;
+            assert_eq!(d.story(sid).unwrap().frames.len(), 1, "header: {header}");
+            d.check().unwrap();
+        }
+    }
+
+    #[test]
+    fn smart_text_reflow_adds_no_pages_for_a_graphic_no_page_can_hold() {
+        // A long tail makes the first estimate ask for every page autoflow may add.
+        for tail in ["After".to_owned(), "word ".repeat(1000)] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 1, "primaryTextFrame": true})).unwrap();
+            let sid = s.doc().unwrap().doc.settings.primary_story.expect("primary story");
+            s.execute("prefs.set", &json!({"smartTextReflow": false})).unwrap();
+            s.execute("text.select", &json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+            s.execute("text.insert", &json!({"text": format!("Before\n{tail}")})).unwrap();
+            let g = s.execute("frame.create", &json!({"rect": [0, 0, 100, 2000], "content": "unassigned"})).unwrap()["id"].as_u64().unwrap();
+            s.execute("anchored.insert", &json!({"ids": [g], "story": sid.0, "pos": 7, "position": "inline"})).unwrap();
+            s.execute("prefs.set", &json!({"smartTextReflow": true})).unwrap();
+            assert_eq!(pages_after_edits(&mut s), [1; 3], "tail: {} bytes", tail.len());
+            // Each edit runs autoflow on a copy: the pages it tries and removes again must be few.
+            // Every page and frame it adds takes an id.
+            let mut d = s.doc().unwrap().doc.as_ref().clone();
+            let before = d.next_id;
+            super::autoflow(&mut d, sid, 500, "test", true).unwrap();
+            assert!(d.next_id - before < 40, "ids used by one edit: {}", d.next_id - before);
+            s.doc().unwrap().doc.check().unwrap();
+        }
+    }
+
+    /// Pages skipped for odd or even breaks are removed again, which leaves the count under the
+    /// limit: text that more pages would take is still an error.
+    #[test]
+    fn autoflow_at_its_page_limit_errs_while_more_pages_would_take_text() {
+        for (brk, max) in [(designcraft_doc::story::EVEN_PAGE_BREAK, 2), (designcraft_doc::story::ODD_PAGE_BREAK, 1)] {
+            let mut s = Session::new();
+            s.execute("file.new", &json!({"pages": 1})).unwrap();
+            let f = s.execute("frame.create", &json!({"rect": [72, 72, 300, 400], "content": "text"})).unwrap();
+            let sid = designcraft_doc::StoryId(f["story"].as_u64().unwrap());
+            let text = ["one", "two", "three", "four"].join(&format!("{brk}\n"));
+            s.execute("text.insert", &json!({"text": text})).unwrap();
+            let mut d = s.doc().unwrap().doc.as_ref().clone();
+            let got = super::autoflow(&mut d, sid, max, "test", false);
+            assert!(got.is_err(), "{brk:?}, limit {max}: {got:?}");
+        }
+    }
+
+    /// A table's rows move on while the story stays cut at the table itself: that is progress.
+    #[test]
+    fn smart_text_reflow_flows_a_long_table_to_its_end() {
+        let rows: Vec<String> = (0..400).map(|i| format!("Row {i}\tvalue")).collect();
+        let (mut s, sid) = primary_table(&rows.join("\n"));
+        // One edit takes the table to its end.
+        s.execute("frame.create", &json!({"rect": [0, 0, 20, 20], "content": "unassigned"})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        assert!(d.page_count() > 5, "{}", d.page_count());
+        assert!(designcraft_compose::compose_story(d, sid, &Default::default()).overset_at.is_none());
+    }
+
     /// Placing text into the primary frame adds only the pages the text needs, also when a wrap
     /// leaves page 1 little room or the text ends at a page boundary (#1165).
     #[test]
@@ -816,7 +915,6 @@ mod pdf_page_tests {
     }
 
     fn word_file() -> Vec<u8> {
-        use std::io::Write;
         const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
         let styles = format!(
             r#"<w:styles {W}><w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
@@ -827,13 +925,7 @@ mod pdf_page_tests {
             r#"<w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Head</w:t></w:r></w:p>
             <w:p><w:pPr><w:pStyle w:val="Body"/></w:pPr><w:r><w:t>Text</w:t></w:r></w:p></w:body></w:document>"#
         );
-        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        let o = zip::write::SimpleFileOptions::default();
-        for (n, c) in [("word/document.xml", doc), ("word/styles.xml", styles)] {
-            w.start_file(n, o).unwrap();
-            w.write_all(c.as_bytes()).unwrap();
-        }
-        w.finish().unwrap().into_inner()
+        super::word_package(&doc, &styles)
     }
 
     #[test]
@@ -876,19 +968,13 @@ mod pdf_page_tests {
     #[test]
     fn word_normal_comes_in_as_its_own_style() {
         // Regression (#722): Normal's formatting (over Word's document defaults) was dropped.
-        use std::io::Write;
         const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
         let styles = format!(
             r#"<w:styles {W}><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>
             <w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="Georgia"/><w:sz w:val="26"/></w:rPr></w:style></w:styles>"#
         );
         let doc = format!(r#"<w:document {W}><w:body><w:p><w:r><w:t>Plain</w:t></w:r></w:p></w:body></w:document>"#);
-        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        for (n, c) in [("word/document.xml", doc), ("word/styles.xml", styles)] {
-            w.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
-            w.write_all(c.as_bytes()).unwrap();
-        }
-        let b64 = crate::cmd::base64_encode(&w.finish().unwrap().into_inner());
+        let b64 = crate::cmd::base64_encode(&super::word_package(&doc, &styles));
         let basic = designcraft_doc::story::BASIC_PARAGRAPH;
         let placed = |s: &Session, story: &serde_json::Value| {
             let d = &s.doc().unwrap().doc;

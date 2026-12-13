@@ -195,8 +195,8 @@ fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6
 }
 
-fn find<'a>(items: &'a [std::sync::Arc<Item>], name: &str) -> &'a Item {
-    items.iter().find(|i| i.name == name).unwrap_or_else(|| panic!("no item {name}"))
+fn find<'a>(items: impl IntoIterator<Item = &'a std::sync::Arc<Item>>, name: &str) -> &'a Item {
+    items.into_iter().find(|i| i.name == name).unwrap_or_else(|| panic!("no item {name}"))
 }
 
 #[test]
@@ -790,8 +790,8 @@ fn photo_pixel(imported: &designcraft_affinity::Imported) -> [u8; 4] {
     let d = &imported.document;
     let it = d.spreads[0].items.iter().find(|i| i.name == "Photo").unwrap();
     let Content::Graphic(g) = &it.content else { panic!("an image") };
-    let png = &d.assets[&g.asset].data;
-    image::load_from_memory(png).unwrap().to_rgba8().get_pixel(8, 8).0
+    let png = d.assets[&g.asset].data.load().unwrap();
+    image::load_from_memory(&png).unwrap().to_rgba8().get_pixel(8, 8).0
 }
 
 #[test]

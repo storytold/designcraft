@@ -30,7 +30,11 @@ fn main() {
     if lines.first().is_none_or(|l| l.get("empty").is_none()) {
         let _ = app.run("file.newSample", serde_json::json!({}));
     }
+    // The craft UI framework's runtime goes on the context before its first pass, as the desktop shell does.
+    let ctx = egui::Context::default();
+    app.install_framework(&ctx);
     let mut harness = egui_kittest::Harness::builder()
+        .with_context(ctx)
         .with_size(egui::vec2(1440.0, 900.0))
         .with_step_dt(1.0 / 60.0)
         .with_pixels_per_point(2.0)
@@ -93,7 +97,8 @@ fn main() {
 /// windowed app's raw-input hook does.
 fn step(harness: &mut egui_kittest::Harness<'_, DesignApp>) {
     let mut raw = std::mem::take(harness.input_mut());
-    harness.state_mut().raw_input_hook(&mut raw);
+    let ctx = harness.ctx.clone();
+    harness.state_mut().raw_input_hook(&ctx, &mut raw);
     *harness.input_mut() = raw;
     harness.step();
 }

@@ -180,7 +180,15 @@ impl Parser<'_> {
             }
             self.spend(1)?;
             let tag = if tagged { Tag(self.c.u32()?) } else { Tag(0) };
-            let v = if t & 0x80 != 0 { self.array(code, class)? } else { self.scalar(code, tagged, class)? };
+            // Objects nest; everything else is a leaf. Nested objects recurse through the small
+            // `object` and `objects` only, not the large frames of `scalar` and `array`: hostile
+            // nesting to `MAX_DEPTH` must fit a thread's stack in every build.
+            let v = match (t & 0x80 != 0, code) {
+                (false, 0x30..=0x32) => self.object(code, tagged, class)?,
+                (true, 0x30..=0x32) => self.objects(code, class)?,
+                (true, _) => self.array(code, class)?,
+                (false, _) => self.scalar(code, tagged, class)?,
+            };
             out.push((tag, v));
         }
         self.depth -= 1;
@@ -200,6 +208,54 @@ impl Parser<'_> {
         Ok(Value::Floats(v))
     }
 
+    /// An object field: positional (0x30), shared (0x31) or inline (0x32).
+    fn object(&mut self, code: u8, tagged: bool, class: Tag) -> Result<Value, Error> {
+        match code {
+            0x30 => {
+                let fields = self.fields(false, class)?;
+                let id = self.push(Object { class, kind: Kind::Positional, chain: Vec::new(), fields })?;
+                Ok(Value::Obj(Some(id)))
+            }
+            _ if !tagged => Err(Error::Malformed("object without a field tag")),
+            0x31 => self.shared(),
+            _ => self.inline(None),
+        }
+    }
+
+    /// An array of objects (see [`Self::object`]); inline ones share one class, given once.
+    fn objects(&mut self, code: u8, class: Tag) -> Result<Value, Error> {
+        let n = self.count(1)?;
+        let inline_class = if code == 0x32 {
+            let c = Tag(self.c.u32()?);
+            self.c.u16()?;
+            Some(c)
+        } else {
+            None
+        };
+        let mut v = self.vec(n)?;
+        for _ in 0..n {
+            v.push(match inline_class {
+                Some(c) => self.inline(Some(c))?,
+                None => self.object(code, true, class)?,
+            });
+        }
+        Ok(Value::Array(v))
+    }
+
+    /// A flags field: up to 64 bits, little-endian.
+    fn flags(&mut self) -> Result<Value, Error> {
+        let c = &mut self.c;
+        c.u16()?;
+        let n = usize::from(c.u8()?);
+        if n > 8 {
+            return Err(Error::Malformed("flags wider than 64 bits"));
+        }
+        let mut b = [0u8; 8];
+        b.get_mut(..n).ok_or(Error::Malformed("flags"))?.copy_from_slice(c.take(n)?);
+        Ok(Value::Flags(u64::from_le_bytes(b)))
+    }
+
+    #[inline(never)]
     fn scalar(&mut self, code: u8, tagged: bool, class: Tag) -> Result<Value, Error> {
         let c = &mut self.c;
         Ok(match code {
@@ -240,28 +296,13 @@ impl Parser<'_> {
                 let n = usize::try_from(c.u32()?).map_err(|_| Error::Malformed("entry name length"))?;
                 Value::Entry(String::from_utf8_lossy(c.take(n)?).into_owned())
             }
-            0x75 => {
-                c.u16()?;
-                let n = usize::from(c.u8()?);
-                if n > 8 {
-                    return Err(Error::Malformed("flags wider than 64 bits"));
-                }
-                let mut b = [0u8; 8];
-                b.get_mut(..n).ok_or(Error::Malformed("flags"))?.copy_from_slice(c.take(n)?);
-                Value::Flags(u64::from_le_bytes(b))
-            }
-            0x30 => {
-                let fields = self.fields(false, class)?;
-                let id = self.push(Object { class, kind: Kind::Positional, chain: Vec::new(), fields })?;
-                Value::Obj(Some(id))
-            }
-            0x31 | 0x32 if !tagged => return Err(Error::Malformed("object without a field tag")),
-            0x31 => self.shared()?,
-            0x32 => self.inline(None)?,
+            0x75 => return self.flags(),
+            0x30..=0x32 => return self.object(code, tagged, class),
             _ => return Err(Error::Unsupported("unknown field type in document stream")),
         })
     }
 
+    #[inline(never)]
     fn array(&mut self, code: u8, class: Tag) -> Result<Value, Error> {
         let min = match code {
             0x01 | 0x05 | 0x29 => 1,
@@ -312,16 +353,7 @@ impl Parser<'_> {
                 }
                 Ok(Value::Array(v))
             }
-            0x32 => {
-                let n = self.count(1)?;
-                let class = Tag(self.c.u32()?);
-                self.c.u16()?;
-                let mut v = self.vec(n)?;
-                for _ in 0..n {
-                    v.push(self.inline(Some(class))?);
-                }
-                Ok(Value::Array(v))
-            }
+            0x30..=0x32 => self.objects(code, class),
             0x2d | 0x33 | 0x75 => Err(Error::Malformed("array of an unarrayable type")),
             _ => {
                 let n = self.count(min)?;

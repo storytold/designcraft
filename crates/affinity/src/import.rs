@@ -368,6 +368,7 @@ impl Builder {
                 locked: false,
                 printable: true,
                 show_guides: true,
+                lock_guides: false,
                 suppress_wrap_when_hidden: false,
             },
         );
@@ -394,7 +395,7 @@ impl Builder {
                 g
             }
             Kind::Shape { path, fills, strokes, even_odd } => {
-                let mut it = self.shape(path, *even_odd, fills, strokes, xf, layer, !node.children.is_empty())?;
+                let mut it = self.shape((path, *even_odd), fills, strokes, xf, layer, !node.children.is_empty())?;
                 if !node.children.is_empty() {
                     // Children of a shape are clipped by it: DesignCraft's frame with pasted-into items.
                     if let Some(kids) = self.children(node, xf, layer, depth) {
@@ -404,7 +405,7 @@ impl Builder {
                 it
             }
             Kind::Artboard { path, even_odd, background, strokes, .. } => {
-                let mut it = self.shape(path, *even_odd, background, strokes, xf, layer, true)?;
+                let mut it = self.shape((path, *even_odd), background, strokes, xf, layer, true)?;
                 it.shape = Shape::Rectangle;
                 if let Some(kids) = self.children(node, xf, layer, depth) {
                     it.content = Content::Group { items: kids };
@@ -516,7 +517,8 @@ impl Builder {
     }
 
     /// Shadows and glows. Affinity gives the direction a shadow goes; DesignCraft (like InDesign)
-    /// the direction its light comes from.
+    /// the direction its light comes from. Their blend mode isn't read: they blend Normal, as
+    /// they were drawn before DesignCraft's effects had modes.
     fn effects(&mut self, effects: &[model::Effect], it: &mut Item) {
         let k = self.scale;
         let pt = move |v: f64| (v * k).clamp(0.0, 1000.0);
@@ -534,6 +536,7 @@ impl Builder {
                         distance: pt(*distance),
                         size: pt(*radius),
                         spread: 0.0,
+                        mode: BlendMode::Normal,
                     };
                 }
                 model::Effect::InnerShadow { color, opacity, radius, distance, angle } => {
@@ -547,6 +550,7 @@ impl Builder {
                         distance: pt(*distance),
                         size: pt(*radius),
                         choke: 0.0,
+                        mode: BlendMode::Normal,
                     };
                 }
                 model::Effect::Outline { color, opacity, width, align } => {
@@ -620,6 +624,7 @@ impl Builder {
                         opacity: (opacity * alpha) as f32,
                         size: pt(*radius),
                         spread: 0.0,
+                        mode: BlendMode::Normal,
                     };
                 }
                 model::Effect::Bevel { size, depth, angle, highlight, highlight_opacity, shadow, shadow_opacity, inner } => {
@@ -735,11 +740,11 @@ impl Builder {
         PathData::from_bezpath(&all)
     }
 
-    /// A shape item. `clip` when it clips children (its outline must be closed).
+    /// A shape item of an outline and whether it fills even-odd. `clip` when it clips children
+    /// (its outline must be closed).
     fn shape(
         &mut self,
-        path: &model::Path,
-        even_odd: bool,
+        (path, even_odd): (&model::Path, bool),
         fills: &[Paint],
         strokes: &[paint::Stroke],
         xf: Affine,
@@ -822,6 +827,7 @@ impl Builder {
                             color,
                             opacity: alpha.clamp(0.0, 1.0) as f32,
                             midpoint: s.half_point().clamp(0.13, 0.87) as f32,
+                            swatch: None,
                         }
                     })
                     .collect();
@@ -1529,7 +1535,7 @@ impl Builder {
                 name: asset_name,
                 mime,
                 link: None,
-                data: Arc::new(data),
+                data: designcraft_doc::AssetData::embedded(data),
                 pixels: Some((img.width, img.height)),
                 page: 0,
                 ..Default::default()
@@ -1546,6 +1552,7 @@ impl Builder {
             crop: [0.0; 4],
             wrap: Default::default(),
             fill: Default::default(),
+            layer_options: None,
         });
         Some(it)
     }
@@ -2035,8 +2042,8 @@ mod tests {
 
     fn alpha_of(d: &Document, item: &Item) -> Vec<u8> {
         let Content::Graphic(g) = &item.content else { panic!("not an image") };
-        let png = &d.assets[&g.asset].data;
-        image::load_from_memory(png).unwrap().to_rgba8().pixels().map(|p| p.0[3]).collect()
+        let png = d.assets[&g.asset].data.load().unwrap();
+        image::load_from_memory(&png).unwrap().to_rgba8().pixels().map(|p| p.0[3]).collect()
     }
 
     #[test]

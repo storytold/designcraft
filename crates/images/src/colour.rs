@@ -68,7 +68,7 @@ pub fn to_display_rgba(px: Pixels, embedded_icc: Option<&[u8]>, display: &Displa
             if let Some(x) = own(ColorSpace::Rgb)
                 && !keeps_rgb(&x)
             {
-                in_place(&mut img, &x);
+                let _ = in_place(&mut img, &x);
             }
             Some(img)
         }
@@ -76,7 +76,7 @@ pub fn to_display_rgba(px: Pixels, embedded_icc: Option<&[u8]>, display: &Displa
             if let Some(x) = own(ColorSpace::Gray)
                 && !keeps_gray(&x)
             {
-                in_place(&mut img, &x);
+                let _ = in_place(&mut img, &x);
             }
             Some(img)
         }
@@ -85,6 +85,18 @@ pub fn to_display_rgba(px: Pixels, embedded_icc: Option<&[u8]>, display: &Displa
             cmyk(&raster, xf.as_deref())
         }
     }
+}
+
+/// Convert straight RGBA8 pixels from `embedded_icc` into sRGB, returning `None` if the profile
+/// cannot be parsed as RGB, yields no usable RGB → sRGB transform, or fails during pixel
+/// conversion. Unlike [`to_display_rgba`], never falls back to unconverted pixels.
+pub fn convert_rgb_to_srgb(mut img: RgbaImage, embedded_icc: &[u8], display: &DisplayColour) -> Option<RgbaImage> {
+    let profile = parse(embedded_icc, ColorSpace::Rgb)?;
+    let x = to_srgb(&profile, display.options)?;
+    if !keeps_rgb(&x) && !in_place(&mut img, &x) {
+        return None;
+    }
+    Some(img)
 }
 
 fn parse(icc: &[u8], pixels: ColorSpace) -> Option<Profile> {
@@ -149,16 +161,17 @@ fn keeps_gray(x: &Transform) -> bool {
 }
 
 /// Convert RGBA pixels whose first channels (RGB, or grey for a grey transform) hold the source
-/// values; alpha is kept.
-fn in_place(img: &mut RgbaImage, x: &Transform) {
+/// values; alpha is kept. Returns `false` if any chunk fails to convert.
+fn in_place(img: &mut RgbaImage, x: &Transform) -> bool {
     let mut src = Vec::with_capacity(CHUNK * 4);
     for chunk in img.chunks_mut(CHUNK * 4) {
         src.clear();
         src.extend_from_slice(chunk);
         if !convert(x, &src, 4, chunk, 4) {
-            return;
+            return false;
         }
     }
+    true
 }
 
 /// CMYK inks → RGBA through `x`, or the profile-free formula without one.

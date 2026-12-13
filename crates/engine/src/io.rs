@@ -21,8 +21,7 @@ use std::path::{Path, PathBuf};
 /// refused path is never handed to the file system; callers treat it as a missing file.
 pub fn document_path(stored: &str, document: Option<&Path>) -> Result<PathBuf, Refused> {
     let document = document.map(|d| std::path::absolute(d).unwrap_or_else(|_| d.to_path_buf()));
-    let path = craft_docpath::resolve(stored, document.as_deref())?;
-    if path.is_absolute() { Ok(path) } else { Err(Refused::Invalid) }
+    craft_docpath::resolve_absolute(stored, document.as_deref())
 }
 
 /// [`document_path`] for a path stored in a file inside `folder` (a data file's image names).
@@ -56,12 +55,64 @@ fn touch(path: &Path) {
     let _ = path;
 }
 
+/// The most a whole file read in one piece ([`read_file`], [`read`], [`read_to_string`]) may
+/// hold: the format's own limit on what a document unpacks to. What is opened must be a regular
+/// file: a device or a pipe (`/dev/zero`, a FIFO) has no end, and reading it to the end would
+/// take all the memory there is.
+pub const MAX_FILE_BYTES: u64 = 4 << 30;
+
+/// `File::open` for reading that never blocks in the open or the reads: a FIFO with no writer would
+/// otherwise hang the open, and a stream-backed pseudo-file that reports as regular (a tracefs
+/// `trace_pipe`) would hang the read. A read that would block is a `WouldBlock` error. Regular
+/// files are unaffected by the flag. Elsewhere (Windows, wasm) it is a plain open.
+fn open_read(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // `O_NONBLOCK` differs by OS and architecture; std exposes no constant for it.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const O_NONBLOCK: i32 = if cfg!(any(target_arch = "mips", target_arch = "mips64")) {
+            0x80
+        } else if cfg!(any(target_arch = "sparc", target_arch = "sparc64")) {
+            0x4000
+        } else {
+            0o4000
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        const O_NONBLOCK: i32 = 0x4; // macOS, iOS and the BSDs
+        options.custom_flags(O_NONBLOCK);
+    }
+    options.open(path)
+}
+
+/// The whole of the regular file at `path`, at most [`MAX_FILE_BYTES`] (the path checked already).
+fn read_whole(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    let file = open_read(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("longer than {MAX_FILE_BYTES} bytes")));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("longer than {MAX_FILE_BYTES} bytes")));
+    }
+    Ok(bytes)
+}
+
 /// The bytes of the file at `path`, inside the automation read root when there is one.
 pub fn read_file(path: impl AsRef<Path>) -> Result<Vec<u8>, String> {
     let path = path.as_ref();
-    touch(path);
-    crate::file_access::check_read(path)?;
-    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+    read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// [`read_file`] with the file system's own error, for callers that tell "missing" from other
@@ -70,7 +121,7 @@ pub fn read(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
     let path = path.as_ref();
     touch(path);
     crate::file_access::check_read(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
-    std::fs::read(path)
+    read_whole(path)
 }
 
 /// [`read`] that stops past `cap` bytes: at most `cap + 1` bytes are read, so a device or a file
@@ -81,7 +132,7 @@ pub fn read_capped(path: impl AsRef<Path>, cap: u64) -> std::io::Result<Vec<u8>>
     touch(path);
     crate::file_access::check_read(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
     let mut b = Vec::new();
-    std::fs::File::open(path)?.take(cap.saturating_add(1)).read_to_end(&mut b)?;
+    open_read(path)?.take(cap.saturating_add(1)).read_to_end(&mut b)?;
     Ok(b)
 }
 
@@ -92,15 +143,23 @@ pub fn open(path: impl AsRef<Path>) -> std::io::Result<std::fs::File> {
     let path = path.as_ref();
     touch(path);
     crate::file_access::check_read(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
-    std::fs::File::open(path)
+    open_read(path)
 }
 
 /// The text of the file at `path`, inside the automation read root when there is one.
 pub fn read_to_string(path: impl AsRef<Path>) -> Result<String, String> {
     let path = path.as_ref();
-    touch(path);
-    crate::file_access::check_read(path)?;
-    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+    let bytes = read_file(path)?;
+    String::from_utf8(bytes).map_err(|_| format!("{}: stream did not contain valid UTF-8", path.display()))
+}
+
+/// Make the folder at `path` and the folders above it, inside the automation write root when
+/// there is one.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn create_dir_all(path: impl AsRef<Path>) -> Result<(), String> {
+    let path = path.as_ref();
+    crate::file_access::check_write(path)?;
+    std::fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Write `bytes` to the file at `path`, inside the automation write root when there is one.
@@ -155,9 +214,14 @@ pub fn metadata(path: impl AsRef<Path>) -> std::io::Result<Metadata> {
     std::fs::metadata(path)
 }
 
+/// [`metadata`] of the regular file at `path`: `None` when there is none automation may read.
+pub fn file_metadata(path: impl AsRef<Path>) -> Option<Metadata> {
+    metadata(path).ok().filter(Metadata::is_file)
+}
+
 /// Is there a file at `path` that automation may read?
 pub fn is_file(path: impl AsRef<Path>) -> bool {
-    metadata(path).is_ok_and(|m| m.is_file())
+    file_metadata(path).is_some()
 }
 
 /// Is there a folder at `path` that automation may read?
@@ -176,4 +240,208 @@ pub fn read_dir(path: impl AsRef<Path>) -> std::io::Result<std::fs::ReadDir> {
     touch(path);
     crate::file_access::check_read(path).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
     std::fs::read_dir(path)
+}
+
+/// Canonical destination identity, including whether its name existed during resolution.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct WriteTarget {
+    pub path: PathBuf,
+    pub existed: bool,
+}
+
+/// Check file identity after both paths have passed destination resolution under write authority.
+/// On case-folding filesystems, canonical path strings can retain different case spellings.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn same_existing_write_file(original: &WriteTarget, target: &WriteTarget) -> bool {
+    if !original.existed || !target.existed {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(&original.path)
+            .ok()
+            .zip(std::fs::metadata(&target.path).ok())
+            .is_some_and(|(original, target)| original.dev() == target.dev() && original.ino() == target.ino())
+    }
+    #[cfg(windows)]
+    {
+        same_file::is_same_file(&original.path, &target.path).unwrap_or(false)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        // Without a supported file-identity API, do not infer aliasing from matching contents.
+        false
+    }
+}
+
+/// Resolve using write authority only. Genuine Save As need not read an existing destination
+/// outside the read roots; own-file verification separately requires write authority.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_target(path: impl AsRef<Path>) -> Result<WriteTarget, String> {
+    let path = path.as_ref();
+    touch(path);
+    crate::file_access::check_write(path)?;
+    let resolve = || -> std::io::Result<WriteTarget> {
+        let resolved = follow_write_links(path)?;
+        let path = resolved.as_path();
+        match std::fs::canonicalize(path) {
+            Ok(found) => Ok(WriteTarget { path: found, existed: true }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+                let name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing file name"))?;
+                let parent = std::fs::canonicalize(parent).map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        std::io::Error::new(error.kind(), format!("cannot save: the folder {} does not exist", parent.display()))
+                    } else {
+                        error
+                    }
+                })?;
+                Ok(WriteTarget { path: parent.join(name), existed: false })
+            }
+            Err(e) => Err(e),
+        }
+    };
+    resolve().map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Match the atomic writer's treatment of a final symbolic link, including a dangling link
+/// whose target will be created. Canonicalizing only its parent would mistake that alias for a
+/// genuinely different Save As destination. Every hop stays inside the write authority.
+#[cfg(not(target_arch = "wasm32"))]
+fn follow_write_links(path: &Path) -> std::io::Result<PathBuf> {
+    let mut target = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&target) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let next = std::fs::read_link(&target)?;
+                target = if next.is_relative() { target.parent().unwrap_or_else(|| Path::new(".")).join(next) } else { next };
+                crate::file_access::check_write(&target).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+            }
+            Ok(_) => return Ok(target),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(target),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "too many levels of symbolic links"))
+}
+
+/// Compare a known document version before replacing a writable destination. This internal
+/// check reveals neither file bytes nor its digest and grants no ordinary read authority.
+/// Metadata alone cannot detect another writer preserving the size and modification time.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn file_matches_for_write(path: impl AsRef<Path>, expected: &[u8; 32]) -> std::io::Result<bool> {
+    let target = write_target(path).map_err(std::io::Error::other)?;
+    let path = target.path.as_path();
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    let file = open_read(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a bounded regular file"));
+    }
+    digest_stream(file).map(|actual| actual == *expected)
+}
+
+/// Hash a bounded stream already opened by its caller.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn digest_stream(input: impl std::io::Read) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut input = input.take(MAX_FILE_BYTES + 1);
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = match input.read(&mut buffer) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > MAX_FILE_BYTES {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "file grew beyond the read limit"));
+        }
+        hash.update(&buffer[..n]);
+    }
+    Ok(hash.finalize().into())
+}
+
+/// Stage a document, then verify its known disk version before the atomic writer flushes and
+/// replaces it. A refused check cleans up staging and never replaces the destination.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_file_checked(path: impl AsRef<Path>, bytes: &[u8], verify: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    use std::io::Write;
+    let path = path.as_ref();
+    touch(path);
+    crate::file_access::check_write(path)?;
+    crate::atomic::write_atomic_with(path, |file| {
+        file.write_all(bytes)?;
+        verify().map_err(std::io::Error::other)
+    })
+    .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+
+    /// A device has no end: a whole-file read refuses it instead of reading until memory runs out.
+    #[cfg(unix)]
+    #[test]
+    fn whole_file_reads_refuse_devices() {
+        let e = read_file("/dev/zero").unwrap_err();
+        assert!(e.contains("not a regular file"), "{e}");
+        assert!(read("/dev/zero").is_err());
+        assert!(read_to_string("/dev/zero").is_err());
+        assert!(read_capped("/dev/zero", 16).is_ok_and(|b| b.len() == 17), "a capped read stops by itself");
+        assert!(read_file("/dev/null/missing").is_err());
+    }
+
+    #[test]
+    fn whole_file_reads_read_whole_files() {
+        let dir = std::env::temp_dir().join(format!("dc-io-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "héllo").unwrap();
+        assert_eq!(read_file(&path).unwrap(), "héllo".as_bytes());
+        assert_eq!(read_to_string(&path).unwrap(), "héllo");
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        assert!(read_to_string(&path).unwrap_err().contains("UTF-8"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A FIFO nobody writes to must not hang a read (the open used to block forever).
+    #[test]
+    fn fifo_without_a_writer_does_not_block() {
+        let dir = std::env::temp_dir().join(format!("dc-fifo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("f");
+        if !std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
+            return; // no mkfifo on this host
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = fifo.clone();
+        std::thread::spawn(move || {
+            let capped = read_capped(&p, 9).map_err(|e| e.kind());
+            let _ = tx.send((read_whole(&p).is_err(), capped));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&dir);
+        // The whole-file read refuses a FIFO. The capped read returns too: empty where a FIFO with
+        // no writer reads as ended (Linux, macOS), a `WouldBlock` error where it doesn't (FreeBSD).
+        // Either is fine; what it must not do is hang.
+        assert!(
+            matches!(&got, Ok((true, Ok(bytes))) if bytes.is_empty()) || matches!(&got, Ok((true, Err(std::io::ErrorKind::WouldBlock)))),
+            "reads of a FIFO must return, empty or as a would-block error: {got:?}"
+        );
+    }
 }

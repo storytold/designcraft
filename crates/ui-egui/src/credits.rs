@@ -1,11 +1,9 @@
 //! The About window's credits: every contributor (GitHub login always; display and real names only
 //! with recorded consent) and the AI models that helped. The tables are baked into the binary by
-//! build.rs from contributors/contributors.json (craftrules standards/contributors.md); nothing is
+//! build.rs from contributors/contributors.json; nothing is
 //! read at run time.
 
 use std::cmp::Ordering;
-
-use egui::RichText;
 
 use crate::i18n::{tr, tr_context};
 
@@ -212,118 +210,260 @@ impl Default for View {
     }
 }
 
-/// About ▸ Contributors: a name toggle, a sort, and the list as a grab bag or a table.
-pub fn contributors_ui(ui: &mut egui::Ui, lang: &str) {
-    let id = egui::Id::new("credits_view");
-    let mut v = ui.data_mut(|d| d.get_temp::<View>(id)).unwrap_or_default();
-    ui.horizontal_wrapped(|ui| {
-        ui.label(tr(lang, "Show"));
+/// The name toggle, sort and layout controls above the list, as framework components: toggle buttons, a select for the sort
+/// key and the reverse button.
+fn controls_framework(ui: &mut egui::Ui, v: &mut View, lang: &str) {
+    use craft_ui_widgets::buttons::Button;
+    use craft_ui_widgets::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+    use craft_ui_widgets::display::{Divider, Text};
+    use craft_ui_widgets::layout_components::Row;
+    use craft_ui_widgets::pickers::Select;
+    use craft_ui_widgets::style::Variant;
+
+    Row::new().id_salt("credits_controls").wrap(true).show(ui, |ui, _| {
+        Text::new(tr(lang, "Show").to_owned()).show(ui);
         for m in NameMode::ALL {
-            if ui.selectable_label(v.names == m, tr(lang, m.label())).clicked() {
+            if Button::new(tr(lang, m.label()).to_owned())
+                .id_salt(("credits_names", m.label()))
+                .variant(Variant::GHOST)
+                .selected(v.names == m)
+                .show(ui)
+                .clicked()
+            {
                 v.names = m;
             }
         }
-        ui.separator();
-        ui.label(tr(lang, "Sort"));
-        egui::ComboBox::from_id_salt("credits_sort").selected_text(tr(lang, v.key.label().0)).show_ui(ui, |ui| {
-            for k in SortKey::ALL {
-                if ui.selectable_label(v.key == k, tr(lang, k.label().0)).clicked() {
-                    v.key = k;
-                    v.ascending = k.default_ascending();
-                }
-            }
-        });
-        if ui.button(if v.ascending { "▲" } else { "▼" }).on_hover_text(tr(lang, "Reverse the order")).clicked() {
+        Divider::vertical().show(ui);
+        Text::new(tr(lang, "Sort").to_owned()).show(ui);
+        let entries: Vec<Entry<usize>> = SortKey::ALL.iter().enumerate().map(|(i, k)| Entry::new(i, tr(lang, k.label().0).to_owned())).collect();
+        let at = SortKey::ALL.iter().position(|k| *k == v.key).unwrap_or(0);
+        let label = tr(lang, "Sort").to_owned();
+        let picked = Select::new(label, Bind::given(at), &entries).id_salt("credits_sort").show(ui).events.committed().copied();
+        if let Some(k) = picked.and_then(|i| SortKey::ALL.get(i).copied()).filter(|k| *k != v.key) {
+            v.key = k;
+            v.ascending = k.default_ascending();
+        }
+        let reverse = tr(lang, "Reverse the order").to_owned();
+        if Button::new(reverse.clone()).painted(if v.ascending { "▲" } else { "▼" }).tooltip(reverse).id_salt("credits_reverse").show(ui).clicked()
+        {
             v.ascending = !v.ascending;
         }
-        ui.separator();
-        if ui.selectable_label(!v.table, tr(lang, "Grab bag")).clicked() {
+        Divider::vertical().show(ui);
+        if Button::new(tr(lang, "Grab bag").to_owned()).id_salt("credits_grab_bag").variant(Variant::GHOST).selected(!v.table).show(ui).clicked() {
             v.table = false;
         }
-        if ui.selectable_label(v.table, tr(lang, "Table")).clicked() {
+        if Button::new(tr(lang, "Table").to_owned()).id_salt("credits_table").variant(Variant::GHOST).selected(v.table).show(ui).clicked() {
             v.table = true;
         }
     });
+}
+
+/// One contributor's table cells after the name, in `SortKey::ALL` order.
+fn cells(c: &Contributor) -> [String; 9] {
+    [
+        group(c.prs),
+        group(c.commits),
+        group(c.lines_added),
+        group(c.lines_deleted),
+        signed(c.lines_delta()),
+        group(c.binary_added),
+        group(c.binary_deleted),
+        day(c.first_commit).to_string(),
+        day(c.last_commit).to_string(),
+    ]
+}
+
+/// The rows of a framework table or list over `count` items, named by their text.
+struct Rows(Vec<String>);
+
+impl craft_behavior::DisplayOrder<usize> for Rows {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.0.len()).then_some(*key)
+    }
+
+    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+        self.0.get(at).map(|name| std::borrow::Cow::Borrowed(name.as_str()))
+    }
+}
+
+impl craft_behavior::ItemSource<usize> for Rows {}
+
+/// How wide a text column of a credit table is. Where the table has at least a wide dialog's width the column takes a share
+/// (`weight`) of the spare room, so it grows with the dialog; in less it keeps its content's width, so it is never squeezed.
+fn text_column(ui: &egui::Ui, weight: f32) -> craft_behavior::ColumnWidth {
+    use craft_behavior::ColumnWidth;
+    use craft_ui_widgets::contract::LeastWidth;
+
+    let wide = LeastWidth::WideDialog.points(craft_ui_widgets::runtime::env::Env::of(ui).tokens.tokens());
+    // Half a point of slack for rounding in the layout.
+    if ui.available_width() >= wide - 0.5 { ColumnWidth::fill(weight) } else { ColumnWidth::Content }
+}
+
+/// About ▸ Contributors on the framework: the name toggle, sort and layout controls, then the list as a grab bag of links or
+/// as a sortable table. The link that was activated (a click on a name, or Enter on a table row) comes back as the URL to open.
+pub fn contributors_framework(ui: &mut egui::Ui, lang: &str) -> Option<String> {
+    use craft_behavior::{ColumnKey, ColumnWidth, Selection};
+    use craft_ui_widgets::buttons::Link;
+    use craft_ui_widgets::contract::{
+        CollectionEvent, ColumnEvent, ColumnSort, ColumnSpec, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    };
+    use craft_ui_widgets::display::{Divider, Shade, Text};
+    use craft_ui_widgets::layout_components::{Row, Stack};
+    use craft_ui_widgets::list::ListRow;
+    use craft_ui_widgets::style::TypeRole;
+    use craft_ui_widgets::table::Table;
+
+    let id = egui::Id::unique("credits_view");
+    let mut v = ui.data_mut(|d| d.get_temp::<View>(id)).unwrap_or_default();
+    controls_framework(ui, &mut v, lang);
     let list = sorted(CONTRIBUTORS, v.names, v.key, v.ascending);
     let totals = tr(lang, "{contributors} contributors · {commits} commits")
         .replace("{contributors}", &list.len().to_string())
         .replace("{commits}", &group(TOTAL_COMMITS));
-    ui.label(RichText::new(totals).small().weak());
-    ui.separator();
-    egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-        if list.is_empty() {
-            ui.label(tr(lang, "No contributor data was built into this copy."));
-        } else if v.table {
-            table(ui, &list, &mut v, lang);
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                for (i, c) in list.iter().enumerate() {
-                    if i > 0 {
-                        ui.label(RichText::new("·").weak());
-                    }
-                    ui.hyperlink_to(c.name(v.names), format!("https://github.com/{}", c.login)).on_hover_text(c.summary());
+    Text::new(totals).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+    Divider::horizontal().show(ui);
+    let mut open: Option<String> = None;
+    if list.is_empty() {
+        Text::new(tr(lang, "No contributor data was built into this copy.").to_owned()).sizing(Sizing::FillWidth).show(ui);
+    } else if v.table {
+        let name_width = text_column(ui, 1.0);
+        let columns: Vec<ColumnSpec> = SortKey::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &k)| {
+                let width = if i == 0 { name_width } else { ColumnWidth::Content };
+                let mut column = ColumnSpec::new(ColumnKey::index(i as u32), tr_context(lang, k.label().1, "contributors").to_owned(), width)
+                    .sortable()
+                    .resizable();
+                if i > 0 {
+                    column = column.numeric();
                 }
+                if !k.default_ascending() {
+                    column = column.first_descending();
+                }
+                column
+            })
+            .collect();
+        let rows: Vec<[String; 9]> = list.iter().map(|c| cells(c)).collect();
+        let names = Rows(list.iter().map(|c| c.name(v.names)).collect());
+        let sort_at = SortKey::ALL.iter().position(|k| *k == v.key).unwrap_or(0);
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let mut layout_sample = ui.data(|d| d.get_temp::<successor_tests::LayoutSample>(successor_tests::layout_sample_id()));
+        let out = Table::<usize>::new(tr(lang, "Contributors").to_owned(), columns)
+            .striped(true)
+            .sort(ColumnSort::new(ColumnKey::index(sort_at as u32), !v.ascending))
+            .max_rows(14)
+            .selection(craft_ui_widgets::contract::Bind::given(Selection::default()))
+            .show_items(ui, &names, &mut |at, icx| {
+                #[cfg(all(test, not(target_arch = "wasm32")))]
+                if let Some(sample) = &mut layout_sample
+                    && icx.row_index == 0
+                    && icx.cells().len() == SortKey::ALL.len()
+                {
+                    sample.0 = icx.cells().iter().map(|(_, rect)| *rect).collect();
+                }
+                let mut row = ListRow::new(list[*at].name(v.names)).cells(icx.cells()).striped(icx.row.striped);
+                for (col, text) in rows[*at].iter().enumerate() {
+                    row = row.cell(ColumnKey::index(col as u32 + 1), text.clone());
+                }
+                row
             });
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        if let Some(sample) = layout_sample {
+            ui.data_mut(|d| d.insert_temp(successor_tests::layout_sample_id(), sample));
         }
-    });
-    ui.data_mut(|d| d.insert_temp(id, v));
-}
-
-fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View, lang: &str) {
-    egui::Grid::new("credits_table").striped(true).num_columns(SortKey::ALL.len()).show(ui, |ui| {
-        for k in SortKey::ALL {
-            let arrow = if v.key == k { if v.ascending { " ▲" } else { " ▼" } } else { "" };
-            let header = format!("{}{arrow}", tr_context(lang, k.label().1, "contributors"));
-            if ui.button(RichText::new(header).strong()).on_hover_text(tr(lang, k.label().0)).clicked() {
-                if v.key == k {
-                    v.ascending = !v.ascending;
-                } else {
-                    v.key = k;
-                    v.ascending = k.default_ascending();
+        for event in out.events {
+            match event {
+                CollectionEvent::Column(ColumnEvent::Sort { key, descending, .. }) => {
+                    let at = SortKey::ALL.iter().enumerate().find(|(i, _)| ColumnKey::index(*i as u32) == key).map(|(_, k)| *k);
+                    if let Some(k) = at {
+                        v.key = k;
+                        v.ascending = !descending;
+                    }
                 }
+                CollectionEvent::Activate(at) => open = list.get(at).map(|c| format!("https://github.com/{}", c.login)),
+                _ => {}
             }
         }
-        ui.end_row();
-        for c in list {
-            ui.hyperlink_to(c.name(v.names), format!("https://github.com/{}", c.login)).on_hover_text(c.summary());
-            ui.label(group(c.prs));
-            ui.label(group(c.commits));
-            ui.label(group(c.lines_added));
-            ui.label(group(c.lines_deleted));
-            ui.label(signed(c.lines_delta()));
-            ui.label(group(c.binary_added));
-            ui.label(group(c.binary_deleted));
-            ui.label(day(c.first_commit));
-            ui.label(day(c.last_commit));
-            ui.end_row();
-        }
-    });
+    } else {
+        Stack::new().id_salt("credits_bag").fill_width().scroll(Scroll::vertical()).room_height(320.0).show(ui, |ui, _| {
+            Row::new().id_salt("credits_names").wrap(true).show(ui, |ui, _| {
+                for (i, c) in list.iter().enumerate() {
+                    if i > 0 {
+                        Text::new("·".to_owned()).shade(Shade::Muted).show(ui);
+                    }
+                    let url = format!("https://github.com/{}", c.login);
+                    if Link::new(c.name(v.names)).url(url.clone()).tooltip(c.summary()).id_salt(("credit", c.login)).show(ui).clicked() {
+                        open = Some(url);
+                    }
+                }
+            });
+        });
+    }
+    ui.data_mut(|d| d.insert_temp(id, v));
+    open
 }
 
-/// About ▸ Models: AI models credited in Co-Authored-By trailers.
-pub fn models_ui(ui: &mut egui::Ui, lang: &str) {
+/// About ▸ Models on the framework: AI models credited in Co-Authored-By trailers, in a table.
+pub fn models_framework(ui: &mut egui::Ui, lang: &str) {
+    use craft_behavior::{ColumnKey, ColumnWidth, Selection};
+    use craft_ui_widgets::contract::{ColumnSpec, Props as _, Show as _, ShowCollection as _, Sizing};
+    use craft_ui_widgets::display::Text;
+    use craft_ui_widgets::list::ListRow;
+    use craft_ui_widgets::table::Table;
+
     if MODELS.is_empty() {
-        ui.label(tr(lang, "No model credits were built into this copy."));
+        Text::new(tr(lang, "No model credits were built into this copy.").to_owned()).sizing(Sizing::FillWidth).show(ui);
         return;
     }
     let assisted: u64 = MODELS.iter().map(|m| m.commits).max().unwrap_or(0).max(1);
-    egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-        egui::Grid::new("credits_models").striped(true).num_columns(6).show(ui, |ui| {
-            for h in ["Company", "Model", "Version", "Commits", "% of all commits", "Lines +/−"] {
-                ui.label(RichText::new(tr(lang, h)).strong());
+    let titles = ["Company", "Model", "Version", "Commits", "% of all commits", "Lines +/−"];
+    // Company, Model and Version read as text; the counts line up on the right.
+    let right = [false, false, false, true, true, true];
+    let grow = [1.0, 2.0, 0.0, 0.0, 0.0, 0.0];
+    let columns: Vec<ColumnSpec> = titles
+        .iter()
+        .enumerate()
+        .map(|(i, title)| {
+            let width = if grow[i] > 0.0 { text_column(ui, grow[i]) } else { ColumnWidth::Content };
+            let column = ColumnSpec::new(ColumnKey::index(i as u32), tr(lang, title).to_owned(), width).resizable();
+            if right[i] { column.numeric() } else { column }
+        })
+        .collect();
+    let rows: Vec<[String; 6]> = MODELS
+        .iter()
+        .map(|m| {
+            [
+                m.company.to_string(),
+                m.model.to_string(),
+                m.version.to_string(),
+                group(m.commits),
+                format!("{:.0}%", 100.0 * m.commits as f64 / TOTAL_COMMITS.max(assisted) as f64),
+                format!("+{} / −{}", group(m.lines_added), group(m.lines_deleted)),
+            ]
+        })
+        .collect();
+    let names = Rows(MODELS.iter().map(|m| format!("{} {}", m.company, m.model)).collect());
+    let _ = Table::<usize>::new(tr(lang, "Models").to_owned(), columns)
+        .striped(true)
+        .max_rows(14)
+        .selection(craft_ui_widgets::contract::Bind::given(Selection::default()))
+        .show_items(ui, &names, &mut |at, icx| {
+            // The first column shows the row's own label: the company.
+            let mut row = ListRow::new(rows[*at][0].clone()).cells(icx.cells()).striped(icx.row.striped);
+            for (col, text) in rows[*at].iter().enumerate().skip(1) {
+                row = row.cell(ColumnKey::index(col as u32), text.clone());
             }
-            ui.end_row();
-            for m in MODELS {
-                ui.label(m.company);
-                ui.label(m.model);
-                ui.label(m.version);
-                ui.label(group(m.commits));
-                ui.label(format!("{:.0}%", 100.0 * m.commits as f64 / TOTAL_COMMITS.max(assisted) as f64));
-                ui.label(format!("+{} / −{}", group(m.lines_added), group(m.lines_deleted)));
-                ui.end_row();
-            }
+            row
         });
-    });
 }
 
 #[cfg(test)]
@@ -403,3 +543,7 @@ mod tests {
         assert_eq!(day(""), "—");
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
+mod successor_tests;
