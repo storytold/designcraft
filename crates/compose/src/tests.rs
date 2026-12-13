@@ -763,23 +763,37 @@ fn vertical_justification_stops_where_a_contour_beside_the_text_widens() {
 }
 
 /// Under a contour whose box starts beside the column and which widens into it further down,
-/// Bottom moves a line down to where the contour meets its slot, not to the top of the box.
+/// Bottom wraps beside the contour when the other side is open (BothSides) and moves down to the
+/// bottom of the frame; when that side is blocked (RightSide), Bottom stops where the contour
+/// meets the column's slot, not at the top of the box.
 #[test]
 fn vertical_justification_stops_where_a_contour_under_the_text_meets_it() {
     // Left edge x = 70 − 40(y − 100)/90 from y = 100 down to y = 190: it crosses the column's
     // right edge (60) at y = 122.5.
     let pts = [Point::new(70.0, 100.0), Point::new(80.0, 100.0), Point::new(80.0, 190.0), Point::new(30.0, 190.0)];
-    let (mut d, sid, fid) = doc_with("42", Rect::new(0.0, 0.0, 60.0, 200.0), ParaAttrs::default());
-    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = designcraft_doc::VerticalJustification::Bottom;
-    let lid = d.default_layer();
-    let path = designcraft_geom::path::PathData::single(designcraft_geom::path::SubPath::polyline(&pts, true));
-    let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Polygon, path);
-    it.wrap.mode = WrapMode::Contour;
-    it.wrap.side = WrapSide::BothSides;
-    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
-    let cs = compose_story(&d, sid, &ComposeOptions::default());
-    assert!(!cs.is_overset());
-    let b = all_lines(&cs)[0].baseline;
+    let compose_side = |side| {
+        let (mut d, sid, fid) = doc_with("42", Rect::new(0.0, 0.0, 60.0, 200.0), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = designcraft_doc::VerticalJustification::Bottom;
+        let lid = d.default_layer();
+        let path = designcraft_geom::path::PathData::single(designcraft_geom::path::SubPath::polyline(&pts, true));
+        let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Polygon, path);
+        it.wrap.mode = WrapMode::Contour;
+        it.wrap.side = side;
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        all_lines(&cs)[0].clone()
+    };
+
+    // Left of the contour (0..30) stays open under BothSides, so Bottom reflows beside it to the
+    // frame's bottom.
+    let both = compose_side(WrapSide::BothSides);
+    assert!(both.x1 <= 30.0 + 1e-6, "BothSides kept line inside contour: x1={}", both.x1);
+    assert!((both.baseline + both.descent - 200.0).abs() < 1e-3, "BothSides bottom at {}, expected 200", both.baseline + both.descent);
+
+    // Blocking the left side stops the line where the contour enters the column at y = 122.5.
+    let right = compose_side(WrapSide::RightSide);
+    let b = right.baseline;
     assert!(b <= 122.5 + 1e-6, "Bottom moved the baseline to {b}, past where the contour meets the column at 122.5");
     assert!(b > 122.0, "Bottom stopped the line at {b}, short of where the contour meets the column at 122.5");
 }
@@ -1069,6 +1083,158 @@ fn vertical_justify_follows_an_object_anchored_in_a_later_line() {
     assert!((top - lines[1].baseline - 40.0).abs() < 1e-6, "the object hangs 40 pt under the second line: {top}, {baselines:?}");
     let last = lines[2].baseline;
     assert!((top - last).abs() < 1e-6, "Justify moved the last line to {last}, not down to the object at {top}: {baselines:?}");
+}
+
+/// Bottom-aligned text reflows around partial-width wraps in all four quadrants instead of
+/// stopping above a bottom wrap or keeping top-wrap line breaks below a top wrap (#1831).
+#[test]
+fn bottom_aligned_text_reflows_around_side_wraps() {
+    use designcraft_doc::VerticalJustification::Bottom;
+    let text = "Typography arranges type cleanly along every line inside the frame and around side wraps.";
+    let frame = Rect::new(0.0, 0.0, 160.0, 160.0);
+    let quadrants = [
+        ("bottom-left", Rect::new(0.0, 115.0, 80.0, 160.0), true),
+        ("bottom-right", Rect::new(80.0, 115.0, 160.0, 160.0), true),
+        ("top-left", Rect::new(0.0, 0.0, 80.0, 115.0), false),
+        ("top-right", Rect::new(80.0, 0.0, 160.0, 115.0), false),
+    ];
+    for (name, wrap, at_bottom) in quadrants {
+        let (mut d, sid, fid) = doc_with(text, frame, ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = Bottom;
+        let lid = d.default_layer();
+        let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(wrap));
+        it.wrap.mode = WrapMode::BoundingBox;
+        it.wrap.side = WrapSide::BothSides;
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset(), "{name}: story went overset");
+        let lines = all_lines(&cs);
+        assert!(lines.len() >= 3, "{name}: expected multiple lines, got {}", lines.len());
+
+        let last = lines[lines.len() - 1];
+        assert!(
+            (last.baseline + last.descent - frame.y1).abs() < 1e-3,
+            "{name}: descenders end at {}, expected {}",
+            last.baseline + last.descent,
+            frame.y1
+        );
+
+        let mut saw_full = false;
+        let mut saw_narrow = false;
+        for l in &lines {
+            let band_overlaps = (l.baseline - l.ascent) < wrap.y1 - 1e-6 && l.baseline > wrap.y0 + 1e-6;
+            if band_overlaps {
+                assert!(
+                    l.x1 <= wrap.x0 + 1e-6 || l.x0 >= wrap.x1 - 1e-6,
+                    "{name}: line {}..{} at y={}..{} overlaps wrap {:?}",
+                    l.x0,
+                    l.x1,
+                    l.baseline - l.ascent,
+                    l.baseline,
+                    wrap
+                );
+                saw_narrow = true;
+            } else {
+                assert!((l.x0 - frame.x0).abs() < 1e-6 && (l.x1 - frame.x1).abs() < 1e-6, "{name}: line outside wrap was not full width: {l:?}");
+                saw_full = true;
+            }
+        }
+        assert!(saw_full && saw_narrow, "{name}: expected both full-width and narrow lines (at_bottom={at_bottom}): {lines:?}");
+    }
+}
+
+/// Center-aligned text reflows around partial-width top and bottom wraps while balancing
+/// whitespace above and below the text block.
+#[test]
+fn center_aligned_text_reflows_around_side_wraps() {
+    use designcraft_doc::VerticalJustification::{Center, Top};
+    let text = "Typography arranges type cleanly along every line inside the frame and around wraps.";
+    let frame = Rect::new(0.0, 0.0, 160.0, 200.0);
+    for (name, wrap) in [("top-left", Rect::new(0.0, 0.0, 80.0, 60.0)), ("bottom-left", Rect::new(0.0, 140.0, 80.0, 200.0))] {
+        let run = |vj| {
+            let (mut d, sid, fid) = doc_with(text, frame, ParaAttrs::default());
+            d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = vj;
+            let lid = d.default_layer();
+            let mut it =
+                designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(wrap));
+            it.wrap.mode = WrapMode::BoundingBox;
+            it.wrap.side = WrapSide::BothSides;
+            d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+            let cs = compose_story(&d, sid, &ComposeOptions::default());
+            assert!(!cs.is_overset(), "{name} {vj:?}: overset");
+            all_lines(&cs).into_iter().cloned().collect::<Vec<Line>>()
+        };
+
+        let top = run(Top);
+        let center = run(Center);
+        assert!(center.len() >= 2, "{name}: {center:?}");
+        for l in &center {
+            let band_overlaps = (l.baseline - l.ascent) < wrap.y1 - 1e-6 && l.baseline > wrap.y0 + 1e-6;
+            if band_overlaps {
+                assert!(l.x1 <= wrap.x0 + 1e-6 || l.x0 >= wrap.x1 - 1e-6, "{name}: centered line overlaps wrap: {l:?}");
+            } else {
+                assert!((l.x0 - frame.x0).abs() < 1e-6 && (l.x1 - frame.x1).abs() < 1e-6, "{name}: line outside wrap was not full width: {l:?}");
+            }
+        }
+        let first_shift = center[0].baseline - top[0].baseline;
+        let bottom_gap = frame.y1 - center[center.len() - 1].baseline;
+        assert!(first_shift > 20.0, "{name}: Center barely moved ({first_shift})");
+        assert!((first_shift - bottom_gap).abs() < 0.05, "{name}: uneven Center gaps (top={first_shift}, bottom={bottom_gap})");
+    }
+}
+
+/// A narrow mid-frame wrap that overflows if text overlaps it does not trap Bottom above the
+/// wrap: Bottom scans past the wrap and sets the full-width text at the bottom of the frame.
+#[test]
+fn bottom_aligned_text_skips_narrow_wrap_non_monotonically() {
+    use designcraft_doc::VerticalJustification::Bottom;
+    let frame = Rect::new(0.0, 0.0, 160.0, 200.0);
+    let wrap = Rect::new(0.0, 60.0, 135.0, 90.0);
+    let text = "Typography sets lines cleanly inside the frame.";
+    let (mut d, sid, fid) = doc_with(text, frame, ParaAttrs::default());
+    d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.vertical_justification = Bottom;
+    let lid = d.default_layer();
+    let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(wrap));
+    it.wrap.mode = WrapMode::BoundingBox;
+    it.wrap.side = WrapSide::BothSides;
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert!(!cs.is_overset());
+    let lines = all_lines(&cs);
+    assert!(!lines.is_empty());
+    assert!(lines[0].baseline - lines[0].ascent >= wrap.y1 - 1e-6, "expected text below wrap {}, got {:?}", wrap.y1, lines);
+    let last = lines[lines.len() - 1];
+    assert!((last.baseline + last.descent - frame.y1).abs() < 1e-3, "expected bottom at {}, got {}", frame.y1, last.baseline + last.descent);
+}
+
+/// Bottom-aligned text with Align to Baseline Grid and a lower-side wrap keeps every line on the
+/// baseline grid while reflowing beside the wrap down to the lowest fitting grid line.
+#[test]
+fn bottom_aligned_text_with_side_wrap_stays_on_baseline_grid() {
+    use designcraft_doc::GridAlign;
+    use designcraft_doc::VerticalJustification::Bottom;
+    let text = "Alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa";
+    let wrap = Rect::new(0.0, 350.0, 150.0, 400.0);
+    let (lines, grid) = grid_doc(text, ParaAttrs { grid_align: Some(GridAlign::AllLines), ..Default::default() }, |d, sid| {
+        let spec = frame_specs(d, sid).remove(0);
+        d.item_mut(spec.id).unwrap().text_frame_mut().unwrap().options.vertical_justification = Bottom;
+        let lid = d.default_layer();
+        let mut it = designcraft_doc::Item::new(ItemId(d.alloc()), lid, designcraft_doc::Shape::Rectangle, designcraft_geom::shapes::rectangle(wrap));
+        it.wrap.mode = WrapMode::BoundingBox;
+        it.wrap.side = WrapSide::BothSides;
+        d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    });
+    assert!(lines.len() >= 3, "{lines:?}");
+    assert!(lines.iter().all(|l| on_grid(l.baseline, grid)), "lines left baseline grid: {lines:?}");
+    let last = &lines[lines.len() - 1];
+    assert!(last.x0 >= 150.0 - 1e-6, "bottom line did not wrap beside lower-left box: {last:?}");
+    assert!(
+        last.baseline + last.descent <= 400.0 + 1e-6 && last.baseline + last.descent > 400.0 - grid.1,
+        "last line {:?} did not reach lowest fitting grid line",
+        last
+    );
 }
 
 /// An Alpha Channel contour counts only where the graphic's clipping path shows the image: here
