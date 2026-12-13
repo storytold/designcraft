@@ -647,6 +647,17 @@ fn interface_strings() -> HashSet<&'static str> {
         "Text Anchor",
         "Transparency Flattener",
         "Use Document Style Definition",
+        // Adjust Layout dialog labels (translations live in storytold/craft-i18n).
+        "Bleed out of range",
+        "Font size limits must satisfy {lowest} <= min <= max <= {highest} pt",
+        "Include locked objects and guides",
+        "Limit scaled text sizes",
+        "Margins out of range",
+        "Max:",
+        "Page size out of range (1 pt to 216 in)",
+        "Scale margins with the page size",
+        "Scale text with the page size",
+        "The document the dialog opened on is no longer the active one",
         // Status-bar messages.
         "Alternate layout",
         "Couldn't write recovery data: {error}",

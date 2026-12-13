@@ -1569,7 +1569,26 @@ pub fn open_print(app: &mut DesignApp) {
     let printer = p["default"].as_str().map(str::to_string).or_else(|| p["printers"][0].as_str().map(str::to_string)).unwrap_or_default();
     app.ui.dialog = Some(Dialog::new(
         "print",
-        json!({"printers": p["printers"], "printer": printer, "copies": 1, "range": "all", "pages": "1", "spreads": false, "marks": false, "bleed": false}),
+        json!({
+            "printers": p["printers"],
+            "printer": printer,
+            "copies": 1,
+            "range": "all",
+            "pages": "1",
+            "sequence": "all",
+            "reverseOrder": false,
+            "spreads": false,
+            "scaling": "shrinkToFit",
+            "bleed": false,
+            "marksCrop": false,
+            "marksBleed": false,
+            "marksPageInfo": false,
+            "marksWeight": "0.25 pt",
+            "marksOffset": "6 pt",
+            "standard": "none",
+            "flatten": "",
+            "compressImages": false,
+        }),
     ));
 }
 
@@ -1628,6 +1647,16 @@ fn set_epub_cover(app: &mut DesignApp, path: String) -> Result<Value, String> {
 const PDF_EXPORT_PRESETS: &[&str] =
     &["Desktop Printing", "Commercial Printing", "Screen and Email", "PDF/X-1a:2003", "PDF/X-4", "PDF/A-2b", "Custom"];
 
+fn marks_params(d: &Dialog) -> Value {
+    json!({
+        "crop": d.b("marksCrop"),
+        "bleed": d.b("marksBleed"),
+        "pageInfo": d.b("marksPageInfo"),
+        "weight": d.pt("marksWeight").unwrap_or(0.25),
+        "offset": d.pt("marksOffset").unwrap_or(6.0),
+    })
+}
+
 /// The `file.exportPdf` options the Export PDF dialog's fields stand for (pages and title aside).
 fn pdf_export_params(d: &Dialog) -> Value {
     let mut params = json!({
@@ -1636,17 +1665,64 @@ fn pdf_export_params(d: &Dialog) -> Value {
         "spreads": d.b("spreads"),
         "bleed": d.b("bleed"),
         "tagged": d.b("tagged"),
-        "marks": {
-            "crop": d.b("marksCrop"),
-            "bleed": d.b("marksBleed"),
-            "pageInfo": d.b("marksPageInfo"),
-            "weight": d.pt("marksWeight").unwrap_or(0.25),
-            "offset": d.pt("marksOffset").unwrap_or(6.0),
-        },
+        "marks": marks_params(d),
     });
     let flatten = d.s("flatten");
     params["flatten"] = if flatten.is_empty() { json!(false) } else { json!(flatten) };
     params
+}
+
+/// Whether the Print dialog's draft asks for printer's marks: an individual mark, or the legacy boolean `marks: true`.
+fn print_marks_on(d: &Dialog) -> bool {
+    d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo") || d.b("marks")
+}
+
+/// Why the Print dialog's mark weight or offset cannot be used, when marks are on and the text is not a measure.
+fn print_marks_error(d: &Dialog) -> Option<String> {
+    if !print_marks_on(d) {
+        return None;
+    }
+    [("marksWeight", "Enter the mark weight as a measure."), ("marksOffset", "Enter the mark offset as a measure.")]
+        .into_iter()
+        .find(|(k, _)| d.fields.contains_key(*k) && d.pt(k).is_none())
+        .map(|(_, e)| e.to_string())
+}
+
+/// A choice field as `file.print` takes it: a text as typed, a boolean or number as given, and `fallback` when it is
+/// missing, null or empty.
+fn print_choice(d: &Dialog, k: &str, fallback: Value) -> Value {
+    match d.fields.get(k) {
+        None | Some(Value::Null) => fallback,
+        Some(Value::String(s)) if s.is_empty() => fallback,
+        Some(v) => v.clone(),
+    }
+}
+
+/// The `file.print` options the Print dialog's fields stand for (alternate-layout choices aside).
+pub(crate) fn print_params(d: &Dialog) -> Value {
+    let pages = if d.s("range") == "range" { json!(d.s("pages")) } else { Value::Null };
+    let printer = d.s("printer");
+    // A draft that sets the legacy boolean `marks: true` directly, with no individual mark, has all three marks on.
+    let mut marks = marks_params(d);
+    if !(d.b("marksCrop") || d.b("marksBleed") || d.b("marksPageInfo")) && d.b("marks") {
+        for key in ["crop", "bleed", "pageInfo"] {
+            marks[key] = json!(true);
+        }
+    }
+    json!({
+        "printer": if printer.is_empty() { Value::Null } else { json!(printer) },
+        "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
+        "pages": pages,
+        "sequence": print_choice(d, "sequence", json!("all")),
+        "reverseOrder": d.b("reverseOrder"),
+        "spreads": d.b("spreads"),
+        "scaling": print_choice(d, "scaling", json!("shrinkToFit")),
+        "bleed": d.b("bleed"),
+        "marks": marks,
+        "standard": print_choice(d, "standard", json!("none")),
+        "flatten": print_choice(d, "flatten", json!(false)),
+        "compressImages": d.b("compressImages"),
+    })
 }
 
 /// The PDF presets a document can be exported with, by name (Custom aside).
@@ -2668,6 +2744,195 @@ fn confirm_document_setup(app: &mut DesignApp, d: &Dialog) -> Result<Value, Stri
     app.run("layout.documentSetup", p)
 }
 
+/// Seed and open the Adjust Layout dialog from the active document's setup.
+pub fn open_adjust_layout(app: &mut DesignApp) {
+    let Ok(cur) = app.session.execute("layout.adjust", &json!({})) else { return };
+    let units = app.session.active().map(|s| s.doc.settings.horizontal_units).unwrap_or(Unit::Picas);
+    let fm = |v: f64| json!(format_measure(v, units));
+    let w = cur["width"].as_f64().unwrap_or(612.0);
+    let h = cur["height"].as_f64().unwrap_or(792.0);
+    let (page_w, page_h) = app.session.active().and_then(|s| s.doc.page(0)).map(|pg| (pg.width, pg.height)).unwrap_or((w, h));
+    let mt = cur["margins"]["top"].as_f64().unwrap_or(36.0);
+    let mb = cur["margins"]["bottom"].as_f64().unwrap_or(36.0);
+    let mi = cur["margins"]["inside"].as_f64().unwrap_or(36.0);
+    let mo = cur["margins"]["outside"].as_f64().unwrap_or(36.0);
+    let mut f = json!({
+        "uid": app.session.active().map(|doc| doc.identity_epoch),
+        "units": units,
+        "facingPages": cur["facingPages"],
+        "width": fm(w),
+        "height": fm(h),
+        "origWidth": w,
+        "origHeight": h,
+        "origPageWidth": page_w,
+        "origPageHeight": page_h,
+        "origMarginTop": mt,
+        "origMarginBottom": mb,
+        "origMarginInside": mi,
+        "origMarginOutside": mo,
+        "autoAdjustMargins": false,
+        "adjustFontSize": false,
+        "fontSizeLimits": false,
+        "minFontSize": 6.0,
+        "maxFontSize": 324.0,
+        "adjustLockedContent": false,
+    });
+    for (k, values) in [("margin", [mt, mb, mi, mo]), ("bleed", [0, 1, 2, 3].map(|i| cur["bleed"][i].as_f64().unwrap_or(0.0)))] {
+        for (e, v) in SETUP_EDGES.iter().zip(values) {
+            f[format!("{k}{e}")] = fm(v);
+        }
+        let first = values[0];
+        f[format!("{k}Linked")] = json!(values.iter().all(|v| (v - first).abs() < 1e-6));
+    }
+    f["marginsShown"] = json!(SETUP_EDGES.map(|e| f[format!("margin{e}")].clone()));
+    // The exact points behind the texts shown, so OK sends them rather than the rounded text.
+    f["widthExact"] = json!([f["width"].clone(), w]);
+    f["heightExact"] = json!([f["height"].clone(), h]);
+    for (e, v) in SETUP_EDGES.iter().zip([0, 1, 2, 3].map(|i| cur["bleed"][i].as_f64().unwrap_or(0.0))) {
+        f[format!("bleed{e}Exact")] = json!([f[format!("bleed{e}")].clone(), v]);
+    }
+    f["widthShown"] = f["width"].clone();
+    f["heightShown"] = f["height"].clone();
+    f["bleedShown"] = json!(SETUP_EDGES.map(|e| f[format!("bleed{e}")].clone()));
+    let mut d = Dialog::new("adjustLayout", f);
+    d.unit = units;
+    app.ui.dialog = Some(d);
+}
+
+/// A measure in points for Adjust Layout: the exact value recorded for the text the field still
+/// shows (an opened value, a preset or a swapped orientation), else the text as read.
+fn exact_measure(d: &Dialog, key: &str) -> Option<f64> {
+    if let Some([text, pts]) = d.fields.get(&format!("{key}Exact")).and_then(Value::as_array).map(Vec::as_slice)
+        && d.fields.get(key) == Some(text)
+        && let Some(v) = pts.as_f64().filter(|v| v.is_finite())
+    {
+        return Some(v);
+    }
+    setup_measure(d, key)
+}
+
+/// Shows `pts` in `key`'s field (in the dialog's units) and records the exact value behind the text.
+pub(super) fn set_exact_measure(d: &mut Dialog, key: &str, pts: f64) {
+    let text = json!(format_measure(pts, setup_units(d)));
+    d.fields.insert(format!("{key}Exact"), json!([text.clone(), pts]));
+    d.fields.insert(key.into(), text);
+}
+
+/// Update displayed margin fields proportionally to page size changes when auto-adjust is enabled.
+pub(super) fn sync_adjust_margins(d: &mut Dialog) {
+    const PAGE_DIM_TOLERANCE: f64 = 1e-4;
+    let Some(doc_ow) = d.n("origWidth").filter(|v| v.is_finite() && *v > 1e-6) else { return };
+    let Some(doc_oh) = d.n("origHeight").filter(|v| v.is_finite() && *v > 1e-6) else { return };
+    let page_ow = d.n("origPageWidth").filter(|v| v.is_finite() && *v > 1e-6).unwrap_or(doc_ow);
+    let page_oh = d.n("origPageHeight").filter(|v| v.is_finite() && *v > 1e-6).unwrap_or(doc_oh);
+    let Some(nw) = setup_measure(d, "width").filter(|v| v.is_finite() && *v > 0.0) else { return };
+    let Some(nh) = setup_measure(d, "height").filter(|v| v.is_finite() && *v > 0.0) else { return };
+    let width_changed = d.fields.get("widthShown") != d.fields.get("width") && (nw - doc_ow).abs() > PAGE_DIM_TOLERANCE;
+    let height_changed = d.fields.get("heightShown") != d.fields.get("height") && (nh - doc_oh).abs() > PAGE_DIM_TOLERANCE;
+    let sx = if width_changed { nw / page_ow } else { 1.0 };
+    let sy = if height_changed { nh / page_oh } else { 1.0 };
+    let units = setup_units(d);
+    let mut next_margins = Vec::with_capacity(SETUP_EDGES.len());
+    for (orig_key, key, scale) in [
+        ("origMarginTop", "marginTop", sy),
+        ("origMarginBottom", "marginBottom", sy),
+        ("origMarginInside", "marginInside", sx),
+        ("origMarginOutside", "marginOutside", sx),
+    ] {
+        if let Some(orig) = d.n(orig_key).filter(|v| v.is_finite()) {
+            let next = (orig * scale).max(0.0);
+            next_margins.push(next);
+            d.fields.insert(key.into(), json!(format_measure(next, units)));
+        }
+    }
+    // Top and bottom scale by one ratio and inside and outside by another: edges that no longer
+    // match are not "the same", so the link comes off.
+    if next_margins.iter().any(|m| (m - next_margins[0]).abs() > 1e-6) {
+        d.fields.insert("marginLinked".into(), Value::Bool(false));
+    }
+}
+
+/// Confirm Adjust Layout: validate dimensions, margins, bleed, and optional font-size limits, then
+/// run `layout.adjust`.
+fn confirm_adjust_layout(app: &mut DesignApp, d: &Dialog) -> Result<Value, String> {
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
+    if let Some(uid) = d.fields.get("uid").and_then(Value::as_u64)
+        && Some(uid) != app.session.active().map(|doc| doc.identity_epoch)
+    {
+        return Err(tr("The document the dialog opened on is no longer the active one"));
+    }
+    let measure = |key: &str| exact_measure(d, key).ok_or_else(|| format!("{key}: not a measure"));
+    let width_edited = d.fields.get("widthShown") != d.fields.get("width");
+    let height_edited = d.fields.get("heightShown") != d.fields.get("height");
+    let auto_margins = d.b("autoAdjustMargins");
+    let margins_shown = d.fields.get("marginsShown").and_then(Value::as_array);
+    let margins_edited =
+        !auto_margins && SETUP_EDGES.iter().enumerate().any(|(i, e)| margins_shown.and_then(|s| s.get(i)) != d.fields.get(&format!("margin{e}")));
+    let bleed_shown = d.fields.get("bleedShown").and_then(Value::as_array);
+    let bleed_edited = SETUP_EDGES.iter().enumerate().any(|(i, e)| bleed_shown.and_then(|s| s.get(i)) != d.fields.get(&format!("bleed{e}")));
+    let adjust_font_size = d.b("adjustFontSize");
+    let font_limits = adjust_font_size && d.b("fontSizeLimits");
+    let mut p = json!({
+        "autoAdjustMargins": auto_margins,
+        "adjustFontSize": adjust_font_size,
+        "fontSizeLimits": font_limits,
+        "adjustLockedContent": d.b("adjustLockedContent"),
+    });
+    if width_edited {
+        let w = measure("width")?;
+        if !(1.0..=15552.0).contains(&w) {
+            return Err(tr("Page size out of range (1 pt to 216 in)"));
+        }
+        p["width"] = json!(w);
+    }
+    if height_edited {
+        let h = measure("height")?;
+        if !(1.0..=15552.0).contains(&h) {
+            return Err(tr("Page size out of range (1 pt to 216 in)"));
+        }
+        p["height"] = json!(h);
+    }
+    if margins_edited {
+        let top = measure("marginTop")?;
+        let bottom = measure("marginBottom")?;
+        let inside = measure("marginInside")?;
+        let outside = measure("marginOutside")?;
+        if [top, bottom, inside, outside].iter().any(|v| !(0.0..=15552.0).contains(v)) {
+            return Err(tr("Margins out of range"));
+        }
+        p["margins"] = json!({"top": top, "bottom": bottom, "inside": inside, "outside": outside});
+    }
+    if bleed_edited {
+        let bleed = [measure("bleedTop")?, measure("bleedBottom")?, measure("bleedInside")?, measure("bleedOutside")?];
+        if bleed.iter().any(|v| !(0.0..=720.0).contains(v)) {
+            return Err(tr("Bleed out of range"));
+        }
+        p["bleed"] = json!(bleed);
+    }
+    if font_limits {
+        let font = |key: &str, default: f64| match d.fields.get(key) {
+            None => Ok(default),
+            Some(_) => d.n(key).or_else(|| d.pt(key)).filter(|v| v.is_finite()).ok_or_else(|| format!("{key}: not a font size")),
+        };
+        let min_fs = font("minFontSize", 6.0)?;
+        let max_fs = font("maxFontSize", 324.0)?;
+        if min_fs < designcraft_doc::MIN_TYPE_SIZE || max_fs > designcraft_doc::MAX_TYPE_SIZE || min_fs > max_fs {
+            return Err(tr("Font size limits must satisfy {lowest} <= min <= max <= {highest} pt")
+                .replace("{lowest}", &designcraft_doc::MIN_TYPE_SIZE.to_string())
+                .replace("{highest}", &designcraft_doc::MAX_TYPE_SIZE.to_string()));
+        }
+        p["minFontSize"] = json!(min_fs);
+        p["maxFontSize"] = json!(max_fs);
+    }
+    // Nothing that sets a size, margin or bleed was edited: the options alone change nothing, so
+    // OK reads the setup (a query) instead of running an edit that dirties the document.
+    if ["width", "height", "margins", "bleed"].iter().all(|k| p.get(*k).is_none()) {
+        return app.run("layout.adjust", json!({}));
+    }
+    app.run("layout.adjust", p)
+}
+
 /// The dialog's localized window title.
 pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
     let alert_title = d.s("title");
@@ -2690,6 +2955,7 @@ pub(crate) fn dialog_title(app: &DesignApp, d: &Dialog) -> String {
         "textFrameOptions" => crate::i18n::tr(&app.ui.language, "Text Frame Options"),
         "colorTheme" => crate::i18n::tr(&app.ui.language, "Color Theme"),
         "documentSetup" => crate::i18n::tr(&app.ui.language, "Document Setup"),
+        "adjustLayout" => crate::i18n::tr(&app.ui.language, "Adjust Layout"),
         "fileInfo" => crate::i18n::tr(&app.ui.language, "File Info"),
         // On a page that doesn't start a section yet, InDesign titles it New Section.
         "numberingSection" if d.b("newSection") => crate::i18n::tr(&app.ui.language, "New Section"),
@@ -3333,6 +3599,22 @@ fn confirm_part1(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             }
             r
         }
+        "adjustLayout" => {
+            // On an error the dialog stays open to be corrected.
+            let mut d = d;
+            let r = confirm_adjust_layout(app, &d);
+            if let Err(e) = &r {
+                app.status(e.clone());
+                // The dialog's error line is not where focus is: say it aloud.
+                if let Some(ctx) = &app.egui_ctx {
+                    use craft_ui::runtime::access::{Politeness, announce};
+                    announce(ctx, e.clone(), Politeness::Assertive);
+                }
+                d.fields.insert("error".into(), json!(e));
+                app.ui.dialog = Some(d);
+            }
+            r
+        }
         "fileInfo" => {
             let r = confirm_file_info(app, &d);
             if let Err(e) = &r {
@@ -3580,10 +3862,14 @@ fn confirm_part3(app: &mut DesignApp, d: Dialog) -> Result<Value, String> {
             Ok(placed)
         }
         "print" => {
-            let pages = if d.s("range") == "range" { json!(d.s("pages")) } else { Value::Null };
-            let printer = d.s("printer");
-            let mut params = json!({"printer": if printer.is_empty() { Value::Null } else { json!(printer) }, "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
-                "pages": pages, "spreads": d.b("spreads"), "marks": d.b("marks"), "bleed": d.b("bleed")});
+            if let Some(e) = print_marks_error(&d) {
+                // Keep the dialog open, saying why, rather than print with the default weight or offset.
+                let mut d = d.clone();
+                d.fields.insert("status".into(), json!(e));
+                app.ui.dialog = Some(d);
+                return Err(e);
+            }
+            let mut params = print_params(&d);
             if d.s("range") == "layouts" {
                 let chosen = d.fields.get("layouts").cloned().unwrap_or_else(|| json!([]));
                 if chosen.as_array().is_some_and(Vec::is_empty) {
