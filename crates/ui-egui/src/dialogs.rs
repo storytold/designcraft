@@ -1709,13 +1709,14 @@ pub(crate) fn print_params(d: &Dialog) -> Value {
             marks[key] = json!(true);
         }
     }
+    let spreads = d.b("spreads");
     json!({
         "printer": if printer.is_empty() { Value::Null } else { json!(printer) },
         "copies": d.n("copies").unwrap_or(1.0).max(1.0) as u64,
         "pages": pages,
-        "sequence": print_choice(d, "sequence", json!("all")),
+        "sequence": if spreads { json!("all") } else { print_choice(d, "sequence", json!("all")) },
         "reverseOrder": d.b("reverseOrder"),
-        "spreads": d.b("spreads"),
+        "spreads": spreads,
         "scaling": print_choice(d, "scaling", json!("shrinkToFit")),
         "bleed": d.b("bleed"),
         "marks": marks,
