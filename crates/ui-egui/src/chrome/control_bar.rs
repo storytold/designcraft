@@ -5,15 +5,37 @@ use super::{NumField, Sense, icons, vec2};
 /// Two-row context-sensitive Control panel.
 pub fn control_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
-    egui::Panel::top("control_bar")
+    let panel = match app.ui.control_bar_dock {
+        crate::ControlBarDock::Top => egui::Panel::top("control_bar"),
+        crate::ControlBarDock::Bottom => egui::Panel::bottom("control_bar"),
+    };
+    panel
         .exact_size(59.0)
         .frame(
             egui::Frame::NONE.fill(t.panel).inner_margin(egui::Margin { left: 8, right: 8, top: 5, bottom: 3 }).stroke(Stroke::new(1.0, t.divider)),
         )
         .show(ui, |ui| {
+            const MENU_W: f32 = 24.0;
+            const MENU_GAP: f32 = 4.0;
+            let full = ui.available_rect_before_wrap();
+            let rtl = ui.ctx().global_style().right_to_left;
+            let (scroll_rect, menu_rect) = if full.width() > MENU_W + MENU_GAP {
+                if rtl {
+                    let menu = egui::Rect::from_min_max(full.min, egui::pos2(full.min.x + MENU_W, full.max.y));
+                    let scroll = egui::Rect::from_min_max(egui::pos2(menu.max.x + MENU_GAP, full.min.y), full.max);
+                    (scroll, Some(menu))
+                } else {
+                    let menu = egui::Rect::from_min_max(egui::pos2(full.max.x - MENU_W, full.min.y), full.max);
+                    let scroll = egui::Rect::from_min_max(full.min, egui::pos2(menu.min.x - MENU_GAP, full.max.y));
+                    (scroll, Some(menu))
+                }
+            } else {
+                (full, None)
+            };
             // Wider than the window: the bar scrolls sideways.
-            crate::widgets::overflow_scrolling(ui);
-            egui::ScrollArea::horizontal().id_salt("control_bar_scroll").auto_shrink([false, true]).show(ui, |ui| {
+            let mut scroll_ui = ui.new_child(egui::UiBuilder::new().id_salt("control_bar_content").max_rect(scroll_rect));
+            crate::widgets::overflow_scrolling(&mut scroll_ui);
+            egui::ScrollArea::horizontal().id_salt("control_bar_scroll").auto_shrink([false, true]).show(&mut scroll_ui, |ui| {
                 ui.horizontal_top(|ui| {
                     let text_mode =
                         matches!(app.session.tool_id(), "type" | "verticalType") || app.session.active().is_some_and(|d| d.selection.text.is_some());
@@ -26,7 +48,45 @@ pub fn control_bar(app: &mut DesignApp, ui: &mut egui::Ui) {
                     }
                 });
             });
+            if let Some(menu_rect) = menu_rect {
+                control_bar_menu(app, ui, menu_rect);
+            }
+            ui.advance_cursor_after_rect(full);
         });
+}
+
+fn control_bar_menu(app: &mut DesignApp, ui: &mut egui::Ui, menu_rect: egui::Rect) {
+    use crate::ControlBarDock;
+    use crate::framework_transform::Artwork;
+    use craft_theme::ControlSize;
+    use craft_ui_widgets::buttons::IconButton;
+    use craft_ui_widgets::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+    use craft_ui_widgets::menu::{Menu, MenuItem};
+    use craft_ui_widgets::primitives::IconSpec;
+
+    let lang = app.ui.language.clone();
+    let tr = |s: &str| crate::i18n::tr(&lang, s).to_owned();
+    let label = tr("Control Panel Menu");
+    let button_rect = egui::Rect::from_center_size(menu_rect.center(), egui::vec2(24.0, 24.0));
+    let opener = IconButton::new(IconSpec::glyph(&Artwork("menu")))
+        .id(egui::Id::unique("control-bar-menu-button"))
+        .size(ControlSize::Sm)
+        .label(label.clone())
+        .tooltip(label.clone())
+        .popup(PopupKind::Menu)
+        .show_at(ui, button_rect);
+    let current = app.ui.control_bar_dock;
+    let mut picked = None;
+    let _ = Menu::new(label).id(egui::Id::unique("control-bar-menu")).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+        for (dock, item_label) in [(ControlBarDock::Top, "Dock at Top"), (ControlBarDock::Bottom, "Dock at Bottom")] {
+            if MenuItem::new(tr(item_label)).id_salt(("control_bar_dock", dock.id())).radio_mark(current == dock).show(ui).ran {
+                picked = Some(dock);
+            }
+        }
+    });
+    if let Some(dock) = picked {
+        let _ = app.run("window.controlBarDock", serde_json::json!({"dock": dock.id()}));
+    }
 }
 
 /// The Control panel with the Page tool, as InDesign's: reference point, X/Y, W/H, page-size

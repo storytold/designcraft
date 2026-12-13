@@ -452,6 +452,8 @@ fn interface(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) {
     group(ui, &tr("Panels"), |ui| {
         let columns = d.s("toolsColumns");
         choose_text(ui, d, "toolsColumns", &tr("Tools Panel:"), &columns, &[("single", "Single Column"), ("double", "Double Column")], &lang);
+        let control_dock = d.s("controlBarDock");
+        choose_text(ui, d, "controlBarDock", &tr("Control Panel:"), &control_dock, &[("top", "Dock at Top"), ("bottom", "Dock at Bottom")], &lang);
     });
 }
 
@@ -793,6 +795,29 @@ mod tests {
         assert!(h.state().ui.dialog.is_none());
         assert_eq!(h.state().ui.brightness, Brightness::Dark);
         assert!(h.state().ui.tools_double_column);
+    }
+
+    #[test]
+    fn control_panel_dock_edits_draft_cancel_keeps_top_and_ok_saves_bottom() {
+        let mut h = open(with_preferences("interface"));
+        assert!(shows(&h, "Control Panel:"));
+        assert_eq!(dialog(&h).s("controlBarDock"), "top");
+        pick(&mut h, "Control Panel:", "Dock at Bottom");
+        assert_eq!(dialog(&h).s("controlBarDock"), "bottom", "draft holds the change");
+        assert_eq!(h.state().ui.control_bar_dock, crate::ControlBarDock::Top, "Cancel does not commit");
+        click(&mut h, Role::Button, "Cancel");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(h.state().ui.control_bar_dock, crate::ControlBarDock::Top);
+
+        let mut h = open(with_preferences("interface"));
+        pick(&mut h, "Control Panel:", "Dock at Bottom");
+        click(&mut h, Role::Button, "OK");
+        assert!(h.state().ui.dialog.is_none());
+        assert_eq!(h.state().ui.control_bar_dock, crate::ControlBarDock::Bottom);
+        crate::menus::activate(h.state_mut(), "app.preferences", &Value::Null);
+        h.state_mut().ui.dialog.as_mut().expect("Preferences").fields.insert("section".into(), json!("interface"));
+        steps(&mut h, 3);
+        assert_eq!(dialog(&h).s("controlBarDock"), "bottom");
     }
 
     /// The framework successor of `preferences_first_setting_switches_interface_language`'s pick and Cancel, which

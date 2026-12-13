@@ -314,6 +314,7 @@ impl DesignApp {
             if dbg {
                 eprintln!("after app bar {:?}", ui.available_rect_before_wrap());
             }
+            // Drawn before `status_bar` so a bottom-docked Control panel sits below the status bar (outer-in).
             if self.ui.control_bar && self.session.active().is_some() && self.ui.hidden_panels == 0 {
                 chrome::control_bar(self, ui);
             }

@@ -799,6 +799,7 @@ fn run_ui_part2(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             f["brightness"] = json!(app.ui.brightness.id());
             f["openedBrightness"] = json!(app.ui.brightness.id());
             f["toolsColumns"] = json!(if app.ui.tools_double_column { "double" } else { "single" });
+            f["controlBarDock"] = json!(app.ui.control_bar_dock);
             f["richBlack"] = json!(app.ui.rich_black);
             f["dynamicSpelling"] = json!(app.ui.dynamic_spelling);
             f["storyEditorSize"] = json!(app.ui.story_editor_size);
@@ -1226,6 +1227,17 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             };
             Ok(json!(app.ui.control_bar))
         }
+        "window.controlBarDock" => {
+            let next = match p.get("dock") {
+                None | Some(Value::Null) => app.ui.control_bar_dock.toggled(),
+                Some(v) => match v.as_str().and_then(crate::ControlBarDock::parse) {
+                    Some(dock) => dock,
+                    None => return Some(Err("window.controlBarDock: `dock` must be \"top\" or \"bottom\"".into())),
+                },
+            };
+            app.ui.control_bar_dock = next;
+            Ok(json!(app.ui.control_bar_dock))
+        }
         "view.flattenerPreview" => flag(&mut app.ui.flattener_preview),
         "view.tagMarkers" => {
             app.canvas.shown = None;
@@ -1319,6 +1331,7 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             let w = crate::SavedWorkspace {
                 name: name.to_string(),
                 control_bar: u.control_bar,
+                control_bar_dock: u.control_bar_dock,
                 task_bar: u.task_bar,
                 task_bar_pin: u.task_bar_pin,
                 tools_double_column: u.tools_double_column,
@@ -1367,6 +1380,7 @@ fn run_ui_part5(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
                     return Some(Ok(Value::Null));
                 }
                 app.ui.control_bar = w.control_bar;
+                app.ui.control_bar_dock = w.control_bar_dock;
                 app.ui.task_bar = w.task_bar;
                 app.ui.task_bar_pin = w.task_bar_pin;
                 app.ui.tools_double_column = w.tools_double_column;
