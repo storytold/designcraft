@@ -55,7 +55,12 @@ impl<'r> Importer<'r> {
             craft_idml::model::ItemKind::Polygon => Shape::Polygon,
             craft_idml::model::ItemKind::GraphicLine => Shape::GraphicLine,
             craft_idml::model::ItemKind::Group => Shape::Group,
-            _ => return None,
+            _ => {
+                if let Some(s) = model_item.self_id() {
+                    self.unread_item_ids.insert(s.to_string());
+                }
+                return None;
+            }
         };
         let id = ItemId(self.alloc());
         if let Some(s) = model_item.self_id() {

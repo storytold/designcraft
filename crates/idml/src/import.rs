@@ -274,6 +274,9 @@ struct Importer<'r> {
     spreads: Vec<Spread>,
     page_index: HashMap<String, usize>,
     item_ids: HashMap<String, ItemId>,
+    /// Self ids of page items of a kind the importer does not read (buttons, EPS text, ...), so
+    /// an `OverrideList` slot naming one is told apart from an id that names nothing.
+    unread_item_ids: HashSet<String>,
     assets: BTreeMap<AssetId, Arc<Asset>>,
     /// Content lookup for `assets`, so each placed graphic doesn't compare against every earlier one.
     asset_index: designcraft_doc::AssetIndex,
@@ -391,6 +394,7 @@ impl<'r> Importer<'r> {
             spreads: Vec::new(),
             page_index: HashMap::new(),
             item_ids: HashMap::new(),
+            unread_item_ids: HashSet::new(),
             assets: BTreeMap::new(),
             asset_index: designcraft_doc::AssetIndex::new(),
             linked_assets: HashMap::new(),
@@ -551,21 +555,9 @@ impl<'r> Importer<'r> {
         Ok(())
     }
 
-    /// Read the package's parts into the document: preferences, graphics and styles, the footnote
-    /// options (with the custom marks a document label keeps), layers, then spreads and stories.
-    fn run(&mut self, root: &craft_idml::model::Values, top: &[TopLevelNode]) -> Result<()> {
-        self.read_preferences(top);
-        self.read_composite_fonts(top);
-        self.read_cjk_tables(top)?;
-        self.graphics(top);
-        self.styles(top);
-        if let Some(e) = top_els_of(top, TopKind::FootnoteOption).next() {
-            self.footnote_option(&e);
-        }
-        self.footnote_marks_label(root);
-        if let Some(e) = top_els_of(top, TopKind::EpubExportPreference).next() {
-            self.epub_split(&e);
-        }
+    /// Read the layers. IDML lists them back to front; the document keeps them front to back, and
+    /// a document without any gets one.
+    fn read_layers(&mut self, top: &[TopLevelNode]) {
         for e in top_els_of(top, TopKind::Layer) {
             let id = LayerId(self.alloc());
             let color = match e.prop_el("LayerColor") {
@@ -607,6 +599,24 @@ impl<'r> Importer<'r> {
                 suppress_wrap_when_hidden: false,
             });
         }
+    }
+
+    /// Read the package's parts into the document: preferences, graphics and styles, the footnote
+    /// options (with the custom marks a document label keeps), layers, then spreads and stories.
+    fn run(&mut self, root: &craft_idml::model::Values, top: &[TopLevelNode]) -> Result<()> {
+        self.read_preferences(top);
+        self.read_composite_fonts(top);
+        self.read_cjk_tables(top)?;
+        self.graphics(top);
+        self.styles(top);
+        if let Some(e) = top_els_of(top, TopKind::FootnoteOption).next() {
+            self.footnote_option(&e);
+        }
+        self.footnote_marks_label(root);
+        if let Some(e) = top_els_of(top, TopKind::EpubExportPreference).next() {
+            self.epub_split(&e);
+        }
+        self.read_layers(top);
         for e in top_els_of(top, TopKind::CrossReferenceFormat) {
             self.xref_format(&e);
         }
@@ -670,9 +680,14 @@ impl<'r> Importer<'r> {
             }
             master_ids.push(id);
         }
+        let first_parent = self.parents.len();
         for (m, id) in masters.iter().zip(master_ids) {
             let sp = self.spread_from_model(m, id, true);
             self.parents.push(sp);
+        }
+        // Then their override pairs, once every parent item is registered.
+        for (index, m) in masters.iter().enumerate() {
+            self.link_parent_page_overrides(first_parent + index, m);
         }
         for model_spread in top.iter().filter(|node| node.kind == TopKind::Spread).filter_map(TopLevelNode::spread) {
             let id = SpreadId(self.alloc());

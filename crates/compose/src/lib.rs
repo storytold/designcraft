@@ -1657,7 +1657,7 @@ pub fn compose(doc: &Document, story: &Story, frames: &[FrameSpec], opts: &Compo
     compose_with_db(doc, story, frames, opts, FontDb::global())
 }
 
-struct SubstitutionInput<'a, 's> {
+struct SubstitutionInput<'a, 's, 'd> {
     doc: &'a Document,
     story: &'a Story,
     range: Range<usize>,
@@ -1673,6 +1673,8 @@ struct SubstitutionInput<'a, 's> {
     endnote_start: &'a dyn Fn() -> u32,
     /// Where document-wide numbering starts (read only when a cross-reference needs them).
     starts: &'a dyn Fn() -> &'s designcraft_doc::numbering::NumberStarts,
+    /// The cross-reference destinations read so far in this composition.
+    targets: &'a designcraft_doc::generated::XrefTargets<'d>,
 }
 
 /// Endnote references, anchored-object marks and cross-reference marks in a stretch of story text.
@@ -1726,9 +1728,22 @@ impl MarkCounts {
     }
 }
 
-fn paragraph_substitution(input: SubstitutionInput<'_, '_>) -> SubstCtx {
-    let SubstitutionInput { doc, story, range: prange, props: pp, frame: cur_frame, opts, var_story, var_cache, notes, marks, endnote_start, starts } =
-        input;
+fn paragraph_substitution(input: SubstitutionInput<'_, '_, '_>) -> SubstCtx {
+    let SubstitutionInput {
+        doc,
+        story,
+        range: prange,
+        props: pp,
+        frame: cur_frame,
+        opts,
+        var_story,
+        var_cache,
+        notes,
+        marks,
+        endnote_start,
+        starts,
+        targets,
+    } = input;
     let var_values = if var_story {
         let page = opts.page.or_else(|| cur_frame.and_then(|f| f.page));
         // A parent page itself (not composed for one of the pages it applies to).
@@ -1769,7 +1784,7 @@ fn paragraph_substitution(input: SubstitutionInput<'_, '_>) -> SubstCtx {
         }
     }
     if !story.xrefs.is_empty() {
-        sub.xrefs = xref::texts_after(doc, story, prange.clone(), marks.xrefs, opts.xrefs.as_deref(), starts);
+        sub.xrefs = xref::texts_after(targets, story, prange.clone(), marks.xrefs, opts.xrefs.as_deref(), starts);
     }
     if notes.active() {
         notes.number_refs(doc, prange.clone(), cur_frame.and_then(|f| f.page), &mut sub);
@@ -3915,6 +3930,7 @@ fn compose_run(
     let hyph_exceptions = doc.hyphenation_exception_map();
     let mut list_counter = ListCounter::default();
     // Document-wide numbering starts: from the options, or built once when this story needs them.
+    let targets = designcraft_doc::generated::XrefTargets::new(doc);
     let starts_cell = std::cell::OnceCell::new();
     let starts = || -> &designcraft_doc::numbering::NumberStarts {
         starts_cell.get_or_init(|| opts.starts.clone().unwrap_or_else(|| Arc::new(doc.number_starts())))
@@ -4089,6 +4105,7 @@ fn compose_run(
             marks: marks_before.get(pi).copied().unwrap_or_default(),
             endnote_start: &|| starts().endnote(story.id),
             starts: &starts,
+            targets: &targets,
         });
         sub.page_names_from = page_relays.from.get(pi).cloned().unwrap_or_default();
         #[cfg(test)]
@@ -6725,6 +6742,15 @@ fn place(g: &Glyph, x: f64) -> PlacedGlyph {
 pub const MAX_DROP_CAP_LINES: u32 = 25;
 pub const MAX_DROP_CAP_CHARS: u32 = 150;
 
+/// The character-style ranges composition lays over paragraph `prange` of `text` under the
+/// text's own formatting: its drop cap's, nested and GREP styles, in application order (a later
+/// range wins where two set the same attribute). Nested line styles are left out: they follow
+/// the composed lines.
+pub fn paragraph_style_overlays(text: &str, prange: Range<usize>, pp: &ParaProps, vertical: bool) -> Vec<(Range<usize>, String)> {
+    let drop_end = drop_cap_end(text, prange.clone(), pp, vertical);
+    shape::style_overlays(text, prange, &pp.nested_styles, &pp.grep_styles, (drop_end, &pp.drop_cap_style))
+}
+
 /// Byte where paragraph `prange`'s drop cap ends: after its first `drop_cap_chars` characters
 /// (code points, as InDesign counts them, spaces included), extended to the end of the grapheme
 /// cluster they end in so a letter keeps its combining marks; all of them in a shorter paragraph.
@@ -7213,6 +7239,59 @@ fn rule_decos(doc: &Document, r: &designcraft_doc::Rule, rect: Rect, (color, tin
     out
 }
 
+/// The lowest last baseline of a column whose last line's descenders reach below `edge`, with the
+/// lowest ink bottom among those columns, or negative infinity for both when no column's do.
+fn lowest_held_baseline(lines: &[Line], edge: f64) -> (f64, f64) {
+    let mut ends = vec![(f64::NEG_INFINITY, 0.0f64); lines.iter().map(|l| l.column as usize + 1).max().unwrap_or(1)];
+    for l in lines {
+        let e = &mut ends[l.column as usize];
+        if l.baseline > e.0 + 1e-9 {
+            *e = (l.baseline, l.descent.max(0.0));
+        } else if (l.baseline - e.0).abs() <= 1e-9 {
+            e.1 = e.1.max(l.descent.max(0.0));
+        }
+    }
+    let held = ends.iter().filter(|&&(b, d)| b + d > edge + 1e-9);
+    (held.clone().map(|e| e.0).fold(f64::NEG_INFINITY, f64::max), held.map(|e| e.0 + e.1).fold(f64::NEG_INFINITY, f64::max))
+}
+
+/// The bottom lines of the lines `idx` (in rows `rows`), by line: in each column, the lines no
+/// lower line sits under. When a paragraph spans the columns, every column has one, not only the
+/// last line in list order; in split sub-columns, each sub-column's last line is one, as the lines
+/// of all of them share the frame column.
+fn bottom_lines(lines: &[Line], idx: &[usize], rows: &[usize]) -> Vec<bool> {
+    let mut by_col: Vec<Vec<(usize, usize)>> = vec![Vec::new(); lines.iter().map(|l| l.column as usize + 1).max().unwrap_or(1)];
+    for (&i, &k) in idx.iter().zip(rows) {
+        by_col[lines[i].column as usize].push((i, k));
+    }
+    let mut bottom = vec![false; lines.len()];
+    for entries in &by_col {
+        // The x ranges lower rows cover, merged; `row` holds the ranges of the row being tested.
+        let mut covered: Vec<(f64, f64)> = Vec::new();
+        let mut row: Vec<(f64, f64)> = Vec::new();
+        let mut row_k = None;
+        for &(i, k) in entries.iter().rev() {
+            if row_k != Some(k) {
+                covered.append(&mut row);
+                covered.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut merged: Vec<(f64, f64)> = Vec::new();
+                for &(a, z) in &covered {
+                    match merged.last_mut() {
+                        Some(m) if a <= m.1 => m.1 = m.1.max(z),
+                        _ => merged.push((a, z)),
+                    }
+                }
+                covered = merged;
+                row_k = Some(k);
+            }
+            let l = &lines[i];
+            bottom[i] = !covered.iter().any(|&(a, z)| l.x0 < z - 1e-6 && l.x1 > a + 1e-6);
+            row.push((l.x0, l.x1));
+        }
+    }
+    bottom
+}
+
 /// `spanned`: a paragraph spans the frame's columns, so the lines move together. `anchors`: the
 /// story byte of each anchored object's mark, by object index.
 /// `grid_aligns`: each paragraph's Align to Baseline Grid setting.
@@ -7230,6 +7309,11 @@ fn vertical_justify(
     if spanned && f.opts.vertical_justification == VerticalJustification::Justify {
         return;
     }
+    // The frame's bottom edge, with the bottom inset. A column whose last line Top already sets
+    // with its descenders past it can't move down, and holds the last baseline of the other
+    // columns no lower than its own, so the columns of a frame end on one baseline.
+    let edge = f.area.y1 + if f.opts.inset[2].is_finite() { f.opts.inset[2] } else { 0.0 };
+    let (held, held_ink) = lowest_held_baseline(&ft.lines, edge);
     // Per column (or all lines together).
     let ncols = if spanned { 1 } else { ft.columns.len().max(1) as u32 };
     for c in 0..ncols {
@@ -7249,12 +7333,19 @@ fn vertical_justify(
         let last_baseline = idx.iter().map(|&i| ft.lines[i].baseline).fold(tables, f64::max);
         let ink_bottom = idx.iter().map(|&i| ft.lines[i].baseline + ft.lines[i].descent).fold(tables, f64::max);
         // The bottom of the text is the last baseline, as the top is the first baseline: the
-        // descenders of the last line hang below it, into the bottom inset and past it, in shaped
-        // frames as in rectangular ones. Above footnotes, and in vertical frames, the descenders
-        // stay inside the text area, as when the lines are fitted.
+        // descenders of the last line hang below it, into the bottom inset. With Bottom and
+        // Justify they stay inside the frame when the text has room to move: above its bottom
+        // edge and, in a shaped frame, inside its outline, so the last baseline stays above the
+        // inset when the inset is smaller than the descent. When a column's last line is already
+        // past the edge, every column's last baseline stops on that column's. A last line that
+        // cannot move keeps its descenders where Top sets them, even past the edge. Above
+        // footnotes, and in vertical frames, the descenders stay inside the text area, as when
+        // the lines are fitted.
         // `space`: the room under the bottom of the text.
         let inside = f.vertical || note_top <= f.area.y1;
         let space = if inside { limit - ink_bottom } else { limit - last_baseline };
+        let last_inside = !inside && f.opts.vertical_justification != VerticalJustification::Center;
+        let bare = f.outline.as_ref().filter(|_| last_inside).map(|o| o.without_inset());
         // Center and Bottom move the lines together: the nearest text wrap under them is the
         // bottom of the room they move down into, so the room is the least any line has before a
         // wrap stops it. Justify checks each row's room below.
@@ -7278,6 +7369,16 @@ fn vertical_justify(
             })
             .collect();
         let n = rows.last().copied().unwrap_or(0);
+        // The lowest the last row's ink may reach: on the held baseline, but no lower than the
+        // frame's edge or the ink the held column already hangs to, so larger descenders in another
+        // column don't go further past the edge than the held column's.
+        let frame_bottom = if held.is_finite() {
+            let desc = idx.iter().zip(&rows).filter(|&(_, &k)| k == n).map(|(&i, _)| ft.lines[i].descent.max(0.0)).fold(0.0, f64::max);
+            (held + desc).min(edge.max(held_ink))
+        } else {
+            edge
+        };
+        let bottom = bottom_lines(&ft.lines, &idx, &rows);
         // Paragraph Spacing Limit: with Justify the space goes between paragraphs, up to the limit
         // each; what is left spreads over every line (all of it with no limit).
         let mut starts = vec![false; n + 1];
@@ -7308,15 +7409,21 @@ fn vertical_justify(
         // Only the last row's descenders hang below the bottom of the text: an earlier line whose
         // ink reaches below the last baseline (tight leading) isn't moved past the text area.
         // In a shaped frame each moved line's slot stays inside the outline from its top down to
-        // its baseline: a frame that narrows towards the bottom holds the text higher. Every moved
-        // line's descenders may cross the outline, as the last line's do below the bottom of the
-        // text; above footnotes, and in vertical frames, they stay inside.
-        let in_outline = |l: &Line, dy: f64| match &f.outline {
+        // its baseline: a frame that narrows towards the bottom holds the text higher. An earlier
+        // moved line's descenders may cross the outline; with Bottom and Justify the last row's
+        // descenders stay inside it (they may reach into its inset), and above footnotes, and in
+        // vertical frames, every line's do.
+        let in_outline = |l: &Line, dy: f64, last: bool| match &f.outline {
             Some(o) => {
                 let b = l.baseline + dy;
                 let desc = if inside { l.descent.max(0.0) } else { 0.0 };
                 let tol = 1e-6;
-                o.intervals(l.x0, l.x1, (b - l.ascent).max(f.area.y0).min(b), b + desc).iter().any(|&(a, z)| a <= l.x0 + tol && z >= l.x1 - tol)
+                let covers = |s: Vec<(f64, f64)>| s.iter().any(|&(a, z)| a <= l.x0 + tol && z >= l.x1 - tol);
+                covers(o.intervals(l.x0, l.x1, (b - l.ascent).max(f.area.y0).min(b), b + desc))
+                    && match bare.as_ref().filter(|_| last) {
+                        Some(bare) => covers(bare.intervals(l.x0, l.x1, b, b + l.descent.max(0.0))),
+                        None => true,
+                    }
             }
             None => true,
         };
@@ -7339,13 +7446,16 @@ fn vertical_justify(
         let fits = |shift: &[f64]| {
             idx.iter().zip(&rows).rev().all(|(&i, &k)| {
                 let l = &ft.lines[i];
-                shift[k] <= 0.0 || ((k == n || l.baseline + l.descent + shift[k] <= limit + 1e-9) && in_outline(l, shift[k]))
+                let ink = l.baseline + l.descent + shift[k];
+                let below = if k == n { !last_inside || ink <= frame_bottom + 1e-9 } else { ink <= limit + 1e-9 };
+                shift[k] <= 0.0 || (below && in_outline(l, shift[k], bottom[i]))
             }) && clear(shift)
         };
         // The room in 0..=`top` at which a moved line's band (from its top down to its baseline, or
-        // to its descent where `inside`), widened by the outline's inset, reaches one of the
-        // outline's corner heights: between two of these each line's fit changes only along the
-        // outline's straight edges. Empty when there are more than `MAX_BAND_BREAKS`.
+        // to its descent where `inside`), widened by the outline's inset, or the last row's
+        // descenders reach one of the outline's corner heights: between two of these each line's
+        // fit changes only along the outline's straight edges. Empty when there are more than `MAX_BAND_BREAKS`
+        // (the last row's descender breaks have a limit of their own, and are left out when over it).
         const MAX_BAND_BREAKS: usize = 256;
         let band_breaks = |o: &FrameOutline, top: f64| -> Vec<f64> {
             let corners = o.corner_heights();
@@ -7358,23 +7468,38 @@ fn vertical_justify(
                 knots.insert(1, turn);
             }
             let at: Vec<Vec<f64>> = knots.iter().map(|&c| shifts(c)).collect();
+            // The room at which row `k`'s shift reaches `v`.
+            let place = |v: f64, k: usize, sink: &mut Vec<f64>| {
+                for (c, s) in knots.windows(2).zip(at.windows(2)) {
+                    let (s0, s1) = (s[0][k], s[1][k]);
+                    if s1 > s0 && v > s0 && v < s1 {
+                        sink.push(c[0] + (v - s0) * (c[1] - c[0]) / (s1 - s0));
+                    }
+                }
+            };
+            // The breaks of the moved lines' bands, and apart from them the last row's descenders,
+            // tested against the outline itself: each has its own limit, so the second kind doesn't
+            // cost the first.
             let mut out = Vec::new();
+            let mut ink_out = Vec::new();
             for (&i, &k) in idx.iter().zip(&rows) {
                 let l = &ft.lines[i];
                 let desc = if inside { l.descent.max(0.0) } else { 0.0 };
+                let ink = (bare.is_some() && bottom[i]).then(|| l.baseline + l.descent.max(0.0));
                 for &y in &corners {
                     for v in [y + d - (l.baseline - l.ascent), y - d - (l.baseline + desc)] {
-                        for (c, s) in knots.windows(2).zip(at.windows(2)) {
-                            let (s0, s1) = (s[0][k], s[1][k]);
-                            if s1 > s0 && v > s0 && v < s1 {
-                                out.push(c[0] + (v - s0) * (c[1] - c[0]) / (s1 - s0));
-                            }
-                        }
+                        place(v, k, &mut out);
+                    }
+                    if let Some(e) = ink {
+                        place(y - e, k, &mut ink_out);
                     }
                     if out.len() > MAX_BAND_BREAKS {
                         return Vec::new();
                     }
                 }
+            }
+            if ink_out.len() <= MAX_BAND_BREAKS {
+                out.append(&mut ink_out);
             }
             out
         };
