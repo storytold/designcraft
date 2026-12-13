@@ -4950,19 +4950,20 @@ fn imports_shadows_glows_bevel_and_satin_with_indesign_defaults() {
     let w = warnings("Multiply", "Softer");
     assert!(!w.iter().any(|w| w.contains("Satin") || w.contains("Outer Glow")), "{w:?}");
 
-    // Non-default Bevel highlight/shadow blend modes warn; defaults (Screen / Multiply) do not.
-    let bevel_warnings = |hi: &str, sh: &str| {
+    // Non-default Bevel highlight/shadow blend modes and nonzero Soften warn; defaults do not.
+    let bevel_warnings = |hi: &str, sh: &str, soften: &str| {
         let t = format!(
-            r#"<TransparencySetting><BevelAndEmbossSetting Applied="true" Style="InnerBevel" HighlightBlendMode="{hi}" ShadowBlendMode="{sh}"/></TransparencySetting>"#
+            r#"<TransparencySetting><BevelAndEmbossSetting Applied="true" Style="InnerBevel" HighlightBlendMode="{hi}" ShadowBlendMode="{sh}" Soften="{soften}"/></TransparencySetting>"#
         );
         let rep = import_idml_report(&feather_fixture_zip(&t), &|_| None).unwrap();
         assert!(rep.document.spreads[0].items[0].effects.bevel.on);
         rep.warnings
     };
-    let w = bevel_warnings("Multiply", "Screen");
+    let w = bevel_warnings("Multiply", "Screen", "4");
     assert!(w.iter().any(|w| w.contains("Bevel") && w.contains("highlight") && w.contains("Multiply")), "{w:?}");
     assert!(w.iter().any(|w| w.contains("Bevel") && w.contains("shadow") && w.contains("Screen")), "{w:?}");
-    let w = bevel_warnings("Screen", "Multiply");
+    assert!(w.iter().any(|w| w.contains("Bevel") && w.contains("soften")), "{w:?}");
+    let w = bevel_warnings("Screen", "Multiply", "0");
     assert!(!w.iter().any(|w| w.contains("Bevel")), "{w:?}");
 }
 

@@ -164,7 +164,7 @@ impl<'r> Importer<'r> {
             if let Some(style) = b.style.as_deref().filter(|s| *s != "InnerBevel") {
                 self.warn_once(format!("Bevel and Emboss style `{style}` is not available; read as Inner Bevel"));
             }
-            // The renderer always screens highlights and multiplies shadows; warn when the file asks otherwise.
+            // The renderer always screens highlights and multiplies shadows without softening; warn when the file asks otherwise.
             if let Some(bevel_el) = raw.find("BevelAndEmbossSetting") {
                 for (attr, kind, default) in [("HighlightBlendMode", "highlight", "Screen"), ("ShadowBlendMode", "shadow", "Multiply")] {
                     if let Some(m) = bevel_el.prop(attr) {
@@ -173,6 +173,9 @@ impl<'r> Importer<'r> {
                             self.warn_once(format!("Bevel and Emboss {kind} blend mode `{m}` is not available; read as {default}"));
                         }
                     }
+                }
+                if bevel_el.num("Soften").is_some_and(|s| s > 0.0) {
+                    self.warn_once("Bevel and Emboss softening is not available; read as 0".into());
                 }
             }
             let angle =
